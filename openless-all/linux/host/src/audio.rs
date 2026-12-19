@@ -132,6 +132,10 @@ impl StandbyTap {
         }
         state.live.push_back(pcm);
     }
+}
+
+#[cfg(all(target_os = "linux", any(feature = "local-asr", test)))]
+impl StandbyTap {
     pub(crate) fn set_finish_mode(&self, finish: bool) {
         self.inner.lock().expect("standby tap lock poisoned").finish_mode = finish;
     }
@@ -159,6 +163,10 @@ impl StandbyTap {
         }
         state.live.drain(..).collect()
     }
+}
+
+#[cfg(target_os = "linux")]
+impl StandbyTap {
     pub(crate) fn take_live(&self) -> Vec<Vec<u8>> {
         let mut state = self.inner.lock().expect("standby tap lock poisoned");
         state.live.drain(..).collect()
@@ -190,6 +198,7 @@ impl StandbyCaptureHandle {
             let _ = boxed.discard().await;
         }
     }
+    #[cfg(feature = "local-asr")]
     pub(crate) fn into_pending(mut self) -> Box<dyn openless_core::PendingAudioCapture> {
         Box::new(self.inner.take().expect("standby capture already consumed"))
     }

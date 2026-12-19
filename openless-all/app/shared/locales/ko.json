@@ -1408,6 +1408,7 @@
       "discardSwitchConfirm": "저장하지 않은 변경 사항을 버리고 \"{{name}}\"(으)로 전환할까요?",
       "derivativeBadge": "@{{login}}에서 파생",
       "resetBuiltinScope": "Permanently replace the saved customizations for “{{name}}” with its defaults? If encrypted sync is enabled, the reset can sync to other devices.",
+      "notZip": "ZIP 압축 파일을 선택하세요.",
       "deleteLocalScope": "Permanently delete “{{name}}” from this device? If encrypted sync is enabled, the deletion can sync to other devices. Any marketplace listing is kept."
     }
   },

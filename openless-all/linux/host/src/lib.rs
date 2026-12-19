@@ -31,7 +31,9 @@ mod audio_mute;
 mod audio_player;
 mod backend;
 pub mod local_asr;
+#[cfg(all(target_os = "linux", feature = "local-asr"))]
 mod voice_activation;
+#[cfg(all(target_os = "linux", feature = "local-asr"))]
 pub use voice_activation::LinuxVoiceActivationRuntime;
 mod capabilities;
 mod routes;

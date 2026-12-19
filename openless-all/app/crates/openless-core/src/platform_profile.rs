@@ -82,6 +82,7 @@ pub struct PlatformProfile {
     pub default_asr_provider: String,
     pub default_working_languages: Vec<String>,
     pub activity_apps_file: String,
+    pub resolve_activity_desktop_entries: bool,
     pub front_app_label_has_bundle_id: bool,
     /// Applied to snapshots only; remote cache bytes remain authoritative and unchanged.
     pub app_catalog_enricher: Option<Arc<dyn AppCatalogEnricher>>,
@@ -138,6 +139,7 @@ impl PlatformProfile {
             default_asr_provider: "volcengine".into(),
             default_working_languages: crate::shared_types::default_working_languages(),
             activity_apps_file: "activity-apps.json".into(),
+            resolve_activity_desktop_entries: false,
             front_app_label_has_bundle_id: false,
             app_catalog_enricher: None,
             local_asr_storage_namespace: "OpenLess".into(),

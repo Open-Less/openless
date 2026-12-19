@@ -230,11 +230,12 @@ struct LinuxRemoteServerHandle {
 }
 
 /// How the `_openless-remote._tcp` service is being announced, and how to
-/// stop it: either our own UDP 5353 responder (watch channel) or a child
-/// `avahi-publish-service` process (killed on shutdown).
+/// stop it: signal the UDP responder or Avahi D-Bus worker, or kill
+/// the `avahi-publish-service` child process.
 #[cfg(target_os = "linux")]
 enum MdnsShutdown {
     Watch(tokio::sync::watch::Sender<bool>),
+    AvahiDbus(std::sync::mpsc::Sender<()>),
     AvahiChild(tokio::process::Child),
 }
 
@@ -244,6 +245,9 @@ impl MdnsShutdown {
         match &mut self {
             MdnsShutdown::Watch(tx) => {
                 let _ = tx.send(true);
+            }
+            MdnsShutdown::AvahiDbus(tx) => {
+                let _ = tx.send(());
             }
             MdnsShutdown::AvahiChild(child) => {
                 let _ = child.kill().await;
@@ -425,9 +429,10 @@ fn publish_via_avahi_dbus(port: u16) -> Option<MdnsShutdown> {
     log::info!(
         "[remote-input] mDNS: publishing _openless-remote._tcp via Avahi D-Bus on {port}"
     );
-    let (tx, mut rx) = tokio::sync::watch::channel(false);
+    let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = rx.wait_for(|done| *done);
+        // Keep the D-Bus registration alive until shutdown or sender drop.
+        let _ = rx.recv();
         let free = dbus::Message::new_method_call(
             AVAHI_DEST,
             &group_path,
@@ -438,15 +443,14 @@ fn publish_via_avahi_dbus(port: u16) -> Option<MdnsShutdown> {
             let _ = connection.send_with_reply_and_block(msg, Duration::from_secs(2));
         }
     });
-    Some(MdnsShutdown::Watch(tx))
+    Some(MdnsShutdown::AvahiDbus(tx))
 }
 
-/// Bind UDP 5353 with `SO_REUSEADDR` + `SO_REUSEPORT` (Linux) set before
-/// `bind` via socket2, so the responder coexists with avahi-daemon /
-/// systemd-resolved which already own 5353, instead of failing AddrInUse.
+/// Enable reuse before binding so we can coexist with mDNS daemons
+/// that also allow sharing. An exclusive listener still blocks the port.
 /// Also joins 224.0.0.251 on every LAN IPv4 interface.
 #[cfg(target_os = "linux")]
-fn bind_mdns_udp5353(ips: &[String]) -> std::io::Result<std::net::UdpSocket> {
+fn bind_mdns_udp(port: u16, ips: &[String]) -> std::io::Result<std::net::UdpSocket> {
     let socket = socket2::Socket::new(
         socket2::Domain::IPV4,
         socket2::Type::DGRAM,
@@ -454,7 +458,7 @@ fn bind_mdns_udp5353(ips: &[String]) -> std::io::Result<std::net::UdpSocket> {
     )?;
     socket.set_reuse_address(true)?;
     socket.set_reuse_port(true)?;
-    socket.bind(&std::net::SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, 5353)).into())?;
+    socket.bind(&std::net::SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, port)).into())?;
     let _ = socket.set_broadcast(true);
     for raw in ips {
         if let Ok(std::net::IpAddr::V4(v4)) = raw.parse() {
@@ -475,7 +479,7 @@ fn start_mdns_responder(port: u16, ips: Vec<String>) -> Option<MdnsShutdown> {
     if let Some(shutdown) = start_avahi_publisher(port) {
         return Some(shutdown);
     }
-    let socket = match bind_mdns_udp5353(&ips) {
+    let socket = match bind_mdns_udp(5353, &ips) {
         Ok(s) => s,
         Err(error) => {
             log::warn!("[remote-input] mDNS 5353 无法绑定（{error}），仅二维码/IP 配对可用");
@@ -1353,11 +1357,18 @@ mod tests {
 #[cfg(all(test, target_os = "linux"))]
 mod mdns_bind_tests {
     #[test]
-    fn mdns_5353_bind_coexists_with_a_plain_5353_holder() {
-        use std::net::UdpSocket as StdUdpSocket;
-        let _holder = StdUdpSocket::bind(("0.0.0.0", 5353)).ok();
-        let lan = vec!["127.0.0.1".to_string()];
-        let bound = super::bind_mdns_udp5353(&lan);
-        assert!(bound.is_ok(), "5353 共存绑定应成功: {bound:?}");
+    fn mdns_bind_coexists_with_a_reusable_listener() {
+        let holder = super::bind_mdns_udp(0, &[]).unwrap();
+        let port = holder.local_addr().unwrap().port();
+        let bound = super::bind_mdns_udp(port, &["127.0.0.1".into()]).unwrap();
+        assert_eq!(bound.local_addr().unwrap().port(), port);
+    }
+
+    #[test]
+    fn mdns_bind_reports_an_exclusive_listener() {
+        let holder = std::net::UdpSocket::bind(("0.0.0.0", 0)).unwrap();
+        let port = holder.local_addr().unwrap().port();
+        let error = super::bind_mdns_udp(port, &[]).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
     }
 }

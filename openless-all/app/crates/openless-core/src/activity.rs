@@ -90,9 +90,6 @@ fn legacy_localized_activity_display(key: &str) -> Option<&'static str> {
 
 pub fn canonical_activity_app_name(name: &str) -> Option<String> {
     let trimmed = name.trim();
-    if !cfg!(target_os = "linux") {
-        return (!trimmed.is_empty()).then(|| trimmed.to_owned());
-    }
     if trimmed.is_empty() {
         return None;
     }
@@ -126,26 +123,31 @@ fn normalized_activity_key(name: &str) -> Option<String> {
 /// (the legacy Chrome display name) folds into `googlechrome` so
 /// historical rows merge with the canonical Chrome cluster even when
 /// the index is unavailable.
-fn activity_group_key(name: &str) -> Option<String> {
-    if !cfg!(target_os = "linux") {
+fn activity_group_key(
+    name: &str,
+    index: Option<&crate::desktop_apps::DesktopAppIndex>,
+) -> Option<String> {
+    let Some(index) = index else {
         return Some(name.to_owned());
-    }
-    if let Some(key) =
-        crate::desktop_apps::DesktopAppIndex::load_default().canonical_key(name.trim())
-    {
+    };
+    if let Some(key) = index.canonical_key(name.trim()) {
         return Some(key);
     }
     normalized_activity_key(name)
 }
 
-fn canonical_activity_display(key: &str, fallback: &str) -> String {
-    if !cfg!(target_os = "linux") {
+fn canonical_activity_display(
+    key: &str,
+    fallback: &str,
+    index: Option<&crate::desktop_apps::DesktopAppIndex>,
+) -> String {
+    let Some(index) = index else {
         return fallback.to_owned();
-    }
+    };
     if let Some(display) = legacy_localized_activity_display(key) {
         return display.to_string();
     }
-    if let Some(app) = crate::desktop_apps::DesktopAppIndex::load_default()
+    if let Some(app) = index
         .apps()
         .iter()
         .find(|app| {
@@ -177,18 +179,19 @@ fn activity_display_score(name: &str) -> i32 {
 
 pub(crate) fn merge_activity_app_counts<'a>(
     days: impl Iterator<Item = (&'a String, &'a BTreeMap<String, u32>)>,
+    index: Option<&crate::desktop_apps::DesktopAppIndex>,
 ) -> Vec<(String, u32)> {
     let mut groups = BTreeMap::<String, (String, u32)>::new();
     for (_, apps) in days {
         for (name, count) in apps {
-            let Some(key) = activity_group_key(name) else {
+            let Some(key) = activity_group_key(name, index) else {
                 continue;
             };
             let entry = groups.entry(key.clone()).or_insert_with(|| {
-                (canonical_activity_display(&key, name), 0)
+                (canonical_activity_display(&key, name, index), 0)
             });
             if activity_display_score(name) > activity_display_score(&entry.0) {
-                entry.0 = canonical_activity_display(&key, name);
+                entry.0 = canonical_activity_display(&key, name, index);
             }
             entry.1 = entry.1.saturating_add(*count);
         }
@@ -209,6 +212,7 @@ pub struct ActivityStore {
     doc: Option<DocHandle>,
     apps_doc: Option<DocHandle>,
     apps_file: String,
+    resolve_desktop_entries: bool,
     cache: Mutex<ActivityState>,
     apps: Mutex<Option<BTreeMap<String, BTreeMap<String, u32>>>>,
 }
@@ -217,7 +221,11 @@ impl ActivityStore {
         data_dir: impl AsRef<Path>,
         profile: &crate::PlatformProfile,
     ) -> Result<Self, BackendError> {
-        Self::at_data_dir_with_apps_file(data_dir, profile.activity_apps_file.clone())
+        Self::open_scope(
+            Scope::data_dir(data_dir.as_ref().to_path_buf()),
+            profile.activity_apps_file.clone(),
+            profile.resolve_activity_desktop_entries,
+        )
     }
     pub fn at_data_dir_with_apps_file(
         data_dir: impl AsRef<Path>,
@@ -226,19 +234,28 @@ impl ActivityStore {
         Self::open_scope(
             Scope::data_dir(data_dir.as_ref().to_path_buf()),
             apps_file.into(),
+            false,
         )
     }
     pub fn at_path(path: PathBuf, profile: &crate::PlatformProfile) -> Result<Self, BackendError> {
-        Self::at_path_with_apps_file(path, profile.activity_apps_file.clone())
+        Self::open_scope(
+            Scope::file(path),
+            profile.activity_apps_file.clone(),
+            profile.resolve_activity_desktop_entries,
+        )
     }
     pub fn at_path_with_apps_file(
         path: PathBuf,
         apps_file: impl Into<String>,
     ) -> Result<Self, BackendError> {
-        Self::open_scope(Scope::file(path), apps_file.into())
+        Self::open_scope(Scope::file(path), apps_file.into(), false)
     }
 
-    fn open_scope(scope: Scope, apps_file: String) -> Result<Self, BackendError> {
+    fn open_scope(
+        scope: Scope,
+        apps_file: String,
+        resolve_desktop_entries: bool,
+    ) -> Result<Self, BackendError> {
         validate_apps_file(&apps_file)?;
         let doc = DocHandle::open(&scope, "activity.json");
         let apps_doc = DocHandle::open_sibling(&scope, &apps_file);
@@ -248,6 +265,7 @@ impl ActivityStore {
             doc: Some(doc),
             apps_doc: Some(apps_doc),
             apps_file,
+            resolve_desktop_entries,
             apps: Mutex::new(apps),
             cache: Mutex::new(ActivityState {
                 days,
@@ -261,6 +279,7 @@ impl ActivityStore {
             doc: None,
             apps_doc: None,
             apps_file: profile.activity_apps_file.clone(),
+            resolve_desktop_entries: profile.resolve_activity_desktop_entries,
             apps: Mutex::new(Some(BTreeMap::new())),
             cache: Mutex::new(ActivityState {
                 days: BTreeMap::new(),
@@ -271,7 +290,12 @@ impl ActivityStore {
 
     /// Application aggregates are local and independent of history retention and sync documents.
     pub fn bump_app(&self, date: &str, name: Option<&str>) -> Result<(), BackendError> {
-        let Some(name) = name.and_then(canonical_activity_app_name) else {
+        let name = if self.resolve_desktop_entries {
+            name.and_then(canonical_activity_app_name)
+        } else {
+            name.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+        };
+        let Some(name) = name else {
             return Ok(());
         };
         if !valid_date(date) {
@@ -318,7 +342,11 @@ impl ActivityStore {
         let days = state
             .as_ref()
             .ok_or_else(|| persistence_error("application activity unavailable"))?;
-        Ok(merge_activity_app_counts(days.iter().filter(|(date, _)| date.starts_with(year))))
+        Ok(merge_activity_app_counts(
+            days.iter().filter(|(date, _)| date.starts_with(year)),
+            self.resolve_desktop_entries
+                .then(crate::desktop_apps::DesktopAppIndex::load_default),
+        ))
     }
 
     /// Memory-only Host identity attachment; it never attributes imported totals to this device.
@@ -684,10 +712,11 @@ mod tests {
         let _ = crate::fs_ops::remove_dir_all(dir);
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn chrome_activity_variants_merge_into_one_row() {
-        let store = ActivityStore::in_memory(&crate::PlatformProfile::portable());
+        let mut profile = crate::PlatformProfile::portable();
+        profile.resolve_activity_desktop_entries = true;
+        let store = ActivityStore::in_memory(&profile);
         for name in [
             "google-chrome",
             "Google-chrome",
@@ -705,7 +734,6 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn legacy_chrome_rows_merge_on_read_and_unknown_case_variants_merge() {
         let mut day = BTreeMap::new();
@@ -716,7 +744,7 @@ mod tests {
         day.insert("my-editor".to_string(), 2);
         let days = BTreeMap::from([("2026-01-01".to_string(), day)]);
         assert_eq!(
-            merge_activity_app_counts(days.iter()),
+            merge_activity_app_counts(days.iter(), Some(&crate::desktop_apps::DesktopAppIndex::default())),
             vec![("谷歌浏览器".into(), 9), ("My Editor".into(), 3)]
         );
     }

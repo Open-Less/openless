@@ -126,7 +126,7 @@ impl TextInserter for LinuxTextInserter {
                     }));
                 }
                 LinuxInsertionBackend::Ibus => {
-                    probes.push(Box::new(|| crate::ibus::capture()));
+                    probes.push(Box::new(crate::ibus::capture));
                 }
                 LinuxInsertionBackend::SyntheticCtrlV => {
                     let accessibility = accessibility.clone();

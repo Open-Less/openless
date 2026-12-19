@@ -71,14 +71,11 @@ pub(crate) fn protocol_error(value: protocol::Error) -> BackendError {
         } => "service_unavailable",
         E::Api { status: 429, .. } => "rate_limited",
         E::Api { status: 413, .. } => "payload_too_large",
-        #[cfg(target_os = "linux")]
         E::Api {
             code: protocol::types::RemoteErrorCode::UnsupportedProtocol,
             ..
         } => "unsupported_protocol",
-        #[cfg(target_os = "linux")]
         E::Api { status: 400 | 415 | 428, .. } => "invalid_response",
-        #[cfg(target_os = "linux")]
         E::Api { status: 500..=599, .. } => "service_unavailable",
         E::Api { .. } => "service_failed",
         _ => "invalid_response",

@@ -71,13 +71,11 @@ pub fn http() -> reqwest::Client {
 }
 
 /// Warm HTTP response latency, not DNS/TLS setup or a marketplace listing download.
-#[cfg(target_os = "linux")]
 pub async fn linux_network_latency() -> Option<u64> {
     let url = format!("{}/packs?limit=1", crate::MARKETPLACE_BASE_URL);
     warm_latency(anonymous_no_redirect_http(), &url).await
 }
 
-#[cfg(target_os = "linux")]
 async fn warm_latency(client: HttpClient, url: &str) -> Option<u64> {
     tokio::time::timeout(Duration::from_secs(8), async {
         // HEAD has no response body, so the pool can immediately reuse the connection.
@@ -240,7 +238,6 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
-    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn linux_latency_uses_second_head_on_same_connection() {
         for (status, ready) in [("200 OK", true), ("503 Unavailable", false)] {

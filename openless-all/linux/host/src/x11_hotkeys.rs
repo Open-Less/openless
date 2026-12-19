@@ -314,31 +314,22 @@ impl X11HotkeyListener {
         let stop = Arc::new(AtomicBool::new(false));
 
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<bool>(1);
-        let worker_queue = Arc::clone(&queue);
-        let worker_waker = Arc::clone(&waker);
-        let worker_desired = Arc::clone(&desired);
-        let worker_active = Arc::clone(&active);
-        let worker_stop = Arc::clone(&stop);
         // Multi-channel: never start in standby (the historical
         // "fcitx5 owns the keys, X11 waits" mode). The grabber is armed
         // immediately; cross-channel duplicates are deduped downstream.
         let standby = Arc::new(AtomicBool::new(false));
-        let worker_standby = standby.clone();
+        let state = X11WorkerState {
+            queue: Arc::clone(&queue),
+            waker: Arc::clone(&waker),
+            desired: Arc::clone(&desired),
+            active: Arc::clone(&active),
+            stop: Arc::clone(&stop),
+            standby: Arc::clone(&standby),
+        };
 
         let worker = std::thread::Builder::new()
             .name("openless-x11-hotkeys".into())
-            .spawn(move || {
-                run_x11_loop(
-                    api,
-                    worker_queue,
-                    worker_waker,
-                    worker_desired,
-                    worker_active,
-                    worker_stop,
-                    worker_standby,
-                    ready_tx,
-                );
-            })
+            .spawn(move || run_x11_loop(api, state, ready_tx))
             .ok()?;
 
         if ready_rx.recv_timeout(Duration::from_secs(2)).ok() != Some(true) {
@@ -397,16 +388,24 @@ fn wake_thread(waker: &Mutex<Option<std::thread::Thread>>) {
     }
 }
 
-fn run_x11_loop(
-    api: X11Api,
+struct X11WorkerState {
     queue: Arc<Mutex<VecDeque<LinuxHotkeyEvent>>>,
     waker: Arc<Mutex<Option<std::thread::Thread>>>,
     desired: Arc<Mutex<HotkeyRuntimeTarget>>,
     active: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     standby: Arc<AtomicBool>,
-    ready_tx: std::sync::mpsc::SyncSender<bool>,
-) {
+}
+
+fn run_x11_loop(api: X11Api, state: X11WorkerState, ready_tx: std::sync::mpsc::SyncSender<bool>) {
+    let X11WorkerState {
+        queue,
+        waker,
+        desired,
+        active,
+        stop,
+        standby,
+    } = state;
     unsafe {
         (api.set_error_handler)(Some(ignore_x11_error));
         let display = (api.open_display)(std::ptr::null());

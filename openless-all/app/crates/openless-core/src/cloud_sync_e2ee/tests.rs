@@ -2076,7 +2076,6 @@ async fn seed_legacy_state(fixture: &Fixture, server: &Server) -> LocalStorage {
     }
     settings.version = 1;
     settings.service_origin = None;
-    #[cfg(target_os = "linux")]
     let settings = {
         let mut record = serde_json::to_value(settings).unwrap();
         record.as_object_mut().unwrap().remove("prompted");
@@ -2086,9 +2085,8 @@ async fn seed_legacy_state(fixture: &Fixture, server: &Server) -> LocalStorage {
     local
 }
 
-#[cfg(target_os = "linux")]
 #[test]
-fn linux_sync_rejections_are_not_transport_failures() {
+fn sync_rejections_are_not_transport_failures() {
     use super::protocol::{types::RemoteErrorCode as Code, Error};
     for (status, code, reason) in [
         (400, Code::UnsupportedProtocol, "unsupported_protocol"),

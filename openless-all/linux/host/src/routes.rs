@@ -235,7 +235,7 @@ mod tests {
         }
         fn finish(&self, _: String) -> BoxFuture<'static, Result<InsertOutcome, BackendError>> {
             self.1.fetch_add(1, Ordering::Relaxed);
-            let code = self.0.clone();
+            let code = self.0;
             Box::pin(async move {
                 match code {
                     Some(code) => Err(BackendError::new(code, "offline")),
@@ -279,7 +279,7 @@ mod tests {
         let sessions = codes
             .iter()
             .map(|code| {
-                Arc::new(Fake(code.clone(), calls.clone())) as Arc<dyn TextInsertionSession>
+                Arc::new(Fake(*code, calls.clone())) as Arc<dyn TextInsertionSession>
             })
             .collect();
         (

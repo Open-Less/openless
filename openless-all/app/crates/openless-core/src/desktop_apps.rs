@@ -195,7 +195,7 @@ impl DesktopAppIndex {
             } else {
                 dir.join("applications")
             };
-            let Ok(read) = std::fs::read_dir(&app_dir) else {
+            let Ok(read) = crate::fs_ops::read_dir(&app_dir) else {
                 continue;
             };
             let mut paths: Vec<PathBuf> = read.flatten().map(|e| e.path()).collect();
@@ -208,10 +208,10 @@ impl DesktopAppIndex {
                     Some(s) => s.to_string(),
                     None => continue,
                 };
-                if !std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= 128 * 1024) {
+                if !crate::fs_ops::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= 128 * 1024) {
                     continue;
                 }
-                let Ok(text) = std::fs::read_to_string(&path) else {
+                let Ok(text) = crate::fs_ops::read_to_string(&path) else {
                     continue;
                 };
                 entries.push((parse_desktop_entry(&stem, &text), prio));

@@ -347,6 +347,7 @@ impl LinuxBackendBuilder {
             openless_core::ModelStoreConfig::new(models_root)?,
         )?);
         services.configure_model_store(model_store.clone());
+        #[cfg(all(target_os = "linux", feature = "local-asr"))]
         let voice_activation_runtime: Option<Arc<dyn openless_core::VoiceActivationRuntime>> =
             Some(Arc::new(crate::voice_activation::LinuxVoiceActivationRuntime::new(
                 self.config.data_dir.clone(),
@@ -354,6 +355,8 @@ impl LinuxBackendBuilder {
                 Arc::clone(&repositories.preferences),
                 backend_slot.clone(),
             )));
+        #[cfg(not(all(target_os = "linux", feature = "local-asr")))]
+        let voice_activation_runtime = None;
         let backend = Arc::new(OpenLessBackend::new_with_repositories(
             self.config,
             BackendDependencies {

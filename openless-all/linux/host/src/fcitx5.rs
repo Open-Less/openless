@@ -1782,20 +1782,14 @@ mod tests {
     #[test]
     fn the_package_plugin_wins_over_a_per_user_copy() {
         let system = Path::new("/usr/lib/x86_64-linux-gnu/fcitx5/libopenless.so");
-        let user = Path::new("/home/u/.local/lib/fcitx5/libopenless.so");
+        let home = tempfile::tempdir().unwrap();
+        let user = home.path().join("libopenless.so");
+        assert_eq!(resolve_plugin_source(None, &user), PluginSource::None);
+        std::fs::write(&user, b"plugin").unwrap();
+        assert_eq!(resolve_plugin_source(None, &user), PluginSource::User);
         assert_eq!(
-            resolve_plugin_source(Some(system), user),
+            resolve_plugin_source(Some(system), &user),
             PluginSource::System
-        );
-        let missing = Path::new("/definitely/not/here/libopenless.so");
-        assert_eq!(
-            resolve_plugin_source(None, &PathBuf::from("/tmp/x")),
-            PluginSource::None
-        );
-        assert!(!missing.is_file());
-        assert_eq!(
-            resolve_plugin_source(None, Path::new("/definitely/not/here")),
-            PluginSource::None
         );
     }
 

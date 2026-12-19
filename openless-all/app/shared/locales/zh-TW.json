@@ -1408,6 +1408,7 @@
       "discardSwitchConfirm": "要捨棄目前未儲存修改，並切換到\"{{name}}\"嗎？",
       "derivativeBadge": "衍生自 @{{login}}",
       "resetBuiltinScope": "恢復「{{name}}」的預設設定並永久清除已儲存的自訂設定？若已開啟加密同步，重設可能同步到其他裝置。",
+      "notZip": "請選擇 ZIP 壓縮檔。",
       "deleteLocalScope": "從本機永久刪除「{{name}}」？若已開啟加密同步，刪除可能同步到其他裝置。市場上已發布的版本會保留。"
     }
   },

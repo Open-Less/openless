@@ -1408,6 +1408,7 @@
       "discardSwitchConfirm": "¿Descartar los cambios sin guardar y cambiar a «{{name}}»?",
       "derivativeBadge": "Basado en @{{login}}",
       "resetBuiltinScope": "Permanently replace the saved customizations for “{{name}}” with its defaults? If encrypted sync is enabled, the reset can sync to other devices.",
+      "notZip": "Selecciona un archivo ZIP.",
       "deleteLocalScope": "Permanently delete “{{name}}” from this device? If encrypted sync is enabled, the deletion can sync to other devices. Any marketplace listing is kept."
     }
   },
