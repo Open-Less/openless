@@ -30,6 +30,28 @@ class ImeChineseCandidateOrderTest {
         assertEquals(rows, ImeChineseCandidateOrder.byLengthDesc(rows))
     }
 
+    @Test fun mixedRowsSinkNonHanToTailNotByRawLength() {
+        // jguard: the old mixed branch sorted by raw UTF-16 length, so
+        // "hello" (5) outranked a 3-Han phrase and a long status row
+        // sank below short Han words. Unified key: Han rows by Han
+        // count desc, non-Han rows key 0 in stable relative order.
+        val rows = listOf("hello", "中国人", "状态提示文字很长", "你好", "hi")
+        val ordered = ImeChineseCandidateOrder.byLengthDesc(rows)
+        assertEquals(listOf("状态提示文字很长", "中国人", "你好", "hello", "hi"), ordered)
+        assertTrue(ImeChineseCandidateOrder.isStrictByLength(ordered))
+    }
+
+    @Test fun extensionBHanCountsByCodePointNotUtf16Length() {
+        // U+20000 (Extension B) is one character in two UTF-16 code
+        // units; "𐀀𐀀" (2 glyphs, UTF-16 length 4) must not outrank a
+        // genuine 3-Han word, and must count as length 2.
+        val extB = "\uD840\uDC00\uD840\uDC00"
+        assertEquals(2, ImeChineseCandidateOrder.lengthOf(extB))
+        assertEquals(0, ImeChineseCandidateOrder.lengthOf("hello"))
+        val ordered = ImeChineseCandidateOrder.byLengthDesc(listOf(extB, "中国人"))
+        assertEquals(listOf("中国人", extB), ordered)
+    }
+
     @Test fun expandedSpanWrapUsesMeasuredLinesNotOneLine() {
         // A grapheme-guarded 3-char label in a narrow cell wraps to its
         // measured line count instead of sharing a one-line row height.
@@ -38,5 +60,57 @@ class ImeChineseCandidateOrderTest {
         assertEquals(1, grid.span[0])
         assertEquals(3, grid.lines[0])
         assertEquals(46 * 3, grid.rowHeight[0])
+    }
+
+    @Test fun t9DecodeMergesPrefixBeyondFullExactBucketAndKeepsSpelling() {
+        // 60 exact-bucket words (all 1-char, weights descending) would
+        // have filled the old 48 cap alone, so no prefix phrase could
+        // surface. With the widened 96 pool the exact rows and the
+        // prefix phrase coexist, de-duplicated, and spelling is the
+        // first row that carries one.
+        fun stream(name: String) = when (name) {
+            "rime/ice_8105.dict.yaml" -> (1..60).joinToString("\n") { i ->
+                // single Han char U+4E00+i, code '2222', syllable 'an'
+                "${Character.toChars(0x4E00 + i).joinToString("")}\tan\t${1000 - i}"
+            }.byteInputStream()
+            "rime/zh.tsv" -> "anan\t\u4e2d\u6587\t5000".byteInputStream()
+            else -> "".byteInputStream()
+        }
+        val book = ImeChineseIndex("pinyin9") { stream(it) }
+        val result = book.decode("22")
+        assertTrue("exact rows present: ${result.words.size}", result.words.isNotEmpty())
+        assertTrue("prefix phrase merged in: ${result.words}", result.words.contains("\u4e2d\u6587"))
+        assertEquals(result.words.size, result.words.distinct().size)
+        assertTrue("pool widened beyond old 48 cap", result.words.size > 48)
+        assertEquals("an", result.spelling)
+    }
+
+    @Test fun probeDeadlineReturnsOriginalRowsWithoutProbing() {
+        // jguard latency guard: an already-expired deadline must return
+        // the original rows and never call decode, so a long sentence
+        // cannot serially block the worker through the whole variant
+        // list (the RPC path joins on this future inside probeMenu).
+        val rows = listOf("原词")
+        var probed = false
+        val out = ImePinyinRecall.improve("nihaoo", rows, { true }, decode = {
+            probed = true
+            java.util.concurrent.CompletableFuture.completedFuture(listOf("你好"))
+        }, deadlineNanos = System.nanoTime() - 1).get()
+        assertFalse(probed)
+        assertEquals(rows, out)
+    }
+
+    @Test fun exposureLeaseFollowsProviderResortButAppendsFreshRows() {
+        // Cross-page re-sort: same exposed set, new order -> follow it.
+        // A fresh row in the same offer still only appends (no insert),
+        // which keeps ImeRoundOneContractsTest's pinned cases valid.
+        data class Row(val identity: ImeCandidateIdentity)
+        fun row(text: String) = Row(ImeCandidateIdentity(text, "rime-local", "idx:$text", 1))
+        val lease = ImeExposureLease<Row> { it.identity }
+        val a = row("你好"); val b = row("大家好")
+        lease.offer("c", listOf(a, b)) { null }
+        assertEquals(listOf(b, a), lease.offer("c", listOf(b, a)) { null })
+        val fresh = Row(ImeCandidateIdentity("云词", "rime-cloud", "idx:-1", 2))
+        assertEquals(listOf(b, a, fresh), lease.offer("c", listOf(b, fresh, a)) { null })
     }
 }

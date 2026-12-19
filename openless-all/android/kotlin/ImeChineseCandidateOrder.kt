@@ -12,34 +12,45 @@ package com.openless.app
  * reordering here can never retarget a click to the wrong candidate.
  */
 internal object ImeChineseCandidateOrder {
+    /**
+     * Han = CJK block used by [isPinyinHan] plus Extension B and later
+     * planes (U+20000+), which arrive as surrogate pairs: count them by
+     * code point, not by UTF-16 length, so a 2-code-unit Extension-B
+     * glyph counts as one character like any other Han glyph.
+     */
     fun isChineseCandidate(text: String): Boolean =
-        text.isNotEmpty() && text.all(::isPinyinHan)
+        text.isNotEmpty() && text.codePoints().allMatch { cp ->
+            cp in 0x3400..0x9fff || cp >= 0x20000 && cp in 0x20000..0x2fa1f
+        }
+
+    /** Character (code-point) count for a Han row; 0 for non-Han rows. */
+    fun hanCount(text: String): Int =
+        if (isChineseCandidate(text)) text.codePointCount(0, text.length) else 0
 
     /** 是否严格多字到少字（相等长度允许任意相对序）。 */
     fun isStrictByLength(rows: List<String>): Boolean {
         for (i in 1 until rows.size) {
-            if (rows[i].length > rows[i - 1].length && isChineseCandidate(rows[i]) && isChineseCandidate(rows[i - 1])) return false
+            if (hanCount(rows[i]) > hanCount(rows[i - 1]) && hanCount(rows[i - 1]) > 0) return false
         }
         return true
     }
 
     /**
-     * Stable sort by descending character count. Lists that are not
-     * (mostly) Chinese candidates are returned unchanged.
+     * Stable sort by descending Han character count. Lists with no Han
+     * candidate are returned unchanged (Latin order is the provider's).
+     * Mixed lists use [lengthOf] as the one key for every row: Han rows
+     * sort by their character count, non-Han rows key 0 and sink to the
+     * tail in their original relative order. Using raw `length` here
+     * (the old mixed branch) let a long English word ("hello", 5)
+     * outrank a 3-Han phrase and interleaved status rows among Han
+     * words; the unified key removes that inconsistency.
      */
     fun byLengthDesc(rows: List<String>): List<String> {
         if (rows.size < 2) return rows
-        val chinese = rows.count(::isChineseCandidate)
-        if (chinese == 0) return rows
-        if (chinese < rows.size) {
-            // Mixed lists (e.g. a status row among Han candidates): stable
-            // sort the whole list by length; short status rows sink to
-            // the tail instead of being interleaved between longer words.
-            return rows.sortedByDescending { it.length }
-        }
-        return rows.sortedByDescending { it.length }
+        if (rows.none(::isChineseCandidate)) return rows
+        return rows.sortedByDescending(::lengthOf)
     }
 
     /** Length key used by per-group sorting. */
-    fun lengthOf(text: String): Int = if (isChineseCandidate(text)) text.length else 0
+    fun lengthOf(text: String): Int = hanCount(text)
 }

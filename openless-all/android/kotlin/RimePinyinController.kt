@@ -124,13 +124,21 @@ internal class RimePinyinController(
 
     // Intersect complete menus on the worker: a boundary may match only late
     // candidates. Selection still uses the composing session's absolute index.
+    // Hard caps: the old loop relied solely on a strictly increasing offset,
+    // so a backend that always reports candidateHasNext (or repeats a page
+    // size that still advances the offset check) could page forever on the
+    // worker. 256 rows / 32 pages mirrors the local-menu ceilings used
+    // elsewhere (aliasRows caps at 16); a capped menu is still intersected
+    // above the cap by the caller, never spun on.
     private fun boundaryRows(id: String, first: org.json.JSONObject, current: () -> Boolean): List<String> = buildList {
         var page = first
         val revision = first.optLong("revision")
-        while (current()) {
+        var pages = 0
+        while (current() && size < MAX_BOUNDARY_ROWS && pages < MAX_BOUNDARY_PAGES) {
             val rows = page.optJSONArray("candidates") ?: break
             if (rows.length() == 0) break
-            repeat(rows.length()) { add(rows.getString(it)) }
+            repeat(minOf(rows.length(), MAX_BOUNDARY_ROWS - size)) { add(rows.getString(it)) }
+            pages++
             if (!page.optBoolean("candidateHasNext")) break
             page = request("candidates", id, "$size@$revision")
             check(page.getInt("candidateOffset") == size && page.getLong("revision") == revision)
@@ -181,15 +189,19 @@ internal class RimePinyinController(
             val base = if (prefix != null) {
                 val matching = probe(prefix).toSet()
                 rows.filter { (it.length == 1 || '\'' in prefix) && it.all(::isPinyinHan) && it in matching }
-            } else ImePinyinRecall.improve(raw, rows, current) {
-                java.util.concurrent.CompletableFuture.completedFuture(probe(it))
-            }.join()
+            } else ImePinyinRecall.improve(raw, rows, current,
+                decode = { java.util.concurrent.CompletableFuture.completedFuture(probe(it)) }).join()
             if (base.isEmpty() && rows.isEmpty() && prefix == null) aliasRows() else base
         } catch (_: Exception) {
             rows // Older bridges may not support private spelling probes.
         } finally {
             scratch?.let { runCatching { request("destroy", it, "") } }
         }
+    }
+
+    private companion object {
+        const val MAX_BOUNDARY_ROWS = 256
+        const val MAX_BOUNDARY_PAGES = 32
     }
 
     // Consecutive single-letter keys are coalesced into one ordered batch: the

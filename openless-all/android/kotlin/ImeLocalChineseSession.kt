@@ -78,7 +78,13 @@ internal class ImeLocalChineseSession(
             main.post {
                 if (ticket != generation || active() != mode) return@post
                 pending = false
-                words = result.getOrNull()?.words.orEmpty()
+                // Final display order for local menus: strictly Han
+                // character count descending, equal lengths keep the
+                // index's weight order (stable). Handwriting text is
+                // recognizer order, not a code menu, so it is exempt.
+                words = result.getOrNull()?.words.orEmpty().let {
+                    if (mode == "handwriting") it else ImeChineseCandidateOrder.byLengthDesc(it)
+                }
                 spelling = result.getOrNull()?.spelling?.takeIf { it.isNotBlank() }
                 if (mode == "handwriting" && words.isNotEmpty()) {
                     val surface = panel() ?: return@post
@@ -103,7 +109,12 @@ internal class ImeLocalChineseSession(
                 // offer Han (longest matching prefix), never collapse to the
                 // raw digit string alone.
                 if (mode == "pinyin9" && words.isEmpty() && code.isNotEmpty()) {
-                    words = localT9PrefixWords(code)
+                    val fallback = localT9Fallback(code)
+                    words = fallback.words
+                    // Backfill the pinyin label from the longest decoded
+                    // prefix instead of leaving the raw digit string as
+                    // the only annotation of a Han fallback.
+                    if (spelling.isNullOrBlank()) spelling = fallback.spelling?.takeIf { it.isNotBlank() }
                 }
                 render(if (result.isFailure) "本地词典或模板不可用" else null)
                 val actions = deferred.toList()
@@ -112,19 +123,36 @@ internal class ImeLocalChineseSession(
             }
         }
     }
-    private fun localT9PrefixWords(code: String): List<String> {
+    private data class T9Fallback(val words: List<String>, val spelling: String?)
+
+    private fun localT9PrefixWords(code: String): List<String> = localT9Fallback(code).words
+
+    /**
+     * Longest-prefix Han fallback for a nine-key code with no exact word.
+     * Tries progressively shorter prefixes (down to 2 digits) and carries
+     * the decoded pinyin spelling of the winning prefix back with the
+     * words, then applies the same length-desc display order as a normal
+     * local menu so Enter/Space commit the longest fallback word.
+     */
+    private fun localT9Fallback(code: String): T9Fallback {
         val digits = code.replace("'", "")
-        if (digits.isEmpty() || digits.any { it !in '0'..'9' }) return emptyList()
-        val book = index?.takeIf { it.first == "pinyin9" }?.second ?: return emptyList()
-        val exact = book.decode(digits).words.filter { it.isNotEmpty() && it.any(::isPinyinHan) }
-        if (exact.isNotEmpty()) return exact
+        if (digits.isEmpty() || digits.any { it !in '0'..'9' }) return T9Fallback(emptyList(), null)
+        val book = index?.takeIf { it.first == "pinyin9" }?.second ?: return T9Fallback(emptyList(), null)
+        fun hanWords(result: ImeChineseIndex.Result) =
+            result.words.filter { it.isNotEmpty() && it.any(::isPinyinHan) }
+        val exact = book.decode(digits)
+        hanWords(exact).takeIf { it.isNotEmpty() }?.let { words ->
+            return T9Fallback(ImeChineseCandidateOrder.byLengthDesc(words), exact.spelling)
+        }
         for (end in digits.length - 1 downTo 2) {
             val prefix = digits.take(end)
             if (prefix.any { it !in '2'..'9' }) continue
-            val words = book.decode(prefix).words.filter { it.isNotEmpty() && it.any(::isPinyinHan) }
-            if (words.isNotEmpty()) return words
+            val decoded = book.decode(prefix)
+            val words = hanWords(decoded)
+            if (words.isNotEmpty())
+                return T9Fallback(ImeChineseCandidateOrder.byLengthDesc(words), decoded.spelling)
         }
-        return emptyList()
+        return T9Fallback(emptyList(), null)
     }
     private fun ink(value: List<List<Pair<Float, Float>>>) {
         if (active() != "handwriting") return

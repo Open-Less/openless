@@ -83,8 +83,19 @@ internal object ImePinyinRecall {
      * preserved verbatim above the inserted corrections, so high-quality short
      * candidates are never displaced by a corrected long phrase.
      */
+    /**
+     * Total probe budget for [improve]. Each variant costs a full native
+     * round trip (set_spelling + candidates + select_absolute); without a
+     * deadline a 20-variant long sentence serially blocks the worker and
+     * every later key queues behind it. The deadline bounds *probing*
+     * only: on expiry the corrections already found are merged and
+     * returned, or the original [rows] when none were found yet.
+     */
+    const val PROBE_BUDGET_MS = 120L
+
     fun improve(input: String, rows: List<String>, current: () -> Boolean, whole: Set<String> = rows.toSet(),
-                decode: (String) -> CompletableFuture<List<String>>): CompletableFuture<List<String>> {
+                decode: (String) -> CompletableFuture<List<String>>,
+                deadlineNanos: Long = System.nanoTime() + PROBE_BUDGET_MS * 1_000_000L): CompletableFuture<List<String>> {
         fun phrase(text: String, count: Int) = count > 0 && text.length == count && text.all(::isPinyinHan)
         if (input.length !in 3..24 || input.any { it !in 'a'..'z' } || !current()) return CompletableFuture.completedFuture(rows)
         val count = units(input)
@@ -104,7 +115,11 @@ internal object ImePinyinRecall {
             return CompletableFuture.completedFuture(rows)
         val variants = corrections(input)
         fun probe(index: Int, found: List<String>): CompletableFuture<List<String>> {
-            if (!current() || index == variants.size || found.size >= quota) {
+            // Deadline expiry behaves like exhausting the variant list:
+            // stop probing and fall through to the merge below with
+            // whatever was already found (or original rows if none).
+            val expired = System.nanoTime() - deadlineNanos >= 0
+            if (!current() || expired || index == variants.size || found.size >= quota) {
                 if (!current() || found.isEmpty()) return CompletableFuture.completedFuture(rows)
                 // Preserve the leading exact block: count-length whole rows first (up to
                 // the adaptive keep), then a leading run of exact 2-3 char short words

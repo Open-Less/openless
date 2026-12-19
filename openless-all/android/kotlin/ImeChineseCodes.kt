@@ -93,14 +93,25 @@ internal class ImeChineseIndex(private val mode: String, open: (String) -> Input
     }
     fun lookup(raw: String): List<String> = decode(raw).words
     fun decode(raw: String): Result {
-        val ranked = rankedWords(raw).distinctBy { it.text }.take(48)
-        return Result(ranked.map { it.text }, ranked.firstOrNull()?.spelling)
+        // Effective recall budget. The old 48 cap truncated exact matches
+        // before prefix expansion could even be considered, so a long
+        // nine-key code whose exact bucket held 48+ short weights never
+        // surfaced longer prefix phrases. Both stages now feed one
+        // de-duplicated pool capped at [LIMIT]; display length ordering
+        // is applied by the caller (see ImeLocalChineseSession).
+        val ranked = rankedWords(raw).distinctBy { it.text }.take(LIMIT)
+        // Spelling follows the first row that actually carries one, so a
+        // prefix-fallback row (spelling = null) cannot blank the pinyin
+        // label when earlier exact rows were de-duplicated away.
+        return Result(ranked.map { it.text }, ranked.firstOrNull { !it.spelling.isNullOrBlank() }?.spelling)
     }
+
+    internal companion object { const val LIMIT = 96 }
     private fun rankedWords(raw: String): List<Word> {
         val parts = raw.split('\'', ' ').filter(String::isNotEmpty)
         val code = parts.joinToString("")
         if (code.isEmpty()) return emptyList()
-        fun best(words: List<Word>) = words.sortedByDescending { it.weight }.distinctBy { it.text }.take(48)
+        fun best(words: List<Word>) = words.sortedByDescending { it.weight }.distinctBy { it.text }.take(LIMIT)
         if (mode == "wubi" && 'z' in code) {
             val prefix = code.substringBefore('z')
             val matches = entries.tailMap(prefix).asSequence().takeWhile { it.key.startsWith(prefix) }
@@ -124,9 +135,12 @@ internal class ImeChineseIndex(private val mode: String, open: (String) -> Input
             val syllables = code.chunked(2).map { best(entries[it].orEmpty()).firstOrNull() }
             if (syllables.none { it == null }) exact.add(Word(syllables.filterNotNull().joinToString("") { it.text }, 0L))
         }
-        if (exact.distinctBy { it.text }.size >= 48) return exact
+        // Never short-circuit on a full exact bucket: merge prefix words
+        // (de-duplicated, exact rows keep their lead) so longer phrases
+        // sharing the code still enter the pool. The prefix scan stays
+        // bounded (2048 raw entries) as before.
         val next = entries.tailMap(code, false).asSequence().takeWhile { it.key.startsWith(code) }
             .flatMap { it.value.asSequence() }.take(2048).toList()
-        return exact + best(next)
+        return (exact + best(next)).distinctBy { it.text }.take(LIMIT)
     }
 }
