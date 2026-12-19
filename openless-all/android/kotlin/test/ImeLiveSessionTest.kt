@@ -310,6 +310,21 @@ class ImeLiveSessionTest {
             h.model.backspace();h.await{it.first=="64426"};assertEquals("",h.editor.text)
         }finally{h.model.close()}
     }
+    @Test fun t9ActiveLiteralDigitsStayPureDigitsAndNormalTapsStillDecode(){
+        // Active literal digits (hold/swipe-up / numeric layer) must stay pure
+        // digits in nine-key mode: no host plan, no Han rows, no syllable strip.
+        val h=Harness(pro="{\"t9\":true}", predictions=false);try{
+            h.model.input("6", literalDecimal = true);h.model.input("4", literalDecimal = true);h.model.input("4", literalDecimal = true)
+            val rows=h.settledView{it.first=="644"}.second
+            assertEquals(0,h.editor.writes)
+            assertTrue("pure digits must offer only the raw digit row", rows.all{it.text=="644"})
+            assertFalse(h.decoded.contains("644"))
+            h.model.choose(rows.first{it.text=="644"});h.settledView{h.editor.writes==1};assertEquals("644",h.editor.text)
+            // Normal T9 taps (literalDecimal=false) in a fresh draft still reach Han.
+            h.model.input("64426");val han=h.settledView{it.second.any{r->r.text=="你好"}}.second
+            h.model.choose(han.first{it.text=="你好"});h.settledView{h.editor.writes==2};assertEquals("644你好",h.editor.text)
+        }finally{h.model.close()}
+    }
     @Test fun fourteenScriptSwitchInvalidatesOldRowsAndPreservesDraft(){
         val h=Harness();try{
             h.model.input("hanyu");val old=h.await{it.second.any{r->r.text=="汉语"}}.second.first{it.text=="汉语"}

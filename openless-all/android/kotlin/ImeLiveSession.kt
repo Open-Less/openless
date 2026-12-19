@@ -593,6 +593,12 @@ class ImeLiveSession(
             return
         }
         if (raw.isEmpty()) literalDraft = false
+        // An actively literal key (T9 hold/swipe-up digit, numeric-layer digit)
+        // must never be re-expanded into Han by the host T9 plan. Mark the
+        // draft literal so query() can keep pure digits pure; the 分词
+        // separator is the explicit way back to pinyin in the same draft.
+        if (literalDecimal) literalDraft = true
+        if (text == "'") literalDraft = false
         val last = raw.lastOrNull() ?: snapshot.before.lastOrNull()
         val literal = if (!english && text == "。" && last != null && last in '0'..'9') "." else text
         ink = emptyList()
@@ -1295,6 +1301,16 @@ class ImeLiveSession(
         }
         if(translate)queueTranslation()
         val source=raw
+        // Pure active digits in nine-key mode stay digits: never send them to
+        // the host plan (which would expand 64426-style codes to pinyin/Han),
+        // publish no syllable strip, and offer only the raw digit row. Normal
+        // (non-literal) T9 taps keep literalDraft=false and are unaffected.
+        if (!toolEditor && t9Enabled && literalDraft && source.isNotEmpty() && source.all { it in '0'..'9' }) {
+            t9Source = source; t9Rows = emptyList(); readings = source to emptyMap()
+            lastRows = listOf(ImeLiveRow("0", source, revision))
+            render(source, lastRows, "", event)
+            return
+        }
         // In an extension, adopted Chinese is still a local draft prefix. Decode
         // the next pinyin segment independently instead of treating the entire
         // mixed Chinese/Latin buffer as literal English. These rows only edit
@@ -1432,7 +1448,14 @@ class ImeLiveSession(
                 }
                 val overflow = if (primary != null && fullPinyinStrip(source)) rows[primary].drop(wireLimit) else emptyList()
                 command(publish, tolerate = true, candidateEvent = event, partial = partial, overflow = overflow)
-                if(event==epoch.get() && t9Rows.isNotEmpty() && raw==t9Source){lastRows=lastRows+t9Rows.map{it.copy(revision=revision)};render(raw,lastRows,"事务候选 · 音节筛选",event)}
+                // Empty host Rime回传 (no queries, or every lane empty) for a pure
+                // nine-key digit draft falls back to the raw digits themselves:
+                // never retain a stale Han/syllable menu for a digit-only draft.
+                if (t9Enabled && source.isNotEmpty() && source.all { it in '0'..'9' } && rows.all { it.isEmpty() }) {
+                    t9Rows = emptyList()
+                    lastRows = listOf(ImeLiveRow("0", source, revision))
+                    render(source, lastRows, "", event)
+                } else if(event==epoch.get() && t9Rows.isNotEmpty() && raw==t9Source){lastRows=lastRows+t9Rows.map{it.copy(revision=revision)};render(raw,lastRows,"事务候选 · 音节筛选",event)}
             }
         }
     }

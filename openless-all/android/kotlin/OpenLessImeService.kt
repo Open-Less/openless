@@ -3594,10 +3594,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
-        // Closing the capture card returns window focus to the host editor
-        // and the framework restarts input here with a fresh connection;
-        // a held photo-input Commit lands now (see insertOcrOrCopy).
-        flushPendingOcrCommit(attribute)
         shiftTap.reset()
         hardwareConsumed.clear()
         clipOffer = null
@@ -3657,6 +3653,14 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
         startRuntimeService()
         sessionEpoch++
+        // Closing the capture card returns window focus to the host editor
+        // and the framework restarts input here; super.onStartInput() above
+        // has just installed the fresh connection, so a held photo-input
+        // Commit can land now instead of racing the new session (see
+        // insertOcrOrCopy). Flushing before super used the previous
+        // session's connection, which a no-editor capture card has already
+        // released, and silently lost the selection.
+        flushPendingOcrCommit(attribute)
         updateProducerTarget(attribute, newTarget = true)
         recording = false
         processing = false
@@ -5471,10 +5475,13 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // Photo-input commit deferral: the capture card releases the IME
         // input session while focused, so a Commit lands after input
         // restarts for the same editor; retries bound the wait before the
-        // clipboard fallback. 30 x 200ms = 6s covers slow window transitions
-        // and the user re-tapping the field to pull the keyboard back.
+        // clipboard fallback. 150 x 200ms = 30s: requestShowSelf only
+        // rebinds once the host editor regains focus, which slow window
+        // transitions (or the user re-tapping the field) can delay well
+        // past the old 6s budget -- exhausting it dumped a valid commit
+        // to the clipboard while the target editor was still the same.
         const val OCR_COMMIT_RETRY_MS = 200L
-        const val OCR_COMMIT_MAX_RETRIES = 30
+        const val OCR_COMMIT_MAX_RETRIES = 150
         private const val SILENCE_LEVEL_THRESHOLD = 0.02f
         private const val SILENCE_CHECK_DELAY_MS = 3000L
         private const val BACKEND_HEARTBEAT_INTERVAL_MS = 6000L

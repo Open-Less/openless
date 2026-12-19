@@ -139,6 +139,13 @@ internal class ImeLocalChineseSession(
             }
             is ImeKeyAction.Text -> {
                 val key = action.value.lowercase()
+                // Active literal digits (T9 hold/swipe-up, space-key 0) are pure
+                // digits: flush any pending nine-key code as digits + the new
+                // digit, never prepend the Han candidate. Normal T9 taps stay
+                // Han code entries.
+                if (action.literalDecimal && mode == "pinyin9" && action.value.singleOrNull() in '0'..'9') {
+                    choose(code + action.value); return true
+                }
                 val valid = !action.literalDecimal && when (mode) {
                     "pinyin9" -> key.singleOrNull() in '2'..'9' || key == "'"
                     "double", "wubi" -> key.singleOrNull() in 'a'..'z' || (mode == "double" && key == "'")

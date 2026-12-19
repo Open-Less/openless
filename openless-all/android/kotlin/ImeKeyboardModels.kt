@@ -133,7 +133,9 @@ internal object ImeKeyboardLayouts {
             ImeKeySpec("enter", "回车", ImeKeyAction.Enter)),
     )
 
-    private fun numericDigit(value: String) = ImeKeySpec("number_$value", value, ImeKeyAction.Text(value))
+    // Number-layer digits are active literal digits: every consumer must keep
+    // them as digits (never host-plan them into Han in nine-key mode).
+    private fun numericDigit(value: String) = ImeKeySpec("number_$value", value, ImeKeyAction.Text(value, literalDecimal = true))
     private fun numericSymbol(value: String) = ImeKeySpec("numeric_symbol_$value", value, ImeKeyAction.Text(value, literalDecimal = value == "."), auxiliary = true)
 
     private fun symbolsRows(): List<List<ImeKeySpec>> {

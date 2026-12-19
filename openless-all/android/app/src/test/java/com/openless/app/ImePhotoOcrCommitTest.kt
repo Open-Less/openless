@@ -120,7 +120,8 @@ class ImePhotoOcrCommitTest {
         insertOcrOrCopy(service, "识别文字")
         assertEquals("识别文字", field<String>(service, "pendingOcrCommit"))
 
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(6_500))
+        // 150 retries x 200ms = 30s budget (see OCR_COMMIT_MAX_RETRIES).
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(31_000))
 
         assertEquals("识别文字", clipboardText(service))
         assertNull(field<String>(service, "pendingOcrCommit"))

@@ -53,6 +53,23 @@ class ImeKeyboardModelsTest {
     }
 
     @Test
+    fun numericLayerDigitsAreActiveLiteralDigits() {
+        // The 123 layer must produce active literal digits (literalDecimal=true)
+        // so nine-key pure digits stay digits and never turn into Han.
+        val digits = rows(layer = ImeKeyboardLayer.NUMBERS).flatten()
+            .filter { it.id.startsWith("number_") }
+        assertEquals(10, digits.size)
+        for (spec in digits) {
+            val action = spec.action as ImeKeyAction.Text
+            assertEquals(spec.id.removePrefix("number_"), action.value)
+            assertTrue("${spec.id} must be literal", action.literalDecimal)
+        }
+        // The decimal point on the numeric layer is likewise literal.
+        val dot = rows(layer = ImeKeyboardLayer.NUMBERS).flatten().single { it.id == "numeric_symbol_." }
+        assertTrue((dot.action as ImeKeyAction.Text).literalDecimal)
+    }
+
+    @Test
     fun englishOneShotShiftRedrawsAsOffAfterLetter() {
         val before = allKeys(letterCase = ImeLetterCase.SHIFT)
         val active = before.single { it.action == ImeKeyAction.Shift }
