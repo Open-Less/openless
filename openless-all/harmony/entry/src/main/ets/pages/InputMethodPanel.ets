@@ -99,15 +99,27 @@ struct InputMethodPanel {
   }
   private readonly onHostKeyboardShow = (): void => {
     this.imeHiding = false
-    // 从系统相机返回：拍照仍 pending/识别中时主动补一次 refreshPhotoResult
+    // 默认打开正常键盘：只有「进行中的一次拍照」回流（capturing/
+    // recognizing）才把拍照面板顶上来，并补一次 refreshPhotoResult
     // （幂等，仅刷新面板状态，绝不上屏），保证识别行出现在拍照面板。
-    // blocked 也补：相机页「重试拍照」成功后 watcher 已退出（失败时标记
-    // 已释放），无此补摄取则识别结果永远进不了面板。refreshPhotoResult
-    // 自带 marker/busy/完全访问守卫且不在此上屏，正常聚焦时为空转。
+    // blocked 是上一轮的终态失败（标记已释放、watcher 已退出），会跨
+    // 编辑器残留；此前对 blocked 同样强制打开拍照面板，导致新输入框
+    // 每次显示都先跳拍照页而非正常键盘。blocked 只静默补摄取：相机页
+    // 「重试拍照」成功后 refreshPhotoResult 会把 phase 置为 result，
+    // 那时才打开面板呈现识别行；仍失败则保持正常键盘，错误只留在拍照
+    // 面板内（手动打开时可见）。refreshPhotoResult 自带 marker/busy/
+    // 完全访问守卫，正常聚焦时为空转。
     const phase = imeStorage.get<string>('photoPhase')
-    if (phase === 'capturing' || phase === 'recognizing' || phase === 'blocked') {
+    if (phase === 'capturing' || phase === 'recognizing') {
       if (this.panel !== '拍照输入') this.panel = '拍照输入'
       void session.refreshPhotoResult()
+    } else if (phase === 'blocked') {
+      void session.refreshPhotoResult().then(() => {
+        const nowPhase = imeStorage.get<string>('photoPhase')
+        if ((nowPhase === 'result' || nowPhase === 'recognizing') && this.panel !== '拍照输入') {
+          this.panel = '拍照输入'
+        }
+      })
     }
   }
   private bindHostKeyboard(): void {
