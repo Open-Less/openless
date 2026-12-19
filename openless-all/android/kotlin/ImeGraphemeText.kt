@@ -46,6 +46,18 @@ internal object ImeGraphemeText {
         return dropLoneSurrogates(text.substring(0, index))
     }
 
+    /** End offsets of every extended grapheme cluster in [text]. */
+    fun boundaries(text: String): IntArray {
+        if (text.isEmpty()) return IntArray(0)
+        val ends = ArrayList<Int>()
+        var index = 0
+        while (index < text.length) {
+            index = clusterEnd(text, index)
+            ends.add(index)
+        }
+        return ends.toIntArray()
+    }
+
     /** Number of user-perceived characters (never splits a pair or a ZWJ run). */
     fun graphemeCount(text: String): Int {
         var index = 0

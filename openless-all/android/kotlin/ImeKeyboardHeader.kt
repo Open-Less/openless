@@ -5,6 +5,7 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.MotionEvent
@@ -42,6 +43,7 @@ internal class ImeKeyboardHeader(
     private var toolsPopup: android.widget.PopupWindow? = null
     private var expanded = false
     private var allowExpandedChip = false
+    private var topLeftHidden = false
     private var logo: TextView? = null
     private val shortcuts = ImeToolbarSlots(context)
     private val hideButton by lazy {
@@ -58,9 +60,11 @@ internal class ImeKeyboardHeader(
         if (!text.isNullOrBlank()) {
             fun chip(label: String, id: String) = ImeGraphemePreviewView(context).apply {
                 tag = id
-                this.text = label.replace('\n', ' ')
+                this.text = ImeEmojiText.safe(label.replace('\n', ' '))
                 maxLines = 1
-                ellipsize = android.text.TextUtils.TruncateAt.END
+                // Width fitting is grapheme- and span-safe; native ellipsize could cut it.
+                ellipsize = null
+                typeface = Typeface.DEFAULT
                 gravity = Gravity.CENTER
                 setPadding(dp(8), 0, dp(8), 0)
                 textSize = 14f
@@ -83,7 +87,7 @@ internal class ImeKeyboardHeader(
     }
     private fun updateControls() {
         val candidates = candidatesActive && clipboardCapsule == null
-        logo?.visibility = if (candidates && !expanded) GONE else VISIBLE
+        logo?.visibility = if (topLeftHidden || (candidates && !expanded)) GONE else VISIBLE
         clipboardCapsule?.visibility = if (expanded && !(allowExpandedChip && equationVisible)) GONE else VISIBLE
         shortcuts.visibility = when {
             clipboardCapsule?.visibility == VISIBLE -> GONE
@@ -98,6 +102,13 @@ internal class ImeKeyboardHeader(
         updateControls()
         logo?.contentDescription = if (value) "收起面板" else "OpenLess 工具"
         logo?.invalidate()
+    }
+
+    /** The symbol page owns the whole top strip and does not show the left chevron. */
+    fun setTopLeftHidden(hidden: Boolean) {
+        if (topLeftHidden == hidden) return
+        topLeftHidden = hidden
+        updateControls()
     }
     fun refreshToolbar() {
         shortcuts.removeAllViews()

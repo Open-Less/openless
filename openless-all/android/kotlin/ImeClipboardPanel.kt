@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.text.TextUtils
@@ -137,9 +138,11 @@ internal class ImeClipboardPanel(
             val id = if (entry == null) "ime-clip" else "ime-phrase"
             // Preview text is cut on grapheme boundaries: splitting a surrogate
             // pair / ZWJ emoji here rendered as garbage while the inserted text
-            // (always [text]) stayed correct.
+            // (always [text]) stayed correct. EmojiCompat spans are applied after
+            // the grapheme cut and preserved through the width-fit transformation.
             val shown = previewText(text)
-            val card = previewButton(if (entry?.pinned == true) "↑  $shown" else shown, "$id-item-$index") {
+            val preview = ImeEmojiText.safe(if (entry?.pinned == true) "↑  $shown" else shown)
+            val card = previewButton(preview, "$id-item-$index") {
                 if (rowCurrent(rendered)) {
                     ++actionGeneration
                     if (entry == null) onPaste(text) else pastePhrase(text)
@@ -147,7 +150,9 @@ internal class ImeClipboardPanel(
             }.apply {
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
                 maxLines = 2
-                ellipsize = TextUtils.TruncateAt.END
+                // ImeGraphemePreviewView owns grapheme-safe width fitting; native
+                // ellipsizing could cut a cluster the transformation already kept.
+                ellipsize = null
                 minimumHeight = dp(48)
                 setPadding(dp(12), dp(6), dp(12), dp(6))
                 if (entry == null) setOnLongClickListener {
@@ -326,7 +331,7 @@ internal class ImeClipboardPanel(
             orientation = VERTICAL
             tag = "ime-clipboard-preview"
         }
-        val fullText = label(text).apply {
+        val fullText = label(ImeEmojiText.safe(text)).apply {
             tag = "ime-clipboard-preview-text"
             setPadding(dp(12), dp(8), dp(12), dp(8))
             isFocusable = true
@@ -432,10 +437,13 @@ internal class ImeClipboardPanel(
         }
     }
 
-    private fun label(value: String, preview: Boolean = false): TextView =
+    private fun label(value: CharSequence, preview: Boolean = false): TextView =
         (if (preview) ImeGraphemePreviewView(context) else TextView(context)).apply {
             text = value
             textSize = 15f
+            // Explicit default sans family so an OEM/theme font override without
+            // a colour-emoji fallback cannot shadow the platform fallback chain.
+            typeface = Typeface.DEFAULT
             setTextColor(palette.text)
             gravity = Gravity.CENTER
         }
@@ -443,7 +451,7 @@ internal class ImeClipboardPanel(
     private fun button(value: String, id: String, action: () -> Unit) =
         applyButton(label(value), id, action)
 
-    private fun previewButton(value: String, id: String, action: () -> Unit) =
+    private fun previewButton(value: CharSequence, id: String, action: () -> Unit) =
         applyButton(label(value, preview = true), id, action)
 
     private fun applyButton(view: TextView, id: String, action: () -> Unit) = view.apply {

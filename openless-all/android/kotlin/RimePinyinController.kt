@@ -200,7 +200,10 @@ internal class RimePinyinController(
 
     private fun submit(operation: String, argument: String, update: (List<String>) -> Unit, emptyAction: (() -> Unit)? = null, selectionSession: String? = null, selectionGeneration: Long? = null, valid: () -> Boolean = { true }, completed: () -> Unit = {}, batch: KeyBatch? = null) {
         if (batch == null) sealKeyBatch()
-        if (outcomeUnknown()) { completed(); update(emptyList()); return }
+        if (outcomeUnknown()) {
+            batch?.let { rejected -> synchronized(keyAdmission) { if (pendingKeys === rejected) pendingKeys = null } }
+            completed(); update(emptyList()); return
+        }
         val epoch = batch?.epoch ?: generation
         val submitRevision = batch?.revision ?: ++requestId
         var effectiveRevision = submitRevision
@@ -225,11 +228,12 @@ internal class RimePinyinController(
         }) task@{
             endQueueTrace()
             try {
-                if (batch != null) synchronized(keyAdmission) {
-                    effectiveRevision = batch.revision
-                    effectiveUpdate = batch.update
-                    val keys = batch.keys.toString()
-                    if (pendingKeys === batch) pendingKeys = null
+                val activeBatch = batch
+                if (activeBatch != null) synchronized(keyAdmission) {
+                    effectiveRevision = activeBatch.revision
+                    effectiveUpdate = activeBatch.update
+                    val keys = activeBatch.keys.toString()
+                    if (pendingKeys === activeBatch) pendingKeys = null
                     if (keys.isNotEmpty()) { effectiveOperation = "keys"; effectiveArgument = keys }
                 }
                 if (epoch != generation || !valid()) return@task
@@ -414,11 +418,12 @@ internal class RimePinyinController(
         if (!accepted) {
             pendingRequests.decrementAndGet(); completed()
             endQueueTrace()
-            if (batch != null) synchronized(keyAdmission) { if (pendingKeys === batch) pendingKeys = null }
+            val rejected = batch
+            if (rejected != null) synchronized(keyAdmission) { if (pendingKeys === rejected) pendingKeys = null }
             // A rejected key must not supersede accepted publication.
-            requestId = if (batch != null) batch.base else requestId - 1
+            requestId = if (rejected != null) rejected.base else requestId - 1
             statusHint = "输入队列已满，本次按键未接收，请稍后重试"
-            (batch?.update ?: update)(candidates)
+            (rejected?.update ?: update)(candidates)
             OpenLessNativeNotice.makeText(context, statusHint.orEmpty(), android.widget.Toast.LENGTH_SHORT).show()
         }
     }
@@ -430,6 +435,10 @@ internal class RimePinyinController(
     }
     fun appendLetter(letter: Char, update: (List<String>) -> Unit) {
         if (outcomeUnknown()) { update(emptyList()); return }
+        // While the engine is still initializing, keep the bounded per-key admission
+        // contract (overflow reports the unaccepted key). Once ready, consecutive
+        // letters coalesce so an arbitrarily fast burst cannot fill the queue.
+        if (!ready()) { submit("key", letter.code.toString(), update); return }
         synchronized(keyAdmission) {
             val existing = pendingKeys
             if (existing != null) {

@@ -25,13 +25,16 @@ internal class ImeOverlayInkGate(private val activationSlop: Float) {
     private var upSwipeReserved = false
     private var startX = 0f
     private var startY = 0f
+    private var threshold = activationSlop
 
     init { require(activationSlop.isFinite() && activationSlop >= 0f) }
 
-    fun begin(id: Int, x: Float, y: Float, eligible: Boolean, upSwipe: Boolean = false) {
+    fun begin(id: Int, x: Float, y: Float, eligible: Boolean, upSwipe: Boolean = false,
+              slop: Float = activationSlop) {
         pointer = id
         startX = x
         startY = y
+        threshold = if (slop.isFinite() && slop >= 0f) slop else activationSlop
         armed = eligible && x.isFinite() && y.isFinite()
         upSwipeReserved = armed && upSwipe
         claiming = false
@@ -43,7 +46,7 @@ internal class ImeOverlayInkGate(private val activationSlop: Float) {
         if (!x.isFinite() || !y.isFinite()) return false
         val dx = x - startX
         val dy = y - startY
-        if (hypot(dx, dy) <= activationSlop) return false
+        if (hypot(dx, dy) <= threshold) return false
         // Mirrors the arbiter's own swipe condition, so ink never converts a drag the
         // key would already have committed to its secondary character.
         if (upSwipeReserved && dy < 0f && -dy > abs(dx) * SWIPE_RISE) return false

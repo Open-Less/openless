@@ -271,7 +271,12 @@ class ImeLiveSession(
             else render(draft,emptyList(),"清理未确认，请重新聚焦")
         }
     }
-    val handwritingEnabled:Boolean get()=initialPro.optBoolean("handwriting",false)
+    @Volatile private var handwritingAllowed:Boolean = initialPro.optBoolean("handwriting",false)
+    val handwritingEnabled:Boolean get()=handwritingAllowed
+    /** The selected 26-key overlay-handwriting gesture is explicit opt-in for
+     * local ink; keep it available even if the session was created before the
+     * preference was persisted (or with the experimental toggle off). */
+    fun allowHandwriting() { if (!handwritingAllowed) handwritingAllowed = true }
     private val translationTimer=Executors.newSingleThreadScheduledExecutor { r->Thread(r,"ImeTranslationTimer").apply{isDaemon=true} }
     private var translationJob:java.util.concurrent.ScheduledFuture<*>?=null
     private val translationGeneration=AtomicLong(0)

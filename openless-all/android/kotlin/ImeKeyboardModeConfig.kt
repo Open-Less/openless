@@ -17,7 +17,9 @@ internal object ImeKeyboardModeConfig {
         put("snippet_prefix", false)
         put("tool_editor", feature == "translation" || feature == "polish")
         put("translation", feature == "translation")
-        put("handwriting", prefs.getString("ime_keyboard_choice", null) == "handwriting" || feature == "handwriting" || experiments && optBoolean("handwriting"))
+        put("handwriting", prefs.getString("ime_keyboard_choice", null) == "handwriting" || feature == "handwriting" ||
+            ImeLetterGestureMode.read(prefs) == ImeLetterGestureMode.OverlayHandwriting ||
+            experiments && optBoolean("handwriting"))
         if (feature == "polish") put("ai_panel", true)
         // Explicitly opening the translation tool uses the configured provider,
         // not the tiny offline phrase fallback intended for experimental typing.

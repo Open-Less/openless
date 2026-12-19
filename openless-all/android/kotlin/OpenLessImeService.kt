@@ -343,6 +343,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             // Runs on the actor worker, not the UI thread. No runtime network access.
             OpenLessRime.prepareNativeLexicon(this)
         }
+        // Attach immediately so overlay handwriting is available before the first
+        // asynchronous render callback (which otherwise leaves studioOwner null).
+        typingPanel?.setStudioOwner(model)
         if (prefs.getBoolean("ime_actor_clear_requested", false)) model.clearPersonal {
             prefs.edit().putBoolean("ime_actor_clear_requested", false).apply()
             android.os.Handler(Looper.getMainLooper()).post { if(liveIme===model)typingPanel?.refreshSymbolLayouts(model) }
@@ -1026,7 +1029,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         afterPinyinCommit { applyKeyboardChoice(choice) }
     }
 
-    private fun afterPinyinCommit(switch: () -> Unit) {
+    private var pendingSwitchReplacesPanel = false
+
+    private fun afterPinyinCommit(switch: () -> Unit, replacePanel: Boolean = false) {
+        pendingSwitchReplacesPanel = replacePanel
         if (pendingKeyboardChoice != null) { pendingKeyboardChoice = switch; return }
         val previous = liveIme
         val generation = ++keyboardSwitchGeneration
@@ -1035,6 +1041,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             if (generation != keyboardSwitchGeneration) return
             val next = pendingKeyboardChoice
             pendingKeyboardChoice = null
+            pendingSwitchReplacesPanel = false
             if (ok && !liveQuarantined) next?.invoke() else updateStatus("拼音未能安全上屏，请检查输入框")
         }
         if (previous != null) {
@@ -1044,8 +1051,14 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 if (error != null || ok != true || liveIme !== previous) { finish(false); return@post }
                 liveIme = null; liveImePort = null; temporaryFeature = null
                 liveImeDecoder?.close(); liveImeDecoder = null
-                typingPanel?.closeTransientUi(); typingPanel?.clearExperiment()
-                clearLatinCandidatePresentation()
+                // When the pending switch replaces the whole panel (clipboard/stroke),
+                // keep the visible typing panel frozen until it is swapped out. Resetting
+                // its font/form/candidates here made the main keyboard visibly flash
+                // before the clipboard panel appeared.
+                if (!pendingSwitchReplacesPanel) {
+                    typingPanel?.closeTransientUi(); typingPanel?.clearExperiment()
+                    clearLatinCandidatePresentation()
+                }
                 liveWriterOwner.retire(previous).whenComplete { _, failure -> main.post { finish(failure == null) } }
             } }
         } else if (latinInputMode == LatinInputMode.PINYIN && rimePinyinController.hasCompositionWork()) {
@@ -1527,7 +1540,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     override fun onWindowShown() {
         super.onWindowShown()
-        resetToMainKeyboardOnShow()
+        // showWindow() already routes through onStartInputView() for this show;
+        // resetting a second time here could flip a just-opened clipboard panel
+        // back to the main keyboard after the user tapped it.
+        if (!showResetHandled) resetToMainKeyboardOnShow()
         refreshClipOffer()
         stopFrameMetrics()
         window?.window?.let {
@@ -1774,12 +1790,15 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         keyboardHeader?.cancelInteractions();typingPanel?.cancelInteractions()
         if (inputMode == InputMode.ENGLISH && latinInputMode == LatinInputMode.PINYIN &&
             selected != inputMode && !dictationEditingLocked() && liveIme?.editingToolDraft != true) {
-            afterPinyinCommit { applyInputMode(selected, slideDirection) }
+            afterPinyinCommit(
+                { applyInputMode(selected, slideDirection) },
+                replacePanel = selected == InputMode.CLIPBOARD || selected == InputMode.STROKE,
+            )
         } else applyInputMode(selected, slideDirection)
     }
 
     private fun applyInputMode(selected: InputMode, slideDirection: Int?) {
-        if (!liveHandoff()) return
+        if (!liveHandoff(preservePresentation = selected == InputMode.CLIPBOARD || selected == InputMode.STROKE)) return
         if (recording || processing) cancelDictation()
         inputMode = if (selected == InputMode.VOICE) InputMode.ENGLISH else selected
         saveInputMode(inputMode)
@@ -3489,7 +3508,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
      * main keyboard back, even if the previous session ended in clipboard or
      * stroke mode.
      */
+    private var showResetHandled = false
+
     private fun resetToMainKeyboardOnShow() {
+        showResetHandled = true
         typingPanel?.closeTransientUi()
         clipboardPanel?.cancelInteractions()
         if (inputMode == InputMode.ENGLISH) return
@@ -3555,6 +3577,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         "${keyboardPanelHeightDp()}:${raiseHeightDp(this)}:$inputMode:$latinInputMode:${localChineseMode()}:${personalizedLearningAllowed()}:$isDarkTheme:$englishUi:draft=$draftToken:${draftEdit != null}:controls=${ImeSurfaceHost.candidate != null}"
 
     override fun onWindowHidden() {
+        showResetHandled = false
         codePaste.cancel()
         clipOffer = null
         calculation = null
@@ -3576,6 +3599,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        showResetHandled = false
         if (!changingPresentationConfiguration) dismissCameraOcr()
         handler.removeCallbacks(mathProbe)
         codePaste.cancel()

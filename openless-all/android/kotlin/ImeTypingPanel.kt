@@ -170,7 +170,7 @@ internal class ImeTypingPanel(
     private var floatingOffset=0.5f
     private var floatingTop=0
     private var shellManaged = false
-    fun useFlexShell() { shellManaged=true; if (!isFloatingForm) background = keyboardBackground(); handControls.visibility=GONE; setPadding(0,0,0,paddingBottom); requestLayout() }
+    fun useFlexShell() { shellManaged=true; if (!isFloatingForm) background = keyboardBackgroundCached(); handControls.visibility=GONE; setPadding(0,0,0,paddingBottom); requestLayout() }
     var onPresentationChanged:(()->Unit)?=null
     val isFloatingForm:Boolean get()=keyboardForm==ImeKeyboardForm.Floating
     fun floatingBounds():android.graphics.Rect=android.graphics.Rect(paddingLeft,if(!shellManaged && preeditBar.visibility==VISIBLE) preeditBar.bottom+dp(4) else paddingTop,width-paddingRight,height-paddingBottom)
@@ -215,9 +215,12 @@ internal class ImeTypingPanel(
         pillParams.height = (baseHeight + extra).toInt().coerceAtMost(dp(48))
     }
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        // Header logo ends at 158/1080. Keep overlaid rows outside its hit area.
-        val backInset = (MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight).coerceAtLeast(0) / 6
-        (symbolQuickRow.layoutParams as FrameLayout.LayoutParams).leftMargin = backInset
+        // Header logo ends at 158/1080. Keep overlaid rows outside its hit area,
+        // except the symbol page which hides the top-left chevron.
+        val contentWidth = (MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight).coerceAtLeast(0)
+        val backInset = contentWidth / 6
+        val symbolHeader = currentLayer == ImeKeyboardLayer.SYMBOLS && symbolQuickRow.visibility == VISIBLE
+        (symbolQuickRow.layoutParams as FrameLayout.LayoutParams).leftMargin = if (symbolHeader) 0 else backInset
         (candidateStrip.layoutParams as FrameLayout.LayoutParams).leftMargin = if (hasSubPanel() || currentLayer != ImeKeyboardLayer.LETTERS) backInset else 0
         (liveSuggestionStrip.layoutParams as FrameLayout.LayoutParams).marginStart = backInset
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
@@ -789,6 +792,17 @@ internal class ImeTypingPanel(
         // the weighted key body again when the background is refreshed.
         override fun getPadding(padding: Rect): Boolean { padding.set(0, 0, 0, 0); return false }
     }
+    private var cachedBackgroundKey: Triple<Boolean, Boolean, ImePalette>? = null
+    private var cachedBackground: android.graphics.drawable.Drawable? = null
+    private fun keyboardBackgroundCached(): android.graphics.drawable.Drawable {
+        val key = Triple(shellManaged, isFloatingForm, palette)
+        val existing = cachedBackground
+        if (existing != null && cachedBackgroundKey == key) return existing
+        val created = if (isFloatingForm) android.graphics.drawable.ColorDrawable(Color.TRANSPARENT) else keyboardBackground()
+        cachedBackgroundKey = key
+        cachedBackground = created
+        return created
+    }
     private val studioControls=LinearLayout(context).apply{orientation=VERTICAL;visibility=GONE}
     private val aiPanelFrame=FrameLayout(context).apply{visibility=GONE;isClickable=true;setBackgroundColor(palette.surface)}
     /** Raised 输入到电脑 strip: shown above the keys via onExtensionHeightChanged, keys stay tappable below. */
@@ -804,6 +818,7 @@ internal class ImeTypingPanel(
     fun setStudioOwner(model:ImeLiveSession){
         studioCanvas?.isEnabled=!model.blocked
         if(studioOwner===model){if(model.blocked){aiInsert?.isEnabled=false;aiReplace?.isEnabled=false;aiGenerate.forEach{it.isEnabled=false}};return};grid.cancelTouch();inkPointer=false;letterInk.reset();studioOwner=model;
+        if(ImeLetterGestureMode.read(uxPrefs)==ImeLetterGestureMode.OverlayHandwriting) model.allowHandwriting()
         // Presentation preferences never bypass the experimental editor/privacy gate.
         floatingOffset=uxPrefs.getInt("ime_floating_x",50)/100f
         floatingTop=dp(uxPrefs.getInt("ime_floating_y",0))
@@ -948,7 +963,7 @@ internal class ImeTypingPanel(
         setPadding(left,0,right,paddingBottom)
         handControls.visibility=if(!shellManaged && (form==ImeKeyboardForm.Left || form==ImeKeyboardForm.Right))VISIBLE else GONE
         handControls.post { positionHandControls() }
-        background = if (isFloatingForm) android.graphics.drawable.ColorDrawable(Color.TRANSPARENT) else keyboardBackground()
+        background = keyboardBackgroundCached()
         // Split/thumb form changes the key geometry itself (duplicated G/V and split Space).
         if (grid.childCount > 0) {
             val base = if (currentLayer == ImeKeyboardLayer.SYMBOLS) ImeKeyboardLayouts.symbolPage(symbolCategory)
@@ -1034,7 +1049,7 @@ internal class ImeTypingPanel(
         post { if (studioOwner === owner) { pageSymbols = values; paintPageSymbols() } }
     }
     private fun paintPageSymbols(){
-        if(!symbolsVisible){symbolQuickRow.visibility=GONE;return}
+        if(!symbolsVisible){symbolQuickRow.visibility=GONE;compactHeader?.setTopLeftHidden(false);return}
         if(grid.pointerIsActive()||symbolHeld)return
         symbolQuickRow.removeAllViews();symbolQuickRow.visibility=if(hasSubPanel() || compactHeader?.equationVisible == true || mathRows())GONE else VISIBLE
         val values = if (studioOwner == null) listOf("?", "'", "×", ":", ".", "-", "/") else pageSymbols
@@ -1051,6 +1066,7 @@ internal class ImeTypingPanel(
             setTextColor(palette.secondaryText)
             setOnClickListener { if(!listening&&!processing) onAction(ImeKeyAction.ToggleNumbers) }
         }, LayoutParams(dp(38),LayoutParams.MATCH_PARENT))
+        compactHeader?.setTopLeftHidden(symbolQuickRow.visibility == VISIBLE)
     }
     private val t9Panel = LinearLayout(context).apply { orientation=VERTICAL; visibility=GONE; setBackgroundColor(palette.surface) }
     fun setExperimentalT9(enabled:Boolean, syllables:List<Candidate>) {
@@ -1336,7 +1352,10 @@ internal class ImeTypingPanel(
         if(key=="keyboard_side_inset_dp") applyKeyInset()
         if(key=="ime_toolbar_order" || key=="ime_toolbar_hidden") compactHeader?.refreshToolbar()
         if(key=="ime_keyboard_form")setKeyboardForm(ImeKeyboardForm.entries.firstOrNull { it.name==uxPrefs.getString(key,"Normal") } ?: ImeKeyboardForm.Normal)
-        if(key=="ime_letter_gesture_mode"||key=="ime_actor_glide") { grid.cancelTouch();inkPointer=false;letterInk.reset();studioCanvas?.reset();studioInkFrame.visibility=GONE }
+        if(key=="ime_letter_gesture_mode"||key=="ime_actor_glide") {
+            grid.cancelTouch();inkPointer=false;letterInk.reset();studioCanvas?.reset();studioInkFrame.visibility=GONE
+            if(ImeLetterGestureMode.read(uxPrefs)==ImeLetterGestureMode.OverlayHandwriting) studioOwner?.allowHandwriting()
+        }
         if(key in setOf("ime_letter_cursor", "ime_swipe_symbols", "ime_long_press_symbols", "ime_dynamic_hit_mode")) grid.cancelTouch()
     }
     override fun onAttachedToWindow(){super.onAttachedToWindow();uxPrefs.registerOnSharedPreferenceChangeListener(modeListener);compactHeader?.refreshToolbar()}
@@ -1439,7 +1458,7 @@ internal class ImeTypingPanel(
         // never independently claim a split copy of the same pointer lifecycle.
         isMotionEventSplittingEnabled = false
         body.isMotionEventSplittingEnabled = false
-        background = keyboardBackground()
+        background = keyboardBackgroundCached()
         clipChildren = false
         clipToPadding = false
 
@@ -1866,6 +1885,8 @@ internal class ImeTypingPanel(
         val strip = if (quickChipVisible) compactHeader == null else candidates.isNotEmpty() || !candidatePreedit.isNullOrEmpty()
         val showMath = math && !hasSubPanel() && currentLayer != ImeKeyboardLayer.LETTERS
         symbolQuickRow.visibility = if (symbolsVisible && !hasSubPanel() && compactHeader?.equationVisible != true && !math) VISIBLE else GONE
+        // The symbol page hides the shared top-left chevron; a nested panel restores it.
+        compactHeader?.setTopLeftHidden(symbolQuickRow.visibility == VISIBLE)
         liveSuggestionStrip.visibility = if (liveSuggestionStrip.childCount > 0 && !quickChipVisible && !math) VISIBLE else GONE
         candidateStrip.visibility = if ((!coversCandidates() || showMath) && strip) VISIBLE else GONE
         compactHeader?.setCandidatesActive(candidateStrip.visibility == VISIBLE)
@@ -1948,7 +1969,7 @@ internal class ImeTypingPanel(
         compactHeader?.setPanelExpanded(nested || currentLayer != ImeKeyboardLayer.LETTERS, allowChip = !nested)
         updatePreeditVisibility()
         compactHeader?.visibility = if (preeditExpanded && preeditBar.visibility == VISIBLE) INVISIBLE else VISIBLE
-        if (!isFloatingForm) background = keyboardBackground()
+        if (!isFloatingForm) { val bg = keyboardBackgroundCached(); if (background !== bg) background = bg }
         syncCandidateVisibility()
         val coversKeys = toolsPanel.visibility==VISIBLE || (localPanel!=null && localPanel !is ImeDockedPositionEditor) || body.findViewWithTag<View>("ime-kaomoji-panel")!=null || studioInkFrame.visibility==VISIBLE || experimentHistory.visibility==VISIBLE
         // Never leave key pixels behind a scrollable replacement page. INVISIBLE
@@ -3032,6 +3053,9 @@ internal class ImeTypingPanel(
 
         private val inkGate = ImeOverlayInkGate(touchSlop)
         private var inkDown: MotionEvent? = null
+        // Ink must clearly leave the key (not a tiny hold jitter), so a stationary
+        // long press keeps ownership and opens its long-press choices.
+        private fun inkActivation(letter: Boolean) = maxOf(touchSlop, dpf(if (letter) 24f else 18f))
 
         private fun overlayInkEnabled(mode: ImeLetterGestureMode): Boolean =
             mode == ImeLetterGestureMode.OverlayHandwriting &&
@@ -3051,7 +3075,7 @@ internal class ImeTypingPanel(
                     // that drag is its secondary character, never a stroke.
                     val upSwipe = letter && spec?.secondary != null &&
                         uxPrefs.getBoolean("ime_swipe_symbols", true)
-                    inkGate.begin(event.getPointerId(0), event.x, event.y, letter, upSwipe)
+                    inkGate.begin(event.getPointerId(0), event.x, event.y, letter, upSwipe, inkActivation(letter))
                     if (letter) inkDown = MotionEvent.obtain(event)
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -3059,12 +3083,22 @@ internal class ImeTypingPanel(
                     if (!inkGate.armed) return false
                     val id = inkGate.pointer
                     val index = event.findPointerIndex(id)
+                    if (index < 0) { inkGate.abandon(); recycleInkDown(); return false }
                     val state = arbiter.session(id)?.state
                     // A held key owns its own popup: never convert it to ink afterwards.
-                    if (index < 0 || (state != null && state != ImeTouchArbiter.State.PRESSED)) {
+                    if (state != null && state != ImeTouchArbiter.State.PRESSED) {
                         inkGate.abandon(); recycleInkDown(); return false
                     }
-                    if (!inkGate.claim(event.getX(index), event.getY(index), true)) return false
+                    // A decisive drag is handwriting; only a still-jittering pointer
+                    // below the ink threshold advances the ordinary hold timer.
+                    if (!inkGate.claim(event.getX(index), event.getY(index), true)) {
+                        if (arbiter.active) arbiter.tick(event.eventTime - timerOffset)
+                        val next = arbiter.session(id)?.state
+                        if (next != null && next != ImeTouchArbiter.State.PRESSED) {
+                            inkGate.abandon(); recycleInkDown()
+                        }
+                        return false
+                    }
                     beginInk(id)
                     inkDown?.let { letterInk.feed(it) }
                     recycleInkDown()
@@ -3177,7 +3211,8 @@ internal class ImeTypingPanel(
             val swipeDp = uxPrefs.getInt("ime_swipe_distance", if (letter) 31 else 26).coerceIn(if (letter) 26 else 16, 64)
             val swipeDistance = if (languagePopup) maxOf(touchSlop.toFloat(), dpf(10f))
                 else maxOf(dpf(swipeDp.toFloat()),touchSlop*1.8f)
-            val policy = ImeTouchArbiter.Policy(touchSlop,swipeDistance,
+            val holdSlop = if (inkEnabled && letter) inkActivation(true) else touchSlop
+            val policy = ImeTouchArbiter.Policy(holdSlop,swipeDistance,
                 maxOf(touchSlop*1.4f,dpf(if (letter) 23f else 18f)),dpf(20f),dpf(48f),if (kind == ImeTouchArbiter.Kind.DELETE) dpf(20f) else dpf(14f),
                 if (kind == ImeTouchArbiter.Kind.SPACE) spaceVoiceHoldMs(uxPrefs) else holdDelay(),
                 this@ImeTypingPanel.policy.repeatIntervalMs,
@@ -3244,7 +3279,14 @@ internal class ImeTypingPanel(
             candidateStrip.composing = true
             paintDraft()
             updatePreeditVisibility()
-            preeditScroll.post { preeditScroll.fullScroll(android.view.View.FOCUS_RIGHT) }
+            scrollPreeditToEnd()
+        }
+
+        private var preeditScrollPending = false
+        private fun scrollPreeditToEnd() {
+            if (preeditScrollPending) return
+            preeditScrollPending = true
+            preeditScroll.post { preeditScrollPending = false; preeditScroll.fullScroll(android.view.View.FOCUS_RIGHT) }
         }
 
         private fun showChoicesBubble() {
