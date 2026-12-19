@@ -45,9 +45,10 @@ pub fn plugin_diagnostics() -> serde_json::Value {
             let addon = connection.with_proxy(owner, OBJECT_PATH, Duration::from_millis(750));
             let xml: Result<(String,), _> = addon.method_call("org.freedesktop.DBus.Introspectable", "Introspect", ());
             if let Ok((xml,)) = xml {
-                result["loaded"] = xml.contains(INTERFACE).into();
-                result["insertionReady"] = (xml.contains("CaptureFocusedDictationTarget") && xml.contains("CommitDictationTarget")).into();
-                result["hotkeysReady"] = (xml.contains("SetHotkeyRaw") && xml.contains("SetSkipAutoStyleHotkeyRaw") && xml.contains("HotkeyEvent")).into();
+                let loaded = xml.contains(INTERFACE);
+                result["loaded"] = loaded.into();
+                result["insertionReady"] = (loaded && xml.contains("CaptureFocusedDictationTarget") && xml.contains("CommitDictationTarget")).into();
+                result["hotkeysReady"] = (loaded && xml.contains("SetHotkeyRaw") && xml.contains("SetSkipAutoStyleHotkeyRaw") && xml.contains("DictationKeyEvent")).into();
                 result["metadataReady"] = xml.contains("DictationTargetProgram").into();
             }
         }
@@ -483,7 +484,20 @@ impl crate::host_context::SurroundingReader for FcitxTargetLease {
         #[cfg(target_os = "linux")]
         {
             let raw = send_string_message("DictationTargetSurrounding", |message| message.append1(self.ticket.clone()))?;
-            Ok(parse_surrounding_text(&raw))
+            if let Some(text) = parse_surrounding_text(&raw) {
+                return Ok(Some(text));
+            }
+            // GTK3/Wayland and similar apps report valid=0 for the fcitx5
+            // surrounding-text round-trip; fall back to the AT-SPI `Text`
+            // interface on the runtime-registered shared target.
+            let Some(access) = crate::text_access::shared() else {
+                return Ok(None);
+            };
+            let text = crate::text_access::surrounding_text_atspi(&access)?;
+            if text.as_ref().is_some_and(|t| crate::host_context::is_sensitive_program(&t.program)) {
+                return Ok(None);
+            }
+            Ok(text)
         }
         #[cfg(not(target_os = "linux"))]
         Ok(None)
@@ -560,7 +574,6 @@ impl TextInserter for Fcitx5TextInserter {
                 clipboard_fallback,
                 ticket,
                 target,
-                references_enabled: context.dictation_references_enabled,
                 restore_clipboard: context.insertion.restore_clipboard_after_paste,
                 closed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 delivery: Default::default(),
@@ -574,7 +587,6 @@ struct Fcitx5InsertionSession {
     clipboard_fallback: bool,
     ticket: String,
     target: std::sync::Arc<FcitxTargetLease>,
-    references_enabled: bool,
     restore_clipboard: bool,
     closed: std::sync::Arc<std::sync::atomic::AtomicBool>,
     delivery: std::sync::Arc<tokio::sync::Mutex<Option<BackendError>>>,
@@ -636,6 +648,11 @@ impl Fcitx5InsertionSession {
                 let material_delivery = plan.is_some();
                 let result = tokio::task::spawn_blocking(move || {
                     if let Some(parts) = plan { return deliver_materials(&ticket, &parts, restore); }
+                    // Before dispatch a missing service is a definite non-write.
+                    // Once dispatched, a lost reply must remain OutcomeUnknown.
+                    if owner().is_none() {
+                        return Err(BackendError::new(BackendErrorCode::Unsupported, "Fcitx disconnected before commit"));
+                    }
                     commit_dictation_target(&ticket, &insertion_text)
                         .map(|()| InsertOutcome::Inserted)
                 })
@@ -679,7 +696,13 @@ impl Fcitx5InsertionSession {
 }
 
 impl TextInsertionSession for Fcitx5InsertionSession {
-    fn supports_streaming(&self) -> bool { !self.references_enabled && self.target.captured.load(std::sync::atomic::Ordering::Acquire) && !self.target.released.load(std::sync::atomic::Ordering::Acquire) }
+    fn supports_streaming(&self) -> bool {
+        // The pipeline withholds polish deltas for actual reference materials.
+        // Merely enabling clipboard collection must not disable every stream.
+        self.target.captured.load(std::sync::atomic::Ordering::Acquire)
+            && !self.target.released.load(std::sync::atomic::Ordering::Acquire)
+            && crate::dictation_references::references(self.target.id).is_empty()
+    }
     fn write(&self, text: String) -> BoxFuture<'static, Result<InsertWriteResult, BackendError>> {
         let session = self.clone();
         Box::pin(async move { session.write_chunk(text).await })
@@ -1229,6 +1252,22 @@ pub fn available() -> bool {
     plugin_diagnostics()["loaded"].as_bool().unwrap_or(false)
 }
 
+/// Streaming raw preview into the focused field: the committed-target
+/// session (`write` per ASR partial) exists on Linux when the fcitx5 addon
+/// is loaded and a dictation target was captured — its
+/// `supports_streaming()` then streams raw partials into the field while
+/// recording. Declared here (instead of a static `true`) so the capability
+/// matrix only claims it when the route can actually be bound.
+#[cfg(target_os = "linux")]
+pub fn streaming_preview_available() -> bool {
+    available()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn streaming_preview_available() -> bool {
+    false
+}
+
 #[cfg(any(target_os = "linux", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReloadWait {
@@ -1572,9 +1611,10 @@ mod tests {
             let target = Arc::new(FcitxTargetLease::new(openless_core::SessionId::new()));
             target.captured.store(true, Ordering::Release);
             let session = Fcitx5InsertionSession {
-                clipboard_fallback: true, ticket: target.ticket.clone(), target, references_enabled: false,
+                clipboard_fallback: true, ticket: target.ticket.clone(), target,
                 restore_clipboard: false, closed: Arc::default(), delivery: Default::default(),
             };
+            assert!(session.supports_streaming());
             let before = commits.load(Ordering::SeqCst);
             if streaming {
                 assert_eq!(session.write("first chunk".into()).await.unwrap_err().code, BackendErrorCode::OutcomeUnknown);
@@ -1742,20 +1782,14 @@ mod tests {
     #[test]
     fn the_package_plugin_wins_over_a_per_user_copy() {
         let system = Path::new("/usr/lib/x86_64-linux-gnu/fcitx5/libopenless.so");
-        let user = Path::new("/home/u/.local/lib/fcitx5/libopenless.so");
+        let home = tempfile::tempdir().unwrap();
+        let user = home.path().join("libopenless.so");
+        assert_eq!(resolve_plugin_source(None, &user), PluginSource::None);
+        std::fs::write(&user, b"plugin").unwrap();
+        assert_eq!(resolve_plugin_source(None, &user), PluginSource::User);
         assert_eq!(
-            resolve_plugin_source(Some(system), user),
+            resolve_plugin_source(Some(system), &user),
             PluginSource::System
-        );
-        let missing = Path::new("/definitely/not/here/libopenless.so");
-        assert_eq!(
-            resolve_plugin_source(None, &PathBuf::from("/tmp/x")),
-            PluginSource::None
-        );
-        assert!(!missing.is_file());
-        assert_eq!(
-            resolve_plugin_source(None, Path::new("/definitely/not/here")),
-            PluginSource::None
         );
     }
 

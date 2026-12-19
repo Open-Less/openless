@@ -1,7 +1,116 @@
 use crate::{capsule::Preview, shell::Workspace, widgets::*};
 use gpui::{prelude::*, *};
 use openless_core::shared_types::{HotkeyMode, PasteShortcut, WindowsInsertionMode};
+use openless_core::{
+    normalize_linux_active_app_backend_priority, normalize_linux_insertion_backend_priority,
+    normalize_linux_overlay_backend_priority, normalize_linux_selection_backend_priority,
+};
 use serde_json::json;
+
+/// The four Linux-only backend priority groups. Each group is a collapsible
+/// section (collapsed by default); expanding shows drag-reorderable rows with
+/// horizontal insertion strips, and the order persists to the corresponding
+/// `linux*BackendPriority` preference key.
+#[derive(Clone, Copy)]
+enum BackendGroup {
+    Insertion,
+    Overlay,
+    ActiveApp,
+    Selection,
+}
+impl BackendGroup {
+    const ALL: [Self; 4] = [
+        Self::Insertion,
+        Self::Overlay,
+        Self::ActiveApp,
+        Self::Selection,
+    ];
+    fn index(self) -> usize {
+        match self {
+            Self::Insertion => 0,
+            Self::Overlay => 1,
+            Self::ActiveApp => 2,
+            Self::Selection => 3,
+        }
+    }
+    fn edit_path(self) -> &'static str {
+        match self {
+            Self::Insertion => "/linuxInsertionBackendPriority",
+            Self::Overlay => "/linuxOverlayBackendPriority",
+            Self::ActiveApp => "/linuxActiveAppBackendPriority",
+            Self::Selection => "/linuxSelectionBackendPriority",
+        }
+    }
+    fn title_key(self) -> &'static str {
+        match self {
+            Self::Insertion => "desktop.linuxBackendPriority",
+            Self::Overlay => "desktop.linuxOverlayBackendPriority",
+            Self::ActiveApp => "desktop.linuxActiveAppBackendPriority",
+            Self::Selection => "desktop.linuxSelectionBackendPriority",
+        }
+    }
+    fn desc_key(self) -> &'static str {
+        match self {
+            Self::Insertion => "desktop.linuxBackendPriorityDesc",
+            Self::Overlay => "desktop.linuxOverlayBackendPriorityDesc",
+            Self::ActiveApp => "desktop.linuxActiveAppBackendPriorityDesc",
+            Self::Selection => "desktop.linuxSelectionBackendPriorityDesc",
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct General {
+    insertion_open: bool,
+    overlay_open: bool,
+    active_app_open: bool,
+    selection_open: bool,
+}
+impl General {
+    fn is_open(&self, group: BackendGroup) -> bool {
+        match group {
+            BackendGroup::Insertion => self.insertion_open,
+            BackendGroup::Overlay => self.overlay_open,
+            BackendGroup::ActiveApp => self.active_app_open,
+            BackendGroup::Selection => self.selection_open,
+        }
+    }
+    fn toggle(&mut self, group: BackendGroup) {
+        let slot = match group {
+            BackendGroup::Insertion => &mut self.insertion_open,
+            BackendGroup::Overlay => &mut self.overlay_open,
+            BackendGroup::ActiveApp => &mut self.active_app_open,
+            BackendGroup::Selection => &mut self.selection_open,
+        };
+        *slot = !*slot;
+    }
+}
+
+/// Drag payload for the Linux backend priority rows (right-handle drag, same
+/// pattern as DSP processing order). Dropping on a gap strip inserts the
+/// dragged backend at that gap; the strip highlights as a horizontal
+/// insertion line while dragging over it. `group` keeps drops isolated to the
+/// owning collapsible section.
+#[derive(Clone)]
+struct BackendDrag {
+    group: usize,
+    index: usize,
+    name: SharedString,
+    p: Palette,
+}
+impl Render for BackendDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        row()
+            .rounded(dp(14.))
+            .shadow_lg()
+            .bg(self.p.bg)
+            .px(dp(19.))
+            .py(dp(12.))
+            .gap(dp(9.))
+            .child(icon("chevLR", 15., self.p.muted))
+            .child(label(self.name.clone(), 14., self.p.ink))
+    }
+}
 
 impl Workspace {
     pub(super) fn general_settings(
@@ -239,18 +348,15 @@ impl Workspace {
                     cx,
                 ))
             })
-            .when(cfg!(target_os = "linux"), |d| {
-                d.child(self.setting(
-                    "settings.recording.voiceActivationLabel",
-                    "settings.recording.voiceActivationDesc",
-                    p.badge(self.t("common.comingSoon")),
-                ))
-            })
-            .when(cfg!(windows), |d| {
+            .when(cfg!(any(windows, target_os = "linux")), |d| {
                 d.child(self.switch_row(
                     "/voiceActivationEnabled",
                     "settings.recording.voiceActivationLabel",
-                    "settings.recording.voiceActivationDesc",
+                    if cfg!(target_os = "linux") {
+                        "settings.recording.voiceActivationLinuxDesc"
+                    } else {
+                        "settings.recording.voiceActivationDesc"
+                    },
                     v.voice_activation_enabled,
                     cx,
                 ))
@@ -361,6 +467,190 @@ impl Workspace {
             })
     }
 
+    fn linux_priority_ids(&self, group: BackendGroup) -> Vec<String> {
+        match group {
+            BackendGroup::Insertion => {
+                normalize_linux_insertion_backend_priority(
+                    &self.prefs.linux_insertion_backend_priority,
+                )
+                .into_iter()
+                .map(|backend| backend.id().to_owned())
+                .collect()
+            }
+            BackendGroup::Overlay => {
+                normalize_linux_overlay_backend_priority(
+                    &self.prefs.linux_overlay_backend_priority,
+                )
+                .into_iter()
+                .map(|backend| backend.id().to_owned())
+                .collect()
+            }
+            BackendGroup::ActiveApp => {
+                normalize_linux_active_app_backend_priority(
+                    &self.prefs.linux_active_app_backend_priority,
+                )
+                .into_iter()
+                .map(|backend| backend.id().to_owned())
+                .collect()
+            }
+            BackendGroup::Selection => {
+                normalize_linux_selection_backend_priority(
+                    &self.prefs.linux_selection_backend_priority,
+                )
+                .into_iter()
+                .map(|backend| backend.id().to_owned())
+                .collect()
+            }
+        }
+    }
+    fn linux_backend_label(&self, id: &str) -> SharedString {
+        let key = match id {
+            "fcitx5" => "desktop.linuxBackendFcitx5",
+            "remoteDesktop" => "desktop.linuxBackendRemoteDesktop",
+            "atSpi" | "atSpi2" => "desktop.linuxBackendAtSpi",
+            "ibus" => "desktop.linuxBackendIbus",
+            "syntheticCtrlV" => "desktop.linuxBackendSyntheticCtrlV",
+            "waylandLayerShell" => "desktop.linuxBackendWaylandLayerShell",
+            "waylandXdgToplevel" => "desktop.linuxBackendWaylandXdgToplevel",
+            "x11Popup" => "desktop.linuxBackendX11Popup",
+            "foreignToplevel" => "desktop.linuxBackendForeignToplevel",
+            "compositor" => "desktop.linuxBackendCompositor",
+            "primary" => "desktop.linuxBackendPrimary",
+            other => return SharedString::from(other.to_owned()),
+        };
+        self.t(key)
+    }
+    /// One collapsible Linux backend priority group (collapsed by default).
+    /// Expanding shows drag-reorderable rows via the right-hand grip handle;
+    /// gap strips between rows act as horizontal insertion lines. Dropping
+    /// persists the new order to the group's `linux*BackendPriority` key.
+    fn linux_backend_priority_group(&self, group: BackendGroup, cx: &Context<Self>) -> Div {
+        let p = self.p;
+        let group_id = group.index();
+        let open = self.settings.general.is_open(group);
+        let title = self.t(group.title_key());
+        let header = p
+            .control(("linux-priority-toggle", group_id))
+            .disclosure(title.clone(), open)
+            .justify_start()
+            .h(dp(34.))
+            .px(dp(6.))
+            .gap(dp(6.))
+            .child(crate::motion::chevron(
+                ("linux-priority-chev", group_id),
+                "chevRight",
+                13.,
+                p.muted,
+                open,
+                0.25,
+            ))
+            .child(label(title, 14., p.text))
+            .on_press(self.click(cx, move |s, _, cx| {
+                s.settings.general.toggle(group);
+                cx.notify()
+            }));
+        let body = open.then(|| {
+            let ids = self.linux_priority_ids(group);
+            let labels: Vec<_> = ids
+                .iter()
+                .map(|id| self.linux_backend_label(id))
+                .collect();
+            let mut body = col()
+                .gap(dp(2.))
+                .child(paragraph(self.t(group.desc_key()), 12., p.muted));
+            for gap in 0..=ids.len() {
+                let gap_p = p;
+                body = body.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "linux-priority-gap-{group_id}-{gap}"
+                        )))
+                        .relative()
+                        .h(px(10.))
+                        .w_full()
+                        .flex_shrink_0()
+                        .drag_over::<BackendDrag>(move |style, drag, _, _| {
+                            if drag.group == group_id {
+                                style.border_t(px(3.)).border_color(gap_p.blue)
+                            } else {
+                                style
+                            }
+                        })
+                        .on_drop(cx.listener(move |s, drag: &BackendDrag, _, cx| {
+                            if drag.group != group_id
+                                || drag.index == gap
+                                || drag.index + 1 == gap
+                            {
+                                return;
+                            }
+                            let mut next = s.linux_priority_ids(group);
+                            if drag.index >= next.len() {
+                                return;
+                            }
+                            let item = next.remove(drag.index);
+                            let target = if drag.index < gap { gap - 1 } else { gap };
+                            next.insert(target.min(next.len()), item);
+                            s.edit(group.edit_path(), json!(next), cx);
+                        })),
+                );
+                if gap == ids.len() {
+                    break;
+                }
+                let i = gap;
+                let name = labels[i].clone();
+                let drag = BackendDrag {
+                    group: group_id,
+                    index: i,
+                    name: name.clone(),
+                    p,
+                };
+                let handle = row()
+                    .id(SharedString::from(format!(
+                        "linux-priority-handle-{group_id}-{i}"
+                    )))
+                    .size(dp(27.))
+                    .justify_center()
+                    .cursor_grab()
+                    .hover_label(self.t("desktop.linuxBackendReorderHint"))
+                    .child(icon("grip", 15., p.muted))
+                    .on_drag(drag, |item, _, _, cx| cx.new(|_| item.clone()));
+                body = body.child(
+                    row()
+                        .id(SharedString::from(format!(
+                            "linux-priority-row-{group_id}-{i}"
+                        )))
+                        .h(dp(40.))
+                        .gap(dp(9.))
+                        .rounded(dp(10.))
+                        .px(dp(6.))
+                        .items_center()
+                        .child(p.badge((i + 1).to_string()))
+                        .child(label(name, 14., p.text).flex_1())
+                        .child(handle),
+                );
+            }
+            body
+        });
+        col()
+            .gap(dp(2.))
+            .child(header)
+            .child(crate::motion::Disclosure {
+                id: ("linux-priority-body", group_id).into(),
+                body,
+            })
+    }
+    /// Linux-only four collapsible backend priority groups (all collapsed by
+    /// default): text insertion, floating overlay, active-app reads, and
+    /// selection reads. Each list persists independently and is consumed live
+    /// by the Linux host/runtime on the next operation.
+    fn linux_backend_priority_settings(&self, cx: &Context<Self>) -> Div {
+        col().gap(dp(2.)).children(
+            BackendGroup::ALL
+                .into_iter()
+                .map(|group| self.linux_backend_priority_group(group, cx)),
+        )
+    }
+
     fn text_settings(&self, cx: &Context<Self>) -> Div {
         let v = &self.prefs;
         let p = self.p;
@@ -374,14 +664,16 @@ impl Workspace {
                 v.insert_at_current_cursor,
                 cx,
             ))
-            .child(self.switch_row(
-                "/restoreClipboardAfterPaste",
-                "settings.recording.restoreClipboardLabel",
-                "settings.recording.restoreClipboardDesc",
-                v.restore_clipboard_after_paste,
-                cx,
-            ))
-            .when(!cfg!(target_os = "macos"), |d| {
+            .when(!cfg!(target_os = "linux"), |d| {
+                d.child(self.switch_row(
+                    "/restoreClipboardAfterPaste",
+                    "settings.recording.restoreClipboardLabel",
+                    "settings.recording.restoreClipboardDesc",
+                    v.restore_clipboard_after_paste,
+                    cx,
+                ))
+            })
+            .when(cfg!(windows), |d| {
                 d.child(if plain {
                     self.setting(
                         "settings.recording.pasteShortcutLabel",
@@ -507,7 +799,11 @@ impl Workspace {
             .child(self.switch_row(
                 "/streamingInsert",
                 "settings.advanced.streamingInsertLabel",
-                "",
+                if cfg!(target_os = "linux") {
+                    "desktop.linuxStreamingHint"
+                } else {
+                    ""
+                },
                 v.streaming_insert,
                 cx,
             ))
@@ -517,7 +813,10 @@ impl Workspace {
                 "",
                 v.streaming_insert_save_clipboard,
                 cx,
-            ));
+            ))
+            .when(cfg!(target_os = "linux"), |d| {
+                d.child(self.linux_backend_priority_settings(cx))
+            });
         let startup = self
             .group_card("settings.recording.startupGroupTitle")
             .child(self.switch_row(

@@ -1308,7 +1308,7 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
         }
         "debug_read_cursor_context" => {
             let started = std::time::Instant::now();
-            match openless_linux_host::fcitx5_surrounding_text() {
+            match openless_linux_host::cursor_context_surrounding_text() {
                 Ok(Some(surrounding)) => Ok(json!({
                     "status": "ok",
                     "reason": null,
@@ -1322,7 +1322,7 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
                 })),
                 Ok(None) => Ok(json!({
                     "status": "unsupported",
-                    "reason": "应用没有提供光标上下文（fcitx5 surrounding text 不可用）",
+                    "reason": "应用没有提供光标上下文（fcitx5 与 AT-SPI surrounding text 均不可用）",
                     "window": null,
                     "appName": null,
                     "bundleId": null,
@@ -1817,18 +1817,14 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
                 .ok_or_else(|| "运行时未就绪".to_string())?;
             let platform = &backend.services().platform;
             if command == "request_microphone_permission" {
-                let _ = runtime.block_on(platform.request_microphone_permission());
+                runtime
+                    .block_on(platform.request_microphone_permission())
+                    .map_err(|error| error.to_string())?;
             }
-            match runtime.block_on(platform.microphone_devices()) {
-                Ok(devices) if devices.is_empty() => Ok(json!("noDevice")),
-                Ok(_) => Ok(json!("granted")),
-                Err(_) => Ok(json!(permission_status(
-                    runtime
-                        .block_on(platform.microphone_permission())
-                        .map_err(|error| error.to_string())?
-                        .microphone
-                ))),
-            }
+            let snapshot = runtime
+                .block_on(platform.microphone_permission())
+                .map_err(|error| error.to_string())?;
+            Ok(json!(permission_status(snapshot.microphone)))
         }
         "get_remote_input_status" => {
             let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;

@@ -490,7 +490,11 @@ impl Workspace {
                 .is_some_and(|v| v.auth_requirement == AuthRequirement::None) =>
             {
                 body.child(paragraph(
-                    self.t("settings.providers.localEngineNoCredentials"),
+                    self.t(if cfg!(target_os = "linux") && id == "sherpa-onnx-local" {
+                        "desktop.linuxSherpaHint"
+                    } else {
+                        "settings.providers.localEngineNoCredentials"
+                    }),
                     13.,
                     p.muted,
                 ))
@@ -749,6 +753,17 @@ impl Workspace {
                 "",
                 cx,
             ))
+            .when(cfg!(target_os = "linux") && matches!(id, "ollama" | "lmstudio"), |d| {
+                d.child(paragraph(
+                    self.t(if id == "ollama" {
+                        "desktop.linuxOllamaHint"
+                    } else {
+                        "desktop.linuxLmStudioHint"
+                    }),
+                    12.,
+                    p.muted,
+                ))
+            })
             .when(
                 matches!(id, "custom" | "custom_responses" | "custom_messages"),
                 |d| {

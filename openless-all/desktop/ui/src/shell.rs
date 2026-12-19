@@ -581,16 +581,25 @@ impl Workspace {
             self.before_channel_change(crate::settings::ChannelDestination::List, cx);
             return false;
         }
+        // Linux GPUI keeps running with zero windows. Without a tray, use
+        // the normal guarded quit path and keep the window until saves finish.
+        if cfg!(target_os = "linux") && !self.tray_active {
+            self.request_quit(cx);
+            return false;
+        }
         self.leave_settings();
         self.stop_debug_tools();
         self.stop_preview();
         self.stop_guide_video();
         self.history.leave(&self.desktop.core);
-        if self.tray_active && !cfg!(target_os = "macos") {
+        if self.tray_active && !cfg!(target_os = "macos") && !cfg!(target_os = "linux") {
             self.hidden = true;
             crate::main_window::visible(w, false);
             cx.notify();
             return false;
+        }
+        if cfg!(target_os = "linux") {
+            self.hidden = true;
         }
         true
     }
@@ -1086,6 +1095,9 @@ impl Workspace {
                     .pb(dp(12.))
                     .gap(dp(8.))
                     .cursor_pointer()
+                    .when(cfg!(target_os = "linux"), |brand| {
+                        brand.child(img("app/logo.png").size(dp(20.)))
+                    })
                     .child(
                         label("OpenLess", 15., p.ink)
                             .line_height(dp(18.))

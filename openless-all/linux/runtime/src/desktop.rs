@@ -8,6 +8,7 @@ pub enum DesktopEvent {
     Action(openless_core::HostAction),
     Command(openless_core::CliIntent),
     UsageChanged,
+    TrayUnavailable,
     Refresh,
     VoiceEdit,
     SelectionPressed(std::time::Instant),
@@ -108,13 +109,10 @@ impl DesktopSession {
         self.host
             .global_shortcuts
             .check_preferences(&self.core.get_preferences());
-        Ok(serde_json::json!({
-            "global":self.host.global_shortcuts.status(),
-            "text":self.host.text_access.status(),
-            "fcitx":openless_linux_host::plugin_diagnostics(),
-            "portal":openless_linux_host::remote_desktop::status(),
-            "ibus":openless_linux_host::ibus::status(),
-        }))
+        Ok(openless_linux_host::input_status(
+            &self.host.text_access,
+            &self.host.global_shortcuts,
+        ))
     }
     pub fn monitor(
         &self,

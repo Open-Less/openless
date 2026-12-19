@@ -1,3 +1,4 @@
+mod collect;
 mod import;
 mod rules;
 use crate::{
@@ -7,7 +8,8 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use openless_core::{
-    CorrectionRule, DictionaryEntry, OpenLessBackend, VocabPreset, shared_types::LEARNED_VOCAB_NOTE,
+    CorrectionRule, DictionaryEntry, OpenLessBackend, VocabPreset, VocabPresetStore,
+    shared_types::LEARNED_VOCAB_NOTE,
 };
 use std::collections::HashSet;
 
@@ -35,6 +37,9 @@ struct Store {
     words: Vec<DictionaryEntry>,
     rules: Vec<CorrectionRule>,
     official: Vec<VocabPreset>,
+    /// Raw preset store (custom groups + builtin overrides/disabled) so the
+    /// 「输入法收集」 tab can import/remove whole libraries.
+    preset_store: VocabPresetStore,
 }
 impl Store {
     fn current(&self) -> Option<&VocabPreset> {
@@ -61,15 +66,17 @@ impl Store {
             core.list_vocabulary()?
         };
         let rules = core.list_correction_rules()?;
-        let mut store = core.list_vocabulary_presets()?;
-        store.custom.clear();
-        let official = openless_core::vocabulary::resolve_vocab_presets(&store);
+        let preset_store = core.list_vocabulary_presets()?;
+        let mut catalog = preset_store.clone();
+        catalog.custom.clear();
+        let official = openless_core::vocabulary::resolve_vocab_presets(&catalog);
         Ok(Self {
             active,
             groups,
             words,
             rules,
             official,
+            preset_store,
         })
     }
 }
@@ -85,6 +92,8 @@ pub struct Vocabulary {
     anchor: Option<String>,
     learned_only: bool,
     filter: usize,
+    /// Expanded cards on the 「输入法收集」 tab ("learned" / "lib:<id>").
+    collect_open: HashSet<String>,
     visible: Vec<usize>,
     previous: Option<(String, usize)>,
     columns: usize,
@@ -614,7 +623,10 @@ impl Workspace {
                 .enumerate()
                 .filter(|(_, r)| {
                     let learned = r.note.as_deref() == Some(LEARNED_VOCAB_NOTE);
-                    (v.filter == 0 || v.filter == 1 && learned || v.filter == 2 && !learned)
+                    (v.filter == 0
+                        || v.filter == 3
+                        || v.filter == 1 && learned
+                        || v.filter == 2 && !learned)
                         && (query.is_empty() || r.phrase.to_lowercase().contains(&query))
                 })
                 .map(|(i, _)| i)
@@ -695,32 +707,44 @@ impl Workspace {
                     .on_press(self.click(cx, |s, _, cx| s.choose_group(None, cx))),
             );
         let segments = p.segments();
-        let filters = segments.track().children(
-            [
-                "vocab.filter.all",
-                "vocab.filter.auto",
-                "vocab.filter.manual",
-            ]
-            .into_iter()
-            .enumerate()
-            .map(|(i, key)| {
-                let active = v.filter == i;
-                segments
-                    .option(key, self.t(key), active)
-                    .when(i != 0, |d| {
-                        d.child(icon(
-                            if i == 1 { "sparkle" } else { "feather" },
-                            13.,
-                            if active { p.text } else { p.muted },
-                        ))
-                    })
-                    .child(self.t(key))
-                    .on_press(self.click(cx, move |s, _, cx| {
-                        s.vocabulary.filter = i;
-                        cx.notify();
-                    }))
-            }),
-        );
+        let filters = segments.track().children((0..4).map(|i| {
+            let active = v.filter == i;
+            let label_key = match i {
+                0 => "vocab.filter.all",
+                1 => "vocab.filter.auto",
+                2 => "vocab.filter.manual",
+                _ => "",
+            };
+            let label = if i < 3 {
+                self.t(label_key)
+            } else {
+                collect::collect_label(self.lang, "tab")
+            };
+            let glyph = match i {
+                1 => Some("sparkle"),
+                2 => Some("feather"),
+                3 => Some("keyboard"),
+                _ => None,
+            };
+            segments
+                .option(("vocab-filter", i), label.clone(), active)
+                .when_some(glyph, |d, glyph| {
+                    d.child(icon(
+                        glyph,
+                        13.,
+                        if active { p.text } else { p.muted },
+                    ))
+                })
+                .child(label)
+                .on_press(self.click(cx, move |s, _, cx| {
+                    s.vocabulary.filter = i;
+                    if i == 3 {
+                        s.vocabulary.selecting = false;
+                        s.vocabulary.selected.clear();
+                    }
+                    cx.notify();
+                }))
+        }));
         let wrap_filters = self.prefs.stacked_row_layout || self.size.width < 940.;
         let filters = Some(filters);
         let (inline, below) = if wrap_filters {
@@ -728,7 +752,7 @@ impl Workspace {
         } else {
             (filters, None)
         };
-        let count_text = if query.is_empty() && v.filter == 0 {
+        let count_text = if query.is_empty() && (v.filter == 0 || v.filter == 3) {
             self.lang.number(v.data.words.len())
         } else {
             format!(
@@ -903,6 +927,9 @@ impl Workspace {
                         body: learned_bar,
                     }),
             );
+        if v.filter == 3 {
+            return page.child(self.collect_view(&query, cx));
+        }
         if v.visible.is_empty() {
             if v.loading && v.error.is_none() {
                 let skel_rows = crate::skeleton::fill_rows(

@@ -98,6 +98,11 @@ impl RemoteInputRuntimeAdapter for LinuxRemoteInputRuntime {
                 urls: access_urls(handle.bound_port),
                 urls_stale: false,
                 ca_fingerprint_sha256: Some(handle.ca_fingerprint_sha256.clone()),
+                mdns_service_type: Some(
+                    openless_core::REMOTE_INPUT_MDNS_SERVICE_TYPE.to_string(),
+                ),
+                mdns_advertised: handle.mdns_advertised,
+                local_ips: local_lan_ips(),
             };
             *server.lock().await = Some(handle);
             Ok(binding)
@@ -115,7 +120,7 @@ impl RemoteInputRuntimeAdapter for LinuxRemoteInputRuntime {
     }
 
     fn list_local_ips(&self) -> BoxFuture<'static, Result<Vec<String>, BackendError>> {
-        Box::pin(async { Ok(local_lan_ipv4s()) })
+        Box::pin(async { Ok(local_lan_ips()) })
     }
 
     fn start_audio_session(
@@ -188,7 +193,7 @@ use axum::{
 #[cfg(target_os = "linux")]
 use hyper_util::rt::{TokioExecutor, TokioIo};
 #[cfg(target_os = "linux")]
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 #[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 #[cfg(target_os = "linux")]
@@ -216,10 +221,40 @@ const AUDIO_IDLE_TIMEOUT_SECS: u64 = 15;
 #[cfg(target_os = "linux")]
 struct LinuxRemoteServerHandle {
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    mdns_shutdown: Option<MdnsShutdown>,
     connections_shutdown: tokio::sync::watch::Sender<bool>,
     join: tokio::task::JoinHandle<()>,
     bound_port: u16,
     ca_fingerprint_sha256: String,
+    mdns_advertised: bool,
+}
+
+/// How the `_openless-remote._tcp` service is being announced, and how to
+/// stop it: signal the UDP responder or Avahi D-Bus worker, or kill
+/// the `avahi-publish-service` child process.
+#[cfg(target_os = "linux")]
+enum MdnsShutdown {
+    Watch(tokio::sync::watch::Sender<bool>),
+    AvahiDbus(std::sync::mpsc::Sender<()>),
+    AvahiChild(tokio::process::Child),
+}
+
+#[cfg(target_os = "linux")]
+impl MdnsShutdown {
+    async fn shutdown(mut self) {
+        match &mut self {
+            MdnsShutdown::Watch(tx) => {
+                let _ = tx.send(true);
+            }
+            MdnsShutdown::AvahiDbus(tx) => {
+                let _ = tx.send(());
+            }
+            MdnsShutdown::AvahiChild(child) => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -227,6 +262,9 @@ impl LinuxRemoteServerHandle {
     async fn shutdown(mut self) {
         if let Some(shutdown) = self.shutdown.take() {
             let _ = shutdown.send(());
+        }
+        if let Some(mdns) = self.mdns_shutdown.take() {
+            mdns.shutdown().await;
         }
         let _ = self.connections_shutdown.send(true);
         let _ = self.join.await;
@@ -237,6 +275,7 @@ impl LinuxRemoteServerHandle {
 struct LinuxRemoteServerHandle {
     bound_port: u16,
     ca_fingerprint_sha256: String,
+    mdns_advertised: bool,
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -273,6 +312,262 @@ fn local_lan_ipv4s() -> Vec<String> {
 #[cfg(not(target_os = "linux"))]
 fn local_lan_ipv4s() -> Vec<String> {
     Vec::new()
+}
+
+#[cfg(target_os = "linux")]
+fn local_lan_ips() -> Vec<String> {
+    let mut v4: Vec<Ipv4Addr> = Vec::new();
+    let mut v6: Vec<Ipv6Addr> = Vec::new();
+    for (_, address) in local_ip_address::list_afinet_netifas().unwrap_or_default() {
+        match address {
+            IpAddr::V4(addr) if is_private_lan(addr) => v4.push(addr),
+            IpAddr::V6(addr) if !addr.is_loopback() && !addr.is_unspecified() => v6.push(addr),
+            _ => {}
+        }
+    }
+    v4.sort();
+    v4.dedup();
+    v6.sort();
+    v6.dedup();
+    v4.into_iter()
+        .map(|a| a.to_string())
+        .chain(v6.into_iter().map(|a| a.to_string()))
+        .collect()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn local_lan_ips() -> Vec<String> {
+    Vec::new()
+}
+
+/// Publish `_openless-remote._tcp` borrowing the system mDNS daemon when
+/// one is already running, where its API is reachable. The preferred path
+/// is the Avahi D-Bus EntryGroup API (needs no helper binary); the fallback
+/// is spawning `avahi-publish-service`. Returns the shutdown handle for the
+/// chosen mechanism, or `None` when neither is available — the caller then
+/// falls back to the self-hosted UDP responder, and if 5353 cannot be bound
+/// either, reports "not advertised" honestly (QR/IP pairing still works).
+#[cfg(target_os = "linux")]
+fn start_avahi_publisher(port: u16) -> Option<MdnsShutdown> {
+    if let Some(shutdown) = publish_via_avahi_dbus(port) {
+        return Some(shutdown);
+    }
+    let mut child = tokio::process::Command::new("avahi-publish-service")
+        .arg(format!("OpenLess-Remote@{port}"))
+        .arg(openless_core::REMOTE_INPUT_MDNS_SERVICE_TYPE.trim_end_matches('.'))
+        .arg(port.to_string())
+        .arg("openless=remote1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .ok()?;
+    match child.try_wait() {
+        Ok(None) => {
+            log::info!(
+                "[remote-input] mDNS: publishing _openless-remote._tcp via avahi-publish-service on {port}"
+            );
+            Some(MdnsShutdown::AvahiChild(child))
+        }
+        _ => None,
+    }
+}
+
+/// Register the service with a running avahi-daemon over the system D-Bus
+/// (`org.freedesktop.Avahi` EntryGroup). The EntryGroup object must stay
+/// alive for as long as the service is published, so a detached thread owns
+/// the connection, blocks waiting for shutdown, then frees the group — this
+/// also unregisters cleanly when avahi-daemon restarts.
+#[cfg(target_os = "linux")]
+fn publish_via_avahi_dbus(port: u16) -> Option<MdnsShutdown> {
+    use dbus::blocking::BlockingSender;
+    use std::time::Duration;
+
+    const AVAHI_DEST: &str = "org.freedesktop.Avahi";
+    const AVAHI_SERVER: &str = "/";
+    const AVAHI_IFACE: &str = "org.freedesktop.Avahi.Server";
+    const AVAHI_GROUP_IFACE: &str = "org.freedesktop.Avahi.EntryGroup";
+
+    let connection = dbus::blocking::Connection::new_system().ok()?;
+    let group_path: dbus::strings::Path = connection
+        .send_with_reply_and_block(
+            dbus::Message::new_method_call(AVAHI_DEST, AVAHI_SERVER, AVAHI_IFACE, "EntryGroupNew")
+                .expect("static Avahi method call"),
+            Duration::from_secs(5),
+        )
+        .ok()?
+        .read1()
+        .ok()?;
+    let service = openless_core::REMOTE_INPUT_MDNS_SERVICE_TYPE.trim_end_matches('.');
+    let txt: Vec<Vec<u8>> = vec![b"openless=remote1".to_vec()];
+    connection
+        .send_with_reply_and_block(
+            dbus::Message::new_method_call(
+                AVAHI_DEST,
+                &group_path,
+                AVAHI_GROUP_IFACE,
+                "AddService",
+            )
+            .expect("static Avahi method call")
+            // interface=-1 (all), protocol=-1 (unspecified), flags=0,
+            // name, type, domain="" (default .local), host="" (default),
+            // port, TXT records.
+            .append1((-1i32, -1i32, 0u32, format!("OpenLess-Remote@{port}")))
+            .append1((service.to_string(), String::new(), String::new()))
+            .append1((port, txt)),
+            Duration::from_secs(5),
+        )
+        .ok()?;
+    connection
+        .send_with_reply_and_block(
+            dbus::Message::new_method_call(AVAHI_DEST, &group_path, AVAHI_GROUP_IFACE, "Commit")
+                .expect("static Avahi method call"),
+            Duration::from_secs(5),
+        )
+        .ok()?;
+    log::info!(
+        "[remote-input] mDNS: publishing _openless-remote._tcp via Avahi D-Bus on {port}"
+    );
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // Keep the D-Bus registration alive until shutdown or sender drop.
+        let _ = rx.recv();
+        let free = dbus::Message::new_method_call(
+            AVAHI_DEST,
+            &group_path,
+            AVAHI_GROUP_IFACE,
+            "Free",
+        );
+        if let Ok(msg) = free {
+            let _ = connection.send_with_reply_and_block(msg, Duration::from_secs(2));
+        }
+    });
+    Some(MdnsShutdown::AvahiDbus(tx))
+}
+
+/// Enable reuse before binding so we can coexist with mDNS daemons
+/// that also allow sharing. An exclusive listener still blocks the port.
+/// Also joins 224.0.0.251 on every LAN IPv4 interface.
+#[cfg(target_os = "linux")]
+fn bind_mdns_udp(port: u16, ips: &[String]) -> std::io::Result<std::net::UdpSocket> {
+    let socket = socket2::Socket::new(
+        socket2::Domain::IPV4,
+        socket2::Type::DGRAM,
+        Some(socket2::Protocol::UDP),
+    )?;
+    socket.set_reuse_address(true)?;
+    socket.set_reuse_port(true)?;
+    socket.bind(&std::net::SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, port)).into())?;
+    let _ = socket.set_broadcast(true);
+    for raw in ips {
+        if let Ok(std::net::IpAddr::V4(v4)) = raw.parse() {
+            let _ = socket.join_multicast_v4(&std::net::Ipv4Addr::new(224, 0, 0, 251), &v4);
+        }
+    }
+    Ok(socket.into())
+}
+
+/// Best-effort `_openless-remote._tcp.local.` announcer.
+///
+/// Order: (1) borrow the system mDNS daemon (Avahi D-Bus, then
+/// `avahi-publish-service`); (2) self-hosted responder on a
+/// SO_REUSEADDR+SO_REUSEPORT 5353 socket coexisting with avahi/systemd-
+/// resolved. Returns the shutdown handle, or `None` when neither works.
+#[cfg(target_os = "linux")]
+fn start_mdns_responder(port: u16, ips: Vec<String>) -> Option<MdnsShutdown> {
+    if let Some(shutdown) = start_avahi_publisher(port) {
+        return Some(shutdown);
+    }
+    let socket = match bind_mdns_udp(5353, &ips) {
+        Ok(s) => s,
+        Err(error) => {
+            log::warn!("[remote-input] mDNS 5353 无法绑定（{error}），仅二维码/IP 配对可用");
+            return None;
+        }
+    };
+    let _ = socket.set_nonblocking(true);
+    let socket = tokio::net::UdpSocket::from_std(socket).ok()?;
+    let service = openless_core::REMOTE_INPUT_MDNS_SERVICE_TYPE;
+    // DNS label: '@' is legal in mDNS instance names, space is not.
+    let instance = format!("OpenLess-Remote@{port}.{service}");
+    let host = format!("openless-remote-{port}.local.");
+    let (tx, mut rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; 2048];
+        loop {
+            tokio::select! {
+                _ = rx.changed() => return,
+                received = socket.recv_from(&mut buf) => {
+                    let Ok((len, peer)) = received else { continue };
+                    if let Some(reply) = build_mdns_reply(&buf[..len], service, &instance, &host, port, &ips) {
+                        let _ = socket.send_to(&reply, peer).await;
+                    }
+                }
+            }
+        }
+    });
+    Some(MdnsShutdown::Watch(tx))
+}
+
+#[cfg(target_os = "linux")]
+fn mdns_encode_name(out: &mut Vec<u8>, name: &str) {
+    for label in name.trim_end_matches('.').split('.') {
+        if label.is_empty() || label.len() > 63 { continue; }
+        out.push(label.len() as u8);
+        out.extend_from_slice(label.as_bytes());
+    }
+    out.push(0);
+}
+
+#[cfg(target_os = "linux")]
+fn build_mdns_reply(query: &[u8], service: &str, instance: &str, host: &str, port: u16, ips: &[String]) -> Option<Vec<u8>> {
+    use std::net::IpAddr as StdIpAddr;
+    if query.len() < 12 { return None; }
+    let mut decoded = String::new();
+    for w in query.windows(2) {
+        if w[0] == 0 && w[1].is_ascii_graphic() { decoded.push('.'); }
+        if w[1].is_ascii_graphic() || w[1] == b'-' || w[1] == b'_' { decoded.push(w[1] as char); }
+    }
+    if !decoded.to_ascii_lowercase().contains(&service.trim_end_matches('.').to_ascii_lowercase()) {
+        return None;
+    }
+    let mut answers: Vec<Vec<u8>> = Vec::new();
+    let mut rr = |name: &str, rtype: u16, rdata: &[u8]| {
+        let mut rec = Vec::new();
+        mdns_encode_name(&mut rec, name);
+        rec.extend_from_slice(&rtype.to_be_bytes());
+        rec.extend_from_slice(&1u16.to_be_bytes());
+        rec.extend_from_slice(&120u32.to_be_bytes());
+        rec.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+        rec.extend_from_slice(rdata);
+        answers.push(rec);
+    };
+    let mut ptr = Vec::new();
+    mdns_encode_name(&mut ptr, instance);
+    rr(service, 12, &ptr);
+    let mut srv = Vec::new();
+    srv.extend_from_slice(&0u16.to_be_bytes());
+    srv.extend_from_slice(&0u16.to_be_bytes());
+    srv.extend_from_slice(&port.to_be_bytes());
+    mdns_encode_name(&mut srv, host);
+    rr(instance, 33, &srv);
+    for raw in ips {
+        match raw.parse::<StdIpAddr>() {
+            Ok(StdIpAddr::V4(v4)) => rr(host, 1, &v4.octets()),
+            Ok(StdIpAddr::V6(v6)) => rr(host, 28, &v6.octets()),
+            Err(_) => {}
+        }
+    }
+    let mut out = Vec::new();
+    out.extend_from_slice(&query[0..2]);
+    out.extend_from_slice(&0x8400u16.to_be_bytes());
+    out.extend_from_slice(&0u16.to_be_bytes());
+    out.extend_from_slice(&(answers.len() as u16).to_be_bytes());
+    out.extend_from_slice(&0u16.to_be_bytes());
+    out.extend_from_slice(&0u16.to_be_bytes());
+    for a in answers { out.extend_from_slice(&a); }
+    Some(out)
 }
 
 #[cfg(target_os = "linux")]
@@ -371,7 +666,7 @@ async fn index(State(state): State<Arc<WebState>>) -> Html<String> {
         .remote_input
         .status()
         .map(|status| status.locale)
-        .unwrap_or_else(|_| "zh-CN".to_string());
+        .unwrap_or_else(|_| remote_input_locale(crate::LocalePref::System.resolve().tag()).into());
     let default_mode = if state.backend.get_preferences().remote_input_default_mode == "hold" {
         "hold"
     } else {
@@ -421,13 +716,21 @@ async fn start_server(
     let ca_fingerprint_sha256 = identity.ca_fingerprint_sha256;
     let cert_der = identity.trust_cert;
     let acceptor = TlsAcceptor::from(identity.server_config);
-    let listener = TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port)))
-        .await
-        .map_err(|error| remote_platform_error(format!("remote input bind failed: {error}")))?;
+    let listener = match TcpListener::bind(SocketAddr::from(([0u8; 16], port))).await {
+        Ok(listener) => listener,
+        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+            return Err(remote_platform_error("port-in-use".to_string()));
+        }
+        Err(_) => TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port)))
+            .await
+            .map_err(|error| remote_platform_error(format!("remote input bind failed: {error}")))?,
+    };
     let bound_port = listener
         .local_addr()
         .map(|address| address.port())
         .unwrap_or(port);
+    let mdns_shutdown = start_mdns_responder(bound_port, local_lan_ips());
+    let mdns_advertised = mdns_shutdown.is_some();
     let (connections_shutdown, receiver) = tokio::sync::watch::channel(false);
     let state = Arc::new(WebState {
         backend,
@@ -466,10 +769,12 @@ async fn start_server(
     });
     Ok(LinuxRemoteServerHandle {
         shutdown: Some(shutdown),
+        mdns_shutdown,
         connections_shutdown,
         join,
         bound_port,
         ca_fingerprint_sha256,
+        mdns_advertised,
     })
 }
 
@@ -495,7 +800,12 @@ async fn websocket_session(mut socket: WebSocket, state: Arc<WebState>, peer: Ip
                 .backend
                 .services()
                 .remote_input
-                .authenticate(connection_id, peer.to_string(), hello_pin(&text))
+                .authenticate_named(
+                    connection_id,
+                    peer.to_string(),
+                    hello_pin(&text),
+                    hello_device_name(&text),
+                )
                 .await
         }
         _ => return,
@@ -505,6 +815,7 @@ async fn websocket_session(mut socket: WebSocket, state: Arc<WebState>, peer: Ip
         openless_core::RemoteAuthResult::Ok => (true, None),
         openless_core::RemoteAuthResult::BadPin => (false, Some("bad-pin")),
         openless_core::RemoteAuthResult::Locked => (false, Some("locked")),
+        openless_core::RemoteAuthResult::Revoked => (false, Some("revoked")),
     };
     let _ = socket
         .send(json_message(serde_json::json!({
@@ -565,7 +876,15 @@ async fn websocket_session(mut socket: WebSocket, state: Arc<WebState>, peer: Ip
                 }
             }
             event = events.recv() => {
-                let Ok(event) = event else { continue };
+                let event = match event {
+                    Ok(event) => event,
+                    Err(openless_core::EventRecvError::Closed) => { preserve_audio = false; break; }
+                    Err(_) => continue,
+                };
+                if !state.backend.services().remote_input.connection_active(connection_id) {
+                    preserve_audio = false;
+                    break;
+                }
                 if remote_session.is_none() || event.session_id != remote_session { continue; }
                 let terminal = matches!(&event.kind,
                     openless_core::BackendEventKind::DictationCompleted(_)
@@ -589,7 +908,8 @@ async fn websocket_session(mut socket: WebSocket, state: Arc<WebState>, peer: Ip
                 }
             }
             _ = keepalive.tick() => {
-                if last_received.elapsed() > Duration::from_secs(IDLE_TIMEOUT_SECS)
+                if !state.backend.services().remote_input.connection_active(connection_id)
+                    || last_received.elapsed() > Duration::from_secs(IDLE_TIMEOUT_SECS)
                     || socket.send(Message::Ping(Vec::new().into())).await.is_err()
                 {
                     break;
@@ -652,6 +972,20 @@ fn hello_pin(text: &str) -> SecretValue {
         })
         .unwrap_or_default();
     SecretValue::new(pin)
+}
+
+fn hello_device_name(text: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(text)
+        .ok()
+        .filter(|value| value.get("type").and_then(serde_json::Value::as_str) == Some("hello"))
+        .and_then(|value| {
+            value
+                .get("deviceName")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+        .map(|name| name.chars().take(64).collect())
+        .filter(|name: &String| !name.trim().is_empty())
 }
 
 #[cfg(target_os = "linux")]
@@ -1017,5 +1351,24 @@ mod tests {
             .await
             .unwrap();
         let _ = std::fs::remove_dir_all(data_dir);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod mdns_bind_tests {
+    #[test]
+    fn mdns_bind_coexists_with_a_reusable_listener() {
+        let holder = super::bind_mdns_udp(0, &[]).unwrap();
+        let port = holder.local_addr().unwrap().port();
+        let bound = super::bind_mdns_udp(port, &["127.0.0.1".into()]).unwrap();
+        assert_eq!(bound.local_addr().unwrap().port(), port);
+    }
+
+    #[test]
+    fn mdns_bind_reports_an_exclusive_listener() {
+        let holder = std::net::UdpSocket::bind(("0.0.0.0", 0)).unwrap();
+        let port = holder.local_addr().unwrap().port();
+        let error = super::bind_mdns_udp(port, &[]).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
     }
 }

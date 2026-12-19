@@ -52,8 +52,17 @@ impl Platform for Linux {
             .unwrap_or_default()
         })
     }
-    fn silent_start(&self, _: &openless_core::UserPreferences) -> bool {
-        std::env::args_os().any(|arg| arg == "--minimized")
+    fn silent_start(&self, prefs: &openless_core::UserPreferences) -> bool {
+        // Honor the persisted "start minimized" preference as well as the
+        // --minimized flag the autostart entry passes. The old code only
+        // checked argv, so enabling the switch without a fresh autostart
+        // entry (or a manual launch carrying the preference) still popped
+        // the main window. Require onboarding to be finished so a
+        // first-run user still sees the guide, mirroring macOS/Windows.
+        let requested = prefs.start_minimized
+            || std::env::args_os().any(|arg| arg == "--minimized");
+        requested
+            && openless_ui::onboarding_complete(self.0.core.data_dir())
     }
     fn preferences_changed(&self) {
         let minimized = self.0.core.get_preferences().start_minimized;
@@ -75,7 +84,7 @@ impl Platform for Linux {
         Box::pin(async move {
             tokio::task::spawn_blocking(|| {
                 let start = std::time::Instant::now();
-                let result = openless_linux_host::fcitx5_surrounding_text()?;
+                let result = openless_linux_host::cursor_context_surrounding_text()?;
                 let elapsed = start.elapsed().as_millis();
                 Ok(match result {
                     Some(value) => serde_json::json!({
@@ -133,6 +142,17 @@ fn render(
     session: DesktopSession,
     mut events: tokio::sync::mpsc::Receiver<DesktopEvent>,
 ) -> anyhow::Result<()> {
+    openless_linux_host::overlay_backend_priority()
+        .set(&session.core.get_preferences().linux_overlay_backend_priority);
+    // GPUI calls this only on a Wayland connection with layer-shell available.
+    let _ = gpui::WAYLAND_USE_LAYER_SHELL.set(|| {
+        use openless_core::LinuxOverlayBackend::*;
+        openless_linux_host::overlay_backend_priority()
+            .get()
+            .into_iter()
+            .find(|backend| *backend != X11Popup)
+            != Some(WaylandXdgToplevel)
+    });
     let (messages, inbox) = async_channel::bounded(256);
     if let Some(intent) = openless_core::parse_cli_intent(&std::env::args().collect::<Vec<_>>()) {
         messages
@@ -149,6 +169,7 @@ fn render(
                     DesktopEvent::Command(intent) => HostMessage::Command(intent),
                     DesktopEvent::Refresh => HostMessage::Refresh,
                     DesktopEvent::UsageChanged => HostMessage::UsageChanged,
+                    DesktopEvent::TrayUnavailable => HostMessage::TrayUnavailable,
                     DesktopEvent::SelectionPressed(at) => HostMessage::SelectionEdge(
                         openless_core::SelectionVoiceHotkeyEdge::Pressed { at },
                     ),

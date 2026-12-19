@@ -3,8 +3,8 @@ pub const INSTALL_DIRECTORY: &str = env!("OPENLESS_BUILD_DIRECTORY");
 pub use openless_core::{
     BackendError, BackendErrorCode, BackendEvent, BackendSnapshot, CliDispatchOutcome, CliIntent,
     DictationHotkeyEdge, DictationPhase, DictationStartOptions, EventRecvError, EventSubscription,
-    HostAction, OpenLessBackend, SelectionPolishRequest, SettingsRuntime, SettingsUpdateOptions,
-    SettingsUpdateOutcome, UserPreferences,
+    HostAction, LessComputerVoiceMode, OpenLessBackend, SelectionPolishRequest, SettingsRuntime,
+    SettingsUpdateOptions, SettingsUpdateOutcome, UserPreferences,
 };
 
 pub mod ask_target;
@@ -16,9 +16,10 @@ pub mod activation;
 #[cfg(target_os = "linux")]
 mod capability_matrix;
 #[cfg(target_os = "linux")]
-pub use capability_matrix::matrix as capability_matrix;
+pub use capability_matrix::{input_status, matrix as capability_matrix};
 pub mod sandbox_secret;
 mod commit_epoch;
+pub mod floating_window;
 pub mod foreign_toplevel;
 #[cfg(target_os = "linux")]
 pub mod audio_devices;
@@ -30,7 +31,12 @@ mod audio_mute;
 mod audio_player;
 mod backend;
 pub mod local_asr;
+#[cfg(all(target_os = "linux", feature = "local-asr"))]
+mod voice_activation;
+#[cfg(all(target_os = "linux", feature = "local-asr"))]
+pub use voice_activation::LinuxVoiceActivationRuntime;
 mod capabilities;
+mod routes;
 mod credentials;
 #[cfg(target_os = "linux")]
 mod systemd_credentials;
@@ -57,7 +63,11 @@ mod global_shortcuts;
 #[cfg(target_os = "linux")]
 mod x11_hotkeys;
 #[cfg(target_os = "linux")]
-pub use active_window::{active_app_metadata, detect_active_input_app, detect_active_program, window_inventory, ActiveApp};
+pub use active_window::{
+    active_app_backend_priority, active_app_metadata, active_app_metadata_with_priority,
+    detect_active_input_app, detect_active_program, window_inventory, ActiveApp,
+    ActiveAppBackendPriorityHandle,
+};
 #[cfg(target_os = "linux")]
 pub use clipboard_fallback::{
     clipboard_candidates, clipboard_tool_present, copy_to_system_clipboard, read_primary_selection, ClipboardBackend,
@@ -67,11 +77,16 @@ pub use portal_picker::{decode_file_uri, pick_via_portal, PortalPickerError, Por
 #[cfg(target_os = "linux")]
 pub use global_shortcuts::GlobalShortcuts;
 #[cfg(target_os = "linux")]
-pub use x11_hotkeys::{should_enable_x11_fallback, X11HotkeyListener};
+pub use x11_hotkeys::{should_enable_x11_fallback, x11_channel_applicable, X11HotkeyListener};
+#[cfg(target_os = "linux")]
+pub use floating_window::{
+    floating_backend, floating_backend_for_environment, floating_backend_with_priority,
+    overlay_backend_priority, FloatingBackend, OverlayBackendPriorityHandle,
+};
 #[cfg(target_os = "linux")]
 pub use text_access::{EditableField, EditableSelection, TextAccess};
 #[cfg(target_os = "linux")]
-pub use native_insertion::LinuxTextInserter;
+pub use native_insertion::{InsertionBackendPriorityHandle, LinuxTextInserter};
 mod host_actions;
 mod host_context;
 mod hotkeys;
@@ -93,6 +108,8 @@ mod tray;
 pub mod update_check;
 
 pub use audio::LinuxCpalRecorder;
+#[cfg(target_os = "linux")]
+pub use audio::{StandbyCaptureHandle, StandbyTap};
 #[cfg(target_os = "linux")]
 pub use audio::{list_loopback_devices, start_reference_capture, MicrophoneMonitor, ReferenceCapture};
 pub use audio_cue::{play_cue_start, play_cue_stop, play_terminal_cue, terminal_start_cue, TerminalCue};
@@ -123,7 +140,28 @@ pub use fcitx5::{
 };
 pub use host_actions::LinuxHostActions;
 
-pub use hotkeys::{Fcitx5HotkeyListener, LinuxHotkeyEvent};
+pub use hotkeys::{
+    shared_hotkey_deduplicator, Fcitx5HotkeyListener, HotkeyDedupeKey, LinuxHotkeyDeduplicator,
+    LinuxHotkeyEvent, SharedHotkeyDeduplicator, HOTKEY_CROSS_CHANNEL_DEDUPE_WINDOW,
+};
+
+/// Register the runtime's shared `TextAccess` so the default host-context
+/// and hand-edit-observation adapters can fall back to AT-SPI cursor reads
+/// when fcitx5 surrounding text is unavailable (see `host_context`).
+/// Called once by the Linux runtime at startup; harmless to call again
+/// (the newest registration wins, e.g. in tests).
+pub fn register_shared_text_access(access: std::sync::Arc<TextAccess>) {
+    crate::text_access::register_shared(access);
+}
+
+/// Cursor-context read for diagnostics entry points: fcitx5 surrounding
+/// text first, falling back to AT-SPI when the IME yields nothing
+/// (`CompositeSurrounding`).
+pub fn cursor_context_surrounding_text() -> Result<Option<SurroundingText>, BackendError> {
+    crate::host_context::SurroundingReader::read(
+        &crate::host_context::CompositeSurrounding,
+    )
+}
 
 pub fn fcitx5_plugin_installed() -> bool {
     fcitx5::plugin_available()
@@ -148,7 +186,7 @@ pub use resources::{
     FCITX_PLUGIN_LIBRARY,
 };
 pub use runtime::{LinuxNativeRuntime, LinuxRuntimePumpResult};
-pub use selection::LinuxSelectionRuntime;
+pub use selection::{selection_backend_priority, LinuxSelectionRuntime, SelectionBackendPriorityHandle};
 pub use settings::{
     is_bare_modifier_binding, shortcut_display_label, shortcut_to_raw, LinuxSettingsEffects, LinuxSettingsRuntime,
 };
@@ -157,10 +195,29 @@ pub use single_instance::{
 };
 pub use tray::{LinuxTray, TrayCommand, TrayError, TrayMicrophone, TrayStyle};
 
+struct LessComputerRecordingSink;
+
+impl openless_core::RecordingControlSink for LessComputerRecordingSink {
+    fn request(
+        &self,
+        _session_id: openless_core::SessionId,
+        _action: openless_core::RecordingControlAction,
+    ) -> Result<(), BackendError> {
+        Ok(())
+    }
+}
+
 pub struct LinuxHost {
     backend: std::sync::Arc<OpenLessBackend>,
     settings_runtime: std::sync::Arc<dyn SettingsRuntime>,
     translation_pending: std::sync::atomic::AtomicBool,
+    less_computer_session: std::sync::Mutex<
+        Option<openless_core::LessComputerVoiceSession>,
+    >,
+    /// Cross-channel hotkey dedupe for this dispatch surface: with fcitx5,
+    /// portal and X11 channels concurrently armed, one physical press can
+    /// be delivered twice; repeats inside 120ms are dropped here.
+    hotkey_dedupe: SharedHotkeyDeduplicator,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,6 +225,41 @@ pub enum EventDrainOutcome {
     Idle { processed: usize },
     Lagged { processed: usize, dropped: u64 },
     Closed { processed: usize },
+}
+
+
+/// Probe the live Wayland registry for `zwlr_layer_shell_v1` without creating
+/// any surface. Returns `None` when no registry could be read (no display,
+/// connect failure); callers treat that like "not advertised" and use the
+/// xdg-toplevel floating fallback instead of ever falling back to XWayland.
+#[cfg(target_os = "linux")]
+pub fn wayland_layer_shell_advertised() -> Option<bool> {
+    use wayland_client::{
+        Connection, Dispatch, QueueHandle,
+        globals::{GlobalListContents, registry_queue_init},
+        protocol::wl_registry,
+    };
+    struct Probe;
+    impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Probe {
+        fn event(
+            _: &mut Self,
+            _: &wl_registry::WlRegistry,
+            _: wl_registry::Event,
+            _: &GlobalListContents,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
+    }
+    let connection = Connection::connect_to_env().ok()?;
+    let (globals, mut queue) = registry_queue_init::<Probe>(&connection).ok()?;
+    let mut probe = Probe;
+    queue.roundtrip(&mut probe).ok()?;
+    Some(
+        globals
+            .contents()
+            .with_list(|list| list.iter().any(|global| global.interface == "zwlr_layer_shell_v1")),
+    )
 }
 
 pub fn drain_events(
@@ -206,6 +298,8 @@ impl LinuxHost {
             backend,
             settings_runtime,
             translation_pending: std::sync::atomic::AtomicBool::new(false),
+            less_computer_session: std::sync::Mutex::new(None),
+            hotkey_dedupe: shared_hotkey_deduplicator(),
         }
     }
 
@@ -263,10 +357,86 @@ impl LinuxHost {
         }
     }
 
+    async fn dispatch_less_computer_edge(
+        &self,
+        edge: DictationHotkeyEdge,
+        mode: LessComputerVoiceMode,
+    ) -> Result<Option<CliDispatchOutcome>, BackendError> {
+        use openless_core::LessComputerHotkeyAction;
+        let action = self.backend.dispatch_less_computer_hotkey_edge(edge);
+        match action {
+            LessComputerHotkeyAction::Noop => Ok(None),
+            LessComputerHotkeyAction::Start => {
+                let session_id = openless_core::SessionId::new();
+                let sink: std::sync::Arc<dyn openless_core::RecordingControlSink> =
+                    std::sync::Arc::new(LessComputerRecordingSink);
+                match self
+                    .backend
+                    .start_less_computer_voice_with(
+                        session_id,
+                        sink,
+                        openless_core::LessComputerVoiceOptions {
+                            mode,
+                            publish_start_error: true,
+                        },
+                    )
+                    .await
+                {
+                    Ok(session) => {
+                        *self.less_computer_session.lock().unwrap() = Some(session);
+                        Ok(None)
+                    }
+                    Err(error) => {
+                        log::warn!("[less-computer] voice start failed: {error}");
+                        Ok(None)
+                    }
+                }
+            }
+            LessComputerHotkeyAction::Finish => {
+                let session = self.less_computer_session.lock().unwrap().take();
+                if let Some(session) = session {
+                    if let Err(error) = session.finish().await {
+                        log::warn!("[less-computer] voice finish failed: {error}");
+                    }
+                }
+                Ok(None)
+            }
+            LessComputerHotkeyAction::Cancel => {
+                let session = self.less_computer_session.lock().unwrap().take();
+                if let Some(session) = session {
+                    let _ = session.cancel().await;
+                } else {
+                    let _ = self.backend.cancel_less_computer(None).await;
+                }
+                Ok(None)
+            }
+        }
+    }
+
     pub async fn dispatch_hotkey_event(
         &self,
         event: LinuxHotkeyEvent,
     ) -> Result<Option<CliDispatchOutcome>, BackendError> {
+        // Concurrent multi-channel listeners (fcitx5 + portal + X11) can
+        // deliver the same physical press twice. Drop repeats of the same
+        // event identity inside the dedupe window before they can
+        // double-start / double-cancel dictation.
+        {
+            let mut dedupe = self.hotkey_dedupe.lock().unwrap();
+            let at = match &event {
+                LinuxHotkeyEvent::DictationPressed { at, .. }
+                | LinuxHotkeyEvent::DictationReleased { at, .. }
+                | LinuxHotkeyEvent::DictationCombined { at, .. }
+                | LinuxHotkeyEvent::LessComputerPressed { at, .. }
+                | LinuxHotkeyEvent::LessComputerReleased { at, .. }
+                | LinuxHotkeyEvent::LessComputerCombined { at, .. } => *at,
+                _ => std::time::Instant::now(),
+            };
+            if !dedupe.accept(&event, at) {
+                log::debug!("[hotkey] dropped cross-channel duplicate within {:?}", HOTKEY_CROSS_CHANNEL_DEDUPE_WINDOW);
+                return Ok(None);
+            }
+        }
         match event {
             LinuxHotkeyEvent::DictationPressed { press_id, at, .. } => {
                 let translation_requested = self
@@ -340,6 +510,24 @@ impl LinuxHost {
                 self.backend.request_host_action(HostAction::ShowMain)?;
                 self.backend.request_host_action(HostAction::FocusMain)?;
                 Ok(None)
+            }
+            LinuxHotkeyEvent::LessComputerPressed { press_id, at } => {
+                self.dispatch_less_computer_edge(DictationHotkeyEdge::Pressed { press_id, at }, LessComputerVoiceMode::Submit).await
+            }
+            LinuxHotkeyEvent::LessComputerReleased { press_id, at } => {
+                self.dispatch_less_computer_edge(DictationHotkeyEdge::Released { press_id, at }, LessComputerVoiceMode::Submit).await
+            }
+            LinuxHotkeyEvent::LessComputerCombined { press_id, at } => {
+                self.dispatch_less_computer_edge(DictationHotkeyEdge::Combined { press_id, at }, LessComputerVoiceMode::Submit).await
+            }
+            LinuxHotkeyEvent::LessComputerPanelPressed => {
+                self.backend.request_host_action(HostAction::ShowLessComputer)?;
+                Ok(None)
+            }
+            LinuxHotkeyEvent::LessComputerQuickPressed => {
+                let at = std::time::Instant::now();
+                let press_id = hotkeys::next_press_id();
+                self.dispatch_less_computer_edge(DictationHotkeyEdge::Pressed { press_id, at }, LessComputerVoiceMode::Dictate).await
             }
             LinuxHotkeyEvent::StylePackPressed { symbol, states } => {
                 let preferences = self.backend.get_preferences();

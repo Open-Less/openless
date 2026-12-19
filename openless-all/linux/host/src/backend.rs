@@ -28,6 +28,10 @@ mod filesystem;
 pub fn linux_platform_profile(capabilities: PlatformCapabilities) -> PlatformProfile {
     let mut profile = PlatformProfile::linux().with_capabilities(capabilities);
     profile.local_asr_storage_namespace = crate::INSTALL_DIRECTORY.into();
+    profile.supports_sherpa_fallback = crate::local_asr::AVAILABLE;
+    profile.default_working_languages = openless_core::language_catalog::native_language_name(
+        crate::LocalePref::System.resolve().tag(),
+    ).into_iter().collect();
     profile
 }
 
@@ -339,9 +343,20 @@ impl LinuxBackendBuilder {
             self.config.data_dir.join("models")
         };
         local_asr_runtime.set_initial_models_root(models_root.clone());
-        services.configure_model_store(Arc::new(openless_core::ModelStore::new(
+        let model_store = Arc::new(openless_core::ModelStore::new(
             openless_core::ModelStoreConfig::new(models_root)?,
-        )?));
+        )?);
+        services.configure_model_store(model_store.clone());
+        #[cfg(all(target_os = "linux", feature = "local-asr"))]
+        let voice_activation_runtime: Option<Arc<dyn openless_core::VoiceActivationRuntime>> =
+            Some(Arc::new(crate::voice_activation::LinuxVoiceActivationRuntime::new(
+                self.config.data_dir.clone(),
+                Some(model_store),
+                Arc::clone(&repositories.preferences),
+                backend_slot.clone(),
+            )));
+        #[cfg(not(all(target_os = "linux", feature = "local-asr")))]
+        let voice_activation_runtime = None;
         let backend = Arc::new(OpenLessBackend::new_with_repositories(
             self.config,
             BackendDependencies {
@@ -350,7 +365,7 @@ impl LinuxBackendBuilder {
                 dictation_engine,
                 task_spawner,
                 credential_store,
-                voice_activation_runtime: None,
+                voice_activation_runtime,
                 services,
                 local_asr_runtime: Some(local_asr_runtime),
                 marketplace_config: self.marketplace_config,
@@ -382,6 +397,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn linux_defaults_follow_system_and_preserve_explicit_preferences() {
+        let profile = default_linux_platform_profile();
+        let expected = openless_core::language_catalog::native_language_name(
+            crate::LocalePref::System.resolve().tag(),
+        ).unwrap();
+        let decode = |json| openless_core::UserPreferences::decode_value_with_profile(json, &profile).unwrap();
+        let fresh = decode(serde_json::json!({}));
+        assert_eq!(fresh.working_languages, vec![expected]);
+        assert!(fresh.streaming_insert && fresh.streaming_insert_save_clipboard);
+        let saved = decode(serde_json::json!({"workingLanguages":[],"streamingInsert":false,"streamingInsertDefaultMigrated":true}));
+        assert!(saved.working_languages.is_empty());
+        assert!(!saved.streaming_insert);
+    }
+
+    #[test]
     fn session_capabilities_preserve_linux_hotkey_shortcut_asr_and_activity_rules() {
         let baseline = PlatformProfile::linux();
         for (wayland, x11, session) in [
@@ -409,7 +439,7 @@ mod tests {
                     assert_eq!(profile.capabilities.platform, "linux");
                     assert_eq!(
                         profile.capabilities.supports_overlay,
-                        session == crate::LinuxDesktopSession::X11
+                        session != crate::LinuxDesktopSession::Headless
                     );
                     assert_eq!(
                         profile.capabilities.supports_tray,
@@ -435,7 +465,7 @@ mod tests {
                     assert_eq!(profile.default_asr_provider, baseline.default_asr_provider);
                     assert_eq!(
                         profile.supports_sherpa_fallback,
-                        baseline.supports_sherpa_fallback
+                        crate::local_asr::AVAILABLE
                     );
                     assert_eq!(profile.activity_apps_file, baseline.activity_apps_file);
                     assert_eq!(

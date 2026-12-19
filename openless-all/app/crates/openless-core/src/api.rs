@@ -1845,7 +1845,7 @@ impl BackendRepositories {
             },
         );
         let activity = Arc::new(
-            match ActivityStore::at_data_dir_with_apps_file(data_dir, &profile.activity_apps_file) {
+            match ActivityStore::at_data_dir(data_dir, profile) {
                 Ok(store) => store,
                 Err(error) if persistent => return Err(error),
                 Err(_) => ActivityStore::in_memory(profile),

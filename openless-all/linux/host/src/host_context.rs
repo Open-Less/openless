@@ -59,6 +59,30 @@ impl SurroundingReader for FcitxSurrounding {
     }
 }
 
+/// Cursor-context reader chain used by the *default* adapters:
+/// fcitx5 surrounding text first (the IME knows the focused field), then
+/// AT-SPI (`Text` interface on the runtime-registered `TextAccess` target)
+/// when the IME yields nothing. Both legs enforce the sensitive-program
+/// policy before any text reaches a caller; the AT-SPI leg additionally
+/// only reads a verified editable target captured from a focus event.
+pub struct CompositeSurrounding;
+
+impl SurroundingReader for CompositeSurrounding {
+    fn read(&self) -> Result<Option<SurroundingText>, BackendError> {
+        if let Some(text) = FcitxSurrounding.read()? {
+            return Ok(Some(text));
+        }
+        let Some(access) = crate::text_access::shared() else {
+            return Ok(None);
+        };
+        let text = crate::text_access::surrounding_text_atspi(&access)?;
+        if text.as_ref().is_some_and(|t| is_sensitive_program(&t.program)) {
+            return Ok(None);
+        }
+        Ok(text)
+    }
+}
+
 pub fn cursor_context_from(surrounding: &SurroundingText) -> Option<String> {
     let chars: Vec<char> = surrounding.text.chars().collect();
     let cursor = surrounding.cursor.min(chars.len());
@@ -81,7 +105,10 @@ pub struct LinuxHostContextAdapter {
 impl Default for LinuxHostContextAdapter {
     fn default() -> Self {
         Self {
-            reader: Arc::new(FcitxSurrounding),
+            // Real wiring: fcitx5 surrounding text with AT-SPI fallback
+            // (see `CompositeSurrounding`), so cursor context works in
+            // fields the IME cannot describe but AT-SPI can.
+            reader: Arc::new(CompositeSurrounding),
             input_app: None,
         }
     }
@@ -177,7 +204,11 @@ pub struct LinuxEditObservationAdapter {
 impl Default for LinuxEditObservationAdapter {
     fn default() -> Self {
         Self {
-            reader: Arc::new(FcitxSurrounding),
+            // Hand-edit ("手改错词") observation: watch the inserted text
+            // through the same fcitx5 -> AT-SPI reader chain, so edits the
+            // user makes by hand after insertion are fed back as
+            // correction vocabulary even when the addon has no view.
+            reader: Arc::new(CompositeSurrounding),
             armed: Mutex::new(None),
         }
     }

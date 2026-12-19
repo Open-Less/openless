@@ -127,6 +127,9 @@ enum X11Action {
     SwitchStyle,
     SkipAuto,
     OpenApp,
+    LessComputer,
+    LessComputerPanel,
+    LessComputerQuick,
     StylePack(u32, u32),
 }
 
@@ -150,6 +153,9 @@ impl X11Action {
             Self::SwitchStyle => LinuxHotkeyEvent::SwitchStylePressed,
             Self::SkipAuto => LinuxHotkeyEvent::SkipAutoStylePressed,
             Self::OpenApp => LinuxHotkeyEvent::OpenAppPressed,
+            Self::LessComputer => LinuxHotkeyEvent::LessComputerPressed { press_id, at: Instant::now() },
+            Self::LessComputerPanel => LinuxHotkeyEvent::LessComputerPanelPressed,
+            Self::LessComputerQuick => LinuxHotkeyEvent::LessComputerQuickPressed,
             Self::StylePack(sym, st) => LinuxHotkeyEvent::StylePackPressed {
                 symbol: sym,
                 states: st,
@@ -170,6 +176,10 @@ impl X11Action {
                 states,
                 pressed: false,
             }),
+            Self::LessComputer => Some(LinuxHotkeyEvent::LessComputerReleased {
+                press_id,
+                at: Instant::now(),
+            }),
             _ => None,
         }
     }
@@ -185,11 +195,23 @@ struct RawGrabSpec {
 pub fn should_enable_x11_fallback(
     wayland_display: Option<&str>,
     x11_display: Option<&str>,
-    fcitx5_ready: bool,
+    _fcitx5_ready: bool,
 ) -> bool {
+    // Multi-channel startup: on a pure-X11 session the XGrabKey listener is
+    // created and armed regardless of fcitx5 readiness. fcitx5, portal and
+    // X11 may all listen concurrently; the dispatch layer dedupes repeat
+    // deliveries of one physical press inside 120ms (see
+    // `crate::hotkeys::LinuxHotkeyDeduplicator`). The readiness parameter is
+    // kept for probe-ahead callers; it no longer gates creation.
     let has_wayland = wayland_display.is_some_and(|value| !value.trim().is_empty());
     let has_x11 = x11_display.is_some_and(|value| !value.trim().is_empty());
-    !has_wayland && has_x11 && !fcitx5_ready
+    !has_wayland && has_x11
+}
+
+/// Whether a pure-X11 session should arm the grab listener at startup.
+/// Mirrors [`should_enable_x11_fallback`]: session shape only.
+pub fn x11_channel_applicable(wayland_display: Option<&str>, x11_display: Option<&str>) -> bool {
+    should_enable_x11_fallback(wayland_display, x11_display, true)
 }
 
 fn collect_grab_specs(target: &HotkeyRuntimeTarget) -> Vec<RawGrabSpec> {
@@ -226,6 +248,17 @@ fn collect_grab_specs(target: &HotkeyRuntimeTarget) -> Vec<RawGrabSpec> {
     if let Some(binding) = &target.open_app {
         push_binding(binding, X11Action::OpenApp);
     }
+    if target.coding_agent_enabled {
+        if let Some(binding) = &target.coding_agent_voice {
+            push_binding(binding, X11Action::LessComputer);
+        }
+        if let Some(binding) = &target.coding_agent_panel {
+            push_binding(binding, X11Action::LessComputerPanel);
+        }
+        if let Some(binding) = &target.coding_agent_quick {
+            push_binding(binding, X11Action::LessComputerQuick);
+        }
+    }
     for pack in &target.style_packs {
         if let Ok((symbol, states)) = crate::shortcut_to_raw(&pack.binding) {
             if symbol != 0 && !crate::settings::is_bare_modifier_binding(&pack.binding) {
@@ -244,6 +277,7 @@ pub struct X11HotkeyListener {
     queue: Arc<Mutex<VecDeque<LinuxHotkeyEvent>>>,
     waker: Arc<Mutex<Option<std::thread::Thread>>>,
     desired: Arc<Mutex<HotkeyRuntimeTarget>>,
+    standby: Arc<AtomicBool>,
     active: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     worker: Option<std::thread::JoinHandle<()>>,
@@ -256,9 +290,19 @@ impl X11HotkeyListener {
     ) -> Option<Self> {
         let wayland = std::env::var("WAYLAND_DISPLAY").ok();
         let x11 = std::env::var("DISPLAY").ok();
-        if !should_enable_x11_fallback(wayland.as_deref(), x11.as_deref(), fcitx5_ready) {
+        // Creation is gated on the session only (pure X11, no Wayland
+        // display). fcitx5 readiness must NOT gate creation: the listener
+        // is created in standby (`fcitx5_ready` below) and the runtime
+        // flips standby as the IME comes and goes, so a dropped IME takes
+        // over grabbing on the next loop iteration instead of waiting for
+        // the runtime's periodic listener-recreation check. Gating on a
+        // hard-coded `false` here previously made the readiness parameter
+        // dead code at this call site.
+        let pure_x11 = x11_channel_applicable(wayland.as_deref(), x11.as_deref());
+        if !pure_x11 {
             return None;
         }
+        let _ = fcitx5_ready; // no longer gates creation; see predicate docs
         let api = X11Api::load()?;
         let queue = Arc::new(Mutex::new(VecDeque::new()));
         let waker: Arc<Mutex<Option<std::thread::Thread>>> = Arc::new(Mutex::new(None));
@@ -270,25 +314,22 @@ impl X11HotkeyListener {
         let stop = Arc::new(AtomicBool::new(false));
 
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<bool>(1);
-        let worker_queue = Arc::clone(&queue);
-        let worker_waker = Arc::clone(&waker);
-        let worker_desired = Arc::clone(&desired);
-        let worker_active = Arc::clone(&active);
-        let worker_stop = Arc::clone(&stop);
+        // Multi-channel: never start in standby (the historical
+        // "fcitx5 owns the keys, X11 waits" mode). The grabber is armed
+        // immediately; cross-channel duplicates are deduped downstream.
+        let standby = Arc::new(AtomicBool::new(false));
+        let state = X11WorkerState {
+            queue: Arc::clone(&queue),
+            waker: Arc::clone(&waker),
+            desired: Arc::clone(&desired),
+            active: Arc::clone(&active),
+            stop: Arc::clone(&stop),
+            standby: Arc::clone(&standby),
+        };
 
         let worker = std::thread::Builder::new()
             .name("openless-x11-hotkeys".into())
-            .spawn(move || {
-                run_x11_loop(
-                    api,
-                    worker_queue,
-                    worker_waker,
-                    worker_desired,
-                    worker_active,
-                    worker_stop,
-                    ready_tx,
-                );
-            })
+            .spawn(move || run_x11_loop(api, state, ready_tx))
             .ok()?;
 
         if ready_rx.recv_timeout(Duration::from_secs(2)).ok() != Some(true) {
@@ -299,10 +340,15 @@ impl X11HotkeyListener {
             queue,
             waker,
             desired,
+            standby,
             active,
             stop,
             worker: Some(worker),
         })
+    }
+
+    pub fn set_standby(&self, standby: bool) {
+        self.standby.store(standby, Ordering::Release);
     }
 
     pub fn is_active(&self) -> bool {
@@ -342,15 +388,24 @@ fn wake_thread(waker: &Mutex<Option<std::thread::Thread>>) {
     }
 }
 
-fn run_x11_loop(
-    api: X11Api,
+struct X11WorkerState {
     queue: Arc<Mutex<VecDeque<LinuxHotkeyEvent>>>,
     waker: Arc<Mutex<Option<std::thread::Thread>>>,
     desired: Arc<Mutex<HotkeyRuntimeTarget>>,
     active: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
-    ready_tx: std::sync::mpsc::SyncSender<bool>,
-) {
+    standby: Arc<AtomicBool>,
+}
+
+fn run_x11_loop(api: X11Api, state: X11WorkerState, ready_tx: std::sync::mpsc::SyncSender<bool>) {
+    let X11WorkerState {
+        queue,
+        waker,
+        desired,
+        active,
+        stop,
+        standby,
+    } = state;
     unsafe {
         (api.set_error_handler)(Some(ignore_x11_error));
         let display = (api.open_display)(std::ptr::null());
@@ -359,7 +414,6 @@ fn run_x11_loop(
             return;
         }
         let root = (api.default_root_window)(display);
-        active.store(true, Ordering::Release);
         let _ = ready_tx.send(true);
 
         let mut current_target: Option<HotkeyRuntimeTarget> = None;
@@ -368,6 +422,20 @@ fn run_x11_loop(
         let mut held: HashMap<(u8, c_uint), (u64, RawGrabSpec)> = HashMap::new();
 
         while !stop.load(Ordering::Acquire) {
+            // Keep the display connected, but never steal keys from the IME.
+            // Let an outstanding press receive its matching release first.
+            if standby.load(Ordering::Acquire) && held.is_empty() {
+                if current_target.take().is_some() {
+                    for (keycode, mask) in grabbed.drain(..) {
+                        (api.ungrab_key)(display, keycode, mask, root);
+                    }
+                    (api.flush)(display);
+                    lookup.clear();
+                }
+                active.store(false, Ordering::Release);
+                std::thread::sleep(Duration::from_millis(40));
+                continue;
+            }
             let next_target = desired.lock().unwrap().clone();
             if current_target.as_ref() != Some(&next_target) {
                 for (keycode, mask) in grabbed.drain(..) {
@@ -405,6 +473,7 @@ fn run_x11_loop(
                     }
                 }
                 (api.flush)(display);
+                active.store(!grabbed.is_empty(), Ordering::Release);
                 current_target = Some(next_target);
             }
 
@@ -483,12 +552,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn x11_fallback_enables_only_for_pure_x11_without_fcitx5() {
+    fn x11_channel_arms_on_pure_x11_regardless_of_fcitx5() {
+        // Multi-channel concurrent listeners: fcitx5 readiness no longer
+        // disables the pure-X11 grab channel (dedupe happens downstream).
         assert!(should_enable_x11_fallback(None, Some(":0"), false));
+        assert!(should_enable_x11_fallback(None, Some(":0"), true));
         assert!(should_enable_x11_fallback(Some("  "), Some(":1"), false));
         assert!(!should_enable_x11_fallback(Some("wayland-0"), Some(":0"), false));
-        assert!(!should_enable_x11_fallback(None, Some(":0"), true));
+        assert!(!should_enable_x11_fallback(Some("wayland-0"), Some(":0"), true));
         assert!(!should_enable_x11_fallback(None, None, false));
+        assert!(x11_channel_applicable(None, Some(":0")));
+        assert!(!x11_channel_applicable(Some("wayland-0"), Some(":0")));
     }
 
     #[test]
@@ -508,4 +582,14 @@ mod tests {
             && spec.symbol == 0x20
             && spec.states == 12));
     }
+    #[test]
+    fn x11_fallback_stays_off_on_wayland() {
+        // Wayland sessions never use the X11 grabber, even with an
+        // XWayland DISPLAY present: key capture stays on fcitx5/portal.
+        // (A ready fcitx5 no longer forces standby — multi-channel mode
+        // keeps every applicable channel armed and dedupes downstream.)
+        assert!(!should_enable_x11_fallback(Some("wayland-0"), Some(":0"), false));
+        assert!(!should_enable_x11_fallback(Some("wayland-0"), Some(":0"), true));
+    }
+
 }

@@ -227,14 +227,23 @@ impl Workspace {
         self.work(
             cx,
             async move {
-                let start = Instant::now();
-                let endpoint = format!("{}/packs?limit=1", openless_core::MARKETPLACE_BASE_URL);
-                openless_core::net::http()
-                    .get(endpoint)
-                    .timeout(Duration::from_secs(8))
-                    .send()
-                    .await?;
-                Ok(start.elapsed().as_millis() as u64)
+                #[cfg(target_os = "linux")]
+                {
+                    openless_core::net::linux_network_latency()
+                        .await
+                        .ok_or_else(|| anyhow::anyhow!("Network probe failed"))
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let start = Instant::now();
+                    let endpoint = format!("{}/packs?limit=1", openless_core::MARKETPLACE_BASE_URL);
+                    openless_core::net::http()
+                        .get(endpoint)
+                        .timeout(Duration::from_secs(8))
+                        .send()
+                        .await?;
+                    Ok(start.elapsed().as_millis() as u64)
+                }
             },
             |s, result, _| {
                 s.settings.privacy.testing = false;
@@ -538,6 +547,7 @@ impl Workspace {
         let state = &self.settings.privacy;
         let data = &state.system;
         let plugin = &data["fcitx"];
+        let recommended = &data["insertion"]["recommendedInsertion"];
         let ready = plugin["hotkeysReady"] == true && plugin["insertionReady"] == true;
         let status = if plugin.is_null() {
             "settings.permissions.checking"
@@ -556,6 +566,9 @@ impl Workspace {
                 "",
                 row()
                     .gap(dp(7.))
+                    .when(recommended == "fcitx5", |d| {
+                        d.child(p.badge(self.t("desktop.linuxRecommended")))
+                    })
                     .child(self.status_badge(self.t(status), ready))
                     .child(
                         p.tool("fcitx-recheck", "refresh", self.t("common.retry"))
@@ -592,8 +605,17 @@ impl Workspace {
             } else {
                 "settings.shortcuts.enable"
             };
+            let backend = match id {
+                "text" => "atspi",
+                "ibus" => "ibusEngine",
+                "portal" => "remoteDesktopKeyboard",
+                _ => "globalShortcuts",
+            };
             let row_controls = row()
                 .gap(dp(7.))
+                .when(recommended == backend, |d| {
+                    d.child(p.badge(self.t("desktop.linuxRecommended")))
+                })
                 .child(self.status_badge(self.t(title), active))
                 .when(!(id == "portal" && active), |d| {
                     d.child(p.button(id, self.t(button)).when_else(

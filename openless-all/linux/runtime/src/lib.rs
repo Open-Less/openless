@@ -17,6 +17,7 @@ mod live_settings;
 mod local_asr;
 mod recording_events;
 mod shortcut_capture;
+mod startup_probe;
 mod system;
 mod typography;
 mod voice_edit;
@@ -40,6 +41,10 @@ struct Host {
     ask: Option<std::sync::Arc<ask::AskHost>>,
     voice_edit: std::sync::Arc<voice_edit::VoiceEdit>,
     text_access: std::sync::Arc<openless_linux_host::TextAccess>,
+    insertion_priority: openless_linux_host::InsertionBackendPriorityHandle,
+    overlay_priority: openless_linux_host::OverlayBackendPriorityHandle,
+    active_app_priority: openless_linux_host::ActiveAppBackendPriorityHandle,
+    selection_priority: openless_linux_host::SelectionBackendPriorityHandle,
     global_shortcuts: std::sync::Arc<openless_linux_host::GlobalShortcuts>,
     x11_hotkeys_active: std::sync::Arc<std::sync::atomic::AtomicBool>,
     mic_monitor: hotkeys::MicMonitorSlot,
@@ -137,20 +142,72 @@ pub fn run(renderer: Option<Renderer>) {
 
     if !cli_headless {
         let text_access = host.text_access.clone();
+        let shortcuts = host.global_shortcuts.clone();
         let shutdown = host.shutdown.clone();
         std::thread::Builder::new()
-            .name("openless-atspi-auto".into())
+            .name("openless-input-probe".into())
             .spawn(move || {
                 if shutdown.is_requested() {
                     return;
                 }
-                if text_access.enable().is_ok() {
-                    if shutdown.is_requested() {
-                        text_access.disable();
-                    } else {
-                        println!("[linux] AT-SPI2 文本目标已自动启用");
-                    }
+                // Probe every desktop channel that can be authorized without a
+                // user gesture, concurrently. A cold start used to wait for one
+                // channel at a time (and never touched IBus or a granted
+                // remote-desktop keyboard), so they stayed off until the user
+                // enabled them one by one in settings.
+                //
+                // Global shortcuts are *not* authorized here. `hotkeys::spawn`
+                // owns that portal session (Wayland + no ready IME hotkeys, with
+                // an X11 XGrabKey fallback). A second concurrent `enable()` would
+                // close and re-bind that session behind the hotkey manager's
+                // back, which can prompt twice and leaves the loop with a waker
+                // attached to a session it did not create. So this only reports
+                // what the owner already established.
+                let mut probes = Vec::new();
+                {
+                    let shortcuts = shortcuts.clone();
+                    probes.push(startup_probe::Probe::new("global-shortcuts", move || {
+                        let status = shortcuts.status();
+                        if status["enabled"] == true {
+                            Ok("桌面全局快捷键（Portal）已就绪".to_string())
+                        } else {
+                            Err(status
+                                .get("error")
+                                .and_then(|error| error.as_str())
+                                .unwrap_or("not authorized by the hotkey manager")
+                                .to_string())
+                        }
+                    }));
                 }
+                {
+                    let access = text_access.clone();
+                    probes.push(startup_probe::Probe::new("atspi-text", move || {
+                        access
+                            .enable()
+                            .map(|_| "AT-SPI2 文本目标已自动启用".to_string())
+                            .map_err(|error| error.to_string())
+                    }));
+                }
+                // Deliberately NOT probed here: IBus engine registration and
+                // RemoteDesktop session restore. Both were added as startup
+                // probes and both race the input stack the user actually
+                // uses: IBus registration can steal the global engine/focus
+                // from fcitx5 (the hotkey source), and RemoteDesktop
+                // restore re-opens a portal authorization session (90s
+                // dialog timeout) competing with the GlobalShortcuts portal
+                // the hotkey manager owns. Users on those backends enable
+                // them explicitly in settings (`ibus::enable` /
+                // `remote_desktop::enable`); startup must not touch them.
+                let outcomes = startup_probe::run_all(probes);
+                if shutdown.is_requested() {
+                    // Undo only what these probes own: the hotkey manager keeps
+                    // its own portal session and lifecycle shutdown handles it.
+                    text_access.disable();
+                    return;
+                }
+                startup_probe::report(&outcomes);
+                let matrix = openless_linux_host::capability_matrix(&text_access, &shortcuts);
+                log::debug!("[linux] startup capabilities: {matrix}");
             })
             .ok();
     }
@@ -227,13 +284,15 @@ fn initialize_logging(dir: &Path) {
 }
 
 fn spawn_tray(host: std::sync::Arc<Host>) {
-    std::thread::Builder::new()
+    let events = host.host_events.clone();
+    if let Err(error) = std::thread::Builder::new()
         .name("openless-tray".into())
         .spawn(move || {
             let tray = match openless_linux_host::LinuxTray::start() {
                 Ok(tray) => tray,
                 Err(error) => {
                     eprintln!("[linux] 托盘注册失败：{error}");
+                    let _ = host.host_events.blocking_send(DesktopEvent::TrayUnavailable);
                     return;
                 }
             };
@@ -327,12 +386,16 @@ fn spawn_tray(host: std::sync::Arc<Host>) {
                 });
                 if let Some(error) = tray.take_error() {
                     eprintln!("[linux] 托盘出错：{error}");
+                    let _ = host.host_events.blocking_send(DesktopEvent::TrayUnavailable);
                     break;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(150));
             }
         })
-        .ok();
+    {
+        eprintln!("[linux] 托盘线程启动失败：{error}");
+        let _ = events.try_send(DesktopEvent::TrayUnavailable);
+    }
 }
 
 fn spawn_device_watcher(host: std::sync::Arc<Host>) {
@@ -406,6 +469,9 @@ fn read_json(path: &Path) -> Option<Value> {
 
 fn init_host(headless: bool, host_events: mpsc::Sender<DesktopEvent>) -> Host {
     let text_access = std::sync::Arc::new(openless_linux_host::TextAccess::default());
+    // Register for the default host-context / hand-edit-observation
+    // AT-SPI fallback (fcitx5 surrounding text stays the primary leg).
+    openless_linux_host::register_shared_text_access(text_access.clone());
     let mut host = Host {
         headless,
         shutdown: Default::default(),
@@ -421,6 +487,10 @@ fn init_host(headless: bool, host_events: mpsc::Sender<DesktopEvent>) -> Host {
             std::sync::Arc::clone(&text_access),
         )),
         text_access,
+        insertion_priority: Default::default(),
+        overlay_priority: openless_linux_host::overlay_backend_priority(),
+        active_app_priority: openless_linux_host::active_app_backend_priority(),
+        selection_priority: openless_linux_host::selection_backend_priority(),
         global_shortcuts: Default::default(),
         x11_hotkeys_active: Default::default(),
         mic_monitor: Default::default(),
@@ -446,6 +516,7 @@ fn init_host(headless: bool, host_events: mpsc::Sender<DesktopEvent>) -> Host {
     let config = openless_core::BackendConfig {
         data_dir: data_dir(),
         home_dir,
+        locale: openless_linux_host::LocalePref::System.resolve().tag().into(),
         ..openless_core::BackendConfig::for_profile(profile)
     };
     let host_actions = std::sync::Arc::new(if headless {
@@ -480,7 +551,10 @@ fn init_host(headless: bool, host_events: mpsc::Sender<DesktopEvent>) -> Host {
         builder
             .with_host_actions(host_actions)
             .with_text_inserter(std::sync::Arc::new(
-                openless_linux_host::LinuxTextInserter::new(host.text_access.clone()),
+                openless_linux_host::LinuxTextInserter::with_priority(
+                    host.text_access.clone(),
+                    host.insertion_priority.clone(),
+                ),
             ))
             .build()
     }) {
@@ -505,12 +579,20 @@ fn init_host(headless: bool, host_events: mpsc::Sender<DesktopEvent>) -> Host {
             }
             {
                 let backend = runtime_parts.backend.clone();
+                let insertion_priority = host.insertion_priority.clone();
+                let overlay_priority = host.overlay_priority.clone();
+                let active_app_priority = host.active_app_priority.clone();
+                let selection_priority = host.selection_priority.clone();
                 let mut events = backend.subscribe();
                 runtime.spawn(async move {
                     let mut last = None;
                     let mut current = live_settings::LiveSettings::default();
                     loop {
                         let prefs = backend.get_preferences();
+                        insertion_priority.set(&prefs.linux_insertion_backend_priority);
+                        overlay_priority.set(&prefs.linux_overlay_backend_priority);
+                        active_app_priority.set(&prefs.linux_active_app_backend_priority);
+                        selection_priority.set(&prefs.linux_selection_backend_priority);
                         let ready = backend.ensure_runtime_ready().is_ok();
                         if ready {
                             current.apply(&backend, &prefs).await;
@@ -928,10 +1010,46 @@ mod runtime_tests {
             ask: None,
             voice_edit: Default::default(),
             text_access: Default::default(),
+            insertion_priority: Default::default(),
+            overlay_priority: Default::default(),
+            active_app_priority: Default::default(),
+            selection_priority: Default::default(),
             global_shortcuts: Default::default(),
             x11_hotkeys_active: Default::default(),
             mic_monitor: Default::default(),
         }
+    }
+
+    #[test]
+    fn linux_model_commands_share_sherpa_catalog_and_storage() {
+        if !openless_linux_host::local_asr::AVAILABLE {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = test_host(dir.path());
+        let runtime = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let parts = {
+            let _guard = runtime.enter();
+            openless_linux_host::LinuxBackendBuilder::from_shared_providers(
+                openless_core::BackendConfig {
+                    data_dir: dir.path().to_owned(),
+                    ..openless_core::BackendConfig::for_profile(
+                        openless_linux_host::default_linux_platform_profile(),
+                    )
+                },
+            ).unwrap().build().unwrap()
+        };
+        host.backend = Some(parts.backend.clone());
+        host.runtime = Some(runtime.clone());
+        let models = dispatch(&host, "local_asr_list_models", &json!({})).unwrap();
+        let catalog = dispatch(&host, "sherpa_onnx_asr_catalog", &json!({})).unwrap();
+        let id = models[0]["id"].as_str().unwrap();
+        assert_eq!(catalog[0]["alias"], id);
+        let path = dispatch(&host, "local_asr_model_dir", &json!({"modelId": id})).unwrap();
+        let alias_path = dispatch(&host, "sherpa_onnx_asr_model_dir", &json!({"modelAlias": id})).unwrap();
+        assert_eq!(path, alias_path);
+        assert!(Path::new(path.as_str().unwrap()).starts_with(dir.path().join("models")));
+        runtime.block_on(parts.backend.shutdown()).unwrap();
     }
 
     #[test]

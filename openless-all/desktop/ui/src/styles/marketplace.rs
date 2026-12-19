@@ -674,7 +674,16 @@ impl Workspace {
         );
     }
 
-    fn item_actions(&self, scope: &'static str, item: &Item, cx: &Context<Self>) -> Div {
+    /// `instant` is used by the detail overlay: its controls must be laid out
+    /// and painted on the very first frame, so they skip the animated width
+    /// measurement of [`MorphButton`] and never depend on a motion frame.
+    fn item_actions(
+        &self,
+        scope: &'static str,
+        item: &Item,
+        instant: bool,
+        cx: &Context<Self>,
+    ) -> Div {
         let p = self.p;
         let market = &self.packs.market;
         let installed = market.installing.as_ref() == Some(&item.id);
@@ -716,11 +725,11 @@ impl Workspace {
                 let install_morph_id = scoped("install");
                 let install_btn_id = scoped("install-btn");
                 let install_label = self.t("marketplace.installBtn");
-                let install_name = self.t(if installed {
-                    "marketplace.installingBtn"
+                let install_name = if installed {
+                    self.t("marketplace.installingBtn")
                 } else {
-                    "marketplace.installBtn"
-                });
+                    install_label.clone()
+                };
                 d.child(
                     p.control(like_id)
                         .named(like_name)
@@ -745,28 +754,49 @@ impl Workspace {
                 )
                 .child(
                     p.tool(download_id, "download", self.t("marketplace.downloadZipBtn"))
+                        .flex_shrink_0()
                         .on_press(self.click(cx, move |s, _, cx| s.download(zip.clone(), cx))),
                 )
-                .child(
-                    p.morph(
-                        install_morph_id,
-                        p.solid(install_btn_id, p.ink)
-                            .named(install_name)
-                            .when_else(
-                                installed,
-                                |d| d.opacity(0.6).cursor_default(),
-                                |d| {
-                                    d.on_press(self.click(cx, move |s, _, cx| {
-                                        s.install(install.clone(), cx)
-                                    }))
-                                },
-                            ),
-                        install_label,
-                        p.bg,
-                    )
-                    .pad_x(14.)
-                    .busy(installed),
-                )
+                .child({
+                    // The shell handed to `MorphButton` must NOT carry a text
+                    // child or its own h/px: `MorphButton` renders the label
+                    // itself inside a shell it sizes (`w`/`h`/`px_0`) and
+                    // centers (`justify_center`). Giving the shell a label
+                    // child as well painted the text twice — once from the
+                    // shell's left-aligned child, once from MorphButton's
+                    // centered face — so the glyphs overlapped/misaligned.
+                    // Height and horizontal padding likewise live only on
+                    // MorphButton (`height`/`pad_x`), exactly as upstream.
+                    let shell = p
+                        .solid(install_btn_id, p.ink)
+                        .named(install_name.clone())
+                        .when_else(
+                            installed,
+                            |d| d.opacity(0.6).cursor_default(),
+                            |d| {
+                                d.on_press(self.click(cx, move |s, _, cx| {
+                                    s.install(install.clone(), cx)
+                                }))
+                            },
+                        );
+                    if instant {
+                        // Detail overlay must paint on the first frame, so
+                        // skip MorphButton's animated width measurement:
+                        // use the same clean construction as `Palette::primary`
+                        // (one h, one px, one label child, no morph wrapper).
+                        shell
+                            .h(dp(33.))
+                            .px(dp(14.))
+                            .child(install_name)
+                            .flex_shrink_0()
+                            .into_any_element()
+                    } else {
+                        p.morph(install_morph_id, shell, install_label, p.bg)
+                            .pad_x(14.)
+                            .busy(installed)
+                            .into_any_element()
+                    }
+                })
             },
         )
     }
@@ -779,22 +809,22 @@ impl Workspace {
             let vp = w.viewport_size();
             point(vp.width * 0.5, vp.height * 0.5)
         });
-        let close_btn = self.motion.preview_close.show(
-            ("market-close", &item.id),
-            crate::motion::Effect::PreviewButtons,
-            p.tool("back-market", "chevLeft", self.t("common.close"))
-                .on_press(self.click(cx, |s, _, cx| {
-                    s.packs.market.detail = None;
-                    cx.notify();
-                })),
-            w,
-        );
-        let actions = self.motion.preview_actions.show(
-            ("market-actions", &item.id),
-            crate::motion::Effect::PreviewButtons,
-            self.item_actions("preview", item, cx),
-            w,
-        );
+        // These controls used to be wrapped in the delayed PreviewButtons motion
+        // element. That element is intentionally occluded while the preview
+        // transition is running; on Linux/GPUI it could remain in that state
+        // (especially after a scaled window resize), leaving the detail view
+        // without usable controls. Controls must be available immediately and
+        // must participate in the panel layout, not the preview animation.
+        let close_btn = p
+            .tool("back-market", "chevLeft", self.t("common.close"))
+            .flex_shrink_0()
+            .on_press(self.click(cx, |s, _, cx| {
+                s.packs.market.detail = None;
+                cx.notify();
+            }));
+        let actions = self
+            .item_actions("preview", item, true, cx)
+            .flex_shrink_0();
         let panel = col()
             .id("market-preview-panel")
             .occlude()
@@ -802,6 +832,7 @@ impl Workspace {
             .max_w(relative(0.92))
             .h(relative(0.84))
             .max_h(dp(720.))
+            .min_h(dp(320.))
             .rounded(radius::dialog())
             .p(dp(20.))
             .gap(dp(16.))
@@ -811,7 +842,16 @@ impl Workspace {
             .shadow_xl()
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(
+                // Fixed header bar: the title column may wrap, but it can never
+                // push the close/actions row out of the panel or shrink it away.
                 row()
+                    .w_full()
+                    .flex_shrink_0()
+                    // Vertically centered: the close button, author avatar and
+                    // action buttons sit on the header's cross axis center
+                    // instead of hugging the top edge. The unopened market
+                    // cards keep their original alignment untouched.
+                    .items_center()
                     .gap(dp(10.))
                     .child(close_btn)
                     .child(
@@ -837,7 +877,10 @@ impl Workspace {
                                     .font_weight(FontWeight::BOLD)
                                     .truncate(),
                             )
-                            .child(paragraph(item.description.clone(), 13., p.secondary)),
+                            .child(
+                                paragraph(item.description.clone(), 13., p.secondary)
+                                    .line_clamp(2),
+                            ),
                     )
                     .child(actions),
             )
@@ -846,6 +889,7 @@ impl Workspace {
                     .id("market-detail")
                     .rounded(radius::inner(radius::DIALOG, 20.))
                     .flex_1()
+                    .min_h_0()
                     .overflow_y_scroll()
                     .child(paragraph(detail.prompt.clone(), 14., p.text)),
             );
@@ -1213,7 +1257,7 @@ impl Workspace {
                                                 )
                                                 .flex_shrink_0(),
                                             )
-                                            .child(s.item_actions("card", item, cx)),
+                                            .child(s.item_actions("card", item, false, cx)),
                                     )
                                     .on_press(s.click(cx, move |s, _, cx| {
                                         s.marketplace_detail(&id, cx)

@@ -106,6 +106,151 @@ pub enum WindowsInsertionMode {
     Paste,
 }
 
+/// Linux dictation text-insertion backends, in the historical confirmed
+/// priority order. `linux_insertion_backend_priority` stores the user's
+/// drag-reordered permutation; unknown/duplicate entries are normalized
+/// away and any missing backend is appended in default order.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum LinuxInsertionBackend {
+    #[default]
+    Fcitx5,
+    RemoteDesktop,
+    AtSpi,
+    Ibus,
+    SyntheticCtrlV,
+}
+
+impl LinuxInsertionBackend {
+    pub const ALL: [Self; 5] = [
+        Self::Fcitx5,
+        Self::RemoteDesktop,
+        Self::AtSpi,
+        Self::Ibus,
+        Self::SyntheticCtrlV,
+    ];
+    /// Stable wire id (also the `linuxInsertionBackendPriority` element).
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Fcitx5 => "fcitx5",
+            Self::RemoteDesktop => "remoteDesktop",
+            Self::AtSpi => "atSpi",
+            Self::Ibus => "ibus",
+            Self::SyntheticCtrlV => "syntheticCtrlV",
+        }
+    }
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|b| b.id() == id)
+    }
+}
+
+pub fn default_linux_insertion_backend_priority() -> Vec<LinuxInsertionBackend> {
+    LinuxInsertionBackend::ALL.to_vec()
+}
+
+/// First occurrence wins; missing backends append in default (ALL) order.
+pub fn normalize_linux_insertion_backend_priority(
+    input: &[LinuxInsertionBackend],
+) -> Vec<LinuxInsertionBackend> {
+    normalize_linux_priority(input, LinuxInsertionBackend::ALL)
+}
+
+/// Linux floating-window (capsule / overlay) backends, in the historical
+/// confirmed priority order: Wayland layer-shell (wlr) first, then the
+/// GNOME/Mutter `xdg_toplevel` fallback, then native X11. The stored
+/// permutation is user-drag-reordered; unknown/duplicate entries normalize
+/// away and missing backends append in default order.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum LinuxOverlayBackend {
+    #[default]
+    WaylandLayerShell,
+    WaylandXdgToplevel,
+    X11Popup,
+}
+impl LinuxOverlayBackend {
+    pub const ALL: [Self; 3] = [Self::WaylandLayerShell, Self::WaylandXdgToplevel, Self::X11Popup];
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::WaylandLayerShell => "waylandLayerShell",
+            Self::WaylandXdgToplevel => "waylandXdgToplevel",
+            Self::X11Popup => "x11Popup",
+        }
+    }
+    pub fn from_id(id: &str) -> Option<Self> { Self::ALL.into_iter().find(|b| b.id() == id) }
+}
+pub fn default_linux_overlay_backend_priority() -> Vec<LinuxOverlayBackend> { LinuxOverlayBackend::ALL.to_vec() }
+pub fn normalize_linux_overlay_backend_priority(input: &[LinuxOverlayBackend]) -> Vec<LinuxOverlayBackend> {
+    normalize_linux_priority(input, LinuxOverlayBackend::ALL)
+}
+
+/// Linux sources for reading the *active application* identity, in the
+/// historical confirmed order: fcitx5, AT-SPI2, foreign-toplevel, compositor.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum LinuxActiveAppBackend {
+    #[default]
+    Fcitx5,
+    AtSpi2,
+    ForeignToplevel,
+    Compositor,
+}
+impl LinuxActiveAppBackend {
+    pub const ALL: [Self; 4] = [Self::Fcitx5, Self::AtSpi2, Self::ForeignToplevel, Self::Compositor];
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Fcitx5 => "fcitx5",
+            Self::AtSpi2 => "atSpi2",
+            Self::ForeignToplevel => "foreignToplevel",
+            Self::Compositor => "compositor",
+        }
+    }
+    pub fn from_id(id: &str) -> Option<Self> { Self::ALL.into_iter().find(|b| b.id() == id) }
+}
+pub fn default_linux_active_app_backend_priority() -> Vec<LinuxActiveAppBackend> { LinuxActiveAppBackend::ALL.to_vec() }
+pub fn normalize_linux_active_app_backend_priority(input: &[LinuxActiveAppBackend]) -> Vec<LinuxActiveAppBackend> {
+    normalize_linux_priority(input, LinuxActiveAppBackend::ALL)
+}
+
+/// Linux sources for reading the *selected text*, in the historical
+/// confirmed order: fcitx5, AT-SPI2, foreign-toplevel/xdg-activation
+/// (carries no text; probed before PRIMARY), PRIMARY selection.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum LinuxSelectionBackend {
+    #[default]
+    Fcitx5,
+    AtSpi2,
+    ForeignToplevel,
+    Primary,
+}
+impl LinuxSelectionBackend {
+    pub const ALL: [Self; 4] = [Self::Fcitx5, Self::AtSpi2, Self::ForeignToplevel, Self::Primary];
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Fcitx5 => "fcitx5",
+            Self::AtSpi2 => "atSpi2",
+            Self::ForeignToplevel => "foreignToplevel",
+            Self::Primary => "primary",
+        }
+    }
+    pub fn from_id(id: &str) -> Option<Self> { Self::ALL.into_iter().find(|b| b.id() == id) }
+}
+pub fn default_linux_selection_backend_priority() -> Vec<LinuxSelectionBackend> { LinuxSelectionBackend::ALL.to_vec() }
+pub fn normalize_linux_selection_backend_priority(input: &[LinuxSelectionBackend]) -> Vec<LinuxSelectionBackend> {
+    normalize_linux_priority(input, LinuxSelectionBackend::ALL)
+}
+
+/// Generic Linux priority normalization: first occurrence wins, missing
+/// backends append in `ALL` (default) order.
+pub fn normalize_linux_priority<T: Copy + PartialEq, const N: usize>(input: &[T], all: [T; N]) -> Vec<T> {
+    let mut out: Vec<T> = Vec::with_capacity(N);
+    for backend in input.iter().copied().chain(all) {
+        if !out.contains(&backend) { out.push(backend); }
+    }
+    out
+}
+
 /// Newline simulation for the Windows SendInput path. Only applies to `WindowsInsertionMode::SendInput`.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
@@ -547,6 +692,19 @@ pub struct UserPreferences {
     /// Newline simulation for the Windows SendInput path.
     #[serde(default, rename = "windowsSendInputNewlineMode")]
     pub windows_sendinput_newline_mode: WindowsSendInputNewlineMode,
+    /// Linux only: user-drag-reordered insertion backend priority. Empty or
+    /// partial values normalize to a full permutation of `LinuxInsertionBackend::ALL`.
+    #[serde(default = "default_linux_insertion_backend_priority")]
+    pub linux_insertion_backend_priority: Vec<LinuxInsertionBackend>,
+    /// Linux only: floating-window (capsule/overlay) backend priority.
+    #[serde(default = "default_linux_overlay_backend_priority")]
+    pub linux_overlay_backend_priority: Vec<LinuxOverlayBackend>,
+    /// Linux only: active-application identity source priority.
+    #[serde(default = "default_linux_active_app_backend_priority")]
+    pub linux_active_app_backend_priority: Vec<LinuxActiveAppBackend>,
+    /// Linux only: selected-text source priority.
+    #[serde(default = "default_linux_selection_backend_priority")]
+    pub linux_selection_backend_priority: Vec<LinuxSelectionBackend>,
     /// Newline simulation for macOS character-by-character insertion.
     #[serde(default)]
     pub macos_newline_mode: MacosNewlineMode,
@@ -1174,10 +1332,14 @@ impl UserPreferences {
             allow_non_tsf_insertion_fallback: true,
             windows_insertion_mode: WindowsInsertionMode::default(),
             windows_sendinput_newline_mode: WindowsSendInputNewlineMode::default(),
+            linux_insertion_backend_priority: default_linux_insertion_backend_priority(),
+            linux_overlay_backend_priority: default_linux_overlay_backend_priority(),
+            linux_active_app_backend_priority: default_linux_active_app_backend_priority(),
+            linux_selection_backend_priority: default_linux_selection_backend_priority(),
             macos_newline_mode: MacosNewlineMode::default(),
             windows_sendinput_insertion_only: false,
             windows_show_openless_in_keyboard_list: true,
-            working_languages: default_working_languages(),
+            working_languages: profile.default_working_languages.clone(),
             translation_target_language: String::new(),
             translation_target_languages: Vec::new(),
             chinese_script_preference: ChineseScriptPreference::Auto,
@@ -2372,6 +2534,75 @@ mod tests {
         .unwrap();
         assert!(prefs.selection_polish_hotkey.is_none());
         assert_eq!(prefs.dictation_hotkey.primary, "RightAlt");
+    }
+
+    #[test]
+    fn linux_insertion_backend_priority_defaults_and_normalizes() {
+        assert_eq!(
+            LinuxInsertionBackend::ALL,
+            [
+                LinuxInsertionBackend::Fcitx5,
+                LinuxInsertionBackend::RemoteDesktop,
+                LinuxInsertionBackend::AtSpi,
+                LinuxInsertionBackend::Ibus,
+                LinuxInsertionBackend::SyntheticCtrlV,
+            ]
+        );
+        let prefs = UserPreferences::decode_with_profile(b"{}", &PlatformProfile::linux()).unwrap();
+        assert_eq!(
+            prefs.linux_insertion_backend_priority,
+            LinuxInsertionBackend::ALL.to_vec()
+        );
+        let custom = UserPreferences::decode_with_profile(
+            br#"{"linuxInsertionBackendPriority":["ibus","fcitx5"]}"#,
+            &PlatformProfile::linux(),
+        )
+        .unwrap();
+        assert_eq!(
+            custom.linux_insertion_backend_priority,
+            vec![
+                LinuxInsertionBackend::Ibus,
+                LinuxInsertionBackend::Fcitx5,
+                LinuxInsertionBackend::RemoteDesktop,
+                LinuxInsertionBackend::AtSpi,
+                LinuxInsertionBackend::SyntheticCtrlV,
+            ]
+        );
+        let dupes = normalize_linux_insertion_backend_priority(&[
+            LinuxInsertionBackend::AtSpi,
+            LinuxInsertionBackend::AtSpi,
+        ]);
+        assert_eq!(dupes.len(), 5);
+        assert_eq!(dupes[0], LinuxInsertionBackend::AtSpi);
+        let json = serde_json::to_value(&custom).unwrap();
+        assert_eq!(
+            json["linuxInsertionBackendPriority"],
+            serde_json::json!(["ibus", "fcitx5", "remoteDesktop", "atSpi", "syntheticCtrlV"])
+        );
+        assert_eq!(
+            LinuxInsertionBackend::from_id("syntheticCtrlV"),
+            Some(LinuxInsertionBackend::SyntheticCtrlV)
+        );
+        assert_eq!(LinuxInsertionBackend::from_id("nope"), None);
+    }
+
+    #[test]
+    fn linux_other_backend_priorities_default_and_normalize() {
+        assert_eq!(LinuxOverlayBackend::ALL, [LinuxOverlayBackend::WaylandLayerShell, LinuxOverlayBackend::WaylandXdgToplevel, LinuxOverlayBackend::X11Popup]);
+        assert_eq!(LinuxActiveAppBackend::ALL, [LinuxActiveAppBackend::Fcitx5, LinuxActiveAppBackend::AtSpi2, LinuxActiveAppBackend::ForeignToplevel, LinuxActiveAppBackend::Compositor]);
+        assert_eq!(LinuxSelectionBackend::ALL, [LinuxSelectionBackend::Fcitx5, LinuxSelectionBackend::AtSpi2, LinuxSelectionBackend::ForeignToplevel, LinuxSelectionBackend::Primary]);
+        let empty = UserPreferences::decode_with_profile(b"{}", &PlatformProfile::linux()).unwrap();
+        assert_eq!(empty.linux_overlay_backend_priority, LinuxOverlayBackend::ALL.to_vec());
+        assert_eq!(empty.linux_active_app_backend_priority, LinuxActiveAppBackend::ALL.to_vec());
+        assert_eq!(empty.linux_selection_backend_priority, LinuxSelectionBackend::ALL.to_vec());
+        let custom = UserPreferences::decode_with_profile(br#"{"linuxOverlayBackendPriority":["x11Popup"],"linuxActiveAppBackendPriority":["compositor","fcitx5"],"linuxSelectionBackendPriority":["primary","primary"]}"#, &PlatformProfile::linux()).unwrap();
+        assert_eq!(custom.linux_overlay_backend_priority, vec![LinuxOverlayBackend::X11Popup, LinuxOverlayBackend::WaylandLayerShell, LinuxOverlayBackend::WaylandXdgToplevel]);
+        assert_eq!(custom.linux_active_app_backend_priority, vec![LinuxActiveAppBackend::Compositor, LinuxActiveAppBackend::Fcitx5, LinuxActiveAppBackend::AtSpi2, LinuxActiveAppBackend::ForeignToplevel]);
+        assert_eq!(custom.linux_selection_backend_priority, vec![LinuxSelectionBackend::Primary, LinuxSelectionBackend::Fcitx5, LinuxSelectionBackend::AtSpi2, LinuxSelectionBackend::ForeignToplevel]);
+        let json = serde_json::to_value(&custom).unwrap();
+        assert_eq!(json["linuxOverlayBackendPriority"], serde_json::json!(["x11Popup","waylandLayerShell","waylandXdgToplevel"]));
+        assert_eq!(json["linuxActiveAppBackendPriority"], serde_json::json!(["compositor","fcitx5","atSpi2","foreignToplevel"]));
+        assert_eq!(json["linuxSelectionBackendPriority"], serde_json::json!(["primary","fcitx5","atSpi2","foreignToplevel"]));
     }
 
     #[test]

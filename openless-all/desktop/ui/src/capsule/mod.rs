@@ -172,7 +172,7 @@ impl Overlay {
                     is_minimizable: false,
                     display_id: Some(display),
                     window_background: WindowBackgroundAppearance::Transparent,
-                    app_id: Some("OpenLess".into()),
+                    app_id: Some(crate::WINDOW_APP_ID.into()),
                     ..Default::default()
                 };
                 match cx.open_window(options, |window, cx| {

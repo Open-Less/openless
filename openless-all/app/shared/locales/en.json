@@ -1215,7 +1215,27 @@
     "deleteLearned": "Delete all collected words ({{count}})?",
     "deleteScope": "Remove the specified entries from this device’s dictionary? If encrypted sync is enabled, the deletion can sync to other devices. This cannot be undone.",
     "deleteIncomplete": "Retry to delete the remaining dictionary entries ({{count}}).",
-    "deleted": "Words deleted"
+    "deleted": "Words deleted",
+    "summary": {
+      "title": "Input-method summary",
+      "desc": "Browse professional vocabularies, import a whole library, and review words collected from your input habits.",
+      "library": "Professional libraries",
+      "libraryHint": "Preset catalogs from openless-core. Import a whole library into the active dictionary, or remove a library you imported.",
+      "importLibrary": "Import whole library",
+      "removeLibrary": "Remove library",
+      "builtin": "Built-in",
+      "custom": "Custom",
+      "words": "{{count}} words",
+      "habits": "Learned from your input",
+      "habitsHint": "High-frequency words collected automatically from your edits. Disabled words stay listed but are not used.",
+      "disable": "Disable",
+      "enable": "Enable",
+      "delete": "Delete",
+      "searchPlaceholder": "Search libraries and learned words…",
+      "emptyHabits": "No learned words yet. Confirmed vocabulary will appear here.",
+      "emptySearch": "No matches.",
+      "habitsCount": "{{count}} learned words"
+    }
   },
   "style": {
     "kicker": "STYLE",
@@ -1388,7 +1408,8 @@
       "discardSwitchConfirm": "Discard unsaved changes and switch to \"{{name}}\"?",
       "derivativeBadge": "Derived from @{{login}}",
       "resetBuiltinScope": "Permanently replace the saved customizations for “{{name}}” with its defaults? If encrypted sync is enabled, the reset can sync to other devices.",
-      "deleteLocalScope": "Permanently delete “{{name}}” from this device? If encrypted sync is enabled, the deletion can sync to other devices. Any marketplace listing is kept."
+      "deleteLocalScope": "Permanently delete “{{name}}” from this device? If encrypted sync is enabled, the deletion can sync to other devices. Any marketplace listing is kept.",
+      "notZip": "Please choose a ZIP archive."
     }
   },
   "translation": {
@@ -1888,7 +1909,8 @@
       "marketplaceDevLoginDesc": "Identifies the uploader. Blank disables upload and likes.",
       "startupAtBoot": "Launch at login",
       "startupAtBootDesc": "Start OpenLess automatically when you sign in.",
-      "startupAtBootError": "Failed to toggle launch at login: {{message}}"
+      "startupAtBootError": "Failed to toggle launch at login: {{message}}",
+      "voiceActivationLinuxDesc": "On-device voice-command dictation on Linux: say the start phrase to begin and the finish phrase to end. Standby audio is processed in memory only and never uploaded or saved; requires the local Zipformer model. Increases power use and keeps the microphone indicator on."
     },
     "channels": {
       "backToList": "Back to channels",
@@ -2031,6 +2053,7 @@
         "opencode": "OpenCode Zen",
         "tencentTokenHub": "Tencent Cloud TokenHub",
         "lmstudio": "LM Studio",
+        "ollama": "Ollama",
         "customChatCompletions": "Custom · Chat Completions",
         "customResponses": "Custom · Responses",
         "customMessages": "Custom · Messages",
@@ -2539,7 +2562,26 @@
       "certSetupLink": "Copy iPhone certificate link",
       "waitingStart": "The service is not running yet. Turn the switch off, then on again. Do not restart the app.",
       "starting": "Starting the remote input service…",
-      "urlsStale": "These addresses come from the previous run and may be out of date."
+      "urlsStale": "These addresses come from the previous run and may be out of date.",
+      "qrTitle": "Pair QR code",
+      "qrHint": "Scan with an openless-remote client. For a browser, use the URL below. The QR contains your pairing code; do not share it.",
+      "listenStateLabel": "Listening",
+      "listenRunning": "Listening on port {{port}} ({{count}} device(s) connected)",
+      "mdnsLabel": "mDNS discovery",
+      "mdnsOn": "Broadcasting {{service}} — phones on the same LAN can discover this computer",
+      "mdnsOff": "Not broadcasting (port 5353 unavailable) — connect via the IP addresses or QR code below",
+      "lanIpsLabel": "LAN addresses (all NICs)",
+      "noLanIp": "No LAN address detected — check your network connection",
+      "devicesTitle": "Paired devices (one-to-one)",
+      "deviceConnected": "Connected",
+      "deviceOffline": "Offline",
+      "clipboardSyncLabel": "Clipboard sync",
+      "clipboardSyncDesc": "When on, clipboard text syncs between this device and this computer (off by default)",
+      "revokeDevice": "Revoke",
+      "revokeDeviceConfirm": "Disconnect all connections from the IP of “{{name}}”? This IP is blocked until the code is refreshed or the app restarts.",
+      "deviceRevoked": "Revoked access for “{{name}}”",
+      "noDevices": "No paired devices yet. Scan the QR code above with your phone to pair for the first time.",
+      "refreshQr": "Refresh pairing code"
     },
     "about": {
       "tagline": "Speak naturally, write perfectly",

@@ -67,6 +67,11 @@ use crate::{
 };
 
 /// Value for DeviceId parameters which selects all devices.
+use super::super::{
+    gesture::Contact,
+    touch::{self, Touch},
+};
+
 pub(crate) const XINPUT_ALL_DEVICES: xinput::DeviceId = 0;
 
 /// Value for DeviceId parameters which selects all device groups. Events that
@@ -210,6 +215,8 @@ pub struct X11ClientState {
     pub(crate) cursor_styles: HashMap<xproto::Window, CursorStyle>,
     pub(crate) cursor_cache: HashMap<CursorStyle, Option<xproto::Cursor>>,
 
+    native_touch: bool,
+    contact: Option<Contact<u32, (u16, u32)>>,
     pointer_device_states: BTreeMap<xinput::DeviceId, PointerDeviceState>,
 
     pub(crate) common: LinuxCommon,
@@ -232,6 +239,9 @@ impl X11ClientStatePtr {
         };
         let mut state = client.0.borrow_mut();
 
+        if state.contact.as_ref().is_some_and(|c| c.window == x_window) {
+            state.contact = None;
+        }
         if let Some(window_ref) = state.windows.remove(&x_window)
             && let Some(RefreshState::PeriodicRefresh {
                 event_loop_token, ..
@@ -247,9 +257,11 @@ impl X11ClientStatePtr {
         }
         state.cursor_styles.remove(&x_window);
 
-        if state.windows.is_empty() {
-            state.common.signal.stop();
-        }
+        // OpenLess: keep the event loop alive with zero windows so the
+        // tray-resident process survives closing the main window; explicit
+        // cx.quit() (tray Quit / Cmd+Q) is the only exit path. See the
+        // Wayland backend for the same change.
+        let _ = &state.common.signal;
     }
 
     pub fn update_ime_position(&self, bounds: Bounds<Pixels>) {
@@ -332,11 +344,10 @@ impl X11Client {
         xcb_connection.prefetch_extension_information(render::X11_EXTENSION_NAME)?;
         xcb_connection.prefetch_extension_information(xinput::X11_EXTENSION_NAME)?;
 
-        // Announce to X server that XInput up to 2.1 is supported. To increase this to 2.2 and
-        // beyond, support for touch events would need to be added.
+        // Older servers retain the emulated pointer path.
         let xinput_version = get_reply(
             || "XInput XiQueryVersion failed",
-            xcb_connection.xinput_xi_query_version(2, 1),
+            xcb_connection.xinput_xi_query_version(2, 2),
         )?;
         assert!(
             xinput_version.major_version >= 2,
@@ -509,6 +520,8 @@ impl X11Client {
             cursor_styles: HashMap::default(),
             cursor_cache: HashMap::default(),
 
+            native_touch: (xinput_version.major_version, xinput_version.minor_version) >= (2, 2),
+            contact: None,
             pointer_device_states,
 
             clipboard,
@@ -761,15 +774,23 @@ impl X11Client {
             Event::ClientMessage(event) => {
                 let window = self.get_window(event.window)?;
                 let [atom, arg1, arg2, arg3, arg4] = event.data.as_data32();
-                let mut state = self.0.borrow_mut();
-
-                if atom == state.atoms.WM_DELETE_WINDOW {
-                    // window "x" button clicked by user
+                let wm_delete = {
+                    let state = self.0.borrow();
+                    event.type_ == state.atoms.WM_PROTOCOLS
+                        && atom == state.atoms.WM_DELETE_WINDOW
+                };
+                if wm_delete {
+                    // window "x" button clicked by user; close callbacks may
+                    // re-enter the platform (e.g. cx.quit()), so do not hold
+                    // the client state borrow while invoking them.
                     if window.should_close() {
                         // Rest of the close logic is handled in drop_window()
                         window.close();
                     }
-                } else if atom == state.atoms._NET_WM_SYNC_REQUEST {
+                    return Some(());
+                }
+                let mut state = self.0.borrow_mut();
+                if atom == state.atoms._NET_WM_SYNC_REQUEST {
                     window.state.borrow_mut().last_sync_counter =
                         Some(x11rb::protocol::sync::Int64 {
                             lo: arg2,
@@ -1072,6 +1093,29 @@ impl X11Client {
                 };
                 drop(state);
                 window.handle_input(PlatformInput::KeyUp(crate::KeyUpEvent { keystroke }));
+            }
+            Event::XinputTouchBegin(event)
+            | Event::XinputTouchUpdate(event)
+            | Event::XinputTouchEnd(event) => {
+                self.get_window(event.event)?;
+                let mut state = self.0.borrow_mut();
+                let scale = 65536.0 * state.scale_factor;
+                let at = (event.event_x as f32 / scale, event.event_y as f32 / scale);
+                let id = (event.deviceid, event.detail);
+                let touch = match event.event_type {
+                    xinput::TOUCH_BEGIN_EVENT => Touch::Begin(event.event, id, event.time, at),
+                    xinput::TOUCH_UPDATE_EVENT => Touch::Update(id, event.time, at),
+                    _ => Touch::End(id),
+                };
+                let (window, inputs) = touch::translate(
+                    &mut state.contact,
+                    touch,
+                    modifiers_from_xinput_info(event.mods),
+                )?;
+                drop(state);
+                for input in inputs {
+                    self.get_window(window)?.handle_input(input);
+                }
             }
             Event::XinputButtonPress(event) => {
                 let window = self.get_window(event.event)?;
@@ -1465,6 +1509,7 @@ impl LinuxClient for X11Client {
             params,
             &state.xcb_connection,
             state.client_side_decorations_supported,
+            state.native_touch,
             state.x_root_index,
             x_window,
             &state.atoms,

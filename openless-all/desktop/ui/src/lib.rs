@@ -145,6 +145,8 @@ pub enum HostMessage {
     SelectionNotice(openless_core::CapsuleState, SharedString),
     Action(HostAction),
     UsageChanged,
+    #[cfg(target_os = "linux")]
+    TrayUnavailable,
     Event(Box<BackendEvent>),
     Reconcile(u64),
     Refresh,
@@ -261,14 +263,21 @@ fn main_options(saved: Option<WindowBounds>, cx: &mut App) -> WindowOptions {
         }),
         show: !cfg!(windows),
         focus: !cfg!(windows),
-        app_id: Some("OpenLess".into()),
+        app_id: Some(WINDOW_APP_ID.into()),
         ..Default::default()
     }
 }
+// Linux uses the case-sensitive desktop file stem for both Wayland and X11.
+const WINDOW_APP_ID: &str = if cfg!(target_os = "linux") { "openless" } else { "OpenLess" };
+
 fn focus_workspace(view: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
     main_window::register(window);
     #[cfg(target_os = "linux")]
-    x11::install_icon(window, cx);
+    {
+        // Wayland does not apply the initial TitlebarOptions to xdg_toplevel.
+        window.set_window_title("OpenLess");
+        x11::install_icon(window, cx);
+    }
     let focus = view.read(cx).focus.clone();
     window.focus(&focus);
     window.on_next_frame(move |w, cx| {
@@ -304,9 +313,16 @@ fn focus_workspace(view: &Entity<Workspace>, window: &mut Window, cx: &mut App) 
         })
         .detach();
 }
-fn open_main(view: &Entity<Workspace>, silent: bool, cx: &mut App) -> Result<WindowHandle<Root>> {
+fn open_main(view: &Entity<Workspace>, silent: bool, cx: &mut App) -> Result<Option<WindowHandle<Root>>> {
     if !silent {
         main_window::set_dock_visible(true);
+    }
+    // Linux silent start: GPUI maps every created window (Wayland has no
+    // unmapped state; X11 show=false is ignored), so creating then hiding
+    // would flash/minimize. Skip creating the window at all; ShowMain
+    // recreates it via activate_main.
+    if silent && cfg!(target_os = "linux") {
+        return Ok(None);
     }
     let saved = view.read(cx).saved_bounds;
     let mut options = main_options(saved, cx);
@@ -325,14 +341,16 @@ fn open_main(view: &Entity<Workspace>, silent: bool, cx: &mut App) -> Result<Win
         window.update(cx, |_, w, _| main_window::present(w))?;
         cx.activate(true)
     }
-    Ok(window)
+    Ok(Some(window))
 }
 fn activate_main(main: &mut Option<WindowHandle<Root>>, view: &Entity<Workspace>, cx: &mut App) {
     if main.is_none_or(|handle| {
         handle
             .update(cx, |_, win, cx| {
-                if view.read(cx).hidden {
+                if view.read(cx).hidden && !main_window::DESTROYS_WINDOW_TO_HIDE {
                     main_window::visible(win, true);
+                }
+                if view.read(cx).hidden {
                     view.update(cx, |s, cx| {
                         s.hidden = false;
                         cx.notify()
@@ -343,7 +361,18 @@ fn activate_main(main: &mut Option<WindowHandle<Root>>, view: &Entity<Workspace>
             .is_err()
     }) {
         match open_main(view, false, cx) {
-            Ok(w) => *main = Some(w),
+            Ok(Some(w)) => {
+                *main = Some(w);
+                // A compositor may deny focus, so do not rely on an activation
+                // event to unhide the workspace after recreating the window.
+                if view.read(cx).hidden {
+                    view.update(cx, |s, cx| {
+                        s.hidden = false;
+                        cx.notify();
+                    });
+                }
+            }
+            Ok(None) => {}
             Err(e) => log::error!("Window: {e}"),
         }
     }
@@ -487,14 +516,17 @@ fn awake(desktop: Arc<Desktop>, mut main: Option<WindowHandle<Root>>, cx: &mut A
                     #[cfg(not(target_os = "macos"))]
                     main_window::visible(w, false);
                 }
-                focus_workspace(&view, w, cx);
-                let shell = MainShell::new(view.clone(), w, cx);
-                w.replace_root(cx, |w, cx| Root::new(shell, w, cx));
-                if !silent {
-                    main_window::present(w);
+                if !(silent && main_window::DESTROYS_WINDOW_TO_HIDE) {
+                    focus_workspace(&view, w, cx);
+                    let shell = MainShell::new(view.clone(), w, cx);
+                    w.replace_root(cx, |w, cx| Root::new(shell, w, cx));
+                    if !silent {
+                        main_window::present(w);
+                    }
                 }
             })
             .is_ok()
+            && !(silent && main_window::DESTROYS_WINDOW_TO_HIDE)
             && (!silent || !cfg!(target_os = "macos"))
         {
             main = Some(window);
@@ -504,7 +536,7 @@ fn awake(desktop: Arc<Desktop>, mut main: Option<WindowHandle<Root>>, cx: &mut A
         main_window::set_dock_visible(false);
     }
     if (!silent || !cfg!(target_os = "macos")) && main.is_none() {
-        main = Some(open_main(&view, silent, cx)?);
+        main = open_main(&view, silent, cx)?;
     }
     let send = desktop.messages.clone();
     let core = desktop.core.clone();
@@ -569,6 +601,10 @@ fn awake(desktop: Arc<Desktop>, mut main: Option<WindowHandle<Root>>, cx: &mut A
                 if let HostMessage::OnMain(job) = message {
                     job();
                     return;
+                }
+                #[cfg(target_os = "linux")]
+                if matches!(message, HostMessage::TrayUnavailable) && view.read(cx).hidden {
+                    activate_main(&mut main, &view, cx);
                 }
                 let activate = matches!(
                     message,
@@ -635,6 +671,8 @@ fn awake(desktop: Arc<Desktop>, mut main: Option<WindowHandle<Root>>, cx: &mut A
                         s.desktop.core.services().less_computer.cancel_pending();
                         s.toast(s.t("desktop.agentRetired"), false, cx);
                     }
+                    #[cfg(target_os = "linux")]
+                    HostMessage::TrayUnavailable => s.tray_active = false,
                     HostMessage::UsageChanged => {
                         if s.page == Page::Usage {
                             s.read_usage(cx);

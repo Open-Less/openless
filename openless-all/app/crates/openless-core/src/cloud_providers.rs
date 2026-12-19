@@ -89,6 +89,7 @@ pub const SHARED_CLOUD_LLM_PROVIDER_TYPES: &[&str] = &[
     "opencode",
     "tencentTokenHub",
     "lmstudio",
+    "ollama",
     "custom",
     "custom_responses",
     "custom_messages",
