@@ -1924,9 +1924,57 @@ class InputSession {
     }).catch((error: BusinessError) => {
       if (this.client !== client || generation !== this.generation) return;
       console.warn('[OpenLess IME] editor attributes unavailable code=' + error.code);
-      imeStorage.setOrCreate('password', false);
-      imeStorage.setOrCreate('chinese', true);
+      // 焦点未稳/属性首读超时(12800003 或 1200ms 竞速超时)只说明编辑器尚未
+      // 就绪,不能据此永久放行到 editorVerified=false —— 那会让剪贴板、
+      // 语音等已获焦会话的用户功能整程被静默拦截,表现为"读取失效"。
+      // 保持 password=true 的安全默认(不读不写),短暂重试取属性;拿到后
+      // 仍统一走上面的 verified 分支(密码框照样保持 password=true)。
+      imeStorage.setOrCreate('password', true);
+      imeStorage.setOrCreate('editorVerified', false);
+      this.retryEditorAttributes(client, generation, 0);
       this.prepareRime(context, generation, false);
+    });
+  }
+
+  /** 属性首读超时/未获焦后的有界重试:焦点落稳后把 editorVerified 补上。 */
+  private retryEditorAttributes(client: inputMethodEngine.InputClient, generation: number, attempt: number): void {
+    if (this.client !== client || generation !== this.generation) return;
+    this.readAttributes(client).then((attribute: inputMethodEngine.EditorAttribute) => {
+      if (this.client !== client || generation !== this.generation) return;
+      const password = [inputMethodEngine.PATTERN_PASSWORD, inputMethodEngine.PATTERN_PASSWORD_NUMBER,
+        inputMethodEngine.PATTERN_PASSWORD_SCREEN_LOCK, inputMethodEngine.PATTERN_NEW_PASSWORD].includes(attribute.inputPattern);
+      imeStorage.setOrCreate('chinese', !password);
+      imeStorage.setOrCreate('password', password);
+      imeStorage.setOrCreate('editorVerified', true);
+      if (!password) {
+        this.watchClipboard();
+        if (this.clipboardPanelVisible) this.prepareClipboardHistory();
+      }
+      this.compatibilityEditor = !attribute.bundleName || attribute.bundleName === 'com.droi.tong';
+      if (!this.compatibilityEditor && attribute.inputPattern === inputMethodEngine.PATTERN_TEXT) {
+        this.plainBundle = attribute.bundleName || '';
+      }
+    }).catch(() => {
+      if (this.client !== client || generation !== this.generation) return;
+      // 同步版 getEditorAttributeSync(since 10, SDK @ohos.inputMethodEngine)
+      // 可在聚焦后直接拿到,作为异步 IPC 超时后的最后一次兜底。
+      if (attempt >= 2) {
+        try {
+          const attribute = client.getEditorAttributeSync();
+          const password = [inputMethodEngine.PATTERN_PASSWORD, inputMethodEngine.PATTERN_PASSWORD_NUMBER,
+            inputMethodEngine.PATTERN_PASSWORD_SCREEN_LOCK, inputMethodEngine.PATTERN_NEW_PASSWORD].includes(attribute.inputPattern);
+          imeStorage.setOrCreate('chinese', !password);
+          imeStorage.setOrCreate('password', password);
+          imeStorage.setOrCreate('editorVerified', true);
+          if (!password) {
+            this.watchClipboard();
+            if (this.clipboardPanelVisible) this.prepareClipboardHistory();
+          }
+          return;
+        } catch (_) { /* 保持未核实状态,等下次聚焦 attach */ }
+        return;
+      }
+      setTimeout(() => this.retryEditorAttributes(client, generation, attempt + 1), 250);
     });
   }
 
@@ -3156,8 +3204,10 @@ class InputSession {
       const longTerm = this.clipboardLongTermGranted();
       imeStorage.setOrCreate('clipboardGranted', longTerm);
       imeStorage.setOrCreate('clipboardStatus', longTerm ? '暂时无法读取系统剪贴板，请稍后重试' : '未取得剪贴板读取授权，请重新点击上方「粘贴」');
-    } else if (code === 27787277 || code === 12900003) {
-      // Another copy/paste operation is in progress; retry shortly.
+    } else if (code === 27787277 || code === 12900003 || code === 12900005) {
+      // Another copy/paste operation is in progress (27787277/12900003),
+      // or the pasteboard service reported excessive processing time
+      // (12900005, SDK 同步 API 的过处理时错误):稍后重试一次。
       setTimeout(() => { if (!this.clipboardReadStale(generation, modeEpoch, read)) this.refreshClipboard(); }, 250);
     } else {
       imeStorage.setOrCreate('clipboardStatus', '暂时无法读取系统剪贴板（错误码 ' + code + '），请重试');
@@ -3174,7 +3224,7 @@ class InputSession {
     }
     if (!manual) {
       let has = true;
-      try { has = await board.hasData(); } catch (_) { has = true; }
+      try { has = await this.clipboardWithTimeout(board.hasData(), 1200); } catch (_) { has = true; }
       if (this.clipboardReadStale(generation, modeEpoch, read)) return;
       if (!has) {
         this.clipboardObservedText = '';
@@ -3186,14 +3236,29 @@ class InputSession {
     let data: pasteboard.PasteData | undefined = undefined;
     try {
       // For a fresh PasteButton temp grant this call is issued synchronously
-      // inside the click turn (no await before it).
-      data = await board.getData();
+      // inside the click turn (no await before it). 超时竞速只是为了在服务
+      // 无响应时松开单飞锁,避免后续读取永远排队;真实结果仍由系统校验,
+      // 超时后丢弃这次结果并提示重试,不绕过任何权限。
+      data = await this.clipboardWithTimeout(board.getData(), 2500);
     } catch (error) {
       this.handleClipboardReadFailure(error as BusinessError, generation, modeEpoch, read);
       return;
     }
     if (!data || this.clipboardReadStale(generation, modeEpoch, read)) return;
     this.applyClipboardText(data, change, manual);
+  }
+
+  /** 给 hasData/getData 加竞速超时:服务长时间无响应(跨设备/异常)时不再
+   * 让 clipboardReadInFlight 永久占锁;超时抛 12900005 走既有重试分支。 */
+  private clipboardWithTimeout<T>(pending: Promise<T>, ms: number): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const error = { code: 12900005, message: 'pasteboard read timeout' } as BusinessError;
+        reject(error);
+      }, ms);
+      pending.then((value: T) => { clearTimeout(timer); resolve(value); },
+        (error: Object) => { clearTimeout(timer); reject(error); });
+    });
   }
 
   refreshClipboard(): void { this.readClipboard(false); }

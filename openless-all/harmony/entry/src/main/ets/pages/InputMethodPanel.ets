@@ -62,6 +62,9 @@ struct InputMethodPanel {
   private moveActive: boolean = false
   private moveDownX: number = 0
   private moveDownY: number = 0
+  // HM-Fix: 当前拖位手指 id（多指时只跟第一个落在工具栏的手指，
+  // 第二根手指的 Down/Move 不再把 moveActive 打成无主漂移）。
+  private movePointer: number = -1
 
   @LocalStorageProp('actorActive') @Watch('syncKeyboard') live: boolean = false
   @LocalStorageProp('actorPro') @Watch('syncKeyboard') pro: string = '{}'
@@ -459,23 +462,36 @@ struct InputMethodPanel {
       // 任何冒泡到根的触摸，而带 arbiter 的字母键 touch() 直接 return、
       // QWERTY 根也不 stopPropagation，于是上滑取符/滑行输入/空格拖光标的
       // 每次 Move 都同时拖走整窗——键盘跟着手指跑。只有工具栏移动才能移位。
-      if (touch[0].windowY > HEADER_HEIGHT) return
+      // HM-Fix 门限跟随顶部布局偏移：根 Column 在工具栏之前还有升起卡片槽
+      // (.height(cardSlot())) 与关闭中空槽 (.height(extensionVp))，
+      // 工具栏真实上界 = cardSlot + HEADER_HEIGHT。固定 54 只认工具栏自身、
+      // 漏掉卡槽之下那条——开卡/关卡动画期按工具栏拖会静默失效。
+      // (SDK common.d.ts TouchObject.windowY：应用窗口本地 vp。)
+      const toolbarBottom: number = this.cardSlot() + HEADER_HEIGHT
+      if (touch[0].windowY > toolbarBottom) return
+      if (this.moveActive) return
       this.moveActive = true
+      this.movePointer = touch[0].id
       this.moveDownX = touch[0].displayX
       this.moveDownY = touch[0].displayY
       panelLayout.beginMove()
       return
     }
     if (!this.moveActive) return
-    if (e.type === TouchType.Move && touch.length > 0) {
-      const cx: number = touch[0].displayX
-      const cy: number = touch[0].displayY
+    // HM-Fix: 只跟 Down 时的那根手指。e.touches[0] 在多指时可能是另一根
+    // 手指（另一根的手势一冒泡就把位移基准换掉）、Move 用 changedTouches
+    // 按 id 取本指坐标，displayX/displayY 为应用屏幕 vp（SDK 原注释）。
+    const mine: TouchObject[] = e.changedTouches.filter((p: TouchObject) => p.id === this.movePointer)
+    if (e.type === TouchType.Move && mine.length > 0) {
+      const cx: number = mine[0].displayX
+      const cy: number = mine[0].displayY
       // PanelLayout.drag 吃 vp 位移（内部按 density/room 换算成 0..1 分数并钳制）。
       panelLayout.drag(cx - this.moveDownX, cy - this.moveDownY)
       return
     }
-    if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
+    if ((e.type === TouchType.Up || e.type === TouchType.Cancel) && mine.length > 0) {
       this.moveActive = false
+      this.movePointer = -1
       panelLayout.endMove()
     }
   }

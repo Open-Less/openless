@@ -376,7 +376,19 @@ export struct ImeKey {
     return this.glyphScale > 0 ? ImeMetrics.hintFor(this.labelSize, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : ImeMetrics.HINT
   }
   private hintInset(): number {
-    return this.glyphScale > 0 ? ImeMetrics.hintInset(this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : 4.5
+    const base: number = this.glyphScale > 0 ? ImeMetrics.hintInset(this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : 4.5
+    // Keys-1 anti-overlap: the right/top inset is relative to the *cap*
+    // (Android draws the badge at w-4.5dp, top 2.8dp inside THIS key's
+    // paint rect). On a narrow measured cap (split thumb halves) the
+    // scaled 9vp inset alone would push a long badge (wubi legend) over
+    // the primary glyph, so clamp the inset to the measured cap box:
+    // never inset more than 35% of the cap width.
+    if (!(this.keyWidth > 0)) return base
+    return Math.min(base, Math.round(this.keyWidth * 0.35 * 10) / 10)
+  }
+  /** Keys-1: height scale of this cap (1 = legacy static calls). */
+  private badgeScale(): number {
+    return this.glyphScale > 0 ? ImeMetrics.scaleFor(this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : 1
   }
   // HM-X2: space trough width follows the measured cap so a narrow split
   // space key never clips while a full-width key shows a substantial trough.
@@ -405,17 +417,45 @@ export struct ImeKey {
     return this.secondaryText()
   }
 
-  /** Android key popup: one large glyph, smaller for digits, smallest for words. */
+  /** Android key popup: one large glyph, smaller for digits, smallest for words.
+   *  Keys-1: sizes scale with the keyboard height (Android: glyph 70/82/78*f
+   *  scale vs 44*scale for words in PreviewBubble.onDraw) instead of three
+   *  fixed vp constants that stayed put while the caps grew/shrank. */
   private popupSize(): string {
     const text = this.alternate || this.label
-    if (text.length > 1) return '15vp'
+    const s: number = this.badgeScale()
+    if (text.length > 1) return `${Math.round(15 * s * 10) / 10}vp`
     const code = text.charCodeAt(0)
-    return code >= 48 && code <= 57 ? '22vp' : '25vp'
+    const base: number = code >= 48 && code <= 57 ? 22 : 25
+    return `${Math.round(base * s * 10) / 10}vp`
   }
 
   /** Android sizes the popup as keyWidth + 72 design units and leaves a gap above the cap. */
   private popupWidth(): number {
     return this.keyWidth > 0 ? Math.max(48, this.keyWidth + 24) : 52
+  }
+  /** Keys-1: preview box height follows the same height scale: 32vp design,
+   *  and the -45 translate becomes -(height+13) so the box bottom stays a
+   *  fixed 13vp gap above the cap top at every keyboard height. */
+  private popupHeight(): number { return Math.round(32 * this.badgeScale() * 10) / 10 }
+  private popupGap(): number { return Math.round(13 * this.badgeScale() * 10) / 10 }
+  /** Keys-1 anti-clip: translate X (relative to this cap) that keeps the
+   *  preview box inside the window. Android clamps preview.x to
+   *  [0, width-popupWidth]; here the box is anchored inside the cap, so
+   *  the unclamped offset is shifted by the measured cap window X.
+   *  `edge` (+1 left column / -1 right column) is honoured first, then the
+   *  window clamp (8vp margins, same as modeFloatX) wins so the box can
+   *  never spill off-screen or over the neighbour on either side. */
+  private popupShiftX(): number {
+    const w: number = this.popupWidth()
+    const aligned: number = this.alternate ? -w : -w / 2
+    const desired: number = aligned + this.edge * 14
+    if (!(this.anchorWidth > 0) || !(this.anchorLeft >= 0)) return desired
+    const screenW: number = this.windowSize()[0]
+    const winLeft: number = this.anchorLeft + desired
+    const maxLeft: number = Math.max(8, screenW - w - 8)
+    if (winLeft >= 8 && winLeft <= maxLeft) return desired
+    return Math.max(8, Math.min(winLeft, maxLeft)) - this.anchorLeft
   }
 
   private isCjkPunctuation(): boolean {
@@ -897,7 +937,7 @@ export struct ImeKey {
           // paler hint ink. The min font floor matches hintSize()'s own
           // 8.5vp floor so the auto-shrink can never kick in differently.
           Text(this.hintText()).fontSize(`${this.hintSize()}vp`).fontFamily(IME_FONT).maxLines(1)
-            .minFontSize(`${Math.max(10.5, this.hintSize() * 0.8)}vp`).maxFontSize(`${this.hintSize()}vp`)
+            .minFontSize(`${Math.max(6, this.hintSize() * 0.8)}vp`).maxFontSize(`${this.hintSize()}vp`)
             .fontColor(this.hintInk())
             .textAlign(TextAlign.End)
             .position({ x: '100%', y: 0 })
@@ -956,7 +996,7 @@ export struct ImeKey {
           .fontColor(this.alternate ? $r('app.color.ime_popup_accent_foreground') : this.ink())
           .fontWeight(this.alternate ? FontWeight.Medium : FontWeight.Normal)
           .textAlign(TextAlign.Center).maxLines(1).minFontSize('12vp').maxFontSize(this.popupSize())
-          .width(this.popupWidth()).height(32)
+          .width(this.popupWidth()).height(this.popupHeight())
           .backgroundColor(this.alternate ? ImeTheme.accent : $r('app.color.ime_key_popup_background'))
           .borderRadius(this.alternate ? 11 : 5)
           .border({ width: 0.5, color: ImeTheme.separator })
@@ -965,7 +1005,7 @@ export struct ImeKey {
           // 预览）时预览框右缘对齐键帽右缘、悬于键帽上缘之上（右上角）；
           // 普通按压预览（label）保持原居中。
           .position({ x: this.alternate ? '100%' : '50%', y: 0 })
-          .translate({ x: (this.alternate ? -this.popupWidth() : -this.popupWidth() / 2) + this.edge * 14, y: -45 })
+          .translate({ x: this.popupShiftX(), y: -(this.popupHeight() + this.popupGap()) })
           .hitTestBehavior(HitTestMode.None)
       }
       if (this.choiceOpen && this.choiceItems.length > 1) {

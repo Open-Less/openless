@@ -125,22 +125,46 @@ export class ImeMetrics {
     return Math.round(base * ImeMetrics.scaleFor(keyHeight) * 10) / 10;
   }
   /**
+   * User key-font-size setting -> glyph multiplier. The persisted setting
+   * (`key_font_size`, 20/22/24/26, default 22) is the *nominal* letter size;
+   * 22 is the design baseline every static size in this table was tuned
+   * against, so 22 maps to 1.0 and the other stops scale proportionally
+   * (20 -> 0.82, 24 -> 1.09, 26 -> 1.18), clamped to [0.8, 1.2]. An absent
+   * or out-of-list value (stale/foreign prefs) falls back to 1.0 so a bad
+   * store can never shrink the keyboard to illegibility. Applied only to
+   * the primary glyph (ImeKey.glyphSize + the language/mic faces); the
+   * corner-hint size/inset are deliberately left on the height scale.
+   */
+  static keyFontScale(size: number): number {
+    const known: number[] = [20, 22, 24, 26];
+    const scales: number[] = [0.82, 1.0, 1.09, 1.18];
+    const index: number = known.indexOf(size);
+    const raw: number = index >= 0 ? scales[index] : 1.0;
+    return Math.max(0.8, Math.min(1.2, raw));
+  }
+  /**
    * Swipe-up corner hint size: derived from its own cap's label size
    * (never a fixed 10 vp), so letters, digits and hints grow together.
    * The floor keeps the hint readable on a maximally shrunk keyboard.
    */
   static hintFor(labelSize: number, keyHeight: number): number {
-    // HM-X2: ~0.58 x the primary glyph, floored at 10.5vp. The old 0.46x
-    // (9.2vp) left the swipe-up hint reading as a speck on device; 10.5vp
-    // stays readable on a maximally shrunk keyboard while still clearing
-    // the primary letter.
-    return Math.max(10.5, Math.round(ImeMetrics.scaled(labelSize, keyHeight) * 0.58 * 10) / 10);
+    // Keys-1 (Android parity): secondary is 28f*designScale vs primary
+    // 56f*designScale (ImeTypingPanel.KeyCapView) — pure scaling, NO fixed
+    // vp floor. The old fixed 10.5vp floor meant on a shrunk keyboard the
+    // badge rivalled the (shrunk) primary glyph and overlapped it.
+    // Keep ~0.58x of the *scaled* label size (HM-X2 readability at scale 1
+    // is unchanged: 10.4vp) but scale the floor with scaleFor() too.
+    const floor: number = Math.round(10.5 * ImeMetrics.scaleFor(keyHeight) * 10) / 10;
+    return Math.max(floor, Math.round(ImeMetrics.scaled(labelSize, keyHeight) * 0.58 * 10) / 10);
   }
   /** Corner-hint inset from the cap's top/right edges (vp): clear of the
    *  radius and of the primary glyph, scaled with the keyboard. */
   static hintInset(keyHeight: number): number {
     // HM-Q1: pulled further in from the right edge (was 6.5) so the hint
     // reads centred in the corner instead of hugging the right border.
+    // Keys-1: this stays height-scaled; ImeKey.hintInset() additionally
+    // clamps it against the measured cap width so a narrow cap (split
+    // thumb halves) never pushes the badge into the primary glyph.
     return Math.round(9 * ImeMetrics.scaleFor(keyHeight) * 10) / 10;
   }
 }

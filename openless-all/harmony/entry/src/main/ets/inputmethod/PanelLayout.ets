@@ -814,22 +814,39 @@ class PanelLayout {
     if (this.moving) return;
     this.moving = true;
     const panel = this.panel;
-    this.queue = this.queue.then(async (): Promise<void> => {
-      try {
-        while (this.mode === 'floating' && this.panel === panel) {
-          this.x = this.nextX; this.bottomOffset = this.nextY / densityPx;
-          this.y = this.clamp(1 - this.bottomOffset / Math.max(1, screenH / densityPx - this.floatingBaseHeightVp()), 0, 1);
-          this.dirty = true;
-          await panel.moveTo(Math.round(this.x * (screenW - this.width)),
-            this.floatingTopPx(screenH, densityPx, this.height));
-          if (this.panel !== panel || (this.x === this.nextX && Math.round(this.bottomOffset * densityPx) === this.nextY)) break;
-        }
-      } finally { this.moving = false; }
-    }).catch(() => { this.moving = false; });
+    // HM-Fix 拖位跟手：moveTo 不再挂共享 queue。queue 串着 apply() 的
+    // resize/save，工具栏拖动期间每个 Move 都要等上一笔原生 resize 落地
+    // 才执行一帧 moveTo——手指已走远、窗口迟到一个来回，看起来"不跟手"。
+    // 这里独立泵送：同一时刻只在飞一笔 moveTo，未完成时新的 nextX/nextY
+    // 只更新待发目标，落地后立刻以最新目标再发一笔（天然合帧）。
+    // SDK @ohos.inputMethodEngine.d.ts Panel.moveTo：px、仅 FLG_FLOATING 生效。
+    const pump = (): void => {
+      if (this.panel !== panel || this.mode !== 'floating') { this.moving = false; return }
+      const tx: number = this.nextX;
+      const tyPx: number = this.nextY;
+      this.x = tx; this.bottomOffset = tyPx / densityPx;
+      this.y = this.clamp(1 - this.bottomOffset / Math.max(1, screenH / densityPx - this.floatingBaseHeightVp()), 0, 1);
+      this.dirty = true;
+      const px: number = Math.round(tx * (screenW - this.width));
+      const py: number = this.floatingTopPx(screenH, densityPx, this.height);
+      panel.moveTo(px, py).then((): void => {
+        if (this.panel !== panel || this.mode !== 'floating') { this.moving = false; return }
+        if (this.x === tx && Math.round(this.bottomOffset * densityPx) === tyPx &&
+          this.nextX === tx && this.nextY === tyPx) { this.moving = false; return }
+        pump();
+      }).catch(() => { this.moving = false; });
+    };
+    pump();
   }
 
   endMove(): void {
     const panel = this.panel;
+    // HM-Fix: 解耦泵可能还有最新一笔 nextX/nextY 未落地，落盘前先同步内存目标，
+    // 否则松手保存的是上一帧位置（慢半拍）。px->vp 除法与 drag 内口径一致。
+    if (this.moveDensityPx > 0) {
+      this.x = this.nextX; this.bottomOffset = this.nextY / this.moveDensityPx;
+      this.dirty = true;
+    }
     this.queue = this.queue.then(() => {
       if (panel && this.panel === panel) return this.save();
       return undefined;

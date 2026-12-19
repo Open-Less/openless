@@ -891,7 +891,11 @@ export struct ImeKeyboardResizeOverlay {
     e.stopPropagation()
     const point = e.changedTouches.find((p: TouchObject) => e.type === TouchType.Down || p.id === this.dragPointer)
     if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
-      if (this.dragEdge !== edge || (!point && e.changedTouches.length > 0)) return
+      // HM-Fix: Up 不带坐标/手势被仲裁取消时旧实现直接 return，dragging/
+      // dragEdge 永不复位——之后每个 Down 都被 "if (this.dragging) return"
+      // 吞掉，四角从此完全失效。本手柄是当前拖动手柄时无条件收尾。
+      if (!point && this.dragEdge !== edge) return
+      if (this.dragEdge !== edge) return
       // Up may have the only displacement, or no coordinates at all.
       if (e.type === TouchType.Up && point) this.moveEdge(edge, point.displayX, point.displayY)
       if (e.type === TouchType.Cancel) {
@@ -1035,15 +1039,21 @@ export struct ImeKeyboardResizeOverlay {
     const fitH: number = this.floatingMaxHeightFor(w)
     let h: number
     let bottom: number
+    // HM-Fix 四角高度符号（与安卓 ImeFlexShell.onTouchEvent 同口径：
+    // resizeTop 时 newH = h + (-dy)，dy 为屏幕 vp 位移，向上拖 dy<0 变高）。
+    // 旧实现四角统一 startH+dy：tl/tr 上拉反而变矮（"拖不动/失效"主诉），
+    // 且 native setFloatingBounds 同步把真窗顶边向下移，与 ArkUI 预览框
+    // 反向叠加后手柄与手指错位。现：顶角 h=startH-dy 且底距锚定；底角
+    // h=startH+dy 且顶边锚定（bottom = startBottom+startH-h 防漂移）。
     if (topC) {
       const maxH: number = Math.max(220, Math.min(fitH, screen[1] - this.startBottom - 12))
-      h = this.clamp(this.startH + dy, 220, maxH)
+      h = this.clamp(this.startH - dy, 220, maxH)
       bottom = this.startBottom
     } else {
       const maxH: number = Math.max(220, Math.min(fitH, screen[1] - 12))
       h = this.clamp(this.startH + dy, 220, maxH)
       const maxB: number = Math.max(0, Math.min(MAX_BOTTOM_OFFSET_VP, screen[1] - h - 12))
-      bottom = this.clamp(this.startBottom - dy, 0, maxB)
+      bottom = this.clamp(this.startBottom + this.startH - h, 0, maxB)
     }
     this.boxW = w; this.boxH = h; this.boxBottom = bottom
     const room: number = Math.max(0, screen[0] - w)
@@ -1054,7 +1064,13 @@ export struct ImeKeyboardResizeOverlay {
     this.dragDx = newLeft - left0
     // 预览框顶边：顶角随手移动（上移 -dragH），底角顶边锚定（不动）。
     this.dragDy = topC ? -this.dragH : 0
-    panelLayout.setFloatingBounds(this.boxW, this.boxH, this.offX, this.boxBottom)
+    // HM-Fix: 拖动期只更新 ArkUI 状态预览（dragDx/dy/w/h 即时跟手），
+    // 不再逐帧调 setFloatingBounds——后者每帧走 queue+resize+moveTo，
+    // 原生窗口真值与预览框双倍跟随、四角必然错位且卡顿。松手时
+    // edgeTouch 的 Up 分支统一 persist() 落一次原生 resize+moveTo+save。
+    // (四边 top/bottom 仍逐帧调原生整窗跟随，与四角改预览-only 前口径一致的
+    //  分工：四边改的是整窗位置/高度需真窗跟随；四角是框体缩放，预览框
+    //  即真值，松手落盘即可。)
   }
   /** preview frame geometry in overlay-local vp. During a drag the frame spans
    *  the target keyboard rect; when idle it matches the current geometry. */
@@ -1106,9 +1122,11 @@ export struct ImeKeyboardResizeOverlay {
    *  逻辑或系统侧滑。 */
   @Builder cornerBar(corner: string) {
     Stack({ alignContent: Alignment.Center }) {
+      // HM-Fix: 角柄内装饰线 HitTest None——否则点在斜线上时 onTouch 只落在
+      // 装饰 Row、cornerBar 的 onTouch 收不到（与四边条内装饰同口径）。
       Row().width(10).height(2.5).borderRadius(1.25)
         .backgroundColor(this.activeEdge === corner ? Color.White : ImeTheme.secondary)
-        .rotate({ angle: 45 })
+        .rotate({ angle: 45 }).hitTestBehavior(HitTestMode.None)
     }
     .width(24).height(24)
     .borderRadius({ topLeft: corner === 'tl' ? 8 : 3, topRight: corner === 'tr' ? 8 : 3,
