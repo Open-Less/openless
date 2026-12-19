@@ -11,7 +11,7 @@
 //     detection, digit-draft fallback, digit row '0' retained).
 //
 // Run: node tests/ime-actor/t9_host_fallback_test.mjs
-import { mkdirSync, copyFileSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, copyFileSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 
@@ -28,12 +28,11 @@ function check(name, ok, detail = '') {
 // --- 1. behaviour of T9Expansion (staged with .ts extensions for node) ---
 rmSync(stage, { recursive: true, force: true });
 mkdirSync(stage, { recursive: true });
-copyFileSync(join(ets, 'inputmethod/T9Expansion.ts'), join(stage, 'T9Expansion.ts'));
+copyFileSync(join(ets, 'inputmethod/T9Expansion.ets'), join(stage, 'T9Expansion.ts'));
 copyFileSync(join(ets, 'inputmethod/PinyinSyllables.ets'), join(stage, 'PinyinSyllables.ts'));
 let text = readFileSync(join(stage, 'T9Expansion.ts'), 'utf8');
 text = text.replace("from './PinyinSyllables'", "from './PinyinSyllables.ts'");
 rmSync(join(stage, 'T9Expansion.ts'));
-const { writeFileSync } = await import('node:fs');
 writeFileSync(join(stage, 'T9Expansion.ts'), text);
 const { t9Queries, t9DigitOf } = await import(join(stage, 'T9Expansion.ts'));
 
@@ -59,16 +58,18 @@ for (const d of ['726', '62', '944', '64426']) {
 // --- 2. source wiring guards ---
 const session = readFileSync(join(ets, 'inputmethod/InputSession.ets'), 'utf8');
 check('InputSession imports shared T9Expansion', /import \{ t9Queries \} from '\.\/T9Expansion'/.test(session));
+check('InputSession injects its t9 expansion into the live controller', /\(digits:string\):Promise<string\[\]>=>this\.t9QueriesFor\(digits\),/.test(session));
 check('InputSession delegates localT9Queries (no stale copy)', /private localT9Queries\(digits: string\): string\[\] \{\s*return t9Queries\(digits\);/.test(session) && !session.includes('private static t9DigitOf'));
 check('pinyin9 surface adjudicates stale wubi scheme', /if\(surface==='pinyin9'\)\{config\.t9=true;if\(\(config\.scheme\|\|'full'\)\.startsWith\('wubi'\)\)config\.scheme='full';\}/.test(session));
 check('t9fb rows routed to literal adopt', /if\(row\.id==='t9fb'\)this\.live\.adopt\(row\)/.test(session));
 
 const controller = readFileSync(join(ets, 'imeactor/ImeLiveController.ts'), 'utf8');
-check('controller imports shared T9Expansion', /import \{ t9Queries \} from '\.\.\/inputmethod\/T9Expansion'/.test(controller));
+check('controller takes an injected digit expansion', /private t9Expand: \(digits: string\) => Promise<string\[\]>/.test(controller));
+check('host fallback uses the injected expansion', /await this\.t9Expand\(digits\)/.test(controller));
 check('host fallback exists (fallbackT9)', /private async fallbackT9\(sequence:number,source:string\):Promise<void>/.test(controller));
 check('host fallback keeps digit draft row 0', /const rows:LiveRow\[\]=\[\{id:'0',text:source,revision:this\.revision\}\];/.test(controller));
 check('host fallback decodes via same decoder', /await this\.decoder\(query\)/.test(controller));
-check('host prefers native t9_queries op', /this\.native\('t9_queries','',digits\)/.test(controller));
+check('host prefers injected t9_queries expansion', /const queries:string\[\]=await this\.t9Expand\(digits\);/.test(controller));
 check('publish rejection is detected', /published=!reply\.events\.some\(e=>e\.event==='rejected'\)/.test(controller));
 check('one result row per planned query (host return contract)', /for\(const query of queries\)\{if\(this\.closed\|\|sequence!==this\.sequence\)return;try\{const rows:string\[\]=\(await this\.decoder\(query\)\)\.slice\(0,16\);results\.push\(rows\)/.test(controller));
 check('empty publish falls back for T9 drafts', /if\(this\.isT9Draft\(\)&&\(!published\|\|allEmpty\)\)\{await this\.fallbackT9\(sequence,source\);return;\}/.test(controller));

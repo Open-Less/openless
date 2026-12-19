@@ -1,7 +1,6 @@
 // Platform-independent live integration coordinator. Native grants stay between this model and
 // editor port, never in candidate UI events. All calls/decoder work are async, finite FIFO.
 import { draftBoundary, draftStep } from '../inputmethod/FrontendPolicy';
-import { t9Queries } from '../inputmethod/T9Expansion';
 export interface LiveScope { session: string; generation: string; revision: string; }
 export interface LiveToken { session: string; transaction: string; attempt: string; }
 export interface LiveSpan { start: number; end: number; }
@@ -125,6 +124,10 @@ export class ImeLiveController {
   set blocked(value: boolean) { this.isolated=value;if(value)this.isolateOwner(); }
   constructor(private native: (operation: string, handle: string, payload: string) => Promise<string>,
     private port: LivePort, private decoder: (raw: string) => Promise<string[]>,
+    // HM-R2: digit->pinyin expansion (native t9_queries op with the pure-TS
+    // fallback) injected by the host session; keeps this controller free of
+    // .ets imports so the platform-independent layer stays importable.
+    private t9Expand: (digits: string) => Promise<string[]> = async (): Promise<string[]> => [],
     private render: (raw: string, rows: LiveRow[], hint: string) => void,
     private exited: () => void, private learning: boolean = false, private calibration: boolean = false, private english: boolean = false, private proConfig:LiveProConfig = {}, private studio:(state:LiveStudio)=>void = ()=>{}, private cloudTranslate?: (handle:string,frame:string)=>Promise<string>, private predictor: (before:string)=>Promise<string[]> = async()=>[], private cloudAi?: (handle:string,frame:string)=>Promise<string>, private clipboardHistory:()=>LiveHistory[]=()=>[], private isolateOwner:()=>void=()=>{}, private inkReader:(strokes:LivePoint[][])=>Promise<string[]>=async()=>[]) {}
   start(config: string): void { this.enqueue(async () => {
@@ -427,14 +430,12 @@ export class ImeLiveController {
   // pro config enables T9. Only such drafts may take the host fallback.
   private isT9Draft():boolean{return this.proConfig.t9===true&&!this.literalDraft&&!this.english&&/^[2-9]{1,32}$/.test(this.raw);}
   private async hostT9Queries(digits:string):Promise<string[]>{
-    // Prefer the native t9_queries op (same vocabulary as the core plan);
-    // fall back to the pure-TS expansion when the native op is stale/absent.
-    try{
-      const wire:string=await this.native('t9_queries','',digits);
-      const parsed:string[]=typeof wire==='string'?JSON.parse(wire) as string[]:[];
-      if(Array.isArray(parsed)&&parsed.length>0&&parsed.every((q:string):boolean=>typeof q==='string'&&q.length>0))return parsed;
+    // Injected host expansion: native t9_queries op (same vocabulary as the
+    // core plan) with the pure-TS T9Expansion fallback when the op is stale.
+    try{const queries:string[]=await this.t9Expand(digits);
+      if(Array.isArray(queries)&&queries.length>0&&queries.every((q:string):boolean=>typeof q==='string'&&q.length>0))return queries;
     }catch(_){}
-    return t9Queries(digits);
+    return [];
   }
   // HM-R2 host closure fallback: the native core produced no usable ticket
   // or the publish came back without any hanzi candidate. Expand the digit
