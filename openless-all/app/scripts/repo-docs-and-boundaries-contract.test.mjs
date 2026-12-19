@@ -149,7 +149,28 @@ assert.ok(
 );
 
 // ---------------------------------------------------------------------------
-// 7. Markdown relative link, heading-anchor, and anti-staleness enforcement
+// 7. iOS architecture index must point at live authoritative source and tests
+// ---------------------------------------------------------------------------
+const iosArchitectureIndex = readFileSync(
+  join(REPO_ROOT, 'docs/design/ios-ui-architecture-redesign.md'),
+  'utf8',
+);
+const liveIosEntries = [
+  ['Contract.swift', 'openless-all/ios/Packages/OpenLessShared/Sources/OpenLessShared/Contract.swift'],
+  ['KeyboardVoiceCoordinator.swift', 'openless-all/ios/Keyboard/Application/KeyboardVoiceCoordinator.swift'],
+  ['OnDemandAudioController.swift', 'openless-all/ios/App/Voice/OnDemandAudioController.swift'],
+  ['RootShellView.swift', 'openless-all/ios/App/UI/Shell/RootShellView.swift'],
+  ['CoreHost/src/lib.rs', 'openless-all/ios/CoreHost/src/lib.rs'],
+  ['OpenLessSharedTests', 'openless-all/ios/Packages/OpenLessShared/Tests/OpenLessSharedTests'],
+  ['EndToEndVoiceAndSenseVoiceTests.swift', 'openless-all/ios/AppTests/EndToEndVoiceAndSenseVoiceTests.swift'],
+];
+for (const [label, rel] of liveIosEntries) {
+  assert.ok(existsSync(join(REPO_ROOT, rel)), `iOS architecture index entry must exist: ${rel}`);
+  assert.ok(iosArchitectureIndex.includes(`\`${label}\``), `iOS architecture index must cite live entry: ${label}`);
+}
+
+// ---------------------------------------------------------------------------
+// 8. Markdown relative link, heading-anchor, and anti-staleness enforcement
 // ---------------------------------------------------------------------------
 function listMarkdownFiles() {
   try {
