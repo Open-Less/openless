@@ -6,6 +6,19 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { imeGroupDir } from '../common/ImeSharing';
 import { photoMediaTypes, photoPickerProfile } from '../inputmethod/ImePhotoOcr';
 
+/** The live singleton instance, used by the capture page's retry button.
+ * launchType is singleton, so at most one instance exists at a time. */
+let activeCaptureAbility: ImePhotoCaptureAbility | undefined = undefined;
+
+/** Retry the system camera picker from the in-window error page. Returns
+ * false when the ability instance is gone, so the page can fall back to
+ * terminating and letting the IME panel re-launch. */
+export function retryImePhotoPicker(): boolean {
+  if (!activeCaptureAbility) return false;
+  activeCaptureAbility.retryPicker();
+  return true;
+}
+
 /** Shared handshake paths handed over by the IME through want.parameters. */
 interface PhotoPaths {
   dir: string;
@@ -30,6 +43,7 @@ export default class ImePhotoCaptureAbility extends UIAbility {
   private wantStatus: string = '';
 
   onCreate(want: Want, _launch: AbilityConstant.LaunchParam): void {
+    activeCaptureAbility = this;
     this.adoptWant(want);
     console.info('[OpenLess Photo] ability created');
   }
@@ -45,17 +59,19 @@ export default class ImePhotoCaptureAbility extends UIAbility {
   }
 
   onWindowStageCreate(stage: window.WindowStage): void {
-    // 悬浮拉起：先落地透明、不可获焦的辅助窗口，再加载页面。
+    // 悬浮拉起：先落地透明辅助窗口，再加载页面。
     // - module.json5 的 startWindowBackground 已换成透明资源，启动瞬间
-    //   不再闪一块全屏不透明底；
-    // - setWindowFocusable(false)：本窗口不抢焦点、不绑定输入法，宿主输入框
-    //   与输入法面板的连接不被打断，失败/完成后焦点直接回到原输入法；
+    //   不再闪一块不透明底；
+    // - 窗口必须保持可获焦（默认值）：cameraPicker.pick 要求调用方是
+    //   处于前台的可获焦 UIAbility 窗口，setWindowFocusable(false) 会让
+    //   picker 无法挂载到本窗口、拉起即失败（表现为“未弹相机即退出”），
+    //   因此这里不再取消焦点；拍照结束 terminateSelf 后焦点自然回到
+    //   宿主输入框与输入法面板；
     // - 拉起 cameraPicker 前必须已是前台 UIAbility（见 cameraPicker.pick 文档），
     //   窗口真正 SHOWN 后再补一次拉起机会。
     try {
       const mainWindow: window.Window = stage.getMainWindowSync();
       mainWindow.setWindowBackgroundColor('#00000000');
-      mainWindow.setWindowFocusable(false).catch(() => {});
     } catch (_) {}
     try {
       stage.on('windowStageEvent', (event: window.WindowStageEventType) => {
@@ -75,6 +91,7 @@ export default class ImePhotoCaptureAbility extends UIAbility {
   onWindowStageDestroy(): void {
     this.ready = false;
     this.foreground = false;
+    if (activeCaptureAbility === this) activeCaptureAbility = undefined;
   }
 
   onForeground(): void {
@@ -128,12 +145,12 @@ export default class ImePhotoCaptureAbility extends UIAbility {
     this.capture().then(() => {
       this.finish();
     }).catch((error: Error) => {
-      // 相机不可用：把原因写入共享状态（输入法面板展示）并释放标记，然后
-      // 立即结束辅助窗口，把焦点还给宿主输入框与输入法面板，不再停留在
-      // 辅助窗口的错误页上。
+      // 相机不可用：把原因写入共享状态（输入法面板展示）并释放标记，
+      // 但保留辅助窗口并显示错误页，提供「重试拍照」入口——不再静默
+      // 退出，避免用户只能回输入法面板重新发起。
       const message: string = '相机不可用：' + this.detail(error);
       this.fail(message);
-      this.finish(message);
+      this.showError(message);
     }).finally(() => {
       this.picking = false;
     });
@@ -244,6 +261,20 @@ export default class ImePhotoCaptureAbility extends UIAbility {
     this.writeSharedStatus({
       dir: this.wantDir, photo: this.wantPhoto, marker: this.wantMarker, status: status, tmp: ''
     }, message);
+  }
+
+  /** Show the in-window error page (with retry button) while keeping the
+   *  ability alive; the shared status file is written separately by fail(). */
+  private showError(message: string): void {
+    try { this.storage.setOrCreate('photoError', message); } catch (_) {}
+  }
+
+  /** Re-arm and immediately retry the picker (called by the error page's
+   *  重试拍照 button). */
+  public retryPicker(): void {
+    if (this.picking) return;
+    this.requested = true;
+    this.startPicker();
   }
 
   private fail(message: string): void {
