@@ -430,15 +430,15 @@ internal class ImeStrokePanel(
 
     /** The candidate strip takes over the toolbar strip exactly like the typing keyboard. */
     private fun syncToolbarState() {
+        // Toolbar takeover: the strip covers the header only while it carries
+        // candidates or a stroke code; otherwise the closed-state toolbar shows.
+        strip.visibility = if (lastCandidates.isNotEmpty() || preeditText.isNotEmpty()) VISIBLE else GONE
         compactHeader?.setCandidatesActive(strip.visibility == VISIBLE)
     }
 
     private fun refreshStrip() {
         stripCode = preeditText.toString()
         strip.composing = stripCode.isNotEmpty()
-        // Toolbar takeover: the strip covers the header only while it carries
-        // candidates or a stroke code; otherwise the closed-state toolbar shows.
-        strip.visibility = if (lastCandidates.isNotEmpty() || preeditText.isNotEmpty()) VISIBLE else GONE
         syncToolbarState()
         strip.submit(
             lastCandidates.map { ImeCandidateStrip.Item(it.label, it.select) },
