@@ -241,7 +241,7 @@ export struct ImeT9Keyboard {
                 ImeKey({ label: this.groups[row * 3 + n - 1], labelSize: ImeMetrics.FUNCTION,
                   hint: `${row * 3 + n}`, preview: true, glyphScale: this.keyScale(),
                   arbiter: this.arbiter, code: `t9-${row * 3 + n}`,
-                  tap: () => { if (row === 0 && n === 1) session.insert("'"); else session.t9Key(`${row * 3 + n}`) } })
+                  tap: () => { session.t9Key(`${row * 3 + n}`) } })
               })
             }.width('85.7%').height('100%')
           }.width('100%').layoutWeight(1).justifyContent(left ? FlexAlign.End : FlexAlign.Start)

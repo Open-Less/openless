@@ -12,7 +12,7 @@ import { fileIo } from '@kit.CoreFileKit';
 import { RecordingStyle, VoiceClient } from './VoiceClient';
 import { englishPredictions } from './EnglishPredict';
 import { SpeechFrame, SpeechWord } from '../imeactor/ImeSpeechDraft';
-import { HarmonyVoicePreview } from '../imeactor/HarmonyVoicePreview';
+import { HarmonyVoicePreview, VoiceHostSnapshot } from '../imeactor/HarmonyVoicePreview';
 import { KeySound } from './KeySound';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { ClipboardEntry, ClipboardHistory } from './ClipboardHistory';
@@ -4062,9 +4062,9 @@ class InputSession {
         const enabled = imeStorage.get<boolean>('speechHostPreviewEnabled') === true && this.voiceStreaming;
         this.voiceHostPreviewRevision = 0;
         this.voiceHostPreview = new HarmonyVoicePreview(client,
-          (): { document: string; cursor: number; begin: number; end: number } | undefined => this.voiceHostSnapshot(),
+          (): VoiceHostSnapshot | undefined => this.voiceHostSnapshot(),
           (): boolean => this.client === client && this.generation === gen &&
-            this.voiceGeneration === vGen && this.voiceGrant === grant && this.grantValid(grant) &&
+            this.voiceGeneration === vGen && grant !== null && this.voiceGrant === grant && this.grantValid(grant) &&
             this.voiceAllowed(), enabled);
       }
       await this.voice.start(context, (level: number) => {
@@ -4241,7 +4241,7 @@ class InputSession {
 
   // jpreview: 只读文档快照（普通文本读回）。读不到/光标异常返回 undefined，
   // 所有者据此 fail-closed 回退键盘预览，绝不猜测区间。
-  private voiceHostSnapshot(): { document: string; cursor: number; begin: number; end: number } | undefined {
+  private voiceHostSnapshot(): VoiceHostSnapshot | undefined {
     const client = this.client;
     if (!client) return undefined;
     try {
@@ -4901,7 +4901,8 @@ class InputSession {
         // 282: gate on the ticket decision, not generation/client identity
         // — a re-attach to the same fingerprinted editor between tap and
         // dispatch must still land, a different one must not.
-        if (this.client === client && this.photoTicketDecision() === 'commit') {
+        const gclient = client;
+        if (gclient && this.client === gclient && this.photoTicketDecision() === 'commit') {
           // photoCommit must NOT go through applyAssistantText: it deletes
           // the assistant draft text before the cursor when they match,
           // which would swallow host text the user typed meanwhile.
@@ -4909,7 +4910,7 @@ class InputSession {
           // text is about to be sent (see note at photoCommitInFlight).
           this.photoTicketDispatched = true;
           dispatched = true;
-          ok = await client.insertText(text);
+          ok = await gclient.insertText(text);
         }
       } catch (error) {
         ok = false;

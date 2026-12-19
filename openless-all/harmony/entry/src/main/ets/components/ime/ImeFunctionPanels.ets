@@ -121,7 +121,7 @@ export struct ImeVoice {
   // Android ImeVoiceTargetRow 同序四目标及其标注色（选中填充色）。
   private targetIds(): string[] { return ['polish', 'cancel', 'translate', 'hold'] }
   private targetLabels(): string[] { return ['润色', '取消', '翻译', '保持'] }
-  private targetColor(id: string, selected: boolean): string {
+  private targetColor(id: string, selected: boolean): ResourceColor {
     if (!selected) return ImeTheme.key
     return id === 'polish' ? '#7E7A90' : id === 'cancel' ? '#997071' : id === 'translate' ? '#688691' : '#608C6A'
   }
