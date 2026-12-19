@@ -359,9 +359,10 @@ export struct ImeKey {
   // glyphScale 0 (legacy call sites with no height) keeps the design size.
   private glyphScaleOf(): number {
     const base: number = this.glyphScale > 0 ? ImeMetrics.glyphScaleFor(this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : 1
-    // HM-X3: Xiaoyi-style larger delete/enter icons (+18%) so the two command
-    // keys read clearly bigger than the letter caps.
-    return base * 1.18
+    // HM-X3 (revised): the +18% boost made the drawn delete/enter icons
+    // dominate every cap; back to the plain height-scaled base so the two
+    // command keys sit at a calm size next to the letter caps.
+    return base
   }
   private glyphSize(): number {
     const base: number = this.glyphScale > 0 ? ImeMetrics.scaled(this.labelSize, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : this.labelSize

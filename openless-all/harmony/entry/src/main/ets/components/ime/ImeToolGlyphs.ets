@@ -25,7 +25,9 @@ export function imeToolGlyph(id: string): string {
     return 'M7 7 H17 V17 H7 Z';
   }
   if (id === 'voice') {
-    return 'M12 3.5 A2.8 2.8 0 0 1 14.8 6.3 V11.2 A2.8 2.8 0 0 1 9.2 11.2 V6.3 A2.8 2.8 0 0 1 12 3.5 Z M6.5 11.5 A5.5 5.5 0 0 0 17.5 11.5 M12 17.2 V21 M9 21 H15';
+    // Android ImeIcons.microphone: cradle arc with the two short side ticks
+    // (line(cx±.30, cy-.06, cx±.30, cy)) flanking the arc endpoints.
+    return 'M12 3.5 A2.8 2.8 0 0 1 14.8 6.3 V11.2 A2.8 2.8 0 0 1 9.2 11.2 V6.3 A2.8 2.8 0 0 1 12 3.5 Z M6.5 11.5 A5.5 5.5 0 0 0 17.5 11.5 M6.5 10.3 V11.5 M17.5 10.3 V11.5 M12 17.2 V21 M9 21 H15';
   }
   if (id === 'handwriting') {
     return 'M4 20 L7 14 L18 3 L21 6 L10 17 L4 20 Z M4 22 H21';
@@ -72,8 +74,17 @@ export function imeToolGlyph(id: string): string {
   if (id === 'settings') {
     return 'M7.5 12 A4.5 4.5 0 1 0 16.5 12 A4.5 4.5 0 1 0 7.5 12 Z M12 2 V5 M12 19 V22 M2 12 H5 M19 12 H22 M4.9 4.9 L7 7 M17 17 L19.1 19.1 M19.1 4.9 L17 7 M7 17 L4.9 19.1';
   }
-  if (id === 'language' || id === 'system') {
-    return 'M3 12 A9 9 0 1 0 21 12 A9 9 0 1 0 3 12 Z M3 12 H21 M12 3 Q17 12 12 21 M12 3 Q7 12 12 21';
+  if (id === 'language') {
+    // Android ImeIcons "language": circle around a letter A and an upright
+    // bar (line 7,15-10,7 / 10,7-13,15 / 8,12-12,12 and line 16,8-16,16) —
+    // distinct from the system globe instead of sharing one crude sphere.
+    return 'M3 12 A9 9 0 1 0 21 12 A9 9 0 1 0 3 12 Z M7 15 L10 7 L13 15 M8 12 H12 M16 8 V16';
+  }
+  if (id === 'system') {
+    // Android ImeIcons "system": globe completed with the meridian ellipse
+    // (RectF 8,3-16,21), the equator and both latitude chords — the old
+    // circle-plus-two-meridians sphere was the crude stub this replaces.
+    return 'M3 12 A9 9 0 1 0 21 12 A9 9 0 1 0 3 12 Z M8 12 A4 9 0 1 0 16 12 A4 9 0 1 0 8 12 Z M3 12 H21 M5 7 H19 M5 17 H19';
   }
   if (id === 'floating') {
     return 'M2 7 H22 V21 H2 Z M8 3 H16 M12 1 V5 M6 12 H18 M7 16 H17';
