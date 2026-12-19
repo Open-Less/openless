@@ -2020,6 +2020,13 @@ class InputSession {
   }
 
   detach(): void {
+    // Any in-flight photo result belongs to the editor being left: drop the
+    // pin so a later attach can never inherit it (generation also bumps).
+    this.photoEditorGeneration = -1;
+    this.photoEditorClient = undefined;
+    this.photoEditorBundle = '';
+    this.photoEditorWindow = -1;
+    this.photoEditorPattern = -1;
     this.releaseKeySound();
     this.stopLive();
     this.stopClipboardWatch();

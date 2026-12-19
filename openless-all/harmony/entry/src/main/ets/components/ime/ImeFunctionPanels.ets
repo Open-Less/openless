@@ -683,10 +683,12 @@ struct PhotoInputPanel {
         Row({ space: 8 }) {
           Button('重拍').layoutWeight(0.8).backgroundColor(ImeTheme.key).fontColor(ImeTheme.label)
             .enabled(!this.busy).onClick(() => session.openPhotoCapture())
-          Button('直接上屏').layoutWeight(1.2).enabled(this.selectedCount() > 0)
+          Button('复制').layoutWeight(0.8).backgroundColor(ImeTheme.key).fontColor(ImeTheme.label)
+            .enabled(this.selectedCount() > 0 && !this.busy).onClick(() => { void session.photoCopySelected() })
+          Button('直接上屏').layoutWeight(1.2).enabled(this.selectedCount() > 0 && !this.busy)
             .onClick(() => session.photoCommit(false))
           Button('润色后上屏').layoutWeight(1.2)
-            .enabled(this.selectedCount() > 0)
+            .enabled(this.selectedCount() > 0 && !this.busy)
             .onClick(() => session.photoPolishCommit())
         }.width('100%')
       } else if (this.phase === 'blocked') {

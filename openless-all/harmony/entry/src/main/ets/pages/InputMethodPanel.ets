@@ -101,8 +101,11 @@ struct InputMethodPanel {
     this.imeHiding = false
     // 从系统相机返回：拍照仍 pending/识别中时主动补一次 refreshPhotoResult
     // （幂等，仅刷新面板状态，绝不上屏），保证识别行出现在拍照面板。
+    // blocked 也补：相机页「重试拍照」成功后 watcher 已退出（失败时标记
+    // 已释放），无此补摄取则识别结果永远进不了面板。refreshPhotoResult
+    // 自带 marker/busy/完全访问守卫且不在此上屏，正常聚焦时为空转。
     const phase = imeStorage.get<string>('photoPhase')
-    if (phase === 'capturing' || phase === 'recognizing') {
+    if (phase === 'capturing' || phase === 'recognizing' || phase === 'blocked') {
       if (this.panel !== '拍照输入') this.panel = '拍照输入'
       void session.refreshPhotoResult()
     }

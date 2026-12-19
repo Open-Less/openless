@@ -1,0 +1,17 @@
+/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/build-tools/cmake/bin/cmake
+-H/opt/openless-spare/openless-all/harmony/entry/src/main/cpp
+-B/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/release/arm64-v8a
+-DOHOS_ARCH=arm64-v8a
+-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=/opt/openless-spare/openless-all/harmony/entry/build/default/intermediates/cmake/default/obj/arm64-v8a
+-DCMAKE_BUILD_TYPE=Release
+-DOHOS_SDK_NATIVE=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native
+-DCMAKE_SYSTEM_NAME=OHOS
+-DCMAKE_OHOS_ARCH_ABI=arm64-v8a
+-DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+-DCMAKE_TOOLCHAIN_FILE=/home/aeoform/.local/share/harmony/current/sdk/default/hms/native/build/cmake/hmos.toolchain.cmake
+-GNinja
+-DCMAKE_MAKE_PROGRAM=/home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/build-tools/cmake/bin/ninja
+-DCMAKE_FIND_ROOT_PATH=/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/release/hvigor/arm64-v8a
+-DPACKAGE_FIND_FILE=/opt/openless-spare/openless-all/harmony/entry/.cxx/default/default/release/hvigor/arm64-v8a/summary.cmake
+--no-warn-unused-cli
+-DHMOS_SDK_NATIVE=/home/aeoform/.local/share/harmony/current/sdk/default/hms/native

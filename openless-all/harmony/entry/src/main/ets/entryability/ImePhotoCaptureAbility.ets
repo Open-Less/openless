@@ -175,6 +175,10 @@ export default class ImePhotoCaptureAbility extends UIAbility {
       // differently.
       const result: cameraPicker.PickerResult = await cameraPicker.pick(
         this.context, photoMediaTypes(), photoPickerProfile(fileUri.getUriFromPath(paths.tmp)));
+      // PickerResult.resultCode: 0 = success, -1 = failure (SDK
+      // @ohos.multimedia.cameraPicker.d.ts). With a saveUri, resultUri
+      // equals saveUri only when the app holds write access; trust the
+      // sandbox file itself (size checked below), never the media library.
       if (result.resultCode !== 0) {
         this.writeSharedStatus(paths, '拍照已取消');
         releaseMarker = true;
@@ -199,7 +203,10 @@ export default class ImePhotoCaptureAbility extends UIAbility {
       try { fileIo.unlinkSync(paths.tmp); } catch (_) {}
       // Always release the handshake marker once the picker returns so the
       // IME watcher leaves "capturing" and ingests the photo (or shows the
-      // recorded failure) instead of hanging until timeout.
+      // recorded failure) instead of hanging until timeout. A retry that
+      // succeeds after an earlier failure goes through this same finally;
+      // the IME panel's keyboardShow handler re-runs refreshPhotoResult on
+      // return (phase blocked), which re-ingests without any text insert.
       if (releaseMarker) {
         try { fileIo.unlinkSync(paths.marker); } catch (_) {}
       }
