@@ -91,7 +91,9 @@ internal class ComposeImeVoiceControls(
                         enabled = actions.enabled,
                         finishing = actions.canFinish,
                         cancellable = actions.canCancel,
-                        microphone = Modifier.voiceSwipes(actions, send),
+                        // STARTING allows tap-to-finish. Only a non-null level (even zero)
+                        // confirms capture. Read the slot at release, even before recomposition.
+                        microphone = Modifier.voiceSwipes(actions, recording = { model?.level != null }, send = send),
                         onToggle = { send(ImeVoiceGesture.TAP) },
                         onCancel = { send(ImeVoiceGesture.CANCEL) },
                     )
@@ -130,7 +132,11 @@ internal class ComposeImeVoiceControls(
 
 /** Leave normal clicks to the fork. After it yields to movement, resolve the
  * original keyboard's gesture from the final coordinates, never a move preview. */
-private fun Modifier.voiceSwipes(actions: ImeVoiceActions, send: (ImeVoiceGesture) -> Unit): Modifier {
+private fun Modifier.voiceSwipes(
+    actions: ImeVoiceActions,
+    recording: () -> Boolean,
+    send: (ImeVoiceGesture) -> Unit,
+): Modifier {
     if (!actions.enabled) return this
     return pointerInput(actions) {
         val slop = viewConfiguration.touchSlop
@@ -148,8 +154,8 @@ private fun Modifier.voiceSwipes(actions: ImeVoiceActions, send: (ImeVoiceGestur
                     if (moved) {
                         // Close the adapter's Initial-pass release gate before ButtonCore's Main pass.
                         change.consume()
-                        resolveVoiceGesture(delta.x, delta.y, threshold, actions.canFinish,
-                            actions.mode == ImeVoiceMode.CLOUD_NOTE)?.let(send)
+                        resolveVoiceGesture(delta.x, delta.y, threshold, recording = recording(),
+                            cloud = actions.mode == ImeVoiceMode.CLOUD_NOTE)?.let(send)
                     }
                     break
                 }
