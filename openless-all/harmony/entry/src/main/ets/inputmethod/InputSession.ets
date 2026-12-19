@@ -121,6 +121,7 @@ class InputPanelState {
   voiceHolding: boolean = false;
   englishWord: string = '';
   englishCandidates: string[] = [];
+  predictionRows: string[] = [];
   voiceText: string = '';
   voiceLevel: number = 0;
   photoPhase: string = 'idle';
@@ -175,6 +176,13 @@ class InputSession {
   private voiceSlideTarget: string = '';
   private englishWord: string = '';
   private englishCandidates: string[] = [];
+  // Post-commit Chinese association (Android RimePrediction parity): only
+  // the bounded Han tail of text actually committed through this keyboard
+  // is kept, in memory only, and only while personalized association is
+  // allowed (FULL security mode + verified non-password editor).
+  private predictionContext: string = '';
+  private predictionRows: string[] = [];
+  private predictionEpoch: number = 0;
   private voiceWriteConsumed: boolean = false;
   private voiceGrant: RestrictedEditGrant | null = null;
   private voiceCaret: number = -1;
@@ -220,7 +228,7 @@ class InputSession {
     if(!this.live)this.presentCandidates(this.localCandidates.concat(this.cloudChoices));this.maybeStartLive();
   }
   privacyRestricted():boolean{try{return inputMethodEngine.getInputMethodAbility().getSecurityMode()!==inputMethodEngine.SecurityMode.FULL;}catch(_){return true;}}
-  privacyChanged():void{imeStorage.setOrCreate('privacyRestricted',this.privacyRestricted());if(this.privacyRestricted()){this.stopLive();this.cancelVoice();}else this.maybeStartLive();}
+  privacyChanged():void{imeStorage.setOrCreate('privacyRestricted',this.privacyRestricted());if(this.privacyRestricted()){this.clearPredictionAssociation();this.stopLive();this.cancelVoice();}else this.maybeStartLive();}
   private voiceAllowed():boolean{return !this.privacyRestricted()&&imeStorage.get<boolean>('editorVerified')===true&&!imeStorage.get<boolean>('password')&&!this.liveQuarantined;}
   actorAiGenerate(operation: string): void {
     if (this.liveQuarantined || this.privacyRestricted()) return;
@@ -2377,6 +2385,88 @@ class InputSession {
       }
       this.perform('insert', (client: inputMethodEngine.InputClient) => this.writeText(client, text));
     }
+  }
+
+  // Android RimePrediction/RimePinyinController parity: association is a
+  // personalized-learning surface. It needs FULL security mode (BASIC has
+  // no network/data capability, see SDK getSecurityMode @since 11), a
+  // verified editor, and no password input pattern. Anything else fails
+  // closed and wipes any tail captured earlier in this session.
+  private associationAllowed(): boolean {
+    return this.fullAccess() && imeStorage.get<boolean>('editorVerified') === true &&
+      !imeStorage.get<boolean>('password') && !this.live && !this.liveQuarantined;
+  }
+
+  private clearPredictionAssociation(): void {
+    this.predictionEpoch++;
+    this.predictionContext = '';
+    this.predictionRows = [];
+    if ((imeStorage.get<string[]>('predictionRows') || []).length) imeStorage.setOrCreate('predictionRows', [] as string[]);
+    if ((imeStorage.get<string[]>('candidates') || []).length && !this.encoding) imeStorage.setOrCreate('candidates', [] as string[]);
+  }
+
+  private recordCommittedAssociation(text: string): void {
+    if (!this.associationAllowed()) { this.clearPredictionAssociation(); return; }
+    const han = Array.from(text).filter((ch: string): boolean => {
+      const code = ch.charCodeAt(0);
+      return code >= 0x4e00 && code <= 0x9fff;
+    });
+    // Non-Han commits end the association chain like Android (last char
+    // must be Han for next-word suggestions to fire).
+    if (!han.length || han.length !== Array.from(text).length) { this.predictionContext = ''; return; }
+    const merged = Array.from(this.predictionContext + text);
+    this.predictionContext = merged.slice(Math.max(0, merged.length - 8)).join('');
+  }
+
+  // Query the native predict op (same op the live decoder uses) for the
+  // bounded tail and present via the existing candidate storage only.
+  // Never touches the candidate container component. Epoch + context are
+  // rechecked after the await so a stale reply can never overwrite a
+  // newer composition.
+  private async refreshPredictionAssociation(): Promise<void> {
+    if (!this.associationAllowed() || !this.predictionContext || this.encoding) return;
+    const epoch = ++this.predictionEpoch;
+    const context = this.predictionContext;
+    const generation = this.generation;
+    try {
+      const state: RimeState = await rimeRequest('predict', '', context);
+      if (epoch !== this.predictionEpoch || context !== this.predictionContext ||
+        generation !== this.generation || this.encoding || !this.associationAllowed()) return;
+      const rows: string[] = (state.candidates || []).filter((text: string): boolean =>
+        text.length > 0 && Array.from(text).every((ch: string): boolean => {
+          const code = ch.charCodeAt(0);
+          return code >= 0x4e00 && code <= 0x9fff;
+        })).slice(0, 6);
+      this.predictionRows = rows;
+      if (!sameStrings(imeStorage.get<string[]>('predictionRows') || [], rows)) imeStorage.setOrCreate('predictionRows', rows);
+      if (rows.length && !this.encoding && !this.live) imeStorage.setOrCreate('candidates', rows);
+    } catch (_) {
+      if (epoch === this.predictionEpoch) { this.predictionRows = []; }
+    }
+  }
+
+  private choosePredictionRow(text: string): boolean {
+    if (!this.predictionRows.includes(text) || !this.associationAllowed() || this.encoding || this.live) return false;
+    this.recordCommittedAssociation(text);
+    this.predictionRows = [];
+    if ((imeStorage.get<string[]>('predictionRows') || []).length) imeStorage.setOrCreate('predictionRows', [] as string[]);
+    if (!sameStrings(imeStorage.get<string[]>('candidates') || [], [])) imeStorage.setOrCreate('candidates', [] as string[]);
+    const client = this.client;
+    if (!client) return false;
+    this.perform('prediction insert', (c: inputMethodEngine.InputClient): Promise<boolean> => this.writeText(c, text));
+    this.refreshPredictionAssociation();
+    return true;
+  }
+
+  private englishSuggestionsAllowed(): boolean {
+    // Android updateEnglishCandidates gates on personalizedLearningAllowed()
+    // (non-password, learning allowed). Harmony editorVerified is the
+    // Normal-field verification; password editors never get completions.
+    return imeStorage.get<boolean>('editorVerified') === true && !imeStorage.get<boolean>('password');
+  }
+
+  private predictedEnglish(word: string): string[] {
+    return this.englishSuggestionsAllowed() ? englishPredictions(word) : [];
   }
 
   private clearEnglishWord(): void {

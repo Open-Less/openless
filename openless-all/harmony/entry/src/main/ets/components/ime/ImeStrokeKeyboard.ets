@@ -94,10 +94,11 @@ export struct ImeStrokeKeyboard {
     // take the key colour; every other cell takes the auxiliary colour.
     return MARKS.includes(label) || label === '通配' || PUNCTUATION.includes(label) ? '#FCFDFD' : '#BEC1C6'
   }
-  // Merged Enter is GridItem index 13: [rowStart,columnStart,rowSpan,columnSpan]
-  // per SDK grid.d.ts onGetIrregularSizeByIndex.
+  // Merged Enter is GridItem index 14 (after ！ at 13): [rowStart,columnStart,
+  // rowSpan,columnSpan] per SDK grid.d.ts onGetIrregularSizeByIndex. Items
+  // 15-18 then flow to row 4 cols 1-4 under the regular formula.
   private irregularSize(index: number): [number, number, number, number] {
-    return index === 13 ? [2, 4, 2, 1] : [Math.floor(index / 5), index % 5, 1, 1]
+    return index === 14 ? [2, 4, 2, 1] : [Math.floor(index / 5), index % 5, 1, 1]
   }
   // HM-P1-E: glyphs track the keyboard/key height like every other layer:
   // call sites pass the raw design size plus glyphScale (never a pre-scaled
@@ -122,7 +123,7 @@ export struct ImeStrokeKeyboard {
       }.height(30).width('100%')
       // Android ImeFiveColumnBoard parity: 5 equal columns x 4 equal rows in
       // one Grid (SDK grid.d.ts: irregularIndexes/onGetIrregularSizeByIndex
-      // [rowStart,columnStart,rowSpan,columnSpan]); merged Enter = item 13
+      // [rowStart,columnStart,rowSpan,columnSpan]); merged Enter = item 14
       // (rows 3-4, col 5). Corner hints stay the existing ImeKey hint fields.
       Grid() {
         GridItem() { ImeKey({ label: '一', labelSize: ImeMetrics.STROKE_GLYPH, hint: '1', glyphScale: this.keyScale(), flat: true, radius: ImeMetrics.FLAT_RADIUS, color: this.strike('一'), tap: () => this.press('一') }) }
@@ -146,7 +147,7 @@ export struct ImeStrokeKeyboard {
         GridItem() { ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, glyphScale: this.keyScale(), flat: true, radius: ImeMetrics.FLAT_RADIUS, color: '#BEC1C6', tap: () => { this.panel = '数字' } }) }
       }.columnsTemplate('1fr 1fr 1fr 1fr 1fr').rowsTemplate('1fr 1fr 1fr 1fr')
         .columnsGap(ImeMetrics.GAP).rowsGap(ImeMetrics.ROW_GAP)
-        .irregularIndexes([13])
+        .irregularIndexes([14])
         .onGetIrregularSizeByIndex((index: number) => this.irregularSize(index))
         .width('100%').layoutWeight(1)
     }.width('100%').height('100%')

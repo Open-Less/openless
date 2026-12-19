@@ -35,6 +35,9 @@ export struct ImeInk {
   @LocalStorageProp('inkWidth') thickness: number = 3
   @LocalStorageProp('inkColor') color: number = 0
   @LocalStorageProp('inkFade') inkFade: boolean = true
+  // Android showHandwritingKeyboard side rail: full-width marks by default,
+  // 半/全 toggles them to ASCII (marks/ascii lists there).
+  @State fullWidthMarks: boolean = true
   private fadeTimer: number = -1
   private pointer: number = -1
   private revision: number = 0
@@ -69,6 +72,26 @@ export struct ImeInk {
   }
   /** Clear only the drawing surface/strokes, leaving the candidate bar and
    * in-flight recognition untouched (lets the user keep writing next char). */
+  /** Android ImeHandwritingView.backstroke: drop the last stroke and
+   * re-recognise the remainder; false when the pad is empty so the caller
+   * falls back to a real backspace (侧栏 ⌫ in pad()). 笔迹识别管线不变:
+   * 剩余笔画仍走 finishStroke 同款 520ms commit -> sendInk。 */
+  private backstroke(): boolean {
+    if (!this.strokes.length) return false
+    this.strokes.pop()
+    this.pointer = -1
+    this.redraw(1)
+    if (!this.strokes.length) { this.clear(); return true }
+    clearTimeout(this.timer)
+    const owner = session.bindingVersion()
+    this.timer = setTimeout(() => {
+      const ink = this.strokes
+      this.clearInk()
+      if (!ink.length || !this.alive || owner !== session.bindingVersion()) return
+      this.sendInk(ink, owner, 0)
+    }, 520)
+    return true
+  }
   private clearInk(): void {
     this.pointer = -1
     this.revision++
@@ -310,16 +333,31 @@ export struct ImeInk {
           // HM-R5: strict H+V centring inside the key box — a full-size
           // centre-aligned Stack (the bare Text with one height could sit
           // a font-metric step off vertical centre).
+          // Android side rail parity (showHandwritingKeyboard): ⌫ (退笔,空时退格)
+          // + four fixed punctuation marks toggleable 半/全, each filling the
+          // rail cell. 识别管线不动: marks only insert literal text.
           Stack({ alignContent: Alignment.Center }) {
             Text('⌫').fontSize('19vp').textAlign(TextAlign.Center).maxLines(1).fontColor(ImeTheme.label)
-          }.width('100%').height(36).borderRadius(6)
+          }.width('100%').layoutWeight(1).borderRadius(6)
             .backgroundColor($r('app.color.ime_key_background'))
             .accessibilityText('删除')
             .onClick(() => {
-              const pending = this.strokes.length > 0
-              this.clear()
-              if (!pending) session.backspace(false, true)
+              if (!this.backstroke()) session.backspace(false, true)
             })
+          ForEach(this.fullWidthMarks ? ['，', '。', '？', '！'] : [',', '.', '?', '!'], (mark: string) => {
+            Stack({ alignContent: Alignment.Center }) {
+              Text(mark).fontSize('17vp').textAlign(TextAlign.Center).maxLines(1).fontColor(ImeTheme.label)
+            }.width('100%').layoutWeight(1).borderRadius(6)
+              .backgroundColor($r('app.color.ime_key_background'))
+              .accessibilityText('标点 ' + mark)
+              .onClick(() => session.insertSymbol(mark))
+          })
+          Stack({ alignContent: Alignment.Center }) {
+            Text('半/全').fontSize('13vp').textAlign(TextAlign.Center).maxLines(1).fontColor(ImeTheme.label)
+          }.width('100%').height(32).borderRadius(6)
+            .backgroundColor($r('app.color.ime_key_background'))
+            .accessibilityText('半角全角切换')
+            .onClick(() => { this.fullWidthMarks = !this.fullWidthMarks })
         }.width(56).height('100%')
       }.width('100%').layoutWeight(1).backgroundColor($r('app.color.ime_panel_background'))
       // HM-R5: handwriting enter key is green (enterAccent -> ImeTheme.accent).
