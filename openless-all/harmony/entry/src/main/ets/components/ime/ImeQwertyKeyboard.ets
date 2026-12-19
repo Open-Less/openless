@@ -178,7 +178,12 @@ export struct ImeQwertyKeyboard {
         legend: this.legend(key), preview: true, slideChoices: true,
         onChoice: (value: string) => this.inputChoice(value),
         edge: keys === 'qwertyuiop' ? (i === 0 ? 1 : i === 9 ? -1 : 0) : 0, labelSize: ImeMetrics.LETTER,
-        glyphScale: this.keyScale(), compactCap: true,
+        // r8-thumbH: in split/thumb the letter caps must match the digit,
+        // bottom and Shift/Delete caps of the same half (all rowHeight()
+        // tall); the 92% compact cap is the full-width letter treatment
+        // only, otherwise Q-P/A-L/Z-M rows sit 8% shorter than 12345/67890
+        // and the bottom row in the same half keyboard.
+        glyphScale: this.keyScale(), compactCap: !this.isSplit(),
         arbiter: this.arbiter, code: key, keyId: slot ? `${slot}:${key}` : key,
         tap: () => this.typeLetter(key) })
     })
