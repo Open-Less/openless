@@ -5,6 +5,7 @@ import {
   SystemImeEntry, loadSystemImes, switchToSystemIme, currentKeyboardModeId
 } from '../../inputmethod/ImeKeyboardMode'
 import { panelLayout } from '../../inputmethod/PanelLayout'
+import { imeStorage } from '../../inputmethod/InputSession'
 import { inputMethod } from '@kit.IMEKit'
 
 /**
@@ -15,9 +16,9 @@ import { inputMethod } from '@kit.IMEKit'
  *    HarmonyOS inputMethod APIs (no system picker sheet);
  *  - a horizontal strip of panel forms (普通/拇指/单手/悬浮), applied via
  *    PanelLayout so the native panel flag/geometry stays the one authority.
- * A 键盘大小调节 entry row under the form strip opens the four-edge resize
- * overlay via onResize (HM-X2: restored — every keyboard layer, including
- * T9, must reach the size/position editor from the 键盘 float).
+ * No keyboard-size entry is rendered here: size/position adjustment lives on
+ * its own overlay, matching Android's ImeKeyboardModePopup (mode list + form
+ * strip only).
  * The current mode/form/IME is marked instead of re-styling the popup shell.
  * No shadow is painted anywhere in this float, on any surface.
  */
@@ -26,14 +27,22 @@ export struct ImeModeSwitcher {
   @Prop currentKeyboard: string = '全键'
   onChooseMode: (id: string) => void = () => {}
   onClose: () => void = () => {}
-  /** Opens the height/scale/position overlay instead of closing to typing. */
+  /** Kept only for source compatibility with callers that still pass it;
+   *  the float no longer renders a size entry, so it is never invoked here. */
   onResize: () => void = () => {}
-  @LocalStorageProp('keyboardLayout') layout: string = 'standard'
+  @State layout: string = 'standard'
   @State systemImes: SystemImeEntry[] = []
   @State loading: boolean = true
   @State notice: string = ''
 
   aboutToAppear(): void {
+    // The window-level OverlayManager float (ImeKey modeFloatOverlay) is not
+    // under the page's LocalStorage tree, so @LocalStorageProp fell back to
+    // its default 'standard' there and 普通 was always highlighted. Read the
+    // real form PanelLayout publishes (standard/split/onehand/floating) from
+    // the shared imeStorage; the float is re-created on every open, so this
+    // snapshot is the live current form.
+    this.layout = imeStorage.get<string>('keyboardLayout') || 'standard'
     loadSystemImes().then((list: SystemImeEntry[]) => {
       this.systemImes = list
       this.loading = false
@@ -170,14 +179,6 @@ export struct ImeModeSwitcher {
       Row({ space: 2 }) {
         ForEach(IME_FORM_IDS, (id: string, i: number) => { this.formCell(id, i) }, (id: string) => id)
       }.width('100%').padding({ left: 8, right: 8 }).margin({ bottom: 4 })
-      Row() {
-        Text('键盘大小调节').fontSize('12vp').fontColor(ImeTheme.label).layoutWeight(1).maxLines(1)
-          .minFontSize('10vp').maxFontSize('12vp')
-        Text('›').fontSize('16vp').fontColor(ImeTheme.secondary)
-      }.width('100%').height(44).padding({ left: 18, right: 18 })
-        .borderRadius(8).backgroundColor(ImeTheme.key)
-        .accessibilityText('打开键盘大小调节')
-        .onClick(() => this.onResize())
     }
     .width('100%').height('100%').padding({ left: 0, right: 0, top: 0, bottom: 8 })
     .shadow({ radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 })
