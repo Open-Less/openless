@@ -267,6 +267,30 @@ fn wubi_isolated_exact_before_completion_and_personal_tie_break() {
     );
 }
 #[test]
+fn wubi_phrases_and_continuous_word_runs_decode_end_to_end() {
+    let d = Dictionary::new(vec![fixture(
+        Kind::Wubi86,
+        &[("khlg", "中国", 1000), ("trwu", "我们", 800), ("k", "口", 10)],
+    )]);
+    let m = Mode::Keys(Scheme::Wubi86);
+    // A four-code phrase surfaces directly as an exact whole-span word.
+    let r = query(&d, "khlg", m);
+    assert_eq!(r.choices[0].text, "中国");
+    assert!(!r.choices[0].completion);
+    assert_eq!(r.choices[0].bytes, 0..4);
+    // A continuous run of two four-code words is never truncated at the
+    // first four keys: 中国(0..4) chains with 我们(4..8) through the lattice.
+    let r = query(&d, "khlgtrwu", m);
+    assert_eq!(r.choices[0].text, "中国我们");
+    assert_eq!(r.choices[0].bytes, 0..8);
+    // A space still confirms and consumes the confirming key.
+    assert_eq!(top(&d, "khlg ", m), "中国");
+    // Wubi 98 stays isolated from the 86 pack.
+    let d98 = Dictionary::new(vec![fixture(Kind::Wubi98, &[("khlg", "祖國", 100)])]);
+    assert_eq!(top(&d98, "khlg", Mode::Keys(Scheme::Wubi98)), "祖國");
+    assert!(query(&d98, "khlg", m).choices.is_empty());
+}
+#[test]
 fn overlays_hot_swap_and_stale_generation() {
     let mut d = data();
     let mut tx = session("ni");

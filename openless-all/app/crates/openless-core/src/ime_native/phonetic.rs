@@ -268,8 +268,10 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
         let source = pack.kind;
         let wubi = matches!(source, Kind::Wubi86 | Kind::Wubi98);
         let enabled = match mode {
-            Mode::Keys(Scheme::Wubi86) => source == Kind::Wubi86 && start == 0,
-            Mode::Keys(Scheme::Wubi98) => source == Kind::Wubi98 && start == 0,
+            // Wubi words tile the whole run: every offset is a potential word
+            // start, so continuous multi-word input (khlgtrwu) never dead-ends.
+            Mode::Keys(Scheme::Wubi86) => source == Kind::Wubi86,
+            Mode::Keys(Scheme::Wubi98) => source == Kind::Wubi98,
             _ => !wubi,
         };
         if !enabled {
@@ -346,12 +348,13 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
             read = read.max(at + 2);
             let key = raw.get(at).map(u8::to_ascii_lowercase);
             let confirm = wubi && raw[at..] == *b" ";
-            if at > start && (!wubi || key.is_none() || confirm) {
-                // T9 digits have no exact syllable spelling: an exact posting on this node
-                // must not hide longer common-word completions for the same digit prefix.
+            if at > start {
+                // A Wubi posting at any code depth is an exact table match, so
+                // it is offered mid-run (completion: false) and chainable with
+                // the next word; the completion tail stays for pinyin/T9 only.
                 let completion_gate =
                     wubi || mode == Mode::Nine || node.postings().next().is_none();
-                if key.is_none() && !correction && completion_gate {
+                if key.is_none() && !correction && completion_gate && !wubi {
                     node.tails(floor, |word, frequency| {
                         if source == Kind::English && !english_allowed(req, start, at, word) {
                             return floor;

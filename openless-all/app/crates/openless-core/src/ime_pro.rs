@@ -608,9 +608,12 @@ pub(crate) fn plan_prefix_vocabulary(
         return Ok(vec![]);
     }
     // Table codes are opaque, never pinyin/fuzzy/T9 queries. Rime owns decoding.
+    // A continuous run of table codes is one opaque query: the host decoder
+    // segments whole-word runs itself, so Core must never truncate the
+    // composition at the first four keys (khlgtrwu = 中国 + 我们).
     if c.scheme.is_wubi() {
         return Ok(
-            if (1..=4).contains(&input.len()) && input.bytes().all(|b| b.is_ascii_lowercase()) {
+            if !input.is_empty() && input.bytes().all(|b| b.is_ascii_lowercase()) {
                 vec![Query {
                     text: input.into(),
                     cost: 0,
@@ -844,6 +847,28 @@ mod tests {
             plan_prefix(p(), &c, "64426", false, "hao"),
             Err(Error::Invalid)
         ));
+    }
+    #[test]
+    fn ime_wubi_continuous_runs_stay_one_opaque_query_past_four_keys() {
+        for scheme in [Scheme::Wubi86, Scheme::Wubi98] {
+            let c = Config {
+                scheme,
+                fuzzy: 1023,
+                t9: true,
+                ..Config::default()
+            };
+            // One to four keys behave exactly as before; longer continuous
+            // runs are never truncated and remain a single cost-0 query.
+            for raw in ["k", "khlg", "khlgtrwu", &"a".repeat(32)] {
+                let q = plan(p(), &c, raw, false).unwrap();
+                assert_eq!(q.len(), 1, "{raw}");
+                assert_eq!(q[0].text, raw);
+                assert_eq!(q[0].cost, 0);
+            }
+            for raw in ["", "KHLG", "kh lg", "khlg1", "ni'", "你"] {
+                assert!(plan(p(), &c, raw, false).unwrap().is_empty(), "{raw}");
+            }
+        }
     }
     #[test]
     fn golden_schemes_zero_initials_and_collisions() {

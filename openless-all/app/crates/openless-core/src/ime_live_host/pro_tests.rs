@@ -160,11 +160,16 @@ fn wubi_table_codes_are_opaque_and_require_explicit_transaction() {
         let grant = f.grant();
         assert_eq!(grant["text"], "你");
         assert_eq!(grant["consume_end"], 4);
-        for raw in ["wqiyy", "1234", "ni'", ";", "你"] {
+        for raw in ["1234", "ni'", ";", "你"] {
             let mut invalid = Fixture::new(json!({"scheme":scheme}));
             assert_eq!(invalid.plan(raw)["queries"], json!([]));
             assert!(invalid.grant().is_null());
         }
+        // A continuous multi-word run stays one opaque query; Core never
+        // truncates the composition at the first four keys.
+        let mut run = Fixture::new(json!({"scheme":scheme,"t9":true}));
+        assert_eq!(run.plan("wqiykhlg")["queries"], json!(["wqiykhlg"]));
+        assert!(run.grant().is_null());
     }
 }
 fn translation_plan(f: &mut Fixture, raw: &str) -> Value {
