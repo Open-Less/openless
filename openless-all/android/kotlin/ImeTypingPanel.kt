@@ -754,6 +754,7 @@ internal class ImeTypingPanel(
         experimentActions.visibility = GONE
     }
     private val defaultPageSymbols=listOf("，","。","？","！","、","；","：","…")
+    private val numericRailIds=listOf("numeric_symbol_+","numeric_symbol_-","numeric_symbol_*","numeric_symbol_/")
     private var pageSymbols=defaultPageSymbols
     private val symbolQuickRow=LinearLayout(context).apply{tag="ime-symbol-shortcuts";orientation=HORIZONTAL;visibility=GONE}
     private var symbolsVisible=false
@@ -785,13 +786,18 @@ internal class ImeTypingPanel(
             setOnClickListener { if(!listening&&!processing) onAction(ImeKeyAction.ToggleNumbers) }
         }, LayoutParams(dp(38),LayoutParams.MATCH_PARENT))
     }
-    private val t9Panel = LinearLayout(context).apply { orientation=HORIZONTAL; visibility=GONE; setBackgroundColor(palette.surface) }
+    private val t9Panel = LinearLayout(context).apply { orientation=VERTICAL; visibility=GONE; setBackgroundColor(palette.surface) }
     fun setExperimentalT9(enabled:Boolean, syllables:List<Candidate>) {
         if(symbolHeld || t9DeleteActive || keyboardSwipe.tracking || cancelSpace != null){pendingT9={setExperimentalT9(enabled,syllables)};return}
         if (!enabled && t9Panel.childCount == 0 && t9Panel.visibility == GONE) return
         t9Panel.removeAllViews();t9Panel.visibility=if(enabled)VISIBLE else GONE
         if(!enabled)return
-        val left=LinearLayout(context).apply{orientation=VERTICAL}
+        val gap = (resources.displayMetrics.widthPixels * 8f / 1080f).toInt()
+        // Unified punctuation rail: one rounded auxiliary frame, no dividers between the marks.
+        val left=LinearLayout(context).apply{
+            orientation=VERTICAL; gravity=Gravity.CENTER
+            background=GradientDrawable().apply{cornerRadius=dpf(6f);setColor(palette.auxiliary)}
+        }
         left.tag = "ime-t9-punctuation"
         listOf("，", "。", "？", "！").forEach { symbol ->
             left.addView(label(symbol,18f).apply {
@@ -802,32 +808,55 @@ internal class ImeTypingPanel(
         }
         val syllableList=LinearLayout(context).apply{orientation=VERTICAL}
         syllables.forEach{item->syllableList.addView(label(item.label,17f).apply{setPadding(dp(8),dp(8),dp(8),dp(8));setOnClickListener{if(isAttachedToWindow&&!listening&&!processing)item.select()}},LayoutParams(LayoutParams.MATCH_PARENT,dp(40)))}
-        t9Panel.addView(left,LayoutParams(dp(46),LayoutParams.MATCH_PARENT))
-        if (syllables.isNotEmpty()) t9Panel.addView(android.widget.ScrollView(context).apply{addView(syllableList)},LayoutParams(dp(58),LayoutParams.MATCH_PARENT))
         val keys=LinearLayout(context).apply{orientation=VERTICAL}
         val block = listOf("分词") + ImeChineseCodes.groups.mapIndexed { i, group -> "${i + 2} $group" }
         val rows = block.chunked(3).mapIndexed { i, keys -> keys + listOf("⌫", "重输", "回车")[i] }
-        (rows + listOf(listOf("符号", "空格", "中/EN", "回车"))).forEach{values->
-            val row=LinearLayout(context)
-            values.forEach { value ->
-                val action = when (value) { "⌫" -> ImeKeyAction.Backspace; "空格" -> ImeKeyAction.Space; "中/EN" -> ImeKeyAction.Language; "分词" -> ImeKeyAction.Text("'"); "符号" -> ImeKeyAction.ToggleSymbols; "回车" -> ImeKeyAction.Enter; "重输" -> ImeKeyAction.Text(""); else -> ImeKeyAction.Text(value.take(1)) }
-                val spec = ImeKeySpec("t9-${value.lowercase()}", if (value.contains(' ')) value.substringAfter(' ') else value, action,
-                    secondary = if (value == "分词") "1" else value.firstOrNull()?.takeIf { it.isDigit() }?.toString(), auxiliary = value in listOf("⌫", "重输", "回车", "符号"))
-                row.addView(KeyCapView(context, spec).apply {
-                    if (value == "⌫") bindT9Delete(this)
-                    if (action == ImeKeyAction.Space) { tag = "ime-t9-space"; bindSpace(this) }
-                    setOnClickListener { if (isAttachedToWindow && !listening && !processing) {
-                        if (value == "重输") onClearPreedit() else onAction(action)
-                    } }
-                    if (value == "中/EN") { tag = "ime-t9-language"; keyboardSwipe.bind(this) }
-                }, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
-                    val gap = (resources.displayMetrics.widthPixels * 8f / 1080f).toInt()
-                    setMargins(gap, gap, gap, gap)
-                })
+        fun keyFor(value: String): KeyCapView {
+            val action = when (value) { "⌫" -> ImeKeyAction.Backspace; "空格" -> ImeKeyAction.Space; "中/EN" -> ImeKeyAction.Language; "分词" -> ImeKeyAction.Text("'"); "符号" -> ImeKeyAction.ToggleSymbols; "回车" -> ImeKeyAction.Enter; "重输" -> ImeKeyAction.Text(""); else -> ImeKeyAction.Text(value.take(1)) }
+            val spec = ImeKeySpec("t9-${value.lowercase()}", if (value.contains(' ')) value.substringAfter(' ') else value, action,
+                secondary = if (value == "分词") "1" else value.firstOrNull()?.takeIf { it.isDigit() }?.toString(), auxiliary = value in listOf("⌫", "重输", "回车", "符号"))
+            return KeyCapView(context, spec).apply {
+                if (value == "⌫") bindT9Delete(this)
+                if (action == ImeKeyAction.Space) { tag = "ime-t9-space"; bindSpace(this) }
+                setOnClickListener { if (isAttachedToWindow && !listening && !processing) {
+                    if (value == "重输") onClearPreedit() else onAction(action)
+                } }
+                if (value == "中/EN") { tag = "ime-t9-language"; keyboardSwipe.bind(this) }
             }
+        }
+        fun keyParams() = LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply { setMargins(gap, gap, gap, gap) }
+        rows.forEach{values->
+            val row=LinearLayout(context)
+            values.forEach { value -> row.addView(keyFor(value), keyParams()) }
             keys.addView(row,LayoutParams(LayoutParams.MATCH_PARENT,0,1f))
         }
-        t9Panel.addView(keys,LayoutParams(0,LayoutParams.MATCH_PARENT,1f))
+        val top=LinearLayout(context).apply{orientation=HORIZONTAL}
+        top.addView(left,LayoutParams(dp(46),LayoutParams.MATCH_PARENT))
+        if (syllables.isNotEmpty()) top.addView(android.widget.ScrollView(context).apply{addView(syllableList)},LayoutParams(dp(58),LayoutParams.MATCH_PARENT))
+        top.addView(keys,LayoutParams(0,LayoutParams.MATCH_PARENT,1f))
+        t9Panel.addView(top,LayoutParams(LayoutParams.MATCH_PARENT,0,rows.size.toFloat()))
+        // Footer spans the whole width so 符号 extends left, directly under the punctuation rail.
+        val railWidth = dp(46) + if (syllables.isNotEmpty()) dp(58) else 0
+        val footerValues = listOf("符号", "空格", "中/EN", "回车")
+        val footer = object : LinearLayout(context) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val w = MeasureSpec.getSize(widthMeasureSpec).toFloat()
+                var margins = 0f
+                for (i in 0 until childCount) {
+                    val lp = getChildAt(i).layoutParams as? LayoutParams ?: continue
+                    margins += lp.leftMargin + lp.rightMargin
+                }
+                val unit = ((w - margins - railWidth) / footerValues.size.toFloat()).coerceAtLeast(1f)
+                for (i in 0 until childCount) {
+                    val lp = getChildAt(i).layoutParams as? LayoutParams ?: continue
+                    val weight = if (i == 0) railWidth + unit else unit
+                    if (lp.weight != weight) lp.weight = weight
+                }
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            }
+        }.apply { orientation = HORIZONTAL }
+        footerValues.forEach { value -> footer.addView(keyFor(value), keyParams()) }
+        t9Panel.addView(footer, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
     }
     private var t9DeleteActive=false
     private var cancelT9Delete: (() -> Unit)? = null
@@ -1685,28 +1714,31 @@ internal class ImeTypingPanel(
         override fun onDraw(canvas: Canvas) {
             val scale = (this@ImeTypingPanel.width / 1080f).coerceAtLeast(0.1f)
             val pad = 0.5f
-            val boxHeight = minOf(92f * scale, height - 2f * pad).coerceAtLeast(1f)
             val radius: Float
             if (accentHighlight) {
                 // Swipe-up preview: clean horizontal rectangle matching long-press choiceBubble style (single item).
-                rect.set(pad, pad, width - pad, pad + boxHeight)
+                val boxHeight = minOf(92f * scale, height - 2f * pad).coerceAtLeast(1f)
+                val bottom = (height - 40f * scale).coerceAtMost(height - pad).coerceAtLeast(pad + boxHeight)
+                rect.set(pad, bottom - boxHeight, width - pad, bottom)
                 radius = dpf(11f)
             } else {
-                // Key-press preview: clean floating rounded rectangle with zero bottom tail/protrusion.
-                rect.set(pad, pad, width - pad, pad + boxHeight)
-                radius = kotlin.math.round(14f * scale)
+                // Key-press preview: white, slightly tall near-square box with the display glyph.
+                val boxWidth = minOf(128f * scale, width - 2f * pad).coerceAtLeast(1f)
+                val boxHeight = minOf(140f * scale, height - 2f * pad).coerceAtLeast(1f)
+                val cx = width / 2f
+                rect.set(cx - boxWidth / 2f, pad, cx + boxWidth / 2f, pad + boxHeight)
+                radius = kotlin.math.round(18f * scale)
             }
             outline.reset()
             outline.addRoundRect(rect, radius, radius, Path.Direction.CW)
-            bgPaint.color = if (accentHighlight) palette.accent
-                else if (palette.dark) 0xFF535353.toInt() else palette.key
+            bgPaint.color = if (accentHighlight) palette.accent else Color.WHITE
             canvas.drawPath(outline, bgPaint)
-            borderPaint.color = palette.separator
+            borderPaint.color = if (accentHighlight) palette.separator else 0x1F000000
             borderPaint.strokeWidth = 1f
             if (!accentHighlight) canvas.drawPath(outline, borderPaint)
 
             textPaint.typeface=displayTypeface()
-            textPaint.color = if (accentHighlight) palette.surface else palette.text
+            textPaint.color = if (accentHighlight) palette.surface else 0xFF111111.toInt()
             textPaint.textSize = when {
                 glyph.length > 1 -> 44f
                 glyph.firstOrNull()?.isLowerCase() == true -> 82f
@@ -1714,8 +1746,8 @@ internal class ImeTypingPanel(
                 else -> 78f
             } * scale
             val fm = textPaint.fontMetrics
-            val baseline = pad + boxHeight / 2f - (fm.ascent + fm.descent) / 2f
-            canvas.drawText(glyph, width / 2f, baseline, textPaint)
+            val baseline = rect.centerY() - (fm.ascent + fm.descent) / 2f
+            canvas.drawText(glyph, rect.centerX(), baseline, textPaint)
         }
     }
 
@@ -1879,37 +1911,43 @@ internal class ImeTypingPanel(
             val isShiftActive = spec.action == ImeKeyAction.Shift && spec.shiftCase != ImeLetterCase.LOWER
             val designScale = minOf(grid.width / 1080f, grid.height / 628f).coerceAtLeast(0.1f)
             val numeric = currentLayer == ImeKeyboardLayer.NUMBERS
+            // The four numeric rail operators share one merged frame painted by KeyGrid.
+            val mergedRail = numeric && spec.id in numericRailIds
             val radius = if (numeric) dpf(5.5f) else palette.keyRadius(grid.width.toFloat(), grid.height.toFloat())
             val shadowHeight = if (numeric) dpf(1f) else 3f
             // Inset only the paint, not the hit boxes or accessibility focus targets.
             val insetX = if (numeric) minOf(dpf(2f), w * .08f) else 0f
             val insetY = if (numeric) minOf(dpf(1.5f), h * .08f) else 0f
 
-            shadowPaint.color = palette.shadow(isFunction, isEnter && !numeric)
-            rect.set(insetX, insetY + shadowHeight, w - insetX, h - insetY)
-            canvas.drawRoundRect(rect, radius, radius, shadowPaint)
+            if (mergedRail) {
+                rect.set(0f, 0f, w, h)
+            } else {
+                shadowPaint.color = palette.shadow(isFunction, isEnter && !numeric)
+                rect.set(insetX, insetY + shadowHeight, w - insetX, h - insetY)
+                canvas.drawRoundRect(rect, radius, radius, shadowPaint)
 
-            val normalColor = when {
-                numeric -> when {
-                    isEnter -> if (palette.dark) 0xff54565a.toInt() else 0xffc4c8cf.toInt()
-                    isFunction || spec.action == ImeKeyAction.Space -> palette.auxiliary
+                val normalColor = when {
+                    numeric -> when {
+                        isEnter -> if (palette.dark) 0xff54565a.toInt() else 0xffc4c8cf.toInt()
+                        isFunction || spec.action == ImeKeyAction.Space -> palette.auxiliary
+                        else -> palette.key
+                    }
+                    isEnter -> palette.accent
+                    isShiftActive -> palette.key
+                    isFunction -> palette.auxiliary
                     else -> palette.key
                 }
-                isEnter -> palette.accent
-                isShiftActive -> palette.key
-                isFunction -> palette.auxiliary
-                else -> palette.key
+                fillPaint.color = when {
+                    isPressed && (isEnter || isFunction) -> palette.key
+                    isPressed -> palette.pressed
+                    else -> normalColor
+                }
+                rect.set(insetX, insetY, w - insetX, (h - insetY - shadowHeight).coerceAtLeast(insetY + 1f))
+                canvas.drawRoundRect(rect, radius, radius, fillPaint)
+                borderPaint.color = palette.border(isFunction && !isEnter)
+                rect.inset(0.5f, 0.5f)
+                canvas.drawRoundRect(rect, radius, radius, borderPaint)
             }
-            fillPaint.color = when {
-                isPressed && (isEnter || isFunction) -> palette.key
-                isPressed -> palette.pressed
-                else -> normalColor
-            }
-            rect.set(insetX, insetY, w - insetX, (h - insetY - shadowHeight).coerceAtLeast(insetY + 1f))
-            canvas.drawRoundRect(rect, radius, radius, fillPaint)
-            borderPaint.color = palette.border(isFunction && !isEnter)
-            rect.inset(0.5f, 0.5f)
-            canvas.drawRoundRect(rect, radius, radius, borderPaint)
 
             val cx = w / 2f
             val cy = rect.centerY()
@@ -2187,7 +2225,8 @@ internal class ImeTypingPanel(
         private val choiceBubble = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL; layoutDirection = LAYOUT_DIRECTION_LTR
             tag = "ime-long-press-choices"; visibility = GONE; elevation = dpf(8f)
-            background = GradientDrawable().apply { cornerRadius = dpf(14f); setColor(palette.surface) }
+            // Long-press choices always sit on a white card for clear contrast.
+            background = GradientDrawable().apply { cornerRadius = dpf(14f); setColor(Color.WHITE) }
             clipToOutline = true
         }
         private inner class Capture(val key: KeyCapView, val spec: ImeKeySpec,
@@ -2209,7 +2248,14 @@ internal class ImeTypingPanel(
             color = palette.accent; alpha = 190; style = Paint.Style.STROKE
             strokeWidth = dpf(4f); strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
         }
+        private val mergedRailRect = RectF()
+        private val mergedRailCell = RectF()
+        private val mergedRailOutline = Path()
+        private val mergedRailShadow = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val mergedRailFill = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val mergedRailBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1f }
         override fun dispatchDraw(canvas: Canvas) {
+            drawMergedNumericRail(canvas)
             super.dispatchDraw(canvas)
             for (capture in captures.values) if (capture.path?.isGlide == true) {
                 glidePath.rewind()
@@ -2410,6 +2456,45 @@ internal class ImeTypingPanel(
 
         // The optional number row precedes Q-P; only A-L gets the half-key inset.
         private fun isInsetRow(index: Int) = insetSecondRow && index == if (rows.firstOrNull()?.firstOrNull()?.id?.startsWith("top_number_") == true) 2 else 1
+        // Numeric page left rail: the four operators share one unified rounded frame
+        // (single fill/border, no dividers between cells).
+        private fun drawMergedNumericRail(canvas: Canvas) {
+            if (!isNumeric()) return
+            val keys = numericRailIds.map { keyById[it] ?: return }
+            val left = keys.minOf { it.left }.toFloat()
+            val top = keys.minOf { it.top }.toFloat()
+            val right = keys.maxOf { it.right }.toFloat()
+            val bottom = keys.maxOf { it.bottom }.toFloat()
+            val w = right - left
+            val h = bottom - top
+            if (w <= 0f || h <= 0f) return
+            val radius = dpf(5.5f)
+            val shadowHeight = dpf(1f)
+            val insetX = minOf(dpf(2f), w * .08f)
+            val insetY = minOf(dpf(1.5f), h * .08f)
+            mergedRailRect.set(left + insetX, top + insetY + shadowHeight, right - insetX, bottom - insetY)
+            mergedRailShadow.color = palette.shadow(true)
+            canvas.drawRoundRect(mergedRailRect, radius, radius, mergedRailShadow)
+            mergedRailRect.set(left + insetX, top + insetY, right - insetX, (bottom - insetY - shadowHeight).coerceAtLeast(top + insetY + 1f))
+            mergedRailFill.color = palette.auxiliary
+            canvas.drawRoundRect(mergedRailRect, radius, radius, mergedRailFill)
+            val pressed = keys.indexOfFirst { it.isPressed }
+            if (pressed >= 0) {
+                mergedRailOutline.reset()
+                mergedRailOutline.addRoundRect(mergedRailRect, radius, radius, Path.Direction.CW)
+                val save = canvas.save()
+                canvas.clipPath(mergedRailOutline)
+                val cellH = mergedRailRect.height() / keys.size
+                mergedRailCell.set(mergedRailRect.left, mergedRailRect.top + pressed * cellH, mergedRailRect.right, mergedRailRect.top + (pressed + 1) * cellH)
+                mergedRailFill.color = palette.key
+                canvas.drawRoundRect(mergedRailCell, radius, radius, mergedRailFill)
+                canvas.restoreToCount(save)
+            }
+            mergedRailBorder.color = palette.border(true)
+            mergedRailCell.set(mergedRailRect)
+            mergedRailCell.inset(0.5f, 0.5f)
+            canvas.drawRoundRect(mergedRailCell, radius, radius, mergedRailBorder)
+        }
         private fun numericBoxes() = ImeNumericGeometry.boxes(rows, measuredWidth.toFloat(), measuredHeight.toFloat())
         private fun isNumeric() = rows.flatten().any { it.id == "number_0" }
         private fun rowDesignHeights(): List<Int> = if (rows.size == 4) listOf(156, 158, 158, 156) else List(rows.size) { 156 }
@@ -2518,7 +2603,7 @@ internal class ImeTypingPanel(
             val previewKey=keys.keys.firstOrNull { specOf(it)?.action is ImeKeyAction.Text }
             val previewScale=(width/1080f).coerceAtLeast(.1f)
             val pw=((previewKey?.width ?: 0)+72f*previewScale).toInt().coerceAtMost(width)
-            val ph=(146f*previewScale).toInt()
+            val ph=(180f*previewScale).toInt()
             if (preview.layoutParams.width != pw || preview.layoutParams.height != ph)
                 preview.layoutParams=FrameLayout.LayoutParams(pw,ph)
             if(cells != fieldCells) {
@@ -2838,7 +2923,8 @@ internal class ImeTypingPanel(
         private fun paintChoices() {
             choices.forEachIndexed { index,_ -> (choiceBubble.getChildAt(index) as TextView).apply {
                 isSelected = index == choiceIndex
-                setTextColor(if (isSelected) palette.surface else palette.text)
+                // White card: dark labels, white text on the accent selection pill.
+                setTextColor(if (isSelected) Color.WHITE else 0xFF111111.toInt())
                 background = if (isSelected) android.graphics.drawable.InsetDrawable(GradientDrawable().apply {
                     setColor(palette.accent); cornerRadius = dpf(11f)
                 }, dp(3)) else null
