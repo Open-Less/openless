@@ -269,6 +269,10 @@ export struct ImeKey {
   @LocalStorageProp('swipeSymbols') swipe: boolean = true
   @LocalStorageProp('keyPopup') popup: boolean = true
   @LocalStorageProp('secondaryPreview') showHint: boolean = true
+  // HM-FONT: user's key font size (20/22/24/26). @LocalStorageProp gives
+  // the one-way LocalStorage -> component sync (SDK common.d.ts), so a
+  // settings change re-renders every cap live; default 22 = scale 1.0.
+  @LocalStorageProp('keyFontSize') keyFontSize: number = 22
   @LocalStorageProp('holdDelay') delay: number = 350
   @LocalStorageProp('actorActive') live: boolean = false
   @LocalStorageProp('inkActive') inkStroke: boolean = false
@@ -364,13 +368,22 @@ export struct ImeKey {
     // command keys sit at a calm size next to the letter caps.
     return base
   }
+  // User key-font-size multiplier (key_font_size 20/22/24/26 -> 0.82/1/1.09/1.18).
+  // Read live from imeStorage so a settings change re-renders every cap on
+  // the next frame without rebuilding the keyboard tree; the corner hint
+  // (hintSize/hintInset) intentionally does NOT take this multiplier.
+  private fontScale(): number {
+    return ImeMetrics.keyFontScale(imeStorage.get<number>('keyFontSize') ?? 22)
+  }
   private glyphSize(): number {
     const base: number = this.glyphScale > 0 ? ImeMetrics.scaled(this.labelSize, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : this.labelSize
     // HM-W2: tighten the primary glyph on every cap (letters, digits, words,
     // punctuation) so the keys read refined instead of oversized.
     // HM-X3: Xiaoyi-style slightly smaller glyphs — 10% down from the design
     // size (was 6%).
-    return Math.round(base * 0.9 * 10) / 10
+    // HM-FONT: user's key-font-size setting scales the primary glyph only;
+    // 22 (standard) is exactly 1.0 so the default rendering is unchanged.
+    return Math.round(base * 0.9 * this.fontScale() * 10) / 10
   }
   private hintSize(): number {
     return this.glyphScale > 0 ? ImeMetrics.hintFor(this.labelSize, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : ImeMetrics.HINT
@@ -840,8 +853,8 @@ export struct ImeKey {
       // HM-R5: explicit centre alignment (see deleteSteps branch above).
       Stack({ alignContent: Alignment.Center }) {
         Text() {
-          Span(this.label === '中' ? '中' : '英').fontFamily(IME_FONT).fontWeight(FontWeight.Medium).fontColor(this.ink()).fontSize(`${this.glyphScale > 0 ? ImeMetrics.scaled(ImeMetrics.LANGUAGE, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : ImeMetrics.LANGUAGE}vp`)
-          Span(this.label === '中' ? '/英' : '/中').fontFamily(IME_FONT).fontColor(this.secondaryInk()).fontSize(`${this.glyphScale > 0 ? ImeMetrics.scaled(ImeMetrics.LANGUAGE_SMALL, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : ImeMetrics.LANGUAGE_SMALL}vp`)
+          Span(this.label === '中' ? '中' : '英').fontFamily(IME_FONT).fontWeight(FontWeight.Medium).fontColor(this.ink()).fontSize(`${Math.round((this.glyphScale > 0 ? ImeMetrics.scaled(ImeMetrics.LANGUAGE, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : ImeMetrics.LANGUAGE) * this.fontScale() * 10) / 10}vp`)
+          Span(this.label === '中' ? '/英' : '/中').fontFamily(IME_FONT).fontColor(this.secondaryInk()).fontSize(`${Math.round((this.glyphScale > 0 ? ImeMetrics.scaled(ImeMetrics.LANGUAGE_SMALL, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : ImeMetrics.LANGUAGE_SMALL) * this.fontScale() * 10) / 10}vp`)
         }.maxLines(1)
       }.width('100%').height('100%')
     } else if (this.label === '空格' && this.micSpace) {
@@ -852,7 +865,7 @@ export struct ImeKey {
         } else {
           // HM-X2: mic glyph enlarged from 20vp to 24vp (scaled) so the
           // space bar's primary symbol stays clear on device.
-          SymbolGlyph($r('sys.symbol.mic')).fontSize(`${this.glyphScale > 0 ? ImeMetrics.scaled(24, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : 24}vp`).fontColor([this.secondaryInk()])
+          SymbolGlyph($r('sys.symbol.mic')).fontSize(`${Math.round((this.glyphScale > 0 ? ImeMetrics.scaled(24, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : 24) * this.fontScale() * 10) / 10}vp`).fontColor([this.secondaryInk()])
         }
       }.width('100%').height('100%')
     } else if (this.label === '空格') {

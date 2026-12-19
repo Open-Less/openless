@@ -4095,6 +4095,70 @@ class InputSession {
    */
   private photoSequence: number = 0;
   private photoBlocksData: ImeOcrBlock[] = [];
+  // Editor the capture was launched from (Android photoCaptureEditor parity:
+  // packageName+fieldId). Harmony EditorAttribute offers bundleName+windowId,
+  // and this.client identity + attach generation distinguish two fields in
+  // the same window, which bundle/window alone cannot. Captured synchronously
+  // in openPhotoCapture (attributes may still be resolving); refreshed to the
+  // verified attributes once they land for the same generation. photoCommit
+  // refuses unless the live editor still matches: a Commit must never land in
+  // a different field than the one the photo was taken for.
+  private photoEditorGeneration: number = -1;
+  private photoEditorClient: inputMethodEngine.InputClient | undefined = undefined;
+  private photoEditorBundle: string = '';
+  private photoEditorWindow: number = -1;
+  private photoEditorPattern: number = -1;
+  private photoCommitInFlight: boolean = false;
+
+  /** Verified editor identity for the current attach, or '' when unknown. */
+  private currentEditorIdentity(): string {
+    const attr = this.editorAttributeSync();
+    if (!attr) return '';
+    const bundle: string = attr.bundleName || '';
+    const win: number = typeof attr.windowId === 'number' ? attr.windowId : -1;
+    return bundle + '|' + win + '|' + attr.inputPattern;
+  }
+
+  private editorAttributeSync(): inputMethodEngine.EditorAttribute | undefined {
+    const client = this.client;
+    if (!client) return undefined;
+    try { return client.getEditorAttributeSync(); } catch (_) { return undefined; }
+  }
+
+  private bindPhotoEditor(): void {
+    const client = this.client;
+    this.photoEditorGeneration = this.generation;
+    this.photoEditorClient = client;
+    const attr = this.editorAttributeSync();
+    this.photoEditorBundle = attr ? (attr.bundleName || '') : '';
+    this.photoEditorWindow = attr && typeof attr.windowId === 'number' ? attr.windowId : -1;
+    this.photoEditorPattern = attr ? attr.inputPattern : -1;
+  }
+
+  /** True only when the live editor is still the one the photo was taken for:
+   *  same attach generation, same InputClient object, same verified bundle/
+   *  window/pattern (when both sides know them), still verified non-password
+   *  normal text. Fails closed on any doubt — text is kept in the panel. */
+  private photoEditorStillCurrent(): boolean {
+    if (!this.client || this.photoEditorGeneration !== this.generation) return false;
+    if (this.photoEditorClient !== this.client) return false;
+    if (!imeStorage.get<boolean>('editorVerified') || imeStorage.get<boolean>('password')) return false;
+    if (this.compatibilityEditor) return false;
+    const attr = this.editorAttributeSync();
+    if (!attr) return false;
+    const pattern: number = attr.inputPattern;
+    if (pattern === inputMethodEngine.PATTERN_PASSWORD ||
+      pattern === inputMethodEngine.PATTERN_PASSWORD_NUMBER ||
+      pattern === inputMethodEngine.PATTERN_PASSWORD_SCREEN_LOCK ||
+      pattern === inputMethodEngine.PATTERN_NEW_PASSWORD) return false;
+    if (this.plainBundle && pattern !== inputMethodEngine.PATTERN_TEXT) return false;
+    if (this.photoEditorPattern >= 0 && this.photoEditorPattern !== pattern) return false;
+    const bundle: string = attr.bundleName || '';
+    if (this.photoEditorBundle && bundle && this.photoEditorBundle !== bundle) return false;
+    const win: number = typeof attr.windowId === 'number' ? attr.windowId : -1;
+    if (this.photoEditorWindow >= 0 && win >= 0 && this.photoEditorWindow !== win) return false;
+    return true;
+  }
 
   async openPhotoCapture(): Promise<void> {
     const context = this.context;
