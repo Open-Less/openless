@@ -12,6 +12,7 @@ import { fileIo } from '@kit.CoreFileKit';
 import { RecordingStyle, VoiceClient } from './VoiceClient';
 import { englishPredictions } from './EnglishPredict';
 import { SpeechFrame, SpeechWord } from '../imeactor/ImeSpeechDraft';
+import { HarmonyVoicePreview } from '../imeactor/HarmonyVoicePreview';
 import { KeySound } from './KeySound';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { ClipboardEntry, ClipboardHistory } from './ClipboardHistory';
@@ -74,6 +75,7 @@ class AssistantFrame { version: number = 1; request: string = ''; command: Assis
 class InputPanelState {
   actorEnabled: boolean = false;
   speechDraftEnabled: boolean = false;
+  speechHostPreviewEnabled: boolean = false;
   speechSuggestion: string = '';
   speechWords:SpeechWord[]=[];
   speechWordRevision:string='';
@@ -201,6 +203,9 @@ class InputSession {
   private voiceWriteConsumed: boolean = false;
   private voiceGrant: RestrictedEditGrant | null = null;
   private voiceCaret: number = -1;
+  // jpreview: 宿主编辑区实时预编辑所有者（开关默认关；未写入时 confirm/cancel 完全走原路径）。
+  private voiceHostPreview: HarmonyVoicePreview | undefined = undefined;
+  private voiceHostPreviewRevision: number = 0;
   private plainBundle: string = '';
   private client?: inputMethodEngine.InputClient;
   private live?: ImeLiveController;
@@ -1017,7 +1022,7 @@ class InputSession {
   submitActorGlide(points:LivePoint[]):void{if(!this.liveQuarantined&&imeStorage.get<string>('letterGestureMode')==='Glide')this.live?.glide(points);}
   toggleActorOption(key:string):void{
     if(key==='actorGlide'){this.cycleLetterGestureMode();return;}
-    if(!['actorEnabled','actorLearning','actorCalibration','speechDraftEnabled'].includes(key))return;
+    if(!['actorEnabled','actorLearning','actorCalibration','speechDraftEnabled','speechHostPreviewEnabled'].includes(key))return;
     if(key==='actorEnabled'&&imeStorage.get<boolean>(key)===true&&this.liveQuarantined){
       this.writeSetting(key, false, () => {
         imeStorage.setOrCreate(key,false);
@@ -1824,6 +1829,7 @@ class InputSession {
       const recent=String(await settings.get('kaomojiRecent',''));
       const actorEnabled = await settings.get('actorEnabled', false);
       const speechDraftEnabled = await settings.get('speechDraftEnabled', false);
+      const speechHostPreviewEnabled = await settings.get('speechHostPreviewEnabled', false);
       const actorLearning = await settings.get('actorLearning', false);
       const actorPro = await settings.get('actorPro', '{}');
       const fuzzyGroupsRaw = await settings.get('pinyin_fuzzy_groups', '');
@@ -1885,6 +1891,7 @@ class InputSession {
         }
         imeStorage.setOrCreate('actorEnabled',actorEnabled===true);
         imeStorage.setOrCreate('speechDraftEnabled',speechDraftEnabled===true);
+        imeStorage.setOrCreate('speechHostPreviewEnabled',speechHostPreviewEnabled===true);
         imeStorage.setOrCreate('actorLearning',actorLearning===true);
         imeStorage.setOrCreate('actorPro',typeof actorPro==='string'?actorPro:'{}');
         // Fuzzy groups: the dedicated key wins; absent it, derive from
@@ -2061,6 +2068,10 @@ class InputSession {
   }
 
   detach(): void {
+    // jpreview: inputStop/切编辑器时先尝试清空本编辑器预览区再丢弃所有者（路径①）；
+    // 此后新编辑器必然新建所有者，绝不复用旧区间（防跨编辑器误写）。
+    if (this.voiceHostPreview?.isTouched()) this.voiceHostPreview.clearPreview();
+    this.voiceHostPreview = undefined;
     // Drop only the legacy same-object pin. 282: the durable ticket
     // (fingerprint) deliberately SURVIVES detach — a camera round-trip
     // detaches/re-attaches the same editor, and the fingerprint is what
@@ -2195,7 +2206,10 @@ class InputSession {
     if (!this.client || (imeStorage.get<boolean>('editorVerified') && imeStorage.get<boolean>('password'))) return;
     // Position metadata may arrive before attributes; retain it but never read text or admit
     // a live actor until the Normal-field verification below has completed.
-    if (this.selectionBegin !== Math.min(begin,end) || this.selectionEnd !== Math.max(begin,end)) this.invalidateVoiceTarget();
+    // jpreview: 宿主选区回声（与自维护光标一致）不触发语音目标失效。
+    const hostEcho = this.voiceHostPreview?.isTouched() === true &&
+      this.voiceHostPreview?.matchesCursor(Math.min(begin, end), Math.max(begin, end)) === true;
+    if (!hostEcho && (this.selectionBegin !== Math.min(begin,end) || this.selectionEnd !== Math.max(begin,end))) this.invalidateVoiceTarget();
     this.selectionBegin = Math.min(begin, end);
     this.selectionEnd = Math.max(begin, end);
     if (!imeStorage.get<boolean>('editorVerified') || imeStorage.get<boolean>('password')) return;
@@ -2207,7 +2221,11 @@ class InputSession {
   observeText(text: string): void {
     if (!this.client || !imeStorage.get<boolean>('editorVerified') || imeStorage.get<boolean>('password')) return;
     if (this.expectedText !== undefined && text === this.expectedText) this.confirmWrite?.();
-    if (this.observedText !== text) this.invalidateVoiceTarget();
+    // jpreview: 文本回声（与自维护文档形态一致）不触发语音目标失效；
+    // 真正的外部编辑仍走 invalidateVoiceTarget 的路径①清空/丢失标记。
+    const hostEcho = this.voiceHostPreview?.isTouched() === true &&
+      this.voiceHostPreview?.matchesDocument(text) === true;
+    if (!hostEcho && this.observedText !== text) this.invalidateVoiceTarget();
     this.observedText = text.length <= 4096 ? text : undefined;
     if(this.livePort?.observeMetadata(this.selectionBegin,this.selectionEnd,this.observedText))this.live?.observe();
     this.observeLive();this.maybeStartLive();
@@ -4035,6 +4053,20 @@ class InputSession {
       }
       this.voiceGrant = this.restrictedGrant();
       this.voiceCaret = this.selectionBegin;
+      // jpreview: 宿主预编辑所有者在这次录音开始时锚定（开关默认关）。
+      // alive 四钉：同一 client + editor generation + voiceGeneration + grant 仍有效。
+      {
+        const gen = this.generation;
+        const vGen = this.voiceGeneration;
+        const grant = this.voiceGrant;
+        const enabled = imeStorage.get<boolean>('speechHostPreviewEnabled') === true && this.voiceStreaming;
+        this.voiceHostPreviewRevision = 0;
+        this.voiceHostPreview = new HarmonyVoicePreview(client,
+          (): { document: string; cursor: number; begin: number; end: number } | undefined => this.voiceHostSnapshot(),
+          (): boolean => this.client === client && this.generation === gen &&
+            this.voiceGeneration === vGen && this.voiceGrant === grant && this.grantValid(grant) &&
+            this.voiceAllowed(), enabled);
+      }
       await this.voice.start(context, (level: number) => {
         if (generation === this.generation && voiceGeneration === this.voiceGeneration) imeStorage.setOrCreate('voiceLevel', level);
       }, (message: string) => {
@@ -4048,6 +4080,11 @@ class InputSession {
         if (generation !== this.generation || voiceGeneration !== this.voiceGeneration || frame.revoked ||
           !['starting', 'recording', 'processing', 'review'].includes(phase)) return;
         imeStorage.setOrCreate('voiceText',frame.text);
+        // jpreview: 真实 partial 路径 —— 同步写入宿主编辑区预编辑（开关+支持门控由
+        // 所有者内部fail-closed把关；不在此 await 网络，40ms轮询丢帧可容忍）。
+        if (client === this.client && generation === this.generation && voiceGeneration === this.voiceGeneration) {
+          this.applyVoiceHostPreview(frame.text);
+        }
         if (phase === 'review' && !this.canInsertVoice(frame.text)) this.previewVoice();
         imeStorage.setOrCreate('speechSuggestion',frame.suggestion || '');
         imeStorage.setOrCreate('speechWords',frame.revoked?[]:(frame.words||[]));
@@ -4171,6 +4208,9 @@ class InputSession {
       const autoConfirm = this.voiceAutoConfirm;
       this.voiceAutoConfirm = false;
       imeStorage.setOrCreate('voiceText', text);
+      // jpreview: 最终文本到达时以精确区间刷新宿主预览（润色/翻译意图的最终文本同样
+      // 以预览形态呈现，用户确认后 finish 一次；放弃则 cancel 路径①清空)。
+      if (text) this.applyVoiceHostPreview(text);
       if (text && !this.canInsertVoice(text)) { this.previewVoice(); return; }
       imeStorage.setOrCreate('voicePhase', text ? 'review' : 'idle');
       imeStorage.setOrCreate('status', text ? '正在写入识别结果' : '语音提示：未识别到文字，请重新录音');
@@ -4189,9 +4229,52 @@ class InputSession {
   }
 
   private invalidateVoiceTarget(): void {
+    // jpreview: 外部选区/文本变化先撤销宿主预览所有权。未写入时无操作；
+    // 已写入且文档仍匹配自维护形态时路径①清空预览区，文档已变则标记丢失、禁止盲删。
+    if (this.voiceHostPreview?.isTouched() && !this.voiceHostPreview.observeExternal()) {
+      imeStorage.setOrCreate('status', '编辑器已变化，语音预览已失效且未自动恢复');
+    }
     this.voice.revokeDraft();
     this.voiceGrant = null;
     if (imeStorage.get<string>('voicePhase') === 'review') this.previewVoice();
+  }
+
+  // jpreview: 只读文档快照（普通文本读回）。读不到/光标异常返回 undefined，
+  // 所有者据此 fail-closed 回退键盘预览，绝不猜测区间。
+  private voiceHostSnapshot(): { document: string; cursor: number; begin: number; end: number } | undefined {
+    const client = this.client;
+    if (!client) return undefined;
+    try {
+      const cursor = client.getTextIndexAtCursorSync();
+      if (cursor < 0 || cursor > 8192) return undefined;
+      const before = client.getForwardSync(Math.min(cursor, 4096));
+      if (before === undefined || before.length !== cursor) return undefined;
+      const after = client.getBackwardSync(Math.min(4096 - before.length, 4096));
+      if (after === undefined) return undefined;
+      const document = before + after;
+      if (document.length > 4096) return undefined;
+      return { document: document, cursor: cursor, begin: this.selectionBegin, end: this.selectionEnd };
+    } catch (_) { return undefined; }
+  }
+
+  // jpreview: 录音中把最新 partial 同步写入宿主预览区（仅开关开且支持时）。
+  // 失败一律只回退键盘内预览（voiceText 显示源不变），绝不改走 insertText。
+  private applyVoiceHostPreview(text: string): void {
+    const owner = this.voiceHostPreview;
+    const generation = this.generation;
+    const voiceGeneration = this.voiceGeneration;
+    const client = this.client;
+    const grant = this.voiceGrant;
+    const phase = imeStorage.get<string>('voicePhase') || 'idle';
+    if (!owner || !client || !grant || !this.voiceAllowed() ||
+      !['starting', 'recording', 'processing', 'review'].includes(phase)) return;
+    if (!this.grantValid(grant) || grant.client !== client || generation !== this.generation ||
+      voiceGeneration !== this.voiceGeneration || !this.canInsertVoice(text)) {
+      if (owner.isTouched()) owner.clearPreview();
+      return;
+    }
+    const revision = ++this.voiceHostPreviewRevision;
+    owner.apply(revision, text);
   }
 
   // Plain keyboard insertion only. Never grants selection replacement, undo or
@@ -4236,6 +4319,8 @@ class InputSession {
 
   confirmVoice(): void {
     if (this.voiceWriteConsumed || imeStorage.get<string>('voicePhase') !== 'review') return;
+    // jpreview: 若宿主预览已写入，本次确认由所有者 finish 一次上屏完成（在下方队列内
+    // 与一切门控复检后分发），禁止 insertTextSync 双写；从未写入则完全走原路径。
     if (!this.voiceAllowed() || !this.fullAccess()) { this.cancelVoice(); return; }
     const text = imeStorage.get<string>('voiceText') || '';
     const grant = this.voiceGrant;
@@ -4247,18 +4332,38 @@ class InputSession {
       if (id !== this.voiceGeneration || imeStorage.get<string>('voicePhase') !== 'inserting') return;
       if (grant !== this.voiceGrant || !this.canInsertVoice(text)) { this.previewVoice(); return; }
       let ok = false;
+      let hostUnknown = false;
       try {
         // Consume at dispatch. Synchronous dispatch on ordinary editors is
         // the same path the live port and ink anchor already use; the async
         // ack is only corroboration, never a second dispatch.
         this.voiceWriteConsumed = true;
-        grant.client.insertTextSync(text); // jvoiceh: 同步成功即上屏一次，不再补发 insertText（防双写）
-        ok = true;
+        // jpreview: 已写入宿主预览时用 finish 上屏一次（最终文本先精确写入预览区）；
+        // finish 失败/丢失为 outcome_unknown，绝不补 insertText（防双写）。
+        const host = this.voiceHostPreview;
+        const hostResult = host && grant.client === this.client && host.isTouched() ? host.finishWith(text) : 'not_started';
+        if (hostResult === 'finished') {
+          ok = true;
+        } else if (hostResult === 'unknown') {
+          hostUnknown = true;
+          ok = false;
+        } else {
+          grant.client.insertTextSync(text); // jvoiceh: 同步成功即上屏一次，不再补发 insertText（防双写）
+          ok = true;
+        }
       } catch (_) {
-        // 仅同步分发抛错时才走异步 insertText 一次；仍受 voiceWriteConsumed 门控。
-        try { ok = await grant.client.insertText(text); } catch (__) { ok = false; }
+        if (hostUnknown) {
+          ok = false;
+        } else {
+          // 仅同步分发抛错时才走异步 insertText 一次；仍受 voiceWriteConsumed 门控。
+          try { ok = await grant.client.insertText(text); } catch (__) { ok = false; }
+        }
       }
-      if (id !== this.voiceGeneration || grant.generation !== this.generation) return;
+      if (id !== this.voiceGeneration || grant.generation !== this.generation) {
+        this.voiceHostPreview = undefined;
+        return;
+      }
+      this.voiceHostPreview = undefined;
       if (ok === true) {
         imeStorage.setOrCreate('voiceText', '');
         imeStorage.setOrCreate('status', '可输入');
@@ -4277,6 +4382,10 @@ class InputSession {
 
   cancelVoice(): void {
     const phase = imeStorage.get<string>('voicePhase');
+    // jpreview: 取消时先用路径①按精确区间清空宿主预览区（严禁用 finish 冒充清除），
+    // 再清本地草稿；文档已变时 clearPreview 标记丢失、绝不盲删。
+    if (this.voiceHostPreview?.isTouched()) this.voiceHostPreview.clearPreview();
+    this.voiceHostPreview = undefined;
     this.voiceLockedHold = false;
     imeStorage.setOrCreate('voiceLockedHold', false);
     this.setVoiceSlideTarget('');
