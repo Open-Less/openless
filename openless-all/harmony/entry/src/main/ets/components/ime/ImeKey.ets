@@ -961,8 +961,11 @@ export struct ImeKey {
           .borderRadius(this.alternate ? 11 : 5)
           .border({ width: 0.5, color: ImeTheme.separator })
           .shadow({ radius: 8, color: '#33000000', offsetY: 3 })
-          .position({ x: '50%', y: 0 })
-          .translate({ x: -this.popupWidth() / 2 + this.edge * 14, y: -45 })
+          // HM-Fix 上滑符号随键帽右上角定位：alternate 非空（上滑/长按符号
+          // 预览）时预览框右缘对齐键帽右缘、悬于键帽上缘之上（右上角）；
+          // 普通按压预览（label）保持原居中。
+          .position({ x: this.alternate ? '100%' : '50%', y: 0 })
+          .translate({ x: (this.alternate ? -this.popupWidth() : -this.popupWidth() / 2) + this.edge * 14, y: -45 })
           .hitTestBehavior(HitTestMode.None)
       }
       if (this.choiceOpen && this.choiceItems.length > 1) {

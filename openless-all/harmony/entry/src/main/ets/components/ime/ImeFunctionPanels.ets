@@ -898,7 +898,7 @@ export struct ImeKeyboardResizeOverlay {
       }
       this.dragEdge = ''; this.dragPointer = -1; this.activeEdge = ''; this.dragging = false
       this.dragDx = 0; this.dragDy = 0; this.dragW = 0; this.dragH = 0
-      const vertical = edge === 'top' || edge === 'bottom'
+      const vertical = edge === 'top' || edge === 'bottom' || edge === 'tl' || edge === 'tr' || edge === 'bl' || edge === 'br'
       if (e.type === TouchType.Up || (vertical && this.floating())) this.persist(edge)
       if (vertical && !this.floating()) this.onPreview(-1, -1, 0)
       return
@@ -954,6 +954,8 @@ export struct ImeKeyboardResizeOverlay {
     const screen: number[] = panelLayout.screenSizeVp()
     const maxW: number = this.floatingMaxWidth()
     const left0: number = this.startOffX * Math.max(0, screen[0] - this.startW)
+    // HM-Fix 四角缩放：角柄同时调宽高，交给 moveCorner 处理。
+    if (edge === 'tl' || edge === 'tr' || edge === 'bl' || edge === 'br') { this.moveCorner(edge, dx, dy); return }
     if (edge === 'left') {
       const rightEdge: number = left0 + this.startW
       this.boxW = this.clamp(this.startW - dx, 240, Math.min(maxW, rightEdge))
@@ -996,6 +998,47 @@ export struct ImeKeyboardResizeOverlay {
       // handles again relative to that moving window.
       panelLayout.setFloatingBounds(this.boxW, this.boxH, this.offX, this.boxBottom)
     }
+  }
+  /** HM-Fix 四角缩放（仅悬浮）：角柄宽高联动、对角锚定——tl/tr 保持底距
+   *  （顶边随手移动），bl/br 随手移动改距底（顶边锚定）；宽按
+   *  floatingMaxWidth/对边上限钳制，高按 floatingMaxHeightFor（与宽度同源）
+   *  钳制；与四边手柄同走 setFloatingBounds 合并链，松手 persist 落盘。 */
+  private moveCorner(corner: string, dx: number, dy: number): void {
+    const screen: number[] = panelLayout.screenSizeVp()
+    const maxW: number = this.floatingMaxWidth()
+    const left0: number = this.startOffX * Math.max(0, screen[0] - this.startW)
+    const right0: number = left0 + this.startW
+    const topC: boolean = corner === 'tl' || corner === 'tr'
+    const leftC: boolean = corner === 'tl' || corner === 'bl'
+    let w: number = this.startW
+    if (leftC) {
+      w = this.clamp(this.startW - dx, 240, Math.max(240, Math.min(maxW, right0)))
+    } else {
+      w = this.clamp(this.startW + dx, 240, Math.max(240, Math.min(maxW, screen[0] - left0)))
+    }
+    const fitH: number = this.floatingMaxHeightFor(w)
+    let h: number
+    let bottom: number
+    if (topC) {
+      const maxH: number = Math.max(220, Math.min(fitH, screen[1] - this.startBottom - 12))
+      h = this.clamp(this.startH + dy, 220, maxH)
+      bottom = this.startBottom
+    } else {
+      const maxH: number = Math.max(220, Math.min(fitH, screen[1] - 12))
+      h = this.clamp(this.startH + dy, 220, maxH)
+      const maxB: number = Math.max(0, Math.min(MAX_BOTTOM_OFFSET_VP, screen[1] - h - 12))
+      bottom = this.clamp(this.startBottom - dy, 0, maxB)
+    }
+    this.boxW = w; this.boxH = h; this.boxBottom = bottom
+    const room: number = Math.max(0, screen[0] - w)
+    const newLeft: number = leftC ? Math.max(0, right0 - w) : left0
+    this.offX = room > 0 ? this.clamp(newLeft / room, 0, 1) : 0
+    this.dragW = w - this.startW
+    this.dragH = h - this.startH
+    this.dragDx = newLeft - left0
+    // 预览框顶边：顶角随手移动（上移 -dragH），底角顶边锚定（不动）。
+    this.dragDy = topC ? -this.dragH : 0
+    panelLayout.setFloatingBounds(this.boxW, this.boxH, this.offX, this.boxBottom)
   }
   /** preview frame geometry in overlay-local vp. During a drag the frame spans
    *  the target keyboard rect; when idle it matches the current geometry. */
@@ -1042,6 +1085,24 @@ export struct ImeKeyboardResizeOverlay {
         .hitTestBehavior(HitTestMode.None)
     }
   }
+  /** HM-Fix 四角缩放：预览框四角 24vp 圆角方柄（仅悬浮），外角随键盘圆角
+   *  方向加大的 8vp 圆角呼应；Block 抢占触摸，避免角柄拖动漏给根节点移位
+   *  逻辑或系统侧滑。 */
+  @Builder cornerBar(corner: string) {
+    Stack({ alignContent: Alignment.Center }) {
+      Row().width(10).height(2.5).borderRadius(1.25)
+        .backgroundColor(this.activeEdge === corner ? Color.White : ImeTheme.secondary)
+        .rotate({ angle: 45 })
+    }
+    .width(24).height(24)
+    .borderRadius({ topLeft: corner === 'tl' ? 8 : 3, topRight: corner === 'tr' ? 8 : 3,
+      bottomLeft: corner === 'bl' ? 8 : 3, bottomRight: corner === 'br' ? 8 : 3 })
+    .backgroundColor(ImeTheme.key)
+    .border({ width: 1, color: this.activeEdge === corner ? ImeTheme.accent : ImeTheme.secondary })
+    .hitTestBehavior(HitTestMode.Block)
+    .accessibilityText(`拖动从${corner === 'tl' ? '左上' : corner === 'tr' ? '右上' : corner === 'bl' ? '左下' : '右下'}角缩放键盘`)
+    .onTouch((e: TouchEvent) => this.edgeTouch(corner, e))
+  }
   build() {
     Stack() {
       Column()
@@ -1079,6 +1140,21 @@ export struct ImeKeyboardResizeOverlay {
       Stack() { this.edgeBar('right') }
         .width(18).height(this.previewRectH())
         .position({ x: this.rightBarX(), y: this.previewRectY() })
+      // HM-Fix 四角缩放：角柄贴在预览框四角内侧（不越出面板裁剪区）。
+      if (this.floating()) {
+        Stack() { this.cornerBar('tl') }
+          .width(24).height(24)
+          .position({ x: this.previewRectX() + 2, y: this.previewRectY() + 2 })
+        Stack() { this.cornerBar('tr') }
+          .width(24).height(24)
+          .position({ x: this.previewRectX() + this.previewRectW() - 26, y: this.previewRectY() + 2 })
+        Stack() { this.cornerBar('bl') }
+          .width(24).height(24)
+          .position({ x: this.previewRectX() + 2, y: this.previewRectY() + this.previewRectH() - 26 })
+        Stack() { this.cornerBar('br') }
+          .width(24).height(24)
+          .position({ x: this.previewRectX() + this.previewRectW() - 26, y: this.previewRectY() + this.previewRectH() - 26 })
+      }
       Row({ space: 8 }) {
         Text(this.label()).fontSize('11vp').fontColor(ImeTheme.label).maxLines(2).layoutWeight(1)
         Text('重置').fontSize('12vp').fontColor(ImeTheme.label).width(44).height(28)

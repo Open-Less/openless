@@ -298,10 +298,10 @@ struct InputMethodPanel {
     })
   }
   private numbers(): boolean {
-    // PanelLayout's 240vp threshold includes transient extension space.
-    // A card or drag reserve must not create an extra key row.
-    const available = this.body() + HEADER_HEIGHT + 8 - (this.fixed() ? 0 : PREEDIT_HEIGHT + 30)
-    return this.digits && available >= 240 && (this.previewBody >= 0 || this.fits)
+    // HM-Fix 缩小时保留数字行：用户开启数字行即常显，高度不足只压键高
+    // （keyHeight 自带 12vp 下限），不再在 240vp 阈值处整行消失，避免大小
+    // 调整预览 / 松手瞬间数字行突然消失。
+    return this.digits
   }
   // HM-Fix-7: the emoji page grows by the reserved bottom band so its
   // surface reaches the window's bottom edge (the host Column is clipped
@@ -440,11 +440,15 @@ struct InputMethodPanel {
     // 文档明确标注），原生窗口随 moveTo 移动不会漂移。切勿再除以 density：
     // 那会把位移缩小 density 倍（HM 复核修复）。
     if (this.mode !== 'floating' || this.panel === '键盘大小') { if (this.moveActive) { this.moveActive = false; panelLayout.endMove() } return }
+    // HM-Fix 悬浮移位：不再仅限工具栏带——floating 下面板内任何能冒泡到根
+    // 节点的触摸都可拖动整窗（键帽自身 stopPropagation，正常打字不受影响）；
+    // 可滚动面板与升起卡片除外，避免与页内滚动 / 卡片手势冲突。
+    if (this.raisedPanel !== '' || ['表情', '符号', '数字', '工具', '候选', '剪贴板'].includes(this.panel)) {
+      if (this.moveActive) { this.moveActive = false; panelLayout.endMove() }
+      return
+    }
     const touch: TouchObject[] = e.touches
     if (e.type === TouchType.Down && touch.length > 0) {
-      // 只有在工具栏带内按下才接管；带下方（键盘区）仍走正常输入。
-      const yLocal: number = touch[0].y
-      if (yLocal > 54 + 18) return
       this.moveActive = true
       this.moveDownX = touch[0].displayX
       this.moveDownY = touch[0].displayY
@@ -555,7 +559,10 @@ struct InputMethodPanel {
     .shadow(this.mode === 'floating' ? { radius: 24, color: ImeTheme.shadow, offsetY: 6, offsetX: 0 } : { radius: 0, color: Color.Transparent, offsetY: 0, offsetX: 0 })
     if (this.showOneHandRail()) this.oneHandRail()
     }.width('100%').height('100%')
+    // HM-Fix 悬浮圆角裁剪：外层 Stack 也铺键盘底色，过去方角背景把内层
+    // Column 的 16vp 圆角盖住（四角露出方色）；这里补同值圆角一起裁剪。
     .backgroundColor(this.mode === 'voice' ? Color.Transparent : ImeTheme.keyboard)
+    .borderRadius(this.mode === 'floating' ? 16 : 0)
     .clip(true)
   }
 }

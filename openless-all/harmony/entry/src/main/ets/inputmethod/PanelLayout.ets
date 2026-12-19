@@ -720,36 +720,57 @@ class PanelLayout {
     });
   }
 
-  beginMove(): void { this.dragX = this.x; this.dragY = this.bottomOffset; }
+  // HM-Fix 悬浮移位防卡顿：beginMove 时缓存一次屏幕几何，拖动期间不再每
+  // 个 Move 事件同步调 display.getDefaultDisplaySync()（每帧一次系统调用
+  // 是整窗拖动卡顿的主因之一）。0/1 表示未缓存，drag 内回退查询。
+  private moveWidthPx: number = 0
+  private moveHeightPx: number = 0
+  private moveDensityPx: number = 1
+
+  beginMove(): void {
+    this.dragX = this.x; this.dragY = this.bottomOffset;
+    try {
+      const screen = display.getDefaultDisplaySync();
+      this.moveWidthPx = screen.width; this.moveHeightPx = screen.height; this.moveDensityPx = screen.densityPixels;
+    } catch (_) { this.moveWidthPx = 0; this.moveHeightPx = 0; this.moveDensityPx = 1; }
+  }
 
   drag(dx: number, dy: number): void {
     if (this.mode !== 'floating' || !this.panel) return;
-    const screen = display.getDefaultDisplaySync();
+    // HM-Fix: 优先用 beginMove 缓存的屏幕几何，未缓存才回退查询。
+    let screenW: number = this.moveWidthPx;
+    let screenH: number = this.moveHeightPx;
+    let densityPx: number = this.moveDensityPx;
+    if (screenW <= 0 || screenH <= 0 || densityPx <= 0) {
+      const screen = display.getDefaultDisplaySync();
+      screenW = screen.width; screenH = screen.height; densityPx = screen.densityPixels;
+      this.moveWidthPx = screenW; this.moveHeightPx = screenH; this.moveDensityPx = densityPx;
+    }
     // y is defined over the BASE height (see floatingTopPx), so drag room
     // must exclude the extension too — otherwise grabbing the toolbar
     // with a card open re-bases y and the keyboard jumps sideways.
-    const basePx = Math.round(this.floatingBaseHeightVp() * screen.densityPixels);
-    this.nextX = this.clamp(this.dragX + dx * screen.densityPixels / Math.max(1, screen.width - this.width), 0, 1);
+    const basePx = Math.round(this.floatingBaseHeightVp() * densityPx);
+    this.nextX = this.clamp(this.dragX + dx * densityPx / Math.max(1, screenW - this.width), 0, 1);
     // HM-P1-F 悬浮移位：dx/dy 是相对按下点的累计 vp 位移，基准必须是
     // beginMove 拍下的 dragY 快照（而不是每帧被队列写回的实时 bottomOffset）。
     // 旧实现拿实时 bottomOffset 再减累计 dy，第二次 Move 会把位移再加一遍，
     // 手只动一点键盘就指数式飞远。距底 px = dragY(vp)*density - dy(vp)*density，
     // density 只在此处乘一次（vp -> px），队列里再除回 vp。
-    const roomPx = Math.max(1, screen.height - basePx);
-    const bottomPx = Math.round(this.dragY * screen.densityPixels);
-    this.nextY = this.clamp(bottomPx - dy * screen.densityPixels, 0, Math.max(0, roomPx - 12 * screen.densityPixels));
+    const roomPx = Math.max(1, screenH - basePx);
+    const bottomPx = Math.round(this.dragY * densityPx);
+    this.nextY = this.clamp(bottomPx - dy * densityPx, 0, Math.max(0, roomPx - 12 * densityPx));
     if (this.moving) return;
     this.moving = true;
     const panel = this.panel;
     this.queue = this.queue.then(async (): Promise<void> => {
       try {
         while (this.mode === 'floating' && this.panel === panel) {
-          this.x = this.nextX; this.bottomOffset = this.nextY / screen.densityPixels;
-          this.y = this.clamp(1 - this.bottomOffset / Math.max(1, screen.height / screen.densityPixels - this.floatingBaseHeightVp()), 0, 1);
+          this.x = this.nextX; this.bottomOffset = this.nextY / densityPx;
+          this.y = this.clamp(1 - this.bottomOffset / Math.max(1, screenH / densityPx - this.floatingBaseHeightVp()), 0, 1);
           this.dirty = true;
-          await panel.moveTo(Math.round(this.x * (screen.width - this.width)),
-            this.floatingTopPx(screen.height, screen.densityPixels, this.height));
-          if (this.panel !== panel || (this.x === this.nextX && Math.round(this.bottomOffset * screen.densityPixels) === this.nextY)) break;
+          await panel.moveTo(Math.round(this.x * (screenW - this.width)),
+            this.floatingTopPx(screenH, densityPx, this.height));
+          if (this.panel !== panel || (this.x === this.nextX && Math.round(this.bottomOffset * densityPx) === this.nextY)) break;
         }
       } finally { this.moving = false; }
     }).catch(() => { this.moving = false; });
