@@ -233,6 +233,9 @@ class InputSession {
     imeStorage.setOrCreate('actorBlocked',this.liveQuarantined);
   }
   suspendActor():void{
+    // [hfix] 收键盘/宿主失焦（onHide）：先取消语音并按精确区间清宿主预览，
+    // 再清候选前端，避免预览留字或旧所有者污染下个编辑器（detach 同口径）。
+    this.cancelVoice();
     this.cancelFrontend();this.actorSuspended=true;if(this.live)this.stopLive();
     // Keyboard hidden / app backgrounded: stop clipboard polling and drop the
     // security-component temporary grant (the system revokes it on background).
@@ -1259,6 +1262,11 @@ class InputSession {
   private actorPresentation: PresentationBatch = new PresentationBatch();
   private exposedCandidates: string[] = [];
   private exposedHandles: CandidateHandle[] = [];
+  // [hfix] loadMoreCandidates 类内单飞：storage 的 candidatesLoading 是
+  // 布尔镜像，reserveEdit 之后、queue then 守卫丢弃的请求仍会把标记
+  // 置真后无法配平（finally 只在 generation/epoch 未变时清）。用同步
+  // 标志在入口先行拦截重复分页，finally 与 cancelFrontend 必清。
+  private loadMoreInFlight: boolean = false;
   private candidateLease: number = 0;
   private liveRows: LiveRow[] = [];
   private exposedLiveRows: LiveRow[] = [];
@@ -1297,6 +1305,21 @@ class InputSession {
     this.liveRows = [];
     this.exposedLiveRows = [];
     this.exposedCandidates = [];
+    // [hfix] exposedHandles 只增不删的生命周期泄漏点：旧实现仅在下一次
+    // presentCandidates 且 exposedCandidates 为空时惰性清零，窗口销毁/
+    // 切编辑器/收键盘后句柄一直驻留内存与 storage（candidateHandles），
+    // 直到下一次候选才被覆盖。这里在每次前端取消时同步释放内存与
+    // storage 两份句柄，并清 candidatesLoading 单飞标记，防止旧编辑器
+    // 句柄在下次选词时被 candidateAuthorized 误判为当前授权。
+    this.exposedHandles = [];
+    this.loadMoreInFlight = false;
+    if ((imeStorage.get<CandidateHandle[]>('candidateHandles') || []).length > 0) {
+      imeStorage.setOrCreate('candidateHandles', [] as CandidateHandle[]);
+    }
+    if ((imeStorage.get<string[]>('candidates') || []).length > 0) {
+      imeStorage.setOrCreate('candidates', [] as string[]);
+    }
+    imeStorage.setOrCreate('candidatesLoading', false);
     this.cloudChoices = [];
     this.cloudEpoch++;
     clearTimeout(this.cloudTimer);
@@ -1375,6 +1398,12 @@ class InputSession {
       // 降序；同长保序（Array.prototype.sort 稳定性），非汉字字数键 0 沉底。
       this.exposedHandles.sort((a: CandidateHandle, b: CandidateHandle): number =>
         chineseCandidateLength(b.text) - chineseCandidateLength(a.text));
+      // [hfix] 暴露句柄硬封顶：localCandidates 已封顶 256，但云候选
+      // (cloudCandidates 原样返回) 与词库行可使 exposedHandles 无界
+      // 增长（每次 present 只增不删）。按展示序截断到 320（256 本地 +
+      // 云/词库余量），保证内存与 storage 有界；截断只丢尾部句柄，
+      // 头部选词/授权语义不变。
+      if (this.exposedHandles.length > 320) this.exposedHandles.length = 320;
       const handles = this.exposedHandles.slice();
       const values = handles.map((handle: CandidateHandle) => handle.text);
       this.exposedCandidates = values;
@@ -3875,6 +3904,7 @@ class InputSession {
   private static readonly MAX_LOCAL_CANDIDATES: number = 256;
   loadMoreCandidates(): void {
     if(this.live||this.liveQuarantined)return;
+    if (this.loadMoreInFlight) return;
     if (this.localCandidates.length >= InputSession.MAX_LOCAL_CANDIDATES) return;
     // HM-R1: publish() now presents the complete candidate list atomically;
     // a scroll-to-end must not append a second page afterwards (tail flicker).
@@ -3886,7 +3916,8 @@ class InputSession {
     const revision = this.candidateRevision;
     const input = this.encoding;
     const session = this.rimeSession;
-    if (!this.reserveEdit()) return;
+    if (!this.reserveEdit()) { return; }
+    this.loadMoreInFlight = true;
     imeStorage.setOrCreate('candidatesLoading', true);
     this.queue = this.queue.then(async (): Promise<void> => {
       if (generation !== this.generation || epoch !== this.queueEpoch || revision !== this.candidateRevision) return;
@@ -3907,6 +3938,7 @@ class InputSession {
       if (generation === this.generation && epoch === this.queueEpoch) imeStorage.setOrCreate('status', '候选加载失败，可再次滑动重试');
     }).finally(() => {
       this.pendingEdits--;
+      this.loadMoreInFlight = false;
       if (generation === this.generation && epoch === this.queueEpoch) imeStorage.setOrCreate('candidatesLoading', false);
     });
   }

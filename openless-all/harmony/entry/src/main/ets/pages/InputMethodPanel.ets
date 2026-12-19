@@ -154,6 +154,16 @@ struct InputMethodPanel {
   }
   aboutToDisappear(): void {
     this.unbindHostKeyboard()
+    // [hfix] 面板销毁边界：unbindPresentationFrame 只清候选前端，
+    // 不清语音/宿主预览。录音中（starting/recording）面板消失多为
+    // 切语音页的合法跟随（ImeKey.detachVoiceHold 语义），不可误杀；
+    // 其余阶段（processing/review/preview_only/outcome_unknown）
+    // 面板销毁即取消语音并路径①清预览，防留字/旧所有者污染新编辑器。
+    // 收键盘权威路径 keyboardHide→suspendActor 已无条件 cancelVoice。
+    const voicePhase: string = imeStorage.get<string>('voicePhase') || 'idle'
+    if (voicePhase !== 'idle' && voicePhase !== 'starting' && voicePhase !== 'recording') {
+      session.cancelVoice()
+    }
     inputSession.unbindPresentationFrame()
   }
   /** HM-U3: leaving the Chinese handwriting surface must not leave its old

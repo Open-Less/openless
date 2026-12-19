@@ -303,8 +303,15 @@ export struct ImeVoice {
   }
   @State private voiceRects: number[][] = []
   private measureTargetCell(index: number, area: Area): void {
+    const rect: number[] = [Number(area.globalPosition.x), Number(area.globalPosition.y), Number(area.width), Number(area.height)];
+    const prev: number[] = this.voiceRects.length === 4 ? this.voiceRects[index] : [];
+    // [hfix] 量化去重：onAreaChange 在 sub-vp 抖动下反复以近似值回调，
+    // 旧实现每次都新建数组并 publishTargetRects 写 storage（触发观察者
+    // 重排→新 area 循环 + 根触摸读取旧矩形抖动）。四分量变化 <0.5vp
+    // 直接跳过；真实位移/尺寸变化必超过阈值。
+    if (prev.length === 4 && rect.every((v: number, i: number): boolean => Math.abs(v - prev[i]) < 0.5)) return;
     const next: number[][] = this.voiceRects.length === 4 ? this.voiceRects.slice() : [[], [], [], []];
-    next[index] = [Number(area.globalPosition.x), Number(area.globalPosition.y), Number(area.width), Number(area.height)];
+    next[index] = rect;
     this.voiceRects = next;
     this.publishTargetRects(next);
   }

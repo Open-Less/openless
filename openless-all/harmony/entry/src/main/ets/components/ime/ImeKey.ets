@@ -350,7 +350,20 @@ export struct ImeKey {
   private choiceStartY: number = 0
 
   private measure(area: Area): void {
-    this.keyWidth = Number(area.width)
+    // [hfix] onAreaChange 量化守卫：浮点 sub-vp 抖动下无条件写多个
+    // @State（keyWidth/anchorTop/Left/Width/Height）并每次向 arbiter
+    // 重新 register，会触发重排→新 area→再写的自反馈抖动。几何变化
+    // <0.5vp 且已注册过则直接跳过（真实尺寸/位置变化必 >=0.5vp）。
+    // 首次注册（anchorWidth==0）不受影响。
+    const nw: number = Number(area.width)
+    const nh: number = Number(area.height)
+    const nx: number = Number(area.globalPosition.x)
+    const ny: number = Number(area.globalPosition.y)
+    if (this.anchorWidth > 0 && Number.isFinite(nw) && Number.isFinite(nh) &&
+      Number.isFinite(nx) && Number.isFinite(ny) &&
+      Math.abs(nw - this.keyWidth) < 0.5 && Math.abs(nh - this.anchorHeight) < 0.5 &&
+      Math.abs(nx - this.anchorLeft) < 0.5 && Math.abs(ny - this.anchorTop) < 0.5) return
+    this.keyWidth = nw
     // HM-V3: Area widths and globalPosition are already vp (same coordinate
     // system ImeTouchArbiter uses for hit testing). Dividing by density made
     // the anchor 3x too small on real devices, shifting the float/backdrop

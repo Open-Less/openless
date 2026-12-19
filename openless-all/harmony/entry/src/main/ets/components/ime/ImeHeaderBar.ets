@@ -936,6 +936,12 @@ export struct ImeHeaderBar {
             else if (Math.abs(dx) > 80 && Math.abs(dx) > Math.abs(dy) * 1.4) this.onStep(dx < 0 ? 1 : -1)
           }))
     }.height(this.headerHeight()).width('100%')
-      .onAreaChange((_old: Area, area: Area) => { this.headerWidth = Number(area.width) })
+      // [hfix] 量化写 @State：无条件赋值在浮点抖动下反复触发重排→新
+      // area→再写，形成自反馈（与 Candidates.trackWidth / 拖动框同口径，
+      // 差异 <1vp 直接跳过）。
+      .onAreaChange((_old: Area, area: Area) => {
+        const w: number = Number(area.width)
+        if (Number.isFinite(w) && Math.abs(w - this.headerWidth) >= 1) this.headerWidth = w
+      })
   }
 }

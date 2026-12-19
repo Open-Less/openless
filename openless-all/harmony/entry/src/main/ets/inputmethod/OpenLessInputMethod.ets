@@ -96,6 +96,8 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
   }
 
   private onHide = (): void => {
+    // [hfix] suspendActor 内部已先 cancelVoice（清宿主预览再清前端）；
+    // 此处保留归属双检的兜底取消（非当前 ability 时不误清他人语音）。
     inputSession.suspendActor();
     if (currentInputAbility === this) inputSession.cancelVoice();
     this.visible = false;
