@@ -226,12 +226,39 @@ struct InputMethodPanel {
       if (this.zh) session.toggleLanguage()
     }
   }
+  // Panel that launched voice, remembered so finishing voice returns to
+  // the ORIGINAL layer — in particular the numeric page (数字) / symbol
+  // page （符号） after a hold-to-talk on its space bar, instead of always
+  // dropping back to the 26-key keyboard. Mirrored to imeStorage so the
+  // voice page's own close action can restore it too.
+  private voicePrePanel: string = ''
+  // Live slide-up tracking for a hold-to-talk pointer (Android
+  // ImePanelVoiceHost/ImeTypingPanel parity): the panel root sees the raw
+  // pointer stream after the space key unmounts on the voice-page swap.
+  // voiceTargetRects are the voice page's measured target cells published
+  // as [x, y, w, h] in window vp (TouchObject.windowX/Y + Area.global-
+  // Position share that system — SDK common.d.ts + ImeTouchArbiter use).
+  private voiceSlidePointer: number = -1
+  private voiceTargetIds: string[] = ['polish', 'cancel', 'translate', 'hold']
+  private voiceRectHitTarget(x: number, y: number): string {
+    const rects: number[][] = imeStorage.get<number[][]>('voiceTargetRects') || []
+    for (let i = 0; i < rects.length && i < this.voiceTargetIds.length; i++) {
+      const r: number[] = rects[i]
+      if (!r || r.length < 4) continue
+      if (x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]) return this.voiceTargetIds[i]
+    }
+    return ''
+  }
   private review(): void {
     // Any live voice phase (starting/recording/processing) shows the voice
     // page immediately — including hold-to-talk from the space bar, which
     // previously recorded invisibly behind the keyboard.
     if (['starting', 'recording', 'processing', 'outcome_unknown'].includes(this.phase)) {
-      if (this.panel !== '语音') this.panel = '语音'
+      if (this.panel !== '语音') {
+        this.voicePrePanel = this.panel
+        imeStorage.setOrCreate('voicePrePanel', this.panel)
+        this.panel = '语音'
+      }
       return
     }
     if (this.phase === 'review' || this.phase === 'preview_only') {
@@ -243,12 +270,73 @@ struct InputMethodPanel {
       return
     }
     // Voice finished (inserted / cancelled / failed): leave the voice page
-    // and return to the previous keyboard.
-    if (this.phase === 'idle' && this.panel === '语音') this.panel = ''
+    // and return to the ORIGINAL layer — hold-to-talk is usually launched
+    // from the numeric/symbol page's space bar, and that layer must stay
+    // after recording instead of falling back to the 26-key keyboard.
+    if (this.phase === 'idle' && this.panel === '语音') {
+      const restore: string = (this.voicePrePanel === '数字' || this.voicePrePanel === '符号') ?
+        this.voicePrePanel : ''
+      this.voicePrePanel = ''
+      imeStorage.setOrCreate('voicePrePanel', '')
+      this.panel = restore
+    }
   }
   private voiceHoldUp: boolean = false
   private rootTouch(e: TouchEvent): void {
-    if (e.type === TouchType.Down) { this.voiceHoldUp = false; return }
+    if (e.type === TouchType.Down) {
+      this.voiceHoldUp = false
+      // Arm slide-up tracking for a hold-to-talk pointer still down when
+      // the panel swaps under it (Android ImePanelVoiceHost.dispatch-
+      // TouchEvent parity: the host keeps the original pointer stream).
+      const phase: string = imeStorage.get<string>('voicePhase') || 'idle'
+      if ((imeStorage.get<boolean>('voiceHolding') || session.voiceHoldLocked()) &&
+        (phase === 'starting' || phase === 'recording') && e.touches.length === 1 && e.touches[0]) {
+        this.voiceSlidePointer = e.touches[0].id
+      }
+      return
+    }
+    // Also arm on Move: the space key consumed the Down (stopPropagation)
+    // before the hold fired, so the root first sees this pointer on Move.
+    const phaseNow: string = imeStorage.get<string>('voicePhase') || 'idle'
+    if (e.type === TouchType.Move && this.voiceSlidePointer < 0 && !this.voiceHoldUp &&
+      (imeStorage.get<boolean>('voiceHolding') || session.voiceHoldLocked()) &&
+      (phaseNow === 'starting' || phaseNow === 'recording') && e.changedTouches.length > 0) {
+      this.voiceSlidePointer = e.changedTouches[0].id
+    }
+    if (this.voiceSlidePointer >= 0 && e.type !== TouchType.Down) {
+      const mine: TouchObject[] = e.changedTouches.filter((p: TouchObject) => p.id === this.voiceSlidePointer)
+      if (mine.length > 0 && e.type === TouchType.Move) {
+        // Visible-rect hit only (Android moveInVisibleTargets): gutters and
+        // the space bar itself stay NORMAL, moving onto a cell highlights it.
+        session.setVoiceSlideTarget(this.voiceRectHitTarget(mine[0].windowX, mine[0].windowY))
+        return
+      }
+      if (mine.length > 0 && (e.type === TouchType.Up || e.type === TouchType.Cancel)) {
+        this.voiceSlidePointer = -1
+        if (this.voiceHoldUp) return
+        this.voiceHoldUp = true
+        if (e.type === TouchType.Cancel) {
+          // Android finish(cancelled=true) resolves to CANCEL.
+          session.cancelVoice()
+          return
+        }
+        const hit: string = this.voiceRectHitTarget(mine[0].windowX, mine[0].windowY)
+        if (hit) {
+          // HOLD keeps recording after lift; polish/translate/cancel end
+          // the take with that intent. Normal release (no hit) is below.
+          session.applyVoiceSlideTarget(hit)
+          return
+        }
+        session.setVoiceSlideTarget('')
+        session.releaseVoiceHold()
+        return
+      }
+      if (e.type === TouchType.Cancel) {
+        this.voiceSlidePointer = -1
+        if (!this.voiceHoldUp) { this.voiceHoldUp = true; session.cancelVoice() }
+        return
+      }
+    }
     if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
       if (this.voiceHoldUp) return
       this.voiceHoldUp = true

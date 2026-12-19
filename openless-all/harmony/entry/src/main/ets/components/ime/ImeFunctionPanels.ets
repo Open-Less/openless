@@ -46,10 +46,15 @@ export struct ImeVoice {
   // Intent chosen by a mode chip while idle; applied when that take stops.
   // (InputSession.stopVoice carries polish/translate intents; RAW is ''.)
   @State private pendingIntent: string = ''
-  // HM-S4: 录音中上滑三选（取消 / 润色 / 翻译）的手势状态。
-  // upSwipe = 已上滑进入三选；swipeChoice = 当前高亮项（''|cancel|polish|translate）。
+  // HM-S4: 录音中上滑选择（润色 / 取消 / 翻译 / 保持，Android
+  // ImeVoiceTargetRow 同序同色）。upSwipe = 已上滑进入选择；
+  // swipeChoice = 当前命中项（''|polish|cancel|translate|hold）。
+  // 保持 = Android Target.HOLD：松手锁定后仍在录音，下次点按结束。
   @State private upSwipe: boolean = false
   @State private swipeChoice: string = ''
+  // 本页同步的滑选目标（InputMethodPanel 根触摸发布 voiceSlideTarget）。
+  @LocalStorageProp('voiceSlideTarget') slideTarget: string = ''
+  @LocalStorageProp('voiceLockedHold') locked: boolean = false
   aboutToDisappear(): void {
     // Panel switches (hold-to-talk page swap) must not cancel a live hold;
     // the space-bar release / panel root touch decides when recording ends.
@@ -101,42 +106,72 @@ export struct ImeVoice {
     this.upSwipe = false; this.swipeChoice = ''
   }
   private choiceLabel(): string {
-    return this.swipeChoice === 'cancel' ? '取消' : this.swipeChoice === 'translate' ? '翻译' : '润色'
+    return this.swipeChoice === 'polish' ? '润色' : this.swipeChoice === 'translate' ? '翻译' :
+      this.swipeChoice === 'hold' ? '保持' : '取消'
   }
-  /** HM-S4: 录音中上滑展开三选（左 取消 · 中 润色 · 右 翻译），左右移动
-   *  实时高亮对应项，松手执行；未上滑时保留原方向手势（上 = 原文直出，
-   *  左 = 润色，右 = 翻译，下 = 取消）。 */
+  // Android ImeVoiceTargetRow 同序四目标及其标注色（选中填充色）。
+  private targetIds(): string[] { return ['polish', 'cancel', 'translate', 'hold'] }
+  private targetLabels(): string[] { return ['润色', '取消', '翻译', '保持'] }
+  private targetColor(id: string, selected: boolean): string {
+    if (!selected) return ImeTheme.key
+    return id === 'polish' ? '#7E7A90' : id === 'cancel' ? '#997071' : id === 'translate' ? '#688691' : '#608C6A'
+  }
+  private liveChoice(): string {
+    return this.slideTarget || this.swipeChoice
+  }
+  /** HM-S4/安卓四目标：录音中上滑进入四选，手指落在哪一格哪一格亮起
+   * （可见矩形命中，间隙不算），松手执行该格；保持只锁定录音不结束。 */
   private applyChoice(choice: string): void {
     if (choice === 'cancel') session.cancelVoice()
     else if (choice === 'translate') this.translateFinish()
+    else if (choice === 'hold') session.applyVoiceSlideTarget('hold')
     else this.polishFinish()
   }
-  /** Android resolveVoiceGesture: swipe direction on the mic disc. */
+  /** 四格实测矩形发布给根触摸（[x,y,w,h] 窗口 vp，与 TouchObject.windowX/Y
+   *  同系；onAreaChange 的 globalPosition 即该坐标系）。 */
+  private publishTargetRects(rects: number[][]): void {
+    imeStorage.setOrCreate('voiceTargetRects', rects)
+  }
+  private targetIndexAt(x: number, y: number): number {
+    const rects: number[][] = imeStorage.get<number[][]>('voiceTargetRects') || []
+    for (let i = 0; i < rects.length && i < 4; i++) {
+      const r: number[] = rects[i]
+      if (!r || r.length < 4) continue
+      if (x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]) return i
+    }
+    return -1
+  }
+  /** Android ImeVoiceSlide/panel parity: mic disc swipe resolves by
+   *  visible target rectangles (window vp). On release, a rectangle hit
+   *  wins (保持 locks); a plain upward flick that missed every rectangle
+   *  keeps the plain direction gestures (up=RAW, left=润色， right=翻译，
+   *  down=cancel). */
   private micSwipe(e: TouchEvent): void {
     if (e.type === TouchType.Cancel || e.touches.length > 1) {
-      this.suppressTap = true; this.resetSwipe(); return;
+      this.suppressTap = true; this.resetSwipe(); session.setVoiceSlideTarget(''); return;
     }
     const point = e.changedTouches.find((p: TouchObject) => e.type === TouchType.Down || p.id === this.swipePointer)
     if (!point) return
     if (e.type === TouchType.Down) {
       this.swipeMoved = false; this.suppressTap = false; this.swipePointer = point.id
       this.upSwipe = false; this.swipeChoice = ''
-      this.swipeDownX = point.x; this.swipeDownY = point.y; return
+      this.swipeDownX = point.windowX; this.swipeDownY = point.windowY; return
     }
-    const dx = point.x - this.swipeDownX
-    const dy = point.y - this.swipeDownY
-    // The three cells are centred on the disc, not on the initial contact.
-    // A diagonal flick that reaches the row must not become a horizontal swipe.
-    const offset = point.x - this.micSize() / 2
-    const choice = offset < -28 ? 'cancel' : offset > 28 ? 'translate' : 'polish'
-    const above = dy <= -24 && (point.y <= -6 || Math.abs(dy) >= Math.abs(dx))
+    const dx = point.windowX - this.swipeDownX
+    const dy = point.windowY - this.swipeDownY
+    const above = dy <= -24 && Math.abs(dy) >= Math.abs(dx) * 0.45
     if (e.type === TouchType.Move) {
       if (Math.abs(dx) > 28 || Math.abs(dy) > 28) { this.swipeMoved = true; this.suppressTap = true }
-      // 上滑超过阈值即进入三选；已进入后持续按横向偏移映射到三项。
       if (this.recording() && (this.upSwipe || above)) {
         this.upSwipe = true
         this.suppressTap = true
-        this.swipeChoice = choice
+        // Rect hit wins; no hit yet keeps highlight on the last cell while
+        // the finger travels toward the row (gutter = no selection yet).
+        const idx: number = this.targetIndexAt(point.windowX, point.windowY)
+        if (idx >= 0) {
+          this.swipeChoice = this.targetIds()[idx]
+          session.setVoiceSlideTarget(this.swipeChoice)
+        }
       }
       return
     }
@@ -144,13 +179,17 @@ export struct ImeVoice {
       const wasUp: boolean = this.upSwipe
       const horizontal: number = Math.abs(dx)
       const vertical: number = Math.abs(dy)
-      // HM-V2: 以松手点重算位移，保证无 Move 的快速上滑也能进入三选；
-      // 落项以松手点横向位置为准，高亮与最终执行始终一致。
       const finalMoved: boolean = this.swipeMoved || horizontal > 28 || vertical > 28
       const upGesture: boolean = this.recording() && (wasUp || above)
       if (finalMoved || upGesture) this.suppressTap = true
+      // 松手点重算矩形命中（无 Move 的快速上滑也能命中），高亮与执行一致。
+      const hitIdx: number = this.targetIndexAt(point.windowX, point.windowY)
+      const hit: string = hitIdx >= 0 ? this.targetIds()[hitIdx] : ''
+      const activeChoice: string = this.swipeChoice
       this.resetSwipe()
-      if (upGesture) { this.applyChoice(choice); return }
+      session.setVoiceSlideTarget('')
+      if (hit) { this.applyChoice(hit); return }
+      if (upGesture && activeChoice) { this.applyChoice(activeChoice); return }
       if (!finalMoved) return
       if (vertical >= horizontal && dy < 0) this.rawFinish()
       else if (vertical >= horizontal && dy > 0) { if (this.recording()) session.cancelVoice() }
@@ -172,6 +211,12 @@ export struct ImeVoice {
     if (this.phase === 'idle') session.startVoice();
     else if (this.phase === 'recording') { session.stopVoice(this.pendingIntent); this.pendingIntent = ''; }
     else if (this.phase === 'review') session.confirmVoice();
+  }
+  private leaveVoicePrePanel(): void {
+    if (this.compact) { panelLayout.select('standard'); return; }
+    const pre: string = imeStorage.get<string>('voicePrePanel') || '';
+    this.panel = (pre === '数字' || pre === '符号') ? pre : '';
+    imeStorage.setOrCreate('voicePrePanel', '');
   }
   /** RAW chip: plain dictation — starts a take when idle, finishes as-is. */
   private rawFinish(): void {

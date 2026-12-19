@@ -221,11 +221,19 @@ export struct ImeExpandedCandidates {
     this.probe?.close()
     if (this.locked || this.singleOnly) session.expandedFilter(this.draft, null)
   }
+  private lastFilterPrefix: string | null = null
   private filter(prefix: string | null): void {
     this.pageOffset = 0
     this.scroller.scrollTo({ xOffset: 0, yOffset: 0 })
-    // Don't offer the previous probe's rows while the next decode is pending.
-    imeStorage.setOrCreate('expandedFilterCandidates', [] as string[])
+    // Blink fix: compositionChanged() re-runs filter(null) for the SAME
+    // locked prefix on every keystroke; clearing expandedFilterCandidates
+    // blanked the expanded grid and the async probe then repopulated it
+    // (visible flash). Only clear when the prefix actually changes — the
+    // stale rows for the old prefix must go, the same-prefix rows stay.
+    if (prefix !== this.lastFilterPrefix) {
+      imeStorage.setOrCreate('expandedFilterCandidates', [] as string[])
+    }
+    this.lastFilterPrefix = prefix
     const revision = ++this.filterRevision
     session.expandedFilter(this.draft, prefix)
     if (this.live || !prefix) return
@@ -750,6 +758,16 @@ export struct ImeHeaderBar {
           Row().width('100%').height(PREEDIT_HEIGHT)
           Row() {
             Column() { Candidates({ panel: $panel }) }.layoutWeight(1).height(CANDIDATE_HEIGHT)
+            // Blink fix: the fixed right expand slot ALWAYS stays mounted in
+            // strip branches. It used to exist only in the draft branch, so
+            // every draft appear/clear mounted/unmounted it (and shifted
+            // the strip) — the chevron visibly flashed with the candidates.
+            // Empty slot (brand position held by nothing) keeps geometry;
+            // chevron fades in only when there is something to expand.
+            Text('⌄').fontSize(22).width(44).height(CANDIDATE_HEIGHT).textAlign(TextAlign.Center)
+              .opacity(this.hasCandidates() ? 1 : 0)
+              .accessibilityText(this.hasCandidates() ? '展开候选' : '')
+              .onClick(() => { if (this.hasCandidates()) this.panel = '候选' })
           }.height(CANDIDATE_HEIGHT).width('100%')
         } else {
           // Android onMeasure: 68-unit side padding, 36dp caps, slots start
