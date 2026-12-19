@@ -31,6 +31,13 @@ export struct ImeClipboard {
     if (!this.config) return []
     return session.actorProConfig().snippets || []
   }
+  /** 修剪「同步中」文案：状态栏已报告无文字或读取失败时，不再自称同步中。 */
+  private autoSyncLabel(): string {
+    if (this.status.includes('没有文字')) return '剪贴板暂无文字，复制后自动同步'
+    if (this.status.includes('无法读取') || this.status.includes('未取得') ||
+      this.status.includes('不允许读取') || this.status.includes('不可用')) return '剪贴板自动同步暂不可用，详见下方提示'
+    return '剪贴板自动同步中'
+  }
   @Builder actions(item: ClipboardEntry) {
     Row({ space: 12 }) {
       Text(item.pinned ? '取消置顶' : '置顶').onClick(() => session.pinClipboardItem(item.id))
@@ -48,8 +55,8 @@ export struct ImeClipboard {
         // （PasteButtonOnClickResult SUCCESS=0），回调里立刻 getData。
         // 安全控件样式受系统校验，禁止覆盖 height/font/padding 等样式。
         if (this.granted && this.autoRead) {
-          Text('剪贴板自动同步中').fontSize(13).fontColor(ImeTheme.label)
-            .accessibilityText('剪贴板自动同步中，复制新文字后自动更新')
+          Text(this.autoSyncLabel()).fontSize(13).fontColor(ImeTheme.label)
+            .accessibilityText(this.autoSyncLabel())
         } else {
           PasteButton({ icon: PasteIconStyle.LINES, text: PasteDescription.PASTE, buttonType: ButtonType.Capsule })
             .onClick((e: ClickEvent, result: PasteButtonOnClickResult, error?: BusinessError<void>) => {
@@ -108,7 +115,9 @@ export struct ImeClipboard {
             }, (item: ClipboardEntry) => item.id + ':' + (item.pinned ? '1' : '0'))
             if (!this.entries.length) {
               ListItem() {
-                Text(this.status ? this.status : '暂无剪贴板记录，复制文字后点上方「粘贴」读取')
+                Text(this.status ? this.status : (this.granted && this.autoRead
+                  ? '暂无剪贴板记录，复制文字后自动读取'
+                  : '暂无剪贴板记录，复制文字后点上方「粘贴」读取'))
               }
             }
           }
