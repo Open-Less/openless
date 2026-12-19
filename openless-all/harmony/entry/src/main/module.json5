@@ -32,9 +32,18 @@
         // picker instead of stacking abilities.
         "exported": true,
         "launchType": "singleton",
+        // 悬浮拉起：辅助窗口需由 UIAbility 承载（cameraPicker.pick 仅接受
+        // UIAbility 上下文），但不应占满全屏/抢宿主输入焦点。声明支持悬浮窗
+        // （2in1/平板自由窗口形态），启动背景用全透明色，加载前不闪不透明底；
+        // 窗口本身在 onWindowStageCreate 中设为不可获焦。
+        "supportWindowMode": [
+          "fullscreen",
+          "split",
+          "floating"
+        ],
         "label": "$string:app_name",
         "startWindowIcon": "$media:openless_icon",
-        "startWindowBackground": "$color:start_window_background"
+        "startWindowBackground": "$color:c_bg_transparent"
       },
       {
         "name": "ImeSystemDataAbility",
@@ -103,14 +112,8 @@
       {
         "name": "ohos.permission.VIBRATE"
       },
-      {
-        "name": "ohos.permission.CAMERA",
-        "reason": "$string:camera_reason",
-        "usedScene": {
-          "abilities": ["ImePhotoCaptureAbility"],
-          "when": "inuse"
-        }
-      },
+      // 拍照输入走系统 cameraPicker.pick（华为文档：无需申请相机权限），
+      // 不声明 ohos.permission.CAMERA。
       {
         "name": "ohos.permission.MICROPHONE",
         "reason": "$string:microphone_reason",

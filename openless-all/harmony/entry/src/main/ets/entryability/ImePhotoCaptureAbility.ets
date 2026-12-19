@@ -45,13 +45,30 @@ export default class ImePhotoCaptureAbility extends UIAbility {
   }
 
   onWindowStageCreate(stage: window.WindowStage): void {
+    // 悬浮拉起：先落地透明、不可获焦的辅助窗口，再加载页面。
+    // - module.json5 的 startWindowBackground 已换成透明资源，启动瞬间
+    //   不再闪一块全屏不透明底；
+    // - setWindowFocusable(false)：本窗口不抢焦点、不绑定输入法，宿主输入框
+    //   与输入法面板的连接不被打断，失败/完成后焦点直接回到原输入法；
+    // - 拉起 cameraPicker 前必须已是前台 UIAbility（见 cameraPicker.pick 文档），
+    //   窗口真正 SHOWN 后再补一次拉起机会。
+    try {
+      const mainWindow: window.Window = stage.getMainWindowSync();
+      mainWindow.setWindowBackgroundColor('#00000000');
+      mainWindow.setWindowFocusable(false).catch(() => {});
+    } catch (_) {}
+    try {
+      stage.on('windowStageEvent', (event: window.WindowStageEventType) => {
+        if (event === window.WindowStageEventType.SHOWN) this.startPicker();
+      });
+    } catch (_) {}
     stage.loadContent('pages/ImePhotoCapturePage', this.storage).then(() => {
-      try { stage.getMainWindowSync().setWindowBackgroundColor('#00000000'); } catch (_) {}
       this.ready = true;
       this.startPicker();
     }).catch((error: Error) => {
-      this.fail('相机页面加载失败：' + this.detail(error));
-      this.finish();
+      const message: string = '相机页面加载失败：' + this.detail(error);
+      this.fail(message);
+      this.finish(message);
     });
   }
 
@@ -111,7 +128,12 @@ export default class ImePhotoCaptureAbility extends UIAbility {
     this.capture().then(() => {
       this.finish();
     }).catch((error: Error) => {
-      this.fail('相机不可用：' + this.detail(error));
+      // 相机不可用：把原因写入共享状态（输入法面板展示）并释放标记，然后
+      // 立即结束辅助窗口，把焦点还给宿主输入框与输入法面板，不再停留在
+      // 辅助窗口的错误页上。
+      const message: string = '相机不可用：' + this.detail(error);
+      this.fail(message);
+      this.finish(message);
     }).finally(() => {
       this.picking = false;
     });
@@ -226,17 +248,20 @@ export default class ImePhotoCaptureAbility extends UIAbility {
 
   private fail(message: string): void {
     console.warn('[OpenLess Photo] ' + message);
-    try { this.storage.setOrCreate('photoError', message); } catch (_) {}
     // Release any pending marker and publish the reason back to the IME panel.
+    // 错误提示由输入法拍照面板读取共享状态展示，不在这里切出错误页，
+    // 避免错误页（不透明底）抢走焦点。
     const marker = this.wantMarker ||
       (this.wantDir ? (this.wantDir.endsWith('/') ? this.wantDir : this.wantDir + '/') + 'ime-photo.pending' : '');
     if (marker) { try { fileIo.unlinkSync(marker); } catch (_) {} }
     this.writeStatusForCurrent(message);
   }
 
-  private finish(): void {
+  private finish(fallback?: string): void {
     this.context.terminateSelf().catch(() => {
-      try { this.storage.setOrCreate('photoError', '请返回输入法'); } catch (_) {}
+      // 仅在系统拒绝关闭辅助窗口时，才在页面上兜底展示错误（页面上有
+      // 「返回输入法」按钮）。
+      try { this.storage.setOrCreate('photoError', fallback || '请返回输入法'); } catch (_) {}
     });
   }
 
