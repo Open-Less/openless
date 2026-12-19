@@ -2347,9 +2347,10 @@ internal class ImeTypingPanel(
                 else -> spec.label
             }
 
-            // T9 digit keys keep their digit as the long-press/swipe semantic only;
-            // no corner badge is painted on the key face.
-            val secondary = if (spec.id.startsWith("t9-")) null else codeHint() ?: if (activeOverride == null && uxPrefs.getBoolean("ime_secondary_preview", OpenLessAndroidPreferences.DEFAULT_SECONDARY_KEY_LABELS))
+            // The T9 分词 key keeps its digit-1 semantic for long-press/swipe
+            // only; no '1' corner badge is painted on its face. Digits 2-9 and
+            // 0 remain visible on their own keys as the T9 digit reference.
+            val secondary = if (spec.id.startsWith("t9-") && spec.secondary == "1") null else codeHint() ?: if (activeOverride == null && uxPrefs.getBoolean("ime_secondary_preview", OpenLessAndroidPreferences.DEFAULT_SECONDARY_KEY_LABELS))
                 ImeKeyLabels.secondary(spec, uxPrefs.getBoolean("ime_number_row", false)) else null
             if (secondary != null && h >= dpf(28f)) {
                 secondaryPaint.color = palette.secondaryLabel

@@ -9,6 +9,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.util.ReflectionHelpers.getField
 import java.util.concurrent.CompletableFuture
 
 @RunWith(RobolectricTestRunner::class)
@@ -48,7 +49,8 @@ class ImeC2CandidatesTest {
         val first = cell(0)
         assertTrue((0..3).all { cell(it).top == first.top && cell(it).left == it * first.width })
         assertEquals(first.bottom, cell(4).top)
-        // Expanded cells now carry a bordered default chip state.
+        // Expanded cells stay unfilled (divider lines separate them) while
+        // press/focus still exposes a state background.
         assertNotNull(first.background)
         first.isPressed = true; assertNotNull(first.background.current); first.isPressed = false
         rail.getChildAt(2).performClick()
@@ -60,6 +62,27 @@ class ImeC2CandidatesTest {
         rail.getChildAt(0).performClick(); assertEquals(View.VISIBLE, toolbar.visibility)
         panel.findViewWithTag<View>("ime-cand-expand").performClick()
         show(null); assertEquals(View.GONE, body.visibility)
+    }
+
+    @Test fun expandedGridPaintsDividersAndLeavesTrailingBlankCellsUnbound() {
+        val strip = ImeCandidateStrip(context, ImePalette.resolve(false), false)
+        strip.submit(listOf("你", "好", "的", "吗", "吧").map { ImeCandidateStrip.Item(it, {}) })
+        val root = strip.expandedView
+        strip.findViewWithTag<View>("ime-cand-expand").performClick()
+        layout(root); layout(root)
+        val grid = getField<ViewGroup>(strip, "grid")
+        assertFalse("grid must draw its divider hairlines", grid.willNotDraw())
+        assertEquals(5, grid.childCount)
+        val first = strip.expandedView.findViewWithTag<TextView>("ime-cand-expanded-0")
+        val last = strip.expandedView.findViewWithTag<TextView>("ime-cand-expanded-4")
+        assertTrue(last.top > first.top)
+        // The last row holds one item; trailing empty cells bind no view and
+        // therefore cannot be tapped.
+        assertEquals(0, last.left)
+        for (i in 0 until grid.childCount) {
+            val child = grid.getChildAt(i)
+            if (child.top == last.top) assertEquals(0, child.left)
+        }
     }
 
     @Test fun scrollReusesOverlappingCellsAndAppendKeepsAbsoluteAnchor() {

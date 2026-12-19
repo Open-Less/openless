@@ -687,7 +687,9 @@ internal class ImeCandidateStrip(
             view.background = android.graphics.drawable.StateListDrawable().apply {
                 addState(intArrayOf(android.R.attr.state_pressed), chip(palette.pressed))
                 addState(intArrayOf(android.R.attr.state_focused), chip(palette.key))
-                addState(intArrayOf(), chip(softKey))
+                // Expanded cells stay unfilled so only the grid's hairlines
+                // separate them; press/focus still lights the cell up.
+                addState(intArrayOf(), chip(if (expanded) Color.TRANSPARENT else softKey))
             }
         }
         val inset = if (expanded) dp(2) else dp(12)
@@ -1130,6 +1132,9 @@ internal class ImeCandidateStrip(
             style = Paint.Style.STROKE
             color = palette.separator
         }
+        // ViewGroup defaults to willNotDraw=true; without clearing it the
+        // hardware-accelerated path skips onDraw and the dividers never paint.
+        init { setWillNotDraw(false) }
         override fun requestLayout() { if (!recycling) super.requestLayout() }
 
         override fun onDraw(canvas: Canvas) {
@@ -1146,11 +1151,20 @@ internal class ImeCandidateStrip(
                 val top = layout.rowTop[r].toFloat()
                 val bottom = top + layout.rowHeight[r]
                 if (bottom <= 0 || top >= height) continue
+                val first = layout.rowFirst[r]
+                val last = layout.rowLast[r]
                 var c = 1
                 while (c < columns) {
                     val x = c * colW.toFloat()
                     if (x >= width) break
-                    canvas.drawLine(x, top, x, bottom.toFloat(), dividerPaint)
+                    // A widened candidate owns its cells: do not cut a rule
+                    // through the interior of a 2/3/4-cell span.
+                    var interior = false
+                    for (i in first until last) {
+                        val start = layout.column[i]
+                        if (c > start && c < start + layout.span[i]) { interior = true; break }
+                    }
+                    if (!interior) canvas.drawLine(x, top, x, bottom.toFloat(), dividerPaint)
                     c++
                 }
                 // Horizontal rule under the row (the last row keeps its bottom
