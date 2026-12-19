@@ -320,9 +320,33 @@ export struct ImeExpandedCandidates {
       }.width('100%')
     }.width(60).height('100%').scrollable(ScrollDirection.Vertical)
       .align(Alignment.TopStart).scrollBar(BarState.Off).backgroundColor(ImeTheme.panel)
+      // [grid] 左栏与网格间竖分隔线(安卓 ImeExpandedCandidates 三栏
+      // LinearLayout 同面分隔语义；本仓 ProductNavigation 同款 0.5vp 分边)。
+      .border({ width: { right: 0.5 }, color: ImeTheme.separator })
+  }
+  // [grid] 展开态反向收起图标(对齐安卓 setExpanded 的 expand.expanded)：
+  // 安卓展开后同一 44dp 右槽的 chevron 反转为 ∧(收起候选)，鸿蒙展开顶栏
+  // 仅剩拼音 pill、无右槽，故落在展开区右栏首钮位置——以设置行同高(46)
+  // 同位的 ∧ 描边图标(24 盒/折线与折叠态 ∨ 呈镜像：M6 15.2 L12 8.8 L18
+  // 15.2，粗 2vp/secondary/圆端圆角，与折叠态右图标同参)直接可见可点，
+  // 点按收起 = panel=''，与安卓 "返回"钮及 ∨/∧ 共用 closeExpanded 语义
+  // 一致；其下 返回/删除/全字/翻页 顺序不变。绘制 Path 而非字形，理由同
+  // 头文件 brand() 自述(字体 ⌄ 墨迹偏低、非居中)。
+  @Builder collapseChevron() {
+    Stack({ alignContent: Alignment.Center }) {
+      Path().width(24).height(24)
+        .commands(scaleHeaderPathCommands('M6 15.2 L12 8.8 L18 15.2', this.getUIContext().vp2px(1)))
+        .stroke(ImeTheme.secondary).strokeWidth(2)
+        .strokeLineCap(LineCapStyle.Round).strokeLineJoin(LineJoinStyle.Round)
+        .fill(Color.Transparent)
+    }.width('100%').height(46)
+      .accessibilityText(this.chinese ? '收起候选' : 'Collapse candidates')
+      .border({ width: { bottom: 0.5 }, color: ImeTheme.separator })
+      .onClick(() => { this.panel = '' })
   }
   @Builder rightRail() {
     Column() {
+      this.collapseChevron()
       this.railButton(this.chinese ? '返回' : 'Back', false, () => { this.panel = '' })
       this.railButton(this.chinese ? '删除' : 'Del', false, () => session.backspace())
       this.railButton(this.chinese ? (this.singleOnly ? '单字' : '全字') : (this.singleOnly ? 'Single' : 'All'),
@@ -330,6 +354,8 @@ export struct ImeExpandedCandidates {
       this.railButton(this.chinese ? '上翻' : 'Up', false, () => this.page(-1))
       this.railButton(this.chinese ? '下翻' : 'Down', false, () => this.page(1))
     }.width(52).height('100%').backgroundColor(ImeTheme.panel)
+      // [grid] 右栏与网格间竖分隔线，同左栏量(0.5vp separator 分边边框)。
+      .border({ width: { left: 0.5 }, color: ImeTheme.separator })
   }
   build() {
     Row() {

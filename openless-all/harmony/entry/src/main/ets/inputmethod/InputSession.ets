@@ -165,6 +165,14 @@ interface RestrictedEditGrant {
 class InputSession {
   private voiceStreaming: boolean = false;
   private voiceDetachedHold: boolean = false;
+  // Android ImeVoiceSlide.Target.HOLD parity （保持）: a slide-up release on
+  // the keep target locks recording — lifting the finger does NOT stop it;
+  // the next tap (voice page mic, space/hold release) ends it like a plain
+  // release. Cleared on every take start/stop/cancel.
+  private voiceLockedHold: boolean = false;
+  // Live slide-up target published by the panel root touch / voice page for
+  // highlight only ('' = none/NORMAL): 'polish' | 'cancel' | 'translate' | 'hold'.
+  private voiceSlideTarget: string = '';
   private englishWord: string = '';
   private englishCandidates: string[] = [];
   private voiceWriteConsumed: boolean = false;
@@ -3820,6 +3828,10 @@ class InputSession {
     if (!context || !client || !this.voiceAllowed() || imeStorage.get<string>('voicePhase') !== 'idle') return;
     this.voiceWriteConsumed = false;
     this.voiceDetachedHold = false;
+    this.voiceLockedHold = false;
+    imeStorage.setOrCreate('voiceLockedHold', false);
+    this.voiceSlideTarget = '';
+    imeStorage.setOrCreate('voiceSlideTarget', '');
     this.voiceIntent = '';
     this.voiceAutoConfirm = false;
     if (!imeStorage.get<boolean>('editorVerified')) {
@@ -3914,7 +3926,42 @@ class InputSession {
     }
   }
 
+  /** Android Target.HOLD: keep recording after the finger lifts. */
+  lockVoiceHold(): void {
+    if (!imeStorage.get<boolean>('voiceHolding') && !this.voiceDetachedHold) return;
+    this.voiceLockedHold = true;
+    this.voiceDetachedHold = false;
+    imeStorage.setOrCreate('voiceHolding', false);
+    imeStorage.setOrCreate('voiceLockedHold', true);
+    imeStorage.setOrCreate('status', '正在录音，保持录音中，点按结束');
+  }
+
+  /** True while a slide-up HOLD keeps this take alive after finger lift. */
+  voiceHoldLocked(): boolean { return this.voiceLockedHold; }
+
+  /** Publish the live slide-up target for highlight ('polish'|'cancel'|'translate'|'hold'|''). */
+  setVoiceSlideTarget(target: string): void {
+    if (this.voiceSlideTarget === target) return;
+    this.voiceSlideTarget = target;
+    imeStorage.setOrCreate('voiceSlideTarget', target);
+  }
+
+  /** Android releasePanelVoice/onVoiceRelease parity: apply a finished slide-up. holding=true keeps recording (stay/voice page), translate/polish/cancel end it by the same chain as a plain stop with that intent. */
+  applyVoiceSlideTarget(target: string): void {
+    const phase = imeStorage.get<string>('voicePhase') || 'idle';
+    if (!['starting', 'recording'].includes(phase)) return;
+    this.setVoiceSlideTarget('');
+    if (target === 'hold') { this.lockVoiceHold(); return; }
+    if (target === 'cancel') { this.cancelVoice(); return; }
+    if (target === 'polish') { this.releaseVoiceHold('polish'); return; }
+    if (target === 'translate') { this.releaseVoiceHold('translate'); return; }
+  }
+
   releaseVoiceHold(intent: string = ''): void {
+    // A locked （保持） take ignores stray releases: lifting the finger after
+    // HOLD must not stop it. An explicit stop (mic tap / space tap) goes
+    // through stopVoice directly, never here.
+    if (this.voiceLockedHold) return;
     if (!imeStorage.get<boolean>('voiceHolding') && !this.voiceDetachedHold) return;
     if (intent === 'cancel') { this.cancelVoiceHold(); return; }
     // HM-T3 (3): releasing the hold with no explicit gesture ends recording
@@ -3938,7 +3985,7 @@ class InputSession {
   }
 
   cancelVoiceHold(): void {
-    if (imeStorage.get<boolean>('voiceHolding')) this.cancelVoice();
+    if (imeStorage.get<boolean>('voiceHolding') || this.voiceLockedHold) this.cancelVoice();
   }
 
   recordingStyles(): Promise<RecordingStyle[]> { return this.voice.recordingStyles(); }
@@ -3962,6 +4009,9 @@ class InputSession {
         return;
       }
       if(!this.voiceAllowed()){this.cancelVoice();return;}
+      this.voiceLockedHold = false;
+      imeStorage.setOrCreate('voiceLockedHold', false);
+      this.setVoiceSlideTarget('');
       if (this.voiceIntent) {
         this.voice.revokeDraft();
         imeStorage.setOrCreate('speechWords', []);
@@ -4077,6 +4127,9 @@ class InputSession {
 
   cancelVoice(): void {
     const phase = imeStorage.get<string>('voicePhase');
+    this.voiceLockedHold = false;
+    imeStorage.setOrCreate('voiceLockedHold', false);
+    this.setVoiceSlideTarget('');
     this.voiceDetachedHold = false;
     this.voiceAutoConfirm = false;
     this.voiceGeneration++;
