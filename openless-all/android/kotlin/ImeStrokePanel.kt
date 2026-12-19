@@ -9,6 +9,8 @@ import android.text.Spanned
 import android.text.style.RelativeSizeSpan
 import android.view.Gravity
 import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -25,6 +27,7 @@ internal class ImeStrokePanel(
     private val onFeedback: () -> Unit = {},
     interactionPolicy: ImeInteractionPolicy = ImeInteractionPolicy.DEFAULT,
     private val onKeyboardChoice: (String) -> Unit = {},
+    private val selectedKeyboard: () -> String = { "stroke" },
 ) : LinearLayout(context) {
 
     internal data class Candidate(val label: String, val select: () -> Unit)
@@ -57,10 +60,11 @@ internal class ImeStrokePanel(
     private val divider = View(context).apply { setBackgroundColor(palette.separator) }
     private val bodyHost = FrameLayout(context)
     private val body = LinearLayout(context).apply { orientation = VERTICAL }
-    // The stroke 中/EN key keeps the shared slide picker: hold or swipe up
-    // lists every real keyboard, exactly like the T9 surface.
-    private val keyboardSwipe by lazy { ImeKeyboardSwipePicker(bodyHost, palette,
-        { !blocked && isShown }, { onKeyboardChoice("english") }, onKeyboardChoice, onFeedback) }
+    private val uxPrefs = context.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE)
+    // The stroke 中/英 key opens the same compact mode/form popup as every
+    // other surface (26-key, T9, handwriting): hold or swipe up shows
+    // ImeKeyboardModePopup anchored above the key.
+    private var modePopup: ImeKeyboardModePopup? = null
 
     private var geometry = Geometry.STROKE
     private var preeditText: CharSequence = ""
@@ -155,7 +159,7 @@ internal class ImeStrokePanel(
     }
 
     fun cancelInteractions() {
-        keyboardSwipe.cancel()
+        dismissKeyboardModePopup()
         keys.forEach { it.cancelInteraction() }
         clearPreedit.cancelInteraction()
         strip.cancelInteractions()
@@ -164,7 +168,7 @@ internal class ImeStrokePanel(
     fun setBlocked(blocked: Boolean) {
         this.blocked = blocked
         if (blocked) {
-            keyboardSwipe.cancel()
+            dismissKeyboardModePopup()
             closeExpandedOverlay()
             keys.forEach { it.cancelInteraction() }
             clearPreedit.cancelInteraction()
@@ -237,15 +241,57 @@ internal class ImeStrokePanel(
     private fun languageButton(): ImeActionButton {
         val key = keyButton(
             label = ui("中/英", "中/EN"),
-            description = ui("中英文切换；长按或上滑选择键盘", "Switch language; long press or swipe up for keyboards"),
+            description = ui("中英文切换；长按或上滑选择键盘模式与形态", "Switch language; long press or swipe up for keyboard mode and form"),
             onAction = { onKeyboardChoice("english") },
+            onHold = { showKeyboardModePopup() },
+            onSwipeUp = { showKeyboardModePopup() },
+            holdDelay = languageHoldDelay(),
             labelSize = 15f,
         )
         key.tag = "ime-stroke-language"
-        keyboardSwipe.bind(key)
         key.globeIcon = true
         key.background = keyBackground(palette.auxiliary)
         return key
+    }
+
+    /** Same hold delay the typing panel applies to its language key. */
+    private fun languageHoldDelay(): Long =
+        uxPrefs.getInt("ime_hold_delay", ViewConfiguration.getLongPressTimeout()).coerceIn(200, 1000).toLong()
+
+    private fun keyboardFormPreference(): ImeKeyboardForm =
+        ImeKeyboardForm.entries.firstOrNull { it.name == uxPrefs.getString("ime_keyboard_form", "Normal") }
+            ?: ImeKeyboardForm.Normal
+
+    private fun saveKeyboardForm(form: ImeKeyboardForm) {
+        uxPrefs.edit().putString("ime_keyboard_form", form.name).apply()
+    }
+
+    /** Compact mode/form popup anchored above the 中/英 key, as on every surface. */
+    private fun showKeyboardModePopup() {
+        if (blocked || !isShown) return
+        if (modePopup != null) { dismissKeyboardModePopup(); return }
+        val anchor = body.findViewWithTag<View>("ime-stroke-language")
+        val popup = ImeKeyboardModePopup(context, palette, selectedKeyboard(), keyboardFormPreference(),
+            onMode = { choice ->
+                if (!blocked && isShown) { dismissKeyboardModePopup(); onFeedback(); onKeyboardChoice(choice) }
+            },
+            onForm = { form ->
+                if (!blocked && isShown) { dismissKeyboardModePopup(); onFeedback(); saveKeyboardForm(form) }
+            },
+            onDismiss = { dismissKeyboardModePopup() })
+        modePopup = popup
+        val fallbackLift = dp(56)
+        val params = FrameLayout.LayoutParams(dp(156), FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+        params.bottomMargin = fallbackLift
+        popup.attachTo(bodyHost, params, anchor, fallbackLift)
+    }
+
+    private fun dismissKeyboardModePopup() {
+        val popup = modePopup ?: return
+        modePopup = null
+        val wrap = popup.parent as? ViewGroup ?: return
+        (wrap.parent as? ViewGroup)?.removeView(wrap) ?: bodyHost.removeView(wrap)
     }
 
     private fun buildPunctuationRail(): LinearLayout {

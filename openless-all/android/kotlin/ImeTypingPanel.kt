@@ -1144,9 +1144,10 @@ internal class ImeTypingPanel(
                 }
                 value == "中/EN" -> {
                     key.tag = "ime-t9-language"
-                    // T9 keeps the slide picker: hold or swipe up lists every
-                    // real keyboard; only the 26-key surface opens the mode popup.
-                    keyboardSwipe.bind(key)
+                    // Unified with the 26-key, handwriting and stroke surfaces:
+                    // a short tap toggles 中/英; hold or swipe up opens the
+                    // compact mode/form popup anchored above this key.
+                    bindLanguageModeKey(key)
                 }
                 value == "123" -> {
                     key.contentDescription = if (english) "123 numeric nine-key" else "123 数字九键"
