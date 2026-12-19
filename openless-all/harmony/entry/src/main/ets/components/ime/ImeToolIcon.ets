@@ -9,15 +9,14 @@ const GLYPH_GRID: number = 24
  * fills. The raw 24-unit grid has wildly different margins per glyph (e.g.
  * `square` only spans 7..17, so it used to render at 42% of the box), which
  * is why the icons still read as tiny no matter how large iconSize got.
- * Fitting the measured bounding box to 86% (upper edge of the 82%–86% band;
- * with the stroke this lands ~94% of iconSize) removes all per-glyph padding
- * while keeping a uniform aspect ratio and clear, full glyphs on device.
+ * Fitting the measured bounding box to 86% (with the 1.5vp stroke this lands
+ * ~91%–95% of iconSize) removes all per-glyph padding while keeping a uniform
+ * aspect ratio and clear, full glyphs on device.
  */
 const GLYPH_FILL_RATIO: number = 0.86
 
-/** Uniformly scale every non-stroke coordinate by this factor. */
-const STROKE_SIZE_RATIO: number = 0.085
-const STROKE_MIN_WIDTH: number = 1.6
+/** Stroke width in vp: ~1.5vp keeps the outline light instead of reading black. */
+const STROKE_WIDTH: number = 1.5
 
 class GlyphBounds {
   minX: number = 0
@@ -256,17 +255,19 @@ function formatGlyphNumber(value: number): string {
 }
 
 /**
- * HM-U1: fit a glyph's measured bounding box into iconSize and center it.
+ * HM-U1/HM-X4: fit a glyph's measured bounding box into the target box and
+ * center it geometrically.
  *
- * Previous revision only multiplied by iconSize / 24, so every glyph kept its
- * authored padding inside the 24-unit grid (some glyphs used just 10 of 24
- * units = 42% of the box). Now we measure the real ink bounds — sampling arcs
- * and Beziers, not just endpoints/control points — then uniformly scale the
- * larger dimension to 84% of iconSize and translate the box center onto the
- * icon center. Arc radii scale with the same factor; rotation and arc flags
- * stay verbatim.
+ * ArkUI Path.commands coordinates are in **px** while the component's
+ * width/height are vp, so callers pass vp2px(iconSize) here; fitting into the
+ * unconverted vp number made the whole glyph render ~1/density in the box's
+ * top-left corner (and the vp stroke looked over-thick/black on top of it).
+ * We measure the real ink bounds — sampling arcs and Beziers, not just
+ * endpoints/control points — then uniformly scale the larger dimension to 86%
+ * of the box and translate the bounds center onto the box center. Arc radii
+ * scale with the same factor; rotation and arc flags stay verbatim.
  */
-function scaleGlyphCommands(commands: string, iconSize: number): string {
+function scaleGlyphCommands(commands: string, boxPx: number): string {
   const tokens = commands.match(/[A-Za-z]|-?\d*\.?\d+/g)
   if (!tokens) return commands
   const bounds: GlyphBounds = measureGlyphBounds(tokens)
@@ -274,10 +275,10 @@ function scaleGlyphCommands(commands: string, iconSize: number): string {
   const width: number = bounds.maxX - bounds.minX
   const height: number = bounds.maxY - bounds.minY
   const extent: number = Math.max(width, height)
-  if (!(extent > 0.0001) || !(iconSize > 0)) return commands
-  const scale: number = (iconSize * GLYPH_FILL_RATIO) / extent
-  const offsetX: number = iconSize / 2 - (bounds.minX + width / 2) * scale
-  const offsetY: number = iconSize / 2 - (bounds.minY + height / 2) * scale
+  if (!(extent > 0.0001) || !(boxPx > 0)) return commands
+  const scale: number = (boxPx * GLYPH_FILL_RATIO) / extent
+  const offsetX: number = boxPx / 2 - (bounds.minX + width / 2) * scale
+  const offsetY: number = boxPx / 2 - (bounds.minY + height / 2) * scale
   const parts: string[] = []
   let index: number = 0
   while (index < tokens.length) {
@@ -351,12 +352,15 @@ export struct ImeToolIcon {
     Path()
       .width(this.iconSize)
       .height(this.iconSize)
-      .commands(scaleGlyphCommands(imeToolGlyph(this.glyph), this.iconSize))
-      .stroke(this.foreground ? this.foreground : (this.accent ? ImeTheme.accent : ImeTheme.label))
-      // HM-U1: stroke is expressed in the same target-vp space as the fitted
-      // path and slightly bolder than before so the enlarged glyph reads full
-      // instead of wiry. Clamped so small icons keep a crisp hairline.
-      .strokeWidth(Math.max(STROKE_MIN_WIDTH, this.iconSize * STROKE_SIZE_RATIO))
+      // Path.commands is px, so convert the vp box before generating the fitted,
+      // geometrically centred path (component width/height stay vp).
+      .commands(scaleGlyphCommands(imeToolGlyph(this.glyph), this.getUIContext().vp2px(this.iconSize)))
+      // HM-X4: default ink is the theme's secondary gray (not near-black label),
+      // explicit foreground and the accent highlight keep their precedence.
+      .stroke(this.foreground ? this.foreground : (this.accent ? ImeTheme.accent : ImeTheme.secondary))
+      // HM-X4: a constant ~1.5vp stroke reads light at every icon size instead
+      // of thickening into a black blob with the old proportional width.
+      .strokeWidth(STROKE_WIDTH)
       .strokeLineCap(LineCapStyle.Round)
       .strokeLineJoin(LineJoinStyle.Round)
       .fill(Color.Transparent)

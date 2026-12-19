@@ -4,8 +4,9 @@
  * Same idea as Android ImeIcons.tool: one stroke-only family drawn on a 24-unit
  * grid, shared by the expanded tool page, the pinned header slots and the
  * toolbar editor, so every tool shows a real icon instead of a text label and
- * the three surfaces cannot drift apart. Coordinates are vp on that grid and
- * are scaled by the Shape viewPort in ImeToolIcon.
+ * the three surfaces cannot drift apart. Coordinates are path units on that
+ * grid; ImeToolIcon measures the glyph, fits and centres it in the px-sized
+ * Path.commands box (see scaleGlyphCommands).
  */
 export function imeToolGlyph(id: string): string {
   if (id === 'layout' || id === 'modes' || id === 'inputMethods') {
