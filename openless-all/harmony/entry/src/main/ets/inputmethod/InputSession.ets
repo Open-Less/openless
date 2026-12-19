@@ -3061,7 +3061,7 @@ class InputSession {
           }).catch(() => {});
         }
         this.insertRestrictedClipboard(text, grant);
-      } else imeStorage.setOrCreate('status', '剪贴板中没有文字');
+      } else imeStorage.setOrCreate('clipboardStatus', '剪贴板中没有文字');
     }).catch(() => {
       // A late rejection must not rewrite status after revocation either.
       if (lease === this.candidateLease && this.grantValid(grant)) imeStorage.setOrCreate('clipboardStatus', '无法读取剪贴板，请检查剪贴板授权后重试');
