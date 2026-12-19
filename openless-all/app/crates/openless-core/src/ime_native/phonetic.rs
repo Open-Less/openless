@@ -122,7 +122,7 @@ fn mixed_initial(raw: &[u8]) -> Option<&str> {
 }
 
 const NAME_SPAN: usize = 16;
-const TAIL_LIMIT: usize = 12;
+const TAIL_LIMIT: usize = 16;
 
 /// A valid orthographic segmentation disables destructive correction for the
 /// whole query.  In particular `xian` must retain both `xian` and `xi'an`,

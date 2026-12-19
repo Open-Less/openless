@@ -34,7 +34,7 @@ fn reserve_exact_and_composed(
         .take(8)
         .chain(composed)
     {
-        if texts.len() >= 28 {
+        if texts.len() >= 32 {
             break;
         }
         if !texts.iter().any(|(s, _)| s == text) {
@@ -542,13 +542,13 @@ impl Controller {
                     s == text || (*i < hits.len() && s.eq_ignore_ascii_case(text))
                 }) {
                     *cost = (*cost).min(query.cost);
-                } else if texts.len() < 28 {
+                } else if texts.len() < 32 {
                     texts.push((text.clone(), query.cost));
                 }
             }
         }
         for &text in &initial_candidates {
-            if texts.len() < 28 && !texts.iter().any(|(s, _)| s == text) {
+            if texts.len() < 32 && !texts.iter().any(|(s, _)| s == text) {
                 texts.push((text.to_owned(), initial_penalty));
             }
         }
@@ -756,6 +756,31 @@ impl Controller {
         }
         let mut seen = std::collections::HashSet::new();
         output.retain(|s| s != &p.input && seen.insert(s.clone()));
+        // Final display order (all Chinese lanes, incl. T9): among rows that
+        // contain Chinese, more characters first. Non-Chinese rows (raw
+        // English, emoji appendages) keep their reranker positions — Chinese
+        // length must never promote an emoji above its word, so such rows
+        // are anchored in place and only the Chinese slots are re-ordered
+        // among themselves. Stable within equal lengths: paging (fixed
+        // 6/page, by id) and commit indices never jump; consumption ends
+        // travel with each candidate unchanged.
+        {
+            let han: Vec<String> = output
+                .iter()
+                .filter(|s| s.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)))
+                .cloned()
+                .collect();
+            if han.len() > 1 {
+                let mut han = han;
+                han.sort_by(|a, b| b.chars().count().cmp(&a.chars().count()));
+                let mut han = han.into_iter();
+                for slot in output.iter_mut() {
+                    if slot.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)) {
+                        *slot = han.next().unwrap_or_else(|| slot.clone());
+                    }
+                }
+            }
+        }
         output.truncate(32);
         let display_hits: BTreeMap<_, _> = hits
             .into_iter()
@@ -965,7 +990,7 @@ mod merge_budget_tests {
         let mut texts: Vec<_> = (0..8).map(|i| (format!("hit{i}"), 0)).collect();
         let composed: Vec<_> = (0..20).map(|i| format!("composed{i}")).collect();
         reserve_exact_and_composed(&mut texts, &["原生正确候选".into()], &composed, "input");
-        assert_eq!(texts.len(), 28);
+        assert_eq!(texts.len(), 29);
         assert_eq!(texts[8].0, "原生正确候选");
     }
 }

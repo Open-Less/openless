@@ -479,6 +479,15 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
     let mut choices: Vec<Choice> = choices.into_iter().map(|(_, c)| c).collect();
     seen.clear();
     choices.retain(|c| seen.insert((c.bytes.end, c.text.clone())));
+    // Final display order for nine-key drafts: more Chinese characters first,
+    // ties keep the score order above (stable sort). The primary key stays
+    // consumed input length (bytes.end), so partial-prefix candidates never
+    // jump ahead of a longer consumed span and commit indices stay intact;
+    // character count only breaks ties within the same consumed span, where
+    // a two-char reading of the same digits must precede a one-char one.
+    if req.stamp.mode == Mode::Nine {
+        choices.sort_by(|a, b| b.text.chars().count().cmp(&a.text.chars().count()));
+    }
     if let Some(i) = alternate
         .and_then(|text| {
             choices

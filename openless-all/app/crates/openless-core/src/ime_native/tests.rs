@@ -173,6 +173,71 @@ fn nine_key_mixed_and_prefix() {
     assert_eq!(top(&d, "HELLOni", FULL), "Hello你");
     assert!(query(&d, "hel", FULL).choices[0].completion);
 }
+/// Regression (jorder): in nine-key mode the longer Chinese reading of the
+/// same digit span must sort ahead of single characters (more characters
+/// first), and equal-length rows keep their score order (stable, no jumps).
+#[test]
+fn nine_key_same_span_longer_candidate_first_and_stable_ties() {
+    let d = data();
+    // "64426" = nihao: the two-character 你好 must precede one-character
+    // rows consuming the same digits (e.g. 你 alone with end < 5 is a
+    // prefix and stays after full-span rows by span first, see lattice sort).
+    let r = query(&d, "64426", Mode::Nine);
+    assert_eq!(r.choices[0].text, "你好");
+    assert_eq!(r.choices[0].bytes, (0..5));
+    let full: Vec<_> = r
+        .choices
+        .iter()
+        .filter(|c| c.bytes.end == 5)
+        .collect();
+    // Within the full span, character counts are non-increasing.
+    let mut prev = usize::MAX;
+    for c in &full {
+        let n = c.text.chars().count();
+        assert!(n <= prev, "full-span order broke at {c:?}");
+        prev = n;
+    }
+    // Short prefix "64": 你好 (2 chars, completion) vs 你 (1 char): the
+    // two-character completion leads despite its completion flag.
+    let r = query(&d, "64", Mode::Nine);
+    let pos_two = r.choices.iter().position(|c| c.text == "你好").unwrap();
+    let pos_one = r.choices.iter().position(|c| c.text == "你").unwrap();
+    assert!(
+        pos_two < pos_one,
+        "two-char must precede one-char: {pos_two} vs {pos_one} ({:?})",
+        r.choices.iter().map(|c| &c.text).collect::<Vec<_>>()
+    );
+    // Equal-length ties keep the decoder score order (no reordering jump:
+    // ids are reassigned in display order and bytes are untouched).
+    for (i, c) in r.choices.iter().enumerate() {
+        assert_eq!(c.id.0, i as u64 + 1);
+        assert!(c.bytes.start == 0 && c.bytes.end <= 2);
+    }
+}
+/// Regression (jorder): a long nine-key sentence must stay reachable —
+/// the whole-sentence window already scales for pinyin; nine-key keeps the
+/// same bounded page (cap*2) and must not lose the full-length reading.
+#[test]
+fn nine_key_long_input_keeps_full_span_top() {
+    let d = Dictionary::new(vec![fixture(
+        Kind::Pinyin,
+        &[
+            ("ni", "你", 900),
+            ("hao", "好", 900),
+            ("ni hao", "你好", 950),
+            ("ni", "拟", 100),
+        ],
+    )]);
+    // 64426: the exact two-char word beats the one-char + completion path.
+    let r = query(&d, "64426", Mode::Nine);
+    assert_eq!(r.choices[0].text, "你好");
+    assert_eq!(r.choices[0].bytes.end, 5);
+    // A longer digit run still returns a bounded page starting at full span.
+    let r = query(&d, "6442664426", Mode::Nine);
+    assert!(!r.choices.is_empty());
+    assert_eq!(r.choices[0].bytes.end, 10);
+    assert!(r.choices.len() <= 128);
+}
 #[test]
 fn nine_key_prefix_keeps_word_completions_after_exact_posting() {
     let d = data();
