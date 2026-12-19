@@ -57,6 +57,20 @@ The optional `none → low` fallback retries setup once if the server rejects
 The [public effort schema](https://developers.openai.com/api/reference/resources/realtime/client-events)
 does not currently list `none`.
 
+For OpenAI Realtime, audio is queued as soon as recording starts while the
+session opens in the background. Stopping flushes the final sample, commits the
+audio and requests one text response. Server turn detection is disabled. The
+provider produces no speech and does not make a separate ASR or polishing
+request. Cursor capture uses the normal host capture and respects its existing
+settings and failure behavior.
+
+Short confirmations and fragments remain concise. Questions and action
+requests spoken during ordinary dictation are transcribed as text. Longer
+dictation retains details and corrections instead of being summarized. The
+result continues through the existing preview, script conversion, insertion
+and history pipeline. Complete-file PCM playback through the Realtime engine
+includes connection setup time.
+
 ## Dictation and editing
 
 Audio buffers while the connection opens, then streams during recording.
@@ -81,6 +95,13 @@ Multimodal history entries retranscribe through the Omni channel (`Retranscripti
 
 **Validate** checks the real connection and session settings. Test a short
 recording afterward to check recognition and insertion.
+
+The OpenAI transport bounds recordings to ten minutes of PCM16 mono 16 kHz
+input, resamples without resetting at recorder chunk boundaries, and enforces
+its connection, final-generation and output-token limits. Incomplete responses
+fail as errors. Cancellation, dropped sessions and application shutdown close
+the session. Transport errors and logs exclude credentials, recording bytes and
+document context.
 
 ## Protocol details
 
