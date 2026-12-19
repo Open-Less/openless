@@ -12,10 +12,14 @@ let clipboardPermissionRequested: boolean = false
 @Component
 export struct ImeClipboard {
   @State phrases: boolean = false
+  @State phraseEditing: boolean = false
+  @State editingPhrase: string = ''
+  @State phraseTrigger: string = ''
+  @State phraseTemplate: string = ''
+  @State phraseError: string = ''
   @LocalStorageProp('clipboardGranted') granted: boolean = false
   @LocalStorageProp('clipboardAutoRead') autoRead: boolean = true
   @LocalStorageProp('clipboardItems') entries: ClipboardEntry[] = []
-  @LocalStorageProp('clipboardStatus') status: string = ''
   @LocalStorageProp('clipboardPreviewText') preview: string = ''
   @LocalStorageProp('clipboardPreviewLease') lease: number = 0
   @LocalStorageProp('actorPro') config: string = '{}'
@@ -31,19 +35,58 @@ export struct ImeClipboard {
     if (!this.config) return []
     return session.actorProConfig().snippets || []
   }
-  /** 修剪「同步中」文案：状态栏已报告无文字或读取失败时，不再自称同步中。 */
-  private autoSyncLabel(): string {
-    if (this.status.includes('没有文字')) return '剪贴板暂无文字，复制后自动同步'
-    if (this.status.includes('无法读取') || this.status.includes('未取得') ||
-      this.status.includes('不允许读取') || this.status.includes('不可用')) return '剪贴板自动同步暂不可用，详见下方提示'
-    return '剪贴板自动同步中'
+  private openPhraseEditor(trigger: string, template: string): void {
+    this.phrases = true
+    this.phraseEditing = true
+    this.editingPhrase = trigger
+    this.phraseTrigger = trigger
+    this.phraseTemplate = template
+    this.phraseError = ''
+  }
+  private closePhraseEditor(): void {
+    this.phraseEditing = false
+    this.editingPhrase = ''
+    this.phraseTrigger = ''
+    this.phraseTemplate = ''
+    this.phraseError = ''
+  }
+  private savePhrase(): void {
+    const trigger = this.phraseTrigger.trim()
+    const template = this.phraseTemplate
+    if (!/^[a-z0-9_]{1,24}$/.test(trigger)) { this.phraseError = '触发词需为 1–24 位小写字母、数字或下划线'; return }
+    if (!template || Array.from(template).length > 512) { this.phraseError = '常用语不能为空且不超过 512 字'; return }
+    if (!session.saveActorSnippet(this.editingPhrase, { trigger: trigger, template: template })) {
+      this.phraseError = '保存失败：触发词重复、格式无效或当前输入框不可用'; return
+    }
+    this.closePhraseEditor()
   }
   @Builder actions(item: ClipboardEntry) {
     Row({ space: 12 }) {
       Text(item.pinned ? '取消置顶' : '置顶').onClick(() => session.pinClipboardItem(item.id))
       Text('复制').onClick(() => session.copyClipboardItem(item.id))
+      Text('存常用语').onClick(() => this.openPhraseEditor('', item.text))
       Text('删除').fontColor(ImeTheme.error).onClick(() => session.deleteClipboardItem(item.id))
     }.padding(10)
+  }
+  @Builder phraseActions(s: LiveSnippet) {
+    Row({ space: 12 }) {
+      Text('编辑').onClick(() => this.openPhraseEditor(s.trigger, s.template))
+      Text('删除').fontColor(ImeTheme.error).onClick(() => {
+        if (session.removeActorSnippet(s.trigger)) this.closePhraseEditor()
+      })
+    }.padding(10)
+  }
+  @Builder phraseEditor() {
+    Column({ space: 8 }) {
+      Text(this.editingPhrase ? '编辑常用语' : '新增常用语').fontSize(14).fontColor(ImeTheme.label)
+      TextInput({ text: $$this.phraseTrigger, placeholder: '触发词，如 wc' }).width('100%').height(44)
+      TextInput({ text: $$this.phraseTemplate, placeholder: '常用语内容' }).width('100%').height(44)
+      if (this.phraseError) Text(this.phraseError).fontSize(13).fontColor(ImeTheme.error)
+      Row({ space: 24 }) {
+        Button('取消').backgroundColor(ImeTheme.functionKey).fontColor(ImeTheme.label).onClick(() => this.closePhraseEditor())
+        Button('保存').backgroundColor(ImeTheme.accent).onClick(() => this.savePhrase())
+      }
+    }.width('100%').padding(12)
   }
   build() {
     Column({ space: 6 }) {
@@ -54,9 +97,10 @@ export struct ImeClipboard {
         // 否则保留系统安全控件：点按即拿本次前台会话临时读权限
         // （PasteButtonOnClickResult SUCCESS=0），回调里立刻 getData。
         // 安全控件样式受系统校验，禁止覆盖 height/font/padding 等样式。
+        // 已授权分支顶部不再显示「自动同步中/复制后自动同步」类冗余提示，同步状态
+        // 只由列表与空态呈现，失败与否不靠顶部文案解释。
         if (this.granted && this.autoRead) {
-          Text(this.autoSyncLabel()).fontSize(13).fontColor(ImeTheme.label)
-            .accessibilityText(this.autoSyncLabel())
+          Blank()
         } else {
           PasteButton({ icon: PasteIconStyle.LINES, text: PasteDescription.PASTE, buttonType: ButtonType.Capsule })
             .onClick((e: ClickEvent, result: PasteButtonOnClickResult, error?: BusinessError<void>) => {
@@ -75,18 +119,19 @@ export struct ImeClipboard {
             ForEach(['剪贴板', '常用语'], (title: string, i: number) => {
               Text(title).width(84).height(30).textAlign(TextAlign.Center).fontSize(14)
                 .fontColor(this.phrases === (i === 1) ? Color.White : ImeTheme.label)
-                .onClick(() => { this.phrases = i === 1 })
+                .onClick(() => { this.phrases = i === 1; if (!this.phrases) this.closePhraseEditor() })
             })
           }
         }.backgroundColor(ImeTheme.key).borderRadius(17).padding(2)
         .gesture(PanGesture({ direction: PanDirection.Horizontal }).onActionEnd((e: GestureEvent) => {
           this.phrases = e.offsetX > 0
+          if (!this.phrases) this.closePhraseEditor()
         }))
         Blank()
         Text(this.phrases ? '＋' : '').fontSize(20).fontColor(ImeTheme.label).width(36).height(34)
           .textAlign(TextAlign.Center)
           .accessibilityText(this.phrases ? '新增常用语' : '')
-          .onClick(() => { if (this.phrases) session.settings() })
+          .onClick(() => { if (this.phrases) this.openPhraseEditor('', '') })
       }.width('100%').height(42).alignItems(VerticalAlign.Center)
       if (this.preview) {
         Text(this.preview).maxLines(3)
@@ -94,6 +139,8 @@ export struct ImeClipboard {
           Button('取消').backgroundColor(ImeTheme.functionKey).fontColor(ImeTheme.label).onClick(() => session.cancelClipboardPreview(this.lease))
           Button('粘贴').backgroundColor(ImeTheme.accent).onClick(() => session.confirmClipboardPreview(this.lease))
         }
+      } else if (this.phrases && this.phraseEditing) {
+        this.phraseEditor()
       } else {
         List({ space: 5 }) {
           if (this.phrases) {
@@ -101,9 +148,14 @@ export struct ImeClipboard {
               ListItem() {
                 Text(s.template).width('100%').fontSize(16).padding({ left: 12, right: 12, top: 6, bottom: 6 })
                   .constraintSize({ minHeight: 48 }).onClick(() => session.actorLiteral(s.template))
-              }.backgroundColor(ImeTheme.key).borderRadius(9)
+              }.backgroundColor(ImeTheme.key).borderRadius(9).swipeAction({ end: this.phraseActions(s) })
             }, (s: LiveSnippet) => s.trigger + ':' + s.template)
-            if (!this.snippets().length) { ListItem() { Text('暂无常用语') } }
+            if (!this.snippets().length) {
+              ListItem() {
+                Text('暂无常用语，点 ＋ 新增').width('100%').height(48).textAlign(TextAlign.Center)
+                  .fontSize(15).fontColor(ImeTheme.label)
+              }
+            }
           } else {
             ForEach(this.entries, (item: ClipboardEntry) => {
               ListItem() {
@@ -115,9 +167,8 @@ export struct ImeClipboard {
             }, (item: ClipboardEntry) => item.id + ':' + (item.pinned ? '1' : '0'))
             if (!this.entries.length) {
               ListItem() {
-                Text(this.status ? this.status : (this.granted && this.autoRead
-                  ? '暂无剪贴板记录，复制文字后自动读取'
-                  : '暂无剪贴板记录，复制文字后点上方「粘贴」读取'))
+                Text('暂无剪贴板记录').width('100%').height(48).textAlign(TextAlign.Center)
+                  .fontSize(15).fontColor(ImeTheme.label)
               }
             }
           }
