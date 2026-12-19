@@ -54,7 +54,7 @@ The [native acceptance action](../../.github/actions/smoke-desktop/action.yml) u
 ./build version check
 ```
 
-Use `./scripts/bump-version.sh <version>` to change the version. Add `--bump-revision` when incrementing the package revision. Review the manifest changes together. Existing tags retain the `v<version>-tauri` format for channel and updater compatibility.
+Use `./build version set <version>` to change the version. Add `--bump-revision` when incrementing the package revision. Review the manifest changes together. Existing tags retain the `v<version>-tauri` format for channel and updater compatibility.
 
 | Workflow | Responsibility |
 | --- | --- |

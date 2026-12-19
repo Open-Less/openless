@@ -114,7 +114,7 @@ if ($Toolchain -eq "all" -or $Toolchain -eq "gnu") {
     $failed = $true
   }
   if ((Get-Location).Path -match "\s") {
-    Write-Host "[warn] Current path contains spaces. Use ../windows/scripts/windows-build-gnu.ps1 or build from a no-space path."
+    Write-Host "[warn] Current path contains spaces. Build from a no-space path."
   }
 }
 

@@ -1353,7 +1353,7 @@ mod live_composition_acceptance {
     use super::*;
 
     #[test]
-    #[ignore = "requires the foreground disposable native-live-input-fixture app"]
+    #[ignore = "requires a foreground disposable native input fixture app"]
     fn live_original_translation_cancel_and_user_caret_changes() {
         assert!(
             unsafe { AXIsProcessTrusted() },
