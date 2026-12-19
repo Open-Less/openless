@@ -339,11 +339,14 @@ export struct ImeHeaderBar {
   }
   private compositionChanged(): void {
     if (!this.draft && this.panel === '候选') this.panel = ''
-    // HM-R1: a new composition invalidates measured advances + scroll from
-    // the previous one (stale widths would misplace both caret and taps).
-    if (this.mapFor !== this.draft) {
-      this.charWidths = []
-      if (this.pillScroll !== 0) { this.pillScroll = 0; this.pinyinScroller.scrollTo({ xOffset: 0, yOffset: 0 }) }
+    // HM-T1: a new composition only resets the scroll. Measured per-character
+    // advances MUST be kept: ForEach reuses the same Text nodes/keys for the
+    // unchanged prefix, so clearing charWidths left every reused glyph on the
+    // guessed 8/4.5vp fallback and the caret + tap boundaries drifted off the
+    // real glyph edges.
+    if (this.mapFor !== this.draft && this.pillScroll !== 0) {
+      this.pillScroll = 0
+      this.pinyinScroller.scrollTo({ xOffset: 0, yOffset: 0 })
     }
     this.followCaret()
   }
@@ -379,14 +382,21 @@ export struct ImeHeaderBar {
   // overlay positioned from measured prefix widths, and tap-to-move uses
   // the same measured boundaries (nearest boundary wins), so the caret can
   // never be drawn twice and taps land where the glyphs actually render.
-  private charWidths: number[] = []
+  // HM-T1: @State so measured advances actually re-render the caret Rect and
+  // resize the pill/Scroll to the real glyph widths.
+  @State private charWidths: number[] = []
   @State private pillViewport: number = 0
   private measureChar(ch: string, index: number, area: Area): void {
     const w = Number(area.width)
     if (!Number.isFinite(w) || w <= 0) return
-    if (this.charWidths.length <= index) this.charWidths.length = index + 1
-    if (Math.abs(this.charWidths[index] - w) < 0.5) return
-    this.charWidths[index] = w
+    const chars = Array.from(this.displayMap().display)
+    if (index < 0 || index >= chars.length || chars[index] !== ch) return
+    const previous = this.charWidths[index]
+    if (previous !== undefined && Math.abs(previous - w) < 0.5) return
+    // Reassign a copy: ArkUI V1 observes the whole-array assignment reliably.
+    const next: number[] = this.charWidths.slice()
+    next[index] = w
+    this.charWidths = next
     this.followCaret()
   }
   private charAdvance(ch: string): number {
@@ -417,11 +427,15 @@ export struct ImeHeaderBar {
     const first = e.changedTouches[0]
     if (!first) return
     if (e.type === TouchType.Down) { this.pillDownX = first.x; this.pillDownY = first.y; return }
+    if (e.type === TouchType.Cancel) { this.pillDownX = -1; return }
     if (e.type !== TouchType.Up) return
     // A scroll drag that ends on the bar is navigation, not a caret tap.
     if (this.pillDownX >= 0 && (Math.abs(first.x - this.pillDownX) > 10 || Math.abs(first.y - this.pillDownY) > 10)) { this.pillDownX = -1; return }
     this.pillDownX = -1
     const p = first
+    // first.x is relative to the Scroll viewport (the component that binds
+    // onTouch); adding the current scroll offset converts it to the same
+    // content coordinate system caretX()/bounds are measured in.
     const x = p.x + this.pillScroll
     const chars = Array.from(this.displayMap().display)
     const bounds: number[] = [0]
@@ -440,6 +454,7 @@ export struct ImeHeaderBar {
     const map = this.displayMap()
     const raw = best >= 0 && best < map.displayToRaw.length ? map.displayToRaw[best] : Array.from(this.draft).length
     session.movePreeditCursor(raw)
+    this.followCaret()
   }
   private followCaret(): void {
     const viewport = this.pillViewport > 0 ? this.pillViewport : this.pillWidth()
@@ -609,13 +624,14 @@ export struct ImeHeaderBar {
       // candidate page is open it must not overlay or cover it — the
       // expanded page owns the full body slot below the header band.
       if (this.draft && !this.panel) {
+        // HM-T1: clean floating capsule — no grey drop shadow band below it
+        // and no grey outline; the elevated surface alone separates the pill
+        // from the keyboard ground.
         Row() {
           this.pinyinBar()
         }.position({ x: 4, y: 0 }).width(this.pillWidth() + 38).height(PREEDIT_HEIGHT)
           .padding({ left: 6, right: 4 })
           .backgroundColor(ImeTheme.elevated).borderRadius(9)
-          .border({ width: 1, color: ImeTheme.separator })
-          .shadow({ radius: 6, color: ImeTheme.shadow, offsetY: 2 })
           .hitTestBehavior(HitTestMode.Block)
       }
       // Invisible full-height swipe strip above the header row: owns the
