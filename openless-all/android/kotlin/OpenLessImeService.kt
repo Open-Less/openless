@@ -3031,6 +3031,15 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             fallbackOcrCommitToClipboard(text)
             return@Runnable
         }
+        // The card hid the keyboard (requestHideSelf) and its window focus
+        // released the input session; the one-shot requestShowSelf from the
+        // card's onDestroy may be lost or suppressed. Nudge the framework to
+        // show the keyboard again so the editor rebinds (onStartInput) and
+        // the held text can land. requestShowSelf is idempotent and bounded
+        // by the retry budget.
+        if (currentInputConnection == null && !isInputViewShown) {
+            runCatching { requestShowSelf(0) }
+        }
         schedulePendingOcrCommitRetry()
     }
 
@@ -3065,8 +3074,13 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         val text = pendingOcrCommit ?: return false
         val target = photoCaptureEditor
         val editor = currentInputEditorInfo
-        if (target != null && (editor == null ||
-                    target != (editor.packageName to editor.fieldId))) {
+        // A null editor means the input session is STILL GONE right after the
+        // capture card closed — that is the expected wait state, not a field
+        // switch. Only a different, known editor abandons the hold; treating
+        // null as "moved elsewhere" dumped the text to the clipboard on the
+        // first retry, before onStartInput ever re-established the session.
+        if (target != null && editor != null &&
+                target != (editor.packageName to editor.fieldId)) {
             // The user moved to a different field while the card was up;
             // never write the selection into an editor it wasn't made for.
             clearPendingOcrCommit()
@@ -3681,6 +3695,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        // Re-showing after the capture card can route through here without a
+        // full onStartInput restart; land a held photo commit as soon as the
+        // fresh connection exists (see flushPendingOcrCommit).
+        flushPendingOcrCommit()
         resetToMainKeyboardOnShow()
         handler.post { if (isInputViewShown) refreshClipOffer() }
         startLiveImeIfAllowed()
@@ -5445,9 +5463,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // Photo-input commit deferral: the capture card releases the IME
         // input session while focused, so a Commit lands after input
         // restarts for the same editor; retries bound the wait before the
-        // clipboard fallback.
+        // clipboard fallback. 30 x 200ms = 6s covers slow window transitions
+        // and the user re-tapping the field to pull the keyboard back.
         const val OCR_COMMIT_RETRY_MS = 200L
-        const val OCR_COMMIT_MAX_RETRIES = 10
+        const val OCR_COMMIT_MAX_RETRIES = 30
         private const val SILENCE_LEVEL_THRESHOLD = 0.02f
         private const val SILENCE_CHECK_DELAY_MS = 3000L
         private const val BACKEND_HEARTBEAT_INTERVAL_MS = 6000L
