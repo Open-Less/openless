@@ -757,8 +757,11 @@ function fileUriOf(path: string): string {
  * 拖动语义：
  *  - 上边手柄：调键盘高度；带顶边可见钳制（距屏幕顶的安全边距），
  *    高度再大也不能把上边线拖出画面顶部被系统遮挡；
- *  - 下边手柄：调键盘底部距离屏幕底边的距离 bottomOffset（固定形态
- *    窗口底部留白带抬高键盘，悬浮形态整窗底边距），不再当作调高；
+ *  - 中间移动柄（原下边手柄改中线）：上下拖调键盘底部距离屏幕底边
+ *    的距离 bottomOffset（固定形态窗口底部留白带抬高键盘，悬浮形态
+ *    整窗平移），不再当作调高；柄位于预览框竖中线，距屏幕底边天然
+ *    ≥ 键盘半高，避开系统导航条热区（原贴窗底时 bottomOffset=0
+ *    会被三键导航条遮挡/抢触，见 middleBarY）；
  *  - 左/右边手柄：仅悬浮形态调宽（固定形态全宽窗口只作反馈），且
  *    手柄条本身向内偏移避开系统侧滑返回热区，触摸 Block + stopPropagation
  *    抢占消费，防止拖左右边时误触发系统返回；
@@ -807,6 +810,7 @@ export struct ImeKeyboardResizeOverlay {
   private dragPointer: number = -1
   private startTx: number = 0
   private startTy: number = 0
+  private startMidY: number = 0
   private startW: number = 0
   private startH: number = 0
   private startBottom: number = 0
@@ -951,10 +955,17 @@ export struct ImeKeyboardResizeOverlay {
         this.boxW = this.startW; this.boxH = this.startH; this.boxBottom = this.startBottom
         this.offX = this.startOffX; this.sideInset = this.startInset
       }
+      // jmove 浮窗中间柄：位移已由 moveEdge 逐帧喂 PanelLayout.drag 的独立
+      // moveTo 泵（与工具栏整窗拖同一条已验证跟手链），松手只 endMove 落盘，
+      // 不再 persist→setFloatingBounds 与泵互抢原生窗；Cancel 则先泵回
+      // beginMove 快照（drag(0,0)）再落盘，内存值已在上方恢复为起点。
       this.dragEdge = ''; this.dragPointer = -1; this.activeEdge = ''; this.dragging = false
       this.dragDx = 0; this.dragDy = 0; this.dragW = 0; this.dragH = 0
       const vertical = edge === 'top' || edge === 'bottom' || edge === 'tl' || edge === 'tr' || edge === 'bl' || edge === 'br'
-      if (e.type === TouchType.Up || (vertical && this.floating())) this.persist(edge)
+      if (this.floating() && edge === 'bottom') {
+        if (e.type === TouchType.Cancel) panelLayout.drag(0, 0)
+        panelLayout.endMove()
+      } else if (e.type === TouchType.Up || (vertical && this.floating())) this.persist(edge)
       if (vertical && !this.floating()) this.onPreview(-1, -1, 0)
       return
     }
@@ -994,6 +1005,10 @@ export struct ImeKeyboardResizeOverlay {
       this.startBottom = this.boxBottom
       this.startOffX = this.offX
       this.startInset = this.sideInset
+      this.startMidY = this.middleBarY()
+      // jmove 浮窗中间柄拖位：beginMove 拍下 PanelLayout 当前 x/距底快照，
+      // 后续 Move 只喂有效竖移给独立 moveTo 泵（见 moveEdge bottom 分支）。
+      if (this.floating() && edge === 'bottom') panelLayout.beginMove()
       return
     }
     if (e.type === TouchType.Move && this.dragEdge === edge) this.moveEdge(edge, tx, ty)
@@ -1057,14 +1072,20 @@ export struct ImeKeyboardResizeOverlay {
       const maxB: number = Math.max(0, Math.min(MAX_BOTTOM_OFFSET_VP, screen[1] - this.boxH - 12))
       this.boxBottom = Math.min(this.startBottom, maxB)
     } else if (edge === 'bottom') {
+      // jmove 浮窗中间柄：只吃竖移（水平忽略），距底按 MAX_BOTTOM_OFFSET 与
+      // 顶边不越界（screen-高-12）双钳后喂独立 moveTo 泵——旧口径每帧
+      // setFloatingBounds 排队 resize+save+moveTo，窗口迟到、松手慢半拍。
+      // 泵内以 beginMove 快照为基准算距底 px，传已钳制的有效位移避免超钳漂移。
       const maxB: number = Math.max(0, Math.min(MAX_BOTTOM_OFFSET_VP, screen[1] - this.startH - 12))
       this.boxBottom = this.clamp(this.startBottom - dy, 0, maxB)
+      panelLayout.drag(0, this.startBottom - this.boxBottom)
     } else {
       return
     }
-    if (edge === 'top' || edge === 'bottom') {
+    if (edge === 'top') {
       // The whole floating window follows the finger. Don't translate the
       // handles again relative to that moving window.
+      // (bottom 中间柄改走 drag 独立 moveTo 泵，见上方分支，不再经此排队链。)
       panelLayout.setFloatingBounds(this.boxW, this.boxH, this.offX, this.boxBottom)
     }
   }
@@ -1140,30 +1161,24 @@ export struct ImeKeyboardResizeOverlay {
    *  preview outline. Left/right are inset 14vp to avoid the system back
    *  gesture hot zone near the screen edges. */
   private topBarY(): number { return this.previewRectY() }
-  // r8-height 停靠底部避让：浮动形态整窗在系统导航条之上，底手柄仍贴窗底；
-  // 固定形态 adjustPanelRect 把窗底锚到物理屏底（SDK @ohos.inputMethodEngine
-  // PanelRect，固定态高≤70%屏高），系统三键/手势条绘制在最上层压住窗底——
-  // 底手柄若贴窗底会被导航条遮挡/抢触（与导航条冲突）。故停靠时把底手柄
-  // 上移 bottomOff + 导航预留（手柄高 18 + 6 间隙 = 24vp，三键条约 28-48vp
-  // 区间的下限保护；手势条更矮亦被覆盖），且不超过预览框 45% 高以保可达。
-  // 仅改手柄落位，不改 boxBottom/persist 口径，松手仍按原距底落盘。
-  private bottomBarY(): number {
-    const y = this.previewRectY() + this.previewRectH() - 18
-    if (this.floating() || this.voice()) return y
-    // hqa1: 覆盖层底边即键盘底边，距物理屏底的留白带（距底）已在这条边之
-    // 下——预览框底本身不在物理屏底。只有留白带不足导航保护缺口（手柄高
-    // 18 + 6 间隙 = 24vp）时才上移补缺口；旧口径再加全额距底会双计，距底
-    // 240vp 时手柄被顶到键区中部遮键且与键盘底边脱锚。
-    const lift = Math.max(0, 24 - Math.max(0, this.bottomOffVp()))
-    const floorY = this.previewRectY() + Math.max(0, this.previewRectH() * 0.45)
-    return Math.max(floorY, y - lift)
-  }
-  // r8-height: 停靠预览当前距底（拖动时用 boxBottom，空闲用已发布距底）。
-  // 以 @LocalStorageProp 同源读取失败时回退 0，不引入新存储键。
-  private bottomOffVp(): number {
-    if (this.dragging) return this.boxBottom
-    const v = Number(imeStorage.get<number>('keyboardBottomOffset') || 0)
-    return Number.isFinite(v) ? Math.max(0, v) : 0
+  // jmove 中间移动柄落位（原下边手柄贴窗底的设计作废）：柄心取预览框竖
+  // 中线——停靠时距键盘底边 = 预览高/2（≥110vp，远大于三键条 28-48vp），
+  // 系统导航条再高也压不到柄上；柄宽 55% 居中、竖高 18vp 不遮键行中心，
+  // 与预览虚框同帧跟手。拖动期预览高随 boxBottom 增长（bottomBand 计入总高
+  // 时键盘本体不变高，previewRectH 不变），故柄 Y 在拖动中恒定，手指位移
+  // 经 displayY（应用屏幕 vp，SDK common.d.ts TouchObject 原注释）直算
+  // boxBottom，不再叠加任何 lift 偏移——上次按 24-bottomOff 上移的 lift
+  // 与手指坐标脱锚，正是「拖不动/跟手错位」的根子。
+  // 浮窗时预览框即真窗（dragDx/dy/w/h 未用，moveEdge bottom 喂 moveTo 泵），
+  // 柄在真窗中部同步平移；松手经 endMove 落盘。
+  // 依据：@ohos.inputMethodEngine.d.ts EnhancedPanelRect.portraitInputRegion
+  // 「Region where the panel receives input events … relative to the left
+  // vertex」为触摸硬门（现全窗覆盖，柄必须在窗内）；@ohos.window.d.ts
+  // AvoidArea「In the avoid area … does not respond to user click events」，
+  // TYPE_SYSTEM 含三键导航条——贴窗底的柄落在窗底与物理底之间 strip 内
+  // 时必被遮挡/抢触，中线落位从几何上绕开该区。
+  private middleBarY(): number {
+    return this.previewRectY() + Math.max(0, (this.previewRectH() - 18) / 2)
   }
   private leftBarX(): number { return this.previewRectX() - 9 + 14 }
   private rightBarX(): number { return this.previewRectX() + this.previewRectW() - 9 - 14 }
@@ -1240,7 +1255,7 @@ export struct ImeKeyboardResizeOverlay {
         .position({ x: this.previewRectX(), y: this.topBarY() })
       Stack() { this.edgeBar('bottom') }
         .width(this.previewRectW()).height(18)
-        .position({ x: this.previewRectX(), y: this.bottomBarY() })
+        .position({ x: this.previewRectX(), y: this.middleBarY() })
       Stack() { this.edgeBar('left') }
         .width(18).height(this.previewRectH())
         .position({ x: this.leftBarX(), y: this.previewRectY() })
@@ -1276,10 +1291,13 @@ export struct ImeKeyboardResizeOverlay {
       .shadow({ radius: 8, color: ImeTheme.shadow, offsetY: 2 })
     }.width('100%').height('100%').zIndex(10)
     .onAreaChange((_old: Area, area: Area) => {
+      // jmove 防布局循环：area 变化只在量化后写 @State（差异 ≥1vp 才写），
+      // 否则写回触发重排→新 area→再写的自反馈（与 jfreeze trackWidth 量化
+      // 同口径）；拖动中柄位由 dragDx/dy 驱动，area 静默时预览框不抖。
       const w: number = Number(area.width)
       const h: number = Number(area.height)
-      if (Number.isFinite(w) && w > 10) this.areaW = w
-      if (Number.isFinite(h) && h > 10) this.areaH = h
+      if (Number.isFinite(w) && w > 10 && Math.abs(w - this.areaW) >= 1) this.areaW = w
+      if (Number.isFinite(h) && h > 10 && Math.abs(h - this.areaH) >= 1) this.areaH = h
     })
   }
 }

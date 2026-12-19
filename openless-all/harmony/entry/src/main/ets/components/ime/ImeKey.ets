@@ -454,7 +454,15 @@ export struct ImeKey {
     return { duration: AppStorage.get<boolean>('reduceMotion') ? 0 : 120, curve: Curve.EaseOut };
   }
   private hintSize(): number {
-    return this.glyphScale > 0 ? ImeMetrics.hintFor(this.labelSize, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : ImeMetrics.HINT
+    const base: number = this.glyphScale > 0 ? ImeMetrics.hintFor(this.labelSize, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : ImeMetrics.HINT
+    // jlayh: real-cap fit — the badge tracks the MEASURED cap (onAreaChange,
+    // SDK common.d.ts:21756-21772), not height alone. A narrow thumb-half
+    // cap (45% half ÷ 3 cols ≈ 15% of screen) must shrink its badge so it
+    // never rivals the primary glyph; a wide cap keeps the height scale.
+    if (!(this.keyWidth > 0)) return base
+    const fitW: number = this.keyWidth * 0.38
+    const fitH: number = this.anchorHeight > 0 ? this.anchorHeight * 0.34 : base
+    return Math.max(5.5, Math.min(base, Math.round(Math.min(fitW, fitH) * 10) / 10))
   }
   private hintInset(): number {
     const base: number = this.glyphScale > 0 ? ImeMetrics.hintInset(this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : 4.5
@@ -514,12 +522,22 @@ export struct ImeKey {
     if (text.length > 1) return `${Math.round(15 * s * 10) / 10}vp`
     const code = text.charCodeAt(0)
     const base: number = code >= 48 && code <= 57 ? 22 : 25
-    return `${Math.round(base * s * 10) / 10}vp`
+    // jlayh: cap the popup glyph by the measured cap box so a narrow
+    // thumb cap cannot paint a full-width bubble glyph (Android scales
+    // its preview by keyWidth). Unmeasured caps keep the height scale.
+    const scaled: number = base * s
+    if (!(this.keyWidth > 0)) return `${Math.round(scaled * 10) / 10}vp`
+    const fit: number = Math.min(scaled, this.keyWidth * 0.72, this.anchorHeight > 0 ? this.anchorHeight * 0.62 : scaled)
+    return `${Math.max(9, Math.round(fit * 10) / 10)}vp`
   }
 
   /** Android sizes the popup as keyWidth + 72 design units and leaves a gap above the cap. */
   private popupWidth(): number {
-    return this.keyWidth > 0 ? Math.max(48, this.keyWidth + 24) : 52
+    if (!(this.keyWidth > 0)) return 52 * this.badgeScale()
+    // jlayh: box tracks the measured cap; the +24vp grows with the cap so
+    // a narrow thumb cap gets a proportionally smaller bubble (was a
+    // fixed 48vp floor that overflowed a ~55vp thumb cap's neighbours).
+    return Math.max(36 * this.badgeScale(), this.keyWidth + 24 * this.badgeScale())
   }
   /** Keys-1: preview box height follows the same height scale: 32vp design,
    *  and the -45 translate becomes -(height+13) so the box bottom stays a
@@ -604,7 +622,16 @@ export struct ImeKey {
     return items
   }
 
-  private choiceCellWidth(): number { return 48 }
+  private choiceCellWidth(): number {
+    // jlayh: hold-choice cells track the measured cap width (narrow thumb
+    // caps get narrower cells) instead of a fixed 48vp that could spill.
+    const base: number = 48 * this.badgeScale()
+    if (!(this.keyWidth > 0)) return base
+    return Math.max(30, Math.min(base, this.keyWidth * 0.95))
+  }
+  /** jlayh: choice bubble height/gap follow the measured cap height. */
+  private choiceHeight(): number { return Math.round(44 * this.badgeScale() * 10) / 10 }
+  private choiceLift(): number { return Math.round(-52 * this.badgeScale() * 10) / 10 }
 
   private choiceLeftWindow(): number {
     const total: number = Math.max(1, this.choiceItems.length) * this.choiceCellWidth()
@@ -635,7 +662,7 @@ export struct ImeKey {
     }
     const cell: number = this.choiceCellWidth()
     const left: number = this.choiceLeftWindow()
-    const top: number = this.anchorTop - 52
+    const top: number = this.anchorTop + this.choiceLift()
     const keyBottom: number = this.anchorTop + (this.anchorHeight > 0 ? this.anchorHeight : 44)
     const bottom: number = Math.max(keyBottom + 24, top + cell + 64)
     if (x < left || x >= left + count * cell || y < top - 32 || y > bottom) return -1
@@ -1118,24 +1145,24 @@ export struct ImeKey {
     // centred above the key, with the active cell on the accent pill.
     Row() {
       ForEach(this.choiceItems, (item: string, i: number) => {
-        Text(item).fontSize('18vp')
+        Text(item).fontSize(`${Math.round(18 * this.badgeScale() * 10) / 10}vp`)
           .fontFamily(IME_FONT)
           .fontWeight(i === this.choiceSelect ? FontWeight.Medium : FontWeight.Normal)
           .fontColor(i === this.choiceSelect ? $r('app.color.ime_popup_accent_foreground') : this.ink())
           .textAlign(TextAlign.Center).maxLines(1)
-          .minFontSize('12vp').maxFontSize('18vp')
-          .width(this.choiceCellWidth()).height(44)
+          .minFontSize(`${Math.max(8, Math.round(12 * this.badgeScale() * 10) / 10)}vp`).maxFontSize(`${Math.round(18 * this.badgeScale() * 10) / 10}vp`)
+          .width(this.choiceCellWidth()).height(this.choiceHeight())
           .backgroundColor(i === this.choiceSelect ? ImeTheme.accent : Color.Transparent)
           .borderRadius(10)
       }, (item: string, i: number) => `${i}-${item}`)
     }
-    .width(this.choiceItems.length * this.choiceCellWidth()).height(44)
+    .width(this.choiceItems.length * this.choiceCellWidth()).height(this.choiceHeight())
     .backgroundColor($r('app.color.ime_key_popup_background'))
     .borderRadius(14)
     .border({ width: 0.5, color: ImeTheme.separator })
     .shadow({ radius: 8, color: '#33000000', offsetY: 3 })
     .position({ x: '50%', y: 0 })
-    .translate({ x: this.choiceShiftX(), y: -52 })
+    .translate({ x: this.choiceShiftX(), y: this.choiceLift() })
     .hitTestBehavior(HitTestMode.None)
   }
 

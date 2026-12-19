@@ -28,6 +28,17 @@ export struct ImeT9Keyboard {
   private cancelTouches(): void { this.arbiter.cancel() }
   aboutToDisappear(): void { this.cancelTouches() }
   private groups: string[] = ['分词', 'ABC', 'DEF', 'GHI', 'JKL', 'MNO', 'PQRS', 'TUV', 'WXYZ']
+  // jlayh: T9 row height compensates the taller ROW_GAP exactly like
+  // ImeQwertyKeyboard.rowHeight() (host h is derived with LEGACY_ROW_GAP
+  // gaps, InputMethodPanel.keyHeight). Without this the 4-row T9 block
+  // overflows its Column by 3*(8-6)vp and the bottom row is squeezed /
+  // pushed off-screen (超屏) at the design height. All T9 glyphScale
+  // call sites below read this compensated height.
+  private rowHeight(): number {
+    const delta: number = (ImeMetrics.ROW_GAP - ImeMetrics.LEGACY_ROW_GAP) * 3 / 4
+    return this.h - delta
+  }
+  private keyScale(): number { return ImeMetrics.scaleFor(this.rowHeight()) }
 
   private applyMode(id: string): void {
     const outcome = switchKeyboardMode(id, this.live, this.actorEnabled, this.zh)
@@ -62,7 +73,7 @@ export struct ImeT9Keyboard {
             // labels (repeated groups) used to overwrite each other's
             // arbiter registration and steal each other's taps.
             ImeKey({ label: this.groups[row * 3 + n - 1], labelSize: ImeMetrics.FUNCTION,
-              hint: `${row * 3 + n}`, preview: true, glyphScale: ImeMetrics.scaleFor(this.h),
+              hint: `${row * 3 + n}`, preview: true, glyphScale: this.keyScale(),
               arbiter: this.arbiter, code: `t9-${row * 3 + n}`,
               tap: () => {
                 if (row === 0 && n === 1) session.insert("'")
@@ -79,13 +90,31 @@ export struct ImeT9Keyboard {
   @Builder digitGrid() {
     Column({ space: ImeMetrics.ROW_GAP }) {
       ForEach([0, 1, 2], (row: number) => {
-        Row({ space: ImeMetrics.GAP }) {
-          ForEach([1, 2, 3], (n: number) => {
-            ImeKey({ label: `${row * 3 + n}`, labelSize: ImeMetrics.DIGIT, preview: true,
-              glyphScale: ImeMetrics.scaleFor(this.h),
-              tap: () => session.actorLiteral(`${row * 3 + n}`) })
-          })
-        }.width('100%').layoutWeight(1)
+        // jlayh: digit pad mirrors t9GridSplit — row 2 (index 1) outer
+        // half-key inset (3/3.5 = 85.7%), seam side depends on which hand
+        // the digit pad is on (swapSides picks the side; the inset must
+        // stay on the outer edge). Left half when !swapSides (digits are
+        // on the right — see splitRightHalf) so outer = right edge for
+        // the pad itself; handled by justifyContent below via swapSides.
+        if (row === 1) {
+          Row() {
+            Row({ space: ImeMetrics.GAP }) {
+              ForEach([1, 2, 3], (n: number) => {
+                ImeKey({ label: `${row * 3 + n}`, labelSize: ImeMetrics.DIGIT, preview: true,
+                  glyphScale: this.keyScale(),
+                  tap: () => session.actorLiteral(`${row * 3 + n}`) })
+              })
+            }.width('85.7%').height('100%')
+          }.width('100%').layoutWeight(1).justifyContent(this.swapSides ? FlexAlign.End : FlexAlign.Start)
+        } else {
+          Row({ space: ImeMetrics.GAP }) {
+            ForEach([1, 2, 3], (n: number) => {
+              ImeKey({ label: `${row * 3 + n}`, labelSize: ImeMetrics.DIGIT, preview: true,
+                glyphScale: this.keyScale(),
+                tap: () => session.actorLiteral(`${row * 3 + n}`) })
+            })
+          }.width('100%').layoutWeight(1)
+        }
       })
     }.width('100%').layoutWeight(3)
   }
@@ -102,7 +131,7 @@ export struct ImeT9Keyboard {
         Column() {
           ForEach(['，', '。', '？', '！'], (mark: string) => {
             Stack({ alignContent: Alignment.Center }) {
-              Text(mark).fontSize(`${ImeMetrics.scaled(ImeMetrics.DIGIT_ROW, this.h)}vp`).fontFamily('HarmonyOS Sans').fontColor(ImeTheme.label)
+              Text(mark).fontSize(`${ImeMetrics.scaled(ImeMetrics.DIGIT_ROW, this.rowHeight())}vp`).fontFamily('HarmonyOS Sans').fontColor(ImeTheme.label)
                 .textAlign(TextAlign.Center).maxLines(1)
             }.width('100%').layoutWeight(1)
               .onClick(() => session.insertSymbol(mark))
@@ -112,7 +141,7 @@ export struct ImeT9Keyboard {
         .backgroundColor(ImeTheme.functionKey)
         .borderRadius(ImeMetrics.RADIUS)
         .border({ width: 0.5, color: ImeTheme.stroke })
-      ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', glyphScale: ImeMetrics.scaleFor(this.h),
+      ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', glyphScale: this.keyScale(),
         tap: () => { this.panel = '符号' } })
         .layoutWeight(1)
     }.layoutWeight(24).height('100%')
@@ -121,13 +150,13 @@ export struct ImeT9Keyboard {
   @Builder rightRail() {
     Column({ space: ImeMetrics.ROW_GAP }) {
       ImeKey({ label: '⌫', labelSize: ImeMetrics.FUNCTION, enterGlyph: false, color: '#BEC1C6',
-        glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.backspace() })
+        glyphScale: this.keyScale(), tap: () => session.backspace() })
       ImeKey({ label: '重输', labelSize: ImeMetrics.FUNCTION, enterGlyph: false, color: '#BEC1C6',
-        glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.clearPreedit(this.draft) })
+        glyphScale: this.keyScale(), tap: () => session.clearPreedit(this.draft) })
       // HM-U2: right-rail enter cap is green (ImeTheme.accent via '#1CC58E'),
       // matching the main keyboard's green enter key.
       ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: 2, enterGlyph: true,
-        glyphScale: ImeMetrics.scaleFor(this.h), color: '#1CC58E', tap: () => session.enter() })
+        glyphScale: this.keyScale(), color: '#1CC58E', tap: () => session.enter() })
     }.layoutWeight(24).height('100%')
   }
 
@@ -139,17 +168,17 @@ export struct ImeT9Keyboard {
     // lower half, with no empty transparent cell beside it.
     Row({ space: ImeMetrics.GAP }) {
       ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: 1.1, modeChoice: true, currentKeyboard: this.keyboard,
-        glyphScale: ImeMetrics.scaleFor(this.h), chooseMode: (id: string) => this.applyMode(id), tap: () => session.toggleLanguage() })
+        glyphScale: this.keyScale(), chooseMode: (id: string) => this.applyMode(id), tap: () => session.toggleLanguage() })
       ImeKey({ label: '键盘', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.1, modeTap: true, currentKeyboard: this.keyboard,
-        glyphScale: ImeMetrics.scaleFor(this.h), onResizeKeyboard: () => { this.panel = '键盘大小' },
+        glyphScale: this.keyScale(), onResizeKeyboard: () => { this.panel = '键盘大小' },
         chooseMode: (id: string) => this.applyMode(id), tap: () => {} })
       // HM-U2: micSpace:false routes to ImeKey's drawn space trough, whose
       // face() wraps the Path in Stack(alignContent: Center) so the icon is
       // strictly centred both axes in the cap; hint:'0' enables swipe-up 0.
       ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: 2.8,
-        glyphScale: ImeMetrics.scaleFor(this.h), hint: '0', micSpace: false, hold: 'voice', tap: () => session.space() })
+        glyphScale: this.keyScale(), hint: '0', micSpace: false, hold: 'voice', tap: () => session.space() })
       ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.25,
-        glyphScale: ImeMetrics.scaleFor(this.h), tap: () => { this.panel = '数字' } })
+        glyphScale: this.keyScale(), tap: () => { this.panel = '数字' } })
     }.width('100%').layoutWeight(1)
   }
 
@@ -157,33 +186,77 @@ export struct ImeT9Keyboard {
   // panel/mode keys, right thumb gets 123 / 重输 / space / ⌫ / enter.
   @Builder splitBottomLeft() {
     Row({ space: ImeMetrics.GAP }) {
-      ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1,
-        glyphScale: ImeMetrics.scaleFor(this.h), tap: () => { this.panel = '符号' } })
-      ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: 1, modeChoice: true, currentKeyboard: this.keyboard,
-        glyphScale: ImeMetrics.scaleFor(this.h), chooseMode: (id: string) => this.applyMode(id), tap: () => session.toggleLanguage() })
-      ImeKey({ label: '键盘', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1, modeTap: true, currentKeyboard: this.keyboard,
-        glyphScale: ImeMetrics.scaleFor(this.h), onResizeKeyboard: () => { this.panel = '键盘大小' },
+      ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.3,
+        glyphScale: this.keyScale(), tap: () => { this.panel = '符号' } })
+      ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: 1.3, modeChoice: true, currentKeyboard: this.keyboard,
+        glyphScale: this.keyScale(), chooseMode: (id: string) => this.applyMode(id), tap: () => session.toggleLanguage() })
+      ImeKey({ label: '键盘', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.2, modeTap: true, currentKeyboard: this.keyboard,
+        glyphScale: this.keyScale(), onResizeKeyboard: () => { this.panel = '键盘大小' },
         chooseMode: (id: string) => this.applyMode(id), tap: () => {} })
+      // jlayh: comma left only; the period lives on the right half (mirror
+      // of the normal bottom row and the QWERTY split bottom rows). The
+      // freed 0.8 weight returns to 符号/中/键盘 so the half total stays
+      // 4.6 and the remaining caps keep their widths.
       ImeKey({ label: this.zh ? '，' : ',', labelSize: ImeMetrics.PUNCTUATION, punctuation: true, preview: true, weight: 0.8,
-        glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.insertSymbol(this.zh ? '，' : ',') })
-      ImeKey({ label: this.zh ? '。' : '.', labelSize: ImeMetrics.PUNCTUATION, punctuation: true, preview: true, weight: 0.8,
-        glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.insertSymbol(this.zh ? '。' : '.') })
+        glyphScale: this.keyScale(), tap: () => session.insertSymbol(this.zh ? '，' : ',') })
     }.width('100%').layoutWeight(1)
   }
 
   @Builder splitBottomRight() {
     Row({ space: ImeMetrics.GAP }) {
       ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1,
-        glyphScale: ImeMetrics.scaleFor(this.h), tap: () => { this.panel = '数字' } })
-      ImeKey({ label: '重输', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1,
-        glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.clearPreedit(this.draft) })
+        glyphScale: this.keyScale(), tap: () => { this.panel = '数字' } })
+      ImeKey({ label: '重输', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 0.6,
+        glyphScale: this.keyScale(), tap: () => session.clearPreedit(this.draft) })
       ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: 1.8,
-        glyphScale: ImeMetrics.scaleFor(this.h), hint: '0', micSpace: false, hold: 'voice', tap: () => session.space() })
-      ImeKey({ label: '⌫', labelSize: ImeMetrics.FUNCTION, enterGlyph: false, color: '#BEC1C6', weight: 1,
-        glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.backspace() })
+        glyphScale: this.keyScale(), hint: '0', micSpace: false, hold: 'voice', tap: () => session.space() })
+      // jlayh: period right of the right Space; the 0.8 weight is taken
+      // from 重输/⌫ (1->0.6 each) so the right half total stays 6.0 and
+      // the period sits immediately right of Space, mirroring the normal
+      // bottom row (123 removed nothing — see splitBottomLeft).
+      ImeKey({ label: this.zh ? '。' : '.', labelSize: ImeMetrics.PUNCTUATION, punctuation: true, preview: true, weight: 0.8,
+        glyphScale: this.keyScale(), tap: () => session.insertSymbol(this.zh ? '。' : '.') })
+      ImeKey({ label: '⌫', labelSize: ImeMetrics.FUNCTION, enterGlyph: false, color: '#BEC1C6', weight: 0.6,
+        glyphScale: this.keyScale(), tap: () => session.backspace() })
       ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: 1.2, enterGlyph: true,
-        glyphScale: ImeMetrics.scaleFor(this.h), color: '#1CC58E', tap: () => session.enter() })
+        glyphScale: this.keyScale(), color: '#1CC58E', tap: () => session.enter() })
     }.width('100%').layoutWeight(1)
+  }
+
+  // jlayh: thumb rows 2/3 outer half-key inset, XiaoYi-style — the middle
+  // row (row index 1) carries a 0.5-key inset on the OUTER edge only, the
+  // centre seam stays flush (Android isSplitInsetRow, ImeTypingPanel.kt:
+  // 2971-3045). Row 2 (index 1) inset width = 3/3.5 ≈ 85.7% of the half;
+  // row 3 (index 2) is inset half a key too but compensated by the bottom
+  // keys, so only row 2 geometry changes. No layoutWeight on the inset
+  // Row (SDK common.d.ts layoutWeight:18862 — weighted child ignores
+  // width), alignment via justifyContent End/Start per half.
+  @Builder t9GridSplit(left: boolean) {
+    Column({ space: ImeMetrics.ROW_GAP }) {
+      ForEach([0, 1, 2], (row: number) => {
+        if (row === 1) {
+          Row() {
+            Row({ space: ImeMetrics.GAP }) {
+              ForEach([1, 2, 3], (n: number) => {
+                ImeKey({ label: this.groups[row * 3 + n - 1], labelSize: ImeMetrics.FUNCTION,
+                  hint: `${row * 3 + n}`, preview: true, glyphScale: this.keyScale(),
+                  arbiter: this.arbiter, code: `t9-${row * 3 + n}`,
+                  tap: () => { if (row === 0 && n === 1) session.insert("'"); else session.t9Key(`${row * 3 + n}`) } })
+              })
+            }.width('85.7%').height('100%')
+          }.width('100%').layoutWeight(1).justifyContent(left ? FlexAlign.End : FlexAlign.Start)
+        } else {
+          Row({ space: ImeMetrics.GAP }) {
+            ForEach([1, 2, 3], (n: number) => {
+              ImeKey({ label: this.groups[row * 3 + n - 1], labelSize: ImeMetrics.FUNCTION,
+                hint: `${row * 3 + n}`, preview: true, glyphScale: this.keyScale(),
+                arbiter: this.arbiter, code: `t9-${row * 3 + n}`,
+                tap: () => { if (row === 0 && n === 1) session.insert("'"); else session.t9Key(`${row * 3 + n}`) } })
+            })
+          }.width('100%').layoutWeight(1)
+        }
+      })
+    }.width('100%').layoutWeight(3)
   }
 
   @Builder splitLeftHalf() {
@@ -191,7 +264,7 @@ export struct ImeT9Keyboard {
       if (this.swapSides) {
         this.digitGrid()
       } else {
-        this.t9Grid()
+        this.t9GridSplit(true)
       }
       this.splitBottomLeft()
     }.width('45%').height('100%')
@@ -200,7 +273,7 @@ export struct ImeT9Keyboard {
   @Builder splitRightHalf() {
     Column({ space: ImeMetrics.ROW_GAP }) {
       if (this.swapSides) {
-        this.t9Grid()
+        this.t9GridSplit(false)
       } else {
         this.digitGrid()
       }
@@ -211,13 +284,17 @@ export struct ImeT9Keyboard {
   // HM-W2: centre gap switch — tapping it swaps the digit pad and the
   // Chinese nine-key pad between the left and right halves.
   @Builder splitSwitch() {
+    // jlayh: the pill must fit INSIDE its 10% slot (was fixed 46x70vp,
+    // wider than the slot on any screen < 460vp → overflow/超屏). Sized
+    // by percentage of the slot with minFontSize floors, never larger
+    // than '92%' of the slot width.
     Stack({ alignContent: Alignment.Center }) {
       Column({ space: 4 }) {
-        Text('⇄').fontSize('20vp').fontWeight(FontWeight.Medium).fontColor(ImeTheme.label)
+        Text('⇄').fontSize(`${Math.round(20 * this.keyScale() * 10) / 10}vp`).fontWeight(FontWeight.Medium).fontColor(ImeTheme.label)
           .fontFamily('HarmonyOS Sans')
         Text('互换').fontSize('10vp').fontColor(ImeTheme.secondary)
           .fontFamily('HarmonyOS Sans')
-      }.width(46).height(70).borderRadius(16)
+      }.width('92%').height('42%').borderRadius(16)
         .backgroundColor(ImeTheme.key)
         .border({ width: 0.5, color: ImeTheme.stroke })
         .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
