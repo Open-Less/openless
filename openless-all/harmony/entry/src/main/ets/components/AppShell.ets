@@ -37,6 +37,8 @@ export struct AppShell {
   // Sky canvas: owned here, never by a page, so route changes, the snapshot
   // transition and dock slides can never unmount or cover it.
   @StorageLink('accentIndex') accentIndex: number = 0;
+  @StorageLink('systemTopVp') systemTopVp: number = 0;
+  @StorageLink('immersiveLayout') immersiveLayout: boolean = false;
   @State private canvasWidth: number = 360;
   @State private canvasHeight: number = 800;
   @State private pageX: string | number = 0;
@@ -44,6 +46,7 @@ export struct AppShell {
   // the route only commits on release (threshold / flick) or snaps back.
   @State private dragX: number = 0;
   @State private dragging: boolean = false;
+  @State private snapping: boolean = false;
   private dragStartX: number = 0;
   private dragStartY: number = 0;
   private dragStartTime: number = 0;
@@ -52,6 +55,20 @@ export struct AppShell {
   private dockSwipeEnabled(): boolean {
     return Nav.DOCK_MAIN.indexOf(this.route) >= 0 && !this.dockHidden() && !this.overlayOpen &&
       !this.dockMoreOpen && !this.usesRail();
+  }
+  /** Status bar inset for page content; the sky canvas itself stays full-window. */
+  private topInset(): number {
+    return this.immersiveLayout ? Math.max(0, this.systemTopVp) : 0;
+  }
+  private dockFollowing(): boolean {
+    return (this.dragging && this.dragMoved) || this.snapping;
+  }
+  /** Same live fractional progress as Swiper.onGestureSwipe: tab index + drag delta. */
+  private dockFollowIndex(): number {
+    const index: number = Nav.DOCK_MAIN.indexOf(this.route);
+    if (index < 0) return 0;
+    const max: number = Math.max(0, Nav.DOCK_MAIN.length - 1);
+    return Math.max(0, Math.min(max, index - this.dragX / this.dragWidth()));
   }
   private dragWidth(): number { return Math.max(1, this.canvasWidth); }
   private dragOffset(event: GestureEvent): number {
@@ -73,6 +90,7 @@ export struct AppShell {
     this.dragStartTime = Date.now();
     this.dragMoved = false;
     this.dragCommitted = false;
+    this.snapping = false;
     this.dragging = true;
     this.dragX = 0;
   }
@@ -92,7 +110,10 @@ export struct AppShell {
   private onPanEnd(event: GestureEvent): void {
     const wasDragging = this.dragging;
     this.dragging = false;
-    if (!wasDragging || !this.dragMoved || this.dragCommitted) { this.dragX = 0; return; }
+    if (!wasDragging || !this.dragMoved || this.dragCommitted) {
+      if (!this.snapping) this.dragX = 0;
+      return;
+    }
     this.dragMoved = false;
     const index = Nav.DOCK_MAIN.indexOf(this.route);
     const dx = event.offsetX;
@@ -116,7 +137,7 @@ export struct AppShell {
     this.dragging = false;
     this.dragMoved = false;
     if (wasDragging && !this.dragCommitted) this.snapBack();
-    this.dragX = 0;
+    else if (!this.snapping) this.dragX = 0;
   }
   private isFlick(event: GestureEvent): boolean {
     // GestureEvent carries no velocity in this API level; derive it from the
@@ -127,9 +148,18 @@ export struct AppShell {
     return velocity > 500;
   }
   private snapBack(): void {
-    // Animate only the return leg; the forward leg already tracked the finger.
-    this.getUIContext().animateTo({ duration: this.reduceMotion ? 0 : 220, curve: curves.cubicBezierCurve(0.22, 1, 0.36, 1) },
-      () => { this.dragX = 0; });
+    if (this.reduceMotion) {
+      this.dragX = 0;
+      this.snapping = false;
+      return;
+    }
+    // Animate only the return leg; the forward leg already tracked the finger,
+    // and the dock capsule follows the same progress all the way home.
+    this.snapping = true;
+    this.getUIContext().animateTo({
+      duration: 220, curve: curves.cubicBezierCurve(0.22, 1, 0.36, 1),
+      onFinish: () => { this.snapping = false; }
+    }, () => { this.dragX = 0; });
   }
   @State private pageLight: number = 1;
   @State private previousPage: image.PixelMap | undefined = undefined;
@@ -148,10 +178,15 @@ export struct AppShell {
     const token = ++this.generation;
     const ui = this.getUIContext();
     this.previousPage = undefined;
+    this.snapping = false;
     // Keep a committed drag's live offset (see onDragEnd); otherwise rest at 0.
     if (!this.dragCommitted) this.pageX = 0;
     this.pageLight = 1;
-    if (this.reduceMotion || this.usesRail()) { this.dragCommitted = false; this.dragX = 0; return; }
+    if (this.reduceMotion || this.usesRail()) {
+      this.dragCommitted = false;
+      this.dragX = 0;
+      return;
+    }
     const dockSlide = from >= 0 && to >= 0;
     // Capture the outgoing viewport before ArkUI reconciles the new route. Never
     // mount a second settings page or run its subscriptions during a transition.
@@ -339,12 +374,12 @@ export struct AppShell {
           }
           .width('100%')
           .height('100%')
-          .padding({ bottom: this.dockHidden() ? this.bottomInset : 0 })
+          .padding({ top: this.topInset(), bottom: this.dockHidden() ? this.bottomInset : 0 })
           .id('shell-content-viewport')
           // Transparent even mid-transition: the outgoing snapshot and the root
           // sky behind it stay visible; no opaque rect may cover the sky.
           .backgroundColor(Color.Transparent)
-          .translate({ x: this.dragging ? this.dragX : this.pageX }).brightness(this.pageLight)
+          .translate({ x: this.dragging || this.snapping ? this.dragX : this.pageX }).brightness(this.pageLight)
           .gesture(PanGesture({ direction: this.dockSwipeEnabled() ?
             PanDirection.Horizontal : PanDirection.None, distance: 10 })
             .onActionStart((event: GestureEvent) => this.onPanStart(event))
@@ -397,7 +432,8 @@ export struct AppShell {
   floatingDock() {
     Row() {
       // Retain the same platter, menu button and shadows across routes/resizes.
-      ProductDock({ route: this.route, navBarBottomVp: this.navBarBottomVp, moreOpen: $dockMoreOpen })
+      ProductDock({ route: this.route, navBarBottomVp: this.navBarBottomVp, moreOpen: $dockMoreOpen,
+        dockFollowing: this.dockFollowing(), dockFollowIndex: this.dockFollowIndex() })
     }
     .width('100%')
     .justifyContent(FlexAlign.Center)

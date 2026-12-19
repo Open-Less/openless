@@ -152,18 +152,63 @@ export struct CredentialsPage {
     }
   }
 
+  /** Older hosts or new local-model kinds may not know every channel kind yet.
+   * Treat only that explicit rejection as an empty section instead of failing
+   * the whole developer-mode page with "unknown kind".
+   */
+  private unsupportedKind(error: Object): boolean {
+    const message: string = (error as Error)?.message ?? '';
+    return /invalid provider kind|unknown[\w\s-]*kind/i.test(message) || message.indexOf('unknown kind') >= 0;
+  }
+
+  private async loadChannels(kind: string): Promise<Channel[]> {
+    try {
+      return await Api.channels(kind);
+    } catch (error) {
+      if (this.unsupportedKind(error as Object)) return [];
+      throw error as Error;
+    }
+  }
+
+  private async loadDescriptors(kind: string): Promise<ProviderDescriptor[]> {
+    try {
+      return await Api.providerDescriptors(kind);
+    } catch (error) {
+      if (this.unsupportedKind(error as Object)) return [];
+      throw error as Error;
+    }
+  }
+
+  private async loadSnapshot(): Promise<SettingsSnapshot> {
+    try {
+      return await Api.settings();
+    } catch (error) {
+      if (this.unsupportedKind(error as Object)) return { preferences: {}, revision: 0 };
+      throw error as Error;
+    }
+  }
+
+  private async loadCredentialStatus(): Promise<CredentialStatus> {
+    try {
+      return await Api.credentialStatus();
+    } catch (error) {
+      if (this.unsupportedKind(error as Object)) return { pipelineMode: 'traditional' };
+      throw error as Error;
+    }
+  }
+
   private async reload(): Promise<void> {
     const generation: number = ++this.loadGeneration;
     this.loading = true;
     try {
-      const snapshot: SettingsSnapshot = await Api.settings();
-      const status: CredentialStatus = await Api.credentialStatus();
-      const asr: Channel[] = await Api.channels('asr');
-      const llm: Channel[] = await Api.channels('llm');
-      const omni: Channel[] = await Api.channels('omni');
-      const asrDescriptors: ProviderDescriptor[] = await Api.providerDescriptors('asr');
-      const llmDescriptors: ProviderDescriptor[] = await Api.providerDescriptors('llm');
-      const omniDescriptors: ProviderDescriptor[] = await Api.providerDescriptors('omni');
+      const snapshot: SettingsSnapshot = await this.loadSnapshot();
+      const status: CredentialStatus = await this.loadCredentialStatus();
+      const asr: Channel[] = await this.loadChannels('asr');
+      const llm: Channel[] = await this.loadChannels('llm');
+      const omni: Channel[] = await this.loadChannels('omni');
+      const asrDescriptors: ProviderDescriptor[] = await this.loadDescriptors('asr');
+      const llmDescriptors: ProviderDescriptor[] = await this.loadDescriptors('llm');
+      const omniDescriptors: ProviderDescriptor[] = await this.loadDescriptors('omni');
       const summaries: ChannelSummary[] = [];
       for (const kind of ['asr', 'llm', 'omni']) {
         const channels: Channel[] = kind === 'asr' ? asr : (kind === 'llm' ? llm : omni);

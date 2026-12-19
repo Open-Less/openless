@@ -228,7 +228,6 @@ export struct SettingsPage {
   @State overlayFlag: boolean = false;
   @StorageLink('overlayBackRequest') @Watch('onOverlayBack') overlayBackRequest: number = 0;
   @State @Watch('onSettingsOverlay') private micOpen: boolean = false;
-  @State @Watch('onSettingsOverlay') private captureOpen: boolean = false;
   @State @Watch('onSettingsOverlay') private clearOpen: boolean = false;
   @State @Watch('onSettingsOverlay') private syncDeleteOpen: boolean = false;
   @State @Watch('onSettingsOverlay') private logoutOpen: boolean = false;
@@ -318,7 +317,7 @@ export struct SettingsPage {
   }
 
   private onSettingsOverlay(): void {
-    this.overlayFlag = this.languageOpen || this.micOpen || this.captureOpen || this.clearOpen || this.syncDeleteOpen || this.logoutOpen || this.restoreOpen || this.serverOpen || this.passwordOpen;
+    this.overlayFlag = this.languageOpen || this.micOpen || this.clearOpen || this.syncDeleteOpen || this.logoutOpen || this.restoreOpen || this.serverOpen || this.passwordOpen;
     if (this.languageOpen) Nav.acquireOverlay('settings-language');
     if (this.micOpen) Nav.acquireOverlay('settings-mic');
     if (this.clearOpen) Nav.acquireOverlay('settings-clear');
@@ -327,15 +326,12 @@ export struct SettingsPage {
     if (this.restoreOpen) Nav.acquireOverlay('settings-restore');
     if (this.serverOpen) Nav.acquireOverlay('settings-server');
     if (this.passwordOpen) Nav.acquireOverlay('settings-password');
-    if (this.captureOpen) Nav.acquireOverlay('settings-capture');
-    else Nav.releaseOverlay('settings-capture');
   }
 
   private onOverlayBack(): void {
     if (this.viewActive && (this.syncing || this.clearing || this.loginBusy || this.languageSaving)) return;
     this.languageOpen = false;
     this.micOpen = false;
-    this.captureOpen = false;
     this.clearOpen = false;
     this.syncDeleteOpen = false;
     this.logoutOpen = false;
@@ -371,7 +367,6 @@ export struct SettingsPage {
     // Category changes do not remount this component. Release only page-local
     // microphone resources; OAuth belongs to the process-wide durable owner.
     this.detailQuery = '';
-    this.captureOpen = false;
     this.micOpen = false;
     this.clearOpen = false;
     this.syncDeleteOpen = false;
@@ -1463,7 +1458,8 @@ export struct SettingsPage {
   @Builder
   searchBar() {
     Row() {
-      Image($r('app.media.market_search')).width(18).height(18).margin({ right: 8 })
+      Image($r('app.media.market_search')).width(18).height(18).flexShrink(0)
+        .objectFit(ImageFit.Contain).margin({ right: 8 })
         .fillColor($r('app.color.subpage_secondary'))
       TextInput({ text: $$this.query, placeholder: I18n.t('搜索设置项…', this.uiLanguage) })
         .id('settings-search-input').focusable(this.settingsSearchOpen).layoutWeight(1).height(42).padding({ left: 2, right: 2 }).fontSize(16)
@@ -1905,49 +1901,13 @@ export struct SettingsPage {
           .enabled(!this.busy && !this.checkingModel).onClick(() => this.checkModel())
       }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 })
     }
-    SettingsSection({ title: '采集与权限', footer: this.isWide() ? '鸿蒙当前仅支持按需开启，不提供常驻监听。' : '鸿蒙当前仅支持按需开启；不提供键盘保活与常驻监听。' }) {
-      RowItem({ title: '语音采集方式', value: '按需开启 ﹀', valueAccent: true,
-        onTap: () => { this.captureOpen = true; } })
-        .bindPopup(this.captureOpen, {
-          builder: this.captureMenu, placement: Placement.BottomRight, width: 300,
-          popupColor: Palette.bgElevated(), radius: 16, enableArrow: false,
-          onStateChange: (event: PopupStateChangeParam) => { this.captureOpen = event.isVisible; }
-        })
+    SettingsSection({ title: '采集与权限', footer: '仅在主动录音或测试时使用麦克风，不进行后台常驻监听。' }) {
       this.micPermissionRow()
     }
     SettingsSection({ title: '音频处理' }) {
       RowItem({ title: '语音增强', subtitle: 'RNNoise 降噪 · AGC · 去混响 · 10 段均衡器', showChevron: true,
         showDivider: false, onTap: () => Nav.go('settings-audio') })
     }
-  }
-
-  @Builder
-  captureMenu() {
-    Column({ space: 4 }) {
-      this.captureOption('按需开启', '说话时启动采集', true)
-      if (!this.isWide()) {
-        this.captureOption('键盘保活', '键盘展开时待命 · 鸿蒙暂不支持', false)
-      }
-      this.captureOption('常驻监听', '持续就绪零延迟 · 鸿蒙暂不支持', false)
-    }.width('100%').padding(8)
-  }
-
-  @Builder
-  captureOption(title: string, hint: string, selected: boolean) {
-    Button({ type: ButtonType.Normal }) {
-      Row({ space: 12 }) {
-        Column({ space: 3 }) {
-          Text(title).fontSize(Type.body).fontWeight(500).fontColor(selected ? Palette.accent() : Palette.text2())
-          Text(hint).fontSize(Type.caption2).fontColor(Palette.text2())
-        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-        if (selected) {
-          CheckMark({ iconSize: Type.section, ink: Palette.accent() })
-        }
-      }.width('100%')
-    }.width('100%').padding(12).borderRadius(10)
-      .backgroundColor(selected ? Palette.accentSoft() : Color.Transparent).enabled(selected)
-      .accessibilitySelected(selected).accessibilityText(title + '，' + hint)
-      .onClick(() => { this.captureOpen = false; })
   }
 
   /** HarmonyOS ships its own native InputMethodExtensionAbility (`OpenLessInputMethod`). */

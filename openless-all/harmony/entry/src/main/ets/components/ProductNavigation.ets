@@ -25,6 +25,8 @@ export struct ProductDock {
   @State private tap: string = '';
   private sequence: number = 0;
   @Prop navBarBottomVp: number = 0;
+  @Prop dockFollowing: boolean = false;
+  @Prop dockFollowIndex: number = 0;
   @Link moreOpen: boolean;
   @StorageLink('reduceMotion') reduceMotion: boolean = false;
   @StorageLink('styleSection') section: number = 0;
@@ -59,7 +61,8 @@ export struct ProductDock {
     Row({ space: DOCK_GAP }) {
       Stack({ alignContent: Alignment.Start }) {
         SlidingSelection({ count: Nav.DOCK_MAIN.length, selected: this.activeIndex(),
-          heightVp: 48, accent: true, selectionKey: this.route })
+          heightVp: 48, accent: true, selectionKey: this.route,
+          followIndex: this.dockFollowIndex, following: this.dockFollowing })
         Row() {
           ForEach(Nav.DOCK_MAIN, (id: string) => {
             this.item(id, Nav.label(id), id)

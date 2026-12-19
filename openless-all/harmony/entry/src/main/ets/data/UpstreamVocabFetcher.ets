@@ -82,7 +82,8 @@ export class UpstreamVocabFetcher {
     const words: string[] = [];
     const seen = new Set<string>();
     let truncated = false;
-    for (const rawLine of text.split(/\r?\n/)) {
+    const source: string = text.length > 0 && text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text;
+    for (const rawLine of source.split(/\r?\n/)) {
       const word = UpstreamVocabFetcher.wordOfLine(rawLine, format);
       if (!word || word.length > 20 || seen.has(word)) continue;
       // Reject YAML/list debris and single punctuation marks.

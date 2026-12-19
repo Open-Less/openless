@@ -22,7 +22,8 @@ export struct SubpageSearchBar {
   build() {
     Row() {
       Row({ space: 8 }) {
-        Image($r('app.media.market_search')).width(18).height(18).fillColor($r('app.color.subpage_secondary'))
+        Image($r('app.media.market_search')).width(18).height(18).flexShrink(0)
+          .objectFit(ImageFit.Contain).fillColor($r('app.color.subpage_secondary'))
         TextInput({ text: $$this.value, placeholder: this.placeholder })
           .id(this.inputId).layoutWeight(1).height(46).padding(this.immersive ? 2 : 0)
           .borderRadius(this.immersive ? 0 : undefined)

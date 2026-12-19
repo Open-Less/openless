@@ -234,8 +234,9 @@ struct Index {
       }
       .width('100%')
       .height('100%')
-      // AppShell insets floating controls independently of the scrolling viewport.
-      .padding({ top: this.immersiveLayout ? this.systemTopVp : 0 })
+      // AppShell owns the full-window sky and applies the status-bar inset to
+      // page content itself, so the gradient reaches the system status bar
+      // instead of being clipped below a padded root.
     }
     .width('100%').height('100%')
     .backgroundColor(Palette.bg())

@@ -1055,10 +1055,21 @@ export struct SlidingSelection {
   @Prop heightVp: number = 44;
   @Prop accent: boolean = false;
   @Prop @Watch('onSelectionKeyChange') selectionKey: string = '';
+  /** Live fractional tab position supplied while a horizontal tab swipe is active. */
+  @Prop @Watch('onFollowChange') followIndex: number = 0;
+  @Prop @Watch('onFollowChange') following: boolean = false;
   private previousSelectionKey: string = '';
 
   aboutToAppear(): void {
     this.previousSelectionKey = this.selectionKey;
+  }
+
+  /** Finger-following thumb: no animation while the drag/snap owns the position. */
+  private onFollowChange(): void {
+    if (!this.following || !this.measured || this.trackWidth <= 0) return;
+    const slot: number = this.slotWidth();
+    const max: number = slot * Math.max(0, this.count - 1);
+    this.thumbX = Math.max(0, Math.min(max, this.followIndex * slot));
   }
 
   private onSelectionKeyChange(): void {
