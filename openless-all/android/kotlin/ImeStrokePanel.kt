@@ -206,7 +206,11 @@ internal class ImeStrokePanel(
         board.addSlot(strokeGlyphKey("4", "丶", ui("点", "Dot stroke"), "n"), col = 3, row = 0)
         board.addSlot(strokeGlyphKey("5", "乛", ui("折", "Turning stroke"), "z"), col = 4, row = 0)
 
-        board.addSlot(strokeGlyphKey("6", "通配", ui("通配符", "Wildcard"), "*"), col = 0, row = 1)
+        // 通配 is the wildcard glyph itself (Harmony hint='*', label 通配):
+        // main glyph '*' with 通配 as the small top hint, command unchanged.
+        board.addSlot(keyButton(label = "*", description = ui("通配符", "Wildcard"), onAction = { onCommand("*") }, labelSize = 26f).apply {
+            tag = "ime-stroke-key-6"; topHint = ui("通配", "Wild")
+        }, col = 0, row = 1)
         board.addSlot(strokeGlyphKey("7", "分词", ui("分词", "Segment word"), "segment"), col = 1, row = 1)
         board.addSlot(strokeTextKey("8", "：", ui("冒号", "Colon")), col = 2, row = 1)
         board.addSlot(commandKey("清空", ui("清除笔画编码", "Clear stroke code"), "clear", labelSize = 15f).apply { tag = "ime-stroke-clear" }, col = 3, row = 1)

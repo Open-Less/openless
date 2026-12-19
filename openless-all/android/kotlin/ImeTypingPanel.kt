@@ -32,7 +32,11 @@ internal class ImeFiveColumnBoard(
     context: Context,
     // Optional per-column weights (relative widths); null/short/non-positive
     // entries fall back to equal columns so existing boards are unchanged.
-    private val columnWeights: FloatArray? = null
+    private val columnWeights: FloatArray? = null,
+    // Thumb-split row insets by row: row 1 (second grid row) outer half-key
+    // inset, mirrored from the 26-key split (isSplitInsetRow). Null keeps
+    // every slot flush, so normal T9 and stroke boards are unchanged.
+    private val splitInsetRows: BooleanArray? = null
 ) : ViewGroup(context) {
     private data class Slot(val view: View, val col: Int, val row: Int, val rowSpan: Int = 1)
     private val slots = mutableListOf<Slot>()
@@ -74,7 +78,8 @@ internal class ImeFiveColumnBoard(
         val gap = maxOf(3f * resources.displayMetrics.density, w / 150f)
         val unitH = h / 4f
         slots.forEach { slot ->
-            val cw = (columnWidth(slot.col, w.toFloat()) - gap).toInt().coerceAtLeast(1)
+            val insetW = slotInsetWidth(slot, w.toFloat())
+            val cw = (columnWidth(slot.col, w.toFloat()) - insetW - gap).toInt().coerceAtLeast(1)
             val ch = (unitH * slot.rowSpan - gap).toInt().coerceAtLeast(1)
             slot.view.measure(
                 MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY),
@@ -84,14 +89,25 @@ internal class ImeFiveColumnBoard(
         setMeasuredDimension(w, h)
     }
 
+    /** Outer half-key inset shrinks a slot on the outer edge only. */
+    private fun slotInsetWidth(slot: Slot, totalWidth: Float): Float {
+        if (splitInsetRows?.getOrElse(slot.row) { false } != true) return 0f
+        val colW = columnWidth(slot.col, totalWidth)
+        // Row-1 (second row) keys in cols 0/4 are side rails; cols 1/3 are
+        // the outer keys of each thumb half in split T9 (cols 2 is the
+        // seam column and stays flush, mirroring the 26-key split seam).
+        return if (slot.col == 0 || slot.col == 4 || slot.col == 1 || slot.col == 3) colW * 0.25f else 0f
+    }
+
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         val gap = gapPx()
         val unitH = height / 4f
         slots.forEach { slot ->
             val colLeft = columnLeft(slot.col, width.toFloat())
             val colRight = colLeft + columnWidth(slot.col, width.toFloat())
-            val left = (colLeft + gap / 2f).toInt()
-            val right = (colRight - gap / 2f).toInt().coerceAtLeast(left + 1)
+            val insetW = slotInsetWidth(slot, width.toFloat())
+            val left = (colLeft + gap / 2f + if (slot.col == 0 || slot.col == 1) insetW else 0f).toInt()
+            val right = (colRight - gap / 2f - if (slot.col == 4 || slot.col == 3) insetW else 0f).toInt().coerceAtLeast(left + 1)
             val top = (slot.row * unitH + gap / 2f).toInt()
             val bottom = ((slot.row + slot.rowSpan) * unitH - gap / 2f).toInt().coerceAtLeast(top + 1)
             slot.view.layout(left, top, right, bottom)
@@ -190,6 +206,10 @@ internal class ImeTypingPanel(
         uiTrace.record(ImeUiTrace.Event.CACHE_CLEAR, if (severe) 1 else 0)
     }
     private var keyboardForm=ImeKeyboardForm.Normal
+    // T9 thumb split: which half carries the Chinese 9-key pad (false) or
+    // the plain digit pad (true); the centre key swaps them (Harmony
+    // ImeT9Keyboard swapSides). Volatile UI only, reset on form change.
+    private var t9SwapSides=false
     private var localFont=ImeLocalFont.System
     private var floatingOffset=0.5f
     private var floatingTop=0
@@ -1035,6 +1055,9 @@ internal class ImeTypingPanel(
             lastLayout = layout
             grid.setKeys(layout, currentLayer == ImeKeyboardLayer.LETTERS)
         }
+        // T9 thumb split hangs off the same form pref: rebuild the T9
+        // surface so Split<->Normal takes effect without a mode re-entry.
+        if (t9Panel.visibility == VISIBLE) setExperimentalT9(true, emptyList())
         grid.requestLayout();requestLayout();invalidate();onPresentationChanged?.invoke()
     }
 
@@ -1219,35 +1242,108 @@ internal class ImeTypingPanel(
                 LayoutParams(LayoutParams.MATCH_PARENT, dp(34)),
             )
         }
-        // Nine-key widths: side tool rails 24% each, middle three-key pad 52%
-        // (was five equal 20% columns) — rails widen, each middle key shrinks
-        // moderately (~13%). Row heights unchanged: 4 row units, left rail
-        // rows 1-3 + 符号 row 4, right Enter spans rows 3-4.
-        // Weights over 5 columns (total 5.0): [1.2, 0.8667, 0.8667, 0.8667, 1.2].
-        val board = ImeFiveColumnBoard(context, floatArrayOf(1.2f, 0.8667f, 0.8667f, 0.8667f, 1.2f))
-        board.addSlot(left, col = 0, row = 0, rowSpan = 3)
-        board.addSlot(keyFor("符号"), col = 0, row = 3)
-
-        board.addSlot(keyFor(block[0]), col = 1, row = 0) // 分词 (1)
-        board.addSlot(keyFor(block[3]), col = 1, row = 1) // 4 GHI
-        board.addSlot(keyFor(block[6]), col = 1, row = 2) // 7 PQRS
-        board.addSlot(keyFor("中/EN"), col = 1, row = 3)
-
-        board.addSlot(keyFor(block[1]), col = 2, row = 0) // 2 ABC
-        board.addSlot(keyFor(block[4]), col = 2, row = 1) // 5 JKL
-        board.addSlot(keyFor(block[7]), col = 2, row = 2) // 8 TUV
-        board.addSlot(keyFor("空格"), col = 2, row = 3)
-
-        board.addSlot(keyFor(block[2]), col = 3, row = 0) // 3 DEF
-        board.addSlot(keyFor(block[5]), col = 3, row = 1) // 6 MNO
-        board.addSlot(keyFor(block[8]), col = 3, row = 2) // 9 WXYZ
-        board.addSlot(keyFor("123"), col = 3, row = 3)
-
-        board.addSlot(keyFor("⌫"), col = 4, row = 0)
-        board.addSlot(keyFor("重输"), col = 4, row = 1)
-        board.addSlot(keyFor("回车"), col = 4, row = 2, rowSpan = 2)
-
-        t9Panel.addView(board, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        // Nine-key widths (normal): side tool rails narrow moderately to
+        // 21% each (was 24% after the widen pass) and the middle pad grows
+        // back to 58% (each middle key +~2%); row heights unchanged (4 row
+        // units, left rail rows 1-3 + 符号 row 4, Enter spans rows 3-4).
+        // Weights over 5 columns (total 5.0): [1.05, 0.9667, 0.9667, 0.9667, 1.05].
+        // Thumb split (form == Split): two half pads around a 10% centre
+        // swap key (45/10/45, Harmony ImeT9Keyboard). Left bottom keeps
+        // 符号/中英/逗号; right bottom keeps 123/重输/空格/句号/⌫/回车 —
+        // Space shrinks on the left half so the symbol+language keys fit.
+        val split = keyboardForm == ImeKeyboardForm.Split
+        if (!split) {
+            val board = ImeFiveColumnBoard(context, floatArrayOf(1.05f, 0.9667f, 0.9667f, 0.9667f, 1.05f))
+            board.addSlot(left, col = 0, row = 0, rowSpan = 3)
+            board.addSlot(keyFor("符号"), col = 0, row = 3)
+            board.addSlot(keyFor(block[0]), col = 1, row = 0) // 分词 (1)
+            board.addSlot(keyFor(block[3]), col = 1, row = 1) // 4 GHI
+            board.addSlot(keyFor(block[6]), col = 1, row = 2) // 7 PQRS
+            board.addSlot(keyFor("中/EN"), col = 1, row = 3)
+            board.addSlot(keyFor(block[1]), col = 2, row = 0) // 2 ABC
+            board.addSlot(keyFor(block[4]), col = 2, row = 1) // 5 JKL
+            board.addSlot(keyFor(block[7]), col = 2, row = 2) // 8 TUV
+            board.addSlot(keyFor("空格"), col = 2, row = 3)
+            board.addSlot(keyFor(block[2]), col = 3, row = 0) // 3 DEF
+            board.addSlot(keyFor(block[5]), col = 3, row = 1) // 6 MNO
+            board.addSlot(keyFor(block[8]), col = 3, row = 2) // 9 WXYZ
+            board.addSlot(keyFor("123"), col = 3, row = 3)
+            board.addSlot(keyFor("⌫"), col = 4, row = 0)
+            board.addSlot(keyFor("重输"), col = 4, row = 1)
+            board.addSlot(keyFor("回车"), col = 4, row = 2, rowSpan = 2)
+            t9Panel.addView(board, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        } else {
+            // Independent half pads (45/10/45, Harmony ImeT9Keyboard
+            // splitLeftHalf/splitRightHalf): each half is a vertical stack
+            // of a 3x3 grid (weight 3) over its bottom row (weight 1).
+            // Row 1 of each grid carries the outer half-key inset: the
+            // outer key takes half weight and a half-unit spacer closes
+            // the outer edge, centre seam flush (isSplitInsetRow parity).
+            fun digitKey(n: Int): KeyCapView {
+                val spec = ImeKeySpec("t9-digit-$n", n.toString(), ImeKeyAction.Text(n.toString(), literalDecimal = true), secondary = n.toString(), auxiliary = true)
+                return KeyCapView(context, spec).apply {
+                    setOnClickListener { if (isAttachedToWindow && !listening && !processing) onAction(ImeKeyAction.Text(n.toString(), literalDecimal = true)) }
+                }
+            }
+            fun punctKey(mark: String): KeyCapView {
+                val spec = ImeKeySpec("t9-split-punct-$mark", mark, ImeKeyAction.Text(mark))
+                return KeyCapView(context, spec).apply {
+                    setOnClickListener { if (isAttachedToWindow && !listening && !processing) onAction(ImeKeyAction.Text(mark)) }
+                }
+            }
+            fun weightedRow(pairs: List<Pair<View, Float>>): LinearLayout {
+                val row = LinearLayout(context).apply { orientation = HORIZONTAL }
+                pairs.forEach { (view, weight) ->
+                    row.addView(view, LayoutParams(0, LayoutParams.MATCH_PARENT, weight).apply { setMargins(dp(1), dp(1), dp(1), dp(1)) })
+                }
+                return row
+            }
+            fun gridHalf(digits: Boolean, leftHalf: Boolean): LinearLayout {
+                val col = LinearLayout(context).apply { orientation = VERTICAL }
+                for (r in 0..2) {
+                    val keysRow = mutableListOf<Pair<View, Float>>()
+                    val inset = r == 1
+                    if (inset && leftHalf) keysRow.add(View(context).apply { visibility = INVISIBLE } to 0.5f)
+                    for (c in 0..2) {
+                        val n = r * 3 + c + 1
+                        val key = if (digits) digitKey(n) else keyFor(block[r * 3 + c])
+                        keysRow.add(key to 1f)
+                    }
+                    if (inset && !leftHalf) keysRow.add(View(context).apply { visibility = INVISIBLE } to 0.5f)
+                    col.addView(weightedRow(keysRow), LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+                }
+                return col
+            }
+            fun half(digits: Boolean, leftHalf: Boolean, bottom: LinearLayout): LinearLayout {
+                val col = LinearLayout(context).apply { orientation = VERTICAL }
+                col.addView(gridHalf(digits, leftHalf), LayoutParams(LayoutParams.MATCH_PARENT, 0, 3f))
+                col.addView(bottom, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+                return col
+            }
+            val swapKey = label("⇄\n互换", 13f).apply {
+                tag = "ime-t9-swap"; gravity = Gravity.CENTER; maxLines = 2
+                setTextColor(palette.secondaryText)
+                setOnClickListener { if (isAttachedToWindow && !listening && !processing) { t9SwapSides = !t9SwapSides; setExperimentalT9(true, syllables) } }
+            }
+            val leftBottom = weightedRow(listOf(
+                keyFor("符号") to 1.3f,
+                keyFor("中/EN") to 1.3f,
+                punctKey(if (english) "," else "，") to 0.8f,
+            ))
+            val rightBottom = weightedRow(listOf(
+                keyFor("123") to 1f,
+                keyFor("重输") to 0.6f,
+                keyFor("空格") to 1.8f,
+                punctKey(if (english) "." else "。") to 0.8f,
+                keyFor("⌫") to 0.6f,
+                keyFor("回车") to 1.2f,
+            ))
+            val splitRow = LinearLayout(context).apply { orientation = HORIZONTAL; tag = "ime-t9-split" }
+            splitRow.addView(half(t9SwapSides, true, leftBottom), LayoutParams(0, LayoutParams.MATCH_PARENT, 4.5f))
+            splitRow.addView(swapKey, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) })
+            splitRow.addView(half(!t9SwapSides, false, rightBottom), LayoutParams(0, LayoutParams.MATCH_PARENT, 4.5f))
+            t9Panel.addView(splitRow, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        }
     }
     private var t9DeleteActive=false
     private var cancelT9Delete: (() -> Unit)? = null
