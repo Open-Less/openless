@@ -1,4 +1,5 @@
 import { imeStorage, inputSession as session } from '../../inputmethod/InputSession'
+import { raisedExtensionHeight } from '../../inputmethod/PanelLayout'
 import { ImeTheme } from '../../inputmethod/ImeTheme'
 import { ImeToolIcon } from './ImeToolIcon'
 import { imeTool, imeToolLabel } from '../../inputmethod/ImeTools'
@@ -6,6 +7,8 @@ import { pinyinBoundaries, pinyinRemainder } from '../../inputmethod/PinyinSylla
 import { pinyinDisplayMap, PinyinDisplayMap } from '../../inputmethod/PanelPresentation'
 import { CANDIDATE_HEIGHT, HEADER_HEIGHT, PREEDIT_HEIGHT } from '../../inputmethod/KeyboardMetrics'
 import type { LiveRow } from '../../imeactor/ImeLiveController'
+import { InputMethodExtensionContext } from '@kit.IMEKit'
+import { HarmonyImeLiveDecoder } from '../../imeactor/HarmonyImeLiveDecoder'
 
 interface CandidateItem {
   text: string
@@ -48,17 +51,19 @@ struct Candidates {
   }
   // Expanded filtering mirrors Android: a locked syllable boundary keeps only
   // the candidates that segment can produce (live rows are intersected with
-  // the actor's exact-spelling probe; the legacy path keeps Han labels whose
-  // length fits the locked segments), and 单字 keeps single characters only.
+  // the exact-spelling probe; legacy falls back to segment length when the
+  // decoder is unavailable), and 单字 keeps single characters only.
   private visibleLabels(): CandidateItem[] {
     const all = this.baseLabels()
     const out: CandidateItem[] = []
     for (let i = 0; i < all.length; i++) {
       const text = all[i]
+      // T9 controls belong to the fixed rail, not the selectable word grid.
+      if (this.expanded && this.live && this.rows[i].id.startsWith('t9:')) continue
       if (this.expanded && this.lockedPrefix) {
-        if (this.live && this.lockedRows.length > 0) {
+        if (this.live || this.lockedRows.length > 0) {
           if (!this.lockedRows.includes(text)) continue
-        } else if (!this.live) {
+        } else {
           if (!this.isHanText(text)) continue
           if (this.lockedPrefix.includes("'")) {
             const segments = this.lockedPrefix.split("'").filter((s: string) => s.length > 0).length
@@ -170,33 +175,83 @@ export struct ImeExpandedCandidates {
   @Link panel: string
   @LocalStorageProp('preedit') @Watch('compositionChanged') draft: string = ''
   @LocalStorageProp('expandedFilterPrefix') locked: string = ''
+  @LocalStorageProp('actorActive') live: boolean = false
+  @LocalStorageLink('actorRows') rows: LiveRow[] = []
+  @LocalStorageProp('t9Queries') queries: string[] = []
+  @State private t9Lock: string = ''
   @LocalStorageProp('expandedSingleOnly') singleOnly: boolean = false
   @LocalStorageProp('chinese') chinese: boolean = true
   private scroller: Scroller = new Scroller()
+  private probe?: HarmonyImeLiveDecoder
+  private filterRevision: number = 0
+  aboutToDisappear(): void {
+    this.filterRevision++
+    this.probe?.close()
+    if (this.locked || this.singleOnly) session.expandedFilter(this.draft, null)
+  }
+  private filter(prefix: string | null): void {
+    this.pageOffset = 0
+    this.scroller.scrollTo({ xOffset: 0, yOffset: 0 })
+    // Don't offer the previous probe's rows while the next decode is pending.
+    imeStorage.setOrCreate('expandedFilterCandidates', [] as string[])
+    const revision = ++this.filterRevision
+    session.expandedFilter(this.draft, prefix)
+    if (this.live || !prefix) return
+    // Legacy preedit includes display spaces and may differ from the raw
+    // encoding. Probe in an isolated decoder; never replay into the editor.
+    const context = this.getUIContext().getHostContext()
+    if (!context) return
+    if (!this.probe) this.probe = new HarmonyImeLiveDecoder(context as InputMethodExtensionContext)
+    const source = this.draft
+    this.probe.decode(prefix).then((rows: string[]) => {
+      if (revision !== this.filterRevision || this.live || source !== this.draft) return
+      imeStorage.setOrCreate('expandedFilterCandidates', rows)
+    })
+  }
   private compositionChanged(): void {
-    // A new spelling invalidates any locked boundary from the previous one
-    // (Android ImeExpandedCandidates.bind resets on source change).
-    if (this.locked) session.expandedFilter(this.draft, null)
+    this.t9Lock = ''
+    if (this.locked) this.filter(null)
+  }
+  private t9Options(): string[] {
+    if (!this.live) return this.queries
+    return this.rows.filter((row: LiveRow) => row.id.startsWith('t9:')).map((row: LiveRow) => row.text)
+  }
+  private chooseT9(text: string): void {
+    this.pageOffset = 0
+    this.scroller.scrollTo({ xOffset: 0, yOffset: 0 })
+    if (!this.live) {
+      session.t9Query(text)
+      return
+    }
+    // Re-read the authorized row: a reused label may have a newer revision.
+    const rows = imeStorage.get<LiveRow[]>('actorRows') || []
+    const row = rows.find((r: LiveRow) => r.id.startsWith('t9:') && r.text === text)
+    if (!row) return
+    this.t9Lock = row.id === 't9:' ? '' : text
+    session.selectActorCandidate(row)
   }
   private remaining(): string {
-    if (!this.locked) return this.draft
-    const rest = pinyinRemainder(this.draft, this.locked)
-    return rest === null ? this.draft : rest
+    // Rime displays syllable gaps as spaces. Normalize only for the rail;
+    // the decoder verifies the original preedit against its live source.
+    const spelling = this.draft.toLowerCase().replace(/^[\u3400-\u9fff\s’']+/, '').replace(/[\s’']+/g, "'").replace(/ü/g, 'v')
+    if (!this.locked) return spelling
+    const rest = pinyinRemainder(spelling, this.locked)
+    return rest === null ? spelling : rest
   }
   private prefixes(): string[] {
     return pinyinBoundaries(this.remaining())
   }
   private showLeftRail(): boolean {
-    return !!this.locked || this.prefixes().length > 0
+    return this.t9Options().length > 0 || !!this.locked || this.prefixes().length > 0
   }
   private choosePrefix(prefix: string): void {
     const next = this.locked ? `${this.locked}'${prefix}` : prefix
-    session.expandedFilter(this.draft, next)
+    this.filter(next)
   }
   private undoPrefix(): void {
     const cut = this.locked.lastIndexOf("'")
     const parent = cut >= 0 ? this.locked.slice(0, cut) : ''
-    session.expandedFilter(this.draft, parent ? parent : null)
+    this.filter(parent ? parent : null)
   }
   @State private pageOffset: number = 0
   private page(direction: number): void {
@@ -216,15 +271,21 @@ export struct ImeExpandedCandidates {
   @Builder leftRail() {
     Scroll() {
       Column() {
-        if (this.locked) {
-          this.railButton(this.lastLocked(), true, () => this.undoPrefix())
+        if (this.t9Options().length > 0) {
+          ForEach(this.t9Options(), (text: string) => {
+            this.railButton(text, this.live ? this.t9Lock === text : this.draft === text, () => this.chooseT9(text))
+          }, (text: string) => `t9:${text}`)
+        } else {
+          if (this.locked) {
+            this.railButton(this.lastLocked(), true, () => this.undoPrefix())
+          }
+          ForEach(this.prefixes(), (prefix: string) => {
+            this.railButton(prefix, false, () => this.choosePrefix(prefix))
+          }, (prefix: string) => `prefix:${prefix}`)
         }
-        ForEach(this.prefixes(), (prefix: string) => {
-          this.railButton(prefix, false, () => this.choosePrefix(prefix))
-        }, (prefix: string) => `prefix:${prefix}`)
       }.width('100%')
     }.width(60).height('100%').scrollable(ScrollDirection.Vertical)
-      .scrollBar(BarState.Off).backgroundColor(ImeTheme.panel)
+      .align(Alignment.TopStart).scrollBar(BarState.Off).backgroundColor(ImeTheme.panel)
   }
   @Builder rightRail() {
     Column() {
@@ -249,6 +310,8 @@ export struct ImeExpandedCandidates {
 @Component
 export struct ImeHeaderBar {
   @Link panel: string
+  @Link raisedPanel: string
+  private headerHeight(): number { return this.panel === '候选' ? PREEDIT_HEIGHT : HEADER_HEIGHT }
   @LocalStorageProp('preedit') @Watch('compositionChanged') draft: string = ''
   @LocalStorageProp('draftCursor') cursor: number = -1
   @LocalStorageProp('actorActive') live: boolean = false
@@ -319,12 +382,17 @@ export struct ImeHeaderBar {
   // the 设置 icon permanently in the accent colour.
   private slotAccent(id: string): boolean {
     const spec = imeTool(id)
-    return spec.panel !== '' && this.panel === spec.panel
+    return spec.panel !== '' && (this.panel === spec.panel || this.raisedPanel === spec.panel)
   }
   private runSlot(id: string): void {
     const spec = imeTool(id)
     if (spec.action === 'language') { session.toggleLanguage(); return }
     if (spec.action === 'settings') { session.settings(); return }
+    if (raisedExtensionHeight(spec.panel) > 0) {
+      this.raisedPanel = this.raisedPanel === spec.panel ? '' : spec.panel
+      this.panel = ''
+      return
+    }
     if (spec.panel) {
       // HM-Q8: 点顶部拍照槽位与工具网格同语义——开面板的同时直接拉起系统
       // 相机，不再要求用户在空面板里再点一次「拍照」（已在面板内时点槽位
@@ -509,9 +577,11 @@ export struct ImeHeaderBar {
         .accessibilityText('清除编码')
     }.alignItems(VerticalAlign.Center)
   }
+  @State private headerWidth: number = 0
   private pillWidth(): number {
     const text = this.contentWidth()
-    return Math.min(320, Math.max(48, (text > 0 ? text : Array.from(this.displayMap().display).length * 8) + 8))
+    const available = this.headerWidth > 0 ? Math.max(48, this.headerWidth - 46) : 320
+    return Math.min(320, available, Math.max(48, (text > 0 ? text : Array.from(this.displayMap().display).length * 8) + 8))
   }
   @Builder otpChip() {
     // 验证码一键条：候选栏首位，点按逐字上屏并自动消费（见 InputSession.useOtpSuggestion）。
@@ -541,15 +611,8 @@ export struct ImeHeaderBar {
             }
           }.height(CANDIDATE_HEIGHT).width('100%')
         } else if (this.panel === '候选') {
-          // HM-R1: expanded candidates own the body slot below; the header
-          // must NOT also mount the single-row strip (duplicate candidates
-          // flickered and the strip stole taps from the expanded grid).
-          // Keep only the reserved raise band so heights stay stable.
+          // Only the editable pill stays; the grid takes the entire strip.
           Row().width('100%').height(PREEDIT_HEIGHT)
-          Row() {
-            Text('⌃').fontSize(22).width(44).height(CANDIDATE_HEIGHT).textAlign(TextAlign.Center)
-              .onClick(() => { this.panel = '' })
-          }.height(CANDIDATE_HEIGHT).width('100%')
         } else if (this.draft && !this.panel) {
           // Reserved raise band: keeps the candidate row at its fixed slot.
           Row().width('100%').height(PREEDIT_HEIGHT)
@@ -618,12 +681,8 @@ export struct ImeHeaderBar {
             }
           }.height(40).width('100%').padding({ left: 12, right: 12 })
         }
-      }.height(HEADER_HEIGHT).width('100%').justifyContent(FlexAlign.Center)
-      // HM-R1: the pill floats over the raised band ABOVE the candidate
-      // strip only (collapsed / single-row state). While the expanded
-      // candidate page is open it must not overlay or cover it — the
-      // expanded page owns the full body slot below the header band.
-      if (this.draft && !this.panel) {
+      }.height(this.headerHeight()).width('100%').justifyContent(FlexAlign.Center)
+      if (this.draft && (!this.panel || this.panel === '候选')) {
         // HM-T1: clean floating capsule — no grey drop shadow band below it
         // and no grey outline; the elevated surface alone separates the pill
         // from the keyboard ground.
@@ -637,7 +696,7 @@ export struct ImeHeaderBar {
       // Invisible full-height swipe strip above the header row: owns the
       // header PanGesture so candidate taps/scrolls underneath are never
       // intercepted by gesture arbitration.
-      Row().width('100%').height(HEADER_HEIGHT).hitTestBehavior(HitTestMode.Transparent)
+      Row().width('100%').height(this.panel === '候选' ? 0 : HEADER_HEIGHT).hitTestBehavior(HitTestMode.Transparent)
         .gesture(PanGesture({ direction: PanDirection.All, distance: 40 })
           .onActionEnd((event: GestureEvent) => {
             const dx = event.offsetX
@@ -645,6 +704,7 @@ export struct ImeHeaderBar {
             if (dy > 100 && dy > Math.abs(dx) * 1.2) session.hide()
             else if (Math.abs(dx) > 80 && Math.abs(dx) > Math.abs(dy) * 1.4) this.onStep(dx < 0 ? 1 : -1)
           }))
-    }.height(HEADER_HEIGHT).width('100%')
+    }.height(this.headerHeight()).width('100%')
+      .onAreaChange((_old: Area, area: Area) => { this.headerWidth = Number(area.width) })
   }
 }

@@ -4,6 +4,7 @@ import type { LivePoint } from '../../imeactor/ImeLiveController'
 import { ImeTouchArbiter } from './ImeTouchArbiter'
 import { ImeKey, ImeBottomRow } from './ImeKey'
 import { ImeMetrics } from './ImeMetrics'
+import { switchKeyboardMode, reportModeNotice } from '../../inputmethod/ImeKeyboardMode'
 
 const ROOTS = '工戈 子耳 又巴 大石 月用 土寸 王五 目止 水小 日虫 口川 田车 山贝 已心 火米 之宀 金儿 白手 木丁 禾竹 立辛 女刀 人八 纟弓 言文 万能'.split(' ')
 const FLYPY = 'a in ao ai e en eng ang ch·i an ing·uai iang·uang ian iao o·uo ie iu uan ong·iong ue·ve sh·u zh·ui ei ua·ia un ou'.split(' ')
@@ -14,6 +15,8 @@ export struct ImeQwertyKeyboard {
   @Link keyboard: string
   @Prop h: number = 44
   @Prop digits: boolean = true
+  @LocalStorageProp('keyboardLayout') layout: string = 'standard'
+  @LocalStorageProp('actorEnabled') actorEnabled: boolean = false
   @LocalStorageProp('chinese') @Watch('resetCase') zh: boolean = true
   @LocalStorageProp('holdDelay') delay: number = 350
   @LocalStorageProp('preedit') draft: string = ''
@@ -169,28 +172,139 @@ export struct ImeQwertyKeyboard {
         arbiter: this.arbiter, code: key, tap: () => this.typeLetter(key) })
     })
   }
-  build() {
+  // HM-W2: true thumb split — two independent half keyboards with a wide
+  // centre gap (45% | 10% gap | 45%) for wide screens. The layout follows the
+  // left/right hand split: qwert/asdfg/zxcv (+shift) vs yuiop/hjkl/bnm (+⌫).
+  private isSplit(): boolean { return this.layout === 'split' }
+  private applyMode(id: string): void {
+    const outcome = switchKeyboardMode(id, this.live, this.actorEnabled, this.zh)
+    if (outcome.notice) {
+      reportModeNotice(outcome.notice)
+      this.panel = '键盘'
+      return
+    }
+    this.keyboard = outcome.keyboard
+    this.panel = ''
+  }
+  private splitRows(): number { return this.digits ? 5 : 4 }
+  private splitHeight(): number {
+    const rows: number = this.splitRows()
+    return rows * this.h + (rows - 1) * ImeMetrics.ROW_GAP
+  }
+
+  @Builder splitDigits(digits: string) {
+    Row({ space: ImeMetrics.GAP }) {
+      ForEach(digits.split(''), (d: string) => {
+        ImeKey({ label: d, preview: true, edge: d === '1' ? 1 : d === '0' ? -1 : 0,
+          labelSize: ImeMetrics.DIGIT_ROW, glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.actorLiteral(d) })
+      })
+    }.width('100%').layoutWeight(1)
+  }
+
+  @Builder splitBottomLeft() {
+    Row({ space: ImeMetrics.GAP }) {
+      ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1, glyphScale: ImeMetrics.scaleFor(this.h),
+        tap: () => { this.panel = '符号' } })
+      ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: 1, glyphScale: ImeMetrics.scaleFor(this.h),
+        tap: () => session.toggleLanguage() })
+      ImeKey({ label: '键盘', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1, glyphScale: ImeMetrics.scaleFor(this.h), modeTap: true,
+        currentKeyboard: this.keyboard, chooseMode: (id: string) => this.applyMode(id), tap: () => {} })
+      ImeKey({ label: '空格', labelSize: ImeMetrics.SPACE, weight: 2, glyphScale: ImeMetrics.scaleFor(this.h), hold: 'voice',
+        tap: () => session.space() })
+    }.width('100%').layoutWeight(1)
+  }
+
+  @Builder splitBottomRight() {
+    Row({ space: ImeMetrics.GAP }) {
+      ImeKey({ label: '空格', labelSize: ImeMetrics.SPACE, weight: 1.5, glyphScale: ImeMetrics.scaleFor(this.h), hold: 'voice',
+        tap: () => session.space() })
+      ImeKey({ label: this.zh ? '，' : ',', labelSize: ImeMetrics.PUNCTUATION, punctuation: true, preview: true,
+        weight: 0.8, glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.insertSymbol(this.zh ? '，' : ',') })
+      ImeKey({ label: this.zh ? '。' : '.', labelSize: ImeMetrics.PUNCTUATION, punctuation: true, preview: true,
+        weight: 0.8, glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.insertSymbol(this.zh ? '。' : '.') })
+      ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1, glyphScale: ImeMetrics.scaleFor(this.h),
+        tap: () => { this.panel = '数字' } })
+      ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: 1.2, enterGlyph: true, color: '#1CC58E',
+        glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.enter() })
+    }.width('100%').layoutWeight(1)
+  }
+
+  @Builder splitHalf(left: boolean) {
     Column({ space: ImeMetrics.ROW_GAP }) {
       if (this.digits) {
-        Row({ space: ImeMetrics.GAP }) {
-          ForEach('1234567890'.split(''), (d: string) => {
-            ImeKey({ label: d, preview: true, edge: d === '1' ? 1 : d === '0' ? -1 : 0,
-              labelSize: ImeMetrics.DIGIT_ROW, glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.actorLiteral(d) })
-          })
-        }.height(this.h).width('100%')
+        if (left) {
+          this.splitDigits('12345')
+        } else {
+          this.splitDigits('67890')
+        }
       }
+      if (left) {
+        Row({ space: ImeMetrics.GAP }) { this.letters('qwert', '12345') }.width('100%').layoutWeight(1)
+        Row({ space: ImeMetrics.GAP }) { this.letters('asdfg', '~@#!%') }.width('100%').layoutWeight(1)
+        Row({ space: ImeMetrics.GAP }) {
+          ImeKey({ label: this.zh && this.draft ? '分词' : this.shift === 2 ? '⇪' : '⇧', weight: 1.2,
+            shiftState: this.zh && this.draft ? -1 : this.shift, color: '#BEC1C6', glyphScale: ImeMetrics.scaleFor(this.h), tap: () => this.changeCase() })
+          this.letters('zxcv', "'/-_")
+        }.width('100%').layoutWeight(1)
+      } else {
+        Row({ space: ImeMetrics.GAP }) { this.letters('yuiop', '67890') }.width('100%').layoutWeight(1)
+        Row({ space: ImeMetrics.GAP }) {
+          Column().layoutWeight(1).height('100%')
+          this.letters('hjkl', '&*()')
+        }.width('100%').layoutWeight(1)
+        Row({ space: ImeMetrics.GAP }) {
+          Column().layoutWeight(1).height('100%')
+          this.letters('bnm', ':;?')
+          ImeKey({ label: '⌫', weight: 1, color: '#BEC1C6', glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.backspace() })
+        }.width('100%').layoutWeight(1)
+      }
+      if (left) {
+        this.splitBottomLeft()
+      } else {
+        this.splitBottomRight()
+      }
+    }.width('45%').height(this.splitHeight())
+  }
+
+  build() {
+    if (this.isSplit()) {
       Stack() {
-        this.letterGrid()
+        Row() {
+          this.splitHalf(true)
+          this.splitHalf(false)
+        }.width('100%').height(this.splitHeight()).justifyContent(FlexAlign.SpaceBetween)
+          .onAreaChange((_old: Area, area: Area) => { this.gridWidth = Number(area.width) })
+          .onTouch((e: TouchEvent) => this.touch(e))
         if (this.live && this.mode === 'OverlayHandwriting' && this.pro && session.actorProConfig().handwriting) {
           ImeInk({ panel: $panel, keyboard: $keyboard, h: this.h, overLetters: true, arbiter: this.arbiter,
             draft: this.zh ? (imeStorage.get<string>('preedit') || '') : '',
             distance: imeStorage.get<boolean>('swipeSymbols') !== false ? (imeStorage.get<number>('swipeDistance') || 26) : 0,
             delay: imeStorage.get<number>('holdDelay') || 350 })
         }
-      }.width('100%').height(this.h * 3 + 12)
-      ImeBottomRow({ panel: $panel, keyboard: $keyboard, h: this.h,
-        onResizeKeyboard: () => { this.panel = '键盘大小' } })
-    }.width('100%')
+      }.width('100%').height(this.splitHeight())
+    } else {
+      Column({ space: ImeMetrics.ROW_GAP }) {
+        if (this.digits) {
+          Row({ space: ImeMetrics.GAP }) {
+            ForEach('1234567890'.split(''), (d: string) => {
+              ImeKey({ label: d, preview: true, edge: d === '1' ? 1 : d === '0' ? -1 : 0,
+                labelSize: ImeMetrics.DIGIT_ROW, glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.actorLiteral(d) })
+            })
+          }.height(this.h).width('100%')
+        }
+        Stack() {
+          this.letterGrid()
+          if (this.live && this.mode === 'OverlayHandwriting' && this.pro && session.actorProConfig().handwriting) {
+            ImeInk({ panel: $panel, keyboard: $keyboard, h: this.h, overLetters: true, arbiter: this.arbiter,
+              draft: this.zh ? (imeStorage.get<string>('preedit') || '') : '',
+              distance: imeStorage.get<boolean>('swipeSymbols') !== false ? (imeStorage.get<number>('swipeDistance') || 26) : 0,
+              delay: imeStorage.get<number>('holdDelay') || 350 })
+          }
+        }.width('100%').height(this.h * 3 + 12)
+        ImeBottomRow({ panel: $panel, keyboard: $keyboard, h: this.h,
+          onResizeKeyboard: () => { this.panel = '键盘大小' } })
+      }.width('100%')
+    }
   }
   @Builder letterGrid() {
     Column({ space: ImeMetrics.ROW_GAP }) {

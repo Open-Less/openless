@@ -6,6 +6,10 @@ import { switchKeyboardMode, reportModeNotice } from '../../inputmethod/ImeKeybo
 import { ImeModeSwitcher } from './ImeModeSwitcher'
 import { display, ComponentContent } from '@kit.ArkUI'
 
+// HM-W2: one explicit family for every key glyph so the whole keyboard renders
+// in HarmonyOS Sans regardless of the system default or a sheet's inherited font.
+const IME_FONT: string = 'HarmonyOS Sans'
+
 /**
  * HM-V3: params for the mode float rendered on the window-level overlay
  * (UIContext.getOverlayManager). Hosting the float inside the bottom-row key
@@ -281,7 +285,8 @@ export struct ImeKey {
     return this.function() ? $r('app.color.ime_function_stroke') : ImeTheme.stroke
   }
 
-  private capRadius(): number { return this.radius }
+  // HM-W2: shave half a vp off the corner radius so the caps feel tighter.
+  private capRadius(): number { return Math.max(4, this.radius - 0.5) }
 
   // Effective primary-glyph size: the call site's labelSize scaled by the
   // keyboard height. minFontSize in the faces below stays a hard floor.
@@ -292,7 +297,10 @@ export struct ImeKey {
     return this.glyphScale > 0 ? ImeMetrics.glyphScaleFor(this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : 1
   }
   private glyphSize(): number {
-    return this.glyphScale > 0 ? ImeMetrics.scaled(this.labelSize, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : this.labelSize
+    const base: number = this.glyphScale > 0 ? ImeMetrics.scaled(this.labelSize, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : this.labelSize
+    // HM-W2: tighten the primary glyph ~6% on every cap (letters, digits,
+    // words, punctuation) so the keys read refined instead of oversized.
+    return Math.round(base * 0.94 * 10) / 10
   }
   private hintSize(): number {
     return this.glyphScale > 0 ? ImeMetrics.hintFor(this.labelSize, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : ImeMetrics.HINT
@@ -318,9 +326,9 @@ export struct ImeKey {
   /** Android key popup: one large glyph, smaller for digits, smallest for words. */
   private popupSize(): string {
     const text = this.alternate || this.label
-    if (text.length > 1) return '16vp'
+    if (text.length > 1) return '15vp'
     const code = text.charCodeAt(0)
-    return code >= 48 && code <= 57 ? '24vp' : '27vp'
+    return code >= 48 && code <= 57 ? '22vp' : '25vp'
   }
 
   /** Android sizes the popup as keyWidth + 72 design units and leaves a gap above the cap. */
@@ -691,6 +699,7 @@ export struct ImeKey {
       // strictly mid-cap both axes (not dependent on the outer Stack default).
       Stack({ alignContent: Alignment.Center }) {
         Text(this.deleteSteps ? `删${this.deleteSteps}词` : '取消').fontColor(this.ink()).maxLines(1)
+          .fontFamily(IME_FONT)
           .minFontSize('9vp').maxFontSize('14vp').textAlign(TextAlign.Center)
       }.width('100%').height('100%')
     } else if (this.shiftState >= 0) {
@@ -707,15 +716,15 @@ export struct ImeKey {
       // HM-R5: explicit centre alignment (see deleteSteps branch above).
       Stack({ alignContent: Alignment.Center }) {
         Text() {
-          Span(this.label === '中' ? '中' : '英').fontWeight(FontWeight.Medium).fontColor(this.ink()).fontSize(`${this.glyphScale > 0 ? ImeMetrics.scaled(ImeMetrics.LANGUAGE, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : ImeMetrics.LANGUAGE}vp`)
-          Span(this.label === '中' ? '/英' : '/中').fontColor(this.secondaryInk()).fontSize(`${this.glyphScale > 0 ? ImeMetrics.scaled(ImeMetrics.LANGUAGE_SMALL, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : ImeMetrics.LANGUAGE_SMALL}vp`)
+          Span(this.label === '中' ? '中' : '英').fontFamily(IME_FONT).fontWeight(FontWeight.Medium).fontColor(this.ink()).fontSize(`${this.glyphScale > 0 ? ImeMetrics.scaled(ImeMetrics.LANGUAGE, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : ImeMetrics.LANGUAGE}vp`)
+          Span(this.label === '中' ? '/英' : '/中').fontFamily(IME_FONT).fontColor(this.secondaryInk()).fontSize(`${this.glyphScale > 0 ? ImeMetrics.scaled(ImeMetrics.LANGUAGE_SMALL, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : ImeMetrics.LANGUAGE_SMALL}vp`)
         }.maxLines(1)
       }.width('100%').height('100%')
     } else if (this.label === '空格' && this.micSpace) {
       // HM-R5: explicit centre alignment (see deleteSteps branch above).
       Stack({ alignContent: Alignment.Center }) {
         if (this.sliding) {
-          Text('◀ 移动光标 ▶').fontSize('10vp').maxLines(1).fontColor(ImeTheme.accent)
+          Text('◀ 移动光标 ▶').fontSize('10vp').fontFamily(IME_FONT).maxLines(1).fontColor(ImeTheme.accent)
         } else {
           SymbolGlyph($r('sys.symbol.mic')).fontSize(`${this.glyphScale > 0 ? ImeMetrics.scaled(20, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : 20}vp`).fontColor([this.secondaryInk()])
         }
@@ -769,7 +778,7 @@ export struct ImeKey {
       // optical ink nudge differs (CJK ink sits lower-left of its advance).
       Stack({ alignContent: Alignment.Center }) {
         Row() {
-          Text(this.label).fontSize(`${this.glyphSize()}vp`).fontColor(this.ink()).maxLines(1)
+          Text(this.label).fontSize(`${this.glyphSize()}vp`).fontFamily(IME_FONT).fontColor(this.ink()).maxLines(1)
             .textAlign(TextAlign.Center)
             .lineHeight(this.glyphSize() * 1.2)
             .width(this.punctuationBox())
@@ -784,7 +793,7 @@ export struct ImeKey {
           // baseline rule, so the top-row ×/÷ and the ; : ? row sit on
           // the cap centre instead of floating by font metrics, and a
           // 中/英 flip cannot shift them.
-          Text(this.label).fontSize(`${this.glyphSize()}vp`).fontColor(this.ink()).maxLines(1).textAlign(TextAlign.Center)
+          Text(this.label).fontSize(`${this.glyphSize()}vp`).fontFamily(IME_FONT).fontColor(this.ink()).maxLines(1).textAlign(TextAlign.Center)
             .lineHeight(this.glyphSize() * 1.2)
             .minFontSize(this.glyphScale > 0 ? `${Math.max(9, this.glyphSize() * 0.55)}vp` : '9vp').maxFontSize(`${this.glyphSize()}vp`).width('100%')
             .translate({ y: this.showSecondary() ? 2.2 : 0 })
@@ -795,7 +804,7 @@ export struct ImeKey {
           // primary glyph (~9.2vp on a 20vp letter), and painted in the
           // paler hint ink. The min font floor matches hintSize()'s own
           // 8.5vp floor so the auto-shrink can never kick in differently.
-          Text(this.hintText()).fontSize(`${this.hintSize()}vp`).maxLines(1)
+          Text(this.hintText()).fontSize(`${this.hintSize()}vp`).fontFamily(IME_FONT).maxLines(1)
             .minFontSize(`${Math.max(8.5, this.hintSize() * 0.8)}vp`).maxFontSize(`${this.hintSize()}vp`)
             .fontColor(this.hintInk())
             .textAlign(TextAlign.End)
@@ -813,17 +822,18 @@ export struct ImeKey {
     // centred above the key, with the active cell on the accent pill.
     Row() {
       ForEach(this.choiceItems, (item: string, i: number) => {
-        Text(item).fontSize('20vp')
+        Text(item).fontSize('18vp')
+          .fontFamily(IME_FONT)
           .fontWeight(i === this.choiceSelect ? FontWeight.Medium : FontWeight.Normal)
           .fontColor(i === this.choiceSelect ? $r('app.color.ime_popup_accent_foreground') : this.ink())
           .textAlign(TextAlign.Center).maxLines(1)
-          .minFontSize('12vp').maxFontSize('20vp')
-          .width(this.choiceCellWidth()).height(48)
+          .minFontSize('12vp').maxFontSize('18vp')
+          .width(this.choiceCellWidth()).height(44)
           .backgroundColor(i === this.choiceSelect ? ImeTheme.accent : Color.Transparent)
           .borderRadius(10)
       }, (item: string, i: number) => `${i}-${item}`)
     }
-    .width(this.choiceItems.length * this.choiceCellWidth()).height(48)
+    .width(this.choiceItems.length * this.choiceCellWidth()).height(44)
     .backgroundColor($r('app.color.ime_key_popup_background'))
     .borderRadius(14)
     .border({ width: 0.5, color: ImeTheme.separator })
@@ -845,9 +855,12 @@ export struct ImeKey {
       .shadow(this.capShadowOptions())
       .translate({ y: this.pressed && !this.flat ? 1 : 0 })
       .onTouch((e: TouchEvent) => { if (e.type === TouchType.Down) this.capPressed = true })
-      .padding(this.numeric ? { left: 2, right: 2, top: 1.5, bottom: 1.5 } : { left: 0, right: 0, top: 0, bottom: 0 })
+      // HM-W2: tighter numeric cap inset (was 2 x 1.5vp), keeping the same
+      // untouched hit box.
+      .padding(this.numeric ? { left: 1, right: 1, top: 1, bottom: 1 } : { left: 0, right: 0, top: 0, bottom: 0 })
       if (this.preview && this.popup && this.pressed && !this.choiceOpen) {
         Text(this.alternate || this.label).fontSize(this.popupSize())
+          .fontFamily(IME_FONT)
           .fontColor(this.alternate ? $r('app.color.ime_popup_accent_foreground') : this.ink())
           .fontWeight(this.alternate ? FontWeight.Medium : FontWeight.Normal)
           .textAlign(TextAlign.Center).maxLines(1).minFontSize('12vp').maxFontSize(this.popupSize())

@@ -11,22 +11,23 @@ import { ImeSymbolKeyboard, ImeSymbolBar } from '../components/ime/ImeSymbolKeyb
 import { ImeEmojiPanel } from '../components/ime/ImeEmojiPanel'
 import { ImeFunctionPanels, ImeKeyboardResizeOverlay, ImeVoice, AssistantPanel, RemoteComputerPanel } from '../components/ime/ImeFunctionPanels'
 import { panelLayout, BOTTOM_SAFE_INSET_VP, raisedExtensionHeight } from '../inputmethod/PanelLayout'
-import { HEADER_HEIGHT, CANDIDATE_HEIGHT } from '../inputmethod/KeyboardMetrics'
+import { HEADER_HEIGHT, CANDIDATE_HEIGHT, PREEDIT_HEIGHT } from '../inputmethod/KeyboardMetrics'
 import { imeStorage } from '../inputmethod/InputSession'
 
 @Entry({ useSharedStorage: true })
 @Component
 struct InputMethodPanel {
-  @State @Watch('syncRaisedCard') panel: string = ''
+  @State @Watch('panelChanged') panel: string = ''
+  @LocalStorageProp('keyboardSideInset') sideInset: number = 0
+  @State previewBody: number = -1
+  @State previewBottom: number = -1
+  private previewRevision: number = 0
   @State @Watch('onKeyboardChange') keyboard: string = '全键'
   // HM-U3: shared handwriting choice row (published by ImeInk), rendered in
   // the top toolbar slot so candidates replace the toolbar exactly like the
   // pinyin candidate strip does.
   @LocalStorageProp('inkCandidates') inkWords: string[] = []
-  // HM-Q6: native panel height INCLUDING the raised extension, published by
-  // PanelLayout. The ArkUI slot height must mirror THIS (the window), not
-  // the requested card height — otherwise slot and window disagree for a
-  // frame and body()/keyHeight() jump at animation end.
+  // PanelLayout publishes the fitted window and extension as one geometry.
   @LocalStorageProp('keyboardPanelActualHeight') heightVp: number = 314
   @LocalStorageProp('keyboardExtensionHeight') extensionVp: number = 0
   @LocalStorageProp('keyboardBottomSafeInset') inset: number = BOTTOM_SAFE_INSET_VP
@@ -40,14 +41,8 @@ struct InputMethodPanel {
   @LocalStorageProp('chinese') @Watch('onKeyboardChange') zh: boolean = true
   @LocalStorageProp('connected') @Watch('reset') connected: boolean = false
   @LocalStorageProp('voicePhase') @Watch('review') phase: string = 'idle'
-  // Raised-card animation state (HM-Fix-2): the native window grows by the
-  // full target height immediately (PanelLayout), but the card itself
-  // animates height 0 -> target and opacity 0 -> 1 inside that already-grown
-  // window, so open/close never jumps the toolbar or the keyboard. A
-  // closing card stays mounted (raisedPanel) until the fade completes.
-  @State raisedHeight: number = 0
-  @State raisedOpacity: number = 0
-  @State raisedPanel: string = ''
+  // The tool grid replaces the keyboard, never the independently mounted card.
+  @State @Watch('syncRaisedCard') raisedPanel: string = ''
   // HM-Fix-6 工具栏编辑草稿：顶部真实工具栏就是预览条，草稿归这里持有，
   // 与下方 ImeToolbarEditor 网格共享同一份 @Link 链路。
   @State toolbarDraftSlots: string[] = []
@@ -56,9 +51,6 @@ struct InputMethodPanel {
   private moveActive: boolean = false
   private moveDownX: number = 0
   private moveDownY: number = 0
-  // 悬浮窗经 onAreaChange 回报的 fitted 高度（vp），喂给 body()/keyHeight()。
-  @State fittedHeightVp: number = 0
-  private raisedAnim: number = 0
 
   @LocalStorageProp('actorActive') @Watch('syncKeyboard') live: boolean = false
   @LocalStorageProp('actorPro') @Watch('syncKeyboard') pro: string = '{}'
@@ -75,7 +67,10 @@ struct InputMethodPanel {
   private surfaceApplied: boolean = false
   aboutToAppear(): void {
     imeStorage.setOrCreate('inkCandidates', [] as string[])
-    this.initToolbarDraft(); this.syncKeyboard(); this.raisedPanel = this.panel; this.raisedHeight = raisedExtensionHeight(this.panel); this.raisedOpacity = this.raisedHeight > 0 ? 1 : 0; this.syncRaisedCard() }
+    this.initToolbarDraft()
+    this.syncKeyboard()
+    this.syncRaisedCard()
+  }
   /** HM-U3: leaving the Chinese handwriting surface must not leave its old
    * choice row visible behind another keyboard's toolbar. */
   private onKeyboardChange(): void {
@@ -83,12 +78,6 @@ struct InputMethodPanel {
       imeStorage.setOrCreate('inkCandidates', [] as string[])
     }
   }
-  /**
-   * Translation / polish / computer-input protrude UP as a raised card
-   * above the candidate strip (Android RaisedKeyboardHost parity): the
-   * native window grows by the card height while the keyboard and toolbar
-   * below stay fully visible and typable. Closing releases the height.
-   */
   private initToolbarDraft(): void {
     const stored: string[] = imeStorage.get<string[]>('toolbarActions') || []
     this.toolbarDraftSlots = stored.filter((id: string) => id !== '').slice()
@@ -110,72 +99,17 @@ struct InputMethodPanel {
     this.panel = '工具'
   }
   private raisedDuration(): number { return imeStorage.get<boolean>('imeReducedMotion') === true ? 0 : 220 }
-  /** HM-R3: 翻译/润色/输入到电脑的 raised 卡活体来源——当前面板是三者之一，
-   * 或仅被工具页临时覆盖时仍以 raisedPanel 为准。点 OpenLess 图标展开工具页
-   * 只多一页覆盖，不得自动收起当前翻译/润色条（raisedPanel 全程不卸载）。 */
-  private raisedSource(): string {
-    if (['翻译', '润色', '输入到电脑'].includes(this.panel)) return this.panel
-    if (this.panel === '工具' && ['翻译', '润色', '输入到电脑'].includes(this.raisedPanel)) return this.raisedPanel
-    return ''
+  private panelChanged(): void {
+    if (this.panel === '定制工具栏') this.initToolbarDraft()
+    if (this.panel && !['工具', '候选', '数字', '符号'].includes(this.panel)) this.raisedPanel = ''
+    if (this.panel !== '键盘大小' && this.previewBody >= 0) {
+      this.clearPreview()
+      this.syncRaisedCard()
+    }
   }
   private syncRaisedCard(): void {
-    // Entering the toolbar editor must snapshot the persisted slots anew
-    // (cancel rolls back to them via initToolbarDraft): without this, a
-    // cancelled draft survives in @State and the preview bar / catalogue
-    // reopen showing edits the user already discarded.
-    if (this.panel === '定制工具栏') this.initToolbarDraft()
-    // HM-R3: 工具页覆盖 raised 卡时不触发任何收起/重启动画（卡片原样常驻）。
-    if (this.panel === '工具' && ['翻译', '润色', '输入到电脑'].includes(this.raisedPanel)) return
-    const targetPanel: string = this.panel
-    const target: number = raisedExtensionHeight(targetPanel)
-    const anim: number = ++this.raisedAnim
-    if (target > 0) {
-      // HM-Q6: grow the native window FIRST and mount the slot only after
-      // the resize lands (extensionVp published). Mounting before would
-      // let body() subtract a slot the window does not have yet.
-      void panelLayout.setExtensionHeight(target).then(() => {
-        if (anim !== this.raisedAnim) return
-        this.raisedPanel = targetPanel
-        this.raisedHeight = 0
-        this.raisedOpacity = 0
-        this.getUIContext().animateTo({ duration: this.raisedDuration(), curve: Curve.EaseOut }, () => {
-          if (anim !== this.raisedAnim) return
-          this.raisedHeight = target
-          this.raisedOpacity = 1
-        })
-      })
-      return
-    }
-    if (!this.raisedPanel && this.extensionVp <= 0) { void panelLayout.setExtensionHeight(0); return }
-    // HM-Q6 closing: shrink the card INSIDE the still-grown window, then
-    // in onFinish shrink the window and only after that resize resolves
-    // unmount the slot. The old setTimeout(+50) release raced the native
-    // resize: the slot vanished first, body() grew by the card height for
-    // a frame, and the keyboard jumped once at animation end. A reopen
-    // bumps raisedAnim, so a stale finish is ignored.
-    this.getUIContext().animateTo({
-      duration: this.raisedDuration(), curve: Curve.EaseIn,
-      onFinish: () => {
-        if (anim !== this.raisedAnim) return
-        void panelLayout.setExtensionHeight(0).then(() => {
-          if (anim !== this.raisedAnim) return
-          this.raisedPanel = ''
-          this.raisedHeight = 0
-          this.raisedOpacity = 0
-        }).catch(() => {
-          if (anim !== this.raisedAnim) return
-          this.raisedPanel = ''
-          this.raisedHeight = 0
-          this.raisedOpacity = 0
-        })
-      }
-    }, () => {
-      if (anim !== this.raisedAnim) return
-      this.raisedHeight = 0
-      this.raisedOpacity = 0
-    })
+    void panelLayout.setExtensionHeight(raisedExtensionHeight(this.raisedPanel))
   }
-  private raised(): boolean { return raisedExtensionHeight(this.panel) > 0 }
   private syncKeyboard(): void {
     // Experimental T9 config only overrides the 26-key surface; it must
     // never pull a stroke default back into pinyin mid-focus.
@@ -184,7 +118,7 @@ struct InputMethodPanel {
     }
   }
   private resize(): void { panelLayout.refresh() }
-  private reset(): void { this.panel = ''; this.surfaceApplied = false; this.syncDefaultSurface() }
+  private reset(): void { this.raisedPanel = ''; this.panel = ''; this.surfaceApplied = false; this.syncDefaultSurface() }
   private syncDefaultSurface(): void {
     // Apply the persisted default once per editor focus (spec G1 #1.7):
     // the value arrives asynchronously from InputSession's settings load,
@@ -248,35 +182,53 @@ struct InputMethodPanel {
       session.releaseVoiceHold()
     }
   }
-  // The extension already converted panel pixels to vp. Reserve the bottom
-  // inset once, plus the raised pinyin pill band (PILL_RAISE_VP) and the
-  // 54vp header, so keys never move when the pill appears.
-  // The raised card's band lives at the very top (above the header) inside
-  // the same window, so the keyboard proper is measured from the window
-  // height minus that band — key rows keep their exact pre-card height and
-  // never move while the card animates (the band is a fixed slot).
-  private raisedLive(): boolean { return this.raisedSource() !== '' || raisedExtensionHeight(this.panel) > 0 }
-  // Slot height mirrors the NATIVE window extension (extensionVp, published
-  // after resize): while the card animates the window already carries the
-  // full height and the card grows inside the slot; on close the slot only
-  // drops together with that same published value — never before it — so
-  // body()/keyHeight() cannot see a one-frame mismatch and jump.
-  private raisedSlot(): number { return Math.max(0, this.extensionVp) }
-  private body(): number {
-    // HM-Fix-6: overlay 直接叠在真实键盘上，body 必须用真实拟合高度而非
-    // 固定面板的 heightVp 估算，否则四边手柄与真实键盘错位。悬浮形态用
-    // onAreaChange 回报的 fitted 高度；其余形态走既有公式。
-    if (this.mode === 'floating' && this.fittedHeightVp > 10) {
-      return Math.max(0, this.fittedHeightVp - 54 - 8 - this.raisedSlot())
-    }
-    // HM-R3: 固定形态窗口底部多一条 bottomOffset 留白带，须从 body 扣除，
-    // 否则键盘高度虚高、底部手柄拖动看起来不跟手。
-    return Math.max(0, this.heightVp - this.inset - this.bottomOff - 54 - 8 - 18 - this.raisedSlot())
-  }
+  private fixed(): boolean { return this.mode !== 'floating' && this.mode !== 'voice' }
+  private sidePad(): number { return this.fixed() ? Math.max(0, this.sideInset) : 0 }
+  private tail(): number { return 8 + (this.fixed() ? this.inset + PREEDIT_HEIGHT : 0) }
   private bottomBand(): number {
-    return this.mode === 'floating' || this.mode === 'voice' ? 0 : Math.max(0, this.bottomOff)
+    if (!this.fixed()) return 0
+    return this.previewBottom >= 0 ? this.previewBottom : this.bottomOff
   }
-  private numbers(): boolean { return this.digits && this.fits && this.body() >= 154 }
+  private body(): number {
+    if (this.fixed() && this.previewBody >= 0) return this.previewBody
+    // Both values come from the same native layout pass, including in floating mode.
+    const base = Math.round(this.heightVp - this.extensionVp - this.bottomBand())
+    return Math.max(0, base - this.tail() - HEADER_HEIGHT)
+  }
+  private contentHeight(): number {
+    return this.body() + (this.panel === '候选' ? CANDIDATE_HEIGHT : 0)
+  }
+  private cardSlot(): number {
+    return Math.min(this.extensionVp, raisedExtensionHeight(this.raisedPanel))
+  }
+  private surfaceHeight(): number {
+    return this.body() + HEADER_HEIGHT + this.tail() + this.bottomBand() + this.cardSlot()
+  }
+  private clearPreview(): void {
+    this.previewRevision++
+    this.previewBody = -1
+    this.previewBottom = -1
+  }
+  private previewResize(body: number, bottom: number, headroom: number): void {
+    const revision = ++this.previewRevision
+    if (body >= 0) {
+      this.previewBody = body
+      this.previewBottom = bottom
+      // Reserve upward travel once, never resize the native window per move.
+      if (headroom > 0) void panelLayout.setExtensionHeight(headroom)
+      return
+    }
+    // Keep the last absolute preview until the queued height/offset writes land.
+    void panelLayout.setExtensionHeight(0).then(() => panelLayout.refresh()).then(() => {
+      if (revision === this.previewRevision) this.clearPreview()
+    })
+  }
+  private numbers(): boolean {
+    // PanelLayout's 240vp threshold includes transient extension space.
+    // A card or drag reserve must not create an extra key row.
+    const available = this.body() + HEADER_HEIGHT + 8 - (this.fixed() ? 0 : PREEDIT_HEIGHT + 30)
+    return this.digits && available >= 240 && (this.previewBody >= 0 || this.fits)
+  }
   // HM-Fix-7: the emoji page grows by the reserved bottom band so its
   // surface reaches the window's bottom edge (the host Column is clipped
   // off for 表情, so the extra height is not cut). 0 in floating form.
@@ -442,29 +394,21 @@ struct InputMethodPanel {
     // HM-Q4: the root Column keeps every existing modifier; the one-hand
     // rail is a Stack sibling OUTSIDE that Column so it paints/hits in
     // the padding band (the Column's own padding would clip it away).
-    // alignContent follows the blank edge: 靠右单手留白在左 -> TopStart,
-    // 靠左单手留白在右 -> TopEnd.
-    Stack({ alignContent: this.rightInset > 0 ? Alignment.TopEnd : Alignment.TopStart }) {
+    // Bottom anchoring keeps the typing surface stationary even when native
+    // resize and ArkUI state publication arrive in different frames.
+    Stack({ alignContent: this.rightInset > 0 ? Alignment.BottomEnd : Alignment.BottomStart }) {
     Column() {
       if (this.mode === 'voice') {
         ImeVoice({ panel: $panel, compact: true })
       } else {
-        // Raised extension card at the very TOP (HM-Fix-2): translation /
-        // polish / computer input protrude above the toolbar. The slot is
-        // the full target height whenever the card is live (opening,
-        // open or closing), so nothing below it ever jumps; the card
-        // animates height/opacity inside the slot. PanelLayout already
-        // grew the native window by the same target height.
         if (this.raisedPanel) {
           Column() {
-            if (this.raisedSource() === '输入到电脑') {
-              RemoteComputerPanel({ panel: $panel })
-                .height(this.raisedHeight).width('100%').opacity(this.raisedOpacity).clip(true)
+            if (this.raisedPanel === '输入到电脑') {
+              RemoteComputerPanel({ panel: $raisedPanel })
             } else {
-              AssistantPanel({ panel: $panel, polish: this.raisedSource() === '润色' })
-                .height(this.raisedHeight).width('100%').opacity(this.raisedOpacity).clip(true)
+              AssistantPanel({ panel: $raisedPanel, polish: this.raisedPanel === '润色' })
             }
-          }.height(this.raisedSlot()).width('100%').clip(true)
+          }.width('100%').height(this.cardSlot()).clip(true)
         }
         if (this.panel === '定制工具栏') {
           // HM-Fix-6：编辑态顶部条 = 实时预览（✕ / 已固定图标点按删除 / ✓）
@@ -477,49 +421,26 @@ struct InputMethodPanel {
           // the handwriting body beneath it.
           this.inkHeader()
         } else {
-          ImeHeaderBar({ panel: $panel, onStep: (direction: number) => this.stepMode(direction) })
+          ImeHeaderBar({ panel: $panel, raisedPanel: $raisedPanel, onStep: (direction: number) => this.stepMode(direction) })
         }
         Stack({ alignContent: Alignment.TopStart }) {
           Column() {
           if (this.panel === '候选') {
             ImeExpandedCandidates({ panel: $panel })
-          } else if (this.panel === '工具' && !this.raisedLive()) {
-            ImeFunctionPanels({ panel: $panel, keyboard: $keyboard, h: this.keyHeight(), draftSlots: $toolbarDraftSlots, draftTools: $toolbarDraftTools })
+          } else if (this.panel === '工具') {
+            ImeFunctionPanels({ panel: $panel, raisedPanel: $raisedPanel, keyboard: $keyboard, h: this.keyHeight(), draftSlots: $toolbarDraftSlots, draftTools: $toolbarDraftTools })
           } else if (this.panel === '表情') {
             // HM-Fix-7: hand the actually-applied outer insets down so the
             // emoji page can span edge to edge, and grow it by the reserved
             // bottom band so it paints to the window's bottom edge
             // (see ImeEmojiPanel / emojiExtend below).
-            ImeEmojiPanel({ panel: $panel, outerLeft: 5 + this.leftInset, outerRight: 5 + this.rightInset })
+            ImeEmojiPanel({ panel: $panel, outerLeft: 5 + this.leftInset + this.sidePad(), outerRight: 5 + this.rightInset + this.sidePad() })
           } else if (['数字', '符号'].includes(this.panel)) {
             // Android keeps the symbol page open until × closes it; the page never
             // carries a lock toggle, so it is always sticky.
             ImeSymbolKeyboard({ panel: $panel, h: this.keyHeight() })
-          } else if (this.raisedLive()) {
-            // The card above owns translation/polish/computer; the keyboard
-            // below stays live so the user can keep typing (e.g. editing the
-            // text being translated) instead of being locked out.
-            if (this.keyboard === '笔画键盘' && this.zh) {
-              ImeStrokeKeyboard({ panel: $panel, keyboard: $keyboard, h: this.keyHeight() })
-            } else if (this.keyboard === '九键' && this.zh) {
-              ImeT9Keyboard({ panel: $panel, keyboard: $keyboard, h: this.keyHeight() })
-            } else if (this.keyboard === '手写' && this.zh) {
-              ImeFunctionPanels({ panel: $panel, keyboard: $keyboard, h: this.keyHeight(), draftSlots: $toolbarDraftSlots, draftTools: $toolbarDraftTools })
-            } else {
-              ImeQwertyKeyboard({ panel: $panel, keyboard: $keyboard, h: this.keyHeight(true), digits: this.numbers() })
-            }
-          } else if (this.panel === '键盘大小') {
-            // HM-Fix-6：覆盖层叠在真实键盘上，键盘本体必须照常渲染在其下并
-            // 实时缩放（不能走 ImeFunctionPanels 整页替换分支）。
-            if (this.keyboard === '笔画键盘' && this.zh) {
-              ImeStrokeKeyboard({ panel: $panel, keyboard: $keyboard, h: this.keyHeight() })
-            } else if (this.keyboard === '九键' && this.zh) {
-              ImeT9Keyboard({ panel: $panel, keyboard: $keyboard, h: this.keyHeight() })
-            } else {
-              ImeQwertyKeyboard({ panel: $panel, keyboard: $keyboard, h: this.keyHeight(true), digits: this.numbers() })
-            }
-          } else if (this.panel || (this.keyboard === '手写' && this.zh)) {
-            ImeFunctionPanels({ panel: $panel, keyboard: $keyboard, h: this.keyHeight(), draftSlots: $toolbarDraftSlots, draftTools: $toolbarDraftTools })
+          } else if (this.panel !== '键盘大小' && (this.panel || (this.keyboard === '手写' && this.zh))) {
+            ImeFunctionPanels({ panel: $panel, raisedPanel: $raisedPanel, keyboard: $keyboard, h: this.keyHeight(), draftSlots: $toolbarDraftSlots, draftTools: $toolbarDraftTools })
           } else if (this.keyboard === '笔画键盘' && this.zh) {
             ImeStrokeKeyboard({ panel: $panel, keyboard: $keyboard, h: this.keyHeight() })
           } else if (this.keyboard === '九键' && this.zh) {
@@ -527,13 +448,14 @@ struct InputMethodPanel {
           } else {
             ImeQwertyKeyboard({ panel: $panel, keyboard: $keyboard, h: this.keyHeight(true), digits: this.numbers() })
           }
-          }.height(this.panel === '表情' ? this.body() + this.emojiExtend() : this.body()).width('100%').justifyContent(this.panel === '表情' ? FlexAlign.Start : FlexAlign.Center).clip(this.panel !== '' && !this.raisedLive() && !['数字', '符号', '表情'].includes(this.panel))
+          }.height(this.panel === '表情' ? this.body() + this.emojiExtend() : this.contentHeight()).width('100%').justifyContent(this.panel === '表情' ? FlexAlign.Start : FlexAlign.Center).clip(this.panel !== '' && !['数字', '符号', '表情'].includes(this.panel))
           // HM-Fix-6 大小调整覆盖层：直接叠在真实键盘上（半透明 + 四边拖拽），
           // 不再占用整页替换键盘；真实键盘在其下随 PanelLayout 实时缩放。
           if (this.panel === '键盘大小') {
-            ImeKeyboardResizeOverlay({ panel: $panel })
+            ImeKeyboardResizeOverlay({ panel: $panel,
+              onPreview: (body: number, bottom: number, room: number) => this.previewResize(body, bottom, room) })
           }
-        }.height(this.body()).width('100%')
+        }.height(this.contentHeight()).width('100%')
         // HM-R3: 距底留白带——固定形态键盘被 bottomOffset 抬升时，窗口底部
         // 这条透明带占高，使键盘真实上移（留白不接收输入，键区不变形）。
         // .height(0) 时无布局副作用；悬浮/语音形态恒 0。
@@ -541,17 +463,11 @@ struct InputMethodPanel {
           Column().width('100%').height(this.bottomBand()).backgroundColor(Color.Transparent)
         }
       }
-    }.width('100%').height('100%')
+    }.width('100%').height(this.mode === 'voice' ? '100%' : this.surfaceHeight())
     // Single-hand edge (spec G1 #1.6): PanelLayout publishes the pad that
     // keeps the narrowed keyboard at the chosen edge; the base 5vp is the
     // ordinary content margin in every other form.
-    .padding({ left: 5 + this.leftInset, right: 5 + this.rightInset })
-    .onAreaChange((_old: Area, area: Area) => {
-      const h: number = Number(area.height)
-      if (Number.isFinite(h) && h > 10 && Math.abs(h - this.fittedHeightVp) > 0.5) {
-        this.fittedHeightVp = h
-      }
-    })
+    .padding({ left: 5 + this.leftInset + this.sidePad(), right: 5 + this.rightInset + this.sidePad() })
     .onTouch((e: TouchEvent) => { this.floatMoveTouch(e); this.rootTouch(e) })
     // The pinyin pill floats up into the reserved raise band at the very top
     // of the panel (PanelLayout sized the window for it), so keys and the
@@ -564,6 +480,6 @@ struct InputMethodPanel {
     .borderRadius(this.mode === 'floating' ? 16 : 0).clip(true)
     .shadow(this.mode === 'floating' ? { radius: 24, color: ImeTheme.shadow, offsetY: 6, offsetX: 0 } : { radius: 0, color: Color.Transparent, offsetY: 0, offsetX: 0 })
     if (this.showOneHandRail()) this.oneHandRail()
-    }.width('100%').height('100%')
+    }.width('100%').height('100%').clip(true)
   }
 }
