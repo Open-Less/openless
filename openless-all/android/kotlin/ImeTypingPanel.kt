@@ -3356,7 +3356,13 @@ internal class ImeTypingPanel(
             // Digits and arithmetic operators must use the same literal path. Mixing
             // host digits with an actor draft for '+' leaves the expression split.
             if (text != null && (spec.id.startsWith("top_number_") || spec.id.startsWith("number_") ||
-                (spec.id.startsWith("numeric_symbol_") && text.value.singleOrNull() in listOf('+', '-', '*', '/', '.')))) {
+                // r8-numeric: bottom-right numeric dot (id numeric_enter_dot)
+                // takes the same direct path via literalDecimal below
+                // (text.literalDecimal short-circuits the letter-touch
+                // branch), but keep the id-prefix guard explicit so a
+                // future spec copy without the flag still stays literal.
+                (spec.id.startsWith("numeric_symbol_") && text.value.singleOrNull() in listOf('+', '-', '*', '/', '.')) ||
+                (spec.id == "numeric_enter_dot" && text.value == "."))) {
                 onDirectKey(text.value)
                 return
             }
