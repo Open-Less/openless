@@ -46,6 +46,9 @@ interface ImeLiveDecoder {
     fun decodeVariant(raw: String): CompletableFuture<List<String>> = decode(raw)
     fun decodePrefix(raw: String): CompletableFuture<List<String>> = decode(raw)
     fun decodeGlide(raw: String): CompletableFuture<List<String>> = decode(raw)
+    /** Exact-code local nine-key dictionary words (Han). Empty by default;
+     *  the production Rime decoder supplies the bundled pinyin9 index. */
+    fun localT9Words(digits: String): List<String> = emptyList()
     val predictionsEnabled: Boolean get() = true
     fun recordPair(previous: String, word: String) {}
     fun personalNext(before: String): List<Pair<String, Double>> = emptyList()
@@ -190,6 +193,33 @@ class ImeLiveSession(
         command(JSONObject().put("command","edit_composition").put("position",pos).put("delete_before",remove).put("text",text), candidateEvent = event)
     }
     private fun formulaDraft(value: String) = value.any { it in '0'..'9' } && value.all { it == '=' || it in ImeCalculation.SYMBOLS }
+    // Local nine-key dictionary fallback via the decoder (exact code, then
+    // longest matching prefix). Used only when the host/Rime lanes return no
+    // Han for an ordinary (non-literal) digit draft, so a digit string never
+    // replaces Chinese candidates. Actively-literal digits bypass this entirely.
+    private fun localT9Han(source: String): List<String> {
+        val digits = source.replace("'", "")
+        if (digits.isEmpty() || digits.any { it !in '0'..'9' }) return emptyList()
+        fun han(code: String) = runCatching { decoder.localT9Words(code) }.getOrDefault(emptyList())
+            .filter { it.isNotEmpty() && it.any(::isPinyinHan) }
+        val exact = han(digits)
+        if (exact.isNotEmpty()) return exact
+        for (end in digits.length - 1 downTo 2) {
+            val code = digits.take(end)
+            if (code.any { it !in '2'..'9' }) continue
+            val prefix = han(code)
+            if (prefix.isNotEmpty()) return prefix
+        }
+        return emptyList()
+    }
+    private fun adoptLocalT9Row(row: ImeLiveRow, current: ImeLiveSnapshot, event: Long): Boolean {
+        if (!row.id.startsWith("t9local:") || row !in lastRows || row.revision != revision) return false
+        segments = emptyMap(); candidatePage = null; samples.clear(); draftCursor = -1
+        raw = row.text; literalDraft = true; lastRows = emptyList()
+        refresh(current, paint = false)
+        commitConverted(current, event)
+        return true
+    }
     // Optional wire extensions must be advertised before use. PR #1544's v1
     // command enum denies unknown fields; probing via dispatch would revoke the actor.
     private var androidFullProtocol = false
@@ -755,6 +785,7 @@ class ImeLiveSession(
                 else render(raw, lastRows, "候选已更新，请重新选择")
                 return@enqueue
             }
+            if (adoptLocalT9Row(row, current, event)) return@enqueue
             if (adoptSegment(row, current, selectionEpoch, event)) return@enqueue
             pushState(current)
             val evidence = if (row.id == "0" && learning && calibration && ink.isEmpty() &&
@@ -809,6 +840,10 @@ class ImeLiveSession(
             val needsConversion = supportsBoundaries && !literalDraft && ImePinyinSpace.spelling(raw)
             val preferred = if (needsConversion) lastRows.firstOrNull {
                 it.id != "0" && it.revision == revision && !it.text.equals(raw, ignoreCase = true)
+            } else if (t9Enabled && !literalDraft && raw.isNotEmpty() && raw.all { it in '0'..'9' }) {
+                // Ordinary nine-key Space commits the first Han candidate,
+                // never a bare digit row standing in for Chinese.
+                lastRows.firstOrNull { it.id.startsWith("t9local:") } ?: lastRows.firstOrNull()
             } else lastRows.firstOrNull()
             if (needsConversion && (preferred == null || preferred.id.startsWith("segment:"))) {
                 if (knownDocumentRevision != snapshotBefore.state.getString("document_revision")) return@enqueue
@@ -1448,13 +1483,19 @@ class ImeLiveSession(
                 }
                 val overflow = if (primary != null && fullPinyinStrip(source)) rows[primary].drop(wireLimit) else emptyList()
                 command(publish, tolerate = true, candidateEvent = event, partial = partial, overflow = overflow)
-                // Empty host Rime回传 (no queries, or every lane empty) for a pure
-                // nine-key digit draft falls back to the raw digits themselves:
-                // never retain a stale Han/syllable menu for a digit-only draft.
-                if (t9Enabled && source.isNotEmpty() && source.all { it in '0'..'9' } && rows.all { it.isEmpty() }) {
-                    t9Rows = emptyList()
-                    lastRows = listOf(ImeLiveRow("0", source, revision))
-                    render(source, lastRows, "", event)
+                // Ordinary (non-literal) nine-key taps must never degrade to a
+                // bare digit string: if the host/Rime lanes returned no Han,
+                // fall back to the local nine-key dictionary (exact code, then
+                // the longest matching prefix) so e.g. 64426 still offers 汉字.
+                // Actively-literal digit drafts never reach this branch: query()
+                // keeps them pure above, and literalDraft excludes them here.
+                if (t9Enabled && !literalDraft && source.isNotEmpty() && source.all { it in '0'..'9' } && rows.flatMap { it }.none { w -> w.any(::isPinyinHan) }) {
+                    val han = localT9Han(source)
+                    if (han.isNotEmpty()) {
+                        t9Rows = emptyList()
+                        lastRows = han.mapIndexed { i, text -> ImeLiveRow("t9local:$i", text, revision) }
+                        render(source, lastRows, "", event)
+                    } else if(event==epoch.get() && t9Rows.isNotEmpty() && raw==t9Source){lastRows=lastRows+t9Rows.map{it.copy(revision=revision)};render(raw,lastRows,"事务候选 · 音节筛选",event)}
                 } else if(event==epoch.get() && t9Rows.isNotEmpty() && raw==t9Source){lastRows=lastRows+t9Rows.map{it.copy(revision=revision)};render(raw,lastRows,"事务候选 · 音节筛选",event)}
             }
         }

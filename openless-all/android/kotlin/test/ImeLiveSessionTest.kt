@@ -325,6 +325,32 @@ class ImeLiveSessionTest {
             h.model.choose(han.first{it.text=="你好"});h.settledView{h.editor.writes==2};assertEquals("644你好",h.editor.text)
         }finally{h.model.close()}
     }
+    @Test fun ordinaryT9TapsYieldHanWhenHostReturnsNoWords(){
+        // Regression: ordinary (non-literal) nine-key taps on 64426 must offer
+        // Chinese. Even when every host/Rime lane returns empty, the local
+        // nine-key fallback must show 汉字 — never a bare "64426" digit row
+        // as the only candidate. The previous bug rendered exactly that.
+        val h=Harness(pro="{\"t9\":true}", predictions=false);try{
+            h.model.input("64426")
+            val rows=h.settledView{it.second.any{r->r.text=="你好"}}.second
+            assertTrue("ordinary T9 taps must yield Han", rows.any{r->r.text=="你好"})
+            assertFalse("pure digit string must not replace Chinese candidates", rows.any{r->r.text=="64426"})
+            assertEquals(0,h.editor.writes)
+            h.model.choose(rows.first{r->r.text=="你好"});h.settledView{h.editor.writes==1};assertEquals("你好",h.editor.text)
+        }finally{h.model.close()}
+    }
+    @Test fun ordinaryT9TapsFallBackToLongestPrefixHanWhenExactCodeHasNoWord(){
+        // 644269 has no exact word in the fixture dictionary; the longest
+        // matching prefix 64 (你) must be offered instead of digits only.
+        val h=Harness(pro="{\"t9\":true}", predictions=false);try{
+            h.model.input("644269")
+            val rows=h.settledView{it.second.any{r->r.text=="你"}}.second
+            assertTrue("prefix Han fallback must be offered", rows.any{r->r.text=="你"})
+            assertFalse("pure digit string must not be the only candidate", rows.any{r->r.text=="644269"})
+            assertEquals(0,h.editor.writes)
+            h.model.choose(rows.first{r->r.text=="你"});h.settledView{h.editor.writes==1};assertEquals("你",h.editor.text)
+        }finally{h.model.close()}
+    }
     @Test fun fourteenScriptSwitchInvalidatesOldRowsAndPreservesDraft(){
         val h=Harness();try{
             h.model.input("hanyu");val old=h.await{it.second.any{r->r.text=="汉语"}}.second.first{it.text=="汉语"}
@@ -613,6 +639,7 @@ class ImeLiveSessionTest {
             // Deterministic native predictor fixture, NOT a production dictionary.
             override fun predict(before:String)=CompletableFuture.completedFuture(if (!predictions) emptyList() else when(before){"你好"->listOf("世界");"hello "->listOf("world");else->emptyList()})
             override fun decode(raw:String):CompletableFuture<List<String>> {decoded.add(raw);pinyinRecall?.let { return CompletableFuture.completedFuture(it(raw)) };return decodeGate?:CompletableFuture.completedFuture(if(!english&&raw in listOf("nihao","ni'hao"))listOf("你好")else if(raw=="zong")listOf("总")else if(raw=="zhong")listOf("中")else if(raw=="hanyu")listOf("汉语")else if(raw=="ning")listOf("宁")else if(raw=="wqiy")listOf("你")else if(raw=="zhang")listOf("张","张三")else if(!english&&raw=="hello")listOf("喝咯")else if(raw=="page")(1..12).map{"候选$it"}else emptyList())}
+            override fun localT9Words(digits:String):List<String> = when(digits){"64426"->listOf("你好");"64"->listOf("你");else->emptyList()}
         },{raw,rows,hint->hints.offer(hint);views.offer(Pair(raw,rows))},onExit,hostScene=hostScene,learning=personalization,calibration=calibration,english=english,proConfig=pro,studio={studioViews.offer(it)},cloudTranslate=cloud,cloudAi=ai,clipboardHistory=history,writerOwner=owner,preserveDraft=preserve)
         private val lexicon = java.nio.file.Files.createTempDirectory("ime-live-lexicon").toFile().apply {
             resolve("zh.tsv").writeText("nihao\t你好\t100\nzhongguo\t中国\t90\njisuanji\t计算机\t80\nshurufa\t输入法\t70\ngongzuo\t工作\t60\n")

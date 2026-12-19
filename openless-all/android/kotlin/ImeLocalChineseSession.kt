@@ -99,11 +99,31 @@ internal class ImeLocalChineseSession(
                         render()
                     }
                 }
+                // A local nine-key draft that decoded to no words must still
+                // offer Han (longest matching prefix), never collapse to the
+                // raw digit string alone.
+                if (mode == "pinyin9" && words.isEmpty() && code.isNotEmpty()) {
+                    words = localT9PrefixWords(code)
+                }
                 render(if (result.isFailure) "本地词典或模板不可用" else null)
                 val actions = deferred.toList()
                 deferred.clear()
                 if (result.isSuccess) actions.forEach { handle(it) }
             }
+        }
+    }
+    private fun localT9PrefixWords(code: String): List<String> {
+        val digits = code.replace("'", "")
+        if (digits.isEmpty() || digits.any { it !in '0'..'9' }) return emptyList()
+        val book = index?.takeIf { it.first == "pinyin9" }?.second ?: return emptyList()
+        book.decode(digits).words.filter { it.isNotEmpty() && it.any(::isPinyinHan) }.ifEmpty {
+            for (end in digits.length - 1 downTo 2) {
+                val code = digits.take(end)
+                if (code.any { it !in '2'..'9' }) continue
+                val words = book.decode(code).words.filter { it.isNotEmpty() && it.any(::isPinyinHan) }
+                if (words.isNotEmpty()) return words
+            }
+            emptyList()
         }
     }
     private fun ink(value: List<List<Pair<Float, Float>>>) {
@@ -130,7 +150,12 @@ internal class ImeLocalChineseSession(
             }
             ImeKeyAction.Enter -> {
                 if (code.isEmpty() && strokes.isEmpty()) return false
-                (words.firstOrNull() ?: code.takeIf { it.isNotEmpty() })?.let(::choose)
+                // Ordinary nine-key Enter takes the first Han candidate (local
+                // prefix fallback when the exact code has no word) instead of
+                // committing the raw digit string as a substitute for Chinese.
+                val first = words.firstOrNull()
+                    ?: if (mode == "pinyin9" && code.isNotEmpty()) localT9PrefixWords(code).firstOrNull() else null
+                (first ?: code.takeIf { it.isNotEmpty() })?.let(::choose)
                 return true
             }
             ImeKeyAction.Backspace -> {

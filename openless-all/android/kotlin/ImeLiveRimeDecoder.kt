@@ -124,6 +124,14 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
     override fun decodeVariant(raw: String) = submit(raw, prefixOnly = false, primary = false)
     override fun decodePrefix(raw: String): CompletableFuture<List<String>> = submit(raw, prefixOnly = true)
     override fun decodeGlide(raw: String): CompletableFuture<List<String>> = submit(raw, prefixOnly = false, glide = true)
+    // Exact-code words from the bundled local nine-key index. Built lazily on
+    // first use (worker thread); empty when the assets/dictionary are absent.
+    private val localT9WordsIndex: ImeChineseIndex? by lazy(LazyThreadSafetyMode.NONE) {
+        runCatching { ImeChineseIndex("pinyin9") { name -> app.assets.open(name) } }.getOrNull()
+    }
+    override fun localT9Words(digits: String): List<String> =
+        if (!pinyin || isWubi || digits.isEmpty() || digits.any { it !in '0'..'9' }) emptyList()
+        else localT9WordsIndex?.decode(digits)?.words.orEmpty()
 
     private fun submit(raw: String, prefixOnly: Boolean, glide: Boolean = false,
                        primary: Boolean = fullPinyinRecall && !prefixOnly && !glide, correction: Boolean = false,
