@@ -34,6 +34,7 @@ interface PhotoPaths {
 export default class ImePhotoCaptureAbility extends UIAbility {
   private storage: LocalStorage = new LocalStorage();
   private ready: boolean = false;
+  private windowShown: boolean = false;
   private foreground: boolean = false;
   private picking: boolean = false;
   private requested: boolean = true;
@@ -75,7 +76,10 @@ export default class ImePhotoCaptureAbility extends UIAbility {
     } catch (_) {}
     try {
       stage.on('windowStageEvent', (event: window.WindowStageEventType) => {
-        if (event === window.WindowStageEventType.SHOWN) this.startPicker();
+        if (event === window.WindowStageEventType.SHOWN) {
+          this.windowShown = true;
+          this.startPicker();
+        }
       });
     } catch (_) {}
     stage.loadContent('pages/ImePhotoCapturePage', this.storage).then(() => {
@@ -90,6 +94,7 @@ export default class ImePhotoCaptureAbility extends UIAbility {
 
   onWindowStageDestroy(): void {
     this.ready = false;
+    this.windowShown = false;
     this.foreground = false;
     if (activeCaptureAbility === this) activeCaptureAbility = undefined;
   }
@@ -138,7 +143,12 @@ export default class ImePhotoCaptureAbility extends UIAbility {
   }
 
   private startPicker(): void {
-    if (!this.ready || !this.foreground || !this.requested || this.picking) return;
+    // pick() 要求调用方是前台且窗口已真正显示的可获焦 UIAbility
+    // （@ohos.multimedia.cameraPicker.d.ts：必须在 UIAbility 内调用，
+    // 否则选择器无法启动）：ready+foreground 仍可能赶在窗口 SHOWN 之前，
+    // 此时 pick 会直接失败且无相机界面。故窗口未 SHOWN 时不启动，
+    // 等 SHOWN 事件再补一次（startPicker 在各生命周期点幂等重入）。
+    if (!this.ready || !this.windowShown || !this.foreground || !this.requested || this.picking) return;
     this.requested = false;
     this.picking = true;
     try { this.storage.setOrCreate('photoError', ''); } catch (_) {}
@@ -180,9 +190,16 @@ export default class ImePhotoCaptureAbility extends UIAbility {
       // equals saveUri only when the app holds write access; trust the
       // sandbox file itself (size checked below), never the media library.
       if (result.resultCode !== 0) {
-        this.writeSharedStatus(paths, '拍照已取消');
-        releaseMarker = true;
-        return;
+        // SDK @ohos.multimedia.cameraPicker.d.ts：resultCode 0 成功、-1 失败；
+        // 取消与失败同码，靠 saveUri 是否写入区分——写入即已拍照只是结果
+        // 派发失败，不当取消（取消时 tmp 仍为 0 字节占位）。
+        let landed: number = 0;
+        try { landed = fileIo.statSync(paths.tmp).size; } catch (_) { landed = 0; }
+        if (landed <= 0) {
+          this.writeSharedStatus(paths, '拍照已取消或相机不可用（系统选择器返回失败）');
+          releaseMarker = true;
+          return;
+        }
       }
       const captured = fileIo.statSync(paths.tmp).size;
       if (captured <= 0) throw new Error('照片未写入，请重拍');
@@ -304,10 +321,19 @@ export default class ImePhotoCaptureAbility extends UIAbility {
   }
 
   private detail(error: Object | null | undefined): string {
-    if (error instanceof Error) {
-      const code: number = (error as BusinessError).code || 0;
-      return code > 0 ? ('错误码 ' + code + '：' + error.message) : (error.message || '未知错误');
+    if (!error) return '未知错误';
+    // Harmony BusinessError 是 {code,message,data?} 纯对象、并非 Error 子类
+    // （@ohos.base.d.ts BusinessError<T>），instanceof Error 会漏掉它并落到
+    // String(error)='[object Object]'——历史“相机不可用：[object Object]”
+    // 报错即此因。先按结构取 code/message，取不到再退回 Error/String。
+    const shaped = error as BusinessError;
+    const code: number = typeof shaped.code === 'number' ? shaped.code : 0;
+    const message: string = typeof shaped.message === 'string' ? shaped.message : '';
+    if (code !== 0 || message) {
+      return code !== 0 ? ('错误码 ' + code + '：' + (message || '无错误信息')) : message;
     }
-    return error ? String(error) : '未知错误';
+    if (error instanceof Error) return error.message || '未知错误';
+    const text: string = String(error);
+    return text === '[object Object]' ? '未知错误（系统未返回错误信息）' : (text || '未知错误');
   }
 }

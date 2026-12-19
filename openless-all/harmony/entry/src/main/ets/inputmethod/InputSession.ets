@@ -4490,6 +4490,12 @@ class InputSession {
     }
     // HM-Q8: never launch a second camera while one is already pending.
     if (imeStorage.get<string>('photoPhase') === 'capturing') return;
+    // 与语音互斥（安卓同）：先停录音/事务输入再拉系统相机。只取消不提交
+    // （cancelVoice 不会把半截语音上屏；stopLive 与 detach 的既有用法一致），
+    // 不恢复——拍完由用户自行决定是否再录音。live 占用麦克风且会与返回后
+    // 的 OCR 上屏争抢编辑器，留在相机期必然冲突。
+    this.cancelVoice();
+    this.stopLive();
     // Ticket already minted above, before any await. Do NOT re-bind here:
     // re-binding after the async dir lookup would re-fingerprint whatever
     // editor happens to be live by then.
