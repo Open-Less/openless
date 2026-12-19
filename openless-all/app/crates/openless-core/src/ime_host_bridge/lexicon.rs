@@ -51,8 +51,11 @@ pub(super) struct Lexicon {
 impl Lexicon {
     pub(super) fn t9_vocabulary(&self) -> &crate::ime_fourteen::T9Vocabulary {
         self.t9.get_or_init(|| {
-            crate::ime_fourteen::T9Vocabulary::new(
+            crate::ime_fourteen::T9Vocabulary::new_with_long(
                 self.zh
+                    .iter()
+                    .map(|term| (term.key.as_str(), term.frequency)),
+                self.zh_long
                     .iter()
                     .map(|term| (term.key.as_str(), term.frequency)),
             )
