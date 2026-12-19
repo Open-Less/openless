@@ -8,16 +8,18 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
@@ -28,43 +30,72 @@ import androidx.core.content.ContextCompat
 import java.io.File
 
 /**
- * Foreground photo capture for "拍照输入".
+ * Floating photo-input card for "拍照输入".
  *
- * The IME service must not request permissions or hold a camera lifecycle,
- * so the overlay launches this activity (NEW_TASK) and the activity:
- * 1. requests CAMERA permission itself, then continues into the preview;
- * 2. shows a live CameraX preview in a rounded card with a shutter button;
- * 3. falls back to the system camera app if CameraX cannot start;
- * 4. runs OCR (existing engine seam, see [ImeOcrEngineFactory]) and hands the
- *    downscaled bitmap + recognised blocks to the IME overlay through
- *    [ImePhotoCaptureBus] for manual selection and insertion.
+ * The manifest declares this activity translucent with `taskAffinity=""` and
+ * `excludeFromRecents="true"`, and [ImePhotoCapture] starts it with
+ * `FLAG_ACTIVITY_NEW_TASK | NO_ANIMATION`: it floats as a centred rounded card
+ * above whatever app the user is typing in without ever pulling the OpenLess
+ * main task forward, and finishing returns straight to the original editor
+ * with the IME still connected.
  *
- * When the IME panel is no longer alive to receive the result, the
- * recognised text is copied to the clipboard instead of being lost.
+ * The whole flow lives in this single card:
+ * 1. CAMERA: permission + CameraX preview + shutter (system camera fallback);
+ * 2. RECOGNISING: OCR runs off the UI thread on the captured photo;
+ * 3. RESULT: the original photo stays on screen with OCR bounding boxes
+ *    overlaid; the user taps a block or presses and drags a rubber-band
+ *    selection over the text they want, sees the selected preview at the
+ *    bottom, and taps 「直接上屏」「润色后上屏」 or 「重拍」.
+ *
+ * Insertion still belongs to the IME service (it owns the InputConnection),
+ * so the activity publishes a [ImePhotoCaptureBus.Outcome.Commit] before it
+ * closes. When no IME listener is alive the selected text goes to the
+ * clipboard instead of being lost.
  */
 class ImeCameraCaptureActivity : ComponentActivity() {
 
     private var previewView: PreviewView? = null
     private var imageCapture: ImageCapture? = null
     private var cameraProvider: ProcessCameraProvider? = null
+    private var captureFrame: FrameLayout? = null
     private var shutter: TextView? = null
     private var hint: TextView? = null
+    private var resultPanel: ImeOcrResultPanel? = null
     private var usingSystemCamera = false
     private var capturing = false
     private var recognizing = false
     private var finished = false
     private var systemCameraPollAttempts = 0
+    private var resultBitmap: Bitmap? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Transparent floating dialog: the host app remains visible behind our
+        // own scrim, and we never change the host window's insets or IME state.
+        window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         window.statusBarColor = Color.TRANSPARENT
-        val root = FrameLayout(this).apply { setBackgroundColor(0xE6000000.toInt()) }
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = Color.TRANSPARENT
+        window.setDimAmount(0f)
+        window.setWindowAnimations(0)
+        window.setSoftInputMode(
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED or
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING,
+        )
+        window.decorView.setBackgroundColor(Color.TRANSPARENT)
+
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(0xB3000000.toInt())
+            tag = "ime-camera-capture-overlay"
+        }
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            tag = "ime-camera-capture-card"
             background = GradientDrawable().apply {
                 cornerRadius = dp(22).toFloat()
                 setColor(Color.WHITE)
             }
+            elevation = dp(12).toFloat()
             setPadding(dp(16), dp(12), dp(16), dp(12))
         }
         val header = LinearLayout(this).apply {
@@ -75,6 +106,7 @@ class ImeCameraCaptureActivity : ComponentActivity() {
             text = "拍照输入"
             textSize = 17f
             setTextColor(Color.BLACK)
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
         }, LinearLayout.LayoutParams(0, dp(40), 1f))
         header.addView(TextView(this).apply {
             text = "✕"
@@ -83,7 +115,8 @@ class ImeCameraCaptureActivity : ComponentActivity() {
             contentDescription = "关闭"
             setTextColor(Color.DKGRAY)
             isFocusable = true
-            setOnClickListener { cancel() }
+            tag = "ime-camera-close"
+            setOnClickListener { if (!finished) cancel() }
         }, LinearLayout.LayoutParams(dp(40), dp(40)))
         card.addView(header, LinearLayout.LayoutParams(-1, dp(40)))
 
@@ -92,32 +125,65 @@ class ImeCameraCaptureActivity : ComponentActivity() {
             textSize = 13f
             setTextColor(Color.DKGRAY)
             gravity = Gravity.CENTER
+            tag = "ime-camera-hint"
         }
         card.addView(hint, LinearLayout.LayoutParams(-1, dp(28)))
 
-        val frame = FrameLayout(this).apply {
-            background = GradientDrawable().apply { cornerRadius = dp(18).toFloat(); setColor(Color.BLACK) }
+        captureFrame = FrameLayout(this).apply {
+            tag = "ime-camera-frame"
+            background = GradientDrawable().apply {
+                cornerRadius = dp(18).toFloat()
+                setColor(Color.BLACK)
+            }
             clipToOutline = true
         }
-        previewView = PreviewView(this).apply { scaleType = PreviewView.ScaleType.FILL_CENTER }
-        frame.addView(previewView, FrameLayout.LayoutParams(-1, -1))
+        previewView = PreviewView(this).apply {
+            scaleType = PreviewView.ScaleType.FILL_CENTER
+            tag = "ime-camera-preview"
+        }
+        captureFrame?.addView(previewView, FrameLayout.LayoutParams(-1, -1))
         shutter = TextView(this).apply {
             text = "拍照"
             textSize = 15f
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.parseColor("#2563EB")) }
+            tag = "ime-camera-shutter"
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#2563EB"))
+            }
             isFocusable = true
             contentDescription = "拍照"
             setOnClickListener { takePhoto() }
         }
-        frame.addView(shutter, FrameLayout.LayoutParams(dp(72), dp(72),
-            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(14) })
-        card.addView(frame, LinearLayout.LayoutParams(-1, dp(300)).apply { topMargin = dp(6) })
-        root.addView(card, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply {
-            leftMargin = dp(16); rightMargin = dp(16)
-        })
+        captureFrame?.addView(shutter, FrameLayout.LayoutParams(
+            dp(72), dp(72), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
+        ).apply { bottomMargin = dp(14) })
+        card.addView(captureFrame, LinearLayout.LayoutParams(-1, dp(280)).apply { topMargin = dp(6) })
+
+        val panel = ImeOcrResultPanel(
+            this,
+            ImePalette.resolve(false),
+            englishUi = false,
+            onRetake = { retakeFromResult() },
+            onInsert = { text, polished -> commitSelection(text, polished) },
+        ).apply {
+            visibility = View.GONE
+        }
+        resultPanel = panel
+        card.addView(panel, LinearLayout.LayoutParams(-1, -2))
+
+        val metrics = resources.displayMetrics
+        val cardWidth = minOf((metrics.widthPixels * .92f).toInt(), dp(520)).coerceAtLeast(1)
+        root.addView(card, FrameLayout.LayoutParams(cardWidth, -2, Gravity.CENTER))
         setContentView(root)
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (finished) return
+                if (resultPanel?.visibility == View.VISIBLE) retakeFromResult() else cancel()
+            }
+        })
 
         if (ImeCameraPermission.granted(this)) {
             startCamera()
@@ -133,13 +199,7 @@ class ImeCameraCaptureActivity : ComponentActivity() {
         if (requestCode != REQUEST_CAMERA) return
         val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
         // NOTE: intentionally NOT resolving the IME overlay's permission
-        // listener here. That listener is a one-shot bridge for the
-        // CameraPermissionActivity hop; this activity owns the permission
-        // result itself. Resolving it (the old code did) consumed the
-        // listener with `granted == false` on denial, so the overlay's
-        // resumeAfterPermission(false) re-ran begin() -> ensure() -> a
-        // second permission activity -> a second resolve -> … and the
-        // capture activity flashed once per loop iteration.
+        // listener here. This activity owns its permission result.
         if (granted) {
             startCamera()
         } else if (grantResults.isEmpty()) {
@@ -151,7 +211,7 @@ class ImeCameraCaptureActivity : ComponentActivity() {
         } else {
             hint?.text = "需要相机权限才能拍照输入"
             deliver(ImePhotoCaptureBus.Outcome.Failed("需要相机权限才能拍照输入"))
-            finish()
+            closeAndFinish()
         }
     }
 
@@ -175,12 +235,6 @@ class ImeCameraCaptureActivity : ComponentActivity() {
             val capture = ImageCapture.Builder()
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
                 .build()
-            // Only publish `imageCapture` after a successful bind. The old
-            // code assigned it before binding, so a failed bind left a
-            // non-null but dead capture in place: the shutter then called
-            // takePicture() on an unbound use case and onError -> fail() ->
-            // finish() flashed the activity away instead of routing to the
-            // system-camera fallback.
             val preview = Preview.Builder().build().also { it.setSurfaceProvider(view.surfaceProvider) }
             val selector = CameraSelector.Builder()
                 .requireLensFacing(CameraSelector.LENS_FACING_BACK)
@@ -206,9 +260,6 @@ class ImeCameraCaptureActivity : ComponentActivity() {
         val output = ImePhotoCapture.captureFile(this)
         val intent = ImePhotoCapture.systemCameraIntent(this, output)
         if (intent == null) {
-            // No system camera answered at all: stay in the foreground with
-            // the reason instead of finishing — an immediate finish() here
-            // was indistinguishable from a crash flash.
             usingSystemCamera = false
             hint?.text = "$reason，相机不可用，请检查相机权限或设备"
             shutter?.text = "重试"
@@ -217,13 +268,6 @@ class ImeCameraCaptureActivity : ComponentActivity() {
             return
         }
         ImePhotoCapture.storePendingOutput(output)
-        // The system camera is a separate task: startActivityForResult from
-        // this activity is unreliable on some OEMs (the result is dropped
-        // when the capture activity is paused under the camera app, which
-        // read as "flash then exit" with no result). resultCode delivery
-        // via onActivityResult is kept as a best-effort path, and
-        // onResume()/onPause() below poll the pending output file so the
-        // flow completes even when the result callback never fires.
         kotlin.runCatching { startActivityForResult(intent, REQUEST_SYSTEM_CAMERA) }
             .onFailure { fail("无法打开相机：${it.message ?: "未知错误"}") }
     }
@@ -236,10 +280,7 @@ class ImeCameraCaptureActivity : ComponentActivity() {
         ImePhotoCapture.storePendingOutput(null)
         window.decorView.removeCallbacks(systemCameraPoll)
         systemCameraPollAttempts = 0
-        shutter?.visibility = View.VISIBLE
-        shutter?.text = "拍照"
-        shutter?.setOnClickListener { takePhoto() }
-        hint?.text = "正在打开相机…"
+        showCaptureStep("正在打开相机…", "拍照")
         startCamera()
     }
 
@@ -273,10 +314,7 @@ class ImeCameraCaptureActivity : ComponentActivity() {
     /**
      * While the system camera covers us, poll the pending output file.
      * `startActivityForResult` results are dropped by several OEM camera
-     * apps when the caller is paused underneath them; without this the
-     * capture activity sat invisible under the camera app and finished
-     * (via onResume-cancel) the moment the user returned — the reported
-     * "flash then exit". The file poll completes the flow regardless.
+     * apps when the caller is paused underneath them.
      */
     private val systemCameraPoll = object : Runnable {
         override fun run() {
@@ -286,9 +324,6 @@ class ImeCameraCaptureActivity : ComponentActivity() {
                 recognizeFile(output)
                 return
             }
-            // The user backed out of the system camera and the result was
-            // dropped: stop polling and report the cancel instead of looping
-            // forever in the foreground.
             if (++systemCameraPollAttempts >= SYSTEM_CAMERA_POLL_MAX_ATTEMPTS) {
                 cancel()
                 return
@@ -323,10 +358,6 @@ class ImeCameraCaptureActivity : ComponentActivity() {
             recognizeFile(output)
             return
         }
-        // RESULT_CANCELED is ambiguous here: the user may have backed out of
-        // the system camera (genuine cancel) OR the OEM dropped the result
-        // while the photo was actually written. Only treat it as a cancel
-        // when no photo exists; otherwise recognise what was written.
         val output = ImePhotoCapture.pendingOutput()
         if (output != null && output.isFile && output.length() > 0L) {
             recognizeFile(output)
@@ -337,8 +368,6 @@ class ImeCameraCaptureActivity : ComponentActivity() {
 
     /** Decodes, rotates (EXIF), bounds and OCRs one captured file off the UI thread. */
     internal fun recognizeFile(file: File) {
-        // onActivityResult and the onResume file poll can both observe the
-        // same output file; recognise it exactly once.
         if (finished || recognizing) return
         recognizing = true
         usingSystemCamera = false
@@ -348,7 +377,7 @@ class ImeCameraCaptureActivity : ComponentActivity() {
         Thread {
             val bitmap = ImePhotoImages.loadBound(file.absolutePath)
             if (bitmap == null) {
-                runOnUiThread { fail("照片读取失败，请重拍") }
+                runOnUiThread { recognizing = false; showCaptureError("照片读取失败，请重拍") }
                 return@Thread
             }
             val engine = ImeOcrEngineFactory.create(this@ImeCameraCaptureActivity)
@@ -358,32 +387,84 @@ class ImeCameraCaptureActivity : ComponentActivity() {
             if (!readiness.ready) {
                 bitmap.recycle()
                 runCatching { engine.close() }
-                runOnUiThread { fail(readinessMessage(readiness)) }
+                runOnUiThread { recognizing = false; showCaptureError(readinessMessage(readiness)) }
                 return@Thread
             }
             engine.recognize(bitmap) { result ->
                 runCatching { engine.close() }
                 result.onSuccess { blocks ->
                     runOnUiThread {
+                        recognizing = false
                         if (finished) { bitmap.recycle(); return@runOnUiThread }
-                        val thumbnail = ImePhotoImages.thumbnail(bitmap)
-                        if (bitmap !== thumbnail) bitmap.recycle()
-                        if (ImePhotoCaptureBus.hasListener()) {
-                            deliver(ImePhotoCaptureBus.Outcome.Recognized(thumbnail, blocks))
-                        } else {
-                            // Nobody will own the thumbnail: free it and let
-                            // deliver() put the recognised text on the clipboard.
-                            thumbnail.recycle()
-                            deliver(ImePhotoCaptureBus.Outcome.Recognized(Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888), blocks))
-                        }
-                        finish()
+                        showResult(bitmap, blocks)
                     }
                 }.onFailure { error ->
                     bitmap.recycle()
-                    runOnUiThread { fail(error.message ?: "识别失败，请重拍") }
+                    runOnUiThread { recognizing = false; showCaptureError(error.message ?: "识别失败，请重拍") }
                 }
             }
         }.apply { name = "OpenLessPhotoCapture"; isDaemon = true }.start()
+    }
+
+    /**
+     * Keeps the captured photo on screen and hands it to the selection panel:
+     * bounding boxes over the original image, drag/tap selection, bottom
+     * preview and 「重拍 / 直接上屏 / 润色后上屏」.
+     */
+    internal fun showResult(bitmap: Bitmap, blocks: List<ImeOcrBlock>) {
+        if (finished) { bitmap.recycle(); return }
+        runCatching { cameraProvider?.unbindAll() }
+        imageCapture = null
+        resultBitmap?.recycle()
+        resultBitmap = bitmap
+        captureFrame?.visibility = View.GONE
+        shutter?.visibility = View.GONE
+        hint?.visibility = View.GONE
+        resultPanel?.visibility = View.VISIBLE
+        resultPanel?.show(bitmap, blocks)
+    }
+
+    private fun showCaptureError(message: String) {
+        resultPanel?.clear()
+        resultBitmap?.recycle()
+        resultBitmap = null
+        showCaptureStep(message, "重拍")
+        startCamera()
+    }
+
+    private fun showCaptureStep(message: String, shutterLabel: String) {
+        hint?.visibility = View.VISIBLE
+        hint?.text = message
+        captureFrame?.visibility = View.VISIBLE
+        previewView?.visibility = View.VISIBLE
+        shutter?.visibility = View.VISIBLE
+        shutter?.isEnabled = true
+        shutter?.text = shutterLabel
+        shutter?.setOnClickListener { takePhoto() }
+        resultPanel?.visibility = View.GONE
+    }
+
+    /** Returns from the result view to the live camera inside the same card. */
+    internal fun retakeFromResult() {
+        if (finished) return
+        resultPanel?.clear()
+        resultBitmap?.recycle()
+        resultBitmap = null
+        usingSystemCamera = false
+        capturing = false
+        recognizing = false
+        ImePhotoCapture.storePendingOutput(null)
+        window.decorView.removeCallbacks(systemCameraPoll)
+        systemCameraPollAttempts = 0
+        showCaptureStep("正在打开相机…", "拍照")
+        startCamera()
+    }
+
+    /** The result panel's 「直接上屏」/「润色后上屏」 action. */
+    internal fun commitSelection(text: String, polished: Boolean) {
+        if (finished) return
+        deliver(ImePhotoCaptureBus.Outcome.Commit(text, polished))
+        closeAndFinish()
     }
 
     private fun readinessMessage(readiness: ImeOcrReadiness): String = when (readiness) {
@@ -394,45 +475,56 @@ class ImeCameraCaptureActivity : ComponentActivity() {
     }
 
     /**
-     * Hands the outcome to the IME overlay. When nobody is listening (the
-     * IME panel went away), recognised text is copied to the clipboard so
-     * the capture is not lost.
+     * Hands the outcome to the IME service. When nobody is listening (the IME
+     * went away), selected/recognised text is copied to the clipboard so the
+     * capture is not lost.
      */
     internal fun deliver(outcome: ImePhotoCaptureBus.Outcome) {
         if (finished) return
         finished = true
         ImePhotoCapture.onOutcomeConsumed()
         if (ImePhotoCaptureBus.deliver(outcome)) return
-        if (outcome is ImePhotoCaptureBus.Outcome.Recognized) {
-            val text = ImeOcrSelection(outcome.blocks).text()
-            if (text.isNotBlank()) {
-                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                clipboard?.setPrimaryClip(ClipData.newPlainText("OpenLess OCR", text))
-                Toast.makeText(this, "输入法面板已关闭，识别文字已复制到剪贴板", Toast.LENGTH_LONG).show()
-            }
+        val text = when (outcome) {
+            is ImePhotoCaptureBus.Outcome.Recognized -> ImeOcrSelection(outcome.blocks).text()
+            is ImePhotoCaptureBus.Outcome.Commit -> outcome.text
+            else -> ""
+        }
+        if (text.isNotBlank()) {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            clipboard?.setPrimaryClip(ClipData.newPlainText("OpenLess OCR", text))
+            Toast.makeText(this, "输入法面板已关闭，识别文字已复制到剪贴板", Toast.LENGTH_LONG).show()
         }
     }
 
     internal fun fail(message: String) {
         if (finished) return
-        finished = true
-        ImePhotoCapture.onOutcomeConsumed()
-        ImePhotoCaptureBus.deliver(ImePhotoCaptureBus.Outcome.Failed(message))
+        deliver(ImePhotoCaptureBus.Outcome.Failed(message))
         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
-        finish()
+        closeAndFinish()
     }
 
     internal fun cancel() {
         if (finished) return
-        finished = true
-        ImePhotoCapture.onOutcomeConsumed()
-        ImePhotoCaptureBus.deliver(ImePhotoCaptureBus.Outcome.Cancelled)
+        deliver(ImePhotoCaptureBus.Outcome.Cancelled)
+        closeAndFinish()
+    }
+
+    private fun closeAndFinish() {
+        if (isFinishing) return
+        @Suppress("DEPRECATION")
+        overridePendingTransition(0, 0)
         finish()
     }
 
     override fun onDestroy() {
+        // If the system destroyed the card before the user committed or
+        // cancelled, still release the IME-side in-flight guard/listener.
+        if (!finished) deliver(ImePhotoCaptureBus.Outcome.Cancelled)
         window.decorView.removeCallbacks(systemCameraPoll)
         ImePhotoCapture.onOutcomeConsumed()
+        resultPanel?.clear()
+        resultBitmap?.recycle()
+        resultBitmap = null
         runCatching { cameraProvider?.unbindAll() }
         cameraProvider = null
         imageCapture = null

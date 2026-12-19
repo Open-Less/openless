@@ -59,13 +59,19 @@
         <activity android:name=".MicrophonePermissionActivity" android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <activity android:name=".CameraPermissionActivity" android:exported="false"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:taskAffinity="" android:excludeFromRecents="true" />
         <!-- Foreground photo capture for 拍照输入: owns the CAMERA permission
-             request + CameraX preview lifecycle the IME window cannot hold. -->
+             request + CameraX preview lifecycle the IME window cannot hold.
+             It MUST stay a translucent floating card in its own task
+             (taskAffinity=""): sharing the launcher task pulled the singleTask
+             MainActivity in front of the app the user was typing in. -->
         <activity android:name=".ImeCameraCaptureActivity" android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:taskAffinity=""
             android:excludeFromRecents="true" android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|keyboardHidden"
-            android:windowSoftInputMode="adjustResize" />
+            android:windowSoftInputMode="stateUnchanged|adjustNothing" />
         <activity android:name=".OverlayPermissionActivity" android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <activity android:name=".ShizukuPermissionActivity" android:exported="false"

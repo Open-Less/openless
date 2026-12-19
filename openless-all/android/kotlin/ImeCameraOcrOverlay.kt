@@ -8,23 +8,19 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
-import android.text.TextUtils
 import android.view.Gravity
 import android.view.TextureView
-import android.widget.ImageView
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 
 /**
- * Camera OCR overlay: a rounded card centred over the keyboard with a
- * four-corner capture frame, then a manual per-block selection step with
- * "直接上屏" / "润色后上屏" actions.
- *
- * The overlay never inserts automatically and never crashes when the OCR
- * backend is not ready — it shows the [ImeOcrReadiness] message instead.
+ * Legacy popup OCR card kept as a keyboard-side host seam. The production
+ * photo flow now lives entirely in the translucent [ImeCameraCaptureActivity]
+ * (camera preview -> original photo with bounding boxes -> drag/tap selection
+ * -> insert), so this overlay uses the same [ImeOcrResultPanel] when a host
+ * needs the in-keyboard variant (for example a fake camera in tests).
  */
 internal class ImeCameraOcrOverlay(
     context: Context,
@@ -55,35 +51,15 @@ internal class ImeCameraOcrOverlay(
         visibility = GONE
     }
     private val retry: TextView = button("重试检测", "ime-ocr-retry") { begin() }.apply { tag = "ime-ocr-retry"; visibility = GONE }
-    private val resultRows = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-    private val resultScroll = ScrollView(context).apply {
-        tag = "ime-ocr-blocks"
-        isVerticalScrollBarEnabled = false
-        visibility = GONE
-        addView(resultRows, LayoutParams(-1, -2))
-    }
-    private val summary = label("").apply {
-        tag = "ime-ocr-summary"
-        textSize = 13f
-        setTextColor(palette.secondaryText)
-        visibility = GONE
-    }
-    private val selectAll: TextView = button("全选", "ime-ocr-select-all") { toggleSelectAll() }.apply {
-        visibility = GONE
-        textSize = 12f
-    }
-    private val retake = button("重拍", "ime-ocr-retake") { retake() }.apply { visibility = GONE }
-    private val insertButton = button("直接上屏", "ime-ocr-insert") { insertSelected(false) }.apply { visibility = GONE }
-    private val polishButton = button("润色后上屏", "ime-ocr-polish") { insertSelected(true) }.apply { visibility = GONE }
+    private val resultPanel = ImeOcrResultPanel(
+        context, palette, englishUi,
+        onRetake = { retake() },
+        onInsert = { text, polished -> insertSelected(text, polished) },
+        onNotice = notice,
+    ).apply { visibility = GONE }
 
     private var step = Step.PREVIEW
-    private var selection: ImeOcrSelection? = null
     private var capturedBitmap: Bitmap? = null
-    private val thumbnailView = ImageView(context).apply {
-        tag = "ime-ocr-captured"
-        scaleType = ImageView.ScaleType.CENTER_CROP
-        visibility = GONE
-    }
     private var camera: ImeCameraPreview? = null
     private var cameraStarted = false
     private var busy = false
@@ -136,7 +112,6 @@ internal class ImeCameraOcrOverlay(
         }
         captureFrame.clipToOutline = true
         captureFrame.addView(previewView, LayoutParams(-1, -1))
-        captureFrame.addView(thumbnailView, LayoutParams(-1, -1))
         captureFrame.addView(CornerFrame(context, palette), LayoutParams(-1, -1))
         captureHint.apply {
             textSize = 13f
@@ -157,19 +132,7 @@ internal class ImeCameraOcrOverlay(
             bottomMargin = dp(12)
         })
         card.addView(captureFrame, LayoutParams(-1, dp(220)).apply { topMargin = dp(6) })
-
-        card.addView(summary, LayoutParams(-1, dp(28)))
-        card.addView(selectAll, LayoutParams(-2, dp(32)))
-        card.addView(resultScroll, LayoutParams(-1, dp(160)))
-        val actions = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(0, dp(4), 0, 0)
-        }
-        actions.addView(retake, LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginEnd = dp(6) })
-        actions.addView(insertButton, LinearLayout.LayoutParams(0, dp(46), 1.2f).apply { marginEnd = dp(6) })
-        actions.addView(polishButton, LinearLayout.LayoutParams(0, dp(46), 1.4f))
-        card.addView(actions, LinearLayout.LayoutParams(-1, dp(50)))
+        card.addView(resultPanel, LayoutParams(-1, -2))
         addView(card, LayoutParams(-1, -2, Gravity.CENTER).apply {
             leftMargin = dp(16); rightMargin = dp(16)
         })
@@ -182,6 +145,8 @@ internal class ImeCameraOcrOverlay(
     fun begin() {
         if (busy) return
         showMessage(null)
+        resultPanel.clear()
+        releaseCaptured()
         // OCR readiness used to gate the whole feature here: with no bundled
         // weights the overlay blocked on "缺少 manifest.json" before the camera
         // ever opened, which read as "拍照输入完全无法使用". Readiness is now
@@ -194,11 +159,11 @@ internal class ImeCameraOcrOverlay(
             return
         }
         busy = false
+        resultPanel.setBusy(false)
         setStep(Step.PREVIEW)
         captureHint.text = ui("点拍照，打开相机拍下要识别的文字", "Tap shutter to open the camera and photograph the text")
         captureHint.visibility = VISIBLE
-        previewView.visibility = GONE
-        thumbnailView.visibility = GONE
+        previewView.visibility = VISIBLE
         shutter.visibility = VISIBLE
         shutter.text = ui("拍照", "Photo")
     }
@@ -222,9 +187,8 @@ internal class ImeCameraOcrOverlay(
 
     /**
      * Capture entry point. In production the shutter hands off to the
-     * dedicated foreground capture activity (permission + live preview +
-     * OCR) which publishes back through [ImePhotoCaptureBus]; tests inject
-     * a fake [ImeCameraPreview] via [captureFactory] instead.
+     * dedicated foreground capture activity; tests inject a fake
+     * [ImeCameraPreview] via [captureFactory].
      */
     internal fun capture() {
         if (busy || step == Step.RESULT || captureInFlight) return
@@ -267,11 +231,9 @@ internal class ImeCameraOcrOverlay(
         when (outcome) {
             is ImePhotoCaptureBus.Outcome.Recognized -> {
                 busy = false
-                capturedBitmap?.recycle()
+                resultPanel.clear()
+                releaseCaptured()
                 capturedBitmap = outcome.bitmap
-                thumbnailView.setImageBitmap(outcome.bitmap)
-                thumbnailView.visibility = VISIBLE
-                previewView.visibility = GONE
                 if (outcome.blocks.isEmpty()) {
                     setStep(Step.PREVIEW)
                     shutter.visibility = VISIBLE
@@ -281,19 +243,30 @@ internal class ImeCameraOcrOverlay(
                     showBlocks(outcome.blocks)
                 }
             }
+            is ImePhotoCaptureBus.Outcome.Commit -> {
+                busy = false
+                if (insert(outcome.text)) {
+                    resultPanel.currentSelection?.selectAll(false)
+                    resultPanel.selector.invalidate()
+                    resultPanel.refresh()
+                    requestClose()
+                } else {
+                    notice(ui("输入位置已变化，未上屏", "Insertion point changed; nothing inserted"))
+                }
+            }
             ImePhotoCaptureBus.Outcome.Cancelled -> {
                 busy = false
-                capturedBitmap?.recycle()
-                capturedBitmap = null
-                thumbnailView.setImageBitmap(null)
+                resultPanel.clear()
+                releaseCaptured()
                 setStep(Step.PREVIEW)
-                thumbnailView.visibility = GONE
                 shutter.visibility = VISIBLE
                 shutter.text = ui("拍照", "Photo")
             }
             is ImePhotoCaptureBus.Outcome.Failed -> {
                 busy = false
                 setStep(Step.PREVIEW)
+                shutter.visibility = VISIBLE
+                shutter.text = ui("重拍", "Retake")
                 showMessage(outcome.message)
             }
         }
@@ -301,28 +274,30 @@ internal class ImeCameraOcrOverlay(
     }
 
     private fun recognize(bitmap: Bitmap) {
+        resultPanel.clear()
+        releaseCaptured()
+        capturedBitmap = bitmap
         runCatching {
             engine.recognize(bitmap) { result ->
                 post {
                     busy = false
                     result.onSuccess { showBlocks(it) }.onFailure { error ->
+                        resultPanel.clear()
+                        releaseCaptured()
                         setStep(Step.PREVIEW)
+                        shutter.visibility = VISIBLE
+                        shutter.text = ui("重拍", "Retake")
                         showMessage(error.message ?: ui("识别失败，请重拍", "Recognition failed; retake"))
                     }
                 }
             }
         }.onFailure {
             busy = false
+            resultPanel.clear()
+            releaseCaptured()
             setStep(Step.PREVIEW)
             showMessage(it.message ?: ui("识别失败，请重拍", "Recognition failed; retake"))
         }
-    }
-
-    private fun messageOf(readiness: ImeOcrReadiness): String = when (readiness) {
-        ImeOcrReadiness.Ready -> ""
-        is ImeOcrReadiness.NeedsModel -> readiness.message
-        is ImeOcrReadiness.NeedsPermission -> readiness.message
-        is ImeOcrReadiness.Unavailable -> readiness.message
     }
 
     private fun block(message: String) {
@@ -341,61 +316,33 @@ internal class ImeCameraOcrOverlay(
     private fun setStep(value: Step) {
         step = value
         val previewing = value == Step.PREVIEW
-        captureFrame.visibility = if (value == Step.RESULT) GONE else VISIBLE
+        val result = value == Step.RESULT
+        captureFrame.visibility = if (result) GONE else VISIBLE
         previewView.visibility = if (previewing || value == Step.BUSY) VISIBLE else INVISIBLE
         shutter.visibility = if (previewing) VISIBLE else GONE
         if (value != Step.BLOCKED) retry.visibility = GONE
-        val result = value == Step.RESULT
-        resultScroll.visibility = if (result) VISIBLE else GONE
-        summary.visibility = if (result) VISIBLE else GONE
-        selectAll.visibility = if (result) VISIBLE else GONE
-        retake.visibility = if (result) VISIBLE else GONE
-        insertButton.visibility = if (result) VISIBLE else GONE
-        polishButton.visibility = if (result) VISIBLE else GONE
-        updateActions()
-    }
-
-    private fun updateActions() {
-        val canInsert = step == Step.RESULT && !busy && selection?.canInsert == true
-        insertButton.isEnabled = canInsert
-        polishButton.isEnabled = canInsert
-        insertButton.alpha = if (canInsert) 1f else .45f
-        polishButton.alpha = if (canInsert) 1f else .45f
+        resultPanel.visibility = if (result) VISIBLE else GONE
     }
 
     private fun retake() {
         if (busy) return
-        selection = null
-        resultRows.removeAllViews()
+        resultPanel.clear()
+        releaseCaptured()
         begin()
     }
 
-    private fun toggleSelectAll() {
-        val current = selection ?: return
-        val selectEverything = current.selectedCount != current.size
-        current.selectAll(selectEverything)
-        refreshRows()
-    }
-
-    private fun insertSelected(polished: Boolean) {
+    private fun insertSelected(text: String, polished: Boolean) {
         if (busy) return
-        val text = selection?.text().orEmpty()
-        if (text.isBlank()) {
-            notice(ui("请先勾选要上屏的文字", "Select at least one text block"))
-            return
-        }
         if (!polished) {
             finish(text)
             return
         }
         busy = true
-        updateActions()
-        polishButton.text = ui("润色中…", "Polishing…")
+        resultPanel.setBusy(true, polishing = true)
         val done: (String?) -> Unit = { result: String? ->
             post {
                 busy = false
-                polishButton.text = ui("润色后上屏", "Insert polished")
-                updateActions()
+                resultPanel.setBusy(false)
                 val value = result?.trim().orEmpty()
                 if (value.isEmpty()) notice(ui("润色失败，已保留识别结果", "Polish failed; recognised text kept"))
                 else finish(value)
@@ -403,86 +350,36 @@ internal class ImeCameraOcrOverlay(
         }
         runCatching { polish(text, done) }.onFailure {
             busy = false
-            polishButton.text = ui("润色后上屏", "Insert polished")
-            updateActions()
+            resultPanel.setBusy(false)
             notice(ui("润色失败，已保留识别结果", "Polish failed; recognised text kept"))
         }
     }
 
     private fun finish(text: String) {
         if (insert(text)) {
-            selection?.selectAll(false)
+            resultPanel.currentSelection?.selectAll(false)
+            resultPanel.selector.invalidate()
+            resultPanel.refresh()
             requestClose()
         } else {
             notice(ui("输入位置已变化，未上屏", "Insertion point changed; nothing inserted"))
         }
     }
 
-    /** OCR finished: build the manual selection list. */
+    /** OCR finished: shows the original photo with bounding boxes. */
     internal fun showBlocks(blocks: List<ImeOcrBlock>) {
         val ordered = ImeOcrBlock.ordered(blocks)
-        val current = ImeOcrSelection(ordered)
-        selection = current
-        resultRows.removeAllViews()
         if (ordered.isEmpty()) {
             setStep(Step.PREVIEW)
             showMessage(ui("未识别到文字，请调整角度后重拍", "No text found. Adjust the angle and retake."))
             return
         }
-        ordered.forEachIndexed { index, block ->
-            resultRows.addView(row(index, block, current), LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
+        val bitmap = capturedBitmap ?: Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888).also {
+            capturedBitmap = it
         }
+        resultPanel.show(bitmap, ordered)
         showMessage(null)
         setStep(Step.RESULT)
-        summary.text = ui("识别到 ${ordered.size} 段文字，勾选要上屏的内容", "${ordered.size} blocks found. Tick what to insert.")
-        refreshRows()
-    }
-
-    private fun row(index: Int, block: ImeOcrBlock, current: ImeOcrSelection): View {
-        val row = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            tag = "ime-ocr-block-$index"
-            isFocusable = true
-            contentDescription = block.text
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            background = RippleDrawable(ColorStateList.valueOf(palette.pressed), GradientDrawable().apply {
-                cornerRadius = dp(12).toFloat()
-                setColor(palette.key)
-            }, null)
-            setOnClickListener {
-                if (busy) return@setOnClickListener
-                current.toggle(index)
-                refreshRows()
-            }
-        }
-        row.addView(label("").apply {
-            tag = "ime-ocr-check-$index"
-            textSize = 15f
-            gravity = Gravity.CENTER
-            setTextColor(palette.accent)
-        }, LayoutParams(dp(24), dp(24)))
-        row.addView(label(ImeGraphemeText.preview(block.text, BLOCK_PREVIEW_GRAPHEMES, collapseWhitespace = true)).apply {
-            tag = "ime-ocr-text-$index"
-            textSize = 14f
-            setTextColor(palette.text)
-            gravity = Gravity.START
-            maxLines = 3
-            ellipsize = TextUtils.TruncateAt.END
-        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(6) })
-        return row
-    }
-
-    private fun refreshRows() {
-        val current = selection ?: return
-        for (index in 0 until current.size) {
-            val check = resultRows.findViewWithTag<TextView>("ime-ocr-check-$index") ?: continue
-            check.text = if (current.isSelected(index)) "✓" else "○"
-            val text = resultRows.findViewWithTag<TextView>("ime-ocr-text-$index") ?: continue
-            text.alpha = if (current.isSelected(index)) 1f else .45f
-        }
-        selectAll.text = if (current.selectedCount == current.size) ui("全不选", "Clear") else ui("全选", "Select all")
-        updateActions()
     }
 
     /**
@@ -490,9 +387,7 @@ internal class ImeCameraOcrOverlay(
      * flight this must NOT recycle the bitmap/engine: the shutter tap
      * launched a foreground activity, and a popup focus-loss dismiss in
      * that window used to release the overlay out from under the pending
-     * bus outcome, so the result landed on a dead overlay (or nowhere).
-     * The host defers dismissal until the outcome arrives; release() then
-     * runs normally.
+     * bus outcome.
      */
     fun release() {
         if (captureInFlight) {
@@ -503,10 +398,14 @@ internal class ImeCameraOcrOverlay(
         camera?.release()
         camera = null
         cameraStarted = false
+        resultPanel.clear()
+        releaseCaptured()
+        runCatching { engine.close() }
+    }
+
+    private fun releaseCaptured() {
         capturedBitmap?.recycle()
         capturedBitmap = null
-        thumbnailView.setImageBitmap(null)
-        runCatching { engine.close() }
     }
 
     override fun onDetachedFromWindow() {
@@ -535,11 +434,6 @@ internal class ImeCameraOcrOverlay(
 
     private fun ui(zh: String, en: String) = if (englishUi) en else zh
     private fun dp(value: Int) = (value * resources.displayMetrics.density + .5f).toInt()
-
-    internal companion object {
-        /** Long blocks are still selectable in full; only the row preview is cut. */
-        const val BLOCK_PREVIEW_GRAPHEMES = 180
-    }
 }
 
 /** Four rounded L-shaped corners marking the capture area. */
@@ -594,13 +488,8 @@ internal object ImeCameraOcrHost {
      * failures (no window token yet) leave the keyboard untouched.
      *
      * The popup is deliberately NOT focusable (`focusable = false`): a
-     * focusable popup grabs window focus, and the moment the shutter tap
-     * launched the foreground capture activity the IME window lost focus,
-     * the focusable popup dismissed itself (`setOnDismissListener` ->
-     * release()), and the pending bus outcome had nowhere to land — the
-     * visible "camera flashes once and exits" symptom. A non-focusable
-     * popup stays up behind the activity and receives the outcome when
-     * the activity finishes and focus returns.
+     * focusable popup grabs window focus, and the IME window losing focus
+     * would dismiss itself and drop the pending bus outcome.
      */
     fun show(anchor: View, overlay: ImeCameraOcrOverlay): android.widget.PopupWindow? {
         val context = anchor.context

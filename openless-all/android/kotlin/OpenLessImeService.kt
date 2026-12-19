@@ -2897,76 +2897,98 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         if (chooseStyle) ImeStylePicker.choose(panel, ::valid, ::generate) else generate(null)
     }
 
-    private var cameraOcrPopup: android.widget.PopupWindow? = null
-    private var cameraOcrOverlay: ImeCameraOcrOverlay? = null
-
-    /** Toolbar "拍照输入": centred OCR overlay over the current keyboard. */
+    /**
+     * Toolbar "拍照输入": launches the single translucent floating capture
+     * card ([ImeCameraCaptureActivity]). No keyboard-side popup is shown:
+     * the card itself owns camera preview -> original photo with OCR boxes ->
+     * drag/tap selection -> insert, so the user never leaves the current app
+     * and closing the card returns straight to the original input field.
+     */
     internal fun showCameraOcrOverlay() {
         if (dictationEditingLocked() || liveQuarantined || isSensitiveField(currentInputEditorInfo)) {
             OpenLessNativeNotice.makeText(this, ui("当前输入框不允许拍照输入", "Photo input is unavailable in this field"), Toast.LENGTH_SHORT).show()
             return
         }
-        if (cameraOcrPopup != null) {
-            dismissCameraOcr()
-            return
-        }
-        val anchor: android.view.View = typingPanel ?: surfaceHost ?: return
-        if (!anchor.isShown) return
-        val overlay = ImeCameraOcrOverlay(
-            this, keyboardPalette(), ImeOcrEngineFactory.create(this), { null }, englishUi,
-            insert = ::insertOcrText,
-            polish = ::polishOcrText,
-            notice = { OpenLessNativeNotice.makeText(this, it, Toast.LENGTH_SHORT).show() },
-            requestPermission = { ImeCameraPermission.granted(this) || ImeCameraPermission.ensure(this) },
-            requestClose = ::dismissCameraOcr,
-            onTakePhoto = { launchPhotoCapture() },
-        )
+        if (ImePhotoCapture.isLaunchInFlight()) return
         ImePhotoCaptureBus.setListener { outcome ->
-            handler.post {
-                overlay.onCaptureOutcome(outcome)
-                ImePhotoCapture.onOutcomeConsumed()
-            }
+            handler.post { handlePhotoCaptureOutcome(outcome) }
         }
-        OpenLessPermissionBridge.setCameraPermissionListener { granted ->
-            handler.post { overlay.resumeAfterPermission(granted) }
-        }
-        val popup = ImeCameraOcrHost.show(anchor, overlay)
-        if (popup == null) {
-            ImePhotoCaptureBus.setListener(null)
-            OpenLessPermissionBridge.setCameraPermissionListener(null)
-            OpenLessNativeNotice.makeText(this, ui("无法打开拍照输入", "Cannot open photo input"), Toast.LENGTH_SHORT).show()
-            return
-        }
-        cameraOcrOverlay = overlay
-        cameraOcrPopup = popup
-        overlay.begin()
-    }
-
-    /** Shutter tap: dedicated foreground capture activity (falls back to the system camera). */
-    private fun launchPhotoCapture() {
+        OpenLessPermissionBridge.setCameraPermissionListener(null)
         if (!ImePhotoCapture.launch(this)) {
+            ImePhotoCaptureBus.setListener(null)
             OpenLessNativeNotice.makeText(this, ui("无法打开相机，请检查相机权限或设备", "Cannot open the camera; check permission or hardware"), Toast.LENGTH_SHORT).show()
         }
     }
 
-    private fun dismissCameraOcr() {
-        // A shutter tap launched the foreground capture activity; the IME
-        // window losing focus (onFinishInputView / onWindowHidden) must not
-        // tear the overlay down while the bus outcome is still in flight —
-        // that flash-exit discarded the photo and its recognition result.
-        // The overlay stays alive (non-focusable popup) and receives the
-        // outcome; an explicit close afterwards dismisses it normally.
-        if (cameraOcrOverlay?.isCaptureInFlight() == true) return
+    private fun clearPhotoCaptureState() {
         ImePhotoCapture.onOutcomeConsumed()
         ImePhotoCaptureBus.setListener(null)
         OpenLessPermissionBridge.setCameraPermissionListener(null)
-        val popup = cameraOcrPopup ?: return
-        cameraOcrPopup = null
-        cameraOcrOverlay = null
-        runCatching { popup.dismiss() }
     }
 
-    /** Only inserts what the user ticked; failures keep the overlay open. */
+    private fun photoNotice(zh: String, en: String) {
+        OpenLessNativeNotice.makeText(this, ui(zh, en), Toast.LENGTH_SHORT).show()
+    }
+
+    private fun insertOcrOrCopy(text: String) {
+        if (insertOcrText(text)) return
+        runCatching {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+            clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("OpenLess OCR", text))
+        }
+        photoNotice("输入位置已变化，识别文字已复制到剪贴板", "Insertion point changed; text copied to clipboard")
+    }
+
+    /**
+     * The floating card finished with a selection ([ImePhotoCaptureBus.Outcome.Commit]).
+     * The IME service still owns the original InputConnection, so insertion
+     * happens here and the host app never lost focus or needed to be
+     * relaunched. "润色后上屏" reuses the existing local polish pipeline.
+     */
+    private fun handlePhotoCaptureOutcome(outcome: ImePhotoCaptureBus.Outcome) {
+        clearPhotoCaptureState()
+        when (outcome) {
+            is ImePhotoCaptureBus.Outcome.Commit -> {
+                val text = outcome.text.trim()
+                if (text.isEmpty()) return
+                if (!outcome.polished) {
+                    insertOcrOrCopy(text)
+                    return
+                }
+                photoNotice("正在润色…", "Polishing…")
+                polishOcrText(text) { result ->
+                    handler.post {
+                        val polished = result?.trim().orEmpty()
+                        if (polished.isEmpty()) {
+                            insertOcrOrCopy(text)
+                            photoNotice("润色失败，已原样上屏", "Polish failed; inserted recognised text")
+                        } else {
+                            insertOcrOrCopy(polished)
+                        }
+                    }
+                }
+            }
+            is ImePhotoCaptureBus.Outcome.Recognized -> {
+                // Legacy fallback: a host that still delivers a block list
+                // inserts the recognised text directly instead of losing it.
+                val text = ImeOcrSelection(outcome.blocks).text()
+                if (text.isNotBlank()) insertOcrOrCopy(text)
+            }
+            ImePhotoCaptureBus.Outcome.Cancelled -> Unit
+            is ImePhotoCaptureBus.Outcome.Failed -> Unit
+        }
+    }
+
+    private fun dismissCameraOcr() {
+        // The floating capture card temporarily covers the IME window; the
+        // IME losing window focus (onFinishInputView / onWindowHidden) must
+        // not clear the pending bus listener while the activity is in flight,
+        // otherwise the user's selection would land nowhere.
+        if (ImePhotoCapture.isLaunchInFlight()) return
+        clearPhotoCaptureState()
+    }
+
+    /** Only inserts what the user selected; failures keep the text recoverable. */
     private fun insertOcrText(text: String): Boolean {
         if (!liveHandoff()) return false
         val connection = currentInputConnection ?: return false

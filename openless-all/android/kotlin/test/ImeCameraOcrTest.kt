@@ -137,8 +137,11 @@ class ImeCameraOcrTest {
         )
         p.overlay.onCaptureOutcome(ImePhotoCaptureBus.Outcome.Recognized(bitmap, blocks))
         layout(p.overlay)
-        assertTrue(p.overlay.findViewWithTag<View>("ime-ocr-block-0") != null)
-        p.overlay.findViewWithTag<View>("ime-ocr-block-1").performClick()
+        val selector = p.overlay.findViewWithTag<ImeOcrImageSelectionView>("ime-ocr-image-selector")
+        assertTrue(selector != null)
+        assertTrue(p.overlay.findViewWithTag<View>("ime-ocr-result-panel")!!.visibility == View.VISIBLE)
+        // Tap block 1 on the original photo to deselect it.
+        selector.toggleBlock(1)
         layout(p.overlay)
         p.overlay.findViewWithTag<View>("ime-ocr-insert").performClick()
         assertEquals(listOf("活动识别"), p.inserted)
@@ -265,9 +268,10 @@ class ImeCameraOcrTest {
         val p = harness(FakeEngine(blocks = blocks))
         p.overlay.findViewWithTag<View>("ime-ocr-shutter").performClick()
         layout(p.overlay)
-        assertTrue(p.overlay.findViewWithTag<View>("ime-ocr-block-0") != null)
-        // Deselect the middle block, then insert.
-        p.overlay.findViewWithTag<View>("ime-ocr-block-1").performClick()
+        val selector = p.overlay.findViewWithTag<ImeOcrImageSelectionView>("ime-ocr-image-selector")
+        assertTrue(selector != null)
+        // Deselect the middle block on the original photo, then insert.
+        selector.toggleBlock(1)
         layout(p.overlay)
         p.overlay.findViewWithTag<View>("ime-ocr-insert").performClick()
         assertEquals(listOf("第一行\n第三行"), p.inserted)

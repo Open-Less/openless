@@ -75,6 +75,13 @@ internal object ImePhotoCaptureBus {
     sealed interface Outcome {
         /** A photo was captured and OCR already ran; [bitmap] is downscaled for the preview. */
         data class Recognized(val bitmap: Bitmap, val blocks: List<ImeOcrBlock>) : Outcome
+        /**
+         * The user finished selecting text inside the floating capture card.
+         * The activity owns the camera/photo surface, so the IME service keeps
+         * owning the InputConnection: it inserts [text] directly, or runs the
+         * existing local polish pipeline first when [polished] is true.
+         */
+        data class Commit(val text: String, val polished: Boolean = false) : Outcome
         /** The user backed out of the camera without taking a photo. */
         data object Cancelled : Outcome
         /** Capturing or recognising failed with a user-readable reason. */
@@ -202,10 +209,28 @@ internal object ImePhotoCapture {
         return launched
     }
 
+    /**
+     * Floating-card launch intent for [ImeCameraCaptureActivity].
+     *
+     * The activity has `taskAffinity=""` in the manifest, so NEW_TASK puts the
+     * translucent card in its own task above whatever app the user is typing
+     * in instead of pulling the OpenLess main task (MainActivity is
+     * singleTask) to the foreground. NO_ANIMATION keeps the card from flashing
+     * the previous app, and EXCLUDE_FROM_RECENTS keeps the transient card out
+     * of the recents stack.
+     */
+    internal fun captureActivityIntent(context: Context): Intent =
+        Intent(context, ImeCameraCaptureActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_NO_ANIMATION or
+                    Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS,
+            )
+        }
+
     internal fun launchActivity(context: Context): Boolean = runCatching {
-        context.startActivity(Intent(context, ImeCameraCaptureActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        })
+        context.startActivity(captureActivityIntent(context))
         true
     }.getOrElse {
         Log.w(TAG, "failed to start capture activity", it)
