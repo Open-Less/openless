@@ -9,7 +9,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
-import org.robolectric.util.ReflectionHelpers.getField
 import java.util.concurrent.CompletableFuture
 
 @RunWith(RobolectricTestRunner::class)
@@ -70,7 +69,7 @@ class ImeC2CandidatesTest {
         val root = strip.expandedView
         strip.findViewWithTag<View>("ime-cand-expand").performClick()
         layout(root); layout(root)
-        val grid = getField<ViewGroup>(strip, "grid")
+        val grid = strip.expandedView.findViewWithTag<TextView>("ime-cand-expanded-0").parent as ViewGroup
         assertFalse("grid must draw its divider hairlines", grid.willNotDraw())
         assertEquals(5, grid.childCount)
         val first = strip.expandedView.findViewWithTag<TextView>("ime-cand-expanded-0")

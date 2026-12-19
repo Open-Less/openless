@@ -3045,10 +3045,19 @@ internal class ImeTypingPanel(
             }
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                    if(event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) for (capture in captures.values) {
-                        capture.cancelGlideTap = capture.cancelGlideTap || capture.path?.isGlide == true
-                        capture.path = null
-                        if (capture.cancelGlideTap) invalidate()
+                    if(event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+                        // A pointer-down for an already captured pointer id is an
+                        // inconsistent stream (a genuine second finger carries a
+                        // new id). Revoke the pending press so a hold timer can
+                        // never turn it into a tap or a long-press popup.
+                        if(captures.containsKey(event.getPointerId(event.actionIndex))) {
+                            cancelTouch(); return true
+                        }
+                        for (capture in captures.values) {
+                            capture.cancelGlideTap = capture.cancelGlideTap || capture.path?.isGlide == true
+                            capture.path = null
+                            if (capture.cancelGlideTap) invalidate()
+                        }
                     }
                     if(listening || processing) return true
                     val i = event.actionIndex
