@@ -1031,7 +1031,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     private var pendingSwitchReplacesPanel = false
 
-    private fun afterPinyinCommit(switch: () -> Unit, replacePanel: Boolean = false) {
+    private fun afterPinyinCommit(replacePanel: Boolean = false, switch: () -> Unit) {
         pendingSwitchReplacesPanel = replacePanel
         if (pendingKeyboardChoice != null) { pendingKeyboardChoice = switch; return }
         val previous = liveIme
@@ -1791,8 +1791,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         if (inputMode == InputMode.ENGLISH && latinInputMode == LatinInputMode.PINYIN &&
             selected != inputMode && !dictationEditingLocked() && liveIme?.editingToolDraft != true) {
             afterPinyinCommit(
-                { applyInputMode(selected, slideDirection) },
                 replacePanel = selected == InputMode.CLIPBOARD || selected == InputMode.STROKE,
+                switch = { applyInputMode(selected, slideDirection) },
             )
         } else applyInputMode(selected, slideDirection)
     }
