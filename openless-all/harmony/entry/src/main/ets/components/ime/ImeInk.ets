@@ -6,6 +6,12 @@ import { ImeTheme } from '../../inputmethod/ImeTheme'
 
 /** Overlay ink activation slop in vp; same role as Android touchSlop for ImeOverlayInkGate. */
 const INK_SLOP = 10
+/** A finished stroke used to be discarded whenever the handwriting entry was
+ * briefly blocked (host write settling, actor retiring, settings save). Keep
+ * the ink and retry the hand-off for a short window instead of silently
+ * producing no candidates and no text. */
+const ENTRY_RETRY_MS = 200
+const ENTRY_RETRY_LIMIT = 6
 
 @Component
 export struct ImeInk {
@@ -161,22 +167,36 @@ export struct ImeInk {
       // written immediately; keep `choices` until new candidates arrive.
       this.clearInk()
       if (!ink.length || !this.alive || owner !== session.bindingVersion()) return
-      if (this.overLetters) { session.actorHandwriting(ink); return }
-      if (!this.entryReady) {
-        this.clearEntryDraft()
-        if (!this.entryReady) return
-        if (!session.actorProConfig().handwriting) session.enableHandwriting()
-      }
-      // Do NOT tie this to `revision`: beginStroke() bumps revision as soon as
-      // the user starts writing the next character, which used to make the
-      // in-flight recognition fail active() and drop both commit and bar.
-      // Only a new editor binding or unmount may invalidate the result.
-      session.commitInk(ink,
-        () => this.alive && owner === session.bindingVersion(),
-        (words: string[]) => {
-          if (this.alive && owner === session.bindingVersion()) this.choices = words
-        })
+      this.sendInk(ink, owner, 0)
     }, 520)
+  }
+  /** Hand a finished stroke batch to InputSession. A transiently blocked
+   * handwriting entry (in-flight host write / actor retire / settings save)
+   * previously returned early and dropped the ink silently — no recognition,
+   * no candidates and no text. Retry briefly while the entry settles, then let
+   * InputSession.commitInk's own canWriteInk() gate reject genuine blockers. */
+  private sendInk(ink: LivePoint[][], owner: number, attempt: number): void {
+    if (!ink.length || !this.alive || owner !== session.bindingVersion()) return
+    if (this.overLetters) { session.actorHandwriting(ink); return }
+    if (!this.entryReady) {
+      this.clearEntryDraft()
+      if (!this.entryReady) {
+        if (attempt < ENTRY_RETRY_LIMIT) {
+          this.timer = setTimeout(() => this.sendInk(ink, owner, attempt + 1), ENTRY_RETRY_MS)
+        }
+        return
+      }
+      if (!session.actorProConfig().handwriting) session.enableHandwriting()
+    }
+    // Do NOT tie this to `revision`: beginStroke() bumps revision as soon as
+    // the user starts writing the next character, which used to make the
+    // in-flight recognition fail active() and drop both commit and bar.
+    // Only a new editor binding or unmount may invalidate the result.
+    session.commitInk(ink,
+      () => this.alive && owner === session.bindingVersion(),
+      (words: string[]) => {
+        if (this.alive && owner === session.bindingVersion()) this.choices = words
+      })
   }
   /** Overlay gate: the key keeps the stream until the finger clearly leaves it. */
   private gate(e: TouchEvent): void {
