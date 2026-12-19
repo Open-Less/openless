@@ -3911,6 +3911,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             // A hidden native producer cannot retain a microphone owner.
             cancelImeSession()
             revokeProducerTarget()
+        } else {
+            // No native producer: still drop any unconfirmed composing preview so
+            // hiding the keyboard never leaves partial voice text in the editor.
+            discardStreamingPreview()
+            closeSpeechDraft()
         }
         super.onFinishInputView(finishingInput)
     }
