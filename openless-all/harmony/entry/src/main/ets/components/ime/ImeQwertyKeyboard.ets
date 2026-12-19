@@ -18,6 +18,7 @@ export struct ImeQwertyKeyboard {
   @LocalStorageProp('keyboardLayout') layout: string = 'standard'
   @LocalStorageProp('actorEnabled') actorEnabled: boolean = false
   @LocalStorageProp('chinese') @Watch('resetCase') zh: boolean = true
+  @LocalStorageProp('voiceHolding') holding: boolean = false
   @LocalStorageProp('holdDelay') delay: number = 350
   @LocalStorageProp('preedit') draft: string = ''
   private arbiter: ImeTouchArbiter = new ImeTouchArbiter()
@@ -209,14 +210,14 @@ export struct ImeQwertyKeyboard {
         tap: () => session.toggleLanguage() })
       ImeKey({ label: '键盘', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1, glyphScale: ImeMetrics.scaleFor(this.h), modeTap: true,
         currentKeyboard: this.keyboard, chooseMode: (id: string) => this.applyMode(id), tap: () => {} })
-      ImeKey({ label: '空格', labelSize: ImeMetrics.SPACE, weight: 2, glyphScale: ImeMetrics.scaleFor(this.h), hold: 'voice',
+      ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: 2, glyphScale: ImeMetrics.scaleFor(this.h), hold: 'voice',
         tap: () => session.space() })
     }.width('100%').layoutWeight(1)
   }
 
   @Builder splitBottomRight() {
     Row({ space: ImeMetrics.GAP }) {
-      ImeKey({ label: '空格', labelSize: ImeMetrics.SPACE, weight: 1.5, glyphScale: ImeMetrics.scaleFor(this.h), hold: 'voice',
+      ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: 1.5, glyphScale: ImeMetrics.scaleFor(this.h), hold: 'voice',
         tap: () => session.space() })
       ImeKey({ label: this.zh ? '，' : ',', labelSize: ImeMetrics.PUNCTUATION, punctuation: true, preview: true,
         weight: 0.8, glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.insertSymbol(this.zh ? '，' : ',') })
