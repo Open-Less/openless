@@ -872,7 +872,10 @@ export struct ImeKeyboardResizeOverlay {
   private maxFixedHeight(): number {
     const screen: number[] = panelLayout.screenSizeVp()
     const inset = imeStorage.get<number>('keyboardBottomSafeInset') || 0
-    const fitted = Math.floor(screen[1] * 0.65) - inset - PILL_RAISE_VP
+    // hqa1: 与 PanelLayout.maxFixedHeightVp() 同口径——窗口总高含距底留白带，
+    // 65% 首选界须扣按下时的距底 startBottom，否则距底抬升后覆盖层按旧上限
+    // 预览增长、松手被 PanelLayout 新上限回钳，工具栏在拖动期顶出可视区。
+    const fitted = Math.floor(screen[1] * 0.65) - inset - PILL_RAISE_VP - Math.max(0, this.startBottom)
     return Math.max(220, Math.min(fitted, screen[1] - this.startBottom - 96))
   }
   /** 距底上限：键盘底边抬升的同时上边线仍须留在画面内。 */
@@ -1147,7 +1150,11 @@ export struct ImeKeyboardResizeOverlay {
   private bottomBarY(): number {
     const y = this.previewRectY() + this.previewRectH() - 18
     if (this.floating() || this.voice()) return y
-    const lift = Math.max(0, this.bottomOffVp()) + 24
+    // hqa1: 覆盖层底边即键盘底边，距物理屏底的留白带（距底）已在这条边之
+    // 下——预览框底本身不在物理屏底。只有留白带不足导航保护缺口（手柄高
+    // 18 + 6 间隙 = 24vp）时才上移补缺口；旧口径再加全额距底会双计，距底
+    // 240vp 时手柄被顶到键区中部遮键且与键盘底边脱锚。
+    const lift = Math.max(0, 24 - Math.max(0, this.bottomOffVp()))
     const floorY = this.previewRectY() + Math.max(0, this.previewRectH() * 0.45)
     return Math.max(floorY, y - lift)
   }

@@ -190,6 +190,15 @@ class PanelLayout {
         this.bottomOffset = 0;
       }
       this.leftHand = leftHand;
+      // hqa1: bottomOffset 在上方钳制 panelHeight 之后才由存盘值定版；存盘
+      // 的高+距底组合在新上限（65% 扣距底）下可能超顶边可见界——定版后按
+      // 当前距底复钳一次（仅固定形态，悬浮/语音不走此上限），使 attach 发布
+      // 高与覆盖层/PanelLayout.maxFixedHeightVp 同口径，不再只靠 apply 的
+      // 70% 让位兜底。已落盘的 panelHeight 不回写，内存值随下次 save 收敛。
+      if (this.mode !== 'floating' && this.mode !== 'voice' && !hasPending) {
+        const reMax = this.maxFixedHeightVp();
+        this.panelHeight = this.clamp(this.panelHeight, Math.min(this.minFixedHeightVp(), reMax), reMax);
+      }
       if (hasPending) {
         // The pending in-memory values are newer than the persisted ones read
         // above; keep them and let save() below flush them to the new store.

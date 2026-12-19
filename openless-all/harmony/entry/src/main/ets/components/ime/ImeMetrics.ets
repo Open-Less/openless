@@ -159,6 +159,21 @@ export class ImeMetrics {
   }
   /** Corner-hint inset from the cap's top/right edges (vp): clear of the
    *  radius and of the primary glyph, scaled with the keyboard. */
+  /**
+   * Small-cap guard for the user font-size multiplier: caps the primary
+   * glyph so it always fits the measured cap box (width for the label's
+   * characters, height for the cap itself), never below a 9vp legibility
+   * floor. Only the primary glyph takes this; the corner hint keeps its
+   * own height-only scale (keys.progress). Unmeasured caps (0) pass
+   * through unchanged.
+   */
+  static clampGlyphForCap(glyph: number, capWidth: number, capHeight: number, chars: number): number {
+    let fit: number = glyph;
+    const n: number = Math.max(1, chars);
+    if (capWidth > 0) fit = Math.min(fit, (capWidth - 8) / (0.72 * n));
+    if (capHeight > 0) fit = Math.min(fit, capHeight * 0.62);
+    return Math.max(9, Math.round(fit * 10) / 10);
+  }
   static hintInset(keyHeight: number): number {
     // HM-Q1: pulled further in from the right edge (was 6.5) so the hint
     // reads centred in the corner instead of hugging the right border.

@@ -18,6 +18,7 @@ import { ClipboardEntry, ClipboardHistory } from './ClipboardHistory';
 import { ImeSecurityPolicy, IME_SECURITY_UNKNOWN } from './ImeSecurityPolicy';
 import { IME_TOOL_ORDER, IME_TOOLBAR_DEFAULT, IME_TOOLBAR_SLOTS, imeToolKnown, imeToolbarActionKnown } from './ImeTools';
 import { ImeOcrBlock, imeOcrReadiness, recognizePhotoFile } from './ImePhotoOcr';
+import { photoTicketDecide, PhotoEditorFingerprint } from './PhotoCommitTicket';
 import { panelLayout } from './PanelLayout';
 import { maybeSyncContactsVocabulary } from './ContactsVocabSync';
 import { t9Queries } from './T9Expansion';
@@ -4365,38 +4366,42 @@ class InputSession {
    *           fingerprint, or already dispatched once: never insert,
    *           never resend; caller copies the text.
    */
-  private photoTicketDecision(): string {
-    if (this.photoTicketDispatched) return 'clipboard';
-    if (this.photoTicketGeneration < 0) return 'clipboard';
-    if (!this.client) return 'wait';
-    if (!imeStorage.get<boolean>('editorVerified') || imeStorage.get<boolean>('password')) {
-      // Attributes still resolving right after re-attach: wait (bounded
-      // by the panel tap / retry callers), do not abandon yet.
-      return 'wait';
-    }
-    if (this.compatibilityEditor) return 'clipboard';
+  private photoLiveFingerprint(): PhotoEditorFingerprint | null {
     const attr = this.editorAttributeSync();
-    if (!attr) return 'wait';
-    const pattern: number = attr.inputPattern;
-    if (pattern === inputMethodEngine.PATTERN_PASSWORD ||
-      pattern === inputMethodEngine.PATTERN_PASSWORD_NUMBER ||
-      pattern === inputMethodEngine.PATTERN_PASSWORD_SCREEN_LOCK ||
-      pattern === inputMethodEngine.PATTERN_NEW_PASSWORD) return 'clipboard';
-    if (this.plainBundle && pattern !== inputMethodEngine.PATTERN_TEXT) return 'clipboard';
-    if (this.photoTicketPattern >= 0 && this.photoTicketPattern !== pattern) return 'clipboard';
-    const bundle: string = attr.bundleName || '';
-    if (this.photoTicketBundle && bundle && this.photoTicketBundle !== bundle) return 'clipboard';
-    const win: number = typeof attr.windowId === 'number' ? attr.windowId : -1;
-    if (this.photoTicketWindow >= 0 && win >= 0 && this.photoTicketWindow !== win) return 'clipboard';
-    // Same window+pattern is not enough (two fields share both). Require
-    // the field fingerprint: identical observed text at commit time.
-    // Selection may legitimately move (user taps back into the same
-    // field repositions the caret), so it is recorded for diagnostics
-    // but does not gate; text identity does.
-    if (this.photoTicketText === undefined) return 'clipboard';
-    if (this.observedText === undefined) return 'wait';
-    if (this.observedText !== this.photoTicketText) return 'clipboard';
-    return 'commit';
+    if (!attr) return null;
+    return {
+      bundle: attr.bundleName || '',
+      window: typeof attr.windowId === 'number' ? attr.windowId : -1,
+      pattern: attr.inputPattern,
+      text: this.observedText,
+      selBegin: this.selectionBegin,
+      selEnd: this.selectionEnd,
+    };
+  }
+
+  private photoTicketDecision(): string {
+    if (this.photoTicketGeneration < 0) return 'clipboard';
+    const ticket: PhotoEditorFingerprint = {
+      bundle: this.photoTicketBundle,
+      window: this.photoTicketWindow,
+      pattern: this.photoTicketPattern,
+      text: this.photoTicketText,
+      selBegin: this.photoTicketSelBegin,
+      selEnd: this.photoTicketSelEnd,
+    };
+    const live: PhotoEditorFingerprint | null = this.photoLiveFingerprint();
+    let passwordPattern: boolean = false;
+    if (live) {
+      passwordPattern = [
+        inputMethodEngine.PATTERN_PASSWORD, inputMethodEngine.PATTERN_PASSWORD_NUMBER,
+        inputMethodEngine.PATTERN_PASSWORD_SCREEN_LOCK, inputMethodEngine.PATTERN_NEW_PASSWORD,
+      ].includes(live.pattern);
+      if (this.plainBundle && live.pattern !== inputMethodEngine.PATTERN_TEXT) passwordPattern = true;
+    }
+    return photoTicketDecide(
+      ticket, live, !!this.client,
+      imeStorage.get<boolean>('editorVerified') === true && !imeStorage.get<boolean>('password'),
+      this.compatibilityEditor, passwordPattern, this.photoTicketDispatched);
   }
 
   private clearPhotoTicket(): void {
@@ -4417,10 +4422,9 @@ class InputSession {
     }
   }
 
-  /** True only when the live editor is still the one the photo was taken for:
-   *  same attach generation, same InputClient object, same verified bundle/
-   *  window/pattern (when both sides know them), still verified non-password
-   *  normal text. Fails closed on any doubt — text is kept in the panel. */
+  /** @deprecated 282: kept for reference only; the ticket decision
+   *  ([photoTicketDecision]) is the live gate. This same-object check is
+   *  exactly what camera round-trips break (new generation+client). */
   private photoEditorStillCurrent(): boolean {
     if (!this.client || this.photoEditorGeneration !== this.generation) return false;
     if (this.photoEditorClient !== this.client) return false;

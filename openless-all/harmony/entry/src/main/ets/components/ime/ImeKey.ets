@@ -441,7 +441,17 @@ export struct ImeKey {
     // size (was 6%).
     // HM-FONT: user's key-font-size setting scales the primary glyph only;
     // 22 (standard) is exactly 1.0 so the default rendering is unchanged.
-    return Math.round(base * 0.9 * this.fontScale() * 10) / 10
+    // Font task: clamp against the measured cap so 特大 never clips a
+    // narrow/small cap (split thumb halves, short rows); wide caps and
+    // unmeasured legacy calls are unchanged. Hint badge untouched.
+    const want: number = Math.round(base * 0.9 * this.fontScale() * 10) / 10;
+    return ImeMetrics.clampGlyphForCap(want, this.keyWidth, this.anchorHeight, this.label.length);
+  }
+  // Font task: attribute-animation duration for font-size transitions on
+  // the primary glyph (SDK CommonMethod.animation, common.d.ts). Honours
+  // the global reduceMotion switch the settings preview already uses.
+  private fontAnim(): AnimateParam {
+    return { duration: AppStorage.get<boolean>('reduceMotion') ? 0 : 120, curve: Curve.EaseOut };
   }
   private hintSize(): number {
     return this.glyphScale > 0 ? ImeMetrics.hintFor(this.labelSize, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : ImeMetrics.HINT
@@ -976,7 +986,7 @@ export struct ImeKey {
       Stack({ alignContent: Alignment.Center }) {
         Text(this.deleteSteps ? `删${this.deleteSteps}词` : '取消').fontColor(this.ink()).maxLines(1)
           .fontFamily(IME_FONT)
-          .minFontSize('9vp').maxFontSize('14vp').textAlign(TextAlign.Center)
+          .minFontSize('9vp').maxFontSize(`${Math.round(14 * this.fontScale() * 10) / 10}vp`).textAlign(TextAlign.Center).animation(this.fontAnim())
       }.width('100%').height('100%')
     } else if (this.shiftState >= 0) {
       Stack({ alignContent: Alignment.Center }) {
@@ -1064,7 +1074,7 @@ export struct ImeKey {
       // optical ink nudge differs (CJK ink sits lower-left of its advance).
       Stack({ alignContent: Alignment.Center }) {
         Row() {
-          Text(this.label).fontSize(`${this.glyphSize()}vp`).fontFamily(IME_FONT).fontColor(this.ink()).maxLines(1)
+          Text(this.label).fontSize(`${this.glyphSize()}vp`).fontFamily(IME_FONT).fontColor(this.ink()).maxLines(1).animation(this.fontAnim())
             .textAlign(TextAlign.Center)
             .lineHeight(this.glyphSize() * 1.2)
             .width(this.punctuationBox())
@@ -1079,7 +1089,7 @@ export struct ImeKey {
           // baseline rule, so the top-row ×/÷ and the ; : ? row sit on
           // the cap centre instead of floating by font metrics, and a
           // 中/英 flip cannot shift them.
-          Text(this.label).fontSize(`${this.glyphSize()}vp`).fontFamily(IME_FONT).fontColor(this.ink()).maxLines(1).textAlign(TextAlign.Center)
+          Text(this.label).fontSize(`${this.glyphSize()}vp`).fontFamily(IME_FONT).fontColor(this.ink()).maxLines(1).animation(this.fontAnim()).textAlign(TextAlign.Center)
             .lineHeight(this.glyphSize() * 1.2)
             .minFontSize(this.glyphScale > 0 ? `${Math.max(9, this.glyphSize() * 0.55)}vp` : '9vp').maxFontSize(`${this.glyphSize()}vp`).width('100%')
             .translate({ y: this.showSecondary() ? 2.2 : 0 })

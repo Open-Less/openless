@@ -58,6 +58,10 @@ export struct ImeSettings {
   @State private status: string = '加载输入法本机设置…';
   @State private heightVp: number = 300;
   @State private heightPreview: number = 300;
+  // Font task: live key-font-size preview state (20/22/24/26). Seeded from
+  // the persisted value on load; a sheet tap animates + saves, reverting
+  // to the persisted value if the flush fails (save() leaves values alone).
+  @State private fontPreview: number = 22;
   // G1 read-only summaries (spec #1.4/#1.5): floating scale/position are
   // edited in-keyboard (PanelLayout drag/edges); here they are displayed
   // and resettable, never faked as editable sliders.
@@ -96,6 +100,8 @@ export struct ImeSettings {
       if (!this.alive || epoch !== this.epoch) return;
       this.heightVp = Number.isFinite(height) ? Math.max(220, Math.min(420, height)) : 300;
       this.heightPreview = this.heightVp;
+      const persistedFont: number = this.num('key_font_size', 22);
+      this.fontPreview = [20, 22, 24, 26].includes(persistedFont) ? persistedFont : 22;
       const scaleRaw = Number(values.get('scale'));
       this.floatScale = Number.isFinite(scaleRaw) ? Math.max(0.8, Math.min(1.2, scaleRaw)) : 1;
       const fw = Number(values.get('float_width'));
@@ -222,11 +228,28 @@ export struct ImeSettings {
     else if (this.choice === 'keyboard_surface') this.save(this.choice, KEYBOARD_SURFACE_IDS[index]);
     else if (this.choice === 'holdDelay') this.save(this.choice, [250, 350, 500, 650, 800][index]);
     else if (this.choice === 'swipeDistance') this.save(this.choice, [18, 26, 36, 48, 64][index]);
-    else if (this.choice === 'key_font_size') this.save(this.choice, [20, 22, 24, 26][index]);
+    else if (this.choice === 'key_font_size') this.setKeyFontSize([20, 22, 24, 26][index]);
     else if (this.choice === 'inkWidth') this.save(this.choice, [1, 3, 5, 8][index]);
     else if (this.choice === 'candidateSize' || this.choice === 'inkColor') this.save(this.choice, index);
     else if (this.choice === 'mainInputMode') this.save(this.choice, index === 0 ? 'text' : 'voice');
     else if (this.choice === 'key_haptic_level') this.save(this.choice, ['light', 'medium', 'strong'][index]);
+  }
+  // Font preview glyph size: 13.2vp at the 22 baseline (the old code
+  // multiplied size*0.6*scale, double-counting the stop). Clamped to the
+  // estimated preview cap height (heightPreview*0.54/4 rows ≈ cap), minus
+  // padding, so 特大 never overflows a short preview keyboard.
+  private previewLetterSize(): number {
+    const capH: number = Math.max(20, this.heightPreview * 0.54 / 4);
+    const want: number = 13.2 * ImeMetrics.keyFontScale(this.fontPreview);
+    return Math.max(9, Math.round(Math.min(want, capH * 0.62) * 10) / 10);
+  }
+  private previewFontAnim(): AnimateParam {
+    return { duration: AppStorage.get<boolean>('reduceMotion') ? 0 : 180, curve: Curve.EaseOut };
+  }
+  private async setKeyFontSize(size: number): Promise<void> {
+    const previous: number = this.fontPreview;
+    this.fontPreview = size;
+    if (!await this.save('key_font_size', size)) this.fontPreview = previous;
   }
   private edit(row?: LiveSnippet): void {
     this.previous = row?.trigger || ''; this.phraseTrigger = row?.trigger || '';
@@ -281,6 +304,18 @@ export struct ImeSettings {
             RowItem({ title: '保存常用语', onTap: () => { this.savePhrase(); } })
             if (this.previous) { RowItem({ title: '删除此常用语', onTap: () => { this.open('deletePhrase', '删除此常用语', []); } }) }
           } else {
+            if (this.choice === 'key_font_size') {
+              // Font task: live sample row — taps above/below re-render this
+              // letter at the preview size before the sheet closes.
+              Row({ space: 4 }) {
+                ForEach(['Q', 'W', 'E', 'R'], (letter: string) => {
+                  Text(letter).fontSize(this.previewLetterSize()).fontWeight(500).fontColor(Palette.text1()).textAlign(TextAlign.Center).animation(this.previewFontAnim())
+                    .layoutWeight(1).height(44).backgroundColor(Palette.card()).borderRadius(5)
+                    .border({ width: '1px', color: Palette.surfaceEdge() })
+                }, (letter: string) => letter)
+              }.width('100%')
+              Text(`按键字号 ${this.fontPreview} · 保存后键盘重载生效`).fontSize(12).fontColor(Palette.text2()).width('100%')
+            }
             ForEach(this.options, (label: string, index: number) => {
               RowItem({ title: label, value: index === this.selected() ? '✓' : '', valueAccent: true,
                 onTap: () => { this.choose(index); } })
@@ -382,7 +417,7 @@ export struct ImeSettings {
         ForEach(['QWERTYUIOP', 'ASDFGHJKL', 'ZXCVBNM'], (letters: string) => {
           Row({ space: 4 }) {
             ForEach(letters.split(''), (letter: string) => {
-              Text(letter).fontSize(this.num('key_font_size', 22) * 0.6 * ImeMetrics.keyFontScale(this.num('key_font_size', 22))).fontWeight(500).fontColor(Palette.text1()).textAlign(TextAlign.Center)
+              Text(letter).fontSize(this.previewLetterSize()).fontWeight(500).fontColor(Palette.text1()).textAlign(TextAlign.Center).animation(this.previewFontAnim())
                 .layoutWeight(1).height('100%').backgroundColor(Palette.card()).borderRadius(5)
                 .border({ width: '1px', color: Palette.surfaceEdge() })
             }, (letter: string) => letter)
