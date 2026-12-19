@@ -54,6 +54,9 @@ internal object ImeLocalTerms {
         packs.forEach { pack -> if (prefs.getBoolean(pack.key, false)) pack.words[code]?.let(terms::add) }
         if (terms.isEmpty()) return native
         val promoted = terms.distinct().filterNot { it == native.firstOrNull() }
-        return native.take(1) + promoted + native.drop(1).filterNot { it in promoted }
+        // Local terms append at the tail; the final menu is then ordered
+        // strictly long-to-short by the caller, so a short custom term
+        // never lands ahead of a longer native phrase.
+        return native + promoted.filterNot { it in native }
     }
 }

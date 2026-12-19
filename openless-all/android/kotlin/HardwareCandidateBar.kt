@@ -25,6 +25,12 @@ internal class HardwareCandidateBar(context: Context) : LinearLayout(context) {
         text = value
         textSize = 16f
         setSingleLine()
+        // setSingleLine() alone leaves ellipsize at the platform default
+        // for a single-line TextView, which truncates in the middle.
+        // Pinning END keeps the head visible and never shows a middle
+        // ellipsis; overlong words are paged onto their own line in
+        // renderPage() instead of being squeezed or truncated.
+        ellipsize = android.text.TextUtils.TruncateAt.END
         gravity = Gravity.CENTER
         setTextColor(0xff212327.toInt())
         setPadding(dp(6), 0, dp(6), 0)
@@ -231,7 +237,10 @@ internal class HardwareCandidateBar(context: Context) : LinearLayout(context) {
         for (i in items.indices) {
             val slot = i - starts.last()
             var width = if (slot < numbers.length) required(i, slot) else 0
-            if (slot == numbers.length || slot >= 3 && used + width > room) {
+            // A single candidate wider than the whole room owns its line
+            // alone; it is never shared, squeezed, or middle-truncated.
+            val soloLong = width > room
+            if (slot == numbers.length || soloLong || slot >= 3 && used + width > room) {
                 starts.add(i)
                 used = 0
                 width = required(i, 0)
@@ -261,8 +270,17 @@ internal class HardwareCandidateBar(context: Context) : LinearLayout(context) {
                         setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, textSize * dp(24) / fontHeight)
                     }
                     setHorizontallyScrolling(false)
-                    val fit = (cell - inset).coerceAtLeast(1) / this.paint.measureText(text.toString()).coerceAtLeast(1f)
-                    if (fit < 1f) textScaleX = fit
+                    // Never squeeze with textScaleX (it distorts glyphs and
+                    // still clips). A cell that cannot hold the label at
+                    // full size shrinks the font uniformly, floored so the
+                    // label stays legible; the label owns its line (above)
+                    // so this only fires for a solo overlong word.
+                    val glyphs = this.paint.measureText(text.toString())
+                    val availText = (cell - inset).coerceAtLeast(1).toFloat()
+                    if (glyphs > availText && glyphs > 0f) {
+                        val shrunk = textSize * (availText / glyphs)
+                        setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, maxOf(shrunk, dp(9).toFloat()))
+                    }
                     if (index == current) background = rounded(0xffeff0f2.toInt(), 8)
                     setOnClickListener { if (isShown && items.getOrNull(index) === item) item.select() }
                 }

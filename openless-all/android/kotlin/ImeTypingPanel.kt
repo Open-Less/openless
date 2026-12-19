@@ -212,7 +212,12 @@ internal class ImeTypingPanel(
         chips.forEachIndexed { index,item ->
             val chip=label(item.label,13f).apply{
                 tag="ime-live-suggestion-$index";setTextColor(palette.accent);setPadding(dp(12),0,dp(12),0)
-                maxLines=1;maxWidth=dp(240);ellipsize=android.text.TextUtils.TruncateAt.END
+                // The strip scrolls horizontally, so a chip takes its full
+                // measured width. A maxWidth cap would ellipsize a long
+                // suggestion inside a fixed chip; with no cap the row
+                // simply scrolls and every character stays readable.
+                maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END
+                setHorizontallyScrolling(true)
                 isClickable=true;isFocusable=true
                 setOnClickListener{if(isAttachedToWindow&&!listening&&!processing)item.select()}
             }

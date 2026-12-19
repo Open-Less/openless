@@ -144,7 +144,12 @@ internal class ImeExpandedRows private constructor(
                     if (col + wanted > columns) { closeCurrent(i); col = 0; first = i }
                     if (col == 0) first = i
                     row[i] = r; column[i] = col; span[i] = wanted
-                    lines[i] = 1
+                    // Every span wraps to its measured line count at this
+                    // span width. A label the width estimate thought fit
+                    // (grapheme guard, font substitution, larger font
+                    // scale) then grows the row and wraps instead of
+                    // being ellipsized inside a one-line cell.
+                    lines[i] = wrappedLines(i, wanted).coerceAtLeast(1)
                     col += wanted
                     if (col == columns) { closeCurrent(i + 1); col = 0 }
                 }

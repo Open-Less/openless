@@ -363,6 +363,11 @@ internal class RimePinyinController(
                         if (learning && prefix == null) ImeLocalTerms.merge(context.imeOptions(), input, ordered) else ordered
                     }
                 else ranked
+                // Final Chinese menu: strictly longer words first. Only the
+                // displayed order changes; `candidates`/`nativeIndices`
+                // keep native order so every click still resolves to the
+                // candidate the user tapped (text+occurrence identity).
+                menu = if (prefix == null && input.isNotEmpty()) ImeChineseCandidateOrder.byLengthDesc(menu) else menu
                 if (menu.isEmpty() && prefix == null && input.isNotEmpty() && ImePinyinFallback.aliasSpellings(input).isNotEmpty())
                     menu = ImePinyinFallback.fallbackCandidates(input)
                 main.post {
@@ -509,7 +514,10 @@ internal class RimePinyinController(
                     more = hasNext && rows.isNotEmpty()
                     indexRows(rows, expected.offset)
                     candidates = candidates + rows
-                    displayedRows = displayedRows + rows
+                    // Cross-page appends re-sort the whole displayed menu so
+                    // a later long word never renders after a short one
+                    // already on screen. Native indices above are untouched.
+                    displayedRows = ImeChineseCandidateOrder.byLengthDesc(displayedRows + rows)
                     update(displayedRows)
                 }
             }
@@ -660,7 +668,9 @@ internal class RimePinyinController(
                 main.post {
                     if (!cloudEnabled() || epoch != generation || revision != requestId || encoding != input) return@post
                     cloudChoices = rows.toSet() - nativeIndices.keys
-                    displayedRows = displayedRows + cloudChoices
+                    // Cloud rows append, then the final menu is re-sorted
+                    // strictly long-to-short (never inserted mid-list).
+                    displayedRows = ImeChineseCandidateOrder.byLengthDesc(displayedRows + cloudChoices)
                     update(displayedRows)
                 }
             }

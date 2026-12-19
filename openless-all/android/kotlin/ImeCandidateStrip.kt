@@ -750,7 +750,10 @@ internal class ImeCandidateStrip(
         val expandedLineCount = if (expanded) {
             val rows = expandedRows
             val pos = filteredExpandedItems().indexOf(slot.index)
-            if (rows != null && pos in 0 until rows.count && rows.span[pos] >= 4) rows.lines[pos] else 1
+            // Any span whose measured layout needs more than one line
+            // wraps with no ellipsis (full-row or a grapheme-guarded cell
+            // at a larger font). True one-line cells keep the END guard.
+            if (rows != null && pos in 0 until rows.count) rows.lines[pos].coerceAtLeast(1) else 1
         } else 1
         if (expandedLineCount > 1) {
             if (view.maxLines != expandedLineCount) view.maxLines = expandedLineCount
@@ -858,6 +861,7 @@ internal class ImeCandidateStrip(
             ?: resources.displayMetrics.widthPixels).coerceAtLeast(columns)
         val key = listOf(all, gear, displayFamily, available, singleCharOnly,
             resources.displayMetrics.density, resources.configuration.fontScale,
+            resources.displayMetrics.scaledDensity,
             resources.configuration.locales.toLanguageTags())
         if (expandedRowsKey == key) expandedRows?.let { if (it.count == all.size) return it }
         rowMeasurePaint.typeface = Typeface.create(displayFamily, Typeface.NORMAL)
@@ -870,7 +874,10 @@ internal class ImeCandidateStrip(
         // CandidateGrid actually measures (EXACTLY colW*span, minus the
         // view's own padding inside). Passing a pre-shrunken columnWidth
         // double-counted the padding and pushed borderline labels into a
-        // wider span (or a full row) than the view needed.
+        // wider span (or a full row) than the view needed. The measured
+        // paint uses the candidate font size (SP, so system font scale
+        // and the candidate-size gear are both honoured) and the display
+        // typeface — the same paint the cells render with.
         val cellPadding = dp(2) * 2
         val columnWidth = available / columns
         val fullWidth = (columnWidth * columns - cellPadding).coerceAtLeast(1)
@@ -882,6 +889,9 @@ internal class ImeCandidateStrip(
             wrappedLines = { position, spanCells ->
                 val label = items[all[position]].label
                 val spanWidth = (columnWidth * spanCells - cellPadding).coerceAtLeast(1)
+                // Real wrapping measurement at this span: word-break aware
+                // (a long unbroken word breaks mid-word instead of being
+                // ellipsized), so lines[] is the height the cell needs.
                 val layout = android.text.StaticLayout.Builder
                     .obtain(label, 0, label.length, rowMeasurePaint, spanWidth)
                     .setIncludePad(false)

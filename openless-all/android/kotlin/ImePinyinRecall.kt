@@ -115,12 +115,19 @@ internal object ImePinyinRecall {
                 var keep = 0
                 while (keep < rows.size && keep < keepExact && phrase(rows[keep], count)) keep++
                 while (keep < rows.size && keep < keepExact && rows[keep].let { it.length in 2..3 && it.all(::isPinyinHan) }) keep++
-                return CompletableFuture.completedFuture((rows.take(keep) + found + rows.drop(keep)).distinct())
+                // Corrections join the final long-to-short menu order:
+                // sort the merged head (kept exact rows + corrections +
+                // the following rows) instead of splicing short
+                // corrections after exact phrases. The kept block above
+                // still bounds how many exact rows survive at the head
+                // when several corrections tie at the same length.
+                val merged = (rows.take(keep) + found + rows.drop(keep)).distinct()
+                return CompletableFuture.completedFuture(ImeChineseCandidateOrder.byLengthDesc(merged))
             }
             val (variant, size) = variants[index]
             return decode(variant).handle { values, error ->
                 if (error == null) values.firstOrNull { phrase(it, size) } else null
-            }.thenCompose { hit -> probe(index + 1, if (hit == null || hit in rows || hit in found) found else found + hit) }
+            }.thenCompose { hit -> probe(index + 1, if (hit == null || hit in rows || hit in found) found else (found + hit).sortedByDescending { ImeChineseCandidateOrder.lengthOf(it) }) }
         }
         return probe(0, emptyList())
     }
