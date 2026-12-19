@@ -10,7 +10,10 @@
 // system avoid line / input region below it (EnhancedPanelRect), so the
 // band never pushes the host editor up and never reads as a grey
 // placeholder strip above the candidates.
-export const HEADER_HEIGHT: number = 54;
+// jicons: 工具栏上下留白去除 54->50(候选条36->32同步派生)。PREEDIT 18
+// 透明带与 PILL_RAISE 冻结不动(candidate/jfreeze 锁定的候选Y槽);本降幅
+// 只收工具行居中于 HEADER 的上下空白,KEYBOARD_CHROME=HEADER+18 自动-4。
+export const HEADER_HEIGHT: number = 50;
 export const PREEDIT_HEIGHT: number = 18;
 export const CANDIDATE_HEIGHT: number = HEADER_HEIGHT - PREEDIT_HEIGHT;
 // Extra window height reserved for the raised pinyin pill (the band above).

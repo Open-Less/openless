@@ -37,17 +37,24 @@ export class ImeMetrics {
   // HM-Q2: header-slot glyph really renders at 25vp inside its 36vp round
   // cap (margin ~5.5vp/side) — was 21vp, a speck. TILE_ICON is the tool-page
   // tile glyph and stays larger than the header slot glyph.
-  static readonly TOOLBAR_ICON: number = 32;
+  static readonly TOOLBAR_ICON: number = 28; // jicons: 随槽38->34收至28,防溢槽边
   static readonly TILE_ICON: number = 36;
   /** HM-Q2: actually-rendered enter/backspace Path viewBoxes. Enter is
    *  31x24vp, backspace 31x22vp (longer edge 31vp > the 24-26vp floor the
    *  short edge meets at 24/22vp — see ImeKey.face()). Glyphs scale with
    *  the keyboard height (scaleFor), floored at 0.85x so they never shrink
    *  back to the pre-HM-Q2 size on a short keyboard. */
-  static readonly ENTER_GLYPH_W: number = 40;
-  static readonly ENTER_GLYPH_H: number = 34;
-  static readonly DELETE_GLYPH_W: number = 40;
-  static readonly DELETE_GLYPH_H: number = 30;
+  // jicons: 回车/删除缩小——原 40x34/40x30 巨框(2.8/2.6vp粗描边)读作黑块,
+  // 收至 30x25/30x22 并与工具描边(1.25vp)同族减细后仍清晰;框不溢出窄功能键。
+  static readonly ENTER_GLYPH_W: number = 30;
+  static readonly ENTER_GLYPH_H: number = 26;
+  static readonly DELETE_GLYPH_W: number = 30;
+  static readonly DELETE_GLYPH_H: number = 23;
+  /** jicons: 键面自绘图标统一描边基准(vp@scale1)。回车/删除/上档/空格槽
+   *  共用,消除 2.8/2.6/1.9/1.7 四档粗细;SDK common.d.ts:25294 strokeWidth
+   *  默认1vp,Length vp。1.6 在 ~30vp 图标上占比5.3%,比原回车7%细、比
+   *  工具1.25略粗(键面需可辨)。*/
+  static readonly CAP_GLYPH_STROKE: number = 1.6;
   static readonly GLYPH_MIN_SCALE: number = 0.85;
   /** HM-Q2: symbol-page geometry — 8 columns x 4 rows of compact caps
    *  (not the old 6x5, not a stretched few-column row). Row height tracks

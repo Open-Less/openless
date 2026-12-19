@@ -178,7 +178,7 @@ struct Candidates {
       .textAlign(TextAlign.Center)
       .onClick(() => this.choose(i, text))
       .onTouch((e: TouchEvent) => this.touch(e, i, text))
-      .height(34).constraintSize({ minWidth: 42 }).padding({ left: 12, right: 12 })
+      .height(30).constraintSize({ minWidth: 42 }).padding({ left: 12, right: 12 })
       .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       .backgroundColor($r('app.color.ime_candidate_chip')).borderRadius(10)
   }
@@ -803,7 +803,7 @@ export struct ImeHeaderBar {
           // Reserved raise band: keeps the candidate row at its fixed slot.
           Row().width('100%').height(PREEDIT_HEIGHT)
           Row() {
-            if (!this.hasCandidates()) this.brandSlot(38)
+            if (!this.hasCandidates()) this.brandSlot(34)
             Column() { Candidates({ panel: $panel }) }.layoutWeight(1).height(CANDIDATE_HEIGHT)
             // [grid] 右展开图标对齐安卓 ExpandChevronButton：44dp 定宽槽 +
             // 居中描边 chevron(半宽6dp/半高3.2dp/粗2dp/圆端圆角/secondaryText)。
@@ -848,7 +848,7 @@ export struct ImeHeaderBar {
           // the hide key; expanded only the brand slot (now a chevron) and
           // the hide key stay, the four slots do not show at the same time.
           Row() {
-            this.brandSlot(38)
+            this.brandSlot(34)
             // HM-Q4: the four pinned slots are evenly spread across the
             // free band between the brand slot and the hide key instead of
             // clustering at the left (the old fixed space:18 Row left a
@@ -868,12 +868,12 @@ export struct ImeHeaderBar {
                       Stack({ alignContent: Alignment.Center }) {
                         ImeToolIcon({ glyph: this.slotAt(index), iconSize: ImeMetrics.TOOLBAR_ICON,
                           accent: this.slotAccent(this.slotAt(index)) })
-                      }.width(38).height(38).backgroundColor(Color.Transparent)
+                      }.width(34).height(34).backgroundColor(Color.Transparent)
                         .accessibilityText(imeToolLabel(this.slotAt(index)))
                         .onClick(() => { if (this.slotAt(index)) this.runSlot(this.slotAt(index)) })
                     }
                   }
-                }.layoutWeight(1).height(38)
+                }.layoutWeight(1).height(34)
               }, (index: number) => `pinned${index}`)
             }.margin({ left: 14 }).layoutWeight(1)
             // HM-Fix-3: while the tool panel is expanded its brand slot already
@@ -890,10 +890,10 @@ export struct ImeHeaderBar {
                   .commands(scaleHeaderPathCommands('M5 11 L17 23 L29 11', this.getUIContext().vp2px(1)))
                   .stroke(ImeTheme.label).strokeWidth(3.2).strokeLineCap(LineCapStyle.Round)
                   .strokeLineJoin(LineJoinStyle.Round).fill(Color.Transparent)
-              }.width(38).height(38)
+              }.width(34).height(34)
                 .accessibilityText('收起键盘').onClick(() => session.hide())
             }
-          }.height(40).width('100%').padding({ left: 12, right: 12 })
+          }.height(36).width('100%').padding({ left: 12, right: 12 })
         }
       }.height(this.headerHeight()).width('100%').justifyContent(FlexAlign.Center)
       if (this.draft && (!this.panel || this.panel === '候选')) {

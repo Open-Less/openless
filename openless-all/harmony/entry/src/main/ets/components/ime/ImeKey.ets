@@ -1021,7 +1021,7 @@ export struct ImeKey {
           // HM-X2: 26x24 shift arrow (was 22x20) so the modifier reads at
           // the same weight as the enlarged arrow keys.
           Polygon().width(26).height(24).points([[13, 1], [25, 13], [19, 13], [19, 23], [7, 23], [7, 13], [1, 13]])
-            .stroke(this.shiftState ? '#1CC58E' : this.ink()).strokeWidth(1.9)
+            .stroke(this.shiftState ? '#1CC58E' : this.ink()).strokeWidth(ImeMetrics.CAP_GLYPH_STROKE)
             .fill(this.shiftState ? '#1CC58E' : Color.Transparent)
           if (this.shiftState === 2) { Rect().width(15).height(2.2).fill('#1CC58E') }
         }.alignItems(HorizontalAlign.Center).justifyContent(FlexAlign.Center)
@@ -1056,7 +1056,7 @@ export struct ImeKey {
         // 2.4vp stroke) so the icons really render at the demanded size.
         Path().width(this.spaceTroughWidth()).height(this.spaceTroughHeight())
           .commands(scalePathCommands(SPACE_PATH_COMMANDS, this.getUIContext().vp2px(this.spaceTroughScale())))
-          .stroke(this.ink()).strokeWidth(1.7 * this.spaceTroughScale()).strokeLineCap(LineCapStyle.Round)
+          .stroke(this.ink()).strokeWidth(ImeMetrics.CAP_GLYPH_STROKE * this.spaceTroughScale()).strokeLineCap(LineCapStyle.Round)
           .strokeLineJoin(LineJoinStyle.Round)
           .fill(Color.Transparent)
       }.width('100%').height('100%')
@@ -1070,11 +1070,13 @@ export struct ImeKey {
       // HM-R5: explicit centre alignment so the glyph is strictly centred
       // in the cap both axes (not dependent on the outer Stack default).
       Stack({ alignContent: Alignment.Center }) {
-        // HM-X2: 40x34 base viewBox (was 31x24) with commands scaled into
-        // the height-driven box, so the arrow fills ~70-75% of the cap.
+        // jicons: 40x34/2.8vp 巨框缩小——命令坐标域不变(36x..),仅渲染框
+        // 30x25(ImeMetrics)与描边统一1.6*scale,scalePathCommands按新框
+        // 等比缩放故路径不裁切;回退即改回Metrics两常数,逻辑不变。无已核实
+        // 系统回车名(sys.symbol无keyboard-return已验证条目),保留自绘回退。
         Path().width(ImeMetrics.ENTER_GLYPH_W * this.glyphScaleOf()).height(ImeMetrics.ENTER_GLYPH_H * this.glyphScaleOf())
-          .commands(scalePathCommands(ENTER_PATH_COMMANDS, this.getUIContext().vp2px(this.glyphScaleOf())))
-          .stroke(this.ink()).strokeWidth(2.8 * this.glyphScaleOf()).strokeLineCap(LineCapStyle.Round)
+          .commands(scalePathCommands(ENTER_PATH_COMMANDS, this.getUIContext().vp2px(this.glyphScaleOf() * (ImeMetrics.ENTER_GLYPH_W / 40))))
+          .stroke(this.ink()).strokeWidth(ImeMetrics.CAP_GLYPH_STROKE * this.glyphScaleOf()).strokeLineCap(LineCapStyle.Round)
           .strokeLineJoin(LineJoinStyle.Round)
           .fill(Color.Transparent)
       }.width('100%').height('100%')
@@ -1086,11 +1088,11 @@ export struct ImeKey {
       // centred in the cap both axes (the bare Path previously relied on
       // the host Stack's default alignment).
       Stack({ alignContent: Alignment.Center }) {
-        // HM-X2: 40x30 base viewBox (was 31x22), scaled commands so the
-        // delete icon stays bold on every keyboard height.
+        // jicons: 同回车——40x30/2.6vp 收至30x22/统一1.6*scale,命令域
+        // 40x30不变按新框缩放,无裁切。系统trash是删文件语义非退格,不冒用。
         Path().width(ImeMetrics.DELETE_GLYPH_W * this.glyphScaleOf()).height(ImeMetrics.DELETE_GLYPH_H * this.glyphScaleOf())
-          .commands(scalePathCommands(DELETE_PATH_COMMANDS, this.getUIContext().vp2px(this.glyphScaleOf())))
-          .stroke(this.ink()).strokeWidth(2.6 * this.glyphScaleOf()).fill(Color.Transparent)
+          .commands(scalePathCommands(DELETE_PATH_COMMANDS, this.getUIContext().vp2px(this.glyphScaleOf() * (ImeMetrics.DELETE_GLYPH_W / 40))))
+          .stroke(this.ink()).strokeWidth(ImeMetrics.CAP_GLYPH_STROKE * this.glyphScaleOf()).fill(Color.Transparent)
       }.width('100%').height('100%')
     } else if (this.punctuation) {
       // HM-Q1: real font ink, never a drawn glyph. Both ，/, and 。/. share
