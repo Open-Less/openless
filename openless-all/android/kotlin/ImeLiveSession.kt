@@ -1363,8 +1363,9 @@ class ImeLiveSession(
                 decodeCurrent(event) { decoder.decodeCorrection(variant) }
             }.thenApply { improved -> rows.mapIndexed { i, values -> if (i == primary) decoder.rankSaved(source, improved) else values } }
         }
-        if (primary != null && repairAliases.isNotEmpty()) work = work.thenCompose { rows ->
-            if (rows[primary].isNotEmpty()) return@thenCompose CompletableFuture.completedFuture(rows)
+        val fallbackLane = primary ?: if (queries.length() > 0) 0 else null
+        if (fallbackLane != null && repairAliases.isNotEmpty()) work = work.thenCompose { rows ->
+            if (rows.getOrNull(fallbackLane)?.isNotEmpty() == true) return@thenCompose CompletableFuture.completedFuture(rows)
             var probe = CompletableFuture.completedFuture(emptyList<String>())
             for (alias in repairAliases) {
                 probe = probe.thenCompose { found ->
@@ -1377,8 +1378,8 @@ class ImeLiveSession(
             }
             probe.thenApply { found ->
                 val extra = if (found.isEmpty()) ImePinyinFallback.fallbackCandidates(source) else found
-                if (extra.isEmpty()) rows else rows.mapIndexed { i, values ->
-                    if (i == primary) (values + extra).distinct().take(16) else values
+                if (extra.isEmpty() || fallbackLane !in rows.indices) rows else rows.mapIndexed { i, values ->
+                    if (i == fallbackLane) (values + extra).distinct().take(16) else values
                 }
             }
         }

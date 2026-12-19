@@ -159,15 +159,18 @@ internal class RimePinyinController(
                 val id = scratchId()
                 val revision = request("set_spelling", id, alias).getLong("revision")
                 val texts = mutableListOf<String>()
+                var offset = 0
                 var page = request("candidates", id, "")
                 while (current() && texts.size < 16) {
                     val values = page.optJSONArray("candidates") ?: break
+                    if (values.length() == 0) break
                     for (i in 0 until values.length()) {
                         val value = values.getString(i)
                         if (value.isNotEmpty()) texts.add(value)
                     }
+                    offset += values.length()
                     if (!page.optBoolean("candidateHasNext") || texts.size >= 16) break
-                    page = request("candidates", id, "${texts.size}@$revision")
+                    page = request("candidates", id, "$offset@$revision")
                 }
                 val result = texts.distinct().take(16)
                 if (result.isNotEmpty()) return result

@@ -308,8 +308,15 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                         if (job.primary) {
                             menu = Menu(job.raw, state?.optString("preedit").orEmpty().ifEmpty { rawInput } + suffix, if (aliased) emptyMap() else partial, whole, next)
                         }
+                        val finalResult = if (result.isEmpty() && fullPinyinRecall && !isWubi && !job.correction && !job.glide) {
+                            val fallback = ImePinyinFallback.fallbackCandidates(job.raw)
+                            if (fallback.isEmpty()) result else {
+                                if (job.primary) menu = Menu(job.raw, rawInput + suffix, emptyMap(), fallback.toSet(), null)
+                                fallback
+                            }
+                        } else result
                         hints = codes
-                        job.future.complete(result)
+                        job.future.complete(finalResult)
                     } catch (error: Exception) {
                         android.util.Log.e("OpenLessIme", "Private Rime decode failed (${error.javaClass.simpleName})")
                         destroySession()

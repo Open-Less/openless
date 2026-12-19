@@ -3089,16 +3089,9 @@ internal class ImeTypingPanel(
                     if (state != null && state != ImeTouchArbiter.State.PRESSED) {
                         inkGate.abandon(); recycleInkDown(); return false
                     }
-                    // A decisive drag is handwriting; only a still-jittering pointer
-                    // below the ink threshold advances the ordinary hold timer.
-                    if (!inkGate.claim(event.getX(index), event.getY(index), true)) {
-                        if (arbiter.active) arbiter.tick(event.eventTime - timerOffset)
-                        val next = arbiter.session(id)?.state
-                        if (next != null && next != ImeTouchArbiter.State.PRESSED) {
-                            inkGate.abandon(); recycleInkDown()
-                        }
-                        return false
-                    }
+                    // A decisive drag is handwriting; small jitter stays with the
+                    // key so its ordinary hold timer can still open long-press input.
+                    if (!inkGate.claim(event.getX(index), event.getY(index), true)) return false
                     beginInk(id)
                     inkDown?.let { letterInk.feed(it) }
                     recycleInkDown()
