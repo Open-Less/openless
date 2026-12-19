@@ -235,13 +235,25 @@ export struct ImeSymbolKeyboard {
           // above it (was the white digit cap).
           this.numericKey('.', ImeMetrics.DIGIT, true, () => session.insertDecimal())
         }.width('20%').height('100%')
-      }.width('100%').layoutWeight(3)
+      // r8-numeric: row-height align. Outer gap (8) + the digit column's
+      // two inner gaps (16) = 24vp of vertical gutter, but the old 3:1
+      // weights split only (H-8), leaving the bottom caps 5.33vp taller
+      // than a digit row at every height. With h = keyHeight() =
+      // (H-24)/5 (InputMethodPanel, unclamped), weights (15h+64):(5h)
+      // give digit row == bottom row == (H-24)/4 exactly (SDK
+      // common.d.ts:18862 layoutWeight = proportional share of the
+      // remaining main-axis space); clamped heights keep the residual
+      // under ~2.5vp. Columns are untouched: 20/60/20 over five equal
+      // bottom caps still sit 1:1 under rail/digits/right rail.
+      }.width('100%').layoutWeight(15 * this.h + 64)
       Row({ space: ImeMetrics.GAP }) {
         // HM-Fix-4: no leading spacer. The top row is 20% rail + layoutWeight
         // digits + 20% right column (= 20/60/20), and the bottom row is five
         // equal layoutWeight caps, so 符号/空格/0/返回/↵ already sit 1:1 under
         // rail / digit columns / right column. A spacer (GAP or 20%) would
-        // push every cap right and break that alignment.
+        // push every cap right and break that alignment. (Bottom-right
+        // cap: r8-numeric changed ↵ -> '.' below; it now reads as a
+        // second decimal point under the right rail, still 1:1.)
         this.numericKey('符号', ImeMetrics.RAIL, true, () => { this.panel = '符号' })
         // Numeric-page space: white/main digit surface like the digit caps
         // (was grey), U-trough glyph, long-press for voice; a tap is a space.
@@ -250,9 +262,19 @@ export struct ImeSymbolKeyboard {
         this.numericKey('0', ImeMetrics.DIGIT, false, () => session.actorLiteral('0'))
         ImeKey({ label: '返回', labelSize: ImeMetrics.RAIL, numeric: true, depth: ImeMetrics.NUMERIC_DEPTH,
           numericEnter: true, glyphScale: this.keyScale(), tap: () => { this.panel = '' } })
-        ImeKey({ label: '↵', labelSize: ImeMetrics.RAIL, numeric: true, depth: ImeMetrics.NUMERIC_DEPTH,
-          enterGlyph: true, glyphScale: this.keyScale(), tap: () => session.enter() })
-      }.width('100%').layoutWeight(1)
+        // r8-numeric: the numeric page's bottom-right cap was the ↵
+        // enter key (white digit surface, session.enter()). It is now
+        // the decimal point: same grey function surface as the right-
+        // rail '.' above it (numericKey gray=true -> color #BEC1C6 ->
+        // ImeKey.function() -> ImeTheme.functionKey, base #B4B9C0 /
+        // dark #4D4D4D in color.json), DIGIT glyph size, and the same
+        // insertDecimal() path (InputSession: non-live insert('.'),
+        // live input('.', true)). The right-rail '.' in row 3 stays;
+        // this bottom-right point mirrors Huawei-style numeric pads
+        // and Android's bottom-right dot. Voice untouched: 空格
+        // micSpace:false + hold:'voice' unchanged.
+        this.numericKey('.', ImeMetrics.DIGIT, true, () => session.insertDecimal())
+      }.width('100%').layoutWeight(5 * this.h)
     }.width('100%').height('100%').padding({ left: 2, right: 2 })
   }
 

@@ -4747,9 +4747,12 @@ class InputSession {
     const generation = this.generation;
     const epoch = this.queueEpoch;
     this.photoCommitInFlight = true;
-    // Consume the ticket at dispatch (282): once insertText is sent the
-    // outcome cannot be re-validated, so no retry may resend this text.
-    this.photoTicketDispatched = true;
+    // Consume the ticket at actual dispatch below, NOT here: the queue
+    // re-validates via photoTicketDecision(), whose first rule maps
+    // dispatched=true to 'clipboard' — setting it before the queue would
+    // self-block every commit (insertText never runs). Inside the queue,
+    // once re-validation passes, sending insertText consumes the ticket
+    // so its outcome cannot be resent.
     this.queue = this.queue.then(async (): Promise<void> => {
       let ok: boolean = false;
       let dispatched: boolean = false;
@@ -4763,6 +4766,9 @@ class InputSession {
           // photoCommit must NOT go through applyAssistantText: it deletes
           // the assistant draft text before the cursor when they match,
           // which would swallow host text the user typed meanwhile.
+          // Consume the ticket only now that re-validation passed and the
+          // text is about to be sent (see note at photoCommitInFlight).
+          this.photoTicketDispatched = true;
           dispatched = true;
           ok = await client.insertText(text);
         }
