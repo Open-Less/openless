@@ -28,8 +28,10 @@ const SYMBOL_FULL_ROWS: number = 2
 // and glyph size (was the HM-Q2 slim strip: 36vp bar, 15vp icons, 26vp disc
 // and a 78%-height exit cap -- too small to read or hit).
 const SYMBOL_BAR_HEIGHT: number = 48
-const SYMBOL_BAR_ICON: number = 19
-const SYMBOL_BAR_DISC: number = 34
+// HM-X2: category glyphs and selection disc enlarged (19/34 -> 21/36) so
+// the bottom bar reads clearly on device.
+const SYMBOL_BAR_ICON: number = 21
+const SYMBOL_BAR_DISC: number = 36
 
 @Component
 export struct ImeSymbolBar {
@@ -148,8 +150,8 @@ export struct ImeSymbolKeyboard {
       // round-cornered cap (weight 1.35 like the old plain cell) with a
       // white centred arrow, instead of the bare green glyph.
       Stack({ alignContent: Alignment.Center }) {
-        Text('←').fontSize('22vp').fontColor('#FFFFFF').fontWeight(FontWeight.Medium).maxLines(1)
-          .lineHeight(26).textAlign(TextAlign.Center)
+        Text('←').fontSize('24vp').fontColor('#FFFFFF').fontWeight(FontWeight.Medium).maxLines(1)
+          .lineHeight(28).textAlign(TextAlign.Center)
       }.layoutWeight(1.35).height('100%').borderRadius(8).backgroundColor(ImeTheme.accent)
         .accessibilityText('返回键盘').onClick(() => { this.panel = '' })
       ForEach(ICONS, (icon: string, i: number) => {
@@ -227,13 +229,13 @@ export struct ImeSymbolKeyboard {
         }.layoutWeight(1).height('100%')
         Column({ space: ImeMetrics.ROW_GAP }) {
           ImeKey({ label: '⌫', numeric: true, depth: ImeMetrics.NUMERIC_DEPTH, color: '#BEC1C6',
-            tap: () => session.backspace() })
+            glyphScale: this.keyScale(), tap: () => session.backspace() })
           this.numericKey('@', ImeMetrics.RAIL, true, () => session.actorLiteral('@'))
           // HM-Fix-4: '.' takes the same grey function surface as the rail
           // above it (was the white digit cap).
           this.numericKey('.', ImeMetrics.DIGIT, true, () => session.insertDecimal())
         }.width('20%').height('100%')
-      }.width('100%').height('75%')
+      }.width('100%').layoutWeight(3)
       Row({ space: ImeMetrics.GAP }) {
         // HM-Fix-4: no leading spacer. The top row is 20% rail + layoutWeight
         // digits + 20% right column (= 20/60/20), and the bottom row is five
@@ -250,7 +252,7 @@ export struct ImeSymbolKeyboard {
           numericEnter: true, glyphScale: this.keyScale(), tap: () => { this.panel = '' } })
         ImeKey({ label: '↵', labelSize: ImeMetrics.RAIL, numeric: true, depth: ImeMetrics.NUMERIC_DEPTH,
           enterGlyph: true, glyphScale: this.keyScale(), tap: () => session.enter() })
-      }.width('100%').height('25%')
+      }.width('100%').layoutWeight(1)
     }.width('100%').height('100%').padding({ left: 2, right: 2 })
   }
 

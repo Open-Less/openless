@@ -5,14 +5,15 @@ import { imeToolGlyph } from './ImeToolGlyphs'
 const GLYPH_GRID: number = 24
 
 /**
- * HM-U1: fraction of iconSize that the glyph's real ink bounding box fills.
- * The raw 24-unit grid has wildly different margins per glyph (e.g. `square`
- * only spans 7..17, so it used to render at 42% of the box), which is why the
- * icons still read as tiny no matter how large iconSize got. Fitting the
- * measured bounding box to 84% (inside the required 82%–86% band) removes all
- * per-glyph padding while keeping a uniform aspect ratio.
+ * HM-U1/HM-X2: fraction of iconSize that the glyph's real ink bounding box
+ * fills. The raw 24-unit grid has wildly different margins per glyph (e.g.
+ * `square` only spans 7..17, so it used to render at 42% of the box), which
+ * is why the icons still read as tiny no matter how large iconSize got.
+ * Fitting the measured bounding box to 86% (upper edge of the 82%–86% band;
+ * with the stroke this lands ~94% of iconSize) removes all per-glyph padding
+ * while keeping a uniform aspect ratio and clear, full glyphs on device.
  */
-const GLYPH_FILL_RATIO: number = 0.84
+const GLYPH_FILL_RATIO: number = 0.86
 
 /** Uniformly scale every non-stroke coordinate by this factor. */
 const STROKE_SIZE_RATIO: number = 0.085

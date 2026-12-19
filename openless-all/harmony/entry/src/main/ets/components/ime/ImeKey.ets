@@ -10,6 +10,58 @@ import { display, ComponentContent } from '@kit.ArkUI'
 // in HarmonyOS Sans regardless of the system default or a sheet's inherited font.
 const IME_FONT: string = 'HarmonyOS Sans'
 
+// HM-X2: drawn glyph bases. Commands are authored in a fixed vp grid and
+// scaled into the requested render box, so the icon really grows/shrinks
+// with the keyboard height (setting only Path width/height never scales
+// the command coordinates).
+const SPACE_PATH_BOX_W: number = 76
+const SPACE_PATH_BOX_H: number = 26
+const SPACE_PATH_COMMANDS: string = 'M6 6 V14 A6 6 0 0 0 12 20 H64 A6 6 0 0 0 70 14 V6'
+const ENTER_PATH_COMMANDS: string = 'M36 3.5 V16.5 A6.5 6.5 0 0 1 29.5 23 H4 M11.5 15.5 L4 23 L11.5 30.5'
+const DELETE_PATH_COMMANDS: string = 'M12.5 2 H37.5 V28 H12.5 L2.5 15 Z M21 9.5 L30 20.5 M30 9.5 L21 20.5'
+
+function pathNumber(value: number): string {
+  const rounded: number = Math.round(value * 100) / 100
+  return String(rounded === 0 ? 0 : rounded)
+}
+
+/** Uniformly scale an absolute M/L/H/V/A/Z path (the only commands used by the drawn IME glyphs). */
+function scalePathCommands(commands: string, scale: number): string {
+  if (!(scale > 0) || Math.abs(scale - 1) < 0.001) return commands
+  const tokens = commands.match(/[A-Za-z]|-?\d*\.?\d+/g)
+  if (!tokens) return commands
+  const out: string[] = []
+  let index: number = 0
+  while (index < tokens.length) {
+    const cmd: string = tokens[index]
+    index++
+    out.push(cmd)
+    const upper: string = cmd.toUpperCase()
+    if (upper === 'Z') continue
+    if (upper === 'A') {
+      while (index + 6 < tokens.length && !/^[A-Za-z]$/.test(tokens[index])) {
+        const rx: number = Number(tokens[index]) * scale
+        const ry: number = Number(tokens[index + 1]) * scale
+        const x: number = Number(tokens[index + 5]) * scale
+        const y: number = Number(tokens[index + 6]) * scale
+        out.push(`${pathNumber(rx)} ${pathNumber(ry)} ${tokens[index + 2]} ${tokens[index + 3]} ${tokens[index + 4]} ${pathNumber(x)} ${pathNumber(y)}`)
+        index += 7
+      }
+    } else if (upper === 'H' || upper === 'V') {
+      while (index < tokens.length && !/^[A-Za-z]$/.test(tokens[index])) {
+        out.push(pathNumber(Number(tokens[index]) * scale))
+        index++
+      }
+    } else {
+      while (index + 1 < tokens.length && !/^[A-Za-z]$/.test(tokens[index])) {
+        out.push(`${pathNumber(Number(tokens[index]) * scale)} ${pathNumber(Number(tokens[index + 1]) * scale)}`)
+        index += 2
+      }
+    }
+  }
+  return out.join(' ')
+}
+
 /**
  * HM-V3: params for the mode float rendered on the window-level overlay
  * (UIContext.getOverlayManager). Hosting the float inside the bottom-row key
@@ -222,6 +274,10 @@ export struct ImeKey {
   tap: () => void = () => {}
   arbiter?: ImeTouchArbiter
   code: string = ''
+  // HM-X2: unique arbiter registration id. Split thumb layouts duplicate G
+  // and V on both halves; both keep semantic code 'g' / 'v' while their
+  // registration ids stay distinct so neither overwrites the other.
+  @Prop keyId: string = ''
   private pointer: number = -1
   private timer: number = -1
   private choiceStartX: number = 0
@@ -251,8 +307,12 @@ export struct ImeKey {
       else if (this.hint && this.swipe) session.insertSymbol(this.hint)
       else this.tap()
     }, this.hold ? () => session.actorLiteral(this.hold) : undefined, this.preview && !!this.hint,
-      this.slideChoices ? (phase: string, x: number, y: number) => this.trackChoice(phase, x, y) : undefined)
+      this.slideChoices ? (phase: string, x: number, y: number) => this.trackChoice(phase, x, y) : undefined,
+      this.keyId)
   }
+
+  /** Registration id used for arbiter unregister. */
+  private regId(): string { return this.keyId ? this.keyId : this.code }
 
   private function(): boolean {
     return this.color === '#BEC1C6'
@@ -307,6 +367,18 @@ export struct ImeKey {
   }
   private hintInset(): number {
     return this.glyphScale > 0 ? ImeMetrics.hintInset(this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : 4.5
+  }
+  // HM-X2: space trough width follows the measured cap so a narrow split
+  // space key never clips while a full-width key shows a substantial trough.
+  private spaceTroughWidth(): number {
+    if (!(this.keyWidth > 0)) return SPACE_PATH_BOX_W
+    return Math.max(42, Math.min(96, this.keyWidth * 0.86))
+  }
+  private spaceTroughScale(): number {
+    return this.spaceTroughWidth() / SPACE_PATH_BOX_W
+  }
+  private spaceTroughHeight(): number {
+    return SPACE_PATH_BOX_H * this.spaceTroughScale()
   }
 
   /** Android paints the secondary glyph in the top-right corner, not above the letter. */
@@ -614,11 +686,11 @@ export struct ImeKey {
       this.timer = -1
       this.pressed = false
       this.pointer = -1
-      if (this.arbiter) this.arbiter.unregister(this.code)
+      if (this.arbiter) this.arbiter.unregister(this.regId())
       return
     }
     if (this.hold === 'voice') session.detachVoiceHold()
-    if (this.arbiter) this.arbiter.unregister(this.code)
+    if (this.arbiter) this.arbiter.unregister(this.regId())
     else if (!this.pressed) { clearTimeout(this.timer); this.timer = -1 }
     else this.finish(true)
   }
@@ -705,10 +777,12 @@ export struct ImeKey {
     } else if (this.shiftState >= 0) {
       Stack({ alignContent: Alignment.Center }) {
         Column({ space: 2 }) {
-          Polygon().width(22).height(20).points([[11, 1], [21, 11], [16, 11], [16, 19], [6, 19], [6, 11], [1, 11]])
-            .stroke(this.shiftState ? '#1CC58E' : this.ink()).strokeWidth(1.7)
+          // HM-X2: 26x24 shift arrow (was 22x20) so the modifier reads at
+          // the same weight as the enlarged arrow keys.
+          Polygon().width(26).height(24).points([[13, 1], [25, 13], [19, 13], [19, 23], [7, 23], [7, 13], [1, 13]])
+            .stroke(this.shiftState ? '#1CC58E' : this.ink()).strokeWidth(1.9)
             .fill(this.shiftState ? '#1CC58E' : Color.Transparent)
-          if (this.shiftState === 2) { Rect().width(13).height(2).fill('#1CC58E') }
+          if (this.shiftState === 2) { Rect().width(15).height(2.2).fill('#1CC58E') }
         }.alignItems(HorizontalAlign.Center).justifyContent(FlexAlign.Center)
       }.width('100%').height('100%')
     } else if (this.language) {
@@ -724,9 +798,11 @@ export struct ImeKey {
       // HM-R5: explicit centre alignment (see deleteSteps branch above).
       Stack({ alignContent: Alignment.Center }) {
         if (this.sliding) {
-          Text('◀ 移动光标 ▶').fontSize('10vp').fontFamily(IME_FONT).maxLines(1).fontColor(ImeTheme.accent)
+          Text('◀ 移动光标 ▶').fontSize('12vp').fontFamily(IME_FONT).maxLines(1).fontColor(ImeTheme.accent)
         } else {
-          SymbolGlyph($r('sys.symbol.mic')).fontSize(`${this.glyphScale > 0 ? ImeMetrics.scaled(20, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : 20}vp`).fontColor([this.secondaryInk()])
+          // HM-X2: mic glyph enlarged from 20vp to 24vp (scaled) so the
+          // space bar's primary symbol stays clear on device.
+          SymbolGlyph($r('sys.symbol.mic')).fontSize(`${this.glyphScale > 0 ? ImeMetrics.scaled(24, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : 24}vp`).fontColor([this.secondaryInk()])
         }
       }.width('100%').height('100%')
     } else if (this.label === '空格') {
@@ -735,9 +811,11 @@ export struct ImeKey {
       // "空格". The flat bottom is the bar's resting line (y=10 of 12).
       // HM-R5: explicit centre alignment (see deleteSteps branch above).
       Stack({ alignContent: Alignment.Center }) {
-        Path().width(64).height(12)
-          .commands('M4 2 V7 A3 3 0 0 0 7 10 H57 A3 3 0 0 0 60 7 V2')
-          .stroke(this.ink()).strokeWidth(1.8).strokeLineCap(LineCapStyle.Round)
+        // HM-X2: scaled trough commands at an enlarged base (76x26 viewBox,
+        // 2.4vp stroke) so the icons really render at the demanded size.
+        Path().width(this.spaceTroughWidth()).height(this.spaceTroughHeight())
+          .commands(scalePathCommands(SPACE_PATH_COMMANDS, this.spaceTroughScale()))
+          .stroke(this.ink()).strokeWidth(2.4 * this.spaceTroughScale()).strokeLineCap(LineCapStyle.Round)
           .strokeLineJoin(LineJoinStyle.Round)
           .fill(Color.Transparent)
       }.width('100%').height('100%')
@@ -751,9 +829,11 @@ export struct ImeKey {
       // HM-R5: explicit centre alignment so the glyph is strictly centred
       // in the cap both axes (not dependent on the outer Stack default).
       Stack({ alignContent: Alignment.Center }) {
+        // HM-X2: 40x34 base viewBox (was 31x24) with commands scaled into
+        // the height-driven box, so the arrow fills ~70-75% of the cap.
         Path().width(ImeMetrics.ENTER_GLYPH_W * this.glyphScaleOf()).height(ImeMetrics.ENTER_GLYPH_H * this.glyphScaleOf())
-          .commands('M28 1.2 V12.6 A5.4 5.4 0 0 1 22.6 18 H3.6 M10.2 11.4 L3.6 18 L10.2 24.6')
-          .stroke(this.ink()).strokeWidth(2.4 * this.glyphScaleOf()).strokeLineCap(LineCapStyle.Round)
+          .commands(scalePathCommands(ENTER_PATH_COMMANDS, this.glyphScaleOf()))
+          .stroke(this.ink()).strokeWidth(2.8 * this.glyphScaleOf()).strokeLineCap(LineCapStyle.Round)
           .strokeLineJoin(LineJoinStyle.Round)
           .fill(Color.Transparent)
       }.width('100%').height('100%')
@@ -765,9 +845,11 @@ export struct ImeKey {
       // centred in the cap both axes (the bare Path previously relied on
       // the host Stack's default alignment).
       Stack({ alignContent: Alignment.Center }) {
+        // HM-X2: 40x30 base viewBox (was 31x22), scaled commands so the
+        // delete icon stays bold on every keyboard height.
         Path().width(ImeMetrics.DELETE_GLYPH_W * this.glyphScaleOf()).height(ImeMetrics.DELETE_GLYPH_H * this.glyphScaleOf())
-          .commands('M9 0 L31 0 L31 22 L9 22 L0 11 Z M16.2 7.2 L23.4 14.4 M23.4 7.2 L16.2 14.4')
-          .stroke(this.ink()).strokeWidth(2.2 * this.glyphScaleOf()).fill(Color.Transparent)
+          .commands(scalePathCommands(DELETE_PATH_COMMANDS, this.glyphScaleOf()))
+          .stroke(this.ink()).strokeWidth(2.6 * this.glyphScaleOf()).fill(Color.Transparent)
       }.width('100%').height('100%')
     } else if (this.punctuation) {
       // HM-Q1: real font ink, never a drawn glyph. Both ，/, and 。/. share
@@ -805,7 +887,7 @@ export struct ImeKey {
           // paler hint ink. The min font floor matches hintSize()'s own
           // 8.5vp floor so the auto-shrink can never kick in differently.
           Text(this.hintText()).fontSize(`${this.hintSize()}vp`).fontFamily(IME_FONT).maxLines(1)
-            .minFontSize(`${Math.max(8.5, this.hintSize() * 0.8)}vp`).maxFontSize(`${this.hintSize()}vp`)
+            .minFontSize(`${Math.max(10.5, this.hintSize() * 0.8)}vp`).maxFontSize(`${this.hintSize()}vp`)
             .fontColor(this.hintInk())
             .textAlign(TextAlign.End)
             .position({ x: '100%', y: 0 })

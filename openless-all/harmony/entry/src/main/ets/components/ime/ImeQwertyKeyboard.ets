@@ -114,6 +114,15 @@ export struct ImeQwertyKeyboard {
     if (scheme === 'flypy') return FLYPY[index]
     return ''
   }
+  // HM-X2: the host passes h from its old-RowGap formula; compensate the
+  // row height for the taller gutter so rows never overflow the body box.
+  private keyRows(): number { return this.digits ? 5 : 4 }
+  private rowHeight(): number {
+    const rows = this.keyRows()
+    const delta = (ImeMetrics.ROW_GAP - ImeMetrics.LEGACY_ROW_GAP) * (rows - 1) / rows
+    return this.h - delta
+  }
+  private keyScale(): number { return ImeMetrics.scaleFor(this.rowHeight()) }
   private resetCase(): void {
     this.cancelGesture()
     // A locked caps (shift === 2) survives reconnect / language flips
@@ -156,7 +165,7 @@ export struct ImeQwertyKeyboard {
     else session.insertSymbol(value)
     if (this.shift === 1) this.shift = 0
   }
-  @Builder letters(keys: string, tips: string) {
+  @Builder letters(keys: string, tips: string, slot: string) {
     ForEach(keys.split(''), (key: string, i: number) => {
       // HM-V3: `hint` is ALWAYS the live gesture target (swipe-up digit/symbol
       // and long-press choice). Keeping it empty for the top row when the
@@ -169,8 +178,9 @@ export struct ImeQwertyKeyboard {
         legend: this.legend(key), preview: true, slideChoices: true,
         onChoice: (value: string) => this.inputChoice(value),
         edge: keys === 'qwertyuiop' ? (i === 0 ? 1 : i === 9 ? -1 : 0) : 0, labelSize: ImeMetrics.LETTER,
-        glyphScale: ImeMetrics.scaleFor(this.h),
-        arbiter: this.arbiter, code: key, tap: () => this.typeLetter(key) })
+        glyphScale: this.keyScale(),
+        arbiter: this.arbiter, code: key, keyId: slot ? `${slot}:${key}` : key,
+        tap: () => this.typeLetter(key) })
     })
   }
   // HM-W2: true thumb split — two independent half keyboards with a wide
@@ -190,66 +200,69 @@ export struct ImeQwertyKeyboard {
   private splitRows(): number { return this.digits ? 5 : 4 }
   private splitHeight(): number {
     const rows: number = this.splitRows()
-    return rows * this.h + (rows - 1) * ImeMetrics.ROW_GAP
+    return rows * this.rowHeight() + (rows - 1) * ImeMetrics.ROW_GAP
   }
 
   @Builder splitDigits(digits: string) {
     Row({ space: ImeMetrics.GAP }) {
       ForEach(digits.split(''), (d: string) => {
         ImeKey({ label: d, preview: true, edge: d === '1' ? 1 : d === '0' ? -1 : 0,
-          labelSize: ImeMetrics.DIGIT_ROW, glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.actorLiteral(d) })
+          labelSize: ImeMetrics.DIGIT_ROW, glyphScale: this.keyScale(), tap: () => session.actorLiteral(d) })
       })
     }.width('100%').layoutWeight(1)
   }
 
   @Builder splitBottomLeft() {
     Row({ space: ImeMetrics.GAP }) {
-      ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1, glyphScale: ImeMetrics.scaleFor(this.h),
+      ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1, glyphScale: this.keyScale(),
         tap: () => { this.panel = '符号' } })
-      ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: 1, glyphScale: ImeMetrics.scaleFor(this.h),
+      ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: 1, glyphScale: this.keyScale(),
         tap: () => session.toggleLanguage() })
-      ImeKey({ label: '键盘', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1, glyphScale: ImeMetrics.scaleFor(this.h), modeTap: true,
-        currentKeyboard: this.keyboard, chooseMode: (id: string) => this.applyMode(id), tap: () => {} })
-      ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: 2, glyphScale: ImeMetrics.scaleFor(this.h), hold: 'voice',
+      ImeKey({ label: '键盘', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1, glyphScale: this.keyScale(), modeTap: true,
+        currentKeyboard: this.keyboard, chooseMode: (id: string) => this.applyMode(id),
+        onResizeKeyboard: () => { this.panel = '键盘大小' }, tap: () => {} })
+      ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: 2, glyphScale: this.keyScale(), hold: 'voice',
         tap: () => session.space() })
     }.width('100%').layoutWeight(1)
   }
 
   @Builder splitBottomRight() {
     Row({ space: ImeMetrics.GAP }) {
-      ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: 1.5, glyphScale: ImeMetrics.scaleFor(this.h), hold: 'voice',
+      ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: 1.5, glyphScale: this.keyScale(), hold: 'voice',
         tap: () => session.space() })
       ImeKey({ label: this.zh ? '，' : ',', labelSize: ImeMetrics.PUNCTUATION, punctuation: true, preview: true,
-        weight: 0.8, glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.insertSymbol(this.zh ? '，' : ',') })
+        weight: 0.8, glyphScale: this.keyScale(), tap: () => session.insertSymbol(this.zh ? '，' : ',') })
       ImeKey({ label: this.zh ? '。' : '.', labelSize: ImeMetrics.PUNCTUATION, punctuation: true, preview: true,
-        weight: 0.8, glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.insertSymbol(this.zh ? '。' : '.') })
-      ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1, glyphScale: ImeMetrics.scaleFor(this.h),
+        weight: 0.8, glyphScale: this.keyScale(), tap: () => session.insertSymbol(this.zh ? '。' : '.') })
+      ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1, glyphScale: this.keyScale(),
         tap: () => { this.panel = '数字' } })
       ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: 1.2, enterGlyph: true, color: '#1CC58E',
-        glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.enter() })
+        glyphScale: this.keyScale(), tap: () => session.enter() })
     }.width('100%').layoutWeight(1)
   }
 
   @Builder splitHalf(left: boolean) {
     Column({ space: ImeMetrics.ROW_GAP }) {
       if (left) {
-        Row({ space: ImeMetrics.GAP }) { this.letters('qwert', '12345') }.width('100%').layoutWeight(1)
-        Row({ space: ImeMetrics.GAP }) { this.letters('asdfg', '~@#!%') }.width('100%').layoutWeight(1)
+        Row({ space: ImeMetrics.GAP }) { this.letters('qwert', '12345', 'L') }.width('100%').layoutWeight(1)
+        Row({ space: ImeMetrics.GAP }) { this.letters('asdfg', '~@#!%', 'L') }.width('100%').layoutWeight(1)
         Row({ space: ImeMetrics.GAP }) {
           ImeKey({ label: this.zh && this.draft ? '分词' : this.shift === 2 ? '⇪' : '⇧', weight: 1.2,
-            shiftState: this.zh && this.draft ? -1 : this.shift, color: '#BEC1C6', glyphScale: ImeMetrics.scaleFor(this.h), tap: () => this.changeCase() })
-          this.letters('zxcv', "'/-_")
+            shiftState: this.zh && this.draft ? -1 : this.shift, color: '#BEC1C6', glyphScale: this.keyScale(), tap: () => this.changeCase() })
+          this.letters('zxcv', "'/-_", 'L')
         }.width('100%').layoutWeight(1)
       } else {
-        Row({ space: ImeMetrics.GAP }) { this.letters('yuiop', '67890') }.width('100%').layoutWeight(1)
+        // HM-X2: both thumb halves carry G (home row) and V (bottom row).
+        // They duplicate the left half's G/V like XiaoYi's split 26-key so
+        // either thumb reaches them comfortably; the right-half hints match
+        // SymbolGesture.letterSymbol's duplicated-index mapping.
+        Row({ space: ImeMetrics.GAP }) { this.letters('yuiop', '67890', 'R') }.width('100%').layoutWeight(1)
         Row({ space: ImeMetrics.GAP }) {
-          Column().layoutWeight(1).height('100%')
-          this.letters('hjkl', '&*()')
+          this.letters('ghjkl', '%&*()', 'R')
         }.width('100%').layoutWeight(1)
         Row({ space: ImeMetrics.GAP }) {
-          Column().layoutWeight(1).height('100%')
-          this.letters('bnm', ':;?')
-          ImeKey({ label: '⌫', weight: 1, color: '#BEC1C6', glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.backspace() })
+          this.letters('vbnm', '_:;?', 'R')
+          ImeKey({ label: '⌫', weight: 1, color: '#BEC1C6', glyphScale: this.keyScale(), tap: () => session.backspace() })
         }.width('100%').layoutWeight(1)
       }
     }.width('45%').height('100%')
@@ -262,7 +275,7 @@ export struct ImeQwertyKeyboard {
           Row() {
             Column() { this.splitDigits('12345') }.width('45%').height('100%')
             Column() { this.splitDigits('67890') }.width('45%').height('100%')
-          }.width('100%').height(this.h).justifyContent(FlexAlign.SpaceBetween)
+          }.width('100%').height(this.rowHeight()).justifyContent(FlexAlign.SpaceBetween)
         }
         // Only the three letter rows participate in glide and ink gestures.
         Stack() {
@@ -278,11 +291,11 @@ export struct ImeQwertyKeyboard {
             distance: imeStorage.get<boolean>('swipeSymbols') !== false ? (imeStorage.get<number>('swipeDistance') || 26) : 0,
             delay: imeStorage.get<number>('holdDelay') || 350 })
         }
-        }.width('100%').height(this.h * 3 + 2 * ImeMetrics.ROW_GAP)
+        }.width('100%').height(this.rowHeight() * 3 + 2 * ImeMetrics.ROW_GAP)
         Row() {
           Column() { this.splitBottomLeft() }.width('45%').height('100%')
           Column() { this.splitBottomRight() }.width('45%').height('100%')
-        }.width('100%').height(this.h).justifyContent(FlexAlign.SpaceBetween)
+        }.width('100%').height(this.rowHeight()).justifyContent(FlexAlign.SpaceBetween)
       }.width('100%').height(this.splitHeight())
     } else {
       Column({ space: ImeMetrics.ROW_GAP }) {
@@ -290,9 +303,9 @@ export struct ImeQwertyKeyboard {
           Row({ space: ImeMetrics.GAP }) {
             ForEach('1234567890'.split(''), (d: string) => {
               ImeKey({ label: d, preview: true, edge: d === '1' ? 1 : d === '0' ? -1 : 0,
-                labelSize: ImeMetrics.DIGIT_ROW, glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.actorLiteral(d) })
+                labelSize: ImeMetrics.DIGIT_ROW, glyphScale: this.keyScale(), tap: () => session.actorLiteral(d) })
             })
-          }.height(this.h).width('100%')
+          }.height(this.rowHeight()).width('100%')
         }
         Stack() {
           this.letterGrid()
@@ -302,22 +315,22 @@ export struct ImeQwertyKeyboard {
               distance: imeStorage.get<boolean>('swipeSymbols') !== false ? (imeStorage.get<number>('swipeDistance') || 26) : 0,
               delay: imeStorage.get<number>('holdDelay') || 350 })
           }
-        }.width('100%').height(this.h * 3 + 12)
-        ImeBottomRow({ panel: $panel, keyboard: $keyboard, h: this.h,
+        }.width('100%').height(this.rowHeight() * 3 + 2 * ImeMetrics.ROW_GAP)
+        ImeBottomRow({ panel: $panel, keyboard: $keyboard, h: this.rowHeight(),
           onResizeKeyboard: () => { this.panel = '键盘大小' } })
       }.width('100%')
     }
   }
   @Builder letterGrid() {
     Column({ space: ImeMetrics.ROW_GAP }) {
-      Row({ space: ImeMetrics.GAP }) { this.letters('qwertyuiop', '1234567890') }.width('100%').height(this.h)
-      Row({ space: ImeMetrics.GAP }) { this.letters('asdfghjkl', '~@#!%&*()') }.width('90%').height(this.h)
+      Row({ space: ImeMetrics.GAP }) { this.letters('qwertyuiop', '1234567890', '') }.width('100%').height(this.rowHeight())
+      Row({ space: ImeMetrics.GAP }) { this.letters('asdfghjkl', '~@#!%&*()', '') }.width('90%').height(this.rowHeight())
       Row({ space: ImeMetrics.GAP }) {
         ImeKey({ label: this.zh && this.draft ? '分词' : this.shift === 2 ? '⇪' : '⇧', weight: 1.5,
-          shiftState: this.zh && this.draft ? -1 : this.shift, color: '#BEC1C6', glyphScale: ImeMetrics.scaleFor(this.h), tap: () => this.changeCase() })
-        this.letters('zxcvbnm', "'/-_:;?")
-        ImeKey({ label: '⌫', weight: 1.5, color: '#BEC1C6', glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.backspace() })
-      }.height(this.h).width('100%')
+          shiftState: this.zh && this.draft ? -1 : this.shift, color: '#BEC1C6', glyphScale: this.keyScale(), tap: () => this.changeCase() })
+        this.letters('zxcvbnm', "'/-_:;?", '')
+        ImeKey({ label: '⌫', weight: 1.5, color: '#BEC1C6', glyphScale: this.keyScale(), tap: () => session.backspace() })
+      }.height(this.rowHeight()).width('100%')
     }.width('100%')
     .onAreaChange((_old: Area, area: Area) => { this.gridWidth = Number(area.width) })
     .onTouch((e: TouchEvent) => this.touch(e))

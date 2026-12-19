@@ -2,6 +2,7 @@ import { imeStorage, inputSession as session } from '../../inputmethod/InputSess
 import { raisedExtensionHeight } from '../../inputmethod/PanelLayout'
 import { ImeTheme } from '../../inputmethod/ImeTheme'
 import { ImeToolIcon } from './ImeToolIcon'
+import { ImeMetrics } from './ImeMetrics'
 import { imeTool, imeToolLabel } from '../../inputmethod/ImeTools'
 import { pinyinBoundaries, pinyinRemainder } from '../../inputmethod/PinyinSyllables'
 import { pinyinDisplayMap, PinyinDisplayMap } from '../../inputmethod/PanelPresentation'
@@ -344,9 +345,11 @@ export struct ImeHeaderBar {
       // ink spans 5.8..24.2 horizontally around centre 15).
       // Ink spans y 8.9..21.1 (endpoint caps + round join, r=1.5) around
       // centre 15.0 in the 30-unit box — strictly centred in the 38vp slot.
-      Path().width(30).height(30)
-        .commands('M5.8 10.4 L15 19.6 L24.2 10.4')
-        .stroke(ImeTheme.accent).strokeWidth(3).strokeLineCap(LineCapStyle.Round)
+      // HM-X2: 34x34 chevron (was 30x30 with an 18.4-unit ink span) so the
+      // expanded/collapsed mark reads at the same weight as the brand tile.
+      Path().width(34).height(34)
+        .commands('M5 11 L17 23 L29 11')
+        .stroke(ImeTheme.accent).strokeWidth(3.2).strokeLineCap(LineCapStyle.Round)
         .strokeLineJoin(LineJoinStyle.Round).fill(Color.Transparent)
     } else {
       // HM-Q4: enlarged to fill the 38vp slot (was 36vp in 36vp with only
@@ -653,7 +656,7 @@ export struct ImeHeaderBar {
                     // four tools read clearly without the round backing.
                     if (this.slotAt(index)) {
                       Stack({ alignContent: Alignment.Center }) {
-                        ImeToolIcon({ glyph: this.slotAt(index), iconSize: 28,
+                        ImeToolIcon({ glyph: this.slotAt(index), iconSize: ImeMetrics.TOOLBAR_ICON,
                           accent: this.slotAccent(this.slotAt(index)) })
                       }.width(38).height(38).backgroundColor(Color.Transparent)
                         .accessibilityText(imeToolLabel(this.slotAt(index)))
@@ -672,9 +675,10 @@ export struct ImeHeaderBar {
               Stack({ alignContent: Alignment.Center }) {
                 // HM-Q4: drawn 30vp chevron (was 26vp), centred in the 38vp
                 // slot like brand(). Ink centred on 15.0 as in brand().
-                Path().width(30).height(30)
-                  .commands('M5.8 10.4 L15 19.6 L24.2 10.4')
-                  .stroke(ImeTheme.label).strokeWidth(3).strokeLineCap(LineCapStyle.Round)
+                // HM-X2: same enlarged 34x34 chevron as the brand slot.
+                Path().width(34).height(34)
+                  .commands('M5 11 L17 23 L29 11')
+                  .stroke(ImeTheme.label).strokeWidth(3.2).strokeLineCap(LineCapStyle.Round)
                   .strokeLineJoin(LineJoinStyle.Round).fill(Color.Transparent)
               }.width(38).height(38).borderRadius(19).backgroundColor(ImeTheme.key)
                 .accessibilityText('收起键盘').onClick(() => session.hide())

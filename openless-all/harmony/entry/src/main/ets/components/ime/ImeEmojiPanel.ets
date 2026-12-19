@@ -263,22 +263,26 @@ export struct ImeEmojiPanel {
     Column() {
       Text(this.heading()).fontSize('13vp').fontColor(ImeTheme.secondary)
         .width('100%').height(30).textAlign(TextAlign.Start).padding({ left: 16, right: 16 })
-      Scroll(this.scroller) {
-        Grid() {
-          ForEach(this.items(), (value: string) => {
-            GridItem() {
-              Text(value).fontSize(`${this.glyphSizeFor(value)}vp`).fontColor(ImeTheme.label)
-                .textAlign(TextAlign.Center).width('100%').height(38).maxLines(2)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .accessibilityText(`输入 ${value}`)
-                .onClick(() => session.insertKaomoji(value))
-            }
-          }, (value: string) => `${this.gridKey()}:${value}`)
-        }.columnsTemplate(this.columns() === 8 ?
-          '1fr 1fr 1fr 1fr 1fr 1fr 1fr 1fr' : (this.columns() === 4 ? '1fr 1fr 1fr 1fr' : '1fr 1fr 1fr'))
-        .rowsGap(2).columnsGap(2).width('100%')
-      }.layoutWeight(1).width('100%').padding({ left: 16, right: 16 })
-      .scrollable(ScrollDirection.Vertical).scrollBar(BarState.Off)
+      // HM-X2: ONE scroll container. The old Scroll { Grid() } nested a
+      // vertically scrollable Grid inside a vertical Scroll, so every drag had
+      // two competing scrollables and the surface shook while moving. Grid
+      // itself scrolls vertically; EdgeEffect.None drops the rubber bounce.
+      Grid(this.scroller) {
+        ForEach(this.items(), (value: string) => {
+          GridItem() {
+            Text(value).fontSize(`${this.glyphSizeFor(value)}vp`).fontColor(ImeTheme.label)
+              .textAlign(TextAlign.Center).width('100%').height(38).maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .accessibilityText(`输入 ${value}`)
+              .onClick(() => session.insertKaomoji(value))
+          }
+        }, (value: string) => `${this.gridKey()}:${value}`)
+      }
+      .columnsTemplate(this.columns() === 8 ?
+        '1fr 1fr 1fr 1fr 1fr 1fr 1fr 1fr' : (this.columns() === 4 ? '1fr 1fr 1fr 1fr' : '1fr 1fr 1fr'))
+      .rowsGap(2).columnsGap(2).width('100%').layoutWeight(1)
+      .padding({ left: 16, right: 16 })
+      .scrollBar(BarState.Off).edgeEffect(EdgeEffect.None)
       // Bottom bar: fixed return cell | scrolling categories | fixed ⌫.
       // Same colour as the keyboard surface (ImeTheme.keyboard) above it.
       Row({ space: 4 }) {

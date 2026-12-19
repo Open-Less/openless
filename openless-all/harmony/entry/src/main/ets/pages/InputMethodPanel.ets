@@ -202,7 +202,14 @@ struct InputMethodPanel {
     return Math.min(this.extensionVp, raisedExtensionHeight(this.raisedPanel))
   }
   private surfaceHeight(): number {
-    return this.body() + HEADER_HEIGHT + this.tail() + this.bottomBand() + this.cardSlot()
+    const content = this.body() + HEADER_HEIGHT + this.bottomBand() + this.cardSlot()
+    // HM-X6: the fixed form is bottom-anchored inside the native window (outer
+    // Stack alignContent BottomStart). Returning the content height WITHOUT
+    // tail() moves the old dead strip under the last row to the top as the
+    // reserved pill/raise band, so bottomOffset 0 makes the keys sit truly
+    // flush with the screen bottom (and the resize overlay's bottom handle
+    // reaches the screen edge). Floating keeps its rounded bottom margin.
+    return this.fixed() ? content : content + this.tail()
   }
   private clearPreview(): void {
     this.previewRevision++
@@ -480,6 +487,8 @@ struct InputMethodPanel {
     .borderRadius(this.mode === 'floating' ? 16 : 0).clip(true)
     .shadow(this.mode === 'floating' ? { radius: 24, color: ImeTheme.shadow, offsetY: 6, offsetX: 0 } : { radius: 0, color: Color.Transparent, offsetY: 0, offsetX: 0 })
     if (this.showOneHandRail()) this.oneHandRail()
-    }.width('100%').height('100%').clip(true)
+    }.width('100%').height('100%')
+    .backgroundColor(this.mode === 'voice' ? Color.Transparent : ImeTheme.keyboard)
+    .clip(true)
   }
 }

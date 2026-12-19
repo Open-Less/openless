@@ -1,6 +1,9 @@
 // Areas and window coordinates are in vp. Keep the down target through release,
 // even when the T9 candidate rail changes the width of the grid.
 interface KeyTarget {
+  /** Unique registration id (a split thumb layout carries G/V twice). */
+  id: string
+  /** Semantic key code used for continuation/letter checks. */
   code: string
   area: Area
   press: (active: boolean, secondary: boolean) => void
@@ -56,13 +59,14 @@ export class ImeTouchArbiter {
 
   register(code: string, area: Area, press: (active: boolean, secondary: boolean) => void,
     tap: () => void, secondary: () => void, hold?: () => void, holdSecondary: boolean = false,
-    choice?: (phase: string, x: number, y: number) => void): void {
-    this.keys.set(code, { code, area, press, tap, secondary, hold, holdSecondary, choice })
+    choice?: (phase: string, x: number, y: number) => void, id: string = ''): void {
+    const keyId: string = id || code
+    this.keys.set(keyId, { id: keyId, code, area, press, tap, secondary, hold, holdSecondary, choice })
   }
 
-  unregister(code: string): void {
-    this.keys.delete(code)
-    if (this.order.some((c: Contact) => c.key.code === code)) this.cancel()
+  unregister(id: string): void {
+    this.keys.delete(id)
+    if (this.order.some((c: Contact) => c.key.id === id)) this.cancel()
   }
 
   choosing(id: number): boolean {
@@ -95,8 +99,8 @@ export class ImeTouchArbiter {
       const w = Number(a.width), h = Number(a.height)
       const dx = Math.abs(x - Number(a.globalPosition.x) - w / 2)
       const dy = Math.abs(y - Number(a.globalPosition.y) - h / 2)
-      // 4/6 vp gutters plus at most 3 vp inside the adjacent cap.
-      if (w <= 0 || h <= 0 || dx > w / 2 + 7 || dy > h / 2 + 9) return
+      // 6/8 vp gutters plus at most 3 vp inside the adjacent cap.
+      if (w <= 0 || h <= 0 || dx > w / 2 + 9 || dy > h / 2 + 11) return
       const likely = next.length > 0 && key.code.split('').some((s: string) => next.includes(s))
       const distance = dx * dx / (w * w) + dy * dy / (h * h) - (likely ? 0.16 : 0)
       if (distance < score) {
@@ -151,7 +155,7 @@ export class ImeTouchArbiter {
     clearTimeout(c.timer)
     this.active.delete(id)
     c.done = true
-    if (!this.order.some((other: Contact) => !other.done && other.key.code === c.key.code)) {
+    if (!this.order.some((other: Contact) => !other.done && other.key.id === c.key.id)) {
       c.key.press(false, false)
     }
     // Overlapping taps can lift in reverse order, including two on the same key.

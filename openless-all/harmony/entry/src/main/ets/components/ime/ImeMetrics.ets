@@ -9,10 +9,16 @@
  * on the layer. They now read this table instead.
  */
 export class ImeMetrics {
-  /** Horizontal gutter between two caps of the same row. */
-  static readonly GAP: number = 4;
-  /** Vertical gutter between two key rows. */
-  static readonly ROW_GAP: number = 6;
+  /** Horizontal gutter between two caps of the same row (HM-X2: 4 -> 6). */
+  static readonly GAP: number = 6;
+  /** Vertical gutter between two key rows (HM-X2: 6 -> 8). */
+  static readonly ROW_GAP: number = 8;
+  /**
+   * Baselines the host's keyHeight() formula assumes for the old 6vp row
+   * gap; QWERTY compensates its row height against this so the taller
+   * gutters never overflow the fixed body box.
+   */
+  static readonly LEGACY_ROW_GAP: number = 6;
   /** Cap corner radius for letter, function, symbol and numeric caps. */
   static readonly RADIUS: number = 5.5;
   /**
@@ -31,17 +37,17 @@ export class ImeMetrics {
   // HM-Q2: header-slot glyph really renders at 25vp inside its 36vp round
   // cap (margin ~5.5vp/side) — was 21vp, a speck. TILE_ICON is the tool-page
   // tile glyph and stays larger than the header slot glyph.
-  static readonly TOOLBAR_ICON: number = 25;
-  static readonly TILE_ICON: number = 26;
+  static readonly TOOLBAR_ICON: number = 32;
+  static readonly TILE_ICON: number = 36;
   /** HM-Q2: actually-rendered enter/backspace Path viewBoxes. Enter is
    *  31x24vp, backspace 31x22vp (longer edge 31vp > the 24-26vp floor the
    *  short edge meets at 24/22vp — see ImeKey.face()). Glyphs scale with
    *  the keyboard height (scaleFor), floored at 0.85x so they never shrink
    *  back to the pre-HM-Q2 size on a short keyboard. */
-  static readonly ENTER_GLYPH_W: number = 31;
-  static readonly ENTER_GLYPH_H: number = 24;
-  static readonly DELETE_GLYPH_W: number = 31;
-  static readonly DELETE_GLYPH_H: number = 22;
+  static readonly ENTER_GLYPH_W: number = 40;
+  static readonly ENTER_GLYPH_H: number = 34;
+  static readonly DELETE_GLYPH_W: number = 40;
+  static readonly DELETE_GLYPH_H: number = 30;
   static readonly GLYPH_MIN_SCALE: number = 0.85;
   /** HM-Q2: symbol-page geometry — 8 columns x 4 rows of compact caps
    *  (not the old 6x5, not a stretched few-column row). Row height tracks
@@ -61,22 +67,26 @@ export class ImeMetrics {
   /** Height of the tool-page indicator row, and top clearance above its dots. */
   static readonly PAGE_DOT_BAR_HEIGHT: number = 24;
   static readonly PAGE_DOT_TOP_CLEARANCE: number = 8;
-  /** Primary glyph of a letter cap. */
-  static readonly LETTER: number = 20;
-  /** Number row above the 26 letters. */
-  static readonly DIGIT_ROW: number = 18;
-  /** Numeric pad digits. */
-  static readonly DIGIT: number = 17;
-  /** Numeric pad operators, and compact labels on narrow function caps. */
-  static readonly RAIL: number = 13;
-  /** Short word labels (空格 / 符号 / 123 / 中英) on a full-width function cap. */
-  static readonly FUNCTION: number = 15;
+  /** Primary glyph of a letter cap (HM-X2: 20 -> 18, more breath per cap). */
+  static readonly LETTER: number = 18;
+  /** Number row above the 26 letters (HM-X2: 18 -> 16). */
+  static readonly DIGIT_ROW: number = 16;
+  /** Numeric pad digits (HM-X2: 17 -> 16). */
+  static readonly DIGIT: number = 16;
+  /** Numeric pad operators, and compact labels on narrow function caps.
+   *  HM-X2: 13 -> 15; the numeric bottom row's 符号/返回/空格 labels read
+   *  as real keys instead of tiny specks. */
+  static readonly RAIL: number = 15;
+  /** Short word labels (空格 / 符号 / 123 / 中英) on a full-width function cap.
+   *  HM-X2: 15 -> 17 so bottom function caps stay legible after the key
+   *  height scale is applied. */
+  static readonly FUNCTION: number = 17;
   /** Space bar and other multi-column caps. */
-  static readonly SPACE: number = 14;
+  static readonly SPACE: number = 15;
   /** Enter / return cap. */
-  static readonly ENTER: number = 16;
-  /** Punctuation caps paint real font ink, so they share the letter size. */
-  static readonly PUNCTUATION: number = 20;
+  static readonly ENTER: number = 17;
+  /** Punctuation caps paint real font ink (HM-X2: 20 -> 18). */
+  static readonly PUNCTUATION: number = 18;
   /** Secondary hint in the cap's top-right corner. */
   static readonly HINT: number = 10;
   /** Symbol page caps. */
@@ -89,9 +99,10 @@ export class ImeMetrics {
   static readonly STROKE_GLYPH: number = 26;
   /** Stroke command caps (delete/enter): the wide single glyph of the rail. */
   static readonly STROKE_COMMAND: number = 22;
-  /** 中/英 language cap: the target glyph plus its dimmed counterpart. */
-  static readonly LANGUAGE: number = 15;
-  static readonly LANGUAGE_SMALL: number = 11;
+  /** 中/英 language cap: the target glyph plus its dimmed counterpart.
+   *  HM-X2: 15/11 -> 17/12, matching the enlarged FUNCTION scale. */
+  static readonly LANGUAGE: number = 17;
+  static readonly LANGUAGE_SMALL: number = 12;
 
   /**
    * HM-Fix-4 dynamic scale: glyph sizes track the keyboard/key height so a
@@ -119,10 +130,11 @@ export class ImeMetrics {
    * The floor keeps the hint readable on a maximally shrunk keyboard.
    */
   static hintFor(labelSize: number, keyHeight: number): number {
-    // HM-Q1: ~0.46 x the primary glyph (20vp letter -> 9.2vp, floored at
-    // 8.5vp). The old 0.62x read too large in the corner; the floor keeps
-    // the hint legible on a maximally shrunk keyboard.
-    return Math.max(8.5, Math.round(ImeMetrics.scaled(labelSize, keyHeight) * 0.46 * 10) / 10);
+    // HM-X2: ~0.58 x the primary glyph, floored at 10.5vp. The old 0.46x
+    // (9.2vp) left the swipe-up hint reading as a speck on device; 10.5vp
+    // stays readable on a maximally shrunk keyboard while still clearing
+    // the primary letter.
+    return Math.max(10.5, Math.round(ImeMetrics.scaled(labelSize, keyHeight) * 0.58 * 10) / 10);
   }
   /** Corner-hint inset from the cap's top/right edges (vp): clear of the
    *  radius and of the primary glyph, scaled with the keyboard. */

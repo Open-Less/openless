@@ -1091,7 +1091,7 @@ export struct ImeKeyboardResizeOverlay {
       .backgroundColor(ImeTheme.panel).borderRadius(16)
       .border({ width: 1, color: ImeTheme.separator })
       .shadow({ radius: 8, color: ImeTheme.shadow, offsetY: 2 })
-    }.width('100%').height('100%')
+    }.width('100%').height('100%').zIndex(10)
     .onAreaChange((_old: Area, area: Area) => {
       const w: number = Number(area.width)
       const h: number = Number(area.height)

@@ -163,6 +163,7 @@ export struct ImeStrokeKeyboard {
         ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', glyphScale: this.keyScale(), weight: 1.1, flat: true, radius: ImeMetrics.FLAT_RADIUS, modeChoice: true, currentKeyboard: this.keyboard,
           chooseMode: (id: string) => this.applyMode(id), tap: () => session.toggleLanguage() })
         ImeKey({ label: '键盘', labelSize: ImeMetrics.FUNCTION, glyphScale: this.keyScale(), weight: 1.1, flat: true, radius: ImeMetrics.FLAT_RADIUS, color: '#BEC1C6', modeTap: true, currentKeyboard: this.keyboard,
+          onResizeKeyboard: () => { this.panel = '键盘大小' },
           chooseMode: (id: string) => this.applyMode(id), tap: () => {} })
         ImeKey({ label: '空格', labelSize: ImeMetrics.SPACE, glyphScale: this.keyScale(), weight: 2.8, micSpace: false, flat: true, radius: ImeMetrics.FLAT_RADIUS,
           hold: 'voice', tap: () => { if (this.code) this.choose(this.words[0]); else session.space() } })

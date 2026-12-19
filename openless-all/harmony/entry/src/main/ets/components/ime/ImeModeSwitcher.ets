@@ -15,8 +15,9 @@ import { inputMethod } from '@kit.IMEKit'
  *    HarmonyOS inputMethod APIs (no system picker sheet);
  *  - a horizontal strip of panel forms (普通/拇指/单手/悬浮), applied via
  *    PanelLayout so the native panel flag/geometry stays the one authority.
- * There's no keyboard-size entry in the float any more (height adjustment
- * lives on its own overlay); the freed 44vp goes to the list above.
+ * A 键盘大小调节 entry row under the form strip opens the four-edge resize
+ * overlay via onResize (HM-X2: restored — every keyboard layer, including
+ * T9, must reach the size/position editor from the 键盘 float).
  * The current mode/form/IME is marked instead of re-styling the popup shell.
  * No shadow is painted anywhere in this float, on any surface.
  */
@@ -25,11 +26,7 @@ export struct ImeModeSwitcher {
   @Prop currentKeyboard: string = '全键'
   onChooseMode: (id: string) => void = () => {}
   onClose: () => void = () => {}
-  /**
-   * Kept only for source compatibility with locked callers that still pass
-   * it (ImeFunctionPanels / ImeKey.ets): the float no longer renders any
-   * size entry, so this is never invoked from here.
-   */
+  /** Opens the height/scale/position overlay instead of closing to typing. */
   onResize: () => void = () => {}
   @LocalStorageProp('keyboardLayout') layout: string = 'standard'
   @State systemImes: SystemImeEntry[] = []
@@ -120,10 +117,10 @@ export struct ImeModeSwitcher {
     // HM-R2: iconled form button in the fixed bottom strip -- icon above
     // label, selected form on the accent fill with the accent foreground.
     Column({ space: 3 }) {
-      Image(this.formIcon(id)).width(20).height(20).objectFit(ImageFit.Contain)
+      Image(this.formIcon(id)).width(22).height(22).objectFit(ImageFit.Contain)
         .fillColor(this.layout === id ? '#FFFFFF' : ImeTheme.secondary)
-      Text(IME_FORM_LABELS[i]).fontSize('11vp').maxLines(1)
-        .minFontSize('9vp').maxFontSize('11vp')
+      Text(IME_FORM_LABELS[i]).fontSize('12vp').maxLines(1)
+        .minFontSize('10vp').maxFontSize('12vp')
         .fontColor(this.layout === id ? '#FFFFFF' : ImeTheme.secondary)
         .fontWeight(this.layout === id ? FontWeight.Medium : FontWeight.Normal)
     }
@@ -173,9 +170,14 @@ export struct ImeModeSwitcher {
       Row({ space: 2 }) {
         ForEach(IME_FORM_IDS, (id: string, i: number) => { this.formCell(id, i) }, (id: string) => id)
       }.width('100%').padding({ left: 8, right: 8 }).margin({ bottom: 4 })
-      // Removed: the 键盘大小调节 entry row (44vp) that sat under the form
-      // strip -- its space now belongs to the scrollable list above, so
-      // the own-layout / other-IME rows get the full float height.
+      Row() {
+        Text('键盘大小调节').fontSize('12vp').fontColor(ImeTheme.label).layoutWeight(1).maxLines(1)
+          .minFontSize('10vp').maxFontSize('12vp')
+        Text('›').fontSize('16vp').fontColor(ImeTheme.secondary)
+      }.width('100%').height(44).padding({ left: 18, right: 18 })
+        .borderRadius(8).backgroundColor(ImeTheme.key)
+        .accessibilityText('打开键盘大小调节')
+        .onClick(() => this.onResize())
     }
     .width('100%').height('100%').padding({ left: 0, right: 0, top: 0, bottom: 8 })
     .shadow({ radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 })
