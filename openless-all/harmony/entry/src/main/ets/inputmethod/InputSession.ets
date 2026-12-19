@@ -4164,8 +4164,21 @@ class InputSession {
     const context = this.context;
     if (!context) { imeStorage.setOrCreate('photoStatus', '输入法会话未就绪，请重新聚焦输入框'); return; }
     if (!this.requireFullAccess('拍照输入')) return;
+    if (!this.voiceAllowed() || !this.photoEditorStillCurrent()) {
+      // Refuse to open the camera when the target editor cannot be pinned:
+      // password/unverified fields and missing attributes fail closed, and
+      // the message keeps the OCR result recoverable in-panel instead of
+      // letting a later tap insert into whatever field happens to be live.
+      imeStorage.setOrCreate('photoStatus', '当前输入框不可拍照上屏：请确认普通文本框并开启完全访问');
+      return;
+    }
     // HM-Q8: never launch a second camera while one is already pending.
     if (imeStorage.get<string>('photoPhase') === 'capturing') return;
+    // Pin the target editor BEFORE any await: startAbility/cameraPicker
+    // brings a UIAbility to the foreground and the framework may tear down
+    // and re-attach this session (inputStop/inputStart) while the camera is
+    // up; only a generation+client match on return allows 上屏.
+    this.bindPhotoEditor();
     const sequence: number = ++this.photoSequence;
     imeStorage.setOrCreate('photoPhase', 'capturing');
     imeStorage.setOrCreate('photoBusy', true);
@@ -4229,6 +4242,17 @@ class InputSession {
       return;
     }
     if (sequence !== this.photoSequence) return;
+    // The launch may have round-tripped through inputStop/inputStart (the
+    // camera UIAbility took the foreground): if a new editor attached while
+    // startAbility was in flight, this capture is no longer pinned to it.
+    // Drop the marker so nothing ingests, and tell the user why.
+    if (!this.photoEditorStillCurrent()) {
+      try { fileIo.unlinkSync(marker); } catch (_) {}
+      imeStorage.setOrCreate('photoPhase', 'blocked');
+      imeStorage.setOrCreate('photoBusy', false);
+      imeStorage.setOrCreate('photoStatus', '输入位置已变化，未拍照：请切回原输入框后重试');
+      return;
+    }
     imeStorage.setOrCreate('photoBusy', false);
     imeStorage.setOrCreate('photoStatus', '拍照中…拍完返回输入框后将自动识别');
     this.watchPhotoCapture(dir);
@@ -4251,6 +4275,20 @@ class InputSession {
       return;
     }
     if (observed !== this.photoSequence || context !== this.context || !this.fullAccess()) return;
+    // A capture that returns after the user moved to another field must not
+    // be OCR'd into the new field's panel as if it belonged there. The
+    // marker is already gone by now (pick resolved); consume the photo here
+    // so a later panel-appear cannot resurrect it against the wrong editor,
+    // and keep any previous result in the (old) panel untouched.
+    if (imeStorage.get<string>('photoPhase') === 'capturing' && !this.photoEditorStillCurrent()) {
+      const stalePhoto: string = (dir.endsWith('/') ? dir : dir + '/') + 'ime-photo.jpg';
+      try { fileIo.unlinkSync(stalePhoto); } catch (_) {}
+      try { fileIo.unlinkSync(photoStatusPath(dir)); } catch (_) {}
+      imeStorage.setOrCreate('photoPhase', 'blocked');
+      imeStorage.setOrCreate('photoBusy', false);
+      imeStorage.setOrCreate('photoStatus', '输入位置已变化，照片未识别：请切回原输入框后重拍');
+      return;
+    }
     // Panel appearance can race the launch or watcher. A pending marker also
     // protects the zero-byte placeholder, not just a partly written JPEG.
     try { fileIo.statSync(photoMarkerPath(dir)); return; } catch (_) {}
@@ -4386,15 +4424,61 @@ class InputSession {
     const text: string = polished ?
       (imeStorage.get<string>('photoPolished') || this.photoSelectedText()) : this.photoSelectedText();
     if (!text) { imeStorage.setOrCreate('photoStatus', '没有可上屏的文字，请先勾选行'); return; }
-    if (!this.voiceAllowed() || !this.fullAccess()) {
-      imeStorage.setOrCreate('photoStatus', '当前输入框不可写入：请确认普通文本框并开启完全访问');
+    if (this.photoCommitInFlight) return;
+    // Same-editor gate (see photoEditorStillCurrent): the OCR text was
+    // selected for the editor the camera was launched from. If the user has
+    // since focused another field (new attach generation / new client /
+    // different bundle or window) or the field turned password/unverified,
+    // refuse — never insert into the wrong box. The text stays in the panel
+    // so it can be copied or re-taken against the current editor.
+    if (!this.voiceAllowed() || !this.fullAccess() || !this.photoEditorStillCurrent() ||
+      this.encoding || imeStorage.get<string>('preedit') ||
+      imeStorage.get<boolean>('pendingCommit') || imeStorage.get<boolean>('commitNeedsConfirmation') ||
+      imeStorage.get<boolean>('writeInFlight')) {
+      imeStorage.setOrCreate('photoStatus', '输入位置已变化，未上屏：请切回原输入框，识别文字仍保留在面板');
       return;
     }
-    this.applyAssistantText(text, false);
-    imeStorage.setOrCreate('photoStatus', '已上屏');
-    imeStorage.setOrCreate('photoPhase', 'idle');
-    // Hand the editor back to the keyboard now the text is in.
-    imeStorage.setOrCreate('panel', '');
+    if (!this.reserveEdit()) {
+      imeStorage.setOrCreate('photoStatus', '输入位置已变化，未上屏：请切回原输入框，识别文字仍保留在面板');
+      return;
+    }
+    const client = this.client;
+    const generation = this.generation;
+    const epoch = this.queueEpoch;
+    this.photoCommitInFlight = true;
+    this.queue = this.queue.then(async (): Promise<void> => {
+      let ok: boolean = false;
+      try {
+        // Re-validate on the queue: the editor may have changed between the
+        // tap and dispatch (Android insertOcrText -> commitText parity).
+        if (this.client === client && this.generation === generation &&
+          this.photoEditorStillCurrent()) {
+          // photoCommit must NOT go through applyAssistantText: it deletes
+          // the assistant draft text before the cursor when they match,
+          // which would swallow host text the user typed meanwhile.
+          ok = await client.insertText(text);
+        }
+      } catch (error) {
+        ok = false;
+        console.warn('[OpenLess Photo] insertText failed: ' + photoErrorDetail(error as Object));
+      }
+      this.photoCommitInFlight = false;
+      this.pendingEdits--;
+      if (this.client !== client || this.generation !== generation || epoch !== this.queueEpoch) return;
+      if (ok) {
+        imeStorage.setOrCreate('photoStatus', '已上屏');
+        imeStorage.setOrCreate('photoPhase', 'idle');
+        // Hand the editor back to the keyboard now the text is in.
+        imeStorage.setOrCreate('panel', '');
+      } else {
+        // insertText resolves false / BusinessError 12800003 (no focused
+        // edit box) when the session is gone: keep the OCR result, never
+        // claim success, never retry blindly.
+        imeStorage.setOrCreate('photoStatus', '输入位置已变化，未上屏：请点输入框恢复焦点后重试，识别文字仍保留');
+      }
+    }).catch(() => {
+      this.photoCommitInFlight = false;
+    });
   }
 
   /** One-tap 润色后上屏: polish the current selection (if not polished yet)
@@ -4402,7 +4486,25 @@ class InputSession {
    *  just to reveal the polished text first. */
   photoPolishCommit(): void {
     if (!(imeStorage.get<string>('photoPolished') || '')) this.photoPolish();
+    if (!imeStorage.get<string>('photoPolished')) return;
     this.photoCommit(true);
+  }
+
+  /** Copy the recognised selection without inserting (recovery path when
+   *  the editor changed: text is never lost, just never mis-inserted). */
+  async photoCopySelected(): Promise<void> {
+    const text: string = this.photoSelectedText();
+    if (!text) { imeStorage.setOrCreate('photoStatus', '没有可复制的文字，请先勾选行'); return; }
+    if (!this.fullAccess() || this.privacyRestricted()) {
+      imeStorage.setOrCreate('photoStatus', '当前不可复制：请确认完全访问');
+      return;
+    }
+    try {
+      await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text));
+      imeStorage.setOrCreate('photoStatus', '已复制识别文字');
+    } catch (_) {
+      imeStorage.setOrCreate('photoStatus', '复制失败，识别文字仍保留在面板');
+    }
   }
 
   hide(): void {

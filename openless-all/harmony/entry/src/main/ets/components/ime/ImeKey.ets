@@ -368,12 +368,12 @@ export struct ImeKey {
     // command keys sit at a calm size next to the letter caps.
     return base
   }
-  // User key-font-size multiplier (key_font_size 20/22/24/26 -> 0.82/1/1.09/1.18).
-  // Read live from imeStorage so a settings change re-renders every cap on
-  // the next frame without rebuilding the keyboard tree; the corner hint
-  // (hintSize/hintInset) intentionally does NOT take this multiplier.
+  // User key-font-size multiplier (key_font_size 20/22/24/26 -> 0.82/1/1.09/1.18)
+  // from the @LocalStorageProp above, so a settings change re-renders every
+  // cap on the next frame without rebuilding the keyboard tree; the corner
+  // hint (hintSize/hintInset) intentionally does NOT take this multiplier.
   private fontScale(): number {
-    return ImeMetrics.keyFontScale(imeStorage.get<number>('keyFontSize') ?? 22)
+    return ImeMetrics.keyFontScale(this.keyFontSize)
   }
   private glyphSize(): number {
     const base: number = this.glyphScale > 0 ? ImeMetrics.scaled(this.labelSize, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : this.labelSize

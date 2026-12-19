@@ -556,8 +556,14 @@ class PanelLayout {
     // 上限同步放宽（且永不越物理屏、永不低于最小可用高），使下边手柄
     // 抬升距底时键盘真实高度不被 65% 上限压缩。
     const bottomBand = floating ? 0 : Math.max(0, bottomSnapshot);
-    const maxPanelVp = Math.min(screen.height / density, requestedHeight + bottomBand,
-      Math.max(minimumPanelVp + bottomBand, Math.floor(screen.height * 0.65 / density) + extensionSnapshot + bottomBand));
+    // HM-N1-GUARD: FLG_FIXED 窗口高为 SDK 硬上限 70% 屏高（@ohos.inputMethodEngine.d.ts
+    // adjustPanelRect 注释）。65% 首选上限按设计放卡片外凸，但总高超过 70% 时末段钳制会把
+    // 顶部卡片区截出窗外——翻译/润色/输入到电脑表现为「完全打不开」。故固定态先把总高
+    // 封顶在 70% 内，键行由 availableKeyHeight 自然压缩（12vp 地板兜底），卡片永远完整可见；
+    // 浮动态上限为全屏高不受此限。minimumPanelVp 地板同样不得越 70%（极矮屏优先保卡）。
+    const fixedCapVp = floating ? screen.height / density : Math.floor(screen.height * 0.7 / density);
+    const maxPanelVp = Math.min(fixedCapVp, screen.height / density, requestedHeight + bottomBand,
+      Math.max(Math.min(minimumPanelVp + bottomBand, fixedCapVp), Math.floor(screen.height * 0.65 / density) + extensionSnapshot + bottomBand));
     const showNumberRow = digits && maxPanelVp - inset - PILL_RAISE_VP - (floating ? 30 : 0) >= 240;
     const rows = 4;
     const width = floating ? Math.round(Math.min(screen.width - 16 * density, Math.max(240 * density, (this.floatWidth > 0 ? this.floatWidth : Math.min(screen.width / density * 0.9, 400 * this.scale)) * density))) : screen.width;

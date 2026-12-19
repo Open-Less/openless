@@ -13,6 +13,7 @@ import { Palette, Radius } from '../../common/Theme';
 import { RowItem, notify } from '../Kit';
 import { ImeSettingSwitch } from './ImeSettingSwitch';
 import { SettingsSection } from './SettingsSection';
+import { ImeMetrics } from '../ime/ImeMetrics';
 import { I18n } from '../../common/I18n';
 import { SettingsActionSheet, SettingsSheetHeader } from './SettingsOverlays';
 
@@ -381,7 +382,7 @@ export struct ImeSettings {
         ForEach(['QWERTYUIOP', 'ASDFGHJKL', 'ZXCVBNM'], (letters: string) => {
           Row({ space: 4 }) {
             ForEach(letters.split(''), (letter: string) => {
-              Text(letter).fontSize(this.num('key_font_size', 22) * 0.6).fontWeight(500).fontColor(Palette.text1()).textAlign(TextAlign.Center)
+              Text(letter).fontSize(this.num('key_font_size', 22) * 0.6 * ImeMetrics.keyFontScale(this.num('key_font_size', 22))).fontWeight(500).fontColor(Palette.text1()).textAlign(TextAlign.Center)
                 .layoutWeight(1).height('100%').backgroundColor(Palette.card()).borderRadius(5)
                 .border({ width: '1px', color: Palette.surfaceEdge() })
             }, (letter: string) => letter)
