@@ -11,7 +11,6 @@ Not searching for unused variables given on the command line.
 -- Check for working CXX compiler: /home/aeoform/.local/share/harmony/current/sdk/default/openharmony/native/llvm/bin/clang++ - skipped
 -- Detecting CXX compile features
 -- Detecting CXX compile features - done
--- Configuring incomplete, errors occurred!
 CMake Error at CMakeLists.txt:4 (include):
   include could not find requested file:
 
@@ -24,3 +23,4 @@ CMake Error at CMakeLists.txt:6 (add_subdirectory):
   which is not an existing directory.
 
 
+-- Configuring incomplete, errors occurred!

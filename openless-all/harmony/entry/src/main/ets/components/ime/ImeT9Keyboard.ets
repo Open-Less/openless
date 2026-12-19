@@ -91,6 +91,11 @@ export struct ImeT9Keyboard {
   }
 
   @Builder punctuationRail() {
+    // Nine-key widths (normal layout): side tool rails 24% each, middle
+    // 3-column pad 52% — rails widened from the old fixed 72/84vp, middle
+    // shrinks moderately (~13% per key). layoutWeight only (SDK allocates
+    // the space left after unweighted children proportionally); row heights
+    // stay on the existing 3+1 / 1+1+2 / grid3+bottom splits (4 row units).
     Column({ space: ImeMetrics.ROW_GAP }) {
       // Left rail (normal layout): unified punctuation box + 符号 directly under it.
       Stack({ alignContent: Alignment.Center }) {
@@ -110,7 +115,7 @@ export struct ImeT9Keyboard {
       ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', glyphScale: ImeMetrics.scaleFor(this.h),
         tap: () => { this.panel = '符号' } })
         .layoutWeight(1)
-    }.width(72).height('100%')
+    }.layoutWeight(24).height('100%')
   }
 
   @Builder rightRail() {
@@ -123,7 +128,7 @@ export struct ImeT9Keyboard {
       // matching the main keyboard's green enter key.
       ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: 2, enterGlyph: true,
         glyphScale: ImeMetrics.scaleFor(this.h), color: '#1CC58E', tap: () => session.enter() })
-    }.width(84).height('100%')
+    }.layoutWeight(24).height('100%')
   }
 
   @Builder normalBottom() {
@@ -237,7 +242,7 @@ export struct ImeT9Keyboard {
         Column({ space: ImeMetrics.ROW_GAP }) {
           this.t9Grid()
           this.normalBottom()
-        }.layoutWeight(1).height('100%')
+        }.layoutWeight(52).height('100%')
         this.rightRail()
       }.height('100%').width('100%')
     }

@@ -221,17 +221,21 @@ export struct ImeQwertyKeyboard {
       ImeKey({ label: '键盘', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1, glyphScale: this.keyScale(), modeTap: true,
         currentKeyboard: this.keyboard, chooseMode: (id: string) => this.applyMode(id),
         onResizeKeyboard: () => { this.panel = '键盘大小' }, tap: () => {} })
-      ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: 2, glyphScale: this.keyScale(), hold: 'voice',
+      // Thumb bottom row mirrors the full-width order: comma left of the
+      // left Space, period right of the right Space. Comma weight comes
+      // out of the left Space (2 -> 1.2) and into the right Space
+      // (1.5 -> 2.3) so every other cap keeps its previous width.
+      ImeKey({ label: this.zh ? '，' : ',', labelSize: ImeMetrics.PUNCTUATION, punctuation: true, preview: true,
+        weight: 0.8, glyphScale: this.keyScale(), tap: () => session.insertSymbol(this.zh ? '，' : ',') })
+      ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: 1.2, glyphScale: this.keyScale(), hold: 'voice',
         tap: () => session.space() })
     }.width('100%').layoutWeight(1)
   }
 
   @Builder splitBottomRight() {
     Row({ space: ImeMetrics.GAP }) {
-      ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: 1.5, glyphScale: this.keyScale(), hold: 'voice',
+      ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: 2.3, glyphScale: this.keyScale(), hold: 'voice',
         tap: () => session.space() })
-      ImeKey({ label: this.zh ? '，' : ',', labelSize: ImeMetrics.PUNCTUATION, punctuation: true, preview: true,
-        weight: 0.8, glyphScale: this.keyScale(), tap: () => session.insertSymbol(this.zh ? '，' : ',') })
       ImeKey({ label: this.zh ? '。' : '.', labelSize: ImeMetrics.PUNCTUATION, punctuation: true, preview: true,
         weight: 0.8, glyphScale: this.keyScale(), tap: () => session.insertSymbol(this.zh ? '。' : '.') })
       ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1, glyphScale: this.keyScale(),
@@ -246,7 +250,14 @@ export struct ImeQwertyKeyboard {
     Column({ space: ImeMetrics.ROW_GAP }) {
       if (left) {
         Row({ space: ImeMetrics.GAP }) { this.letters('qwert', '12345', 'L') }.width('100%').layoutWeight(1)
-        Row({ space: ImeMetrics.GAP }) { this.letters('asdfg', '~@#!%', 'L') }.width('100%').layoutWeight(1)
+        // Second row outer half-key inset (5 keys: 5/5.5 = 91%), aligned
+        // to the centre seam like the full-width staggered row; the outer
+        // edge leaves the half-key margin the normal layout leaves.
+        Row() {
+          // NOTE: no layoutWeight here — SDK common.d.ts layoutWeight
+          // allocation ignores width, which would stretch the row full.
+          Row({ space: ImeMetrics.GAP }) { this.letters('asdfg', '~@#!%', 'L') }.width('91%').height('100%')
+        }.width('100%').layoutWeight(1).justifyContent(FlexAlign.End)
         Row({ space: ImeMetrics.GAP }) {
           ImeKey({ label: this.zh && this.draft ? '分词' : this.shift === 2 ? '⇪' : '⇧', weight: 1.2,
             shiftState: this.zh && this.draft ? -1 : this.shift, color: '#BEC1C6', glyphScale: this.keyScale(), tap: () => this.changeCase() })
@@ -258,9 +269,13 @@ export struct ImeQwertyKeyboard {
         // either thumb reaches them comfortably; the right-half hints match
         // SymbolGesture.letterSymbol's duplicated-index mapping.
         Row({ space: ImeMetrics.GAP }) { this.letters('yuiop', '67890', 'R') }.width('100%').layoutWeight(1)
-        Row({ space: ImeMetrics.GAP }) {
-          this.letters('ghjkl', '%&*()', 'R')
-        }.width('100%').layoutWeight(1)
+        // Second row outer half-key inset, aligned to the centre seam
+        // (see the left half above); G stays duplicated at the seam.
+        Row() {
+          Row({ space: ImeMetrics.GAP }) {
+            this.letters('ghjkl', '%&*()', 'R')
+          }.width('91%').height('100%')
+        }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Start)
         Row({ space: ImeMetrics.GAP }) {
           this.letters('vbnm', '_:;?', 'R')
           // HM-X3: bigger split-mode delete cap (weight 1 -> 1.35).
