@@ -141,6 +141,8 @@ class ComposeHostRouteContractTest {
         val body = shell.substringAfter("private fun PrimaryContent(").substringBefore("private fun FloatingChrome(")
         assertEquals(1, body.split("tokens.spacing.dockClearance").size - 1)
         assertTrue(body.contains("if (registeredRoute == PrimaryRouteId.HISTORY) tokens.spacing.dockClearance else 0.dp"))
+        assertEquals(1, Regex("""\bbottom\s*=""").findAll(body).count())
+        assertTrue(body.contains("bottom = if (registeredRoute == PrimaryRouteId.HISTORY)"))
         for ((folder, route) in listOf("styles" to "StyleRoute", "settings" to "SettingsRoute",
             "home" to "HomeRoute", "vocab" to "VocabularyRoute")) {
             assertTrue(body.contains("$route("))
@@ -151,6 +153,22 @@ class ComposeHostRouteContractTest {
             assertTrue(standalone.contains("reserveDockClearance: Boolean = true"))
             assertTrue(standalone.indexOf("if (reserveDockClearance)") in 0 until standalone.indexOf("tokens.spacing.dockClearance"))
         }
+    }
+
+    @Test
+    fun floatingDockForwardsNavigationIndependentlyOfTheFabPortal() {
+        val shell = locateComposeRoot().resolve("host/ComposeMochiShell.kt").readText()
+        val chrome = shell.substringAfter("private fun FloatingChrome(", "").substringBefore("\n}", "")
+        // Stop at the call's matching indentation, before the portal's separate dispatch.
+        val dock = Regex("""(?ms)^([ \t]+)GlobalDockAndFab\((.*?)^\1\)""")
+            .find(chrome.substringBefore("FabPortal(", ""))?.groupValues?.get(2)
+            ?: error("Missing GlobalDockAndFab call before FabPortal")
+        val arguments = dock.lines().map { it.trim() }
+        assertTrue("onIntent = { value -> onIntent(ComposeHostIntent.PrimaryNavigation(value)) }," in arguments)
+        assertTrue(".align(Alignment.BottomCenter)" in arguments)
+        assertTrue("start = PrimaryDockLayout.side," in arguments)
+        assertTrue("end = PrimaryDockLayout.side," in arguments)
+        assertTrue("bottom = PrimaryDockLayout.bottom," in arguments)
     }
 
     @Test
