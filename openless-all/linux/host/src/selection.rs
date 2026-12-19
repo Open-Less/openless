@@ -383,6 +383,7 @@ impl LinuxSelectionRuntime {
         Self::with_bridge(Arc::new(Fcitx5SelectionBridge {
             require_focus: false,
             text_access: Some(text_access),
+            priority: selection_backend_priority(),
             active: Mutex::new(None),
         }))
     }
