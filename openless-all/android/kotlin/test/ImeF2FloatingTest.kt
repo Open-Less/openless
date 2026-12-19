@@ -134,7 +134,7 @@ class ImeF2FloatingTest {
             val leftDisabled = (bar.getChildAt(0) as ViewGroup)
             for (i in 0..1) { assertFalse(leftDisabled.getChildAt(i).isEnabled); assertEquals(.4f, leftDisabled.getChildAt(i).alpha, .001f) }
             val leftEvents = events.toList()
-            bar.getChildAt(0).getChildAt(0).performClick(); bar.getChildAt(0).getChildAt(1).performClick()
+            (bar.getChildAt(0) as ViewGroup).getChildAt(0).performClick(); (bar.getChildAt(0) as ViewGroup).getChildAt(1).performClick()
             assertEquals(leftEvents, events)
             pick("风格包", "商务"); pick("翻译", "日语")
             ui.render("继续录音",true,false,false,true,.5f)

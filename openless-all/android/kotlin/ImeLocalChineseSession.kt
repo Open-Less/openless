@@ -116,15 +116,15 @@ internal class ImeLocalChineseSession(
         val digits = code.replace("'", "")
         if (digits.isEmpty() || digits.any { it !in '0'..'9' }) return emptyList()
         val book = index?.takeIf { it.first == "pinyin9" }?.second ?: return emptyList()
-        book.decode(digits).words.filter { it.isNotEmpty() && it.any(::isPinyinHan) }.ifEmpty {
-            for (end in digits.length - 1 downTo 2) {
-                val code = digits.take(end)
-                if (code.any { it !in '2'..'9' }) continue
-                val words = book.decode(code).words.filter { it.isNotEmpty() && it.any(::isPinyinHan) }
-                if (words.isNotEmpty()) return words
-            }
-            emptyList()
+        val exact = book.decode(digits).words.filter { it.isNotEmpty() && it.any(::isPinyinHan) }
+        if (exact.isNotEmpty()) return exact
+        for (end in digits.length - 1 downTo 2) {
+            val prefix = digits.take(end)
+            if (prefix.any { it !in '2'..'9' }) continue
+            val words = book.decode(prefix).words.filter { it.isNotEmpty() && it.any(::isPinyinHan) }
+            if (words.isNotEmpty()) return words
         }
+        return emptyList()
     }
     private fun ink(value: List<List<Pair<Float, Float>>>) {
         if (active() != "handwriting") return
