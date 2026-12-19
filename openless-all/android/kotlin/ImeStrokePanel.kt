@@ -311,7 +311,7 @@ internal class ImeStrokePanel(
             listOf("@", "1", "2", "3") to commandKey("退格", ui("退格", "Backspace"), "backspace", repeat = true, labelSize = 15f),
             listOf(":", "4", "5", "6") to commandKey("回车", ui("回车", "Enter"), "enter", labelSize = 15f),
             listOf(",", "7", "8", "9") to commandKey("语音", ui("语音输入", "Voice input"), "voice", labelSize = 15f),
-            listOf("+", "0", ".") to commandKey("符号", ui("符号；长按打开键盘模式与形态", "Symbols; long press for keyboard mode and form"), "toggle_symbols", labelSize = 15f, onHold = { showKeyboardModePopup() }, onSwipeUp = { showKeyboardModePopup() }, holdDelayMs = languageHoldDelay()),
+            listOf("+", "0", ".") to commandKey("符号", ui("符号；长按打开键盘模式与形态", "Symbols; long press for keyboard mode and form"), "toggle_symbols", labelSize = 15f, onHold = { showKeyboardModePopup() }, onSwipeUp = { showKeyboardModePopup() }, holdDelayMs = languageHoldDelay()).apply { tag = "ime-stroke-language" },
         )
         rows.forEach { (content, last) ->
             val row = LinearLayout(context).apply { gravity = Gravity.CENTER }
@@ -366,7 +366,7 @@ internal class ImeStrokePanel(
             val description = if (rowIndex == 2) ui("语音；长按打开键盘模式与形态", "Voice; long press for keyboard mode and form") else label
             val held = if (rowIndex == 2) ({ showKeyboardModePopup() } as (() -> Unit)?) else null
             val swiped = if (rowIndex == 2) ({ showKeyboardModePopup() } as (() -> Unit)?) else null
-            row.addView(commandKey(label, description, command, repeat = rowIndex == 0, labelSize = 14f, onHold = held, onSwipeUp = swiped, holdDelayMs = if (rowIndex == 2) languageHoldDelay() else 500L),
+            row.addView(commandKey(label, description, command, repeat = rowIndex == 0, labelSize = 14f, onHold = held, onSwipeUp = swiped, holdDelayMs = if (rowIndex == 2) languageHoldDelay() else 500L).apply { if (rowIndex == 2) tag = "ime-stroke-language" },
                 LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply { setMargins(dp(1), dp(1), dp(1), dp(1)) })
             column.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         }

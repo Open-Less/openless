@@ -484,126 +484,112 @@ class ImeRemainingPanelsInstrumentedTest {
         }
     }
 
-    private val clipboardCommands = mutableListOf<String>()
-    private val categories = mutableListOf<String>()
     private val selections = mutableListOf<String>()
+    private val polished = mutableListOf<String>()
     private lateinit var clipboardPanel: ImeClipboardPanel
 
-    private fun clipItem(text: String): ImeClipboardPanel.Item = ImeClipboardPanel.Item(
-        text = text,
-        favorite = false,
-        inDictionary = false,
-        select = { selections.add(text) },
-        toggleFavorite = { selections.add("favorite:$text") },
-        remove = { selections.add("remove:$text") },
-        toggleDictionary = { selections.add("dictionary:$text") },
-    )
-
     private fun buildClipboardPanel() {
-        clipboardCommands.clear()
-        categories.clear()
         selections.clear()
+        polished.clear()
         clipboardPanel = ImeClipboardPanel(
             context,
             palette,
             View(context),
             englishUi = false,
-            onCommand = { clipboardCommands.add(it) },
-            onCategory = { categories.add(it) },
+            onPaste = { selections.add(it) },
+            onPolish = { text, _, _ -> polished.add(text) },
         )
         layout(clipboardPanel, 1080, 900)
     }
 
     private fun clipRender(
         editorToken: Long = 1L,
-        historyVisible: Boolean = false,
-        selection: Boolean = false,
-        category: String = "ALL",
-        entries: List<ImeClipboardPanel.Item> = emptyList(),
-        recent: List<ImeClipboardPanel.Item> = emptyList(),
+        entries: List<String> = emptyList(),
     ) {
-        clipboardPanel.render(editorToken, historyVisible, selection, category, entries, recent)
+        clipboardPanel.render(editorToken, entries)
         layout(clipboardPanel, 1080, 900)
     }
 
-    @Test
-    fun clipboardEditingCommandsOnlyDispatchCommands() {
-        onMain {
-            buildClipboardPanel()
-            clipRender(recent = listOf(clipItem("recent-a")))
-            findTagged(clipboardPanel, "ime-edit-range").performClick()
-            findTagged(clipboardPanel, "ime-edit-copy").performClick()
-            findTagged(clipboardPanel, "ime-edit-paste").performClick()
-            findTagged(clipboardPanel, "ime-edit-backspace").performClick()
-            findTagged(clipboardPanel, "ime-clip-recent-0").performClick()
-        }
-        assertEquals(listOf("range", "copy", "paste", "backspace"), clipboardCommands)
-        assertEquals(listOf("recent-a"), selections)
+    /** Slides a clip row open so its tray actions pass their shown check. */
+    private fun openClipActions(index: Int) {
+        val item = findTagged(clipboardPanel, "ime-clip-item-$index")
+        val card = item.parent as View
+        val y = card.height / 2f
+        dispatch(card, MotionEvent.ACTION_DOWN, card.width / 2f, y)
+        dispatch(card, MotionEvent.ACTION_MOVE, dp(20).toFloat(), y)
+        dispatch(card, MotionEvent.ACTION_UP, dp(20).toFloat(), y)
     }
 
     @Test
-    fun clipboardSelectionStateMarksMoveKeysAndHistoryHoldEdits() {
+    fun clipboardItemClickPastesAndLongPressOpensPolishMenu() {
         onMain {
             buildClipboardPanel()
-            clipRender(selection = true)
-            val left = findTagged(clipboardPanel, "ime-edit-left") as TextView
-            assertTrue("选择态应高亮方向键", left.isSelected)
-            findTagged(clipboardPanel, "ime-edit-history").performLongClick()
-        }
-        assertEquals(listOf("edit"), clipboardCommands)
-    }
-
-    @Test
-    fun clipboardHistoryFiltersSelectsAndClears() {
-        onMain {
-            buildClipboardPanel()
-            clipRender(historyVisible = true, category = "ALL", entries = listOf(clipItem("history-a"), clipItem("history-b")))
-            findTagged(clipboardPanel, "ime-clip-filter-TEXT").performClick()
+            clipRender(entries = listOf("history-a", "history-b"))
             findTagged(clipboardPanel, "ime-clip-item-1").performClick()
-            findTagged(clipboardPanel, "ime-clip-favorite-0").performClick()
-            findTagged(clipboardPanel, "ime-history-clear").performClick()
-            findTagged(clipboardPanel, "ime-history-close").performClick()
+            assertTrue(
+                "长按应打开润色菜单",
+                findTagged(clipboardPanel, "ime-clip-item-0").performLongClick(),
+            )
+            findTagged(clipboardPanel, "ime-clipboard-polish-default").performClick()
         }
-        assertEquals(listOf("TEXT"), categories)
-        assertEquals(listOf("history-b", "favorite:history-a"), selections)
-        assertEquals(listOf("clear_history", "close_history"), clipboardCommands)
+        assertEquals(listOf("history-b"), selections)
+        assertEquals(listOf("history-a"), polished)
+    }
+
+    @Test
+    fun clipboardOpenedRowSaveCreatesPhrase() {
+        onMain {
+            buildClipboardPanel()
+            clipRender(entries = listOf("phrase-seed"))
+            openClipActions(0)
+            findTagged(clipboardPanel, "ime-clip-save-0").performClick()
+            // Saving switches to the phrase tab, whose rows paste via pastePhrase (defaults to onPaste).
+            findTagged(clipboardPanel, "ime-phrase-item-0").performClick()
+        }
+        assertEquals(listOf("phrase-seed"), selections)
     }
 
     @Test
     fun clipboardBlockedIgnoresEverything() {
         onMain {
             buildClipboardPanel()
-            clipRender(historyVisible = true, entries = listOf(clipItem("blocked-a")))
+            clipRender(entries = listOf("blocked-a"))
             clipboardPanel.setBlocked(true)
             findTagged(clipboardPanel, "ime-clip-item-0").performClick()
-            findTagged(clipboardPanel, "ime-edit-copy").performClick()
-            findTagged(clipboardPanel, "ime-history-clear").performClick()
+            assertFalse(
+                "被拦截时行长按不应打开润色菜单",
+                findTagged(clipboardPanel, "ime-clip-item-0").performLongClick(),
+            )
             clipboardPanel.setBlocked(false)
-            findTagged(clipboardPanel, "ime-edit-copy").performClick()
+            findTagged(clipboardPanel, "ime-clip-item-0").performClick()
         }
-        assertEquals(emptyList<String>(), selections)
-        assertEquals(listOf("copy"), clipboardCommands)
+        assertEquals(listOf("blocked-a"), selections)
+        assertEquals(emptyList<String>(), polished)
     }
 
     @Test
     fun clipboardStaleGenerationItemDoesNothing() {
         onMain {
             buildClipboardPanel()
-            clipRender(historyVisible = true, entries = listOf(clipItem("first-a")))
+            clipRender(entries = listOf("first-a"))
             val staleItem = findTagged(clipboardPanel, "ime-clip-item-0")
-            clipRender(historyVisible = true, entries = listOf(clipItem("second-a")))
+            clipRender(entries = listOf("second-a"))
             staleItem.performClick()
         }
         assertEquals(emptyList<String>(), selections)
+        onMain {
+            findTagged(clipboardPanel, "ime-clip-item-0").performClick()
+        }
+        assertEquals(listOf("second-a"), selections)
     }
 
     @Test
     fun clipboardCancelInteractionsThenRenderRecovers() {
         onMain {
             buildClipboardPanel()
-            clipRender(historyVisible = true, entries = listOf(clipItem("before-cancel")))
+            clipRender(entries = listOf("before-cancel"))
             clipboardPanel.cancelInteractions()
-            clipRender(historyVisible = true, entries = listOf(clipItem("after-cancel")))
+            clipRender(entries = listOf("after-cancel"))
             findTagged(clipboardPanel, "ime-clip-item-0").performClick()
         }
         assertEquals(listOf("after-cancel"), selections)
