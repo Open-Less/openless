@@ -510,6 +510,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             put("requestId", imeRequestId)
             imeSessionId?.let { put("sessionId", it) }
             if (action == "stop") floatingRelease?.writeTo(this)
+            if (action == "stop" && floatingRelease == null && polishStyleId != null) put("styleId", polishStyleId)
             put("translation", typingVoiceRelease == ImeVoiceSlide.Target.TRANSLATE)
             put("raw", rawModeArmed || speechDraft!=null)
             put("polish", action == "stop" && typingVoiceRelease == ImeVoiceSlide.Target.POLISH && speechDraft == null)
@@ -712,6 +713,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     // stops (skip the LLM polish step). Reset whenever a fresh recording
     // starts or is cancelled, so it never leaks into a later utterance.
     private var typingVoiceRelease = ImeVoiceSlide.Target.NORMAL
+    // Chosen polish pack for a slide-up 润色 release; sent with the stop command.
+    private var polishStyleId: String? = null
     private var floatingRelease: ImeFloatingRelease? = null
     private var rawModeArmed = false
         set(value) {
@@ -1595,7 +1598,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             else -> buildKeyboardView()
         }
         panelMotion = ImePanelMotion(content, keyboardHeader)
-        panelVoiceHost = if (typingPanel != null) null else ImePanelVoiceHost(content, keyboardPalette(), englishUi, ::releasePanelVoice)
+        panelVoiceHost = if (typingPanel != null) null else ImePanelVoiceHost(content, keyboardPalette(), englishUi) { releasePanelVoice(it, slide = true) }
         val surface = panelVoiceHost ?: content
         val speechPrefs=getSharedPreferences("openless_ime_ui",MODE_PRIVATE)
         val speechUi=nativeProducerBridge!=null && speechPrefs.getBoolean("ime_actor_enabled",false) && speechPrefs.getBoolean("ime_speech_draft",false)
@@ -1676,14 +1679,38 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             host.beginHold()
         }
     }
-    private fun releasePanelVoice(target: ImeVoiceSlide.Target) {
+    private fun releasePanelVoice(target: ImeVoiceSlide.Target, slide: Boolean = false) {
         if (typingVoiceOwner?.matches(sessionEpoch, imeRequestId) != true || !recording) return
         if (target == ImeVoiceSlide.Target.CANCEL) {
             typingVoiceOwner = null
             cancelDictation()
+        } else if (target == ImeVoiceSlide.Target.HOLD) {
+            // 保持: lock the recording. Releasing the finger keeps it running;
+            // the next tap ends it exactly like a normal release.
+            typingVoiceRelease = ImeVoiceSlide.Target.NORMAL
+            rawModeArmed = true
+        } else if (target == ImeVoiceSlide.Target.POLISH && slide) {
+            // 润色: keep recording while the user expands a polish-pack choice.
+            typingVoiceRelease = target
+            rawModeArmed = false
+            openPolishPackPicker()
         } else {
             typingVoiceRelease = target
             rawModeArmed = target == ImeVoiceSlide.Target.NORMAL
+            toggleDictation()
+        }
+    }
+
+    /** Slide-up 润色 expands the style-pack chooser; recording stays locked until a pack is picked or a later tap ends it. */
+    private fun openPolishPackPicker() {
+        val anchor = keyboardSurface?.findViewWithTag<android.view.View>("ime-voice-sheet") ?: keyboardSurface
+        if (anchor == null) { toggleDictation(); return }
+        val valid = { recording && !processing && typingVoiceOwner?.matches(sessionEpoch, imeRequestId) == true }
+        ImeStylePicker.choose(anchor, valid) { id ->
+            if (!valid()) return@choose
+            polishStyleId = id
+            typingVoiceRelease = ImeVoiceSlide.Target.POLISH
+            rawModeArmed = false
             toggleDictation()
         }
     }
@@ -1889,6 +1916,15 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     if (target == ImeVoiceSlide.Target.CANCEL) {
                         viewVoiceOwner = null; typingVoiceOwner = null
                         cancelDictation()
+                    } else if (target == ImeVoiceSlide.Target.HOLD && recording) {
+                        // 保持: lock the recording; a later tap ends it like a normal release.
+                        typingVoiceRelease = ImeVoiceSlide.Target.NORMAL
+                        rawModeArmed = true
+                    } else if (target == ImeVoiceSlide.Target.POLISH && recording) {
+                        // 润色: expand the polish-pack chooser before stopping.
+                        typingVoiceRelease = target
+                        rawModeArmed = false
+                        openPolishPackPicker()
                     } else if (recording) {
                         typingVoiceRelease = target
                         rawModeArmed = target == ImeVoiceSlide.Target.NORMAL
@@ -3920,6 +3956,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             recording = true
             processing = false
             typingVoiceRelease = ImeVoiceSlide.Target.NORMAL
+            polishStyleId = null
             floatingRelease = null
             rawModeArmed = false
             quickNoteArmed = false
@@ -3969,6 +4006,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     private fun cancelDictation() {
         typingVoiceRelease = ImeVoiceSlide.Target.NORMAL
+        polishStyleId = null
         recording = false
         processing = false
         rawModeArmed = false

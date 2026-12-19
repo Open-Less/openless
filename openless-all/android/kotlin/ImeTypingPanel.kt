@@ -554,6 +554,7 @@ internal class ImeTypingPanel(
                 ImeVoiceSlide.Target.CANCEL -> ImeFeedbackIntent.DANGER
                 ImeVoiceSlide.Target.TRANSLATE -> ImeFeedbackIntent.SELECTION
                 ImeVoiceSlide.Target.POLISH -> ImeFeedbackIntent.LOCK
+                ImeVoiceSlide.Target.HOLD -> ImeFeedbackIntent.LOCK
                 else -> ImeFeedbackIntent.TAP
             })
             targets.select(target)

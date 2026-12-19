@@ -88,7 +88,7 @@ class ImePanelRefinementTest {
                 panel.renderVoice("录音中", true, false, .75f); layout(panel, 400, 360)
                 val sheet = panel.findViewWithTag<ViewGroup>("ime-voice-sheet")
                 val row = sheet.findViewWithTag<ImeVoiceTargetRow>("ime-voice-slide-targets")
-                assertEquals(3, row.childCount)
+                assertEquals(4, row.childCount)
                 assertFalse((0 until sheet.childCount).any { (sheet.getChildAt(it) as? TextView)?.text == "取消" })
                 val wave = ImeVisibleGeometry.onScreen(sheet.findViewWithTag("ime-voice-waveform"))!!
                 assertTrue(wave.height() > 24)

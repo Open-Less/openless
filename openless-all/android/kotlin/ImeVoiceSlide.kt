@@ -2,7 +2,8 @@ package com.openless.app
 
 /** One capture, one terminal decision; coordinates share the target host's coordinate system. */
 internal class ImeVoiceSlide {
-    enum class Target { NORMAL, POLISH, CANCEL, TRANSLATE }
+    // Entry order must match ImeVoiceTargetRow's visible child order (NORMAL is the origin).
+    enum class Target { NORMAL, POLISH, CANCEL, TRANSLATE, HOLD }
     var active = false; private set
     var target = Target.NORMAL; private set
     private var originY = 0f

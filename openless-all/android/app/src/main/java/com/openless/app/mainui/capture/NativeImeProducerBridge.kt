@@ -167,6 +167,8 @@ class NativeImeProducerBridge(
         for(key in listOf("raw","quickNote","translation")) {
             if(args.has(key)) {check(args.opt(key) is Boolean);flags.put(key,args.getBoolean(key));p.args.put(key,args.getBoolean(key))}
         }
+        // A slide-up 润色 release carries the chosen pack on the stop command.
+        (args.opt("styleId") as? String)?.let { p.args.put("styleId", it) }
         if(p.args.optBoolean("cloud"))flags.remove("quickNote")
         // raw=false preserves Core's automatic style (including Raw and the short-text
         // skip threshold). An explicit IME swipe instead requests exactly one separate

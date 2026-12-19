@@ -15,7 +15,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 
-/** Stroke, number, and symbol input panel with punctuation rail and candidate strip. */
+/** Stroke, number, and symbol input panel; candidates share the 54dp toolbar strip. */
 internal class ImeStrokePanel(
     context: Context,
     private val palette: ImePalette,
@@ -58,7 +58,9 @@ internal class ImeStrokePanel(
         visibility = GONE
     }
     private val divider = View(context).apply { setBackgroundColor(palette.separator) }
+    private val topSlot = FrameLayout(context)
     private val bodyHost = FrameLayout(context)
+    private val compactHeader: ImeKeyboardHeader? = header as? ImeKeyboardHeader
     private val body = LinearLayout(context).apply { orientation = VERTICAL }
     private val uxPrefs = context.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE)
     // The stroke 中/英 key opens the same compact mode/form popup as every
@@ -84,21 +86,20 @@ internal class ImeStrokePanel(
         orientation = VERTICAL
         setBackgroundColor(palette.surface)
         setPadding(dp(4), dp(4), dp(4), dp(4))
-        // Stroke is its own keyboard page: keep the shared toolbar in its
-        // closed (logo) state with live shortcuts, and on the same 54dp strip
-        // as the typing/clipboard keyboards so the header never resizes.
-        (header as? ImeKeyboardHeader)?.apply {
-            setCandidatesActive(false)
-            setPanelExpanded(false)
-        }
-        addView(header, LayoutParams(LayoutParams.MATCH_PARENT, dp(54)))
+        // Huawei-style stroke page: candidates occupy the very same 54dp toolbar
+        // strip as the typing/clipboard keyboards — the strip overlays the shared
+        // header whenever it carries content, and the shared toolbar stays in its
+        // closed (logo) state; the OpenLess icon never expands on this page.
+        compactHeader?.setPanelExpanded(false)
+        topSlot.addView(header, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
         val candidateRow = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
         candidateRow.addView(strokePreview, LayoutParams(0, LayoutParams.MATCH_PARENT, .52f))
         candidateRow.addView(strip, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         clearPreedit.visibility = INVISIBLE
         candidateRow.addView(clearPreedit, LayoutParams(dp(38), LayoutParams.MATCH_PARENT))
-        addView(candidateRow, LayoutParams(LayoutParams.MATCH_PARENT, dp(42)))
+        topSlot.addView(candidateRow, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(topSlot, LayoutParams(LayoutParams.MATCH_PARENT, dp(54)))
         addView(divider, LayoutParams(LayoutParams.MATCH_PARENT, dp(1)))
 
         bodyHost.addView(body, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -106,6 +107,7 @@ internal class ImeStrokePanel(
 
         strip.setEmptyHint(ui("候选显示在这里", "Candidates appear here"))
         rebuildBody()
+        syncToolbarState()
     }
 
     /** Updates labels, selection, candidates, and preedit; rebuilds body only on geometry change. */
@@ -191,33 +193,34 @@ internal class ImeStrokePanel(
     }
 
     private fun buildStrokeBody() {
-        // Xiaoyi-style five-column stroke board:
-        //   col0 rows 1-3 merged punctuation rail, row 4 符号
-        //   col1-3 3x3 white stroke keys with digit hints 1-9
-        //   col4 backspace / 清空 / merged green Enter spanning rows 3-4
+        // Huawei-style five-column stroke board:
+        //   row 1: the five basic strokes 一丨丿丶乛 own the top row
+        //   row 2: 通配 / 分词 / ：/ 清空 / ⌫
+        //   row 3: fixed punctuation ，。？！ | merged green Enter spans rows 3-4
         //   row 4: 符号 | 中/英 | 空格 | 123 | merged Enter lower half
         val board = ImeFiveColumnBoard(context)
-        board.addSlot(buildPunctuationRail(), col = 0, row = 0, rowSpan = 3)
-        board.addSlot(commandKey("符号", ui("符号", "Symbols"), "symbols", labelSize = 16f).apply { tag = "ime-stroke-symbols" }, col = 0, row = 3)
 
-        board.addSlot(strokeGlyphKey("1", "一", ui("横", "Horizontal stroke"), "h"), col = 1, row = 0)
-        board.addSlot(strokeGlyphKey("4", "丶", ui("点", "Dot stroke"), "n"), col = 1, row = 1)
-        board.addSlot(strokeGlyphKey("7", "分词", ui("分词", "Segment word"), "segment"), col = 1, row = 2)
-        board.addSlot(languageButton(), col = 1, row = 3)
+        board.addSlot(strokeGlyphKey("1", "一", ui("横", "Horizontal stroke"), "h"), col = 0, row = 0)
+        board.addSlot(strokeGlyphKey("2", "丨", ui("竖", "Vertical stroke"), "s"), col = 1, row = 0)
+        board.addSlot(strokeGlyphKey("3", "丿", ui("撇", "Left falling stroke"), "p"), col = 2, row = 0)
+        board.addSlot(strokeGlyphKey("4", "丶", ui("点", "Dot stroke"), "n"), col = 3, row = 0)
+        board.addSlot(strokeGlyphKey("5", "乛", ui("折", "Turning stroke"), "z"), col = 4, row = 0)
 
-        board.addSlot(strokeGlyphKey("2", "丨", ui("竖", "Vertical stroke"), "s"), col = 2, row = 0)
-        board.addSlot(strokeGlyphKey("5", "乛", ui("折", "Turning stroke"), "z"), col = 2, row = 1)
-        board.addSlot(strokeTextKey("8", "：", ui("冒号", "Colon")), col = 2, row = 2)
-        board.addSlot(spaceButton(), col = 2, row = 3)
+        board.addSlot(strokeGlyphKey("6", "通配", ui("通配符", "Wildcard"), "*"), col = 0, row = 1)
+        board.addSlot(strokeGlyphKey("7", "分词", ui("分词", "Segment word"), "segment"), col = 1, row = 1)
+        board.addSlot(strokeTextKey("8", "：", ui("冒号", "Colon")), col = 2, row = 1)
+        board.addSlot(commandKey("清空", ui("清除笔画编码", "Clear stroke code"), "clear", labelSize = 15f).apply { tag = "ime-stroke-clear" }, col = 3, row = 1)
+        board.addSlot(commandKey("⌫", ui("退格", "Backspace"), "backspace", labelSize = 22f).apply { tag = "ime-stroke-backspace" }, col = 4, row = 1)
 
-        board.addSlot(strokeGlyphKey("3", "丿", ui("撇", "Left falling stroke"), "p"), col = 3, row = 0)
-        board.addSlot(strokeGlyphKey("6", "通配", ui("通配符", "Wildcard"), "*"), col = 3, row = 1)
-        board.addSlot(strokeTextKey("9", "；", ui("分号", "Semicolon")).apply { tag = "ime-stroke-semicolon" }, col = 3, row = 2)
-        board.addSlot(commandKey("123", ui("数字与符号", "Numbers and symbols"), "numbers", labelSize = 16f).apply { tag = "ime-stroke-123" }, col = 3, row = 3)
-
-        board.addSlot(commandKey("⌫", ui("退格", "Backspace"), "backspace", labelSize = 22f).apply { tag = "ime-stroke-backspace" }, col = 4, row = 0)
-        board.addSlot(commandKey("清空", ui("清除笔画编码", "Clear stroke code"), "clear", labelSize = 15f).apply { tag = "ime-stroke-clear" }, col = 4, row = 1)
+        fixedMarks.forEachIndexed { index, mark ->
+            board.addSlot(strokePunctuationKey(mark, index), col = index, row = 2)
+        }
         board.addSlot(commandKey("回车", ui("回车", "Enter"), "enter", labelSize = 18f, accent = true).apply { tag = "ime-stroke-enter" }, col = 4, row = 2, rowSpan = 2)
+
+        board.addSlot(commandKey("符号", ui("符号", "Symbols"), "symbols", labelSize = 16f).apply { tag = "ime-stroke-symbols" }, col = 0, row = 3)
+        board.addSlot(languageButton(), col = 1, row = 3)
+        board.addSlot(spaceButton(), col = 2, row = 3)
+        board.addSlot(commandKey("123", ui("数字与符号", "Numbers and symbols"), "numbers", labelSize = 16f).apply { tag = "ime-stroke-123" }, col = 3, row = 3)
 
         body.addView(board, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
@@ -294,29 +297,13 @@ internal class ImeStrokePanel(
         (wrap.parent as? ViewGroup)?.removeView(wrap) ?: bodyHost.removeView(wrap)
     }
 
-    private fun buildPunctuationRail(): LinearLayout {
-        val rail = LinearLayout(context).apply {
-            orientation = VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(dp(2), dp(2), dp(2), dp(2))
-            background = rounded(palette.key, dp(10))
-        }
-        rail.tag = "ime-stroke-punctuation"
-        fixedMarks.forEach { mark ->
-            keyButton(
-                label = mark,
-                description = ui("标点 $mark", "Punctuation $mark"),
-                onAction = { onText(mark) },
-                labelSize = 18f,
-            ).also { key ->
-                key.background = keyBackground(palette.key)
-                rail.addView(key, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply {
-                    setMargins(dp(1), dp(1), dp(1), dp(1))
-                })
-            }
-        }
-        return rail
-    }
+    private fun strokePunctuationKey(mark: String, index: Int): ImeActionButton =
+        keyButton(
+            label = mark,
+            description = ui("标点 $mark", "Punctuation $mark"),
+            onAction = { onText(mark) },
+            labelSize = 18f,
+        ).apply { tag = "ime-stroke-punctuation-$index" }
 
     private fun buildNumberBody() {
         val column = LinearLayout(context).apply { orientation = VERTICAL }
@@ -441,9 +428,18 @@ internal class ImeStrokePanel(
         clearPreedit.visibility = if (preeditText.isEmpty()) INVISIBLE else VISIBLE
     }
 
+    /** The candidate strip takes over the toolbar strip exactly like the typing keyboard. */
+    private fun syncToolbarState() {
+        compactHeader?.setCandidatesActive(strip.visibility == VISIBLE)
+    }
+
     private fun refreshStrip() {
         stripCode = preeditText.toString()
         strip.composing = stripCode.isNotEmpty()
+        // Toolbar takeover: the strip covers the header only while it carries
+        // candidates or a stroke code; otherwise the closed-state toolbar shows.
+        strip.visibility = if (lastCandidates.isNotEmpty() || preeditText.isNotEmpty()) VISIBLE else GONE
+        syncToolbarState()
         strip.submit(
             lastCandidates.map { ImeCandidateStrip.Item(it.label, it.select) },
             if (preeditText.isEmpty()) null else preeditText,

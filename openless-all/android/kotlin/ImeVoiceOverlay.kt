@@ -51,6 +51,7 @@ internal class ImeVoiceOverlay(context: Context, private val palette: ImePalette
             ImeVoiceSlide.Target.CANCEL -> if (english) "Release to cancel" else "松手取消"
             ImeVoiceSlide.Target.TRANSLATE -> if (english) "Release to translate" else "松手翻译"
             ImeVoiceSlide.Target.POLISH -> if (english) "Release to polish" else "松手润色"
+            ImeVoiceSlide.Target.HOLD -> if (english) "Release to keep recording" else "松手保持录音"
             ImeVoiceSlide.Target.NORMAL -> if (english) "Release to send" else "松手发送"
             null -> if (!recording) "" else if (english) "Tap to finish" else "点击结束录音"
         }

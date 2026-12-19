@@ -14,7 +14,8 @@ import android.widget.TextView
 /** The visible, scaled child rectangles ARE the hit rectangles; gaps are never actions. */
 internal class ImeVoiceTargetRow(context: Context, private val palette: ImePalette, english: Boolean, compact: Boolean = false) : LinearLayout(context) {
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
-    private val titles = if (english) listOf("Polish", "Cancel", "Translate") else listOf("润色", "取消", "翻译")
+    private val titles = if (english) listOf("Polish", "Cancel", "Translate", "Hold")
+        else listOf("润色", "取消", "翻译", "保持")
     init {
         tag = "ime-voice-slide-targets"
         orientation = HORIZONTAL
@@ -41,11 +42,11 @@ internal class ImeVoiceTargetRow(context: Context, private val palette: ImePalet
         select(ImeVoiceSlide.Target.NORMAL)
     }
 
-    private val targetRects = List(3) { Rect() }
+    private val targetRects = List(4) { Rect() }
     private val screenOrigin = IntArray(2)
     fun visibleTargetRects(): List<Rect> {
         rootView.getLocationOnScreen(screenOrigin)
-        for (i in 0..2) {
+        for (i in 0..3) {
             val child = getChildAt(i)
             val rect = targetRects[i]
             if (!child.isShown || !child.getGlobalVisibleRect(rect)) rect.setEmpty()
@@ -56,9 +57,14 @@ internal class ImeVoiceTargetRow(context: Context, private val palette: ImePalet
 
     fun select(target: ImeVoiceSlide.Target) {
         val motion = ValueAnimator.areAnimatorsEnabled()
-        for (i in 0..2) (getChildAt(i) as TextView).apply {
+        for (i in 0..3) (getChildAt(i) as TextView).apply {
             val selected = target.ordinal == i + 1
-            val color = when (i) { 0 -> Color.rgb(126, 122, 144); 1 -> Color.rgb(153, 112, 113); else -> Color.rgb(104, 132, 145) }
+            val color = when (i) {
+                0 -> Color.rgb(126, 122, 144)
+                1 -> Color.rgb(153, 112, 113)
+                2 -> Color.rgb(104, 132, 145)
+                else -> Color.rgb(96, 140, 106)
+            }
             // No looping/pulsing animation. Reduced Motion uses only color/weight changes.
             // Keep a real gutter even in landscape (width grows, dp margins do not).
             scaleX = if (selected && motion) 1f + minOf(.08f, dp(10).toFloat() / width.coerceAtLeast(1)) else 1f
