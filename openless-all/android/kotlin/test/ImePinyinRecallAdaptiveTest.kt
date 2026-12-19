@@ -52,10 +52,10 @@ class ImePinyinRecallAdaptiveTest {
         // keep is capped at keepExact (3) so the insertion still lands in the head.
         val rows = listOf("三字词", "短词", "原词甲", "原词")
         val input = "sanziciyaa"
-        val words = mapOf("sanziciya" to "纠错四字词组")
+        val words = mapOf("sanziciya" to "纠错四字")
         val full = ImePinyinRecall.improve(input, rows, { true }, rows.toSet(), decodeFrom(words)).get()
         assertEquals(listOf("三字词", "短词"), full.take(2))
-        assertTrue("correction inserted below short words: $full", full.indexOf("纠错四字词组") >= 2)
+        assertTrue("correction inserted below short words: $full", full.indexOf("纠错四字") >= 2)
     }
 
     @Test fun correctionBudgetGrowsWithSyllableCountOrderingUnchanged() {
