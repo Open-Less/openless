@@ -16,6 +16,22 @@ interface CandidateItem {
   index: number
 }
 
+/** Path.commands is px while the authored chevron grid and Path box are vp. */
+function scaleHeaderPathCommands(commands: string, scale: number): string {
+  const tokens = commands.match(/[A-Za-z]|-?\d*\.?\d+/g)
+  if (!tokens) return commands
+  const out: string[] = []
+  for (const token of tokens) {
+    if (/^[A-Za-z]$/.test(token)) {
+      out.push(token)
+    } else {
+      const rounded: number = Math.round(Number(token) * scale * 100) / 100
+      out.push(String(rounded === 0 ? 0 : rounded))
+    }
+  }
+  return out.join(' ')
+}
+
 @Component
 struct Candidates {
   @Link panel: string
@@ -331,7 +347,7 @@ export struct ImeHeaderBar {
       // HM-R4 剪贴板极简顶栏：左侧只留一个简洁返回按钮（左向 chevron，
       // 与展开态向下 chevron 同为 30x30vp 描边 Path、同粗细）。点按回键盘。
       Path().width(30).height(30)
-        .commands('M19.7 5.8 L10.5 15 L19.7 24.2')
+        .commands(scaleHeaderPathCommands('M19.7 5.8 L10.5 15 L19.7 24.2', this.getUIContext().vp2px(1)))
         .stroke(ImeTheme.label).strokeWidth(3).strokeLineCap(LineCapStyle.Round)
         .strokeLineJoin(LineJoinStyle.Round).fill(Color.Transparent)
     } else if (this.panel === '工具') {
@@ -350,7 +366,7 @@ export struct ImeHeaderBar {
       // HM-X2: 34x34 chevron (was 30x30 with an 18.4-unit ink span) so the
       // expanded/collapsed mark reads at the same weight as the brand tile.
       Path().width(34).height(34)
-        .commands('M5 11 L17 23 L29 11')
+        .commands(scaleHeaderPathCommands('M5 11 L17 23 L29 11', this.getUIContext().vp2px(1)))
         .stroke(ImeTheme.accent).strokeWidth(3.2).strokeLineCap(LineCapStyle.Round)
         .strokeLineJoin(LineJoinStyle.Round).fill(Color.Transparent)
     } else {
@@ -689,7 +705,7 @@ export struct ImeHeaderBar {
                 // slot like brand(). Ink centred on 15.0 as in brand().
                 // HM-X2: same enlarged 34x34 chevron as the brand slot.
                 Path().width(34).height(34)
-                  .commands('M5 11 L17 23 L29 11')
+                  .commands(scaleHeaderPathCommands('M5 11 L17 23 L29 11', this.getUIContext().vp2px(1)))
                   .stroke(ImeTheme.label).strokeWidth(3.2).strokeLineCap(LineCapStyle.Round)
                   .strokeLineJoin(LineJoinStyle.Round).fill(Color.Transparent)
               }.width(38).height(38)

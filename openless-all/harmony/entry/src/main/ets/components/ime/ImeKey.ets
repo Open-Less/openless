@@ -823,7 +823,7 @@ export struct ImeKey {
         // HM-X2: scaled trough commands at an enlarged base (76x26 viewBox,
         // 2.4vp stroke) so the icons really render at the demanded size.
         Path().width(this.spaceTroughWidth()).height(this.spaceTroughHeight())
-          .commands(scalePathCommands(SPACE_PATH_COMMANDS, this.spaceTroughScale()))
+          .commands(scalePathCommands(SPACE_PATH_COMMANDS, this.getUIContext().vp2px(this.spaceTroughScale())))
           .stroke(this.ink()).strokeWidth(2.4 * this.spaceTroughScale()).strokeLineCap(LineCapStyle.Round)
           .strokeLineJoin(LineJoinStyle.Round)
           .fill(Color.Transparent)
@@ -841,7 +841,7 @@ export struct ImeKey {
         // HM-X2: 40x34 base viewBox (was 31x24) with commands scaled into
         // the height-driven box, so the arrow fills ~70-75% of the cap.
         Path().width(ImeMetrics.ENTER_GLYPH_W * this.glyphScaleOf()).height(ImeMetrics.ENTER_GLYPH_H * this.glyphScaleOf())
-          .commands(scalePathCommands(ENTER_PATH_COMMANDS, this.glyphScaleOf()))
+          .commands(scalePathCommands(ENTER_PATH_COMMANDS, this.getUIContext().vp2px(this.glyphScaleOf())))
           .stroke(this.ink()).strokeWidth(2.8 * this.glyphScaleOf()).strokeLineCap(LineCapStyle.Round)
           .strokeLineJoin(LineJoinStyle.Round)
           .fill(Color.Transparent)
@@ -857,7 +857,7 @@ export struct ImeKey {
         // HM-X2: 40x30 base viewBox (was 31x22), scaled commands so the
         // delete icon stays bold on every keyboard height.
         Path().width(ImeMetrics.DELETE_GLYPH_W * this.glyphScaleOf()).height(ImeMetrics.DELETE_GLYPH_H * this.glyphScaleOf())
-          .commands(scalePathCommands(DELETE_PATH_COMMANDS, this.glyphScaleOf()))
+          .commands(scalePathCommands(DELETE_PATH_COMMANDS, this.getUIContext().vp2px(this.glyphScaleOf())))
           .stroke(this.ink()).strokeWidth(2.6 * this.glyphScaleOf()).fill(Color.Transparent)
       }.width('100%').height('100%')
     } else if (this.punctuation) {
