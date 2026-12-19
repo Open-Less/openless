@@ -159,7 +159,8 @@ internal class ImeToolEditor(
                     tag = "ime-tool-style-menu"
                     orientation = VERTICAL
                     setPadding(dp(6), dp(4), dp(6), dp(4))
-                    background = surface(palette.surface, 12)
+                    // White sheet: readable regardless of the editor palette.
+                    background = surface(Color.WHITE, 12)
                 }
                 list.forEach { row ->
                     val name = row.optString("name")
@@ -169,8 +170,9 @@ internal class ImeToolEditor(
                         text = (if (active) "✓  " else "     ") + name
                         contentDescription = name
                         textSize = 13f
-                        gravity = Gravity.CENTER_VERTICAL
-                        setTextColor(if (active) palette.accent else palette.text)
+                        gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                        // Dark text stays readable on the white sheet in dark mode.
+                        setTextColor(if (active) palette.accent else 0xE6000000.toInt())
                         includeFontPadding = false
                         isSingleLine = true
                         maxLines = 1
@@ -183,20 +185,29 @@ internal class ImeToolEditor(
                                 if (valid() && id.isNotEmpty()) selected(id)
                             }
                         }
-                    }, LinearLayout.LayoutParams(-1, rowHeight))
+                    }, LinearLayout.LayoutParams(-2, rowHeight))
                 }
                 val scroll = ScrollView(context).apply {
                     tag = "ime-tool-style-scroll"
                     isVerticalScrollBarEnabled = false
                     addView(menu, ViewGroup.LayoutParams(-1, -2))
                 }
+                // Width hugs the widest style name instead of a fixed column.
+                menu.measure(
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                )
+                val menuWidth = minOf(
+                    menu.measuredWidth,
+                    resources.displayMetrics.widthPixels - dp(16),
+                )
                 val visibleRows = minOf(list.size, STYLE_MAX_ROWS)
                 val popupHeight = visibleRows * rowHeight + dp(8)
                 // Never focusable: a focusable popup steals window focus from the
                 // IME window, which makes the system dismiss the keyboard (and with
                 // it the polish strip). Keep the strip intact and float a dismissible
                 // overlay above it instead.
-                val popup = PopupWindow(scroll, dp(196), popupHeight, false).apply {
+                val popup = PopupWindow(scroll, menuWidth, popupHeight, false).apply {
                     elevation = dp(8).toFloat()
                     isOutsideTouchable = true
                     setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
@@ -206,8 +217,10 @@ internal class ImeToolEditor(
                 val anchorHeight = anchor.height.takeIf { it > 0 } ?: dp(STYLE_ROW_DP)
                 val onScreen = IntArray(2).also(anchor::getLocationOnScreen)
                 val gap = dp(4)
-                val yoff = if (onScreen[1] >= popupHeight + gap)
-                    -(anchorHeight + popupHeight + gap) else 0
+                // Open downward from the trigger row; flip above only when the
+                // space below cannot fit the overlay.
+                val spaceBelow = resources.displayMetrics.heightPixels - (onScreen[1] + anchorHeight)
+                val yoff = if (spaceBelow >= popupHeight + gap) 0 else -(anchorHeight + popupHeight + gap)
                 popup.showAsDropDown(anchor, 0, yoff)
             }
         }

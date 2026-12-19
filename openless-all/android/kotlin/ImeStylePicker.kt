@@ -3,6 +3,7 @@ package com.openless.app
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -69,7 +70,8 @@ internal object ImeStylePicker {
                 orientation = LinearLayout.VERTICAL
                 setPadding(context.dp(8), context.dp(6), context.dp(8), context.dp(6))
                 background = GradientDrawable().apply {
-                    setColor(ImePalette.resolve(false).surface)
+                    // White sheet: readable in both light and dark palettes.
+                    setColor(Color.WHITE)
                     cornerRadius = context.dp(12).toFloat()
                 }
             }
@@ -78,8 +80,9 @@ internal object ImeStylePicker {
                 list.addView(TextView(context).apply {
                     val name = row.getString("name")
                     text = (if (row.optBoolean("active")) "✓  " else "     ") + name
-                    textSize = 14f; gravity = Gravity.CENTER_VERTICAL
+                    textSize = 14f; gravity = Gravity.CENTER_VERTICAL or Gravity.START
                     isSingleLine = true; maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
                     setTextColor(ImePalette.resolve(false).text)
                     setPadding(context.dp(10), 0, context.dp(10), 0)
                     setOnClickListener {
@@ -87,14 +90,23 @@ internal object ImeStylePicker {
                         popup?.dismiss()
                         if (valid()) selected(id)
                     }
-                }, LinearLayout.LayoutParams(-1, rowHeight))
+                }, LinearLayout.LayoutParams(-2, rowHeight))
             }
             val scroll = ScrollView(context).apply {
                 tag = "ime-style-scroll"
                 isVerticalScrollBarEnabled = false
                 addView(list, ViewGroup.LayoutParams(-1, -2))
             }
-            val overlay = android.widget.PopupWindow(scroll, context.dp(220), popupHeight, false).apply {
+            // Width hugs the widest style name instead of a fixed column.
+            list.measure(
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+            )
+            val menuWidth = minOf(
+                list.measuredWidth,
+                context.resources.displayMetrics.widthPixels - context.dp(16),
+            )
+            val overlay = android.widget.PopupWindow(scroll, menuWidth, popupHeight, false).apply {
                 elevation = context.dp(8).toFloat()
                 isOutsideTouchable = true
                 setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
@@ -106,8 +118,10 @@ internal object ImeStylePicker {
             val anchorHeight = target.height.takeIf { it > 0 } ?: anchor.height.takeIf { it > 0 } ?: context.dp(38)
             val onScreen = IntArray(2).also(target::getLocationOnScreen)
             val gap = context.dp(4)
-            val yoff = if (onScreen[1] >= popupHeight + gap)
-                -(anchorHeight + popupHeight + gap) else 0
+            // Open downward from the trigger row; flip above only when the
+            // space below cannot fit the overlay.
+            val spaceBelow = context.resources.displayMetrics.heightPixels - (onScreen[1] + anchorHeight)
+            val yoff = if (spaceBelow >= popupHeight + gap) 0 else -(anchorHeight + popupHeight + gap)
             overlay.showAsDropDown(target, 0, yoff)
         } }
     }
