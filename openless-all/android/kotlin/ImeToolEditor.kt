@@ -3,14 +3,20 @@ package com.openless.app
 import android.content.Context
 import android.text.Editable
 import android.text.InputFilter
+import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
+import org.json.JSONObject
+import java.util.concurrent.CompletableFuture
 
 /** Upper extension only: no host connection or write authority lives in this view. */
 internal class ImeToolEditor(
@@ -25,9 +31,14 @@ internal class ImeToolEditor(
     language: (Boolean) -> Unit,
     sourceCursor: (Int) -> Unit = {},
 ) : LinearLayout(context) {
-    // The editor is a real keyboard extension, not a header strip. Keep a stable
-    // full-width viewport so multiline input and its controls are never clipped.
-    companion object { const val HEIGHT_DP = 180 }
+    companion object {
+        // Tight raised strip: one compact control row plus a two-line source row.
+        // Still tall enough for two lines of 15sp input without clipping, but far
+        // shorter than the half-screen editor it used to be.
+        const val HEIGHT_DP = 112
+        private const val STYLE_ROW_DP = 34
+        private const val STYLE_MAX_ROWS = 3
+    }
     private fun surface(color: Int, radius: Int) = android.graphics.drawable.GradientDrawable().apply {
         setColor(color); cornerRadius = dp(radius).toFloat()
     }
@@ -59,8 +70,11 @@ internal class ImeToolEditor(
             override fun afterTextChanged(s: Editable?) = Unit
         })
     }
+    private val hostStyles = styles
     private var cancelMode = false
     private var awaitingPolish = false
+    private var styleMenu: PopupWindow? = null
+    private var styleRequest = 0
     private val polishStatus = TextView(context).apply {
         tag = "ime-tool-polish-status"
         textSize = 12f
@@ -88,7 +102,7 @@ internal class ImeToolEditor(
         setPadding(dp(8), 0, dp(8), dp(5))
         val header = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
         if (polish) {
-            header.addView(button("选择风格包", "ime-tool-styles", styles), LayoutParams(dp(96), -1))
+            header.addView(button("选择风格包", "ime-tool-styles") { showStyleMenu() }, LayoutParams(dp(96), -1))
         } else {
             header.addView(button("目标语言", "ime-tool-target-language") { language(false) }, LayoutParams(0, -1, 1f))
         }
@@ -109,6 +123,98 @@ internal class ImeToolEditor(
         sendButton.background = surface(palette.accent, 12)
         sendButton.setTextColor(android.graphics.Color.WHITE)
         sendButton.alpha = .45f
+    }
+
+    override fun onDetachedFromWindow() {
+        dismissStyleMenu()
+        super.onDetachedFromWindow()
+    }
+
+    private fun dismissStyleMenu() {
+        ++styleRequest
+        styleMenu?.let { if (it.isShowing) it.dismiss() }
+        styleMenu = null
+    }
+
+    /**
+     * Compact dropdown below the style button. It is a small floating list that
+     * only covers a few rows, never a page replacement that hides the editor or
+     * the keyboard body underneath; every style name stays on one line and is
+     * ellipsized at the end so long names cannot grow the list.
+     */
+    private fun showStyleMenu() {
+        if (styleMenu?.isShowing == true) { dismissStyleMenu(); return }
+        // Only the real IME service owns the native style catalog and activation
+        // contract; lightweight hosts keep their injected styles action.
+        if (context !is android.inputmethodservice.InputMethodService) { hostStyles(); return }
+        val anchor = findViewWithTag<Button>("ime-tool-styles") ?: return
+        val token = ++styleRequest
+        ImeStylePicker.enabledStyles().whenComplete { rows, error ->
+            post {
+                if (token != styleRequest || !isAttachedToWindow || !anchor.isShown) return@post
+                // No local catalog: keep honoring the host-owned picker/notice.
+                val list = rows.orEmpty()
+                if (error != null || list.isEmpty()) { hostStyles(); return@post }
+                val rowHeight = dp(STYLE_ROW_DP)
+                val menu = LinearLayout(context).apply {
+                    tag = "ime-tool-style-menu"
+                    orientation = VERTICAL
+                    setPadding(dp(6), dp(4), dp(6), dp(4))
+                    background = surface(palette.surface, 12)
+                }
+                list.forEach { row ->
+                    val name = row.optString("name")
+                    val active = row.optBoolean("active")
+                    menu.addView(TextView(context).apply {
+                        tag = "ime-tool-style-" + row.optString("id")
+                        text = (if (active) "✓  " else "     ") + name
+                        contentDescription = name
+                        textSize = 13f
+                        gravity = Gravity.CENTER_VERTICAL
+                        setTextColor(if (active) palette.accent else palette.text)
+                        includeFontPadding = false
+                        isSingleLine = true
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                        setPadding(dp(8), 0, dp(8), 0)
+                        setOnClickListener {
+                            if (isAttachedToWindow) {
+                                val id = row.optString("id")
+                                dismissStyleMenu()
+                                activateStyle(id)
+                            }
+                        }
+                    }, LinearLayout.LayoutParams(-1, rowHeight))
+                }
+                val scroll = ScrollView(context).apply {
+                    tag = "ime-tool-style-scroll"
+                    isVerticalScrollBarEnabled = false
+                    addView(menu, ViewGroup.LayoutParams(-1, -2))
+                }
+                val visibleRows = minOf(list.size, STYLE_MAX_ROWS)
+                val popup = PopupWindow(scroll, dp(196), visibleRows * rowHeight + dp(8), true).apply {
+                    elevation = dp(8).toFloat()
+                    isOutsideTouchable = true
+                }
+                popup.setOnDismissListener { if (styleMenu === popup) styleMenu = null }
+                styleMenu = popup
+                popup.showAsDropDown(anchor, 0, dp(2))
+            }
+        }
+    }
+
+    private fun activateStyle(id: String) {
+        if (id.isEmpty()) return
+        // A preview produced under the previous style is no longer sendable.
+        sourceChanged(source.text.toString())
+        CompletableFuture.supplyAsync {
+            val envelope = JSONObject(OpenLessNative.nativeInvoke(
+                "activate_native_style", JSONObject().put("id", id).toString()))
+            check(envelope.optBoolean("ok")) { "风格服务不可用" }
+        }.whenComplete { _, failure -> post {
+            if (isAttachedToWindow) Toast.makeText(context,
+                if (failure == null) "风格已选择" else "风格选择未确认，请重试", Toast.LENGTH_SHORT).show()
+        } }
     }
     fun render(state: ImeStudioState, blocked: Boolean) {
         // Older worker publications must not overwrite a newer EditText edit.

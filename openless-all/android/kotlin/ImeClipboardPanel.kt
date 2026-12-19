@@ -68,6 +68,12 @@ internal class ImeClipboardPanel(
         setBackgroundColor(palette.surface)
         val bar = FrameLayout(context)
         bar.addView(header, FrameLayout.LayoutParams(-1, -1))
+        // The clipboard panel owns this whole 54dp strip with its tab capsule and
+        // phrase "+" button. Keep the shared toolbar only as a touch surface for
+        // mode/hide swipes: hide its logo, shortcut slots and its right-hand
+        // collapse/close control, which otherwise peeks out at the top-right as a
+        // redundant close-and-save button and collides with the phrase "+".
+        (header as? ImeKeyboardHeader)?.setCandidatesActive(true)
         tabPill.background = capsule(dp(17), palette.key)
         tabPill.setPadding(dp(3), dp(3), dp(3), dp(3))
         tabPill.tag = "ime-clip-tab-pill"
@@ -83,8 +89,8 @@ internal class ImeClipboardPanel(
         }
         tabPill.addView(tabRow, FrameLayout.LayoutParams(-1, -1))
         bar.addView(tabPill, FrameLayout.LayoutParams(-1, dp(34), Gravity.CENTER).apply {
-            // Header owns ~22dp side padding plus a 30dp logo / close button on
-            // each end; keep the capsule clear of both so it can never sit on top.
+            // Keep the capsule clear of both ends of the 54dp strip (shared
+            // header padding stays reserved even though its chrome is hidden).
             setMargins(dp(60), 0, dp(60), 0)
         })
         bar.addView(addPhrase, FrameLayout.LayoutParams(dp(36), dp(34), Gravity.END or Gravity.CENTER_VERTICAL).apply {
