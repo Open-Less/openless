@@ -188,7 +188,10 @@ internal class ImeFloatingControls(private val context: Context, private val col
         if (recording != selecting) {
             recording = selecting
             closeMenu(); release = ImeFloatingRelease(null, false, null)
-            for (button in listOf(common, typing, erase, newline)) button.visibility = if (selecting) View.GONE else View.VISIBLE
+            // 录音保持时保留左侧三个操作键（常用语/打字键盘/风格包）：左列两键仅禁用不隐藏，
+            // 右列仍按原行为收起。禁用态由上方 idleButtons 设置，点击不会穿透录音锁。
+            for (button in listOf(common, typing)) button.visibility = View.VISIBLE
+            for (button in listOf(erase, newline)) button.visibility = if (selecting) View.GONE else View.VISIBLE
             for ((button, title) in listOf(polish to "风格包", translate to "翻译")) {
                 button.visibility = if (selecting) View.VISIBLE else View.GONE
                 button.text = title; button.contentDescription = title

@@ -122,9 +122,13 @@ internal object ImeStylePicker {
             val anchorHeight = target.height.takeIf { it > 0 } ?: anchor.height.takeIf { it > 0 } ?: context.dp(38)
             val onScreen = IntArray(2).also(target::getLocationOnScreen)
             val gap = context.dp(4)
-            // Open downward from the trigger row; flip above only when the
-            // space below cannot fit the overlay.
-            val spaceBelow = context.resources.displayMetrics.heightPixels - (onScreen[1] + anchorHeight)
+            // 选润色包框限键盘内下移：以锚点窗口内底边为键盘下界（而非整屏高度），
+            // 键盘下方空间不足时翻到锚点上方，始终不越出 IME 窗口。
+            // IME window bottom on screen = anchor screen Y - anchor window Y + window height.
+            // target.rootView is the IME decor view here; its height is the keyboard window height.
+            val windowLoc = IntArray(2).also(target::getLocationInWindow)
+            val keyboardBottomOnScreen = onScreen[1] - windowLoc[1] + target.rootView.height
+            val spaceBelow = keyboardBottomOnScreen - (onScreen[1] + anchorHeight)
             val yoff = if (spaceBelow >= popupHeight + gap) 0 else -(anchorHeight + popupHeight + gap)
             overlay.showAsDropDown(target, 0, yoff)
         } }
