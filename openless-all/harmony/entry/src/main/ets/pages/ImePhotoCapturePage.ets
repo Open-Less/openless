@@ -12,8 +12,8 @@ struct ImePhotoCapturePage {
       if (this.photoError) {
         Text(this.photoError).fontSize('14vp')
         Button('返回输入法').onClick(() => {
-          const host = this.getUIContext().getHostContext() as common.UIAbilityContext;
-          host.terminateSelf().catch(() => {});
+          const host = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+          if (host) host.terminateSelf().catch(() => {});
         })
       }
     }.padding(20).width('100%').height('100%').justifyContent(FlexAlign.Center)

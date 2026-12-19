@@ -1,6 +1,7 @@
 import { inputSession as session } from '../../inputmethod/InputSession'
 import { ClipboardEntry } from '../../inputmethod/ClipboardHistory'
 import type { LiveSnippet } from '../../imeactor/ImeLiveController'
+import { BusinessError } from '@kit.BasicServicesKit'
 
 import { ImeTheme } from '../../inputmethod/ImeTheme'
 @Component
@@ -40,8 +41,10 @@ export struct ImeClipboard {
             .accessibilityText('剪贴板自动同步中，复制新文字后自动更新')
         } else {
           PasteButton({ icon: PasteIconStyle.LINES, text: PasteDescription.PASTE, buttonType: ButtonType.Capsule })
-            .onClick((e: ClickEvent, result: PasteButtonOnClickResult) => {
-              session.grantClipboardFromPasteButton(result === PasteButtonOnClickResult.SUCCESS)
+            .onClick((e: ClickEvent, result: PasteButtonOnClickResult, error?: BusinessError<void>) => {
+              // error.code 2 = 安全控件样式/可见性校验失败等；把原因透出到状态栏。
+              const detail = error && error.message ? error.message : '';
+              session.grantClipboardFromPasteButton(result === PasteButtonOnClickResult.SUCCESS, detail)
             })
         }
         Blank()

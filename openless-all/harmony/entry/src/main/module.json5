@@ -26,10 +26,11 @@
       {
         "name": "ImePhotoCaptureAbility",
         "srcEntry": "./ets/entryability/ImePhotoCaptureAbility.ets",
-        // HM-V4: keep a single instance so onNewWant re-arms the picker
-        // instead of stacking abilities; same-app start from the IME
-        // extension needs no exported=true (startAbility already resolves).
-        "exported": false,
+        // The input method runs in its own extension process; keep the capture
+        // ability startable from that process (FULL mode starts a UIAbility to
+        // use the system camera picker). Singleton so onNewWant re-arms the
+        // picker instead of stacking abilities.
+        "exported": true,
         "launchType": "singleton",
         "label": "$string:app_name",
         "startWindowIcon": "$media:openless_icon",

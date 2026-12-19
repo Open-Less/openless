@@ -1,22 +1,22 @@
 import { camera, cameraPicker } from '@kit.CameraKit';
+import { textRecognition } from '@kit.CoreVisionKit';
 import { image } from '@kit.ImageKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
-import nativeHost from 'libopenless_harmony.so';
 
 /**
- * Harmony photo-input pipeline (Android ImeCameraOcr parity):
+ * Harmony photo-input OCR pipeline (Android ImeCameraOcr parity):
  *
  *  IME extension (no UIAbility, cannot launch system UI)
- *    --startAbility--> ImePhotoCaptureAbility (main-app process)
- *        cameraPicker.pick(..., PHOTO, saveUri=<groupDir>/ime-photo.jpg)
+ *    --startAbility(want.parameters: photoDir/photoPath/markerPath)-->
+ *    ImePhotoCaptureAbility (main-app process)
+ *        cameraPicker.pick(..., PHOTO, saveUri=<own sandbox file>)
+ *        copy captured JPEG -> shared data-group photoPath
  *    --result file in the shared data group-->
- *  IME extension reads the JPEG, encodes a downscaled copy as base64 and
- *  hands it to the native `ime_ocr` command (same wire contract as the
- *  Android ImeNativeOcrEngine):
- *    capability: {"op":"capability"}      -> {ok, value:{ready, message?}}
- *    recognize:  {"op":"recognize", width, height, image:<base64 jpeg>}
- *                                        -> {ok, value:{blocks:[{text,bounds}]}}
+ *  IME extension reads the JPEG and runs the system CoreVisionKit text
+ *  recognition service (`@kit.CoreVisionKit` textRecognition). The Rust host
+ *  never implemented an `ime_ocr` command, so the old native call always
+ *  failed with "HarmonyOS command not implemented: ime_ocr".
  *
  * Every failure degrades to a readable message in the panel; nothing here
  * throws into the input view and no text is ever inserted without the user
@@ -37,26 +37,8 @@ export interface ImeOcrReadiness {
   message: string;
 }
 
-const OCR_COMMAND: string = 'ime_ocr';
 const MAX_EDGE: number = 1600;
-
-interface OcrWireReply {
-  ok: boolean;
-  error?: string;
-  value?: OcrWireValue;
-}
-
-interface OcrWireValue {
-  ready?: boolean;
-  message?: string;
-  blocks?: OcrWireBlock[];
-}
-
-interface OcrWireBlock {
-  text?: string;
-  bounds?: number[];
-  box?: number[];
-}
+let ocrInitPromise: Promise<void> | undefined = undefined;
 
 /** Visual reading order: line by line, left to right inside a line. */
 export function orderedOcrBlocks(blocks: ImeOcrBlock[]): ImeOcrBlock[] {
@@ -104,7 +86,17 @@ export function orderedOcrBlocks(blocks: ImeOcrBlock[]): ImeOcrBlock[] {
   return out;
 }
 
-/** Parse the native value payload (object with blocks, or a bare array). */
+interface OcrWireBlock {
+  text?: string;
+  bounds?: number[];
+  box?: number[];
+}
+
+interface OcrWireValue {
+  blocks?: OcrWireBlock[];
+}
+
+/** Parse a legacy wire/value payload (object with blocks, or a bare array). */
 export function parseOcrBlocks(payload: string): ImeOcrBlock[] {
   if (!payload || payload.trim().length === 0) return [];
   let parsed: Object;
@@ -134,25 +126,32 @@ export function parseOcrBlocks(payload: string): ImeOcrBlock[] {
   return orderedOcrBlocks(blocks);
 }
 
-/** Probe the native OCR backend; a missing command degrades, never throws. */
+function ensureOcrReady(): Promise<void> {
+  if (!ocrInitPromise) {
+    ocrInitPromise = textRecognition.init().then((ready: boolean): void => {
+      if (!ready) {
+        ocrInitPromise = undefined;
+        throw new Error('系统文字识别初始化失败');
+      }
+    }).catch((error: Error): void => {
+      ocrInitPromise = undefined;
+      throw error;
+    });
+  }
+  return ocrInitPromise;
+}
+
+/** Probe the system text-recognition service; a missing capability degrades. */
 export async function imeOcrReadiness(): Promise<ImeOcrReadiness> {
   try {
-    const wire: string = await nativeHost.invokeAsync(OCR_COMMAND, JSON.stringify({ op: 'capability' }));
-    const reply: OcrWireReply = JSON.parse(wire) as OcrWireReply;
-    if (!reply.ok) {
-      return {
-        ready: false,
-        message: '本地识别内核未就绪：' + (reply.error || '未知错误') + '；请在主应用更新识别模型后点“重试检测”'
-      };
-    }
-    const value: OcrWireValue | undefined = reply.value;
-    if (value && value.ready === false) {
-      return { ready: false, message: value.message || '本地 OCR 模型未就绪，请先在主应用安装模型权重' };
-    }
+    await ensureOcrReady();
     return { ready: true, message: '' };
   } catch (error) {
     const detail: string = error instanceof Error ? error.message : String(error);
-    return { ready: false, message: '本地识别内核不可用：' + detail + '；拍照仍可打开系统相机，识别通道待后端升级' };
+    return {
+      ready: false,
+      message: '系统文字识别不可用：' + detail + '；请确认设备支持文字识别后重试'
+    };
   }
 }
 
@@ -163,10 +162,9 @@ export interface ImePhotoFrame {
 }
 
 /**
- * Read the captured JPEG at [path], downscale so the long edge fits
- * MAX_EDGE (the native engine never needs the full sensor frame), re-encode
- * as JPEG and return it base64-based for the wire. Throws Error with a
- * user-readable message on any IO/decode failure.
+ * Read the captured JPEG at [path], decode a downscaled RGBA_8888 PixelMap
+ * (exactly what system OCR requires) and return it base64-encoded for callers
+ * that still use the legacy frame wire.
  */
 export async function encodePhotoForOcr(path: string): Promise<ImePhotoFrame> {
   let file: fileIo.File | undefined = undefined;
@@ -179,20 +177,26 @@ export async function encodePhotoForOcr(path: string): Promise<ImePhotoFrame> {
     if (stat.size <= 0) throw new Error('照片文件为空，请重拍');
     source = image.createImageSource(file.fd);
     const info: image.ImageInfo = await source.getImageInfo();
-    pixelMap = await source.createPixelMap();
     const width: number = info.size.width;
     const height: number = info.size.height;
+    if (!(width > 0) || !(height > 0)) throw new Error('照片尺寸无效，请重拍');
     const longest: number = Math.max(width, height);
-    if (longest > MAX_EDGE && longest > 0) {
-      const scale: number = MAX_EDGE / longest;
-      await pixelMap.scale(width * scale, height * scale);
-    }
+    const scale: number = longest > MAX_EDGE ? MAX_EDGE / longest : 1;
+    const targetSize: image.Size = {
+      width: Math.max(1, Math.round(width * scale)),
+      height: Math.max(1, Math.round(height * scale))
+    };
+    const pixelMapOptions: image.DecodingOptions = {
+      desiredSize: targetSize,
+      desiredPixelFormat: image.PixelMapFormat.RGBA_8888
+    };
+    pixelMap = await source.createPixelMap(pixelMapOptions);
     packer = image.createImagePacker();
     const packed: ArrayBuffer = await packer.packToData(pixelMap, { format: 'image/jpeg', quality: 88 });
     const bytes: Uint8Array = new Uint8Array(packed);
     return {
-      width: Math.round(width * (longest > MAX_EDGE ? MAX_EDGE / longest : 1)),
-      height: Math.round(height * (longest > MAX_EDGE ? MAX_EDGE / longest : 1)),
+      width: Math.round(width * scale),
+      height: Math.round(height * scale),
       image: new util.Base64Helper().encodeToStringSync(bytes)
     };
   } finally {
@@ -205,27 +209,119 @@ export async function encodePhotoForOcr(path: string): Promise<ImePhotoFrame> {
   }
 }
 
-interface OcrRecognizeArgs {
-  op: string;
-  width: number;
-  height: number;
-  image: string;
+function minCoord(value: number, fallback: number): number {
+  return Number.isFinite(value) ? value : fallback;
 }
 
-/** Run one recognition pass over an encoded frame. */
+function convertSystemResult(result: textRecognition.TextRecognitionResult,
+  width: number, height: number): ImeOcrBlock[] {
+  const blocks: ImeOcrBlock[] = [];
+  const rawBlocks: textRecognition.TextBlock[] = result.blocks || [];
+  for (const block of rawBlocks) {
+    const lines: textRecognition.TextLine[] = block.lines || [];
+    if (lines.length > 0) {
+      for (const line of lines) {
+        const text: string = (line.value || '').trim();
+        if (!text) continue;
+        const points: textRecognition.PixelPoint[] = line.cornerPoints || [];
+        let left: number = width;
+        let top: number = height;
+        let right: number = 0;
+        let bottom: number = 0;
+        for (const point of points) {
+          const x: number = minCoord(point.x, 0);
+          const y: number = minCoord(point.y, 0);
+          if (x < left) left = x;
+          if (y < top) top = y;
+          if (x > right) right = x;
+          if (y > bottom) bottom = y;
+        }
+        if (points.length === 0) { left = 0; top = 0; right = width; bottom = (blocks.length + 1) * 10; }
+        blocks.push({ text: text, left: left, top: top, right: right, bottom: bottom });
+      }
+    } else if (block.value && block.value.trim()) {
+      blocks.push({ text: block.value.trim(), left: 0, top: 0, right: width, bottom: height });
+    }
+  }
+  if (blocks.length === 0 && result.value && result.value.trim()) {
+    const rows: string[] = result.value.split(/\r?\n/);
+    let order: number = 0;
+    for (const row of rows) {
+      const text: string = row.trim();
+      if (!text) continue;
+      blocks.push({ text: text, left: 0, top: order * 10, right: width, bottom: order * 10 + 10 });
+      order++;
+    }
+  }
+  return orderedOcrBlocks(blocks);
+}
+
+async function recognizePixelMap(source: image.ImageSource,
+  targetWidth: number, targetHeight: number): Promise<ImeOcrBlock[]> {
+  let pixelMap: image.PixelMap | undefined = undefined;
+  try {
+    const targetSize: image.Size = { width: targetWidth, height: targetHeight };
+    const options: image.DecodingOptions = {
+      desiredSize: targetSize,
+      desiredPixelFormat: image.PixelMapFormat.RGBA_8888
+    };
+    const map: image.PixelMap = await source.createPixelMap(options);
+    pixelMap = map;
+    await ensureOcrReady();
+    const result: textRecognition.TextRecognitionResult = await textRecognition.recognizeText(
+      { pixelMap: map }, { isDirectionDetectionSupported: false });
+    return convertSystemResult(result, targetWidth, targetHeight);
+  } finally {
+    if (pixelMap) await pixelMap.release().catch(() => {});
+  }
+}
+
+/** OCR the captured JPEG file at [path] with the system text-recognition kit. */
+export async function recognizePhotoFile(path: string): Promise<ImeOcrBlock[]> {
+  let file: fileIo.File | undefined = undefined;
+  let source: image.ImageSource | undefined = undefined;
+  try {
+    file = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
+    const stat: fileIo.Stat = fileIo.statSync(file.fd);
+    if (stat.size <= 0) throw new Error('照片文件为空，请重拍');
+    source = image.createImageSource(file.fd);
+    const info: image.ImageInfo = await source.getImageInfo();
+    const width: number = info.size.width;
+    const height: number = info.size.height;
+    if (!(width > 0) || !(height > 0)) throw new Error('照片尺寸无效，请重拍');
+    const longest: number = Math.max(width, height);
+    const scale: number = longest > MAX_EDGE ? MAX_EDGE / longest : 1;
+    const targetWidth: number = Math.max(1, Math.round(width * scale));
+    const targetHeight: number = Math.max(1, Math.round(height * scale));
+    return await recognizePixelMap(source, targetWidth, targetHeight);
+  } finally {
+    if (source) await source.release().catch(() => {});
+    if (file) {
+      try { fileIo.closeSync(file.fd); } catch (_) {}
+    }
+  }
+}
+
+/** Legacy base64-frame entry point: decode the JPEG bytes and run system OCR. */
 export async function recognizePhoto(frame: ImePhotoFrame): Promise<ImeOcrBlock[]> {
-  const args: OcrRecognizeArgs = {
-    op: 'recognize',
-    width: frame.width,
-    height: frame.height,
-    image: frame.image
-  };
-  const wire: string = await nativeHost.invokeAsync(OCR_COMMAND, JSON.stringify(args));
-  const reply: OcrWireReply = JSON.parse(wire) as OcrWireReply;
-  if (!reply.ok) throw new Error(reply.error || '识别失败');
-  const empty: OcrWireValue = { blocks: [] };
-  const value: OcrWireValue = reply.value || empty;
-  return parseOcrBlocks(JSON.stringify(value));
+  if (!frame || !frame.image) throw new Error('识别图像为空');
+  const bytes: Uint8Array = new util.Base64Helper().decodeSync(frame.image);
+  const copy: Uint8Array = new Uint8Array(bytes.length);
+  copy.set(bytes);
+  let source: image.ImageSource | undefined = undefined;
+  try {
+    source = image.createImageSource(copy.buffer as ArrayBuffer);
+    const info: image.ImageInfo = await source.getImageInfo();
+    const width: number = info.size.width > 0 ? info.size.width : frame.width;
+    const height: number = info.size.height > 0 ? info.size.height : frame.height;
+    if (!(width > 0) || !(height > 0)) throw new Error('识别图像尺寸无效');
+    const longest: number = Math.max(width, height);
+    const scale: number = longest > MAX_EDGE ? MAX_EDGE / longest : 1;
+    return await recognizePixelMap(source, Math.max(1, Math.round(width * scale)),
+      Math.max(1, Math.round(height * scale)));
+  } finally {
+    if (source) await source.release().catch(() => {});
+  }
 }
 
 /** System-camera picker profile used by the capture ability (rear camera). */
