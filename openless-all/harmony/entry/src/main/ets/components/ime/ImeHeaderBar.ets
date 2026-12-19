@@ -129,18 +129,43 @@ struct Candidates {
   private fontVp(): number {
     return [16, 18.5, 22][this.candidateSize] || 18.5
   }
-  // Full-width CJK counts as one advance, Latin as ~0.55. Mirrors the Android text
-  // measurement used to decide that a label can no longer fit a single cell.
+  // True single-line glyph width via MeasureUtils (px, SDK
+  // @ohos.arkui.UIContext MeasureUtils.measureText since 12), converted to
+  // vp, plus the expanded cell's own 5vp+5vp horizontal padding. The old
+  // charCode heuristic (CJK=1 advance, Latin=0.55) drifts from the real
+  // font/fallback advances, so borderline labels were mis-spanned and
+  // then ellipsized inside a cell that measurement said would fit.
   private natural(text: string): number {
-    let units = 0
-    for (let i = 0; i < text.length; i++) units += text.charCodeAt(i) >= 0x2E80 ? 1 : 0.55
-    return units * this.fontVp() + 20
+    try {
+      const px = this.getUIContext().getMeasureUtils().measureText({
+        textContent: text, fontSize: `${this.fontVp()}vp`
+      })
+      return this.getUIContext().px2vp(px) + 10
+    } catch (e) {
+      let units = 0
+      for (let i = 0; i < text.length; i++) units += text.charCodeAt(i) >= 0x2E80 ? 1 : 0.55
+      return units * this.fontVp() + 10
+    }
   }
   private cell(): number {
     return this.trackWidth > 0 ? Math.max(48, this.trackWidth / 4) : 72
   }
+  // Dynamic span 1/2/3/4 mirroring Android ImeExpandedRows: up to four
+  // grapheme clusters always sit in one cell; wider labels take the
+  // smallest span whose measured width fits. Only a label wider than the
+  // whole row (span 4) wraps onto multiple lines without truncation.
+  private spanOf(text: string): number {
+    if (this.trackWidth <= 0) return 1
+    if (Array.from(text).length <= 4) return 1
+    const natural = this.natural(text)
+    const cell = this.cell()
+    if (natural <= cell) return 1
+    if (natural <= cell * 2) return 2
+    if (natural <= cell * 3) return 3
+    return 4
+  }
   private wide(text: string): boolean {
-    return this.trackWidth > 0 && this.natural(text) > this.cell() - 4
+    return this.spanOf(text) === 4
   }
   @Builder chip(text: string, i: number) {
     Text(text).fontSize(`${this.fontVp()}vp`).fontColor(i === 0 ? ImeTheme.accent : ImeTheme.label)
@@ -155,9 +180,8 @@ struct Candidates {
   // (max(1px,density)) + palette.separator ⇒ 鸿蒙取本仓既有惯例
   // 0.5vp + ImeTheme.separator (ImeKey 键帽边/.border 同量)；横线=每行底
   // (含最后一行，安卓 "last row keeps its bottom rule")，竖线=列边界且
-  // 不穿跨格内部——鸿蒙展开格为普通 cell() 宽或整行 wide()，无 2/3 格跨度，
-  // 故每格只画 left+bottom 两边：相邻格共享同一物理竖线(right 边不画，防
-  // 1vp 双线发虚)，整行格只有底横线、正对其内部不切竖线，与安卓等价。
+  // 不穿跨格内部——每格只画 left+bottom 两边：相邻格共享同一物理竖线
+  // (right 边不画，防 1vp 双线发虚)，跨格/整行格内部不切竖线，与安卓等价。
   // 依据(华为官方公开文档检索)：ArkUI border() 支持 EdgeWidths 分边宽
   // (left/right/top/bottom) + EdgeColors 分边色 (API9+，开发者联盟
   // 「border 边框属性」条：width 各边独立)，Stroke 已含 LineCapStyle。
@@ -167,13 +191,27 @@ struct Candidates {
   @Builder items() {
     ForEach(this.visibleLabels(), (item: CandidateItem) => {
       if (this.expanded) {
-        if (this.wide(item.text)) {
-          // A long sentence owns its whole row: no ellipsis, wraps onto as many lines as needed.
+        const span = this.spanOf(item.text)
+        if (span === 4) {
+          // Wider than the whole row: own the row and wrap without any
+          // truncation. BREAK_ALL (SDK text.d.ts: default BREAK_WORD only
+          // breaks at spaces, so a long spaceless run would clip) lets
+          // any character break; no maxLines/textOverflow caps the text.
           Text(item.text).fontSize(`${this.fontVp()}vp`).fontColor(item.index === 0 ? ImeTheme.accent : ImeTheme.label)
             .textAlign(TextAlign.Center).onClick(() => this.choose(item.index, item.text))
             .onTouch((e: TouchEvent) => this.touch(e, item.index, item.text))
             .width('100%').constraintSize({ minHeight: 46 })
+            .wordBreak(WordBreak.BREAK_ALL)
             .padding({ left: 5, right: 5, top: 6, bottom: 6 })
+            .border({ width: this.gridBorder(), color: ImeTheme.separator })
+        } else if (span > 1) {
+          // 2/3-cell span: measured to fit on one line, so no ellipsis can
+          // trigger; Ellipsis stays only as a safety net for font fallback.
+          Text(item.text).fontSize(`${this.fontVp()}vp`).fontColor(item.index === 0 ? ImeTheme.accent : ImeTheme.label)
+            .textAlign(TextAlign.Center).onClick(() => this.choose(item.index, item.text))
+            .onTouch((e: TouchEvent) => this.touch(e, item.index, item.text))
+            .width(this.cell() * span).height(46).padding({ left: 5, right: 5 })
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
             .border({ width: this.gridBorder(), color: ImeTheme.separator })
         } else {
           Text(item.text).fontSize(`${this.fontVp()}vp`).fontColor(item.index === 0 ? ImeTheme.accent : ImeTheme.label)

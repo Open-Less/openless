@@ -133,8 +133,8 @@ export struct ImeT9Keyboard {
     // GAP left of the right rail — flush against the tall enter cap's
     // lower half, with no empty transparent cell beside it.
     Row({ space: ImeMetrics.GAP }) {
-      ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: 1.1,
-        glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.toggleLanguage() })
+      ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: 1.1, modeChoice: true, currentKeyboard: this.keyboard,
+        glyphScale: ImeMetrics.scaleFor(this.h), chooseMode: (id: string) => this.applyMode(id), tap: () => session.toggleLanguage() })
       ImeKey({ label: '键盘', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.1, modeTap: true, currentKeyboard: this.keyboard,
         glyphScale: ImeMetrics.scaleFor(this.h), onResizeKeyboard: () => { this.panel = '键盘大小' },
         chooseMode: (id: string) => this.applyMode(id), tap: () => {} })
@@ -154,8 +154,8 @@ export struct ImeT9Keyboard {
     Row({ space: ImeMetrics.GAP }) {
       ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1,
         glyphScale: ImeMetrics.scaleFor(this.h), tap: () => { this.panel = '符号' } })
-      ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: 1,
-        glyphScale: ImeMetrics.scaleFor(this.h), tap: () => session.toggleLanguage() })
+      ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: 1, modeChoice: true, currentKeyboard: this.keyboard,
+        glyphScale: ImeMetrics.scaleFor(this.h), chooseMode: (id: string) => this.applyMode(id), tap: () => session.toggleLanguage() })
       ImeKey({ label: '键盘', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1, modeTap: true, currentKeyboard: this.keyboard,
         glyphScale: ImeMetrics.scaleFor(this.h), onResizeKeyboard: () => { this.panel = '键盘大小' },
         chooseMode: (id: string) => this.applyMode(id), tap: () => {} })

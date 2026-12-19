@@ -2,8 +2,9 @@ import { ImeTheme } from '../../inputmethod/ImeTheme'
 import { ImeTouchArbiter } from './ImeTouchArbiter'
 import { inputSession as session, imeStorage } from '../../inputmethod/InputSession'
 import { ImeMetrics } from './ImeMetrics'
-import { switchKeyboardMode, reportModeNotice } from '../../inputmethod/ImeKeyboardMode'
+import { switchKeyboardMode, reportModeNotice, IME_MODES, IME_FORM_IDS } from '../../inputmethod/ImeKeyboardMode'
 import { ImeModeSwitcher } from './ImeModeSwitcher'
+import { panelLayout } from '../../inputmethod/PanelLayout'
 import { display, ComponentContent } from '@kit.ArkUI'
 
 // HM-W2: one explicit family for every key glyph so the whole keyboard renders
@@ -79,9 +80,12 @@ class ModeFloatOverlayArgs {
   cardHeight: number = 240
   cardX: number = 8
   cardY: number = 8
+  slideMode: string = ''
+  slideForm: string = ''
   onChoose: (id: string) => void = (id: string) => {}
   onClose: () => void = () => {}
   onResize: () => void = () => {}
+  onSlide: (mode: string, form: string) => void = (_m: string, _f: string) => {}
 }
 
 @Builder
@@ -100,9 +104,12 @@ function modeFloatOverlay(args: ModeFloatOverlayArgs) {
       })
     ImeModeSwitcher({
       currentKeyboard: args.currentKeyboard,
+      slideMode: args.slideMode,
+      slideForm: args.slideForm,
       onChooseMode: (id: string) => args.onChoose(id),
       onClose: () => args.onClose(),
-      onResize: () => args.onResize()
+      onResize: () => args.onResize(),
+      onSlide: (mode: string, form: string) => args.onSlide(mode, form)
     })
       .width(args.cardWidth).height(args.cardHeight)
       .backgroundColor(ImeTheme.elevated)
@@ -143,11 +150,10 @@ export struct ImeKey {
   @Prop weight: number = 1
   @Prop color: string = '#FCFDFD'
   @Prop hold: string = ''
-  // HM-R5: the 中 / 英 cap is tap-only (short press toggles language); the
-  // long-press mode float on the language cap is gone — the dedicated
-  // 键盘MODE cap (modeTap) is the sole opener of ImeModeSwitcher. The
-  // modeChoice prop is kept for source compatibility but no longer arms
-  // any long-press timer.
+  // slide: short tap toggles the language; hold or swipe up opens the mode
+  // float (ImeModeSwitcher) and the same finger keeps sliding over it to
+  // move the highlight — release commits, no movement stays open for a tap.
+  // The dedicated 键盘MODE cap (modeTap) remains a plain tap opener.
   @Prop modeChoice: boolean = false
   @Prop modeTap: boolean = false
   @Prop currentKeyboard: string = '全键'
@@ -155,6 +161,15 @@ export struct ImeKey {
   onChoice: (value: string) => void = (value: string) => {}
   onResizeKeyboard: () => void = () => {}
   @State modeOpen: boolean = false
+  // Slide-to-select highlight driven by the finger that opened the float.
+  @State slideModeSel: string = ''
+  @State slideFormSel: string = ''
+  private slidePointer: number = -1
+  private slideDownX: number = 0
+  private slideDownY: number = 0
+  private slideMoved: boolean = false
+  private slideLong: boolean = false
+  private slideTimer: number = -1
   // HM-V3: window-level mode float (OverlayManager). overlayFailed falls back
   // to the in-key layer only if the overlay manager is unavailable.
   @State overlayFailed: boolean = false
@@ -182,9 +197,46 @@ export struct ImeKey {
   private anchorHeight: number = 44
   private openMode(): void {
     this.consumed = true
+    if (!this.modeOpen) { this.slideModeSel = ''; this.slideFormSel = '' }
     this.modeOpen = true
     this.showModeOverlay()
   }
+
+  private modeSlideHit(x: number, y: number): boolean {
+    const cardX: number = this.modeFloatX()
+    const cardY: number = Math.max(0, this.anchorTop - this.modeFloatHeight() - 8)
+    const w: number = this.modeFloatWidth()
+    const relY: number = y - cardY
+    const relX: number = x - cardX
+    let mode: string = ''
+    let form: string = ''
+    const modeH: number = IME_MODES.length * 30
+    if (relX >= 8 && relX < w - 8 && relY >= 8 && relY < 8 + modeH) {
+      const idx: number = Math.floor((relY - 8) / 30)
+      if (idx >= 0 && idx < IME_MODES.length) mode = IME_MODES[idx]
+    }
+    if (!mode) {
+      const formTop: number = this.modeFloatHeight() - 64
+      if (relX >= 8 && relX < w - 8 && relY >= formTop && relY < formTop + 56) {
+        const idx: number = Math.floor((relX - 8) / ((w - 16) / IME_FORM_IDS.length))
+        if (idx >= 0 && idx < IME_FORM_IDS.length) form = IME_FORM_IDS[idx]
+      }
+    }
+    if (mode !== this.slideModeSel || form !== this.slideFormSel) {
+      this.slideModeSel = mode
+      this.slideFormSel = form
+      if (this.modeOpen) this.showModeOverlay()
+    }
+    return mode.length > 0 || form.length > 0
+  }
+
+  private commitSlide(): boolean {
+    if (this.slideModeSel) { const id: string = this.slideModeSel; this.closeFloat(); this.chooseMode(id); return true }
+    if (this.slideFormSel) { this.closeFloat(); this.chooseForm(this.slideFormSel); return true }
+    return false
+  }
+
+  private chooseForm(id: string): void { panelLayout.select(id) }
   private closeFloat(): void {
     this.modeOpen = false
     this.hideModeOverlay()
@@ -202,6 +254,9 @@ export struct ImeKey {
     args.onChoose = (id: string) => { this.closeFloat(); this.chooseMode(id) }
     args.onClose = () => { this.closeFloat() }
     args.onResize = () => { this.closeFloat(); this.onResizeKeyboard() }
+    args.slideMode = this.slideModeSel
+    args.slideForm = this.slideFormSel
+    args.onSlide = (_m: string, _f: string) => {}
     return args
   }
   // HM-V3: attach the float to the window overlay root, above the whole page
@@ -784,8 +839,13 @@ export struct ImeKey {
       return
     }
     e.stopPropagation()
-    if (e.type === TouchType.Cancel) { this.finish(true); return }
-    const point = e.changedTouches.find((p: TouchObject) => e.type === TouchType.Down || p.id === this.pointer)
+    if (e.type === TouchType.Cancel) {
+      clearTimeout(this.slideTimer)
+      this.slidePointer = -1
+      this.finish(true)
+      return
+    }
+    const point = e.changedTouches.find((p: TouchObject) => e.type === TouchType.Down || p.id === this.pointer || p.id === this.slidePointer) // slidePointer: the finger that opened the float keeps tracking after pressed/pointer reset
     if (!point) return
     if (e.type === TouchType.Down) {
       if (this.pressed) return
@@ -797,6 +857,24 @@ export struct ImeKey {
       this.alternate = ''
       this.pressed = true
       this.consumed = false
+      if (this.modeChoice) {
+        this.slidePointer = point.id
+        this.slideDownX = point.windowX
+        this.slideDownY = point.windowY
+        this.slideMoved = false
+        this.slideLong = false
+        this.slideModeSel = ''
+        this.slideFormSel = ''
+        clearTimeout(this.slideTimer)
+        this.slideTimer = setTimeout(() => {
+          if (this.slidePointer !== point.id || this.owner !== session.bindingVersion()) return
+          this.slideLong = true
+          this.consumed = true
+          this.pressed = false
+          this.pointer = -1
+          this.openMode()
+        }, Math.max(200, Math.min(1000, this.delay)))
+      }
       if (this.label === '⌫') {
         session.beginDeletePress()
         this.timer = setTimeout(() => this.repeatDelete(), this.delay)
@@ -809,6 +887,21 @@ export struct ImeKey {
       }
     } else if (e.type === TouchType.Move && this.pressed) {
       if (this.owner !== session.bindingVersion()) { this.finish(true); return }
+      if (this.modeChoice && this.slidePointer === point.id) {
+        const sdx = point.windowX - this.slideDownX
+        const sdy = point.windowY - this.slideDownY
+        if (Math.abs(sdx) > 8 || Math.abs(sdy) > 8) this.slideMoved = true
+        if (!this.modeOpen && sdy < -10 && -sdy >= Math.abs(sdx) * 0.45) {
+          clearTimeout(this.slideTimer)
+          this.slideLong = true
+          this.consumed = true
+          this.pressed = false
+          this.pointer = -1
+          this.openMode()
+        }
+        if (this.modeOpen) this.modeSlideHit(point.windowX, point.windowY)
+        return
+      }
       const dx = point.windowX - this.startX
       const dy = point.windowY - this.start
       if (this.label === '⌫' && !this.consumed && this.live &&
@@ -834,7 +927,37 @@ export struct ImeKey {
       if (this.hold === 'voice' && !this.consumed) {
         if (Math.abs(dx) > 18 || Math.abs(dy) > 18) clearTimeout(this.timer)
       } else if (Math.abs(dx) > 8 || Math.abs(dy) > 8) clearTimeout(this.timer)
-    } else if (e.type === TouchType.Up) this.finish(false)
+    } else if (e.type === TouchType.Move && this.modeOpen && this.slidePointer === point.id) {
+      // Float already open (long-press fired): keep tracking the same finger.
+      if (Math.abs(point.windowX - this.slideDownX) > 8 || Math.abs(point.windowY - this.slideDownY) > 8) {
+        this.slideMoved = true
+      }
+      this.modeSlideHit(point.windowX, point.windowY)
+    } else if (e.type === TouchType.Up) {
+      if (this.modeChoice && this.slidePointer === point.id) {
+        const wasLong: boolean = this.slideLong
+        const wasMoved: boolean = this.slideMoved ||
+          Math.abs(point.windowX - this.slideDownX) > 8 || Math.abs(point.windowY - this.slideDownY) > 8
+        const upSwipe: boolean = point.windowY - this.slideDownY < -10 &&
+          -(point.windowY - this.slideDownY) >= Math.abs(point.windowX - this.slideDownX) * 0.45
+        clearTimeout(this.slideTimer)
+        this.slidePointer = -1
+        if (wasLong || upSwipe) {
+          if (this.modeOpen) this.modeSlideHit(point.windowX, point.windowY)
+          const committed: boolean = this.modeOpen && this.commitSlide()
+          if (!committed) {
+            // No movement / no hit cell: keep the float open for a tap.
+            if (!this.modeOpen) this.openMode()
+            else if (wasMoved) { this.slideModeSel = ''; this.slideFormSel = ''; if (this.modeOpen) this.showModeOverlay() }
+          }
+          this.pressed = false
+          this.pointer = -1
+          return
+        }
+        if (wasMoved) { this.pressed = false; this.pointer = -1; return }
+      }
+      this.finish(false)
+    }
   }
 
   @Builder face() {
@@ -1114,10 +1237,10 @@ export struct ImeBottomRow {
         tap: () => { this.panel = '符号' } })
       // The target language is named in Chinese (Android ImeKeyLabels): 中/英,
       // on the same grey function cap as 符号/键盘/123 (never the white letter cap).
-      // HM-R5: tap-only language toggle — no long-press mode float here;
-      // the adjacent 键盘 cap (modeTap) owns the mode switcher.
-      ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: 1.1, glyphScale: this.keyScale(),
-        tap: () => session.toggleLanguage() })
+      // slide: tap toggles language; hold/swipe-up opens the mode float and
+      // the same finger slides over it (release commits, still opens for tap).
+      ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: 1.1, glyphScale: this.keyScale(), modeChoice: true, currentKeyboard: this.keyboard,
+        chooseMode: (id: string) => this.applyMode(id), tap: () => session.toggleLanguage() })
       ImeKey({ label: '键盘', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.1, glyphScale: this.keyScale(), modeTap: true,
         currentKeyboard: this.keyboard,
         chooseMode: (id: string) => this.applyMode(id), onResizeKeyboard: () => this.onResizeKeyboard(),

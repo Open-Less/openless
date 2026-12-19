@@ -216,8 +216,8 @@ export struct ImeQwertyKeyboard {
     Row({ space: ImeMetrics.GAP }) {
       ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1, glyphScale: this.keyScale(),
         tap: () => { this.panel = '符号' } })
-      ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: 1, glyphScale: this.keyScale(),
-        tap: () => session.toggleLanguage() })
+      ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: 1, glyphScale: this.keyScale(), modeChoice: true, currentKeyboard: this.keyboard,
+        chooseMode: (id: string) => this.applyMode(id), tap: () => session.toggleLanguage() })
       ImeKey({ label: '键盘', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1, glyphScale: this.keyScale(), modeTap: true,
         currentKeyboard: this.keyboard, chooseMode: (id: string) => this.applyMode(id),
         onResizeKeyboard: () => { this.panel = '键盘大小' }, tap: () => {} })

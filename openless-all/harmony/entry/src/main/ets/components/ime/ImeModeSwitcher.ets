@@ -25,7 +25,11 @@ import { inputMethod } from '@kit.IMEKit'
 @Component
 export struct ImeModeSwitcher {
   @Prop currentKeyboard: string = '全键'
+  // Slide-to-select highlight from the owning finger (see ImeKey.modeChoice).
+  @Prop slideMode: string = ''
+  @Prop slideForm: string = ''
   onChooseMode: (id: string) => void = () => {}
+  onSlide: (mode: string, form: string) => void = (_m: string, _f: string) => {}
   onClose: () => void = () => {}
   /** Kept only for source compatibility with callers that still pass it;
    *  the float no longer renders a size entry, so it is never invoked here. */
@@ -82,18 +86,18 @@ export struct ImeModeSwitcher {
   @Builder modeRow(id: string, i: number) {
     Row() {
       Text(this.badge(id)).width(28).textAlign(TextAlign.Center)
-        .fontSize('12vp').fontColor(ImeTheme.secondary).maxLines(1)
+        .fontSize('12vp').fontColor(this.slideMode === id ? ImeTheme.accent : ImeTheme.secondary).maxLines(1)
       Text(IME_MODE_FULL_LABELS[i]).layoutWeight(1).fontSize('13vp')
-        .fontColor(currentKeyboardModeId(this.currentKeyboard) === id ? ImeTheme.accent : ImeTheme.label)
-        .fontWeight(currentKeyboardModeId(this.currentKeyboard) === id ? FontWeight.Medium : FontWeight.Normal)
+        .fontColor((this.slideMode === id || currentKeyboardModeId(this.currentKeyboard) === id) ? ImeTheme.accent : ImeTheme.label)
+        .fontWeight((this.slideMode === id || currentKeyboardModeId(this.currentKeyboard) === id) ? FontWeight.Medium : FontWeight.Normal)
         .maxLines(1)
-      if (currentKeyboardModeId(this.currentKeyboard) === id) {
+      if (this.slideMode === id || currentKeyboardModeId(this.currentKeyboard) === id) {
         Text('✓').fontSize('13vp').fontColor(ImeTheme.accent).width(20).textAlign(TextAlign.Center)
       }
     }
     .width('100%').height(30).padding({ left: 4, right: 6 })
     .borderRadius(8)
-    .backgroundColor(currentKeyboardModeId(this.currentKeyboard) === id ? ImeTheme.selected : Color.Transparent)
+    .backgroundColor(this.slideMode === id ? ImeTheme.accent : (currentKeyboardModeId(this.currentKeyboard) === id ? ImeTheme.selected : Color.Transparent))
     .onClick(() => this.onChooseMode(id))
   }
 
@@ -127,15 +131,15 @@ export struct ImeModeSwitcher {
     // label, selected form on the accent fill with the accent foreground.
     Column({ space: 3 }) {
       Image(this.formIcon(id)).width(22).height(22).objectFit(ImageFit.Contain)
-        .fillColor(this.layout === id ? '#FFFFFF' : ImeTheme.secondary)
+        .fillColor((this.layout === id || this.slideForm === id) ? '#FFFFFF' : ImeTheme.secondary)
       Text(IME_FORM_LABELS[i]).fontSize('12vp').maxLines(1)
         .minFontSize('10vp').maxFontSize('12vp')
-        .fontColor(this.layout === id ? '#FFFFFF' : ImeTheme.secondary)
+        .fontColor((this.layout === id || this.slideForm === id) ? '#FFFFFF' : ImeTheme.secondary)
         .fontWeight(this.layout === id ? FontWeight.Medium : FontWeight.Normal)
     }
     .layoutWeight(1).height(52).justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
     .borderRadius(10)
-    .backgroundColor(this.layout === id ? ImeTheme.accent : Color.Transparent)
+    .backgroundColor(this.slideForm === id ? ImeTheme.accent : (this.layout === id ? ImeTheme.selected : Color.Transparent))
     .accessibilityText(IME_FORM_LABELS[i] + '键盘形态')
     .onClick(() => this.chooseForm(id))
   }

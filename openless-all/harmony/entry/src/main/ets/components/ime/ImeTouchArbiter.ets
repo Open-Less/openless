@@ -1,5 +1,7 @@
 // Areas and window coordinates are in vp. Keep the down target through release,
 // even when the T9 candidate rail changes the width of the grid.
+import { pinyinAfter } from '../../inputmethod/PinyinSyllables'
+
 interface KeyTarget {
   /** Unique registration id (a split thumb layout carries G/V twice). */
   id: string
@@ -90,23 +92,143 @@ export class ImeTouchArbiter {
     return key.code >= 'a' && key.code <= 'z'
   }
 
-  private hit(x: number, y: number, raw: string): KeyTarget | undefined {
-    const next = continuations(raw)
-    let best: KeyTarget | undefined = undefined
-    let score = Number.MAX_VALUE
-    this.keys.forEach((key: KeyTarget) => {
+  private hit(x: number, y: number, draft: string): KeyTarget | undefined {
+    // Android ImeDynamicHitField port (bounded power field), adapted to the
+    // registered Area boxes: visual = Area itself, raw/base = the 6/8 vp
+    // gutter expansion that already defined this arbiter's hit. Three tiers,
+    // in Android order: (1) raw expanded hit, (2) protected cores -- every
+    // non-letter core, then every letter core (centre 60% of the cap) --
+    // precede every weighted score, (3) neighbours within the envelope
+    // compete on dist^2 - weight. Weight comes from the syllable-continuation
+    // prior (pinyinAfter, uniform over the allowed set, exactly Android
+    // publishPinyin) as (ln p - mean) clamped to [-2,2] times w^2 * 0.08,
+    // then scaled per neighbour pair so no relative shift exceeds
+    // 2 * min(w) * 0.035 (Android MAX_SHIFT .035). With no syllable prior the
+    // legacy two-char continuations table is the fallback, now gated by the
+    // same neighbour/envelope rules instead of the bare constant 0.16.
+    // Split layouts: the registration id prefix ('R:' on the right half,
+    // ''/'L:' on the left) is the cluster; correction never crosses it.
+    const MAX_SHIFT: number = 0.035
+    const isLetter = (key: KeyTarget): boolean => key.code.length === 1 && key.code >= 'a' && key.code <= 'z'
+    const clusterOf = (key: KeyTarget): string => key.id.startsWith('R:') ? 'R' : 'L'
+    const boxOf = (key: KeyTarget): number[] => {
       const a = key.area
-      const w = Number(a.width), h = Number(a.height)
-      const dx = Math.abs(x - Number(a.globalPosition.x) - w / 2)
-      const dy = Math.abs(y - Number(a.globalPosition.y) - h / 2)
+      return [Number(a.globalPosition.x), Number(a.globalPosition.y), Number(a.width), Number(a.height)]
+    }
+    const inBox = (key: KeyTarget, padX: number, padY: number): boolean => {
+      const b: number[] = boxOf(key)
+      return b[2] > 0 && b[3] > 0 && x >= b[0] - padX && x < b[0] + b[2] + padX && y >= b[1] - padY && y < b[1] + b[3] + padY
+    }
+    const inCore = (key: KeyTarget): boolean => {
+      const b: number[] = boxOf(key)
+      return b[2] > 0 && b[3] > 0 && Math.abs(x - b[0] - b[2] / 2) < b[2] * 0.3 && Math.abs(y - b[1] - b[3] / 2) < b[3] * 0.3
+    }
+    // Tier 1: raw = nearest expanded hit (legacy normalized distance).
+    let rawKey: KeyTarget | undefined = undefined
+    let rawScore: number = Number.MAX_VALUE
+    this.keys.forEach((key: KeyTarget) => {
+      const b: number[] = boxOf(key)
+      const w: number = b[2], h: number = b[3]
+      if (w <= 0 || h <= 0) return
+      const dx: number = Math.abs(x - b[0] - w / 2)
+      const dy: number = Math.abs(y - b[1] - h / 2)
       // 6/8 vp gutters plus at most 3 vp inside the adjacent cap.
-      if (w <= 0 || h <= 0 || dx > w / 2 + 9 || dy > h / 2 + 11) return
-      const likely = next.length > 0 && key.code.split('').some((s: string) => next.includes(s))
-      const distance = dx * dx / (w * w) + dy * dy / (h * h) - (likely ? 0.16 : 0)
-      if (distance < score) {
-        best = key
-        score = distance
+      if (dx > w / 2 + 9 || dy > h / 2 + 11) return
+      const distance: number = dx * dx / (w * w) + dy * dy / (h * h)
+      if (distance < rawScore) { rawKey = key; rawScore = distance }
+    })
+    if (!rawKey) return undefined
+    const raw: KeyTarget = rawKey
+    if (!isLetter(raw)) return raw
+    // Tier 2: protected cores precede every weighted score.
+    let coreKey: KeyTarget | undefined = undefined
+    this.keys.forEach((key: KeyTarget) => { if (!coreKey && !isLetter(key) && inCore(key)) coreKey = key })
+    if (coreKey) return coreKey
+    this.keys.forEach((key: KeyTarget) => { if (!coreKey && isLetter(key) && inCore(key)) coreKey = key })
+    if (coreKey) return coreKey
+    // Tier 3: neighbour competition under the bounded power field.
+    const rawText: string = draft
+    const allowed: Set<string> = pinyinAfter(rawText)
+    const weights: Map<string, number> = new Map<string, number>()
+    const priorValid: boolean = (() => {
+      const letters: KeyTarget[] = []
+      this.keys.forEach((key: KeyTarget) => { if (isLetter(key)) letters.push(key) })
+      if (allowed.size === 0 || letters.length === 0) return false
+      const logs: Map<string, number> = new Map<string, number>()
+      let sum: number = 0
+      for (const key of letters) {
+        const p: number = allowed.has(key.code) ? 1 / allowed.size : 0.0001
+        const v: number = Math.log(Math.max(p, 0.0001))
+        logs.set(key.id, v); sum += v
       }
+      const distinct: Set<number> = new Set<number>()
+      logs.forEach((v: number) => distinct.add(v))
+      if (distinct.size <= 1) return false
+      const mean: number = sum / letters.length
+      for (const key of letters) {
+        const b: number[] = boxOf(key)
+        const c: number = Math.max(-2, Math.min(2, logs.get(key.id)! - mean))
+        weights.set(key.id, c * b[2] * b[2] * 0.08)
+      }
+      return true
+    })()
+    const neighbours = (a: KeyTarget, b: KeyTarget): boolean => {
+      if (clusterOf(a) !== clusterOf(b)) return false
+      const ba: number[] = boxOf(a), bb: number[] = boxOf(b)
+      const cxA: number = ba[0] + ba[2] / 2, cyA: number = ba[1] + ba[3] / 2
+      const cxB: number = bb[0] + bb[2] / 2, cyB: number = bb[1] + bb[3] / 2
+      const ddx: number = cxA - cxB, ddy: number = cyA - cyB
+      const dist: number = Math.sqrt(ddx * ddx + ddy * ddy)
+      return dist <= Math.max(ba[2], bb[2]) * 1.65 && Math.abs(cyA - cyB) <= Math.max(ba[3], bb[3]) * 1.6
+    }
+    const dist2 = (key: KeyTarget): number => {
+      const b: number[] = boxOf(key)
+      const ddx: number = x - b[0] - b[2] / 2
+      const ddy: number = y - b[1] - b[3] / 2
+      return ddx * ddx + ddy * ddy
+    }
+    if (priorValid) {
+      // Android neighbour-pair scaling: relative shift <= 2 * delta.
+      let scale: number = 1
+      const letters: KeyTarget[] = []
+      this.keys.forEach((key: KeyTarget) => { if (isLetter(key)) letters.push(key) })
+      for (const a of letters) for (const b of letters) {
+        if (!(a.id < b.id) || !neighbours(a, b)) continue
+        const ba: number[] = boxOf(a), bb: number[] = boxOf(b)
+        const ddx: number = (ba[0] + ba[2] / 2) - (bb[0] + bb[2] / 2)
+        const ddy: number = (ba[1] + ba[3] / 2) - (bb[1] + bb[3] / 2)
+        const dist: number = Math.sqrt(ddx * ddx + ddy * ddy)
+        const delta: number = Math.min(ba[2], bb[2]) * MAX_SHIFT
+        const diff: number = Math.abs((weights.get(a.id) || 0) - (weights.get(b.id) || 0))
+        if (diff > 0) scale = Math.min(scale, 2 * dist * delta / diff)
+      }
+      if (scale < 1) weights.forEach((v: number, k: string) => weights.set(k, v * scale))
+      let best: KeyTarget = raw
+      let bestScore: number = dist2(raw) - (weights.get(raw.id) || 0)
+      this.keys.forEach((cell: KeyTarget) => {
+        if (!isLetter(cell) || !neighbours(raw, cell)) return
+        const envelope: number = Math.min(boxOf(cell)[2], boxOf(raw)[2]) * MAX_SHIFT
+        if (!inBox(cell, envelope, envelope)) return
+        const nextScore: number = dist2(cell) - (weights.get(cell.id) || 0)
+        if (nextScore < bestScore || (nextScore === bestScore && best.id !== raw.id && cell.id < best.id)) { best = cell; bestScore = nextScore }
+      })
+      return best
+    }
+    // Fallback: legacy continuations, gated by neighbour + envelope.
+    const next: string = continuations(rawText)
+    if (next.length === 0) return raw
+    const likely = (key: KeyTarget): boolean => key.code.split('').some((s: string) => next.includes(s))
+    let best: KeyTarget = raw
+    let bestScore: number = rawScore - (likely(raw) ? 0.16 : 0)
+    this.keys.forEach((cell: KeyTarget) => {
+      if (!isLetter(cell) || !neighbours(raw, cell)) return
+      const envelope: number = Math.min(boxOf(cell)[2], boxOf(raw)[2]) * MAX_SHIFT
+      if (!inBox(cell, envelope, envelope)) return
+      const b: number[] = boxOf(cell)
+      const dx: number = Math.abs(x - b[0] - b[2] / 2)
+      const dy: number = Math.abs(y - b[1] - b[3] / 2)
+      const distance: number = dx * dx / (b[2] * b[2]) + dy * dy / (b[3] * b[3]) - (likely(cell) ? 0.16 : 0)
+      if (distance < bestScore) { best = cell; bestScore = distance }
     })
     return best
   }

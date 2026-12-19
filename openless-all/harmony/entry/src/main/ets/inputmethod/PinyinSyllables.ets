@@ -73,6 +73,46 @@ export function pinyinBoundaries(draft: string): string[] {
 }
 
 /**
+ * Next-letter set after [raw] (port of Android `ImePinyinPrior.after` in
+ * ImeLetterEvidence.kt): take the segment after the last apostrophe, keep
+ * only prefixes reachable by complete syllables, and return the distinct
+ * following characters. Read-only; no history or user strings retained.
+ * Empty when the tail is not a reachable syllable prefix.
+ */
+const PINYIN_NEXT: Map<string, Set<string>> = (() => {
+  const map: Map<string, Set<string>> = new Map<string, Set<string>>();
+  for (const word of SYLLABLES) {
+    for (let i = 0; i < word.length; i++) {
+      const prefix: string = word.slice(0, i);
+      let set: Set<string> | undefined = map.get(prefix);
+      if (!set) { set = new Set<string>(); map.set(prefix, set); }
+      set.add(word[i]);
+    }
+  }
+  return map;
+})();
+
+export function pinyinAfter(raw: string): Set<string> {
+  const cut: number = raw.lastIndexOf("'");
+  const part: string = cut >= 0 ? raw.slice(cut + 1) : raw;
+  if (part.length < 1 || part.length > 64 || !/^[a-z]+$/.test(part)) return new Set<string>();
+  const reachable: boolean[] = new Array<boolean>(part.length + 1).fill(false);
+  reachable[0] = true;
+  for (let i = 0; i < part.length; i++) {
+    if (!reachable[i]) continue;
+    if (part.length - i <= 6) {
+      const tail: Set<string> | undefined = PINYIN_NEXT.get(part.slice(i));
+      if (tail) return tail;
+    }
+    const maxJ: number = Math.min(i + 6, part.length);
+    for (let j = i + 1; j <= maxJ; j++) {
+      if (pinyinComplete(part.slice(i, j))) reachable[j] = true;
+    }
+  }
+  return new Set<string>();
+}
+
+/**
  * Remainder of [draft] after consuming the locked [path] segments
  * (Android `remainder`). Returns null when any step is not a boundary.
  */
