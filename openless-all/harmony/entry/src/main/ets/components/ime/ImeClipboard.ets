@@ -1,9 +1,14 @@
-import { inputSession as session } from '../../inputmethod/InputSession'
+import { inputSession as session, imeStorage } from '../../inputmethod/InputSession'
 import { ClipboardEntry } from '../../inputmethod/ClipboardHistory'
 import type { LiveSnippet } from '../../imeactor/ImeLiveController'
 import { BusinessError } from '@kit.BasicServicesKit'
 
 import { ImeTheme } from '../../inputmethod/ImeTheme'
+// READ_PASTEBOARD 是 user_grant 受限权限：module.json5 声明与签名 Profile 的
+// ACL 只让其可被申请，必须由 UIAbility 弹出系统授权框。IME 扩展没有 UIAbility
+// 上下文，因此首次打开面板且未获长期授权时经 EntryAbility 申请一次；授权后
+// watchClipboard 才会自动读取并展示全部历史。拒绝时仍保留 PasteButton 兜底。
+let clipboardPermissionRequested: boolean = false
 @Component
 export struct ImeClipboard {
   @State phrases: boolean = false
@@ -14,7 +19,13 @@ export struct ImeClipboard {
   @LocalStorageProp('clipboardPreviewText') preview: string = ''
   @LocalStorageProp('clipboardPreviewLease') lease: number = 0
   @LocalStorageProp('actorPro') config: string = '{}'
-  aboutToAppear(): void { session.setClipboardPanelVisible(true) }
+  aboutToAppear(): void {
+    session.setClipboardPanelVisible(true)
+    if (imeStorage.get<boolean>('clipboardGranted') === true) { clipboardPermissionRequested = false; return }
+    if (!this.autoRead || imeStorage.get<boolean>('fullAccess') !== true || clipboardPermissionRequested) return
+    clipboardPermissionRequested = true
+    session.authorizeClipboard()
+  }
   aboutToDisappear(): void { session.setClipboardPanelVisible(false); session.cancelClipboardPreview(this.lease) }
   private snippets(): LiveSnippet[] {
     if (!this.config) return []
