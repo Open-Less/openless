@@ -120,7 +120,7 @@ class ImeD2FocusedTest {
             c.setContentView(FrameLayout(c).apply { addView(host, FrameLayout.LayoutParams(1080, 900)) })
             shadowOf(Looper.getMainLooper()).idle(); layout(host)
             fun spaceKey(v: View): View? {
-                if (v.contentDescription == "空格，长按说话") return v
+                if (v.contentDescription == "空格，上滑输入0，长按说话") return v
                 if (v is ViewGroup) for (i in 0 until v.childCount) spaceKey(v.getChildAt(i))?.let { return it }
                 return null
             }

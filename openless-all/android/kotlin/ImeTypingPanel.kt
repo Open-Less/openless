@@ -1144,7 +1144,9 @@ internal class ImeTypingPanel(
                 }
                 value == "中/EN" -> {
                     key.tag = "ime-t9-language"
-                    bindLanguageModeKey(key)
+                    // T9 keeps the slide picker: hold or swipe up lists every
+                    // real keyboard; only the 26-key surface opens the mode popup.
+                    keyboardSwipe.bind(key)
                 }
                 value == "123" -> {
                     key.contentDescription = if (english) "123 numeric nine-key" else "123 数字九键"
@@ -2257,7 +2259,7 @@ internal class ImeTypingPanel(
                 return
             }
             val isReturnToLetters = spec.id == "mode_numbers" && currentLayer != ImeKeyboardLayer.LETTERS
-            val isEnter = isReturnToLetters || spec.action == ImeKeyAction.Enter
+            val isEnter = isReturnToLetters || (spec.action == ImeKeyAction.Enter && spec.label.lowercase() !in setOf("换行", "回车", "return", "enter", "↵"))
             val isFunction = spec.auxiliary || spec.action == ImeKeyAction.Enter
             val isShiftActive = spec.action == ImeKeyAction.Shift && spec.shiftCase != ImeLetterCase.LOWER
             val designScale = minOf(grid.width / 1080f, grid.height / 628f).coerceAtLeast(0.1f)
@@ -3210,16 +3212,18 @@ internal class ImeTypingPanel(
                 (spec.action as? ImeKeyAction.Text)?.value?.singleOrNull()?.isLetter() == true
             val spaceCursor = kind == ImeTouchArbiter.Kind.SPACE && !inkPointer
             val languagePopup = spec.action == ImeKeyAction.Language
+            // The merged language key opens its popup from the hold timer only:
+            // an upward drift stays inert so an accidental slide never pops the
+            // mode list (T9/stroke keep their slide picker instead).
             val behavior = ImeTouchArbiter.Behavior(kind,
-                normal && ((spec.secondary != null && uxPrefs.getBoolean("ime_swipe_symbols",true)) || languagePopup),
-                (normal && spec.secondary != null && uxPrefs.getBoolean("ime_long_press_symbols",true)) || languagePopup,
+                normal && spec.secondary != null && uxPrefs.getBoolean("ime_swipe_symbols", true),
+                (normal && spec.secondary != null && uxPrefs.getBoolean("ime_long_press_symbols", true)) || languagePopup,
                 spaceCursor || letterCursor,
                 kind == ImeTouchArbiter.Kind.SPACE, cancelOnKeyExit = spec.id.startsWith("number_"),
                 lenientHold = languagePopup)
             val letter = currentLayer == ImeKeyboardLayer.LETTERS && key.letter in 'a'..'z'
             val swipeDp = uxPrefs.getInt("ime_swipe_distance", if (letter) 31 else 26).coerceIn(if (letter) 26 else 16, 64)
-            val swipeDistance = if (languagePopup) maxOf(touchSlop.toFloat(), dpf(10f))
-                else maxOf(dpf(swipeDp.toFloat()),touchSlop*1.8f)
+            val swipeDistance = maxOf(dpf(swipeDp.toFloat()), touchSlop * 1.8f)
             val holdSlop = if (inkEnabled && letter) inkActivation(true) else touchSlop
             val policy = ImeTouchArbiter.Policy(holdSlop,swipeDistance,
                 maxOf(touchSlop*1.4f,dpf(if (letter) 23f else 18f)),dpf(20f),dpf(48f),if (kind == ImeTouchArbiter.Kind.DELETE) dpf(20f) else dpf(14f),

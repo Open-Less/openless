@@ -8,9 +8,7 @@ import android.text.SpannableString
 import android.text.Spanned
 import android.text.style.RelativeSizeSpan
 import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
-import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -59,7 +57,10 @@ internal class ImeStrokePanel(
     private val divider = View(context).apply { setBackgroundColor(palette.separator) }
     private val bodyHost = FrameLayout(context)
     private val body = LinearLayout(context).apply { orientation = VERTICAL }
-    private var modePopup: ImeKeyboardModePopup? = null
+    // The stroke 中/EN key keeps the shared slide picker: hold or swipe up
+    // lists every real keyboard, exactly like the T9 surface.
+    private val keyboardSwipe by lazy { ImeKeyboardSwipePicker(bodyHost, palette,
+        { !blocked && isShown }, { onKeyboardChoice("english") }, onKeyboardChoice, onFeedback) }
 
     private var geometry = Geometry.STROKE
     private var preeditText: CharSequence = ""
@@ -154,7 +155,7 @@ internal class ImeStrokePanel(
     }
 
     fun cancelInteractions() {
-        dismissKeyboardModePopup()
+        keyboardSwipe.cancel()
         keys.forEach { it.cancelInteraction() }
         clearPreedit.cancelInteraction()
         strip.cancelInteractions()
@@ -163,69 +164,13 @@ internal class ImeStrokePanel(
     fun setBlocked(blocked: Boolean) {
         this.blocked = blocked
         if (blocked) {
-            dismissKeyboardModePopup()
+            keyboardSwipe.cancel()
             closeExpandedOverlay()
             keys.forEach { it.cancelInteraction() }
             clearPreedit.cancelInteraction()
         }
         refreshBlockedVisuals()
         if (!blocked) updateDynamicContent()
-    }
-
-    /** Compact mode/form popup, identical to the 26-key popup, raised above the bottom row. */
-    internal fun showKeyboardModePopup() {
-        if (blocked) return
-        if (modePopup != null) { dismissKeyboardModePopup(); return }
-        val prefs = context.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE)
-        val form = ImeKeyboardForm.entries.firstOrNull { it.name == prefs.getString("ime_keyboard_form", null) }
-            ?: ImeKeyboardForm.Normal
-        val popup = ImeKeyboardModePopup(context, palette, "stroke", form,
-            onMode = { choice ->
-                if (!blocked) { dismissKeyboardModePopup(); onKeyboardChoice(choice) }
-            },
-            onForm = { next ->
-                if (!blocked) {
-                    dismissKeyboardModePopup()
-                    prefs.edit().putString("ime_keyboard_form", next.name).apply()
-                }
-            },
-            onDismiss = { dismissKeyboardModePopup() })
-        modePopup = popup
-        val bottomRow = if (body.height > 0) body.height / 4 else dp(56)
-        val params = FrameLayout.LayoutParams(
-            (156 * resources.displayMetrics.density).toInt(),
-            LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
-        ).apply { bottomMargin = bottomRow }
-        val anchor = body.findViewWithTag<View>("ime-stroke-language")
-        popup.attachTo(bodyHost, params, anchor, bottomRow)
-    }
-
-    internal fun dismissKeyboardModePopup() {
-        val popup = modePopup ?: return
-        modePopup = null
-        val wrap = popup.parent as? ViewGroup ?: return
-        (wrap.parent as? ViewGroup)?.removeView(wrap) ?: bodyHost.removeView(wrap)
-    }
-
-    /** True while the mode/form popup is showing. */
-    internal val keyboardModePopupShowing: Boolean get() = modePopup != null
-
-    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if (event.actionMasked == MotionEvent.ACTION_DOWN && modePopup != null) {
-            val popup = modePopup
-            val inside = popup != null && run {
-                val popupLoc = IntArray(2)
-                val rootLoc = IntArray(2)
-                popup.getLocationInWindow(popupLoc)
-                getLocationInWindow(rootLoc)
-                val x = event.x + rootLoc[0] - popupLoc[0]
-                val y = event.y + rootLoc[1] - popupLoc[1]
-                x >= 0 && x < popup.width && y >= 0 && y < popup.height
-            }
-            if (!inside) { dismissKeyboardModePopup(); return true }
-        }
-        return super.dispatchTouchEvent(event)
     }
 
     private fun rebuildBody() {
@@ -292,13 +237,12 @@ internal class ImeStrokePanel(
     private fun languageButton(): ImeActionButton {
         val key = keyButton(
             label = ui("中/英", "中/EN"),
-            description = ui("中英文切换；长按或上滑选择键盘模式与形态", "Switch language; long press or swipe up for keyboard mode and form"),
+            description = ui("中英文切换；长按或上滑选择键盘", "Switch language; long press or swipe up for keyboards"),
             onAction = { onKeyboardChoice("english") },
-            onHold = { showKeyboardModePopup() },
-            onSwipeUp = { showKeyboardModePopup() },
             labelSize = 15f,
         )
         key.tag = "ime-stroke-language"
+        keyboardSwipe.bind(key)
         key.globeIcon = true
         key.background = keyBackground(palette.auxiliary)
         return key

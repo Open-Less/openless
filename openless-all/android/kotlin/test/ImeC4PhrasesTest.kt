@@ -2,7 +2,6 @@ package com.openless.app
 
 import android.app.Activity
 import android.app.Application
-import android.text.TextUtils
 import android.view.MotionEvent
 import android.view.View
 import android.widget.TextView
@@ -65,7 +64,11 @@ class ImeC4PhrasesTest {
 
     @Test fun tabsEllipsisAndPastePreservePayload() = withPanel {
         val card = view("clip-item-0") as TextView
-        assertEquals(2, card.maxLines); assertEquals(TextUtils.TruncateAt.END, card.ellipsize)
+        assertEquals(2, card.maxLines)
+        // Grapheme-safe preview fitting (ImeGraphemeText.preview) replaced
+        // native ellipsizing so a transformation-preserved emoji cluster can
+        // never be cut mid-cluster; the card text itself carries the cut + ellipsis.
+        assertNull(card.ellipsize)
         // The preview is truncated before TextView lays it out.
         assertEquals(text.trim().replace('\n', ' ').take(96) + "…", card.text.toString())
         click("clip-item-0"); click("tab-phrases"); click("phrase-add")

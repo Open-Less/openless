@@ -748,7 +748,7 @@ internal class ImeOcrResultPanel(
             current == null || total == 0 -> ui("未识别到文字，请重拍", "No text found. Retake.")
             else -> ui("已识别 $total 段 · 已选 $count 段", "$total blocks · $count selected")
         }
-        val text = current?.layout()?.text().orEmpty()
+        val text = current?.text().orEmpty()
         preview.text = if (text.isBlank()) {
             ui("点选或按住拖拽框选要上屏的文字", "Tap or drag over text to select")
         } else {

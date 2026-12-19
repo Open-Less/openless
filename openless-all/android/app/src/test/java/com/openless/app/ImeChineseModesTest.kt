@@ -250,7 +250,7 @@ class ImeChineseModesTest {
             activity.setContentView(stroke); stroke.sizePanel()
             assertEquals(keyboardHeight, stroke.height)
             val labels = stroke.tree().filterIsInstance<TextView>().map { it.text.toString().substringAfter('\n') }
-            assertTrue(labels.containsAll(listOf("一", "丨", "丿", "丶", "乙", "？", "语音")))
+            assertTrue(labels.containsAll(listOf("一", "丨", "丿", "丶", "乛", "？")))
             val repo = StrokeInputRepository(activity)
             try {
                 assertTrue("你" in repo.fallbackCandidates("psp*spn"))
