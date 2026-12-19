@@ -36,15 +36,16 @@ export struct ImeT9Keyboard {
   //  - right: ⌫ / 重输 / ↵ — exactly ONE 重输, and the enter key is a single
   //    tall cap spanning the third grid row + the bottom row (it occupies
   //    the cell the second 重输 used to waste).
-  // Widths (HM-T2 rebalance): the old middle: right = layoutWeight 3 : 1.6
+  // Widths (HM-U2 rebalance): the old middle: right = layoutWeight 3 : 1.6
   // handed the right rail ~35% of the flexible width — at a 360vp panel
   // ≈106vp, far wider than one digit cap (≈64vp) — and squeezed both the
-  // left rail and the digit grid. HM-R5 fixed them at 46vp/60vp, which in
-  // turn left the middle 3x3 grid visibly too wide next to the narrow rails.
-  // Now the rails are balanced: left 58vp (punctuation box + 符号) and right
-  // 72vp (⌫ / 重输 / tall ↵), so the middle column carries layoutWeight(1)
-  // and absorbs the difference: W - 58 - 72 - 2×GAP = W - 138 (≈222vp at
-  // W=360, digit caps ≈71vp — a balanced three-column proportion).
+  // left rail and the digit grid. HM-R5 fixed them at 46vp/60vp, HM-T2 at
+  // 58vp/72vp, which still left the middle 3x3 grid visibly too wide next
+  // to the narrow rails. Now the rails carry more width: left 72vp
+  // (punctuation box + 符号) and right 84vp (⌫ / 重输 / tall ↵), so the
+  // middle column carries layoutWeight(1) and absorbs the difference:
+  // W - 72 - 84 - 2×GAP = W - 164 (≈196vp at W=360, digit caps ≈63vp —
+  // noticeably narrower, three columns better proportioned).
   @LocalStorageProp('actorEnabled') actorEnabled: boolean = false
   private applyMode(id: string): void {
     const outcome = switchKeyboardMode(id, this.live, this.actorEnabled, this.zh)
@@ -76,7 +77,7 @@ export struct ImeT9Keyboard {
           .border({ width: 0.5, color: ImeTheme.stroke })
         ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', tap: () => { this.panel = '符号' } })
           .layoutWeight(1)
-      }.width(58).height('100%')
+      }.width(72).height('100%')
       // Middle: digit grid (with the optional query rail) over the bottom row.
       Column({ space: ImeMetrics.ROW_GAP }) {
         Row({ space: ImeMetrics.GAP }) {
@@ -128,8 +129,11 @@ export struct ImeT9Keyboard {
           ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: 1.1, tap: () => session.toggleLanguage() })
           ImeKey({ label: '键盘', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.1, modeTap: true, currentKeyboard: this.keyboard,
             chooseMode: (id: string) => this.applyMode(id), tap: () => {} })
+          // HM-U2: micSpace:false routes to ImeKey's drawn space trough, whose
+          // face() wraps the Path in Stack(alignContent: Center) so the icon is
+          // strictly centred both axes in the cap; hint:'0' enables swipe-up 0.
           ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: 2.8,
-            micSpace: false, hold: 'voice', tap: () => session.space() })
+            hint: '0', micSpace: false, hold: 'voice', tap: () => session.space() })
           ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.25, tap: () => { this.panel = '数字' } })
         }.width('100%').layoutWeight(1)
       }.layoutWeight(1).height('100%')
@@ -140,9 +144,11 @@ export struct ImeT9Keyboard {
           tap: () => session.backspace() })
         ImeKey({ label: '重输', labelSize: ImeMetrics.FUNCTION, enterGlyph: false, color: '#BEC1C6',
           tap: () => session.clearPreedit(this.draft) })
+        // HM-U2: right-rail enter cap is green (ImeTheme.accent via '#1CC58E'),
+        // matching the main keyboard's green enter key.
         ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: 2, enterGlyph: true,
-          tap: () => session.enter() })
-      }.width(72).height('100%')
+          color: '#1CC58E', tap: () => session.enter() })
+      }.width(84).height('100%')
     }.height('100%').width('100%')
   }
 }
