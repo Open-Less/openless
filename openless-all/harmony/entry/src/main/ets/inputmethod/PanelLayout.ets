@@ -139,7 +139,8 @@ class PanelLayout {
       const heightCustomized = rawCustomized === true;
       const migratedHeight = !hasCustomizedKey && (savedHeight === 300 || savedHeight === 360)
         ? fallbackHeight : savedHeight;
-      const panelHeight = this.clamp(migratedHeight, 220, 420);
+      const maxPanelVp = this.maxFixedHeightVp();
+      const panelHeight = this.clamp(migratedHeight, Math.min(this.minFixedHeightVp(), maxPanelVp), maxPanelVp);
       const x = this.clamp(Number(await settings.get('x', 0.5)), 0, 1);
       const y = this.clamp(Number(await settings.get('y', 0.7)), 0, 1);
       const savedBottom = Number(await settings.get('bottom_offset', -1));
@@ -295,6 +296,25 @@ class PanelLayout {
   /** Current fixed-panel height in vp; used by the in-keyboard size overlay. */
   panelHeightVp(): number { return this.panelHeight; }
 
+  /** 固定键盘高度上限 (vp)：已解除 420 硬上限，改按物理屏幕限制——与大小
+   *  覆盖层 maxFixedHeight 同口径：65% 首选安全高扣除顶部拼音带，且上边
+   *  线距屏顶至少留 96vp；屏幕极矮时退化为 220 下限。 */
+  maxFixedHeightVp(): number {
+    try {
+      const screen = display.getDefaultDisplaySync();
+      const screenH = screen.height / screen.densityPixels;
+      const fitted = Math.floor(screenH * 0.65) - PILL_RAISE_VP;
+      return Math.max(220, Math.min(screenH - 96, fitted));
+    } catch (_) { return 220; }
+  }
+
+  /** 固定键盘高度下限 (vp)：数字行开启时永不消失——PanelLayout 与面板共用
+   *  「数字行可用高 ≥ 240vp」阈值，固定形态窗口高 = panelHeight +
+   *  PILL_RAISE_VP 恰好抵消拼音带，故启用数字行时最小 240vp，否则 220vp。 */
+  minFixedHeightVp(): number {
+    return imeStorage.get<boolean>('numberRowEnabled') !== false ? 240 : 220;
+  }
+
   /** Current bottom offset in vp (distance from keyboard bottom to the
    * screen bottom edge; floating and fixed share this one value). */
   panelBottomOffsetVp(): number { return this.bottomOffset; }
@@ -333,14 +353,17 @@ class PanelLayout {
   }
 
   /**
-   * Set the fixed-panel height directly (220..420vp, Android's range). Unlike
-   * resizePanel(delta) this is idempotent, so the overlay slider can report an
-   * absolute value on every tick without accumulating drift. Floating keeps
-   * resize(delta)'s scale and voice its small window: both refuse here.
+   * Set the fixed-panel height directly. Unlike resizePanel(delta) this is
+   * idempotent, so the overlay slider can report an absolute value on every
+   * tick without accumulating drift. Floating keeps resize(delta)'s scale and
+   * voice its small window: both refuse here. The range is screen-limited
+   * (maxFixedHeightVp; the 420vp hard cap is removed) with a digits-aware
+   * floor (minFixedHeightVp) so an enabled number row never disappears.
    */
   setPanelHeight(heightVp: number): void {
     if (!Number.isFinite(heightVp)) return;
-    const target = this.clamp(heightVp, 220, 420);
+    const maxVp = this.maxFixedHeightVp();
+    const target = this.clamp(heightVp, Math.min(this.minFixedHeightVp(), maxVp), maxVp);
     if (Math.abs(target - this.panelHeight) < 0.5) return;
     this.resizePanel(target - this.panelHeight);
   }
@@ -676,7 +699,8 @@ class PanelLayout {
     });
   }
 
-  // Keep Android's 220..420vp customization range.
+  // Screen-limited customization range (420vp hard cap removed); the floor
+  // keeps the enabled number row alive (minFixedHeightVp).
   // Floating keeps resize(delta)'s independent scale and voice its small window.
   resizePanel(delta: number): void {
     if (!Number.isFinite(delta)) return;
@@ -685,7 +709,8 @@ class PanelLayout {
       if (!panel || this.panel !== panel || this.mode === 'floating' || this.mode === 'voice') return;
       const previous = this.panelHeight;
       const previousCustomized = this.heightCustomized;
-      this.panelHeight = this.clamp(this.panelHeight + delta, 220, 420);
+      const maxVp = this.maxFixedHeightVp();
+      this.panelHeight = this.clamp(this.panelHeight + delta, Math.min(this.minFixedHeightVp(), maxVp), maxVp);
       this.heightCustomized = true;
       this.dirty = true;
       try { await this.apply(); }

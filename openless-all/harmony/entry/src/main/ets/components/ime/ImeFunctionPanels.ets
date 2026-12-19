@@ -819,13 +819,15 @@ export struct ImeKeyboardResizeOverlay {
   private clamp(value: number, min: number, max: number): number {
     return Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : min
   }
-  /** 固定形态高度上限：上边线不得拖出画面顶部（预留顶部工具栏/状态区
-   *  ~96vp），下限仍是 220vp；屏幕极矮时下限优先（钳制区间退化为下限）。 */
+  /** 固定形态高度上限：已解除 420 硬上限，按屏幕限制——上边线不得拖出
+   *  画面顶部（预留顶部工具栏/状态区 ~96vp）并扣除按下时的距底距离，
+   *  与 PanelLayout.maxFixedHeightVp 同口径。下限由数字行状态决定
+   *  （moveEdge 内 minFixedHeight 口径），屏幕极矮时钳制区间退化为上限。 */
   private maxFixedHeight(): number {
     const screen: number[] = panelLayout.screenSizeVp()
     const inset = imeStorage.get<number>('keyboardBottomSafeInset') || 0
     const fitted = Math.floor(screen[1] * 0.65) - inset - PILL_RAISE_VP
-    return Math.max(220, Math.min(420, fitted, screen[1] - this.startBottom - 96))
+    return Math.max(220, Math.min(fitted, screen[1] - this.startBottom - 96))
   }
   /** 距底上限：键盘底边抬升的同时上边线仍须留在画面内。 */
   private maxBottomOffset(heightVp: number): number {
@@ -917,6 +919,17 @@ export struct ImeKeyboardResizeOverlay {
         // Use the fitted height (including the default number-row bonus).
         this.boxH = this.areaH + HEADER_HEIGHT + 8
       }
+      if (!this.floating() && edge === 'bottom') {
+        // 底边拖起实时反馈：按下瞬间一次性预留整段抬升余量（窗口向上生
+        // 长），随后每个 Move 只更新 previewBottom——抬升全程跟手，不再
+        // 等首次上移才异步预留而被旧窗口裁剪、产生顿挫。
+        const liftLimit = this.maxBottomOffset(this.startBody + HEADER_HEIGHT + 8)
+        const room = Math.max(0, liftLimit - this.boxBottom)
+        if (room > 0) {
+          this.reserved = true
+          this.onPreview(this.startBody, this.boxBottom, room)
+        }
+      }
       this.dragEdge = edge
       this.activeEdge = edge
       this.dragging = true
@@ -942,7 +955,10 @@ export struct ImeKeyboardResizeOverlay {
       }
       const top = edge === 'top'
       const limit = top ? this.maxFixedHeight() : this.maxBottomOffset(this.startBody + HEADER_HEIGHT + 8)
-      if (top) this.boxH = this.clamp(this.startH - dy, 220, limit)
+      // 数字行开启时最小高度 240vp（数字行可用高阈值），保证已启用数字行
+      // 永不消失；屏幕极矮时退化为上限，钳制区间不反转。
+      const floor = top ? Math.min(this.digits ? 240 : 220, limit) : 0
+      if (top) this.boxH = this.clamp(this.startH - dy, floor, limit)
       else this.boxBottom = this.clamp(this.startBottom - dy, 0, limit)
       const room = !this.reserved && dy < 0 ? Math.max(0, limit - (top ? this.startH : this.startBottom)) : 0
       if (room > 0) this.reserved = true
