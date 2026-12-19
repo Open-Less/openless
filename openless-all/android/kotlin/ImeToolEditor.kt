@@ -17,6 +17,7 @@ import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.util.Locale
 
 /** Upper extension only: no host connection or write authority lives in this view. */
 internal class ImeToolEditor(
@@ -74,6 +75,8 @@ internal class ImeToolEditor(
     private var awaitingPolish = false
     private var styleMenu: PopupWindow? = null
     private var styleRequest = 0
+    private var pickedStyleName: String? = null
+    private var styleDefaultRequested = false
     private val polishStatus = TextView(context).apply {
         tag = "ime-tool-polish-status"
         textSize = 12f
@@ -103,7 +106,9 @@ internal class ImeToolEditor(
         if (polish) {
             header.addView(button("选择风格包", "ime-tool-styles", styles), LayoutParams(dp(96), -1))
         } else {
-            header.addView(button("目标语言", "ime-tool-target-language") { language(false) }, LayoutParams(0, -1, 1f))
+            header.addView(button("目标语言", "ime-tool-target-language") { language(false) }.apply {
+                gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            }, LayoutParams(0, -1, 1f))
         }
         if (polish) header.addView(polishStatus, LayoutParams(0, -1, 1f))
         else header.addView(View(context), LayoutParams(0, 1, 1f))
@@ -112,6 +117,7 @@ internal class ImeToolEditor(
             setAutoSizeTextTypeWithDefaults(TextView.AUTO_SIZE_TEXT_TYPE_NONE); textSize = 22f
         }, LayoutParams(dp(40), -1))
         addView(header, LayoutParams(-1, dp(38)))
+        if (polish) showStyleDefaultLabel()
         fun line(content: View, action: Button) {
             val row = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
             row.addView(content, LayoutParams(0, -1, 1f))
@@ -135,6 +141,26 @@ internal class ImeToolEditor(
         styleMenu = null
     }
 
+    /** Before any pick, the style button names the user's active (default) pack. */
+    private fun showStyleDefaultLabel() {
+        if (styleDefaultRequested) return
+        styleDefaultRequested = true
+        ImeStylePicker.enabledStyles().whenComplete { rows, error -> post {
+            if (error != null || rows.isNullOrEmpty() || pickedStyleName != null) return@post
+            val active = rows.firstOrNull { it.optBoolean("active") } ?: rows.firstOrNull()
+            val name = active?.optString("name")?.takeIf { it.isNotEmpty() }
+            if (name != null) findViewWithTag<Button>("ime-tool-styles")?.text = name
+        } }
+    }
+
+    /** Target-language name in the user's interface locale, not the raw code. */
+    private fun localizedLanguageName(code: String): String {
+        val tag = code.trim().replace('_', '-').substringBefore('-')
+        if (tag.isEmpty()) return code
+        val uiLocale = resources.configuration.locales[0]
+        return Locale.forLanguageTag(tag).getDisplayLanguage(uiLocale).ifBlank { code }
+    }
+
     /**
      * Compact dropdown below the style button. It is a small floating list that
      * only covers a few rows, never a page replacement that hides the editor or
@@ -154,13 +180,18 @@ internal class ImeToolEditor(
                     Toast.makeText(context, "暂无可用风格包，请先在设置中配置", Toast.LENGTH_SHORT).show()
                     return@post
                 }
+                if (pickedStyleName == null) {
+                    val defaultName = (list.firstOrNull { it.optBoolean("active") } ?: list.firstOrNull())
+                        ?.optString("name")?.takeIf { it.isNotEmpty() }
+                    if (defaultName != null) anchor.text = defaultName
+                }
                 val rowHeight = dp(STYLE_ROW_DP)
                 val menu = LinearLayout(context).apply {
                     tag = "ime-tool-style-menu"
                     orientation = VERTICAL
                     setPadding(dp(6), dp(4), dp(6), dp(4))
-                    // White sheet: readable regardless of the editor palette.
-                    background = surface(Color.WHITE, 12)
+                    // Rounded white sheet lives on the scroll container below so
+                    // the corners stay put while the rows scroll underneath.
                 }
                 list.forEach { row ->
                     val name = row.optString("name")
@@ -181,6 +212,11 @@ internal class ImeToolEditor(
                         setOnClickListener {
                             if (isAttachedToWindow) {
                                 val id = row.optString("id")
+                                val pickedName = row.optString("name")
+                                if (pickedName.isNotEmpty()) {
+                                    pickedStyleName = pickedName
+                                    anchor.text = pickedName
+                                }
                                 dismissStyleMenu()
                                 if (valid() && id.isNotEmpty()) selected(id)
                             }
@@ -190,6 +226,10 @@ internal class ImeToolEditor(
                 val scroll = ScrollView(context).apply {
                     tag = "ime-tool-style-scroll"
                     isVerticalScrollBarEnabled = false
+                    // Resident rounded corners: the sheet outline belongs to the
+                    // scroll container and clips scrolled rows to it.
+                    background = surface(Color.WHITE, 12)
+                    clipToOutline = true
                     addView(menu, ViewGroup.LayoutParams(-1, -2))
                 }
                 // Width hugs the widest style name instead of a fixed column.
@@ -237,7 +277,10 @@ internal class ImeToolEditor(
         if (polish && awaitingPolish && state.raw.isEmpty() && !state.aiBusy) { cancelMode=true; awaitingPolish=false }
         if (polish && cancelMode && state.raw.isNotEmpty()) cancelMode=false
         if (polish) polishStatus.text = if (state.aiBusy) "正在润色…" else state.aiStatus
-        if (!polish) findViewWithTag<Button>("ime-tool-target-language").text = state.target
+        if (!polish) findViewWithTag<Button>("ime-tool-target-language").apply {
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            text = localizedLanguageName(state.target)
+        }
         sendButton.text = if (polish && cancelMode && !state.aiBusy) "×" else "➤"
         sendButton.contentDescription = if (polish && cancelMode && !state.aiBusy) "取消" else "发送"
         source.isEnabled = !blocked

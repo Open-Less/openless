@@ -69,11 +69,8 @@ internal object ImeStylePicker {
                 tag = "ime-style-menu"
                 orientation = LinearLayout.VERTICAL
                 setPadding(context.dp(8), context.dp(6), context.dp(8), context.dp(6))
-                background = GradientDrawable().apply {
-                    // White sheet: readable in both light and dark palettes.
-                    setColor(Color.WHITE)
-                    cornerRadius = context.dp(12).toFloat()
-                }
+                // Rounded white sheet lives on the scroll container below so
+                // the corners stay put while the rows scroll underneath.
             }
             var popup: android.widget.PopupWindow? = null
             rows.forEach { row ->
@@ -95,6 +92,13 @@ internal object ImeStylePicker {
             val scroll = ScrollView(context).apply {
                 tag = "ime-style-scroll"
                 isVerticalScrollBarEnabled = false
+                // Resident rounded corners: the sheet outline belongs to the
+                // scroll container and clips scrolled rows to it.
+                background = GradientDrawable().apply {
+                    setColor(Color.WHITE)
+                    cornerRadius = context.dp(12).toFloat()
+                }
+                clipToOutline = true
                 addView(list, ViewGroup.LayoutParams(-1, -2))
             }
             // Width hugs the widest style name instead of a fixed column.
