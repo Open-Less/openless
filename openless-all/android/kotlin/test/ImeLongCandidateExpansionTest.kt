@@ -45,8 +45,9 @@ class ImeLongCandidateExpansionTest {
             val long = strip.expandedView.findViewWithTag<TextView>("ime-cand-expanded-1")
             assertNotNull(long)
             assertEquals(sentence, long.text.toString())
-            assertEquals(android.text.TextUtils.TruncateAt.END, long.ellipsize)
-            assertEquals(1, long.maxLines)
+            // Full-row labels wrap with no ellipsis so no text is lost.
+            assertNull(long.ellipsize)
+            assertTrue("maxLines=${long.maxLines}", long.maxLines > 1)
             // The chip background is a bordered StateListDrawable: a
             // non-empty state set whose default state resolves to an inset
             // gradient with a stroke. (Pixel sampling is unreliable here:
@@ -61,7 +62,7 @@ class ImeLongCandidateExpansionTest {
             // The whole row belongs to the long candidate; it never shares a cell.
             assertEquals(0, long.left)
             assertTrue("width ${long.width} of ${grid.width}", long.width >= grid.width - 4)
-            assertEquals("height ${long.height}", 46, long.height)
+            assertTrue("height ${long.height}", long.height > 46)
 
             val next = strip.expandedView.findViewWithTag<TextView>("ime-cand-expanded-2")
             assertNotNull(next)

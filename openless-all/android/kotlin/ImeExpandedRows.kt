@@ -9,13 +9,14 @@ import kotlin.math.ceil
  * four grapheme clusters) occupy one cell; medium phrases occupy two
  * cells (half a row); a phrase wider than half a row but no wider than
  * three cells occupies three cells; only a label too wide for the whole
- * row starts a fresh row of its own. An item never straddles a row
- * boundary and never shrinks below its measured need — it wraps to the
- * next row instead. Every cell is exactly one line tall — labels never
- * wrap onto a second line; an over-wide label ellipsizes inside its span
- * instead. A three-character label therefore never takes the whole row
- * merely because one cell is narrow or the font is large — that
- * misjudgement is what this grapheme guard prevents.
+ * row starts a fresh row of its own and wraps onto as many lines as it
+ * needs ([lines] from [build]'s wrappedLines), so no text is lost to an
+ * ellipsis. An item never straddles a row boundary and never shrinks
+ * below its measured need — it wraps to the next row instead. Cells
+ * that fit their span on one line stay exactly one line tall. A
+ * three-character label therefore never takes the whole row merely
+ * because one cell is narrow or the font is large — that misjudgement
+ * is what this grapheme guard prevents.
  */
 internal class ImeExpandedRows private constructor(
     val count: Int,
@@ -55,11 +56,14 @@ internal class ImeExpandedRows private constructor(
 
     companion object {
         /**
-         * @param width natural single-line width of the label, including its padding.
+         * @param width natural single-line text width of the label (no
+         *   padding); [measurePadding] is added internally before span
+         *   comparison so the caller compares glyphs against the same
+         *   inner width the view will actually have.
          * @param graphemes grapheme-cluster count of the label; labels with at
          *   most [ONE_CELL_MAX_GRAPHEMES] clusters always fit one cell.
          * @param wrappedLines exact line count when the label is laid out across
-         *   [span] cells; consulted only for labels wider than one cell.
+         *   [span] cells; consulted for full-row labels, which wrap.
          */
         fun build(
             count: Int,
@@ -70,6 +74,7 @@ internal class ImeExpandedRows private constructor(
             width: (Int) -> Int,
             wrappedLines: (Int, Int) -> Int = { position, _ -> fullRowLines(position, width(position), fullWidth) },
             graphemes: (Int) -> Int = { position -> if (width(position) <= columnWidth) 1 else Int.MAX_VALUE },
+            measurePadding: Int = 0,
         ): ImeExpandedRows {
             // For an even column count a two-cell span is exactly half a row.
             val halfSpan = if (columns >= 2) 2 else 1
@@ -102,7 +107,10 @@ internal class ImeExpandedRows private constructor(
                 close(end, h)
             }
             for (i in 0 until count) {
-                val natural = width(i)
+                // Span comparison uses the padded natural width against the
+                // padded span outer width supplied by the caller (see the
+                // kdoc): glyphs + padding must fit inside span * columnWidth.
+                val natural = width(i) + measurePadding
                 val clusters = graphemes(i)
                 // Span by measured width, guarded by the cluster count: up to
                 // four clusters always sit in one cell even if the cell is
@@ -120,9 +128,10 @@ internal class ImeExpandedRows private constructor(
                     if (col != 0) { closeCurrent(i); col = 0 }
                     first = i
                     row[i] = r; column[i] = 0; span[i] = columns
-                    // Single-line rule: a full-row item still occupies exactly
-                    // one line (the view ellipsizes); row height never wraps.
-                    lines[i] = 1
+                    // A full-row label wraps instead of ellipsizing: its
+                    // exact line count drives the row height so long text
+                    // stays fully visible (and tappable) in the grid.
+                    lines[i] = wrappedLines(i, columns).coerceAtLeast(1)
                     close(i + 1, lines[i] * lineHeight)
                     col = 0
                 } else {

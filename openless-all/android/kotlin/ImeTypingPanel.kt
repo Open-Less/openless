@@ -2738,7 +2738,13 @@ internal class ImeTypingPanel(
                         // or back dismissal, and never toggles the language.
                         if (!capture.popupOpened) { capture.popupOpened = true; showKeyboardModePopup(key) }
                     }
-                    effect.value >= 1000 -> choices.getOrNull(effect.value-1000)?.let(onDirectKey)
+                    effect.value >= 1000 -> {
+                        // Language key released: a slid highlight commits; no
+                        // movement keeps the popup open for a tap.
+                        if (spec.action == ImeKeyAction.Language) {
+                            if (modePopup?.commitSlideHighlight() != true) capture.popupOpened = true
+                        } else choices.getOrNull(effect.value-1000)?.let(onDirectKey)
+                    }
                     arbiter.session(effect.pointer)?.state == ImeTouchArbiter.State.VOICE -> Unit
                     else -> { choiceIndex = effect.value; paintChoices() }
                 }
@@ -3189,6 +3195,12 @@ internal class ImeTypingPanel(
         private fun movePointer(id: Int,x: Float,y: Float,time: Long) {
             val capture = captures[id] ?: return
             sampleGlide(capture,x,y)
+            // Language key: the finger that opened the mode popup keeps sliding
+            // over it — convert grid coords to raw and move the highlight.
+            if (capture.spec.action == ImeKeyAction.Language) {
+                val loc = IntArray(2); getLocationOnScreen(loc)
+                modePopup?.slideHighlight(x + loc[0], y + loc[1])
+            }
             val popup = arbiter.session(id)?.state == ImeTouchArbiter.State.POPUP
             val selection = if (popup && choices.isNotEmpty() && kotlin.math.abs(x - capture.x) <= touchSlop && kotlin.math.abs(y - capture.y) <= touchSlop) choices.size / 2
             else if(popup && choices.isNotEmpty() && x >= choiceBubble.x && x < choiceBubble.x+choiceBubble.width &&

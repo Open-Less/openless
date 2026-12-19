@@ -63,25 +63,39 @@ class ImeExpandedRowsTest {
         assertEquals(2, grid.rowCount)
     }
 
-    @Test fun aSentenceWiderThanTheWholeRowStaysOneLine() {
+    @Test fun aSentenceWiderThanTheWholeRowWrapsInsteadOfEllipsizing() {
         val grid = ImeExpandedRows.build(3, columns = 4, columnWidth = 100, fullWidth = 400, lineHeight = 46,
             width = { if (it == 1) 1200 else 40 }, wrappedLines = { _, s -> if (s == 4) 4 else 2 }, graphemes = { if (it == 1) 160 else 2 })
-        // Single-line rule: even a whole-row sentence is exactly one line
-        // tall (the view ellipsizes); it never wraps onto extra lines.
-        assertEquals(1, grid.lines[1])
-        assertEquals(46, grid.rowHeight[1])
+        // A full-row sentence wraps onto its measured line count so no
+        // text is lost behind an ellipsis.
+        assertEquals(4, grid.lines[1])
+        assertEquals(46 * 4, grid.rowHeight[1])
         assertEquals(46, grid.rowTop[1])
-        assertEquals(46 + 46, grid.rowTop[2])
-        assertEquals(46 + 46 + 46, grid.height)
+        assertEquals(46 + 46 * 4, grid.rowTop[2])
+        assertEquals(46 + 46 * 4 + 46, grid.height)
+    }
+
+    @Test fun paddedNaturalWidthDecidesSpanAgainstOuterCellWidth() {
+        // desired 96 + padding 4 = 100 fits one 100px cell exactly;
+        // desired 97 + padding 4 = 101 needs two cells. The caller passes
+        // the outer column width and the raw glyph width, matching the
+        // EXACTLY colW*span the grid measures.
+        val grid = ImeExpandedRows.build(2, columns = 4, columnWidth = 100, fullWidth = 400, lineHeight = 46,
+            width = { intArrayOf(96, 97)[it] }, wrappedLines = { _, _ -> 1 },
+            graphemes = { intArrayOf(6, 7)[it] }, measurePadding = 4)
+        assertEquals(1, grid.span[0])
+        assertEquals(2, grid.span[1])
+        assertEquals(1, grid.column[1])
     }
 
     @Test fun visibleRangeFollowsRowHeights() {
         val grid = ImeExpandedRows.build(6, columns = 4, columnWidth = 100, fullWidth = 400, lineHeight = 46,
             width = { if (it == 4) 900 else 40 }, wrappedLines = { _, s -> if (s == 4) 3 else 1 }, graphemes = { if (it == 4) 120 else 2 })
-        // Single-line rows: every row is 46px regardless of label width.
+        // Row 1 is the wrapped full-row label (3 lines); row 2 starts after it.
         assertEquals(0..3, grid.visible(0, 46))
         assertEquals(4..4, grid.visible(46, 92))
-        assertEquals(5..5, grid.visible(92, 92 + 46))
+        assertEquals(4..4, grid.visible(46 + 46 * 3 - 1, 46 + 46 * 3))
+        assertEquals(5..5, grid.visible(46 + 46 * 3, 46 + 46 * 3 + 46))
         assertFalse(grid.visible(0, 46).contains(4))
         assertTrue(grid.visible(0, grid.height).contains(5))
     }

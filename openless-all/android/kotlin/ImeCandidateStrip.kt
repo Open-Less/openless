@@ -744,13 +744,21 @@ internal class ImeCandidateStrip(
         }
         val inset = if (expanded) dp(2) else dp(12)
         if (view.paddingLeft != inset || view.paddingTop != 0) view.setPadding(inset, 0, inset, 0)
-        // Expanded candidates are forced onto a single line: measured width
-        // already picked the span, so any remainder ellipsizes instead of
-        // wrapping onto a second line.
-        val lines = 1
-        val truncate = TextUtils.TruncateAt.END
-        if (view.maxLines != lines) view.maxLines = lines
-        if (view.ellipsize != truncate) view.ellipsize = truncate
+        // Span-picked cells (1-3 cells) fit on one line by measurement and
+        // stay single-line; a full-row label wraps onto its measured line
+        // count with no ellipsis, so long text is never silently lost.
+        val expandedLineCount = if (expanded) {
+            val rows = expandedRows
+            val pos = filteredExpandedItems().indexOf(slot.index)
+            if (rows != null && pos in 0 until rows.count && rows.span[pos] >= 4) rows.lines[pos] else 1
+        } else 1
+        if (expandedLineCount > 1) {
+            if (view.maxLines != expandedLineCount) view.maxLines = expandedLineCount
+            if (view.ellipsize != null) view.ellipsize = null
+        } else {
+            if (view.maxLines != 1) view.maxLines = 1
+            if (view.ellipsize != TextUtils.TruncateAt.END) view.ellipsize = TextUtils.TruncateAt.END
+        }
         applyCandidateInteractive(view, slot, expanded)
     }
 
@@ -857,17 +865,19 @@ internal class ImeCandidateStrip(
             semanticTokens.typography.candidateSp(gear), resources.displayMetrics)
         rowMeasurePaint.textLocales = resources.configuration.locales
         // The expanded cell holds dp(2) text padding per side (see
-        // updateCandidateView), so the usable width of one cell is the cell
-        // minus that padding — not minus a second, wider inset. Passing a
-        // shrunken columnWidth here made ordinary 3-character labels look
-        // wider than one cell and own the whole row.
+        // updateCandidateView). Span choice must compare the padded
+        // natural width against span * outer column width — the width
+        // CandidateGrid actually measures (EXACTLY colW*span, minus the
+        // view's own padding inside). Passing a pre-shrunken columnWidth
+        // double-counted the padding and pushed borderline labels into a
+        // wider span (or a full row) than the view needed.
         val cellPadding = dp(2) * 2
         val columnWidth = available / columns
         val fullWidth = (columnWidth * columns - cellPadding).coerceAtLeast(1)
-        val rows = ImeExpandedRows.build(all.size, columns, columnWidth - cellPadding, fullWidth, dp(46),
+        val rows = ImeExpandedRows.build(all.size, columns, columnWidth, fullWidth, dp(46), measurePadding = cellPadding,
             width = { position ->
                 val label = items[all[position]].label
-                kotlin.math.ceil(android.text.Layout.getDesiredWidth(label, rowMeasurePaint).toDouble()).toInt() + cellPadding
+                kotlin.math.ceil(android.text.Layout.getDesiredWidth(label, rowMeasurePaint).toDouble()).toInt()
             },
             wrappedLines = { position, spanCells ->
                 val label = items[all[position]].label

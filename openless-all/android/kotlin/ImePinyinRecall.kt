@@ -47,9 +47,11 @@ internal object ImePinyinRecall {
 
     /** One edit only. Prefer fewer complete syllables; never search arbitrary Rime initials.
      *  The probe budget grows with the syllable count so a long sentence keeps the same
-     *  share of same-length corrections as a short one; variants are ordered by their
-     *  distance from the original syllable count first, so a shorter deletion variant
-     *  cannot crowd out an equal-length real correction on long inputs. */
+     *  share of correction probes as a short one, but the ordering is unchanged: fewest
+     *  syllables first (the pre-existing preference that surfaces deletion repairs such
+     *  as `nihaoo -> nihao` ahead of equal-length neighbour slips). Only the budget
+     *  scales, so long inputs are not starved of probes while short-input behaviour
+     *  (including the pinned C2 regression cases) is preserved exactly. */
     fun corrections(input: String): List<Pair<String, Int>> {
         if (input.length !in 3..24 || input.any { it !in 'a'..'z' }) return emptyList()
         val variants = linkedSetOf<String>()
@@ -59,14 +61,13 @@ internal object ImePinyinRecall {
         // Same-row vowel slips (u/i, i/o, ...) are common and often still legal syllables.
         for (i in input.indices.sortedByDescending { input[it] in "aeiouv" }) for (key in neighbors.getValue(input[i]))
             variants += input.replaceRange(i, i+1, key.toString())
-        val target = units(input)
-        val budget = (8 + 3 * maxOf(0, target - 2)).coerceAtMost(20)
         val scored = variants.map { it to units(it) }.filter { (word, size) ->
             size >= 2 || (word.length < input.length && size == 1)
-        }
-        // Equal-length corrections first, then one syllable shorter, then shorter still;
-        // within a distance class the original fewer-syllables preference still applies.
-        return scored.sortedWith(compareBy({ kotlin.math.abs(it.second - target) }, { it.second })).take(budget)
+        }.sortedBy { it.second }
+        // Budget scales with the original syllable count (8 at <=2 syllables, +3 per
+        // extra syllable, cap 20); ordering stays fewest-syllables-first as before.
+        val budget = (8 + 3 * maxOf(0, units(input) - 2)).coerceAtMost(20)
+        return scored.take(budget)
     }
 
     /**
@@ -103,11 +104,15 @@ internal object ImePinyinRecall {
         fun probe(index: Int, found: List<String>): CompletableFuture<List<String>> {
             if (!current() || index == variants.size || found.size >= quota) {
                 if (!current() || found.isEmpty()) return CompletableFuture.completedFuture(rows)
-                // Preserve the leading exact block: whole-sentence rows first (up to the
-                // adaptive keep), then any exact 2-3 char short words that follow them.
+                // Preserve the leading exact block: count-length whole rows first (up to
+                // the adaptive keep), then a leading run of exact 2-3 char short words
+                // -- but never more than keepExact rows total, so a corrected phrase
+                // still lands inside the visible head instead of after a long block.
+                // When the original input has no complete segmentation (count == 0)
+                // there is no whole row to keep; the short-word run alone applies.
                 var keep = 0
                 while (keep < rows.size && keep < keepExact && phrase(rows[keep], count)) keep++
-                while (keep < rows.size && rows[keep].let { it.length in 2..3 && it.all(::isPinyinHan) }) keep++
+                while (keep < rows.size && keep < keepExact && rows[keep].let { it.length in 2..3 && it.all(::isPinyinHan) }) keep++
                 return CompletableFuture.completedFuture((rows.take(keep) + found + rows.drop(keep)).distinct())
             }
             val (variant, size) = variants[index]

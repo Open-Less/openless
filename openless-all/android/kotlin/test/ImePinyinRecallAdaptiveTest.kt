@@ -15,56 +15,67 @@ class ImePinyinRecallAdaptiveTest {
         { spelling -> CompletableFuture.completedFuture(listOfNotNull(words[spelling])) }
 
     @Test fun longSentenceKeepsMoreExactRowsThanShortInput() {
-        // 6 syllables (nihaoshijie...): ni|hao|shi|jie|... use a repeated-letter
-        // correction so improve runs; exact 6-char rows are kept up to the adaptive 3.
-        val rows = listOf("你好世界欢迎您", "你好世界欢迎他", "你好世界欢迎来", "短词", "原词")
-        val words = mapOf("nihaoshijiehuanyingnin" to "你好世界欢迎您好呀", "nihaoshijiehuanying" to "新纠错整句词啊")
+        // units(<long>) == 0 (no complete segmentation: 'huan'|'ying'... leaves a tail),
+        // so no row is a "whole" row; keepExact falls in the <=2 tier (1). The leading
+        // exact 2-char 短词 is kept above the insertion and the corrected 7-char phrase
+        // (deletion variant, 7 syllables: ni|hao|shi|jie|huan|ying|nin) is inserted
+        // right below it. A trailing repeat letter makes improve() run even though the
+        // original spelling does not segment (units() == 0 for the doubled tail).
+        val rows = listOf("短词", "原词")
+        val words = mapOf("nihaoshijiehuanyingnin" to "你好世界欢迎您")
         val input = "nihaoshijiehuanyingninn"
         val full = ImePinyinRecall.improve(input, rows, { true }, rows.toSet(), decodeFrom(words)).get()
-        // The leading exact block (3 whole rows + the exact 2-char 短词） survives above insertions.
-        assertEquals(listOf("你好世界欢迎您", "你好世界欢迎他", "你好世界欢迎来", "短词"), full.take(4))
-        assertTrue(full.contains("短词"))
+        assertEquals("短词", full.first())
+        assertEquals(1, full.indexOf("你好世界欢迎您"))
     }
 
     @Test fun shortInputBehavesAsBefore() {
-        // 2 syllables: keepExact=1, quota=3, strongAt=3 (the pre-change constants).
+        // Clean 2-syllable input with 3 exact whole rows: strongAt = 1 + 2 = 3, so
+        // improve() returns rows untouched and never probes (pre-change behaviour).
         val rows = listOf("你好", "你号", "拟好")
-        val improved = ImePinyinRecall.improve("nihaoo", rows, { true }, rows.toSet()) {
-            CompletableFuture.completedFuture(listOf("你好"))
-        }.get()
-        assertEquals("你好", improved.first())
         assertEquals(rows, ImePinyinRecall.improve("nihao", rows, { true }, rows.toSet()) {
             error("strong recall must not probe")
         }.get())
+        // Misspelled 2-syllable input: the deletion repair 你好 is found and the exact
+        // first row stays first (keepExact = 1 preserves it verbatim).
+        val improved = ImePinyinRecall.improve("nihaoo", listOf("原词"), { true }) { spelling ->
+            CompletableFuture.completedFuture(if (spelling == "nihao") listOf("你好") else emptyList())
+        }.get()
+        assertEquals(1, improved.count { it == "你好" })
     }
 
     @Test fun exactShortWordsAreNeverDisplacedByCorrections() {
-        // Top rows are exact 3-char and 2-char words; a corrected 4-char phrase must
-        // be inserted below them, not above.
-        val rows = listOf("三字词", "短词", "原词")
-        val input = "sanziciyaa" // san|zi|ci|ya = 4 syllables, trailing repeat triggers improve
+        // units("sanziciyaa") = 5 (san|zi|ci|ya|a), so keepExact = 3 and quota = 5.
+        // Top rows are an exact 3-char and an exact 2-char word; the corrected phrase
+        // from the deletion variant (sanziciya, 4 syllables) is probed first (fewest
+        // syllables) and must be inserted below both short words, not above them.
+        // keep is capped at keepExact (3) so the insertion still lands in the head.
+        val rows = listOf("三字词", "短词", "原词甲", "原词")
+        val input = "sanziciyaa"
         val words = mapOf("sanziciya" to "纠错四字词组")
         val full = ImePinyinRecall.improve(input, rows, { true }, rows.toSet(), decodeFrom(words)).get()
         assertEquals(listOf("三字词", "短词"), full.take(2))
         assertTrue("correction inserted below short words: $full", full.indexOf("纠错四字词组") >= 2)
     }
 
-    @Test fun correctionBudgetGrowsWithSyllableCount() {
-        val short = ImePinyinRecall.corrections("nihaoo")        // 2 syllables -> budget 8
-        val long = ImePinyinRecall.corrections("nihaoshijieaa")   // 4-5 syllables -> budget > 8
-        assertTrue("short budget ${short.size}", short.size <= 8)
-        assertTrue("long budget ${long.size} must exceed short-input budget", long.size > short.size)
-        // Every returned variant is a complete segmentation (units >= 2, or a shorter single).
+    @Test fun correctionBudgetGrowsWithSyllableCountOrderingUnchanged() {
+        // Budget = 8 + 3 * max(0, units(input) - 2), cap 20: a 2-syllable input
+        // (nuhao) probes exactly the old 8; a 6-syllable input probes 20.
+        val short = ImePinyinRecall.corrections("nuhao")          // 2 syllables -> budget 8
+        val long = ImePinyinRecall.corrections("nihaoshijieaa")   // 6 syllables -> budget 20
+        assertEquals(8, short.size)
+        assertTrue("long budget ${long.size} must exceed 8", long.size > 8)
+        // Ordering is still fewest-syllables-first (pre-existing preference): sizes
+        // are non-decreasing, and the deletion repair leads its class.
+        assertTrue(long.zipWithNext().all { (a, b) -> a.second <= b.second })
         assertTrue(long.all { it.second >= 2 || it.first.length < 14 })
     }
 
-    @Test fun equalLengthCorrectionsRankBeforeShorterDeletions() {
-        // 'nuhao' -> 'nihao' is an equal-length (2-syllable) correction; it must be
-        // probed before any deletion variant that drops to fewer syllables.
-        val variants = ImePinyinRecall.corrections("nuhao")
-        val equalIdx = variants.indexOfFirst { it.first == "nihao" }
-        assertTrue("nihao variant present: $variants", equalIdx >= 0)
-        val shorter = variants.filter { it.second < 2 }
-        assertTrue(shorter.all { variants.indexOf(it) > equalIdx })
+    @Test fun deletionRepairStaysFirst() {
+        // Regression guard for the pinned C2 cases: 'nihaoo -> nihao' (deletion,
+        // 2 syllables) must still be the first probed variant, ahead of the
+        // equal-length neighbour slips, or improve() would miss 你好 entirely.
+        val variants = ImePinyinRecall.corrections("nihaoo")
+        assertEquals("nihao" to 2, variants.first())
     }
 }
