@@ -128,6 +128,12 @@ internal class ImeCandidateStrip(
     private val expand = ExpandChevronButton(context)
     private var dismissPrediction: (() -> Unit)? = null
     fun setPredictionDismiss(action: (() -> Unit)?) {
+        // applyCandidates allocates a fresh lambda on EVERY frame; only the
+        // presence bit (prediction vs expand) affects the chevron/click.
+        // Rebinding + invalidate() here repainted the right icon every
+        // submit while candidates were unchanged (blink). Keep the first
+        // lambda — it only forwards to a stable owner action.
+        if ((dismissPrediction != null) == (action != null)) return
         dismissPrediction = action
         if (action != null && isExpanded) setExpanded(false)
         expand.contentDescription = if (action != null) "关闭联想" else expandDescription(isExpanded)
@@ -287,7 +293,51 @@ internal class ImeCandidateStrip(
         uiTrace.record(ImeUiTrace.Event.PANEL_READY)
     }
 
+    /** True when [next] would render exactly what is already on screen:
+     *  same labels in order, same full identities (commit handle included,
+     *  so a rerank/revision still rebinds), same authorization/single-char
+     *  flags and same forget presence. Callbacks are refreshed in place so a
+     *  tap always invokes the newest grant without touching any view. */
+    private fun unchangedDisplay(next: List<Item>, nextPreedit: CharSequence?, nextHint: String?): Boolean {
+        if (preedit?.toString() != nextPreedit?.toString()) return false
+        if (nextHint != null && emptyHintText != nextHint) return false
+        val shown = items.filter { it.authorized }
+        val incoming = next.filter { it.authorized }
+        if (shown.size != incoming.size) return false
+        for (i in shown.indices) {
+            val a = shown[i]; val b = incoming[i]
+            if (a.label != b.label || a.identity != b.identity ||
+                a.singleChar != b.singleChar || (a.forget != null) != (b.forget != null)) return false
+        }
+        return true
+    }
+
+    private fun refreshItemGrants(next: List<Item>) {
+        val incoming = next.filter { it.authorized }
+        for (slot in rowSlots) {
+            val item = slot.item ?: continue
+            if (slot.index in incoming.indices && incoming[slot.index].identity == item.identity)
+                slot.item = incoming[slot.index]
+        }
+        for (slot in expandedSlots) {
+            val item = slot.item ?: continue
+            if (slot.index in incoming.indices && incoming[slot.index].identity == item.identity)
+                slot.item = incoming[slot.index]
+        }
+        items = exposure.offer(exposureKey, incoming) { null }
+    }
+
     fun submit(items: List<Item>, preedit: CharSequence? = null, emptyHint: String? = null, composition: Any? = preedit?.toString(), displayFrame: Boolean = false) {
+        // Identical candidate frame (same composition, labels, identities):
+        // providers re-offer on every keystroke/frame even when nothing
+        // visible changed. Rebinding then repainted every chip and the
+        // expand chevron (blink). Refresh grants silently and skip the
+        // whole render; a real change still goes through the lease below.
+        if (!displayLease.active && queuedDisplay == null && composition == exposureKey &&
+            unchangedDisplay(items, preedit, emptyHint)) {
+            refreshItemGrants(items)
+            return
+        }
         uiTrace.record(ImeUiTrace.Event.SNAPSHOT_OFFER)
         val next = displayLease.offer(Display(items, preedit, emptyHint, composition))
         if (next == null) {
@@ -912,13 +962,12 @@ internal class ImeCandidateStrip(
 
     private fun applyInteractiveStates() {
         val enabled = !isBlocked && !interactionDisabled
-        expand.isEnabled = items.isNotEmpty() && enabled
-        expand.alpha = if (expand.isEnabled) 1f else 0.35f
-        expand.importantForAccessibility = if (enabled) {
-            IMPORTANT_FOR_ACCESSIBILITY_YES
-        } else {
-            IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
+        val expandEnabled = items.isNotEmpty() && enabled
+        if (expand.isEnabled != expandEnabled) expand.isEnabled = expandEnabled
+        val expandAlpha = if (expandEnabled) 1f else 0.35f
+        if (expand.alpha != expandAlpha) expand.alpha = expandAlpha
+        val important = if (enabled) IMPORTANT_FOR_ACCESSIBILITY_YES else IMPORTANT_FOR_ACCESSIBILITY_NO
+        if (expand.importantForAccessibility != important) expand.importantForAccessibility = important
         // Applying focusability can synchronously scroll and extend a slot pool.
         for (i in rowSlots.indices) rowSlots.getOrNull(i)?.let { slot -> slot.view?.let { applyCandidateInteractive(it, slot, false) } }
         for (i in expandedSlots.indices) expandedSlots.getOrNull(i)?.let { slot -> slot.view?.let { applyCandidateInteractive(it, slot, true) } }
@@ -926,16 +975,19 @@ internal class ImeCandidateStrip(
 
     private fun applyCandidateInteractive(view: TextView, slot: Slot, expanded: Boolean) {
         val enabled = !isBlocked && !interactionDisabled && slot.item?.authorized == true
-        view.isSelected = enabled && slot.item?.identity?.presentationId == hardwareId
-        view.isEnabled = enabled
-        view.isClickable = enabled
-        view.isLongClickable = enabled && slot.item?.forget != null
-        view.alpha = if (enabled) 1f else 0.4f
-        view.importantForAccessibility = if (enabled) {
-            IMPORTANT_FOR_ACCESSIBILITY_YES
-        } else {
-            IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
+        // Guard every setter: applyInteractiveStates() runs on each render,
+        // and unconditional isEnabled/isClickable/alpha writes churn view
+        // state (and accessibility traversal) even when nothing changed.
+        val selected = enabled && slot.item?.identity?.presentationId == hardwareId
+        if (view.isSelected != selected) view.isSelected = selected
+        if (view.isEnabled != enabled) view.isEnabled = enabled
+        if (view.isClickable != enabled) view.isClickable = enabled
+        val longClickable = enabled && slot.item?.forget != null
+        if (view.isLongClickable != longClickable) view.isLongClickable = longClickable
+        val alpha = if (enabled) 1f else 0.4f
+        if (view.alpha != alpha) view.alpha = alpha
+        val important = if (enabled) IMPORTANT_FOR_ACCESSIBILITY_YES else IMPORTANT_FOR_ACCESSIBILITY_NO
+        if (view.importantForAccessibility != important) view.importantForAccessibility = important
         if (!enabled) view.isPressed = false
         if (expanded) view.tag = "ime-cand-expanded-${slot.index}"
     }

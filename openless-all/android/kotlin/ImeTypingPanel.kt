@@ -398,6 +398,7 @@ internal class ImeTypingPanel(
         var downX = 0f
         var downY = 0f
         var opened = false
+        var moved = false
         fun qualifies(dx: Float, dy: Float): Boolean {
             val threshold = maxOf(dpf(10f), slop * .5f)
             return dy < -threshold && -dy >= abs(dx) * .45f
@@ -431,22 +432,24 @@ internal class ImeTypingPanel(
                     if (listening || processing) return@setOnTouchListener true
                     pointer = e.getPointerId(0)
                     downX = e.x; downY = e.y
+                    moved = false
                     view.isPressed = true
                     view.parent?.requestDisallowInterceptTouchEvent(true)
                     handler.postDelayed(holdRunnable, holdDelay())
                 }
                 MotionEvent.ACTION_MOVE -> if (pointer >= 0) {
                     if (e.getPointerId(e.actionIndex) != pointer) { reset(); return@setOnTouchListener true }
-                    if (!opened) {
-                        val dx = e.x - downX
-                        val dy = e.y - downY
-                        if (qualifies(dx, dy)) {
-                            opened = true
-                            handler.removeCallbacks(holdRunnable)
-                            view.isPressed = false
-                            showKeyboardModePopup(view)
-                        }
+                    val dx = e.x - downX
+                    val dy = e.y - downY
+                    if (abs(dx) > slop || abs(dy) > slop) moved = true
+                    if (!opened && qualifies(dx, dy)) {
+                        opened = true
+                        handler.removeCallbacks(holdRunnable)
+                        view.isPressed = false
+                        showKeyboardModePopup(view)
                     }
+                    // The same finger keeps sliding: move the popup highlight.
+                    if (opened) modePopup?.slideHighlight(e.rawX, e.rawY)
                 }
                 MotionEvent.ACTION_UP -> {
                     if (pointer >= 0 && e.getPointerId(e.actionIndex) == pointer) {
@@ -455,10 +458,17 @@ internal class ImeTypingPanel(
                         val wasOpened = opened
                         val swipe = !wasOpened && qualifies(dx, dy)
                         val inside = e.x >= 0 && e.y >= 0 && e.x < view.width && e.y < view.height
-                        reset()
+                        val wasMoved = moved
+                        // Release commits a slid highlight; with no movement the
+                        // popup stays up for a tap (and the key never toggles).
+                        val committed = if (wasOpened || swipe) {
+                            modePopup?.slideHighlight(e.rawX, e.rawY) == true &&
+                                modePopup?.commitSlideHighlight() == true
+                        } else false
                         if (wasOpened || swipe) {
-                            if (!wasOpened && swipe) showKeyboardModePopup(view)
-                        } else if (inside && !listening && !processing) view.performClick()
+                            if (!committed && !wasOpened && swipe) showKeyboardModePopup(view)
+                        } else if (inside && !wasMoved && !listening && !processing) view.performClick()
+                        reset()
                     } else reset()
                 }
                 MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> reset()

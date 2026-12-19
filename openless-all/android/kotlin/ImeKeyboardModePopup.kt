@@ -29,10 +29,92 @@ internal class ImeKeyboardModePopup(
     private val palette: ImePalette,
     selectedMode: String,
     selectedForm: ImeKeyboardForm,
-    onMode: (String) -> Unit,
-    onForm: (ImeKeyboardForm) -> Unit,
+    private val onMode: (String) -> Unit,
+    private val onForm: (ImeKeyboardForm) -> Unit,
     onDismiss: () -> Unit = {},
 ) : LinearLayout(context) {
+    // Slide-to-select: the finger that opened this popup keeps ownership;
+    // sliding moves the highlight over mode rows / form cells and releasing
+    // commits the highlighted cell. No movement leaves the popup up for taps.
+    private val modeRowViews = mutableListOf<Pair<String, TextView>>()
+    private val formCellViews = mutableListOf<Pair<String, View>>()
+    private val activeModeId = if (selectedMode == "english") "pinyin26" else selectedMode
+    private val activeFormId = FormOption.all.firstOrNull { it.matches(selectedForm) }?.id
+    private val slideLocation = IntArray(2)
+    internal var slideHighlightedMode: String? = null
+        private set
+    internal var slideHighlightedForm: String? = null
+        private set
+    internal val slideHighlighted: Boolean get() = slideHighlightedMode != null || slideHighlightedForm != null
+
+    /** Move the slide highlight to the cell under (rawX, rawY); true when a cell was hit. */
+    internal fun slideHighlight(rawX: Float, rawY: Float): Boolean {
+        var mode: String? = null
+        var form: String? = null
+        for ((id, row) in modeRowViews) {
+            if (!row.isShown || row.width <= 0) continue
+            row.getLocationOnScreen(slideLocation)
+            if (rawX >= slideLocation[0] && rawX < slideLocation[0] + row.width &&
+                rawY >= slideLocation[1] && rawY < slideLocation[1] + row.height) { mode = id; break }
+        }
+        if (mode == null) {
+            for ((id, cell) in formCellViews) {
+                if (!cell.isShown || cell.width <= 0) continue
+                cell.getLocationOnScreen(slideLocation)
+                if (rawX >= slideLocation[0] && rawX < slideLocation[0] + cell.width &&
+                    rawY >= slideLocation[1] && rawY < slideLocation[1] + cell.height) { form = id; break }
+            }
+        }
+        if (mode != slideHighlightedMode || form != slideHighlightedForm) {
+            slideHighlightedMode = mode; slideHighlightedForm = form; paintSlideHighlight()
+        }
+        return slideHighlighted
+    }
+
+    internal fun clearSlideHighlight() {
+        if (!slideHighlighted) return
+        slideHighlightedMode = null; slideHighlightedForm = null; paintSlideHighlight()
+    }
+
+    /** Commit the slide-highlighted cell exactly like a tap on it; false when nothing is highlighted. */
+    internal fun commitSlideHighlight(): Boolean {
+        slideHighlightedMode?.let { onMode(it); return true }
+        slideHighlightedForm?.let { id ->
+            FormOption.all.firstOrNull { it.id == id }?.let { onForm(it.form); return true }
+        }
+        return false
+    }
+
+    private fun paintSlideHighlight() {
+        for ((id, row) in modeRowViews) {
+            val sliding = slideHighlightedMode == id
+            val active = id == activeModeId
+            row.setTextColor(if (sliding || active) palette.accent else palette.text)
+            row.typeface = row.typeface?.let { Typeface.create(it, if (sliding || active) Typeface.BOLD else Typeface.NORMAL) }
+            row.isSelected = sliding || active
+            row.background = GradientDrawable().apply {
+                cornerRadius = dpf(6f)
+                setColor(when {
+                    sliding -> (palette.accent and 0x00ffffff) or 0x33000000
+                    active -> (palette.accent and 0x00ffffff) or 0x18000000
+                    else -> palette.key
+                })
+            }
+        }
+        for ((id, cell) in formCellViews) {
+            val sliding = slideHighlightedForm == id
+            val active = id == activeFormId
+            cell.isSelected = sliding || active
+            cell.background = GradientDrawable().apply {
+                cornerRadius = dpf(6f)
+                setColor(when {
+                    sliding -> (palette.accent and 0x00ffffff) or 0x33000000
+                    active -> (palette.accent and 0x00ffffff) or 0x18000000
+                    else -> palette.auxiliary
+                })
+            }
+        }
+    }
 
     /** Transparent scrim sharing the popup tag: taps outside the card land here. */
     private val scrim = View(context).apply {
@@ -60,7 +142,7 @@ internal class ImeKeyboardModePopup(
             tag = "ime-keyboard-mode-list"
             orientation = VERTICAL
         }
-        val activeMode = if (selectedMode == "english") "pinyin26" else selectedMode
+        val activeMode = activeModeId
         ImeKeyboardChoices.all.forEach { choice ->
             val active = choice.id == activeMode
             val row = TextView(context).apply {
@@ -85,6 +167,7 @@ internal class ImeKeyboardModePopup(
                 }
                 setOnClickListener { onMode(choice.id) }
             }
+            modeRowViews += choice.id to row
             modeColumn.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, dp(23)))
         }
         addView(modeColumn, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
@@ -131,6 +214,7 @@ internal class ImeKeyboardModePopup(
                 }
                 setOnClickListener { onForm(form.form) }
             }
+            formCellViews += form.id to cell
             formRow.addView(cell, LayoutParams(0, dp(32), 1f).apply {
                 setMargins(dp(2), dp(2), dp(2), dp(2))
             })

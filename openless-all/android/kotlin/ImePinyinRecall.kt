@@ -45,7 +45,11 @@ internal object ImePinyinRecall {
     private fun units(input: String) = ImePinyinPrior.segmented(input).split(' ')
         .takeIf { it.all(ImePinyinPrior::complete) }?.size ?: 0
 
-    /** One edit only. Prefer fewer complete syllables; never search arbitrary Rime initials. */
+    /** One edit only. Prefer fewer complete syllables; never search arbitrary Rime initials.
+     *  The probe budget grows with the syllable count so a long sentence keeps the same
+     *  share of same-length corrections as a short one; variants are ordered by their
+     *  distance from the original syllable count first, so a shorter deletion variant
+     *  cannot crowd out an equal-length real correction on long inputs. */
     fun corrections(input: String): List<Pair<String, Int>> {
         if (input.length !in 3..24 || input.any { it !in 'a'..'z' }) return emptyList()
         val variants = linkedSetOf<String>()
@@ -55,24 +59,55 @@ internal object ImePinyinRecall {
         // Same-row vowel slips (u/i, i/o, ...) are common and often still legal syllables.
         for (i in input.indices.sortedByDescending { input[it] in "aeiouv" }) for (key in neighbors.getValue(input[i]))
             variants += input.replaceRange(i, i+1, key.toString())
-        return variants.map { it to units(it) }.filter { (word, size) ->
+        val target = units(input)
+        val budget = (8 + 3 * maxOf(0, target - 2)).coerceAtMost(20)
+        val scored = variants.map { it to units(it) }.filter { (word, size) ->
             size >= 2 || (word.length < input.length && size == 1)
-        }.sortedBy { it.second }.take(8)
+        }
+        // Equal-length corrections first, then one syllable shorter, then shorter still;
+        // within a distance class the original fewer-syllables preference still applies.
+        return scored.sortedWith(compareBy({ kotlin.math.abs(it.second - target) }, { it.second })).take(budget)
     }
 
+    /**
+     * Adaptive recall for long inputs. The number of exact whole-sentence rows worth
+     * keeping, the correction quota and the "already strong" threshold all scale with
+     * the syllable count instead of staying at the old fixed 1/3/3, so the share of
+     * multi-character rows no longer swings with input length: a 2-syllable input
+     * behaves exactly as before, while a 6-syllable sentence keeps up to 3 exact rows
+     * and accepts up to 5 corrections before the exact recall counts as strong.
+     * A leading run of exact short words (2-3 chars) at the top of [rows] is always
+     * preserved verbatim above the inserted corrections, so high-quality short
+     * candidates are never displaced by a corrected long phrase.
+     */
     fun improve(input: String, rows: List<String>, current: () -> Boolean, whole: Set<String> = rows.toSet(),
                 decode: (String) -> CompletableFuture<List<String>>): CompletableFuture<List<String>> {
         fun phrase(text: String, count: Int) = count > 0 && text.length == count && text.all(::isPinyinHan)
         if (input.length !in 3..24 || input.any { it !in 'a'..'z' } || !current()) return CompletableFuture.completedFuture(rows)
         val count = units(input)
+        val keepExact = when {
+            count <= 2 -> 1
+            count <= 4 -> 2
+            else -> 3
+        }
+        val quota = when {
+            count <= 2 -> 3
+            count <= 4 -> 4
+            else -> 5
+        }
+        val strongAt = keepExact + 2
         val repeated = (1 until input.length).any { input[it] == input[it-1] }
-        if (!repeated && (input.length < 4 || count == 1 || whole.count { phrase(it, count) } >= 3))
+        if (!repeated && (input.length < 4 || count == 1 || whole.count { phrase(it, count) } >= strongAt))
             return CompletableFuture.completedFuture(rows)
         val variants = corrections(input)
         fun probe(index: Int, found: List<String>): CompletableFuture<List<String>> {
-            if (!current() || index == variants.size || found.size >= 3) {
+            if (!current() || index == variants.size || found.size >= quota) {
                 if (!current() || found.isEmpty()) return CompletableFuture.completedFuture(rows)
-                val keep = if (rows.firstOrNull()?.let { phrase(it, count) } == true) 1 else 0
+                // Preserve the leading exact block: whole-sentence rows first (up to the
+                // adaptive keep), then any exact 2-3 char short words that follow them.
+                var keep = 0
+                while (keep < rows.size && keep < keepExact && phrase(rows[keep], count)) keep++
+                while (keep < rows.size && rows[keep].let { it.length in 2..3 && it.all(::isPinyinHan) }) keep++
                 return CompletableFuture.completedFuture((rows.take(keep) + found + rows.drop(keep)).distinct())
             }
             val (variant, size) = variants[index]

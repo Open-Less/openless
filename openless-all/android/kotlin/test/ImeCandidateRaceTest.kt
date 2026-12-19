@@ -438,4 +438,36 @@ class ImeCandidateRaceTest {
         assertEquals("保留", strip.findViewWithTag<TextView>("ime-cand-0").text.toString())
         activity.finish()
     }
+
+    @Test fun identicalResubmitDoesNotRebindButClickStillUsesNewestGrant() {
+        val strip = ImeCandidateStrip(context, ImePalette.resolve(false), false)
+        var chosen = ""
+        fun items(label: String, tag: String) = listOf(
+            ImeCandidateStrip.Item(label, { chosen = tag },
+                identity = ImeCandidateIdentity(label, "test", "0:$label", tag)),
+            ImeCandidateStrip.Item("二", {},
+                identity = ImeCandidateIdentity("二", "test", "1:二", tag)),
+        )
+        strip.submit(items("一", "old"), composition = "same")
+        layout(strip); layout(strip)
+        val first = strip.findViewWithTag<TextView>("ime-cand-0")
+        assertEquals("一", first.text.toString())
+        strip.uiTrace.clear()
+        // Same visible frame, fresh Item objects + fresh select lambdas:
+        // must not rebind (no SET_TEXT / VIEW_CREATE) — the blink fix.
+        strip.submit(items("一", "new"), composition = "same")
+        layout(strip)
+        assertSame(first, strip.findViewWithTag<View>("ime-cand-0"))
+        assertEquals(0L, strip.uiTrace.total(ImeUiTrace.Event.SET_TEXT))
+        assertEquals(0L, strip.uiTrace.total(ImeUiTrace.Event.VIEW_CREATE))
+        // Click still lands on the newest grant, not the stale lambda.
+        assertTrue(first.performClick())
+        assertEquals("new", chosen)
+        // A real label change still rebinds.
+        strip.uiTrace.clear()
+        strip.submit(items("变", "new2"), composition = "changed")
+        layout(strip)
+        assertEquals("变", strip.findViewWithTag<TextView>("ime-cand-0").text.toString())
+        assertTrue(strip.uiTrace.total(ImeUiTrace.Event.SET_TEXT) > 0)
+    }
 }
