@@ -23,8 +23,8 @@ class ImeExpandedRowsTest {
         assertEquals(0, grid.rowTop[0]); assertEquals(46, grid.rowTop[1]); assertEquals(92, grid.rowTop[2])
     }
 
-    @Test fun aLabelTooWideForTwoCellsOwnsAWholeRow() {
-        val grid = rows(6, wide = setOf(1))
+    @Test fun aLabelTooWideForTheWholeRowOwnsAWholeRow() {
+        val grid = rows(6, wide = setOf(1), wideWidth = 360)
         assertEquals(listOf(0, 1, 2), listOf(grid.row[0], grid.row[1], grid.row[2]))
         assertEquals(4, grid.span[1])
         assertEquals(0, grid.column[1])
@@ -35,6 +35,32 @@ class ImeExpandedRowsTest {
         assertEquals(46, grid.rowHeight[1])
         assertEquals(46, grid.rowTop[1])
         assertEquals(92, grid.rowTop[2])
+    }
+
+    @Test fun aPhraseWiderThanHalfARowButWithinThreeCellsTakesThreeCells() {
+        // 250px: wider than two 100px cells, narrower than three (300px).
+        // It reads in full across three cells instead of owning a whole row.
+        val grid = ImeExpandedRows.build(4, columns = 4, columnWidth = 100, fullWidth = 400, lineHeight = 46,
+            width = { if (it == 1) 250 else 40 }, wrappedLines = { _, _ -> 1 }, graphemes = { if (it == 1) 9 else 2 })
+        // The first short label keeps column 0; the phrase fills columns 1-3
+        // of the same row, so the next label starts a fresh row.
+        assertEquals(3, grid.span[1])
+        assertEquals(1, grid.column[1])
+        assertEquals(0, grid.row[1])
+        assertEquals(1, grid.row[2])
+        assertEquals(0, grid.column[2])
+        assertEquals(2, grid.rowCount)
+    }
+
+    @Test fun aThreeCellSpanThatCannotFitTheRestOfTheRowWraps() {
+        // Two short labels occupy columns 0-1; a three-cell label needs
+        // columns 0-2, so it wraps instead of straddling the boundary.
+        val grid = ImeExpandedRows.build(3, columns = 4, columnWidth = 100, fullWidth = 400, lineHeight = 46,
+            width = { if (it == 2) 250 else 40 }, wrappedLines = { _, _ -> 1 }, graphemes = { if (it == 2) 9 else 2 })
+        assertEquals(0, grid.row[0]); assertEquals(0, grid.column[0])
+        assertEquals(0, grid.row[1]); assertEquals(1, grid.column[1])
+        assertEquals(1, grid.row[2]); assertEquals(0, grid.column[2]); assertEquals(3, grid.span[2])
+        assertEquals(2, grid.rowCount)
     }
 
     @Test fun aSentenceWiderThanTheWholeRowStaysOneLine() {

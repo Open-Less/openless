@@ -1111,9 +1111,13 @@ internal class ImeCandidateStrip(
     }
 
     /** Four-column virtual rows: fixed cell geometry bounds shaping to the viewport.
-     *  A label too wide for two cells owns its whole row and wraps to a taller
-     *  row; a medium label takes two cells (half a row). Soft hairlines between
-     *  cells/rows are drawn from the bound row geometry in [onDraw]. */
+     *  Spans follow the measured width: a medium label takes two cells (half a
+     *  row), a phrase wider than half a row takes three, and only a label too
+     *  wide for the whole row owns one. An item that cannot fit the remaining
+     *  cells of its row wraps to the next row instead of straddling; trailing
+     *  empty cells stay unbound blank placeholders that never respond to
+     *  clicks. Soft hairlines between cells/rows are drawn from the bound row
+     *  geometry in [onDraw]. */
     private inner class CandidateGrid(context: Context) : ViewGroup(context) {
         private val columns = 4
         var totalItems = 0

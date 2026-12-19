@@ -3,15 +3,19 @@ package com.openless.app
 import kotlin.math.ceil
 
 /**
- * Expanded candidate rows. Spans are 1, 2 or [columns] cells, picked from
- * the measured single-line width: short labels (fits one cell, or at most
+ * Expanded candidate rows. Spans are 1, 2, 3 or [columns] cells, picked
+ * from the measured single-line width so a label is shown in full
+ * whenever any span can hold it: short labels (fits one cell, or at most
  * four grapheme clusters) occupy one cell; medium phrases occupy two
- * (half a row); only a label too wide for two cells owns a whole row.
- * Every cell is exactly one line tall — labels never wrap onto a second
- * line; an over-wide label ellipsizes inside its span instead. A
- * three-character label therefore never takes the whole row merely
- * because one cell is narrow or the font is large — that misjudgement
- * is what this grapheme guard prevents.
+ * cells (half a row); a phrase wider than half a row but no wider than
+ * three cells occupies three cells; only a label too wide for the whole
+ * row starts a fresh row of its own. An item never straddles a row
+ * boundary and never shrinks below its measured need — it wraps to the
+ * next row instead. Every cell is exactly one line tall — labels never
+ * wrap onto a second line; an over-wide label ellipsizes inside its span
+ * instead. A three-character label therefore never takes the whole row
+ * merely because one cell is narrow or the font is large — that
+ * misjudgement is what this grapheme guard prevents.
  */
 internal class ImeExpandedRows private constructor(
     val count: Int,
@@ -19,7 +23,7 @@ internal class ImeExpandedRows private constructor(
     val column: IntArray,
     /** Row index of every item. */
     val row: IntArray,
-    /** Cells the item occupies; 1, 2, or [columns]. */
+    /** Cells the item occupies; 1, 2, 3, or [columns]. */
     val span: IntArray,
     /** Lines the item needs inside its span. */
     val lines: IntArray,
@@ -69,6 +73,10 @@ internal class ImeExpandedRows private constructor(
         ): ImeExpandedRows {
             // For an even column count a two-cell span is exactly half a row.
             val halfSpan = if (columns >= 2) 2 else 1
+            // A phrase wider than half a row but no wider than three cells
+            // keeps three cells so it still reads in full instead of owning
+            // (and ellipsizing inside) a whole row.
+            val thirdSpan = if (columns >= 3) 3 else halfSpan
             require(columns > 0)
             require(lineHeight > 0)
             val column = IntArray(count)
@@ -105,6 +113,7 @@ internal class ImeExpandedRows private constructor(
                     clusters <= ONE_CELL_MAX_GRAPHEMES -> 1
                     natural <= columnWidth -> 1
                     natural <= columnWidth * halfSpan -> halfSpan
+                    natural <= columnWidth * thirdSpan -> thirdSpan
                     else -> columns
                 }
                 if (wanted == columns) {
@@ -118,7 +127,11 @@ internal class ImeExpandedRows private constructor(
                     col = 0
                 } else {
                     // A span that does not fit the remaining cells starts a new
-                    // row instead of straddling the boundary (no odd gaps).
+                    // row instead of straddling the boundary (no odd gaps): the
+                    // only wrap trigger is "the rest of the row cannot hold the
+                    // span the label needs". Trailing empty cells of the closed
+                    // row stay blank placeholders — no view is bound there, so
+                    // they never respond to clicks.
                     if (col + wanted > columns) { closeCurrent(i); col = 0; first = i }
                     if (col == 0) first = i
                     row[i] = r; column[i] = col; span[i] = wanted
