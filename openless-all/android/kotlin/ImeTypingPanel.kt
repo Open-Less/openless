@@ -1057,7 +1057,12 @@ internal class ImeTypingPanel(
         }
         // T9 thumb split hangs off the same form pref: rebuild the T9
         // surface so Split<->Normal takes effect without a mode re-entry.
-        if (t9Panel.visibility == VISIBLE) setExperimentalT9(true, emptyList())
+        // Keep the syllable strip the service just handed us (it arrives
+        // with this same render frame); dropping it here made the strip
+        // vanish on every form toggle. Soundform is volatile UI state:
+        // a form change resets which half carries the Chinese pad.
+        t9SwapSides = false
+        if (t9Panel.visibility == VISIBLE) setExperimentalT9(true, t9Syllables)
         grid.requestLayout();requestLayout();invalidate();onPresentationChanged?.invoke()
     }
 
@@ -1124,6 +1129,10 @@ internal class ImeTypingPanel(
     private var symbolsVisible=false
     private var symbolHeld=false
     private var pendingT9:(()->Unit)?=null
+    // Last syllable strip handed to setExperimentalT9, kept so a
+    // setKeyboardForm rebuild (Split<->Normal) restores it instead of
+    // silently dropping the t9 syllables the service just submitted.
+    private var t9Syllables: List<Candidate> = emptyList()
     private fun symbolTouch(view:View,event:MotionEvent):Boolean {when(event.actionMasked){MotionEvent.ACTION_DOWN->symbolHeld=true;MotionEvent.ACTION_UP,MotionEvent.ACTION_CANCEL->{symbolHeld=false;view.post{val pending=pendingT9;pendingT9=null;pending?.invoke();paintPageSymbols()}}};return false}
     fun refreshSymbolLayouts(owner:ImeLiveSession){owner.symbolLayout("sidebar"){updateSymbols("sidebar",it,owner)};owner.symbolLayout("page"){updateSymbols("page",it,owner)}}
     private fun sendSymbol(channel:String,symbol:String){val owner=studioOwner?:return;owner.symbolInput(channel,symbol){updateSymbols(channel,it,owner)}}
@@ -1153,6 +1162,7 @@ internal class ImeTypingPanel(
     }
     private val t9Panel = LinearLayout(context).apply { orientation=VERTICAL; visibility=GONE; setBackgroundColor(palette.surface) }
     fun setExperimentalT9(enabled:Boolean, syllables:List<Candidate>) {
+        t9Syllables = syllables
         if(symbolHeld || t9DeleteActive || keyboardSwipe.tracking || cancelSpace != null){pendingT9={setExperimentalT9(enabled,syllables)};return}
         if (!enabled && t9Panel.childCount == 0 && t9Panel.visibility == GONE) return
         t9Panel.removeAllViews();t9Panel.visibility=if(enabled)VISIBLE else GONE
@@ -1176,7 +1186,7 @@ internal class ImeTypingPanel(
             val action = when (value) {
                 "⌫" -> ImeKeyAction.Backspace
                 "空格" -> ImeKeyAction.Space
-                "中/EN" -> ImeKeyAction.Language
+                "中/EN", "键盘" -> ImeKeyAction.Language
                 "分词" -> ImeKeyAction.Text("'")
                 "符号" -> ImeKeyAction.ToggleSymbols
                 "123" -> ImeKeyAction.ToggleNumbers
@@ -1196,7 +1206,7 @@ internal class ImeTypingPanel(
                 else -> null
             }
             val spec = ImeKeySpec("t9-${value.lowercase()}", label, action, secondary = secondary,
-                auxiliary = value in listOf("⌫", "重输", "符号", "123", "中/EN"))
+                auxiliary = value in listOf("⌫", "重输", "符号", "123", "中/EN", "键盘"))
             val key = KeyCapView(context, spec).apply {
                 setOnClickListener { if (isAttachedToWindow && !listening && !processing) {
                     if (value == "重输") onClearPreedit() else onAction(action)
@@ -1209,8 +1219,10 @@ internal class ImeTypingPanel(
                     bindSpace(key) { onAction(ImeKeyAction.Text("0", literalDecimal = true)) }
                     key.contentDescription = if (english) "Space 0, swipe up for 0, hold to speak" else "空格 0，上滑输入0，按住说话"
                 }
-                value == "中/EN" -> {
-                    key.tag = "ime-t9-language"
+                value == "中/EN" || value == "键盘" -> {
+                    // Split-left 键盘 anchors the same mode/form popup
+                    // (Harmony opens its resize panel from there).
+                    key.tag = if (value == "键盘") "ime-t9-keyboard" else "ime-t9-language"
                     // Unified with the 26-key, handwriting and stroke surfaces:
                     // a short tap toggles 中/英; hold or swipe up opens the
                     // compact mode/form popup anchored above this key.
@@ -1328,6 +1340,10 @@ internal class ImeTypingPanel(
             val leftBottom = weightedRow(listOf(
                 keyFor("符号") to 1.3f,
                 keyFor("中/EN") to 1.3f,
+                // Harmony split bottom-left: 符号/中/键盘(1.2)/逗号(0.8).
+                // Android has no resize panel; the 键盘 key anchors the
+                // same mode/form popup the 中/EN key opens.
+                keyFor("键盘") to 1.2f,
                 punctKey(if (english) "," else "，") to 0.8f,
             ))
             val rightBottom = weightedRow(listOf(

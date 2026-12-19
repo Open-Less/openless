@@ -526,8 +526,12 @@ internal class RimePinyinController(
     fun candidateIdentity(text: String, occurrence: Int = 0): ImeCandidateIdentity {
         if (encoding.isEmpty() && text in predictionRows) return ImeCandidateIdentity(text, "rime-prediction", text, generation to publishedRequestId)
         val external = text in cloudChoices || text in corrections
-        val injected = occurrence == 0 && external
-        val index = if (injected) -1 else nativeIndices[text]?.getOrNull(occurrence - if (external) 1 else 0) ?: -1
+        // Only the first displayed copy of an externally injected row is
+        // external; later copies resolve into the native menu (the tail
+        // of displayedRows after the injected set), so a duplicate picked
+        // through display order never becomes a dead (index -1) tap.
+        val injected = occurrence == 0 && external && text !in nativeIndices
+        val index = if (injected) -1 else nativeIndices[text]?.getOrNull(occurrence - if (external && text in nativeIndices) 1 else 0) ?: -1
         val handle = CommitHandle(generation,candidateSession,candidateEngineGeneration,candidateRevision,index,injected)
         val source = when { !injected -> "rime-local"; text in corrections -> "rime-correction"; else -> "rime-cloud" }
         return ImeCandidateIdentity(text,source,"$index:$text",handle)

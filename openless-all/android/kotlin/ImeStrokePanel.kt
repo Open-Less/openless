@@ -570,7 +570,7 @@ internal class ImeStrokePanel(
             interactionPolicy = policy,
         )
         val mainLabel = label.substringAfter('\n', label)
-        val stroke = mainLabel in setOf("一", "丨", "丿", "丶", "乛", "通配")
+        val stroke = mainLabel in setOf("一", "丨", "丿", "丶", "乛", "通配", "*")
         val isWhite = stroke || mainLabel in fixedMarks || mainLabel == ui("空格", "space")
         button.textSize = if (stroke) {
             if (mainLabel.length > 1) 20f else 26f
