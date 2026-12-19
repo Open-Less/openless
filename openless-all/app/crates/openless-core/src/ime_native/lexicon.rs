@@ -115,11 +115,6 @@ impl Pack {
             number(&row[n + 1..]) as u32,
         )
     }
-    // Wubi packs ship whole phrases alongside 简码 single characters. A code
-    // must never surface a multi-character entry at once, only one character.
-    fn admits(&self, word: &str) -> bool {
-        !matches!(self.kind, Kind::Wubi86 | Kind::Wubi98) || word.chars().count() == 1
-    }
     pub(super) fn abbreviated(&self, code: u64) -> impl Iterator<Item = (&str, u32)> {
         let lo = self.initials.partition_point(|&x| x >> 24 < code);
         self.initials[lo..]
@@ -191,7 +186,7 @@ impl<'a> Node<'a> {
             if self.pack.maxima[i / BLOCK] >= floor {
                 for j in i..end {
                     let (word, f) = self.pack.entry(j);
-                    if self.pack.admits(word) && f >= floor {
+                    if f >= floor {
                         floor = offer(word, f);
                     }
                 }
@@ -200,9 +195,7 @@ impl<'a> Node<'a> {
         }
     }
     pub fn postings(self) -> impl Iterator<Item = (&'a str, u32)> {
-        (self.lo..self.bound(1))
-            .map(move |i| self.pack.entry(i))
-            .filter(move |&(word, _)| self.pack.admits(word))
+        (self.lo..self.bound(1)).map(move |i| self.pack.entry(i))
     }
 }
 

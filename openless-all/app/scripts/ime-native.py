@@ -93,9 +93,6 @@ def compile_pack(kind, rows):
     # Every trie node is an interval of postings sharing a byte prefix.
     pairs = {}
     for word, code, weight in rows:
-        # Wubi never emits a phrase from one code: keep single characters only.
-        if kind in ('wubi86', 'wubi98') and len(word) != 1:
-            continue
         code = ' '.join(code.replace('ü', 'v').split())
         pattern = {'english': '[a-z]+', 'wubi86': '[a-z]{1,4}', 'wubi98': '[a-z]{1,4}'}.get(
             kind, '[a-z]+(?: [a-z]+)*')
