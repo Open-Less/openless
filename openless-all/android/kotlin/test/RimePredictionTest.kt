@@ -28,6 +28,23 @@ class RimePredictionTest {
             RimePrediction.promote(rows, mapOf("报" to 0, "预报" to 1)))
     }
 
+    @Test fun englishNextWordFollowsCompletedWordsAndFieldStarts() {
+        assertEquals(listOf("you"), RimePrediction.englishNext("thank "))
+        assertEquals(listOf("you", "a", "for"), RimePrediction.englishNext("thanks "))
+        assertEquals(listOf("morning", "afternoon", "evening", "night", "luck", "idea"),
+            RimePrediction.englishNext("good "))
+        assertEquals(listOf("birthday", "new", "to", "with", "about"), RimePrediction.englishNext("happy "))
+        // Field start yields starters; an unknown last word yields nothing rather
+        // than a guess that would outrank the actor model.
+        assertEquals(listOf("the", "i", "you", "we", "it", "this", "that", "and", "to", "a"),
+            RimePrediction.englishNext(""))
+        assertEquals(emptyList<String>(), RimePrediction.englishNext("zebra "))
+        // Lookup is case-insensitive on the committed token.
+        assertEquals(listOf("you"), RimePrediction.englishNext("Thank "))
+        // Punctuation after the word does not change the completed token.
+        assertEquals(listOf("you"), RimePrediction.englishNext("thank."))
+    }
+
     @Test fun contextKeepsEightWholeCodePoints() {
         assertEquals("𠀀一二三四五六七", RimePrediction.append("天气𠀀一二三四五六", "七"))
     }

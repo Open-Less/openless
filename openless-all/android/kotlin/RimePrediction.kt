@@ -49,6 +49,71 @@ internal object RimePrediction {
         .firstNotNullOfOrNull { before.takeLast(it).takeIf(common::containsKey) }
     fun continuations(key: String) = common[key].orEmpty()
 
+    // English next-word layer, symmetric with the Chinese curated bigrams above.
+    // Only a completed last word (or an empty/whitespace-only field) yields
+    // suggestions: mid-word prefixes belong to prefix completion, which sorts
+    // by frequency, not to next-word prediction. Keys are the lowercased last
+    // token of the committed text; values stay in high-frequency order.
+    private val englishCommon = mapOf(
+        "i" to listOf("am", "was", "will", "have", "want", "think", "like", "know", "love", "need"),
+        "you" to listOf("are", "were", "will", "have", "want", "think", "know", "like", "love", "need"),
+        "we" to listOf("are", "were", "will", "have", "want", "think", "know", "like", "love", "need"),
+        "they" to listOf("are", "were", "will", "have", "want", "think", "know", "like"),
+        "he" to listOf("is", "was", "will", "has", "wants", "thinks", "knows", "likes"),
+        "she" to listOf("is", "was", "will", "has", "wants", "thinks", "knows", "likes"),
+        "it" to listOf("is", "was", "will", "has", "seems", "looks", "works"),
+        "the" to listOf("first", "same", "other", "new", "best", "next", "last", "whole", "most", "only"),
+        "a" to listOf("good", "great", "new", "little", "big", "small", "better", "lot", "few", "bit"),
+        "an" to listOf("other", "example", "important", "interesting", "easy", "old", "new"),
+        "to" to listOf("be", "go", "do", "have", "make", "see", "know", "get", "take", "find"),
+        "and" to listOf("then", "also", "the", "you", "we", "it", "that", "this"),
+        "but" to listOf("also", "then", "now", "the", "this", "it"),
+        "thank" to listOf("you"),
+        "thanks" to listOf("you", "a", "for"),
+        "hello" to listOf("everyone", "there", "world"),
+        "hi" to listOf("there", "everyone"),
+        "good" to listOf("morning", "afternoon", "evening", "night", "luck", "idea", "job", "news"),
+        "happy" to listOf("birthday", "new", "to", "with", "about"),
+        "please" to listOf("let", "do", "help", "note", "be", "wait"),
+        "sorry" to listOf("for", "to", "about", "i"),
+        "welcome" to listOf("to", "back"),
+        "today" to listOf("is", "was", "we", "i", "the", "will"),
+        "tomorrow" to listOf("we", "i", "will", "is", "morning"),
+        "let" to listOf("me", "us", "them", "him", "her"),
+        "can" to listOf("you", "we", "i", "be", "do", "have"),
+        "will" to listOf("be", "have", "do", "go", "see", "take"),
+        "have" to listOf("a", "to", "been", "no", "some"),
+        "love" to listOf("you", "it", "this", "sharing"),
+        "like" to listOf("you", "this", "it", "to", "a"),
+        "want" to listOf("to", "a", "you", "it", "this"),
+        "know" to listOf("you", "it", "this", "that", "how"),
+        "think" to listOf("you", "this", "it", "that", "so"),
+        "see" to listOf("you", "it", "this", "that"),
+        "get" to listOf("it", "a", "to", "the", "up"),
+        "make" to listOf("it", "a", "sure", "the", "this"),
+    )
+    private val englishStarters = listOf("the", "i", "you", "we", "it", "this", "that", "and", "to", "a")
+
+    fun englishNext(before: String): List<String> {
+        val trimmed = before.trimEnd()
+        if (trimmed.isEmpty()) return englishStarters
+        // Mid-word: a trailing letter run longer than the last committed word is
+        // the caller's prefix-completion business, not next-word prediction.
+        // Committed text here always ends at a word boundary (space/punctuation/
+        // field start), because predict() only runs on an empty draft.
+        val last = trimmed.takeWhileLastWord()
+        if (last.isEmpty()) return emptyList()
+        return englishCommon[last.lowercase()].orEmpty().take(6)
+    }
+
+    private fun String.takeWhileLastWord(): String {
+        var end = length
+        while (end > 0 && !this[end - 1].isLetter()) end--
+        var start = end
+        while (start > 0 && this[start - 1].isLetter()) start--
+        return substring(start, end)
+    }
+
     fun next(before: String, actor: List<String>, rime: List<String>,
              personal: List<Pair<String, Double>> = emptyList()): List<String> {
         if (before.lastOrNull() !in '一'..'鿿') return (rime + actor).filter { it.isNotBlank() }.distinct().take(6)

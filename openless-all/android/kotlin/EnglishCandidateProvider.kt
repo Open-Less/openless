@@ -114,7 +114,10 @@ internal class EnglishCandidateProvider(context: Context) {
         rows += strings(state)
         val revision = state.optLong("revision")
         if (state.optBoolean("candidateHasNext")) {
-            state = OpenLessRime.request("candidates", session, "8@$revision")
+            // Page offset is the number of rows already taken (same contract as
+            // "offset@revision" in the Rime decoder); a hardcoded 8 misaligned
+            // whenever the first page returned fewer rows.
+            state = OpenLessRime.request("candidates", session, "${rows.size}@$revision")
             rows += strings(state)
         }
         rows
