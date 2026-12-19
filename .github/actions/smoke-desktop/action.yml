@@ -110,16 +110,22 @@ runs:
           capture "${page%%:*}"
         done
         xdotool key alt+F4
-        sleep 1
-        kill -0 "$app"
-        if xdotool search --onlyvisible --name '^OpenLess$'; then echo 'Window still visible after close'; exit 1; fi
-        "$APP" ctl status --json
-        timeout 10 "$APP" --frontend=auto
-        window=$(timeout 15 xdotool search --sync --onlyvisible --name '^OpenLess$' | head -1)
-        sleep 0.5
-        capture reopened
-        kill -0 "$app"
-        "$APP" ctl quit
+        # With no tray watcher the guarded close path quits the process. With an
+        # active tray the window closes but the process stays resident for reopen.
+        for i in {1..20}; do
+          if ! kill -0 "$app" 2>/dev/null; then break; fi
+          sleep 0.25
+        done
+        if kill -0 "$app" 2>/dev/null; then
+          if xdotool search --onlyvisible --name '^OpenLess$'; then echo 'Window still visible after close'; exit 1; fi
+          "$APP" ctl status --json
+          timeout 10 "$APP" --frontend=auto
+          window=$(timeout 15 xdotool search --sync --onlyvisible --name '^OpenLess$' | head -1)
+          sleep 0.5
+          capture reopened
+          kill -0 "$app"
+          "$APP" ctl quit
+        fi
         wait "$app"
         if grep -Eq 'panicked at' /tmp/openless-native.log; then exit 1; fi
         SH

@@ -774,15 +774,23 @@ impl X11Client {
             Event::ClientMessage(event) => {
                 let window = self.get_window(event.window)?;
                 let [atom, arg1, arg2, arg3, arg4] = event.data.as_data32();
-                let mut state = self.0.borrow_mut();
-
-                if atom == state.atoms.WM_DELETE_WINDOW {
-                    // window "x" button clicked by user
+                let wm_delete = {
+                    let state = self.0.borrow();
+                    event.type_ == state.atoms.WM_PROTOCOLS
+                        && atom == state.atoms.WM_DELETE_WINDOW
+                };
+                if wm_delete {
+                    // window "x" button clicked by user; close callbacks may
+                    // re-enter the platform (e.g. cx.quit()), so do not hold
+                    // the client state borrow while invoking them.
                     if window.should_close() {
                         // Rest of the close logic is handled in drop_window()
                         window.close();
                     }
-                } else if atom == state.atoms._NET_WM_SYNC_REQUEST {
+                    return Some(());
+                }
+                let mut state = self.0.borrow_mut();
+                if atom == state.atoms._NET_WM_SYNC_REQUEST {
                     window.state.borrow_mut().last_sync_counter =
                         Some(x11rb::protocol::sync::Int64 {
                             lo: arg2,
