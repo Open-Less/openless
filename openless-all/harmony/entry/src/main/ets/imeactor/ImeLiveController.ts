@@ -181,7 +181,8 @@ export class ImeLiveController {
     if(row.id==='0'&&this.learning&&!this.ink.length)await this.command({command:'capture_rejection',revision:row.revision,chosen:'0'},true);
     const result=await this.command({command:'lock_and_commit',revision:row.revision,candidate:row.id,learning:this.learning?{kind:'frequent_word'}:null},true);if(result.events.some(e=>e.event==='rejected')){this.render(this.raw,this.rows,'候选已更新，请重新选择');return;}await this.drain(focus);
   });}
-  space(): void {if(this.proConfig.translation){this.input(' ');return;}if(this.blocked)return;const now=Date.now();this.enqueue(async()=>{const before=await this.capture();if(this.doubleSpaceEnabled&&!this.raw&&this.lastSpaceAt>0&&now-this.lastSpaceAt>=0&&now-this.lastSpaceAt<=400&&this.knownDocumentRevision===before.state.document_revision){this.lastSpaceAt=0;await this.refresh(before);const result=await this.command({command:'double_space',language:this.english?'english':'chinese'},true);if(!result.events.some(e=>e.event==='rejected')){await this.drain(this.focus);return;}}let row=this.rows[0];if(this.english){const snapshot=await this.capture();if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];}this.raw+=' ';await this.refresh(snapshot);row=this.rows.find(r=>r.id==='0')||this.rows[0];}else if(!this.raw){this.raw=' ';await this.refresh(await this.capture());row=this.rows[0];}if(!row)return;
+  space(): void {if(this.proConfig.translation){this.input(' ');return;}if(this.blocked)return;const now=Date.now();this.enqueue(async()=>{const before=await this.capture();if(this.doubleSpaceEnabled&&!this.raw&&this.lastSpaceAt>0&&now-this.lastSpaceAt>=0&&now-this.lastSpaceAt<=400&&this.knownDocumentRevision===before.state.document_revision){this.lastSpaceAt=0;await this.refresh(before);const result=await this.command({command:'double_space',language:this.english?'english':'chinese'},true);if(!result.events.some(e=>e.event==='rejected')){await this.drain(this.focus);return;}}let row=this.preferredRow();if(this.english){const snapshot=await this.capture();if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];}this.raw+=' ';await this.refresh(snapshot);row=this.rows.find(r=>r.id==='0')||this.rows[0];}else if(!this.raw){this.raw=' ';await this.refresh(await this.capture());row=this.rows[0];}if(!row)return;
+    if(row.id==='t9fb'){if(await this.commitFallbackRow(row,this.focus)){if(!this.blocked&&!this.raw)this.lastSpaceAt=now;}return;}
     await this.call('state',JSON.stringify((await this.capture()).state));const result=await this.command({command:'lock_and_commit',revision:row.revision,candidate:row.id,learning:null},true);if(result.events.some(e=>e.event==='rejected')){this.render(this.raw,this.rows,'候选已更新，请重新选择');return;}await this.drain(this.focus);if(!this.blocked&&!this.raw)this.lastSpaceAt=now;
   });}
   adopt(row: LiveRow, prediction: boolean = false): void {if(this.blocked)return;const focus=this.focus;this.enqueue(async()=>{
@@ -211,7 +212,7 @@ export class ImeLiveController {
   symbolInput(channel:string,symbol:string):void{if(this.blocked)return;this.sequence++;this.enqueue(async()=>{await this.punctuationNow(symbol,channel);});}
   private async punctuationNow(symbol:string,channel?:string):Promise<void>{
     this.lastSpaceAt=0;
-    if(this.raw){const row=this.rows[0];if(!row)return;await this.call('state',JSON.stringify((await this.capture()).state));const result=await this.command({command:'lock_and_commit',revision:row.revision,candidate:row.id,learning:null},true);if(result.events.some(e=>e.event==='rejected'))return;await this.drain(this.focus);if(this.blocked||this.raw)return;}
+    if(this.raw){const row=this.preferredRow();if(!row)return;if(row.id==='t9fb'){if(!await this.commitFallbackRow(row,this.focus))return;}else{await this.call('state',JSON.stringify((await this.capture()).state));const result=await this.command({command:'lock_and_commit',revision:row.revision,candidate:row.id,learning:null},true);if(result.events.some(e=>e.event==='rejected'))return;await this.drain(this.focus);}if(this.blocked||this.raw)return;}
     await this.refresh(await this.capture());if(channel)await this.command({command:'symbol_input',channel,symbol,language:this.english?'english':'chinese'});else await this.command({command:'punctuation',symbol,language:this.english?'english':'chinese'});await this.drain(this.focus);
   }
   observe(): void {if(this.blocked)return;this.sequence++;this.focus++;
@@ -231,7 +232,17 @@ export class ImeLiveController {
     this.rows=rows.slice(0,16);this.render(this.raw,this.rows,'滑行建议（选择上屏）');
   });}
   clearPersonal(): void {this.enqueue(async()=>{await this.command({command:'clear_touch_calibration'});await this.command({command:'clear_rejections'});await this.command({command:'delete_all_learning'});await this.command({command:'reset_symbol_frequency'});this.samples=[];this.render(this.raw,this.rows,'已清除本地实验会话学习与校准');});}
-  confirm(): void {const row=this.rows[0];if(row)this.choose(row);}
+  confirm(): void {const row=this.preferredRow();if(!row)return;if(row.id==='t9fb')this.adopt(row);else this.choose(row);}
+  // Inline equivalent of adopt() for queue-internal commit keys: the native
+  // core knows no 't9fb' candidate id, so the hanzi must go through the
+  // literal-draft path (raw=text, candidate '0') exactly as a UI tap does.
+  private async commitFallbackRow(row:LiveRow,focus:number):Promise<boolean>{
+    if(row.revision!==this.revision)return false;const snapshot=await this.capture();
+    if(this.knownDocumentRevision&&this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];await this.refresh(snapshot);await this.predict();return false;}
+    this.samples=[];this.literalDraft=true;this.raw=row.text;await this.refresh(snapshot);
+    const result=await this.command({command:'lock_and_commit',revision:this.revision,candidate:'0',learning:null},true);
+    if(result.events.some(e=>e.event==='rejected'))return false;await this.drain(focus);return true;
+  }
 
   // Candidate 0 is the revision-bound raw draft, not the preferred conversion.
   async commitRawForLanguageSwitch(): Promise<boolean> {
@@ -429,6 +440,11 @@ export class ImeLiveController {
   // A nine-key draft is 1-32 pure digits typed on the 2-9 keys while the
   // pro config enables T9. Only such drafts may take the host fallback.
   private isT9Draft():boolean{return this.proConfig.t9===true&&!this.literalDraft&&!this.english&&/^[2-9]{1,32}$/.test(this.raw);}
+  // Commit key (space/enter/punctuation) prefers the first hanzi row of the
+  // host T9 fallback over the digit draft row '0', which stays visible and
+  // tappable as the first chip for deliberate digit input. Native rows have
+  // no 't9fb' id, so every other surface keeps rows[0] semantics unchanged.
+  private preferredRow(): LiveRow | undefined {return this.rows.find((r:LiveRow):boolean=>r.id==='t9fb')||this.rows[0];}
   private async hostT9Queries(digits:string):Promise<string[]>{
     // Injected host expansion: native t9_queries op (same vocabulary as the
     // core plan) with the pure-TS T9Expansion fallback when the op is stale.
@@ -458,7 +474,7 @@ export class ImeLiveController {
       }catch(_){}
     }
     if(this.closed||sequence!==this.sequence||source!==this.raw)return;
-    if(rows.length===1){this.t9Fallback=false;this.render(source,this.rows,'九键暂无候选，可继续输入或直接上屏数字');return;}
+    if(rows.length===1){this.t9Fallback=false;this.rows=rows;this.render(source,rows,'九键暂无候选，可继续输入或直接上屏数字');return;}
     this.t9Fallback=true;this.rows=rows;this.render(source,rows,'九键回退候选（本地解码）');
   }
   private async query(sequence:number,translate:boolean=true):Promise<void>{
