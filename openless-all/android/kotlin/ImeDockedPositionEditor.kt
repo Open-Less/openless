@@ -104,7 +104,15 @@ internal class ImeDockedPositionEditor(
     init {
         tag = "ime-position-editor"
         setWillNotDraw(false)
-        setBackgroundColor(0x99000000.toInt())
+        // Keep the full-width touch shield, but dim only the live keyboard frame.
+        background = object : android.graphics.drawable.ColorDrawable(0x99000000.toInt()) {
+            override fun draw(canvas: Canvas) {
+                val save = canvas.save()
+                canvas.clipRect(frame)
+                super.draw(canvas)
+                canvas.restoreToCount(save)
+            }
+        }
         isClickable = true
         val top = handle("ime-position-height", "上下拖动调整键盘高度", true)
         topHandle = top

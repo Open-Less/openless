@@ -421,7 +421,9 @@ internal class ImeTypingPanel(
             },
             send = { if(valid()) { if(polish) model.cancelAi() else model.sendToolTranslation() } },
             close = { closePanels() },
-            styles = { if(valid()) ImeStylePicker.show(this@ImeTypingPanel, ::valid) { model.cancelAi() } },
+            styles = { if (valid()) toolEditor?.let { editor ->
+                ImeStylePicker.show(editor, { valid() && toolEditor === editor }) { model.cancelAi() }
+            } },
             language = { if(valid()) ImeTranslationTargets.show(this@ImeTypingPanel, ::valid) { model.selectTranslationTarget(it) } },
             sourceCursor = { if(valid()) model.setDraftCursor(it) })
         toolEditor=editor

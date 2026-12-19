@@ -18,7 +18,7 @@ class ImeD4Test {
     @Test fun previewShowsActualTextWithoutSplittingEmojiAndKeepsOriginal() {
         val text = "  中文\n第二行 " + "🙂".repeat(200)
         val offer = ImeClipOffer(4, text)
-        assertEquals("中文 第二行 " + "🙂".repeat(153), offer.preview)
+        assertEquals("中文 第二行 " + "🙂".repeat(153) + "…", offer.preview)
         assertEquals(text, offer.text)
     }
 

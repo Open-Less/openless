@@ -87,20 +87,31 @@ class ImeKeyboardPickerTest {
         assertTrue(ImeKeyboardModeConfig.sessionConfig(prefs).getBoolean("handwriting"))
     }
 
-    @Test fun selectionWhilePreviousOwnerDrainsCoalescesToLatestEvenWithWriterBarrier() {
+    @Test fun selectionCoalescesWhileDrainingButQuarantineBlocksFurtherSwitches() {
         val service = Robolectric.buildService(OpenLessImeService::class.java).get()
+        val decoder = RimePinyinController(service, request = { _, _, _ -> JSONObject() }, initialize = {}, ready = { true }, engineGeneration = { 0L })
+        service.javaClass.getDeclaredField("rimePinyinController\$delegate").apply { isAccessible = true }.set(service, lazyOf(decoder))
+        service.onCreateInputView()
         val pending = service.javaClass.getDeclaredField("pendingKeyboardChoice").apply { isAccessible = true }
         val owner = service.javaClass.getDeclaredField("liveWriterOwner").apply { isAccessible = true }.get(service) as ImeWriterOwner
-        owner.quarantine() // Writer barrier must not throw away subsequent layout intent.
-        pending.set(service, "pinyin9")
+        pending.set(service, { error("superseded switch must not run") })
+        var latest = pending.get(service)
         for (choice in listOf("handwriting", "wubi", "double", "stroke", "pinyin26")) {
             service.selectKeyboardChoice(choice)
-            assertEquals(choice, pending.get(service))
+            assertNotSame(latest, pending.get(service))
+            latest = pending.get(service)
+            assertNotNull(latest)
         }
         service.selectKeyboardChoice("not-a-keyboard")
-        assertEquals("pinyin26", pending.get(service))
+        assertSame(latest, pending.get(service))
+        (latest as Function0<*>).invoke()
+        assertEquals("pinyin26", service.getSharedPreferences("openless_ime_ui", 0).getString("ime_last_chinese_keyboard", null))
+        owner.quarantine()
+        service.selectKeyboardChoice("stroke")
+        assertSame(latest, pending.get(service))
         service.javaClass.getDeclaredMethod("stopLiveIme").apply { isAccessible = true }.invoke(service)
         assertNull(pending.get(service))
+        decoder.shutdown()
     }
 
     @Test fun removedToolsStayAbsentEvenWithLegacyPersistedToolbarPreferences() {
@@ -133,7 +144,10 @@ class ImeKeyboardPickerTest {
         assertTrue(panel.findViewWithTag<View>("ime-keyboard-choice-stroke").isSelected)
         for (choice in ImeKeyboardChoices.all) {
             service.selectKeyboardChoice(choice.id)
-            assertEquals(if (choice.id == "stroke") OpenLessImeService.InputMode.STROKE else OpenLessImeService.InputMode.ENGLISH, service.inputMode)
+            // A switch may need the decoder's commitRaw publication before it can run.
+            RimeTaskQueue.run { Unit }
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertEquals(choice.id, if (choice.id == "stroke") OpenLessImeService.InputMode.STROKE else OpenLessImeService.InputMode.ENGLISH, service.inputMode)
             // Without a supported editor/native actor, experimental modes truthfully fall back.
             assertEquals(when (choice.id) { "stroke" -> "stroke"; "english" -> "english"; else -> "pinyin26" }, service.selectedKeyboardChoice())
         }

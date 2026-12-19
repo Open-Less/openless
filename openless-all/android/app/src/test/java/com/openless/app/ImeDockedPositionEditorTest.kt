@@ -47,6 +47,32 @@ class ImeDockedPositionEditorTest {
             assertEquals(before, prefs.all); assertEquals(1, closed)
         }
     }
+    @Test fun sideDragMovesBothEdgesAndCancelRestoresAbsentInset() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val activity = owner.get()
+            val prefs = activity.getSharedPreferences("openless_ime_ui", 0)
+            prefs.edit().clear().apply()
+            val editor = ImeDockedPositionEditor(activity, prefs, {}, {})
+            activity.setContentView(editor); layout(editor)
+            val left = editor.findViewWithTag<View>("ime-position-left")
+            val right = editor.findViewWithTag<View>("ime-position-right")
+            fun touch(action: Int, x: Float) {
+                val event = MotionEvent.obtain(0, 1, action, x, 450f, 0)
+                try { left.dispatchTouchEvent(event) } finally { event.recycle() }
+            }
+            val inset = 32 * activity.resources.displayMetrics.density
+            touch(MotionEvent.ACTION_DOWN, 0f)
+            touch(MotionEvent.ACTION_MOVE, inset)
+            assertEquals(inset.toInt(), left.left)
+            assertEquals(editor.width - left.left, right.right)
+            touch(MotionEvent.ACTION_UP, inset)
+            assertEquals(32, prefs.getInt("keyboard_side_inset_dp", -1))
+            editor.findViewWithTag<View>("ime-position-cancel").performClick()
+            assertFalse(prefs.contains("keyboard_side_inset_dp"))
+            assertEquals(0, left.left)
+            assertEquals(editor.width, right.right)
+        }
+    }
     @Test fun confirmRetainsLiveDimensionsAndLowerLimitsClamp() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val c = owner.get(); val prefs = c.getSharedPreferences("openless_ime_ui", 0)

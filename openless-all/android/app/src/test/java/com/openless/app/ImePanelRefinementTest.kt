@@ -122,8 +122,9 @@ class ImePanelRefinementTest {
                 scroll.scrollTo(0, (row.parent as ImeSwipeCard).top)
                 assertTrue(row.getGlobalVisibleRect(Rect()))
                 assertEquals(2, row.maxLines)
-                assertEquals(2, row.layout.lineCount)
-                assertTrue(row.layout.getEllipsisCount(1) > 0)
+                // Short multiline entries collapse whitespace in the preview only.
+                assertEquals(entries[i].replace('\n', ' '), row.text.toString())
+                assertTrue(row.layout.lineCount in 1..2)
                 assertTrue(row.performClick())
                 assertEquals(entries[i], pasted)
             }

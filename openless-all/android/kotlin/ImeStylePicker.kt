@@ -21,8 +21,8 @@ internal object ImeStylePicker {
         return envelope.get("value")
     }
 
-    fun show(anchor: View, valid: () -> Boolean, changed: () -> Unit) {
-        choose(anchor.findViewWithTag<View>("ime-tool-styles") ?: anchor, valid) { id ->
+    fun show(anchor: ImeToolEditor, valid: () -> Boolean, changed: () -> Unit) {
+        anchor.showStyleMenu(valid) { id ->
             changed() // A preview made under the previous style is no longer sendable.
             CompletableFuture.supplyAsync {
                 invoke("activate_native_style", JSONObject().put("id", id))

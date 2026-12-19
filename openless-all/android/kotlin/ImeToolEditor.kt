@@ -15,8 +15,6 @@ import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import org.json.JSONObject
-import java.util.concurrent.CompletableFuture
 
 /** Upper extension only: no host connection or write authority lives in this view. */
 internal class ImeToolEditor(
@@ -70,7 +68,6 @@ internal class ImeToolEditor(
             override fun afterTextChanged(s: Editable?) = Unit
         })
     }
-    private val hostStyles = styles
     private var cancelMode = false
     private var awaitingPolish = false
     private var styleMenu: PopupWindow? = null
@@ -102,7 +99,7 @@ internal class ImeToolEditor(
         setPadding(dp(8), 0, dp(8), dp(5))
         val header = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
         if (polish) {
-            header.addView(button("选择风格包", "ime-tool-styles") { showStyleMenu() }, LayoutParams(dp(96), -1))
+            header.addView(button("选择风格包", "ime-tool-styles", styles), LayoutParams(dp(96), -1))
         } else {
             header.addView(button("目标语言", "ime-tool-target-language") { language(false) }, LayoutParams(0, -1, 1f))
         }
@@ -142,19 +139,19 @@ internal class ImeToolEditor(
      * the keyboard body underneath; every style name stays on one line and is
      * ellipsized at the end so long names cannot grow the list.
      */
-    private fun showStyleMenu() {
+    fun showStyleMenu(valid: () -> Boolean, selected: (String) -> Unit) {
         if (styleMenu?.isShowing == true) { dismissStyleMenu(); return }
-        // Only the real IME service owns the native style catalog and activation
-        // contract; lightweight hosts keep their injected styles action.
-        if (context !is android.inputmethodservice.InputMethodService) { hostStyles(); return }
         val anchor = findViewWithTag<Button>("ime-tool-styles") ?: return
         val token = ++styleRequest
         ImeStylePicker.enabledStyles().whenComplete { rows, error ->
             post {
-                if (token != styleRequest || !isAttachedToWindow || !anchor.isShown) return@post
+                if (token != styleRequest || !valid() || !isAttachedToWindow || !anchor.isShown) return@post
                 // No local catalog: keep honoring the host-owned picker/notice.
                 val list = rows.orEmpty()
-                if (error != null || list.isEmpty()) { hostStyles(); return@post }
+                if (error != null || list.isEmpty()) {
+                    Toast.makeText(context, "暂无可用风格包，请先在设置中配置", Toast.LENGTH_SHORT).show()
+                    return@post
+                }
                 val rowHeight = dp(STYLE_ROW_DP)
                 val menu = LinearLayout(context).apply {
                     tag = "ime-tool-style-menu"
@@ -181,7 +178,7 @@ internal class ImeToolEditor(
                             if (isAttachedToWindow) {
                                 val id = row.optString("id")
                                 dismissStyleMenu()
-                                activateStyle(id)
+                                if (valid() && id.isNotEmpty()) selected(id)
                             }
                         }
                     }, LinearLayout.LayoutParams(-1, rowHeight))
@@ -203,19 +200,6 @@ internal class ImeToolEditor(
         }
     }
 
-    private fun activateStyle(id: String) {
-        if (id.isEmpty()) return
-        // A preview produced under the previous style is no longer sendable.
-        sourceChanged(source.text.toString())
-        CompletableFuture.supplyAsync {
-            val envelope = JSONObject(OpenLessNative.nativeInvoke(
-                "activate_native_style", JSONObject().put("id", id).toString()))
-            check(envelope.optBoolean("ok")) { "风格服务不可用" }
-        }.whenComplete { _, failure -> post {
-            if (isAttachedToWindow) Toast.makeText(context,
-                if (failure == null) "风格已选择" else "风格选择未确认，请重试", Toast.LENGTH_SHORT).show()
-        } }
-    }
     fun render(state: ImeStudioState, blocked: Boolean) {
         // Older worker publications must not overwrite a newer EditText edit.
         // The matching source publication acknowledges the latest local edit.

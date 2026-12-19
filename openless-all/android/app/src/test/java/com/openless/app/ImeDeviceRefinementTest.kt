@@ -36,7 +36,7 @@ class ImeDeviceRefinementTest {
             val panel=ImeTypingPanel(c,palette,header,{},{},{false},{},onToolbarVoice={voice++},onClipboard={clipboard++},onRequestFeature={requests+=it;null},onLiteral={true})
             c.setContentView(panel);layout(panel)
             val logo=panel.findViewWithTag<View>("ime-toolbar-more")
-            assertEquals(listOf("表情","键盘大小与位置","键盘选择","定制工具栏","剪切板","翻译","润色","悬浮键盘","单手模式","切换输入法"),ImeToolbarConfig.tools.values.toList())
+            assertEquals(listOf("拍照输入","表情","键盘大小与位置","键盘选择","定制工具栏","剪切板","翻译","润色","输入到电脑","悬浮键盘","单手模式","切换输入法"),ImeToolbarConfig.tools.values.toList())
             for((index,id) in ImeToolbarConfig.tools.keys.withIndex()) {
                 logo.performClick()
                 assertEquals(View.VISIBLE,panel.findViewWithTag<View>("ime-tools-panel").visibility)
@@ -47,7 +47,11 @@ class ImeDeviceRefinementTest {
                 assertNull(panel.findViewWithTag<View>("ime-tools-back"))
                 assertFalse(all(panel).filterIsInstance<TextView>().any{it.isShown && it.text.toString().contains("返回键盘")})
                 // Navigation callbacks leave this view in place in this fixture.
-                if(id !in setOf("clipboard","floating","onehand","phrases","symbols","system")) {
+                if (id == "computer") {
+                    assertTrue(panel.computerPanelShowing)
+                    panel.findViewWithTag<View>("ime-computer-close").performClick()
+                    assertFalse(panel.computerPanelShowing)
+                } else if(id !in setOf("camera","clipboard","floating","onehand","phrases","symbols","system")) {
                     assertEquals("收起面板",logo.contentDescription)
                     logo.performClick();assertEquals("OpenLess 工具",logo.contentDescription)
                 }
@@ -77,7 +81,7 @@ class ImeDeviceRefinementTest {
             panel.findViewWithTag<View>("ime-toolbar-option-polish").performClick()
             panel.findViewWithTag<View>("ime-toolbar-editor-done").performClick()
             assertNull(panel.findViewWithTag<View>("ime-toolbar-move-left"))
-            assertEquals(listOf("translation","settings","polish"),ImeToolbarConfig.visible(c.getSharedPreferences("openless_ime_ui",0)))
+            assertEquals(listOf("translation","computer","settings","polish"),ImeToolbarConfig.visible(c.getSharedPreferences("openless_ime_ui",0)))
             assertEquals(1f,header.alpha)
         }
     }

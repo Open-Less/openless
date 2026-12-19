@@ -66,7 +66,8 @@ class ImeC4PhrasesTest {
     @Test fun tabsEllipsisAndPastePreservePayload() = withPanel {
         val card = view("clip-item-0") as TextView
         assertEquals(2, card.maxLines); assertEquals(TextUtils.TruncateAt.END, card.ellipsize)
-        assertTrue(card.layout.getEllipsisCount(1) > 0)
+        // The preview is truncated before TextView lays it out.
+        assertEquals(text.trim().replace('\n', ' ').take(96) + "…", card.text.toString())
         click("clip-item-0"); click("tab-phrases"); click("phrase-add")
         assertEquals(listOf<String?>(null), edits)
         click("tab-clips"); assertTrue(view("tab-clips").isSelected)
