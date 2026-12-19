@@ -280,6 +280,7 @@ internal class ImeTypingPanel(
     }
     private fun closePanels() {
         cancelInteractions()
+        dismissToolPopups()
         if (featureOpen) { featureOpen=false; onExitFeature() }
         grid.cancelTouch(); toolsPanel.visibility=GONE; candidateStrip.closeExpanded()
         dismissKeyboardModePopup()
@@ -630,6 +631,11 @@ internal class ImeTypingPanel(
         }
     }
     private var toolEditor: ImeToolEditor? = null
+    /** Dismiss chooser overlays without touching the raised strip itself. */
+    private fun dismissToolPopups() {
+        toolEditor?.dismissStyleMenu()
+        ImeTranslationTargets.dismiss()
+    }
     /** Compact raised strip height for 输入到电脑 (same raised-strip pattern as polish/translation). */
     internal companion object { const val COMPUTER_EXTENSION_HEIGHT_DP = 84 }
     internal val computerExtensionHeightPx: Int
@@ -638,6 +644,7 @@ internal class ImeTypingPanel(
         (if(toolEditor!=null && aiPanelFrame.visibility==VISIBLE) dp(ImeToolEditor.HEIGHT_DP) else 0) +
             computerExtensionHeightPx
     private fun showToolEditor(model: ImeLiveSession, polish: Boolean) {
+        dismissToolPopups()
         fun valid() = featureOpen && studioOwner === model && !model.blocked && !listening && !processing && isAttachedToWindow
         val editor = ImeToolEditor(context, palette, polish,
             sourceChanged = { if(valid()) model.editToolSource(it) },
@@ -1036,7 +1043,7 @@ internal class ImeTypingPanel(
             hintMode = null
             grid.refreshKeyVisuals()
         }
-        cancelT9Delete?.invoke();featureOpen=false; if(!preservePresentation){setKeyboardForm(ImeKeyboardForm.Normal);setLocalFont(ImeLocalFont.System)};if(!preserveTouch)grid.cancelTouch();inkPointer=false;symbolHeld=false;pendingT9=null;studioOwner=null;toolEditor=null;pageSymbols=defaultPageSymbols;symbolQuickRow.removeAllViews();symbolQuickRow.visibility=GONE;t9Panel.removeAllViews();letterInk.reset();studioControls.visibility=GONE;studioInkFrame.visibility=GONE;studioCanvas?.reset();studioCanvas=null;aiText.text="";aiInsert=null;aiReplace=null;aiGenerate.clear();aiPanelFrame.visibility=GONE;computerPanelFrame.visibility=GONE;computerPanelFrame.removeAllViews();onExtensionHeightChanged(0);aiPanelFrame.removeAllViews();studioText.text="";studioInkFrame.removeAllViews();studioControls.removeAllViews();experimentActions.visibility=GONE;t9Panel.visibility=GONE;experimentHistory.visibility=GONE }
+        cancelT9Delete?.invoke();featureOpen=false; if(!preservePresentation){setKeyboardForm(ImeKeyboardForm.Normal);setLocalFont(ImeLocalFont.System)};if(!preserveTouch)grid.cancelTouch();inkPointer=false;symbolHeld=false;pendingT9=null;dismissToolPopups();studioOwner=null;toolEditor=null;pageSymbols=defaultPageSymbols;symbolQuickRow.removeAllViews();symbolQuickRow.visibility=GONE;t9Panel.removeAllViews();letterInk.reset();studioControls.visibility=GONE;studioInkFrame.visibility=GONE;studioCanvas?.reset();studioCanvas=null;aiText.text="";aiInsert=null;aiReplace=null;aiGenerate.clear();aiPanelFrame.visibility=GONE;computerPanelFrame.visibility=GONE;computerPanelFrame.removeAllViews();onExtensionHeightChanged(0);aiPanelFrame.removeAllViews();studioText.text="";studioInkFrame.removeAllViews();studioControls.removeAllViews();experimentActions.visibility=GONE;t9Panel.visibility=GONE;experimentHistory.visibility=GONE }
     fun submitExperimentActions(model:ImeLiveSession, empty:Boolean, history:()->Unit, systemCode:(()->Unit)?=null) {
         // Legacy experimental actions are not an extension toolbar. Their visibility
         // must never depend on opening translation/polish (or alter the key height).

@@ -1489,8 +1489,12 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         val body = shell.touchBounds().apply { offset(location[0], location[1]) }
         // Docked editor space starts at the body, not at the transparent slot.
         // A floating keyboard does not resize the editor at all.
+        // The raised tool extension (translation/polish/input-to-computer) is
+        // part of the body: body.top has already moved up by the extension
+        // height, so adding toolExtensionHeightPx here would report the strip
+        // as uncovered and let the host edit field slide under it.
         val overlay = shell.floating || shell.hardwareOverlay
-        outInsets.contentTopInsets = if (overlay) location[1] + shell.height else body.top + (typingPanel?.toolExtensionHeightPx ?: 0)
+        outInsets.contentTopInsets = if (overlay) location[1] + shell.height else body.top
         outInsets.visibleTopInsets = outInsets.contentTopInsets
         outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
         outInsets.touchableRegion.set(if (overlay) body else android.graphics.Rect(
@@ -1956,6 +1960,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     host.extensionHeight = extra
                     host.layoutParams = host.layoutParams.apply { height = keyboardPanelHeightPx() + keyboardRaiseHeightPx() + extra }
                     host.requestLayout()
+                    // The extension changes the visible content top inside the
+                    // same window footprint; re-evaluate IME insets so the host
+                    // editor moves above the raised strip immediately.
+                    window?.window?.decorView?.requestApplyInsets()
                 }
             },
             onLetterTouch = { key, x, y, trace ->

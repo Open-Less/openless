@@ -6,6 +6,86 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.max
+import kotlin.math.min
+
+/** One corner of an OCR text box in bitmap pixel coordinates. */
+internal data class ImeOcrPoint(val x: Float, val y: Float) {
+    fun clamped(width: Float, height: Float): ImeOcrPoint =
+        ImeOcrPoint(x.coerceIn(0f, width), y.coerceIn(0f, height))
+}
+
+/**
+ * Four-corner OCR text box (clockwise: top-left, top-right, bottom-right,
+ * bottom-left). ML Kit returns tilted lines as corner points; keeping the
+ * quad lets the selector draw the real polygon and hit-test it accurately
+ * instead of flattening it to an axis-aligned rectangle.
+ */
+internal data class ImeOcrQuad(
+    val topLeft: ImeOcrPoint,
+    val topRight: ImeOcrPoint,
+    val bottomRight: ImeOcrPoint,
+    val bottomLeft: ImeOcrPoint,
+) {
+    val points: List<ImeOcrPoint> get() = listOf(topLeft, topRight, bottomRight, bottomLeft)
+
+    val left: Float get() = min(min(topLeft.x, topRight.x), min(bottomRight.x, bottomLeft.x))
+    val top: Float get() = min(min(topLeft.y, topRight.y), min(bottomRight.y, bottomLeft.y))
+    val right: Float get() = max(max(topLeft.x, topRight.x), max(bottomRight.x, bottomLeft.x))
+    val bottom: Float get() = max(max(topLeft.y, topRight.y), max(bottomRight.y, bottomLeft.y))
+    val width: Float get() = (right - left).coerceAtLeast(0f)
+    val height: Float get() = (bottom - top).coerceAtLeast(0f)
+
+    fun area(): Float {
+        val pts = points
+        var sum = 0f
+        for (index in pts.indices) {
+            val a = pts[index]
+            val b = pts[(index + 1) % pts.size]
+            sum += a.x * b.y - b.x * a.y
+        }
+        return abs(sum) / 2f
+    }
+
+    fun isValid(): Boolean = points.all { it.x.isFinite() && it.y.isFinite() } && area() > 1f
+
+    fun clamped(width: Float, height: Float): ImeOcrQuad = ImeOcrQuad(
+        topLeft.clamped(width, height),
+        topRight.clamped(width, height),
+        bottomRight.clamped(width, height),
+        bottomLeft.clamped(width, height),
+    )
+
+    companion object {
+        fun fromRect(left: Float, top: Float, right: Float, bottom: Float): ImeOcrQuad =
+            ImeOcrQuad(
+                ImeOcrPoint(left, top),
+                ImeOcrPoint(right, top),
+                ImeOcrPoint(right, bottom),
+                ImeOcrPoint(left, bottom),
+            )
+
+        /**
+         * Orders four arbitrary points clockwise starting at the top-left-most
+         * corner. Handles ML Kit corner points in any input order and rejects
+         * degenerate (collinear/duplicate) quads.
+         */
+        fun fromPoints(points: List<ImeOcrPoint>): ImeOcrQuad? {
+            if (points.size != 4) return null
+            if (points.any { !it.x.isFinite() || !it.y.isFinite() }) return null
+            val cx = points.sumOf { it.x.toDouble() } / 4.0
+            val cy = points.sumOf { it.y.toDouble() } / 4.0
+            val sorted = points.sortedBy { atan2(it.y - cy, it.x - cx) }
+            val start = sorted.indices.minByOrNull { sorted[it].x + sorted[it].y } ?: 0
+            val ordered = (0 until 4).map { sorted[(start + it) % 4] }
+            val quad = ImeOcrQuad(ordered[0], ordered[1], ordered[2], ordered[3])
+            return quad.takeIf { it.isValid() }
+        }
+    }
+}
 
 /**
  * One recognised text block from a captured photo.
@@ -19,9 +99,18 @@ internal data class ImeOcrBlock(
     val top: Float = 0f,
     val right: Float = 0f,
     val bottom: Float = 0f,
+    /** Optional tilted 4-corner box; when present it wins over [left]..[bottom]. */
+    val quad: ImeOcrQuad? = null,
 ) {
-    val width: Float get() = (right - left).coerceAtLeast(0f)
-    val height: Float get() = (bottom - top).coerceAtLeast(0f)
+    private val validQuad: ImeOcrQuad? get() = quad?.takeIf { it.isValid() }
+    private val hasRect: Boolean get() = right - left > .5f && bottom - top > .5f
+
+    val effectiveLeft: Float get() = if (hasRect || validQuad == null) left else validQuad!!.left
+    val effectiveTop: Float get() = if (hasRect || validQuad == null) top else validQuad!!.top
+    val effectiveRight: Float get() = if (hasRect || validQuad == null) right else validQuad!!.right
+    val effectiveBottom: Float get() = if (hasRect || validQuad == null) bottom else validQuad!!.bottom
+    val width: Float get() = (effectiveRight - effectiveLeft).coerceAtLeast(0f)
+    val height: Float get() = (effectiveBottom - effectiveTop).coerceAtLeast(0f)
 
     companion object {
         /** Visual reading order: line by line, left to right inside a line. */
@@ -37,7 +126,7 @@ internal data class ImeOcrBlock(
             val lines = mutableListOf<MutableList<ImeOcrBlock>>()
             val centres = mutableListOf<Float>()
             visible.forEach { block ->
-                val centre = if (block.height > 0f) (block.top + block.bottom) / 2f else Float.NaN
+                val centre = if (block.height > 0f) (block.effectiveTop + block.effectiveBottom) / 2f else Float.NaN
                 val line = lines.indices.lastOrNull { index ->
                     centre.isNaN() || centres[index].isNaN() || kotlin.math.abs(centres[index] - centre) <= tolerance
                 } ?: -1
@@ -54,13 +143,17 @@ internal data class ImeOcrBlock(
             val order = lines.indices.sortedBy { index ->
                 if (centres[index].isNaN()) Float.MAX_VALUE else centres[index]
             }
-            return order.flatMap { index -> lines[index].sortedBy { it.left } }
+            return order.flatMap { index ->
+                lines[index].sortedWith(compareBy<ImeOcrBlock> { it.effectiveLeft }.thenBy { it.effectiveTop })
+            }
         }
 
         /**
          * Parses the native `ime_ocr` payload. Accepts
          * `{"blocks":[{"text":"..","bounds":[l,t,r,b]}]}` or a bare array, and
-         * ignores malformed entries instead of failing the whole capture.
+         * ignores malformed entries instead of failing the whole capture. If a
+         * block carries `quad` / `corners` / `corner_points`, the tilted quad is
+         * preserved; bounds absent from the payload are derived from it.
          */
         fun parse(payload: String?): List<ImeOcrBlock> {
             if (payload.isNullOrBlank()) return emptyList()
@@ -72,12 +165,243 @@ internal data class ImeOcrBlock(
             val blocks = (0 until array.length()).mapNotNull { index ->
                 val item = array.optJSONObject(index) ?: return@mapNotNull null
                 val text = item.optString("text").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val quad = parseQuad(item)
                 val bounds = item.optJSONArray("bounds") ?: item.optJSONArray("box")
                 fun at(position: Int): Float =
                     bounds?.takeIf { it.length() > position }?.optDouble(position, 0.0)?.toFloat() ?: 0f
-                ImeOcrBlock(text, at(0), at(1), at(2), at(3))
+                if (bounds != null && bounds.length() >= 4) {
+                    ImeOcrBlock(text, at(0), at(1), at(2), at(3), quad)
+                } else if (quad != null) {
+                    ImeOcrBlock(text, quad.left, quad.top, quad.right, quad.bottom, quad)
+                } else {
+                    ImeOcrBlock(text)
+                }
             }
             return ordered(blocks)
+        }
+
+        private fun parseQuad(item: JSONObject): ImeOcrQuad? {
+            val array = item.optJSONArray("quad")
+                ?: item.optJSONArray("corners")
+                ?: item.optJSONArray("corner_points")
+                ?: return null
+            val points = mutableListOf<ImeOcrPoint>()
+            if (array.length() == 4 && array.optJSONArray(0) != null) {
+                for (i in 0 until 4) {
+                    val pair = array.optJSONArray(i) ?: return null
+                    if (pair.length() < 2) return null
+                    points.add(ImeOcrPoint(pair.optDouble(0).toFloat(), pair.optDouble(1).toFloat()))
+                }
+            } else if (array.length() == 4 && array.optJSONObject(0) != null) {
+                for (i in 0 until 4) {
+                    val p = array.optJSONObject(i) ?: return null
+                    points.add(ImeOcrPoint(p.optDouble("x").toFloat(), p.optDouble("y").toFloat()))
+                }
+            } else if (array.length() == 8) {
+                for (i in 0 until 4) {
+                    points.add(ImeOcrPoint(array.optDouble(i * 2).toFloat(), array.optDouble(i * 2 + 1).toFloat()))
+                }
+            } else {
+                return null
+            }
+            return ImeOcrQuad.fromPoints(points)
+        }
+    }
+}
+
+/** One selected OCR text box with its normalized `[x,y,w,h]` image coordinates. */
+internal data class ImeOcrLayoutBox(
+    val text: String,
+    val x: Float,
+    val y: Float,
+    val w: Float,
+    val h: Float,
+) {
+    fun annotation(): String = String.format(Locale.US, "[%.3f,%.3f,%.3f,%.3f] %s", x, y, w, h, text)
+}
+
+/**
+ * Smart multi-column / multi-line merge of selected OCR blocks.
+ *
+ * Instead of blindly joining every block with a newline (which interleaves
+ * newspaper columns and splits phrase fragments into one word per line), the
+ * layout:
+ * - groups fragments that share a horizontal band into one line, joining
+ *   them with a space (or nothing between adjacent CJK glyphs);
+ * - detects vertical whitespace channels and keeps real columns separate,
+ *   emitting the left column first and separating columns with a blank line;
+ * - emits a blank line between paragraphs when the vertical gap is large;
+ * - exposes every selected box as normalized `[x,y,w,h]` for the polish model.
+ */
+internal data class ImeOcrLayout(
+    val text: String,
+    val boxes: List<ImeOcrLayoutBox>,
+    val columns: Int = 1,
+) {
+    fun polishContext(): String = boxes.joinToString("\n") { it.annotation() }
+
+    companion object {
+        val Empty = ImeOcrLayout("", emptyList(), 1)
+
+        private data class RawBox(val text: String, val left: Float, val top: Float, val right: Float, val bottom: Float) {
+            val width: Float get() = (right - left).coerceAtLeast(0f)
+            val height: Float get() = (bottom - top).coerceAtLeast(0f)
+            val centerX: Float get() = (left + right) / 2f
+        }
+
+        fun from(
+            blocks: List<ImeOcrBlock>,
+            imageWidth: Int = 0,
+            imageHeight: Int = 0,
+            separator: String = "\n",
+        ): ImeOcrLayout {
+            val visible = blocks.filter { it.text.isNotBlank() }
+            if (visible.isEmpty()) return Empty
+            val extentW = if (imageWidth > 0) imageWidth.toFloat() else maxOf(visible.maxOf { it.effectiveRight }, 1f)
+            val extentH = if (imageHeight > 0) imageHeight.toFloat() else maxOf(visible.maxOf { it.effectiveBottom }, 1f)
+            val hasGeometry = visible.any { it.width > .5f && it.height > .5f }
+            if (!hasGeometry || visible.size == 1) {
+                val text = visible.joinToString(separator) { it.text.trim() }.trim()
+                return ImeOcrLayout(text, visible.map { normalizedBox(it.text.trim(), it.effectiveLeft, it.effectiveTop, it.effectiveRight, it.effectiveBottom, extentW, extentH) }, 1)
+            }
+            val heights = visible.map { it.height }.filter { it > .5f }.sorted()
+            val lineHeight = heights.getOrElse(heights.size / 2) { 1f }.coerceAtLeast(1f)
+            val entries = visible.map {
+                RawBox(it.text.trim(), it.effectiveLeft, it.effectiveTop, it.effectiveRight, it.effectiveBottom)
+            }
+            val columns = splitColumns(entries, lineHeight)
+            val parts = mutableListOf<String>()
+            val ordered = mutableListOf<ImeOcrLayoutBox>()
+            for (column in columns) {
+                val lines = groupLines(column, lineHeight)
+                val columnText = buildString {
+                    lines.forEachIndexed { index, line ->
+                        if (index > 0) {
+                            val previousBottom = lines[index - 1].maxOf { it.bottom }
+                            val gap = line.minOf { it.top } - previousBottom
+                            append(if (gap > lineHeight * 1.6f) separator + separator else separator)
+                        }
+                        append(joinLine(line, lineHeight))
+                    }
+                }
+                parts.add(columnText)
+                lines.forEach { line ->
+                    line.sortedBy { it.left }.forEach { box ->
+                        ordered.add(normalizedBox(box.text, box.left, box.top, box.right, box.bottom, extentW, extentH))
+                    }
+                }
+            }
+            return ImeOcrLayout(parts.joinToString(separator + separator).trim(), ordered, columns.size)
+        }
+
+        private fun normalizedBox(
+            text: String, left: Float, top: Float, right: Float, bottom: Float, extentW: Float, extentH: Float,
+        ): ImeOcrLayoutBox = ImeOcrLayoutBox(
+            text = text,
+            x = (left / extentW).coerceIn(0f, 1f),
+            y = (top / extentH).coerceIn(0f, 1f),
+            w = ((right - left) / extentW).coerceIn(0f, 1f),
+            h = ((bottom - top) / extentH).coerceIn(0f, 1f),
+        )
+
+        /** Splits blocks across real vertical whitespace channels (columns). */
+        private fun splitColumns(entries: List<RawBox>, lineHeight: Float, depth: Int = 0): List<List<RawBox>> {
+            if (entries.size < 2 || depth >= 3) return listOf(entries)
+            val sorted = entries.sortedBy { it.left }
+            val intervals = mutableListOf<Pair<Float, Float>>()
+            for (box in sorted) {
+                if (intervals.isEmpty() || box.left > intervals.last().second) {
+                    intervals.add(box.left to box.right)
+                } else {
+                    val last = intervals[intervals.size - 1]
+                    intervals[intervals.size - 1] = last.first to maxOf(last.second, box.right)
+                }
+            }
+            if (intervals.size < 2) return listOf(entries)
+            val totalWidth = (sorted.maxOf { it.right } - sorted.minOf { it.left }).coerceAtLeast(1f)
+            val minGap = maxOf(lineHeight * 1.5f, totalWidth * .06f)
+            val candidates = (0 until intervals.size - 1).map { index ->
+                val gapLeft = intervals[index].second
+                val gapRight = intervals[index + 1].first
+                Triple(gapLeft, gapRight, gapRight - gapLeft)
+            }.filter { it.third > minGap }.sortedByDescending { it.third }
+            for ((gapLeft, gapRight, _) in candidates) {
+                val split = (gapLeft + gapRight) / 2f
+                val left = entries.filter { it.centerX <= split }
+                val right = entries.filter { it.centerX > split }
+                if (left.isEmpty() || right.isEmpty()) continue
+                val leftLines = groupLines(left, lineHeight).size
+                val rightLines = groupLines(right, lineHeight).size
+                // A single row of widely-spaced words is still one line, not a column.
+                if (leftLines < 2 && rightLines < 2) continue
+                val leftTop = left.minOf { it.top }
+                val leftBottom = left.maxOf { it.bottom }
+                val rightTop = right.minOf { it.top }
+                val rightBottom = right.maxOf { it.bottom }
+                val overlap = minOf(leftBottom, rightBottom) - maxOf(leftTop, rightTop)
+                if (overlap <= lineHeight * .5f) continue
+                return splitColumns(left, lineHeight, depth + 1) + splitColumns(right, lineHeight, depth + 1)
+            }
+            return listOf(entries)
+        }
+
+        /** Groups boxes sharing a vertical band into visual lines, top to bottom. */
+        private fun groupLines(blocks: List<RawBox>, lineHeight: Float): List<List<RawBox>> {
+            val sorted = blocks.sortedWith(compareBy<RawBox> { it.top }.thenBy { it.left })
+            val lines = mutableListOf<MutableList<RawBox>>()
+            for (box in sorted) {
+                var bestIndex = -1
+                var bestScore = Float.NEGATIVE_INFINITY
+                for (index in lines.indices) {
+                    val line = lines[index]
+                    val top = line.minOf { it.top }
+                    val bottom = line.maxOf { it.bottom }
+                    val overlap = minOf(bottom, box.bottom) - maxOf(top, box.top)
+                    val minHeight = minOf(box.height, bottom - top).coerceAtLeast(1f)
+                    val ratio = overlap / minHeight
+                    val centerDistance = abs((box.top + box.bottom) / 2f - (top + bottom) / 2f)
+                    val sameLine = ratio > .45f || centerDistance <= lineHeight * .5f
+                    if (sameLine && ratio > bestScore) {
+                        bestScore = ratio
+                        bestIndex = index
+                    }
+                }
+                if (bestIndex >= 0) lines[bestIndex].add(box) else lines.add(mutableListOf(box))
+            }
+            return lines.sortedBy { line -> line.minOf { it.top } }
+        }
+
+        private fun joinLine(line: List<RawBox>, lineHeight: Float): String {
+            val sorted = line.sortedBy { it.left }
+            val builder = StringBuilder()
+            var previous: RawBox? = null
+            for (box in sorted) {
+                val prev = previous
+                if (prev != null) {
+                    val gap = box.left - prev.right
+                    val cjkAdjacent = isCjk(prev.text.lastOrNull()) && isCjk(box.text.firstOrNull())
+                    val separator = when {
+                        gap <= lineHeight * .15f -> ""
+                        cjkAdjacent && gap <= lineHeight * .9f -> ""
+                        else -> " "
+                    }
+                    builder.append(separator)
+                }
+                builder.append(box.text)
+                previous = box
+            }
+            return builder.toString()
+        }
+
+        private fun isCjk(c: Char?): Boolean {
+            if (c == null) return false
+            return Character.UnicodeScript.of(c.code) == Character.UnicodeScript.HAN ||
+                Character.UnicodeBlock.of(c) in setOf(
+                    Character.UnicodeBlock.CJK_SYMBOLS_AND_PUNCTUATION,
+                    Character.UnicodeBlock.HIRAGANA,
+                    Character.UnicodeBlock.KATAKANA,
+                    Character.UnicodeBlock.HANGUL_SYLLABLES,
+                )
         }
     }
 }
@@ -138,6 +462,8 @@ internal object ImeOcrModel {
 internal interface ImeOcrEngine {
     fun readiness(): ImeOcrReadiness
     fun recognize(bitmap: Bitmap, callback: (Result<List<ImeOcrBlock>>) -> Unit)
+    /** Loads/caches the recognizer so the first capture does not pay cold start. */
+    fun warmUp() = Unit
     /** Releases worker resources; default no-op for stateless engines. */
     fun close() = Unit
 }
@@ -219,6 +545,8 @@ internal class ImeNativeOcrEngine(private val context: Context) : ImeOcrEngine {
 internal class ImeOcrSelection(
     blocks: List<ImeOcrBlock>,
     private val initiallySelected: Boolean = true,
+    private val imageWidth: Int = 0,
+    private val imageHeight: Int = 0,
 ) {
     val blocks: List<ImeOcrBlock> = blocks
     private val selected = BooleanArray(blocks.size) { initiallySelected }
@@ -240,9 +568,112 @@ internal class ImeOcrSelection(
 
     fun selectAll(value: Boolean = true) = selected.fill(value)
 
-    /** Selected blocks in reading order, one per line. */
-    fun text(separator: String = "\n"): String =
-        blocks.filterIndexed { index, _ -> selected[index] }.joinToString(separator) { it.text.trim() }.trim()
+    private fun selectedBlocks(): List<ImeOcrBlock> =
+        blocks.filterIndexed { index, _ -> selected[index] }
+
+    /** Smart multi-column / multi-line layout for the current selection. */
+    fun layout(separator: String = "\n"): ImeOcrLayout =
+        ImeOcrLayout.from(selectedBlocks(), imageWidth, imageHeight, separator)
+
+    /** Selected blocks in reading order with smart line/column merging. */
+    fun text(separator: String = "\n"): String = layout(separator).text
+
+    /** Selected boxes as normalized `[x,y,w,h]` notes for the polish model. */
+    fun polishContext(): String = layout().polishContext()
 
     val canInsert: Boolean get() = text().isNotEmpty()
+}
+
+/**
+ * OCR polish runner that carries the selected text boxes' normalized
+ * coordinates into the polish model prompt. The camera card cannot modify the
+ * shared clipboard polish pipeline, so it drives the same native
+ * `ime_clipboard_polish_control` command directly and passes a layout
+ * annotation alongside the recognized text. Any failure returns null so the
+ * caller keeps the raw selection instead of losing the user's text.
+ */
+internal object ImeOcrPolish {
+    private const val CONTROL = "ime_clipboard_polish_control"
+    private const val TIMEOUT_MS = 30_000L
+    private const val POLL_MS = 80L
+    internal const val MAX_PROMPT_BYTES = 12_000
+
+    /** Test seam: receives original text, the full prompt and completion. */
+    @Volatile internal var runnerForTest: ((String, String, (String?) -> Unit) -> Unit)? = null
+
+    /** Builds the polish prompt carrying per-box normalized `[x,y,w,h]` context. */
+    fun buildPrompt(text: String, layout: ImeOcrLayout): String {
+        val context = layout.polishContext()
+        if (context.isBlank()) return text
+        return buildString {
+            append("下面这段文字由 OCR 从照片识别得到，附有每个文本框的归一化坐标 [x,y,w,h]")
+            append("（以图片左上角为原点，x/y/w/h 是相对图片宽高的 0~1 比例；同一行按 x 递增，")
+            append("同一栏按 y 递增，分栏之间以空行分隔）。请据此理解分栏与段落结构。\n")
+            append("要求：保持原有分栏、换行和段落结构，只输出润色后的正文；")
+            append("不要输出坐标、说明、标题或任何标记。\n\n")
+            append("【OCR 文本】\n").append(text).append("\n\n")
+            append("【版面坐标】\n").append(context)
+        }
+    }
+
+    fun polish(text: String, layout: ImeOcrLayout, onDone: (String?) -> Unit) {
+        val prompt = buildPrompt(text, layout)
+        runnerForTest?.let { runner ->
+            runCatching { runner(text, prompt, onDone) }.onFailure { onDone(null) }
+            return
+        }
+        if (prompt.toByteArray(Charsets.UTF_8).size > MAX_PROMPT_BYTES) {
+            onDone(null)
+            return
+        }
+        java.util.concurrent.CompletableFuture.supplyAsync {
+            val id = java.util.UUID.randomUUID().toString()
+            fun control(action: String, args: org.json.JSONObject = org.json.JSONObject()): String? {
+                args.put("id", id).put("action", action)
+                val response = org.json.JSONObject(OpenLessNative.nativeInvoke(CONTROL, args.toString()))
+                check(response.optBoolean("ok")) { "OCR polish $action failed" }
+                return if (response.isNull("value")) null else response.getString("value")
+            }
+            try {
+                control("start", org.json.JSONObject().put("text", prompt))
+                var polished: String? = null
+                val deadline = System.nanoTime() + TIMEOUT_MS * 1_000_000L
+                while (polished == null) {
+                    if (Thread.currentThread().isInterrupted) break
+                    if (System.nanoTime() >= deadline) break
+                    val polled = control("poll")
+                    if (polled.isNullOrBlank()) Thread.sleep(POLL_MS) else polished = polled
+                }
+                cleanPolished(polished)
+            } catch (error: Throwable) {
+                null
+            } finally {
+                runCatching { control("cancel") }
+            }
+        }.whenComplete { result, error ->
+            onDone(if (error == null) result else null)
+        }
+    }
+
+    /** Strips any echoed prompt scaffolding so only the polished body remains. */
+    internal fun cleanPolished(value: String?): String? {
+        var text = value?.trim().orEmpty()
+        if (text.isEmpty()) return null
+        val marker = "【OCR 文本】"
+        val start = text.indexOf(marker)
+        if (start >= 0) {
+            val after = text.substring(start + marker.length).trimStart('\n', '\r', ' ', '\t')
+            val end = after.indexOf("【版面坐标】")
+            text = (if (end >= 0) after.substring(0, end) else after).trim()
+        }
+        val coordinate = Regex("""^[-•*]?\s*\[\s*\d*\.?\d+\s*,\s*\d*\.?\d+\s*,\s*\d*\.?\d+\s*,\s*\d*\.?\d+\s*\]""")
+        val lines = text.lines().filterNot { line ->
+            val trimmed = line.trim()
+            trimmed.startsWith("【版面坐标】") || trimmed.startsWith("【OCR 文本】") ||
+                trimmed.startsWith("下面这段文字由 OCR") || trimmed.startsWith("要求：保持原有") ||
+                coordinate.containsMatchIn(trimmed)
+        }
+        val cleaned = lines.joinToString("\n").trim()
+        return cleaned.ifEmpty { null }
+    }
 }

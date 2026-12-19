@@ -1,6 +1,8 @@
 package com.openless.app
 
 import android.content.Context
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.text.Editable
 import android.text.InputFilter
 import android.text.TextUtils
@@ -127,7 +129,7 @@ internal class ImeToolEditor(
         super.onDetachedFromWindow()
     }
 
-    private fun dismissStyleMenu() {
+    internal fun dismissStyleMenu() {
         ++styleRequest
         styleMenu?.let { if (it.isShowing) it.dismiss() }
         styleMenu = null
@@ -189,13 +191,24 @@ internal class ImeToolEditor(
                     addView(menu, ViewGroup.LayoutParams(-1, -2))
                 }
                 val visibleRows = minOf(list.size, STYLE_MAX_ROWS)
-                val popup = PopupWindow(scroll, dp(196), visibleRows * rowHeight + dp(8), true).apply {
+                val popupHeight = visibleRows * rowHeight + dp(8)
+                // Never focusable: a focusable popup steals window focus from the
+                // IME window, which makes the system dismiss the keyboard (and with
+                // it the polish strip). Keep the strip intact and float a dismissible
+                // overlay above it instead.
+                val popup = PopupWindow(scroll, dp(196), popupHeight, false).apply {
                     elevation = dp(8).toFloat()
                     isOutsideTouchable = true
+                    setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
                 }
                 popup.setOnDismissListener { if (styleMenu === popup) styleMenu = null }
                 styleMenu = popup
-                popup.showAsDropDown(anchor, 0, dp(2))
+                val anchorHeight = anchor.height.takeIf { it > 0 } ?: dp(STYLE_ROW_DP)
+                val onScreen = IntArray(2).also(anchor::getLocationOnScreen)
+                val gap = dp(4)
+                val yoff = if (onScreen[1] >= popupHeight + gap)
+                    -(anchorHeight + popupHeight + gap) else 0
+                popup.showAsDropDown(anchor, 0, yoff)
             }
         }
     }

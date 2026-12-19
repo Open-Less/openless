@@ -30,10 +30,25 @@ internal class ImePpOcrOnnxEngine(
     private val dictionary: List<String> = readDictionary(context),
 ) : ImeOcrEngine {
 
-    override fun close() { executor.shutdown() }
-
     private val executor = Executors.newSingleThreadExecutor { task ->
         Thread(task, "OpenLessPpOcr").apply { isDaemon = true }
+    }
+
+    @Volatile private var detSession: OrtSession? = null
+    @Volatile private var recSession: OrtSession? = null
+
+    override fun close() {
+        executor.shutdown()
+        runCatching { detSession?.close() }
+        detSession = null
+        runCatching { recSession?.close() }
+        recSession = null
+    }
+
+    /** Pre-loads the detection/recognition sessions on the worker thread. */
+    override fun warmUp() {
+        if (!readiness().ready) return
+        runCatching { executor.execute { runCatching { sessions() } } }
     }
 
     override fun readiness(): ImeOcrReadiness {
@@ -62,33 +77,45 @@ internal class ImePpOcrOnnxEngine(
     }
 
     private fun recognizeBlocking(bitmap: Bitmap): List<ImeOcrBlock> {
-        val directory = ImeOcrModel.directory(context.applicationContext)
-        val env = OrtEnvironment.getEnvironment()
-        val det = loadSession(env, File(directory, DET_MODEL)) ?: error("检测模型加载失败")
-        val rec = loadSession(env, File(directory, REC_MODEL)) ?: error("识别模型加载失败")
-        det.use { detection ->
-            rec.use { recognition ->
-                val resized = resizeTo(bitmap, DET_SIZE)
+        val (detection, recognition) = sessions()
+        val resized = resizeTo(bitmap, DET_SIZE)
+        try {
+            val probability = runDetection(env(), detection, resized)
+            val boxes = boxesFromProbability(probability, DET_SIZE, DET_SIZE,
+                bitmap.width, bitmap.height)
+            val blocks = boxes.mapNotNull { box ->
+                val crop = cropBitmap(bitmap, box)
                 try {
-                    val probability = runDetection(env, detection, resized)
-                    val boxes = boxesFromProbability(probability, DET_SIZE, DET_SIZE,
-                        bitmap.width, bitmap.height)
-                    val blocks = boxes.mapNotNull { box ->
-                        val crop = cropBitmap(bitmap, box)
-                        try {
-                            val text = runRecognition(env, recognition, crop)
-                            if (text.isBlank()) null
-                            else ImeOcrBlock(text, box.left, box.top, box.right, box.bottom)
-                        } finally {
-                            if (crop !== bitmap) crop.recycle()
-                        }
-                    }
-                    return ImeOcrBlock.ordered(blocks)
+                    val text = runRecognition(env(), recognition, crop)
+                    if (text.isBlank()) null
+                    else ImeOcrBlock(text, box.left, box.top, box.right, box.bottom)
                 } finally {
-                    if (resized !== bitmap) resized.recycle()
+                    if (crop !== bitmap) crop.recycle()
                 }
             }
+            return ImeOcrBlock.ordered(blocks)
+        } finally {
+            if (resized !== bitmap) resized.recycle()
         }
+    }
+
+    private fun env(): OrtEnvironment = OrtEnvironment.getEnvironment()
+
+    /** Loads and caches both ONNX sessions once; reused by [warmUp] and captures. */
+    private fun sessions(): Pair<OrtSession, OrtSession> {
+        val existingDet = detSession
+        val existingRec = recSession
+        if (existingDet != null && existingRec != null) return existingDet to existingRec
+        val directory = ImeOcrModel.directory(context.applicationContext)
+        val environment = env()
+        val det = loadSession(environment, File(directory, DET_MODEL)) ?: error("检测模型加载失败")
+        val rec = loadSession(environment, File(directory, REC_MODEL)) ?: run {
+            runCatching { det.close() }
+            error("识别模型加载失败")
+        }
+        detSession = det
+        recSession = rec
+        return det to rec
     }
 
     private fun loadSession(env: OrtEnvironment, file: File): OrtSession? =
@@ -320,6 +347,13 @@ internal class ImeCompositeOcrEngine(private val engines: List<ImeOcrEngine>) : 
             if (firstBlock == null) firstBlock = readiness
         }
         return firstBlock ?: ImeOcrReadiness.Unavailable("没有可用的 OCR 引擎")
+    }
+
+    override fun warmUp() {
+        val ready = engines.firstOrNull {
+            runCatching { it.readiness().ready }.getOrDefault(false)
+        } ?: return
+        runCatching { ready.warmUp() }
     }
 
     override fun recognize(bitmap: Bitmap, callback: (Result<List<ImeOcrBlock>>) -> Unit) {

@@ -1,8 +1,11 @@
 package com.openless.app
 
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -15,10 +18,17 @@ private fun android.content.Context.dp(value: Int) = (value * resources.displayM
 
 /** IME-owned chooser; a one-shot choice does not change the active style. */
 internal object ImeStylePicker {
+    private var menu: android.widget.PopupWindow? = null
+    private var request = 0
     private fun invoke(command: String, args: JSONObject = JSONObject()): Any {
         val envelope = JSONObject(OpenLessNative.nativeInvoke(command, args.toString()))
         check(envelope.optBoolean("ok")) { "风格服务不可用" }
         return envelope.get("value")
+    }
+    fun dismiss() {
+        ++request
+        menu?.let { if (it.isShowing) it.dismiss() }
+        menu = null
     }
 
     fun show(anchor: ImeToolEditor, valid: () -> Boolean, changed: () -> Unit) {
@@ -39,30 +49,66 @@ internal object ImeStylePicker {
         }
 
     fun choose(anchor: View, valid: () -> Boolean, selected: (String) -> Unit) {
+        if (menu?.isShowing == true) { dismiss(); return }
+        val token = ++request
         enabledStyles().whenComplete { rows, error -> anchor.post {
-            if (!valid() || !anchor.isAttachedToWindow) return@post
+            if (token != request || !valid() || !anchor.isAttachedToWindow) return@post
             if (error != null || rows.isNullOrEmpty()) {
                 Toast.makeText(anchor.context, "暂无可用风格包，请先在设置中配置", Toast.LENGTH_SHORT).show()
                 return@post
             }
             // PopupMenu uses large platform rows and can cover the IME.  Keep the
-            // chooser inside the IME surface with compact, deterministic rows.
-            val list = LinearLayout(anchor.context).apply {
+            // chooser inside a compact, non-focusable overlay so the IME window
+            // keeps focus and the underlying strip stays intact.
+            val context = anchor.context
+            val rowHeight = context.dp(40)
+            val visibleRows = minOf(rows.size, 4)
+            val popupHeight = visibleRows * rowHeight + context.dp(12)
+            val list = LinearLayout(context).apply {
+                tag = "ime-style-menu"
                 orientation = LinearLayout.VERTICAL
-                setPadding(anchor.context.dp(8), anchor.context.dp(6), anchor.context.dp(8), anchor.context.dp(6))
-                background = GradientDrawable().apply { setColor((anchor.context as? android.content.Context)?.let { ImePalette.resolve(false).surface } ?: 0xff202124.toInt()); cornerRadius = anchor.context.dp(12).toFloat() }
+                setPadding(context.dp(8), context.dp(6), context.dp(8), context.dp(6))
+                background = GradientDrawable().apply {
+                    setColor(ImePalette.resolve(false).surface)
+                    cornerRadius = context.dp(12).toFloat()
+                }
             }
+            var popup: android.widget.PopupWindow? = null
             rows.forEach { row ->
-                list.addView(TextView(anchor.context).apply {
-                    text = (if (row.optBoolean("active")) "✓  " else "     ") + row.getString("name")
+                list.addView(TextView(context).apply {
+                    val name = row.getString("name")
+                    text = (if (row.optBoolean("active")) "✓  " else "     ") + name
                     textSize = 14f; gravity = Gravity.CENTER_VERTICAL
-                    setTextColor(ImePalette.resolve(false).text); setPadding(anchor.context.dp(10), 0, anchor.context.dp(10), 0)
-                    setOnClickListener { if (valid()) { selected(row.getString("id")) } }
-                }, LinearLayout.LayoutParams(-1, anchor.context.dp(40)))
+                    isSingleLine = true; maxLines = 1
+                    setTextColor(ImePalette.resolve(false).text)
+                    setPadding(context.dp(10), 0, context.dp(10), 0)
+                    setOnClickListener {
+                        val id = row.getString("id")
+                        popup?.dismiss()
+                        if (valid()) selected(id)
+                    }
+                }, LinearLayout.LayoutParams(-1, rowHeight))
             }
-            val popup = android.widget.PopupWindow(list, anchor.context.dp(220), android.view.ViewGroup.LayoutParams.WRAP_CONTENT, true).apply { elevation = anchor.context.dp(8).toFloat(); isOutsideTouchable = true }
-            popup.showAsDropDown(anchor.findViewWithTag<View>("ime-tool-styles") ?: anchor, 0, -anchor.height)
-            list.setOnClickListener { popup.dismiss() }
+            val scroll = ScrollView(context).apply {
+                tag = "ime-style-scroll"
+                isVerticalScrollBarEnabled = false
+                addView(list, ViewGroup.LayoutParams(-1, -2))
+            }
+            val overlay = android.widget.PopupWindow(scroll, context.dp(220), popupHeight, false).apply {
+                elevation = context.dp(8).toFloat()
+                isOutsideTouchable = true
+                setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            }
+            popup = overlay
+            overlay.setOnDismissListener { if (menu === overlay) menu = null }
+            menu = overlay
+            val target = anchor.findViewWithTag<View>("ime-tool-styles") ?: anchor
+            val anchorHeight = target.height.takeIf { it > 0 } ?: anchor.height.takeIf { it > 0 } ?: context.dp(38)
+            val onScreen = IntArray(2).also(target::getLocationOnScreen)
+            val gap = context.dp(4)
+            val yoff = if (onScreen[1] >= popupHeight + gap)
+                -(anchorHeight + popupHeight + gap) else 0
+            overlay.showAsDropDown(target, 0, yoff)
         } }
     }
 }

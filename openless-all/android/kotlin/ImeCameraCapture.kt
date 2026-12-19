@@ -119,6 +119,65 @@ internal object ImeCameraPermission {
 }
 
 /**
+ * Host seam for hiding the keyboard while the floating capture card is up and
+ * restoring it once the card finishes. The production IME is an
+ * InputMethodService, so [hideForCapture] resolves it directly and calls
+ * requestHideSelf/requestShowSelf; tests can attach a fake host.
+ */
+internal interface ImeOcrKeyboardHost {
+    fun hideKeyboard()
+    fun showKeyboard()
+}
+
+internal object ImeOcrKeyboardGate {
+    private var testHost: ImeOcrKeyboardHost? = null
+    private var activeHost: ImeOcrKeyboardHost? = null
+    private var hidden = false
+
+    internal val hiddenForTest: Boolean get() = hidden
+
+    /** Hides the keyboard once before launching the capture card. */
+    fun hideForCapture(context: Context) {
+        if (hidden) return
+        val host = testHost ?: (context as? android.inputmethodservice.InputMethodService)?.let { service ->
+            object : ImeOcrKeyboardHost {
+                override fun hideKeyboard() {
+                    runCatching { service.requestHideSelf(0) }
+                }
+
+                override fun showKeyboard() {
+                    runCatching { service.requestShowSelf(0) }
+                }
+            }
+        } ?: return
+        activeHost = host
+        hidden = true
+        runCatching { host.hideKeyboard() }
+    }
+
+    /** Restores the keyboard after the capture card closes/delivers. */
+    fun restoreAfterCapture() {
+        if (!hidden) return
+        hidden = false
+        val host = activeHost ?: return
+        activeHost = null
+        runCatching { host.showKeyboard() }
+    }
+
+    internal fun attachForTest(host: ImeOcrKeyboardHost?) {
+        testHost = host
+        activeHost = null
+        hidden = false
+    }
+
+    internal fun resetForTest() {
+        testHost = null
+        activeHost = null
+        hidden = false
+    }
+}
+
+/**
  * One-way result channel from the foreground capture activity back to the IME
  * overlay. The IME window loses focus while the activity is on top, so an
  * activity-result callback cannot be used; the activity publishes here and
@@ -135,8 +194,14 @@ internal object ImePhotoCaptureBus {
          * The activity owns the camera/photo surface, so the IME service keeps
          * owning the InputConnection: it inserts [text] directly, or runs the
          * existing local polish pipeline first when [polished] is true.
+         * [layoutContext] carries the selected boxes' normalized `[x,y,w,h]`
+         * layout notes so a polish model can understand columns/paragraphs.
          */
-        data class Commit(val text: String, val polished: Boolean = false) : Outcome
+        data class Commit(
+            val text: String,
+            val polished: Boolean = false,
+            val layoutContext: String = "",
+        ) : Outcome
         /** The user backed out of the camera without taking a photo. */
         data object Cancelled : Outcome
         /** Capturing or recognising failed with a user-readable reason. */
@@ -239,7 +304,18 @@ internal object ImePhotoCapture {
             return true
         }
         launchInFlight = true
-        val launched = launchOnce(context)
+        // Tuck the keyboard away before the centred card appears so it never
+        // covers the preview/shutter; ImeCameraCaptureActivity restores it in
+        // onDestroy once the card closes and the outcome is delivered.
+        ImeOcrKeyboardGate.hideForCapture(context)
+        if (launchActivity(context)) return true
+        ImeOcrKeyboardGate.restoreAfterCapture()
+        Log.w(TAG, "capture activity unavailable, falling back to system camera")
+        val launched = launchSystemCamera(context)
+        // The service-triggered system camera has no IME-owned activity to
+        // report an outcome, so don't hold the duplicate-launch guard open
+        // forever if that fallback is ever taken.
+        if (launched) onOutcomeConsumed()
         if (!launched) launchInFlight = false
         return launched
     }
@@ -251,7 +327,7 @@ internal object ImePhotoCapture {
 
     internal fun isLaunchInFlight(): Boolean = launchInFlight
 
-    private fun launchOnce(context: Context): Boolean {
+    internal fun launchOnce(context: Context): Boolean {
         // Whether or not permission is already granted, the dedicated
         // activity owns the permission dialog and the preview.
         if (launchActivity(context)) return true
