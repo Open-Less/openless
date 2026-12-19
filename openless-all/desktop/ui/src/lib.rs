@@ -145,6 +145,8 @@ pub enum HostMessage {
     SelectionNotice(openless_core::CapsuleState, SharedString),
     Action(HostAction),
     UsageChanged,
+    #[cfg(target_os = "linux")]
+    TrayUnavailable,
     Event(Box<BackendEvent>),
     Reconcile(u64),
     Refresh,
@@ -359,7 +361,17 @@ fn activate_main(main: &mut Option<WindowHandle<Root>>, view: &Entity<Workspace>
             .is_err()
     }) {
         match open_main(view, false, cx) {
-            Ok(Some(w)) => *main = Some(w),
+            Ok(Some(w)) => {
+                *main = Some(w);
+                // A compositor may deny focus, so do not rely on an activation
+                // event to unhide the workspace after recreating the window.
+                if view.read(cx).hidden {
+                    view.update(cx, |s, cx| {
+                        s.hidden = false;
+                        cx.notify();
+                    });
+                }
+            }
             Ok(None) => {}
             Err(e) => log::error!("Window: {e}"),
         }
@@ -525,10 +537,6 @@ fn awake(desktop: Arc<Desktop>, mut main: Option<WindowHandle<Root>>, cx: &mut A
     }
     if (!silent || !cfg!(target_os = "macos")) && main.is_none() {
         main = open_main(&view, silent, cx)?;
-        if silent && cfg!(target_os = "linux") {
-            // No window was created; tray/ShowMain recreates it on demand.
-            main = None;
-        }
     }
     let send = desktop.messages.clone();
     let core = desktop.core.clone();
@@ -593,6 +601,10 @@ fn awake(desktop: Arc<Desktop>, mut main: Option<WindowHandle<Root>>, cx: &mut A
                 if let HostMessage::OnMain(job) = message {
                     job();
                     return;
+                }
+                #[cfg(target_os = "linux")]
+                if matches!(message, HostMessage::TrayUnavailable) && view.read(cx).hidden {
+                    activate_main(&mut main, &view, cx);
                 }
                 let activate = matches!(
                     message,
@@ -659,6 +671,8 @@ fn awake(desktop: Arc<Desktop>, mut main: Option<WindowHandle<Root>>, cx: &mut A
                         s.desktop.core.services().less_computer.cancel_pending();
                         s.toast(s.t("desktop.agentRetired"), false, cx);
                     }
+                    #[cfg(target_os = "linux")]
+                    HostMessage::TrayUnavailable => s.tray_active = false,
                     HostMessage::UsageChanged => {
                         if s.page == Page::Usage {
                             s.read_usage(cx);

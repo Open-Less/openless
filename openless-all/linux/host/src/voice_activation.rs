@@ -34,15 +34,6 @@ pub(crate) const VOICE_ACTIVATION_MODEL_ALIAS: &str = "zipformer-bilingual-zh-en
 const MAX_CONSECUTIVE_FAILURES: u32 = 5;
 
 #[derive(Default)]
-struct NoopProgress;
-
-impl RecordingProgressSink for NoopProgress {
-    fn publish_level(&self, _elapsed_ms: u64, _level: f32) -> Result<(), BackendError> {
-        Ok(())
-    }
-}
-
-#[derive(Default)]
 struct VaControl {
     paused: bool,
     stop: bool,
@@ -178,13 +169,12 @@ fn run_worker(
             continue;
         };
 
-        let frames = shared.tap.take_live();
+        let frames = shared.tap.take_wake();
         if frames.is_empty() {
             std::thread::sleep(std::time::Duration::from_millis(10));
-            continue;
         }
         for pcm in &frames {
-            if shared.stopped() || shared.paused() {
+            if shared.stopped() || shared.paused() || shared.tap.is_finish_mode() {
                 break;
             }
             let samples = pcm16_to_f32(pcm);
@@ -233,7 +223,7 @@ fn run_worker(
                         recognizer_ref.decode(stream);
                     }
                     let text = recognizer_ref.get_result(stream);
-                    if let Some(m) = fr.observe(&text, VoiceActivationCommand::Finish) {
+                    if fr.observe(&text, VoiceActivationCommand::Finish).is_some() {
                         if let Ok(Some(session)) = shared.bound_session.lock().map(|s| *s) {
                             shared.publish(VoiceActivationSignal::FinishDetected {
                                 activation_generation: generation,
@@ -474,8 +464,7 @@ impl VoiceActivationHandle for LinuxVoiceActivationHandle {
                 recorder: self.recorder.clone(),
             }),
         };
-        self.shared.tap.set_finish_mode(true);
-        self.shared.tap.take_finish_live();
+        self.shared.tap.set_finish_mode(self.shared.config.finish_enabled);
         Box::pin(async move { Ok(VoiceDictationHandoff { capture }) })
     }
 

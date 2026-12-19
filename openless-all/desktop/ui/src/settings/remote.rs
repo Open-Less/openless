@@ -19,22 +19,23 @@ pub(super) struct Remote {
     ips: Vec<String>,
     ips_pending: bool,
     devices: Vec<RemotePairedDevice>,
-    devices_pending: bool,
+    devices_request: u64,
     revoking: Option<String>,
 }
 impl Remote {
     pub(super) fn leave(&mut self) {
         self.pin = None;
         self.pending = false;
+        self.ips.clear();
+        self.ips_pending = false;
         self.devices.clear();
         self.revoking = None;
         self.generation += 1;
     }
 }
 
-/// Payload/matrix stay in `openless-core` (`remote_pairing_qr_payload`) so
-/// they are unit-tested there; the desktop UI only renders the matrix.
-pub(super) use openless_core::remote_pairing_qr_payload as pairing_qr_payload;
+/// Core builds the payload; the UI encodes and paints it.
+use openless_core::remote_pairing_qr_payload as pairing_qr_payload;
 
 fn qr_matrix(payload: &str) -> Option<Vec<Vec<bool>>> {
     let code = qrcode::QrCode::new(payload.as_bytes()).ok()?;
@@ -68,7 +69,7 @@ fn qr_code_view(matrix: Vec<Vec<bool>>) -> impl IntoElement {
             if n == 0 {
                 return;
             }
-            let quiet = 2f32;
+            let quiet = 4f32;
             let cells = n as f32 + quiet * 2.;
             let cell = (f32::from(bounds.size.width) / cells)
                 .min(f32::from(bounds.size.height) / cells);
@@ -167,18 +168,13 @@ impl Workspace {
         if !running {
             return;
         }
-        let (generation, load_ips, load_devices) = {
-            let state = &mut self.settings.remote;
-            let load_ips = !state.ips_pending && state.ips.is_empty();
-            let load_devices = !state.devices_pending;
-            if load_ips {
-                state.ips_pending = true;
-            }
-            if load_devices {
-                state.devices_pending = true;
-            }
-            (state.generation, load_ips, load_devices)
-        };
+        let state = &mut self.settings.remote;
+        let generation = state.generation;
+        let load_ips = !state.ips_pending && state.ips.is_empty();
+        state.ips_pending |= load_ips;
+        // A new status event supersedes any outstanding device snapshot.
+        state.devices_request += 1;
+        let request = state.devices_request;
         if load_ips {
             let api = core.services().remote_input.clone();
             self.work(
@@ -195,46 +191,15 @@ impl Workspace {
                 },
             );
         }
-        if load_devices {
-            let api = core.services().remote_input.clone();
-            self.work(
-                cx,
-                async move { Ok(api.paired_devices().await?) },
-                move |s, result, _cx| {
-                    let state = &mut s.settings.remote;
-                    if state.generation == generation {
-                        state.devices_pending = false;
-                        if let Ok(devices) = result {
-                            state.devices = devices;
-                        }
-                    }
-                },
-            );
-        }
-    }
-    pub(super) fn set_clipboard_sync(&mut self, device_id: String, enabled: bool, cx: &mut Context<Self>) {
-        let core = self.desktop.core.clone();
-        let generation = self.settings.remote.generation;
+        let api = core.services().remote_input.clone();
         self.work(
             cx,
-            async move {
-                core.services()
-                    .remote_input
-                    .set_device_clipboard_sync(&device_id, enabled)
-                    .await?;
-                Ok(core.services().remote_input.paired_devices().await?)
-            },
-            move |s, result, cx| {
+            async move { Ok(api.paired_devices().await?) },
+            move |s, result, _cx| {
                 let state = &mut s.settings.remote;
-                if state.generation != generation {
-                    return;
-                }
-                match result {
-                    Ok(devices) => state.devices = devices,
-                    Err(error) => {
-                        s.settings.remote.devices_pending = false;
-                        s.toast(error.to_string(), true, cx);
-                        s.load_remote_aux(cx);
+                if state.generation == generation && state.devices_request == request {
+                    if let Ok(devices) = result {
+                        state.devices = devices;
                     }
                 }
             },
@@ -247,7 +212,7 @@ impl Workspace {
         self.settings.remote.revoking = Some(device_id.clone());
         let core = self.desktop.core.clone();
         let generation = self.settings.remote.generation;
-        let toast_name = name.clone();
+        let toast_name = name;
         self.work(
             cx,
             async move {
@@ -255,7 +220,7 @@ impl Workspace {
                     .remote_input
                     .revoke_paired_device(&device_id)
                     .await?;
-                Ok(core.services().remote_input.paired_devices().await?)
+                Ok(())
             },
             move |s, result, cx| {
                 let state = &mut s.settings.remote;
@@ -264,8 +229,8 @@ impl Workspace {
                 }
                 state.revoking = None;
                 match result {
-                    Ok(devices) => {
-                        state.devices = devices;
+                    Ok(()) => {
+                        s.load_remote_aux(cx);
                         s.toast(
                             s.lang.fmt(
                                 "settings.remoteInput.deviceRevoked",
@@ -419,8 +384,10 @@ impl Workspace {
                 lan_ips.push(ip.to_owned());
             }
         }
-        let payload = pairing_qr_payload(&status, &pin, &state.ips);
-        let qr = qr_matrix(&payload).map(qr_code_view);
+        let qr = state.pin.as_ref()
+            .filter(|_| !state.pending && (!lan_ips.is_empty() || !status.urls.is_empty()))
+            .and_then(|pin| qr_matrix(&pairing_qr_payload(&status, pin.expose_secret(), &state.ips)))
+            .map(qr_code_view);
         let listen_text = self.lang.fmt(
             "settings.remoteInput.listenRunning",
             &[
@@ -527,17 +494,9 @@ impl Workspace {
                     )
                     .child(self.setting(
                         "settings.remoteInput.clipboardSyncLabel",
-                        "settings.remoteInput.clipboardSyncDesc",
-                        self.switch_control(
-                            SharedString::from(format!("clipboardSync:{}", device.id)),
-                            self.t("settings.remoteInput.clipboardSyncLabel"),
-                            device.clipboard_sync,
-                            cx,
-                            {
-                                let did = device.id.clone();
-                                move |s, enabled, _, cx| s.set_clipboard_sync(did.clone(), enabled, cx)
-                            },
-                        ),
+                        "",
+                        // The transport does not implement clipboard transfer yet.
+                        p.badge(self.t("common.comingSoon")),
                     )),
             );
             let did = device.id.clone();
@@ -701,4 +660,3 @@ impl Workspace {
         ))
     }
 }
-

@@ -12,6 +12,7 @@ use serde_json::json;
 #[derive(Default)]
 pub(super) struct Advanced {
     debug: diagnostics::Diagnostics,
+    dragging_eq: Option<usize>,
     directions: Option<Vec<StableExpressionDirection>>,
     sliders: std::collections::HashMap<String, Entity<gpui_component::slider::SliderState>>,
     search: search::Search,

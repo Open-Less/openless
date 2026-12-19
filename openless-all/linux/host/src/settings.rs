@@ -743,7 +743,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn less_computer_optional_methods_are_tolerated() {
         for method in [
             "SetLessComputerHotkeyRaw",

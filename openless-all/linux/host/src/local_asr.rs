@@ -52,7 +52,7 @@ pub struct LinuxLocalAsrRuntime {
 /// the shared sherpa engine so the standby worker can own a recognizer
 /// independent of the dictation-time local-ASR lease.
 #[cfg(all(target_os = "linux", feature = "local-asr"))]
-pub struct LinuxOnlineRecognizer(pub Arc<native::OnlineRecognizer>);
+pub struct LinuxOnlineRecognizer(Arc<native::OnlineRecognizer>);
 
 #[cfg(all(target_os = "linux", feature = "local-asr"))]
 impl LinuxOnlineRecognizer {
@@ -92,7 +92,7 @@ impl LinuxOnlineRecognizer {
 }
 
 #[cfg(all(target_os = "linux", feature = "local-asr"))]
-pub struct LinuxOnlineStream(pub native::OnlineStream);
+pub struct LinuxOnlineStream(native::OnlineStream);
 
 #[cfg(all(target_os = "linux", feature = "local-asr"))]
 impl LinuxOnlineStream {

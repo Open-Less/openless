@@ -70,7 +70,7 @@ local-ip-address = "0.6"
 # responder can share 5353 with avahi/systemd-resolved (Linux) / mDNSResponder
 # (macOS). Already in the lockfile transitively (0.6.7); pinning it here only
 # makes the direct dependency explicit.
-socket2 = "0.6"
+socket2 = { version = "0.6", features = ["all"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 axum = { version = "0.7", default-features = false, features = ["ws", "http1", "tokio", "query"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto", "server", "http1"] }

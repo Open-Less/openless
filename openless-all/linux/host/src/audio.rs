@@ -94,6 +94,7 @@ struct StandbyTapState {
     preroll_bytes: usize,
     paused: bool,
     finish_mode: bool,
+    promoted: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -104,19 +105,30 @@ impl StandbyTap {
     pub(crate) fn push_frame(&self, frame: &RawAudioFrame) {
         let pcm = frame.to_i16_le_mono_16k();
         let mut state = self.inner.lock().expect("standby tap lock poisoned");
-        if state.paused {
+        if state.paused || pcm.is_empty() {
             return;
         }
-        state.preroll_bytes += pcm.len();
-        state.preroll.push_back(pcm.clone());
-        while state.preroll_bytes > STANDBY_PREROLL_MAX_BYTES {
-            match state.preroll.pop_front() {
-                Some(old) => state.preroll_bytes -= old.len(),
-                None => break,
+        if !state.promoted {
+            state.preroll_bytes += pcm.len();
+            state.preroll.push_back(pcm.clone());
+            while state.preroll_bytes > STANDBY_PREROLL_MAX_BYTES {
+                if let Some(old) = state.preroll.pop_front() {
+                    state.preroll_bytes -= old.len();
+                } else {
+                    break;
+                }
             }
         }
         if state.finish_mode {
+            if state.finish_live.len() >= AUDIO_PROCESSING_QUEUE_CAPACITY {
+                state.finish_live.pop_front();
+            }
             state.finish_live.push_back(pcm.clone());
+        }
+        // Hotkey-only standby has no wake consumer; never accumulate the
+        // entire microphone history while waiting for a handoff.
+        if state.live.len() >= AUDIO_PROCESSING_QUEUE_CAPACITY {
+            state.live.pop_front();
         }
         state.live.push_back(pcm);
     }
@@ -135,25 +147,30 @@ impl StandbyTap {
         state.paused = paused;
         if paused {
             state.live.clear();
+            state.finish_live.clear();
+            state.preroll.clear();
+            state.preroll_bytes = 0;
         }
     }
-    pub(crate) fn is_paused(&self) -> bool {
-        self.inner.lock().expect("standby tap lock poisoned").paused
+    pub(crate) fn take_wake(&self) -> Vec<Vec<u8>> {
+        let mut state = self.inner.lock().expect("standby tap lock poisoned");
+        if state.promoted || state.finish_mode {
+            return Vec::new();
+        }
+        state.live.drain(..).collect()
     }
     pub(crate) fn take_live(&self) -> Vec<Vec<u8>> {
         let mut state = self.inner.lock().expect("standby tap lock poisoned");
         state.live.drain(..).collect()
     }
-    pub(crate) fn take_preroll(&self) -> Vec<Vec<u8>> {
+    fn promote(&self) -> Vec<Vec<u8>> {
         let mut state = self.inner.lock().expect("standby tap lock poisoned");
+        // Atomically switch live ownership to dictation. Outstanding wake
+        // frames are already represented in the pre-roll, not new audio.
+        state.promoted = true;
+        state.live.clear();
         state.preroll_bytes = 0;
         state.preroll.drain(..).collect()
-    }
-    pub(crate) fn clear(&self) {
-        let mut state = self.inner.lock().expect("standby tap lock poisoned");
-        state.live.clear();
-        state.preroll.clear();
-        state.preroll_bytes = 0;
     }
 }
 
@@ -550,6 +567,33 @@ impl LinuxPendingCapture {
 
 #[cfg(test)]
 mod meter_lease_tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn standby_is_bounded_and_wake_cannot_steal_dictation_frames() {
+        let tap = super::StandbyTap::default();
+        let frame = super::RawAudioFrame {
+            captured_at: std::time::Instant::now(),
+            samples: vec![0.25; 320],
+            channels: 1,
+            input_sample_rate: 16_000,
+        };
+        for _ in 0..200 {
+            tap.push_frame(&frame);
+        }
+        assert_eq!(tap.take_wake().len(), super::AUDIO_PROCESSING_QUEUE_CAPACITY);
+        tap.set_paused(true);
+        tap.set_paused(false);
+        tap.push_frame(&frame);
+        tap.set_finish_mode(true);
+        assert_eq!(tap.promote().len(), 1);
+        assert!(tap.take_live().is_empty());
+        tap.push_frame(&frame);
+        assert_eq!(tap.take_finish_live().len(), 1);
+        tap.set_finish_mode(false);
+        assert!(tap.take_wake().is_empty());
+        assert_eq!(tap.take_live().len(), 1);
+    }
+
     #[test]
     fn idle_or_expired_meters_cannot_hold_or_reopen_capture() {
         let now=std::time::Instant::now();let deadline=now+super::METER_LEASE;
@@ -720,11 +764,11 @@ impl openless_core::PendingAudioCapture for LinuxPendingCapture {
                 let references = crate::dictation_references::Lease::start(session_id,
                     context.dictation_references_enabled && context.insertion.enabled
                         && context.output_target == openless_core::DictationOutputTarget::ForegroundApp);
-                let mut pending = *self;
+                let pending = *self;
                 // Standby (voice-activation) captures replay their tap
                 // pre-roll into the dictation consumer before live frames.
                 if let Some(tap) = pending.tap_frames.clone() {
-                    let preroll: Vec<u8> = tap.take_preroll().concat();
+                    let preroll: Vec<u8> = tap.promote().concat();
                     if !preroll.is_empty() {
                         consumer.consume_pcm_chunk(&preroll);
                     }
@@ -960,8 +1004,7 @@ fn start_linux_recording(
             None => {
                 let tap = pending.tap_frames.clone().unwrap_or_default();
                 let (tx, rx) = sync_channel(AUDIO_PROCESSING_QUEUE_CAPACITY);
-                let stop_clone = Arc::clone(&pending.stop);
-                let forward_stop = stop_clone.clone();
+                let forward_stop = Arc::clone(&pending.stop);
                 if let Some(thread) = pending.relisten_thread.take() {
                     let _ = thread.join();
                 }
@@ -992,7 +1035,6 @@ fn start_linux_recording(
                         }
                     })
                     .ok();
-                let _ = stop_clone;
                 rx
             }
         };

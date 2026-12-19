@@ -152,7 +152,7 @@ struct RemoteInputState {
     /// disconnects (marked offline) until explicitly revoked; the live
     /// connection each entry owns is tracked on the device itself.
     paired_devices: Vec<RemotePairedDevice>,
-    recoverable_sessions: VecDeque<(SessionId, SecretValue, std::time::Instant)>,
+    recoverable_sessions: VecDeque<(SessionId, SecretValue, std::time::Instant, String)>,
     pin_fails: HashMap<String, (u32, Option<std::time::Instant>)>,
     global_pin_fails: (u32, std::time::Instant),
     /// Wrong PINs since the current code was issued or last used successfully.
@@ -166,7 +166,7 @@ struct RemoteInputState {
 struct RemoteConnectionState {
     insert_text: bool,
     stream: Option<RemoteStreamState>,
-    device_id: Option<String>,
+    device_id: String,
 }
 
 /// mDNS service type advertised by hosts that run a responder. Kept in core
@@ -484,7 +484,7 @@ impl RemoteInputService {
                 RemoteConnectionState {
                     insert_text: true,
                     stream: None,
-                    device_id: Some(device_id),
+                    device_id,
                 },
             );
             drop(state);
@@ -520,13 +520,15 @@ impl RemoteInputService {
         let session_id = {
             let mut state = self.state.lock().expect("remote input state lock poisoned");
             let removed = state.connections.remove(&connection_id);
-            if let Some(device_id) = removed.as_ref().and_then(|c| c.device_id.as_deref()) {
-                // The device stays paired (offline) until revoked; only its
-                // live-connection marker is cleared.
+            if let Some(connection) = &removed {
+                // A phone may have multiple tabs connected from the same IP.
+                let remaining = state.connections.iter().find_map(|(id, other)| {
+                    (other.device_id == connection.device_id).then_some(*id)
+                });
                 for device in &mut state.paired_devices {
-                    if device.id == device_id && device.connection_id == Some(connection_id) {
-                        device.connected = false;
-                        device.connection_id = None;
+                    if device.connection_id == Some(connection_id) {
+                        device.connected = remaining.is_some();
+                        device.connection_id = remaining;
                     }
                 }
             }
@@ -595,14 +597,16 @@ impl RemoteInputService {
                         sequence: RemoteStreamSequence::new(session_id),
                         finishing: false,
                     });
+                    let device_id = connection.device_id.clone();
                     let now = std::time::Instant::now();
                     state
                         .recoverable_sessions
-                        .retain(|(_, _, created)| now.duration_since(*created) < RECOVERY_TTL);
+                        .retain(|(_, _, created, _)| now.duration_since(*created) < RECOVERY_TTL);
                     state.recoverable_sessions.push_back((
                         session_id,
                         SecretValue::new(uuid::Uuid::new_v4().to_string()),
                         now,
+                        device_id,
                     ));
                     while state.recoverable_sessions.len() > RECOVERY_SESSION_CAP {
                         state.recoverable_sessions.pop_front();
@@ -663,7 +667,7 @@ impl RemoteInputService {
                 state.connections.get_mut(&connection_id).unwrap().stream = None;
                 state
                     .recoverable_sessions
-                    .retain(|(id, _, _)| *id != session_id);
+                    .retain(|(id, _, _, _)| *id != session_id);
             } else {
                 if stream.finishing {
                     return Err(BackendError::new(
@@ -801,6 +805,11 @@ impl RemoteInputApi for RemoteInputService {
         })
     }
 
+    fn connection_active(&self, connection_id: SessionId) -> bool {
+        let state = self.state.lock().expect("remote input state lock poisoned");
+        state.running && state.connections.contains_key(&connection_id)
+    }
+
     fn paired_devices(
         &self,
     ) -> BoxFuture<'static, Result<Vec<RemotePairedDevice>, BackendError>> {
@@ -818,7 +827,8 @@ impl RemoteInputApi for RemoteInputService {
         let service = self.clone();
         let device_id = device_id.to_owned();
         Box::pin(async move {
-            let (device, session_id) = {
+            let _lifecycle = service.lifecycle.lock().await;
+            let sessions = {
                 let mut state = service.state.lock().expect("remote input state lock poisoned");
                 let Some(index) = state.paired_devices.iter().position(|d| d.id == device_id)
                 else {
@@ -829,18 +839,24 @@ impl RemoteInputApi for RemoteInputService {
                 };
                 let device = state.paired_devices.remove(index);
                 if !state.revoked_peers.contains(&device.peer) {
-                    state.revoked_peers.push(device.peer.clone());
+                    state.revoked_peers.push(device.peer);
                 }
-                let session_id = device.connection_id.and_then(|connection_id| {
-                    state
-                        .connections
-                        .remove(&connection_id)
-                        .and_then(|connection| connection.stream.map(|stream| stream.session_id))
+                state
+                    .recoverable_sessions
+                    .retain(|(_, _, _, owner)| *owner != device_id);
+                let mut sessions = Vec::new();
+                state.connections.retain(|_, connection| {
+                    if connection.device_id != device_id {
+                        return true;
+                    }
+                    if let Some(stream) = &connection.stream {
+                        sessions.push(stream.session_id);
+                    }
+                    false
                 });
-                (device, session_id)
+                sessions
             };
-            let _ = device;
-            if let Some(session_id) = session_id {
+            for session_id in sessions {
                 // Best effort: revocation must succeed even if the audio
                 // session is already gone.
                 let _ = service.runtime.cancel_audio_session(session_id).await;
@@ -886,7 +902,7 @@ impl RemoteInputApi for RemoteInputService {
             let allowed = |state: &RemoteInputState| {
                 state.running
                     && state.connections.contains_key(&connection_id)
-                    && state.recoverable_sessions.iter().any(|(id, key, created)| {
+                    && state.recoverable_sessions.iter().any(|(id, key, created, _)| {
                         *id == session_id
                             && created.elapsed() < RECOVERY_TTL
                             && constant_time_eq(
@@ -962,10 +978,10 @@ impl RemoteInputApi for RemoteInputService {
                 .and_then(|connection| connection.stream.as_ref())
                 .is_some_and(|stream| stream.session_id == session_id);
         if owns_stream {
-            if let Some((_, key, _)) = state
+            if let Some((_, key, _, _)) = state
                 .recoverable_sessions
                 .iter()
-                .find(|(id, _, _)| *id == session_id)
+                .find(|(id, _, _, _)| *id == session_id)
             {
                 return Ok(key.clone());
             }
@@ -1066,11 +1082,7 @@ impl Clone for RemoteInputService {
 /// (one row per phone), while a name change updates that row. The id is not
 /// a credential — the one-time PIN remains the gate.
 fn paired_device_id(peer: &str) -> String {
-    let safe: String = peer
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
-    format!("phone-{safe}")
+    format!("phone-{peer}")
 }
 
 fn register_paired_device(
@@ -1089,7 +1101,6 @@ fn register_paired_device(
         .map_or(0, |d| d.as_millis() as i64);
     if let Some(device) = devices.iter_mut().find(|d| d.id == id) {
         device.name = name;
-        device.peer.clone_from(&peer.to_string());
         device.connected = true;
         device.connection_id = Some(connection_id);
         // paired_at / clipboard_sync intentionally preserved across reconnects.
@@ -1133,12 +1144,12 @@ pub fn remote_pairing_qr_payload(
         push(ip);
     }
     for url in &status.urls {
-        if let Some(host) = url
-            .trim_start_matches("https://")
-            .trim_start_matches("http://")
-            .split([':', '/'])
-            .next()
-        {
+        let authority = url.trim_start_matches("https://").trim_start_matches("http://");
+        if let Some(v6) = authority.strip_prefix('[') {
+            if let Some((host, _)) = v6.split_once(']') {
+                push(host);
+            }
+        } else if let Some(host) = authority.split([':', '/']).next() {
             push(host);
         }
     }
@@ -1370,8 +1381,8 @@ mod pairing_payload_tests {
     #[test]
     fn payload_brackets_ipv6_primary() {
         let mut s = status();
-        s.local_ips = vec!["fd00::9".into()];
-        s.urls = vec![];
+        s.local_ips.clear();
+        s.urls = vec!["https://[fd00::9]:8443/".into()];
         let payload = remote_pairing_qr_payload(&s, "123456", &[]);
         assert!(payload.starts_with("openless-remote://[fd00::9]:8443?pin=123456"), "{payload}");
     }

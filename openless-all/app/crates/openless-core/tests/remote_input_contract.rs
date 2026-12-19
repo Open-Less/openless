@@ -192,6 +192,61 @@ async fn authenticate(remote: &dyn RemoteInputApi, connection_id: SessionId) {
 }
 
 #[tokio::test]
+async fn revoke_removes_all_tabs_and_recovery_keys_but_not_other_peers() {
+    let runtime = Arc::new(FixtureRemoteRuntime::default());
+    let (backend, data_dir) = backend(Arc::clone(&runtime));
+    let remote = &backend.services().remote_input;
+    remote
+        .configure(RemoteInputConfig {
+            enabled: true,
+            port: 8443,
+        })
+        .await
+        .unwrap();
+    let first = SessionId::new();
+    let second = SessionId::new();
+    authenticate(remote.as_ref(), first).await;
+    authenticate(remote.as_ref(), second).await;
+    remote.disconnect(second).await.unwrap();
+    let device = remote.paired_devices().await.unwrap().remove(0);
+    assert!(device.connected);
+    assert_eq!(device.connection_id, Some(first));
+    let session = remote.start_stream(first).await.unwrap();
+    let key = remote.recovery_key(first, session).unwrap();
+    let tab = SessionId::new();
+    authenticate(remote.as_ref(), tab).await;
+    let other = SessionId::new();
+    let pin = remote.read_pairing_pin().await.unwrap();
+    assert_eq!(
+        remote.authenticate(other, "192.168.1.9".into(), pin.clone()).await.unwrap(),
+        RemoteAuthResult::Ok
+    );
+    remote.revoke_paired_device(&device.id).await.unwrap();
+    assert_eq!(remote.status().unwrap().connection_count, 1);
+    assert_eq!(runtime.audio_cancel_count.load(Ordering::Acquire), 1);
+    for id in [first, tab] {
+        assert!(!remote.connection_active(id));
+        assert_eq!(
+            remote.start_stream(id).await.unwrap_err().code,
+            BackendErrorCode::Cancelled
+        );
+    }
+    assert!(remote.connection_active(other));
+    assert_eq!(
+        remote.authenticate(SessionId::new(), device.peer, pin).await.unwrap(),
+        RemoteAuthResult::Revoked
+    );
+    assert_eq!(
+        remote.recover_stream(other, session, key).await.unwrap(),
+        openless_core::RemoteInputRecovery::Unavailable
+    );
+    assert_eq!(runtime.history_reads.load(Ordering::Acquire), 0);
+    remote.start_stream(other).await.unwrap();
+    remote.disconnect(other).await.unwrap();
+    let _ = std::fs::remove_dir_all(data_dir);
+}
+
+#[tokio::test]
 async fn authentication_queued_during_pin_rotation_rejects_the_previous_pin() {
     let persist_started = Arc::new(tokio::sync::Notify::new());
     let release_persist = Arc::new(tokio::sync::Notify::new());

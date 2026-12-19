@@ -41,9 +41,9 @@ fn vertical_eq_band(
     let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
     let down_bounds = bounds.clone();
     let move_bounds = bounds.clone();
-    let canvas_bounds = bounds.clone();
+    let canvas_bounds = bounds;
     let down_key = key.clone();
-    let move_key = key.clone();
+    let move_key = key;
     let track_h = 120.0f32;
     let v = value.clamp(-15, 15) as f32;
     // thumb center from top: +15dB at top, -15dB at bottom
@@ -65,9 +65,9 @@ fn vertical_eq_band(
                 .child(
                     div()
                         .absolute()
-                        .left(px(13.))
+                        .left(dp(13.))
                         .top(px(0.))
-                        .w(px(2.))
+                        .w(dp(2.))
                         .h(dp(120.))
                         .rounded_full()
                         .bg(p.line),
@@ -75,17 +75,17 @@ fn vertical_eq_band(
                 .child(
                     div()
                         .absolute()
-                        .left(px(13.))
+                        .left(dp(13.))
                         .top(dp(fill_top))
-                        .w(px(2.))
+                        .w(dp(2.))
                         .h(dp(fill_h.max(1.)))
                         .bg(p.blue),
                 )
                 .child(
                     div()
                         .absolute()
-                        .left(px(4.))
-                        .top(dp(thumb_top))
+                        .left(dp(4.))
+                        .top(dp(thumb_top - 5.))
                         .w(dp(20.))
                         .h(dp(10.))
                         .rounded(dp(3.))
@@ -101,7 +101,7 @@ fn vertical_eq_band(
                 )
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |s, ev: &MouseDownEvent, w, cx| {
+                    cx.listener(move |s, ev: &MouseDownEvent, _, cx| {
                         let b = down_bounds.get();
                         if f32::from(b.size.height) <= 0.0 {
                             return;
@@ -110,12 +110,20 @@ fn vertical_eq_band(
                             / f32::from(b.size.height).max(1.0))
                         .clamp(0.0, 1.0);
                         let db = (15.0 - ratio * 30.0).round() as i32;
+                        s.settings.advanced.dragging_eq = Some(index);
                         s.slide(down_key.clone(), db, cx);
-                        let _ = w;
                     }),
                 )
-                .on_mouse_move(cx.listener(move |s, ev: &MouseMoveEvent, w, cx| {
-                    if ev.pressed_button != Some(MouseButton::Left) {
+                .on_mouse_up(MouseButton::Left, cx.listener(|s, _, _, _| {
+                    s.settings.advanced.dragging_eq = None;
+                }))
+                .on_mouse_up_out(MouseButton::Left, cx.listener(|s, _, _, _| {
+                    s.settings.advanced.dragging_eq = None;
+                }))
+                .on_mouse_move(cx.listener(move |s, ev: &MouseMoveEvent, _, cx| {
+                    if ev.pressed_button != Some(MouseButton::Left)
+                        || s.settings.advanced.dragging_eq != Some(index)
+                    {
                         return;
                     }
                     let b = move_bounds.get();

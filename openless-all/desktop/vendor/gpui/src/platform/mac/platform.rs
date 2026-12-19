@@ -726,8 +726,8 @@ impl Platform for MacPlatform {
                             .iter()
                             .map(|ext| ns_string(ext.trim_start_matches('.')))
                             .collect();
-                        let array = NSArray::from_vec(types);
-                        panel.setAllowedFileTypes_(array);
+                        let array = NSArray::arrayWithObjects(nil, &types);
+                        let _: () = msg_send![panel, setAllowedFileTypes: array];
                     }
 
                     panel.setCanCreateDirectories(true.to_objc());

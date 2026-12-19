@@ -34,7 +34,7 @@ impl SherpaLibrary for Library {
             let asset = assets::current().map_err(platform_error)?;
             let valid = tokio::task::spawn_blocking(move || {
                 verify_libraries(&dir, asset).is_ok()
-                    || verified_bundled(&dir, asset)
+                    || verified_bundled(asset)
             })
                 .await
                 .map_err(platform_error)?;
@@ -77,12 +77,10 @@ impl SherpaLibrary for Library {
     }
 }
 
-#[allow(unused_variables)]
-fn verified_bundled(dir: &Path, asset: &Asset) -> bool {
+fn verified_bundled(_asset: &Asset) -> bool {
     #[cfg(target_os = "linux")]
     {
-        let _ = dir;
-        verified_bundled_dir(asset).is_some()
+        verified_bundled_dir(_asset).is_some()
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -313,6 +311,7 @@ fn verify_libraries(dir: &Path, asset: &Asset) -> Result<()> {
 
 /// Bundled (package-shipped) libraries may sit next to extra provider/shared
 /// libraries, so only the pinned names+digests are checked there.
+#[cfg(target_os = "linux")]
 fn verify_libraries_lenient(dir: &Path, asset: &Asset) -> Result<()> {
     verify_libraries_inner(dir, asset, false)
 }
@@ -330,9 +329,15 @@ fn verify_libraries_inner(dir: &Path, asset: &Asset, exact_contents: bool) -> Re
     }
     for &(name, hash) in asset.libraries {
         let file = dir.join(name);
-        // follow_links: a .deb may ship a plain file or a symlink to it.
+        // Only packaged libraries may be symlinks. Downloaded installs must
+        // contain the pinned regular files themselves on every platform.
+        let metadata = if exact_contents {
+            fs::symlink_metadata(&file)?
+        } else {
+            fs::metadata(&file)?
+        };
         ensure!(
-            file.is_file() && digest(&file)? == hash,
+            metadata.is_file() && digest(&file)? == hash,
             "Sherpa library verification failed for {name}"
         );
     }
@@ -388,7 +393,9 @@ fn normalize_path(path: &Path) -> PathBuf {
             Component::RootDir => rooted = true,
             Component::CurDir => {}
             Component::ParentDir => {
-                if parts.pop().is_none() && !rooted && prefix.is_none() {
+                if parts.last().is_some_and(|part| part != "..") {
+                    parts.pop();
+                } else if !rooted && prefix.is_none() {
                     parts.push(component.as_os_str().to_os_string());
                 }
             }
@@ -462,7 +469,7 @@ async fn install(
     // Packaged Linux builds ship the pinned libraries inside the .deb
     // (e.g. /usr/lib/openless/sherpa-onnx/<ver>/); prefer them over downloading.
     #[cfg(target_os = "linux")]
-    if let Some(bundled) = verified_bundled_dir(asset) {
+    if let Some(bundled) = tokio::task::spawn_blocking(move || verified_bundled_dir(asset)).await? {
         begin_load(&cancel, asset.bytes)?;
         return tokio::task::spawn_blocking(move || native::load(&bundled)).await?;
     }

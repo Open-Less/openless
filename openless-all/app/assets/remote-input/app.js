@@ -2057,11 +2057,16 @@
     initWakeLockSwitch();
     showScreen('pin');
     showPinError('');
-    // Pairing QR deep link: ?pin=123456 prefills (and remembers) the one-time code.
+    // Prefill only. Save the code after successful authentication, not on navigation.
     var qrPin = '';
     try {
-      var qp = new URLSearchParams(location.search).get('pin') || '';
-      if (/^\d{6}$/.test(qp)) { qrPin = qp; writePin(qp); }
+      var link = new URL(location.href);
+      var qp = link.searchParams.get('pin') || '';
+      if (/^\d{6}$/.test(qp)) { qrPin = qp; }
+      if (link.searchParams.has('pin')) {
+        link.searchParams.delete('pin');
+        history.replaceState(history.state, '', link.href);
+      }
     } catch (e) {}
     var saved = qrPin || readPin();
     if (saved) {

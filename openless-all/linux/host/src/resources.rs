@@ -37,7 +37,9 @@ pub(crate) fn normalize_path(path: &Path) -> PathBuf {
             Component::RootDir => rooted = true,
             Component::CurDir => {}
             Component::ParentDir => {
-                if parts.pop().is_none() && !rooted && prefix.is_none() {
+                if parts.last().is_some_and(|part| part != "..") {
+                    parts.pop();
+                } else if !rooted && prefix.is_none() {
                     parts.push(component.as_os_str().to_os_string());
                 }
             }
@@ -206,6 +208,10 @@ mod tests {
         assert_eq!(
             normalize_path(Path::new("../lib/openless")),
             PathBuf::from("../lib/openless")
+        );
+        assert_eq!(
+            normalize_path(Path::new("../../missing-openless-dir/../missing-openless-resource")),
+            PathBuf::from("../../missing-openless-resource")
         );
         // Nonexistent prefix => lexical fold (canonicalize would resolve
         // `/lib` -> `usr/lib` on merged-/usr hosts).

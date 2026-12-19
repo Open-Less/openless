@@ -872,7 +872,15 @@ async fn websocket_session(mut socket: WebSocket, state: Arc<WebState>, peer: Ip
                 }
             }
             event = events.recv() => {
-                let Ok(event) = event else { continue };
+                let event = match event {
+                    Ok(event) => event,
+                    Err(openless_core::EventRecvError::Closed) => { preserve_audio = false; break; }
+                    Err(_) => continue,
+                };
+                if !state.backend.services().remote_input.connection_active(connection_id) {
+                    preserve_audio = false;
+                    break;
+                }
                 if remote_session.is_none() || event.session_id != remote_session { continue; }
                 let terminal = matches!(&event.kind,
                     openless_core::BackendEventKind::DictationCompleted(_)
@@ -896,7 +904,8 @@ async fn websocket_session(mut socket: WebSocket, state: Arc<WebState>, peer: Ip
                 }
             }
             _ = keepalive.tick() => {
-                if last_received.elapsed() > Duration::from_secs(IDLE_TIMEOUT_SECS)
+                if !state.backend.services().remote_input.connection_active(connection_id)
+                    || last_received.elapsed() > Duration::from_secs(IDLE_TIMEOUT_SECS)
                     || socket.send(Message::Ping(Vec::new().into())).await.is_err()
                 {
                     break;

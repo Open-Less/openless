@@ -284,13 +284,15 @@ fn initialize_logging(dir: &Path) {
 }
 
 fn spawn_tray(host: std::sync::Arc<Host>) {
-    std::thread::Builder::new()
+    let events = host.host_events.clone();
+    if let Err(error) = std::thread::Builder::new()
         .name("openless-tray".into())
         .spawn(move || {
             let tray = match openless_linux_host::LinuxTray::start() {
                 Ok(tray) => tray,
                 Err(error) => {
                     eprintln!("[linux] 托盘注册失败：{error}");
+                    let _ = host.host_events.blocking_send(DesktopEvent::TrayUnavailable);
                     return;
                 }
             };
@@ -384,12 +386,16 @@ fn spawn_tray(host: std::sync::Arc<Host>) {
                 });
                 if let Some(error) = tray.take_error() {
                     eprintln!("[linux] 托盘出错：{error}");
+                    let _ = host.host_events.blocking_send(DesktopEvent::TrayUnavailable);
                     break;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(150));
             }
         })
-        .ok();
+    {
+        eprintln!("[linux] 托盘线程启动失败：{error}");
+        let _ = events.try_send(DesktopEvent::TrayUnavailable);
+    }
 }
 
 fn spawn_device_watcher(host: std::sync::Arc<Host>) {

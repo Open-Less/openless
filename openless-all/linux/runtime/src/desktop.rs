@@ -8,6 +8,7 @@ pub enum DesktopEvent {
     Action(openless_core::HostAction),
     Command(openless_core::CliIntent),
     UsageChanged,
+    TrayUnavailable,
     Refresh,
     VoiceEdit,
     SelectionPressed(std::time::Instant),

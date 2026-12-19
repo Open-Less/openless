@@ -142,6 +142,17 @@ fn render(
     session: DesktopSession,
     mut events: tokio::sync::mpsc::Receiver<DesktopEvent>,
 ) -> anyhow::Result<()> {
+    openless_linux_host::overlay_backend_priority()
+        .set(&session.core.get_preferences().linux_overlay_backend_priority);
+    // GPUI calls this only on a Wayland connection with layer-shell available.
+    let _ = gpui::WAYLAND_USE_LAYER_SHELL.set(|| {
+        use openless_core::LinuxOverlayBackend::*;
+        openless_linux_host::overlay_backend_priority()
+            .get()
+            .into_iter()
+            .find(|backend| *backend != X11Popup)
+            != Some(WaylandXdgToplevel)
+    });
     let (messages, inbox) = async_channel::bounded(256);
     if let Some(intent) = openless_core::parse_cli_intent(&std::env::args().collect::<Vec<_>>()) {
         messages
@@ -158,6 +169,7 @@ fn render(
                     DesktopEvent::Command(intent) => HostMessage::Command(intent),
                     DesktopEvent::Refresh => HostMessage::Refresh,
                     DesktopEvent::UsageChanged => HostMessage::UsageChanged,
+                    DesktopEvent::TrayUnavailable => HostMessage::TrayUnavailable,
                     DesktopEvent::SelectionPressed(at) => HostMessage::SelectionEdge(
                         openless_core::SelectionVoiceHotkeyEdge::Pressed { at },
                     ),

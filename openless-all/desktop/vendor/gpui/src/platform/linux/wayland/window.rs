@@ -311,8 +311,9 @@ impl WaylandWindow {
         let surface = globals.compositor.create_surface(&globals.qh, ());
         use super::super::overlay::Overlay;
         let overlay = Overlay::for_window(params.kind, params.focus);
-        let role = if let Some(manager) = globals.layer_shell.as_ref().filter(|_| overlay.is_some())
-        {
+        let role = if let Some(manager) = globals.layer_shell.as_ref().filter(|_| {
+            overlay.is_some() && crate::WAYLAND_USE_LAYER_SHELL.get().is_none_or(|policy| policy())
+        }) {
             let layer = manager.get_layer_surface(
                 &surface,
                 output.as_ref().map(|output| &output.proxy),
@@ -358,9 +359,7 @@ impl WaylandWindow {
                 // so Mutter keeps it borderless and visible instead of
                 // the surface disappearing for lack of layer-shell. This
                 // path must never require layer-shell or XWayland.
-                log::warn!(
-                    "No layer-shell available; using borderless xdg_toplevel for the floating window"
-                );
+                log::debug!("Using xdg_toplevel for the floating window");
                 if overlay == Some(Overlay::Notification) {
                     let empty = globals.compositor.create_region(&globals.qh, ());
                     surface.set_input_region(Some(&empty));

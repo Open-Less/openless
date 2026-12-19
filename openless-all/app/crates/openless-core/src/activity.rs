@@ -90,6 +90,9 @@ fn legacy_localized_activity_display(key: &str) -> Option<&'static str> {
 
 pub fn canonical_activity_app_name(name: &str) -> Option<String> {
     let trimmed = name.trim();
+    if !cfg!(target_os = "linux") {
+        return (!trimmed.is_empty()).then(|| trimmed.to_owned());
+    }
     if trimmed.is_empty() {
         return None;
     }
@@ -124,6 +127,9 @@ fn normalized_activity_key(name: &str) -> Option<String> {
 /// historical rows merge with the canonical Chrome cluster even when
 /// the index is unavailable.
 fn activity_group_key(name: &str) -> Option<String> {
+    if !cfg!(target_os = "linux") {
+        return Some(name.to_owned());
+    }
     if let Some(key) =
         crate::desktop_apps::DesktopAppIndex::load_default().canonical_key(name.trim())
     {
@@ -133,6 +139,9 @@ fn activity_group_key(name: &str) -> Option<String> {
 }
 
 fn canonical_activity_display(key: &str, fallback: &str) -> String {
+    if !cfg!(target_os = "linux") {
+        return fallback.to_owned();
+    }
     if let Some(display) = legacy_localized_activity_display(key) {
         return display.to_string();
     }
@@ -675,6 +684,7 @@ mod tests {
         let _ = crate::fs_ops::remove_dir_all(dir);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn chrome_activity_variants_merge_into_one_row() {
         let store = ActivityStore::in_memory(&crate::PlatformProfile::portable());
@@ -695,6 +705,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn legacy_chrome_rows_merge_on_read_and_unknown_case_variants_merge() {
         let mut day = BTreeMap::new();

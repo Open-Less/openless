@@ -581,23 +581,17 @@ impl Workspace {
             self.before_channel_change(crate::settings::ChannelDestination::List, cx);
             return false;
         }
+        // Linux GPUI keeps running with zero windows. Without a tray, use
+        // the normal guarded quit path and keep the window until saves finish.
+        if cfg!(target_os = "linux") && !self.tray_active {
+            self.request_quit(cx);
+            return false;
+        }
         self.leave_settings();
         self.stop_debug_tools();
         self.stop_preview();
         self.stop_guide_video();
         self.history.leave(&self.desktop.core);
-        // Linux: GPUI has no live-window hide primitive there (the old
-        // visible(false) minimized instead), so a real close destroys the
-        // window; the vendored GPUI Linux backends keep the event loop
-        // alive with zero windows and tray/ShowMain recreates the window.
-        // With an active tray the process must stay resident in the
-        // background (tray icon, global hotkeys, backend keep running);
-        // without a tray there is nothing to bring the window back, so
-        // allow the close to proceed as a real quit.
-        if cfg!(target_os = "linux") && self.tray_active {
-            self.hidden = true;
-            return true;
-        }
         if self.tray_active && !cfg!(target_os = "macos") && !cfg!(target_os = "linux") {
             self.hidden = true;
             crate::main_window::visible(w, false);

@@ -571,7 +571,6 @@ impl Workspace {
                 body,
             )
         };
-        let (title, desc) = (title, desc);
         let editing = !searching && self.channel_header().is_some();
         let (title, desc) = if editing {
             self.channel_header().unwrap()

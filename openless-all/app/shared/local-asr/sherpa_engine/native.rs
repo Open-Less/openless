@@ -85,6 +85,7 @@ const GPU_PROVIDER_CANDIDATES: &[&str] = &["cuda", "rocm", "openvino", "vulkan"]
 
 /// Env override (`OPENLESS_SHERPA_PROVIDER`, e.g. "cpu"|"cuda"|"auto").
 /// Returns the forced provider, or None for auto-detection.
+#[cfg(target_os = "linux")]
 fn forced_provider() -> Option<String> {
     let value = std::env::var("OPENLESS_SHERPA_PROVIDER").ok()?;
     let value = value.trim().to_ascii_lowercase();
@@ -156,7 +157,7 @@ fn provider_attempts() -> Vec<String> {
 
 #[cfg(not(target_os = "linux"))]
 fn provider_attempts() -> Vec<String> {
-    vec![forced_provider().unwrap_or_else(|| "cpu".to_string())]
+    vec!["cpu".to_string()]
 }
 
 fn features() -> ffi::FeatureConfig {

@@ -2563,7 +2563,7 @@
       "starting": "リモート入力サービスを起動しています…",
       "urlsStale": "これらのアドレスは前回の起動時のもので、古くなっている可能性があります。",
       "qrTitle": "Pair QR code",
-      "qrHint": "Scan with your phone camera to open the remote input page with the pairing code filled in. The QR only encodes addresses, the fingerprint and the one-time pairing token — do not share it.",
+      "qrHint": "openless-remote 対応アプリでスキャンしてください。ブラウザでは下の URL を使用します。ペアリングコードを含むため共有しないでください。",
       "listenStateLabel": "Listening",
       "listenRunning": "Listening on port {{port}} ({{count}} device(s) connected)",
       "mdnsLabel": "mDNS discovery",
@@ -2577,7 +2577,7 @@
       "clipboardSyncLabel": "Clipboard sync",
       "clipboardSyncDesc": "When on, clipboard text syncs between this device and this computer (off by default)",
       "revokeDevice": "Revoke",
-      "revokeDeviceConfirm": "Revoking disconnects this phone immediately and it can no longer join with the current pairing code. Revoke “{{name}}”?",
+      "revokeDeviceConfirm": "「{{name}}」と同じ IP からの接続をすべて切断しますか？コードの更新またはアプリの再起動まで再接続できません。",
       "deviceRevoked": "Revoked access for “{{name}}”",
       "noDevices": "No paired devices yet. Scan the QR code above with your phone to pair for the first time.",
       "refreshQr": "Refresh pairing code"

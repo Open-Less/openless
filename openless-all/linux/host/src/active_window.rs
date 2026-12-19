@@ -321,21 +321,17 @@ fn detect_foreign_toplevel_fallback(include_title: bool) -> Option<ActiveApp> {
     let _ = include_title;
     ActiveApp::from_metadata(Some(&only.app_id), None, None, None)
 }
-/// Confirmed focus/selection fallback order (documented for tests/callers):
-/// 1 fcitx5, 2 AT-SPI2, 4 foreign-toplevel/xdg-activation, 3 PRIMARY.
-pub(crate) const FOCUS_FALLBACK_ORDER: [&str; 4] = ["fcitx5", "atspi2", "foreign-toplevel/xdg-activation", "primary"];
-/// Confirmed insertion order:
-/// fcitx5 -> RemoteDesktop -> AT-SPI -> IBus -> synthetic Ctrl+V.
-pub(crate) const INSERTION_ORDER: [&str; 5] = ["fcitx5", "remoteDesktop", "atspi", "ibus", "syntheticCtrlV"];
+
 #[cfg(test)]
 mod priority_tests {
-    use super::*;
     #[test]
-    fn confirmed_orders_are_stable_literals() {
-        assert_eq!(FOCUS_FALLBACK_ORDER, ["fcitx5", "atspi2", "foreign-toplevel/xdg-activation", "primary"]);
-        assert_eq!(INSERTION_ORDER, ["fcitx5", "remoteDesktop", "atspi", "ibus", "syntheticCtrlV"]);
+    fn default_insertion_order_matches_the_runtime_preference() {
+        let order = openless_core::normalize_linux_insertion_backend_priority(&[]);
+        let ids: Vec<_> = order.into_iter().map(|backend| backend.id()).collect();
+        assert_eq!(ids, ["fcitx5", "remoteDesktop", "atSpi", "ibus", "syntheticCtrlV"]);
     }
 }
+
 fn detect_fcitx() -> Option<ActiveApp> {
     let program = crate::fcitx5::focused_input_program()?;
     ActiveApp::from_metadata(None, Some(&program), None, None)

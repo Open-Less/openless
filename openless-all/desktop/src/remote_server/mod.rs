@@ -876,6 +876,10 @@ async fn handle_ws(mut socket: WebSocket, state: Arc<WsState>, peer_ip: IpAddr) 
                     if event.sequence <= last_event_sequence {
                         continue;
                     }
+                    if !state.backend.services().remote_input.connection_active(connection_id) {
+                        preserve_audio = false;
+                        break 'connection;
+                    }
                     last_event_sequence = event.sequence;
                     let messages =
                         backend_event_to_phone(&event, &mut remote_session_id, wants_partials);
@@ -893,6 +897,10 @@ async fn handle_ws(mut socket: WebSocket, state: Arc<WsState>, peer_ip: IpAddr) 
                 }
             }
             _ = keepalive.tick() => {
+                if !state.backend.services().remote_input.connection_active(connection_id) {
+                    preserve_audio = false;
+                    break;
+                }
                 if last_rx.elapsed() > Duration::from_secs(IDLE_TIMEOUT_SECS) {
                     log::info!("[remote-input] 连接 {}s 无上行（含 Pong），按半开死链断开", IDLE_TIMEOUT_SECS);
                     break;

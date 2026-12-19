@@ -6,6 +6,11 @@ mod keystroke;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod linux;
 
+/// Consult the host's live overlay policy when creating a new Wayland surface.
+/// Absent a policy, prefer layer-shell whenever the compositor advertises it.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+pub static WAYLAND_USE_LAYER_SHELL: std::sync::OnceLock<fn() -> bool> = std::sync::OnceLock::new();
+
 #[cfg(target_os = "macos")]
 mod mac;
 

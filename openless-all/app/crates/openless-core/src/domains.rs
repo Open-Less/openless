@@ -1581,6 +1581,10 @@ pub trait RemoteInputApi: Send + Sync {
     ) -> BoxFuture<'static, Result<RemoteAuthResult, BackendError>> {
         unsupported("remote input")
     }
+    /// Recheck before forwarding asynchronous transcript events to a socket.
+    fn connection_active(&self, _connection_id: SessionId) -> bool {
+        false
+    }
     /// Paired devices for the settings UI. The default (hosts/core stubs
     /// without a device registry) reports an empty list rather than failing,
     /// so older hosts degrade to "no devices" instead of an error banner.

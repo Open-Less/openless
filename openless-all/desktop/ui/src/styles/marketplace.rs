@@ -725,7 +725,11 @@ impl Workspace {
                 let install_morph_id = scoped("install");
                 let install_btn_id = scoped("install-btn");
                 let install_label = self.t("marketplace.installBtn");
-                let install_name = install_label.clone();
+                let install_name = if installed {
+                    self.t("marketplace.installingBtn")
+                } else {
+                    install_label.clone()
+                };
                 d.child(
                     p.control(like_id)
                         .named(like_name)
@@ -765,7 +769,7 @@ impl Workspace {
                     // MorphButton (`height`/`pad_x`), exactly as upstream.
                     let shell = p
                         .solid(install_btn_id, p.ink)
-                        .named(install_name)
+                        .named(install_name.clone())
                         .when_else(
                             installed,
                             |d| d.opacity(0.6).cursor_default(),
@@ -783,7 +787,7 @@ impl Workspace {
                         shell
                             .h(dp(33.))
                             .px(dp(14.))
-                            .child(install_label)
+                            .child(install_name)
                             .flex_shrink_0()
                             .into_any_element()
                     } else {
