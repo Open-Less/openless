@@ -100,8 +100,6 @@ export struct ImeSettings {
       if (!this.alive || epoch !== this.epoch) return;
       this.heightVp = Number.isFinite(height) ? Math.max(220, Math.min(420, height)) : 300;
       this.heightPreview = this.heightVp;
-      const persistedFont: number = this.num('key_font_size', 22);
-      this.fontPreview = [20, 22, 24, 26].includes(persistedFont) ? persistedFont : 22;
       const scaleRaw = Number(values.get('scale'));
       this.floatScale = Number.isFinite(scaleRaw) ? Math.max(0.8, Math.min(1.2, scaleRaw)) : 1;
       const fw = Number(values.get('float_width'));
@@ -110,6 +108,8 @@ export struct ImeSettings {
         ? Math.round(fw) + ' × ' + Math.round(fh) + ' vp'
         : Math.round(400 * this.floatScale) + ' × ' + Math.round(304 * this.floatScale) + ' vp（按缩放）';
       this.store = store; this.layout = layout; this.config = config; this.values = values;
+      const persistedFont: number = this.num('key_font_size', 22);
+      this.fontPreview = [20, 22, 24, 26].includes(persistedFont) ? persistedFont : 22;
       this.actorEnabled = values.get('actorEnabled') === true; this.ready = true;
       this.status = '修改会自动保存，键盘重新加载时生效。';
       const files = this.context().resourceManager.getRawFileListSync('rime');
