@@ -440,15 +440,20 @@ struct InputMethodPanel {
     // 文档明确标注），原生窗口随 moveTo 移动不会漂移。切勿再除以 density：
     // 那会把位移缩小 density 倍（HM 复核修复）。
     if (this.mode !== 'floating' || this.panel === '键盘大小') { if (this.moveActive) { this.moveActive = false; panelLayout.endMove() } return }
-    // HM-Fix 悬浮移位：不再仅限工具栏带——floating 下面板内任何能冒泡到根
-    // 节点的触摸都可拖动整窗（键帽自身 stopPropagation，正常打字不受影响）；
-    // 可滚动面板与升起卡片除外，避免与页内滚动 / 卡片手势冲突。
+    // 悬浮移位范围：仅顶部工具栏带可拖动整窗（见下方 Down 处的 windowY 门）；
+    // 可滚动面板与升起卡片不参与，避免与页内滚动 / 卡片手势冲突。
     if (this.raisedPanel !== '' || ['表情', '符号', '数字', '工具', '候选', '剪贴板'].includes(this.panel)) {
       if (this.moveActive) { this.moveActive = false; panelLayout.endMove() }
       return
     }
     const touch: TouchObject[] = e.touches
     if (e.type === TouchType.Down && touch.length > 0) {
+      // HM-Fix 工具栏独占移位：Down 必须落在窗口顶部工具栏带（windowY 是
+      // 窗口本地 vp 坐标，工具栏=根 Column 首行 HEADER_HEIGHT）。旧实现接受
+      // 任何冒泡到根的触摸，而带 arbiter 的字母键 touch() 直接 return、
+      // QWERTY 根也不 stopPropagation，于是上滑取符/滑行输入/空格拖光标的
+      // 每次 Move 都同时拖走整窗——键盘跟着手指跑。只有工具栏移动才能移位。
+      if (touch[0].windowY > HEADER_HEIGHT) return
       this.moveActive = true
       this.moveDownX = touch[0].displayX
       this.moveDownY = touch[0].displayY
