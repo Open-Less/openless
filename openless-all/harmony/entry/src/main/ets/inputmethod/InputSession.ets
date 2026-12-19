@@ -36,6 +36,21 @@ interface ClipboardLoadResult { wire: string; epoch: number; }
 interface InkRequest { strokes: LivePoint[][]; }
 
 interface InkAnchor { generation: number; end: number; text: string; choices: string[]; }
+
+/** HM-W3: Chinese handwriting candidates are Han glyphs only (BMP + ext-A/B/F).
+ * A stray Latin label from a model sidecar (e.g. "ga"/"ja") must never be
+ * accepted as a handwriting result or published into the top inkCandidates. */
+function isHanInkCandidate(text: string): boolean {
+  if (typeof text !== 'string') return false;
+  const chars = Array.from(text.trim());
+  if (chars.length === 0 || chars.length > 8) return false;
+  for (const ch of chars) {
+    const code = ch.codePointAt(0) || 0;
+    if (!((code >= 0x3400 && code <= 0x9FFF) || (code >= 0xF900 && code <= 0xFAFF) ||
+      (code >= 0x20000 && code <= 0x2FA1F))) return false;
+  }
+  return true;
+}
 interface LiveCapability { ok: boolean; protocol?: number; }
 interface AssistantReply { ok: boolean; text?: string; value?: string; }
 class AssistantFrameCommand { command: string = ''; ticket: string = ''; }
@@ -499,23 +514,25 @@ class InputSession {
     try { client.insertTextSync(text); } catch (_) {}
   }
   private inkAnchor?: InkAnchor;
-  /** Live-actor handwriting reader (HM-Fix-1): MindSpore graph first,
-   * native `ink_candidates` second, built-in template matcher last —
-   * whitespace-only rows are dropped so the actor can never publish a
-   * space as the handwriting result. */
+  /** Live-actor handwriting reader (HM-Fix-1 / HM-W3): MindSpore graph first,
+   * native `ink_candidates` second, built-in template matcher last. Every
+   * stage is Han-filtered so whitespace and stray Latin labels ("ga"/"ja")
+   * can never become an actor handwriting candidate. */
   private async inkReader(strokes: LivePoint[][]): Promise<string[]> {
     const request: InkRequest = { strokes: strokes };
     const local = this.localLane();
     let rows: string[] = [];
-    if (local) { try { rows = await local.handwriting(strokes); } catch (_) { rows = []; } }
+    if (local) {
+      try { rows = (await local.handwriting(strokes)).filter(isHanInkCandidate); } catch (_) { rows = []; }
+    }
     if (rows.length === 0) {
       try {
         const native: string[] = JSON.parse(await nativeHost.imeActorLiveCall('ink_candidates', '', JSON.stringify(request))) as string[];
-        if (Array.isArray(native)) rows = native;
+        if (Array.isArray(native)) rows = native.filter(isHanInkCandidate);
       } catch (_) { rows = []; }
     }
-    if (!rows || rows.length === 0) rows = templateInkCandidates(strokes);
-    return (rows || []).filter((text: string): boolean => !!text && text.trim().length > 0);
+    if (rows.length === 0) rows = templateInkCandidates(strokes).filter(isHanInkCandidate);
+    return rows;
   }
   private canWriteInk(): boolean {
     return !!this.client && !this.liveQuarantined && !this.encoding && !this.actorSuspended &&
@@ -538,29 +555,106 @@ class InputSession {
     const generation = this.generation;
     let rows: string[] = [];
     if (local) {
-      try { rows = await local.handwriting(request.strokes); } catch (_) { rows = []; }
+      try { rows = (await local.handwriting(request.strokes)).filter(isHanInkCandidate); } catch (_) { rows = []; }
     }
     if (rows.length === 0) {
-      // HM-Fix-1: the native call can reject (host lib older than the
+      // HM-Fix-1 / HM-W3: the native call can reject (host lib older than the
       // `ink_candidates` op) or answer with an error frame instead of a
       // JSON array — both used to escape as an exception (or empty rows)
-      // and handwriting silently produced nothing / a stray space.
-      // Catch, fall through to the built-in template recogniser, and
-      // never surface whitespace-only rows as candidates.
+      // and handwriting silently produced nothing / a stray space. Catch,
+      // fall through to the built-in template recogniser, and accept only Han
+      // glyphs: a non-Han sidecar label ("ga"/"ja") is dropped here instead
+      // of being written into the top inkCandidates strip.
       try {
         const native: string[] = JSON.parse(await nativeHost.imeActorLiveCall('ink_candidates', '', JSON.stringify(request))) as string[];
-        if (Array.isArray(native)) rows = native.filter((text: string): boolean => !!text && text.trim().length > 0);
+        if (Array.isArray(native)) rows = native.filter(isHanInkCandidate);
       } catch (_) { rows = []; }
-      if (rows.length === 0) rows = templateInkCandidates(request.strokes);
+      if (rows.length === 0) rows = templateInkCandidates(request.strokes).filter(isHanInkCandidate);
       if (rows.length === 0 || generation !== this.generation) return rows;
     } else if (generation !== this.generation) {
       return [];
     }
-    rows = rows.filter((text: string): boolean => !!text && text.trim().length > 0);
+    rows = rows.filter(isHanInkCandidate);
     if (!local || rows.length < 2) return rows;
     const before = Array.from(this.observedText || '').slice(-8).join('');
     if (before.length === 0) return rows;
-    try { return await local.rerank(before, rows); } catch (_) { return rows; }
+    try { return (await local.rerank(before, rows)).filter(isHanInkCandidate); } catch (_) { return rows; }
+  }
+
+  /** HM-W3: drop every stale pinyin / T9 / English composition slot when the
+   * Chinese handwriting surface opens, and cancel queued Rime/actor publishes
+   * that could resurrect an old draft ("ga"/"ja") into preedit/candidates
+   * after the canvas mounted. The live actor draft is cleared unconditionally
+   * (not gated on liveRaw matching preedit), and the legacy Rime encoding is
+   * reset even when the normal revision-bound clearPreedit gate would refuse. */
+  enterHandwriting(): void {
+    const preedit = imeStorage.get<string>('preedit') || '';
+    const pendingCommit = imeStorage.get<boolean>('pendingCommit') === true ||
+      imeStorage.get<boolean>('writeInFlight') === true;
+    const actor = this.live;
+    const hadLiveDraft = actor !== undefined && (this.liveRaw !== '' || preedit !== '' ||
+      (imeStorage.get<LiveRow[]>('actorRows') || []).length > 0);
+    const hadRimeDraft = this.encoding !== '' || preedit !== '' || this.compositionDigits !== '';
+    this.cancelFrontend();
+    // Invalidate already-queued key/prefetch publishes unless a host commit is
+    // still settling (that one must keep its original queue epoch).
+    if (!pendingCommit) this.queueEpoch++;
+    this.encoding = '';
+    this.rimeCursorFor = -1;
+    this.compositionDigits = '';
+    this.t9Digits = '';
+    this.localCandidates = [];
+    this.candidatePageSize = 0;
+    this.candidateBase = 0;
+    this.candidatesAppended = false;
+    this.prefetchedRevision = -1;
+    this.prefetchedHasMore = false;
+    this.liveRaw = '';
+    this.clearEnglishWord();
+    imeStorage.setOrCreate('preedit', '');
+    imeStorage.setOrCreate('candidates', [] as string[]);
+    imeStorage.setOrCreate('draftCursor', -1);
+    imeStorage.setOrCreate('expandedFilterPrefix', '');
+    imeStorage.setOrCreate('expandedFilterCandidates', [] as string[]);
+    imeStorage.setOrCreate('expandedSingleOnly', false);
+    imeStorage.setOrCreate('englishCandidates', [] as string[]);
+    imeStorage.setOrCreate('candidateHandles', [] as CandidateHandle[]);
+    imeStorage.setOrCreate('pendingCommit', false);
+    imeStorage.setOrCreate('commitNeedsConfirmation', false);
+    imeStorage.setOrCreate('candidatesLoading', false);
+    imeStorage.setOrCreate('actorRows', [] as LiveRow[]);
+    imeStorage.setOrCreate('inkCandidates', [] as string[]);
+    imeStorage.setOrCreate('t9Queries', [] as string[]);
+    if (actor && hadLiveDraft) {
+      // expectedDraft undefined: clear whatever raw draft the actor owns.
+      actor.clearField(false, undefined, false);
+    } else if (!actor && hadRimeDraft && !pendingCommit && this.rimeSession && this.client && !this.liveQuarantined) {
+      this.rimeOperation('clear', '', false, undefined, undefined, undefined, (): boolean => true, (): void => {});
+    }
+  }
+
+  /** HM-W3: make sure the live actor's pro config enables handwriting. The
+   * old toggleActorProFlag('handwriting') could be refused whenever a stale
+   * pinyin draft made the live actor unable to hand off, leaving live
+   * handwriting silently inert (no candidates and no top inkCandidates). */
+  enableHandwriting(): void {
+    const config = this.actorProConfig();
+    if (config.handwriting) return;
+    config.handwriting = true;
+    const value = JSON.stringify(config);
+    // Publish the in-memory config first so the next commit/actor start sees
+    // the flag even if persistence is delayed or refused.
+    imeStorage.setOrCreate('actorPro', value);
+    const accepted = this.writeSetting('actorPro', value, () => imeStorage.setOrCreate('actorPro', value),
+      (success: boolean) => {
+        this.actorSettingsPending = false;
+        this.maybeStartLive();
+      });
+    if (accepted) this.actorSettingsPending = true;
+    // A running controller keeps the pro config snapshot it started with;
+    // drop it so the next actor starts with handwriting enabled.
+    if (this.live) this.stopLive();
+    this.maybeStartLive();
   }
 
   commitInk(ink: LivePoint[][], active: () => boolean, show: (choices: string[]) => void): void {
@@ -624,7 +718,21 @@ class InputSession {
     if (this.live.hasDraft()) this.live.space();
     this.live.insertLiteral(text);
   }
-  actorHandwriting(ink:LivePoint[][]):void{if(!this.liveQuarantined)this.live?.recognizeInk(ink);}
+  actorHandwriting(ink:LivePoint[][]):void{
+    if(this.liveQuarantined)return;
+    // HM-W3: overlay handwriting over the 26-key grid shares the actor with
+    // pinyin. Drop any stale/live pinyin composition ("ga"/"ja") first: the
+    // core refuses `recognize_handwriting` with Busy while an unrelated
+    // composition exists, which left the draft visible instead of the glyph.
+    this.enterHandwriting();
+    if(this.live){this.live.recognizeInk(ink);return;}
+    // Without a live actor the old no-op lost the whole gesture; run the same
+    // native/template commit chain so Han output still reaches the editor and
+    // the shared top inkCandidates strip.
+    this.commitInk(ink, ():boolean=>true, (choices:string[]):void=>{
+      if(choices.length)imeStorage.setOrCreate('inkCandidates',choices.slice());
+    });
+  }
   toggleActorScript():void{if(!this.liveQuarantined)this.live?.toggleScript();}
   actorClipboardList():void{this.live?.showClipboard();}
   importActorClipboard():void{
@@ -816,6 +924,10 @@ class InputSession {
    */
   setKeyboardSurface(surface: string): void {
     if (!['pinyin26', 'pinyin9', 'stroke'].includes(surface)) return;
+    // HM-W3: publish the explicit surface immediately so a later layout/form
+    // switch (floating) or panel reset can never restore the stale persisted
+    // default over the keyboard mode the user just chose.
+    imeStorage.setOrCreate('keyboardSurface', surface);
     this.writeSetting('keyboard_surface', surface, () => {
       imeStorage.setOrCreate('keyboardSurface', surface);
     });
@@ -885,7 +997,18 @@ class InputSession {
   voiceWord(revision:string,word:number,alternative:number):void{if(this.voiceStreaming&&!this.privacyRestricted()&&imeStorage.get<string>('voicePhase')==='review')this.voice.chooseWord(revision,word,alternative);}
   actorTextCard():void{const actor=this.live;const context=this.context;const generation=this.generation;if(!actor||!context||this.privacyRestricted())return;actor.localCardSource((text:string)=>{if(this.live!==actor||this.generation!==generation||this.privacyRestricted())return;context.startAbility({bundleName:'openless.hm.com',abilityName:'ImeTextCardAbility',parameters:{cardText:text}}).catch(()=>{imeStorage.setOrCreate('status','本地文字卡片界面不可用');});});}
   actorSystemCode():void{if(!this.live||this.privacyRestricted()||!this.context)return;imeStorage.setOrCreate('status',systemCodeStatus(this.context));}
-  actorProConfig():LiveProConfig{try{return JSON.parse(imeStorage.get<string>('actorPro')||'{}') as LiveProConfig;}catch(_){return {};}}
+  actorProConfig():LiveProConfig{
+    let config: LiveProConfig = {};
+    try{config=JSON.parse(imeStorage.get<string>('actorPro')||'{}') as LiveProConfig;}catch(_){return {};}
+    // HM-W3: the active keyboard surface is the single authority for T9. A
+    // stale actorPro.t9=true (e.g. from an older session saved while the live
+    // actor was not running) must never relabel a 26-key surface into Chinese
+    // nine-key when the live actor restarts on a floating-layout switch.
+    const surface=imeStorage.get<string>('keyboardSurface');
+    if(surface==='pinyin9')config.t9=true;
+    else if(surface==='pinyin26'||surface==='stroke')config.t9=false;
+    return config;
+  }
   private writeActorSetting(key: string, value: preferences.ValueType, publish: () => void): boolean {
     if (this.actorSettingsPending || this.liveQuarantined || (this.live && !this.live.canHandoff())) {
       imeStorage.setOrCreate('status', '请等待设置保存或先确认草稿；结果未知时请重新聚焦');

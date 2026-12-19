@@ -1,4 +1,4 @@
-import { AbilityConstant, abilityAccessCtrl, common, UIAbility, Want } from '@kit.AbilityKit';
+import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { cameraPicker } from '@kit.CameraKit';
 import { fileIo, fileUri } from '@kit.CoreFileKit';
@@ -53,7 +53,11 @@ export default class ImePhotoCaptureAbility extends UIAbility {
       // an old photo or a partial write after cancellation/permission denial.
       fileIo.closeSync(fileIo.openSync(path,
         fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC).fd);
-      if (!await this.ensureCameraPermission(this.context)) throw new Error('请允许相机权限后重试');
+      // HM-W3: cameraPicker.pick() is the system security picker on HarmonyOS
+      // (CameraKit): it runs out-of-process and needs NO ohos.permission.CAMERA
+      // grant from this ability. Requesting CAMERA first turned a denied or
+      // restricted permission into「相机不可用」before the picker ever opened;
+      // launch the picker directly and let the system own the camera privacy UI.
       const result = await cameraPicker.pick(this.context, photoMediaTypes(),
         photoPickerProfile(fileUri.getUriFromPath(path)));
       if (result.resultCode !== 0) return;
@@ -65,13 +69,5 @@ export default class ImePhotoCaptureAbility extends UIAbility {
       }
       try { fileIo.unlinkSync(base + 'ime-photo.pending'); } catch (_) {}
     }
-  }
-
-  private async ensureCameraPermission(context: common.UIAbilityContext): Promise<boolean> {
-    const manager = abilityAccessCtrl.createAtManager();
-    if (manager.checkAccessTokenSync(context.applicationInfo.accessTokenId, 'ohos.permission.CAMERA') ===
-      abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED) return true;
-    const response = await manager.requestPermissionsFromUser(context, ['ohos.permission.CAMERA']);
-    return response.authResults.length > 0 && response.authResults[0] === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
   }
 }

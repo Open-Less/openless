@@ -1,5 +1,5 @@
 import { imeStorage, inputSession as session } from '../../inputmethod/InputSession'
-import type { LivePoint, LiveRow } from '../../imeactor/ImeLiveController'
+import type { LivePoint } from '../../imeactor/ImeLiveController'
 import { ImeBottomRow } from './ImeKey'
 import { ImeTouchArbiter } from './ImeTouchArbiter'
 import { ImeTheme } from '../../inputmethod/ImeTheme'
@@ -41,36 +41,23 @@ export struct ImeInk {
   private alive: boolean = true
   aboutToAppear(): void {
     this.alive = true
-    // The live transaction actor refuses `recognize_handwriting` unless the
-    // pro handwriting flag is set. Opening the standalone 手写 keyboard must
-    // not leave the pad silently inert in actor mode, so enable it once.
-    if (!this.overLetters && !session.actorProConfig().handwriting) {
-      session.toggleActorProFlag('handwriting')
+    if (!this.overLetters) {
+      // HM-W3: entering the standalone Chinese handwriting surface must start
+      // clean. Drop every stale pinyin/T9/English composition at BOTH the
+      // storage and session/engine layer (a live actor draft or legacy Rime
+      // encoding previously survived and kept rendering as residual "ga"/"ja",
+      // while also blocking handwriting commits via `!this.encoding`).
+      this.clearEntryDraft()
+      // The live transaction actor refuses `recognize_handwriting` unless the
+      // pro handwriting flag is set. Enable it AFTER the draft is dropped so
+      // the write is not refused for an in-flight/handoff-blocking draft.
+      if (!session.actorProConfig().handwriting) session.enableHandwriting()
     }
-    // HM-U3: entering the standalone Chinese handwriting surface must start
-    // clean. Shared imeStorage still carries the previous pinyin preedit /
-    // candidates / cursor (and, after tests, a leftover draft such as "ga"),
-    // which ImeHeaderBar rendered on top of the pad as a phantom candidate.
-    // Clear the old composition first (also drops a live actor draft without
-    // touching host text), then reset every pinyin/candidate slot and the
-    // shared handwriting choice row.
-    if (!this.overLetters) this.clearEntryDraft()
   }
-  /** HM-U3: drop stale pinyin composition, draft and candidate slots when the
-   * handwriting pad mounts, so the initial panel shows no leftover "ga". */
+  /** HM-W3: drop stale composition, draft and candidate slots when the
+   * handwriting pad mounts, so the initial panel shows no leftover "ga"/"ja". */
   private clearEntryDraft(): void {
-    const stale = imeStorage.get<string>('preedit') || ''
-    if (stale) session.clearPreedit(stale)
-    imeStorage.setOrCreate('preedit', '')
-    imeStorage.setOrCreate('candidates', [] as string[])
-    imeStorage.setOrCreate('draftCursor', -1)
-    imeStorage.setOrCreate('expandedFilterPrefix', '')
-    imeStorage.setOrCreate('expandedFilterCandidates', [] as string[])
-    imeStorage.setOrCreate('englishCandidates', [] as string[])
-    imeStorage.setOrCreate('pendingCommit', false)
-    imeStorage.setOrCreate('commitNeedsConfirmation', false)
-    imeStorage.setOrCreate('actorRows', [] as LiveRow[])
-    imeStorage.setOrCreate('inkCandidates', [] as string[])
+    session.enterHandwriting()
     this.choices = []
   }
   /** Clear only the drawing surface/strokes, leaving the candidate bar and
