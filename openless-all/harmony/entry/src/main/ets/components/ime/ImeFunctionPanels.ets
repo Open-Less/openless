@@ -233,10 +233,7 @@ export struct ImeVoice {
     if (this.phase === 'idle') { this.pendingIntent = 'translate'; session.startVoice(); }
     else if (this.recording()) { session.stopVoice('translate'); this.pendingIntent = ''; }
   }
-  private leaveToKeyboard(): void {
-    if (this.compact) panelLayout.select('standard');
-    else this.panel = '';
-  }
+  private leaveToKeyboard(): void { this.leaveVoicePrePanel(); }
   /** Android Mochi V2 side slots: fixed touch-target cells flanking the
    * mic so the pressed disc never shifts when level/phase updates. */
   /** Left slot: processing spinner, else the recording level arc (a real
@@ -276,42 +273,44 @@ export struct ImeVoice {
       }
     }.width(44).height(44).justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
   }
-  /** HM-V2: 上滑三选（左=取消 · 中=润色 · 右=翻译）——独立放在麦克风
-   *  按钮的上方居中区域，手指自麦克风自然上滑即可到达三框；当前高亮
-   *  项醒目（取消红 / 润色绿 / 翻译绿），其余非选中项降透明度。
-   *  该行纯展示不参与命中，触摸始终由麦克风按钮的 onTouch 连续接管。 */
+  /** HM-S4/安卓 ImeVoiceTargetRow：上滑四选（润色 · 取消 · 翻译 ·
+   *  保持，同序同色）——放在麦克风上方，手指自麦克风/空格上滑即可到达；
+   *  只有可见格矩形算命中（间隙不算）。根触摸与本页 onTouch 共用同一组
+   *  实测矩形（onAreaChange 发布 voiceTargetRects），高亮由 liveChoice()
+   *  统一驱动；该行 HitTestMode.None 不单独拦截触摸。 */
   @Builder voiceChoiceRow() {
-    Row({ space: 8 }) {
-      Text('取消').fontSize('12vp')
-        .fontColor(this.upSwipe && this.swipeChoice === 'cancel' ? Color.White : ImeTheme.secondary)
-        .fontWeight(this.upSwipe && this.swipeChoice === 'cancel' ? FontWeight.Medium : FontWeight.Normal)
-        .height(28).padding({ left: 12, right: 12 }).borderRadius(14)
-        .backgroundColor(this.upSwipe && this.swipeChoice === 'cancel' ? ImeTheme.error : ImeTheme.key)
-        .opacity(this.upSwipe && this.swipeChoice !== 'cancel' ? 0.4 : 1)
-        .accessibilityText('上滑选择取消')
-      Text('润色').fontSize('12vp')
-        .fontColor(this.upSwipe && this.swipeChoice === 'polish' ? Color.White : ImeTheme.secondary)
-        .fontWeight(this.upSwipe && this.swipeChoice === 'polish' ? FontWeight.Medium : FontWeight.Normal)
-        .height(28).padding({ left: 12, right: 12 }).borderRadius(14)
-        .backgroundColor(this.upSwipe && this.swipeChoice === 'polish' ? VOICE_RECORD_GREEN : ImeTheme.key)
-        .opacity(this.upSwipe && this.swipeChoice !== 'polish' ? 0.4 : 1)
-        .accessibilityText('上滑选择润色')
-      Text('翻译').fontSize('12vp')
-        .fontColor(this.upSwipe && this.swipeChoice === 'translate' ? Color.White : ImeTheme.secondary)
-        .fontWeight(this.upSwipe && this.swipeChoice === 'translate' ? FontWeight.Medium : FontWeight.Normal)
-        .height(28).padding({ left: 12, right: 12 }).borderRadius(14)
-        .backgroundColor(this.upSwipe && this.swipeChoice === 'translate' ? VOICE_RECORD_GREEN : ImeTheme.key)
-        .opacity(this.upSwipe && this.swipeChoice !== 'translate' ? 0.4 : 1)
-        .accessibilityText('上滑选择翻译')
-    }.width('100%').height(28).justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
+    Row({ space: 6 }) {
+      ForEach(['polish', 'cancel', 'translate', 'hold'], (id: string, index: number) => {
+        Text(this.targetLabels()[index]).fontSize('14vp')
+          .fontColor(this.liveSelected(id) ? Color.White : ImeTheme.label)
+          .fontWeight(this.liveSelected(id) ? FontWeight.Medium : FontWeight.Normal)
+          .textAlign(TextAlign.Center)
+          .layoutWeight(1).height(34).borderRadius(17)
+          .backgroundColor(this.targetColor(id, this.liveSelected(id)))
+          .border({ width: this.liveSelected(id) ? 2 : 1, color: this.liveSelected(id) ? Color.White : ImeTheme.separator })
+          .accessibilityText('上滑选择' + this.targetLabels()[index])
+          .onAreaChange((_old: Area, area: Area) => this.measureTargetCell(index, area))
+      }, (id: string) => 'voice-target-' + id)
+    }.width('100%').height(34).padding({ left: 6, right: 6 }).justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
       .hitTestBehavior(HitTestMode.None)
+  }
+  private liveSelected(id: string): boolean {
+    return this.liveChoice() === id
+  }
+  @State private voiceRects: number[][] = []
+  private measureTargetCell(index: number, area: Area): void {
+    const next: number[][] = this.voiceRects.length === 4 ? this.voiceRects.slice() : [[], [], [], []];
+    next[index] = [Number(area.globalPosition.x), Number(area.globalPosition.y), Number(area.width), Number(area.height)];
+    this.voiceRects = next;
+    this.publishTargetRects(next);
   }
   /** HM-V2: 录音状态条（下置，不占用上方三选的可达区域）。 */
   @Builder voiceStatusPill() {
     Row({ space: 6 }) {
       Text('●').fontSize('10vp').fontColor(Color.White)
-      Text(this.upSwipe ? ('松手确认：' + this.choiceLabel())
-        : (this.phase === 'starting' ? '正在准备麦克风…' : '正在录音 · 上滑选择'))
+      Text(this.locked ? '保持录音中 · 点麦克风结束'
+        : (this.upSwipe || this.liveChoice() ? ('松手确认：' + this.choiceLabel())
+        : (this.phase === 'starting' ? '正在准备麦克风…' : '正在录音 · 上滑选择')))
         .fontSize('12vp').fontColor(Color.White).fontWeight(FontWeight.Medium).maxLines(1)
     }.height(24).padding({ left: 12, right: 12 }).borderRadius(12)
       .backgroundColor(VOICE_RECORD_GREEN)

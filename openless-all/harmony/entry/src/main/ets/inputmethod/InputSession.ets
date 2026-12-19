@@ -1710,7 +1710,7 @@ class InputSession {
     clearTimeout(this.cloudTimer);
     this.cloudEpoch++;
     this.cloudChoices = [];
-    imeStorage.setOrCreate('candidates', this.localCandidates);
+    if (!sameStrings(imeStorage.get<string[]>('candidates') || [], this.localCandidates)) imeStorage.setOrCreate('candidates', this.localCandidates);
     this.stopClipboardWatch();
     this.releaseKeySound();
     // Cancelling releases recorder/ASR resources; it must never start capture.
@@ -2632,14 +2632,19 @@ class InputSession {
     if (!state.input) this.compositionDigits = '';
     if (!state.input && this.t9Digits) this.resetT9();
     const preeditBase = state.preedit || state.input || '';
-    imeStorage.setOrCreate('preedit', preeditBase + (state.input ? this.compositionDigits : ''));
+    // Blink fix: guard every publish with equality (same pattern as the
+    // live path at actorRows above). Unconditional setOrCreate re-fired
+    // @Watch('compositionChanged') and re-rendered the candidate strip +
+    // chevron on frames whose values had not changed at all.
+    const nextPreedit = preeditBase + (state.input ? this.compositionDigits : '');
+    if (imeStorage.get<string>('preedit') !== nextPreedit) imeStorage.setOrCreate('preedit', nextPreedit);
     this.presentCandidates(candidates);
     this.prefetchedRevision = hasNext ? -1 : state.revision;
-    imeStorage.setOrCreate('page', page);
-    imeStorage.setOrCreate('hasNext', hasNext);
-    imeStorage.setOrCreate('pendingCommit', !!state.commit);
-    imeStorage.setOrCreate('commitNeedsConfirmation', false);
-    imeStorage.setOrCreate('status', 'Rime 拼音');
+    if (imeStorage.get<number>('page') !== page) imeStorage.setOrCreate('page', page);
+    if (imeStorage.get<boolean>('hasNext') !== hasNext) imeStorage.setOrCreate('hasNext', hasNext);
+    if (imeStorage.get<boolean>('pendingCommit') !== !!state.commit) imeStorage.setOrCreate('pendingCommit', !!state.commit);
+    if (imeStorage.get<boolean>('commitNeedsConfirmation') !== false) imeStorage.setOrCreate('commitNeedsConfirmation', false);
+    if (imeStorage.get<string>('status') !== 'Rime 拼音') imeStorage.setOrCreate('status', 'Rime 拼音');
     this.scheduleCloud();
   }
   // Fetch the NEXT candidate batch (exactly one bounded expanded page, at
