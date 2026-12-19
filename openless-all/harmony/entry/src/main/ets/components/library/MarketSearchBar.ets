@@ -1,3 +1,4 @@
+import { SymbolGlyphModifier } from '@kit.ArkUI';
 import { cardShadow, Palette, Radius, Space, Type } from '../../common/Theme';
 import { symbolOf } from '../Icons';
 
@@ -22,7 +23,9 @@ export struct MarketSearchBar {
         .id(this.inputId).layoutWeight(1).height(48)
         .textFont({ size: Type.body }).placeholderFont({ size: Type.body })
         .fontColor(Palette.text1()).placeholderColor(Palette.text2())
-        .searchIcon({ size: 20, color: Palette.text2() })
+        // search.d.ts:631/369: IconOptions without src uses the system icon;
+        // pass the filled magnifier explicitly via SymbolGlyphModifier.
+        .searchIcon(new SymbolGlyphModifier(symbolOf('search')).fontSize(20).fontColor([Palette.text2()]))
         .cancelButton({ style: CancelButtonStyle.INVISIBLE })
         .enableKeyboardOnFocus(true)
         .backgroundColor(this.inset ? Palette.cardAlt() : Palette.glassHi()).borderRadius(Radius.pill).shadow(cardShadow())
@@ -37,7 +40,7 @@ export struct MarketSearchBar {
       if (this.expanded || this.value.length > 0) {
         Button({ type: ButtonType.Circle }) {
           SymbolGlyph(symbolOf('close')).fontSize(18).fontColor([Palette.text1()])
-        }.id(this.closeId).width(48).height(48).flexShrink(0).backgroundColor(Palette.card()).shadow(cardShadow())
+        } // search icon itself is fixed on the Search above, not this button.id(this.closeId).width(48).height(48).flexShrink(0).backgroundColor(Palette.card()).shadow(cardShadow())
           .transition(TransitionEffect.scale({ x: 0.45, y: 0.45 }).combine(TransitionEffect.OPACITY)
             .animation({ duration: this.reduceMotion ? 0 : 210, curve: Curve.Friction }))
           .accessibilityText(this.value.length > 0 ? '清空搜索' : '关闭搜索').onClick(() => {

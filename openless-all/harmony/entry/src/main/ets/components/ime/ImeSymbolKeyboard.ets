@@ -251,9 +251,7 @@ export struct ImeSymbolKeyboard {
         // digits + 20% right column (= 20/60/20), and the bottom row is five
         // equal layoutWeight caps, so 符号/空格/0/返回/↵ already sit 1:1 under
         // rail / digit columns / right column. A spacer (GAP or 20%) would
-        // push every cap right and break that alignment. (Bottom-right
-        // cap: r8-numeric changed ↵ -> '.' below; it now reads as a
-        // second decimal point under the right rail, still 1:1.)
+        // push every cap right and break that alignment.
         this.numericKey('符号', ImeMetrics.RAIL, true, () => { this.panel = '符号' })
         // Numeric-page space: white/main digit surface like the digit caps
         // (was grey), U-trough glyph, long-press for voice; a tap is a space.
@@ -262,18 +260,12 @@ export struct ImeSymbolKeyboard {
         this.numericKey('0', ImeMetrics.DIGIT, false, () => session.actorLiteral('0'))
         ImeKey({ label: '返回', labelSize: ImeMetrics.RAIL, numeric: true, depth: ImeMetrics.NUMERIC_DEPTH,
           numericEnter: true, glyphScale: this.keyScale(), tap: () => { this.panel = '' } })
-        // r8-numeric: the numeric page's bottom-right cap was the ↵
-        // enter key (white digit surface, session.enter()). It is now
-        // the decimal point: same grey function surface as the right-
-        // rail '.' above it (numericKey gray=true -> color #BEC1C6 ->
-        // ImeKey.function() -> ImeTheme.functionKey, base #B4B9C0 /
-        // dark #4D4D4D in color.json), DIGIT glyph size, and the same
-        // insertDecimal() path (InputSession: non-live insert('.'),
-        // live input('.', true)). The right-rail '.' in row 3 stays;
-        // this bottom-right point mirrors Huawei-style numeric pads
-        // and Android's bottom-right dot. Voice untouched: 空格
-        // micSpace:false + hold:'voice' unchanged.
-        this.numericKey('.', ImeMetrics.DIGIT, true, () => session.insertDecimal())
+        // Numeric enter: keep the ↵ glyph and enter() action; only the
+        // cap colour changes to the same grey/deep function surface as
+        // the right-rail '.' above (color #BEC1C6 -> ImeKey.function()
+        // -> ImeTheme.functionKey). No second '.' cap is added.
+        ImeKey({ label: '↵', labelSize: ImeMetrics.RAIL, numeric: true, depth: ImeMetrics.NUMERIC_DEPTH,
+          color: '#BEC1C6', enterGlyph: true, glyphScale: this.keyScale(), tap: () => session.enter() })
       }.width('100%').layoutWeight(5 * this.h)
     }.width('100%').height('100%').padding({ left: 2, right: 2 })
   }

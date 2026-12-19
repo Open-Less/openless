@@ -3832,8 +3832,15 @@ class InputSession {
     this.rimeOperation('select_absolute', token + '@' + String(this.candidateRevision), false, undefined, undefined, fresh);
   }
 
+  // [jfreeze] Hard cap on locally materialised rows: each extra page walks
+  // Rime's lazy candidate table (Menu::GetCandidateAt) and presentCandidates
+  // is O(n^2) in rows, so unbounded appends stall the UI thread (expanded
+  // grid freeze). 256 rows (~8 pages of 32) is far beyond a screenful;
+  // hasNext stays true so the user can keep paging via the native pager.
+  private static readonly MAX_LOCAL_CANDIDATES: number = 256;
   loadMoreCandidates(): void {
     if(this.live||this.liveQuarantined)return;
+    if (this.localCandidates.length >= InputSession.MAX_LOCAL_CANDIDATES) return;
     // HM-R1: publish() now presents the complete candidate list atomically;
     // a scroll-to-end must not append a second page afterwards (tail flicker).
     if (this.prefetchedRevision === this.candidateRevision && this.candidateRevision >= 0 && this.localCandidates.length > 0) return;
@@ -3856,7 +3863,7 @@ class InputSession {
         return;
       }
       if (state.revision !== revision || state.candidateOffset !== offset) throw new Error('候选版本已变化');
-      this.localCandidates = this.localCandidates.concat(state.candidates);
+      this.localCandidates = this.localCandidates.concat(state.candidates).slice(0, InputSession.MAX_LOCAL_CANDIDATES);
       this.candidatesAppended = true;
       this.cloudChoices = this.cloudChoices.filter((text: string) => !this.localCandidates.includes(text));
       this.presentCandidates(this.localCandidates.concat(this.cloudChoices));

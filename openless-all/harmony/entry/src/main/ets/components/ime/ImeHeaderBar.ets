@@ -47,6 +47,12 @@ struct Candidates {
   @LocalStorageProp('expandedFilterCandidates') lockedRows: string[] = []
   @LocalStorageProp('expandedSingleOnly') singleOnly: boolean = false
   @State private trackWidth: number = 0
+  // [jfreeze] Bounded expanded window: render at most this many cells at
+  // once (Android reconcileExpanded binds only the visible window + margin).
+  // onReachEnd grows the window by one page; the full list stays in storage
+  // for selection, only the mounted tree is capped -> no whole-list build.
+  @State private expandedWindow: number = 96
+  private reachEndInFlight: boolean = false
   // Touch-up selection: a plain tap picks the candidate. The parent header
   // PanGesture (distance 40) owns real swipes; small movement on release is a
   // tap, not a swipe, so candidates stay clickable inside the Scroll.
@@ -189,10 +195,9 @@ struct Candidates {
     return this.expanded ? { left: 0.5, bottom: 0.5 } : { left: 0, bottom: 0 }
   }
   @Builder items() {
-    ForEach(this.visibleLabels(), (item: CandidateItem) => {
+    ForEach(this.expanded ? this.visibleLabels().slice(0, this.expandedWindow) : this.visibleLabels(), (item: CandidateItem) => {
       if (this.expanded) {
-        const span = this.spanOf(item.text)
-        if (span === 4) {
+        if (this.spanOf(item.text) === 4) {
           // Wider than the whole row: own the row and wrap without any
           // truncation. BREAK_ALL (SDK text.d.ts: default BREAK_WORD only
           // breaks at spaces, so a long spaceless run would clip) lets
@@ -200,17 +205,18 @@ struct Candidates {
           Text(item.text).fontSize(`${this.fontVp()}vp`).fontColor(item.index === 0 ? ImeTheme.accent : ImeTheme.label)
             .textAlign(TextAlign.Center).onClick(() => this.choose(item.index, item.text))
             .onTouch((e: TouchEvent) => this.touch(e, item.index, item.text))
-            .width('100%').constraintSize({ minHeight: 46 })
+            .width('100%').constraintSize({ minHeight: 46, maxHeight: 138 })
+            .maxLines(3)
             .wordBreak(WordBreak.BREAK_ALL)
             .padding({ left: 5, right: 5, top: 6, bottom: 6 })
             .border({ width: this.gridBorder(), color: ImeTheme.separator })
-        } else if (span > 1) {
+        } else if (this.spanOf(item.text) > 1) {
           // 2/3-cell span: measured to fit on one line, so no ellipsis can
           // trigger; Ellipsis stays only as a safety net for font fallback.
           Text(item.text).fontSize(`${this.fontVp()}vp`).fontColor(item.index === 0 ? ImeTheme.accent : ImeTheme.label)
             .textAlign(TextAlign.Center).onClick(() => this.choose(item.index, item.text))
             .onTouch((e: TouchEvent) => this.touch(e, item.index, item.text))
-            .width(this.cell() * span).height(46).padding({ left: 5, right: 5 })
+            .width(this.cell() * this.spanOf(item.text)).height(46).padding({ left: 5, right: 5 })
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
             .border({ width: this.gridBorder(), color: ImeTheme.separator })
         } else {
@@ -235,8 +241,30 @@ struct Candidates {
       }
     }.scrollable(this.expanded ? ScrollDirection.Vertical : ScrollDirection.Horizontal)
     .align(Alignment.TopStart).scrollBar(BarState.Off).width('100%').height('100%')
-    .onAreaChange((_previous: Area, current: Area) => { this.trackWidth = Number(current.width) })
-    .onReachEnd(() => { if (!this.live) session.loadMoreCandidates() })
+    .onAreaChange((_previous: Area, current: Area) => {
+      // [jfreeze] Quantize width writes: sub-vp jitter (scrollbar/border)
+      // must not re-run spanOf/measureText for every cell.
+      const w = Math.round(Number(current.width))
+      if (Math.abs(w - this.trackWidth) >= 1) this.trackWidth = w
+    })
+    .onReachEnd(() => {
+      if (this.reachEndInFlight) return
+      this.reachEndInFlight = true
+      if (this.expanded) {
+        // Grow the mounted window first (cheap, local); only fetch more
+        // native rows once the window already covers the whole list.
+        const total = this.visibleLabels().length
+        if (this.expandedWindow < total) {
+          this.expandedWindow = Math.min(total, this.expandedWindow + 96)
+          this.reachEndInFlight = false
+          return
+        }
+        if (!this.live) session.loadMoreCandidates()
+      } else if (!this.live) session.loadMoreCandidates()
+      // [jfreeze] Single-flight latch: Scroll fires onReachEnd on edge /
+      // controller / bounce (SDK scroll.d.ts); re-arm after the queue settles.
+      setTimeout(() => { this.reachEndInFlight = false }, 600)
+    })
   }
 }
 

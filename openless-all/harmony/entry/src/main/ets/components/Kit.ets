@@ -1,6 +1,6 @@
 import { I18n } from '../common/I18n';
 import { KeyCode } from '@kit.InputKit';
-import { curves, promptAction, UIContext } from '@kit.ArkUI';
+import { curves, promptAction, SymbolGlyphModifier, UIContext } from '@kit.ArkUI';
 import { accentShadow, cardShadow, Layout, Leading, Motion, Palette, Radius, Size, Space, Type } from '../common/Theme';
 import { symbolOf } from './Icons';
 import { Nav } from './Nav';
@@ -645,7 +645,10 @@ export struct SearchField {
       .margin(0).padding(0).constraintSize({ minWidth: 0 })
       .textFont({ size: Type.body }).placeholderFont({ size: Type.body })
       .fontColor(Palette.text1()).placeholderColor(Palette.text2())
-      .searchIcon({ color: Palette.text2(), size: 20 })
+      // search.d.ts:631 searchIcon accepts IconOptions | SymbolGlyphModifier.
+      // IconOptions without src falls back to the system icon, so the
+      // filled magnifier must travel here explicitly (symbolOf('search')).
+      .searchIcon(new SymbolGlyphModifier(symbolOf('search')).fontSize(20).fontColor([Palette.text2()]))
       .cancelButton({ style: CancelButtonStyle.INPUT, icon: { size: 20, color: Palette.text2() } })
       .backgroundColor(Palette.cardAlt()).borderRadius(Radius.pill)
       .accessibilityText(this.placeholder)

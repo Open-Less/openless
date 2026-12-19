@@ -52,6 +52,11 @@ export struct AppShell {
   private dragStartTime: number = 0;
   private dragMoved: boolean = false;
   private dragCommitted: boolean = false;
+  // Dual-page drag preview: outgoing page snapshot (captured once at lock)
+  // plus the live adjacent page, both positioned from dragX in the same frame.
+  private dragSnapshot: image.PixelMap | undefined = undefined;
+  private dragNeighborRoute: string = '';
+  private dragAnimToken: number = 0;
   private dockSwipeEnabled(): boolean {
     return Nav.DOCK_MAIN.indexOf(this.route) >= 0 && !this.dockHidden() && !this.overlayOpen &&
       !this.dockMoreOpen && !this.usesRail();
@@ -84,6 +89,19 @@ export struct AppShell {
     if (dx < -width) dx = -width;
     return dx;
   }
+  private previewActive(): boolean {
+    return (this.dragging && this.dragMoved) || this.snapping || this.dragCommitted;
+  }
+  private neighborRouteFor(dx: number): string {
+    const index = Nav.DOCK_MAIN.indexOf(this.route);
+    if (index < 0 || dx === 0) return '';
+    const next = dx < 0 ? index + 1 : index - 1;
+    return next >= 0 && next < Nav.DOCK_MAIN.length ? Nav.DOCK_MAIN[next] : '';
+  }
+  private neighborX(): number {
+    const width = this.dragWidth();
+    return this.dragX < 0 ? this.dragX + width : this.dragX - width;
+  }
   private onPanStart(event: GestureEvent): void {
     this.dragStartX = event.offsetX;
     this.dragStartY = event.offsetY;
@@ -93,6 +111,9 @@ export struct AppShell {
     this.snapping = false;
     this.dragging = true;
     this.dragX = 0;
+    this.dragAnimToken++;
+    this.dragSnapshot = undefined;
+    this.dragNeighborRoute = '';
   }
   private onPanUpdate(event: GestureEvent): void {
     if (!this.dockSwipeEnabled() || this.dragCommitted) return;
@@ -104,8 +125,21 @@ export struct AppShell {
       if (Math.abs(dx) < 10 || Math.abs(dx) < Math.abs(dy) * 1.35) return;
       this.dragMoved = true;
       this.getUIContext().getFocusController().clearFocus();
+      // Capture the outgoing page once, at rest, before dragX moves it: the
+      // same-frame preview then pairs this static frame with the live
+      // neighbour instead of re-snapshotting on every pan update.
+      try {
+        this.dragSnapshot = this.getUIContext().getComponentSnapshot().getSync('shell-content-viewport');
+      } catch {
+        this.dragSnapshot = undefined;
+      }
+      this.dragNeighborRoute = this.neighborRouteFor(dx);
     }
     this.dragX = Math.round(this.dragOffset(event));
+    if (this.dragMoved) {
+      const neighbor = this.neighborRouteFor(this.dragX);
+      if (neighbor !== this.dragNeighborRoute) this.dragNeighborRoute = neighbor;
+    }
   }
   private onPanEnd(event: GestureEvent): void {
     const wasDragging = this.dragging;
@@ -133,11 +167,19 @@ export struct AppShell {
     }
   }
   private onPanCancel(): void {
+    // System cancellation carries no commit decision: never switch pages,
+    // settle the preview back from the finger position only.
     const wasDragging = this.dragging;
+    const moved = this.dragMoved;
     this.dragging = false;
     this.dragMoved = false;
-    if (wasDragging && !this.dragCommitted) this.snapBack();
-    else if (!this.snapping) this.dragX = 0;
+    this.dragCommitted = false;
+    if (wasDragging && moved) this.snapBack();
+    else {
+      this.dragX = 0;
+      this.dragSnapshot = undefined;
+      this.dragNeighborRoute = '';
+    }
   }
   private isFlick(event: GestureEvent): boolean {
     // GestureEvent carries no velocity in this API level; derive it from the
@@ -151,14 +193,25 @@ export struct AppShell {
     if (this.reduceMotion) {
       this.dragX = 0;
       this.snapping = false;
+      this.dragSnapshot = undefined;
+      this.dragNeighborRoute = '';
       return;
     }
-    // Animate only the return leg; the forward leg already tracked the finger,
-    // and the dock capsule follows the same progress all the way home.
+    // Animate only the return leg actually left (|dragX| of a full width);
+    // the forward leg already tracked the finger under the same progress.
+    const token = ++this.dragAnimToken;
+    const remain = Math.min(1, Math.abs(this.dragX) / this.dragWidth());
+    const duration = Math.max(70, Math.round(220 * remain));
     this.snapping = true;
     this.getUIContext().animateTo({
-      duration: 220, curve: curves.cubicBezierCurve(0.22, 1, 0.36, 1),
-      onFinish: () => { this.snapping = false; }
+      duration, curve: curves.cubicBezierCurve(0.22, 1, 0.36, 1),
+      onFinish: () => {
+        if (this.dragAnimToken === token) {
+          this.snapping = false;
+          this.dragSnapshot = undefined;
+          this.dragNeighborRoute = '';
+        }
+      }
     }, () => { this.dragX = 0; });
   }
   @State private pageLight: number = 1;
@@ -185,16 +238,27 @@ export struct AppShell {
     if (this.reduceMotion || this.usesRail()) {
       this.dragCommitted = false;
       this.dragX = 0;
+      this.dragSnapshot = undefined;
+      this.dragNeighborRoute = '';
       return;
     }
     const dockSlide = from >= 0 && to >= 0;
     // Capture the outgoing viewport before ArkUI reconciles the new route. Never
     // mount a second settings page or run its subscriptions during a transition.
-    try {
-      this.previousPage = ui.getComponentSnapshot().getSync('shell-content-viewport');
-    } catch {
-      this.previousPage = undefined;
+    const dragCommit = dockSlide && this.dragCommitted && this.dragSnapshot !== undefined;
+    if (dragCommit) {
+      // Reuse the drag snapshot: it is the outgoing page at the finger
+      // offset, so the settle below continues from there with no jump.
+      this.previousPage = this.dragSnapshot;
+    } else {
+      try {
+        this.previousPage = ui.getComponentSnapshot().getSync('shell-content-viewport');
+      } catch {
+        this.previousPage = undefined;
+      }
     }
+    this.dragSnapshot = undefined;
+    this.dragNeighborRoute = '';
     const back = !dockSlide && (Nav.returningRoute === this.route || to >= 0);
     const direction: number = to > from ? 1 : -1;
     this.popping = back;
@@ -209,13 +273,19 @@ export struct AppShell {
       // remaining distance instead of restarting from the screen edge.
       const live = Number(this.pageX);
       this.pageX = Number.isFinite(live) ? live : 0;
+      if (dragCommit) this.previousX = this.pageX * 100 / this.dragWidth();
     } else {
       this.pageX = dockSlide ? `${direction * 100}%` : (back ? '-22%' : '100%');
     }
     this.pageLight = back ? 0.94 : 1;
-    ui.animateTo({ duration: dockSlide ? 300 : (back ? 320 : 380),
+    // A committed drag settles only the distance the finger did not cover
+    // (|pageX| of a full width); a tap still gets the full dock slide.
+    const settleDuration: number = dragCommit ?
+      Math.max(70, Math.min(300, Math.round(300 * Math.abs(Number(this.pageX)) / this.dragWidth()))) :
+      (dockSlide ? 300 : (back ? 320 : 380));
+    ui.animateTo({ duration: settleDuration,
       curve: back ? curves.cubicBezierCurve(0.28, 0.08, 0.22, 1) : curves.cubicBezierCurve(0.22, 1, 0.36, 1),
-      onFinish: () => { if (this.generation === token) this.previousPage = undefined; }
+      onFinish: () => { if (this.generation === token) { this.previousPage = undefined; if (!this.dragging) this.dragNeighborRoute = ''; } }
     }, () => {
       this.pageX = '0%';
       this.dragCommitted = false;
@@ -322,9 +392,27 @@ export struct AppShell {
             .backgroundColor(Color.Transparent).brightness(this.previousLight)
             .translate({ x: `${this.previousX}%` }).zIndex(this.popping ? 2 : -1)
             // Forward pushes fade the snapshot out with the slide (see
-            // changePage); a live dock drag halves its opacity instead.
-            .opacity(this.dragging && this.dragMoved ? 0.55 : this.previousOpacity)
+            // changePage); a live dock drag keeps it opaque beside the
+            // neighbour so both pages read as one continuous track.
+            .opacity(this.dragging && this.dragMoved ? 1 : this.previousOpacity)
             .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
+        }
+        if (this.previewActive() && this.dragSnapshot !== undefined && this.dragNeighborRoute !== this.route &&
+          this.dragNeighborRoute.length > 0) {
+          // Same-frame preview: the captured outgoing page rides beside the
+          // live neighbour under one translation, so old and new pages are
+          // composited together while the finger is down.
+          Image(this.dragSnapshot).width('100%').height('100%').objectFit(ImageFit.Fill)
+            .backgroundColor(Color.Transparent)
+            .translate({ x: this.dragX }).zIndex(-1)
+            .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
+          Column() {
+            this.contentAt(this.dragNeighborRoute)
+          }
+          .width('100%').height('100%')
+          .backgroundColor(Color.Transparent)
+          .translate({ x: this.neighborX() }).zIndex(-1)
+          .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
         }
           Column() {
             if (Nav.isSecondary(this.route) && this.route !== Nav.MARKET && this.route !== Nav.TRANSLATION &&
@@ -460,6 +548,33 @@ export struct AppShell {
       Nav.openPrimary(Nav.PRIMARY[action]);
     } else if (action === 5) {
       PcActions.toggleDictation().catch((error: Error) => notify(error.message));
+    }
+  }
+
+  @Builder
+  contentAt(route: string) {
+    if (route === Nav.HISTORY) {
+      HistoryPage()
+    } else if (route === Nav.STYLE || route === Nav.MARKET) {
+      StylePage()
+    } else if (Nav.isSettings(route)) {
+      SettingsPage()
+    } else if (route === Nav.SELECTION) {
+      SelectionPage()
+    } else if (route === Nav.TRANSLATION) {
+      TranslationPage()
+    } else if (route === Nav.VOCAB) {
+      VocabPage()
+    } else if (route === Nav.CORRECTIONS) {
+      CorrectionsPage()
+    } else if (route === Nav.QA) {
+      QaPage()
+    } else if (route === Nav.CREDENTIALS) {
+      CredentialsPage()
+    } else if (route === Nav.LOCALASR) {
+      LocalAsrPage()
+    } else {
+      OverviewPage()
     }
   }
 
