@@ -2,12 +2,6 @@
 
 > Historical PRDs (`ios-backend-prd.md`, `ios-frontend-prd.md`, `mobile-design-summary.md`) were removed after implementation diverged from early drafts. **Live Swift/Rust source code and automated tests are the single source of truth** for defaults, routing priority, timeouts, and UI layout.
 
-## Interactive Visual Prototypes (Reference Only)
-
-- [Dataflow & layered architecture diagram](ios-architecture-dataflow.html)
-- [Exploded layer view](ios-ui-exploded-view.html)
-- [Mobile UI wireframe](mobile-ui-wireframe.html)
-
 ## Live Code Entry Points
 
 | Layer | Authoritative Source | Enforced By |

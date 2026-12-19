@@ -59,7 +59,7 @@ On macOS, floating panels use display-relative coordinates and the visible work 
 
 ## Data compatibility
 
-- [Core storage](development/core-sqlite-store.md) owns the SQLite schema, upgrades, history and related records. [Filesystem adapters](development/core-filesystem-port.md) provide host-specific operations.
+- [Core storage](development/core-sqlite-store.md) owns the SQLite schema, upgrades, history and related records. Filesystem behavior is enforced by the Core port contracts and host installation checks.
 - Official builds keep the Beta profile and credential namespace. A development identity has its own data directory and credential scope. See the [isolated launch instructions](../openless-all/README.md#run-locally).
 - The desktop loads its UI preferences, typography (`typography.json`), and onboarding state (`desktop-onboarding.json`) directly from the active data directory.
 - [Style packs](../openless-all/app/crates/openless-core/src/style_pack_store.rs) retain their identifiers, separate prompts, icons, examples and origin metadata. The editor checks the saved revision before replacing a pack.

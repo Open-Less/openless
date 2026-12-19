@@ -456,7 +456,7 @@ struct LiquidGlassCircleButton: View {
 
 // MARK: - Horizontal Liquid Metaball Split Bridge (Search Pill <-> Circular `×`)
 
-/// Lightweight Metal GPU horizontal metaball bridge matching `mobile-ui-wireframe.html` (`.lg-search-goo`).
+/// Lightweight Metal GPU horizontal metaball bridge for the search treatment.
 /// Renders ONLY while transitioning (`0.02 < progress < 0.88`) so the circular `×` visibly pulls out from
 /// inside the right end of the search pill with physical surface-tension adhesion, snaps cleanly apart at
 /// resting gap, and dissolves to 0% overhead at rest so native Apple Liquid Glass stays 100% crisp.

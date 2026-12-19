@@ -1281,7 +1281,7 @@ private struct FABMenuSizePreferenceKey: PreferenceKey {
   }
 }
 
-/// Real GPU metaball bridge matching `mobile-ui-wireframe.html` (`feGaussianBlur` + `feColorMatrix`):
+/// Real GPU metaball bridge using the shared blur and color-matrix treatment:
 /// a 56×56 droplet begins inside `+`, stretches a physical liquid neck as it pulls upward, snaps cleanly,
 /// and dissolves seamlessly as the crisp native `.liquidGlassFloatingPanel` takes over.
 private struct LiquidFABMetaballLayer: View, Animatable {

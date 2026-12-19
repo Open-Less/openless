@@ -36,7 +36,7 @@ extension Color {
 }
 
 /// Unified L1–L7 design tokens aligned with `ios-ui-architecture-redesign.md`
-/// and `mobile-ui-wireframe.html` (Apple Liquid Glass + Flat 2D Dark Mode).
+/// and the current iOS visual system (Apple Liquid Glass + Flat 2D Dark Mode).
 /// Marked `nonisolated` so iOS 26/27 SwiftUI `renderAsync` background threads can safely
 /// resolve dynamic `UIColor` providers without tripping `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`.
 nonisolated enum AppDesign {
