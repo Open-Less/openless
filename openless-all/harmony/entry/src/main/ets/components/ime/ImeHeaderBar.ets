@@ -194,10 +194,25 @@ struct Candidates {
   private gridBorder(): EdgeWidths {
     return this.expanded ? { left: 0.5, bottom: 0.5 } : { left: 0, bottom: 0 }
   }
+  // [jqa1] One synchronous measureText per cell per build. The three
+  // spanOf() calls in the expanded branch each re-ran natural()->
+  // measureText, so a 96-cell window paid up to 288 synchronous text
+  // measures on the UI thread per rebuild — the jfreeze freeze path's
+  // remaining hot spot. Width is derived from cell()*span, never
+  // measured. Cache is invalidated with trackWidth/candidateSize by the
+  // caller clearing it on area/candidate-source change (see below).
+  private spanCache: Map<string, number> = new Map()
+  private spanFor(text: string): number {
+    const hit = this.spanCache.get(text)
+    if (hit !== undefined) return hit
+    const span = this.spanOf(text)
+    if (this.spanCache.size < 512) this.spanCache.set(text, span)
+    return span
+  }
   @Builder items() {
     ForEach(this.expanded ? this.visibleLabels().slice(0, this.expandedWindow) : this.visibleLabels(), (item: CandidateItem) => {
       if (this.expanded) {
-        if (this.spanOf(item.text) === 4) {
+        if (this.spanFor(item.text) === 4) {
           // Wider than the whole row: own the row and wrap without any
           // truncation. BREAK_ALL (SDK text.d.ts: default BREAK_WORD only
           // breaks at spaces, so a long spaceless run would clip) lets
@@ -210,13 +225,13 @@ struct Candidates {
             .wordBreak(WordBreak.BREAK_ALL)
             .padding({ left: 5, right: 5, top: 6, bottom: 6 })
             .border({ width: this.gridBorder(), color: ImeTheme.separator })
-        } else if (this.spanOf(item.text) > 1) {
+        } else if (this.spanFor(item.text) > 1) {
           // 2/3-cell span: measured to fit on one line, so no ellipsis can
           // trigger; Ellipsis stays only as a safety net for font fallback.
           Text(item.text).fontSize(`${this.fontVp()}vp`).fontColor(item.index === 0 ? ImeTheme.accent : ImeTheme.label)
             .textAlign(TextAlign.Center).onClick(() => this.choose(item.index, item.text))
             .onTouch((e: TouchEvent) => this.touch(e, item.index, item.text))
-            .width(this.cell() * this.spanOf(item.text)).height(46).padding({ left: 5, right: 5 })
+            .width(this.cell() * this.spanFor(item.text)).height(46).padding({ left: 5, right: 5 })
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
             .border({ width: this.gridBorder(), color: ImeTheme.separator })
         } else {
@@ -245,7 +260,7 @@ struct Candidates {
       // [jfreeze] Quantize width writes: sub-vp jitter (scrollbar/border)
       // must not re-run spanOf/measureText for every cell.
       const w = Math.round(Number(current.width))
-      if (Math.abs(w - this.trackWidth) >= 1) this.trackWidth = w
+      if (Math.abs(w - this.trackWidth) >= 1) { this.trackWidth = w; this.spanCache.clear() }
     })
     .onReachEnd(() => {
       if (this.reachEndInFlight) return

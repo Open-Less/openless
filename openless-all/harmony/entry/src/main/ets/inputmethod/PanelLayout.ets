@@ -577,8 +577,14 @@ class PanelLayout {
     // 回写 bottomOffset 存盘值，抬升量在矮屏时被压缩但键区与卡片完整可见。
     // minimumPanelVp 已含 extensionSnapshot；PILL_RAISE 不在 minimum 内，另扣。
     const bottomBandRaw = floating ? 0 : Math.max(0, bottomSnapshot);
+    // [jedit] 距底带让位先于键行压缩：旧口径只按 12vp 地板收口，cap 绑定时
+    // 键行被压到 12-18vp，关卡又弹回全高——开/关升起卡片即上下抖（数值推演
+    // screen800 bottom240+卡136: 键高 49.25->18.25）。现按请求键高让位：
+    // cap 先装完整 requestedHeight(键+卡+拼音带)，余量才给距底带；救不回时
+    // maxPanelVp 的 70% 封顶再兜底，键区与卡片仍完整可见（同 HM-N1-GUARD）。
+    // minimumPanelVp 地板保留为下限护栏，不再是唯一让位标准。不回写存盘值。
     const bottomBand = floating ? 0 : Math.min(bottomBandRaw,
-      Math.max(0, fixedCapVp - minimumPanelVp - (floating ? 0 : PILL_RAISE_VP)));
+      Math.max(0, fixedCapVp - requestedHeight));
     // HM-N1-GUARD: FLG_FIXED 窗口高为 SDK 硬上限 70% 屏高（@ohos.inputMethodEngine.d.ts
     // adjustPanelRect 注释）。65% 首选上限按设计放卡片外凸，但总高超过 70% 时末段钳制会把
     // 顶部卡片区截出窗外——翻译/润色/输入到电脑表现为「完全打不开」。故固定态先把总高
@@ -653,18 +659,25 @@ class PanelLayout {
       const topPx = Math.max(0, screen.height - height);
       // Avoid line below the transparent bands: the host editor stops
       // avoiding the band (no extra shift when the pill appears/disappears).
-      // The input region deliberately still covers the FULL window — it is
-      // a hard gate for touches, and the pill floats inside the band; the
-      // band is touch-transparent in ArkUI (HitTestMode.Transparent), so
-      // touches there fall through without the region hiding the pill.
+      // [jedit] 上轮"输入区必须全窗否则切掉拼音"系误判几何：拼音 pill 在
+      // ArkUI 中位于 bandPx 之下（InputMethodPanel 顶 padding=PILL_RAISE，
+      // pill 以 header Stack y=0 绝对定位），0..bandPx 顶段是纯透明窗口
+      // 垫高、无任何控件，全窗输入区反而把宿主编辑框上半截盖住无法点击
+      // （任务"编辑框边界和点击区扩大、光标对齐"）。现输入区与避让线同起
+      // 于 bandPx（安卓 onComputeInsets: touchableRegion=body 矩形+可见
+      // pill 并集、透明带不进触摸区同义；SDK d.ts portraitInputRegion
+      // "相对窗左顶点、1-4 区"，现单区从 bandPx 起合规）。避让线再按 SDK
+      // 硬限钳制：固定态避让线距屏底 <=70% 屏高（height-avoidY<=70%屏高）。
       const avoidY = Math.min(Math.max(0, bandPx), Math.max(0, height - 1));
+      const inputTop = Math.min(avoidY, Math.max(0, height - 1));
+      const inputHeight = Math.max(1, height - inputTop);
       const enhanced: inputMethodEngine.EnhancedPanelRect = {
         landscapeRect: { left: 0, top: topPx, width, height },
         portraitRect: { left: 0, top: topPx, width, height },
         landscapeAvoidY: avoidY,
         portraitAvoidY: avoidY,
-        landscapeInputRegion: [{ left: 0, top: 0, width, height }],
-        portraitInputRegion: [{ left: 0, top: 0, width, height }]
+        landscapeInputRegion: [{ left: 0, top: inputTop, width, height: inputHeight }],
+        portraitInputRegion: [{ left: 0, top: inputTop, width, height: inputHeight }]
       };
       try {
         panel.adjustPanelRect(inputMethodEngine.PanelFlag.FLG_FIXED, enhanced);
@@ -857,6 +870,14 @@ class PanelLayout {
       const screen = display.getDefaultDisplaySync();
       this.moveWidthPx = screen.width; this.moveHeightPx = screen.height; this.moveDensityPx = screen.densityPixels;
     } catch (_) { this.moveWidthPx = 0; this.moveHeightPx = 0; this.moveDensityPx = 1; }
+    // [jqa1] Seed the pump targets from this snapshot. endMove() syncs
+    // x/bottomOffset from nextX/nextY before saving; without a seed, a
+    // Down/Up (or coordinate-less Cancel from the middle handle) that
+    // never reached drag() persisted the PREVIOUS drag's target — the
+    // window jumped to a stale position on a bare tap. Seeding makes a
+    // no-move release a true no-op in every entry (toolbar + middle bar).
+    this.nextX = this.dragX;
+    this.nextY = Math.round(this.dragY * this.moveDensityPx);
   }
 
   drag(dx: number, dy: number): void {

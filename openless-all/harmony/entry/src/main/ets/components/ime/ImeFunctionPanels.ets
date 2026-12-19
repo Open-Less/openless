@@ -1083,10 +1083,14 @@ export struct ImeKeyboardResizeOverlay {
       return
     }
     if (edge === 'top') {
-      // The whole floating window follows the finger. Don't translate the
-      // handles again relative to that moving window.
-      // (bottom 中间柄改走 drag 独立 moveTo 泵，见上方分支，不再经此排队链。)
-      panelLayout.setFloatingBounds(this.boxW, this.boxH, this.offX, this.boxBottom)
+      // [jqa1] Floating top handle: preview-only while dragging, like the
+      // four corners. Posting setFloatingBounds per Move queued a full
+      // resize+save+moveTo chain behind the shared queue — the native
+      // window lagged (the same class jmove removed for 'bottom'); the
+      // single persist() on Up (edgeTouch, vertical+floating) lands it
+      // once with the same clamped w/h/x/bottom. No dragDx/Dy translate
+      // (handles stay window-anchored, as before).
+      this.dragDx = 0; this.dragDy = 0; this.dragW = 0; this.dragH = 0
     }
   }
   /** HM-Fix 四角缩放（仅悬浮）：角柄宽高联动、对角锚定——tl/tr 保持底距

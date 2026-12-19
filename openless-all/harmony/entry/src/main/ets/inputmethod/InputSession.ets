@@ -41,6 +41,20 @@ interface InkAnchor { generation: number; end: number; text: string; choices: st
 /** HM-W3: Chinese handwriting candidates are Han glyphs only (BMP + ext-A/B/F).
  * A stray Latin label from a model sidecar (e.g. "ga"/"ja") must never be
  * accepted as a handwriting result or published into the top inkCandidates. */
+/** [jedit] 中文候选字数键：纯汉字串按码位计字数，非汉字记 0（沉底），
+ * 对齐安卓 ImeChineseCandidateOrder.lengthOf（纯汉字才计长度）。不设 8 字
+ * 上限——候选短语可长于手写候选，不同于 isHanInkCandidate 的用途。 */
+function chineseCandidateLength(text: string): number {
+  if (typeof text !== 'string') return 0;
+  const chars = Array.from(text);
+  if (chars.length === 0) return 0;
+  for (const ch of chars) {
+    const code = ch.codePointAt(0) || 0;
+    if (!((code >= 0x3400 && code <= 0x9FFF) || (code >= 0xF900 && code <= 0xFAFF) ||
+      (code >= 0x20000 && code <= 0x2FA1F))) return 0;
+  }
+  return chars.length;
+}
 function isHanInkCandidate(text: string): boolean {
   if (typeof text !== 'string') return false;
   const chars = Array.from(text.trim());
@@ -1339,11 +1353,10 @@ class InputSession {
           token, text, external, source, contentKey,
           presentationId: this.generation + ':' + lease + ':' + contentKey, consumeStart: -1, consumeEnd: -1 };
       });
-      // Keep the default Rime selection first and preserve native tokens.
-      incoming.sort((a: CandidateHandle, b: CandidateHandle): number => {
-        const rank = (h: CandidateHandle): number => !h.external && h.token === '0' ? 0 : words.includes(h.text) ? 1 : 2;
-        return rank(a) - rank(b);
-      });
+      // [jedit] 不再按 rank 把默认首选/词库顶前：中文候选须严格按字数降序
+      // （安卓 RimePinyinController:370 byLengthDesc 终排、跨页/云到达后
+      // 整表重排同语义）。稳定排序只动显示序，token/source/text 随句柄同行，
+      // selectCandidate 按 index+text 对位句柄，点击不会串词。
       // Never rebind an exposed cloud slot to a later same-text local token.
       // A withdrawn slot remains visible but the authority gate below revokes it.
       const exposedTokens = new Set<string>(this.exposedHandles.map((old: CandidateHandle) => JSON.stringify([old.source, old.token])));
@@ -1353,6 +1366,10 @@ class InputSession {
         exposedTokens.add(identity);
         this.exposedHandles.push(handle);
       }
+      // 终排：整表（含先前已暴露行与刚到达的云/词库行）按纯汉字字数严格
+      // 降序；同长保序（Array.prototype.sort 稳定性），非汉字字数键 0 沉底。
+      this.exposedHandles.sort((a: CandidateHandle, b: CandidateHandle): number =>
+        chineseCandidateLength(b.text) - chineseCandidateLength(a.text));
       const handles = this.exposedHandles.slice();
       const values = handles.map((handle: CandidateHandle) => handle.text);
       this.exposedCandidates = values;

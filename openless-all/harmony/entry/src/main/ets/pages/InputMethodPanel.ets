@@ -370,13 +370,12 @@ struct InputMethodPanel {
     return this.body() + (this.panel === '候选' ? CANDIDATE_HEIGHT : 0)
   }
   private cardSlot(): number {
-    // 开启（翻译/润色/输入到电脑）：立即采用目标槽高，卡片随开关同帧挂载——
-    // 原生窗口先于 keyboardExtensionHeight 发布增大，旧写法 min(旧发布值, 目标)
-    // 让窗口先长出一个空白灰条、卡片再迟迟到帧上弹出（跳动+灰条）。
-    // 关闭：持有最后一次发布高度直到原生窗口真正缩回，避免留白带先塌、
-    // 窗口后缩造成的灰条残留；塌缩与发布同帧原子完成。
-    const target = raisedExtensionHeight(this.raisedPanel)
-    return target > 0 ? target : this.extensionVp
+    // [jedit] 开/关对称跟随 PanelLayout 同帧发布的窗口扩展高：旧"开启立即
+    // 目标槽高"半帧裁切卡片、"关闭持有旧高"半帧留空槽，两次时序错位就是
+    // 三卡上下抖的 ArkUI 颤动面（固定态外层已全透明，灰条理由不再成立）。
+    // 开卡时窗口已先高于目标槽，卡片在窗口内以目标全高挂载并居中于槽内
+    // （见 build 中 clip），槽高等于发布高后原生/ArkUI 同帧落地。
+    return this.extensionVp
   }
   private surfaceHeight(): number {
     const content = this.body() + HEADER_HEIGHT + this.bottomBand() + this.cardSlot()
