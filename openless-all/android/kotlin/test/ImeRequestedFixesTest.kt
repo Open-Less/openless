@@ -34,20 +34,36 @@ class ImeRequestedFixesTest {
     @Test fun translationSendIsEnabledForSourceEvenWithoutAnExistingPreview() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val c=owner.get();var sends=0
+            // 英文 UI locale：目标语言名以英文显示（en -> English，zh -> Chinese）。
+            setUiLocale(c.resources, java.util.Locale.US)
             val editor=ImeToolEditor(c,ImePalette.resolve(false),false,{}, {}, {sends++}, {}, {}, {})
             c.setContentView(editor)
             editor.render(ImeStudioState("你好","zh","en",null,"",emptyList(),"","","",false,false),false)
-            // 目标语言以界面本地化名显示，而非原始代码 en。
             assertEquals("English", editor.findViewWithTag<Button>("ime-tool-target-language").text.toString())
+            assertEquals("English", imeLocalizedLanguageName(c.resources, "en_US"))
+            assertEquals("Chinese", imeLocalizedLanguageName(c.resources, "zh-CN"))
             val send=editor.findViewWithTag<Button>("ime-tool-send")
             assertTrue(send.isEnabled)
             send.performClick()
             assertEquals(1,sends)
+            // 中文 UI locale：目标语言名以中文显示（zh -> 中文，en -> 英语，
+            // 注意是「英语」而非英文 locale 下的专名「English」）。
+            setUiLocale(c.resources, java.util.Locale.SIMPLIFIED_CHINESE)
             editor.render(ImeStudioState("你好","en","zh",null,"",emptyList(),"","","",false,false),false)
             assertEquals("中文", editor.findViewWithTag<Button>("ime-tool-target-language").text.toString())
             assertEquals("中文", imeLocalizedLanguageName(c.resources, "zh-CN"))
-            assertEquals("English", imeLocalizedLanguageName(c.resources, "en_US"))
+            assertEquals("英语", imeLocalizedLanguageName(c.resources, "en_US"))
+            assertTrue(send.isEnabled)
+            send.performClick()
+            assertEquals(2,sends)
         }
+    }
+    // Robolectric/Activity 资源在测试内共享；设置目标 UI locale 同时刷新 configuration.locales。
+    private fun setUiLocale(resources: android.content.res.Resources, locale: java.util.Locale) {
+        val config = android.content.res.Configuration(resources.configuration)
+        config.setLocales(android.os.LocaleList(locale))
+        @Suppress("DEPRECATION")
+        resources.updateConfiguration(config, resources.displayMetrics)
     }
     @Test fun contextNamesDoNotReplaceTheDecoderLongTail() {
         val rows=(1..100).map { "候选$it" }

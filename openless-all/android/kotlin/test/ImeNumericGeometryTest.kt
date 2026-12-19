@@ -7,10 +7,35 @@ class ImeNumericGeometryTest {
     private val rows = ImeKeyboardLayouts.rows(ImeKeyboardLayer.NUMBERS, ImeTypingLanguage.ENGLISH, ImeLetterCase.LOWER, "Enter")
     @Test fun exactKeysAndActions() {
         assertEquals(listOf("符号", "空格", "0", "返回", "回车"), rows.last().map { it.label })
-        assertEquals(listOf(ImeKeyAction.ToggleSymbols, ImeKeyAction.Space, ImeKeyAction.Text("0"), ImeKeyAction.ToggleNumbers, ImeKeyAction.Enter), rows.last().map { it.action })
+        // 数字层底行 "0" 是字面数字，必须明确 literalDecimal=true。
+        assertEquals(listOf(ImeKeyAction.ToggleSymbols, ImeKeyAction.Space, ImeKeyAction.Text("0", literalDecimal = true), ImeKeyAction.ToggleNumbers, ImeKeyAction.Enter), rows.last().map { it.action })
         assertEquals(listOf("+", "-", "*", "/"), rows.take(4).map { it.first().label })
         assertEquals(listOf("删除", "@", "."), rows.take(3).map { it.last().label })
         assertEquals(ImeKeyAction.Backspace, rows[0].last().action)
+        // 数字层全部数字键（1-9、0）与小数点 "." 明确 literalDecimal=true；
+        // 运算符 + - * / 与 @ 保持普通 Text（literalDecimal=false）。
+        rows.flatten().filter { it.id.startsWith("number_") }.forEach { key ->
+            val action = key.action as ImeKeyAction.Text
+            assertEquals(key.label, action.value)
+            assertTrue("number key ${key.id} must be literalDecimal", action.literalDecimal)
+        }
+        assertEquals(10, rows.flatten().count { it.id.startsWith("number_") })
+        val dot = rows[2].last().action as ImeKeyAction.Text
+        assertEquals(".", dot.value)
+        assertTrue("numeric '.' must be literalDecimal", dot.literalDecimal)
+        (rows.take(4).map { it.first() } + rows[1].last()).forEach { key ->
+            val action = key.action as ImeKeyAction.Text
+            assertFalse("operator ${key.label} must not be literalDecimal", action.literalDecimal)
+        }
+        // 普通字母层（含普通 T9 所用的字母 Text）不带 literalDecimal，不受数字层影响。
+        for (language in listOf(ImeTypingLanguage.ENGLISH, ImeTypingLanguage.PINYIN)) {
+            for (letterCase in listOf(ImeLetterCase.LOWER, ImeLetterCase.SHIFT)) {
+                val letterRows = ImeKeyboardLayouts.rows(ImeKeyboardLayer.LETTERS, language, letterCase, "Enter")
+                letterRows.flatten().mapNotNull { it.action as? ImeKeyAction.Text }.forEach { action ->
+                    assertFalse("letter/T9 text ${action.value} must not be literalDecimal", action.literalDecimal)
+                }
+            }
+        }
     }
     @Test fun operatorsDigitsAndRightRailShareSameUpperHeightAndBottomRowIsFlush() {
         val boxes = ImeNumericGeometry.boxes(rows, 1000f, 800f)
