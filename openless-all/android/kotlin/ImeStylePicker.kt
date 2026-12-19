@@ -90,7 +90,7 @@ internal object ImeStylePicker {
                         popup?.dismiss()
                         if (valid()) selected(id)
                     }
-                }, LinearLayout.LayoutParams(-2, rowHeight))
+                }, LinearLayout.LayoutParams(-1, rowHeight))
             }
             val scroll = ScrollView(context).apply {
                 tag = "ime-style-scroll"

@@ -3033,7 +3033,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         if (flushPendingOcrCommit()) return@Runnable
         if (++pendingOcrCommitRetries >= OCR_COMMIT_MAX_RETRIES) {
             clearPendingOcrCommit()
-            fallbackOcrCommitToClipboard(text)
+            fallbackOcrCommitToClipboard(text, insertionPointChanged = false)
             return@Runnable
         }
         // The card hid the keyboard (requestHideSelf) and its window focus
@@ -3057,7 +3057,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         if (insertOcrText(text)) return
         // A stale hold (e.g. a second capture before the first flushed) must
         // not silently discard the older text.
-        pendingOcrCommit?.let { fallbackOcrCommitToClipboard(it) }
+        pendingOcrCommit?.let { fallbackOcrCommitToClipboard(it, insertionPointChanged = false) }
         pendingOcrCommit = text
         pendingOcrCommitRetries = 0
         schedulePendingOcrCommitRetry()
@@ -3075,10 +3075,12 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
      * be committed again. Returns true once the text is resolved (inserted,
      * or dropped to the clipboard).
      */
-    private fun flushPendingOcrCommit(): Boolean {
+    private fun flushPendingOcrCommit(info: EditorInfo? = null): Boolean {
         val text = pendingOcrCommit ?: return false
         val target = photoCaptureEditor
-        val editor = currentInputEditorInfo
+        // The callback's EditorInfo is authoritative; currentInputEditorInfo is
+        // only a fallback for direct invocations that did not pass one through.
+        val editor = info ?: currentInputEditorInfo
         // A null editor means the input session is STILL GONE right after the
         // capture card closed — that is the expected wait state, not a field
         // switch. Only a different, known editor abandons the hold; treating
@@ -3112,9 +3114,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
 
-    private fun fallbackOcrCommitToClipboard(text: String) {
+    private fun fallbackOcrCommitToClipboard(text: String, insertionPointChanged: Boolean = true) {
         copyOcrTextToClipboard(text)
-        photoNotice("输入位置已变化，识别文字已复制到剪贴板", "Insertion point changed; text copied to clipboard")
+        if (insertionPointChanged) photoNotice("输入位置已变化，识别文字已复制到剪贴板", "Insertion point changed; text copied to clipboard")
+        else photoNotice("识别文字已复制到剪贴板", "Text copied to clipboard")
     }
 
     /**
@@ -3594,7 +3597,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // Closing the capture card returns window focus to the host editor
         // and the framework restarts input here with a fresh connection;
         // a held photo-input Commit lands now (see insertOcrOrCopy).
-        flushPendingOcrCommit()
+        flushPendingOcrCommit(attribute)
         shiftTap.reset()
         hardwareConsumed.clear()
         clipOffer = null
@@ -3703,7 +3706,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // Re-showing after the capture card can route through here without a
         // full onStartInput restart; land a held photo commit as soon as the
         // fresh connection exists (see flushPendingOcrCommit).
-        flushPendingOcrCommit()
+        flushPendingOcrCommit(info)
         resetToMainKeyboardOnShow()
         handler.post { if (isInputViewShown) refreshClipOffer() }
         startLiveImeIfAllowed()

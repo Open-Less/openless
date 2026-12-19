@@ -95,7 +95,7 @@ internal object ImeTranslationTargets {
                             if (valid()) select(code)
                         } else Toast.makeText(context,"当前输入法翻译后端暂不支持此语言",Toast.LENGTH_SHORT).show()
                     }
-                }, LinearLayout.LayoutParams(-2, rowHeight))
+                }, LinearLayout.LayoutParams(-1, rowHeight))
             }
             val scroll = ScrollView(context).apply {
                 tag = "ime-tool-target-scroll"

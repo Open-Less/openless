@@ -185,7 +185,7 @@ internal class ImeToolEditor(
                                 if (valid() && id.isNotEmpty()) selected(id)
                             }
                         }
-                    }, LinearLayout.LayoutParams(-2, rowHeight))
+                    }, LinearLayout.LayoutParams(-1, rowHeight))
                 }
                 val scroll = ScrollView(context).apply {
                     tag = "ime-tool-style-scroll"
