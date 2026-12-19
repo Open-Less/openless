@@ -44,7 +44,6 @@ internal class ImeKeyboardModePopup(
         orientation = VERTICAL
         val density = resources.displayMetrics.density
         fun dp(value: Int) = (value * density).toInt()
-        fun dpf(value: Float) = value * density
         background = GradientDrawable().apply {
             cornerRadius = dpf(12f)
             setColor(palette.key)
@@ -167,6 +166,8 @@ internal class ImeKeyboardModePopup(
         }
         addView(formRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
+
+    private fun dpf(value: Float): Float = value * resources.displayMetrics.density
 
     /**
      * The host supplies a full-width card slot; narrow the card itself so the

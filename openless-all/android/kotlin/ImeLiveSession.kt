@@ -551,10 +551,13 @@ class ImeLiveSession(
         if (blocked || value.isEmpty()) return
         val event = invalidate()
         decoder.supersedeSpelling()
-        if (!english && !toolEditor && !translationEnabled && !calibration && value.singleOrNull() in 'a'..'z') {
+        val singleLetter = value.singleOrNull()?.let { it in 'a'..'z' || it in 'A'..'Z' } == true
+        if (singleLetter && !toolEditor && !translationEnabled && !calibration) {
             synchronized(admission) {
                 val batch = tail
-                if (batch != null && batch.event + 1 == event && batch.text.length < 40) {
+                // Coalesce an arbitrary fast burst into one queued edit/query instead of
+                // splitting at 40 chars; the worker publishes only the latest spelling.
+                if (batch != null && batch.event + 1 == event && batch.text.length < 4096) {
                     batch.text.append(value)
                     batch.event = event
                     return
@@ -1342,11 +1345,37 @@ class ImeLiveSession(
         }
         val androidFull = androidFullProtocol && fullPinyinStrip(source)
         val primary = (0 until queries.length()).firstOrNull { queries.getString(it) == source }
+        // Leading i/u/v have no standard full-pinyin syllable. The private decoder
+        // repairs the spelling itself, but a synthetic decoder or an empty engine
+        // answer must still yield a non-empty menu instead of hiding the strip.
+        val repairAliases = if (!english && !t9Enabled && !literalDraft && !toolEditor &&
+            initialPro.optString("scheme", "full") == "full" && ImePinyinFallback.aliasSpellings(source).isNotEmpty())
+            ImePinyinFallback.aliasSpellings(source) else emptyList()
         if (fullPinyinStrip(source) && primary != null) work = work.thenCompose { rows ->
+            if (rows[primary].isEmpty() && repairAliases.isNotEmpty()) return@thenCompose CompletableFuture.completedFuture(rows)
             ImePinyinRecall.improve(source, rows[primary], { !closed.get() && event == epoch.get() }, decoder.wholeChoices(source, rows[primary])) { variant ->
                 // Use the bounded, non-learning whole-word probe, never its preedit or offsets.
                 decodeCurrent(event) { decoder.decodeCorrection(variant) }
             }.thenApply { improved -> rows.mapIndexed { i, values -> if (i == primary) decoder.rankSaved(source, improved) else values } }
+        }
+        if (primary != null && repairAliases.isNotEmpty()) work = work.thenCompose { rows ->
+            if (rows[primary].isNotEmpty()) return@thenCompose CompletableFuture.completedFuture(rows)
+            var probe = CompletableFuture.completedFuture(emptyList<String>())
+            for (alias in repairAliases) {
+                probe = probe.thenCompose { found ->
+                    if (found.isNotEmpty() || closed.get() || event != epoch.get() || source != raw)
+                        CompletableFuture.completedFuture(found)
+                    else decodeCurrent(event) { decoder.decodeVariant(alias) }.handle { values, error ->
+                        found + if (error == null) values.orEmpty().filter { it.isNotEmpty() } else emptyList()
+                    }
+                }
+            }
+            probe.thenApply { found ->
+                val extra = if (found.isEmpty()) ImePinyinFallback.fallbackCandidates(source) else found
+                if (extra.isEmpty()) rows else rows.mapIndexed { i, values ->
+                    if (i == primary) (values + extra).distinct().take(16) else values
+                }
+            }
         }
         work.thenCompose { rows ->
             // Re-rank the verified page against the committed context tail. Pure

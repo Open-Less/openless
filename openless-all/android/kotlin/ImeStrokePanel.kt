@@ -207,8 +207,7 @@ internal class ImeStrokePanel(
                 popup.requestLayout()
             }
             val card = popup.parent as? View ?: return@post
-            card.translationY = popup.height.toFloat()
-            card.animate().translationY(0f).setDuration(120).start()
+            card.translationY = 0f
         }
     }
 
@@ -260,7 +259,7 @@ internal class ImeStrokePanel(
         //   row 4: 符号 | 中/英 | 空格 | 123 | merged Enter lower half
         val board = ImeFiveColumnBoard(context)
         board.addSlot(buildPunctuationRail(), col = 0, row = 0, rowSpan = 3)
-        board.addSlot(commandKey("符号", ui("符号", "Symbols"), "symbols", labelSize = 16f), col = 0, row = 3)
+        board.addSlot(commandKey("符号", ui("符号", "Symbols"), "symbols", labelSize = 16f).apply { tag = "ime-stroke-symbols" }, col = 0, row = 3)
 
         board.addSlot(strokeGlyphKey("1", "一", ui("横", "Horizontal stroke"), "h"), col = 1, row = 0)
         board.addSlot(strokeGlyphKey("4", "丶", ui("点", "Dot stroke"), "n"), col = 1, row = 1)
@@ -274,12 +273,12 @@ internal class ImeStrokePanel(
 
         board.addSlot(strokeGlyphKey("3", "丿", ui("撇", "Left falling stroke"), "p"), col = 3, row = 0)
         board.addSlot(strokeGlyphKey("6", "通配", ui("通配符", "Wildcard"), "*"), col = 3, row = 1)
-        board.addSlot(strokeTextKey("9", "；", ui("分号", "Semicolon")), col = 3, row = 2)
-        board.addSlot(commandKey("123", ui("数字与符号", "Numbers and symbols"), "numbers", labelSize = 16f), col = 3, row = 3)
+        board.addSlot(strokeTextKey("9", "；", ui("分号", "Semicolon")).apply { tag = "ime-stroke-semicolon" }, col = 3, row = 2)
+        board.addSlot(commandKey("123", ui("数字与符号", "Numbers and symbols"), "numbers", labelSize = 16f).apply { tag = "ime-stroke-123" }, col = 3, row = 3)
 
-        board.addSlot(commandKey("⌫", ui("退格", "Backspace"), "backspace", labelSize = 22f), col = 4, row = 0)
-        board.addSlot(commandKey("清空", ui("清除笔画编码", "Clear stroke code"), "clear", labelSize = 15f), col = 4, row = 1)
-        board.addSlot(commandKey("回车", ui("回车", "Enter"), "enter", labelSize = 18f, accent = true), col = 4, row = 2, rowSpan = 2)
+        board.addSlot(commandKey("⌫", ui("退格", "Backspace"), "backspace", labelSize = 22f).apply { tag = "ime-stroke-backspace" }, col = 4, row = 0)
+        board.addSlot(commandKey("清空", ui("清除笔画编码", "Clear stroke code"), "clear", labelSize = 15f).apply { tag = "ime-stroke-clear" }, col = 4, row = 1)
+        board.addSlot(commandKey("回车", ui("回车", "Enter"), "enter", labelSize = 18f, accent = true).apply { tag = "ime-stroke-enter" }, col = 4, row = 2, rowSpan = 2)
 
         body.addView(board, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
@@ -287,18 +286,18 @@ internal class ImeStrokePanel(
     private fun strokeGlyphKey(digit: String, glyph: String, description: String, command: String): ImeActionButton =
         keyButton(
             label = "$digit\n$glyph",
-            description = "$description $digit",
+            description = description,
             onAction = { onCommand(command) },
             labelSize = if (glyph.length == 1) 26f else 20f,
-        )
+        ).apply { tag = "ime-stroke-key-$digit" }
 
     private fun strokeTextKey(digit: String, glyph: String, description: String): ImeActionButton =
         keyButton(
             label = "$digit\n$glyph",
-            description = "$description $digit",
+            description = description,
             onAction = { onText(glyph) },
             labelSize = 22f,
-        )
+        ).apply { tag = "ime-stroke-key-$digit" }
 
     private fun languageButton(): ImeActionButton {
         val key = keyButton(
@@ -547,6 +546,7 @@ internal class ImeStrokePanel(
         space.topHint = "0"
         space.trayIcon = true
         space.background = keyBackground(palette.key)
+        space.tag = "ime-stroke-space"
         return space
     }
 

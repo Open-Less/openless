@@ -23,6 +23,58 @@ import android.widget.ScrollView
 import android.widget.TextView
 import kotlin.math.abs
 
+/**
+ * Five equal columns by four equal rows with a merged cell supported through
+ * [rowSpan]. Used by the T9 and stroke key surfaces so the bottom row, side
+ * rails and the merged Enter stay pixel-aligned.
+ */
+internal class ImeFiveColumnBoard(context: Context) : ViewGroup(context) {
+    private data class Slot(val view: View, val col: Int, val row: Int, val rowSpan: Int = 1)
+    private val slots = mutableListOf<Slot>()
+
+    init { tag = "ime-five-column-board" }
+
+    fun addSlot(view: View, col: Int, row: Int, rowSpan: Int = 1) {
+        slots.add(Slot(view, col, row, rowSpan))
+        addView(view, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    }
+
+    override fun generateDefaultLayoutParams(): ViewGroup.LayoutParams =
+        ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+
+    private fun gapPx(): Float = maxOf(3f * resources.displayMetrics.density, width / 150f)
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val w = MeasureSpec.getSize(widthMeasureSpec)
+        val h = MeasureSpec.getSize(heightMeasureSpec)
+        val gap = maxOf(3f * resources.displayMetrics.density, w / 150f)
+        val unitW = w / 5f
+        val unitH = h / 4f
+        slots.forEach { slot ->
+            val cw = (unitW - gap).toInt().coerceAtLeast(1)
+            val ch = (unitH * slot.rowSpan - gap).toInt().coerceAtLeast(1)
+            slot.view.measure(
+                MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(ch, MeasureSpec.EXACTLY),
+            )
+        }
+        setMeasuredDimension(w, h)
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        val gap = gapPx()
+        val unitW = width / 5f
+        val unitH = height / 4f
+        slots.forEach { slot ->
+            val left = (slot.col * unitW + gap / 2f).toInt()
+            val right = ((slot.col + 1) * unitW - gap / 2f).toInt().coerceAtLeast(left + 1)
+            val top = (slot.row * unitH + gap / 2f).toInt()
+            val bottom = ((slot.row + slot.rowSpan) * unitH - gap / 2f).toInt().coerceAtLeast(top + 1)
+            slot.view.layout(left, top, right, bottom)
+        }
+    }
+}
+
 // Leave time for native microphone startup without recording on ordinary taps.
 // Respect explicit keyboard preferences and extended system accessibility timeouts.
 internal fun spaceVoiceHoldMs(prefs: android.content.SharedPreferences): Long {
@@ -268,7 +320,7 @@ internal class ImeTypingPanel(
         var downY = 0f
         val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
         fun qualifiesSwipe(dx: Float, dy: Float): Boolean {
-            val threshold = maxOf(dpf(8f), slop * .5f, key.height * .08f)
+            val threshold = maxOf(dpf(8f), slop * .5f)
             return dy < -threshold && -dy >= abs(dx) * .45f
         }
         val hold = Runnable {
@@ -419,7 +471,7 @@ internal class ImeTypingPanel(
         var moved = false
         var swiped = false
         var held = false
-        fun threshold(): Float = maxOf(dpf(8f), slop * .5f, view.height * .06f)
+        fun threshold(): Float = maxOf(dpf(8f), slop * .5f)
         fun qualifies(dx: Float, dy: Float): Boolean = dy < -threshold() && -dy >= abs(dx) * .45f
         val holdRunnable = Runnable {
             if (pointer >= 0 && view.isAttachedToWindow && view.isShown && !held && !swiped) {
@@ -642,8 +694,7 @@ internal class ImeTypingPanel(
                 popup.requestLayout()
             }
             val card = popup.parent as? View ?: return@post
-            card.translationY = popup.height.toFloat()
-            card.animate().translationY(0f).setDuration(120).start()
+            card.translationY = 0f
         }
     }
     internal fun dismissKeyboardModePopup() {
@@ -1057,10 +1108,14 @@ internal class ImeTypingPanel(
                 action == ImeKeyAction.Space -> {
                     key.tag = "ime-t9-space"
                     bindSpace(key) { onAction(ImeKeyAction.Text("0", literalDecimal = true)) }
+                    key.contentDescription = if (english) "Space 0, swipe up for 0, hold to speak" else "空格 0，上滑输入0，按住说话"
                 }
                 value == "中/EN" -> {
                     key.tag = "ime-t9-language"
                     bindLanguageModeKey(key)
+                }
+                value == "123" -> {
+                    key.contentDescription = if (english) "123 numeric nine-key" else "123 数字九键"
                 }
                 secondary?.firstOrNull()?.isDigit() == true -> bindT9KeyGesture(key, spec)
             }

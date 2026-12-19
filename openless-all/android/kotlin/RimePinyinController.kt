@@ -140,8 +140,9 @@ internal class RimePinyinController(
     /** Worker-only scratch session. Never replace the composing session or use scratch indices for selection. */
     private fun probeMenu(raw: String, rows: List<String>, prefix: String?, current: () -> Boolean): List<String> {
         var scratch: String? = null
+        fun scratchId(): String = scratch ?: request("create_exact", "", "android_full").getString("session").also { scratch = it }
         fun probe(spelling: String): List<String> {
-            val id = scratch ?: request("create_exact", "", "android_full").getString("session").also { scratch = it }
+            val id = scratchId()
             val revision = request("set_spelling", id, spelling).getLong("revision")
             val page = request("candidates", id, "")
             if (prefix != null) return boundaryRows(id, page, current)
@@ -151,13 +152,36 @@ internal class RimePinyinController(
             val selected = request("select_absolute", id, "0@$revision")
             return if (selected.optString("input").isEmpty()) listOf(selected.optString("commit")) else emptyList()
         }
+        fun aliasRows(): List<String> {
+            if (rows.isNotEmpty() || prefix != null) return emptyList()
+            for (alias in ImePinyinFallback.aliasSpellings(raw)) {
+                if (!current()) return emptyList()
+                val id = scratchId()
+                val revision = request("set_spelling", id, alias).getLong("revision")
+                val texts = mutableListOf<String>()
+                var page = request("candidates", id, "")
+                while (current() && texts.size < 16) {
+                    val values = page.optJSONArray("candidates") ?: break
+                    for (i in 0 until values.length()) {
+                        val value = values.getString(i)
+                        if (value.isNotEmpty()) texts.add(value)
+                    }
+                    if (!page.optBoolean("candidateHasNext") || texts.size >= 16) break
+                    page = request("candidates", id, "${texts.size}@$revision")
+                }
+                val result = texts.distinct().take(16)
+                if (result.isNotEmpty()) return result
+            }
+            return emptyList()
+        }
         return try {
-            if (prefix != null) {
+            val base = if (prefix != null) {
                 val matching = probe(prefix).toSet()
                 rows.filter { (it.length == 1 || '\'' in prefix) && it.all(::isPinyinHan) && it in matching }
             } else ImePinyinRecall.improve(raw, rows, current) {
                 java.util.concurrent.CompletableFuture.completedFuture(probe(it))
             }.join()
+            if (base.isEmpty() && rows.isEmpty() && prefix == null) aliasRows() else base
         } catch (_: Exception) {
             rows // Older bridges may not support private spelling probes.
         } finally {
@@ -165,21 +189,35 @@ internal class RimePinyinController(
         }
     }
 
-    private fun submit(operation: String, argument: String, update: (List<String>) -> Unit, emptyAction: (() -> Unit)? = null, selectionSession: String? = null, selectionGeneration: Long? = null, valid: () -> Boolean = { true }, completed: () -> Unit = {}) {
+    // Consecutive single-letter keys are coalesced into one ordered batch: the
+    // native composition still receives every letter in order, while stale
+    // intermediate queries never consume queue capacity or publish old rows.
+    private class KeyBatch(val keys: StringBuilder, var revision: Long, var update: (List<String>) -> Unit,
+        val epoch: Long, val base: Long)
+    private val keyAdmission = Any()
+    private var pendingKeys: KeyBatch? = null
+    private fun sealKeyBatch() { synchronized(keyAdmission) { pendingKeys = null } }
+
+    private fun submit(operation: String, argument: String, update: (List<String>) -> Unit, emptyAction: (() -> Unit)? = null, selectionSession: String? = null, selectionGeneration: Long? = null, valid: () -> Boolean = { true }, completed: () -> Unit = {}, batch: KeyBatch? = null) {
+        if (batch == null) sealKeyBatch()
         if (outcomeUnknown()) { completed(); update(emptyList()); return }
-        val epoch = generation
-        val revision = ++requestId
+        val epoch = batch?.epoch ?: generation
+        val submitRevision = batch?.revision ?: ++requestId
+        var effectiveRevision = submitRevision
+        var effectiveUpdate: (List<String>) -> Unit = update
+        var effectiveOperation = operation
+        var effectiveArgument = argument
         if (!ready() && operation != "state") {
             statusHint = "词库初始化中…"
             main.post {
-                if (epoch == generation && revision == requestId && !ready()) update(candidates)
+                if (epoch == generation && submitRevision == requestId && !ready()) update(candidates)
             }
         }
         val traceQueue = Build.VERSION.SDK_INT >= 29 && Trace.isEnabled()
-        if (traceQueue) Trace.beginAsyncSection("OL.ime.queue", revision.toInt())
+        if (traceQueue) Trace.beginAsyncSection("OL.ime.queue", submitRevision.toInt())
         val traceEnded = java.util.concurrent.atomic.AtomicBoolean(false)
         fun endQueueTrace() {
-            if (traceQueue && traceEnded.compareAndSet(false, true)) Trace.endAsyncSection("OL.ime.queue", revision.toInt())
+            if (traceQueue && traceEnded.compareAndSet(false, true)) Trace.endAsyncSection("OL.ime.queue", submitRevision.toInt())
         }
         pendingRequests.incrementAndGet()
         val accepted = RimeTaskQueue.offerInput(this, completed = {
@@ -187,6 +225,13 @@ internal class RimePinyinController(
         }) task@{
             endQueueTrace()
             try {
+                if (batch != null) synchronized(keyAdmission) {
+                    effectiveRevision = batch.revision
+                    effectiveUpdate = batch.update
+                    val keys = batch.keys.toString()
+                    if (pendingKeys === batch) pendingKeys = null
+                    if (keys.isNotEmpty()) { effectiveOperation = "keys"; effectiveArgument = keys }
+                }
                 if (epoch != generation || !valid()) return@task
                 initialize()
                 if (epoch != generation || !valid()) return@task
@@ -216,41 +261,49 @@ internal class RimePinyinController(
                 // initialization/state IO, immediately before any composing mutation.
                 if (epoch != generation || !valid()) return@task
                 val editsAtCursor = composing && workerCursor >= 0 &&
-                    (operation == "key" || operation == "backspace" || operation == "literal" && argument == "'")
+                    (effectiveOperation == "keys" || effectiveOperation == "key" || effectiveOperation == "backspace" || effectiveOperation == "literal" && effectiveArgument == "'")
                 if (editsAtCursor) {
                     val raw = state.optString("input")
                     val position = workerCursor.coerceIn(0, raw.length)
-                    val revised = when (operation) {
+                    val revised = when (effectiveOperation) {
                         "backspace" -> if (position > 0) raw.removeRange(position - 1, position) else raw
-                        "literal" -> raw.substring(0, position) + argument + raw.substring(position)
-                        else -> raw.substring(0, position) + argument.toInt().toChar() + raw.substring(position)
+                        "literal" -> raw.substring(0, position) + effectiveArgument + raw.substring(position)
+                        "keys" -> raw.substring(0, position) + effectiveArgument + raw.substring(position)
+                        else -> raw.substring(0, position) + effectiveArgument.toInt().toChar() + raw.substring(position)
                     }
                     state = request("clear", session, "")
                     for (letter in revised) state = request("key", session, letter.code.toString())
                 }
-                val nativeOperation = if (editsAtCursor) "state" else when (operation) {
+                val nativeOperation = if (editsAtCursor) "state" else when (effectiveOperation) {
                     "backspace", "space", "confirmFirst" -> if (composing) "key" else "state"
-                    "literal" -> if (argument == "'" && composing) "key" else "confirm"
+                    "literal" -> if (effectiveArgument == "'" && composing) "key" else "confirm"
                     "direct" -> "confirm"
                     "commitRaw" -> if (composing) "clear" else "state"
+                    "keys" -> "keys"
                     "cursor", "cursorRelative", "boundary" -> "state"
-                    else -> operation
+                    else -> effectiveOperation
                 }
-                val rawBeforeClear = if (operation == "commitRaw" && composing) state.optString("input") else ""
-                val nativeArgument = when (operation) {
+                val rawBeforeClear = if (effectiveOperation == "commitRaw" && composing) state.optString("input") else ""
+                val nativeArgument = when (effectiveOperation) {
                     "backspace" -> "65288"
                     "space", "confirmFirst" -> "32"
-                    "literal" -> if (argument == "'" && composing) "39" else argument
+                    "literal" -> if (effectiveArgument == "'" && composing) "39" else effectiveArgument
                     "commitRaw" -> ""
-                    else -> argument
+                    else -> effectiveArgument
                 }
-                if (!composing && operation in listOf("backspace", "space", "confirmFirst", "commitRaw")) {
-                    if (operation == "space") pendingLiteral.stage(" ")
+                if (!composing && effectiveOperation in listOf("backspace", "space", "confirmFirst", "commitRaw")) {
+                    if (effectiveOperation == "space") pendingLiteral.stage(" ")
                     else check(onEditor(epoch) { if (valid()) emptyAction?.invoke(); true }) { "Editor unavailable" }
+                } else if (effectiveOperation == "keys" && !editsAtCursor) {
+                    state = imeStage("OL.ime.operation") {
+                        var next = state
+                        for (letter in effectiveArgument) next = request("key", session, letter.code.toString())
+                        next
+                    }
                 } else {
                     state = imeStage("OL.ime.operation") { request(nativeOperation, session, nativeArgument) }
                 }
-                if ((operation == "literal" || operation == "direct") && nativeOperation == "confirm") pendingLiteral.stage(argument)
+                if ((effectiveOperation == "literal" || effectiveOperation == "direct") && nativeOperation == "confirm") pendingLiteral.stage(effectiveArgument)
                 if (rawBeforeClear.isNotEmpty()) pendingLiteral.stage(rawBeforeClear)
                 // Snapshot before editor delivery: a rejected write may be retried
                 // after maintenance, but its consumed spelling must not be replayed.
@@ -264,13 +317,13 @@ internal class RimePinyinController(
                 val finalLength = workerInput.length
                 workerCursor = when {
                     finalLength == 0 -> -1
-                    operation == "cursor" -> argument.toInt().coerceIn(0, finalLength)
-                    operation == "cursorRelative" -> ((if (workerCursor < 0) finalLength else workerCursor) + argument.toInt()).coerceIn(0, finalLength)
-                    workerCursor >= 0 && operation in listOf("key", "literal", "backspace") ->
+                    effectiveOperation == "cursor" -> effectiveArgument.toInt().coerceIn(0, finalLength)
+                    effectiveOperation == "cursorRelative" -> ((if (workerCursor < 0) finalLength else workerCursor) + effectiveArgument.toInt()).coerceIn(0, finalLength)
+                    workerCursor >= 0 && effectiveOperation in listOf("keys", "key", "literal", "backspace") ->
                         (workerCursor + finalLength - previousLength).coerceIn(0, finalLength)
                     else -> workerCursor
                 }
-                if (epoch != generation || revision != requestId) return@task
+                if (epoch != generation || effectiveRevision != requestId) return@task
                 state = imeStage("OL.ime.candidates") { request("candidates", session, "") }
                 val input = state.optString("input")
                 val deliveredCursor = workerCursor
@@ -278,15 +331,15 @@ internal class RimePinyinController(
                 val deliveredGeneration = sessionGeneration
                 val preedit = state.optString("preedit").ifEmpty { input }
                 val rows = state.optJSONArray("candidates")
-                val prefix = argument.takeIf { operation == "boundary" && it.isNotEmpty() }
-                val result = if (prefix != null) boundaryRows(session, state) { epoch == generation && revision == requestId }
+                val prefix = effectiveArgument.takeIf { effectiveOperation == "boundary" && it.isNotEmpty() }
+                val result = if (prefix != null) boundaryRows(session, state) { epoch == generation && effectiveRevision == requestId }
                     else if (rows == null) emptyList() else (0 until rows.length()).map { rows.getString(it) }
                 val contextForPrediction = predictionContext
                 val ranked = if (input.isNotEmpty() && learning && ImeModelLayers.read(context.imeOptions()).l2 &&
                     OpenLessAndroidPreferences.strokeAssociationEnabled(context)) {
                     RimePrediction.rank(result, contextForPrediction)
-                } else if (input.isEmpty() && operation != "backspace" &&
-                    (previousLength > 0 || operation == "literal") && predictionContext.isNotEmpty()) {
+                } else if (input.isEmpty() && effectiveOperation != "backspace" &&
+                    (previousLength > 0 || effectiveOperation == "literal") && predictionContext.isNotEmpty()) {
                     val native = runCatching {
                         ImeModelLayers.read(context.imeOptions()).predict(contextForPrediction) { before ->
                             val values = request("predict", "", before).optJSONArray("candidates")
@@ -297,16 +350,18 @@ internal class RimePinyinController(
                         RimePrediction.history(contextForPrediction) { associations.picksFor(it) } else emptyList()
                     RimePrediction.next(contextForPrediction, emptyList(), native, personal)
                 } else result
-                val menu = if (input.isNotEmpty() && preedit.firstOrNull()?.let(::isPinyinHan) != true)
-                    probeMenu(input, ranked, prefix) { epoch == generation && revision == requestId }.let {
+                var menu = if (input.isNotEmpty() && preedit.firstOrNull()?.let(::isPinyinHan) != true)
+                    probeMenu(input, ranked, prefix) { epoch == generation && effectiveRevision == requestId }.let {
                         val ordered = if (learning && prefix == null) savedPhrases.rank(input, it) else it
                         if (learning && prefix == null) ImeLocalTerms.merge(context.imeOptions(), input, ordered) else ordered
                     }
                 else ranked
+                if (menu.isEmpty() && prefix == null && input.isNotEmpty() && ImePinyinFallback.aliasSpellings(input).isNotEmpty())
+                    menu = ImePinyinFallback.fallbackCandidates(input)
                 main.post {
-                    if (epoch != generation || revision != requestId) return@post
+                    if (epoch != generation || effectiveRevision != requestId) return@post
                     val displayed = if (predictionContext == contextForPrediction) menu else result
-                    publishedRequestId = revision
+                    publishedRequestId = effectiveRevision
                     recovery = null; statusHint = null
                     // Keep the native order for selection indices; only reorder the visible list.
                     encoding = input; preeditText = preedit; cursor = deliveredCursor; candidates = result; cloudChoices = emptySet()
@@ -317,8 +372,8 @@ internal class RimePinyinController(
                     corrections = if (input.isEmpty()) emptySet() else displayed.toSet() - nativeIndices.keys
                     if (prefix != null) more = false
                     predictionRows = if (input.isEmpty()) displayed else emptyList()
-                    imeStage("OL.ime.renderCandidates") { update(displayed) }
-                    if (prefix == null && preedit.firstOrNull()?.let(::isPinyinHan) != true) scheduleCloud(input, displayed, epoch, revision, update)
+                    imeStage("OL.ime.renderCandidates") { effectiveUpdate(displayed) }
+                    if (prefix == null && preedit.firstOrNull()?.let(::isPinyinHan) != true) scheduleCloud(input, displayed, epoch, effectiveRevision, effectiveUpdate)
                 }
             } catch (error: Throwable) {
                 Log.e("OpenLessRime", "engine request failed: ${error.javaClass.simpleName}: ${error.message}", error)
@@ -335,22 +390,22 @@ internal class RimePinyinController(
                     val recoveredSession = session
                     val recoveredGeneration = sessionGeneration
                     main.post {
-                        if (epoch == generation && revision == requestId) {
-                            publishedRequestId = revision
+                        if (epoch == generation && effectiveRevision == requestId) {
+                            publishedRequestId = effectiveRevision
                             recovery = failed; statusHint = null
                             encoding = input; preeditText = preedit; candidates = result; cloudChoices = emptySet()
                             candidateSession = recoveredSession; candidateEngineGeneration = recoveredGeneration
-                            candidateRevision = state.optLong("revision"); resetPages(state, result); update(result)
+                            candidateRevision = state.optLong("revision"); resetPages(state, result); effectiveUpdate(result)
                         }
                     }
                 }
                 if (recovered.isFailure) {
                     val reason = error.message ?: error.javaClass.simpleName
                     main.post {
-                        if (epoch == generation && revision == requestId) {
-                            publishedRequestId = revision
+                        if (epoch == generation && effectiveRevision == requestId) {
+                            publishedRequestId = effectiveRevision
                             recovery = failed; statusHint = "拼音引擎异常：$reason"
-                            update(emptyList())
+                            effectiveUpdate(emptyList())
                         }
                     }
                 }
@@ -359,9 +414,11 @@ internal class RimePinyinController(
         if (!accepted) {
             pendingRequests.decrementAndGet(); completed()
             endQueueTrace()
-            requestId-- // A rejected key must not supersede accepted publication.
+            if (batch != null) synchronized(keyAdmission) { if (pendingKeys === batch) pendingKeys = null }
+            // A rejected key must not supersede accepted publication.
+            requestId = if (batch != null) batch.base else requestId - 1
             statusHint = "输入队列已满，本次按键未接收，请稍后重试"
-            update(candidates)
+            (batch?.update ?: update)(candidates)
             OpenLessNativeNotice.makeText(context, statusHint.orEmpty(), android.widget.Toast.LENGTH_SHORT).show()
         }
     }
@@ -372,7 +429,20 @@ internal class RimePinyinController(
         submit("cursor", position.toString(), update)
     }
     fun appendLetter(letter: Char, update: (List<String>) -> Unit) {
-        submit("key", letter.code.toString(), update)
+        if (outcomeUnknown()) { update(emptyList()); return }
+        synchronized(keyAdmission) {
+            val existing = pendingKeys
+            if (existing != null) {
+                existing.keys.append(letter)
+                existing.revision = ++requestId
+                existing.update = update
+                return
+            }
+            val base = requestId
+            val batch = KeyBatch(StringBuilder().append(letter), ++requestId, update, generation, base)
+            pendingKeys = batch
+            submit("keys", letter.toString(), update, batch = batch)
+        }
     }
     fun backspace(update: (List<String>) -> Unit, deleteFromEditor: () -> Unit,
         valid: () -> Boolean = { true }, completed: () -> Unit = {}) {
@@ -489,6 +559,7 @@ internal class RimePinyinController(
         val targetGeneration = handle.generation
         return deletion@{
             if (index < 0 || epoch != generation || recovery != null) { onResult(false); return@deletion }
+            sealKeyBatch()
             val revision = ++requestId
             pendingRequests.incrementAndGet()
             val accepted = RimeTaskQueue.offerInput(this, { pendingRequests.decrementAndGet() }) deletionTask@{
@@ -549,6 +620,7 @@ internal class RimePinyinController(
     fun clear() {
         predictionRows = emptyList()
         resetAssociationContext()
+        sealKeyBatch()
         generation++; requestId++; publishedRequestId = requestId; encoding = ""; preeditText = ""; cursor = -1; candidates = emptyList(); cloudChoices = emptySet()
         corrections = emptySet(); boundary = null
         recovery = null; statusHint = null; inFlight = null; more = false; displayedRows = emptyList(); nativeIndices.clear()

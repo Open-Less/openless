@@ -187,7 +187,11 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                             supportsSetSpelling = true
                             check(session.isNotEmpty() && generation() == currentGeneration)
                         }
-                        val input = job.raw.takeWhile { it in 'a'..'z' || it=='\'' }; val suffix = job.raw.substring(input.length)
+                        val rawInput = job.raw.takeWhile { it in 'a'..'z' || it=='\'' }; val suffix = job.raw.substring(rawInput.length)
+                        // Leading i/u/v have no standard full-pinyin syllable: repair the
+                        // private query spelling locally so they never publish an empty menu.
+                        val input = if (fullPinyinRecall && !isWubi) ImePinyinFallback.rewriteSpelling(rawInput) else rawInput
+                        val aliased = input != rawInput
                         fun resetSpelling(): org.json.JSONObject? {
                             if (superseded()) return null
                             if (supportsSetSpelling && !isWubi) {
@@ -269,7 +273,7 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                             if (segmented && !job.prefixOnly) {
                                 // Preserve the native segment BEFORE private confirmation.
                                 // Never infer consumed spelling from a Han character count.
-                                if ((job.primary || job.onPage != null) && suffix.isEmpty() && label.isNotEmpty() && label.all(::isPinyinHan)) {
+                                if (!aliased && (job.primary || job.onPage != null) && suffix.isEmpty() && label.isNotEmpty() && label.all(::isPinyinHan)) {
                                     val display = ImePinyinDisplay.from(input, chosen.optString("preedit"))
                                     if (display.text.takeWhile(::isPinyinHan) == label) {
                                         val tail = input.drop(display.hit(label.length))
@@ -302,7 +306,7 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                             (examined < rows.length() || state.optBoolean("candidateHasNext"))) job.offset + examined else null
                         if (state != null) job.onPage?.invoke(ImeDecodedPage(valid, partial, next))
                         if (job.primary) {
-                            menu = Menu(job.raw, state?.optString("preedit").orEmpty().ifEmpty { input } + suffix, partial, whole, next)
+                            menu = Menu(job.raw, state?.optString("preedit").orEmpty().ifEmpty { rawInput } + suffix, if (aliased) emptyMap() else partial, whole, next)
                         }
                         hints = codes
                         job.future.complete(result)
