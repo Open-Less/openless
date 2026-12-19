@@ -278,10 +278,12 @@ export struct ImeExpandedCandidates {
           }, (text: string) => `t9:${text}`)
         } else {
           if (this.locked) {
-            this.railButton(this.lastLocked(), true, () => this.undoPrefix())
+            // HM-W2: after locking a syllable the already-chosen syllable is
+            // NOT highlighted any more; only the NEXT pending syllable is.
+            this.railButton(this.lastLocked(), false, () => this.undoPrefix())
           }
-          ForEach(this.prefixes(), (prefix: string) => {
-            this.railButton(prefix, false, () => this.choosePrefix(prefix))
+          ForEach(this.prefixes(), (prefix: string, index: number) => {
+            this.railButton(prefix, !!this.locked && index === 0, () => this.choosePrefix(prefix))
           }, (prefix: string) => `prefix:${prefix}`)
         }
       }.width('100%')

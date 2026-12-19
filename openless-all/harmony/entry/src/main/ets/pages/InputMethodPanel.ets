@@ -1,4 +1,5 @@
 import { ImeHeaderBar, ImeExpandedCandidates } from '../components/ime/ImeHeaderBar'
+import { FrameCallback } from '@kit.ArkUI'
 import { ImeQwertyKeyboard } from '../components/ime/ImeQwertyKeyboard'
 import { ImeStrokeKeyboard } from '../components/ime/ImeStrokeKeyboard'
 import { inputSession as session } from '../inputmethod/InputSession'
@@ -12,7 +13,16 @@ import { ImeEmojiPanel } from '../components/ime/ImeEmojiPanel'
 import { ImeFunctionPanels, ImeKeyboardResizeOverlay, ImeVoice, AssistantPanel, RemoteComputerPanel } from '../components/ime/ImeFunctionPanels'
 import { panelLayout, BOTTOM_SAFE_INSET_VP, raisedExtensionHeight } from '../inputmethod/PanelLayout'
 import { HEADER_HEIGHT, CANDIDATE_HEIGHT, PREEDIT_HEIGHT } from '../inputmethod/KeyboardMetrics'
-import { imeStorage } from '../inputmethod/InputSession'
+import { imeStorage, inputSession } from '../inputmethod/InputSession'
+
+/** HM-W2: candidate presentation is batched onto the native frame callback,
+ * so a burst of state publications renders once per frame instead of an
+ * arbitrary microtask (which could land mid-layout and drop candidates). */
+class ImePresentationFrame extends FrameCallback {
+  private apply: () => void
+  constructor(apply: () => void) { super(); this.apply = apply }
+  onFrame(_time: number): void { this.apply() }
+}
 
 @Entry({ useSharedStorage: true })
 @Component
@@ -67,9 +77,16 @@ struct InputMethodPanel {
   private surfaceApplied: boolean = false
   aboutToAppear(): void {
     imeStorage.setOrCreate('inkCandidates', [] as string[])
+    const context = this.getUIContext()
+    inputSession.bindPresentationFrame((apply: () => void): void => {
+      context.postFrameCallback(new ImePresentationFrame(apply))
+    })
     this.initToolbarDraft()
     this.syncKeyboard()
     this.syncRaisedCard()
+  }
+  aboutToDisappear(): void {
+    inputSession.unbindPresentationFrame()
   }
   /** HM-U3: leaving the Chinese handwriting surface must not leave its old
    * choice row visible behind another keyboard's toolbar. */

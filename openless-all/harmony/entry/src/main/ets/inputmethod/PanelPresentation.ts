@@ -56,13 +56,18 @@ export function pinyinDisplayMap(raw: string): PinyinDisplayMap {
       }
       continue;
     }
-    rawToDisplay[r] = d;
     if (d < displayPoints.length) {
       if (displayPoints[d] === "'" && rc !== "'" && rc !== '’') {
-        // Synthetic separator inserted by segmentation inside a run.
+        // Synthetic separator inserted by segmentation inside a run: the
+        // caret before this raw char sits AFTER the separator (it has no raw
+        // index of its own), so rawToDisplay[r] is recorded only once past it.
+        displayToRaw[d] = r;
         d++;
         displayToRaw[d] = r;
       }
+    }
+    rawToDisplay[r] = d;
+    if (d < displayPoints.length) {
       d++;
       if (d <= displayPoints.length) displayToRaw[d] = r + 1;
     }

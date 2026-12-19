@@ -249,12 +249,10 @@ class PanelLayout {
     // independent of extensionHeight — never touch it here (apply() adds the
     // extension exclusively to the top band).
     this.extensionHeight = target;
-    this.geometry = '';
-    // Callers (InputMethodPanel) await this so the ArkUI raised slot is
-    // mounted/unmounted only after the native window and the published
-    // keyboardPanelActualHeight agree — unmounting the slot first would
-    // grow body() by the extension height for a frame (the fixed-mode
-    // end-of-animation jump).
+    // Keep the cached geometry key: apply() already includes extensionHeight
+    // in it, so the next apply runs on a real change while an open→close
+    // toggle that returns to the cached state becomes a no-op (no extra
+    // native resize, no keyboard bounce).
     return this.refresh();
   }
 
@@ -498,10 +496,18 @@ class PanelLayout {
     const layout = resolveTypingLayout(this.mode, screen.width / density, screen.height / density);
     const floating = layout === 'floating';
     const digits = imeStorage.get<boolean>('numberRowEnabled') !== false;
+    // Snapshot every geometry input for this apply pass. A watcher can change
+    // extensionHeight while panel.resize() is awaited; publishing a height
+    // computed for one extension together with the newer extension value
+    // made the ArkUI keyboard jump up/down on every 翻译/润色 toggle.
+    const extensionSnapshot = this.extensionHeight;
+    const bottomSnapshot = this.bottomOffset;
+    const modeSnapshot = this.mode;
+    const leftHandSnapshot = this.leftHand;
     // HM-Q4: leftHand is part of the geometry key — flipping the single-hand
     // edge swaps the published insets, which the cached-geometry early
     // return above would otherwise swallow until an unrelated resize.
-    const geometry = screen.width + ':' + screen.height + ':' + density + ':' + this.mode + ':' + this.scale + ':' + this.panelHeight + ':' + digits + ':' + this.floatWidth + ':' + this.floatHeight + ':' + this.x + ':' + this.bottomOffset + ':' + this.extensionHeight + ':' + String(this.leftHand);
+    const geometry = screen.width + ':' + screen.height + ':' + density + ':' + modeSnapshot + ':' + this.scale + ':' + this.panelHeight + ':' + digits + ':' + this.floatWidth + ':' + this.floatHeight + ':' + this.x + ':' + bottomSnapshot + ':' + extensionSnapshot + ':' + String(leftHandSnapshot);
     // A resize can itself emit display/keyboard notifications. Do not resize
     // again unless the screen or requested layout actually changed.
     if (this.geometry === geometry) return;
@@ -512,12 +518,12 @@ class PanelLayout {
     // The raised pinyin pill floats above the candidate strip, so the window
     // carries PILL_RAISE_VP of extra height for its band; key rows are sized
     // below from the same total, so they never shrink when a draft appears.
-    const requestedHeight = floating ? Math.round((this.floatHeight > 0 ? this.floatHeight : 304 * this.scale) + this.extensionHeight) : this.panelHeight + extra + inset + PILL_RAISE_VP + this.extensionHeight;
+    const requestedHeight = floating ? Math.round((this.floatHeight > 0 ? this.floatHeight : 304 * this.scale) + extensionSnapshot) : this.panelHeight + extra + inset + PILL_RAISE_VP + extensionSnapshot;
     // Toolbar and composition occupy the same slot; only the three row gaps are extra.
     // 65% remains a preferred safety cap, not permission to compress the
     // encoding/candidate header. Preserve 12vp rows on very short screens,
     // but never ask the native panel to extend beyond the physical display.
-    const minimumPanelVp = KEYBOARD_CHROME + inset + 3 * ROW_GAP + 4 * 12 + (floating ? 30 : 0) + this.extensionHeight;
+    const minimumPanelVp = KEYBOARD_CHROME + inset + 3 * ROW_GAP + 4 * 12 + (floating ? 30 : 0) + extensionSnapshot;
     // The 65%-of-screen cap applies to the keyboard proper; a raised card
     // may protrude past it (Android RaisedKeyboardHost grows the window by
     // the extension height on top of the keyboard) but never past the
@@ -526,57 +532,67 @@ class PanelLayout {
     // HM-R3: 固定形态窗口在键盘之下还要装 bottomOffset 的留白带，总高
     // 上限同步放宽（且永不越物理屏、永不低于最小可用高），使下边手柄
     // 抬升距底时键盘真实高度不被 65% 上限压缩。
-    const bottomBand = floating ? 0 : Math.max(0, this.bottomOffset);
+    const bottomBand = floating ? 0 : Math.max(0, bottomSnapshot);
     const maxPanelVp = Math.min(screen.height / density, requestedHeight + bottomBand,
-      Math.max(minimumPanelVp + bottomBand, Math.floor(screen.height * 0.65 / density) + this.extensionHeight + bottomBand));
+      Math.max(minimumPanelVp + bottomBand, Math.floor(screen.height * 0.65 / density) + extensionSnapshot + bottomBand));
     const showNumberRow = digits && maxPanelVp - inset - PILL_RAISE_VP - (floating ? 30 : 0) >= 240;
     const rows = 4;
-    this.width = floating ? Math.round(Math.min(screen.width - 16 * density, Math.max(240 * density, (this.floatWidth > 0 ? this.floatWidth : Math.min(screen.width / density * 0.9, 400 * this.scale)) * density))) : screen.width;
+    const width = floating ? Math.round(Math.min(screen.width - 16 * density, Math.max(240 * density, (this.floatWidth > 0 ? this.floatWidth : Math.min(screen.width / density * 0.9, 400 * this.scale)) * density))) : screen.width;
     const split = layout === 'split';
     const gap = KEY_GAP;
     const columns = split ? 12 : 10;
     const gaps = split ? 10 : 9;
     // Width adaptation is independent of the user's fixed-panel height.
     // Rotating a wide tablet changes the effective split, not its saved height.
-    const keyboardWidth = this.mode === 'onehand' ? Math.min(420, this.width / density * 0.72) - 12 : this.width / density - 12;
+    const keyboardWidth = modeSnapshot === 'onehand' ? Math.min(420, width / density * 0.72) - 12 : width / density - 12;
     // Single-hand edge (spec G1 #1.6): the narrowed keyboard hugs the
     // chosen edge and the panel pads the opposite side. A zero keyboard
     // width would leave the panel at 12vp, so the pad never goes negative.
-    const onehand = this.mode === 'onehand';
-    const padVp = onehand ? Math.max(0, this.width / density - 12 - keyboardWidth) : 0;
-    this.onehandLeftInset = onehand && !this.leftHand ? padVp : 0;
-    this.onehandRightInset = onehand && this.leftHand ? padVp : 0;
-    imeStorage.setOrCreate('onehandLeftInset', this.onehandLeftInset);
-    imeStorage.setOrCreate('onehandRightInset', this.onehandRightInset);
+    const onehand = modeSnapshot === 'onehand';
+    const padVp = onehand ? Math.max(0, width / density - 12 - keyboardWidth) : 0;
+    const onehandLeftInset = onehand && !leftHandSnapshot ? padVp : 0;
+    const onehandRightInset = onehand && leftHandSnapshot ? padVp : 0;
     const keyWidth = (keyboardWidth - gaps * gap) / columns;
     // Do not cap fixed rows at 52vp or round each row down: the selected total
     // height must be used in full. Floating keeps its independent key-width cap.
-    const availableKeyHeight = (maxPanelVp - bottomBand - inset - PILL_RAISE_VP - KEYBOARD_CHROME - (floating ? 30 : 0) - this.extensionHeight - (rows - 1) * ROW_GAP) / rows;
+    const availableKeyHeight = (maxPanelVp - bottomBand - inset - PILL_RAISE_VP - KEYBOARD_CHROME - (floating ? 30 : 0) - extensionSnapshot - (rows - 1) * ROW_GAP) / rows;
     const keyHeight = Math.max(12, floating ? Math.min(keyWidth, availableKeyHeight) : availableKeyHeight);
-    const fittedHeight = rows * keyHeight + (rows - 1) * ROW_GAP + inset + PILL_RAISE_VP + KEYBOARD_CHROME + (floating ? 30 : 0) + this.extensionHeight + bottomBand;
-    this.height = Math.round(Math.min(maxPanelVp, fittedHeight) * density);
+    const fittedHeight = rows * keyHeight + (rows - 1) * ROW_GAP + inset + PILL_RAISE_VP + KEYBOARD_CHROME + (floating ? 30 : 0) + extensionSnapshot + bottomBand;
+    const height = Math.round(Math.min(maxPanelVp, fittedHeight) * density);
     const flag = floating ? inputMethodEngine.PanelFlag.FLG_FLOATING : inputMethodEngine.PanelFlag.FLG_FIXED;
     if (flag !== this.flag) { panel.changeFlag(flag); this.flag = flag; }
-    await panel.resize(this.width, this.height);
+    await panel.resize(width, height);
     if (this.panel !== panel) return;
-    if (floating) await panel.moveTo(Math.round(this.x * (screen.width - this.width)),
-      this.floatingTopPx(screen.height, density, this.height));
+    if (this.extensionHeight !== extensionSnapshot || this.bottomOffset !== bottomSnapshot) return;
+    if (floating) await panel.moveTo(Math.round(this.x * (screen.width - width)),
+      this.floatingTopPx(screen.height, density, height));
     if (this.panel !== panel) return;
+    // Another extension/geometry change arrived while the native resize was
+    // in flight: this pass is superseded. Skip publishing so the queued apply
+    // lands the final (height, extension, bottomOffset) set atomically; the
+    // keyboard stays anchored at the bottom instead of jumping mid-toggle.
+    if (this.extensionHeight !== extensionSnapshot || this.bottomOffset !== bottomSnapshot || this.mode !== modeSnapshot) return;
+    this.width = width;
+    this.height = height;
     this.geometry = geometry;
+    this.onehandLeftInset = onehandLeftInset;
+    this.onehandRightInset = onehandRightInset;
+    imeStorage.setOrCreate('onehandLeftInset', onehandLeftInset);
+    imeStorage.setOrCreate('onehandRightInset', onehandRightInset);
     // Publish the effective UI layout, but save() retains the requested mode.
     // Rotating back to portrait therefore restores the full keyboard.
     imeStorage.setOrCreate('keyboardLayout', layout);
     imeStorage.setOrCreate('keyboardBottomSafeInset', floating ? 0 : BOTTOM_SAFE_INSET_VP);
-    imeStorage.setOrCreate('keyboardBottomOffset', this.bottomOffset);
+    imeStorage.setOrCreate('keyboardBottomOffset', bottomSnapshot);
     imeStorage.setOrCreate('keyHeight', keyHeight);
     imeStorage.setOrCreate('keyWidth', keyWidth);
     imeStorage.setOrCreate('keyboardWidth', keyboardWidth);
     imeStorage.setOrCreate('showNumberRow', showNumberRow);
     imeStorage.setOrCreate('keyboardPanelDefaultHeight', this.resolveDefaultHeight(screen.width / density, screen.height / density));
     imeStorage.setOrCreate('keyboardPanelHeight', this.panelHeight);
-    imeStorage.setOrCreate('keyboardPanelActualHeight', this.height / density);
-    imeStorage.setOrCreate('keyboardExtensionHeight', this.extensionHeight);
-    console.info('[OpenLess IME] layout=' + layout + ' requested=' + this.mode + ' width=' + this.width + ' height=' + this.height);
+    imeStorage.setOrCreate('keyboardPanelActualHeight', height / density);
+    imeStorage.setOrCreate('keyboardExtensionHeight', extensionSnapshot);
+    console.info('[OpenLess IME] layout=' + layout + ' requested=' + this.mode + ' width=' + width + ' height=' + height);
   }
 
   refresh(): Promise<void> {

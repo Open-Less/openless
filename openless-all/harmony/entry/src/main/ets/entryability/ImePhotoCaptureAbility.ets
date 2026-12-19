@@ -35,8 +35,11 @@ export default class ImePhotoCaptureAbility extends UIAbility {
   }
 
   onNewWant(want: Want, _launch: AbilityConstant.LaunchParam): void {
-    this.adoptWant(want);
+    // A picker already owns this singleton: ignore a duplicate want instead of
+    // overwriting the in-flight handshake paths (it would make the running
+    // capture report its result to the wrong marker/status file).
     if (this.picking) return;
+    this.adoptWant(want);
     this.requested = true;
     this.startPicker();
   }

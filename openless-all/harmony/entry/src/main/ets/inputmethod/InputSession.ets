@@ -4151,7 +4151,16 @@ class InputSession {
     if (!context) return;
     if (imeStorage.get<boolean>('photoBusy') || !this.fullAccess()) return;
     const observed = this.photoSequence;
-    const dir: string = await imeGroupDir(context);
+    let dir: string = '';
+    try {
+      dir = await imeGroupDir(context);
+    } catch (error) {
+      if (observed !== this.photoSequence) return;
+      imeStorage.setOrCreate('photoPhase', 'blocked');
+      imeStorage.setOrCreate('photoBusy', false);
+      imeStorage.setOrCreate('photoStatus', '无法定位拍照共享目录：' + photoErrorDetail(error));
+      return;
+    }
     if (observed !== this.photoSequence || context !== this.context || !this.fullAccess()) return;
     // Panel appearance can race the launch or watcher. A pending marker also
     // protects the zero-byte placeholder, not just a partly written JPEG.
@@ -4226,7 +4235,7 @@ class InputSession {
       ticks++;
       let pending: boolean = false;
       try { fileIo.statSync(marker); pending = true; } catch (_) { pending = false; }
-      if (!pending) { this.refreshPhotoResult(); return; }
+      if (!pending) { void this.refreshPhotoResult(); return; }
       if (ticks >= 180) {
         imeStorage.setOrCreate('photoPhase', 'idle');
         imeStorage.setOrCreate('photoStatus', '等待拍照超时，可重新拍照');
