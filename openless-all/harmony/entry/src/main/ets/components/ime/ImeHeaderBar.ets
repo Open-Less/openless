@@ -473,7 +473,8 @@ export struct ImeHeaderBar {
     this.followCaret()
   }
   private charAdvance(ch: string): number {
-    return ch === "'" ? 4.5 : 8
+    // Includes the 1.5vp padding on each side of the glyph box.
+    return ch === "'" ? 7.5 : 11
   }
   private caretX(): number {
     const caret = this.caretAt()
@@ -541,6 +542,11 @@ export struct ImeHeaderBar {
     this.pillScroll = target
     this.pinyinScroller.scrollTo({ xOffset: target, yOffset: 0 })
   }
+  private caretOnScreen(): boolean {
+    const x = this.caretX() - this.pillScroll
+    const viewport = this.pillViewport > 0 ? this.pillViewport : this.pillWidth()
+    return x >= 0 && x <= viewport
+  }
   private pinyinScroller: Scroller = new Scroller()
   @Builder pinyinBar() {
     Row({ space: 4 }) {
@@ -551,6 +557,9 @@ export struct ImeHeaderBar {
               Text(ch).fontSize('13vp')
                 .fontColor(ch === "'" ? ImeTheme.secondary : ImeTheme.label)
                 .maxLines(1)
+                // Keep a clear 3vp gutter between glyph boxes so the 1.6vp
+                // caret, centred on a character boundary, never overlaps ink.
+                .padding({ left: 1.5, right: 1.5 })
                 .onAreaChange((_previous: Area, current: Area) => this.measureChar(ch, index, current))
                 .accessibilityText(`拼音字符 ${index + 1}`)
             }, (ch: string, index: number) => `pc:${index}:${ch}`)
@@ -573,7 +582,8 @@ export struct ImeHeaderBar {
           .onTouch((e: TouchEvent) => this.pillTouch(e))
         Rect().width(1.6).height(PREEDIT_HEIGHT - 4)
           .fill(ImeTheme.accent)
-          .position({ x: Math.max(0, this.caretX() - this.pillScroll - 0.8), y: 2 })
+          .position({ x: this.caretX() - this.pillScroll - 0.8, y: 2 })
+          .opacity(this.caretOnScreen() ? 1 : 0)
           .hitTestBehavior(HitTestMode.None)
           .accessibilityText('拼音光标')
       }.width(this.pillWidth()).height(PREEDIT_HEIGHT)
@@ -682,7 +692,7 @@ export struct ImeHeaderBar {
                   .commands('M5 11 L17 23 L29 11')
                   .stroke(ImeTheme.label).strokeWidth(3.2).strokeLineCap(LineCapStyle.Round)
                   .strokeLineJoin(LineJoinStyle.Round).fill(Color.Transparent)
-              }.width(38).height(38).borderRadius(19).backgroundColor(ImeTheme.key)
+              }.width(38).height(38)
                 .accessibilityText('收起键盘').onClick(() => session.hide())
             }
           }.height(40).width('100%').padding({ left: 12, right: 12 })
@@ -697,7 +707,9 @@ export struct ImeHeaderBar {
         }.position({ x: 4, y: 0 }).width(this.pillWidth() + 38).height(PREEDIT_HEIGHT)
           .padding({ left: 6, right: 4 })
           .backgroundColor(ImeTheme.elevated).borderRadius(9)
-          .hitTestBehavior(HitTestMode.Block)
+          // Default (not Block) so the scroll/caret and the right ✕ receive
+          // taps; Default still shields the header/candidates behind the pill.
+          .hitTestBehavior(HitTestMode.Default)
       }
       // Invisible full-height swipe strip above the header row: owns the
       // header PanGesture so candidate taps/scrolls underneath are never
