@@ -56,7 +56,7 @@ internal class ImeKeyboardHeader(
         clipboardCapsule?.let { removeView(it) }
         clipboardCapsule = null
         if (!text.isNullOrBlank()) {
-            fun chip(label: String, id: String) = TextView(context).apply {
+            fun chip(label: String, id: String) = ImeGraphemePreviewView(context).apply {
                 tag = id
                 this.text = label.replace('\n', ' ')
                 maxLines = 1

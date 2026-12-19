@@ -69,11 +69,10 @@ internal class ImeClipboardPanel(
         val bar = FrameLayout(context)
         bar.addView(header, FrameLayout.LayoutParams(-1, -1))
         // The clipboard panel owns this whole 54dp strip with its tab capsule and
-        // phrase "+" button. Keep the shared toolbar only as a touch surface for
-        // mode/hide swipes: hide its logo, shortcut slots and its right-hand
-        // collapse/close control, which otherwise peeks out at the top-right as a
-        // redundant close-and-save button and collides with the phrase "+".
-        (header as? ImeKeyboardHeader)?.setCandidatesActive(true)
+        // phrase "+" button. Keep the shared toolbar's left back control visible
+        // (tapping it returns to the main keyboard) and hide only its shortcut
+        // slots and right-hand collapse/close control, which otherwise peeks out
+        // at the top-right and collides with the phrase "+".
         tabPill.background = capsule(dp(17), palette.key)
         tabPill.setPadding(dp(3), dp(3), dp(3), dp(3))
         tabPill.tag = "ime-clip-tab-pill"
@@ -140,7 +139,7 @@ internal class ImeClipboardPanel(
             // pair / ZWJ emoji here rendered as garbage while the inserted text
             // (always [text]) stayed correct.
             val shown = previewText(text)
-            val card = button(if (entry?.pinned == true) "↑  $shown" else shown, "$id-item-$index") {
+            val card = previewButton(if (entry?.pinned == true) "↑  $shown" else shown, "$id-item-$index") {
                 if (rowCurrent(rendered)) {
                     ++actionGeneration
                     if (entry == null) onPaste(text) else pastePhrase(text)
@@ -433,14 +432,21 @@ internal class ImeClipboardPanel(
         }
     }
 
-    private fun label(value: String) = TextView(context).apply {
-        text = value
-        textSize = 15f
-        setTextColor(palette.text)
-        gravity = Gravity.CENTER
-    }
+    private fun label(value: String, preview: Boolean = false): TextView =
+        (if (preview) ImeGraphemePreviewView(context) else TextView(context)).apply {
+            text = value
+            textSize = 15f
+            setTextColor(palette.text)
+            gravity = Gravity.CENTER
+        }
 
-    private fun button(value: String, id: String, action: () -> Unit) = label(value).apply {
+    private fun button(value: String, id: String, action: () -> Unit) =
+        applyButton(label(value), id, action)
+
+    private fun previewButton(value: String, id: String, action: () -> Unit) =
+        applyButton(label(value, preview = true), id, action)
+
+    private fun applyButton(view: TextView, id: String, action: () -> Unit) = view.apply {
         tag = id
         isFocusable = true
         background = RippleDrawable(ColorStateList.valueOf(palette.pressed), GradientDrawable().apply {

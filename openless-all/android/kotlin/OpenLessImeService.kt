@@ -981,12 +981,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun restoreInputMode() {
-        inputMode = when (getSharedPreferences("openless_ime_ui", MODE_PRIVATE).getString("input_mode", "voice")) {
-            "stroke" -> InputMode.STROKE
-            "clipboard" -> InputMode.CLIPBOARD
-            "english" -> InputMode.ENGLISH
-            else -> InputMode.ENGLISH // Migrate the removed standalone voice page.
-        }
+        // The keyboard always reopens on the main keyboard. Clipboard, stroke
+        // and other temporary panels are session-only and must never be
+        // restored across a fresh show. The stored value is kept only for
+        // compatibility with older versions.
+        inputMode = InputMode.ENGLISH
     }
 
     internal fun saveInputMode(mode: InputMode) {
@@ -1528,6 +1527,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     override fun onWindowShown() {
         super.onWindowShown()
+        resetToMainKeyboardOnShow()
         refreshClipOffer()
         stopFrameMetrics()
         window?.window?.let {
@@ -1635,7 +1635,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         keyboardHeader = it
         it.onToolbarAction=::routeToolbarAction
         if(inputMode != InputMode.ENGLISH) {
-            it.setPanelExpanded(inputMode != InputMode.CLIPBOARD)
+            // Every non-main panel (including clipboard) shows the left back
+            // control and tapping it returns straight to the main keyboard.
+            it.setPanelExpanded(true)
             it.onTools={selectInputMode(InputMode.ENGLISH)}
         }
         backendLinkIndicator = it.indicator
@@ -3460,8 +3462,35 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
 
+    /**
+     * Each time the IME is pulled up again, close temporary panels and put the
+     * main keyboard back, even if the previous session ended in clipboard or
+     * stroke mode.
+     */
+    private fun resetToMainKeyboardOnShow() {
+        typingPanel?.closeTransientUi()
+        clipboardPanel?.cancelInteractions()
+        if (inputMode == InputMode.ENGLISH) return
+        inputMode = InputMode.ENGLISH
+        englishLayer = EnglishLayer.LETTERS
+        englishComposingWord.clear()
+        invalidateEnglishCandidates()
+        discardPinyinDraft()
+        rimePinyinController.resetAssociationContext()
+        strokeController.resetForModeSwitch()
+        clipboardSelectionMode = false
+        clipboardSelectionAnchor = -1
+        clipboardSelectionActive = -1
+        shiftState = ShiftState.OFF
+        autoShift = false
+        clearEnglishAutoText()
+        updateAutoShift(refresh = false)
+        if (keyboardSurface != null) refreshInputView()
+    }
+
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        resetToMainKeyboardOnShow()
         handler.post { if (isInputViewShown) refreshClipOffer() }
         startLiveImeIfAllowed()
         if (!isSensitiveField(info)) captureClipboard(catchUp = true)
