@@ -676,23 +676,19 @@ internal class ImeCandidateStrip(
         val styleWidth = (scale * 1080).toInt()
         if (slot.styleWidth != styleWidth || slot.styleGear != gear || slot.styleExpanded != expanded) {
             slot.styleWidth = styleWidth; slot.styleGear = gear; slot.styleExpanded = expanded
+            // Expanded cells carry no per-word outline or fill: the grid is
+            // divided by the hairlines drawn in CandidateGrid.onDraw, so each
+            // cell stays borderless and only lights up on press/focus.
             fun chip(color: Int) = android.graphics.drawable.InsetDrawable(GradientDrawable().apply {
                 cornerRadius = dp(10).toFloat()
                 setColor(color)
-                // Expanded candidates carry a soft rounded outline so every
-                // cell reads as its own bordered chip.
-                if (expanded) setStroke(dp(1), palette.separator)
             }, dp(3), dp(4), dp(3), dp(4))
             val softKey = android.graphics.Color.argb(110, Color.red(palette.key), Color.green(palette.key), Color.blue(palette.key))
-            // Expanded cells get an opaque surface fill so the separator
-            // outline reads against the panel instead of blending into it.
-            val expandedFill = if (expanded) palette.key else softKey
             view.background = android.graphics.drawable.StateListDrawable().apply {
                 addState(intArrayOf(android.R.attr.state_pressed), chip(palette.pressed))
                 addState(intArrayOf(android.R.attr.state_focused), chip(palette.key))
-                addState(intArrayOf(), chip(expandedFill))
+                addState(intArrayOf(), chip(softKey))
             }
-            if (expanded) view.background?.invalidateSelf()
         }
         val inset = if (expanded) dp(2) else dp(12)
         if (view.paddingLeft != inset || view.paddingTop != 0) view.setPadding(inset, 0, inset, 0)
