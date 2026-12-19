@@ -1722,6 +1722,7 @@ class InputSession {
     clearTimeout(this.cloudTimer);
     this.cloudEpoch++;
     this.cloudChoices = [];
+    this.clearPredictionAssociation();
     if (!sameStrings(imeStorage.get<string[]>('candidates') || [], this.localCandidates)) imeStorage.setOrCreate('candidates', this.localCandidates);
     this.stopClipboardWatch();
     this.releaseKeySound();
@@ -1743,6 +1744,8 @@ class InputSession {
     imeStorage.setOrCreate('securityMode', this.securityMode);
     imeStorage.setOrCreate('fullAccess', this.fullAccess());
     imeStorage.setOrCreate('securityStatus', ImeSecurityPolicy.status(this.securityMode));
+    // New editor connection: never carry a previous session's typed tail.
+    this.clearPredictionAssociation();
     this.keyboard = keyboard;
     this.client = client;
     this.cloudSettings = undefined;
@@ -2040,8 +2043,11 @@ class InputSession {
   }
 
   detach(): void {
-    // Any in-flight photo result belongs to the editor being left: drop the
-    // pin so a later attach can never inherit it (generation also bumps).
+    // Drop only the legacy same-object pin. 282: the durable ticket
+    // (fingerprint) deliberately SURVIVES detach — a camera round-trip
+    // detaches/re-attaches the same editor, and the fingerprint is what
+    // re-authorizes the held commit on return. A genuinely different
+    // editor fails the fingerprint and falls back to clipboard.
     this.photoEditorGeneration = -1;
     this.photoEditorClient = undefined;
     this.photoEditorBundle = '';
@@ -2370,14 +2376,14 @@ class InputSession {
         // English letters commit immediately via writeText; track the typed
         // word synchronously so predictions stay in step with the editor.
         this.englishWord += text;
-        const predicted = englishPredictions(this.englishWord);
+        const predicted = this.predictedEnglish(this.englishWord);
         this.englishCandidates = predicted;
         imeStorage.setOrCreate('englishCandidates', predicted);
       } else if (text === "'") {
         // An apostrophe joins the word (don't → dont's tail): keep it tracked
         // so candidates stay in sync instead of pointing at a stale prefix.
         this.englishWord += text;
-        const predicted = englishPredictions(this.englishWord);
+        const predicted = this.predictedEnglish(this.englishWord);
         this.englishCandidates = predicted;
         imeStorage.setOrCreate('englishCandidates', predicted);
       } else {
@@ -2493,7 +2499,7 @@ class InputSession {
       // Adopt the editor tail so prediction follows the visible word even
       // when an observation arrived late or the caret was moved by the host.
       this.englishWord = tail;
-      const predicted = tail ? englishPredictions(tail) : [];
+      const predicted = tail ? this.predictedEnglish(tail) : [];
       this.englishCandidates = predicted;
       imeStorage.setOrCreate('englishCandidates', predicted);
     } catch (_) { if (this.englishWord) this.clearEnglishWord(); }
@@ -2533,7 +2539,7 @@ class InputSession {
         } finally { this.englishWordSyncing = false; }
         if (generation === this.generation && client === this.client) {
           this.englishWord = text;
-          const predicted = englishPredictions(text);
+          const predicted = this.predictedEnglish(text);
           this.englishCandidates = predicted;
           imeStorage.setOrCreate('englishCandidates', predicted);
           imeStorage.setOrCreate('status', '可输入');
@@ -2553,7 +2559,7 @@ class InputSession {
           } finally { this.englishWordSyncing = false; }
           if (generation === this.generation && client === this.client) {
             this.englishWord = text;
-            const predicted = englishPredictions(text);
+            const predicted = this.predictedEnglish(text);
             this.englishCandidates = predicted;
             imeStorage.setOrCreate('englishCandidates', predicted);
             imeStorage.setOrCreate('status', '可输入');
@@ -2652,7 +2658,7 @@ class InputSession {
       if (this.englishWord.length <= 1) this.clearEnglishWord();
       else {
         this.englishWord = this.englishWord.slice(0, -1);
-        const predicted = englishPredictions(this.englishWord);
+        const predicted = this.predictedEnglish(this.englishWord);
         this.englishCandidates = predicted;
         imeStorage.setOrCreate('englishCandidates', predicted);
       }
@@ -2692,6 +2698,10 @@ class InputSession {
     imeStorage.setOrCreate('candidates', [] as string[]);
     imeStorage.setOrCreate('pendingCommit', false);
     imeStorage.setOrCreate('commitNeedsConfirmation', false);
+    this.predictionEpoch++;
+    this.predictionContext = '';
+    this.predictionRows = [];
+    if ((imeStorage.get<string[]>('predictionRows') || []).length) imeStorage.setOrCreate('predictionRows', [] as string[]);
     this.clearEnglishWord();
   }
 
@@ -2723,6 +2733,11 @@ class InputSession {
     this.candidateRevision = state.revision;
     if (this.encoding !== state.input && !state.input) this.rimeCursorFor = -1;
     this.encoding = state.input;
+    // A live composition always wins over post-commit association rows.
+    if (state.input && this.predictionRows.length) {
+      this.predictionRows = [];
+      if ((imeStorage.get<string[]>('predictionRows') || []).length) imeStorage.setOrCreate('predictionRows', [] as string[]);
+    }
     if (!state.input) this.compositionDigits = '';
     if (!state.input && this.t9Digits) this.resetT9();
     const preeditBase = state.preedit || state.input || '';
@@ -3723,9 +3738,14 @@ class InputSession {
           const dir = this.vocabularyDir();
           if (dir) this.vocabulary.remember(dir, state.commit, typedCode);
         }
+        // Android parity: record the committed Han tail for next-word
+        // association (associationAllowed gates FULL/verified/non-password;
+        // restricted clipboard grants never seed it).
+        if (!grant) this.recordCommittedAssociation(state.commit);
         state = await rimeRequest('ack', this.rimeSession);
         if (generation !== this.generation || client !== this.client || epoch !== this.queueEpoch) return;
         this.publish(state);
+        if (!grant && !state.input) this.refreshPredictionAssociation();
         if (grant && !this.grantValid(grant)) return;
       }
       if (operation === 'literal' && !delimiter && argument) {
@@ -3774,6 +3794,11 @@ class InputSession {
 
   selectCandidate(index: number, expectedText: string = ''): void {
     if(this.live||this.liveQuarantined)return;
+    // Post-commit association rows live in the same candidates storage;
+    // adopt them as literals (never as Rime tokens) and re-query.
+    const predictionRows = imeStorage.get<string[]>('predictionRows') || [];
+    const predictionText = expectedText || predictionRows[index];
+    if (!this.encoding && predictionText && predictionRows.includes(predictionText) && this.choosePredictionRow(predictionText)) return;
     // English predictions live outside Rime candidates; route them first so a
     // tap always replaces the typed word instead of hitting a stale handle.
     const english = imeStorage.get<string[]>('englishCandidates') || [];
@@ -3890,9 +3915,10 @@ class InputSession {
         this.publish(state);
         if (state.commit) {
           if (!await this.writeText(client, state.commit + composedDigits)) return false;
+          this.recordCommittedAssociation(state.commit);
           if (generation !== this.generation || client !== this.client || epoch !== this.queueEpoch) return false;
           const acknowledged = await rimeRequest('ack', this.rimeSession);
-          if (generation === this.generation && client === this.client && epoch === this.queueEpoch) this.publish(acknowledged);
+          if (generation === this.generation && client === this.client && epoch === this.queueEpoch) { this.publish(acknowledged); if (!acknowledged.input) this.refreshPredictionAssociation(); }
         }
         return true;
       }
@@ -4268,6 +4294,24 @@ class InputSession {
   private photoEditorWindow: number = -1;
   private photoEditorPattern: number = -1;
   private photoCommitInFlight: boolean = false;
+  // 282 ticket: the launch fingerprint that survives detach/attach.
+  // EditorAttribute has no field id (bundle+window+pattern cannot tell
+  // two fields in one window apart), and a camera round-trip always
+  // re-attaches with a NEW generation/client — the old same-object gate
+  // therefore rejected every post-camera commit ("上屏无效"). The ticket
+  // instead pins the launch editor by (bundle, window, pattern,
+  // whole-text fingerprint, selection). Depth: observedText is capped
+  // at 4096 chars in observeText, so longer fields fingerprint as
+  // UNKNOWN and fall back to clipboard (fail closed, never guess).
+  private photoTicketGeneration: number = -1;
+  private photoTicketSequence: number = 0;
+  private photoTicketBundle: string = '';
+  private photoTicketWindow: number = -1;
+  private photoTicketPattern: number = -1;
+  private photoTicketText: string | undefined = undefined;
+  private photoTicketSelBegin: number = -1;
+  private photoTicketSelEnd: number = -1;
+  private photoTicketDispatched: boolean = false;
 
   /** Verified editor identity for the current attach, or '' when unknown. */
   private currentEditorIdentity(): string {
@@ -4292,6 +4336,85 @@ class InputSession {
     this.photoEditorBundle = attr ? (attr.bundleName || '') : '';
     this.photoEditorWindow = attr && typeof attr.windowId === 'number' ? attr.windowId : -1;
     this.photoEditorPattern = attr ? attr.inputPattern : -1;
+    // 282: mint the durable ticket alongside the legacy pin. The ticket
+    // fingerprint is the full observed field text at launch (undefined
+    // when the field is longer than the 4096 observation cap or has not
+    // been reported yet -> commit will fail closed to clipboard).
+    this.photoTicketGeneration = this.generation;
+    this.photoTicketSequence = ++this.photoSequence;
+    this.photoTicketBundle = this.photoEditorBundle;
+    this.photoTicketWindow = this.photoEditorWindow;
+    this.photoTicketPattern = this.photoEditorPattern;
+    this.photoTicketText = this.observedText;
+    this.photoTicketSelBegin = this.selectionBegin;
+    this.photoTicketSelEnd = this.selectionEnd;
+    this.photoTicketDispatched = false;
+  }
+
+  /**
+   * 282 decision: may a held OCR commit land in the live editor?
+   * 'wait'  — session not re-established yet (no client / attributes not
+   *           verified yet / observation not back): hold, never drop.
+   * 'commit'— live editor provably the ticket editor: same bundle/
+   *           window/pattern AND same whole-text fingerprint (which,
+   *           unlike bundle+window, distinguishes fields within a
+   *           window). A re-attach with new generation/client is the
+   *           normal camera return and is allowed when the fingerprint
+   *           matches; without a ticket fingerprint -> clipboard.
+   * 'clipboard' — different editor, sensitive field, unknown
+   *           fingerprint, or already dispatched once: never insert,
+   *           never resend; caller copies the text.
+   */
+  private photoTicketDecision(): string {
+    if (this.photoTicketDispatched) return 'clipboard';
+    if (this.photoTicketGeneration < 0) return 'clipboard';
+    if (!this.client) return 'wait';
+    if (!imeStorage.get<boolean>('editorVerified') || imeStorage.get<boolean>('password')) {
+      // Attributes still resolving right after re-attach: wait (bounded
+      // by the panel tap / retry callers), do not abandon yet.
+      return 'wait';
+    }
+    if (this.compatibilityEditor) return 'clipboard';
+    const attr = this.editorAttributeSync();
+    if (!attr) return 'wait';
+    const pattern: number = attr.inputPattern;
+    if (pattern === inputMethodEngine.PATTERN_PASSWORD ||
+      pattern === inputMethodEngine.PATTERN_PASSWORD_NUMBER ||
+      pattern === inputMethodEngine.PATTERN_PASSWORD_SCREEN_LOCK ||
+      pattern === inputMethodEngine.PATTERN_NEW_PASSWORD) return 'clipboard';
+    if (this.plainBundle && pattern !== inputMethodEngine.PATTERN_TEXT) return 'clipboard';
+    if (this.photoTicketPattern >= 0 && this.photoTicketPattern !== pattern) return 'clipboard';
+    const bundle: string = attr.bundleName || '';
+    if (this.photoTicketBundle && bundle && this.photoTicketBundle !== bundle) return 'clipboard';
+    const win: number = typeof attr.windowId === 'number' ? attr.windowId : -1;
+    if (this.photoTicketWindow >= 0 && win >= 0 && this.photoTicketWindow !== win) return 'clipboard';
+    // Same window+pattern is not enough (two fields share both). Require
+    // the field fingerprint: identical observed text at commit time.
+    // Selection may legitimately move (user taps back into the same
+    // field repositions the caret), so it is recorded for diagnostics
+    // but does not gate; text identity does.
+    if (this.photoTicketText === undefined) return 'clipboard';
+    if (this.observedText === undefined) return 'wait';
+    if (this.observedText !== this.photoTicketText) return 'clipboard';
+    return 'commit';
+  }
+
+  private clearPhotoTicket(): void {
+    this.photoTicketGeneration = -1;
+    this.photoTicketText = undefined;
+    this.photoTicketSelBegin = -1;
+    this.photoTicketSelEnd = -1;
+    this.photoTicketDispatched = false;
+  }
+
+  /** 282 clipboard last-resort for a held OCR commit (mirrors Android). */
+  private async copyOcrTextToClipboard(text: string): Promise<void> {
+    try {
+      await pasteboard.getSystemPasteboard().setData(
+        pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text));
+    } catch (_) {
+      console.warn('[OpenLess Photo] clipboard fallback failed');
+    }
   }
 
   /** True only when the live editor is still the one the photo was taken for:
@@ -4323,22 +4446,26 @@ class InputSession {
     const context = this.context;
     if (!context) { imeStorage.setOrCreate('photoStatus', '输入法会话未就绪，请重新聚焦输入框'); return; }
     if (!this.requireFullAccess('拍照输入')) return;
-    if (!this.voiceAllowed() || !this.photoEditorStillCurrent()) {
-      // Refuse to open the camera when the target editor cannot be pinned:
-      // password/unverified fields and missing attributes fail closed, and
-      // the message keeps the OCR result recoverable in-panel instead of
-      // letting a later tap insert into whatever field happens to be live.
+    if (!this.voiceAllowed()) {
+      imeStorage.setOrCreate('photoStatus', '当前输入框不可拍照上屏：请确认普通文本框并开启完全访问');
+      return;
+    }
+    // Pin first (282): the launch fingerprint must be captured while this
+    // generation is still live. The pre-launch gate is the ticket decision
+    // on the just-minted ticket — a launch whose fingerprint cannot be
+    // established (no attributes / >4096-char field) fails closed to the
+    // clipboard path instead of opening a camera that can never commit.
+    this.bindPhotoEditor();
+    if (this.photoTicketDecision() !== 'commit') {
       imeStorage.setOrCreate('photoStatus', '当前输入框不可拍照上屏：请确认普通文本框并开启完全访问');
       return;
     }
     // HM-Q8: never launch a second camera while one is already pending.
     if (imeStorage.get<string>('photoPhase') === 'capturing') return;
-    // Pin the target editor BEFORE any await: startAbility/cameraPicker
-    // brings a UIAbility to the foreground and the framework may tear down
-    // and re-attach this session (inputStop/inputStart) while the camera is
-    // up; only a generation+client match on return allows 上屏.
-    this.bindPhotoEditor();
-    const sequence: number = ++this.photoSequence;
+    // Ticket already minted above, before any await. Do NOT re-bind here:
+    // re-binding after the async dir lookup would re-fingerprint whatever
+    // editor happens to be live by then.
+    const sequence: number = this.photoTicketSequence;
     imeStorage.setOrCreate('photoPhase', 'capturing');
     imeStorage.setOrCreate('photoBusy', true);
     imeStorage.setOrCreate('photoStatus', '正在打开系统相机…');
@@ -4402,10 +4529,12 @@ class InputSession {
     }
     if (sequence !== this.photoSequence) return;
     // The launch may have round-tripped through inputStop/inputStart (the
-    // camera UIAbility took the foreground): if a new editor attached while
-    // startAbility was in flight, this capture is no longer pinned to it.
-    // Drop the marker so nothing ingests, and tell the user why.
-    if (!this.photoEditorStillCurrent()) {
+    // camera UIAbility took the foreground). 282: a re-attach to the SAME
+    // editor (same fingerprint) is the normal return and must NOT abort
+    // the capture — only a provably different/sensitive editor does.
+    // 'wait' (attributes still resolving) keeps the watcher armed.
+    const launchDecision: string = this.photoTicketDecision();
+    if (launchDecision === 'clipboard') {
       try { fileIo.unlinkSync(marker); } catch (_) {}
       imeStorage.setOrCreate('photoPhase', 'blocked');
       imeStorage.setOrCreate('photoBusy', false);
@@ -4439,7 +4568,7 @@ class InputSession {
     // marker is already gone by now (pick resolved); consume the photo here
     // so a later panel-appear cannot resurrect it against the wrong editor,
     // and keep any previous result in the (old) panel untouched.
-    if (imeStorage.get<string>('photoPhase') === 'capturing' && !this.photoEditorStillCurrent()) {
+    if (imeStorage.get<string>('photoPhase') === 'capturing' && this.photoTicketDecision() === 'clipboard') {
       const stalePhoto: string = (dir.endsWith('/') ? dir : dir + '/') + 'ime-photo.jpg';
       try { fileIo.unlinkSync(stalePhoto); } catch (_) {}
       try { fileIo.unlinkSync(photoStatusPath(dir)); } catch (_) {}
@@ -4584,17 +4713,26 @@ class InputSession {
       (imeStorage.get<string>('photoPolished') || this.photoSelectedText()) : this.photoSelectedText();
     if (!text) { imeStorage.setOrCreate('photoStatus', '没有可上屏的文字，请先勾选行'); return; }
     if (this.photoCommitInFlight) return;
-    // Same-editor gate (see photoEditorStillCurrent): the OCR text was
-    // selected for the editor the camera was launched from. If the user has
-    // since focused another field (new attach generation / new client /
-    // different bundle or window) or the field turned password/unverified,
-    // refuse — never insert into the wrong box. The text stays in the panel
-    // so it can be copied or re-taken against the current editor.
-    if (!this.voiceAllowed() || !this.fullAccess() || !this.photoEditorStillCurrent() ||
+    // 282 ticket gate (see photoTicketDecision): the OCR text was selected
+    // for the ticket editor. A camera round-trip re-attaches with a new
+    // generation/client — that alone no longer refuses; the fingerprint
+    // (bundle/window/pattern + whole-text) decides. 'wait' = attributes
+    // not back yet: hold in-panel, tell the user to re-tap after focus
+    // settles; 'clipboard' = different/sensitive/unknown-fingerprint:
+    // copy so the text is recoverable, never cross-write.
+    const ticketDecision: string = this.photoTicketDecision();
+    if (!this.voiceAllowed() || !this.fullAccess() || ticketDecision !== 'commit' ||
       this.encoding || imeStorage.get<string>('preedit') ||
       imeStorage.get<boolean>('pendingCommit') || imeStorage.get<boolean>('commitNeedsConfirmation') ||
       imeStorage.get<boolean>('writeInFlight')) {
-      imeStorage.setOrCreate('photoStatus', '输入位置已变化，未上屏：请切回原输入框，识别文字仍保留在面板');
+      if (ticketDecision === 'clipboard' && this.fullAccess() && !this.privacyRestricted()) {
+        void this.copyOcrTextToClipboard(text);
+        imeStorage.setOrCreate('photoStatus', '输入位置已变化，识别文字已复制到剪贴板');
+      } else if (ticketDecision === 'wait') {
+        imeStorage.setOrCreate('photoStatus', '正在恢复输入框焦点，请稍候再点上屏，识别文字仍保留在面板');
+      } else {
+        imeStorage.setOrCreate('photoStatus', '当前不可上屏：请确认普通文本框，识别文字仍保留在面板');
+      }
       return;
     }
     if (!this.reserveEdit()) {
@@ -4605,16 +4743,23 @@ class InputSession {
     const generation = this.generation;
     const epoch = this.queueEpoch;
     this.photoCommitInFlight = true;
+    // Consume the ticket at dispatch (282): once insertText is sent the
+    // outcome cannot be re-validated, so no retry may resend this text.
+    this.photoTicketDispatched = true;
     this.queue = this.queue.then(async (): Promise<void> => {
       let ok: boolean = false;
+      let dispatched: boolean = false;
       try {
         // Re-validate on the queue: the editor may have changed between the
         // tap and dispatch (Android insertOcrText -> commitText parity).
-        if (this.client === client && this.generation === generation &&
-          this.photoEditorStillCurrent()) {
+        // 282: gate on the ticket decision, not generation/client identity
+        // — a re-attach to the same fingerprinted editor between tap and
+        // dispatch must still land, a different one must not.
+        if (this.client === client && this.photoTicketDecision() === 'commit') {
           // photoCommit must NOT go through applyAssistantText: it deletes
           // the assistant draft text before the cursor when they match,
           // which would swallow host text the user typed meanwhile.
+          dispatched = true;
           ok = await client.insertText(text);
         }
       } catch (error) {
@@ -4623,17 +4768,23 @@ class InputSession {
       }
       this.photoCommitInFlight = false;
       this.pendingEdits--;
-      if (this.client !== client || this.generation !== generation || epoch !== this.queueEpoch) return;
+      if (epoch !== this.queueEpoch) return;
       if (ok) {
+        this.clearPhotoTicket();
         imeStorage.setOrCreate('photoStatus', '已上屏');
         imeStorage.setOrCreate('photoPhase', 'idle');
         // Hand the editor back to the keyboard now the text is in.
         imeStorage.setOrCreate('panel', '');
+      } else if (dispatched) {
+        // insertText was dispatched but unconfirmed (false / 12800003):
+        // never resend (could duplicate); clipboard keeps it recoverable.
+        void this.copyOcrTextToClipboard(text);
+        imeStorage.setOrCreate('photoStatus', '上屏结果未确认，识别文字已复制到剪贴板，不会重复发送');
       } else {
-        // insertText resolves false / BusinessError 12800003 (no focused
-        // edit box) when the session is gone: keep the OCR result, never
-        // claim success, never retry blindly.
-        imeStorage.setOrCreate('photoStatus', '输入位置已变化，未上屏：请点输入框恢复焦点后重试，识别文字仍保留');
+        // Never dispatched (editor changed between tap and queue): ticket
+        // stays valid for a later tap once the original editor refocuses.
+        this.photoTicketDispatched = false;
+        imeStorage.setOrCreate('photoStatus', '输入位置已变化，未上屏：请点原输入框恢复焦点后在面板重试，识别文字仍保留');
       }
     }).catch(() => {
       this.photoCommitInFlight = false;
