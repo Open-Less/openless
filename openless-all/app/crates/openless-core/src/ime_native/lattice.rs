@@ -11,7 +11,21 @@ const LONG_BEAM: usize = 64;
 const LONG_INPUT: usize = 14;
 // Long input shows a few whole-sentence predictions, then short words and
 // single characters so a wrong sentence does not force a long page walk.
+// The window scales with composition length: a 14-20 byte sentence keeps
+// the pinned 3 (its whole-sentence crowd is still small), a 21-30 byte
+// sentence keeps 4, and anything longer keeps 5 — the candidate page is
+// bounded by `cap * 2` regardless, so this only rebalances which whole
+// sentences survive, it never grows the reply.
 const LONG_SENTENCES: usize = 3;
+fn long_sentences(n: usize) -> usize {
+    if n > 30 {
+        5
+    } else if n > 20 {
+        4
+    } else {
+        LONG_SENTENCES
+    }
+}
 const MAX_BEAM: usize = LONG_BEAM;
 // 5.2 natural-log units behind the best path within the same channel.
 const RELATIVE_BEAM: i64 = 520;
@@ -420,7 +434,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
             // the rest of the page decays into shorter prefixes and single
             // characters so a wrong sentence is one short step away.
             if at == n && !path.completion && n >= LONG_INPUT {
-                if sentences >= LONG_SENTENCES {
+                if sentences >= long_sentences(n) {
                     continue;
                 }
                 sentences += 1;

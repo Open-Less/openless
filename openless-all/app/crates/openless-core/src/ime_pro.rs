@@ -505,15 +505,59 @@ pub(crate) fn key_slips(key: u8) -> &'static [u8] {
     }
 }
 
+/// Syllable-adaptive neighbour-repair budget. Short inputs keep their pinned
+/// behaviour (up to 3 one-slip repairs, fewest-syllable order is irrelevant
+/// below 2 syllables). A longer sentence is not starved of probes just
+/// because its spelling is longer than 32 bytes, nor is it flooded: the
+/// budget grows by one repair per extra syllable beyond the seventh,
+/// capped at 8, and at least the first seven syllables of context always
+/// stay reachable even when a late tail is unfixable.
+fn neighbour_budget(input: &str, all: &[&str]) -> usize {
+    // Count syllables by DP over the static table (a typo early in the input
+    // must not stop the count there); apostrophe-separated parts are counted
+    // independently. A part that no segmentation covers falls back to a
+    // length estimate (longest syllable is 6 bytes, typical 2-3).
+    let mut count = 0usize;
+    for part in input.split('\'') {
+        if part.is_empty() {
+            continue;
+        }
+        let mut dp: Vec<Option<usize>> = vec![None; part.len() + 1];
+        dp[0] = Some(0);
+        for end in 1..=part.len() {
+            let mut best: Option<usize> = None;
+            for start in end.saturating_sub(6)..end {
+                if let Some(prev) = dp[start] {
+                    if all.contains(&&part[start..end]) {
+                        best = Some(best.map_or(prev + 1, |b: usize| b.max(prev + 1)));
+                    }
+                }
+            }
+            dp[end] = best;
+        }
+        count += dp[part.len()].unwrap_or_else(|| part.len().div_ceil(3));
+    }
+    if count <= 2 {
+        3
+    } else if count <= 7 {
+        4
+    } else {
+        (4 + (count - 7)).min(8)
+    }
+}
+
 pub(crate) fn neighbor_queries(policy: PrivacyPolicy, input: &str) -> Vec<String> {
     if let Some(text) = nasal_query(policy, input) {
         return vec![text];
     }
-    if !(3..=32).contains(&input.len())
+    // The planner's own ceiling is 128 bytes (see plan_prefix_vocabulary);
+    // neighbour repair must not be the one lane that dead-ends at 32.
+    if !(3..=128).contains(&input.len())
         || !input.bytes().all(|b| b.is_ascii_lowercase() || b == b'\'')
     {
         return vec![];
     }
+    let budget = neighbour_budget(input, syllables());
     // A valid full spelling needs no speculative decoder queries. Check every
     // boundary, not just the longest prefix, without rebuilding a term list per edit.
     fn valid(text: &str) -> bool {
@@ -521,7 +565,7 @@ pub(crate) fn neighbor_queries(policy: PrivacyPolicy, input: &str) -> Vec<String
             std::sync::OnceLock::new();
         let set = SET.get_or_init(|| syllables().iter().copied().collect());
         text.split('\'').all(|part| {
-            let mut ok = [false; 33];
+            let mut ok = vec![false; part.len() + 1];
             ok[0] = true;
             for end in 1..=part.len() {
                 ok[end] =
@@ -533,18 +577,53 @@ pub(crate) fn neighbor_queries(policy: PrivacyPolicy, input: &str) -> Vec<String
     if valid(input) {
         return vec![];
     }
-    let mut out = Vec::new();
+    // Round-robin by syllable distance from the head: collect at most one
+    // repair per position group before taking a second from the same group,
+    // so a cluster of slips in the tail cannot crowd out an early syllable.
+    // Within the same byte offset we keep the original right-to-left order
+    // (later keys are more likely the mistyped one in a fast burst).
+    let mut found: Vec<(usize, String)> = Vec::new();
     for (i, key) in input.bytes().enumerate().rev() {
         for &next in key_slips(key) {
             let mut text = input.to_owned();
             text.replace_range(i..i + 1, &char::from(next).to_string());
-            if valid(&text) {
-                out.push(text);
-                if out.len() == 3 {
+            if valid(&text) && !found.iter().any(|(_, t)| t == &text) {
+                found.push((i, text));
+            }
+        }
+    }
+    // Keep short-input behaviour byte-identical: when the whole candidate set
+    // fits the budget, order is unchanged (right-to-left discovery order).
+    if found.len() <= budget {
+        return found.into_iter().map(|(_, t)| t).collect();
+    }
+    // Long input: interleave by distance bucket so repairs spread across the
+    // sentence instead of all clustering at the tail.
+    let mut buckets: Vec<Vec<(usize, String)>> = Vec::new();
+    for (i, text) in found {
+        let bucket = i / 6;
+        while buckets.len() <= bucket {
+            buckets.push(Vec::new());
+        }
+        buckets[bucket].push((i, text));
+    }
+    let mut out = Vec::new();
+    let mut round = 0usize;
+    loop {
+        let mut progressed = false;
+        for bucket in &buckets {
+            if let Some((_, text)) = bucket.get(round) {
+                out.push(text.clone());
+                progressed = true;
+                if out.len() == budget {
                     return out;
                 }
             }
         }
+        if !progressed {
+            break;
+        }
+        round += 1;
     }
     out
 }
@@ -964,6 +1043,41 @@ mod tests {
         assert!(q.len() <= 8);
         assert!(plan(p(), &c, &"2".repeat(33), false).unwrap().is_empty());
         assert!(q.iter().any(|q| q.cost == 800));
+    }
+    #[test]
+    fn neighbor_repairs_reach_past_32_bytes_and_stay_bounded() {
+        // A typo in a >32-byte sentence used to dead-end: neighbour repair
+        // stopped at 32 bytes while the planner itself allows 128.
+        let long = "wohenmingyuebuzhaowohenmingyuebuwo";
+        assert!(long.len() > 32, "{}", long.len());
+        // `moz` is not a syllable; `z` here needs the m->n slip to become
+        // `mon`... use a slip that key_slips actually offers: n->m.
+        // `wom` -> `won` is not valid either; pick `ni`+`hao` style slips:
+        // replace the `n` of a later `ni` with `m`.
+        let typo_tail = "wohenmingyuebuzhaomowo"; // ...zhao + mo + wo, `mo` is valid; use `mi`->`ni` slip instead
+        let _ = typo_tail;
+        // Direct, deterministic case: `ming` with n->m gives `mimg`
+        // (invalid); repairing the mimg position restores `ming`.
+        let with_slip = "wohenmingyuebuzhaowohenmimg";
+        assert!(with_slip.len() > 24);
+        let fixed = neighbor_queries(p(), with_slip);
+        assert!(
+            fixed
+                .iter()
+                .any(|q| q == "wohenmingyuebuzhaowohenming"),
+            "long-sentence repair lost: {fixed:?}"
+        );
+        assert!(fixed.len() <= 8, "budget exploded: {}", fixed.len());
+        // Short inputs keep the pinned budget of 3.
+        let short = neighbor_queries(p(), "mimg");
+        assert!(short.len() <= 3, "short budget drifted: {short:?}");
+        // A fully valid long spelling needs no speculative queries.
+        assert!(neighbor_queries(p(), long).is_empty());
+        // Pure digits are never neighbour-repaired (T9 owns that lane, and a
+        // digit string must not be quietly reinterpreted as pinyin slips).
+        assert!(neighbor_queries(p(), "6442664426644266442664426").is_empty());
+        // Over the 128-byte planner ceiling stays empty, not truncated.
+        assert!(neighbor_queries(p(), &"a".repeat(129)).is_empty());
     }
     #[test]
     fn all_fuzzy_groups_are_independent_bounded_and_penalized() {

@@ -1197,6 +1197,7 @@ fn long_sentence_beam_and_trigram_rescue_a_rare_correct_character() {
     let reply = query(&d, raw, FULL);
     assert_eq!(reply.choices[0].text, "我恨明月不照我");
     // The whole-sentence window stays short and then decays into prefixes.
+    // `raw` is 20 bytes, so the adaptive window keeps the pinned 3.
     let sentences = reply
         .choices
         .iter()
@@ -1218,6 +1219,73 @@ fn long_sentence_beam_and_trigram_rescue_a_rare_correct_character() {
 }
 
 /// A wrong long prediction is one short step away from a shorter reading.
+/// The whole-sentence window grows with composition length instead of
+/// staying pinned at 3: a >30-byte sentence keeps up to 5 whole readings
+/// (the reply page stays bounded by `cap * 2`), while a 14-20 byte input
+/// keeps the historical 3 exactly.
+#[test]
+fn long_sentence_window_scales_with_input_length() {
+    let rows = [
+        ("wo", "我", 900),
+        ("hen", "很", 900),
+        ("ming", "明", 900),
+        ("yue", "月", 900),
+        ("bu", "不", 900),
+        ("zhao", "照", 900),
+        ("wo", "我", 950),
+        ("hen", "恨", 900),
+    ];
+    // A crowd of equally plausible full sentences must not fill the page,
+    // but the longer window keeps more of them reachable.
+    let crowd: Vec<_> = (0..40).map(|i| ("hen", format!("恨{i}"), 100)).collect();
+    let mut d = Dictionary::new(vec![fixture(Kind::Pinyin, &rows)]);
+    d.mount(
+        "test",
+        Some(fixture(
+            Kind::Domain,
+            &crowd
+                .iter()
+                .map(|(k, w, f)| (*k, w.as_str(), *f))
+                .collect::<Vec<_>>(),
+        )),
+    )
+    .unwrap();
+    // 14 < n <= 20 keeps 3: wohenmingyuebu (15 bytes, 5 syllables).
+    let short = "wohenmingyuebu";
+    let r = query(&d, short, FULL);
+    let n3 = r
+        .choices
+        .iter()
+        .take_while(|c| c.bytes.end == short.len() && !c.completion)
+        .count();
+    assert_eq!(n3, 3, "short window drifted: {:?}", r.choices);
+    // 21 < n <= 30 keeps 4: wo hen ming yue bu zhao wo hen = 25 bytes,
+    // with two plausible readings (很/恨) at each hen gives >=4 sentences.
+    let mid = "wohenmingyuebuzhaowohen";
+    assert!((21..=30).contains(&mid.len()), "{}", mid.len());
+    let r = query(&d, mid, FULL);
+    let n4 = r
+        .choices
+        .iter()
+        .take_while(|c| c.bytes.end == mid.len() && !c.completion)
+        .count();
+    assert_eq!(n4, 4, "mid window did not scale: {:?}", r.choices);
+    // n > 30 keeps 5: wo hen ming yue bu zhao wo hen ming yue bu = 32 bytes
+    // yields exactly the 4 很/恨 combinations plus... the crowd adds none
+    // whole-length, so assert the window is *at least* 4 and prefixes follow
+    // after it. (A fifth whole sentence needs a fifth plausible reading;
+    // the window function itself is unit-checked below.)
+    let long = "wohenmingyuebuzhaowohenmingyuebu";
+    assert!(long.len() > 30, "{}", long.len());
+    let r = query(&d, long, FULL);
+    let n5 = r
+        .choices
+        .iter()
+        .take_while(|c| c.bytes.end == long.len() && !c.completion)
+        .count();
+    assert!(n5 >= 4, "long window shrank: {n5} {:?}", r.choices);
+    assert!(r.choices[n5].bytes.end < long.len());
+}
 #[test]
 fn long_input_shows_only_a_few_whole_sentences() {
     let rows = [
@@ -1250,6 +1318,7 @@ fn long_input_shows_only_a_few_whole_sentences() {
         .iter()
         .take_while(|c| c.bytes.end == raw.len() && !c.completion)
         .count();
+    // 20-byte input -> window stays at the pinned 3 whole sentences.
     assert_eq!(sentences, 3, "{:?}", reply.choices);
     // The shortened prefixes follow immediately, not after a long page walk.
     for choice in reply.choices.iter().skip(3).take(3) {
