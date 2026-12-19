@@ -116,12 +116,17 @@ class ImeE2FocusedTest {
             t9.showLocalChinese("pinyin9", emptyList()) {}
             val commands = mutableListOf<String>()
             val stroke = ImeStrokePanel(c, palette, View(c), false, { commands.add(it) }, { output.add(it) }, { fail() })
-            for ((panel, tag) in listOf(t9 to "ime-t9-punctuation", stroke to "ime-stroke-punctuation")) {
+            for ((panel, tags) in listOf(
+                t9 to listOf("ime-t9-punctuation"),
+                stroke to (0..3).map { "ime-stroke-punctuation-$it" },
+            )) {
                 c.setContentView(panel); idle(16); layout(panel)
-                val rail = panel.findViewWithTag<ViewGroup>(tag)
-                assertFalse(rail.canScrollVertically(1) || rail.canScrollVertically(-1))
-                assertFalse(rail.parent is android.widget.ScrollView)
-                val keys = (0 until rail.childCount).map { rail.getChildAt(it) as TextView }
+                val keys = if (tags.size == 1) {
+                    val rail = panel.findViewWithTag<ViewGroup>(tags[0])
+                    assertFalse(rail.canScrollVertically(1) || rail.canScrollVertically(-1))
+                    assertFalse(rail.parent is android.widget.ScrollView)
+                    (0 until rail.childCount).map { rail.getChildAt(it) as TextView }
+                } else tags.map { panel.findViewWithTag<View>(it) as TextView }
                 assertEquals(marks, keys.map { it.text.toString() })
                 assertTrue(keys.minOf { it.height } > 0 && keys.maxOf { it.height } - keys.minOf { it.height } <= 1)
                 output.clear(); keys.forEach { it.performClick() }; assertEquals(marks, output)

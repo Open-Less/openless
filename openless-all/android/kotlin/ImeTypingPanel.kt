@@ -416,9 +416,13 @@ internal class ImeTypingPanel(
             view.isPressed = false
             view.parent?.requestDisallowInterceptTouchEvent(false)
         }
+        languageModeCancels[view] = { reset() }
         view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) = Unit
-            override fun onViewDetachedFromWindow(v: View) { reset() }
+            override fun onViewDetachedFromWindow(v: View) {
+                reset()
+                languageModeCancels.remove(v)
+            }
         })
         view.setOnTouchListener { _, e ->
             when (e.actionMasked) {
@@ -1301,6 +1305,8 @@ internal class ImeTypingPanel(
     private var spelling = ImePinyinDisplay.from("", null)
     private val preview = PreviewBubble(context)
     private val body = FrameLayout(context).apply { tag="ime-keyboard-body" }
+    // In-flight T9/handwriting 中/英 hold/swipe gestures reset together with the panel.
+    private val languageModeCancels = java.util.IdentityHashMap<View, () -> Unit>()
     private val keyboardSwipe by lazy { ImeKeyboardSwipePicker(body, palette,
         { !listening && !processing && isShown }, { onAction(ImeKeyAction.Language) },
         { choice -> closePanels(); onKeyboardChoice(choice) }, onFeedback) }
@@ -1961,6 +1967,7 @@ internal class ImeTypingPanel(
         cancelSpace?.invoke()
         finishVoiceSlide(true)
         cancelT9Delete?.invoke()
+        languageModeCancels.values.forEach { it() }
         dismissKeyboardModePopup()
         grid.cancelTouch(reason)
         grid.invalidateActions()
@@ -1980,7 +1987,7 @@ internal class ImeTypingPanel(
     }
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
-        if (visibility != VISIBLE) { cancelSpace?.invoke(); sideGesture.cancel();compactHeader?.cancelInteractions(); cancelT9Delete?.invoke(); grid.cancelTouch() }
+        if (visibility != VISIBLE) { cancelSpace?.invoke(); sideGesture.cancel();compactHeader?.cancelInteractions(); cancelT9Delete?.invoke(); languageModeCancels.values.forEach { it() }; grid.cancelTouch() }
     }
 
     private fun updateGridAccessibility() {

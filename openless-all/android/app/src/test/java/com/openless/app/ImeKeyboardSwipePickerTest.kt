@@ -6,6 +6,7 @@ import android.os.Looper
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -55,63 +56,37 @@ class ImeKeyboardSwipePickerTest {
             panel.dispatchTouchEvent(e); e.recycle()
         }
         fun hold() {
-            // Merged language key: long-press opens the compact mode popup
-            // (the old slide picker only remains on the T9/stroke surfaces).
-            if (key.tag == "ime-key-language") {
-                event(MotionEvent.ACTION_DOWN)
-                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1100))
-                val popup = panel.findViewWithTag<View>("ime-keyboard-mode-popup")
-                assertNotNull("key=${key.tag} shown=${key.isShown} panel=${panel.width}x${panel.height}", popup)
-                event(MotionEvent.ACTION_UP)
-                return
-            }
+            // Every surface (26-key, T9, handwriting, stroke) opens the compact
+            // keyboard-mode/form popup on long press; the old slide picker is retired.
             event(MotionEvent.ACTION_DOWN)
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1100))
-            val bubble = panel.findViewWithTag<View>("ime-keyboard-swipe-picker")
-            assertNotNull("key=${key.tag} shown=${key.isShown} panel=${panel.width}x${panel.height}", bubble)
-            bubble.measure(View.MeasureSpec.makeMeasureSpec(bubble.layoutParams.width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(bubble.layoutParams.height, View.MeasureSpec.EXACTLY))
-            bubble.layout(0, 0, bubble.measuredWidth, bubble.measuredHeight)
+            assertNotNull("key=${key.tag} shown=${key.isShown} panel=${panel.width}x${panel.height}",
+                panel.findViewWithTag<View>("ime-keyboard-mode-popup"))
+            event(MotionEvent.ACTION_UP)
         }
         fun select(id: String) {
-            if (key.tag == "ime-key-language") {
-                assertTrue(actions.isEmpty()); assertTrue(choices.isEmpty())
-                val target = panel.findViewWithTag<View>("ime-keyboard-mode-$id")
-                assertNotNull("mode $id must be listed in the popup", target)
-                target.performClick()
-                assertEquals(listOf(id), choices)
-                assertNull(panel.findViewWithTag<View>("ime-keyboard-mode-popup"))
-                return
-            }
-            val target = panel.findViewWithTag<View>("ime-keyboard-swipe-$id")
-            val p = center(target)
-            event(MotionEvent.ACTION_MOVE, p)
-            assertTrue(target.isSelected)
             assertTrue(actions.isEmpty()); assertTrue(choices.isEmpty())
-            event(MotionEvent.ACTION_UP, p)
+            val target = panel.findViewWithTag<View>("ime-keyboard-mode-$id")
+            assertNotNull("mode $id must be listed in the popup", target)
+            target!!.performClick()
             assertEquals(listOf(id), choices)
-            assertNull(panel.findViewWithTag<View>("ime-keyboard-swipe-picker"))
+            assertNull(panel.findViewWithTag<View>("ime-keyboard-mode-popup"))
         }
     }
     @Test fun earlyUpwardDriftDoesNotLoseTheHeldPointer() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
-            // T9 keeps the slide picker: an early upward drift opens it.
-            run {
-                val f = Fixture(owner.get(), true)
+            for (t9 in listOf(false, true)) {
+                val f = Fixture(owner.get(), t9)
                 val (x, y) = f.center(f.key)
                 f.event(MotionEvent.ACTION_DOWN)
                 f.event(MotionEvent.ACTION_MOVE, x to y - 24 * f.panel.resources.displayMetrics.density)
-                assertNotNull(f.panel.findViewWithTag<View>("ime-keyboard-swipe-picker"))
-                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1100))
-                assertNotNull(f.panel.findViewWithTag<View>("ime-keyboard-swipe-picker"))
-                f.select("double")
-            }
-            // Full keyboard: upward drift is inert; the long-press timer opens the popup.
-            run {
-                val f = Fixture(owner.get(), false)
-                val (x, y) = f.center(f.key)
-                f.event(MotionEvent.ACTION_DOWN)
-                f.event(MotionEvent.ACTION_MOVE, x to y - 24 * f.panel.resources.displayMetrics.density)
-                assertNull(f.panel.findViewWithTag<View>("ime-keyboard-mode-popup"))
+                if (t9) {
+                    // T9/handwriting swipe-up opens the popup as soon as the swipe qualifies.
+                    assertNotNull(f.panel.findViewWithTag<View>("ime-keyboard-mode-popup"))
+                } else {
+                    // Full keyboard: upward drift is inert; the long-press timer opens the popup.
+                    assertNull(f.panel.findViewWithTag<View>("ime-keyboard-mode-popup"))
+                }
                 shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1100))
                 assertNotNull(f.panel.findViewWithTag<View>("ime-keyboard-mode-popup"))
                 f.event(MotionEvent.ACTION_UP)
@@ -121,37 +96,37 @@ class ImeKeyboardSwipePickerTest {
     }
     @Test fun shortLanguageTapStillTogglesWithoutPicker() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
-            val f = Fixture(owner.get()); f.event(MotionEvent.ACTION_DOWN); f.event(MotionEvent.ACTION_UP)
-            assertEquals(listOf(ImeKeyAction.Language), f.actions); assertTrue(f.choices.isEmpty())
+            for (t9 in listOf(false, true)) {
+                val f = Fixture(owner.get(), t9)
+                f.event(MotionEvent.ACTION_DOWN); f.event(MotionEvent.ACTION_UP)
+                assertEquals(listOf(ImeKeyAction.Language), f.actions); assertTrue(f.choices.isEmpty())
+                assertNull(f.panel.findViewWithTag<View>("ime-keyboard-mode-popup"))
+            }
         }
     }
-    @Test fun holdSlideAndReleaseRoutesEveryRealKeyboardFromBothFullAndNineKey() {
+    @Test fun holdOpensModePopupAndRoutesEveryRealKeyboardFromBothFullAndNineKey() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             for (t9 in listOf(false, true)) for (id in listOf("pinyin26", "pinyin9", "handwriting", "wubi", "double", "stroke")) {
                 val f = Fixture(owner.get(), t9); f.hold()
-                if (t9) {
-                    val column=f.panel.findViewWithTag<android.widget.GridLayout>("ime-keyboard-swipe-picker")
-                    assertEquals(1,column.columnCount); assertEquals(6,column.rowCount)
-                    assertNull(f.panel.findViewWithTag<View>("ime-keyboard-swipe-english"))
-                }
+                assertNull(f.panel.findViewWithTag<View>("ime-keyboard-swipe-picker"))
+                val modeList = f.panel.findViewWithTag<ViewGroup>("ime-keyboard-mode-list")
+                assertEquals(ImeKeyboardChoices.all.size, modeList.childCount)
                 f.select(id)
             }
         }
     }
     @Test fun releaseWithoutSlidingOrOutsideHotRegionNeverSwitchesOrToggles() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
-            for (outside in listOf(false, true)) {
-                val f = Fixture(owner.get(), outside); f.hold()
+            for (t9 in listOf(false, true)) for (outside in listOf(false, true)) {
+                val f = Fixture(owner.get(), t9); f.hold()
                 if (outside) {
-                    // T9 slide picker: moving outside clears the highlight.
-                    val target = f.panel.findViewWithTag<View>("ime-keyboard-swipe-wubi")
-                    f.event(MotionEvent.ACTION_MOVE, f.center(target)); assertTrue(target.isSelected)
-                    f.event(MotionEvent.ACTION_MOVE, -30f to -30f); assertFalse(target.isSelected)
+                    f.event(MotionEvent.ACTION_MOVE, -30f to -30f)
                     f.event(MotionEvent.ACTION_UP, -30f to -30f)
-                } else {
-                    // Full keyboard: popup already dismissed on UP in hold().
                 }
                 assertTrue(f.choices.isEmpty()); assertTrue(f.actions.isEmpty())
+                assertNull(f.panel.findViewWithTag<View>("ime-keyboard-swipe-picker"))
+                f.panel.dismissKeyboardModePopup()
+                assertNull(f.panel.findViewWithTag<View>("ime-keyboard-mode-popup"))
             }
         }
     }
@@ -171,8 +146,10 @@ class ImeKeyboardSwipePickerTest {
                 f.event(MotionEvent.ACTION_UP)
                 assertTrue("$t9/$open/$kind", f.choices.isEmpty()); assertTrue(f.actions.isEmpty())
                 assertNull(f.panel.findViewWithTag<View>("ime-keyboard-swipe-picker"))
-                // The full-keyboard popup (if the hold opened it) must not outlive the stream.
-                if (!t9) f.panel.dismissKeyboardModePopup()
+                if (!open || kind in listOf("hidden", "detach", "mode")) {
+                    assertNull("$t9/$open/$kind", f.panel.findViewWithTag<View>("ime-keyboard-mode-popup"))
+                }
+                f.panel.dismissKeyboardModePopup()
                 assertNull(f.panel.findViewWithTag<View>("ime-keyboard-mode-popup"))
             }
         }
@@ -188,9 +165,32 @@ class ImeKeyboardSwipePickerTest {
             fun touch(action: Int) { val e = MotionEvent.obtain(10, 20, action, 5f, 5f, 0); key.dispatchTouchEvent(e); e.recycle() }
             touch(MotionEvent.ACTION_DOWN); touch(MotionEvent.ACTION_UP); assertEquals(listOf("english"), choices)
             touch(MotionEvent.ACTION_DOWN); shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1100))
-            assertNotNull(panel.findViewWithTag<View>("ime-keyboard-swipe-picker"))
+            assertNotNull(panel.findViewWithTag<View>("ime-keyboard-mode-popup"))
             panel.setBlocked(true); touch(MotionEvent.ACTION_UP)
-            assertNull(panel.findViewWithTag<View>("ime-keyboard-swipe-picker")); assertEquals(1, choices.size)
+            assertNull(panel.findViewWithTag<View>("ime-keyboard-mode-popup")); assertEquals(1, choices.size)
+        }
+    }
+    @Test fun handwritingLanguageHoldOpensModePopupAndShortTapToggles() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val c = owner.get()
+            c.getSharedPreferences("openless_ime_ui", 0).edit().clear().commit()
+            val actions = mutableListOf<ImeKeyAction>(); val choices = mutableListOf<String>()
+            val panel = ImeTypingPanel(c, ImePalette.resolve(false), View(c), { actions += it }, {}, { false }, {}, onKeyboardChoice = { choices += it })
+            panel.showLocalChinese("handwriting", emptyList()) {}
+            c.setContentView(FrameLayout(c).apply { addView(panel, FrameLayout.LayoutParams(1080, 900)) })
+            shadowOf(Looper.getMainLooper()).idle()
+            panel.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(900, View.MeasureSpec.EXACTLY))
+            panel.layout(0, 0, 1080, 900)
+            val key = requireNotNull(panel.findViewWithTag<View>("ime-handwriting-language"))
+            fun touch(action: Int) { val e = MotionEvent.obtain(10, 20, action, 5f, 5f, 0); key.dispatchTouchEvent(e); e.recycle() }
+            touch(MotionEvent.ACTION_DOWN); touch(MotionEvent.ACTION_UP)
+            assertEquals(listOf(ImeKeyAction.Language), actions)
+            touch(MotionEvent.ACTION_DOWN); shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1100))
+            assertNotNull(panel.findViewWithTag<View>("ime-keyboard-mode-popup"))
+            val wubi = requireNotNull(panel.findViewWithTag<View>("ime-keyboard-mode-wubi"))
+            wubi.performClick()
+            assertEquals(listOf("wubi"), choices)
+            assertNull(panel.findViewWithTag<View>("ime-keyboard-mode-popup"))
         }
     }
 }

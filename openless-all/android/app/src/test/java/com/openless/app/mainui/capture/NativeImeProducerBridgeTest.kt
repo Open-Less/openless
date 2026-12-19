@@ -121,9 +121,10 @@ class NativeImeProducerBridgeTest {
         }
         fun command(action: String, id: Long = 11, candidate: CaptureProducerOwner = owner,
             session: String? = null, raw: Boolean = false, quick: Boolean = false, cloud: Boolean = false, translation: Boolean = false, polish: Boolean = false,
-            floating: com.openless.app.ImeFloatingRelease? = null): JSONObject {
+            styleId: String? = null, floating: com.openless.app.ImeFloatingRelease? = null): JSONObject {
             val a = JSONObject().put("action", action).put("requestId", id)
                 .put("polish", polish).put("raw", raw).put("quickNote", quick).put("cloud", cloud).put("translation", translation)
+            if (styleId != null) a.put("styleId", styleId)
             floating?.writeTo(a)
             if (session != null) a.put("sessionId", session)
             return JSONObject(bridge.command(candidate, a.toString()))
@@ -187,6 +188,17 @@ class NativeImeProducerBridgeTest {
             assertEquals(failed, final.getBoolean("polishFailed"))
             assertEquals(if (failed) "你好" else "润色完成。", final.getString("text")); f.close()
         }
+    }
+
+    @Test fun explicitImeSlidePolishCarriesChosenStyleId() {
+        val f = Fixture(); f.attach(); f.command("start")
+        f.command("stop", polish = true, styleId = "work")
+        f.promote(); f.ui.pump(); f.bound(); f.ui.pump()
+        assertTrue(f.ui.calls.single { it.first == "capture_finish" }.second.getBoolean("raw"))
+        val polish = f.ui.calls.single { it.first == "ime_clipboard_polish" }.second
+        assertEquals("work", polish.getString("styleId")); assertEquals("result", polish.getString("text"))
+        assertEquals("润色完成。", f.events.single { it.getString("kind") == "completed" }.getString("text"))
+        f.close()
     }
 
     @Test fun cancelledExplicitPolishCannotDeliverLateText() {

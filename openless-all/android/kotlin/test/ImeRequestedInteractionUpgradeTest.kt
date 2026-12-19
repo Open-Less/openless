@@ -192,6 +192,7 @@ class ImeRequestedInteractionUpgradeTest {
                 assertEquals(listOf(ImeFeedbackIntent.FUNCTION, when (target) {
                     ImeVoiceSlide.Target.CANCEL -> ImeFeedbackIntent.DANGER
                     ImeVoiceSlide.Target.POLISH -> ImeFeedbackIntent.LOCK
+                    ImeVoiceSlide.Target.HOLD -> ImeFeedbackIntent.LOCK
                     else -> ImeFeedbackIntent.SELECTION
                 }), feedback)
             }
@@ -211,6 +212,7 @@ class ImeRequestedInteractionUpgradeTest {
     @Test fun heldVoiceCancelRegionRelease() = voiceRelease(ImeVoiceSlide.Target.CANCEL)
     @Test fun heldVoiceTranslateRegionRelease() = voiceRelease(ImeVoiceSlide.Target.TRANSLATE)
     @Test fun heldVoicePolishRegionRelease() = voiceRelease(ImeVoiceSlide.Target.POLISH)
+    @Test fun heldVoiceHoldRegionRelease() = voiceRelease(ImeVoiceSlide.Target.HOLD)
     @Test fun heldVoiceCancelBoundaryOverridesTranslateExactlyOnce() = voiceRelease(ImeVoiceSlide.Target.TRANSLATE, cancel = true)
     @Test fun heldVoiceReturningToOriginRestoresNormal() = voiceRelease(ImeVoiceSlide.Target.POLISH, returnToOrigin = true)
 }

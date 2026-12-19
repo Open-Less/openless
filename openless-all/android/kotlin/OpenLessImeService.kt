@@ -1696,11 +1696,14 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             // the next tap ends it exactly like a normal release.
             typingVoiceRelease = ImeVoiceSlide.Target.NORMAL
             rawModeArmed = true
+            // Recording continues after the finger lifts; clear the held prompt.
+            renderVoiceUi()
         } else if (target == ImeVoiceSlide.Target.POLISH && slide) {
             // 润色: keep recording while the user expands a polish-pack choice.
             typingVoiceRelease = target
             rawModeArmed = false
             openPolishPackPicker()
+            renderVoiceUi()
         } else {
             typingVoiceRelease = target
             rawModeArmed = target == ImeVoiceSlide.Target.NORMAL
@@ -1927,11 +1930,13 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                         // 保持: lock the recording; a later tap ends it like a normal release.
                         typingVoiceRelease = ImeVoiceSlide.Target.NORMAL
                         rawModeArmed = true
+                        renderVoiceUi()
                     } else if (target == ImeVoiceSlide.Target.POLISH && recording) {
                         // 润色: expand the polish-pack chooser before stopping.
                         typingVoiceRelease = target
                         rawModeArmed = false
                         openPolishPackPicker()
+                        renderVoiceUi()
                     } else if (recording) {
                         typingVoiceRelease = target
                         rawModeArmed = target == ImeVoiceSlide.Target.NORMAL
