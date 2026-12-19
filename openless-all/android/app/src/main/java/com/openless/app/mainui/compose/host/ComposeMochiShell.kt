@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
@@ -35,6 +36,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.invisibleToUser
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import com.openless.app.mainui.components.DockLabels
 import com.openless.app.mainui.compose.assembly.*
 import com.openless.app.mainui.compose.bridge.ConnectionState
@@ -309,11 +311,7 @@ private fun PrimaryContent(
     Box(primaryLayer(state.primaryNavigation.fabMenuOpen)) {
         val registeredRoute = state.primaryNavigation.route.id
         if (registeredRoute == com.openless.app.mainui.compose.navigation.PrimaryRouteId.STYLES) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(bottom = tokens.spacing.dockClearance),
-            ) {
+            Column(modifier = Modifier.fillMaxSize()) {
                 StyleRoute(
                     reserveDockClearance = false,
                     state = state.style,
@@ -323,11 +321,7 @@ private fun PrimaryContent(
                 ComposeHostChrome(state = state, onIntent = onIntent)
             }
         } else if (registeredRoute == com.openless.app.mainui.compose.navigation.PrimaryRouteId.SETTINGS) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(bottom = tokens.spacing.dockClearance),
-            ) {
+            Column(modifier = Modifier.fillMaxSize()) {
                 SettingsRoute(
                     reserveDockClearance = false,
                     state = state.settings,
@@ -345,7 +339,7 @@ private fun PrimaryContent(
                         start = tokens.spacing.page,
                         top = tokens.spacing.section,
                         end = tokens.spacing.page,
-                        bottom = tokens.spacing.dockClearance,
+                        bottom = if (registeredRoute == PrimaryRouteId.HISTORY) tokens.spacing.dockClearance else 0.dp,
                     ),
                 verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
             ) {
@@ -452,7 +446,6 @@ private fun PrimaryContent(
 
 @Composable
 private fun FloatingChrome(state: ComposeHostState, onIntent: (ComposeHostIntent) -> Unit) {
-    val tokens = OpenLessTheme.tokens
     val chinese = LocalConfiguration.current.locales[0]?.language == "zh"
     val labels = ComposeHostGlobalNavigationContract.labels
     val descriptions = ComposeHostGlobalNavigationContract.accessibilityLabels
@@ -474,13 +467,14 @@ private fun FloatingChrome(state: ComposeHostState, onIntent: (ComposeHostIntent
                 accessibilityLabels = if (chinese) descriptions.copy(
                     dock = "主导航", openFab = "打开更多菜单", closeFab = "关闭更多菜单",
                 ) else descriptions,
+                onIntent = { value -> onIntent(ComposeHostIntent.PrimaryNavigation(value)) },
                 fabFocusRequester = fabFocusRequester,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(
-                        start = tokens.spacing.page,
-                        end = tokens.spacing.page,
-                        bottom = tokens.spacing.page,
+                        start = PrimaryDockLayout.side,
+                        end = PrimaryDockLayout.side,
+                        bottom = PrimaryDockLayout.bottom,
                     ),
             )
         }
