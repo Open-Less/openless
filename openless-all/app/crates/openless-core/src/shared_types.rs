@@ -1074,17 +1074,11 @@ pub(crate) fn default_coding_agent_permission_mode() -> String {
 }
 
 pub(crate) fn default_coding_agent_voice_hotkey() -> Option<ShortcutBinding> {
-    Some(ShortcutBinding {
-        primary: "LeftControl".into(),
-        modifiers: Vec::new(),
-    })
+    None
 }
 
 pub(crate) fn default_coding_agent_panel_hotkey() -> Option<ShortcutBinding> {
-    Some(ShortcutBinding {
-        primary: "Enter".into(),
-        modifiers: vec!["cmd".into(), "shift".into()],
-    })
+    None
 }
 
 pub(crate) fn default_translation_hotkey() -> ShortcutBinding {

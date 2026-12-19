@@ -42,8 +42,6 @@ if (
     'qa',
     'voice-edit',
     'selection-voice-intent',
-    'less-computer',
-    'less-computer-glow',
   ].includes(kind)
 ) {
   document.documentElement.dataset.olAux = '';

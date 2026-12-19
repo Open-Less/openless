@@ -13,7 +13,6 @@
   "imageModel": ["Choose a model that accepts images or remove the image.", "请选择支持图片的模型，或移除图片。", "請選擇支援圖片的模型，或移除圖片。", "画像対応モデルを選ぶか、画像を削除してください。", "이미지 지원 모델을 선택하거나 이미지를 삭제하세요.", "Elige un modelo que acepte imágenes o retira la imagen.", "Choisissez un modèle compatible ou retirez l’image.", "Wähle ein Modell mit Bildunterstützung oder entferne das Bild."],
   "source": ["Source", "来源", "來源", "出典", "출처", "Fuente", "Source", "Quelle"],
   "micModes": ["Microphone modes…", "麦克风模式…", "麥克風模式…", "マイクモード…", "마이크 모드…", "Modos de micrófono…", "Modes du micro…", "Mikrofonmodi…"],
-  "agentRetired": ["Less Computer is no longer available.", "Less Computer 已停用。", "Less Computer 已停用。", "Less Computer は提供を終了しました。", "Less Computer는 더 이상 사용할 수 없습니다.", "Less Computer ya no está disponible.", "Less Computer n’est plus disponible.", "Less Computer ist nicht mehr verfügbar."],
   "selectionToggle": ["Press once to record an instruction and again to finish.", "按一次录制指令，再按一次结束。", "按一次錄製指令，再按一次結束。", "1 回押して指示の録音を開始し、もう一度押して終了します。", "한 번 눌러 지시 녹음을 시작하고 다시 눌러 종료합니다.", "Pulsa una vez para grabar la instrucción y otra para terminar.", "Appuyez une fois pour enregistrer la consigne, puis à nouveau pour terminer.", "Einmal drücken, um die Anweisung aufzunehmen, dann erneut zum Beenden."],
   "selectionIntent": ["Voice instruction", "语音指令处理", "語音指令處理", "音声指示", "음성 명령", "Instrucción de voz", "Consigne vocale", "Sprachanweisung"],
   "askEachTime": ["Ask every time", "每次询问", "每次詢問", "毎回確認", "항상 묻기", "Preguntar siempre", "Toujours demander", "Jedes Mal fragen"],

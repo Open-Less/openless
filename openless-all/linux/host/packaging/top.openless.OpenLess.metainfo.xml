@@ -2,7 +2,7 @@
 <component type="desktop-application">
   <id>top.openless.OpenLess</id>
   <name>OpenLess</name>
-  <summary>Voice dictation, Less Computer, and writing assistant</summary>
+  <summary>Voice dictation and writing assistant</summary>
   <description>
     <p>OpenLess turns speech into polished text and helps you write faster.</p>
   </description>

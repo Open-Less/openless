@@ -195,7 +195,6 @@ impl LinuxSettingsEffects for Fcitx5SettingsEffects {
             "[fcitx] hotkey registration: {}",
             registration_summary(target)
         );
-        tolerate_optional_fcitx_method(apply_action_hotkey("SetLessComputerHotkeyRaw", None))?;
         apply_dictation_hotkey(&target.dictation)?;
         apply_action_hotkey("SetQaHotkeyRaw", target.qa.as_ref())?;
         tolerate_optional_fcitx_method(apply_action_hotkey(
@@ -722,7 +721,6 @@ mod tests {
     fn legacy_addon_may_omit_optional_extended_hotkey_methods() {
         assert!(tolerate_optional_fcitx_method(Ok(())).is_ok());
         for message in [
-            "Unknown method SetLessComputerHotkeyRaw",
             "Unknown method SetSwitchStyleHotkeyRaw",
             "org.freedesktop.DBus.Error.UnknownMethod",
         ] {

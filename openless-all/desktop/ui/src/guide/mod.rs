@@ -417,6 +417,8 @@ impl Workspace {
                 if !perm.is_some_and(permitted) {
                     if cfg!(windows) && mic {
                         self.open_permission("microphone", cx)
+                    } else if cfg!(target_os = "linux") && mic {
+                        self.check_permissions(cx)
                     } else {
                         self.request_permission(mic, cx)
                     }

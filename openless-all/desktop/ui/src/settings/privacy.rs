@@ -197,6 +197,10 @@ impl Workspace {
         } else {
             state.accessibility
         };
+        if mic && cfg!(target_os = "linux") {
+            self.check_permissions(cx);
+            return;
+        }
         if prior == Some(Permission::NoDevice) {
             self.check_permissions(cx);
             return;
@@ -310,6 +314,8 @@ impl Workspace {
     ) -> MorphButton {
         let p = self.p;
         let id = id.into();
+        let title = title.into();
+        let checking = title == self.t("settings.permissions.checking");
         let fg = if success { p.green } else { p.secondary };
         let shell = row()
             .id(ElementId::NamedChild(Box::new(id.clone()), "pill".into()))
@@ -329,6 +335,8 @@ impl Workspace {
             .min_w(78.);
         if success {
             morph.leading("check", 12., p.green)
+        } else if !checking {
+            morph.leading("x", 12., p.secondary)
         } else {
             morph
         }
@@ -352,7 +360,14 @@ impl Workspace {
                     "settings.permissions.openSystem"
                 }),
             ),
-            Some(Permission::Unknown) => ("indeterminate", Some("settings.permissions.grant")),
+            Some(Permission::Unknown) => (
+                "indeterminate",
+                Some(if mic && cfg!(target_os = "linux") {
+                    "common.retry"
+                } else {
+                    "settings.permissions.grant"
+                }),
+            ),
             None if state.checking => ("checking", None),
             None => ("indeterminate", Some("common.retry")),
         };

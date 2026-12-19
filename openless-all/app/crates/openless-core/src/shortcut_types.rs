@@ -1245,38 +1245,40 @@ mod tests {
 
     #[test]
     fn retired_less_computer_does_not_reserve_keys_or_discard_saved_bindings() {
-        let profile = PlatformProfile::linux();
-        let retired = PlatformProfile::macos(false);
         let left_control = binding_from_legacy_trigger(HotkeyTrigger::LeftControl);
         let fresh = UserPreferences {
             dictation_hotkey: left_control.clone(),
             ..UserPreferences::default()
         };
-        assert_eq!(fresh.coding_agent_voice_hotkey, Some(left_control.clone()));
-        assert_eq!(
-            reject_hotkey_collisions_with_rules(&fresh, retired.shortcut_rules.as_ref()),
-            Ok(())
-        );
-        let mut prefs = UserPreferences {
-            dictation_hotkey: left_control.clone(),
-            coding_agent_enabled: true,
-            testing_features_enabled: true,
-            coding_agent_voice_hotkey: Some(left_control.clone()),
-            ..UserPreferences::default()
-        };
-        assert_eq!(
-            reject_hotkey_collisions_with_rules(&prefs, profile.shortcut_rules.as_ref()),
-            Err("Less Computer 快捷键不能和听写快捷键相同".into())
-        );
-        let rules = retired.shortcut_rules.as_ref();
-        assert_eq!(reject_hotkey_collisions_with_rules(&prefs, rules), Ok(()));
-        let previous = prefs.clone();
-        assert_eq!(reconcile_hotkey_collisions_with_rules(&mut prefs, &previous, rules), 0);
-        assert_eq!(prefs.coding_agent_voice_hotkey, Some(left_control));
+        assert_eq!(fresh.coding_agent_voice_hotkey, None);
+        assert_eq!(fresh.coding_agent_panel_hotkey, None);
+        for profile in [
+            PlatformProfile::linux(),
+            PlatformProfile::windows(),
+            PlatformProfile::macos(false),
+        ] {
+            let rules = profile.shortcut_rules.as_ref();
+            assert!(!rules.supports_less_computer_hotkeys());
+            assert_eq!(reject_hotkey_collisions_with_rules(&fresh, rules), Ok(()));
+            let mut prefs = UserPreferences {
+                dictation_hotkey: left_control.clone(),
+                coding_agent_enabled: true,
+                testing_features_enabled: true,
+                coding_agent_voice_hotkey: Some(left_control.clone()),
+                ..UserPreferences::default()
+            };
+            assert_eq!(reject_hotkey_collisions_with_rules(&prefs, rules), Ok(()));
+            let previous = prefs.clone();
+            assert_eq!(
+                reconcile_hotkey_collisions_with_rules(&mut prefs, &previous, rules),
+                0
+            );
+            assert_eq!(prefs.coding_agent_voice_hotkey, Some(left_control.clone()));
 
-        prefs.dictation_hotkey = combo("F8", &[]);
-        prefs.open_app_hotkey = Some(prefs.dictation_hotkey.clone());
-        assert!(reject_hotkey_collisions_with_rules(&prefs, rules).is_err());
+            prefs.dictation_hotkey = combo("F8", &[]);
+            prefs.open_app_hotkey = Some(prefs.dictation_hotkey.clone());
+            assert!(reject_hotkey_collisions_with_rules(&prefs, rules).is_err());
+        }
     }
 
     #[test]

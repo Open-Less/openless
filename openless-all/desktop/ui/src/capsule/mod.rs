@@ -856,7 +856,6 @@ impl Workspace {
                     && self.overlay.selection.is_none()
                     && !self.overlay.cards.visible()
                     && self.overlay.jobs.is_empty()
-                    && self.desktop.core.less_computer_active_session().is_none()
                     && matches!(
                         self.desktop.core.snapshot().dictation.phase,
                         D::Idle | D::Failed | D::Cancelled | D::Completed

@@ -584,11 +584,7 @@ fn awake(desktop: Arc<Desktop>, mut main: Option<WindowHandle<Root>>, cx: &mut A
                 let activate = matches!(
                     message,
                     HostMessage::Settings
-                        | HostMessage::Action(
-                            HostAction::ShowMain
-                                | HostAction::FocusMain
-                                | HostAction::ShowLessComputer
-                        )
+                        | HostMessage::Action(HostAction::ShowMain | HostAction::FocusMain)
                 );
                 if activate {
                     activate_main(&mut main, &view, cx)
@@ -673,11 +669,6 @@ fn awake(desktop: Arc<Desktop>, mut main: Option<WindowHandle<Root>>, cx: &mut A
                     HostMessage::Action(HostAction::RequestRestart) => s.request_restart(cx),
                     HostMessage::Action(HostAction::ShowLessComputer) => {
                         s.desktop.core.services().less_computer.cancel_pending();
-                        s.toast_status(
-                            s.t("desktop.agentRetired"),
-                            crate::toast::ToastTone::Warning,
-                            cx,
-                        );
                     }
                     HostMessage::UsageChanged => {
                         if s.page == Page::Usage {

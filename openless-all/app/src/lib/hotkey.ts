@@ -34,10 +34,6 @@ export function defaultOpenAppShortcut(): ShortcutBinding {
   return { primary: 'O', modifiers: defaultAppShortcutModifiers() };
 }
 
-export function defaultLessComputerShortcut(): ShortcutBinding {
-  return { primary: 'LeftControl', modifiers: [] };
-}
-
 export function defaultDictationHotkey(): ShortcutBinding {
   return currentPlatform().isMac
     ? { primary: 'Fn', modifiers: [] }
