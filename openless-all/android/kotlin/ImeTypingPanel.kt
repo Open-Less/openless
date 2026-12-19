@@ -179,6 +179,7 @@ internal class ImeTypingPanel(
     }
     private fun hasSubPanel() = toolsPanel.visibility == VISIBLE || localPanel != null ||
         body.findViewWithTag<View>("ime-kaomoji-panel") != null || aiPanelFrame.visibility == VISIBLE ||
+        computerPanelFrame.visibility == VISIBLE ||
         (studioInkFrame.visibility == VISIBLE && localMode != "handwriting") ||
         studioControls.visibility == VISIBLE || experimentHistory.visibility == VISIBLE
     /**
@@ -187,12 +188,13 @@ internal class ImeTypingPanel(
      * row (and the hide button) must stay visible and clickable while it is open.
      */
     private fun hasReplacingPanel() =
-        hasSubPanel() && !(aiPanelFrame.visibility == VISIBLE && toolEditor != null)
+        hasSubPanel() && !(aiPanelFrame.visibility == VISIBLE && toolEditor != null) &&
+            computerPanelFrame.visibility != VISIBLE
     private fun coversCandidates() = currentLayer != ImeKeyboardLayer.LETTERS || toolsPanel.visibility == VISIBLE || localPanel != null ||
         body.findViewWithTag<View>("ime-kaomoji-panel") != null || experimentHistory.visibility == VISIBLE
-    internal data class Presentation(val tools:Boolean, val feature:Boolean, val ai:Boolean, val ink:Boolean, val position:Boolean, val scroll:Int, val editor:String?=null)
+    internal data class Presentation(val tools:Boolean, val feature:Boolean, val ai:Boolean, val ink:Boolean, val position:Boolean, val scroll:Int, val editor:String?=null, val computer:Boolean=false)
     fun presentation() = Presentation(toolsExpanded,featureOpen,aiPanelFrame.visibility==VISIBLE,studioInkFrame.visibility==VISIBLE,
-        localPanel?.tag=="ime-position-editor",(localPanel as? ViewGroup)?.getChildAt(0)?.scrollY ?: 0, toolEditor?.tag as? String)
+        localPanel?.tag=="ime-position-editor",(localPanel as? ViewGroup)?.getChildAt(0)?.scrollY ?: 0, toolEditor?.tag as? String, computerPanelFrame.visibility==VISIBLE)
     /** Retire a renderer without ending the model's tool ownership. */
     private var rendererDetached=false
     fun detachRenderer() { rendererDetached=true;featureOpen=false;cancelInteractions() }
@@ -201,8 +203,13 @@ internal class ImeTypingPanel(
         if(state.editor!=null) studioOwner?.let { showToolEditor(it,state.editor=="ime-polish-extension") }
         studioControls.visibility=if(state.tools && state.editor==null)VISIBLE else GONE
         aiPanelFrame.visibility=if(state.ai)VISIBLE else GONE
+        if (state.computer) {
+            if (computerPanelFrame.childCount == 0) buildComputerPanel()
+            computerPanelFrame.visibility = VISIBLE
+        } else computerPanelFrame.visibility = GONE
         studioInkFrame.visibility=if(localMode == "handwriting" || (localMode == null && state.ink && studioCanvas != null))VISIBLE else GONE
-        onExtensionHeightChanged(if(state.ai)dp(if(toolEditor!=null) ImeToolEditor.HEIGHT_DP else 214)else 0)
+        val aiHeight = if(state.ai)dp(if(toolEditor!=null) ImeToolEditor.HEIGHT_DP else 214) else 0
+        onExtensionHeightChanged(aiHeight + computerExtensionHeightPx)
         if(state.position) {
             showPositionEditor()
             localPanel?.let { panel ->
@@ -224,7 +231,7 @@ internal class ImeTypingPanel(
         localPanel?.let { (it.parent as? ViewGroup)?.removeView(it) }; localPanel=null
         body.findViewWithTag<View>("ime-kaomoji-panel")?.let { body.removeView(it) }
         toolEditor=null
-        aiPanelFrame.visibility=GONE; onExtensionHeightChanged(0); studioInkFrame.visibility=if (localMode == "handwriting") VISIBLE else GONE; studioControls.visibility=GONE
+        aiPanelFrame.visibility=GONE; computerPanelFrame.visibility=GONE; computerPanelFrame.removeAllViews(); onExtensionHeightChanged(0); studioInkFrame.visibility=if (localMode == "handwriting") VISIBLE else GONE; studioControls.visibility=GONE
         experimentHistory.visibility=GONE; experimentActions.visibility=GONE; toolsExpanded=false
         topSlot.visibility=VISIBLE
         syncCandidateVisibility()
@@ -357,7 +364,11 @@ internal class ImeTypingPanel(
     fun openTool(id: String) {
         if (id == "voice") { onToolbarVoice(); return }
         if(listening || processing)return
+        // Capture toggle state BEFORE closePanels() clears panels: a second
+        // tap on 输入到电脑 must close its raised strip, not reopen it.
+        val computerWasShowing = id == "computer" && computerPanelFrame.visibility == VISIBLE
         closePanels()
+        if (computerWasShowing) return
         when(id) {
             "system" -> onSystemInputMethod()
             "settings" -> onToolbarSettings()
@@ -392,7 +403,13 @@ internal class ImeTypingPanel(
         }
     }
     private var toolEditor: ImeToolEditor? = null
-    internal val toolExtensionHeightPx: Int get() = if(toolEditor!=null && aiPanelFrame.visibility==VISIBLE) dp(ImeToolEditor.HEIGHT_DP) else 0
+    /** Compact raised strip height for 输入到电脑 (same raised-strip pattern as polish/translation). */
+    internal companion object { const val COMPUTER_EXTENSION_HEIGHT_DP = 84 }
+    internal val computerExtensionHeightPx: Int
+        get() = if (computerPanelFrame.visibility == VISIBLE) dp(COMPUTER_EXTENSION_HEIGHT_DP) else 0
+    internal val toolExtensionHeightPx: Int get() =
+        (if(toolEditor!=null && aiPanelFrame.visibility==VISIBLE) dp(ImeToolEditor.HEIGHT_DP) else 0) +
+            computerExtensionHeightPx
     private fun showToolEditor(model: ImeLiveSession, polish: Boolean) {
         fun valid() = featureOpen && studioOwner === model && !model.blocked && !listening && !processing && isAttachedToWindow
         val editor = ImeToolEditor(context, palette, polish,
@@ -461,13 +478,55 @@ internal class ImeTypingPanel(
         items.forEach { (title,action) -> list.addView(label(title,16f).apply {setOnClickListener{action()}},LayoutParams(LayoutParams.MATCH_PARENT,dp(44))) }
         showLocal(android.widget.ScrollView(context).apply { addView(list) })
     }
+    /**
+     * 输入到电脑 as a compact RAISED strip above the keyboard — the same
+     * raised-extension pattern as 翻译/润色 (aiPanelFrame + toolEditor):
+     * [RaisedKeyboardHost] grows by [computerExtensionHeightPx] via
+     * onExtensionHeightChanged, the strip sits between the toolbar and the
+     * keys, and the key grid underneath stays visible and tappable.
+     * Previously this used showLocal(), which replaced the whole key
+     * surface (and collapsed the toolbar) like modes/clipboard pages did.
+     */
     private fun showComputerInputPanel() {
-        val list = LinearLayout(context).apply { orientation = VERTICAL; setPadding(dp(12), dp(10), dp(12), dp(10)); setBackgroundColor(palette.surface) }
-        list.addView(label("输入到电脑", 18f), LayoutParams(-1, dp(42)))
-        list.addView(label("选择已配对电脑；连接状态将在此显示", 12f), LayoutParams(-1, dp(34)))
-        list.addView(label("暂无已配对电脑\n请在电脑端开启配对服务后重试", 14f).apply { setPadding(dp(8), dp(12), dp(8), dp(12)); setTextColor(palette.secondaryText) }, LayoutParams(-1, dp(90)))
-        showLocal(ScrollView(context).apply { isFillViewport = true; addView(list) })
+        if (computerPanelFrame.visibility == VISIBLE) { closePanels(); return }
+        closePanels()
+        buildComputerPanel()
+        onExtensionHeightChanged(toolExtensionHeightPx)
+        compactHeader?.visibility = VISIBLE
+        updateGridAccessibility()
     }
+
+    /** Builds and shows the raised strip without touching other panels. */
+    private fun buildComputerPanel() {
+        val strip = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(palette.key) }
+        }
+        val texts = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        texts.addView(label(if (english) "Input to computer" else "输入到电脑", 15f).apply {
+            gravity = Gravity.START; tag = "ime-computer-title"
+        }, LayoutParams(-1, dp(24)))
+        texts.addView(label(if (english) "No paired computer. Enable pairing on the computer and retry." else "暂无已配对电脑，请在电脑端开启配对服务后重试", 12f).apply {
+            gravity = Gravity.START; setTextColor(palette.secondaryText); tag = "ime-computer-status"; maxLines = 2
+        }, LayoutParams(-1, dp(30)))
+        strip.addView(texts, LayoutParams(0, -1, 1f))
+        strip.addView(label("✕", 16f).apply {
+            tag = "ime-computer-close"
+            gravity = Gravity.CENTER
+            contentDescription = if (english) "Close" else "关闭"
+            setTextColor(palette.secondaryText)
+            isFocusable = true
+            setOnClickListener { closePanels() }
+        }, LayoutParams(dp(40), dp(40)))
+        computerPanelFrame.removeAllViews()
+        computerPanelFrame.addView(strip, FrameLayout.LayoutParams(-1, -1).apply { setMargins(dp(8), dp(4), dp(8), dp(4)) })
+        computerPanelFrame.visibility = VISIBLE
+    }
+
+    /** True while the raised 输入到电脑 strip is showing. */
+    internal val computerPanelShowing: Boolean get() = computerPanelFrame.visibility == VISIBLE
     private fun showToolbarEditor() {
         showLocal(ImeToolbarEditor(context, palette, uxPrefs, onClose = { closePanels() }) {
             compactHeader?.refreshToolbar()
@@ -500,6 +559,8 @@ internal class ImeTypingPanel(
     }
     private val studioControls=LinearLayout(context).apply{orientation=VERTICAL;visibility=GONE}
     private val aiPanelFrame=FrameLayout(context).apply{visibility=GONE;isClickable=true;setBackgroundColor(palette.surface)}
+    /** Raised 输入到电脑 strip: shown above the keys via onExtensionHeightChanged, keys stay tappable below. */
+    private val computerPanelFrame=FrameLayout(context).apply{visibility=GONE;isClickable=true;setBackgroundColor(palette.surface);tag="ime-computer-panel"}
     private val aiText=label("",13f).apply{maxLines=Int.MAX_VALUE;gravity=Gravity.START;setPadding(dp(8),0,dp(8),0)}
     private var aiInsert:android.widget.Button?=null
     private var aiReplace:android.widget.Button?=null
@@ -517,7 +578,7 @@ internal class ImeTypingPanel(
         setKeyboardForm(ImeKeyboardForm.entries.firstOrNull { it.name == uxPrefs.getString("ime_keyboard_form", null) } ?: ImeKeyboardForm.Normal)
         setLocalFont(ImeLocalFont.entries.firstOrNull { it.name == uxPrefs.getString("ime_local_font", null) } ?: ImeLocalFont.System)
         refreshSymbolLayouts(model)
-        studioCanvas?.reset();studioCanvas=null;studioControls.removeAllViews();studioInkFrame.removeAllViews();studioInkFrame.visibility=GONE;aiPanelFrame.removeAllViews();aiPanelFrame.visibility=GONE
+        studioCanvas?.reset();studioCanvas=null;studioControls.removeAllViews();studioInkFrame.removeAllViews();studioInkFrame.visibility=GONE;aiPanelFrame.removeAllViews();aiPanelFrame.visibility=GONE;computerPanelFrame.removeAllViews();computerPanelFrame.visibility=GONE
         studioControls.visibility=if(toolsExpanded && (model.aiEnabled||model.translationEnabled||model.handwritingEnabled))VISIBLE else GONE
         aiGenerate.clear();aiInsert=null;aiReplace=null
         if(model.aiEnabled){
@@ -685,7 +746,7 @@ internal class ImeTypingPanel(
             hintMode = null
             grid.refreshKeyVisuals()
         }
-        cancelT9Delete?.invoke();featureOpen=false; if(!preservePresentation){setKeyboardForm(ImeKeyboardForm.Normal);setLocalFont(ImeLocalFont.System)};if(!preserveTouch)grid.cancelTouch();inkPointer=false;symbolHeld=false;pendingT9=null;studioOwner=null;toolEditor=null;pageSymbols=defaultPageSymbols;symbolQuickRow.removeAllViews();symbolQuickRow.visibility=GONE;t9Panel.removeAllViews();letterInk.reset();studioControls.visibility=GONE;studioInkFrame.visibility=GONE;studioCanvas?.reset();studioCanvas=null;aiText.text="";aiInsert=null;aiReplace=null;aiGenerate.clear();aiPanelFrame.visibility=GONE;onExtensionHeightChanged(0);aiPanelFrame.removeAllViews();studioText.text="";studioInkFrame.removeAllViews();studioControls.removeAllViews();experimentActions.visibility=GONE;t9Panel.visibility=GONE;experimentHistory.visibility=GONE }
+        cancelT9Delete?.invoke();featureOpen=false; if(!preservePresentation){setKeyboardForm(ImeKeyboardForm.Normal);setLocalFont(ImeLocalFont.System)};if(!preserveTouch)grid.cancelTouch();inkPointer=false;symbolHeld=false;pendingT9=null;studioOwner=null;toolEditor=null;pageSymbols=defaultPageSymbols;symbolQuickRow.removeAllViews();symbolQuickRow.visibility=GONE;t9Panel.removeAllViews();letterInk.reset();studioControls.visibility=GONE;studioInkFrame.visibility=GONE;studioCanvas?.reset();studioCanvas=null;aiText.text="";aiInsert=null;aiReplace=null;aiGenerate.clear();aiPanelFrame.visibility=GONE;computerPanelFrame.visibility=GONE;computerPanelFrame.removeAllViews();onExtensionHeightChanged(0);aiPanelFrame.removeAllViews();studioText.text="";studioInkFrame.removeAllViews();studioControls.removeAllViews();experimentActions.visibility=GONE;t9Panel.visibility=GONE;experimentHistory.visibility=GONE }
     fun submitExperimentActions(model:ImeLiveSession, empty:Boolean, history:()->Unit, systemCode:(()->Unit)?=null) {
         // Legacy experimental actions are not an extension toolbar. Their visibility
         // must never depend on opening translation/polish (or alter the key height).
@@ -1160,6 +1221,7 @@ internal class ImeTypingPanel(
         // Insets exclude everything through the transparent headroom. Keep the
         // editor below that boundary so the card is touchable and flush with the toolbar.
         addView(aiPanelFrame, LayoutParams(LayoutParams.MATCH_PARENT, dp(180)))
+        addView(computerPanelFrame, LayoutParams(LayoutParams.MATCH_PARENT, dp(COMPUTER_EXTENSION_HEIGHT_DP)))
         topSlot.addView(liveSuggestionStrip, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT).apply {marginStart=dp(54)})
         topSlot.addView(symbolQuickRow, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         symbolQuickRow.setPadding(dp(12), 0, dp(12), 0)

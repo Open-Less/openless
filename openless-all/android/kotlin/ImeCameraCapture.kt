@@ -32,20 +32,35 @@ internal object ImeCameraPermission {
         Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
             context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
-    /** Returns true when already granted; otherwise opens the translucent activity. */
+    /**
+     * Returns true only when permission is already held. When it is not, this
+     * launches the translucent permission activity and returns false — the
+     * caller must NOT treat "launch succeeded" as "granted" (the old code
+     * did `launched && granted(context)`, which raced the async grant and
+     * immediately re-entered `begin()` as if permission had been denied).
+     * Resume happens through [OpenLessPermissionBridge]'s one-shot listener.
+     */
     fun ensure(context: Context): Boolean {
         if (granted(context)) return true
-        val launched = runCatching {
+        runCatching {
             context.startActivity(Intent(context, CameraPermissionActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             })
-            true
-        }.getOrElse {
+        }.onFailure {
             Log.w("ImeCameraPermission", "failed to launch camera permission activity", it)
-            false
         }
-        return launched && granted(context)
+        // Permission grant is asynchronous (translucent activity + system
+        // dialog); report "not granted yet" and let the bridge resume us.
+        return false
     }
+
+    /**
+     * Whether the IME-side capture handshake is still awaiting its outcome.
+     * The [ImePhotoCaptureBus] listener is the single source of truth: it is
+     * cleared only when the overlay is dismissed, so a non-null listener
+     * means a launch is in flight or a result is pending delivery.
+     */
+    internal fun captureInFlight(): Boolean = ImePhotoCaptureBus.hasListener()
 }
 
 /**
@@ -141,17 +156,50 @@ internal object ImePhotoImages {
  * readable blocked message instead of silently doing nothing.
  */
 internal object ImePhotoCapture {
+    /**
+     * Launches the foreground capture activity exactly once. A second tap
+     * while the first capture is still in flight (preview showing, or the
+     * system-camera fallback covering us) must be a no-op: re-launching a
+     * `singleTask` activity with CLEAR_TOP on top of itself, or opening a
+     * second system-camera intent, restarted the capture and read as the
+     * "flash then exit" symptom.
+     *
+     * `NEW_TASK` is required because the caller is the IME service (a
+     * non-Activity context) — Android 10+ background-activity-start
+     * restrictions exempt IME-launched activities only via NEW_TASK from a
+     * service context in practice, and CLEAR_TOP keeps a single instance.
+     */
+    @Volatile private var launchInFlight = false
+
     fun launch(context: Context): Boolean {
-        if (ImeCameraPermission.granted(context)) {
-            if (launchActivity(context)) return true
-            Log.w(TAG, "capture activity unavailable, falling back to system camera")
-            return launchSystemCamera(context)
+        if (launchInFlight) {
+            Log.i(TAG, "photo capture already in flight; ignoring duplicate launch")
+            return true
         }
-        // No permission yet: the dedicated activity requests it itself and
-        // continues straight into the preview once granted.
+        launchInFlight = true
+        val launched = launchOnce(context)
+        if (!launched) launchInFlight = false
+        return launched
+    }
+
+    /** Clears the in-flight guard; called when the capture outcome is consumed. */
+    internal fun onOutcomeConsumed() {
+        launchInFlight = false
+    }
+
+    internal fun isLaunchInFlight(): Boolean = launchInFlight
+
+    private fun launchOnce(context: Context): Boolean {
+        // Whether or not permission is already granted, the dedicated
+        // activity owns the permission dialog and the preview.
         if (launchActivity(context)) return true
-        Log.w(TAG, "capture activity unavailable without permission, opening system camera")
-        return launchSystemCamera(context)
+        Log.w(TAG, "capture activity unavailable, falling back to system camera")
+        val launched = launchSystemCamera(context)
+        // The service-triggered system camera has no IME-owned activity to
+        // report an outcome, so don't hold the duplicate-launch guard open
+        // forever if that fallback is ever taken.
+        if (launched) onOutcomeConsumed()
+        return launched
     }
 
     internal fun launchActivity(context: Context): Boolean = runCatching {

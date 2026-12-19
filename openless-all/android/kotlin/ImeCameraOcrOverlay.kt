@@ -87,6 +87,11 @@ internal class ImeCameraOcrOverlay(
     private var camera: ImeCameraPreview? = null
     private var cameraStarted = false
     private var busy = false
+    /** True from shutter tap (production handoff) until the bus outcome lands. */
+    private var captureInFlight = false
+    /** A release() arrived while captureInFlight; run it once the outcome lands. */
+    private var releasePending = false
+    internal fun isCaptureInFlight(): Boolean = captureInFlight
 
     init {
         setBackgroundColor(0xB3000000.toInt())
@@ -222,9 +227,11 @@ internal class ImeCameraOcrOverlay(
      * a fake [ImeCameraPreview] via [captureFactory] instead.
      */
     internal fun capture() {
-        if (busy || step == Step.RESULT) return
+        if (busy || step == Step.RESULT || captureInFlight) return
         val preview = camera ?: captureFactoryOrNull()
         if (preview != null) {
+            // In-process preview/fake path completes via recognize(); only the
+            // production activity handoff needs the bus in-flight guard.
             camera = preview
             cameraStarted = true
             busy = true
@@ -238,11 +245,13 @@ internal class ImeCameraOcrOverlay(
             })
             return
         }
+        captureInFlight = true
         busy = true
         setStep(Step.BUSY)
         captureHint.text = ui("正在打开相机…", "Opening camera…")
         captureHint.visibility = VISIBLE
         runCatching { onTakePhoto() }.onFailure {
+            captureInFlight = false
             busy = false
             setStep(Step.PREVIEW)
             block(ui("无法打开相机，请检查相机权限或设备", "Cannot open the camera; check permission or hardware"))
@@ -254,6 +263,7 @@ internal class ImeCameraOcrOverlay(
 
     /** Result delivered by the capture activity via [ImePhotoCaptureBus]. */
     internal fun onCaptureOutcome(outcome: ImePhotoCaptureBus.Outcome) {
+        captureInFlight = false
         when (outcome) {
             is ImePhotoCaptureBus.Outcome.Recognized -> {
                 busy = false
@@ -287,6 +297,7 @@ internal class ImeCameraOcrOverlay(
                 showMessage(outcome.message)
             }
         }
+        if (releasePending) release()
     }
 
     private fun recognize(bitmap: Bitmap) {
@@ -474,8 +485,21 @@ internal class ImeCameraOcrOverlay(
         updateActions()
     }
 
-    /** Called by the host when the popup goes away. */
+    /**
+     * Called by the host when the popup goes away. While a capture is in
+     * flight this must NOT recycle the bitmap/engine: the shutter tap
+     * launched a foreground activity, and a popup focus-loss dismiss in
+     * that window used to release the overlay out from under the pending
+     * bus outcome, so the result landed on a dead overlay (or nowhere).
+     * The host defers dismissal until the outcome arrives; release() then
+     * runs normally.
+     */
     fun release() {
+        if (captureInFlight) {
+            releasePending = true
+            return
+        }
+        releasePending = false
         camera?.release()
         camera = null
         cameraStarted = false
@@ -568,6 +592,15 @@ internal object ImeCameraOcrHost {
     /**
      * Shows [overlay] in a keyboard-anchored popup. Returns a dismissal handle;
      * failures (no window token yet) leave the keyboard untouched.
+     *
+     * The popup is deliberately NOT focusable (`focusable = false`): a
+     * focusable popup grabs window focus, and the moment the shutter tap
+     * launched the foreground capture activity the IME window lost focus,
+     * the focusable popup dismissed itself (`setOnDismissListener` ->
+     * release()), and the pending bus outcome had nowhere to land — the
+     * visible "camera flashes once and exits" symptom. A non-focusable
+     * popup stays up behind the activity and receives the outcome when
+     * the activity finishes and focus returns.
      */
     fun show(anchor: View, overlay: ImeCameraOcrOverlay): android.widget.PopupWindow? {
         val context = anchor.context
@@ -575,10 +608,10 @@ internal object ImeCameraOcrHost {
         val width = minOf((metrics.widthPixels * .92f).toInt(), (520 * metrics.density).toInt()).coerceAtLeast(1)
         val height = minOf((metrics.heightPixels * .72f).toInt(), (620 * metrics.density).toInt()).coerceAtLeast(1)
         return runCatching {
-            android.widget.PopupWindow(overlay, width, height, true).apply {
+            android.widget.PopupWindow(overlay, width, height, false).apply {
                 isOutsideTouchable = true
                 elevation = 12 * metrics.density
-                setOnDismissListener { overlay.release() }
+                setOnDismissListener { if (!overlay.isCaptureInFlight()) overlay.release() }
                 showAtLocation(anchor, Gravity.CENTER, 0, 0)
             }
         }.getOrNull()

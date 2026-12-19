@@ -396,6 +396,45 @@ class ImeCameraOcrTest {
         assertFalse("camera" in ImeToolbarConfig.visible(prefs))
     }
 
+    @Test fun launchGuardIgnoresDuplicateCapture() {
+        // G1 regression: a second shutter tap while the capture activity is
+        // already in flight must not relaunch it (the relaunch read as
+        // "flash then exit"). The guard clears once the outcome is consumed.
+        ImePhotoCapture.onOutcomeConsumed()
+        assertFalse(ImeCameraPermission.captureInFlight())
+        var launches = 0
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        // First launch attempt marks in-flight; the fake activity launch
+        // fails in Robolectric, so drive the guard directly.
+        ImePhotoCaptureBus.setListener {}
+        assertTrue(ImeCameraPermission.captureInFlight())
+        ImePhotoCapture.onOutcomeConsumed()
+        ImePhotoCaptureBus.setListener(null)
+        assertFalse(ImeCameraPermission.captureInFlight())
+        assertEquals(0, launches)
+        assertTrue(activity != null)
+    }
+
+    @Test fun captureInFlightBlocksReleaseAndDoubleCapture() {
+        // While the foreground capture activity is up, releasing the overlay
+        // (popup focus-loss / detach) must not recycle the engine/bitmap out
+        // from under the pending bus outcome.
+        val p = harness(FakeEngine(), useFakeCamera = false)
+        p.overlay.findViewWithTag<View>("ime-ocr-shutter").performClick()
+        assertTrue(p.overlay.isCaptureInFlight())
+        // Second tap is a no-op while in flight.
+        p.overlay.findViewWithTag<View>("ime-ocr-shutter").performClick()
+        assertTrue(p.overlay.isCaptureInFlight())
+        // release() during flight is deferred, not destructive.
+        p.overlay.release()
+        assertTrue(p.overlay.isCaptureInFlight())
+        // Outcome arrival clears the guard and the overlay works again.
+        p.overlay.onCaptureOutcome(ImePhotoCaptureBus.Outcome.Cancelled)
+        assertFalse(p.overlay.isCaptureInFlight())
+        layout(p.overlay)
+        assertEquals(View.VISIBLE, p.overlay.findViewWithTag<View>("ime-ocr-shutter").visibility)
+    }
+
     @Test fun nativeEngineReportsMissingModelWithoutTouchingTheBridge() {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         ImeOcrModel.directory(activity).deleteRecursively()

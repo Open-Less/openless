@@ -2919,7 +2919,12 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             requestClose = ::dismissCameraOcr,
             onTakePhoto = { launchPhotoCapture() },
         )
-        ImePhotoCaptureBus.setListener { outcome -> handler.post { overlay.onCaptureOutcome(outcome) } }
+        ImePhotoCaptureBus.setListener { outcome ->
+            handler.post {
+                overlay.onCaptureOutcome(outcome)
+                ImePhotoCapture.onOutcomeConsumed()
+            }
+        }
         OpenLessPermissionBridge.setCameraPermissionListener { granted ->
             handler.post { overlay.resumeAfterPermission(granted) }
         }
@@ -2943,6 +2948,14 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun dismissCameraOcr() {
+        // A shutter tap launched the foreground capture activity; the IME
+        // window losing focus (onFinishInputView / onWindowHidden) must not
+        // tear the overlay down while the bus outcome is still in flight —
+        // that flash-exit discarded the photo and its recognition result.
+        // The overlay stays alive (non-focusable popup) and receives the
+        // outcome; an explicit close afterwards dismisses it normally.
+        if (cameraOcrOverlay?.isCaptureInFlight() == true) return
+        ImePhotoCapture.onOutcomeConsumed()
         ImePhotoCaptureBus.setListener(null)
         OpenLessPermissionBridge.setCameraPermissionListener(null)
         val popup = cameraOcrPopup ?: return
@@ -2967,7 +2980,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             return
         }
         val epoch = sessionEpoch
-        java.util.concurrent.CompletableFuture.supplyAsync<String?> {
+        val future = java.util.concurrent.CompletableFuture.supplyAsync<String?> {
             val id = java.util.UUID.randomUUID().toString()
             fun control(action: String, args: org.json.JSONObject = org.json.JSONObject()): String? {
                 args.put("id", id).put("action", action)
@@ -2978,9 +2991,22 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             try {
                 control("start", org.json.JSONObject().put("text", text))
                 var polished: String? = null
+                // Timeout + epoch guard (Audit-3 P0): the old loop spun
+                // forever when the native poll kept returning blank (model
+                // stalled, session replaced, or start() silently no-oped),
+                // pinning a common-pool thread and never invoking `done`,
+                // so the overlay's polish button stayed "润色中…" forever.
+                // The deadline bounds the wait; the epoch check lets a new
+                // IME session abandon the stale request.
+                val deadline = System.nanoTime() + OCR_POLISH_TIMEOUT_MS * 1_000_000L
                 while (polished == null) {
+                    if (epoch != sessionEpoch || Thread.currentThread().isInterrupted) break
+                    if (System.nanoTime() >= deadline) {
+                        android.util.Log.w("OpenLessIme", "OCR polish timed out after ${OCR_POLISH_TIMEOUT_MS}ms")
+                        break
+                    }
                     val polled = control("poll")
-                    if (polled.isNullOrBlank()) Thread.sleep(100L) else polished = polled
+                    if (polled.isNullOrBlank()) Thread.sleep(OCR_POLISH_POLL_MS) else polished = polled
                 }
                 polished
             } catch (error: Exception) {
@@ -2989,9 +3015,29 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             } finally {
                 runCatching { control("cancel") }
             }
-        }.whenComplete { result, error -> handler.post {
-            if (epoch != sessionEpoch) return@post
-            done(if (error == null) result else null)
+        }
+        // Exactly-once delivery: the watchdog and the normal completion
+        // must not both invoke `done` (the overlay would insert twice /
+        // toggle busy twice). The first caller wins; the loser is dropped.
+        val delivered = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun deliverOnce(value: String?) {
+            if (epoch != sessionEpoch) return
+            if (delivered.compareAndSet(false, true)) done(value)
+        }
+        // Belt-and-braces: even if the worker wedges inside nativeInvoke,
+        // the UI callback fires once (guarded by epoch) instead of never.
+        // The watchdog only delivers when the future really has not finished;
+        // the normal completion path removes it and wins the atomic race.
+        val watchdog = Runnable {
+            if (!future.isDone) {
+                future.cancel(true)
+                deliverOnce(null)
+            }
+        }
+        handler.postDelayed(watchdog, OCR_POLISH_TIMEOUT_MS + 1_000L)
+        future.whenComplete { result, error -> handler.post {
+            handler.removeCallbacks(watchdog)
+            deliverOnce(if (error == null) result else null)
         } }
     }
 
@@ -5169,6 +5215,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             return (raiseHeightDp(context) * context.resources.displayMetrics.density).toInt()
         }
 
+        // OCR "润色后上屏" poll bounds: replaces the unbounded Audit-3 loop.
+        const val OCR_POLISH_TIMEOUT_MS = 30_000L
+        const val OCR_POLISH_POLL_MS = 100L
         private const val SILENCE_LEVEL_THRESHOLD = 0.02f
         private const val SILENCE_CHECK_DELAY_MS = 3000L
         private const val BACKEND_HEARTBEAT_INTERVAL_MS = 6000L

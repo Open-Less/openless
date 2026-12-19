@@ -51,7 +51,9 @@ class ImeCameraCaptureActivity : ComponentActivity() {
     private var hint: TextView? = null
     private var usingSystemCamera = false
     private var capturing = false
+    private var recognizing = false
     private var finished = false
+    private var systemCameraPollAttempts = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -130,9 +132,22 @@ class ImeCameraCaptureActivity : ComponentActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode != REQUEST_CAMERA) return
         val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
-        OpenLessPermissionBridge.resolveCameraPermission(granted)
+        // NOTE: intentionally NOT resolving the IME overlay's permission
+        // listener here. That listener is a one-shot bridge for the
+        // CameraPermissionActivity hop; this activity owns the permission
+        // result itself. Resolving it (the old code did) consumed the
+        // listener with `granted == false` on denial, so the overlay's
+        // resumeAfterPermission(false) re-ran begin() -> ensure() -> a
+        // second permission activity -> a second resolve -> … and the
+        // capture activity flashed once per loop iteration.
         if (granted) {
             startCamera()
+        } else if (grantResults.isEmpty()) {
+            // Empty result = request interrupted (process death / dialog
+            // dismissed by the system). Stay in the foreground with an
+            // explanation instead of finishing on a phantom denial.
+            hint?.text = "相机权限申请未完成，请重试"
+            shutter?.visibility = View.GONE
         } else {
             hint?.text = "需要相机权限才能拍照输入"
             deliver(ImePhotoCaptureBus.Outcome.Failed("需要相机权限才能拍照输入"))
@@ -160,7 +175,12 @@ class ImeCameraCaptureActivity : ComponentActivity() {
             val capture = ImageCapture.Builder()
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
                 .build()
-            imageCapture = capture
+            // Only publish `imageCapture` after a successful bind. The old
+            // code assigned it before binding, so a failed bind left a
+            // non-null but dead capture in place: the shutter then called
+            // takePicture() on an unbound use case and onError -> fail() ->
+            // finish() flashed the activity away instead of routing to the
+            // system-camera fallback.
             val preview = Preview.Builder().build().also { it.setSurfaceProvider(view.surfaceProvider) }
             val selector = CameraSelector.Builder()
                 .requireLensFacing(CameraSelector.LENS_FACING_BACK)
@@ -170,9 +190,11 @@ class ImeCameraCaptureActivity : ComponentActivity() {
                 provider.bindToLifecycle(this, selector, preview, capture)
             }.getOrNull()
             if (bound == null) {
+                imageCapture = null
                 startSystemCameraFallback("无法打开相机")
                 return@addListener
             }
+            imageCapture = capture
             hint?.text = "把要识别的文字放进取景框"
         }, ContextCompat.getMainExecutor(this))
     }
@@ -184,12 +206,41 @@ class ImeCameraCaptureActivity : ComponentActivity() {
         val output = ImePhotoCapture.captureFile(this)
         val intent = ImePhotoCapture.systemCameraIntent(this, output)
         if (intent == null) {
-            fail("$reason，相机不可用")
+            // No system camera answered at all: stay in the foreground with
+            // the reason instead of finishing — an immediate finish() here
+            // was indistinguishable from a crash flash.
+            usingSystemCamera = false
+            hint?.text = "$reason，相机不可用，请检查相机权限或设备"
+            shutter?.text = "重试"
+            shutter?.visibility = View.VISIBLE
+            shutter?.setOnClickListener { resetForRetry() }
             return
         }
         ImePhotoCapture.storePendingOutput(output)
-        runCatching { startActivityForResult(intent, REQUEST_SYSTEM_CAMERA) }
+        // The system camera is a separate task: startActivityForResult from
+        // this activity is unreliable on some OEMs (the result is dropped
+        // when the capture activity is paused under the camera app, which
+        // read as "flash then exit" with no result). resultCode delivery
+        // via onActivityResult is kept as a best-effort path, and
+        // onResume()/onPause() below poll the pending output file so the
+        // flow completes even when the result callback never fires.
+        kotlin.runCatching { startActivityForResult(intent, REQUEST_SYSTEM_CAMERA) }
             .onFailure { fail("无法打开相机：${it.message ?: "未知错误"}") }
+    }
+
+    /** Returns to the CameraX preview after a fallback failure, without finishing. */
+    internal fun resetForRetry() {
+        if (finished) return
+        usingSystemCamera = false
+        imageCapture = null
+        ImePhotoCapture.storePendingOutput(null)
+        window.decorView.removeCallbacks(systemCameraPoll)
+        systemCameraPollAttempts = 0
+        shutter?.visibility = View.VISIBLE
+        shutter?.text = "拍照"
+        shutter?.setOnClickListener { takePhoto() }
+        hint?.text = "正在打开相机…"
+        startCamera()
     }
 
     internal fun takePhoto() {
@@ -219,25 +270,79 @@ class ImeCameraCaptureActivity : ComponentActivity() {
             })
     }
 
+    /**
+     * While the system camera covers us, poll the pending output file.
+     * `startActivityForResult` results are dropped by several OEM camera
+     * apps when the caller is paused underneath them; without this the
+     * capture activity sat invisible under the camera app and finished
+     * (via onResume-cancel) the moment the user returned — the reported
+     * "flash then exit". The file poll completes the flow regardless.
+     */
+    private val systemCameraPoll = object : Runnable {
+        override fun run() {
+            if (finished || !usingSystemCamera) return
+            val output = ImePhotoCapture.pendingOutput()
+            if (output != null && output.isFile && output.length() > 0L) {
+                recognizeFile(output)
+                return
+            }
+            // The user backed out of the system camera and the result was
+            // dropped: stop polling and report the cancel instead of looping
+            // forever in the foreground.
+            if (++systemCameraPollAttempts >= SYSTEM_CAMERA_POLL_MAX_ATTEMPTS) {
+                cancel()
+                return
+            }
+            window.decorView.postDelayed(this, SYSTEM_CAMERA_POLL_MS)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (usingSystemCamera && !finished) {
+            systemCameraPollAttempts = 0
+            window.decorView.postDelayed(systemCameraPoll, SYSTEM_CAMERA_POLL_MS)
+        }
+    }
+
+    override fun onPause() {
+        window.decorView.removeCallbacks(systemCameraPoll)
+        super.onPause()
+    }
+
     @Deprecated("Legacy result API kept for the system-camera fallback on old devices")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != REQUEST_SYSTEM_CAMERA) return
-        if (resultCode != RESULT_OK) {
-            cancel()
+        if (resultCode == RESULT_OK) {
+            val output = ImePhotoCapture.pendingOutput()
+            if (output == null || !output.isFile || output.length() == 0L) {
+                fail("照片读取失败，请重拍")
+                return
+            }
+            recognizeFile(output)
             return
         }
+        // RESULT_CANCELED is ambiguous here: the user may have backed out of
+        // the system camera (genuine cancel) OR the OEM dropped the result
+        // while the photo was actually written. Only treat it as a cancel
+        // when no photo exists; otherwise recognise what was written.
         val output = ImePhotoCapture.pendingOutput()
-        if (output == null || !output.isFile || output.length() == 0L) {
-            fail("照片读取失败，请重拍")
-            return
+        if (output != null && output.isFile && output.length() > 0L) {
+            recognizeFile(output)
+        } else {
+            cancel()
         }
-        recognizeFile(output)
     }
 
     /** Decodes, rotates (EXIF), bounds and OCRs one captured file off the UI thread. */
     internal fun recognizeFile(file: File) {
-        if (finished) return
+        // onActivityResult and the onResume file poll can both observe the
+        // same output file; recognise it exactly once.
+        if (finished || recognizing) return
+        recognizing = true
+        usingSystemCamera = false
+        window.decorView.removeCallbacks(systemCameraPoll)
         hint?.text = "识别中…"
         shutter?.visibility = View.GONE
         Thread {
@@ -296,6 +401,7 @@ class ImeCameraCaptureActivity : ComponentActivity() {
     internal fun deliver(outcome: ImePhotoCaptureBus.Outcome) {
         if (finished) return
         finished = true
+        ImePhotoCapture.onOutcomeConsumed()
         if (ImePhotoCaptureBus.deliver(outcome)) return
         if (outcome is ImePhotoCaptureBus.Outcome.Recognized) {
             val text = ImeOcrSelection(outcome.blocks).text()
@@ -310,6 +416,7 @@ class ImeCameraCaptureActivity : ComponentActivity() {
     internal fun fail(message: String) {
         if (finished) return
         finished = true
+        ImePhotoCapture.onOutcomeConsumed()
         ImePhotoCaptureBus.deliver(ImePhotoCaptureBus.Outcome.Failed(message))
         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
         finish()
@@ -318,11 +425,14 @@ class ImeCameraCaptureActivity : ComponentActivity() {
     internal fun cancel() {
         if (finished) return
         finished = true
+        ImePhotoCapture.onOutcomeConsumed()
         ImePhotoCaptureBus.deliver(ImePhotoCaptureBus.Outcome.Cancelled)
         finish()
     }
 
     override fun onDestroy() {
+        window.decorView.removeCallbacks(systemCameraPoll)
+        ImePhotoCapture.onOutcomeConsumed()
         runCatching { cameraProvider?.unbindAll() }
         cameraProvider = null
         imageCapture = null
@@ -334,5 +444,7 @@ class ImeCameraCaptureActivity : ComponentActivity() {
     private companion object {
         const val REQUEST_CAMERA = 9104
         const val REQUEST_SYSTEM_CAMERA = 9105
+        const val SYSTEM_CAMERA_POLL_MS = 400L
+        const val SYSTEM_CAMERA_POLL_MAX_ATTEMPTS = 10
     }
 }
