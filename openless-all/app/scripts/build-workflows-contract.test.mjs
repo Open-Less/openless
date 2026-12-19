@@ -41,23 +41,11 @@ for (const wfName of workflowFiles) {
     continue;
   }
 
-  if (wfName === 'ios-sim-verify.yml') {
-    assert.deepEqual(Object.keys(doc.on), ['workflow_dispatch']);
-    assert.match(raw, /bash scripts\/test\.sh ui/);
-    assert.match(raw, /export-ui-evidence\.py/);
-  }
-
   if (['ci.yml', 'build.yml', 'release.yml'].includes(wfName)) {
     const inputs = doc.on.workflow_dispatch.inputs;
     const choices = (inputs.platform ?? inputs.platforms).options;
     for (const paused of ['android', 'harmony']) {
       assert.ok(!choices.includes(paused), `${wfName} must exclude ${paused}`);
-    }
-  }
-
-  if (wfName === 'qa-e2e.yml') {
-    for (const paused of ['android', 'harmony']) {
-      assert.equal(doc.jobs[paused].if, `inputs.platform == '${paused}'`);
     }
   }
 

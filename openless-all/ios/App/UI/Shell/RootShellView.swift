@@ -295,7 +295,7 @@ private struct RootBottomChromeHost: View {
 
   private var fabMorphAnimation: Animation {
     AppDesign.Motion.resolve(
-      fabMenuActive ? AppDesign.Motion.fabMetaballOpen : AppDesign.Motion.fabMetaballClose,
+      AppDesign.Motion.continuity(duration: fabMenuActive ? 0.40 : 0.34),
       reduceMotion: reduceMotion
     )
   }
@@ -382,7 +382,7 @@ private struct RootBottomChromeHost: View {
               isOpen: fabMenuActive,
               onAction: { action in
                 withAnimation(
-                  AppDesign.Motion.resolve(AppDesign.Motion.fabMetaballClose, reduceMotion: reduceMotion)
+                  AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.34), reduceMotion: reduceMotion)
                 ) {
                   router.fabOpen = false
                 }
@@ -427,15 +427,13 @@ private struct RootBottomChromeHost: View {
           SelectionActionDockBar(
             selectedCount: router.vocabSelectedCount,
             emptyTitle: "选择词条",
+            morphNamespace: indicatorNS,
+            morphID: "rootBottomCapsule",
             onSync: { router.onVocabBatchSync?() },
             onDelete: { router.onVocabBatchDelete?() }
           )
         }
-        .transition(
-          reduceMotion
-            ? .opacity
-            : .scale(scale: 0.96, anchor: .bottom).combined(with: .opacity)
-        )
+        .transition(.opacity)
         .zIndex(62)
       }
 
@@ -445,15 +443,13 @@ private struct RootBottomChromeHost: View {
           SelectionActionDockBar(
             selectedCount: router.stylesSelectedCount,
             emptyTitle: "选择风格",
+            morphNamespace: indicatorNS,
+            morphID: "rootBottomCapsule",
             onSync: nil,
             onDelete: { router.onStylesBatchDelete?() }
           )
         }
-        .transition(
-          reduceMotion
-            ? .opacity
-            : .scale(scale: 0.96, anchor: .bottom).combined(with: .opacity)
-        )
+        .transition(.opacity)
         .zIndex(62)
       }
     }
@@ -463,7 +459,7 @@ private struct RootBottomChromeHost: View {
       if active {
         fabOverlayMounted = true
       } else if fabOverlayMounted {
-        let delayMs: UInt64 = reduceMotion ? 20 : 210
+        let delayMs: UInt64 = reduceMotion ? 160 : 350
         fabUnmountTask = Task { @MainActor in
           try? await Task.sleep(for: .milliseconds(delayMs))
           guard !Task.isCancelled, !fabMenuActive else { return }
@@ -477,15 +473,15 @@ private struct RootBottomChromeHost: View {
       fabOverlayMounted = false
     }
     .animation(
-      AppDesign.Motion.resolve(AppDesign.Motion.toolbarSurface, reduceMotion: reduceMotion),
+      AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.40), reduceMotion: reduceMotion),
       value: dockMounted
     )
     .animation(
-      AppDesign.Motion.resolve(AppDesign.Motion.toolbarSurface, reduceMotion: reduceMotion),
+      AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.40), reduceMotion: reduceMotion),
       value: vocabSelectionBarVisible
     )
     .animation(
-      AppDesign.Motion.resolve(AppDesign.Motion.toolbarSurface, reduceMotion: reduceMotion),
+      AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.40), reduceMotion: reduceMotion),
       value: stylesSelectionBarVisible
     )
   }
@@ -501,7 +497,10 @@ struct RootShellView: View {
   @StateObject private var keyboardVisibility = KeyboardVisibilityStore()
 
   @State private var rootSafeAreaTop: CGFloat = RootShellView.initialSafeAreaTop()
-  @State private var wordSheetRecessed = false
+  @State private var wordSheetRecessionProgress: CGFloat = 0
+  @State private var wordSheetRecessionInteractive = false
+  @State private var centerLiftRecessionProgress: CGFloat = 0
+  @State private var centerLiftRecessionInteractive = false
   @State private var tabTransitionDirection: CGFloat = 1
   @State private var lastSelectedTab: PrimaryTab = .home
   @Namespace private var dockIndicatorNS
@@ -547,7 +546,10 @@ struct RootShellView: View {
       // L2 + L3: 4 Independent Per-Tab NavigationStacks (native iOS 26 large-title collapse + preserved scroll)
       rootPagesContainer
         .environment(\.rootSafeAreaTop, rootSafeAreaTop)
-        .backgroundRecession(router.centerLift != nil || wordSheetRecessed)
+        .backgroundRecession(
+          progress: max(wordSheetRecessionProgress, centerLiftRecessionProgress),
+          interactive: wordSheetRecessionInteractive || centerLiftRecessionInteractive
+        )
 
       // L4: Settings Top-Bar Leftward-Expanding Liquid Glass Search Overlay
       // Mounted above `NavigationStack`'s `UINavigationBar` so touches are never intercepted,
@@ -580,8 +582,14 @@ struct RootShellView: View {
           }
           Color.black.opacity(
             router.centerLift != nil
-              ? (colorScheme == .dark ? 0.44 : 0.22)
+              ? Double(centerLiftRecessionProgress) * (colorScheme == .dark ? 0.52 : 0.30)
               : (colorScheme == .dark ? 0.24 : 0.06)
+          )
+          .animation(
+            centerLiftRecessionInteractive
+              ? nil
+              : AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.36), reduceMotion: reduceMotion),
+            value: centerLiftRecessionProgress
           )
         }
         .ignoresSafeArea(.all)
@@ -618,9 +626,17 @@ struct RootShellView: View {
       )
       .zIndex(60)
 
-      // L6: Centered Long-Press Card Lift Presentation (Styles — lifts from real source CGRect)
+      // L6: Centered Long-Press Card Lift Presentation (Styles — lifts from real source CGRect + drag dismiss)
       if let presentation = router.centerLift {
-        RootCenterLiftView(presentation: presentation) {
+        RootCenterLiftView(
+          presentation: presentation,
+          onRecessionChanged: { progress, interactive in
+            centerLiftRecessionInteractive = interactive
+            centerLiftRecessionProgress = progress
+          }
+        ) {
+          centerLiftRecessionInteractive = false
+          centerLiftRecessionProgress = 0
           withAnimation(AppDesign.Motion.resolveExit(reduceMotion: reduceMotion)) {
             router.centerLift = nil
           }
@@ -631,8 +647,13 @@ struct RootShellView: View {
     }
     .environment(\.rootSafeAreaTop, rootSafeAreaTop)
     .dialogAPIHost(dialogAPI)
-    .onReceive(dialogAPI.$isWordSheetRecessing.removeDuplicates()) { active in
-      wordSheetRecessed = active
+    .onReceive(dialogAPI.$wordSheetRecessionProgress.removeDuplicates()) { progress in
+      wordSheetRecessionProgress = progress
+      wordSheetRecessionInteractive = dialogAPI.wordSheetRecessionInteractive
+    }
+    .onChange(of: router.centerLift?.id) { id in
+      centerLiftRecessionInteractive = false
+      centerLiftRecessionProgress = id != nil ? 1.0 : 0.0
     }
     .background {
       GeometryReader { proxy in
@@ -871,6 +892,7 @@ struct RootShellView: View {
 
     case .interfacePreferences:
       InterfacePreferencesScreen(preferences: controller.interfacePreferences)
+        .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
 
     case .developerMode:
       DeveloperSettingsScreen(
@@ -878,18 +900,22 @@ struct RootShellView: View {
         providers: controller.providers,
         dialogAPI: dialogAPI
       )
+      .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
 
     case .help:
       HelpAboutScreen(section: .help, router: router)
+        .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
 
     case .releaseNotes:
       HelpAboutScreen(section: .releaseNotes, router: router)
 
     case .privacy:
       HelpAboutScreen(section: .privacy, router: router)
+        .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
 
     case .licenses:
       HelpAboutScreen(section: .licenses, router: router)
+        .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
     }
   }
 
@@ -921,9 +947,8 @@ private struct OfficialLiquidDockRow: View {
   @State private var isScrubbing = false
   @State private var scrubCenterX: CGFloat = 0
   @State private var scrubStretchX: CGFloat = 0
-  @State private var tapStretchX: CGFloat = 0
-  @State private var tapSquashY: CGFloat = 0
-  @State private var tapStretchTask: Task<Void, Never>?
+  @State private var leadingEdgeIndex: CGFloat = 0
+  @State private var trailingEdgeIndex: CGFloat = 0
   @State private var lastDragX: CGFloat? = nil
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -944,7 +969,7 @@ private struct OfficialLiquidDockRow: View {
         AppHaptics.impact(.light)
         withAnimation(
           AppDesign.Motion.resolve(
-            fabOpen ? AppDesign.Motion.fabMetaballClose : AppDesign.Motion.fabMetaballOpen,
+            AppDesign.Motion.continuity(duration: fabOpen ? 0.34 : 0.40),
             reduceMotion: reduceMotion
           )
         ) {
@@ -955,7 +980,7 @@ private struct OfficialLiquidDockRow: View {
           .foregroundStyle(AppDesign.ink)
           .rotationEffect(.degrees(fabOpen ? 45 : 0))
           .animation(
-            AppDesign.Motion.resolve(AppDesign.Motion.fabGlyphRotate, reduceMotion: reduceMotion),
+            AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.34), reduceMotion: reduceMotion),
             value: fabOpen
           )
           .frame(width: fabSize, height: fabSize)
@@ -977,25 +1002,31 @@ private struct OfficialLiquidDockRow: View {
     return GeometryReader { proxy in
       let trackWidth = max(1, proxy.size.width - innerPadding * 2)
       let slotWidth = trackWidth / CGFloat(tabCount)
-      let activeIndex = CGFloat(selectedTab.rawValue)
-      let restingCenterX = innerPadding + slotWidth * (activeIndex + 0.5)
-      let lensCenterX = isScrubbing ? scrubCenterX : restingCenterX
+      let baseLensHeight = dockHeight - innerPadding * 2
 
       ZStack(alignment: .leading) {
-        // Sliding Official iOS 26 Active Pill / Lifted Magnifying Liquid Glass Lens
-        slidingLensView(width: slotWidth, height: dockHeight - innerPadding * 2)
-          .position(x: lensCenterX, y: dockHeight * 0.5)
-          .animation(
-            isScrubbing
-              ? .interactiveSpring(response: 0.14, dampingFraction: 0.86)
-              : AppDesign.Motion.resolve(.spring(response: 0.34, dampingFraction: 0.80), reduceMotion: reduceMotion),
-            value: lensCenterX
-          )
-          .animation(
-            AppDesign.Motion.resolve(.spring(response: 0.26, dampingFraction: 0.76), reduceMotion: reduceMotion),
-            value: isScrubbing
-          )
-          .allowsHitTesting(false)
+        // Shared Morphing Active Pill: leading edge moves first, trailing edge follows,
+        // stretching mid-flight with ~15% vertical compression and restoring on settle.
+        MorphingDockLensView(
+          leadingIndex: leadingEdgeIndex,
+          trailingIndex: trailingEdgeIndex,
+          slotWidth: slotWidth,
+          innerPadding: innerPadding,
+          dockHeight: dockHeight,
+          baseHeight: baseLensHeight,
+          isScrubbing: isScrubbing,
+          scrubCenterX: scrubCenterX,
+          scrubStretchX: scrubStretchX,
+          colorScheme: colorScheme,
+          reduceMotion: reduceMotion
+        )
+        .animation(
+          isScrubbing
+            ? .interactiveSpring(response: 0.14, dampingFraction: 0.86)
+            : AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.28), reduceMotion: reduceMotion),
+          value: isScrubbing
+        )
+        .allowsHitTesting(false)
 
         HStack(spacing: 0) {
           ForEach(PrimaryTab.allCases) { tab in
@@ -1022,9 +1053,12 @@ private struct OfficialLiquidDockRow: View {
                 .foregroundStyle(isSelected ? accent : AppDesign.ink)
               }
               .frame(maxWidth: .infinity)
-              .frame(height: dockHeight - innerPadding * 2)
+              .frame(height: baseLensHeight)
               .scaleEffect(isScrubbing && isSelected && !reduceMotion ? 1.05 : 1.0)
-              .animation(.spring(response: 0.22, dampingFraction: 0.78), value: isScrubbing && isSelected)
+              .animation(
+                AppDesign.Motion.resolve(.spring(response: 0.22, dampingFraction: 0.78), reduceMotion: reduceMotion),
+                value: isScrubbing && isSelected
+              )
               .contentShape(Capsule())
             }
             .buttonStyle(.plain)
@@ -1074,7 +1108,10 @@ private struct OfficialLiquidDockRow: View {
           .onEnded { _ in
             lastDragX = nil
             scrubStretchX = 0
-            withAnimation(AppDesign.Motion.resolve(.spring(response: 0.34, dampingFraction: 0.78), reduceMotion: reduceMotion)) {
+            let target = CGFloat(selectedTab.rawValue)
+            withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.36), reduceMotion: reduceMotion)) {
+              leadingEdgeIndex = target
+              trailingEdgeIndex = target
               isScrubbing = false
             }
           }
@@ -1083,19 +1120,113 @@ private struct OfficialLiquidDockRow: View {
     .frame(height: dockHeight)
     .frame(maxWidth: .infinity)
     .liquidGlassCapsule(interactive: false)
+    .matchedGeometryIfMotion(id: "rootBottomCapsule", in: indicatorNS, reduceMotion: reduceMotion)
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("primaryDockCapsule")
-    .onDisappear {
-      tapStretchTask?.cancel()
-      tapStretchTask = nil
-      tapStretchX = 0
-      tapSquashY = 0
+    .onAppear {
+      let current = CGFloat(selectedTab.rawValue)
+      leadingEdgeIndex = current
+      trailingEdgeIndex = current
+    }
+    .onChange(of: selectedTab) { next in
+      let target = CGFloat(next.rawValue)
+      if abs(leadingEdgeIndex - target) > 0.001 || abs(trailingEdgeIndex - target) > 0.001 {
+        animateCapsuleEdges(to: target)
+      }
     }
   }
 
-  @ViewBuilder
-  private func slidingLensView(width: CGFloat, height: CGFloat) -> some View {
+  private func animateCapsuleEdges(to target: CGFloat) {
+    if reduceMotion || isScrubbing {
+      let anim: Animation = reduceMotion
+        ? AppDesign.Motion.reduceMotionFade
+        : .interactiveSpring(response: 0.16, dampingFraction: 0.86)
+      withAnimation(anim) {
+        leadingEdgeIndex = target
+        trailingEdgeIndex = target
+      }
+      return
+    }
+    let currentMid = (leadingEdgeIndex + trailingEdgeIndex) * 0.5
+    let movingRight = target >= currentMid
+    if movingRight {
+      withAnimation(AppDesign.Motion.tabCapsuleLead) {
+        trailingEdgeIndex = target
+      }
+      withAnimation(AppDesign.Motion.tabCapsuleTrail) {
+        leadingEdgeIndex = target
+      }
+    } else {
+      withAnimation(AppDesign.Motion.tabCapsuleLead) {
+        leadingEdgeIndex = target
+      }
+      withAnimation(AppDesign.Motion.tabCapsuleTrail) {
+        trailingEdgeIndex = target
+      }
+    }
+  }
+
+  private func selectTab(_ tab: PrimaryTab) {
+    if selectedTab == tab {
+      if fabOpen {
+        withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
+          fabOpen = false
+        }
+      }
+      onActiveTabRetap(tab)
+      return
+    }
+    tabPulse[tab, default: 0] += 1
+    AppHaptics.selection()
+    let target = CGFloat(tab.rawValue)
+    animateCapsuleEdges(to: target)
+    withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.tabCapsuleTrail, reduceMotion: reduceMotion)) {
+      fabOpen = false
+      selectedTab = tab
+    }
+  }
+}
+
+/// Animatable shared tab-bar capsule that interpolates leading & trailing edges independently,
+/// stretching mid-flight with ~15% height compression and zero sibling layout reflow.
+private struct MorphingDockLensView: View, Animatable {
+  nonisolated var leadingIndex: CGFloat
+  nonisolated var trailingIndex: CGFloat
+  let slotWidth: CGFloat
+  let innerPadding: CGFloat
+  let dockHeight: CGFloat
+  let baseHeight: CGFloat
+  let isScrubbing: Bool
+  let scrubCenterX: CGFloat
+  let scrubStretchX: CGFloat
+  let colorScheme: ColorScheme
+  let reduceMotion: Bool
+
+  nonisolated var animatableData: AnimatablePair<CGFloat, CGFloat> {
+    get { AnimatablePair(leadingIndex, trailingIndex) }
+    set {
+      leadingIndex = newValue.first
+      trailingIndex = newValue.second
+    }
+  }
+
+  var body: some View {
     let lifted = isScrubbing && !reduceMotion
+    let minIdx = min(leadingIndex, trailingIndex)
+    let maxIdx = max(leadingIndex, trailingIndex)
+    let span = max(0, maxIdx - minIdx)
+    let stretchRatio = (reduceMotion || lifted) ? 0 : min(1.0, span / 0.85)
+
+    let morphLeft = innerPadding + minIdx * slotWidth
+    let morphRight = innerPadding + (maxIdx + 1) * slotWidth
+    let capsuleWidth = lifted
+      ? slotWidth * (1.07 + scrubStretchX)
+      : max(slotWidth, morphRight - morphLeft)
+    let capsuleHeight = lifted
+      ? baseHeight * 1.09
+      : baseHeight * (1.0 - 0.15 * stretchRatio)
+    let centerX = lifted ? scrubCenterX : (morphLeft + morphRight) * 0.5
+
     let restingFill = colorScheme == .dark
       ? Color.white.opacity(0.16)
       : Color(red: 120 / 255, green: 120 / 255, blue: 128 / 255).opacity(0.14)
@@ -1125,15 +1256,8 @@ private struct OfficialLiquidDockRow: View {
           }
       }
     }
-    .frame(width: width, height: height)
-    .scaleEffect(
-      x: lifted ? (1.07 + scrubStretchX) : (1.0 + tapStretchX),
-      y: lifted ? 1.09 : (1.0 - tapSquashY)
-    )
-    .animation(
-      AppDesign.Motion.resolve(.spring(response: 0.34, dampingFraction: 0.78), reduceMotion: reduceMotion),
-      value: tapStretchX
-    )
+    .frame(width: capsuleWidth, height: capsuleHeight)
+    .position(x: centerX, y: dockHeight * 0.5)
     .shadow(
       color: lifted
         ? (colorScheme == .dark ? Color.black.opacity(0.36) : Color.black.opacity(0.12))
@@ -1142,42 +1266,6 @@ private struct OfficialLiquidDockRow: View {
       x: 0,
       y: lifted ? 3 : 0
     )
-  }
-
-  private func selectTab(_ tab: PrimaryTab) {
-    if selectedTab == tab {
-      if fabOpen {
-        withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
-          fabOpen = false
-        }
-      }
-      onActiveTabRetap(tab)
-      return
-    }
-    let distance = abs(tab.rawValue - selectedTab.rawValue)
-    tabPulse[tab, default: 0] += 1
-    AppHaptics.selection()
-    if !isScrubbing && !reduceMotion {
-      tapStretchTask?.cancel()
-      let peakX = min(0.22, 0.12 + 0.045 * CGFloat(distance))
-      withAnimation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.13)) {
-        tapStretchX = peakX
-        tapSquashY = 0.14
-      }
-      tapStretchTask = Task { @MainActor in
-        try? await Task.sleep(for: .milliseconds(115))
-        guard !Task.isCancelled else { return }
-        tapStretchTask = nil
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.76)) {
-          tapStretchX = 0
-          tapSquashY = 0
-        }
-      }
-    }
-    withAnimation(AppDesign.Motion.resolve(.spring(response: 0.40, dampingFraction: 0.80), reduceMotion: reduceMotion)) {
-      fabOpen = false
-      selectedTab = tab
-    }
   }
 }
 
@@ -1275,8 +1363,8 @@ private struct LiquidFABMetaballLayer: View, Animatable {
   }
 }
 
-/// Synchronizes the crisp foreground `.liquidGlassFloatingPanel` card with the metaball pull-up progress
-/// so glass fades in cleanly as the droplet snaps off (zero double-border, zero blur on text).
+/// Synchronizes the opaque flyout menu card unfolding from the `+` button's bottom-trailing corner
+/// so panel geometry expands cleanly without overshoot or mid-flight double-border flicker.
 private struct LiquidFABCardTransitionModifier: ViewModifier, Animatable {
   nonisolated var progress: CGFloat
   let reduceMotion: Bool
@@ -1288,20 +1376,16 @@ private struct LiquidFABCardTransitionModifier: ViewModifier, Animatable {
 
   func body(content: Content) -> some View {
     let clamped = min(max(progress, 0), 1)
-    let overshoot = max(0, progress - 1)
 
     if reduceMotion {
       content
         .opacity(Double(clamped))
     } else {
-      // Opacity finishes in ~half the transform time; directional squash (0.96, 0.86) + +6pt toward bottom trigger
-      let glassRaw = min(1.0, max(0.0, (clamped - 0.18) / 0.34))
+      let glassRaw = min(1.0, max(0.0, (clamped - 0.14) / 0.34))
       let glassOpacity = glassRaw * glassRaw * (3.0 - 2.0 * glassRaw)
-      let liftRaw = min(1.0, max(0.0, (clamped - 0.12) / 0.88))
-      let liftEase = 1.0 - pow(1.0 - liftRaw, 2.2)
-      let scaleX = 0.96 + 0.04 * liftEase + overshoot * 0.02
-      let scaleY = 0.86 + 0.14 * liftEase + overshoot * 0.045
-      let yOffset = (1.0 - liftEase) * 6 - overshoot * 4
+      let scaleX = 0.36 + 0.64 * clamped
+      let scaleY = 0.28 + 0.72 * clamped
+      let yOffset = (1.0 - clamped) * 18
 
       content
         .scaleEffect(x: scaleX, y: scaleY, anchor: .bottomTrailing)
@@ -1311,7 +1395,7 @@ private struct LiquidFABCardTransitionModifier: ViewModifier, Animatable {
   }
 }
 
-// MARK: - L6 Right-Aligned Liquid Glass Flyout Menu Directly Above `+` / `×`
+// MARK: - L6 Right-Aligned Opaque Flyout Menu Directly Above `+` / `×` (25ms Stagger + Slide Highlight)
 
 private struct FABFlyoutMenuCard: View {
   let selectedTab: PrimaryTab
@@ -1321,8 +1405,12 @@ private struct FABFlyoutMenuCard: View {
   @State private var displayTab: PrimaryTab = .home
   @State private var rowsVisible = false
   @State private var itemPulses: [FABAction: Int] = [:]
+  @State private var hoveredIndex: Int? = nil
   @State private var waveTask: Task<Void, Never>?
   @State private var tabSyncTask: Task<Void, Never>?
+  @Namespace private var highlightNS
+  @AccessibilityFocusState private var focusedMenuIndex: Int?
+  @Environment(\.colorScheme) private var colorScheme
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.appAccentColor) private var appAccentColor
 
@@ -1346,6 +1434,7 @@ private struct FABFlyoutMenuCard: View {
     VStack(alignment: .leading, spacing: 2) {
       ForEach(Array(menuItems.enumerated()), id: \.element.id) { index, item in
         let isContextual = index == 0 && contextualAction != nil
+        let isHovered = hoveredIndex == index
         if index == 1 && contextualAction != nil {
           Rectangle()
             .fill(AppDesign.separator.opacity(0.65))
@@ -1375,18 +1464,29 @@ private struct FABFlyoutMenuCard: View {
           }
           .padding(.horizontal, 14)
           .frame(minHeight: 48)
+          .background {
+            if isHovered {
+              RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(
+                  isContextual
+                    ? accent.opacity(colorScheme == .dark ? 0.22 : 0.12)
+                    : (colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.07))
+                )
+                .matchedGeometryIfMotion(id: "fabMenuHighlight", in: highlightNS, reduceMotion: reduceMotion)
+            }
+          }
           .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-          .liquidGlassInteractiveMenuRow(tint: isContextual ? accent : nil)
         }
         .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.96, highlightCornerRadius: 20))
+        .accessibilityFocused($focusedMenuIndex, equals: index)
         .opacity(rowsVisible || reduceMotion ? 1 : 0)
-        .offset(y: rowsVisible || reduceMotion ? 0 : 8)
+        .offset(y: rowsVisible || reduceMotion ? 0 : 6)
         .animation(
           reduceMotion
-            ? .easeOut(duration: 0.12)
+            ? AppDesign.Motion.reduceMotionFade
             : (rowsVisible
-              ? AppDesign.Motion.easeOutDefault.delay(0.025 + Double(index) * 0.03)
-              : AppDesign.Motion.exitQuick),
+              ? .easeOut(duration: 0.18).delay(0.18 + Double(index) * AppDesign.Motion.menuStaggerStep)
+              : .easeOut(duration: 0.10)),
           value: rowsVisible
         )
         .accessibilityIdentifier("fabMenu.\(item.rawValue)")
@@ -1394,16 +1494,60 @@ private struct FABFlyoutMenuCard: View {
     }
     .padding(8)
     .frame(width: 204)
-    .liquidGlassFloatingPanel(cornerRadius: 28, interactive: true)
+    // Strictly opaque panel surface so underlying text never bleeds through during or after expansion.
+    .background(
+      RoundedRectangle(cornerRadius: 28, style: .continuous)
+        .fill(AppDesign.surface)
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 28, style: .continuous)
+        .strokeBorder(AppDesign.cardBorder, lineWidth: 0.75)
+    )
+    .shadow(
+      color: Color.black.opacity(colorScheme == .dark ? 0.42 : 0.14),
+      radius: 20,
+      x: 0,
+      y: 8
+    )
+    .animation(
+      AppDesign.Motion.resolve(AppDesign.Motion.inScreenReorder, reduceMotion: reduceMotion),
+      value: hoveredIndex
+    )
+    .simultaneousGesture(
+      DragGesture(minimumDistance: 4)
+        .onChanged { value in
+          guard isOpen else { return }
+          let rowPitch: CGFloat = 50.0
+          let localY = value.location.y - 8
+          let idx = Int(floor(localY / rowPitch))
+          let validIdx: Int? = (idx >= 0 && idx < menuItems.count && value.location.x >= 0 && value.location.x <= 204) ? idx : nil
+          if validIdx != hoveredIndex {
+            if validIdx != nil { AppHaptics.selection() }
+            hoveredIndex = validIdx
+          }
+        }
+        .onEnded { _ in
+          if let chosen = hoveredIndex, chosen < menuItems.count {
+            let item = menuItems[chosen]
+            hoveredIndex = nil
+            AppHaptics.selection()
+            onAction(item)
+          } else {
+            hoveredIndex = nil
+          }
+        }
+    )
     .onChange(of: isOpen) { opened in
       tabSyncTask?.cancel()
       tabSyncTask = nil
       if opened {
         displayTab = selectedTab
+        focusedMenuIndex = 0
       } else {
+        hoveredIndex = nil
         let targetTab = selectedTab
         tabSyncTask = Task { @MainActor in
-          try? await Task.sleep(for: .milliseconds(reduceMotion ? 0 : 180))
+          try? await Task.sleep(for: .milliseconds(reduceMotion ? 0 : 320))
           guard !Task.isCancelled, !isOpen else { return }
           displayTab = targetTab
         }
@@ -1419,11 +1563,13 @@ private struct FABFlyoutMenuCard: View {
       displayTab = selectedTab
       if isOpen {
         handleOpenStateChange(true)
+        focusedMenuIndex = 0
       }
     }
     .onDisappear {
       waveTask?.cancel()
       tabSyncTask?.cancel()
+      hoveredIndex = nil
     }
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("fabFlyoutMenu")
@@ -1468,17 +1614,18 @@ private struct TabContentEntranceModifier: ViewModifier {
       .onChange(of: isActive) { active in
         guard active else { return }
         if reduceMotion {
-          contentOpacity = 0.88
-          withAnimation(.easeOut(duration: 0.14)) {
+          offsetX = 0
+          contentOpacity = 0.0
+          withAnimation(AppDesign.Motion.reduceMotionFade) {
             contentOpacity = 1
           }
         } else {
-          offsetX = direction * 8
-          contentOpacity = 0.82
-          withAnimation(AppDesign.Motion.tabIn) {
+          offsetX = direction * 24
+          contentOpacity = 0.0
+          withAnimation(AppDesign.Motion.continuity(duration: 0.42)) {
             offsetX = 0
           }
-          withAnimation(AppDesign.Motion.tabInOpacity) {
+          withAnimation(.easeOut(duration: 0.22).delay(0.08)) {
             contentOpacity = 1
           }
         }
@@ -1490,17 +1637,33 @@ private extension Notification.Name {
   static let openLessDismissCenterLift = Notification.Name("openLessDismissCenterLift")
 }
 
-// MARK: - L6 Centered Long-Press Card Lift View (Continuous Source-Frame Lift + 60ms Menu Trail)
+// MARK: - L6 Centered Long-Press Card Lift View (Source-Frame Morph + 1:1 Drag Dismiss + 25ms Stagger & Slide Highlight)
 
 private struct RootCenterLiftView: View {
   let presentation: CenterLiftPresentation
+  let onRecessionChanged: (CGFloat, Bool) -> Void
   let onDismiss: () -> Void
 
   @State private var lifted = false
   @State private var menuVisible = false
   @State private var dismissing = false
+  @State private var dragOffset: CGSize = .zero
+  @State private var isDraggingCard = false
+  @State private var hoveredActionIndex: Int? = nil
   @State private var dismissTask: Task<Void, Never>?
+  @State private var dismissGeneration = 0
+  @Namespace private var menuHighlightNS
+  @AccessibilityFocusState private var focusedActionIndex: Int?
+  @Environment(\.colorScheme) private var colorScheme
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  private var dragDistance: CGFloat {
+    hypot(dragOffset.width, dragOffset.height)
+  }
+
+  private var dragDismissProgress: CGFloat {
+    min(1.0, dragDistance / 200.0)
+  }
 
   var body: some View {
     GeometryReader { proxy in
@@ -1512,27 +1675,78 @@ private struct RootCenterLiftView: View {
         return clampedSourceY - targetCenterY
       }()
       let hasSource = !reduceMotion && presentation.sourceFrame != nil
+      let cardScale: CGFloat = {
+        if reduceMotion { return 1.0 }
+        if !lifted { return hasSource ? 1.0 : 0.86 }
+        return 1.02 - 0.20 * dragDismissProgress // smoothly scales toward 0.82 during drag
+      }()
+      let cardOffsetX: CGFloat = (!lifted || reduceMotion) ? 0 : dragOffset.width
+      let cardOffsetY: CGFloat = {
+        if reduceMotion { return 0 }
+        if !lifted { return sourceOffsetY }
+        return dragOffset.height
+      }()
+      let menuDragFade = max(0.0, 1.0 - Double(dragDismissProgress) * 3.0)
 
       VStack(spacing: 16) {
         presentation.cardContent
           .shadow(
-            color: Color.black.opacity(lifted ? 0.24 : 0.04),
+            color: Color.black.opacity(lifted ? 0.24 * (1 - Double(dragDismissProgress) * 0.6) : 0.04),
             radius: lifted ? 24 : 6,
             x: 0,
             y: lifted ? 10 : 2
           )
-          .scaleEffect(lifted ? 1.02 : (hasSource ? 1.0 : (reduceMotion ? 1.0 : 0.84)))
-          .offset(y: lifted ? 0 : sourceOffsetY)
+          .scaleEffect(cardScale)
+          .offset(x: cardOffsetX, y: cardOffsetY)
           .opacity(hasSource ? 1.0 : (lifted ? 1 : 0))
           .animation(
-            lifted
-              ? AppDesign.Motion.resolve(AppDesign.Motion.previewOpen, reduceMotion: reduceMotion)
-              : AppDesign.Motion.resolve(.timingCurve(0.32, 0.72, 0.0, 1.0, duration: 0.22), reduceMotion: reduceMotion),
+            isDraggingCard
+              ? nil
+              : (lifted
+                ? AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.46), reduceMotion: reduceMotion)
+                : AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.34), reduceMotion: reduceMotion)),
             value: lifted
+          )
+          .animation(
+            isDraggingCard
+              ? nil
+              : AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.32), reduceMotion: reduceMotion),
+            value: dragOffset
+          )
+          .gesture(
+            DragGesture(minimumDistance: 6)
+              .onChanged { value in
+                // Interrupt in-flight dismiss immediately from current frame.
+                if dismissing || !lifted {
+                  dismissGeneration += 1
+                  dismissTask?.cancel()
+                  dismissTask = nil
+                  dismissing = false
+                  lifted = true
+                  menuVisible = true
+                }
+                isDraggingCard = true
+                dragOffset = value.translation
+                onRecessionChanged(max(0, 1.0 - dragDismissProgress), true)
+              }
+              .onEnded { value in
+                isDraggingCard = false
+                let dist = hypot(value.translation.width, value.translation.height)
+                let predictedDist = hypot(value.predictedEndTranslation.width, value.predictedEndTranslation.height)
+                if dist > 72 || predictedDist > 140 {
+                  dismissCleanly()
+                } else {
+                  withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.32), reduceMotion: reduceMotion)) {
+                    dragOffset = .zero
+                  }
+                  onRecessionChanged(1.0, false)
+                }
+              }
           )
 
         VStack(spacing: 2) {
           ForEach(Array(presentation.actions.enumerated()), id: \.element.id) { idx, action in
+            let isHovered = hoveredActionIndex == idx
             if idx > 0 {
               Rectangle()
                 .fill(AppDesign.separator.opacity(0.45))
@@ -1554,24 +1768,87 @@ private struct RootCenterLiftView: View {
               .foregroundStyle(action.isDestructive ? AppDesign.danger : AppDesign.ink)
               .padding(.horizontal, 14)
               .frame(minHeight: 46)
+              .background {
+                if isHovered {
+                  RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(
+                      action.isDestructive
+                        ? AppDesign.danger.opacity(colorScheme == .dark ? 0.22 : 0.12)
+                        : (colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.07))
+                    )
+                    .matchedGeometryIfMotion(id: "centerLiftHighlight", in: menuHighlightNS, reduceMotion: reduceMotion)
+                }
+              }
               .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-              .liquidGlassInteractiveMenuRow(tint: action.isDestructive ? AppDesign.danger : nil)
             }
             .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.96, highlightCornerRadius: 20))
+            .accessibilityFocused($focusedActionIndex, equals: idx)
+            .opacity(menuVisible || reduceMotion ? 1 : 0)
+            .offset(y: menuVisible || reduceMotion ? 0 : 6)
+            .animation(
+              menuVisible
+                ? (reduceMotion
+                  ? AppDesign.Motion.reduceMotionFade
+                  : .easeOut(duration: 0.18).delay(0.18 + Double(idx) * AppDesign.Motion.menuStaggerStep))
+                : .easeOut(duration: 0.10),
+              value: menuVisible
+            )
           }
         }
         .padding(8)
         .frame(width: 244)
-        .liquidGlassFloatingPanel(cornerRadius: 26, interactive: true)
-        .scaleEffect(x: menuVisible || reduceMotion ? 1 : 0.96, y: menuVisible || reduceMotion ? 1 : 0.86, anchor: .top)
-        .offset(y: menuVisible || reduceMotion ? 0 : -6)
-        .opacity(menuVisible ? 1 : 0)
+        // Strictly opaque panel surface so underlying cards never bleed through.
+        .background(
+          RoundedRectangle(cornerRadius: 26, style: .continuous)
+            .fill(AppDesign.surface)
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: 26, style: .continuous)
+            .strokeBorder(AppDesign.cardBorder, lineWidth: 0.75)
+        )
+        .shadow(
+          color: Color.black.opacity(colorScheme == .dark ? 0.42 : 0.14),
+          radius: 20,
+          x: 0,
+          y: 8
+        )
+        .scaleEffect(x: menuVisible || reduceMotion ? 1 : 0.90, y: menuVisible || reduceMotion ? 1 : 0.72, anchor: .top)
+        .offset(y: menuVisible || reduceMotion ? 0 : -10)
+        .opacity(menuVisible ? menuDragFade : 0)
         .animation(
           menuVisible
-            ? AppDesign.Motion.resolve(AppDesign.Motion.previewButtons, reduceMotion: reduceMotion)
-                .delay(reduceMotion ? 0 : 0.06)
-            : AppDesign.Motion.resolveExit(reduceMotion: reduceMotion),
+            ? AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.38), reduceMotion: reduceMotion)
+            : AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.24), reduceMotion: reduceMotion),
           value: menuVisible
+        )
+        .animation(
+          AppDesign.Motion.resolve(AppDesign.Motion.inScreenReorder, reduceMotion: reduceMotion),
+          value: hoveredActionIndex
+        )
+        .simultaneousGesture(
+          DragGesture(minimumDistance: 4)
+            .onChanged { value in
+              let rowPitch: CGFloat = 48.5
+              let localY = value.location.y - 8
+              let idx = Int(floor(localY / rowPitch))
+              let validIdx: Int? = (idx >= 0 && idx < presentation.actions.count && value.location.x >= 0 && value.location.x <= 244) ? idx : nil
+              if validIdx != hoveredActionIndex {
+                if validIdx != nil { AppHaptics.selection() }
+                hoveredActionIndex = validIdx
+              }
+            }
+            .onEnded { _ in
+              if let chosen = hoveredActionIndex, chosen < presentation.actions.count {
+                let action = presentation.actions[chosen]
+                hoveredActionIndex = nil
+                AppHaptics.selection()
+                dismissCleanly(immediate: true) {
+                  action.handler()
+                }
+              } else {
+                hoveredActionIndex = nil
+              }
+            }
         )
       }
       .padding(.horizontal, AppDesign.Space.page)
@@ -1587,26 +1864,37 @@ private struct RootCenterLiftView: View {
     .onAppear {
       lifted = true
       menuVisible = true
+      onRecessionChanged(1.0, false)
+      focusedActionIndex = 0
     }
     .onDisappear {
       dismissTask?.cancel()
+      onRecessionChanged(0, false)
     }
   }
 
   private func dismissCleanly(immediate: Bool = false, after: (@MainActor () -> Void)? = nil) {
     guard !dismissing else { return }
     dismissing = true
+    dismissGeneration += 1
+    let gen = dismissGeneration
     dismissTask?.cancel()
+    isDraggingCard = false
+    hoveredActionIndex = nil
+    onRecessionChanged(0, false)
     if immediate || reduceMotion || presentation.sourceFrame == nil {
       onDismiss()
       after?()
       return
     }
     menuVisible = false
-    lifted = false
+    withAnimation(AppDesign.Motion.continuity(duration: 0.34)) {
+      dragOffset = .zero
+      lifted = false
+    }
     dismissTask = Task { @MainActor in
-      try? await Task.sleep(for: .milliseconds(200))
-      guard !Task.isCancelled else { return }
+      try? await Task.sleep(for: .milliseconds(320))
+      guard !Task.isCancelled, dismissGeneration == gen else { return }
       onDismiss()
       after?()
     }
@@ -1618,6 +1906,8 @@ private struct RootCenterLiftView: View {
 struct SelectionActionDockBar: View {
   let selectedCount: Int
   var emptyTitle: String = "选择词条"
+  var morphNamespace: Namespace.ID? = nil
+  var morphID: String? = nil
   var onSync: (() -> Void)? = nil
   let onDelete: () -> Void
 
@@ -1640,19 +1930,12 @@ struct SelectionActionDockBar: View {
         }
         .buttonStyle(LiquidGlassPressButtonStyle())
         .disabled(selectedCount == 0)
-        .opacity(buttonsVisible || reduceMotion ? 1 : 0.72)
-        .offset(x: buttonsVisible || reduceMotion ? 0 : -8)
+        .opacity(buttonsVisible || reduceMotion ? 1 : 0)
+        .offset(x: buttonsVisible || reduceMotion ? 0 : -10)
         .accessibilityLabel("同步至键盘")
       }
 
-      Text(selectedCount > 0 ? "已选 \(selectedCount) 项" : emptyTitle)
-        .font(.subheadline.weight(.semibold).monospacedDigit())
-        .foregroundStyle(AppDesign.ink)
-        .contentTransition(.numericText())
-        .animation(.snappy(duration: 0.22), value: selectedCount)
-        .frame(maxWidth: .infinity)
-        .frame(height: 48)
-        .liquidGlassCapsule(interactive: false)
+      centerStatusCapsule
 
       Button {
         AppHaptics.impact(.medium)
@@ -1670,24 +1953,41 @@ struct SelectionActionDockBar: View {
       }
       .buttonStyle(LiquidGlassPressButtonStyle())
       .disabled(selectedCount == 0)
-      .opacity(buttonsVisible || reduceMotion ? 1 : 0.72)
-      .offset(x: buttonsVisible || reduceMotion ? 0 : -8)
+      .opacity(buttonsVisible || reduceMotion ? 1 : 0)
+      .offset(x: buttonsVisible || reduceMotion ? 0 : 10)
       .accessibilityLabel("删除")
     }
     .padding(.horizontal, AppDesign.Space.page)
     .padding(.bottom, 8)
-    .scaleEffect(appeared || reduceMotion ? 1.0 : 0.96)
-    .offset(y: appeared || reduceMotion ? 0 : 6)
     .opacity(appeared ? 1 : 0)
-    .animation(AppDesign.Motion.resolve(AppDesign.Motion.toolbarSurface, reduceMotion: reduceMotion), value: appeared)
+    .animation(AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.36), reduceMotion: reduceMotion), value: appeared)
     .animation(
-      AppDesign.Motion.resolve(AppDesign.Motion.toolbarButtons, reduceMotion: reduceMotion)
-        .delay(reduceMotion ? 0 : 0.03),
+      reduceMotion
+        ? AppDesign.Motion.reduceMotionFade
+        : AppDesign.Motion.continuity(duration: 0.28).delay(0.16),
       value: buttonsVisible
     )
     .onAppear {
       appeared = true
       buttonsVisible = true
+    }
+  }
+
+  @ViewBuilder
+  private var centerStatusCapsule: some View {
+    let base = Text(selectedCount > 0 ? "已选 \(selectedCount) 项" : emptyTitle)
+      .font(.subheadline.weight(.semibold).monospacedDigit())
+      .foregroundStyle(AppDesign.ink)
+      .contentTransition(reduceMotion ? .identity : .numericText())
+      .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: selectedCount)
+      .frame(maxWidth: .infinity)
+      .frame(height: 48)
+      .liquidGlassCapsule(interactive: false)
+
+    if let morphNamespace, let morphID, !reduceMotion {
+      base.matchedGeometryEffect(id: morphID, in: morphNamespace)
+    } else {
+      base
     }
   }
 }

@@ -43,7 +43,7 @@ gh workflow run ci.yml --ref "$(git branch --show-current)" -f platform=desktop
 
 Cloud builds use the current remote branch unless `--ref` is supplied. Linux reuse selects a successful run for the same commit with downloadable packages. A manual branch build produces workflow artifacts. It leaves public releases unchanged.
 
-The [native acceptance action](../../.github/actions/smoke-desktop/action.yml) uses the executable built by the job. Linux exercises the installed DEB in private X11 and Wayland sessions, including AT-SPI, the multiline Ask composer, window restoration and capsule focus. Windows checks the rendered confirmation control, monitor work area and onboarding through UI Automation. macOS assembles and verifies an application bundle. For DMG or installer validation, request a [Build](../../.github/workflows/build.yml) with smoke checks.
+The [native acceptance action](../../.github/actions/smoke-desktop/action.yml) uses the executable built by the job. Linux exercises the installed DEB in private X11 and Wayland sessions, including AT-SPI, disabled-Ask focus rejection, window restoration and capsule focus. Windows checks the rendered confirmation control, monitor work area and onboarding through UI Automation. macOS assembles and verifies an application bundle. For DMG or installer validation, request a [Build](../../.github/workflows/build.yml) with smoke checks.
 
 ## Versions and release channels
 

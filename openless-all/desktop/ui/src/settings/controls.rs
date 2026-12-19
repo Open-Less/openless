@@ -38,14 +38,12 @@ impl Workspace {
             .card()
             .hover_group("settings-help")
             .flex_shrink_0()
-            .px(dp(20.))
-            .py(dp(14.))
             .when(!title.is_empty(), |d| {
                 d.child(
                     paragraph(self.t(title), 13., self.p.ink)
                         .font_family(self.p.fonts.title)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .pb(dp(7.)),
+                        .pb(dp(8.)),
                 )
             })
     }

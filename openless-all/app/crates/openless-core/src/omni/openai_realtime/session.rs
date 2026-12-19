@@ -67,13 +67,24 @@ pub(super) async fn run(
     socket: &mut transport::Socket,
     profile: Profile,
     commands: mpsc::Receiver<Command>,
+    cancelled: watch::Receiver<Option<&'static str>>,
+    partials: Arc<dyn TextStreamSink>,
+) -> Result<RawTranscript, LLMError> {
+    run_with_finish_timeout(socket, profile, commands, cancelled, partials, FINISH_TIMEOUT).await
+}
+
+pub(super) async fn run_with_finish_timeout(
+    socket: &mut transport::Socket,
+    profile: Profile,
+    commands: mpsc::Receiver<Command>,
     mut cancelled: watch::Receiver<Option<&'static str>>,
     partials: Arc<dyn TextStreamSink>,
+    finish_timeout: Duration,
 ) -> Result<RawTranscript, LLMError> {
     tokio::select! {
         biased;
         reason = cancellation(&mut cancelled) => Err(LLMError::Network(reason.into())),
-        result = compose(socket, profile, commands, partials) => result,
+        result = compose(socket, profile, commands, partials, finish_timeout) => result,
     }
 }
 
@@ -95,13 +106,14 @@ async fn compose(
     profile: Profile,
     mut commands: mpsc::Receiver<Command>,
     partials: Arc<dyn TextStreamSink>,
+    finish_timeout: Duration,
 ) -> Result<RawTranscript, LLMError> {
     let mut pcm = profile.needs_24k().then(Resampler::default);
     let mut text = String::new();
     let mut final_snapshot: Option<String> = None;
     let mut offset = 0;
     let mut finishing = None;
-    let mut deadline = Instant::now() + Duration::from_secs(600) + FINISH_TIMEOUT;
+    let mut deadline = Instant::now() + Duration::from_secs(600) + finish_timeout;
     loop {
         tokio::select! {
             _ = tokio::time::sleep_until(deadline) => return Err(LLMError::Timeout),
@@ -123,7 +135,7 @@ async fn compose(
                         if has_audio { send(socket, protocol::commit()).await?; }
                         send(socket, profile.response()).await?;
                         finishing = Some(duration_ms);
-                        deadline = Instant::now() + FINISH_TIMEOUT;
+                        deadline = Instant::now() + finish_timeout;
                     }
                     None => return Err(LLMError::Network("Realtime audio source closed before finalization".into())),
                 }

@@ -180,9 +180,6 @@ fn render(
 }
 
 fn main() {
-    if let Some(exit) = openless_ui::run_pdf_worker_if_requested() {
-        std::process::exit(exit);
-    }
     openless_ui::startup::begin();
     match std::env::args().nth(1).as_deref() {
         Some("--version") => {

@@ -119,12 +119,14 @@ impl ExperimentalNativeRuntime {
                 check()?;
                 let budget = sample.budget();
                 let pacer = compute_policy::Pacer::new(budget);
-                if pcm.len() % 2 != 0 {
+                if !pcm.len().is_multiple_of(2) {
                     return Err(failure("Invalid PCM length"));
                 }
                 let samples = pcm
-                    .chunks_exact(2)
-                    .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|b| i16::from_le_bytes(*b) as f32 / 32768.0)
                     .collect::<Vec<_>>();
                 let text = match &mut ready.engine {
                     Engine::Sense(recognizer) => {

@@ -74,8 +74,13 @@ struct StyleMarketScreen: View {
                 ForEach(Array(filteredItems.enumerated()), id: \.element.id) { index, item in
                   marketRow(item)
                     .staggeredEntrance(index: index)
+                    .transition(.opacity)
                 }
               }
+              .animation(
+                AppDesign.Motion.resolve(AppDesign.Motion.inScreenReorder, reduceMotion: reduceMotion),
+                value: filteredItems.map(\.id)
+              )
             }
           }
         }

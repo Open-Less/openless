@@ -14,12 +14,12 @@ struct HistoryScreen: View {
   @State private var searchQuery = ""
   @State private var selectionMode = false
   @State private var showSelectionRings = false
-  @State private var selectionTransitionTask: Task<Void, Never>?
   @State private var selectedIDs: Set<String> = []
   @State private var departingIDs: Set<String> = []
   @State private var dateFilterSheetPresented = false
   @State private var filterFromDate: Date?
   @State private var filterToDate: Date?
+  @Namespace private var bottomBarNS
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -107,11 +107,15 @@ struct HistoryScreen: View {
                     ForEach(Array(group.entries.enumerated()), id: \.element.id) { rowIdx, entry in
                       historyCardRow(entry)
                         .staggeredEntrance(index: groupIdx * 3 + rowIdx)
-                        .transition(.asymmetric(insertion: .opacity, removal: .identity))
+                        .transition(.asymmetric(insertion: .opacity, removal: .opacity))
                     }
                   }
                 }
               }
+              .animation(
+                AppDesign.Motion.resolve(AppDesign.Motion.inScreenReorder, reduceMotion: reduceMotion),
+                value: filteredEntries.map(\.id)
+              )
             }
           }
         }
@@ -125,24 +129,31 @@ struct HistoryScreen: View {
         await content.loadHistory(query: searchQuery, fromDate: filterFromDate, toDate: filterToDate)
       }
 
-      // Bottom 48pt Floating Search Bar yielding cleanly to 3-part multi-select action bar
-      if selectionMode {
-        SelectionActionDockBar(
-          selectedCount: selectedIDs.count,
-          emptyTitle: "选择记录",
-          onDelete: {
-            confirmBatchDelete()
-          }
-        )
-        .transition(.move(edge: .bottom).combined(with: .opacity))
-      } else {
-        FloatingLiquidSearchBar(text: $searchQuery, placeholder: "搜索")
-          .transition(.move(edge: .bottom).combined(with: .opacity))
+      // Bottom 48pt Floating Search Bar morphing cleanly into multi-select action bar via shared capsule geometry
+      ZStack {
+        if selectionMode {
+          SelectionActionDockBar(
+            selectedCount: selectedIDs.count,
+            emptyTitle: "选择记录",
+            morphNamespace: bottomBarNS,
+            morphID: "historyBottomCapsule",
+            onDelete: {
+              confirmBatchDelete()
+            }
+          )
+          .transition(.opacity)
+        } else {
+          FloatingLiquidSearchBar(text: $searchQuery, placeholder: "搜索")
+            .matchedGeometryIfMotion(id: "historyBottomCapsule", in: bottomBarNS, reduceMotion: reduceMotion)
+            .transition(.opacity)
+        }
       }
+      .animation(
+        AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.40), reduceMotion: reduceMotion),
+        value: selectionMode
+      )
     }
     .onDisappear {
-      selectionTransitionTask?.cancel()
-      selectionTransitionTask = nil
       showSelectionRings = false
       selectionMode = false
       selectedIDs.removeAll()
@@ -237,7 +248,7 @@ struct HistoryScreen: View {
         }
         .buttonStyle(.plain)
         .accessibilityHidden(true)
-        .transition(.scale(scale: 0.7).combined(with: .opacity))
+        .transition(reduceMotion ? .opacity : .scale(scale: 0.72).combined(with: .opacity))
       }
 
       RigidCardContainer(shadowEnabled: true) {
@@ -344,34 +355,18 @@ struct HistoryScreen: View {
   // MARK: - Dual-Stage Selection & Peel-Up Deletion Orchestration
 
   private func enterSelectionMode() {
-    selectionTransitionTask?.cancel()
     selectedIDs.removeAll()
-    withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
+    withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.inScreenReorder, reduceMotion: reduceMotion)) {
       selectionMode = true
-    }
-    selectionTransitionTask = Task { @MainActor in
-      try? await Task.sleep(for: .milliseconds(120))
-      guard !Task.isCancelled else { return }
-      selectionTransitionTask = nil
-      withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.spring, reduceMotion: reduceMotion)) {
-        showSelectionRings = true
-      }
+      showSelectionRings = true
     }
   }
 
   private func exitSelectionMode() {
-    selectionTransitionTask?.cancel()
-    withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
+    withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.inScreenReorder, reduceMotion: reduceMotion)) {
       showSelectionRings = false
-    }
-    selectionTransitionTask = Task { @MainActor in
-      try? await Task.sleep(for: .milliseconds(90))
-      guard !Task.isCancelled else { return }
-      selectionTransitionTask = nil
-      withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
-        selectionMode = false
-        selectedIDs.removeAll()
-      }
+      selectionMode = false
+      selectedIDs.removeAll()
     }
   }
 
@@ -409,8 +404,6 @@ struct HistoryScreen: View {
       try? await Task.sleep(for: .milliseconds(185))
       withAnimation(AppDesign.Motion.resolve(.spring(response: 0.34, dampingFraction: 0.88), reduceMotion: reduceMotion)) {
         if exitSelection {
-          selectionTransitionTask?.cancel()
-          selectionTransitionTask = nil
           showSelectionRings = false
           selectionMode = false
           selectedIDs.removeAll()
@@ -469,6 +462,7 @@ private struct HistoryDateFilterSheet: View {
 
   let onApply: (Date?, Date?) -> Void
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   init(fromDate: Date?, toDate: Date?, onApply: @escaping (Date?, Date?) -> Void) {
     _enableFrom = State(initialValue: fromDate != nil)
@@ -496,8 +490,8 @@ private struct HistoryDateFilterSheet: View {
         }
         .listRowBackground(AppDesign.surface)
       }
-      .animation(AppDesign.Motion.accordionOpen, value: enableFrom)
-      .animation(AppDesign.Motion.accordionOpen, value: enableTo)
+      .animation(AppDesign.Motion.resolve(AppDesign.Motion.accordionOpen, reduceMotion: reduceMotion), value: enableFrom)
+      .animation(AppDesign.Motion.resolve(AppDesign.Motion.accordionOpen, reduceMotion: reduceMotion), value: enableTo)
       .opaqueRouteSurface()
       .navigationTitle("按日期筛选")
       .navigationBarTitleDisplayMode(.inline)

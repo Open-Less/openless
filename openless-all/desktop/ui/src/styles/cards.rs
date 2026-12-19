@@ -80,9 +80,9 @@ impl Workspace {
             .child(
                 p.solid("import", p.accent())
                     .named(import.clone())
-                    .px(dp(19.))
+                    .px(dp(20.))
                     .h(dp(40.))
-                    .rounded(dp(16.))
+                    .rounded(radius::md())
                     .text_size(dp(14.))
                     .when(!stacked, |d| d.mt(dp(40.)))
                     .child(icon("archive", 15., white()))
@@ -206,10 +206,10 @@ impl Workspace {
                     .items_center()
                     .justify_center()
                     .gap(dp(8.))
-                    .p(dp(16.))
+                    .p(dp(12.))
                     .named(self.t("style.pack.addPackTileTitle"))
                     .cursor_pointer()
-                    .rounded(dp(16.))
+                    .rounded(radius::inner(radius::CARD, 8.))
                     .border_1()
                     .border_color(p.line_strong())
                     .bg(p.surface)
@@ -218,7 +218,7 @@ impl Workspace {
                     .child(
                         row()
                             .size(dp(44.))
-                            .rounded(dp(16.))
+                            .rounded(radius::inner(radius::XL, 12.))
                             .justify_center()
                             .child(icon("plus", 22., p.text)),
                     )
@@ -248,7 +248,7 @@ impl Workspace {
                         .id("packs")
                         .flex_1()
                         .min_h_0()
-                        .p(dp(if stacked { 14. } else { 18. }))
+                        .p(dp(8.))
                         .overflow_y_scroll()
                         .child(grid),
                 ),
@@ -280,7 +280,7 @@ impl Workspace {
             .control(card_id(pack, "icon"))
             .named(upload.clone())
             .size(dp(40.))
-            .rounded(dp(16.))
+            .rounded(radius::inner(radius::XL, 12.))
             .border_1()
             .border_color(p.line_strong())
             .bg(p.surface)
@@ -505,11 +505,11 @@ impl Workspace {
             .when_some(by, |d, login| {
                 d.child(
                     row()
-                        .gap(dp(5.))
+                        .gap(dp(4.))
                         .pl(dp(4.))
                         .pr(dp(8.))
                         .h(dp(24.))
-                        .rounded(dp(10.))
+                        .rounded_full()
                         .bg(p.green.opacity(0.12))
                         .flex_shrink_0()
                         .max_w_full()
@@ -584,13 +584,16 @@ impl Workspace {
         });
         let blocked = active || self.packs.activating;
         let action_fg = if active { p.text } else { white() };
+        let card_btn_radius = radius::inner(radius::XL, 12.);
         let action_shell = if active {
             p.control(card_id(pack, "activate"))
+                .rounded(card_btn_radius)
                 .bg(p.ink.opacity(0.08))
                 .border_1()
                 .border_color(p.line)
         } else {
             p.solid(card_id(pack, "activate"), p.accent())
+                .rounded(card_btn_radius)
                 .border_1()
                 .border_color(transparent_black())
         }
@@ -618,7 +621,8 @@ impl Workspace {
                 p.control(card_id(pack, "export"))
                     .named(archive.clone())
                     .h(dp(27.))
-                    .px(dp(10.))
+                    .px(dp(12.))
+                    .rounded(card_btn_radius)
                     .child(icon("archive", 14., p.text))
                     .child(archive)
                     .on_press(self.click(cx, move |s, _, cx| s.export_style(&export, cx))),
@@ -627,7 +631,8 @@ impl Workspace {
                 p.control(card_id(pack, "edit"))
                     .named(edit_title.clone())
                     .h(dp(27.))
-                    .px(dp(10.))
+                    .px(dp(12.))
+                    .rounded(card_btn_radius)
                     .child(icon("pencil", 14., p.text))
                     .child(edit_title)
                     .when_else(
@@ -650,6 +655,7 @@ impl Workspace {
                     p.control(card_id(pack, "delete"))
                         .named(hint.clone())
                         .size(dp(27.))
+                        .rounded(card_btn_radius)
                         .child(icon("trash", 14., p.red))
                         .hover_label(hint)
                         .on_press(self.click(cx, move |s, w, cx| s.remove_style(&remove, w, cx))),
@@ -657,8 +663,8 @@ impl Workspace {
             });
         col()
             .w_full()
-            .p(dp(16.))
-            .rounded(dp(16.))
+            .p(dp(12.))
+            .rounded(radius::inner(radius::CARD, 8.))
             .min_h(dp(236.))
             .justify_between()
             .bg(if active { p.subtle } else { p.bg })

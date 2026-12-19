@@ -4,7 +4,10 @@ import { useTranslation } from 'react-i18next';
 import { copyTextToClipboard } from '../../../api/files';
 import { PageSkeleton } from '../../../components/ui/PageSkeleton';
 import { useHotkeySettings } from '../../../data/preferences';
-import { buildPolishStrategyAgentSkill } from '../../../lib/polishStrategyAgentSkill';
+import {
+  buildPolishStrategyAgentSkill,
+  clampPolishStrategyScriptToUtf8Bytes,
+} from '../../../lib/polishStrategyAgentSkill';
 import { Button } from '../../../ui/controls/Button';
 import { SettingRow, Toggle } from '../../../ui/controls/SettingRow';
 import { FieldFrame } from '../../../ui/controls/TextField';
@@ -115,7 +118,9 @@ export function PolishStrategySection() {
                   className="ol-field-control"
                   value={prefs.polishStrategyScript}
                   onChange={(event) => {
-                    const polishStrategyScript = event.target.value.slice(0, 32_768);
+                    const polishStrategyScript = clampPolishStrategyScriptToUtf8Bytes(
+                      event.target.value,
+                    );
                     void updatePrefs((current) => ({ ...current, polishStrategyScript }));
                   }}
                   placeholder={t('settings.recording.polishStrategyScriptPlaceholder')}
@@ -123,7 +128,6 @@ export function PolishStrategySection() {
                   autoCapitalize="none"
                   autoCorrect="off"
                   rows={12}
-                  maxLength={32_768}
                 />
               </FieldFrame>
             </div>

@@ -2,6 +2,7 @@ pub(crate) mod macos;
 
 pub(crate) use openless_desktop_host::browser_scene::observation;
 
+#[allow(dead_code)]
 pub(crate) fn read_frozen(
     target: &crate::selection::SelectionInsertionTarget,
     grant: openless_core::browser_scene::SceneAuthorization,

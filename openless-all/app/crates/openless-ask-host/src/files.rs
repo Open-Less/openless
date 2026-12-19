@@ -322,3 +322,26 @@ fn install_pdf_worker_limits() -> io::Result<()> {
     };
     result.map_err(io::Error::other)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pdf_worker_resource_bounds_match_contract() {
+        assert_eq!(PDF_WORKER_FLAG, "--openless-ask-pdf-worker");
+        assert_eq!(PDF_WORKER_MEMORY, 512 * 1024 * 1024);
+        assert_eq!(PDF_WORKER_CPU_SECONDS, 5);
+        assert_eq!(PDF_WORKER_TIMEOUT, Duration::from_secs(8));
+    }
+
+    #[tokio::test]
+    async fn load_selected_rejects_control_characters_and_unsupported_extensions() {
+        let scope = AttachmentScope::new();
+        let bad_name = load_selected(&scope, PathBuf::from("bad\nname.pdf")).await;
+        assert_eq!(bad_name.unwrap_err(), AttachmentError::UnsupportedFile);
+        let bad_ext = load_selected(&scope, PathBuf::from("archive.zip")).await;
+        assert_eq!(bad_ext.unwrap_err(), AttachmentError::UnsupportedFile);
+        assert!(scope.list().is_empty());
+    }
+}

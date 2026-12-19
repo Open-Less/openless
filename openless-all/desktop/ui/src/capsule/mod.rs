@@ -2,7 +2,7 @@ mod auxiliary;
 mod cards;
 mod control;
 mod draw;
-mod panel;
+pub(crate) mod panel;
 pub(crate) mod platform;
 mod rail;
 mod regions;
@@ -632,8 +632,13 @@ impl Workspace {
                 let capture = matches!(state.phase, D::Starting | D::Recording);
                 if capture {
                     self.overlay.preview = false;
-                    if state.session_id == self.overlay.audio && self.meter_only(state, cx) {
-                        return;
+                    if state.session_id == self.overlay.audio {
+                        if !self.prefs.show_capsule {
+                            return;
+                        }
+                        if self.meter_only(state, cx) {
+                            return;
+                        }
                     }
                     if state.session_id != self.overlay.audio {
                         self.overlay.audio = state.session_id;

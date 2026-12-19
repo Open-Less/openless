@@ -615,9 +615,9 @@ impl Workspace {
                 ))
                 .child(
                     paragraph(formatted, 13., p.text)
-                        .p(dp(10.))
-                        .rounded(dp(10.))
-                        .bg(p.surface),
+                        .p(dp(12.))
+                        .rounded(radius::inner(radius::CARD, 16.))
+                        .bg(p.bg),
                 )
                 .child(
                     paragraph(self.t("settings.remoteInput.certVerifyHint"), 12., p.muted)

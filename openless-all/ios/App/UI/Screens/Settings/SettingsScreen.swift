@@ -18,6 +18,7 @@ struct SettingsScreen: View {
   @State private var versionTapCount = 0
   @State private var tapResetTask: Task<Void, Never>?
   @State private var rowPulses: [String: Int] = [:]
+  @Namespace private var searchRowNS
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.appAccentColor) private var appAccentColor
@@ -82,6 +83,7 @@ struct SettingsScreen: View {
           }
           if trimmedQuery.isEmpty {
             accountCard
+              .matchedGeometryIfMotion(id: "settings-row-account", in: searchRowNS, properties: .position, reduceMotion: reduceMotion)
               .transition(.opacity)
 
             settingsGroup(title: "输入与文字", entries: inputEntries)
@@ -109,13 +111,13 @@ struct SettingsScreen: View {
               .padding(.top, 24)
               .transition(.opacity)
             } else {
-              settingsGroup(title: "搜索", entries: results)
+              settingsGroup(title: "搜索", entries: results, isSearchResult: true)
                 .transition(.opacity)
             }
           }
         }
         .animation(
-          AppDesign.Motion.resolve(AppDesign.Motion.easeOutDefault, reduceMotion: reduceMotion),
+          AppDesign.Motion.resolve(AppDesign.Motion.inScreenReorder, reduceMotion: reduceMotion),
           value: trimmedQuery
         )
         .padding(.horizontal, AppDesign.Space.page)
@@ -197,7 +199,7 @@ struct SettingsScreen: View {
 
     return Button {
       AppHaptics.selection()
-      router.push(.account)
+      router.push(.account, zoomSourceID: "settings-account-card")
     } label: {
       RigidCardContainer(shadowEnabled: true) {
         HStack(spacing: 14) {
@@ -227,6 +229,7 @@ struct SettingsScreen: View {
       }
     }
     .buttonStyle(RigidCardPressButtonStyle())
+    .zoomTransitionSource(id: "settings-account-card", in: zoomNS)
     .accessibilityIdentifier("settingsAccountCard")
   }
 
@@ -346,18 +349,19 @@ struct SettingsScreen: View {
     ]
   }
 
-  private func settingsGroup(title: String, entries: [SettingEntry]) -> some View {
+  private func settingsGroup(title: String, entries: [SettingEntry], isSearchResult: Bool = false) -> some View {
     VStack(alignment: .leading, spacing: 0) {
       FlatSectionHeader(title: title)
       FlatGroupContainer {
         ForEach(Array(entries.enumerated()), id: \.element.id) { idx, entry in
+          let zoomID = isSearchResult ? "settings-search-\(entry.id)" : "settings-entry-\(entry.id)"
           if idx > 0 {
             FlatRowDivider(leadingInset: 57)
           }
           Button {
             rowPulses[entry.id, default: 0] += 1
             AppHaptics.selection()
-            router.push(entry.route)
+            router.push(entry.route, zoomSourceID: zoomID)
           } label: {
             HStack(spacing: 13) {
               KubaiLineIcon(
@@ -387,6 +391,13 @@ struct SettingsScreen: View {
             .contentShape(Rectangle())
           }
           .buttonStyle(FlatRowButtonStyle())
+          .zoomTransitionSource(id: zoomID, in: zoomNS)
+          .matchedGeometryIfMotion(
+            id: "settings-row-\(entry.id)",
+            in: searchRowNS,
+            properties: .position,
+            reduceMotion: reduceMotion
+          )
           .accessibilityIdentifier(entry.accessibilityID)
         }
       }
@@ -471,16 +482,23 @@ struct SettingsTopMorphSearchBar: View {
   @Binding var searchQuery: String
 
   @State private var focusTask: Task<Void, Never>?
+  @State private var fieldContentVisible = false
   @FocusState private var searchFocused: Bool
+  @AccessibilityFocusState private var accessibilityFocusTarget: SearchA11yFocus?
   @Namespace private var searchGlassNS
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+  private enum SearchA11yFocus: Hashable {
+    case openButton
+    case textField
+  }
+
   private var openAnimation: Animation {
-    AppDesign.Motion.resolve(AppDesign.Motion.toolbarWiden, reduceMotion: reduceMotion)
+    AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.38), reduceMotion: reduceMotion)
   }
 
   private var closeAnimation: Animation {
-    AppDesign.Motion.resolveExit(reduceMotion: reduceMotion)
+    AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.34), reduceMotion: reduceMotion)
   }
 
   var body: some View {
@@ -500,14 +518,16 @@ struct SettingsTopMorphSearchBar: View {
               .font(.subheadline)
               .foregroundStyle(AppDesign.ink)
               .focused($searchFocused)
+              .accessibilityFocused($accessibilityFocusTarget, equals: .textField)
               .submitLabel(.search)
               .accessibilityIdentifier("settingsSearchField")
+              .opacity(fieldContentVisible || reduceMotion ? 1 : 0)
               .transition(.opacity)
 
             let showClear = !searchQuery.isEmpty
             Button {
               AppHaptics.selection()
-              withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
+              withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.inScreenReorder, reduceMotion: reduceMotion)) {
                 searchQuery = ""
               }
             } label: {
@@ -520,7 +540,7 @@ struct SettingsTopMorphSearchBar: View {
             }
             .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
             .padding(.trailing, -8)
-            .opacity(showClear ? 1 : 0)
+            .opacity(showClear && (fieldContentVisible || reduceMotion) ? 1 : 0)
             .scaleEffect(showClear || reduceMotion ? 1 : 0.85)
             .allowsHitTesting(showClear)
             .accessibilityHidden(!showClear)
@@ -545,6 +565,7 @@ struct SettingsTopMorphSearchBar: View {
                 .contentShape(Circle())
             }
             .buttonStyle(.plain)
+            .accessibilityFocused($accessibilityFocusTarget, equals: .openButton)
             .accessibilityLabel("搜索设置")
             .accessibilityIdentifier("settingsSearchButton")
           }
@@ -567,8 +588,8 @@ struct SettingsTopMorphSearchBar: View {
             reduceMotion
               ? .opacity
               : .asymmetric(
-                insertion: .offset(x: -8).combined(with: .scale(scale: 0.96)).combined(with: .opacity),
-                removal: .opacity
+                insertion: .offset(x: 16).combined(with: .scale(scale: 0.92)).combined(with: .opacity),
+                removal: .offset(x: 10).combined(with: .opacity)
               )
           )
           .accessibilityLabel("关闭搜索")
@@ -583,6 +604,13 @@ struct SettingsTopMorphSearchBar: View {
         focusTask?.cancel()
         focusTask = nil
         searchFocused = false
+        withAnimation(.easeOut(duration: 0.10)) {
+          fieldContentVisible = false
+        }
+      } else if !fieldContentVisible {
+        withAnimation(reduceMotion ? AppDesign.Motion.reduceMotionFade : .easeOut(duration: 0.18).delay(0.15)) {
+          fieldContentVisible = true
+        }
       }
     }
     .onDisappear {
@@ -593,18 +621,26 @@ struct SettingsTopMorphSearchBar: View {
 
   private func openSearch() {
     focusTask?.cancel()
+    fieldContentVisible = reduceMotion
     withAnimation(openAnimation) {
       searchOpen = true
     }
+    if !reduceMotion {
+      withAnimation(.easeOut(duration: 0.18).delay(0.15)) {
+        fieldContentVisible = true
+      }
+    }
     if reduceMotion {
       searchFocused = true
+      accessibilityFocusTarget = .textField
     } else {
       // Defer software keyboard IPC slightly until the Liquid Glass capsule finishes its
       // primary leftward expansion so Metal refraction runs at a locked 120Hz without hitching.
       focusTask = Task { @MainActor in
-        try? await Task.sleep(for: .milliseconds(165))
+        try? await Task.sleep(for: .milliseconds(175))
         guard !Task.isCancelled, searchOpen else { return }
         searchFocused = true
+        accessibilityFocusTarget = .textField
       }
     }
   }
@@ -613,9 +649,17 @@ struct SettingsTopMorphSearchBar: View {
     focusTask?.cancel()
     focusTask = nil
     searchFocused = false
+    withAnimation(.easeOut(duration: reduceMotion ? 0.12 : 0.10)) {
+      fieldContentVisible = false
+    }
     withAnimation(closeAnimation) {
       searchQuery = ""
       searchOpen = false
+    }
+    Task { @MainActor in
+      try? await Task.sleep(for: .milliseconds(60))
+      guard !searchOpen else { return }
+      accessibilityFocusTarget = .openButton
     }
   }
 }

@@ -336,8 +336,8 @@ impl Workspace {
                     .flex_shrink_0()
                     .py(dp(8.))
                     .px(dp(12.))
-                    .rounded(dp(11.))
-                    .gap(dp(11.))
+                    .rounded(radius::md())
+                    .gap(dp(12.))
                     .cursor_pointer()
                     .when(active, |d| d.bg(p.active))
                     .when(!active, |d| d.hover(move |s| s.bg(p.hover)))
@@ -436,8 +436,8 @@ impl Workspace {
         let elapsed = self.changed.elapsed().as_secs_f32() * 1000.;
         col()
             .bg(p.card)
-            .rounded(dp(21.))
-            .p(dp(6.))
+            .rounded(radius::card())
+            .p(dp(12.))
             .flex_shrink_0()
             .children(pages.into_iter().enumerate().map(|(i, item)| {
                 let desc = item.description_key.map(|key| self.t(key));
@@ -446,10 +446,10 @@ impl Workspace {
                         "category-{}-{}",
                         item.section, item.id
                     )))
-                    .rounded(dp(15.))
-                    .gap(dp(14.))
-                    .py(dp(16.))
-                    .px(dp(15.))
+                    .rounded(radius::inner(radius::CARD, 12.))
+                    .gap(dp(12.))
+                    .py(dp(12.))
+                    .px(dp(8.))
                     .min_h(dp(77.))
                     .when(searching && i == self.settings.result_index, |d| {
                         d.bg(p.surface)
@@ -462,7 +462,7 @@ impl Workspace {
                         row()
                             .size(dp(35.))
                             .flex_shrink_0()
-                            .rounded(dp(11.))
+                            .rounded(radius::inner(radius::LG, 8.))
                             .justify_center()
                             .bg(p.bg)
                             .child(icon(item.icon, 18., p.text)),

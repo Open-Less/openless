@@ -140,7 +140,7 @@ struct TranslationScreen: View {
                   }
                 }
                 .animation(
-                  AppDesign.Motion.resolve(AppDesign.Motion.spring, reduceMotion: reduceMotion),
+                  AppDesign.Motion.resolve(AppDesign.Motion.inScreenReorder, reduceMotion: reduceMotion),
                   value: orderedTargets
                 )
                 .animation(
@@ -250,6 +250,7 @@ private struct SwipeableTranslationRow: View {
   let onDelete: () -> Void
 
   @GestureState private var dragX: CGFloat = 0
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   private let revealWidth: CGFloat = 78
 
   private var effectiveOffset: CGFloat {
@@ -334,7 +335,10 @@ private struct SwipeableTranslationRow: View {
         onDelete()
       }
     }
-    .animation(AppDesign.Motion.quickSpring, value: isSwipedOpen)
+    .animation(
+      AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion),
+      value: isSwipedOpen
+    )
   }
 }
 

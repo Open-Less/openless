@@ -53,6 +53,7 @@ impl TextInserter {
         Self
     }
 
+    #[allow(dead_code)]
     pub(crate) fn insert_confirmed(
         &self,
         text: &str,
@@ -122,6 +123,7 @@ impl TextInserter {
         )
     }
 
+    #[allow(dead_code)]
     pub fn insert(
         &self,
         text: &str,
@@ -277,6 +279,7 @@ pub(crate) fn copy_text_to_clipboard_if_current(
     )
 }
 
+#[allow(dead_code)]
 pub(crate) fn clipboard_revision_matches(expected: Option<u64>, current: Option<u64>) -> bool {
     expected.is_some() && expected == current
 }

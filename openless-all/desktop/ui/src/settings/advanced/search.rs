@@ -273,7 +273,7 @@ impl Workspace {
                     .child(
                         Input::new(input)
                             .disabled(state.saving)
-                            .rounded(dp(12.))
+                            .rounded(radius::inner(radius::CARD, 16.))
                             .h(dp(37.))
                             .when(secret, |i| i.mask_toggle()),
                     )

@@ -25,13 +25,23 @@ const UV_SHA256: &str = "cfa719fbbd23f26713394dea2692b7f146aa1b5713ce5e776e87870
 fn error(message: impl std::fmt::Display) -> BackendError {
     BackendError::new(BackendErrorCode::Platform, message.to_string())
 }
+fn sha256_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
 fn marker(directory: &Path) -> String {
     format!(
         "{}:{}:{}:{}",
         PYTHON,
         UV_SHA256,
         directory.display(),
-        format_args!("{:x}", Sha256::digest(format!("{WORKER}\n{REQUIREMENTS}")))
+        sha256_hex(format!("{WORKER}\n{REQUIREMENTS}").as_bytes())
     )
 }
 pub fn python(directory: &Path) -> PathBuf {
@@ -74,7 +84,7 @@ pub fn installed(directory: &Path) -> bool {
     let Ok(worker) = std::fs::read(script(directory)) else {
         return false;
     };
-    let hash = format!("{:x}", Sha256::digest(&worker));
+    let hash = sha256_hex(&worker);
     PREVIOUS_WORKERS.iter().any(|(environment, expected)| {
         receipt == format!("{PYTHON}:{UV_SHA256}:{}:{environment}", directory.display())
             && (hash == *expected || worker == WORKER.as_bytes())
@@ -168,7 +178,7 @@ async fn run(
 
 async fn installer_bytes(path: &Path) -> Result<Vec<u8>, BackendError> {
     if let Ok(bytes) = std::fs::read(path) {
-        if bytes.len() == UV_BYTES && format!("{:x}", Sha256::digest(&bytes)) == UV_SHA256 {
+        if bytes.len() == UV_BYTES && sha256_hex(&bytes) == UV_SHA256 {
             return Ok(bytes);
         }
     }
@@ -206,7 +216,7 @@ async fn installer_bytes(path: &Path) -> Result<Vec<u8>, BackendError> {
         }
         std::fs::write(&partial, &bytes).map_err(error)?;
     }
-    if bytes.len() != UV_BYTES || format!("{:x}", Sha256::digest(&bytes)) != UV_SHA256 {
+    if bytes.len() != UV_BYTES || sha256_hex(&bytes) != UV_SHA256 {
         let _ = std::fs::remove_file(&partial);
         return Err(error("TextStream installer checksum mismatch"));
     }

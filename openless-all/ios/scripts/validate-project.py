@@ -79,6 +79,10 @@ for source_dir in [root / "Keyboard", root / "PlatformShared"]:
     for path in source_dir.rglob("*.swift"):
         text = path.read_text()
         assert all(item not in text for item in ["AVAudioEngine", "URLSession", "UIApplication.shared"]), f"Forbidden extension API in {path}"
+ui_forbidden_re = re.compile(r"\b(?:sqlite3_|import\s+SQLite3?|Timer\.publish\(every:\s*1(?:\.0)?,|scheduledTimer\(withTimeInterval:\s*1(?:\.0)?,)")
+for path in (root / "App" / "UI").rglob("*.swift"):
+    text = path.read_text()
+    assert not ui_forbidden_re.search(text), f"UI/Core boundary or 1Hz idle timer violation in {path.relative_to(root)}"
 brand = root / "Resources/Brand.xcassets/OpenLessBrand.imageset/OpenLessBrand.png"
 # The in-product mark must be transparent; SpringBoard uses a separate opaque tile.
 subprocess.run(["swift", "-e", r"""

@@ -7,16 +7,63 @@ pub(crate) use crate::hover::{HoverExt, Placement};
 use gpui::{prelude::*, *};
 use std::{borrow::Cow, collections::HashMap, sync::LazyLock};
 
+static GLYPHS: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../assets/icons.json")).expect("Lucide artwork")
+});
+static DUOTONE: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../assets/duotone-icons.json"))
+        .expect("Kubai duotone artwork")
+});
+static APP_ICON_PATHS: LazyLock<HashMap<String, SharedString>> = LazyLock::new(|| {
+    GLYPHS
+        .keys()
+        .map(|k| (k.clone(), SharedString::from(format!("app/{k}.svg"))))
+        .collect()
+});
+static DUOTONE_ICON_PATHS: LazyLock<HashMap<String, SharedString>> = LazyLock::new(|| {
+    DUOTONE
+        .keys()
+        .map(|k| (k.clone(), SharedString::from(format!("duotone/{k}.svg"))))
+        .collect()
+});
+
+#[derive(Hash, PartialEq, Eq)]
+struct TextWidthKey {
+    font_ptr: usize,
+    weight_bits: u32,
+    size_bits: u32,
+    rem_bits: u32,
+    text: SharedString,
+}
+
+thread_local! {
+    static TEXT_WIDTH_CACHE: std::cell::RefCell<HashMap<TextWidthKey, f32>> =
+        std::cell::RefCell::new(HashMap::with_capacity(256));
+}
+
 pub struct Artwork;
+impl Artwork {
+    fn component_icon(name: &str) -> Option<&'static [u8]> {
+        Some(match name {
+            "asterisk" => br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6v12"/><path d="M17.196 9 6.804 15"/><path d="m6.804 9 10.392 6"/></svg>"#,
+            "case-sensitive" => br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m2 16 4.039-9.69a.5.5 0 0 1 .923 0L11 16"/><path d="M22 9v7"/><path d="M3.304 13h6.392"/><circle cx="18.5" cy="12.5" r="3.5"/></svg>"#,
+            "chevron-down" => br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>"#,
+            "chevron-left" => br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>"#,
+            "chevron-right" => br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>"#,
+            "circle-check" => br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>"#,
+            "circle-x" => br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>"#,
+            "external-link" => br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>"#,
+            "eye-off" => br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></svg>"#,
+            "loader" => br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4"/><path d="m16.2 7.8 2.9-2.9"/><path d="M18 12h4"/><path d="m16.2 16.2 2.9 2.9"/><path d="M12 18v4"/><path d="m4.9 19.1 2.9-2.9"/><path d="M2 12h4"/><path d="m4.9 4.9 2.9 2.9"/></svg>"#,
+            "minus" => br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg>"#,
+            "replace" => br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4a2 2 0 0 1 2-2"/><path d="M16 10a2 2 0 0 1-2-2"/><path d="M20 2a2 2 0 0 1 2 2"/><path d="M22 8a2 2 0 0 1-2 2"/><path d="m3 7 3 3 3-3"/><path d="M6 10V5a3 3 0 0 1 3-3h1"/><rect x="2" y="14" width="8" height="8" rx="2"/></svg>"#,
+            "triangle-alert" => br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>"#,
+            _ => return None,
+        })
+    }
+}
 impl AssetSource for Artwork {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        static GLYPHS: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
-            serde_json::from_str(include_str!("../assets/icons.json")).expect("Lucide artwork")
-        });
-        static DUOTONE: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
-            serde_json::from_str(include_str!("../assets/duotone-icons.json"))
-                .expect("Kubai duotone artwork")
-        });
         if let Some(name) = path
             .strip_prefix("app/")
             .and_then(|n| n.strip_suffix(".svg"))
@@ -29,13 +76,22 @@ impl AssetSource for Artwork {
         {
             return Ok(DUOTONE.get(name).map(|s| Cow::Borrowed(s.as_bytes())));
         }
+        if let Some(name) = path
+            .strip_prefix("icons/")
+            .and_then(|n| n.strip_suffix(".svg"))
+        {
+            return Ok(GLYPHS
+                .get(name)
+                .map(|s| Cow::Borrowed(s.as_bytes()))
+                .or_else(|| Self::component_icon(name).map(Cow::Borrowed)));
+        }
         if path == "app/logo.png" {
             return Ok(Some(Cow::Borrowed(include_bytes!("../../icons/icon.png"))));
         }
-        gpui_component_assets::Assets.load(path)
+        Ok(None)
     }
-    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        gpui_component_assets::Assets.list(path)
+    fn list(&self, _path: &str) -> Result<Vec<SharedString>> {
+        Ok(Vec::new())
     }
 }
 
@@ -115,13 +171,32 @@ impl Palette {
     }
 
     pub fn text_width(self, w: &Window, text: SharedString, font: f32, weight: FontWeight) -> f32 {
+        let rem = f32::from(w.rem_size());
+        let key = TextWidthKey {
+            font_ptr: self.fonts.ui.as_ptr() as usize,
+            weight_bits: weight.0.to_bits(),
+            size_bits: font.to_bits(),
+            rem_bits: rem.to_bits(),
+            text: text.clone(),
+        };
+        if let Some(width) = TEXT_WIDTH_CACHE.with(|c| c.borrow().get(&key).copied()) {
+            return width;
+        }
         let mut style = w.text_style();
         style.font_family = self.fonts.ui.into();
         style.font_weight = weight;
         let run = style.to_run(text.len());
         let size = dp(font).to_pixels(w.rem_size());
-        f32::from(w.text_system().shape_line(text, size, &[run], None).width) * 16.
-            / f32::from(w.rem_size())
+        let width = f32::from(w.text_system().shape_line(text, size, &[run], None).width) * 16.
+            / rem;
+        TEXT_WIDTH_CACHE.with(|c| {
+            let mut map = c.borrow_mut();
+            if map.len() >= 1024 {
+                map.clear();
+            }
+            map.insert(key, width);
+        });
+        width
     }
 
     pub fn numeric(self, text: impl Into<SharedString>, size: f32, color: Hsla) -> Div {
@@ -152,15 +227,15 @@ impl Palette {
     }
 
     pub fn card(self) -> Div {
-        col().rounded(dp(24.)).bg(self.card).p(dp(16.))
+        col().rounded(radius::card()).bg(self.card).p(dp(16.))
     }
 
     pub fn control(self, id: impl Into<ElementId>) -> Stateful<Div> {
         row()
             .id(id)
             .justify_center()
-            .gap(dp(6.))
-            .rounded(dp(10.))
+            .gap(dp(8.))
+            .rounded(radius::md())
             .cursor_pointer()
             .flex_shrink_0()
             .whitespace_nowrap()
@@ -185,8 +260,8 @@ impl Palette {
         row()
             .id(id)
             .justify_center()
-            .gap(dp(6.))
-            .rounded(dp(10.))
+            .gap(dp(8.))
+            .rounded(radius::md())
             .cursor_pointer()
             .whitespace_nowrap()
             .flex_shrink_0()
@@ -205,7 +280,7 @@ impl Palette {
         let label = label.into();
         self.solid(id, self.ink)
             .named(label.clone())
-            .px(dp(14.))
+            .px(dp(16.))
             .h(dp(33.))
             .child(label)
     }
@@ -242,16 +317,16 @@ impl Palette {
     pub fn badge(self, label: impl Into<SharedString>) -> Div {
         row()
             .whitespace_nowrap()
-            .rounded(dp(10.))
-            .px(dp(7.))
-            .py(dp(3.))
+            .rounded(radius::sm())
+            .px(dp(8.))
+            .py(dp(4.))
             .text_size(dp(11.))
             .text_color(self.text)
             .bg(self.bg)
             .child(label.into())
     }
     pub fn header(self, name: impl Into<SharedString>) -> Div {
-        row().justify_between().gap(dp(10.)).flex_shrink_0().child(
+        row().justify_between().gap(dp(12.)).flex_shrink_0().child(
             label(name, 26., self.ink)
                 .font_family(self.fonts.title)
                 .font_weight(FontWeight::SEMIBOLD)
@@ -265,6 +340,66 @@ impl Palette {
         }
     }
 }
+
+/// Concentric 4px-grid corner radius tokens (`r = max(MICRO, R - p)`).
+/// Pills and circles stay `.rounded_full()` and render with `corner-shape: round`.
+pub mod radius {
+    use super::dp;
+    use gpui::Rems;
+
+    pub const MICRO: f32 = 4.;
+    pub const SM: f32 = 8.;
+    pub const MD: f32 = 12.;
+    pub const LG: f32 = 16.;
+    pub const XL: f32 = 20.;
+    pub const CARD_SM: f32 = 24.;
+    pub const CARD: f32 = 28.;
+    pub const DIALOG: f32 = 32.;
+
+    #[inline]
+    pub const fn inset(outer: f32, padding: f32) -> f32 {
+        let r = outer - padding;
+        if r < MICRO { MICRO } else { r }
+    }
+
+    #[inline]
+    pub fn micro() -> Rems {
+        dp(MICRO)
+    }
+    #[inline]
+    pub fn sm() -> Rems {
+        dp(SM)
+    }
+    #[inline]
+    pub fn md() -> Rems {
+        dp(MD)
+    }
+    #[inline]
+    pub fn lg() -> Rems {
+        dp(LG)
+    }
+    #[inline]
+    pub fn xl() -> Rems {
+        dp(XL)
+    }
+    #[inline]
+    pub fn card_sm() -> Rems {
+        dp(CARD_SM)
+    }
+    #[inline]
+    pub fn card() -> Rems {
+        dp(CARD)
+    }
+    #[inline]
+    pub fn dialog() -> Rems {
+        dp(DIALOG)
+    }
+    #[inline]
+    pub fn inner(outer: f32, padding: f32) -> Rems {
+        dp(inset(outer, padding))
+    }
+}
+
 pub fn dp(value: f32) -> Rems {
     rems(value / 16.)
 }
@@ -285,15 +420,23 @@ pub fn label(text: impl Into<SharedString>, size: f32, color: Hsla) -> Div {
         .child(text)
 }
 pub fn icon(name: &str, size: f32, color: Hsla) -> Svg {
+    let path = APP_ICON_PATHS
+        .get(name)
+        .cloned()
+        .unwrap_or_else(|| SharedString::from(format!("app/{name}.svg")));
     svg()
-        .path(format!("app/{name}.svg"))
+        .path(path)
         .size(dp(size))
         .flex_shrink_0()
         .text_color(color)
 }
 pub fn duotone(name: &str, size: f32, color: Hsla) -> Svg {
+    let path = DUOTONE_ICON_PATHS
+        .get(name)
+        .cloned()
+        .unwrap_or_else(|| SharedString::from(format!("duotone/{name}.svg")));
     svg()
-        .path(format!("duotone/{name}.svg"))
+        .path(path)
         .size(dp(size))
         .flex_shrink_0()
         .text_color(color)
@@ -355,7 +498,7 @@ impl Palette {
         row()
             .size(dp(16.))
             .flex_shrink_0()
-            .rounded(dp(5.))
+            .rounded(radius::micro())
             .justify_center()
             .border_1()
             .when_else(
@@ -417,12 +560,12 @@ impl Segments {
         let p = self.palette;
         row()
             .relative()
-            .p(dp(3.))
+            .p(dp(4.))
             .gap(dp(4.))
             .bg(p.bg)
             .border_1()
             .border_color(p.line_strong())
-            .rounded(dp(14.))
+            .rounded(radius::md())
             .flex_shrink_0()
             .max_w_full()
             .child(
@@ -468,7 +611,8 @@ impl Segments {
                         });
                         pose.origin += bounds.origin;
                         w.paint_quad(
-                            fill(pose, p.surface).corner_radii(dp(10.).to_pixels(w.rem_size())),
+                            fill(pose, p.surface)
+                                .corner_radii(radius::inner(radius::MD, 4.).to_pixels(w.rem_size())),
                         );
                     },
                 )
@@ -506,7 +650,7 @@ impl Segments {
             .min_w_0()
             .h_auto()
             .min_h(dp(26.))
-            .px(dp(5.))
+            .px(dp(8.))
             .py(dp(4.))
             .child(
                 paragraph(text, 12., if selected { p.ink } else { p.muted })
@@ -533,9 +677,9 @@ impl Segments {
             .whitespace_nowrap()
             .h(dp(26.))
             .gap(dp(4.))
-            .px(dp(10.))
+            .px(dp(12.))
             .text_size(dp(12.))
-            .rounded(dp(10.))
+            .rounded(radius::inner(radius::MD, 4.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(if selected { p.ink } else { p.muted })
             .when_else(
@@ -765,5 +909,79 @@ impl RenderOnce for MorphButton {
                 (el, state)
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::radius;
+
+    #[test]
+    fn radius_tokens_follow_4px_grid_and_concentric_inset_rule() {
+        let scale = [
+            radius::MICRO,
+            radius::SM,
+            radius::MD,
+            radius::LG,
+            radius::XL,
+            radius::CARD_SM,
+            radius::CARD,
+            radius::DIALOG,
+        ];
+        for r in scale {
+            assert!(r >= 4.0, "radius {r} must never go below 4");
+            assert_eq!(r % 4.0, 0.0, "radius {r} must lie on the 4px grid");
+        }
+        assert_eq!(radius::inset(radius::DIALOG, 16.), radius::LG);
+        assert_eq!(radius::inset(radius::DIALOG, 20.), radius::MD);
+        assert_eq!(radius::inset(radius::CARD, 16.), radius::MD);
+        assert_eq!(radius::inset(radius::CARD, 12.), radius::LG);
+        assert_eq!(radius::inset(radius::CARD, 8.), radius::XL);
+        assert_eq!(radius::inset(radius::CARD_SM, 12.), radius::MD);
+        assert_eq!(radius::inset(radius::CARD_SM, 8.), radius::LG);
+        assert_eq!(radius::inset(radius::XL, 12.), radius::SM);
+        assert_eq!(radius::inset(radius::XL, 8.), radius::MD);
+        assert_eq!(radius::inset(radius::LG, 8.), radius::SM);
+        assert_eq!(radius::inset(radius::LG, 4.), radius::MD);
+        assert_eq!(radius::inset(radius::MD, 4.), radius::SM);
+        assert_eq!(radius::inset(radius::SM, 12.), radius::MICRO);
+    }
+
+    #[test]
+    fn superellipse_125_sdf_matches_css_curve_and_unit_gradient() {
+        // Mirrors the exact shader formula in vendor/gpui/src/platform/*/shaders.*
+        fn superellipse_unit_sdf(ux: f32, uy: f32) -> f32 {
+            const N_MINUS_1: f32 = 1.37841423; // 2^1.25 - 1
+            const ONE_MINUS_INV_N: f32 = 0.57955179; // 1 - 2^-1.25
+            let m = ux.max(uy);
+            let qx = (ux / m).max(1e-6);
+            let qy = (uy / m).max(1e-6);
+            let qx_nm1 = qx.powf(N_MINUS_1);
+            let qy_nm1 = qy.powf(N_MINUS_1);
+            let q_sum = qx_nm1 * qx + qy_nm1 * qy;
+            let grad = (qx_nm1 * qx_nm1 + qy_nm1 * qy_nm1).sqrt();
+            (m * q_sum - q_sum.powf(ONE_MINUS_INV_N)) / grad
+        }
+
+        let n = 2.0_f32.powf(1.25);
+        // 1. Exact zero on 45-degree boundary point (2^(-1/n), 2^(-1/n))
+        let p45 = 2.0_f32.powf(-1.0 / n);
+        assert!(superellipse_unit_sdf(p45, p45).abs() < 1e-5);
+
+        // 2. Unit normal gradient at 45-degree boundary (for uniform AA width)
+        let eps = 1e-3_f32;
+        let step = eps / 2.0_f32.sqrt();
+        let d_out = superellipse_unit_sdf(p45 + step, p45 + step);
+        let d_in = superellipse_unit_sdf(p45 - step, p45 - step);
+        let slope = (d_out - d_in) / (2.0 * eps);
+        assert!((slope - 1.0).abs() < 1e-3, "expected unit slope, got {slope}");
+
+        // 3. C1 continuity with straight edge at (1 + delta, 0+)
+        assert!((superellipse_unit_sdf(1.1, 1e-5) - 0.1).abs() < 1e-4);
+        assert!((superellipse_unit_sdf(0.9, 1e-5) + 0.1).abs() < 1e-4);
+
+        // 4. Numerically stable deep inside near corner center (0+, 0+)
+        let d_center = superellipse_unit_sdf(1e-6, 1e-6);
+        assert!(d_center.is_finite() && d_center < -1.0);
     }
 }

@@ -28,6 +28,10 @@ fn active() -> bool {
     ACTIVE.get() > 0
 }
 
+pub(crate) fn is_active() -> bool {
+    active()
+}
+
 #[derive(Clone)]
 struct Handlers(async_channel::Sender<Signal>);
 

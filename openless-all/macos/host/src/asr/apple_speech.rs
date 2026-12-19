@@ -154,8 +154,10 @@ fn transcribe_pcm_blocking(
     ensure_authorized()?;
 
     let samples: Vec<i16> = pcm
-        .chunks_exact(2)
-        .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|chunk| i16::from_le_bytes(*chunk))
         .collect();
     let wav = encode_wav_16k_mono(&samples);
 

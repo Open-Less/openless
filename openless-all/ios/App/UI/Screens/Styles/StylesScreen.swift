@@ -17,6 +17,8 @@ struct StylesScreen: View {
   @State private var marketButtonPulse = 0
   @State private var selectButtonPulse = 0
   @State private var cardFrameRegistry = GlobalFrameRegistry()
+  @State private var lastLiftedStyleID: String?
+  @AccessibilityFocusState private var focusedStyleID: String?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.appAccentColor) private var appAccentColor
 
@@ -158,6 +160,17 @@ struct StylesScreen: View {
         router.stylesSelectedCount = 0
       }
     }
+    .onChange(of: router.centerLift?.sourceID) { activeID in
+      if let activeID {
+        lastLiftedStyleID = activeID
+      } else if let previousID = lastLiftedStyleID {
+        lastLiftedStyleID = nil
+        Task { @MainActor in
+          try? await Task.sleep(for: .milliseconds(60))
+          focusedStyleID = previousID
+        }
+      }
+    }
     .onAppear {
       router.onStylesBatchDelete = { confirmDeleteSelectedStyles() }
     }
@@ -199,7 +212,7 @@ struct StylesScreen: View {
         .buttonStyle(.plain)
         .disabled(!style.canRemove)
         .accessibilityHidden(true)
-        .transition(.scale(scale: 0.7).combined(with: .opacity))
+        .transition(reduceMotion ? .opacity : .scale(scale: 0.72).combined(with: .opacity))
       }
 
       let isLiftedSource = router.centerLift?.sourceID == style.id
@@ -214,6 +227,7 @@ struct StylesScreen: View {
       compactStyleCard(style: style, isActive: isActive, isSelecting: isSelecting)
         .registerGlobalFrame(id: style.id, in: cardFrameRegistry)
         .opacity(isLiftedSource ? 0 : 1)
+        .accessibilityFocused($focusedStyleID, equals: style.id)
         .zoomTransitionSource(id: "style-\(style.id)", in: zoomNS)
         .onTapGesture(perform: activate)
         .onLongPressGesture(minimumDuration: 0.35) {
@@ -347,13 +361,13 @@ struct StylesScreen: View {
   private func enterSelectionMode() {
     selectedIDs.removeAll()
     router.stylesSelectedCount = 0
-    withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.spring, reduceMotion: reduceMotion)) {
+    withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.inScreenReorder, reduceMotion: reduceMotion)) {
       router.stylesSelectionMode = true
     }
   }
 
   private func exitSelectionMode() {
-    withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
+    withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.inScreenReorder, reduceMotion: reduceMotion)) {
       router.stylesSelectionMode = false
       selectedIDs.removeAll()
       router.stylesSelectedCount = 0
@@ -395,7 +409,7 @@ struct StylesScreen: View {
   private func removeStyles(ids: [String], exitSelection: Bool = false) {
     guard !ids.isEmpty else { return }
     AppHaptics.impact(.medium)
-    withAnimation(.easeOut(duration: AppDesign.Motion.peelDuration)) {
+    withAnimation(AppDesign.Motion.resolve(.easeOut(duration: AppDesign.Motion.peelDuration), reduceMotion: reduceMotion)) {
       departingIDs.formUnion(ids)
     }
     Task { @MainActor in

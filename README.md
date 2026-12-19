@@ -246,7 +246,6 @@ Pull requests are welcome — please target the `beta` branch (`main` tracks sta
 Thanks to our sponsors, contributors, and everyone in the LinuxDo community for the ideas, testing, and support.
 
 - **Rare UI** (Copyright (c) 2026 Swami Malode, [MIT + Commons Clause + Attribution](openless-all/app/public/licenses/rare-ui-LICENSE.txt)): adapted components for the activity card, password input eye animation, toast notifications, and Ask Anything prompt box.
-- **Open Runde Fonts**: bundled UI typography under the [SIL Open Font License 1.1](openless-all/app/public/licenses/open-runde-OFL.txt).
 
 Full credits: [docs/ATTRIBUTION.md](docs/ATTRIBUTION.md) (and in-app under **Settings → About and updates → Component credits**).
 

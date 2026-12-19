@@ -29,12 +29,12 @@ impl Workspace {
         };
         let compact = self.size.width < 855.;
         let header = row()
-            .gap(dp(if compact { 8. } else { 14. }))
+            .gap(dp(if compact { 8. } else { 16. }))
             .child(
                 img("app/logo.png")
                     .size(dp(if compact { 36. } else { 56. }))
                     .flex_shrink_0()
-                    .rounded(dp(12.)),
+                    .rounded(radius::md()),
             )
             .child(
                 col()

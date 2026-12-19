@@ -35,7 +35,7 @@ fn matching_key(cert: &[u8], key: &[u8]) -> Result<(), String> {
     rustls::sign::CertifiedKey::from_der(
         vec![CertificateDer::from(cert.to_vec())],
         key_der(key.to_vec()),
-        &rustls::crypto::ring::default_provider(),
+        &super::tls_crypto::ring_provider(),
     )
     .map(|_| ())
     .map_err(|error| format!("remote TLS certificate/key mismatch: {error}"))
@@ -140,7 +140,7 @@ fn valid_leaf(identity: &StoredIdentity, sans: &[String], now: OffsetDateTime) -
     }
     let Ok(verifier) = rustls::client::WebPkiServerVerifier::builder_with_provider(
         Arc::new(roots),
-        Arc::new(rustls::crypto::ring::default_provider()),
+        Arc::new(super::tls_crypto::ring_provider()),
     )
     .build() else {
         return false;
@@ -231,7 +231,7 @@ fn load_at(directory: &Path, sans: &[String], now: OffsetDateTime) -> Result<Tls
         save_identity(&path, &identity, first_install)?;
     }
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
+        super::tls_crypto::ring_provider(),
     ))
     .with_safe_default_protocol_versions()
     .map_err(|error| error.to_string())?
@@ -250,7 +250,13 @@ fn load_at(directory: &Path, sans: &[String], now: OffsetDateTime) -> Result<Tls
 
 pub fn fingerprint_sha256(cert: &[u8]) -> String {
     use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(cert))
+    use std::fmt::Write;
+    let digest = Sha256::digest(cert);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
 }
 
 pub fn mobileconfig(cert: &[u8]) -> String {
@@ -353,7 +359,7 @@ mod tests {
             .add(CertificateDer::from(trusted_ca.to_vec()))
             .unwrap();
         let client_config = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
+            crate::remote_server::tls_crypto::ring_provider(),
         ))
         .with_safe_default_protocol_versions()
         .unwrap()

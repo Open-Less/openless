@@ -38,12 +38,12 @@ struct Drag {
 impl Render for Drag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         row()
-            .rounded(dp(14.))
+            .rounded(radius::md())
             .shadow_lg()
             .bg(self.p.bg)
-            .px(dp(19.))
+            .px(dp(16.))
             .py(dp(12.))
-            .gap(dp(9.))
+            .gap(dp(8.))
             .child(icon("chevLR", 15., self.p.muted))
             .child(label(self.name.clone(), 14., self.p.ink))
     }
@@ -402,7 +402,17 @@ impl Workspace {
             .child(top)
             .children(self.backup_channels(kind, active, cx));
         if !state.loaded {
-            return card.child(crate::skeleton::settings_rows("channels-skel", p, 3));
+            let skel_rows = crate::skeleton::fill_rows(
+                (self.size.height - 300.).max(240.),
+                56.,
+                4,
+                12,
+            );
+            return card.child(crate::skeleton::settings_rows(
+                "channels-skel",
+                p,
+                skel_rows,
+            ));
         }
         if let Some(message) = &state.problem {
             return card.child(self.empty_failed(
@@ -563,8 +573,8 @@ impl Workspace {
                 row()
                     .id(SharedString::from(format!("channel-{id}")))
                     .p(dp(12.))
-                    .gap(dp(9.))
-                    .rounded(dp(15.))
+                    .gap(dp(8.))
+                    .rounded(radius::inner(radius::CARD, 16.))
                     .flex_shrink_0()
                     .bg(p.bg)
                     .border_1()

@@ -1531,59 +1531,59 @@ fn tied_collection_gaps_preserve_both_device_orders() {
             }
         }
     }
+}
 
-    #[test]
-    fn upstream_vocabulary_presets_and_learned_words_stay_mobile_compatible() {
-        let builtin_ids: Vec<String> = crate::vocabulary::builtin_vocab_presets()
-            .into_iter()
-            .map(|preset| preset.id)
-            .collect();
-        assert!(builtin_ids.iter().any(|id| id == "thuocl-poem"));
-        assert!(builtin_ids.iter().any(|id| id == "rime-ice-common"));
+#[test]
+fn upstream_vocabulary_presets_and_learned_words_stay_mobile_compatible() {
+    let builtin_ids: Vec<String> = crate::vocabulary::builtin_vocab_presets()
+        .into_iter()
+        .map(|preset| preset.id)
+        .collect();
+    assert!(builtin_ids.iter().any(|id| id == "thuocl-poem"));
+    assert!(builtin_ids.iter().any(|id| id == "rime-ice-common"));
 
-        let records = vocabulary_records(
-            &[crate::types::VocabPreset {
-                id: "user-sync-check".into(),
-                name: "Sync check".into(),
-                phrases: vec!["OpenLess".into()],
-            }],
-            &[],
-            &["thuocl-law".to_string()],
-            &builtin_ids,
-        )
-        .unwrap();
-        let mut data = snapshot();
-        data.vocabulary_presets = records;
-        data.dictionary = vec![SecretJson::new(json!({
-            "id": "learned-1",
-            "phrase": "THUOCL",
-            "note": crate::shared_types::LEARNED_VOCAB_NOTE,
-            "enabled": true,
-            "hits": 3,
-            "createdAt": "2026-12-19T00:00:00Z",
-            "sortIndex": 0
-        }))];
-        let exported = export_snapshot(data).unwrap();
-        let projected = mobile_whitelist::project_mobile_whitelist(
-            exported.documents.documents().clone(),
-            Revision::new(4),
-        )
-        .unwrap();
-        let documents = projected.documents();
-        assert!(documents.documents.iter().any(|doc| {
-            doc.kind == DocumentKind::VocabularyPresets
-                && doc.id == "builtin:thuocl-law"
-                && doc.value["enabled"] == json!(false)
-        }));
-        assert!(documents.documents.iter().any(|doc| {
-            doc.kind == DocumentKind::VocabularyPresets && doc.id == "custom:user-sync-check"
-        }));
-        assert!(documents.documents.iter().any(|doc| {
-            doc.kind == DocumentKind::Dictionary
-                && doc.id == "learned-1"
-                && doc.value["note"] == json!(crate::shared_types::LEARNED_VOCAB_NOTE)
-        }));
-        let preview = diff_sync_documents(None, &projected, &projected).unwrap();
-        assert!(preview.conflicts().is_empty());
-    }
+    let records = vocabulary_records(
+        &[crate::types::VocabPreset {
+            id: "user-sync-check".into(),
+            name: "Sync check".into(),
+            phrases: vec!["OpenLess".into()],
+        }],
+        &[],
+        &["thuocl-law".to_string()],
+        &builtin_ids,
+    )
+    .unwrap();
+    let mut data = snapshot();
+    data.vocabulary_presets = records;
+    data.dictionary = vec![SecretJson::new(json!({
+        "id": "learned-1",
+        "phrase": "THUOCL",
+        "note": crate::shared_types::LEARNED_VOCAB_NOTE,
+        "enabled": true,
+        "hits": 3,
+        "createdAt": "2026-12-19T00:00:00Z",
+        "sortIndex": 0
+    }))];
+    let exported = export_snapshot(data).unwrap();
+    let projected = mobile_whitelist::project_mobile_whitelist(
+        exported.documents.documents().clone(),
+        Revision::new(4),
+    )
+    .unwrap();
+    let documents = projected.documents();
+    assert!(documents.documents.iter().any(|doc| {
+        doc.kind == DocumentKind::VocabularyPresets
+            && doc.id == "builtin:thuocl-law"
+            && doc.value["enabled"] == json!(false)
+    }));
+    assert!(documents.documents.iter().any(|doc| {
+        doc.kind == DocumentKind::VocabularyPresets && doc.id == "custom:user-sync-check"
+    }));
+    assert!(documents.documents.iter().any(|doc| {
+        doc.kind == DocumentKind::Dictionary
+            && doc.id == "learned-1"
+            && doc.value["note"] == json!(crate::shared_types::LEARNED_VOCAB_NOTE)
+    }));
+    let preview = diff_sync_documents(None, &projected, &projected).unwrap();
+    assert!(preview.conflicts().is_empty());
 }

@@ -6,6 +6,7 @@ fn control(
     name: SharedString,
     index: usize,
     height: f32,
+    corner: Rems,
     e: &Editor,
     p: Palette,
 ) -> Div {
@@ -23,12 +24,12 @@ fn control(
         } else {
             transparent_black()
         })
-        .rounded(dp(15.))
+        .rounded(corner)
         .text_size(dp(13.))
         .line_height(dp(21.))
         .px(dp(12.))
         .bg(if height > 36. { p.bg } else { p.surface })
-        .when(height > 36., |d| d.py(dp(11.)))
+        .when(height > 36., |d| d.py(dp(12.)))
         .text_color(p.ink);
     let mut container = div().w_full().min_w_0().child(field);
     if e.reveal.get() == Some(state.entity_id()) {
@@ -69,9 +70,9 @@ fn field_title(text: SharedString, p: Palette) -> Div {
 fn group(p: Palette) -> Div {
     col()
         .flex_shrink_0()
-        .p(dp(16.))
+        .p(dp(8.))
         .gap(dp(12.))
-        .rounded(dp(16.))
+        .rounded(radius::inner(radius::DIALOG, 16.))
         .border_1()
         .border_color(p.line)
         .bg(p.ink.opacity(0.04))
@@ -109,7 +110,7 @@ impl Workspace {
                 )),
                 _ => None,
             };
-            let mut field = col().w_full().gap(dp(6.)).flex_shrink_0();
+            let mut field = col().w_full().gap(dp(8.)).flex_shrink_0();
             if let Some((hint, count, value)) = prompt {
                 field = field
                     .child(
@@ -128,7 +129,7 @@ impl Workspace {
                 field = field.child(field_title(title.clone(), p));
             }
             field
-                .child(control(state, title, i, property.height(), e, p))
+                .child(control(state, title, i, property.height(), radius::md(), e, p))
                 .when(*property == Property::Model, |d| {
                     d.child(paragraph(
                         self.t("style.pack.fieldModelHint"),
@@ -155,7 +156,7 @@ impl Workspace {
             .min_h_0()
             .overflow_y_scroll()
             .gap(dp(16.))
-            .p(dp(18.))
+            .p(dp(16.))
             .pb(dp(120.))
             .child(meta)
             .children(fields().skip(4).take(1).map(item))
@@ -173,7 +174,7 @@ impl Workspace {
             .w(dp(760.))
             .max_w_full()
             .bg(p.card)
-            .rounded(dp(30.))
+            .rounded(radius::dialog())
             .shadow_xl()
             .occlude()
             .overflow_hidden()
@@ -278,14 +279,14 @@ impl Workspace {
             );
         col()
             .flex_shrink_0()
-            .gap(dp(6.))
-            .px(dp(18.))
+            .gap(dp(8.))
+            .px(dp(16.))
             .py(dp(16.))
             .border_b_1()
             .border_color(p.line)
             .child(
                 row()
-                    .gap(dp(10.))
+                    .gap(dp(12.))
                     .items_start()
                     .child(self.style_artwork(pack))
                     .child(col().flex_1().gap(dp(4.)).child(title).child(paragraph(
@@ -353,10 +354,10 @@ impl Workspace {
                 });
                 card = card.child(
                     col()
-                        .gap(dp(5.))
+                        .gap(dp(4.))
                         .p(dp(12.))
                         .bg(p.bg)
-                        .rounded(dp(14.))
+                        .rounded(radius::inner(radius::LG, 8.))
                         .child(
                             row()
                                 .justify_between()
@@ -423,7 +424,7 @@ impl Workspace {
                             col()
                                 .gap(dp(4.))
                                 .p(dp(12.))
-                                .rounded(dp(14.))
+                                .rounded(radius::inner(radius::DIALOG, 16.))
                                 .bg(p.bg)
                                 .child(paragraph(self.t(name), 11.5, p.secondary))
                                 .child(paragraph(value, 13., p.ink))
@@ -478,14 +479,17 @@ impl Workspace {
             .children(e.examples.iter().enumerate().map(|(i, fields)| {
                 let key = fields[0].entity_id();
                 let start = e.fields.len() + i * 3;
+                let inner_r = radius::inner(radius::LG, 8.);
                 let heading = row()
                     .gap(dp(8.))
                     .child(label(format!("#{}", i + 1), 12., p.secondary))
                     .child(
-                        control(&fields[0], example_title(self.lang, i), start, 36., e, p).flex_1(),
+                        control(&fields[0], example_title(self.lang, i), start, 36., inner_r, e, p)
+                            .flex_1(),
                     )
                     .child(
                         p.tool(("remove-example", key), "trash", self.t("common.delete"))
+                            .rounded(inner_r)
                             .when(!e.saving, |d| {
                                 d.on_press(
                                     self.click(cx, move |s, w, cx| {
@@ -506,9 +510,17 @@ impl Workspace {
                         ]
                         .map(|(name, n)| {
                             col()
-                                .gap(dp(6.))
+                                .gap(dp(8.))
                                 .child(field_title(self.t(name), p))
-                                .child(control(&fields[n], self.t(name), start + n, 110., e, p))
+                                .child(control(
+                                    &fields[n],
+                                    self.t(name),
+                                    start + n,
+                                    110.,
+                                    inner_r,
+                                    e,
+                                    p,
+                                ))
                         }),
                     );
                 group(p).child(heading).child(text)
@@ -522,9 +534,9 @@ impl Workspace {
             row()
                 .id(id)
                 .gap(dp(4.))
-                .p(dp(5.))
+                .p(dp(4.))
                 .flex_shrink_0()
-                .rounded(dp(24.))
+                .rounded_full()
                 .shadow_md()
                 .occlude()
                 .bg(p.card.opacity(0.97))

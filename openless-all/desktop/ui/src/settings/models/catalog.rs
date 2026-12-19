@@ -499,7 +499,11 @@ impl Workspace {
             None
         };
         let detail_body = m.detail.as_ref().filter(|d| d.target == *target).map(|detail| {
-            let mut metadata = col().bg(p.surface).p(dp(12.)).rounded(dp(12.)).gap(dp(7.));
+            let mut metadata = col()
+                .bg(p.surface)
+                .p(dp(12.))
+                .rounded(radius::sm())
+                .gap(dp(8.));
             if let Some(repo) = &model.repository {
                 metadata = metadata.child(paragraph(repo.clone(), 13., p.ink))
             }
@@ -563,11 +567,11 @@ impl Workspace {
                     ("backend", test.backend.clone()),
                 ],
             );
-            div().pt(dp(9.)).child(
+            div().pt(dp(8.)).child(
                 col()
-                    .gap(dp(6.))
+                    .gap(dp(8.))
                     .p(dp(12.))
-                    .rounded(dp(12.))
+                    .rounded(radius::sm())
                     .bg(p.surface)
                     .child(paragraph(
                         format!(
@@ -591,8 +595,8 @@ impl Workspace {
             )
         });
         let body = col()
-            .p(dp(14.))
-            .rounded(dp(15.))
+            .p(dp(12.))
+            .rounded(radius::inner(radius::CARD, 16.))
             .bg(p.bg)
             .flex_shrink_0()
             .child(
@@ -865,7 +869,7 @@ impl Workspace {
             .enumerate()
             .filter(|(_, e)| m.filter.is_none_or(|r| r == e.settings.runtime))
         {
-            let mut section = self.engine_options(engine, index, cx).gap(dp(9.));
+            let mut section = self.engine_options(engine, index, cx).gap(dp(8.));
             let mut count = 0;
             for (i, model) in engine.models.iter().enumerate() {
                 if m.library && !model.installed && model.downloaded_bytes == 0 {

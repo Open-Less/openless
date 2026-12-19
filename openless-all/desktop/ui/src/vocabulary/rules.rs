@@ -46,12 +46,16 @@ impl Workspace {
         );
         let input = row()
             .gap(dp(12.))
-            .child(div().flex_1().child(Input::new(&pattern).rounded(dp(11.))))
+            .child(
+                div()
+                    .flex_1()
+                    .child(Input::new(&pattern).rounded(radius::inner(radius::CARD, 16.))),
+            )
             .child(icon("arrowRight", 14., p.muted))
             .child(
                 div()
                     .flex_1()
-                    .child(Input::new(&replacement).rounded(dp(11.))),
+                    .child(Input::new(&replacement).rounded(radius::inner(radius::CARD, 16.))),
             )
             .child(
                 p.primary("new-rule", self.t("common.add"))
@@ -150,10 +154,18 @@ impl Workspace {
             .child(settings);
         if self.vocabulary.data.rules.is_empty() {
             if self.vocabulary.loading && self.vocabulary.error.is_none() {
+                let skel_rows = crate::skeleton::fill_rows(
+                    (self.size.height - 300.).max(250.),
+                    62.,
+                    5,
+                    16,
+                );
                 return page.child(
                     div()
                         .flex_1()
-                        .child(crate::skeleton::list_rows("rules-skel", p, 4)),
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(crate::skeleton::list_rows("rules-skel", p, skel_rows)),
                 );
             }
             if let Some(raw) = &self.vocabulary.error {

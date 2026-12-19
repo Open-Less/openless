@@ -29,6 +29,8 @@ final class DialogAPI: ObservableObject {
     let initialPhrase: String
     let existingPhrases: Set<String>
     let editingOriginalPhrase: String?
+    let sourceID: String?
+    let sourceFrame: CGRect?
     let isEnabled: Bool?
     let onToggleEnabled: (@MainActor () -> Void)?
     let onDelete: (@MainActor () -> Void)?
@@ -95,6 +97,8 @@ final class DialogAPI: ObservableObject {
   @Published var confirmation: ConfirmationRequest?
   @Published var wordSheet: WordSheetRequest?
   @Published private(set) var isWordSheetRecessing = false
+  @Published private(set) var wordSheetRecessionProgress: CGFloat = 0
+  @Published private(set) var wordSheetRecessionInteractive = false
   @Published private(set) var toasts: [ToastItem] = []
   @Published private(set) var progressNotification: ProgressNotification?
   @Published private(set) var undoCapsule: UndoCapsuleItem?
@@ -138,6 +142,8 @@ final class DialogAPI: ObservableObject {
     initialPhrase: String = "",
     existingPhrases: [String] = [],
     editingOriginalPhrase: String? = nil,
+    sourceID: String? = nil,
+    sourceFrame: CGRect? = nil,
     isEnabled: Bool? = nil,
     onToggleEnabled: (@MainActor () -> Void)? = nil,
     onDelete: (@MainActor () -> Void)? = nil,
@@ -145,11 +151,15 @@ final class DialogAPI: ObservableObject {
   ) {
     let normalized = Set(existingPhrases.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
     isWordSheetRecessing = true
+    wordSheetRecessionInteractive = false
+    wordSheetRecessionProgress = 1.0
     wordSheet = WordSheetRequest(
       title: title,
       initialPhrase: initialPhrase,
       existingPhrases: normalized,
       editingOriginalPhrase: editingOriginalPhrase?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+      sourceID: sourceID,
+      sourceFrame: sourceFrame,
       isEnabled: isEnabled,
       onToggleEnabled: onToggleEnabled,
       onDelete: onDelete,
@@ -157,7 +167,16 @@ final class DialogAPI: ObservableObject {
     )
   }
 
+  func updateWordSheetRecession(progress: CGFloat, interactive: Bool) {
+    let clamped = min(1.0, max(0.0, progress))
+    wordSheetRecessionInteractive = interactive
+    wordSheetRecessionProgress = clamped
+    isWordSheetRecessing = clamped > 0.01
+  }
+
   func beginWordSheetDismiss() {
+    wordSheetRecessionInteractive = false
+    wordSheetRecessionProgress = 0
     if isWordSheetRecessing {
       isWordSheetRecessing = false
     }
@@ -442,11 +461,14 @@ struct DialogAPIHostModifier: ViewModifier {
           Text(msg)
         }
       }
-      // L6: Keyboard-docked lightweight Word Editor overlay (precise keyboard avoidance, generation-safe dismiss)
+      // L6: Keyboard-docked lightweight Word Editor overlay (source-card morph + pull-down gesture dismiss)
       .overlay {
         if let request = api.wordSheet {
           KeyboardDockedWordEditorOverlay(
             request: request,
+            onRecessionChanged: { progress, interactive in
+              api.updateWordSheetRecession(progress: progress, interactive: interactive)
+            },
             onBeginDismiss: {
               api.beginWordSheetDismiss()
             },
@@ -751,6 +773,7 @@ private struct CenteredRoyalBlueUndoCapsule: View {
 
 private struct KeyboardDockedWordEditorOverlay: View {
   let request: DialogAPI.WordSheetRequest
+  let onRecessionChanged: (CGFloat, Bool) -> Void
   let onBeginDismiss: () -> Void
   let onDismiss: () -> Void
 
@@ -759,18 +782,23 @@ private struct KeyboardDockedWordEditorOverlay: View {
   @State private var validationError: String?
   @State private var appeared = false
   @State private var contentVisible = false
+  @State private var dragOffsetY: CGFloat = 0
+  @State private var isDragging = false
   @State private var dismissGeneration = 0
   @State private var dismissTask: Task<Void, Never>?
   @FocusState private var inputFocused: Bool
+  @AccessibilityFocusState private var titleFocused: Bool
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   init(
     request: DialogAPI.WordSheetRequest,
+    onRecessionChanged: @escaping (CGFloat, Bool) -> Void,
     onBeginDismiss: @escaping () -> Void,
     onDismiss: @escaping () -> Void
   ) {
     self.request = request
+    self.onRecessionChanged = onRecessionChanged
     self.onBeginDismiss = onBeginDismiss
     self.onDismiss = onDismiss
     _phrase = State(initialValue: request.initialPhrase)
@@ -801,159 +829,249 @@ private struct KeyboardDockedWordEditorOverlay: View {
     !trimmed.isEmpty && currentError == nil && !saving
   }
 
+  private var dragDismissProgress: CGFloat {
+    guard dragOffsetY > 0 else { return 0 }
+    return min(1.0, dragOffsetY / 220.0)
+  }
+
   var body: some View {
-    ZStack(alignment: .bottom) {
-      // L5 Scrim covering full viewport & safe areas
-      Color.black
-        .opacity(appeared ? (colorScheme == .dark ? 0.56 : 0.24) : 0)
-        .ignoresSafeArea(.all)
-        .onTapGesture { dismissCleanly() }
-        .animation(
-          appeared
-            ? AppDesign.Motion.resolve(.easeOut(duration: 0.16), reduceMotion: reduceMotion)
-            : AppDesign.Motion.resolveExit(reduceMotion: reduceMotion),
-          value: appeared
-        )
+    GeometryReader { proxy in
+      let globalFrame = proxy.frame(in: .global)
+      let hasSource = !reduceMotion && request.sourceFrame != nil
+      let restingCardCenterY = globalFrame.maxY - 120
+      let originOffsetY: CGFloat = {
+        guard hasSource, let src = request.sourceFrame else { return 28 }
+        let clampedY = min(max(src.midY, globalFrame.minY + 96), globalFrame.maxY - 40)
+        return clampedY - restingCardCenterY
+      }()
+      let effectiveRecession: CGFloat = appeared ? max(0, 1.0 - dragDismissProgress) : 0
+      let dragScale: CGFloat = reduceMotion ? 1.0 : (1.0 - 0.18 * dragDismissProgress)
+      let activeScale: CGFloat = {
+        if reduceMotion { return 1.0 }
+        if !appeared { return hasSource ? 0.92 : 0.94 }
+        return dragScale
+      }()
+      let activeOffsetY: CGFloat = {
+        if reduceMotion { return 0 }
+        if !appeared { return originOffsetY }
+        return dragOffsetY
+      }()
 
-      VStack(spacing: 12) {
-        LiquidGlassGroup(spacing: 12) {
-          HStack {
-            LiquidGlassCircleButton(
-              icon: .xmark,
-              accessibilityLabel: "取消",
-              action: { dismissCleanly() }
-            )
-            .disabled(saving)
-            Spacer()
-            Text(request.title)
-              .font(.headline)
-              .foregroundStyle(AppDesign.ink)
-            Spacer()
-            LiquidGlassCircleButton(
-              icon: .check,
-              accessibilityLabel: "保存",
-              foreground: canSubmit ? .white : AppDesign.inkTertiary,
-              tint: canSubmit ? AppDesign.accent : nil
-            ) {
-              submit()
-            }
-            .disabled(!canSubmit)
-          }
-        }
-        .opacity(contentVisible || reduceMotion ? 1 : 0.72)
-        .offset(y: contentVisible || reduceMotion ? 0 : 6)
-
-        VStack(alignment: .leading, spacing: 6) {
-          HStack(spacing: 8) {
-            TextField("支持中、英文组合，最多 20 字符", text: $phrase)
-              .textFieldStyle(.plain)
-              .font(.callout)
-              .foregroundStyle(AppDesign.ink)
-              .focused($inputFocused)
-              .disabled(saving)
-              .submitLabel(.done)
-              .onSubmit { if canSubmit { submit() } }
-
-            // Dynamic-Type-safe reserved counter slot (Layout 1d/1h) so 9/20 -> 100/20 never nudges the input.
-            ZStack(alignment: .trailing) {
-              Text("999/20")
-                .font(.caption.monospacedDigit())
-                .hidden()
-                .accessibilityHidden(true)
-
-              Text("\(trimmed.count)/20")
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(trimmed.count > 20 ? AppDesign.danger : AppDesign.inkTertiary)
-                .contentTransition(.numericText())
-                .animation(reduceMotion ? nil : .snappy(duration: 0.16), value: trimmed.count)
-            }
-          }
-          .padding(.horizontal, 18)
-          .padding(.vertical, 8)
-          .frame(minHeight: 52)
-          .liquidGlassCapsule(interactive: false)
-          .overlay(
-            Capsule()
-              .strokeBorder(
-                (currentError != nil || validationError != nil) ? AppDesign.danger.opacity(0.75) : Color.clear,
-                lineWidth: 1.0
-              )
+      ZStack(alignment: .bottom) {
+        // L5 Scrim: 30% dim synchronized 1:1 with pull-down progress
+        Color.black
+          .opacity(Double(effectiveRecession) * (colorScheme == .dark ? 0.56 : 0.30))
+          .ignoresSafeArea(.all)
+          .onTapGesture { dismissCleanly() }
+          .animation(
+            isDragging
+              ? nil
+              : AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: appeared ? 0.46 : 0.34), reduceMotion: reduceMotion),
+            value: appeared
           )
 
-          // Fixed reserved message line (Layout 1c) — zero vertical jump when errors appear/clear!
-          FieldMessageSlot(error: validationError ?? currentError)
-            .padding(.horizontal, 12)
-        }
-        .opacity(contentVisible || reduceMotion ? 1 : 0.72)
-        .offset(y: contentVisible || reduceMotion ? 0 : 8)
+        VStack(spacing: 12) {
+          Capsule()
+            .fill(AppDesign.inkTertiary.opacity(0.35))
+            .frame(width: 36, height: 4)
+            .padding(.top, -4)
+            .accessibilityHidden(true)
 
-        if request.onToggleEnabled != nil || request.onDelete != nil {
-          LiquidGlassGroup(spacing: 10) {
-            HStack(spacing: 10) {
-              if let onToggle = request.onToggleEnabled, let enabled = request.isEnabled {
-                Button {
-                  dismissCleanly(then: onToggle)
-                } label: {
-                  HStack(spacing: 6) {
-                    KubaiLineIcon(enabled ? .stop : .checkCircle, size: 16, strokeWidth: 1.9)
-                    Text(enabled ? "停用词条" : "启用词条")
-                      .font(.subheadline.weight(.semibold))
-                  }
-                  .foregroundStyle(AppDesign.ink)
-                  .frame(maxWidth: .infinity)
-                  .padding(.vertical, 8)
-                  .frame(minHeight: 44)
-                  .contentShape(Capsule())
-                  .liquidGlassCapsule(interactive: true)
-                }
-                .buttonStyle(LiquidGlassPressButtonStyle())
+          LiquidGlassGroup(spacing: 12) {
+            HStack {
+              LiquidGlassCircleButton(
+                icon: .xmark,
+                accessibilityLabel: "取消",
+                action: { dismissCleanly() }
+              )
+              .disabled(saving)
+              Spacer()
+              Text(request.title)
+                .font(.headline)
+                .foregroundStyle(AppDesign.ink)
+                .accessibilityFocused($titleFocused)
+              Spacer()
+              LiquidGlassCircleButton(
+                icon: .check,
+                accessibilityLabel: "保存",
+                foreground: canSubmit ? .white : AppDesign.inkTertiary,
+                tint: canSubmit ? AppDesign.accent : nil
+              ) {
+                submit()
               }
-
-              if let onDelete = request.onDelete {
-                Button {
-                  dismissCleanly(then: onDelete)
-                } label: {
-                  HStack(spacing: 6) {
-                    KubaiLineIcon(.trash, size: 16, strokeWidth: 1.9)
-                    Text("删除词条")
-                      .font(.subheadline.weight(.semibold))
-                  }
-                  .foregroundStyle(.white)
-                  .frame(maxWidth: .infinity)
-                  .padding(.vertical, 8)
-                  .frame(minHeight: 44)
-                  .contentShape(Capsule())
-                  .liquidGlassProminent(tint: AppDesign.danger, shape: Capsule())
-                }
-                .buttonStyle(LiquidGlassPressButtonStyle())
-              }
+              .disabled(!canSubmit)
             }
           }
-          .disabled(saving)
-          .opacity(contentVisible || reduceMotion ? 1 : 0.72)
-          .offset(y: contentVisible || reduceMotion ? 0 : 8)
+          .opacity(contentVisible || reduceMotion ? 1 : 0)
+          .offset(y: contentVisible || reduceMotion ? 0 : 6)
+
+          VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+              TextField("支持中、英文组合，最多 20 字符", text: $phrase)
+                .textFieldStyle(.plain)
+                .font(.callout)
+                .foregroundStyle(AppDesign.ink)
+                .focused($inputFocused)
+                .disabled(saving)
+                .submitLabel(.done)
+                .onSubmit { if canSubmit { submit() } }
+
+              // Dynamic-Type-safe reserved counter slot (Layout 1d/1h) so 9/20 -> 100/20 never nudges the input.
+              ZStack(alignment: .trailing) {
+                Text("999/20")
+                  .font(.caption.monospacedDigit())
+                  .hidden()
+                  .accessibilityHidden(true)
+
+                Text("\(trimmed.count)/20")
+                  .font(.caption.monospacedDigit())
+                  .foregroundStyle(trimmed.count > 20 ? AppDesign.danger : AppDesign.inkTertiary)
+                  .contentTransition(.numericText())
+                  .animation(reduceMotion ? nil : .snappy(duration: 0.16), value: trimmed.count)
+              }
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 8)
+            .frame(minHeight: 52)
+            .background(
+              Capsule()
+                .fill(AppDesign.surfaceSecondary)
+            )
+            .overlay(
+              Capsule()
+                .strokeBorder(
+                  (currentError != nil || validationError != nil) ? AppDesign.danger.opacity(0.75) : AppDesign.cardBorder,
+                  lineWidth: (currentError != nil || validationError != nil) ? 1.0 : 0.5
+                )
+            )
+
+            // Fixed reserved message line (Layout 1c) — zero vertical jump when errors appear/clear!
+            FieldMessageSlot(error: validationError ?? currentError)
+              .padding(.horizontal, 12)
+          }
+
+          if request.onToggleEnabled != nil || request.onDelete != nil {
+            LiquidGlassGroup(spacing: 10) {
+              HStack(spacing: 10) {
+                if let onToggle = request.onToggleEnabled, let enabled = request.isEnabled {
+                  Button {
+                    dismissCleanly(then: onToggle)
+                  } label: {
+                    HStack(spacing: 6) {
+                      KubaiLineIcon(enabled ? .stop : .checkCircle, size: 16, strokeWidth: 1.9)
+                      Text(enabled ? "停用词条" : "启用词条")
+                        .font(.subheadline.weight(.semibold))
+                    }
+                    .foregroundStyle(AppDesign.ink)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .frame(minHeight: 44)
+                    .contentShape(Capsule())
+                    .liquidGlassCapsule(interactive: true)
+                  }
+                  .buttonStyle(LiquidGlassPressButtonStyle())
+                }
+
+                if let onDelete = request.onDelete {
+                  Button {
+                    dismissCleanly(then: onDelete)
+                  } label: {
+                    HStack(spacing: 6) {
+                      KubaiLineIcon(.trash, size: 16, strokeWidth: 1.9)
+                      Text("删除词条")
+                        .font(.subheadline.weight(.semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .frame(minHeight: 44)
+                    .contentShape(Capsule())
+                    .liquidGlassProminent(tint: AppDesign.danger, shape: Capsule())
+                  }
+                  .buttonStyle(LiquidGlassPressButtonStyle())
+                }
+              }
+            }
+            .disabled(saving)
+            .opacity(contentVisible || reduceMotion ? 1 : 0)
+            .offset(y: contentVisible || reduceMotion ? 0 : 8)
+          }
         }
+        .padding(.horizontal, AppDesign.Space.page)
+        .padding(.top, 16)
+        .padding(.bottom, 16)
+        // Strictly opaque panel surface so underlying list text never bleeds through.
+        .background(
+          RoundedRectangle(cornerRadius: 28, style: .continuous)
+            .fill(AppDesign.surface)
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: 28, style: .continuous)
+            .strokeBorder(AppDesign.cardBorder, lineWidth: 0.75)
+        )
+        .shadow(
+          color: Color.black.opacity(colorScheme == .dark ? 0.42 : 0.14),
+          radius: 22,
+          x: 0,
+          y: 8
+        )
+        .padding(.horizontal, 10)
+        .padding(.bottom, 8)
+        .opacity(appeared ? 1 : (hasSource ? 0.96 : 0))
+        .scaleEffect(activeScale, anchor: .center)
+        .offset(y: activeOffsetY)
+        .animation(
+          isDragging
+            ? nil
+            : (appeared
+              ? AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.48), reduceMotion: reduceMotion)
+              : AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.36), reduceMotion: reduceMotion)),
+          value: appeared
+        )
+        .animation(
+          isDragging
+            ? nil
+            : AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.32), reduceMotion: reduceMotion),
+          value: dragOffsetY
+        )
+        .animation(
+          contentVisible
+            ? (reduceMotion ? AppDesign.Motion.reduceMotionFade : .easeOut(duration: 0.18).delay(0.18))
+            : .easeOut(duration: 0.10),
+          value: contentVisible
+        )
+        .gesture(
+          DragGesture(minimumDistance: 6)
+            .onChanged { value in
+              guard !saving else { return }
+              // Interrupt any in-flight dismiss immediately so touch input is never locked.
+              if !appeared {
+                dismissGeneration += 1
+                dismissTask?.cancel()
+                dismissTask = nil
+                appeared = true
+                contentVisible = true
+              }
+              isDragging = true
+              let rawY = value.translation.height
+              dragOffsetY = rawY >= 0 ? rawY : rawY * 0.16
+              onRecessionChanged(max(0, 1.0 - dragDismissProgress), true)
+            }
+            .onEnded { value in
+              isDragging = false
+              let shouldDismiss = value.translation.height > 72 || value.predictedEndTranslation.height > 150
+              if shouldDismiss {
+                dismissCleanly()
+              } else {
+                withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.32), reduceMotion: reduceMotion)) {
+                  dragOffsetY = 0
+                }
+                onRecessionChanged(1.0, false)
+              }
+            }
+        )
       }
-      .padding(.horizontal, AppDesign.Space.page)
-      .padding(.top, 18)
-      .padding(.bottom, 16)
-      .liquidGlassFloatingPanel(cornerRadius: 28, interactive: false)
-      .padding(.horizontal, 10)
-      .padding(.bottom, 8)
-      .opacity(appeared ? 1 : 0)
-      .scaleEffect((appeared || reduceMotion) ? 1.0 : 0.96, anchor: .bottom)
-      .offset(y: (appeared || reduceMotion) ? 0 : 24)
-      .animation(
-        appeared
-          ? AppDesign.Motion.resolve(AppDesign.Motion.sheetOpen, reduceMotion: reduceMotion)
-          : AppDesign.Motion.resolveExit(reduceMotion: reduceMotion),
-        value: appeared
-      )
-      .animation(
-        AppDesign.Motion.resolve(AppDesign.Motion.sheetOpen, reduceMotion: reduceMotion)
-          .delay(reduceMotion ? 0 : 0.025),
-        value: contentVisible
-      )
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
     }
     .accessibilityAddTraits(.isModal)
     .accessibilityAction(.escape) {
@@ -964,10 +1082,13 @@ private struct KeyboardDockedWordEditorOverlay: View {
       dismissTask?.cancel()
       appeared = true
       contentVisible = true
+      onRecessionChanged(1.0, false)
       inputFocused = true
+      titleFocused = true
     }
     .onDisappear {
       dismissTask?.cancel()
+      onRecessionChanged(0, false)
     }
   }
 
@@ -977,12 +1098,14 @@ private struct KeyboardDockedWordEditorOverlay: View {
     let gen = dismissGeneration
     dismissTask?.cancel()
     inputFocused = false
+    isDragging = false
     onBeginDismiss()
-    withAnimation(AppDesign.Motion.resolveExit(reduceMotion: reduceMotion)) {
-      contentVisible = false
+    contentVisible = false
+    withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.36), reduceMotion: reduceMotion)) {
       appeared = false
+      dragOffsetY = 0
     }
-    let exitMs: UInt64 = reduceMotion ? 100 : 155
+    let exitMs: UInt64 = reduceMotion ? 150 : 340
     dismissTask = Task { @MainActor in
       try? await Task.sleep(nanoseconds: exitMs * 1_000_000)
       guard !Task.isCancelled, dismissGeneration == gen else { return }

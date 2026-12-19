@@ -99,7 +99,7 @@ pub struct Vocabulary {
     columns: usize,
     scroll: UniformListScrollHandle,
     selected_templates: HashSet<usize>,
-    batch: import::Import,
+    pub(crate) batch: import::Import,
 }
 
 impl Workspace {
@@ -285,11 +285,11 @@ impl Workspace {
                                 row()
                                     .id(("template", i))
                                     .checkbox(name.clone(), selected)
-                                    .gap(dp(9.))
+                                    .gap(dp(8.))
                                     .h(dp(36.))
                                     .flex_shrink_0()
-                                    .px(dp(10.))
-                                    .rounded(dp(11.))
+                                    .px(dp(12.))
+                                    .rounded(radius::inner(radius::DIALOG, 20.))
                                     .cursor_pointer()
                                     .hover(move |d| d.bg(p.surface))
                                     .child(p.check(selected))
@@ -510,10 +510,10 @@ impl Workspace {
             .w_0()
             .flex_1()
             .min_w_0()
-            .gap(dp(7.))
-            .rounded(dp(12.))
+            .gap(dp(8.))
+            .rounded(radius::md())
             .h(dp(42.))
-            .px(dp(11.))
+            .px(dp(12.))
             .cursor_pointer()
             .border_1()
             .border_color(if selected {
@@ -765,8 +765,7 @@ impl Workspace {
             .primary("add-word", self.t("vocab.newWord"))
             .h(dp(34.))
             .px(dp(12.))
-            .gap(dp(5.))
-            .rounded(dp(10.))
+            .gap(dp(4.))
             .child(icon("plus", 14., white()))
             .on_press(self.click(cx, |s, w, cx| s.add_word(w, cx)));
         let toolbar = col()
@@ -812,10 +811,10 @@ impl Workspace {
                 row()
                     .justify_between()
                     .flex_wrap()
-                    .gap(dp(10.))
+                    .gap(dp(8.))
                     .px(dp(12.))
                     .py(dp(8.))
-                    .rounded(dp(12.))
+                    .rounded(radius::md())
                     .bg(p.subtle)
                     .border_1()
                     .border_color(p.blue.opacity(0.28))
@@ -867,10 +866,10 @@ impl Workspace {
             div().pt(dp(12.)).child(
                 row()
                     .justify_between()
-                    .gap(dp(10.))
+                    .gap(dp(8.))
                     .px(dp(12.))
                     .py(dp(8.))
-                    .rounded(dp(12.))
+                    .rounded(radius::md())
                     .bg(p.surface)
                     .child(p.numeric(
                         self.lang.count("vocab.learnedSection", v.visible.len()),
@@ -933,15 +932,23 @@ impl Workspace {
         }
         if v.visible.is_empty() {
             if v.loading && v.error.is_none() {
+                let skel_rows = crate::skeleton::fill_rows(
+                    (self.size.height - 200.).max(300.),
+                    50.,
+                    6,
+                    24,
+                );
                 return page.child(
                     div()
                         .flex_1()
+                        .min_h_0()
+                        .overflow_hidden()
                         .pt(dp(4.))
                         .child(crate::skeleton::card_grid(
                             "vocab-skel",
                             p,
                             columns,
-                            columns * 3,
+                            columns * skel_rows,
                             42.,
                         )),
                 );

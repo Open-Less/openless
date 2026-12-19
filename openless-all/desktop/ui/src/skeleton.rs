@@ -1,7 +1,7 @@
-use crate::widgets::{Palette, col, dp, row};
+use crate::widgets::{Palette, col, dp, radius, row};
 use gpui::{prelude::*, *};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     time::{Duration, Instant},
 };
 
@@ -11,6 +11,7 @@ const MAX_PULSE_CYCLES: f32 = 3.0;
 #[derive(Default)]
 struct SkeletonClocks {
     starts: HashMap<(AnyWindowHandle, SharedString), Instant>,
+    watched: HashSet<AnyWindowHandle>,
 }
 
 impl Global for SkeletonClocks {}
@@ -21,13 +22,25 @@ fn pulse_alpha(key: &SharedString, window: &mut Window, cx: &mut App) -> f32 {
     }
     let handle = window.window_handle();
     let now = Instant::now();
-    let started = {
+    let (started, need_watch) = {
         let clocks = cx.default_global::<SkeletonClocks>();
-        *clocks
+        let need_watch = clocks.watched.insert(handle);
+        let started = *clocks
             .starts
             .entry((handle, key.clone()))
-            .or_insert(now)
+            .or_insert(now);
+        (started, need_watch)
     };
+    if need_watch {
+        cx.on_window_closed(move |cx| {
+            if !cx.windows().contains(&handle) && cx.has_global::<SkeletonClocks>() {
+                let clocks = cx.global_mut::<SkeletonClocks>();
+                clocks.watched.remove(&handle);
+                clocks.starts.retain(|(w, _), _| *w != handle);
+            }
+        })
+        .detach();
+    }
     let elapsed_ms = now.saturating_duration_since(started).as_secs_f32() * 1000.0;
     let total_ms = PULSE_CYCLE_MS * MAX_PULSE_CYCLES;
     if elapsed_ms >= total_ms {
@@ -59,6 +72,18 @@ fn bar(p: Palette, width: impl Into<Length>, height: f32) -> Div {
         .bg(p.line.opacity(if p.dark { 0.85 } else { 0.9 }))
 }
 
+/// Compute enough skeleton rows to fill the visible viewport height (with at least
+/// `min_rows`, clamped to `max_rows`), preventing blank gaps below the first rows.
+pub fn fill_rows(
+    available_height_dp: f32,
+    row_stride_dp: f32,
+    min_rows: usize,
+    max_rows: usize,
+) -> usize {
+    let rows = (available_height_dp.max(0.) / row_stride_dp.max(1.)).ceil() as usize;
+    rows.clamp(min_rows, max_rows)
+}
+
 /// Shape-matched skeleton for vertical record / rule / channel lists.
 pub fn list_rows(id: impl Into<SharedString>, p: Palette, count: usize) -> impl IntoElement {
     let body = col()
@@ -77,11 +102,12 @@ pub fn list_rows(id: impl Into<SharedString>, p: Palette, count: usize) -> impl 
             };
             col()
                 .w_full()
-                .rounded(dp(14.))
+                .flex_shrink_0()
+                .rounded(radius::md())
                 .bg(p.bg)
                 .border_1()
                 .border_color(p.line.opacity(0.45))
-                .p(dp(14.))
+                .p(dp(12.))
                 .gap(dp(8.))
                 .child(bar(p, relative(primary_w), 11.))
                 .child(bar(p, relative(secondary_w), 9.).opacity(0.65))
@@ -107,19 +133,27 @@ pub fn card_grid(
         .grid()
         .w_full()
         .grid_cols(cols)
-        .gap(dp(if compact { 10. } else { 14. }))
+        .gap(dp(if compact { 8. } else { 16. }))
         .children((0..count).map(|i| {
-            let title_w = if i % 2 == 0 { 0.58 } else { 0.46 };
+            let title_w = match i % 4 {
+                0 => 0.62,
+                1 => 0.48,
+                2 => 0.56,
+                _ => 0.42,
+            };
+            let body_w1 = if i % 3 == 0 { 0.88 } else { 0.80 };
+            let body_w2 = if i % 2 == 0 { 0.66 } else { 0.54 };
             if compact {
                 row()
                     .w_full()
                     .h(dp(height_dp))
-                    .rounded(dp(12.))
+                    .flex_shrink_0()
+                    .rounded(radius::md())
                     .bg(p.bg)
                     .border_1()
                     .border_color(p.line.opacity(0.45))
                     .px(dp(12.))
-                    .gap(dp(10.))
+                    .gap(dp(8.))
                     .child(bar(p, dp(14.), 14.))
                     .child(bar(p, relative(title_w), 11.))
                     .into_any_element()
@@ -127,26 +161,49 @@ pub fn card_grid(
                 col()
                     .w_full()
                     .h(dp(height_dp))
-                    .rounded(dp(16.))
-                    .bg(p.bg)
+                    .flex_shrink_0()
+                    .rounded(radius::card())
+                    .bg(p.card)
                     .border_1()
                     .border_color(p.line.opacity(0.45))
                     .p(dp(16.))
                     .justify_between()
                     .child(
                         col()
-                            .gap(dp(10.))
+                            .gap(dp(8.))
                             .child(bar(p, relative(title_w), 13.))
-                            .child(bar(p, relative(0.36), 10.).opacity(0.7))
-                            .child(bar(p, relative(0.84), 9.).opacity(0.55))
-                            .child(bar(p, relative(0.64), 9.).opacity(0.55)),
+                            .child(
+                                row()
+                                    .gap(dp(8.))
+                                    .child(bar(p, dp(18.), 18.).opacity(0.65))
+                                    .child(bar(p, relative(0.34), 10.).opacity(0.7)),
+                            )
+                            .when(height_dp >= 140., |d| {
+                                d.child(bar(p, relative(body_w1), 9.).opacity(0.55))
+                                    .child(bar(p, relative(body_w2), 9.).opacity(0.5))
+                            }),
                     )
-                    .child(
-                        row()
-                            .justify_between()
-                            .child(bar(p, dp(52.), 10.).opacity(0.6))
-                            .child(bar(p, dp(72.), 26.).rounded(dp(9.)).opacity(0.7)),
-                    )
+                    .when(height_dp >= 140., |d| {
+                        d.child(
+                            row()
+                                .justify_between()
+                                .child(bar(p, dp(48.), 10.).opacity(0.6))
+                                .child(
+                                    row()
+                                        .gap(dp(8.))
+                                        .child(
+                                            bar(p, dp(44.), 28.)
+                                                .rounded(radius::inner(radius::CARD, 16.))
+                                                .opacity(0.55),
+                                        )
+                                        .child(
+                                            bar(p, dp(68.), 28.)
+                                                .rounded(radius::inner(radius::CARD, 16.))
+                                                .opacity(0.72),
+                                        ),
+                                ),
+                        )
+                    })
                     .into_any_element()
             }
         }))
@@ -232,7 +289,7 @@ pub fn settings_rows(id: impl Into<SharedString>, p: Palette, count: usize) -> i
                         .child(bar(p, relative(title_w), 11.))
                         .child(bar(p, relative(0.62), 9.).opacity(0.6)),
                 )
-                .child(bar(p, dp(72.), 28.).rounded(dp(10.)).opacity(0.75))
+                .child(bar(p, dp(72.), 28.).rounded(radius::md()).opacity(0.75))
         }))
         .into_any_element();
     PulseWrap {
@@ -271,3 +328,19 @@ pub fn reset_clock(key: &str, window: &Window, cx: &mut App) {
 
 #[allow(dead_code)]
 const _CYCLE_GUARD: Duration = Duration::from_millis(1400);
+
+#[cfg(test)]
+mod tests {
+    use super::fill_rows;
+
+    #[test]
+    fn fill_rows_covers_viewport_beyond_first_two_rows() {
+        // 800dp window -> ~604dp marketplace viewport -> 3 rows of 220dp stride
+        assert_eq!(fill_rows(604., 220., 3, 10), 3);
+        // 1080dp window -> ~884dp marketplace viewport -> 5 rows of 220dp stride
+        assert_eq!(fill_rows(884., 220., 3, 10), 5);
+        // Respects min and max bounds
+        assert_eq!(fill_rows(100., 220., 3, 10), 3);
+        assert_eq!(fill_rows(5000., 220., 3, 10), 10);
+    }
+}

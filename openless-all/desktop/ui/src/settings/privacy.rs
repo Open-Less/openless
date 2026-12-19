@@ -258,10 +258,10 @@ impl Workspace {
             .min_w(dp(78.))
             .justify_center()
             .flex_shrink_0()
-            .px(dp(10.))
-            .py(dp(5.))
-            .gap(dp(5.))
-            .rounded(dp(13.))
+            .px(dp(12.))
+            .py(dp(4.))
+            .gap(dp(4.))
+            .rounded_full()
             .bg(if success {
                 p.green.opacity(0.12)
             } else {

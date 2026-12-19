@@ -13,7 +13,71 @@ use std::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-pub(super) struct Panel {
+#[derive(Default)]
+struct BadgeCache {
+    style_title: Option<SharedString>,
+    translation_title: Option<SharedString>,
+    ref_title: Option<SharedString>,
+    rear_title: Option<SharedString>,
+}
+
+impl BadgeCache {
+    fn build(frame: &Frame, lang: Language) -> Self {
+        let state = &frame.state;
+        let style_title = state.skip_auto_style.then(|| {
+            state
+                .style_pack_name
+                .as_deref()
+                .map(|s| SharedString::from(s.to_owned()))
+                .unwrap_or_else(|| lang.t("capsule.styleStatus"))
+        });
+        let translation_title = state.translation_active.then(|| {
+            SharedString::from(format!(
+                "{} {}",
+                lang.t("capsule.translateTo"),
+                state.translation_target.as_deref().unwrap_or_default()
+            ))
+        });
+        let ref_title = (state.reference_count > 0 || state.reference_notice.is_some()).then(|| {
+            let materials = lang.t("capsule.references");
+            match state.reference_notice.as_deref() {
+                None => materials,
+                Some(notice) => {
+                    let message = lang.t(if notice == "tooLarge" {
+                        "capsule.referenceNotice.tooLarge"
+                    } else {
+                        "capsule.referenceNotice.captureFailed"
+                    });
+                    if state.reference_count > 0 {
+                        format!("{materials} · {message}").into()
+                    } else {
+                        message
+                    }
+                }
+            }
+        });
+        let rear_title = (frame.processing_count > 0).then(|| {
+            let text = if frame.processing_translation {
+                lang.t("capsule.translating")
+            } else {
+                lang.t("capsule.transcribing")
+            };
+            if frame.processing_count > 1 {
+                format!("{text} · {}", frame.processing_count).into()
+            } else {
+                text
+            }
+        });
+        Self {
+            style_title,
+            translation_title,
+            ref_title,
+            rear_title,
+        }
+    }
+}
+
+pub(crate) struct Panel {
     desktop: Arc<Desktop>,
     frame: Rc<Frame>,
     meter: Rc<Cell<f32>>,
@@ -34,6 +98,8 @@ pub(super) struct Panel {
     style_picker_enabled: bool,
     satellite: Surface,
     badges: Surface,
+    badge_cache: BadgeCache,
+    palette_cache: Option<(bool, Palette)>,
     lens: Vec<(SharedString, f32)>,
 }
 
@@ -102,6 +168,7 @@ impl Panel {
             );
             submitted
         });
+        let badge_cache = BadgeCache::build(&frame, lang);
         Self {
             style_picker_enabled: desktop
                 .core
@@ -126,6 +193,8 @@ impl Panel {
             picker_surface: Default::default(),
             satellite: Default::default(),
             badges: Default::default(),
+            badge_cache,
+            palette_cache: None,
             lens: Vec::new(),
         }
     }
@@ -182,6 +251,7 @@ impl Panel {
                 .dictation_picker_state()
                 .is_some_and(|s| s.enabled);
         self.lang = lang;
+        self.badge_cache = BadgeCache::build(&frame, lang);
         self.frame = frame;
     }
     fn dark(&self, w: &Window) -> bool {
@@ -500,26 +570,11 @@ impl Panel {
                 .shadow(vec![shadow(p.dark)])
         };
         for (picker, id, title) in [
-            (
-                Picker::Style,
-                "style",
-                state.skip_auto_style.then(|| {
-                    state
-                        .style_pack_name
-                        .clone()
-                        .unwrap_or_else(|| self.lang.t("capsule.styleStatus").to_string())
-                }),
-            ),
+            (Picker::Style, "style", self.badge_cache.style_title.clone()),
             (
                 Picker::Language,
                 "translation",
-                state.translation_active.then(|| {
-                    format!(
-                        "{} {}",
-                        self.lang.t("capsule.translateTo"),
-                        state.translation_target.as_deref().unwrap_or_default()
-                    )
-                }),
+                self.badge_cache.translation_title.clone(),
             ),
         ] {
             if let Some(title) = title {
@@ -545,23 +600,7 @@ impl Panel {
                 );
             }
         }
-        if state.reference_count > 0 || state.reference_notice.is_some() {
-            let materials = self.lang.t("capsule.references");
-            let title = match state.reference_notice.as_deref() {
-                None => materials,
-                Some(notice) => {
-                    let message = self.lang.t(if notice == "tooLarge" {
-                        "capsule.referenceNotice.tooLarge"
-                    } else {
-                        "capsule.referenceNotice.captureFailed"
-                    });
-                    if state.reference_count > 0 {
-                        format!("{materials} · {message}").into()
-                    } else {
-                        message
-                    }
-                }
-            };
+        if let Some(title) = self.badge_cache.ref_title.clone() {
             row = row.child(
                 badge("refs")
                     .child(icon("paperclip", 13., p.text))
@@ -622,7 +661,15 @@ impl Render for Panel {
                 });
             }));
         }
-        let p = Palette::new(self.dark(w));
+        let dark = self.dark(w);
+        let p = match self.palette_cache {
+            Some((d, pal)) if d == dark => pal,
+            _ => {
+                let pal = Palette::new(dark);
+                self.palette_cache = Some((dark, pal));
+                pal
+            }
+        };
         if !recording
             && self
                 .label
@@ -726,15 +773,10 @@ impl Render for Panel {
             .items_center()
             .justify_end()
             .pb(px(16.));
-        if self.frame.processing_count > 0 && (recording || running) && !self.frame.leaving {
-            let mut text = if self.frame.processing_translation {
-                self.lang.t("capsule.translating")
-            } else {
-                self.lang.t("capsule.transcribing")
-            };
-            if self.frame.processing_count > 1 {
-                text = format!("{text} · {}", self.frame.processing_count).into()
-            }
+        if let Some(text) = self.badge_cache.rear_title.clone()
+            && (recording || running)
+            && !self.frame.leaving
+        {
             let rear = row()
                 .id("rear")
                 .absolute()

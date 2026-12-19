@@ -159,7 +159,7 @@ fn prune_recordings_in_dir(
     if entries.len() <= cap {
         return Ok(());
     }
-    entries.sort_by(|a, b| b.1.cmp(&a.1));
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.1));
     for (path, _) in entries.into_iter().skip(cap) {
         if is_recording_archive_leased(&path) {
             continue;

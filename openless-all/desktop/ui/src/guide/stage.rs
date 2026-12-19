@@ -50,10 +50,10 @@ impl Workspace {
             .flex()
             .flex_row()
             .w_full()
-            .gap(dp(7.))
-            .rounded(dp(20.))
+            .gap(dp(8.))
+            .rounded(radius::card_sm())
             .bg(p.card)
-            .p(dp(6.))
+            .p(dp(8.))
             .children(
                 ["traditional", "multimodal"]
                     .into_iter()
@@ -64,9 +64,9 @@ impl Workspace {
                         col()
                             .id(id)
                             .tab(self.t(&format!("desktopGuide.{id}")), selected)
-                            .p(dp(15.))
-                            .gap(dp(7.))
-                            .rounded(dp(15.))
+                            .p(dp(16.))
+                            .gap(dp(8.))
+                            .rounded(radius::inner(radius::CARD_SM, 8.))
                             .cursor_pointer()
                             .w_0()
                             .flex_1()
@@ -190,16 +190,25 @@ impl Workspace {
             )
         }
         let video = self.guide.video.as_ref().unwrap().clone();
+        let expanded = video.read(cx).expanded;
         let width = (self.size.width - 104.).clamp(360., 920.) * 0.56;
-        (
-            points,
+        let slot = if expanded {
+            div()
+                .w(dp(width))
+                .h(dp(width * 0.65))
+                .flex_shrink_0()
+                .rounded(radius::xl())
+                .bg(Hsla::from(rgb(0x111114)))
+                .into_any_element()
+        } else {
             div()
                 .w(dp(width))
                 .h(dp(width * 0.65))
                 .flex_shrink_0()
                 .child(video)
-                .into_any_element(),
-        )
+                .into_any_element()
+        };
+        (points, slot)
     }
     fn guide_detail(&mut self, step: &str, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.p;
@@ -244,7 +253,7 @@ impl Workspace {
                     .child(crate::access::input(
                         div().w_full().child(
                             Input::new(input)
-                                .rounded(dp(13.))
+                                .rounded(radius::md())
                                 .h(dp(42.))
                                 .text_size(dp(14.)),
                         ),
@@ -283,8 +292,8 @@ impl Workspace {
                 main = main
                     .child(
                         row()
-                            .rounded(dp(20.))
-                            .p(dp(19.))
+                            .rounded(radius::card())
+                            .p(dp(16.))
                             .gap(dp(12.))
                             .bg(p.card)
                             .child(icon(if mic { "mic" } else { "shield" }, 21., p.ink))
@@ -304,9 +313,9 @@ impl Workspace {
                 };
                 main = main.child(
                     row()
-                        .rounded(dp(20.))
+                        .rounded(radius::card())
                         .bg(p.card)
-                        .p(dp(19.))
+                        .p(dp(16.))
                         .gap(dp(12.))
                         .child(icon(
                             if configured { "check" } else { "cloud" },
@@ -348,9 +357,9 @@ impl Workspace {
                     .child(
                         row()
                             .gap(dp(12.))
-                            .p(dp(19.))
+                            .p(dp(16.))
                             .bg(p.card)
-                            .rounded(dp(20.))
+                            .rounded(radius::card())
                             .child(icon("keyboard", 21., p.ink))
                             .child(
                                 label(self.t("settings.shortcuts.startStop"), 14., p.text).flex_1(),
@@ -503,8 +512,8 @@ impl Workspace {
             .flex_shrink_0()
             .child(
                 row()
-                    .gap(dp(9.))
-                    .child(img("app/logo.png").size(dp(28.)).rounded(dp(7.)))
+                    .gap(dp(8.))
+                    .child(img("app/logo.png").size(dp(28.)).rounded(radius::sm()))
                     .child(label("OpenLess", 17., p.ink).font_weight(FontWeight::SEMIBOLD)),
             )
             .child(
@@ -626,7 +635,7 @@ impl Workspace {
             let vp = w.viewport_size();
             point(vp.width * 0.5, vp.height * 0.5)
         });
-        let close = self.motion.preview_buttons.show(
+        let close = self.motion.preview_close.show(
             ("guide-video-close", view.read(cx).key),
             crate::motion::Effect::PreviewButtons,
             p.tool("close-video-preview", "x", self.t("common.close"))

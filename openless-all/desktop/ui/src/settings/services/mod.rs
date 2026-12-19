@@ -423,10 +423,15 @@ impl Workspace {
             body = body.child(bar);
         }
         if self.settings.services.opening {
-            return body.child(
-                self.group_card("")
-                    .child(crate::skeleton::settings_rows("services-open-skel", p, 3)),
+            let skel_rows = crate::skeleton::fill_rows(
+                (self.size.height - 260.).max(260.),
+                56.,
+                5,
+                12,
             );
+            return body.child(self.group_card("").child(
+                crate::skeleton::settings_rows("services-open-skel", p, skel_rows),
+            ));
         }
         let content = match selected {
             "connections" => self

@@ -47,8 +47,8 @@ Install the desktop DEB or RPM for the GPUI interface and Fcitx5 integration. Us
 
 ### iOS (16+)
 
-1. The legacy iOS host and keyboard implementation has been cleared for a clean-slate rewrite.
-2. See [docs/design/ios-ui-architecture-redesign.md](docs/design/ios-ui-architecture-redesign.md), [openless-all/ios/KEYBOARD.md](openless-all/ios/KEYBOARD.md), and [openless-all/ios/MATERIALS.md](openless-all/ios/MATERIALS.md) for the rewrite specification.
+1. Native iOS app, keyboard extension, and Rust `CoreHost` live under [`openless-all/ios/`](openless-all/ios/) (unsigned device `.ipa` builds via `./build ios` or `./build ios --cloud`; sign with Xcode / AltStore / SideStore / Sideloadly to install on an iPhone).
+2. See [docs/design/ios-ui-architecture-redesign.md](docs/design/ios-ui-architecture-redesign.md), [openless-all/ios/KEYBOARD.md](openless-all/ios/KEYBOARD.md), and [openless-all/ios/MATERIALS.md](openless-all/ios/MATERIALS.md) for architecture entry points, keyboard notes, and external materials.
 
 ### HarmonyOS (adapting)
 

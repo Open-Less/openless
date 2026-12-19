@@ -505,6 +505,12 @@ impl Surface {
         });
     }
 
+    pub fn is_animating(&self) -> bool {
+        let state = self.0.borrow();
+        state.front.as_ref().is_some_and(|l| l.started.is_some())
+            || state.back.as_ref().is_some_and(|l| l.started.is_some())
+    }
+
     pub fn replay(&self, window: &Window) {
         let mut state = self.0.borrow_mut();
         if let Some(front) = state.front.as_mut() {
@@ -674,7 +680,8 @@ pub struct Motion {
     pub drawer_dock: Surface,
     pub dialog: Overlay,
     pub preview: Overlay,
-    pub preview_buttons: Surface,
+    pub preview_close: Surface,
+    pub preview_actions: Surface,
     pub page: Surface,
     pub screen: Surface,
     #[cfg(not(windows))]

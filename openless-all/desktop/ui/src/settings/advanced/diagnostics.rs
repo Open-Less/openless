@@ -268,7 +268,7 @@ impl Workspace {
             let ms = probe["elapsedMs"].as_u64().unwrap_or_default();
             let mut report = col()
                 .bg(p.surface)
-                .rounded(dp(14.))
+                .rounded(radius::inner(radius::CARD, 16.))
                 .p(dp(12.))
                 .gap(dp(8.))
                 .child(paragraph(
@@ -316,10 +316,10 @@ impl Workspace {
             );
             card = card.child(
                 col()
-                    .gap(dp(6.))
+                    .gap(dp(8.))
                     .bg(p.surface)
                     .p(dp(12.))
-                    .rounded(dp(12.))
+                    .rounded(radius::inner(radius::CARD, 16.))
                     .mb(dp(8.))
                     .flex_shrink_0()
                     .child(

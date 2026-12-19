@@ -33,9 +33,9 @@ Short confirmations and fragments are kept concise. Questions and action
 requests spoken in ordinary dictation are transcribed rather than answered.
 Long dictation retains details and corrections instead of being summarized.
 The final result follows the existing preview, script conversion, insertion and
-history pipeline. Auxiliary text operations also use this transport. Current
-multimodal history entries do not expose audio retranscription; retranscribing
-older traditional entries still uses the separately selected ASR channel. Keep
+history pipeline. Auxiliary text operations also use this transport. Multimodal
+history entries with archived audio retranscribe through `RetranscriptionChannel::Omni`,
+while older traditional entries use the separately selected ASR channel. Keep
 that channel usable if removing an old ASR bridge. Complete-file PCM playback
 through the Realtime engine includes connection setup time.
 
@@ -51,9 +51,10 @@ translation then apply to the revised content.
 
 - The queue accepts up to ten minutes of PCM16 mono 16 kHz audio and converts it
   to 24 kHz without resetting resampling at recorder chunk boundaries.
-- Connection setup has a 15-second deadline. Final generation has a 30-second
-  deadline and a 4,096-token output limit. Incomplete responses are errors,
-  rather than successful shortened dictations.
+- Connection setup (`CONNECT_TIMEOUT = 15s`), final generation (`FINISH_TIMEOUT = 30s`),
+  and the 4,096-token output ceiling are enforced by `openless-core`'s
+  `omni::openai_realtime::tests` suite; incomplete responses fail as errors rather
+  than silent truncations.
 - Cancellation, dropped sessions and application shutdown close the session.
   No helper process, local listener or separate startup entry is required.
 - Credentials remain in the existing secure Omni credential store. Credentials,

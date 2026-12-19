@@ -355,15 +355,31 @@ impl Workspace {
             ));
         }
         if u.loading && d.days.is_empty() && d.purpose.is_empty() {
+            let list_rows = crate::skeleton::fill_rows(
+                (self.size.height - 520.).max(186.),
+                62.,
+                3,
+                10,
+            );
             return page.child(
                 col()
                     .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
                     .gap(dp(12.))
                     .child(crate::skeleton::card_grid("usage-metrics-skel", p, 4, 4, 96.))
                     .child(
                         p.card()
                             .h(dp(240.))
+                            .flex_shrink_0()
                             .child(crate::skeleton::chart_bars("usage-chart-skel", p, 7)),
+                    )
+                    .child(
+                        p.card()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .child(crate::skeleton::list_rows("usage-list-skel", p, list_rows)),
                     ),
             );
         }
@@ -607,9 +623,9 @@ impl Workspace {
                 })
                 .children(models.into_iter().map(|(key, t)| {
                     col()
-                        .gap(dp(5.))
+                        .gap(dp(4.))
                         .p(dp(12.))
-                        .rounded(dp(15.))
+                        .rounded(radius::inner(radius::CARD, 16.))
                         .bg(p.bg)
                         .flex_shrink_0()
                         .child(paragraph(
@@ -637,7 +653,7 @@ impl Workspace {
             col()
                 .id("calls")
                 .overflow_y_scroll()
-                .gap(dp(10.))
+                .gap(dp(8.))
                 .when(calls.is_empty(), |d| {
                     d.child(
                         self.empty_state(
@@ -651,9 +667,9 @@ impl Workspace {
                 })
                 .children(calls.into_iter().map(|((stage, model), n)| {
                     col()
-                        .gap(dp(7.))
+                        .gap(dp(8.))
                         .p(dp(12.))
-                        .rounded(dp(15.))
+                        .rounded(radius::inner(radius::CARD, 16.))
                         .bg(p.bg)
                         .flex_shrink_0()
                         .child(

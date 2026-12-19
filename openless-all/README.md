@@ -4,7 +4,7 @@ The repository root contains [the build CLI](../scripts/cicd/cli.mjs). Use `./bu
 
 ## Desktop development
 
-The desktop clients share [one GPUI interface](desktop/ui/src/) and [OpenLess Core](app/crates/openless-core/). The native binaries load the same settings, history, vocabulary, models and style packs as the Beta hosts. Cargo compiles shared locale and configuration data with [the native catalog compiler](desktop/ui/build.rs). The desktop renderer and capsule run in the same process. Node.js 24 runs the repository build CLI.
+The desktop clients share [one GPUI interface](desktop/ui/src/) and [OpenLess Core](app/crates/openless-core/). The native binaries load the same settings, history, vocabulary, models and style packs as the Beta hosts. Cargo compiles shared locale and configuration data with [the native catalog compiler](desktop/ui/build.rs). The desktop renderer and capsule run in the same process. Node.js 22+ (24 recommended) runs the repository build CLI.
 
 Use Rust 1.99 or newer. Run commands from the repository root on a matching host.
 
@@ -56,7 +56,7 @@ The desktop checks build the actual binary. Use `./build check frontend` for cha
 
 ## Packages
 
-Use Node.js 24 and npm. The macOS and Windows build installs the packaging CLI from [the installer lockfile](desktop/packaging/package-lock.json) when needed. The desktop process contains its own renderer. The packaging tools supply the platform bundle, installer resources and signing metadata.
+Use Node.js 22+ (24 recommended) and npm. The macOS and Windows build installs the packaging CLI from [the installer lockfile](desktop/packaging/package-lock.json) when needed. The desktop process contains its own renderer. The packaging tools supply the platform bundle, installer resources and signing metadata.
 
 ```sh
 ./build macos --mode fast --smoke
@@ -72,7 +72,7 @@ Use Node.js 24 and npm. The macOS and Windows build installs the packaging CLI f
 
 The Linux GPUI client and headless daemon support Sherpa-ONNX CPU inference on x86-64 and AArch64. Preparing the engine or activating a Sherpa model installs pinned, SHA-256-verified Sherpa-ONNX 1.13.8 and ONNX Runtime libraries on demand. Startup does not download or link those libraries, and there is no CUDA, Candle, whisper.cpp, or Tauri dependency. Whisper models in the Sherpa catalog use ONNX; Foundry and Apple/MLX engines remain platform-specific.
 
-In the UI, use **Local Models** and add a **Sherpa-ONNX** ASR channel in Traditional mode. In a headless daemon, the same command arguments and results are available through `openless ctl config call`, for example:
+In the UI, use **Local models** and add a **Sherpa-ONNX** ASR channel in Traditional mode. In a headless daemon, the same command arguments and results are available through `openless ctl config call`, for example:
 
 ```bash
 printf '{}\n' | openless ctl config call sherpa_onnx_asr_catalog
@@ -98,11 +98,11 @@ Unsigned HAP output is placed under `${OPENLESS_CACHE_ROOT:-/data-win/openless-c
 
 ## iOS Build
 
-This checkout contains the iOS keyboard specification and external material list. See [docs/design/ios-ui-architecture-redesign.md](../docs/design/ios-ui-architecture-redesign.md), [ios/KEYBOARD.md](ios/KEYBOARD.md), and [ios/MATERIALS.md](ios/MATERIALS.md) for the rewrite architecture, keyboard specification, and external materials list.
+The native SwiftUI/UIKit app, keyboard extension, and Rust `CoreHost` live under [`openless-all/ios/`](ios/). Build an unsigned device `.ipa` locally (requires macOS with Xcode) via `./build ios`, or dispatch on GitHub Actions via `./build ios --cloud`. See [docs/design/ios-ui-architecture-redesign.md](../docs/design/ios-ui-architecture-redesign.md), [ios/KEYBOARD.md](ios/KEYBOARD.md), and [ios/MATERIALS.md](ios/MATERIALS.md) for entry points, keyboard notes, and external materials.
 
-## Third-Party Components & Fonts
+## Third-Party Components
 
-OpenLess adapts components from **Rare UI** (GitHub Activity, Password Input, Toast, AI Prompt Box / Streaming Response; Copyright (c) 2026 Swami Malode, MIT + Commons Clause + Attribution) and bundles **Open Runde** fonts (SIL Open Font License 1.1). Full attribution and license files are documented in [`docs/ATTRIBUTION.md`](../docs/ATTRIBUTION.md) and visible in-app under **Settings → About and updates → Component credits**.
+OpenLess adapts components from **Rare UI** (GitHub Activity, Password Input, Toast, AI Prompt Box / Streaming Response; Copyright (c) 2026 Swami Malode, MIT + Commons Clause + Attribution). Full attribution and license files are documented in [`docs/ATTRIBUTION.md`](../docs/ATTRIBUTION.md) and visible in-app under **Settings → About & updates → Component credits**.
 
 ## Local build outputs
 
