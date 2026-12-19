@@ -32,12 +32,42 @@ class CaptureState {
  * re-launches the picker instead of replaying the first capture.
  */
 export default class ImePhotoCaptureAbility extends UIAbility {
+  // HM-V4: the capture page runs *inside* this ability, and its host context
+  // is a UIAbilityContext, NEVER the UIAbility instance itself. The old
+  // `context instanceof ImePhotoCaptureAbility` lookup was therefore always
+  // false and every tap died with 「相机桥不可用：无法定位拍照 Ability」.
+  // Keep the live instance here and resolve it from the page instead.
+  private static active: ImePhotoCaptureAbility | undefined = undefined;
   private state: CaptureState = new CaptureState();
   private picked: boolean = false;
   private generation: number = 0;
 
+  onCreate(_want: Want, _launchParam: AbilityConstant.LaunchParam): void {
+    ImePhotoCaptureAbility.active = this;
+  }
+
+  onDestroy(): void {
+    if (ImePhotoCaptureAbility.active === this) ImePhotoCaptureAbility.active = undefined;
+  }
+
   onWindowStageCreate(stage: window.WindowStage): void {
+    ImePhotoCaptureAbility.active = this;
     stage.loadContent('pages/ImePhotoCapturePage', new LocalStorage(this.state));
+    // Lightweight transparent surface: the system camera covers it anyway.
+    try {
+      const mainWindow: window.Window = stage.getMainWindowSync();
+      mainWindow.setWindowBackgroundColor('#00000000');
+    } catch (_) {}
+  }
+
+  /** Context used by the page for the shared data-group directory. */
+  hostContext(): common.UIAbilityContext {
+    return this.context;
+  }
+
+  /** Terminate after the capture so focus returns to the IME text field. */
+  finish(): void {
+    try { this.context.terminateSelf(); } catch (_) {}
   }
 
   onNewWant(_want: Want, _launchParams: AbilityConstant.LaunchParam): void {
@@ -127,8 +157,8 @@ export default class ImePhotoCaptureAbility extends UIAbility {
     }
   }
 
-  /** The capture page reaches the ability through the host context. */
-  static of(context: common.Context): ImePhotoCaptureAbility | undefined {
-    return context instanceof ImePhotoCaptureAbility ? context as ImePhotoCaptureAbility : undefined;
+  /** The capture page reaches the live ability instance (singleton). */
+  static of(_context?: common.Context): ImePhotoCaptureAbility | undefined {
+    return ImePhotoCaptureAbility.active;
   }
 }

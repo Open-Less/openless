@@ -26,7 +26,11 @@
       {
         "name": "ImePhotoCaptureAbility",
         "srcEntry": "./ets/entryability/ImePhotoCaptureAbility.ets",
+        // HM-V4: keep a single instance so onNewWant re-arms the picker
+        // instead of stacking abilities; same-app start from the IME
+        // extension needs no exported=true (startAbility already resolves).
         "exported": false,
+        "launchType": "singleton",
         "label": "$string:app_name",
         "startWindowIcon": "$media:openless_icon",
         "startWindowBackground": "$color:start_window_background"
