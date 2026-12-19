@@ -16,6 +16,61 @@ import androidx.core.content.FileProvider
 import java.io.File
 
 /**
+ * Geometry for the floating camera card.
+ *
+ * The preview container must match the camera's real output ratio instead of
+ * a fixed height. PreviewView.FILL_CENTER over a fixed-height box crops the
+ * live image, so what the user framed was not what got captured. CameraX
+ * reports the preview buffer in sensor coordinates plus the rotation needed
+ * to reach the display; rotating by 90/270 swaps width and height, so
+ * [displayAspect] returns the ratio the floating card must adopt.
+ */
+internal object ImeCameraCardGeometry {
+    const val RATIO_4_3_PORTRAIT = 3f / 4f
+    const val RATIO_4_3_LANDSCAPE = 4f / 3f
+    const val RATIO_16_9_PORTRAIT = 9f / 16f
+    const val RATIO_16_9_LANDSCAPE = 16f / 9f
+
+    /** Width/height ratio in display orientation for a sensor preview buffer. */
+    fun displayAspect(resolutionWidth: Int, resolutionHeight: Int, rotationDegrees: Int): Float {
+        if (resolutionWidth <= 0 || resolutionHeight <= 0) return 0f
+        val normalized = ((rotationDegrees % 360) + 360) % 360
+        val quarterTurn = normalized == 90 || normalized == 270
+        val width = if (quarterTurn) resolutionHeight else resolutionWidth
+        val height = if (quarterTurn) resolutionWidth else resolutionHeight
+        if (height <= 0) return 0f
+        return width.toFloat() / height.toFloat()
+    }
+
+    /** Initial ratio used until CameraX publishes the bound resolution (4:3 sensor). */
+    fun defaultDisplayAspect(portrait: Boolean): Float =
+        if (portrait) RATIO_4_3_PORTRAIT else RATIO_4_3_LANDSCAPE
+
+    /** Keeps the ratio sane across unusual camera HALs and test fakes. */
+    fun sanitizeAspect(aspect: Float): Float? {
+        if (!aspect.isFinite() || aspect <= 0f) return null
+        return aspect.coerceIn(.25f, 4f)
+    }
+
+    /**
+     * Largest width x height inside maxWidth x maxHeight that keeps [aspect]
+     * (width / height) exactly. Both sides come from the same scale so the
+     * preview is never stretched or letterboxed inside its rounded frame.
+     */
+    fun fitPreviewBox(maxWidth: Int, maxHeight: Int, aspect: Float): Pair<Int, Int> {
+        if (maxWidth <= 0 || maxHeight <= 0) return 1 to 1
+        val safe = sanitizeAspect(aspect) ?: 1f
+        var width = maxWidth
+        var height = kotlin.math.round(width / safe).toInt().coerceAtLeast(1)
+        if (height > maxHeight) {
+            height = maxHeight
+            width = kotlin.math.round(height * safe).toInt().coerceAtLeast(1)
+        }
+        return width.coerceAtMost(maxWidth) to height.coerceAtMost(maxHeight)
+    }
+}
+
+/**
  * Camera surface used by unit tests. The production capture path no longer
  * runs a preview inside the IME window: [ImeCameraCaptureActivity] owns the
  * foreground camera lifecycle and this seam only remains for fakes.
@@ -212,17 +267,21 @@ internal object ImePhotoCapture {
     /**
      * Floating-card launch intent for [ImeCameraCaptureActivity].
      *
-     * The activity has `taskAffinity=""` in the manifest, so NEW_TASK puts the
-     * translucent card in its own task above whatever app the user is typing
-     * in instead of pulling the OpenLess main task (MainActivity is
-     * singleTask) to the foreground. NO_ANIMATION keeps the card from flashing
-     * the previous app, and EXCLUDE_FROM_RECENTS keeps the transient card out
-     * of the recents stack.
+     * The activity has `taskAffinity=""` in the manifest and this intent adds
+     * NEW_TASK | MULTIPLE_TASK, so the translucent card always lands in its
+     * own task above the app the user is typing in. It never matches the
+     * OpenLess main task (MainActivity is singleTask with the package
+     * affinity), so the main app is never pulled to the foreground. Closing
+     * the card finishes only this task and returns to the host editor with
+     * its InputConnection/IME intact. NO_ANIMATION avoids flashing another
+     * app behind the card and EXCLUDE_FROM_RECENTS keeps the transient card
+     * out of the recents stack.
      */
     internal fun captureActivityIntent(context: Context): Intent =
         Intent(context, ImeCameraCaptureActivity::class.java).apply {
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
                     Intent.FLAG_ACTIVITY_CLEAR_TOP or
                     Intent.FLAG_ACTIVITY_NO_ANIMATION or
                     Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS,

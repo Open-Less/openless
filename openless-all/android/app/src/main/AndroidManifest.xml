@@ -65,7 +65,10 @@
              request + CameraX preview lifecycle the IME window cannot hold.
              It MUST stay a translucent floating card in its own task
              (taskAffinity=""): sharing the launcher task pulled the singleTask
-             MainActivity in front of the app the user was typing in. -->
+             MainActivity in front of the app the user was typing in. The
+             launch intent adds NEW_TASK | MULTIPLE_TASK, stateUnchanged keeps
+             the host IME from being torn down, and finishing this task returns
+             to the original input field so the IME can commit the selection. -->
         <activity android:name=".ImeCameraCaptureActivity" android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
             android:taskAffinity=""

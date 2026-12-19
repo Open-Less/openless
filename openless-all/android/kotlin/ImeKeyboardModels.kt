@@ -1,5 +1,58 @@
 package com.openless.app
 
+import android.content.Context
+import android.view.View
+import android.view.ViewGroup
+
+/**
+ * Five equal columns by four equal rows with a trailing-right/bottom merged
+ * cell supported through [rowSpan]. Used by the T9 and stroke key surfaces so
+ * the bottom row, side rails and the merged Enter stay pixel-aligned.
+ */
+internal class ImeFiveColumnBoard(context: Context) : ViewGroup(context) {
+    private data class Slot(val view: View, val col: Int, val row: Int, val rowSpan: Int = 1)
+    private val slots = mutableListOf<Slot>()
+
+    init { tag = "ime-five-column-board" }
+
+    fun addSlot(view: View, col: Int, row: Int, rowSpan: Int = 1) {
+        slots.add(Slot(view, col, row, rowSpan))
+        addView(view)
+    }
+
+    private fun gapPx(): Float = maxOf(3f * resources.displayMetrics.density, width / 150f)
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val w = MeasureSpec.getSize(widthMeasureSpec)
+        val h = MeasureSpec.getSize(heightMeasureSpec)
+        val gap = maxOf(3f * resources.displayMetrics.density, w / 150f)
+        val unitW = w / 5f
+        val unitH = h / 4f
+        slots.forEach { slot ->
+            val cw = (unitW - gap).toInt().coerceAtLeast(1)
+            val ch = (unitH * slot.rowSpan - gap).toInt().coerceAtLeast(1)
+            slot.view.measure(
+                MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(ch, MeasureSpec.EXACTLY),
+            )
+        }
+        setMeasuredDimension(w, h)
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        val gap = gapPx()
+        val unitW = width / 5f
+        val unitH = height / 4f
+        slots.forEach { slot ->
+            val left = (slot.col * unitW + gap / 2f).toInt()
+            val right = ((slot.col + 1) * unitW - gap / 2f).toInt().coerceAtLeast(left + 1)
+            val top = (slot.row * unitH + gap / 2f).toInt()
+            val bottom = ((slot.row + slot.rowSpan) * unitH - gap / 2f).toInt().coerceAtLeast(top + 1)
+            slot.view.layout(left, top, right, bottom)
+        }
+    }
+}
+
 // Pure keyboard layout and theme models for the IME presentation layer.
 
 internal enum class ImeKeyboardLayer { LETTERS, NUMBERS, SYMBOLS }

@@ -5,9 +5,12 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.RectF
 import android.os.SystemClock
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.widget.FrameLayout
 import android.widget.TextView
+import androidx.camera.view.PreviewView
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -63,7 +66,11 @@ class ImeCameraCaptureCardTest {
         assertTrue(block!!.contains("Theme.Translucent.NoTitleBar"))
         assertTrue(block.contains("taskAffinity=\"\""))
         assertTrue(block.contains("excludeFromRecents=\"true\""))
+        assertTrue(block.contains("exported=\"false\""))
+        assertTrue(block.contains("launchMode=\"singleTask\""))
         assertTrue(block.contains("stateUnchanged"))
+        assertTrue(block.contains("adjustNothing"))
+        assertTrue(block.contains("configChanges"))
     }
 
     @Test fun permissionHopIsAlsoFloatingAndOutsideMainTask() {
@@ -83,9 +90,62 @@ class ImeCameraCaptureCardTest {
         assertEquals(ImeCameraCaptureActivity::class.java.name, intent.component?.className)
         val flags = intent.flags
         assertTrue(flags and Intent.FLAG_ACTIVITY_NEW_TASK != 0)
+        assertTrue(flags and Intent.FLAG_ACTIVITY_MULTIPLE_TASK != 0)
         assertTrue(flags and Intent.FLAG_ACTIVITY_CLEAR_TOP != 0)
         assertTrue(flags and Intent.FLAG_ACTIVITY_NO_ANIMATION != 0)
         assertTrue(flags and Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS != 0)
+    }
+
+    @Test fun captureCardGeometryFollowsReal16x9And4x3CameraRatios() {
+        // Portrait display of a 16:9 sensor buffer, and landscape 16:9.
+        assertEquals(9f / 16f, ImeCameraCardGeometry.displayAspect(1920, 1080, 90), .0001f)
+        assertEquals(16f / 9f, ImeCameraCardGeometry.displayAspect(1920, 1080, 0), .0001f)
+        // Sensor-native 4:3 buffer in portrait / landscape.
+        assertEquals(3f / 4f, ImeCameraCardGeometry.displayAspect(1440, 1080, 90), .0001f)
+        assertEquals(4f / 3f, ImeCameraCardGeometry.displayAspect(1440, 1080, 0), .0001f)
+
+        // 16:9 in portrait is height-limited; 4:3 uses the full width.
+        val wide = ImeCameraCardGeometry.fitPreviewBox(900, 1200, 9f / 16f)
+        assertEquals(675, wide.first)
+        assertEquals(1200, wide.second)
+        assertEquals(9f / 16f, wide.first.toFloat() / wide.second, .0001f)
+
+        val native = ImeCameraCardGeometry.fitPreviewBox(900, 1400, 3f / 4f)
+        assertEquals(900, native.first)
+        assertEquals(1200, native.second)
+        assertEquals(3f / 4f, native.first.toFloat() / native.second, .0001f)
+    }
+
+    @Test fun cameraCardIsCentredRoundedAndPreviewUsesCameraAspect() {
+        val controller = Robolectric.buildActivity(ImeCameraCaptureActivity::class.java).setup()
+        val activity = controller.get()
+        val content = activity.findViewById<View>(android.R.id.content)
+        layout(content, 1080, 1920)
+
+        val card = activity.window.decorView.findViewWithTag<View>("ime-camera-capture-card")
+        assertNotNull(card)
+        assertEquals(Gravity.CENTER, (card!!.layoutParams as FrameLayout.LayoutParams).gravity)
+        assertTrue(card.clipToOutline)
+
+        val frame = activity.window.decorView.findViewWithTag<View>("ime-camera-frame")
+        assertNotNull(frame)
+        assertTrue(frame!!.clipToOutline)
+        val preview = activity.window.decorView.findViewWithTag<PreviewView>("ime-camera-preview")
+        assertNotNull(preview)
+        assertEquals(PreviewView.ScaleType.FIT_CENTER, preview!!.scaleType)
+        assertEquals(PreviewView.ImplementationMode.COMPATIBLE, preview.implementationMode)
+
+        activity.applyPreviewAspect(9f / 16f)
+        layout(content, 1080, 1920)
+        val tall = activity.window.decorView.findViewWithTag<View>("ime-camera-frame")!!
+        assertEquals(9f / 16f, tall.width.toFloat() / tall.height, .02f)
+
+        activity.applyPreviewAspect(3f / 4f)
+        layout(content, 1080, 1920)
+        val native = activity.window.decorView.findViewWithTag<View>("ime-camera-frame")!!
+        assertEquals(3f / 4f, native.width.toFloat() / native.height, .02f)
+        controller.destroy()
+        ImePhotoCaptureBus.resetForTest()
     }
 
     @Test fun geometryFitsPhotoCentredAndMapsPixelBoxes() {
@@ -203,6 +263,35 @@ class ImeCameraCaptureCardTest {
 
         panel.findViewWithTag<View>("ime-ocr-retake").performClick()
         assertEquals(1, retakes)
+    }
+
+    @Test fun resultPanelOffersPolishInsertAndCancelInOneScreen() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        var cancelled = 0
+        val panel = ImeOcrResultPanel(
+            activity, ImePalette.resolve(false), false,
+            onRetake = {}, onInsert = { _, _ -> }, onCancel = { cancelled++ },
+        )
+        panel.show(Bitmap.createBitmap(100, 200, Bitmap.Config.ARGB_8888), blocks())
+        layout(panel, 900, 1600)
+        val polish = panel.findViewWithTag<TextView>("ime-ocr-polish")
+        val insert = panel.findViewWithTag<TextView>("ime-ocr-insert")
+        val cancel = panel.findViewWithTag<TextView>("ime-ocr-cancel")
+        assertNotNull(polish)
+        assertNotNull(insert)
+        assertNotNull(cancel)
+        assertEquals("润色", polish.text.toString())
+        assertEquals("直接上屏", insert.text.toString())
+        assertEquals("取消", cancel.text.toString())
+        assertNotNull(panel.findViewWithTag<View>("ime-ocr-retake"))
+        assertTrue(panel.selector.layoutParams.height > 0)
+        cancel.performClick()
+        assertEquals(1, cancelled)
+    }
+
+    @Test fun selectorHeightFollowsPhotoAspectWithinBounds() {
+        assertEquals(1200, ImeOcrSelectionGeometry.selectorHeight(300, 400, 900, 1500))
+        assertEquals(1000, ImeOcrSelectionGeometry.selectorHeight(900, 1600, 900, 1000))
     }
 
     @Test fun resultPanelSelectAllTogglesAndEmptySelectionIsRejected() {

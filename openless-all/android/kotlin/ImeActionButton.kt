@@ -3,6 +3,7 @@ package com.openless.app
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
@@ -44,6 +45,15 @@ internal class ImeActionButton(
     private var repeating = false
     private var policy = interactionPolicy
 
+    /** Optional small top hint (e.g. `0` on the stroke space key). */
+    var topHint: String? = null
+    /** Draw the microphone glyph instead of the text label (stroke space key). */
+    var micIcon: Boolean = false
+    /** Draw the small tray slot under the microphone. */
+    var trayIcon: Boolean = false
+    /** Draw a small globe badge in the upper-right corner (language key). */
+    var globeIcon: Boolean = false
+
     private val holdRunnable = object : Runnable {
         override fun run() {
             if (!tracking || !isAttachedToWindow || !isShown || !isEnabled) return
@@ -80,11 +90,60 @@ internal class ImeActionButton(
     private val customMainPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val customSubPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
 
+    private fun drawGlobe(canvas: Canvas) {
+        if (!globeIcon || width <= 0 || height <= 0) return
+        val gp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = palette.secondaryText
+            style = Paint.Style.STROKE
+            strokeWidth = dpf(1.15f)
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        val rad = minOf(dpf(4.2f), minOf(width, height) * .16f).coerceAtLeast(dpf(2f))
+        val cx = width - rad - dpf(4.5f)
+        val cy = rad + dpf(4.5f)
+        canvas.drawCircle(cx, cy, rad, gp)
+        canvas.drawOval(RectF(cx - rad * .48f, cy - rad, cx + rad * .48f, cy + rad), gp)
+        canvas.drawLine(cx - rad, cy, cx + rad, cy, gp)
+    }
+
     override fun onDraw(canvas: Canvas) {
         if (ImeKeyGeometry.drawPunctuation(this, canvas)) return
         val raw = text?.toString().orEmpty()
+        if (micIcon && width > 0 && height > 0) {
+            background?.apply { setBounds(0, 0, width, height); draw(canvas) }
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val cx = w / 2f
+            topHint?.takeIf { it.isNotEmpty() }?.let { hint ->
+                val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = palette.secondaryText
+                    textAlign = Paint.Align.CENTER
+                    typeface = this@ImeActionButton.typeface
+                    textSize = minOf(dpf(11f), h * .20f).coerceAtLeast(dpf(8f))
+                }
+                val fmp = hintPaint.fontMetrics
+                canvas.drawText(hint, cx, dpf(3f) - fmp.ascent, hintPaint)
+            }
+            val micPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.secondaryText }
+            ImeIcons.microphone(canvas, micPaint, cx, h * .50f, minOf(w * .40f, h * .34f))
+            if (trayIcon) {
+                val trayPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = palette.secondaryText
+                    style = Paint.Style.STROKE
+                    strokeWidth = dpf(1.4f)
+                    strokeCap = Paint.Cap.ROUND
+                }
+                val half = minOf(w * .24f, dpf(26f))
+                val top = h * .82f
+                val bottom = minOf(h - dpf(3f), top + dpf(6f))
+                canvas.drawRoundRect(RectF(cx - half, top, cx + half, bottom), dpf(3f), dpf(3f), trayPaint)
+            }
+            return
+        }
         if ('\n' !in raw || width <= 0 || height <= 0) {
             super.onDraw(canvas)
+            drawGlobe(canvas)
             return
         }
         background?.apply {
@@ -132,6 +191,7 @@ internal class ImeActionButton(
             canvas.drawText(first, cx, top - mfm.ascent, customMainPaint)
             canvas.drawText(second, cx, top + (mfm.descent - mfm.ascent) + gap - sfm.ascent, customSubPaint)
         }
+        drawGlobe(canvas)
     }
 
     private fun fitWidth(paint: Paint, label: String, startSize: Float, maxWidth: Float): Float {
@@ -193,11 +253,20 @@ internal class ImeActionButton(
                 if (!tracking || event.getPointerId(0) != pointerId) return true
                 val dx = event.x - downX
                 val dy = event.y - downY
+                val swipe = onSwipeUp
+                // Upward swipe triggers as soon as the gesture qualifies, even while
+                // the finger is still inside the key bounds (no need to leave the key).
+                if (swipe != null && !holdFired && !swipeArmed && qualifiesSwipe(dx, dy)) {
+                    swipeArmed = true
+                    isPressed = false
+                    handler.removeCallbacks(holdRunnable)
+                    return true
+                }
                 if (inside(event.x, event.y)) {
                     if (!movedOutside && !swipeArmed) isPressed = true
                     return true
                 }
-                if (onSwipeUp != null && qualifiesSwipe(dx, dy)) {
+                if (swipe != null && qualifiesSwipe(dx, dy)) {
                     swipeArmed = true
                     isPressed = false
                     handler.removeCallbacks(holdRunnable)
@@ -307,10 +376,10 @@ internal class ImeActionButton(
     private fun qualifiesSwipe(dx: Float, dy: Float): Boolean {
         val threshold = swipeThreshold()
         val horizontalLimit = maxOf(width.toFloat(), dp(72).toFloat())
-        return dy < -threshold && abs(dy) > abs(dx) && abs(dx) <= horizontalLimit
+        return dy < -threshold && abs(dy) > abs(dx) * 0.55f && abs(dx) <= horizontalLimit
     }
 
-    private fun swipeThreshold(): Float = maxOf(touchSlop * 2f, dp(28).toFloat())
+    private fun swipeThreshold(): Float = maxOf(touchSlop.toFloat(), dp(10).toFloat())
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 

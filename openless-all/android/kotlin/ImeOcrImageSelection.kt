@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
@@ -84,6 +85,17 @@ internal object ImeOcrSelectionGeometry {
         }
     }
 
+    /**
+     * Height for the full-width result selector so the captured photo is shown
+     * at its exact aspect ratio, bounded by maxHeight (wide photos stay at
+     * their natural shorter height).
+     */
+    fun selectorHeight(imageWidth: Int, imageHeight: Int, maxWidth: Int, maxHeight: Int): Int {
+        if (imageWidth <= 0 || imageHeight <= 0 || maxWidth <= 0) return maxHeight.coerceAtLeast(1)
+        val natural = kotlin.math.round(maxWidth.toFloat() * imageHeight / imageWidth).toInt()
+        return natural.coerceIn(1, maxHeight.coerceAtLeast(1))
+    }
+
     /** Last (top-most) block under a view point, or null. */
     fun blockAt(boxes: List<RectF>, x: Float, y: Float): Int? {
         for (index in boxes.indices.reversed()) {
@@ -135,6 +147,7 @@ internal class ImeOcrImageSelectionView(
 
     private var bitmap: Bitmap? = null
     private var pixelBoxes: List<RectF> = emptyList()
+    private var blockTexts: List<String> = emptyList()
     private var boxes: List<RectF> = emptyList()
     private var imageRect = RectF()
     private var model: ImeOcrSelection? = null
@@ -149,7 +162,17 @@ internal class ImeOcrImageSelectionView(
         style = Paint.Style.STROKE
         pathEffect = DashPathEffect(floatArrayOf(7f * density, 5f * density), 0f)
     }
-    private val tempRect = RectF()
+    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+        color = Color.WHITE
+        setShadowLayer(2f * density, 0f, 1f * density, 0xCC000000.toInt())
+    }
+    private val badgeFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val badgeStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        color = Color.WHITE
+    }
 
     private var downX = 0f
     private var downY = 0f
@@ -174,6 +197,7 @@ internal class ImeOcrImageSelectionView(
         this.bitmap = bitmap
         this.model = selection
         pixelBoxes = ImeOcrSelectionGeometry.resolvedBoxes(blocks, bitmap.width, bitmap.height)
+        blockTexts = blocks.map { it.text }
         updateGeometry()
         invalidate()
     }
@@ -181,6 +205,7 @@ internal class ImeOcrImageSelectionView(
     fun clear() {
         bitmap = null
         pixelBoxes = emptyList()
+        blockTexts = emptyList()
         boxes = emptyList()
         imageRect = RectF()
         model = null
@@ -263,18 +288,17 @@ internal class ImeOcrImageSelectionView(
         val current = model
         boxes.forEachIndexed { index, box ->
             val selected = current?.isSelected(index) == true
-            boxFill.color = if (selected) alpha(palette.accent, 76) else alpha(0xFFFFFFFF.toInt(), 20)
+            // Translucent text boxes sit directly on each OCR block region.
+            // Unselected: dark scrim + thin white border (readable on bright
+            // photos); selected: saturated accent wash + stronger border
+            // + check badge, Immich-style.
+            boxFill.color = if (selected) alpha(palette.accent, 104) else 0x66111111
             canvas.drawRoundRect(box, 4f * density, 4f * density, boxFill)
-            boxStroke.color = if (selected) palette.accent else alpha(0xFFFFFFFF.toInt(), 210)
-            boxStroke.strokeWidth = if (selected) 2.5f * density else 1.25f * density
+            boxStroke.color = if (selected) palette.accent else alpha(0xFFFFFFFF.toInt(), 225)
+            boxStroke.strokeWidth = if (selected) 2.75f * density else 1.25f * density
             canvas.drawRoundRect(box, 4f * density, 4f * density, boxStroke)
-            if (selected) {
-                // A small accent tick on the top-left keeps selected blocks
-                // readable even on bright photos.
-                boxStroke.strokeWidth = 3.5f * density
-                tempRect.set(box.left, box.top, box.left + 14f * density, box.top)
-                canvas.drawLine(tempRect.left, tempRect.top, tempRect.right, tempRect.bottom, boxStroke)
-            }
+            drawBlockLabel(canvas, blockTexts.getOrNull(index).orEmpty(), box, selected)
+            if (selected) drawCheckBadge(canvas, box)
         }
         rubber?.let { rect ->
             rubberFill.color = alpha(palette.accent, 58)
@@ -283,6 +307,37 @@ internal class ImeOcrImageSelectionView(
             rubberStroke.strokeWidth = 2f * density
             canvas.drawRoundRect(rect, 6f * density, 6f * density, rubberStroke)
         }
+    }
+
+    private fun drawBlockLabel(canvas: Canvas, text: String, box: RectF, selected: Boolean) {
+        if (text.isEmpty()) return
+        val height = box.height()
+        val available = box.width() - 10f * density
+        if (available <= 4f || height <= 8f * density) return
+        labelPaint.textSize = (height * .58f).coerceIn(9f * density, 18f * density)
+        val metrics = labelPaint.fontMetrics
+        val baseline = box.centerY() - (metrics.ascent + metrics.descent) / 2f
+        labelPaint.color = if (selected) Color.WHITE else alpha(0xFFFFFFFF.toInt(), 240)
+        canvas.save()
+        canvas.clipRect(box.left + 4f * density, box.top, box.right - 4f * density, box.bottom)
+        canvas.drawText(text, box.left + 6f * density, baseline, labelPaint)
+        canvas.restore()
+    }
+
+    private fun drawCheckBadge(canvas: Canvas, box: RectF) {
+        val radius = 7.5f * density
+        if (box.width() < radius * 2.4f || box.height() < radius * 2.4f) return
+        val cx = box.right - radius - 2f * density
+        val cy = box.top + radius + 2f * density
+        badgeFill.color = palette.accent
+        canvas.drawCircle(cx, cy, radius, badgeFill)
+        badgeStroke.strokeWidth = 1.6f * density
+        val path = Path().apply {
+            moveTo(cx - radius * .42f, cy + radius * .02f)
+            lineTo(cx - radius * .10f, cy + radius * .34f)
+            lineTo(cx + radius * .46f, cy - radius * .34f)
+        }
+        canvas.drawPath(path, badgeStroke)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -356,9 +411,12 @@ internal class ImeOcrImageSelectionView(
 }
 
 /**
- * Compact result strip shared by the floating capture card: original image
- * with boxes, one-line selection summary, selected-text preview and the
- * 「重拍 / 直接上屏 / 润色后上屏」 actions.
+ * Single-screen Immich-style result strip shared by the floating capture
+ * card: the original photo stays on screen with translucent OCR text boxes
+ * overlaid at their exact coordinates, a one-line selection summary, the
+ * selected-text preview, and a concise bottom row of 「润色」「直接上屏」
+ * (「取消」 is shown when the host passes [onCancel]). 「重拍」 lives in the
+ * summary row as a small chip so the bottom action row stays uncluttered.
  */
 internal class ImeOcrResultPanel(
     context: Context,
@@ -367,6 +425,7 @@ internal class ImeOcrResultPanel(
     private val onRetake: () -> Unit,
     private val onInsert: (text: String, polish: Boolean) -> Unit,
     private val onNotice: (String) -> Unit = {},
+    private val onCancel: (() -> Unit)? = null,
 ) : LinearLayout(context) {
     val selector = ImeOcrImageSelectionView(context, palette)
 
@@ -376,6 +435,7 @@ internal class ImeOcrResultPanel(
         setTextColor(palette.secondaryText)
         gravity = Gravity.CENTER_VERTICAL or Gravity.START
     }
+    private val retake = actionChip(ui("重拍", "Retake"), "ime-ocr-retake") { onRetake() }
     private val selectAll = actionChip(ui("全选", "Select all"), "ime-ocr-select-all") { toggleSelectAll() }
     private val preview = TextView(context).apply {
         tag = "ime-ocr-selection-preview"
@@ -392,12 +452,14 @@ internal class ImeOcrResultPanel(
             setStroke(dp(1).coerceAtLeast(1), palette.separator)
         }
     }
-    private val retake = actionButton(ui("重拍", "Retake"), "ime-ocr-retake", primary = false) { onRetake() }
+    private val polishButton = actionButton(ui("润色", "Polish"), "ime-ocr-polish", primary = false) {
+        insertSelected(polished = true)
+    }
     private val insertButton = actionButton(ui("直接上屏", "Insert"), "ime-ocr-insert", primary = true) {
         insertSelected(polished = false)
     }
-    private val polishButton = actionButton(ui("润色后上屏", "Insert polished"), "ime-ocr-polish", primary = false) {
-        insertSelected(polished = true)
+    private val cancelButton = onCancel?.let { callback ->
+        actionButton(ui("取消", "Cancel"), "ime-ocr-cancel", primary = false, alwaysEnabled = true) { callback() }
     }
 
     private var selection: ImeOcrSelection? = null
@@ -413,16 +475,22 @@ internal class ImeOcrResultPanel(
             gravity = Gravity.CENTER_VERTICAL
         }
         summaryRow.addView(summary, LayoutParams(0, dp(30), 1f))
-        summaryRow.addView(selectAll, LayoutParams(-2, dp(30)).apply { marginStart = dp(6) })
+        summaryRow.addView(retake, LayoutParams(-2, dp(30)).apply { marginStart = dp(4) })
+        summaryRow.addView(selectAll, LayoutParams(-2, dp(30)).apply { marginStart = dp(4) })
         addView(summaryRow, LayoutParams(-1, dp(30)))
         addView(preview, LayoutParams(-1, dp(44)).apply { topMargin = dp(2) })
         val actions = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        actions.addView(retake, LayoutParams(0, dp(46), 1f).apply { marginEnd = dp(6) })
-        actions.addView(insertButton, LayoutParams(0, dp(46), 1.15f).apply { marginEnd = dp(6) })
-        actions.addView(polishButton, LayoutParams(0, dp(46), 1.35f))
+        // Bottom row: concise「润色」「直接上屏」「取消」. Without an onCancel
+        // callback (legacy keyboard popup host) only the two insert actions
+        // are shown and the popup keeps its own close control.
+        actions.addView(polishButton, LayoutParams(0, dp(46), 1f).apply { marginEnd = dp(6) })
+        actions.addView(insertButton, LayoutParams(0, dp(46), 1.15f).apply {
+            marginEnd = if (cancelButton != null) dp(6) else 0
+        })
+        cancelButton?.let { actions.addView(it, LayoutParams(0, dp(46), .95f)) }
         addView(actions, LayoutParams(-1, dp(50)).apply { topMargin = dp(6) })
         refresh()
     }
@@ -433,6 +501,7 @@ internal class ImeOcrResultPanel(
         val ordered = ImeOcrBlock.ordered(blocks)
         val model = ImeOcrSelection(ordered)
         selection = model
+        applySelectorHeight(bitmap)
         selector.setContent(bitmap, ordered, model)
         refresh()
     }
@@ -441,15 +510,35 @@ internal class ImeOcrResultPanel(
         selector.clear()
         selection = null
         busy = false
-        polishButton.text = ui("润色后上屏", "Insert polished")
+        polishButton.text = ui("润色", "Polish")
         refresh()
     }
 
     fun setBusy(value: Boolean, polishing: Boolean = false) {
         busy = value
         polishButton.text = if (value && polishing) ui("润色中…", "Polishing…")
-        else ui("润色后上屏", "Insert polished")
+        else ui("润色", "Polish")
         refresh()
+    }
+
+    /**
+     * Sizes the selector to the captured photo's exact aspect ratio (bounded
+     * vertically) so the photo is not letterboxed inside an arbitrary fixed
+     * 232dp strip, keeping overlay box coordinates visually exact.
+     */
+    private fun applySelectorHeight(bitmap: Bitmap) {
+        val metrics = resources.displayMetrics
+        val maxCardWidth = minOf((metrics.widthPixels * .92f).toInt(), dp(520)).coerceAtLeast(1)
+        val maxWidth = (maxCardWidth - dp(32)).coerceAtLeast(1)
+        val maxHeight = (metrics.heightPixels * .56f).toInt().coerceAtLeast(dp(180))
+        val height = ImeOcrSelectionGeometry.selectorHeight(bitmap.width, bitmap.height, maxWidth, maxHeight)
+        val params = selector.layoutParams as? LayoutParams
+        if (params == null) {
+            selector.layoutParams = LayoutParams(-1, height)
+        } else if (params.height != height) {
+            params.height = height
+            selector.layoutParams = params
+        }
     }
 
     fun toggleSelectAll() {
@@ -485,6 +574,12 @@ internal class ImeOcrResultPanel(
         selectAll.isEnabled = !busy && total > 0
         selectAll.alpha = if (!busy && total > 0) 1f else .45f
         selectAll.text = if (total > 0 && count == total) ui("全不选", "Clear") else ui("全选", "Select all")
+        // Cancel must always be able to leave the card, even while a polish
+        // request is in flight; the host ignores late polish results.
+        cancelButton?.let {
+            it.isEnabled = true
+            it.alpha = 1f
+        }
     }
 
     private fun insertSelected(polished: Boolean) {
@@ -512,7 +607,13 @@ internal class ImeOcrResultPanel(
         setOnClickListener { if (!busy) action() }
     }
 
-    private fun actionButton(value: String, id: String, primary: Boolean, action: () -> Unit) = TextView(context).apply {
+    private fun actionButton(
+        value: String,
+        id: String,
+        primary: Boolean,
+        alwaysEnabled: Boolean = false,
+        action: () -> Unit,
+    ) = TextView(context).apply {
         tag = id
         text = value
         textSize = 14f
@@ -525,7 +626,7 @@ internal class ImeOcrResultPanel(
             setColor(if (primary) palette.accent else palette.key)
             if (!primary) setStroke(dp(1).coerceAtLeast(1), palette.separator)
         }, null)
-        setOnClickListener { if (!busy) action() }
+        setOnClickListener { if (alwaysEnabled || !busy) action() }
     }
 
     private fun ui(zh: String, en: String) = if (englishUi) en else zh

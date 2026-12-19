@@ -1,11 +1,14 @@
 package com.openless.app
 
 import android.content.Context
+import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.style.RelativeSizeSpan
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -56,8 +59,7 @@ internal class ImeStrokePanel(
     private val divider = View(context).apply { setBackgroundColor(palette.separator) }
     private val bodyHost = FrameLayout(context)
     private val body = LinearLayout(context).apply { orientation = VERTICAL }
-    private val keyboardSwipe by lazy { ImeKeyboardSwipePicker(bodyHost, palette,
-        { !blocked && isShown }, { onKeyboardChoice("english") }, onKeyboardChoice, onFeedback) }
+    private var modePopup: ImeKeyboardModePopup? = null
 
     private var geometry = Geometry.STROKE
     private var preeditText: CharSequence = ""
@@ -152,7 +154,7 @@ internal class ImeStrokePanel(
     }
 
     fun cancelInteractions() {
-        keyboardSwipe.cancel()
+        dismissKeyboardModePopup()
         keys.forEach { it.cancelInteraction() }
         clearPreedit.cancelInteraction()
         strip.cancelInteractions()
@@ -161,13 +163,80 @@ internal class ImeStrokePanel(
     fun setBlocked(blocked: Boolean) {
         this.blocked = blocked
         if (blocked) {
-            keyboardSwipe.cancel()
+            dismissKeyboardModePopup()
             closeExpandedOverlay()
             keys.forEach { it.cancelInteraction() }
             clearPreedit.cancelInteraction()
         }
         refreshBlockedVisuals()
         if (!blocked) updateDynamicContent()
+    }
+
+    /** Compact mode/form popup, identical to the 26-key popup, raised above the bottom row. */
+    internal fun showKeyboardModePopup() {
+        if (blocked) return
+        if (modePopup != null) { dismissKeyboardModePopup(); return }
+        val prefs = context.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE)
+        val form = ImeKeyboardForm.entries.firstOrNull { it.name == prefs.getString("ime_keyboard_form", null) }
+            ?: ImeKeyboardForm.Normal
+        val popup = ImeKeyboardModePopup(context, palette, "stroke", form,
+            onMode = { choice ->
+                if (!blocked) { dismissKeyboardModePopup(); onKeyboardChoice(choice) }
+            },
+            onForm = { next ->
+                if (!blocked) {
+                    dismissKeyboardModePopup()
+                    prefs.edit().putString("ime_keyboard_form", next.name).apply()
+                }
+            },
+            onDismiss = { dismissKeyboardModePopup() })
+        modePopup = popup
+        val bottomRow = if (body.height > 0) body.height / 4 else dp(56)
+        val params = FrameLayout.LayoutParams(
+            (156 * resources.displayMetrics.density).toInt(),
+            LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
+        ).apply { bottomMargin = bottomRow }
+        popup.attachTo(bodyHost, params)
+        popup.post {
+            val maxLift = (bodyHost.height - popup.height - dp(4)).coerceAtLeast(0)
+            val lift = minOf(params.bottomMargin, maxLift)
+            if (lift != params.bottomMargin) {
+                params.bottomMargin = lift
+                popup.layoutParams = params
+                popup.requestLayout()
+            }
+            val card = popup.parent as? View ?: return@post
+            card.translationY = popup.height.toFloat()
+            card.animate().translationY(0f).setDuration(120).start()
+        }
+    }
+
+    internal fun dismissKeyboardModePopup() {
+        val popup = modePopup ?: return
+        modePopup = null
+        val wrap = popup.parent as? ViewGroup ?: return
+        (wrap.parent as? ViewGroup)?.removeView(wrap) ?: bodyHost.removeView(wrap)
+    }
+
+    /** True while the mode/form popup is showing. */
+    internal val keyboardModePopupShowing: Boolean get() = modePopup != null
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN && modePopup != null) {
+            val popup = modePopup
+            val inside = popup != null && run {
+                val popupLoc = IntArray(2)
+                val rootLoc = IntArray(2)
+                popup.getLocationInWindow(popupLoc)
+                getLocationInWindow(rootLoc)
+                val x = event.x + rootLoc[0] - popupLoc[0]
+                val y = event.y + rootLoc[1] - popupLoc[1]
+                x >= 0 && x < popup.width && y >= 0 && y < popup.height
+            }
+            if (!inside) { dismissKeyboardModePopup(); return true }
+        }
+        return super.dispatchTouchEvent(event)
     }
 
     private fun rebuildBody() {
@@ -184,32 +253,74 @@ internal class ImeStrokePanel(
     }
 
     private fun buildStrokeBody() {
-        val row = LinearLayout(context).apply { gravity = Gravity.CENTER }
-        row.addView(buildPunctuationRail(), LayoutParams(0, LayoutParams.MATCH_PARENT, 0.135f))
-        row.addView(buildStrokeGrid(), LayoutParams(0, LayoutParams.MATCH_PARENT, 0.69f))
-        row.addView(buildStrokeActions(), LayoutParams(0, LayoutParams.MATCH_PARENT, 0.175f))
-        body.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, 0, 3f))
-        val bottom = LinearLayout(context)
-        val language = commandKey("中/EN", ui("切换中英文", "Switch language"), "language", labelSize = 14f).apply {
-            tag = "ime-stroke-language"
-            keyboardSwipe.bind(this)
-        }
-        val space = spaceButton()
-        listOf(commandKey("符号", ui("符号", "Symbols"), "symbols"), space, language,
-            commandKey("回车", ui("回车", "Enter"), "enter")).forEach { key ->
-            bottom.addView(key, LayoutParams(0, LayoutParams.MATCH_PARENT, if (key === space) 2.4f else 1f).apply {
-                setMargins(dp(2), dp(2), dp(2), dp(2))
-            })
-        }
-        body.addView(bottom, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        // Xiaoyi-style five-column stroke board:
+        //   col0 rows 1-3 merged punctuation rail, row 4 符号
+        //   col1-3 3x3 white stroke keys with digit hints 1-9
+        //   col4 backspace / 清空 / merged green Enter spanning rows 3-4
+        //   row 4: 符号 | 中/英 | 空格 | 123 | merged Enter lower half
+        val board = ImeFiveColumnBoard(context)
+        board.addSlot(buildPunctuationRail(), col = 0, row = 0, rowSpan = 3)
+        board.addSlot(commandKey("符号", ui("符号", "Symbols"), "symbols", labelSize = 16f), col = 0, row = 3)
+
+        board.addSlot(strokeGlyphKey("1", "一", ui("横", "Horizontal stroke"), "h"), col = 1, row = 0)
+        board.addSlot(strokeGlyphKey("4", "丶", ui("点", "Dot stroke"), "n"), col = 1, row = 1)
+        board.addSlot(strokeGlyphKey("7", "分词", ui("分词", "Segment word"), "segment"), col = 1, row = 2)
+        board.addSlot(languageButton(), col = 1, row = 3)
+
+        board.addSlot(strokeGlyphKey("2", "丨", ui("竖", "Vertical stroke"), "s"), col = 2, row = 0)
+        board.addSlot(strokeGlyphKey("5", "乛", ui("折", "Turning stroke"), "z"), col = 2, row = 1)
+        board.addSlot(strokeTextKey("8", "：", ui("冒号", "Colon")), col = 2, row = 2)
+        board.addSlot(spaceButton(), col = 2, row = 3)
+
+        board.addSlot(strokeGlyphKey("3", "丿", ui("撇", "Left falling stroke"), "p"), col = 3, row = 0)
+        board.addSlot(strokeGlyphKey("6", "通配", ui("通配符", "Wildcard"), "*"), col = 3, row = 1)
+        board.addSlot(strokeTextKey("9", "；", ui("分号", "Semicolon")), col = 3, row = 2)
+        board.addSlot(commandKey("123", ui("数字与符号", "Numbers and symbols"), "numbers", labelSize = 16f), col = 3, row = 3)
+
+        board.addSlot(commandKey("⌫", ui("退格", "Backspace"), "backspace", labelSize = 22f), col = 4, row = 0)
+        board.addSlot(commandKey("清空", ui("清除笔画编码", "Clear stroke code"), "clear", labelSize = 15f), col = 4, row = 1)
+        board.addSlot(commandKey("回车", ui("回车", "Enter"), "enter", labelSize = 18f, accent = true), col = 4, row = 2, rowSpan = 2)
+
+        body.addView(board, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    }
+
+    private fun strokeGlyphKey(digit: String, glyph: String, description: String, command: String): ImeActionButton =
+        keyButton(
+            label = "$digit\n$glyph",
+            description = "$description $digit",
+            onAction = { onCommand(command) },
+            labelSize = if (glyph.length == 1) 26f else 20f,
+        )
+
+    private fun strokeTextKey(digit: String, glyph: String, description: String): ImeActionButton =
+        keyButton(
+            label = "$digit\n$glyph",
+            description = "$description $digit",
+            onAction = { onText(glyph) },
+            labelSize = 22f,
+        )
+
+    private fun languageButton(): ImeActionButton {
+        val key = keyButton(
+            label = ui("中/英", "中/EN"),
+            description = ui("中英文切换；长按或上滑选择键盘模式与形态", "Switch language; long press or swipe up for keyboard mode and form"),
+            onAction = { onKeyboardChoice("english") },
+            onHold = { showKeyboardModePopup() },
+            onSwipeUp = { showKeyboardModePopup() },
+            labelSize = 15f,
+        )
+        key.tag = "ime-stroke-language"
+        key.globeIcon = true
+        key.background = keyBackground(palette.auxiliary)
+        return key
     }
 
     private fun buildPunctuationRail(): LinearLayout {
         val rail = LinearLayout(context).apply {
             orientation = VERTICAL
             gravity = Gravity.CENTER
-            setPadding(dp(1), dp(1), dp(1), dp(1))
-            background = rounded(palette.auxiliary, dp(6))
+            setPadding(dp(2), dp(2), dp(2), dp(2))
+            background = rounded(palette.key, dp(10))
         }
         rail.tag = "ime-stroke-punctuation"
         fixedMarks.forEach { mark ->
@@ -217,66 +328,15 @@ internal class ImeStrokePanel(
                 label = mark,
                 description = ui("标点 $mark", "Punctuation $mark"),
                 onAction = { onText(mark) },
-                labelSize = 17f,
+                labelSize = 18f,
             ).also { key ->
+                key.background = keyBackground(palette.key)
                 rail.addView(key, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply {
                     setMargins(dp(1), dp(1), dp(1), dp(1))
                 })
             }
         }
         return rail
-    }
-
-    private fun buildStrokeGrid(): LinearLayout {
-        val grid = LinearLayout(context).apply {
-            orientation = VERTICAL
-            gravity = Gravity.CENTER
-        }
-        val rows = listOf(
-            listOf(
-                commandKey("一", ui("横", "Horizontal stroke"), "h"),
-                commandKey("丨", ui("竖", "Vertical stroke"), "s"),
-                commandKey("丿", ui("撇", "Left falling stroke"), "p"),
-            ),
-            listOf(
-                commandKey("丶", ui("点", "Dot stroke"), "n"),
-                commandKey("乙", ui("折", "Turning stroke"), "z"),
-                commandKey("通配\n？", ui("通配符", "Wildcard"), "*"),
-            ),
-            listOf(
-                commandKey("123", ui("数字与符号", "Numbers and symbols"), "numbers"),
-                commandKey("分词", ui("分词", "Segment word"), "segment"),
-                commandKey("语音", ui("语音输入", "Voice input"), "voice"),
-            ),
-        )
-        rows.forEach { rowKeys ->
-            val row = LinearLayout(context).apply { gravity = Gravity.CENTER }
-            rowKeys.forEach { key ->
-                row.addView(key, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
-                    setMargins(dp(2), dp(2), dp(2), dp(2))
-                })
-            }
-            grid.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
-        }
-        return grid
-    }
-
-    private fun buildStrokeActions(): LinearLayout {
-        val actions = LinearLayout(context).apply {
-            orientation = VERTICAL
-            gravity = Gravity.CENTER
-        }
-        val cells = listOf(
-            commandKey("⌫", ui("退格", "Backspace"), "backspace", labelSize = 22f),
-            commandKey("重输", ui("清除笔画编码", "Clear stroke code"), "clear", labelSize = 15f),
-            commandKey("↵", ui("回车", "Enter"), "enter", labelSize = 22f),
-        )
-        cells.forEach { key ->
-            actions.addView(key, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply {
-                setMargins(dp(1), dp(1), dp(1), dp(1))
-            })
-        }
-        return actions
     }
 
     private fun buildNumberBody() {
@@ -455,12 +515,14 @@ internal class ImeStrokePanel(
         command: String,
         repeat: Boolean = false,
         labelSize: Float = 16f,
+        accent: Boolean = false,
     ): ImeActionButton = keyButton(
         label = label,
         description = description,
         onAction = { onCommand(command) },
         repeat = repeat,
         labelSize = labelSize,
+        accent = accent,
     )
 
     private fun textKey(label: String, description: String, text: String, labelSize: Float = 16f): ImeActionButton =
@@ -471,14 +533,27 @@ internal class ImeStrokePanel(
             labelSize = labelSize,
         )
 
-    private fun spaceButton(): ImeActionButton = keyButton(
-        label = ui("空格", "space"),
-        description = ui("空格，长按说话", "Space, hold to speak"),
-        onAction = { onCommand("space") },
-        onHold = { onCommand("voice_hold") },
-        holdDelay = spaceVoiceHoldMs(context.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE)),
-        labelSize = 15f,
-    )
+    private fun spaceButton(): ImeActionButton {
+        val space = keyButton(
+            label = ui("空格", "space"),
+            description = ui("空格，上滑输入0，长按说话", "Space, swipe up for 0, hold to speak"),
+            onAction = { onCommand("space") },
+            onHold = { onCommand("voice_hold") },
+            onSwipeUp = { onText("0") },
+            holdDelay = spaceVoiceHoldMs(context.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE)),
+            labelSize = 15f,
+        )
+        space.micIcon = true
+        space.topHint = "0"
+        space.trayIcon = true
+        space.background = keyBackground(palette.key)
+        return space
+    }
+
+    private fun keyBackground(normal: Int): StateListDrawable = StateListDrawable().apply {
+        addState(intArrayOf(android.R.attr.state_pressed), rounded(palette.pressed, dp(9)))
+        addState(intArrayOf(), rounded(normal, dp(9)))
+    }
 
     private fun keyButton(
         label: String,
@@ -488,32 +563,43 @@ internal class ImeStrokePanel(
         repeat: Boolean = false,
         holdDelay: Long = 500L,
         labelSize: Float = 16f,
+        onSwipeUp: (() -> Unit)? = null,
+        accent: Boolean = false,
     ): ImeActionButton {
         val button = ImeActionButton(
             context,
             palette,
             label,
             description = description,
+            accent = accent,
             onAction = onAction,
             onHold = onHold,
             repeatOnHold = repeat,
+            onSwipeUp = onSwipeUp,
             holdDelayMs = holdDelay,
             onFeedback = onFeedback,
             interactionPolicy = policy,
         )
-        val stroke = label in listOf("一", "丨", "丿", "丶", "乙", "通配\n？")
-        button.textSize = if (stroke) 26f else labelSize
-        button.background = android.graphics.drawable.StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_pressed), rounded(palette.pressed, dp(9)))
-            addState(intArrayOf(), rounded(if (stroke || label == ui("空格", "space")) palette.key else palette.auxiliary, dp(9)))
-        }
+        val mainLabel = label.substringAfter('\n', label)
+        val stroke = mainLabel in setOf("一", "丨", "丿", "丶", "乛", "通配")
+        val isWhite = stroke || mainLabel in fixedMarks || mainLabel == ui("空格", "space")
+        button.textSize = if (stroke) {
+            if (mainLabel.length > 1) 20f else 26f
+        } else labelSize
+        button.background = keyBackground(
+            when {
+                accent -> palette.accent
+                isWhite -> palette.key
+                else -> palette.auxiliary
+            },
+        )
         if ('\n' in label) {
             button.maxLines = 2
             button.text = SpannableString(label).apply {
                 setSpan(RelativeSizeSpan(0.5f), 0, label.indexOf('\n'), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
         }
-        button.setTextColor(palette.text)
+        button.setTextColor(if (accent) Color.WHITE else palette.text)
         keys.add(button)
         return button
     }

@@ -8,11 +8,13 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
+import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -20,6 +22,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.camera.core.AspectRatio
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
@@ -40,12 +43,16 @@ import java.io.File
  * with the IME still connected.
  *
  * The whole flow lives in this single card:
- * 1. CAMERA: permission + CameraX preview + shutter (system camera fallback);
- * 2. RECOGNISING: OCR runs off the UI thread on the captured photo;
- * 3. RESULT: the original photo stays on screen with OCR bounding boxes
- *    overlaid; the user taps a block or presses and drags a rubber-band
- *    selection over the text they want, sees the selected preview at the
- *    bottom, and taps 「直接上屏」「润色后上屏」 or 「重拍」.
+ * 1. CAMERA: the card opens straight into the live CameraX preview (no
+ *    extra "start camera" tap). The preview area is sized to the camera's
+ *    real output ratio (16:9 / 4:3, sensor rotation applied) and clipped to
+ *    the rounded card outline; the shutter stays disabled until the bind
+ *    succeeds, then one tap captures immediately.
+ * 2. RECOGNISING: OCR runs off the UI thread on the captured photo.
+ * 3. RESULT: the original photo stays on screen with translucent text boxes
+ *    overlaid at each OCR block's exact coordinates; the user taps a box or
+ *    presses and drags a rubber-band selection over the text they want, and
+ *    the bottom row offers 「润色」「直接上屏」「取消」 in one screen.
  *
  * Insertion still belongs to the IME service (it owns the InputConnection),
  * so the activity publishes a [ImePhotoCaptureBus.Outcome.Commit] before it
@@ -57,7 +64,9 @@ class ImeCameraCaptureActivity : ComponentActivity() {
     private var previewView: PreviewView? = null
     private var imageCapture: ImageCapture? = null
     private var cameraProvider: ProcessCameraProvider? = null
+    private var boundPreview: Preview? = null
     private var captureFrame: FrameLayout? = null
+    private var cardView: LinearLayout? = null
     private var shutter: TextView? = null
     private var hint: TextView? = null
     private var resultPanel: ImeOcrResultPanel? = null
@@ -65,12 +74,20 @@ class ImeCameraCaptureActivity : ComponentActivity() {
     private var capturing = false
     private var recognizing = false
     private var finished = false
+    private var cameraStarting = false
+    private var cameraBound = false
     private var systemCameraPollAttempts = 0
+    private var resolutionPollAttempts = 0
     private var resultBitmap: Bitmap? = null
+    private var previewAspect = ImeCameraCardGeometry.RATIO_4_3_PORTRAIT
+    private var maxCardWidth = 1
+    private var cardPadding = 0
+    private var maxPreviewWidth = 1
+    private var maxPreviewHeight = 1
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Transparent floating dialog: the host app remains visible behind our
+        // Transparent floating window: the host app remains visible behind our
         // own scrim, and we never change the host window's insets or IME state.
         window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         window.statusBarColor = Color.TRANSPARENT
@@ -84,20 +101,38 @@ class ImeCameraCaptureActivity : ComponentActivity() {
         )
         window.decorView.setBackgroundColor(Color.TRANSPARENT)
 
+        val metrics = resources.displayMetrics
+        val portrait = metrics.widthPixels <= metrics.heightPixels
+        maxCardWidth = minOf((metrics.widthPixels * .92f).toInt(), dp(520)).coerceAtLeast(1)
+        cardPadding = dp(16)
+        maxPreviewWidth = (maxCardWidth - 2 * cardPadding).coerceAtLeast(1)
+        maxPreviewHeight = (metrics.heightPixels * .62f).toInt().coerceAtLeast(dp(160))
+        previewAspect = ImeCameraCardGeometry.defaultDisplayAspect(portrait)
+        val initialBox = ImeCameraCardGeometry.fitPreviewBox(maxPreviewWidth, maxPreviewHeight, previewAspect)
+        val initialCardWidth = (initialBox.first + 2 * cardPadding).coerceAtMost(maxCardWidth).coerceAtLeast(1)
+
         val root = FrameLayout(this).apply {
-            setBackgroundColor(0xB3000000.toInt())
+            setBackgroundColor(SCRIM_COLOR)
             tag = "ime-camera-capture-overlay"
+            clipChildren = false
+            clipToPadding = false
         }
+        val cardRadius = dp(22).toFloat()
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             tag = "ime-camera-capture-card"
             background = GradientDrawable().apply {
-                cornerRadius = dp(22).toFloat()
+                cornerRadius = cardRadius
                 setColor(Color.WHITE)
             }
+            // Clip content + elevation shadow to the exact rounded outline so
+            // the card edge, shadow and full-screen scrim stay flush.
+            clipToOutline = true
+            outlineProvider = roundedOutline(cardRadius)
             elevation = dp(12).toFloat()
-            setPadding(dp(16), dp(12), dp(16), dp(12))
+            setPadding(cardPadding, dp(12), cardPadding, dp(12))
         }
+        cardView = card
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -129,16 +164,24 @@ class ImeCameraCaptureActivity : ComponentActivity() {
         }
         card.addView(hint, LinearLayout.LayoutParams(-1, dp(28)))
 
+        val frameRadius = dp(18).toFloat()
         captureFrame = FrameLayout(this).apply {
             tag = "ime-camera-frame"
             background = GradientDrawable().apply {
-                cornerRadius = dp(18).toFloat()
+                cornerRadius = frameRadius
                 setColor(Color.BLACK)
             }
+            // COMPATIBLE PreviewView (TextureView) obeys this rounded clipping;
+            // the default SurfaceView implementation punches square corners
+            // through the rounded frame and breaks scrim/shadow alignment.
             clipToOutline = true
+            outlineProvider = roundedOutline(frameRadius)
         }
         previewView = PreviewView(this).apply {
-            scaleType = PreviewView.ScaleType.FILL_CENTER
+            // FIT_CENTER never crops: with the frame already matching the
+            // camera ratio the live picture fills every pixel edge-to-edge.
+            scaleType = PreviewView.ScaleType.FIT_CENTER
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
             tag = "ime-camera-preview"
         }
         captureFrame?.addView(previewView, FrameLayout.LayoutParams(-1, -1))
@@ -154,12 +197,17 @@ class ImeCameraCaptureActivity : ComponentActivity() {
             }
             isFocusable = true
             contentDescription = "拍照"
+            isEnabled = false
+            alpha = .55f
             setOnClickListener { takePhoto() }
         }
         captureFrame?.addView(shutter, FrameLayout.LayoutParams(
             dp(72), dp(72), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
         ).apply { bottomMargin = dp(14) })
-        card.addView(captureFrame, LinearLayout.LayoutParams(-1, dp(280)).apply { topMargin = dp(6) })
+        card.addView(captureFrame, LinearLayout.LayoutParams(initialBox.first, initialBox.second).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            topMargin = dp(6)
+        })
 
         val panel = ImeOcrResultPanel(
             this,
@@ -167,15 +215,14 @@ class ImeCameraCaptureActivity : ComponentActivity() {
             englishUi = false,
             onRetake = { retakeFromResult() },
             onInsert = { text, polished -> commitSelection(text, polished) },
+            onCancel = { cancel() },
         ).apply {
             visibility = View.GONE
         }
         resultPanel = panel
         card.addView(panel, LinearLayout.LayoutParams(-1, -2))
 
-        val metrics = resources.displayMetrics
-        val cardWidth = minOf((metrics.widthPixels * .92f).toInt(), dp(520)).coerceAtLeast(1)
-        root.addView(card, FrameLayout.LayoutParams(cardWidth, -2, Gravity.CENTER))
+        root.addView(card, FrameLayout.LayoutParams(initialCardWidth, -2, Gravity.CENTER))
         setContentView(root)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -185,6 +232,7 @@ class ImeCameraCaptureActivity : ComponentActivity() {
             }
         })
 
+        // Open straight into the live preview: no second "start camera" tap.
         if (ImeCameraPermission.granted(this)) {
             startCamera()
         } else {
@@ -217,25 +265,54 @@ class ImeCameraCaptureActivity : ComponentActivity() {
 
     /** CameraX preview; on any failure the system camera app is the fallback. */
     internal fun startCamera() {
-        if (finished || usingSystemCamera) return
+        if (finished || usingSystemCamera || cameraStarting) return
+        if (!ImeCameraPermission.granted(this)) return
+        cameraStarting = true
+        cameraBound = false
+        boundPreview = null
+        captureFrame?.visibility = View.VISIBLE
+        previewView?.visibility = View.VISIBLE
+        shutter?.visibility = View.VISIBLE
+        shutter?.text = "拍照"
+        shutter?.isEnabled = false
+        shutter?.alpha = .55f
+        shutter?.setOnClickListener { takePhoto() }
+        hint?.visibility = View.VISIBLE
+        hint?.text = "正在打开相机…"
         val providerFuture = runCatching { ProcessCameraProvider.getInstance(this) }.getOrNull()
         if (providerFuture == null) {
+            cameraStarting = false
             startSystemCameraFallback("相机启动失败")
             return
         }
         providerFuture.addListener({
-            if (finished || usingSystemCamera) return@addListener
+            if (finished || usingSystemCamera) {
+                cameraStarting = false
+                return@addListener
+            }
             val provider = runCatching { providerFuture.get() }.getOrNull()
             if (provider == null) {
+                cameraStarting = false
                 startSystemCameraFallback("相机启动失败")
                 return@addListener
             }
             cameraProvider = provider
-            val view = previewView ?: return@addListener
+            val view = previewView
+            if (view == null) {
+                cameraStarting = false
+                return@addListener
+            }
+            // Pin both use cases to the same target ratio so the captured
+            // photo matches what the live preview showed; the preview frame
+            // is then sized to the resolution CameraX actually binds.
             val capture = ImageCapture.Builder()
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                .setTargetAspectRatio(AspectRatio.RATIO_4_3)
                 .build()
-            val preview = Preview.Builder().build().also { it.setSurfaceProvider(view.surfaceProvider) }
+            val preview = Preview.Builder()
+                .setTargetAspectRatio(AspectRatio.RATIO_4_3)
+                .build()
+                .also { it.setSurfaceProvider(view.surfaceProvider) }
             val selector = CameraSelector.Builder()
                 .requireLensFacing(CameraSelector.LENS_FACING_BACK)
                 .build()
@@ -243,19 +320,87 @@ class ImeCameraCaptureActivity : ComponentActivity() {
                 provider.unbindAll()
                 provider.bindToLifecycle(this, selector, preview, capture)
             }.getOrNull()
+            cameraStarting = false
             if (bound == null) {
                 imageCapture = null
+                cameraBound = false
+                boundPreview = null
                 startSystemCameraFallback("无法打开相机")
                 return@addListener
             }
             imageCapture = capture
-            hint?.text = "把要识别的文字放进取景框"
+            cameraBound = true
+            boundPreview = preview
+            resolutionPollAttempts = 0
+            shutter?.isEnabled = true
+            shutter?.alpha = 1f
+            shutter?.text = "拍照"
+            hint?.text = "实时预览已开启，点击快门拍照"
+            observePreviewAspect(preview)
         }, ContextCompat.getMainExecutor(this))
+    }
+
+    /**
+     * CameraX publishes the bound preview resolution shortly after the
+     * surface request completes. Poll briefly (bounded) and resize the card to
+     * that exact ratio; a 16:9 buffer and a 4:3 buffer both fit without crop.
+     */
+    private fun observePreviewAspect(preview: Preview) {
+        if (finished || usingSystemCamera) return
+        val info = preview.resolutionInfo
+        if (info != null && info.resolution.width > 0 && info.resolution.height > 0) {
+            val aspect = ImeCameraCardGeometry.displayAspect(
+                info.resolution.width, info.resolution.height, info.rotationDegrees,
+            )
+            applyPreviewAspect(aspect)
+            return
+        }
+        if (resolutionPollAttempts++ >= PREVIEW_RESOLUTION_MAX_ATTEMPTS) return
+        window.decorView.postDelayed({
+            if (!finished && boundPreview === preview) observePreviewAspect(preview)
+        }, PREVIEW_RESOLUTION_POLL_MS)
+    }
+
+    /** Applies a display width/height ratio to the live preview card. */
+    internal fun applyPreviewAspect(aspect: Float) {
+        val safe = ImeCameraCardGeometry.sanitizeAspect(aspect) ?: return
+        previewAspect = safe
+        if (resultPanel?.visibility == View.VISIBLE) return
+        applyPreviewGeometry()
+    }
+
+    private fun applyPreviewGeometry() {
+        val box = ImeCameraCardGeometry.fitPreviewBox(maxPreviewWidth, maxPreviewHeight, previewAspect)
+        captureFrame?.layoutParams = LinearLayout.LayoutParams(box.first, box.second).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            topMargin = dp(6)
+        }
+        val card = cardView ?: return
+        val lp = card.layoutParams as? FrameLayout.LayoutParams ?: return
+        val target = (box.first + 2 * cardPadding).coerceAtMost(maxCardWidth).coerceAtLeast(1)
+        if (lp.width != target) {
+            lp.width = target
+            card.layoutParams = lp
+        }
+        captureFrame?.requestLayout()
+    }
+
+    private fun setCardFullWidth() {
+        val card = cardView ?: return
+        val lp = card.layoutParams as? FrameLayout.LayoutParams ?: return
+        if (lp.width != maxCardWidth) {
+            lp.width = maxCardWidth
+            card.layoutParams = lp
+        }
     }
 
     internal fun startSystemCameraFallback(reason: String) {
         if (finished || usingSystemCamera) return
         usingSystemCamera = true
+        cameraStarting = false
+        cameraBound = false
+        boundPreview = null
+        hint?.visibility = View.VISIBLE
         hint?.text = "$reason，正在打开系统相机…"
         val output = ImePhotoCapture.captureFile(this)
         val intent = ImePhotoCapture.systemCameraIntent(this, output)
@@ -263,6 +408,8 @@ class ImeCameraCaptureActivity : ComponentActivity() {
             usingSystemCamera = false
             hint?.text = "$reason，相机不可用，请检查相机权限或设备"
             shutter?.text = "重试"
+            shutter?.isEnabled = true
+            shutter?.alpha = 1f
             shutter?.visibility = View.VISIBLE
             shutter?.setOnClickListener { resetForRetry() }
             return
@@ -277,6 +424,9 @@ class ImeCameraCaptureActivity : ComponentActivity() {
         if (finished) return
         usingSystemCamera = false
         imageCapture = null
+        cameraBound = false
+        boundPreview = null
+        cameraStarting = false
         ImePhotoCapture.storePendingOutput(null)
         window.decorView.removeCallbacks(systemCameraPoll)
         systemCameraPollAttempts = 0
@@ -285,14 +435,18 @@ class ImeCameraCaptureActivity : ComponentActivity() {
     }
 
     internal fun takePhoto() {
-        if (capturing || finished) return
+        if (capturing || finished || recognizing) return
         val capture = imageCapture
         if (capture == null) {
-            if (!usingSystemCamera) startSystemCameraFallback("相机尚未就绪")
+            if (!usingSystemCamera) {
+                hint?.visibility = View.VISIBLE
+                hint?.text = if (cameraStarting) "相机启动中…" else "相机尚未就绪，请稍候"
+            }
             return
         }
         capturing = true
         shutter?.isEnabled = false
+        shutter?.alpha = .55f
         hint?.text = "拍照中…"
         val output = ImePhotoCapture.captureFile(this)
         val options = ImageCapture.OutputFileOptions.Builder(output).build()
@@ -306,6 +460,7 @@ class ImeCameraCaptureActivity : ComponentActivity() {
                 override fun onError(exception: ImageCaptureException) {
                     capturing = false
                     shutter?.isEnabled = true
+                    shutter?.alpha = 1f
                     fail("拍照失败：${exception.message ?: "未知错误"}")
                 }
             })
@@ -337,6 +492,11 @@ class ImeCameraCaptureActivity : ComponentActivity() {
         if (usingSystemCamera && !finished) {
             systemCameraPollAttempts = 0
             window.decorView.postDelayed(systemCameraPoll, SYSTEM_CAMERA_POLL_MS)
+        } else if (!finished && !cameraBound && !cameraStarting && !recognizing &&
+            resultPanel?.visibility != View.VISIBLE && ImeCameraPermission.granted(this)) {
+            // Recover a preview that has not bound yet (e.g. permission granted
+            // while away) without ever requiring a manual "start" tap.
+            startCamera()
         }
     }
 
@@ -371,6 +531,9 @@ class ImeCameraCaptureActivity : ComponentActivity() {
         if (finished || recognizing) return
         recognizing = true
         usingSystemCamera = false
+        cameraStarting = false
+        cameraBound = false
+        boundPreview = null
         window.decorView.removeCallbacks(systemCameraPoll)
         hint?.text = "识别中…"
         shutter?.visibility = View.GONE
@@ -408,18 +571,25 @@ class ImeCameraCaptureActivity : ComponentActivity() {
 
     /**
      * Keeps the captured photo on screen and hands it to the selection panel:
-     * bounding boxes over the original image, drag/tap selection, bottom
-     * preview and 「重拍 / 直接上屏 / 润色后上屏」.
+     * translucent OCR text boxes at the exact block coordinates, drag/tap
+     * selection, summary and the bottom 「润色 / 直接上屏 / 取消」 actions.
      */
     internal fun showResult(bitmap: Bitmap, blocks: List<ImeOcrBlock>) {
         if (finished) { bitmap.recycle(); return }
         runCatching { cameraProvider?.unbindAll() }
         imageCapture = null
+        cameraStarting = false
+        cameraBound = false
+        boundPreview = null
+        capturing = false
+        recognizing = false
+        usingSystemCamera = false
         resultBitmap?.recycle()
         resultBitmap = bitmap
         captureFrame?.visibility = View.GONE
         shutter?.visibility = View.GONE
         hint?.visibility = View.GONE
+        setCardFullWidth()
         resultPanel?.visibility = View.VISIBLE
         resultPanel?.show(bitmap, blocks)
     }
@@ -428,6 +598,9 @@ class ImeCameraCaptureActivity : ComponentActivity() {
         resultPanel?.clear()
         resultBitmap?.recycle()
         resultBitmap = null
+        cameraStarting = false
+        cameraBound = false
+        boundPreview = null
         showCaptureStep(message, "重拍")
         startCamera()
     }
@@ -438,10 +611,12 @@ class ImeCameraCaptureActivity : ComponentActivity() {
         captureFrame?.visibility = View.VISIBLE
         previewView?.visibility = View.VISIBLE
         shutter?.visibility = View.VISIBLE
-        shutter?.isEnabled = true
+        shutter?.isEnabled = false
+        shutter?.alpha = .55f
         shutter?.text = shutterLabel
         shutter?.setOnClickListener { takePhoto() }
         resultPanel?.visibility = View.GONE
+        applyPreviewGeometry()
     }
 
     /** Returns from the result view to the live camera inside the same card. */
@@ -453,6 +628,9 @@ class ImeCameraCaptureActivity : ComponentActivity() {
         usingSystemCamera = false
         capturing = false
         recognizing = false
+        cameraStarting = false
+        cameraBound = false
+        boundPreview = null
         ImePhotoCapture.storePendingOutput(null)
         window.decorView.removeCallbacks(systemCameraPoll)
         systemCameraPollAttempts = 0
@@ -460,7 +638,7 @@ class ImeCameraCaptureActivity : ComponentActivity() {
         startCamera()
     }
 
-    /** The result panel's 「直接上屏」/「润色后上屏」 action. */
+    /** The result panel's 「直接上屏」/「润色」 action. */
     internal fun commitSelection(text: String, polished: Boolean) {
         if (finished) return
         deliver(ImePhotoCaptureBus.Outcome.Commit(text, polished))
@@ -516,11 +694,19 @@ class ImeCameraCaptureActivity : ComponentActivity() {
         finish()
     }
 
+    private fun roundedOutline(radius: Float) = object : ViewOutlineProvider() {
+        override fun getOutline(view: View, outline: Outline) {
+            if (view.width <= 0 || view.height <= 0) outline.setEmpty()
+            else outline.setRoundRect(0, 0, view.width, view.height, radius)
+        }
+    }
+
     override fun onDestroy() {
         // If the system destroyed the card before the user committed or
         // cancelled, still release the IME-side in-flight guard/listener.
         if (!finished) deliver(ImePhotoCaptureBus.Outcome.Cancelled)
         window.decorView.removeCallbacks(systemCameraPoll)
+        boundPreview = null
         ImePhotoCapture.onOutcomeConsumed()
         resultPanel?.clear()
         resultBitmap?.recycle()
@@ -528,6 +714,8 @@ class ImeCameraCaptureActivity : ComponentActivity() {
         runCatching { cameraProvider?.unbindAll() }
         cameraProvider = null
         imageCapture = null
+        cameraBound = false
+        cameraStarting = false
         super.onDestroy()
     }
 
@@ -538,5 +726,8 @@ class ImeCameraCaptureActivity : ComponentActivity() {
         const val REQUEST_SYSTEM_CAMERA = 9105
         const val SYSTEM_CAMERA_POLL_MS = 400L
         const val SYSTEM_CAMERA_POLL_MAX_ATTEMPTS = 10
+        const val PREVIEW_RESOLUTION_POLL_MS = 50L
+        const val PREVIEW_RESOLUTION_MAX_ATTEMPTS = 40
+        const val SCRIM_COLOR = 0xB3000000.toInt()
     }
 }
