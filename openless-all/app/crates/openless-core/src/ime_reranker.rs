@@ -4,6 +4,7 @@
 
 pub mod fusion;
 pub mod personal;
+pub mod r6_same_len;
 pub mod rank32;
 
 use std::collections::BTreeMap;
