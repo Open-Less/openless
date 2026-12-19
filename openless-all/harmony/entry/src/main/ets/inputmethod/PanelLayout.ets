@@ -581,10 +581,37 @@ class PanelLayout {
     const availableKeyHeight = (maxPanelVp - bottomBand - inset - PILL_RAISE_VP - KEYBOARD_CHROME - (floating ? 30 : 0) - extensionSnapshot - (rows - 1) * ROW_GAP) / rows;
     const keyHeight = Math.max(12, floating ? Math.min(keyWidth, availableKeyHeight) : availableKeyHeight);
     const fittedHeight = rows * keyHeight + (rows - 1) * ROW_GAP + inset + PILL_RAISE_VP + KEYBOARD_CHROME + (floating ? 30 : 0) + extensionSnapshot + bottomBand;
-    const height = Math.round(Math.min(maxPanelVp, fittedHeight) * density);
+    let height = Math.round(Math.min(maxPanelVp, fittedHeight) * density);
     const flag = floating ? inputMethodEngine.PanelFlag.FLG_FLOATING : inputMethodEngine.PanelFlag.FLG_FIXED;
     if (flag !== this.flag) { panel.changeFlag(flag); this.flag = flag; }
-    await panel.resize(width, height);
+    // HM-N1 系统底部返回键条带覆盖：FLG_FIXED 面板 resize() 只定尺寸，停靠
+    // 位置由系统决定——三键导航下系统把固定面板停在可用区底部（导航栏
+    // 之上），键底与物理屏幕底边之间露出返回键条带。SDK 自 API 12 起
+    // inputMethodEngine.Panel.adjustPanelRect(FLG_FIXED, PanelRect) 允许以
+    // 屏幕像素坐标显式给定面板矩形（固定态硬上限：高 ≤ 屏高 70%、宽 ≤ 屏宽，
+    // window.Rect left/top 定位），据此把固定形态矩形底边锚到物理屏幕底边，
+    // 窗口铺进系统导航区：根 Stack 全窗铺 ImeTheme.keyboard，导航条带随键
+    // 盘底色着色，键区（HM-X6 已去尾部死区）真正贴到屏幕底边。系统导航
+    // 栏窗口仍由系统绘制在最上层、返回键照常可用——本修复不拦截、不隐藏
+    // 系统导航，只消除键底与屏幕底边之间的空白带。底距抬升（bottomOffset
+    // 透明带）仍计入矩形总高，从屏幕底边向上计。失败时回退 resize()，
+    // 行为与旧版一致（回到系统默认停靠位）。
+    if (!floating) {
+      // 固定态 SDK 硬上限 70% 屏高：超限时钳制（此前 resize() 同样受限）。
+      height = Math.min(height, Math.floor(screen.height * 0.7));
+      const topPx = Math.max(0, screen.height - height);
+      const rect: inputMethodEngine.PanelRect = {
+        landscapeRect: { left: 0, top: topPx, width, height },
+        portraitRect: { left: 0, top: topPx, width, height }
+      };
+      try {
+        panel.adjustPanelRect(inputMethodEngine.PanelFlag.FLG_FIXED, rect);
+      } catch (_) {
+        await panel.resize(width, height);
+      }
+    } else {
+      await panel.resize(width, height);
+    }
     if (this.panel !== panel) return;
     if (this.extensionHeight !== extensionSnapshot || this.bottomOffset !== bottomSnapshot) return;
     if (floating) await panel.moveTo(Math.round(this.x * (screen.width - width)),

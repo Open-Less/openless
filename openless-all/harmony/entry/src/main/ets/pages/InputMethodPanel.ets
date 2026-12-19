@@ -266,7 +266,13 @@ struct InputMethodPanel {
     return this.body() + (this.panel === '候选' ? CANDIDATE_HEIGHT : 0)
   }
   private cardSlot(): number {
-    return Math.min(this.extensionVp, raisedExtensionHeight(this.raisedPanel))
+    // 开启（翻译/润色/输入到电脑）：立即采用目标槽高，卡片随开关同帧挂载——
+    // 原生窗口先于 keyboardExtensionHeight 发布增大，旧写法 min(旧发布值, 目标)
+    // 让窗口先长出一个空白灰条、卡片再迟迟到帧上弹出（跳动+灰条）。
+    // 关闭：持有最后一次发布高度直到原生窗口真正缩回，避免留白带先塌、
+    // 窗口后缩造成的灰条残留；塌缩与发布同帧原子完成。
+    const target = raisedExtensionHeight(this.raisedPanel)
+    return target > 0 ? target : this.extensionVp
   }
   private surfaceHeight(): number {
     const content = this.body() + HEADER_HEIGHT + this.bottomBand() + this.cardSlot()
@@ -492,6 +498,11 @@ struct InputMethodPanel {
               AssistantPanel({ panel: $raisedPanel, polish: this.raisedPanel === '润色' })
             }
           }.width('100%').height(this.cardSlot()).clip(true)
+        } else if (this.extensionVp > 0) {
+          // 关闭中（发布尚未落地）：空槽占住已释放的扩展高度，使根 Column
+          // 子项总和恒等于 surfaceHeight()——底对齐的键盘不会因缺槽而悬浮，
+          // 窗口缩回与槽位塌缩同帧完成，不留空白灰条。
+          Column().width('100%').height(this.extensionVp)
         }
         if (this.panel === '定制工具栏') {
           // HM-Fix-6：编辑态顶部条 = 实时预览（✕ / 已固定图标点按删除 / ✓）

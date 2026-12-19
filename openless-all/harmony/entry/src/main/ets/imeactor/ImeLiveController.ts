@@ -1,6 +1,7 @@
 // Platform-independent live integration coordinator. Native grants stay between this model and
 // editor port, never in candidate UI events. All calls/decoder work are async, finite FIFO.
 import { draftBoundary, draftStep } from '../inputmethod/FrontendPolicy';
+import { t9Queries } from '../inputmethod/T9Expansion';
 export interface LiveScope { session: string; generation: string; revision: string; }
 export interface LiveToken { session: string; transaction: string; attempt: string; }
 export interface LiveSpan { start: number; end: number; }
@@ -418,21 +419,79 @@ export class ImeLiveController {
     });},(queued.delay_ms||350)+30);
   }
   private t9Source:string='';
+  // HM-R2: true while the visible rows come from the host-side T9 fallback
+  // (no native ticket / empty publish result). Purely informational; the
+  // digit draft row '0' always stays selectable for deliberate digit input.
+  private t9Fallback:boolean=false;
+  // A nine-key draft is 1-32 pure digits typed on the 2-9 keys while the
+  // pro config enables T9. Only such drafts may take the host fallback.
+  private isT9Draft():boolean{return this.proConfig.t9===true&&!this.literalDraft&&!this.english&&/^[2-9]{1,32}$/.test(this.raw);}
+  private async hostT9Queries(digits:string):Promise<string[]>{
+    // Prefer the native t9_queries op (same vocabulary as the core plan);
+    // fall back to the pure-TS expansion when the native op is stale/absent.
+    try{
+      const wire:string=await this.native('t9_queries','',digits);
+      const parsed:string[]=typeof wire==='string'?JSON.parse(wire) as string[]:[];
+      if(Array.isArray(parsed)&&parsed.length>0&&parsed.every((q:string):boolean=>typeof q==='string'&&q.length>0))return parsed;
+    }catch(_){}
+    return t9Queries(digits);
+  }
+  // HM-R2 host closure fallback: the native core produced no usable ticket
+  // or the publish came back without any hanzi candidate. Expand the digit
+  // draft locally, decode each query through the same host Rime decoder,
+  // and present the hanzi rows as literal commits (adopt). The digit row '0'
+  // is always kept so deliberate digit input still works.
+  private async fallbackT9(sequence:number,source:string):Promise<void>{
+    const queries:string[]=await this.hostT9Queries(source);
+    if(this.closed||sequence!==this.sequence||source!==this.raw)return;
+    const rows:LiveRow[]=[{id:'0',text:source,revision:this.revision}];
+    for(const query of queries){
+      if(this.closed||sequence!==this.sequence||rows.length>=9)break;
+      try{
+        for(const text of (await this.decoder(query)).slice(0,8)){
+          if(!/^[\u3400-\u9fff]+$/.test(text))continue;
+          if(rows.some((r:LiveRow):boolean=>r.text===text))continue;
+          rows.push({id:'t9fb',text,revision:this.revision});
+          if(rows.length>=9)break;
+        }
+      }catch(_){}
+    }
+    if(this.closed||sequence!==this.sequence||source!==this.raw)return;
+    if(rows.length===1){this.t9Fallback=false;this.render(source,this.rows,'九键暂无候选，可继续输入或直接上屏数字');return;}
+    this.t9Fallback=true;this.rows=rows;this.render(source,rows,'九键回退候选（本地解码）');
+  }
   private async query(sequence:number,translate:boolean=true):Promise<void>{
     if(this.formulaDraft(this.raw)&&(!this.proConfig.t9||/[^0-9]/.test(this.raw))){if(this.raw.endsWith('='))await this.command({command:'calculate'},true);return;}
     if(!this.raw)this.draftCursor=-1;
     if(translate)await this.queueTranslation();if(!this.raw){await this.predict();return;}const source=this.raw;
-    const response=await this.command({command:'plan_pro',scope:this.scope,input:source,english:this.english||this.literalDraft},false,false);const plan=response.events.find(e=>e.event==='pro_planned');if(!plan?.ticket)return;const ticket=plan.ticket;this.t9Source=source;const syllables=plan.syllables||[];
+    // HM-R2: a rejected/unplanned T9 draft must not silently strand a
+    // digit-only candidate bar. Keep the exact previous error semantics
+    // for every other input (throw to the queue catch handler).
+    let response:WireResponse;
+    try{response=await this.command({command:'plan_pro',scope:this.scope,input:source,english:this.english||this.literalDraft},false,false);}
+catch(e){if(this.isT9Draft()){await this.fallbackT9(sequence,source);return;}throw e;}
+    const plan=response.events.find(e=>e.event==='pro_planned');if(!plan?.ticket){if(this.isT9Draft())await this.fallbackT9(sequence,source);return;}
+    const ticket=plan.ticket;this.t9Source=source;const syllables=plan.syllables||[];
     const decode=async():Promise<void>=>{
+      const queries:string[]=plan.queries||[];
       const results:string[][]=[];
-      for(const query of plan.queries||[]){if(this.closed||sequence!==this.sequence)return;try{results.push((await this.decoder(query)).slice(0,16));}catch(_){results.push([]);}}
+      // HM-R2: the host must return exactly one result row per planned
+      // query (publish_pro rejects a mismatched count with Error::Limit),
+      // including empty rows for queries the decoder could not decode.
+      let allEmpty:boolean=queries.length===0;
+      for(const query of queries){if(this.closed||sequence!==this.sequence)return;try{const rows:string[]=(await this.decoder(query)).slice(0,16);results.push(rows);if(rows.length>0)allEmpty=false;}catch(_){results.push([]);}}
       if(this.closed||sequence!==this.sequence)return;
       this.enqueue(async()=>{if(sequence!==this.sequence||source!==this.raw)return;
         await this.call('state',JSON.stringify((await this.capture()).state));const now=new Date();
-        await this.command({command:'publish_pro',ticket,results,clock:{year:now.getFullYear(),month:now.getMonth()+1,day:now.getDate(),hour:now.getHours(),minute:now.getMinutes()}},true);
-        if(this.raw===source){this.rows=this.rows.concat(syllables.length?[{id:'t9:',text:'全部',revision:this.revision}].concat(syllables.map((s:string):LiveRow=>({id:'t9:'+s,text:s,revision:this.revision}))):[]);this.render(this.raw,this.rows,'事务候选 · 音节筛选');}
+        // HM-R2: surface publish rejection (previously silently tolerated)
+        // and treat it as an empty result for the T9 fallback decision.
+        let published:boolean=false;
+        try{const reply:WireResponse=await this.command({command:'publish_pro',ticket,results,clock:{year:now.getFullYear(),month:now.getMonth()+1,day:now.getDate(),hour:now.getHours(),minute:now.getMinutes()}},true);published=!reply.events.some(e=>e.event==='rejected');}catch(_){published=false;}
+        if(this.closed||sequence!==this.sequence||source!==this.raw)return;
+        if(this.isT9Draft()&&(!published||allEmpty)){await this.fallbackT9(sequence,source);return;}
+        if(this.raw===source){this.t9Fallback=false;this.rows=this.rows.concat(syllables.length?[{id:'t9:',text:'全部',revision:this.revision}].concat(syllables.map((s:string):LiveRow=>({id:'t9:'+s,text:s,revision:this.revision}))):[]);this.render(this.raw,this.rows,'事务候选 · 音节筛选');}
       });
-    };decode().catch(()=>{});
+    };decode().catch(()=>{if(this.isT9Draft()&&sequence===this.sequence&&source===this.raw)this.fallbackT9(sequence,source).catch(()=>{});});
   }
   private async drain(focus:number, applied?:(grant:LiveGrant,after:LiveSnapshot)=>void):Promise<void>{
     const grant=(await this.call('take','')).write;if(!grant)return;

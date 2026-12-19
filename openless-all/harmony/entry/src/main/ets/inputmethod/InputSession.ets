@@ -20,7 +20,7 @@ import { IME_TOOL_ORDER, IME_TOOLBAR_DEFAULT, IME_TOOLBAR_SLOTS, imeToolKnown, i
 import { ImeOcrBlock, imeOcrReadiness, recognizePhotoFile } from './ImePhotoOcr';
 import { panelLayout } from './PanelLayout';
 import { maybeSyncContactsVocabulary } from './ContactsVocabSync';
-import { pinyinSyllables } from './PinyinSyllables';
+import { t9Queries } from './T9Expansion';
 
 import nativeHost from 'libopenless_harmony.so';
 import { ImeLiveController, LiveRow, LivePoint, LiveProConfig, LiveSnippet, LiveStudio, LiveHistory } from '../imeactor/ImeLiveController';
@@ -340,7 +340,7 @@ class InputSession {
   }
   selectActorCandidate(row:LiveRow):void{if(this.liveQuarantined||!this.live||!this.liveRows.includes(row)||
     row.consumeStart!==-1||row.consumeEnd!==-1||!row.source||
-    row.contentKey!==candidateContentKey(row.source,row.id,row.text,-1,-1))return;this.playKeySound('selection');if(row.id==='clear_recall'){this.live.clearField(true);return;}if(row.id==='delete_recall'){this.live.deleteGesture(0,true,true);return;}if(row.id.startsWith('t9:')){this.live.selectT9(row);return;}if(row.id.startsWith('clip')){this.live.clipboardAction(row);return;}if(row.id.startsWith('suggestion:')){this.live.chooseSuggestion(row);return;}if(row.id.startsWith('page:')){this.exposedLiveRows=[];this.liveRows=[];this.live.showPage(Number(row.id.split(':')[1]));return;}if(row.id==='glide')this.live.adopt(row);else if(row.id==='prediction')this.live.adopt(row,true);else this.live.choose(row);}
+    row.contentKey!==candidateContentKey(row.source,row.id,row.text,-1,-1))return;this.playKeySound('selection');if(row.id==='clear_recall'){this.live.clearField(true);return;}if(row.id==='delete_recall'){this.live.deleteGesture(0,true,true);return;}if(row.id.startsWith('t9:')){this.live.selectT9(row);return;}if(row.id.startsWith('clip')){this.live.clipboardAction(row);return;}if(row.id.startsWith('suggestion:')){this.live.chooseSuggestion(row);return;}if(row.id.startsWith('page:')){this.exposedLiveRows=[];this.liveRows=[];this.live.showPage(Number(row.id.split(':')[1]));return;}if(row.id==='t9fb')this.live.adopt(row);else if(row.id==='glide')this.live.adopt(row);else if(row.id==='prediction')this.live.adopt(row,true);else this.live.choose(row);}
   // ---- Assistant (polish / translation) fallback ----
   // The live controller only exists when the experimental actor engine started,
   // which needs actorEnabled + a semantic-evidence provider API 23 cannot give.
@@ -1006,7 +1006,11 @@ class InputSession {
     // actor was not running) must never relabel a 26-key surface into Chinese
     // nine-key when the live actor restarts on a floating-layout switch.
     const surface=imeStorage.get<string>('keyboardSurface');
-    if(surface==='pinyin9')config.t9=true;
+    // HM-R2: nine-key needs pinyin queries; a stale wubi scheme under the
+    // pinyin9 surface would make the live decoder (create_wubi, 1-4 letters)
+    // reject every expanded query, leaving t9 true with a decoder that can
+    // never produce a hanzi candidate. Adjudicate back to the pinyin decoder.
+    if(surface==='pinyin9'){config.t9=true;if((config.scheme||'full').startsWith('wubi'))config.scheme='full';}
     else if(surface==='pinyin26'||surface==='stroke')config.t9=false;
     return config;
   }
@@ -1178,57 +1182,13 @@ class InputSession {
     if (this.live) { this.insert(query); return; }
     if (this.t9Digits && query) this.rimeOperation('t9Query', query);
   }
-  // HM-R1: pure-TS T9 expansion (same digit->letter map and at-most-8
-  // suffix paths as the Rust core `t9`). Used only when the native
-  // `t9_queries` op is unavailable (stale host lib) or returns nothing
-  // usable, so a missing/broken native op can never again make the whole
-  // nine-key surface output nothing.
-  private static t9DigitOf(ch: string): string {
-    if ('abc'.indexOf(ch) >= 0) return '2';
-    if ('def'.indexOf(ch) >= 0) return '3';
-    if ('ghi'.indexOf(ch) >= 0) return '4';
-    if ('jkl'.indexOf(ch) >= 0) return '5';
-    if ('mno'.indexOf(ch) >= 0) return '6';
-    if ('pqrs'.indexOf(ch) >= 0) return '7';
-    if ('tuv'.indexOf(ch) >= 0) return '8';
-    return '9';
-  }
+  // HM-R1: pure-TS T9 expansion now lives in T9Expansion.ts (HM-R2) so the
+  // transactional live path can share the exact same digit->pinyin map.
+  // Used only when the native `t9_queries` op is unavailable (stale host
+  // lib) or returns nothing usable, so a missing/broken native op can never
+  // again make the whole nine-key surface output nothing.
   private localT9Queries(digits: string): string[] {
-    if (!digits || digits.length > 32 || !/^[2-9]+$/.test(digits)) return [];
-    const terms = pinyinSyllables();
-    const codes: string[] = terms.map((s: string): string => {
-      let code = '';
-      for (const ch of Array.from(s)) code += InputSession.t9DigitOf(ch);
-      return code;
-    });
-    const suffix: string[][] = [];
-    for (let i = 0; i <= digits.length; i++) suffix.push([]);
-    suffix[digits.length] = [''];
-    for (let pos = digits.length - 1; pos >= 0; pos--) {
-      const remaining = digits.slice(pos);
-      let rows: string[] = [];
-      const partial: string[] = [];
-      for (let t = 0; t < terms.length; t++) {
-        const code = codes[t];
-        if (remaining.startsWith(code)) {
-          for (const tail of suffix[pos + code.length]) {
-            rows.push(tail ? terms[t] + "'" + tail : terms[t]);
-          }
-        } else if (code.startsWith(remaining)) {
-          partial.push(terms[t]);
-        }
-      }
-      if (rows.length === 0) rows = partial;
-      rows.sort((a: string, b: string): number => {
-        const ca = a.split("'").length - 1;
-        const cb = b.split("'").length - 1;
-        return ca !== cb ? ca - cb : (a < b ? -1 : a > b ? 1 : 0);
-      });
-      const dedup: string[] = [];
-      for (const r of rows) if (!dedup.includes(r)) dedup.push(r);
-      suffix[pos] = dedup.slice(0, 8);
-    }
-    return suffix[0];
+    return t9Queries(digits);
   }
   private async t9QueriesFor(digits: string): Promise<string[]> {
     if (!digits) return [];
