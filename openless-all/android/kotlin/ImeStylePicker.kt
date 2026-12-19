@@ -129,7 +129,10 @@ internal object ImeStylePicker {
             val windowLoc = IntArray(2).also(target::getLocationInWindow)
             val keyboardBottomOnScreen = onScreen[1] - windowLoc[1] + target.rootView.height
             val spaceBelow = keyboardBottomOnScreen - (onScreen[1] + anchorHeight)
-            val yoff = if (spaceBelow >= popupHeight + gap) 0 else -(anchorHeight + popupHeight + gap)
+            val flipYoff = -(anchorHeight + popupHeight + gap)
+            val yoff = if (spaceBelow >= popupHeight + gap) 0
+                else if (target.rootView.height > 0) maxOf(flipYoff, -(anchorHeight + windowLoc[1]))
+                else flipYoff
             overlay.showAsDropDown(target, 0, yoff)
         } }
     }

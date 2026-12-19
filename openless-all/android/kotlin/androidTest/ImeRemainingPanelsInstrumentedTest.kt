@@ -375,6 +375,25 @@ class ImeRemainingPanelsInstrumentedTest {
     }
 
     @Test
+    fun numberAndSymbolPagesReachSharedModePopup() {
+        onMain {
+            // Without a layout-pass, the shared popup falls back to a fixed lift above
+            // the key; presence of its tag is the contract pinned here.
+            buildStrokePanel()
+            strokeRender(numberMode = true)
+            val numberKey = findTagged(strokePanel, "ime-stroke-language")
+            numberKey.performLongClick()
+            assertNotNull(strokePanel.findViewWithTag<View>("ime-keyboard-mode-popup"))
+            findTagged(strokePanel, "ime-keyboard-mode-scrim").performClick()
+            assertNull(strokePanel.findViewWithTag<View>("ime-keyboard-mode-popup"))
+            strokeRender(symbolMode = true, symbols = listOf("α"))
+            val symbolKey = findTagged(strokePanel, "ime-stroke-language")
+            symbolKey.performLongClick()
+            assertNotNull(strokePanel.findViewWithTag<View>("ime-keyboard-mode-popup"))
+        }
+    }
+
+    @Test
     fun symbolModeKeepsActionKeysAndUsesLatestPage() {
         val firstPage = listOf("α", "β", "γ", "δ", "ε", "ζ", "η", "θ", "ι", "κ", "λ", "μ")
         val secondPage = listOf("A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L")

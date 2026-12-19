@@ -70,16 +70,14 @@ internal object ImeTranslationTargets {
                 orientation = LinearLayout.VERTICAL
                 tag = "ime-tool-target-menu"
                 setPadding(context.dp(8), context.dp(6), context.dp(8), context.dp(6))
-                background = GradientDrawable().apply {
-                    // White sheet: readable in both light and dark palettes.
-                    setColor(Color.WHITE)
-                    cornerRadius = context.dp(12).toFloat()
-                }
+                // Rounded white sheet lives on the scroll container below so
+                // the corners stay put while the rows scroll underneath.
             }
             var popup: android.widget.PopupWindow? = null
             targets.forEach { item ->
                 list.addView(TextView(context).apply {
-                    text = item.first
+                    // Row label in the IME's interface locale.
+                    text = imeLocalizedLanguageName(context.resources, item.second)
                     textSize = 14f
                     gravity = Gravity.CENTER_VERTICAL or Gravity.START
                     isSingleLine = true
@@ -100,6 +98,13 @@ internal object ImeTranslationTargets {
             val scroll = ScrollView(context).apply {
                 tag = "ime-tool-target-scroll"
                 isVerticalScrollBarEnabled = false
+                // Resident rounded corners: the sheet outline belongs to the
+                // scroll container and clips scrolled rows to it.
+                background = GradientDrawable().apply {
+                    setColor(Color.WHITE)
+                    cornerRadius = context.dp(12).toFloat()
+                }
+                clipToOutline = true
                 addView(list, ViewGroup.LayoutParams(-1, -2))
             }
             // Width hugs the widest row instead of a fixed column.
@@ -124,10 +129,15 @@ internal object ImeTranslationTargets {
             val anchorHeight = target.height.takeIf { it > 0 } ?: context.dp(38)
             val onScreen = IntArray(2).also(target::getLocationOnScreen)
             val gap = context.dp(4)
-            // Open downward from the trigger row; flip above only when the
-            // space below cannot fit the overlay.
-            val spaceBelow = context.resources.displayMetrics.heightPixels - (onScreen[1] + anchorHeight)
-            val yoff = if (spaceBelow >= popupHeight + gap) 0 else -(anchorHeight + popupHeight + gap)
+            // 选语言框限键盘内下移：以锚点窗口内底边为键盘下界（而非整屏高度），
+            // 键盘下方空间不足时翻到锚点上方，始终不越出 IME 窗口。
+            val windowLoc = IntArray(2).also(target::getLocationInWindow)
+            val keyboardBottomOnScreen = onScreen[1] - windowLoc[1] + target.rootView.height
+            val spaceBelow = keyboardBottomOnScreen - (onScreen[1] + anchorHeight)
+            val flipYoff = -(anchorHeight + popupHeight + gap)
+            val yoff = if (spaceBelow >= popupHeight + gap) 0
+                else if (target.rootView.height > 0) maxOf(flipYoff, -(anchorHeight + windowLoc[1]))
+                else flipYoff
             overlay.showAsDropDown(target, 0, yoff)
         } }
     }

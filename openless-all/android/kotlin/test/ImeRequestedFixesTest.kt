@@ -37,10 +37,16 @@ class ImeRequestedFixesTest {
             val editor=ImeToolEditor(c,ImePalette.resolve(false),false,{}, {}, {sends++}, {}, {}, {})
             c.setContentView(editor)
             editor.render(ImeStudioState("你好","zh","en",null,"",emptyList(),"","","",false,false),false)
+            // 目标语言以界面本地化名显示，而非原始代码 en。
+            assertEquals("English", editor.findViewWithTag<Button>("ime-tool-target-language").text.toString())
             val send=editor.findViewWithTag<Button>("ime-tool-send")
             assertTrue(send.isEnabled)
             send.performClick()
             assertEquals(1,sends)
+            editor.render(ImeStudioState("你好","en","zh",null,"",emptyList(),"","","",false,false),false)
+            assertEquals("中文", editor.findViewWithTag<Button>("ime-tool-target-language").text.toString())
+            assertEquals("中文", imeLocalizedLanguageName(c.resources, "zh-CN"))
+            assertEquals("English", imeLocalizedLanguageName(c.resources, "en_US"))
         }
     }
     @Test fun contextNamesDoNotReplaceTheDecoderLongTail() {

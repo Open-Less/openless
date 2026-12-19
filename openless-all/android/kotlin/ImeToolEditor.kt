@@ -19,6 +19,14 @@ import android.widget.TextView
 import android.widget.Toast
 import java.util.Locale
 
+/** Target-language name in the view's interface locale, not the raw code. */
+internal fun imeLocalizedLanguageName(resources: android.content.res.Resources, code: String): String {
+    val tag = code.trim().replace('_', '-').substringBefore('-')
+    if (tag.isEmpty()) return code
+    val uiLocale = resources.configuration.locales[0]
+    return Locale.forLanguageTag(tag).getDisplayLanguage(uiLocale).ifBlank { code }
+}
+
 /** Upper extension only: no host connection or write authority lives in this view. */
 internal class ImeToolEditor(
     context: Context,
@@ -153,13 +161,7 @@ internal class ImeToolEditor(
         } }
     }
 
-    /** Target-language name in the user's interface locale, not the raw code. */
-    private fun localizedLanguageName(code: String): String {
-        val tag = code.trim().replace('_', '-').substringBefore('-')
-        if (tag.isEmpty()) return code
-        val uiLocale = resources.configuration.locales[0]
-        return Locale.forLanguageTag(tag).getDisplayLanguage(uiLocale).ifBlank { code }
-    }
+    private fun localizedLanguageName(code: String) = imeLocalizedLanguageName(resources, code)
 
     /**
      * Compact dropdown below the style button. It is a small floating list that
@@ -257,10 +259,15 @@ internal class ImeToolEditor(
                 val anchorHeight = anchor.height.takeIf { it > 0 } ?: dp(STYLE_ROW_DP)
                 val onScreen = IntArray(2).also(anchor::getLocationOnScreen)
                 val gap = dp(4)
-                // Open downward from the trigger row; flip above only when the
-                // space below cannot fit the overlay.
-                val spaceBelow = resources.displayMetrics.heightPixels - (onScreen[1] + anchorHeight)
-                val yoff = if (spaceBelow >= popupHeight + gap) 0 else -(anchorHeight + popupHeight + gap)
+                // 选包框限键盘内下移：以锚点窗口内底边为键盘下界（而非整屏高度），
+                // 键盘下方空间不足时翻到锚点上方，始终不越出 IME 窗口。
+                val windowLoc = IntArray(2).also(anchor::getLocationInWindow)
+                val keyboardBottomOnScreen = onScreen[1] - windowLoc[1] + anchor.rootView.height
+                val spaceBelow = keyboardBottomOnScreen - (onScreen[1] + anchorHeight)
+                val flipYoff = -(anchorHeight + popupHeight + gap)
+                val yoff = if (spaceBelow >= popupHeight + gap) 0
+                    else if (anchor.rootView.height > 0) maxOf(flipYoff, -(anchorHeight + windowLoc[1]))
+                    else flipYoff
                 popup.showAsDropDown(anchor, 0, yoff)
             }
         }
