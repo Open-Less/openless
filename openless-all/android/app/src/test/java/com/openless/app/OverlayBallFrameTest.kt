@@ -391,6 +391,132 @@ class OverlayBallDispatchTest {
 
     @Test fun readyBeforeMoveAcceptsRecordingCallbackOnce() = readyDuringTap(recomposed = true)
 
+    private fun auxiliarySwipe(action: String, beforeUp: () -> Unit = {}) {
+        val prefs = app.filesDir.resolve("OpenLess/preferences.json")
+        prefs.parentFile!!.mkdirs()
+        prefs.writeText("""{"androidOverlayGestureActions":{"left":"$action"}}""")
+        try {
+            touch(MotionEvent.ACTION_DOWN)
+            touch(MotionEvent.ACTION_MOVE, x = -1000f)
+            assertEquals(OverlayVisualState.Processing, ball.frame.visual)
+            beforeUp()
+            touch(MotionEvent.ACTION_UP, x = -1000f)
+        } finally { prefs.delete() }
+    }
+
+    private fun rejectedAuxiliary(action: String): Long {
+        assertTrue(ball.performClick())
+        val initial = ball.buttonBinding
+        auxiliarySwipe(action)
+        assertEquals(listOf("start"), actions)
+        assertEquals(OverlayVisualState.Armed, ball.frame.visual)
+        assertTrue(ball.frame.available && initial.snapshot == ball.frame && initial !== ball.buttonBinding)
+        initial.onClick() // A previous Armed callback cannot queue a stop.
+        assertTrue(ball.frame.available)
+        return app.fake.commands.single().getLong("requestId")
+    }
+
+    private fun stopAfterRejectedSwipe(action: String, ready: Boolean) = withBall {
+        val request = rejectedAuxiliary(action)
+        val armed = ball.buttonBinding
+        val owner = app.fake.owner
+        val sid = "00000000-0000-0000-0000-000000000001"
+        val listener = Shadows.shadowOf(ball).onClickListener!!
+        var clicks = 0
+        ball.setOnClickListener { view -> clicks++; listener.onClick(view) }
+        val events = observeFace {
+            armed.onClick()
+            ball.buttonBinding.onClick()
+            assertEquals(0, clicks)
+        }
+        touch(MotionEvent.ACTION_DOWN)
+        app.fake.event("started", request, sid)
+        app.fake.event("started", request, sid)
+        assertTrue(armed === ball.buttonBinding)
+        if (ready) {
+            service.onCapsuleStateChangedWithSession("recording", null, 0.5f, sid)
+            val recording = ball.buttonBinding
+            service.onCapsuleStateChangedWithSession("recording", null, 0.5f, sid)
+            assertEquals(OverlayVisualState.Recording, ball.frame.visual)
+            assertTrue(recording === ball.buttonBinding)
+        }
+        val beforeUp = ball.buttonBinding
+        touch(MotionEvent.ACTION_UP)
+        touch(MotionEvent.ACTION_UP)
+        beforeUp.onClick()
+        assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP), events)
+        assertEquals(1, clicks)
+        assertEquals(listOf("start", "stop"), actions)
+        assertEquals(owner, app.fake.commandOwners.last())
+        assertEquals(request, app.fake.commands.last().getLong("requestId"))
+        assertEquals(sid, app.fake.commands.last().getString("sessionId"))
+        assertFalse(ball.frame.available)
+    }
+
+    @Test fun rejectedStyleThenStartedDuringStopTapsOnce() = stopAfterRejectedSwipe("style_pack", false)
+
+    @Test fun rejectedVoiceEditThenStartedAndReadyDuringStopTapsOnce() = stopAfterRejectedSwipe("voice_edit", true)
+
+    @Test fun restoredPressStillRejectsAvailabilityLossMultiplePointersAndCancel() = withBall {
+        val request = rejectedAuxiliary("style_pack")
+        val events = observeFace { ball.buttonBinding.onClick() }
+        touch(MotionEvent.ACTION_DOWN)
+        ball.render(OverlayVisualState.Armed, false, request)
+        confirmRecording()
+        touch(MotionEvent.ACTION_UP)
+        assertEquals(MotionEvent.ACTION_CANCEL, events.last())
+        touch(MotionEvent.ACTION_DOWN)
+        interrupt(1)
+        assertEquals(listOf("start"), actions)
+        touch(MotionEvent.ACTION_DOWN)
+        touch(MotionEvent.ACTION_CANCEL)
+        touch(MotionEvent.ACTION_UP)
+        assertEquals(listOf("start", "cancel"), actions)
+    }
+
+    @Test fun restoredPressCannotClickThroughTerminalMirrorOrReplacement() = withBall {
+        val request = rejectedAuxiliary("voice_edit")
+        val mirror = "00000000-0000-0000-0000-000000000002"
+        touch(MotionEvent.ACTION_DOWN)
+        app.fake.event("error", request, null)
+        assertEquals(OverlayVisualState.Error, ball.frame.visual)
+        service.onCapsuleStateChangedWithSession("recording", null, 0.5f, mirror)
+        assertFalse(ball.frame.available || ball.frame.active)
+        touch(MotionEvent.ACTION_UP)
+        assertEquals(listOf("start"), actions)
+        service.onCapsuleStateChangedWithSession("idle", null, 0f, mirror)
+        assertTrue(ball.performClick())
+        touch(MotionEvent.ACTION_DOWN)
+        val previous = app.fake.owner
+        service.javaClass.getDeclaredMethod("revokeNativeRoot").apply { isAccessible = true }.invoke(service)
+        refresh()
+        assertTrue(previous != app.fake.owner && ball.performClick())
+        touch(MotionEvent.ACTION_UP)
+        assertEquals(listOf("start", "start", "start"), actions)
+        assertTrue(ball.frame.available && ball.frame.active)
+    }
+
+    @Test fun boundAuxiliaryRetiresOnlyItsOwnPreview() = withBall {
+        assertTrue(ball.performClick())
+        confirmRecording()
+        val sid = "00000000-0000-0000-0000-000000000001"
+        auxiliarySwipe("style_pack")
+        assertEquals(OverlayVisualState.Recording, ball.frame.visual)
+        auxiliarySwipe("voice_edit") {
+            val preview = ball.buttonBinding
+            service.onCapsuleStateChangedWithSession("transcribing", null, 0f, sid)
+            assertTrue(preview === ball.buttonBinding)
+        }
+        assertEquals(OverlayVisualState.Processing, ball.frame.visual)
+        assertEquals(listOf("start", "style", "voice_edit"), actions)
+        auxiliarySwipe("style_pack") {
+            app.fake.event("error", checkNotNull(ball.frame.activeRequestId), sid)
+        }
+        assertEquals(OverlayVisualState.Error, ball.frame.visual)
+        assertFalse(ball.frame.active)
+        assertEquals(listOf("start", "style", "voice_edit"), actions)
+    }
+
     private fun readyBeforeDown(staleCallback: Boolean) = withBall {
         assertTrue(ball.performClick())
         val armed = ball.frame

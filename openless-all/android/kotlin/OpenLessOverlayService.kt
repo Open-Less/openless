@@ -1138,6 +1138,13 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
                         val swipe = pendingSwipe
                         if (swipe != null) {
                             commitSwipe(swipe)
+                            // Auxiliary actions need not publish a frame (notably before started).
+                            // Retire only the preview: any producer render, even an equal
+                            // Processing projection, has already taken display ownership.
+                            if (touchedView is OverlayBallWindow && showingSwipePreview &&
+                                capturedBinding != null && nativeListenerLive(touchedView, capturedBinding)) {
+                                renderNativeBall(touchedView, currentOverlayVisual())
+                            }
                         } else if (longPressRecording || (!isTapActivationMode() && recording && overlayControlsOwned())) {
                             stopRecordingFromOverlay()
                         } else if (!isTapActivationMode()) {
