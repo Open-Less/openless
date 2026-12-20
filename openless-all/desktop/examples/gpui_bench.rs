@@ -1,8 +1,6 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-#[path = "../../app/hosts/filesystem.rs"]
-mod filesystem;
 
 struct CountingAlloc;
 
@@ -44,6 +42,6 @@ fn snapshot() -> openless_ui::bench::AllocSnapshot {
 }
 
 fn main() {
-    filesystem::install();
+    openless_host_filesystem::install();
     openless_ui::bench::run(snapshot);
 }

@@ -17,6 +17,7 @@ harness = false
 accesskit = "=0.25.2"
 hound = "3.5"
 openless-core = { path = "../../app/crates/openless-core" }
+openless-host-filesystem = { path = "../../app/crates/openless-host-filesystem" }
 openless-capsule = { path = "../../app/crates/openless-capsule", features = ["picker"] }
 gpui = { version = "=0.2.2", features = ["runtime_shaders"] }
 gpui-component = "=0.5.1"

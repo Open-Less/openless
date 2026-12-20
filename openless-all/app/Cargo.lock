@@ -2996,6 +2996,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "openless-host-filesystem"
+version = "0.1.0"
+dependencies = [
+ "openless-core",
+ "uuid",
+]
+
+[[package]]
 name = "openless-linux-host"
 version = "0.1.0"
 dependencies = [
@@ -3017,6 +3025,7 @@ dependencies = [
  "log",
  "oo7",
  "openless-core",
+ "openless-host-filesystem",
  "openless-platform-profile",
  "parking_lot",
  "rcgen",

@@ -1,6 +1,5 @@
 use openless_core::ports::FileSystemPort;
-#[path = "../../../hosts/filesystem.rs"]
-mod native;
+use openless_host_filesystem as native;
 
 struct Directory(std::path::PathBuf);
 impl Directory {
