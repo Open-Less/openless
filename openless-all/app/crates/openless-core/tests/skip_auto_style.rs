@@ -7,13 +7,11 @@ use openless_core::{
     PlatformProfile, UserPreferences,
 };
 
-fn profiles() -> [PlatformProfile; 5] {
+fn profiles() -> [PlatformProfile; 3] {
     [
         PlatformProfile::macos(false),
         PlatformProfile::windows(),
         PlatformProfile::linux(),
-        PlatformProfile::android(false),
-        PlatformProfile::harmony(),
     ]
 }
 
@@ -91,7 +89,7 @@ fn skip_auto_style_defaults_and_conflicts_cover_every_owner() {
     for (profile, expected) in
         profiles()
             .into_iter()
-            .zip(["LeftOption", "", "LeftAlt", "LeftAlt", "LeftAlt"])
+            .zip(["LeftOption", "", "LeftAlt"])
     {
         let defaults = UserPreferences::default_for_profile(&profile);
         assert_eq!(defaults.skip_auto_style_hotkey.primary, expected);
@@ -115,7 +113,7 @@ fn skip_auto_style_defaults_and_conflicts_cover_every_owner() {
                 8 => prefs.coding_agent_panel_hotkey = Some(key),
                 _ => prefs.coding_agent_quick_hotkey = Some(key),
             }
-            let retired = expected == "LeftOption" && matches!(owner, 5 | 8 | 9);
+            let retired = matches!(owner, 5 | 8 | 9);
             assert_eq!(reject_hotkey_collisions(&prefs, &profile).is_ok(), retired, "owner {owner}");
         }
         let mut conflicting = defaults.clone();

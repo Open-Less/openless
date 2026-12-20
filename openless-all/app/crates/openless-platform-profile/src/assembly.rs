@@ -12,14 +12,8 @@ pub trait HostProfileFactories {
     fn linux() -> PlatformProfile {
         HostProfiles::linux()
     }
-    fn android(local_asr: bool) -> PlatformProfile {
-        HostProfiles::android(local_asr)
-    }
     fn ios() -> PlatformProfile {
         HostProfiles::ios()
-    }
-    fn harmony() -> PlatformProfile {
-        HostProfiles::harmony()
     }
 }
 impl HostProfileFactories for PlatformProfile {}

@@ -7,8 +7,6 @@ use openless_core::shared_types::{
 use openless_core::{HotkeyPlatformProfile, PlatformCapabilities, PlatformProfile};
 use std::sync::Arc;
 
-mod android;
-mod harmony;
 mod ios;
 mod linux;
 pub mod linux_catalog;

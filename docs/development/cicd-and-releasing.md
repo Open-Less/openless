@@ -2,7 +2,6 @@
 
 Local builds and GitHub Actions call [the same CLI](../../scripts/cicd/cli.mjs). Run commands from the repository root. Windows users can use `build.cmd`.
 
-> Android and HarmonyOS are temporarily isolated from routine CI, packaging, cache warming, release promotion, and mirror distribution. Sources, shared host profiles, and manual host tests remain in the repository.
 
 ## Local workflow
 
@@ -30,7 +29,6 @@ Use `--dry-run` to inspect the commands. The fast profile skips ThinLTO. Use rel
 
 ## Branch verification and packages
 
-The [CI workflow](../../.github/workflows/ci.yml) computes affected platforms from the changed paths, Cargo dependencies and directly included host files. Android and HarmonyOS jobs are paused by default. Select `desktop` to check macOS, Windows, Linux and shared capsule behavior.
 
 ```sh
 gh workflow run ci.yml --ref "$(git branch --show-current)" -f platform=desktop
@@ -58,7 +56,6 @@ Use `./build version set <version>` to change the version. Add `--bump-revision`
 
 | Workflow | Responsibility |
 | --- | --- |
-| [CI](../../.github/workflows/ci.yml) | Verify versions, select affected desktop/frontend jobs and enforce the final gate (Android and HarmonyOS paused). |
 | [Build](../../.github/workflows/build.yml) | Build selected desktop or iOS branch packages, warm desktop caches and supply artifacts to release jobs. |
 | [Linux packages](../../.github/workflows/linux-packages.yml) | Produce and verify Ubuntu DEB and Fedora RPM payloads and checksums. |
 | [Release](../../.github/workflows/release.yml) | Validate the immutable tag and source ancestry, prepare the draft, verify desktop signatures and assemble release assets. |
@@ -72,4 +69,3 @@ Use `./build version set <version>` to change the version. Add `--bump-revision`
 - Local macOS bundles may use ad hoc signing. A successful local signature check does not establish Developer ID notarization. Distribution uses the release signing configuration and verifies the app and disk image.
 - Windows builds include the x64 and x86 TSF libraries. NSIS carries desktop updates. Eligible stable versions also produce MSI packages. Keep executable provenance and matching symbols with the build.
 - iOS sideload builds validate deployment floors, App Group alignment, extension boundaries, SenseVoice SHA-256 and ZIP permissions before packaging the unsigned `.ipa`.
-- Release promotion with `reuse_run_id` requires a completed Build for the exact tag commit and rejects paused Android/HarmonyOS package assets. Verify the installer set, updater signatures, target architectures and checksums against that commit before publication.

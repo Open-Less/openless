@@ -9,22 +9,13 @@ fn ensure_dir(path: &Path) -> anyhow::Result<()> {
     Ok(std::fs::create_dir_all(path)?)
 }
 
-#[allow(dead_code)]
-#[path = "../../../../src-tauri/src/persistence/preferences.rs"]
-mod app;
-
-fn open(mobile: bool, root: &Path) -> Arc<openless_core::PreferencesStore> {
-    if mobile {
-        DIRECTORY.with(|path| *path.borrow_mut() = root.to_path_buf());
-        app::PreferencesStore::new().unwrap().core()
-    } else {
-        openless_core::BackendRepositories::open_persistent(
-            root,
-            &crate::build_identity::platform_profile(),
-        )
-        .unwrap()
-        .preferences
-    }
+fn open(root: &Path) -> Arc<openless_core::PreferencesStore> {
+    openless_core::BackendRepositories::open_persistent(
+        root,
+        &crate::build_identity::platform_profile(),
+    )
+    .unwrap()
+    .preferences
 }
 
 async fn backend(
@@ -65,12 +56,11 @@ async fn backend(
 
 #[tokio::test]
 async fn real_desktop_constructors_restore_edit_and_restart_share_one_database() {
-    for mobile in [false, true] {
-        for seed in ["fresh", "legacy", "split"] {
+    for seed in ["fresh", "legacy", "split"] {
             let server = Server::new().await;
             let source_root = std::env::temp_dir()
                 .join(format!("desktop-sqlite-source-{}", uuid::Uuid::new_v4()));
-            let source_adapter = open(mobile, &source_root);
+            let source_adapter = open(&source_root);
             let source = backend(&server, &source_root, source_adapter.clone()).await;
             let mut remote = source_adapter.get();
             remote.show_capsule = false;
@@ -100,7 +90,7 @@ async fn real_desktop_constructors_restore_edit_and_restart_share_one_database()
                 dictionary.add("keep shared rows".into(), None).unwrap();
                 drop(dictionary);
             }
-            let wrapper = open(mobile, &root);
+            let wrapper = open(&root);
             assert!(wrapper.get().show_capsule);
             if seed == "split" {
                 assert_eq!(
@@ -117,7 +107,7 @@ async fn real_desktop_constructors_restore_edit_and_restart_share_one_database()
             assert!(!wrapper.get().show_capsule);
             drop(target);
             drop(wrapper);
-            let restarted = open(mobile, &root);
+            let restarted = open(&root);
             assert!(!restarted.get().show_capsule);
             assert_eq!(restarted.get().microphone_device_name, "after restore");
             if seed != "fresh" {
@@ -139,7 +129,6 @@ async fn real_desktop_constructors_restore_edit_and_restart_share_one_database()
             drop(source_adapter);
             std::fs::remove_dir_all(root).unwrap();
             std::fs::remove_dir_all(source_root).unwrap();
-        }
     }
 }
 
@@ -157,7 +146,7 @@ async fn legacy_upload_cannot_publish_recovered_old_or_empty_data() {
             .unwrap();
         }
         {
-            let wrapper = open(true, &root);
+            let wrapper = open(&root);
             let device = backend(&server, &root, wrapper.clone()).await;
             device
                 .add_vocabulary("newer SQL-only value".into(), None)
@@ -177,7 +166,7 @@ async fn legacy_upload_cannot_publish_recovered_old_or_empty_data() {
         )
         .unwrap();
         {
-            let wrapper = open(true, &root);
+            let wrapper = open(&root);
             let device = backend(&server, &root, wrapper.clone()).await;
             assert!(device
                 .cloud_sync_upload(1, CloudSyncUiPreferences::default())

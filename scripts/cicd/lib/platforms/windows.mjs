@@ -13,7 +13,7 @@ import {
 } from '../context.mjs';
 import { buildCargoEnv } from '../toolchain.mjs';
 import { parseVersion } from '../version.mjs';
-import { ensureNodeModules } from './frontend.mjs';
+import { ensureNodeModules } from '../installer-deps.mjs';
 import { checkNativeExecutable, checkRuntime, desktopCheckEnv } from './desktop.mjs';
 
 const PROTOCOL_REVISION = '0x4F4C0009';

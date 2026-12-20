@@ -145,7 +145,7 @@ fn platform_profile_core_module_exposes_no_named_host_factories() {
     let profile_prod = production_source_prefix(include_str!(
         "../../openless-platform-profile/src/lib.rs"
     ));
-    for host in ["macos", "windows", "linux", "android", "ios", "harmony"] {
+    for host in ["macos", "windows", "linux", "ios"] {
         let signature = format!("pub fn {host}(");
         assert!(
             !profile_prod.contains(&signature),

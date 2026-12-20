@@ -6,9 +6,6 @@ export function extractCacheFamily(key) {
     // node-cache-macOS-arm64-npm-<sha> -> node-cache-macOS-arm64-npm
     return k.replace(/-[0-9a-f]{32,64}$/, '');
   }
-  if (k.startsWith('frontend-dist-')) {
-    return k.replace(/-[0-9a-f]{40}$/, '');
-  }
   if (k.startsWith('gradle-home-v1|')) {
     return k.replace(/-[0-9a-f]{40}$/, '');
   }
@@ -18,7 +15,7 @@ export function extractCacheFamily(key) {
   if (k.startsWith('v0-rust-') || k.startsWith('v1-rust-') || k.startsWith('v2-rust-')) {
     return k.replace(/-[0-9a-f]{8}-[0-9a-f]{8}$/, '');
   }
-  if (k.startsWith('ios-native-') || k.startsWith('harmony-rime-') || k.startsWith('mobile-rime-') || k.startsWith('rime-android-stage-')) {
+  if (k.startsWith('ios-native-')) {
     return k.replace(/-[0-9a-f]{16,64}$/, '');
   }
   return k;
@@ -85,11 +82,10 @@ export function planCachePruning(
       sharedFamilies.add(family);
       sharedLatest.add(entry.id);
     }
-    // A cold Android build can exhaust Maven Central's shared runner quota.
     // Evict the latest shared dependency snapshot last, still within budget.
     const priority = (entry) => {
       if (!sharedLatest.has(entry.id)) return 0;
-      return entry.key.startsWith('gradle-android-v1-') ? 2 : 1;
+      return 1;
     };
     const evictable = [...retained].sort((a, b) => priority(a) - priority(b) || byAge(a, b));
     const evictedIds = new Set();

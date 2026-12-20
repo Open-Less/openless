@@ -67,17 +67,13 @@ impl Drop for Directory {
     }
 }
 
-// Eight variants of the six platform families, including both capability/dev choices.
-fn profiles() -> [PlatformProfile; 8] {
+fn profiles() -> [PlatformProfile; 5] {
     [
         PlatformProfile::macos(false),
         PlatformProfile::macos(true),
         PlatformProfile::windows(),
         PlatformProfile::linux(),
-        PlatformProfile::android(true),
-        PlatformProfile::android(false),
         PlatformProfile::ios(),
-        PlatformProfile::harmony(),
     ]
 }
 

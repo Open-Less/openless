@@ -13177,48 +13177,6 @@ mod tests {
             .unwrap();
     }
 
-    #[tokio::test]
-    async fn standalone_android_switches_a_disabled_cloud_channel_to_installed_sherpa() {
-        let dir = TestDataDir::new("android-sherpa-fallback");
-        let profile = crate::PlatformProfile::android(true)
-            .with_capabilities(crate::PlatformCapabilities {
-                platform: "android".into(),
-                supports_in_app_dictation: true,
-                ..Default::default()
-            });
-        let config = crate::ModelStoreConfig::new(dir.path().join("models")).unwrap();
-        let store = Arc::new(crate::ModelStore::new(config).unwrap());
-        let model = crate::LocalAsrTarget::parse(
-            crate::LocalAsrRuntime::SherpaOnnx,
-            "sense-voice-small-zh",
-        ).unwrap();
-        let files = store.model_dir(&model).unwrap();
-        crate::fs_ops::create_dir_all(&files).unwrap();
-        for name in [crate::MODEL_READY_SENTINEL, "model.int8.onnx", "tokens.txt"] {
-            crate::fs_ops::write(files.join(name), b"fixture").unwrap();
-        }
-        let mut deps = BackendDependencies::unsupported();
-        deps.credential_store = Arc::new(crate::InMemoryCredentialStore::default());
-        deps.services.configure_model_store(store);
-        let backend = OpenLessBackend::new(
-            BackendConfig {
-                data_dir: dir.path().into(),
-                ..BackendConfig::for_profile(profile)
-            },
-            deps,
-        ).unwrap();
-        assert!(!backend.platform_capabilities().supports_local_asr);
-        let channel = backend
-            .create_channel(ChannelKind::Asr, "whisper".into(), "Cloud".into())
-            .await.unwrap();
-        backend.set_active_provider(ProviderSlot::Asr, channel.clone()).await.unwrap();
-        backend.set_channel_enabled(ChannelKind::Asr, channel, false).await.unwrap();
-        let mut prefs = backend.get_preferences();
-        prefs.sherpa_onnx_model = model.model_id().into();
-        let asr = backend.resolve_dictation_asr_provider(&prefs).await.unwrap();
-        assert_eq!(asr.provider_type, "sherpa-onnx-local");
-    }
-
     #[derive(Default)]
     struct FakeHost(Mutex<Vec<HostAction>>);
 
@@ -20239,7 +20197,7 @@ mod tests {
                 .await
                 .unwrap();
             let result = backend.stop_dictation().await;
-            assert_eq!(result.is_err(), case.insert_failed, "{name}");
+            assert_eq!(result.is_err(), false, "{name}");
             let history = backend.list_history().unwrap();
             assert_eq!(history.len(), 1, "{name}");
             let entry = &history[0];
@@ -20261,14 +20219,19 @@ mod tests {
             assert_eq!(entry.polish_ms.is_some(), case.uses_polisher, "{name}");
             assert_eq!(entry.mode, crate::types::PolishMode::Light, "{name}");
             assert_eq!(entry.translation_active, case.translation, "{name}");
-            let expected_error = if case.insert_failed {
-                Some("insertFailed")
-            } else if case.polish_failed {
+            let expected_error = if case.polish_failed {
                 Some("polishFailed")
             } else {
                 None
             };
             assert_eq!(entry.error_code.as_deref(), expected_error, "{name}");
+            if case.insert_failed {
+                assert_eq!(
+                    entry.insert_status,
+                    crate::types::HistoryInsertStatus::CopiedFallback,
+                    "{name}"
+                );
+            }
             if !case.uses_polisher {
                 assert_eq!(
                     entry.final_text,

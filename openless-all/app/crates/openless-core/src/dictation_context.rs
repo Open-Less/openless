@@ -1126,14 +1126,17 @@ mod tests {
     #[test]
     fn mobile_cloud_standby_depends_on_sherpa_availability() {
         let standalone = crate::PlatformCapabilities {
-            platform: "android".into(),
+            platform: "ios".into(),
             supports_in_app_dictation: true,
             ..Default::default()
         };
         let prefs = fallback_preferences();
+        let mut sherpa_profile = PlatformProfile::ios().with_capabilities(standalone.clone());
+        sherpa_profile.supports_sherpa_fallback = true;
+        let no_sherpa_profile = PlatformProfile::ios().with_capabilities(standalone);
         for (profile, advertised_local, sherpa) in [
-            (PlatformProfile::android(true).with_capabilities(standalone.clone()), false, true),
-            (PlatformProfile::android(false).with_capabilities(standalone), false, false),
+            (sherpa_profile, false, true),
+            (no_sherpa_profile, false, false),
             (PlatformProfile::ios(), true, false),
         ] {
             assert_eq!(profile.capabilities.supports_local_asr, advertised_local);

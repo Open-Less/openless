@@ -5,7 +5,6 @@
 <h1 align="center">OpenLess</h1>
 
 <p align="center">
-  <strong>All-platform open-source AI voice input — macOS, Windows, Linux, Android, iOS &amp; HarmonyOS</strong>
 </p>
 
 <p align="center">
@@ -38,9 +37,7 @@
   <img alt="macOS" src="https://img.shields.io/badge/macOS-14%2B-1f425f?style=flat-square&logo=apple&logoColor=white" />
   <img alt="Windows" src="https://img.shields.io/badge/Windows-10%2B-0078d4?style=flat-square&logo=windows&logoColor=white" />
   <img alt="Linux" src="https://img.shields.io/badge/Linux-supported-fcc624?style=flat-square&logo=linux&logoColor=black" />
-  <img alt="Android" src="https://img.shields.io/badge/Android-8%2B-3ddc84?style=flat-square&logo=android&logoColor=white" />
   <img alt="iOS" src="https://img.shields.io/badge/iOS-16%2B-000000?style=flat-square&logo=apple&logoColor=white" />
-  <img alt="HarmonyOS" src="https://img.shields.io/badge/HarmonyOS-supported-0a59f7?style=flat-square" />
 </p>
 
 <p align="center">
@@ -75,7 +72,6 @@
 
 ## What OpenLess Replaces
 
-OpenLess is a cross-platform, open-source AI voice-input app covering **macOS, Windows, Linux, Android, iOS, and HarmonyOS** — built as a **fully open-source alternative** to commercial closed-source tools such as [Typeless](https://www.typeless.com/), [Wispr Flow](https://wisprflow.ai), Lazy, and Superwhisper. The app itself is completely free and open source, with zero subscriptions and zero vendor lock-in.
 
 ### Developers
 
@@ -101,7 +97,6 @@ OpenLess is a cross-platform, open-source AI voice-input app covering **macOS, W
     <td align="center" width="170">
       <img src="https://github.com/HKLHaoBin.png" width="80" height="80" alt="HKLHaoBin" /><br/>
       <strong><a href="https://github.com/HKLHaoBin" target="_blank" rel="noopener">HKLHaoBin</a></strong><br/>
-      <sub>Android Author / Maintainer</sub>
     </td>
     <td align="center" width="170">
       <img src="assets/people/cooper.png" width="80" height="80" alt="Cooper" /><br/>
@@ -136,7 +131,6 @@ A common question is: *"Apps like Doubao (豆包) or free Qwen (千问) also hav
 | **Long Prompt Optimization** | **Core focus** — built for long prompts, specs, and agent instructions | Geared toward short chat dictation | Geared toward general emails & edits |
 | **Continuous & Long Recording** | **10–20 continuous clips** queued in background, up to **1-hour** recordings | Typically capped per clip | Partial continuous support |
 | **Model & Provider Freedom** | Mix ~30 ASR engines + 20+ LLMs / multimodal / local offline models | Locked to vendor's own ecosystem | Locked to vendor service, paid subscription |
-| **Open Source & Platforms** | Fully open source — macOS, Windows, Linux, Android, iOS & HarmonyOS | Closed source | Closed source, fewer platforms |
 
 ---
 
@@ -209,7 +203,6 @@ For more before/after examples and live 1× speed demos, visit **[openless.top](
 - **Phone-to-PC Remote Input, Encrypted Sync & Six-Platform Coverage**
   - **Phone Remote Input**: Pair your phone browser over LAN and dictate straight into your computer's cursor ([Remote Input Guide](docs/guides/remote-input.md)).
   - **End-to-End Encrypted Cloud Sync**: Encrypt preferences, dictionary, style packs, and history locally before syncing ciphertext snapshots across devices.
-  - **All Six Platforms**: Runs across macOS, Windows, Linux, Android, iOS, and HarmonyOS, with desktop global hotkeys, floating voice capsules, and native mobile keyboards.
 
 ---
 

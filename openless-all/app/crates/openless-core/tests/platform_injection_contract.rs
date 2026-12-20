@@ -23,15 +23,13 @@ impl Drop for Directory {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-fn profiles() -> [PlatformProfile; 7] {
+fn profiles() -> [PlatformProfile; 5] {
     [
         PlatformProfile::macos(false),
         PlatformProfile::macos(true),
         PlatformProfile::windows(),
         PlatformProfile::linux(),
-        PlatformProfile::android(true),
         PlatformProfile::ios(),
-        PlatformProfile::harmony(),
     ]
 }
 

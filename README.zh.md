@@ -5,7 +5,6 @@
 <h1 align="center">OpenLess</h1>
 
 <p align="center">
-  <strong>全平台开源 AI 语音输入工具 — 支持 macOS、Windows、Linux、Android、iOS 与 HarmonyOS</strong>
 </p>
 
 <p align="center">
@@ -38,9 +37,7 @@
   <img alt="macOS" src="https://img.shields.io/badge/macOS-14%2B-1f425f?style=flat-square&logo=apple&logoColor=white" />
   <img alt="Windows" src="https://img.shields.io/badge/Windows-10%2B-0078d4?style=flat-square&logo=windows&logoColor=white" />
   <img alt="Linux" src="https://img.shields.io/badge/Linux-支持-fcc624?style=flat-square&logo=linux&logoColor=black" />
-  <img alt="Android" src="https://img.shields.io/badge/Android-8%2B-3ddc84?style=flat-square&logo=android&logoColor=white" />
   <img alt="iOS" src="https://img.shields.io/badge/iOS-16%2B-000000?style=flat-square&logo=apple&logoColor=white" />
-  <img alt="HarmonyOS" src="https://img.shields.io/badge/HarmonyOS-支持-0a59f7?style=flat-square" />
 </p>
 
 <p align="center">
@@ -75,7 +72,6 @@
 
 ## OpenLess 是一款什么样的开源替代品？
 
-OpenLess 是一款覆盖 **macOS、Windows、Linux、Android、iOS 与 HarmonyOS** 的全平台开源 AI 语音输入工具，旨在成为 [Typeless](https://www.typeless.com/)、[Wispr Flow](https://wisprflow.ai)、Lazy、Superwhisper 等商业闭源产品的**完全开源替代方案**——应用本身彻底免费、代码完全公开、零订阅套路、不绑定任何一家厂商或平台。
 
 ### 开发者
 
@@ -101,7 +97,6 @@ OpenLess 是一款覆盖 **macOS、Windows、Linux、Android、iOS 与 HarmonyOS
     <td align="center" width="170">
       <img src="https://github.com/HKLHaoBin.png" width="80" height="80" alt="HKLHaoBin" /><br/>
       <strong><a href="https://github.com/HKLHaoBin" target="_blank" rel="noopener">HKLHaoBin</a></strong><br/>
-      <sub>Android 端作者 / Android 维护者</sub>
     </td>
     <td align="center" width="170">
       <img src="assets/people/cooper.png" width="80" height="80" alt="Cooper" /><br/>
@@ -136,7 +131,6 @@ OpenLess 是一款覆盖 **macOS、Windows、Linux、Android、iOS 与 HarmonyOS
 | **长 Prompt 专项优化** | **核心强项**，专为长 Prompt、构建任务与复杂需求拆解设计 | 偏向日常短句聊天转写 | 偏向常规邮件与日常润色 |
 | **连续输入与超长录音** | 支持连录 **10～20 段**异步回填，最长支持 **1 小时**录音 | 普遍受单段时长限制 | 部分支持连续听写 |
 | **模型与服务选择** | 自由混搭近 30 种 ASR + 20+ LLM / 多模态 / 本地模型 | 固定绑定自家生态 | 固定绑定官方服务，按月订阅 |
-| **开源与平台覆盖** | 完全开源，覆盖 macOS / Windows / Linux / Android / iOS / HarmonyOS | 闭源 | 闭源，平台支持有限 |
 
 ---
 
@@ -209,7 +203,6 @@ OpenLess 是一款覆盖 **macOS、Windows、Linux、Android、iOS 与 HarmonyOS
 - **手机远程输入、端到端加密云同步与全平台覆盖**
   - **手机远程输入**：电脑开启局域网服务，手机浏览器扫码配对后即可把手机当无线麦克风，语音直接落到电脑光标处（见 [手机远程输入指南](docs/guides/remote-input.md)）。
   - **端到端加密云同步**：需要跨设备同步偏好、词典、风格包和历史时，在本地加密后再同步密文快照。
-  - **六端协同**：覆盖 macOS、Windows、Linux、Android、iOS 与 HarmonyOS，桌面端配全局快捷键与语音胶囊，移动端提供原生键盘输入法体验。
 
 ---
 
@@ -243,7 +236,6 @@ OpenLess 是一款覆盖 **macOS、Windows、Linux、Android、iOS 与 HarmonyOS
 
 ## 参与贡献
 
-欢迎提 Issue 和 PR，所有 PR 请统一提向 `beta` 分支（`main` 为正式版分支）。共享源码与构建根保留在 `openless-all/app`；各端源码与打包资产位于同级的 `android`、`harmony`、`linux`、`windows`、`macos` 和 `ios`。想了解六端模块划分、客户端形态与架构细节，可以先看 [docs/architecture.md](docs/architecture.md)；本地编译与开发环境配置见 [openless-all/README.zh.md](openless-all/README.zh.md)。
 
 ## 致谢与第三方署名
 

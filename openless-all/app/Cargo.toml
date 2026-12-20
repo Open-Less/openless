@@ -8,12 +8,10 @@ members = [
     "crates/micyou-infer",
     "crates/openless-capsule",
     "../linux/host",
-    "../harmony/rust",
     "../linux/runtime",
 ]
 exclude = [
     "crates/openless-desktop-host",
     "vendor/cpal",
     "vendor/cpal-linux",
-    "src-tauri",
 ]

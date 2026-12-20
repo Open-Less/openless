@@ -6,10 +6,6 @@ use openless_core::shared_types::{
 use openless_core::{HotkeyPlatformProfile, PlatformCapabilities, PlatformProfile};
 use std::sync::Arc;
 
-#[path = "../../openless-platform-profile/src/android.rs"]
-mod android;
-#[path = "../../openless-platform-profile/src/harmony.rs"]
-mod harmony;
 #[path = "../../openless-platform-profile/src/ios.rs"]
 mod ios;
 #[path = "../../openless-platform-profile/src/linux.rs"]

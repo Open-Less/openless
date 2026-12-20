@@ -1,6 +1,6 @@
 //! Mobile 8-class E2EE sync whitelist and desktop settings passthrough policy.
 //!
-//! Mobile clients synchronize only the 8 portable product data classes:
+//! Legacy mobile peers synchronize only the 8 portable product data classes:
 //! `StylePacks`, `Dictionary`, `VocabularyPresets`, `Corrections`,
 //! `Channels`, `ProviderCredentials`, `History`, and `Activity`.
 //!
@@ -40,7 +40,7 @@ pub const MOBILE_EXCLUDED_KINDS: [DocumentKind; 3] = [
 ];
 
 /// Exhaustively classifies whether a logical document kind belongs to the
-/// mobile 8-class bidirectional sync whitelist.
+/// Legacy mobile-peer 8-class bidirectional sync whitelist.
 pub const fn is_mobile_whitelisted(kind: DocumentKind) -> bool {
     match kind {
         DocumentKind::StylePacks
@@ -82,12 +82,11 @@ pub fn is_mobile_only_snapshot(snapshot: &ValidatedSyncDocuments) -> bool {
             .all(|mark| is_mobile_whitelisted(mark.kind))
 }
 
-/// Desktop clients currently strip `DocumentKind::History` before uploading.
-/// If a mobile client previously uploaded `History` into its baseline and a
-/// desktop peer later advances the vault without `History` docs or tombstones,
-/// three-way merge would report `MissingTombstone`. Normalize the baseline so
-/// mobile preserves local history cleanly while still performing full
-/// tombstone-aware merge whenever the remote snapshot carries history.
+/// A legacy mobile peer may have uploaded `History` into its baseline while an
+/// older desktop peer advanced the vault without `History` documents or
+/// tombstones. Normalize that baseline so historical snapshots remain
+/// mergeable. Current desktop and iOS clients keep History in the encrypted
+/// document set.
 pub fn normalize_baseline_for_remote(
     baseline: Option<ValidatedSyncDocuments>,
     remote: &ValidatedSyncDocuments,

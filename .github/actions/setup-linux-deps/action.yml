@@ -1,8 +1,8 @@
 name: Setup Linux Native Build Dependencies
-description: Bounded, non-interactive Ubuntu system package installer for Linux GPUI/Fcitx5 or Android host tools.
+description: Bounded, non-interactive Ubuntu system package installer for Linux GPUI/Fcitx5.
 inputs:
   profile:
-    description: Package profile ('linux-host' or 'android-host')
+    description: Package profile ('linux-host')
     required: false
     default: 'linux-host'
 
@@ -40,24 +40,6 @@ runs:
           switch_to_canonical_mirror
           sleep 3
         done
-        if [ "$INSTALL_PROFILE" = "android-host" ]; then
-          candidate_pkgs=(libpulse0 libssl-dev)
-          for cmd_pkg in "gcc:build-essential" "cmake:cmake" "curl:curl" "file:file" "ninja:ninja-build" "pkg-config:pkg-config" "unzip:unzip" "wget:wget"; do
-            command -v "${cmd_pkg%%:*}" >/dev/null 2>&1 || candidate_pkgs+=("${cmd_pkg##*:}")
-          done
-        else
-          candidate_pkgs=(
-            libasound2-dev libdbus-1-dev
-            liblzma-dev libpipewire-0.3-dev libpulse-dev libssl-dev
-            libwayland-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-dev
-            libxcb-xfixes0-dev libxcb-shape0-dev libfontconfig-dev libvulkan-dev
-            appstream desktop-file-utils rpm fcitx5-modules-dev
-            libfcitx5config-dev libfcitx5core-dev libfcitx5utils-dev
-          )
-          for cmd_pkg in "gcc:build-essential" "cmake:cmake" "cpio:cpio" "file:file" "pkg-config:pkg-config" "rg:ripgrep"; do
-            command -v "${cmd_pkg%%:*}" >/dev/null 2>&1 || candidate_pkgs+=("${cmd_pkg##*:}")
-          done
-        fi
         install_args=(install -y --no-upgrade --no-install-recommends "${candidate_pkgs[@]}")
         for attempt in 1 2 3; do
           download_timeout=180s

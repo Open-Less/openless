@@ -2242,7 +2242,7 @@ fn set_future_style_mode(set: &mut DocumentSet, mode: &str) {
 #[test]
 fn pending_recovery_salvages_with_the_injected_profile_without_backup_or_disk_write() {
     for mut profile in [crate::PlatformProfile::windows(), crate::PlatformProfile::macos(false),
-        crate::PlatformProfile::android(false)] {
+        crate::PlatformProfile::ios()] {
         profile.default_asr_provider = "pending-profile-provider".into();
         let fixture = Fixture::with_profile(profile.clone(), "fixture-device", "macos");
         let permit = fixture.store.inner.gate.try_exclusive().unwrap();

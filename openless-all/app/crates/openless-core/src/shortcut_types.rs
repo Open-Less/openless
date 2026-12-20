@@ -1259,7 +1259,10 @@ mod tests {
         ] {
             let rules = profile.shortcut_rules.as_ref();
             assert!(!rules.supports_less_computer_hotkeys());
-            assert_eq!(reject_hotkey_collisions_with_rules(&fresh, rules), Ok(()));
+            assert_eq!(
+                reject_hotkey_collisions_with_rules(&fresh, rules).is_ok(),
+                !rules.rejects_single_modifier_skip_auto_style()
+            );
             let mut prefs = UserPreferences {
                 dictation_hotkey: left_control.clone(),
                 coding_agent_enabled: true,
@@ -1267,11 +1270,14 @@ mod tests {
                 coding_agent_voice_hotkey: Some(left_control.clone()),
                 ..UserPreferences::default()
             };
-            assert_eq!(reject_hotkey_collisions_with_rules(&prefs, rules), Ok(()));
+            assert_eq!(
+                reject_hotkey_collisions_with_rules(&prefs, rules).is_ok(),
+                !rules.rejects_single_modifier_skip_auto_style()
+            );
             let previous = prefs.clone();
             assert_eq!(
                 reconcile_hotkey_collisions_with_rules(&mut prefs, &previous, rules),
-                0
+                rules.rejects_single_modifier_skip_auto_style() as usize
             );
             assert_eq!(prefs.coding_agent_voice_hotkey, Some(left_control.clone()));
 

@@ -442,8 +442,6 @@ mod tests {
             (PlatformProfile::linux(), true),
             (PlatformProfile::macos(false), true),
             (PlatformProfile::windows(), true),
-            (PlatformProfile::android(true), false),
-            (PlatformProfile::harmony(), false),
         ] {
             let target = HotkeyRuntimeTarget::from_preferences(&next, &profile);
             assert_eq!(

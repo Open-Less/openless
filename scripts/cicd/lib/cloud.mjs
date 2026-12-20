@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { gitBranch, resolveRepository, runCommand } from './context.mjs';
 
-export const pausedPlatforms = new Set(['android', 'harmony']);
+export const pausedPlatforms = new Set();
 
 export function requireActivePlatform(platform) {
   if (pausedPlatforms.has(platform)) {

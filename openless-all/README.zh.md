@@ -8,20 +8,14 @@
 
 桌面端三端已统一为 GPUI + Rust Core 架构，详见 [桌面端开发与打包指南](README.md#desktop-development)、[架构与模块说明](../docs/architecture.md) 与 [CI/CD 工程指南](../docs/development/cicd-and-releasing.md)。
 
-## Android 构建
 
-Android SDK/NDK 依赖、脚手架生成、多架构 APK（`arm64-v8a`、`armeabi-v7a`、`x86_64`、`x86`）构建与真机验证见 [Android 构建指南](android/README.zh.md#构建与验证)。
 
-## HarmonyOS 构建
 
-依赖环境：HarmonyOS Command Line Tools（可用 `../harmony/scripts/prepare-harmony-sdk.sh` 按固定 SHA-256 拉取）、Python 3、Node.js 22+ 以及 `rustup target add aarch64-unknown-linux-ohos`。
 
 ```bash
 cd openless-all/app
-bash ../harmony/scripts/build-harmony-frontend.sh
 ```
 
-未签名 HAP 输出到 `${OPENLESS_CACHE_ROOT:-/data-win/openless-cache}/harmony/openless-project/entry/build/default/outputs/default/`；打包脚本将交付文件暂存到 `app/target/harmony-packages/`。
 
 ## iOS 构建
 
@@ -41,6 +35,4 @@ OpenLess 改编了 **Rare UI** 的部分组件（GitHub Activity、Password Inpu
 - `desktop/target/`
 - `desktop/linux/target/`
 - `desktop/packaging/node_modules/`
-- `app/src-tauri/target/`
-- `app/src-tauri/gen/`
 - `.DS_Store`

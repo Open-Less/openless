@@ -6,9 +6,7 @@ import { REPO_ROOT } from './context.mjs';
 const SEMVER_RE =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 
-const MOBILE_HOST_SPECS = [
-  { id: 'app', relDir: ['openless-all', 'app', 'src-tauri'], crateName: 'openless' },
-];
+const MOBILE_HOST_SPECS = [];
 
 const DESKTOP_PACKAGES = [
   ['','openless-desktop'],
@@ -37,30 +35,12 @@ function desktopVersions(repoRoot, version) {
 export function versionPaths(repoRoot = REPO_ROOT) {
   const allRoot = join(repoRoot, 'openless-all');
   const appRoot = join(allRoot, 'app');
-  const hosts = Object.fromEntries(
-    MOBILE_HOST_SPECS.map((spec) => {
-      const dir = join(repoRoot, ...spec.relDir);
-      return [
-        spec.id,
-        {
-          id: spec.id,
-          crateName: spec.crateName,
-          labelPrefix: spec.relDir.join('/'),
-          tauriConf: join(dir, 'tauri.conf.json'),
-          cargoToml: join(dir, 'Cargo.toml'),
-          cargoLock: join(dir, 'Cargo.lock'),
-        },
-      ];
-    }),
-  );
+  const hosts = {};
 
   return {
     versionFile: join(repoRoot, 'VERSION'),
     packageJson: join(appRoot, 'package.json'),
     packageLock: join(appRoot, 'package-lock.json'),
-    tauriConf: hosts.app.tauriConf,
-    cargoToml: hosts.app.cargoToml,
-    cargoLock: hosts.app.cargoLock,
     hosts,
     packageRevision: join(allRoot, 'linux', 'host', 'package-revision'),
     iosVersionXcconfig: join(allRoot, 'ios', 'Config', 'Version.xcconfig'),
@@ -169,9 +149,7 @@ export function readAllVersions(repoRoot = REPO_ROOT) {
   const paths = versionPaths(repoRoot);
   const pkg = JSON.parse(readFileSync(paths.packageJson, 'utf8'));
   const lock = JSON.parse(readFileSync(paths.packageLock, 'utf8'));
-  const hosts = {
-    app: readHostVersions(paths.hosts.app),
-  };
+  const hosts = {};
 
   const versionFileValue = existsSync(paths.versionFile)
     ? readFileSync(paths.versionFile, 'utf8').trim()
@@ -190,9 +168,6 @@ export function readAllVersions(repoRoot = REPO_ROOT) {
     packageJson: pkg.version,
     packageLockRoot: lock.version,
     packageLockNested: lock.packages?.['']?.version ?? null,
-    tauriConf: hosts.app.tauriConf,
-    cargoToml: hosts.app.cargoToml,
-    cargoLock: hosts.app.cargoLock,
     hosts,
     packageRevision: readPackageRevision(repoRoot),
     iosMarketing,
@@ -225,14 +200,6 @@ export function checkVersionConsistency({
     'openless-all/app/package-lock.json (root)': state.packageLockRoot,
     'openless-all/app/package-lock.json (packages[""])': state.packageLockNested,
   };
-  for (const spec of MOBILE_HOST_SPECS) {
-    const host = paths.hosts[spec.id];
-    const hostState = state.hosts[spec.id];
-    targets[`${host.labelPrefix}/tauri.conf.json`] = hostState.tauriConf;
-    targets[`${host.labelPrefix}/Cargo.toml`] = hostState.cargoToml;
-    targets[`${host.labelPrefix}/Cargo.lock (${spec.crateName})`] = hostState.cargoLock;
-  }
-
   const mismatches = [];
   for (const [path, file] of desktopVersions(repoRoot, parsed.version)) {
     if (file.source !== file.expected) mismatches.push(`${path}: expected desktop version ${parsed.version}`);
@@ -371,36 +338,13 @@ export function syncVersion({
     parsed.version,
   );
   const desktopUpdates = desktopVersions(repoRoot, parsed.version);
-  const hostUpdates = MOBILE_HOST_SPECS.map((spec) => {
-    const host = paths.hosts[spec.id];
-    return {
-      host,
-      nextTauriConf: replaceJsonTopLevelVersion(
-        readFileSync(host.tauriConf, 'utf8'),
-        parsed.version,
-      ),
-      nextCargoToml: replaceCargoTomlPackageVersion(
-        readFileSync(host.cargoToml, 'utf8'),
-        parsed.version,
-      ),
-      nextCargoLock: replaceCargoLockPackageVersion(
-        readFileSync(host.cargoLock, 'utf8'),
-        spec.crateName,
-        parsed.version,
-      ),
-    };
-  });
+  const hostUpdates = [];
 
   writeFileSync(paths.versionFile, `${parsed.version}\n`, 'utf8');
   writeFileSync(paths.packageJson, nextPackageJson, 'utf8');
   writeFileSync(paths.packageLock, nextPackageLock, 'utf8');
   for (const [path, file] of desktopUpdates) {
     if (file.source !== file.expected) writeFileSync(path, file.expected, 'utf8');
-  }
-  for (const update of hostUpdates) {
-    writeFileSync(update.host.tauriConf, update.nextTauriConf, 'utf8');
-    writeFileSync(update.host.cargoToml, update.nextCargoToml, 'utf8');
-    writeFileSync(update.host.cargoLock, update.nextCargoLock, 'utf8');
   }
   if (nextRevisionText !== null) {
     writeFileSync(paths.packageRevision, nextRevisionText, 'utf8');

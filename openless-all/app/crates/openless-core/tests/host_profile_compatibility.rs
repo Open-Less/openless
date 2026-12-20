@@ -1,5 +1,4 @@
-//! Frozen from the pre-extraction factories at ab51cb17 (not from the new Hosts).
-//! Order: macOS release/dev, Windows, Linux, Android without/with local ASR, iOS, Harmony.
+//! Frozen from the pre-extraction desktop and iOS factories at ab51cb17.
 #[path = "../../openless-platform-profile/src/lib.rs"]
 mod host_profiles;
 use host_profiles::HostProfiles as P;
@@ -11,10 +10,7 @@ fn host_profiles_preserve_legacy_policies_and_enable_desktop_ask() {
         P::macos(true),
         P::windows(),
         P::linux(),
-        P::android(false),
-        P::android(true),
         P::ios(),
-        P::harmony(),
     ];
     let values: Vec<_> = rows
         .into_iter()
