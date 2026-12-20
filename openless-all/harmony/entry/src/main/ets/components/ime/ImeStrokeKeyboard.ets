@@ -122,10 +122,14 @@ export struct ImeStrokeKeyboard {
         }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).layoutWeight(1).align(Alignment.Start)
       }.height(30).width('100%')
       // Android ImeFiveColumnBoard parity: 5 equal columns x 4 equal rows in
-      // one Grid (SDK grid.d.ts: irregularIndexes/onGetIrregularSizeByIndex
-      // [rowStart,columnStart,rowSpan,columnSpan]); merged Enter = item 14
-      // (rows 3-4, col 5). Corner hints stay the existing ImeKey hint fields.
-      Grid() {
+      // one Grid (SDK grid.d.ts GridLayoutOptions: regularSize/irregularIndexes/
+      // onGetRectByIndex [rowStart,columnStart,rowSpan,columnSpan]); merged Enter
+      // = item 14 (rows 3-4, col 5). Corner hints stay the existing ImeKey hint fields.
+      Grid(undefined, {
+        regularSize: [1, 1],
+        irregularIndexes: [14],
+        onGetRectByIndex: (index: number): [number, number, number, number] => this.irregularSize(index)
+      }) {
         GridItem() { ImeKey({ label: '一', labelSize: ImeMetrics.STROKE_GLYPH, hint: '1', glyphScale: this.keyScale(), flat: true, radius: ImeMetrics.FLAT_RADIUS, color: this.strike('一'), tap: () => this.press('一') }) }
         GridItem() { ImeKey({ label: '丨', labelSize: ImeMetrics.STROKE_GLYPH, hint: '2', glyphScale: this.keyScale(), flat: true, radius: ImeMetrics.FLAT_RADIUS, color: this.strike('丨'), tap: () => this.press('丨') }) }
         GridItem() { ImeKey({ label: '丿', labelSize: ImeMetrics.STROKE_GLYPH, hint: '3', glyphScale: this.keyScale(), flat: true, radius: ImeMetrics.FLAT_RADIUS, color: this.strike('丿'), tap: () => this.press('丿') }) }
@@ -147,8 +151,6 @@ export struct ImeStrokeKeyboard {
         GridItem() { ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, glyphScale: this.keyScale(), flat: true, radius: ImeMetrics.FLAT_RADIUS, color: '#BEC1C6', tap: () => { this.panel = '数字' } }) }
       }.columnsTemplate('1fr 1fr 1fr 1fr 1fr').rowsTemplate('1fr 1fr 1fr 1fr')
         .columnsGap(ImeMetrics.GAP).rowsGap(ImeMetrics.ROW_GAP)
-        .irregularIndexes([14])
-        .onGetIrregularSizeByIndex((index: number) => this.irregularSize(index))
         .width('100%').layoutWeight(1)
     }.width('100%').height('100%')
   }
