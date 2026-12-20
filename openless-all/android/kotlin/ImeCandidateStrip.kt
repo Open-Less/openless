@@ -881,6 +881,7 @@ internal class ImeCandidateStrip(
         ensureExpanded()
         expandedView.showMode(singleCharOnly)
         val all = filteredExpandedItems()
+        val previousRows = expandedRows
         val rows = expandedRowsFor(all)
         expandedRows = rows
         grid.rows = rows
@@ -892,7 +893,13 @@ internal class ImeCandidateStrip(
         val visible = rows.visible(scrollY - margin, scrollY + viewport + margin)
         val next = if (visible.isEmpty()) ImeExpandedWindow(0, 0, rows.height)
             else ImeExpandedWindow(visible.first, visible.last + 1, rows.height)
-        if (boundIndices === all && window == next) return
+        if (boundIndices === all && window == next) {
+            // Cell widths can change (labels/style/grid width) without moving
+            // the visible window; rebind and repaint so every border follows
+            // the new geometry instead of retaining stale dividers.
+            if (previousRows !== rows) { grid.placeCells(); grid.invalidate() }
+            return
+        }
         val recycle = grid.width > 0 && expandedSlots.size == next.size
         // ScrollView derives its range from its child's bottom. During a pure
         // extension we can grow the already measured track in place: neither
@@ -1191,9 +1198,13 @@ internal class ImeCandidateStrip(
             val stroke = maxOf(1f, resources.displayMetrics.density)
             dividerPaint.strokeWidth = stroke
             val half = stroke / 2f
-            // Vertical rules: every measured cell boundary (cells have
-            // variable widths) plus any base grid column boundary that no
-            // cell covers.
+            // Keep the outer rules fully inside the view: a stroke centered at
+            // x=0/width would otherwise lose half its width to clipping.
+            val minX = if (width > stroke) half else width / 2f
+            val maxX = if (width > stroke) width - half else width / 2f
+            // Vertical rules: both outer sides of every row, every measured
+            // cell boundary (cells have variable widths) and any base grid
+            // column boundary that no cell covers.
             val lastRow = (layout.rowCount - 1).coerceAtLeast(0)
             for (r in 0..lastRow) {
                 val top = layout.rowTop[r].toFloat()
@@ -1201,12 +1212,13 @@ internal class ImeCandidateStrip(
                 if (bottom <= 0 || top >= height) continue
                 val first = layout.rowFirst[r]
                 val last = layout.rowLast[r]
-                val marks = sortedSetOf<Int>()
+                val marks = sortedSetOf<Float>()
+                fun addMark(raw: Int) { marks.add(raw.toFloat().coerceIn(minX, maxX)) }
+                addMark(0); addMark(width)
                 for (i in first until last) {
                     val start = layout.left[i]
-                    val end = start + layout.width[i]
-                    if (start > 0 && start < width) marks.add(start)
-                    if (end > 0 && end < width) marks.add(end)
+                    addMark(start)
+                    addMark(start + layout.width[i])
                 }
                 var c = 1
                 while (c < columns) {
@@ -1219,10 +1231,10 @@ internal class ImeCandidateStrip(
                         val start = layout.left[i]
                         if (x > start && x < start + layout.width[i]) { interior = true; break }
                     }
-                    if (!interior) marks.add(x)
+                    if (!interior) addMark(x)
                     c++
                 }
-                for (x in marks) canvas.drawLine(x.toFloat(), top, x.toFloat(), bottom.toFloat(), dividerPaint)
+                for (x in marks) canvas.drawLine(x, top, x, bottom.toFloat(), dividerPaint)
                 // Horizontal rule under the row (the last row keeps its bottom
                 // rule so the grid reads as a closed sheet).
                 val y = bottom.toFloat() - half

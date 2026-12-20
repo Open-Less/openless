@@ -28,6 +28,32 @@ internal object RimePrediction {
     )
     private val han = Regex("[一-鿿]{1,8}")
     fun word(text: String) = han.matches(text)
+    private const val MAX_PREDICTIONS = 6
+    private const val MAX_PREDICTIONS_LONG_CONTEXT = 3
+    // Three or more code points reads as a phrase/sentence rather than the
+    // usual one/two-character next-word prediction.
+    private const val LONG_PREDICTION_CHARS = 3
+    private const val MAX_LONG_PREDICTIONS = 2
+
+    /** Keeps at most [MAX_LONG_PREDICTIONS] long phrases and, once the
+     *  committed context outgrows the 8-code-point window, at most
+     *  [MAX_PREDICTIONS_LONG_CONTEXT] rows in total so noisy long-context
+     *  predictions cannot flood the candidate bar. */
+    private fun capPredictions(rows: List<String>, before: String): List<String> {
+        val limit = if (before.codePointCount(0, before.length) > CONTEXT_LENGTH)
+            MAX_PREDICTIONS_LONG_CONTEXT else MAX_PREDICTIONS
+        val out = ArrayList<String>(limit)
+        var longCount = 0
+        for (row in rows) {
+            if (row.codePointCount(0, row.length) >= LONG_PREDICTION_CHARS) {
+                if (longCount >= MAX_LONG_PREDICTIONS) continue
+                longCount++
+            }
+            out.add(row)
+            if (out.size >= limit) break
+        }
+        return out
+    }
 
     /** Bounded context tail that never splits a surrogate pair. */
     fun tail(context: String, limit: Int = CONTEXT_LENGTH): String {
@@ -116,7 +142,8 @@ internal object RimePrediction {
 
     fun next(before: String, actor: List<String>, rime: List<String>,
              personal: List<Pair<String, Double>> = emptyList()): List<String> {
-        if (before.lastOrNull() !in '一'..'鿿') return (rime + actor).filter { it.isNotBlank() }.distinct().take(6)
+        if (before.lastOrNull() !in '一'..'鿿')
+            return capPredictions((rime + actor).filter { it.isNotBlank() }.distinct(), before)
         val local = contextKey(before)?.let(::continuations).orEmpty()
         val scores = linkedMapOf<String, Double>()
         fun add(value: String, score: Double) {
@@ -137,7 +164,7 @@ internal object RimePrediction {
         structural(before).forEach { (_, text, score) ->
             if (text !in scores && !paddingFill(text, local)) scores[text] = score
         }
-        val ranked = scores.keys.sortedByDescending { scores[it] }.take(6)
+        val ranked = capPredictions(scores.keys.sortedByDescending { scores[it] }, before)
         return ImeChineseCandidateOrder.predictionByLengthDesc(ranked)
     }
 

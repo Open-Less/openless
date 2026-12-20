@@ -61,6 +61,19 @@ class RimePredictionTest {
         assertTrue(ImeChineseCandidateOrder.isStrictByLength(today))
     }
 
+    @Test fun longPhraseAndLongContextPredictionsAreTightlyCapped() {
+        // Only two 3+ character phrases survive; shorter next-word entries fill the rest.
+        val rows = RimePrediction.next("测试", listOf(
+            "今天天气很好", "我们一起去吃饭", "你吃饭了吗", "明天一起出发吧", "出发", "好的"), emptyList())
+        assertEquals(listOf("我们一起去吃饭", "今天天气很好", "出发", "好的"), rows)
+        assertEquals(2, rows.count { it.codePointCount(0, it.length) >= 3 })
+        // Once committed context grows beyond the 8-code-point window, the whole
+        // prediction row is tightened to at most three entries.
+        val longContext = RimePrediction.next("我们今天一起去公园散步吧",
+            listOf("出发", "回家", "吃饭", "好的", "现在", "明天"), emptyList())
+        assertEquals(listOf("出发", "回家", "吃饭"), longContext)
+    }
+
     @Test fun predictionDropsBareParticlePaddingFromStructuralLayer() {
         // Structural grammar tails still feed the native reranker dictionary,
         // but bare particles/bound suffixes are not shown as prediction chips.

@@ -1307,6 +1307,14 @@ internal class ImeTypingPanel(
                     setOnClickListener { if (!listening && !processing) onAction(ImeKeyAction.Text(mark)) }
                 }
             }
+            fun systemKey(): KeyCapView {
+                val spec = ImeKeySpec("t9-system", "🌐", ImeKeyAction.ShowKeyboardModes, auxiliary = true)
+                return KeyCapView(context, spec).apply {
+                    tag = "ime-t9-system"
+                    contentDescription = if (english) "Switch input method" else "切换输入法"
+                    setOnClickListener { if (isAttachedToWindow && !listening && !processing) onSystemInputMethod() }
+                }
+            }
             fun weightedRow(pairs: List<Pair<View, Float>>): LinearLayout {
                 val row = LinearLayout(context).apply { orientation = HORIZONTAL }
                 pairs.forEach { (view, weight) ->
@@ -1319,18 +1327,27 @@ internal class ImeTypingPanel(
                     orientation = VERTICAL
                     rows.forEach { (view, weight) -> addView(view, LayoutParams(LayoutParams.MATCH_PARENT, 0, weight)) }
                 }
-            // Left: 1-9 over a full-width 0, matching a numeric keypad.
+            // Left: 1-9 over 中/英 / 输入法(🌐) / 0, matching the 3 digit columns.
             val digits = stack((0..2).map { r ->
                 weightedRow((0..2).map { c -> digitKey(r * 3 + c + 1) to 1f }) to 1f
-            } + listOf(weightedRow(listOf(digitKey(0) to 1f)) to 1f)).apply { tag = "ime-t9-digits" }
-            // Right: 3x3 pinyin groups plus 0空格 / . / 表情.
+            } + listOf(weightedRow(listOf(
+                keyFor("中/EN") to 1f,
+                systemKey() to 1f,
+                digitKey(0) to 1f,
+            )) to 1f)).apply { tag = "ime-t9-digits" }
+            // Right: 3x3 pinyin groups plus 空格 / 。 / 表情 on the same 3 columns.
             val pinyin = stack((0..2).map { r ->
                 weightedRow((0..2).map { c -> keyFor(block[r * 3 + c]) to 1f }) to 1f
             } + listOf(weightedRow(listOf(
-                keyFor("空格") to 1.6f,
-                punctKey(if (english) "." else "。") to 0.7f,
-                keyFor("表情").apply { tag = "ime-t9-emoji" } to 0.7f,
+                keyFor("空格") to 1f,
+                punctKey(if (english) "." else "。") to 1f,
+                keyFor("表情").apply { tag = "ime-t9-emoji" } to 1f,
             )) to 1f)).apply { tag = "ime-t9-pinyin" }
+            // Left rail: four punctuation marks above the 符号 key on row 4.
+            val punctuationColumn = stack(listOf(
+                left.apply { tag = null } to 3f,
+                keyFor("符号").apply { tag = "ime-t9-symbols" } to 1f,
+            )).apply { tag = "ime-t9-punctuation" }
             // Far-right action rail: 退格, 清空, 换行 (two rows tall).
             val actions = LinearLayout(context).apply { orientation = VERTICAL; tag = "ime-t9-actions" }
             listOf(
@@ -1351,7 +1368,7 @@ internal class ImeTypingPanel(
             val splitRow = LinearLayout(context).apply { orientation = HORIZONTAL; tag = "ime-t9-split" }
             fun addSplit(view: View, weight: Float) { splitRow.addView(view, LayoutParams(0, LayoutParams.MATCH_PARENT, weight)) }
             if (!t9SwapSides) {
-                addSplit(left, 0.85f)
+                addSplit(punctuationColumn, 0.85f)
                 addSplit(digits, 2.4f)
                 addSplit(swapGap, 0.95f)
                 addSplit(pinyin, 2.4f)
@@ -1361,7 +1378,7 @@ internal class ImeTypingPanel(
                 addSplit(pinyin, 2.4f)
                 addSplit(swapGap, 0.95f)
                 addSplit(digits, 2.4f)
-                addSplit(left, 0.85f)
+                addSplit(punctuationColumn, 0.85f)
             }
             t9Panel.addView(splitRow, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         }
@@ -2475,6 +2492,17 @@ internal class ImeTypingPanel(
             val cx = w / 2f
             val cy = rect.centerY()
 
+            if (spec.id == "t9-system") {
+                iconPaint.color = palette.text
+                iconPaint.style = Paint.Style.STROKE
+                iconPaint.strokeWidth = dpf(1.5f)
+                val r = minOf(w, h) * .18f
+                canvas.drawCircle(cx, cy, r, iconPaint)
+                rect.set(cx - r * .45f, cy - r * .92f, cx + r * .45f, cy + r * .92f)
+                canvas.drawOval(rect, iconPaint)
+                canvas.drawLine(cx - r * .92f, cy, cx + r * .92f, cy, iconPaint)
+                return
+            }
             if (spec.id == "numeric_emoji") {
                 iconPaint.color = palette.text
                 ImeIcons.smile(canvas, iconPaint, cx, cy, minOf(w,h)*.55f)
