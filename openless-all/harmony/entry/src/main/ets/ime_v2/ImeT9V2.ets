@@ -142,13 +142,20 @@ export struct ImeT9V2 {
   @Builder
   private punctuationRail() {
     Column() {
-      Stack() {
-        Column() {
-          ForEach(['，', '。', '？', '！'], (mark: string) => {
-            this.actionKey(mark)
-          }, (mark: string) => mark)
-        }.width('100%').height('100%')
-      }.width('100%').layoutWeight(3)
+      Column() {
+        ForEach(['，', '。', '？', '！'], (mark: string, idx: number) => {
+          Stack() {
+            Text(mark)
+              .fontSize(this.actionSize(mark)).minFontSize('7vp').maxFontSize(this.actionSize(mark)).maxLines(1)
+              .fontColor(ImeThemeV2.label).width('100%').height('100%').textAlign(TextAlign.Center)
+          }
+          .layoutWeight(1).width('100%')
+          .border(idx > 0 ? { width: { top: 0.5 }, color: ImeThemeV2.separator } : { width: 0 })
+          .onClick(() => this.dispatch(mark))
+        }, (mark: string) => mark)
+      }
+      .width('100%').layoutWeight(3).margin(this.inset)
+      .backgroundColor(ImeThemeV2.functionKey).borderRadius(ImeThemeV2.keyRadius).clip(true)
       this.actionKey('符号')
     }.height('100%').layoutWeight(this.split ? 0.85 : 1.05)
   }
@@ -175,7 +182,6 @@ export struct ImeT9V2 {
       Row() {
         if (leftSide) {
           this.actionKey('中/英')
-          this.actionKey('模式')
           this.actionKey('🌐')
         }
         if (leftSide !== this.swapped) {
@@ -212,7 +218,6 @@ export struct ImeT9V2 {
           this.gridRows(false)
           Row() {
             this.actionKey('中/英')
-            this.actionKey('模式')
             this.cell(0, false)
             this.actionKey('123')
           }.width('100%').layoutWeight(1)

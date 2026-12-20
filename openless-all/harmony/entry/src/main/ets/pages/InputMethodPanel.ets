@@ -253,7 +253,7 @@ struct InputMethodPanel {
         onSpace: () => session.space(), onEnter: () => session.enter(),
         onOpenPanel: (id: string) => this.open(id), onVoice: (event: string) => this.voice(event) })
     } else if (this.zh && this.keyboard === '手写') {
-      ImeInk({ panel: $panel, keyboard: $keyboard, h: this.body() / 5 })
+      ImeInk({ panel: $panel, keyboard: $keyboard, h: this.body() / 5, onOpenPanel: (id: string) => this.open(id) })
     } else if (this.zh && this.keyboard === '笔画键盘') {
       ImeStrokeKeyboard({ panel: $panel, keyboard: $keyboard, h: this.body() / 5 })
     } else if (this.zh && this.keyboard === '九键') {
@@ -301,26 +301,14 @@ struct InputMethodPanel {
       }
       Column() {
         if (this.draft) {
-          if (this.mode === 'floating') {
-            Text(this.draft).height(PILL_RAISE_VP).maxLines(1).fontSize('14vp').fontColor(ImeThemeV2.label)
-              .padding({ left: 8, right: 8 })
-              .backgroundColor(Color.Transparent).alignSelf(ItemAlign.Start)
-              .hitTestBehavior(HitTestMode.Block)
-              .onAreaChange((_old: Area, area: Area) => {
-                this.preeditViewportLeft = Number(area.globalPosition.x)
-                this.preeditViewportWidth = Number(area.width)
-              }).onTouch((event: TouchEvent) => this.movePreeditFromTap(event))
-          } else {
-            Text(this.draft).height(PILL_RAISE_VP).maxLines(1).fontSize('14vp').fontColor(ImeThemeV2.label)
-              .position({ x: 0, y: -this.pill() }).zIndex(1)
-              .padding({ left: 8, right: 8 })
-              .backgroundColor(Color.Transparent).alignSelf(ItemAlign.Start)
-              .hitTestBehavior(HitTestMode.Block)
-              .onAreaChange((_old: Area, area: Area) => {
-                this.preeditViewportLeft = Number(area.globalPosition.x)
-                this.preeditViewportWidth = Number(area.width)
-              }).onTouch((event: TouchEvent) => this.movePreeditFromTap(event))
-          }
+          Text(this.draft).height(PILL_RAISE_VP).maxLines(1).fontSize('14vp').fontColor(ImeThemeV2.label)
+            .padding({ left: 10, right: 10 })
+            .backgroundColor(Color.Transparent).alignSelf(ItemAlign.Start)
+            .hitTestBehavior(HitTestMode.Block)
+            .onAreaChange((_old: Area, area: Area) => {
+              this.preeditViewportLeft = Number(area.globalPosition.x)
+              this.preeditViewportWidth = Number(area.width)
+            }).onTouch((event: TouchEvent) => this.movePreeditFromTap(event))
         }
         if (this.raised) {
           Column() {
@@ -399,7 +387,7 @@ struct InputMethodPanel {
                   })
               })
             }.width('100%')
-          }.width(228).padding(10).margin({ left: 68, bottom: 48 }).borderRadius(16)
+          }.width(228).padding(10).margin({ left: 12, bottom: 52 }).borderRadius(16)
             .backgroundColor(ImeThemeV2.surface)
         }.width('100%').height('100%').zIndex(10)
       }

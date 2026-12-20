@@ -93,29 +93,26 @@ export struct ImeClipboard {
     Column({ space: 6 }) {
       // Android centres the 34 dp tab capsule between the header controls and
       // reserves the trailing edge for the phrase add button.
-      Row() {
+      Stack({ alignContent: Alignment.Center }) {
         Row() {
-          Image($r('app.media.ime_chevron_down')).width(22).height(22).rotate({ angle: 90 })
-            .objectFit(ImageFit.Contain)
-        }.width(38).height(38).justifyContent(FlexAlign.Center).accessibilityText('返回键盘')
-          .onClick(() => this.onBack())
-        // 已获批长期 READ_PASTEBOARD 且自动读取开启时靠 watchClipboard 静默监听；
-        // 否则保留系统安全控件：点按即拿本次前台会话临时读权限
-        // （PasteButtonOnClickResult SUCCESS=0），回调里立刻 getData。
-        // 安全控件样式受系统校验，禁止覆盖 height/font/padding 等样式。
-        // 已授权分支顶部不再显示「自动同步中/复制后自动同步」类冗余提示，同步状态
-        // 只由列表与空态呈现，失败与否不靠顶部文案解释。
-        if (this.granted && this.autoRead) {
+          Row() {
+            Image($r('app.media.ime_chevron_down')).width(22).height(22).rotate({ angle: 90 })
+              .objectFit(ImageFit.Contain)
+          }.width(38).height(38).justifyContent(FlexAlign.Center).accessibilityText('返回键盘')
+            .onClick(() => this.onBack())
+          if (!(this.granted && this.autoRead)) {
+            PasteButton({ icon: PasteIconStyle.LINES, text: PasteDescription.PASTE, buttonType: ButtonType.Capsule })
+              .onClick((e: ClickEvent, result: PasteButtonOnClickResult, error?: BusinessError<void>) => {
+                const detail = error && error.message ? error.message : '';
+                session.grantClipboardFromPasteButton(result === PasteButtonOnClickResult.SUCCESS, detail)
+              })
+          }
           Blank()
-        } else {
-          PasteButton({ icon: PasteIconStyle.LINES, text: PasteDescription.PASTE, buttonType: ButtonType.Capsule })
-            .onClick((e: ClickEvent, result: PasteButtonOnClickResult, error?: BusinessError<void>) => {
-              // error.code 2 = 安全控件样式/可见性校验失败等；把原因透出到状态栏。
-              const detail = error && error.message ? error.message : '';
-              session.grantClipboardFromPasteButton(result === PasteButtonOnClickResult.SUCCESS, detail)
-            })
-        }
-        Blank()
+          Text(this.phrases ? '＋' : '').fontSize(20).fontColor(ImeTheme.label).width(36).height(34)
+            .textAlign(TextAlign.Center)
+            .accessibilityText(this.phrases ? '新增常用语' : '')
+            .onClick(() => { if (this.phrases) this.openPhraseEditor('', '') })
+        }.width('100%').height(42).alignItems(VerticalAlign.Center)
         // The capsule owns the key background; the accent pill slides underneath
         // the two labels, so the labels must be built after the pill.
         Stack({ alignContent: Alignment.Start }) {
@@ -133,12 +130,7 @@ export struct ImeClipboard {
           this.phrases = e.offsetX > 0
           if (!this.phrases) this.closePhraseEditor()
         }))
-        Blank()
-        Text(this.phrases ? '＋' : '').fontSize(20).fontColor(ImeTheme.label).width(36).height(34)
-          .textAlign(TextAlign.Center)
-          .accessibilityText(this.phrases ? '新增常用语' : '')
-          .onClick(() => { if (this.phrases) this.openPhraseEditor('', '') })
-      }.width('100%').height(42).alignItems(VerticalAlign.Center)
+      }.width('100%').height(42)
       if (this.preview) {
         Text(this.preview).maxLines(3)
         Row({ space: 24 }) {

@@ -176,10 +176,12 @@ export struct ImeCandidateBar {
         } else {
           Blank().layoutWeight(1)
         }
-        Row() {
-          Image($r('app.media.ime_chevron_down')).width(30 * T.toolbarRatio(this.panelWidth)).aspectRatio(1)
-        }.width(44).height('100%').justifyContent(FlexAlign.Center)
-          .accessibilityText('收起键盘').onClick(() => { this.showPanel(false); this.onHide() })
+        if (!this.menuOpen) {
+          Row() {
+            Image($r('app.media.ime_chevron_down')).width(30 * T.toolbarRatio(this.panelWidth)).aspectRatio(1)
+          }.width(44).height('100%').justifyContent(FlexAlign.Center)
+            .accessibilityText('收起键盘').onClick(() => { this.showPanel(false); this.onHide() })
+        }
       }.width('100%').height(T.headerHeight).padding({ left: 8, right: 8 })
   }
 
@@ -283,6 +285,7 @@ export struct ImeCandidateBar {
         })
       }.height(30).width('72%').alignSelf(ItemAlign.Center).borderRadius(16).backgroundColor(T.functionKey).padding({ left: 3, right: 3 })
       Swiper(this.menuSwiper) {
+        this.toolPages(4)
         Grid() {
           ForEach(this.inputs.slice(0, 8), (item: ImeMenuChoice) => {
             GridItem() {
@@ -315,7 +318,6 @@ export struct ImeCandidateBar {
           })
         }.columnsTemplate('1fr 1fr 1fr 1fr').rowsTemplate('1fr 1fr').columnsGap(10).rowsGap(10)
           .width('100%').height('100%').padding({ left: 12, right: 12, top: 8, bottom: 12 })
-        this.toolPages(4)
       }.index(this.tab).loop(false).indicator(false).layoutWeight(1).width('100%')
         .onChange((idx: number) => { this.tab = idx })
     }.width('100%').height(this.bodyHeight)

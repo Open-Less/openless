@@ -19,6 +19,7 @@ const ENTRY_RETRY_LIMIT = 6
 export struct ImeInk {
   @Link panel: string
   @Link keyboard: string
+  onOpenPanel: (id: string) => void = () => {}
   @Prop h: number = 44
   @Prop overLetters: boolean = false
   // Overlay mode only: the letter grid's arbiter plus its gesture settings, so a
@@ -380,22 +381,22 @@ export struct ImeInk {
       // 小艺 photo_8 底部功能行：符号 / 中英 / 地球 / 空格(麦克风图标) / 全屏 / 表情 / 123 / 换行。
       // 全屏走现有键盘大小编辑面板；表情打开现有表情页。
       Row({ space: ImeMetrics.GAP }) {
-        ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.9, glyphScale: this.keyScale(),
+        ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, color: '#D2D6DC', weight: 1.9, glyphScale: this.keyScale(),
           tap: () => { this.panel = '符号' } })
-        ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: 1.9, glyphScale: this.keyScale(),
+        ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#D2D6DC', weight: 1.9, glyphScale: this.keyScale(),
           modeChoice: true, currentKeyboard: this.keyboard, chooseMode: (id: string) => this.applyMode(id),
           tap: () => session.toggleLanguage() })
-        ImeKey({ label: '🌐', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 0.95, glyphScale: this.keyScale(),
-          tap: () => { this.panel = '键盘' } })
-        ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, color: '#BEC1C6', weight: 2.8,
+        ImeKey({ label: '🌐', labelSize: ImeMetrics.FUNCTION, color: '#D2D6DC', weight: 0.95, glyphScale: this.keyScale(),
+          tap: () => this.onOpenPanel('modes') })
+        ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, color: '#FFFFFF', weight: 2.8,
           glyphScale: this.keyScale(), hold: 'voice', tap: () => session.space() })
-        ImeKey({ label: '全屏', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 0.95, glyphScale: this.keyScale(),
+        ImeKey({ label: '全屏', labelSize: ImeMetrics.FUNCTION, color: '#D2D6DC', weight: 0.95, glyphScale: this.keyScale(),
           tap: () => { this.panel = '键盘大小' } })
-        ImeKey({ label: '表情', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 0.95, glyphScale: this.keyScale(),
+        ImeKey({ label: '表情', labelSize: ImeMetrics.FUNCTION, color: '#D2D6DC', weight: 0.95, glyphScale: this.keyScale(),
           tap: () => { this.panel = '表情' } })
-        ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 0.9, glyphScale: this.keyScale(),
+        ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#D2D6DC', weight: 0.9, glyphScale: this.keyScale(),
           tap: () => { this.panel = '数字' } })
-        ImeKey({ label: this.enter, labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.85,
+        ImeKey({ label: this.enter, labelSize: ImeMetrics.FUNCTION, color: '#28C445', weight: 1.85,
           glyphScale: this.keyScale(), tap: () => session.enter() })
       }.width('100%').height(this.h)
     }.width('100%').layoutWeight(1).clip(true)
