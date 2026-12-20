@@ -1226,14 +1226,12 @@ export struct ImeKeyboardResizeOverlay {
       return
     }
     if (edge === 'top') {
-      // [jqa1] Floating top handle: preview-only while dragging, like the
-      // four corners. Posting setFloatingBounds per Move queued a full
-      // resize+save+moveTo chain behind the shared queue — the native
-      // window lagged (the same class jmove removed for 'bottom'); the
-      // single persist() on Up (edgeTouch, vertical+floating) lands it
-      // once with the same clamped w/h/x/bottom. No dragDx/Dy translate
-      // (handles stay window-anchored, as before).
+      // [jqa1] Floating top handle: update the native bounds through the
+      // coalescing PanelLayout queue so the keyboard follows the live preview.
       this.dragDx = 0; this.dragDy = 0; this.dragW = 0; this.dragH = 0
+    }
+    if (edge !== 'bottom') {
+      panelLayout.setFloatingBounds(this.boxW, this.boxH, this.offX, this.boxBottom)
     }
   }
   /** HM-Fix 四角缩放（仅悬浮）：角柄宽高联动、对角锚定——tl/tr 保持底距

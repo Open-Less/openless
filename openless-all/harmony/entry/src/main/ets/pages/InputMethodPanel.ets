@@ -52,7 +52,10 @@ struct InputMethodPanel {
   @LocalStorageProp('enterLabel') enterLabel: string = '换行'
   @LocalStorageProp('chinese') zh: boolean = true
   @LocalStorageProp('preedit') draft: string = ''
+  @LocalStorageProp('draftCursor') draftCursor: number = -1
   @LocalStorageProp('candidates') words: string[] = []
+  private preeditViewportLeft: number = 0
+  private preeditViewportWidth: number = 0
   @LocalStorageProp('englishCandidates') english: string[] = []
   @LocalStorageProp('inkCandidates') ink: string[] = []
   @LocalStorageProp('candidateSize') level: number = 1
