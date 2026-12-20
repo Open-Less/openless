@@ -15,6 +15,9 @@ const FLYPY = 'a in ao ai e en eng ang ch·i an ing·uai iang·uang ian iao o·u
 class OneHandRailOverlayArgs {
   x: number = 0
   w: number = 0
+  // 另一侧外缘留白带（键盘贴边侧 5+sidePad 的外边距），同样铺键盘底色。
+  edgeX: number = 0
+  edgeW: number = 0
   onEdit: () => void = () => {}
   onFlip: () => void = () => {}
   onFull: () => void = () => {}
@@ -35,6 +38,9 @@ function oneHandOverlayButton(icon: ResourceStr, label: string, action: () => vo
 @Builder
 function oneHandRailOverlay(args: OneHandRailOverlayArgs) {
   Stack({ alignContent: Alignment.TopStart }) {
+    // 单手模式左右外侧留白统一铺主题键盘底色，不再透出宿主背景。
+    Column().width(args.edgeW).height('100%').backgroundColor(ImeTheme.keyboard)
+      .position({ x: args.edgeX, y: 0 })
     Column({ space: 12 }) {
       oneHandOverlayButton($r('app.media.ime_keyboard'), '编辑键盘', () => args.onEdit())
       oneHandOverlayButton($r('app.media.ime_switch'), '切换方向', () => args.onFlip())
@@ -276,13 +282,18 @@ export struct ImeQwertyKeyboard {
     try { const s = display.getDefaultDisplaySync(); screenW = s.width / s.densityPixels } catch (_) {}
     const kw: number = Number(this.keyboardWidth || 0)
     const side: number = Math.max(0, Number(this.sideInset || 0))
-    const pad: number = 5 + side + Math.max(Number(this.leftInset || 0), Number(this.rightInset || 0))
+    const left: number = 5 + side + Number(this.leftInset || 0)
+    const right: number = 5 + side + Number(this.rightInset || 0)
+    const pad: number = Math.max(left, right)
     // 面板窗口宽：固定态铺满屏宽；取不到时按 PanelLayout 的键盘宽反推。
     const windowW: number = screenW > 0 ? screenW
       : (kw > 0 ? kw + 12 + Number(this.leftInset || 0) + Number(this.rightInset || 0) : 360)
     const args = new OneHandRailOverlayArgs()
     args.w = Math.min(pad, windowW)
     args.x = this.leftHand ? Math.max(0, windowW - pad) : 0
+    // 对侧外缘留白带：键盘贴边侧的 5+side(+0) 外边距。
+    args.edgeW = Math.min(this.leftHand ? left : right, windowW)
+    args.edgeX = this.leftHand ? 0 : Math.max(0, windowW - args.edgeW)
     args.onEdit = () => { this.panel = '定制工具栏' }
     args.onFlip = () => { session.setActorLeftHand(!this.leftHand) }
     args.onFull = () => { session.exitOneHand() }
@@ -412,6 +423,7 @@ export struct ImeQwertyKeyboard {
       this.oneHandRailButton($r('app.media.ime_switch'), '切换方向', () => session.setActorLeftHand(!this.leftHand))
       this.oneHandRailButton($r('app.media.ime_standard'), '全键盘', () => session.exitOneHand())
     }.layoutWeight(1).height('100%').justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
+      .backgroundColor(ImeTheme.keyboard)
   }
   @Builder oneHandColumn() {
     Column() { this.qwertyBody() }
@@ -481,6 +493,7 @@ export struct ImeQwertyKeyboard {
           this.oneHandColumn()
         }
       }.width('100%').height('100%').padding({ left: 5, right: 5 })
+        .backgroundColor(ImeTheme.keyboard)
         .onAreaChange((_old: Area, area: Area) => this.measureArea(area))
     } else {
       Column() { this.qwertyBody() }.width('100%')
