@@ -1,4 +1,5 @@
-import { KEYBOARD_CHROME, DEFAULT_HEIGHT, ROW_GAP, KEY_GAP, DIGIT_EXTENSION, PILL_RAISE_VP, RAISED_ASSISTANT_HEIGHT, RAISED_COMPUTER_HEIGHT } from './KeyboardMetrics';
+import { ImeThemeV2 } from '../ime_v2/ImeThemeV2';
+import { DEFAULT_HEIGHT as LEGACY_HEIGHT, KEY_GAP, PILL_RAISE_VP, RAISED_ASSISTANT_HEIGHT, RAISED_COMPUTER_HEIGHT } from './KeyboardMetrics';
 import { openImePreferences } from '../common/ImeSharing';
 import { inputMethodEngine, InputMethodExtensionContext } from '@kit.IMEKit';
 import { display } from '@kit.ArkUI';
@@ -25,12 +26,10 @@ const BOTTOM_OFFSET_MARKER_KEY: string = 'bottom_offset_v2';
 // (a stored boolean `false` must not look like "never written").
 const ABSENT_VALUE: string = '__openless_absent__';
 
-// Only the default layout adapts automatically. Do not treat a portrait
-// tablet's large width, or an ordinary phone rotated sideways, as a reason
-// to split. Inputs are vp in the display's current orientation.
-export function resolveTypingLayout(requested: string, widthVp: number, heightVp: number): string {
-  if (requested === 'standard' && Number.isFinite(widthVp) && Number.isFinite(heightVp) &&
-    widthVp > heightVp && heightVp >= 600 && widthVp >= 900) return 'split';
+const DEFAULT_HEIGHT: number = ImeThemeV2.referenceHeight;
+
+// Normal and Split must both remain selectable on a landscape tablet.
+export function resolveTypingLayout(requested: string, _widthVp: number, _heightVp: number): string {
   return requested;
 }
 
@@ -151,7 +150,8 @@ class PanelLayout {
       const rawCustomized = await settings.get('height_customized', ABSENT_VALUE);
       const hasCustomizedKey = rawCustomized !== ABSENT_VALUE;
       const heightCustomized = rawCustomized === true;
-      const migratedHeight = !hasCustomizedKey && (savedHeight === 300 || savedHeight === 360)
+      const migratedHeight = (!heightCustomized && savedHeight === LEGACY_HEIGHT) ||
+        (!hasCustomizedKey && (savedHeight === 300 || savedHeight === 360))
         ? fallbackHeight : savedHeight;
       const maxPanelVp = this.maxFixedHeightVp(0);
       const panelHeight = this.clamp(migratedHeight, Math.min(this.minFixedHeightVp(), maxPanelVp), maxPanelVp);
@@ -336,7 +336,7 @@ class PanelLayout {
   /** Current fixed-panel height in vp; used by the in-keyboard size overlay. */
   panelHeightVp(): number { return this.panelHeight; }
 
-  /** 固定键盘高度上限 (vp)：已解除 420 硬上限，改按物理屏幕限制——与大小
+  /** Android 220..420vp, further constrained by the screen and lift.
    *  覆盖层 maxFixedHeight 同口径：65% 首选安全高扣除顶部拼音带，且上边
    *  线距屏顶至少留 96vp；屏幕极矮时退化为 220 下限。
    *  r8-height：固定形态窗口总高 = panelHeight + PILL_RAISE + bottomOffset
@@ -350,7 +350,7 @@ class PanelLayout {
       try { screenH = this.screenSizeVp()[1]; } catch (_) { return 220; }
     }
     const cap = Math.min(Math.floor(screenH * 0.65), this.fixedWindowCapVp(screenH) - lift);
-    return Math.max(220, Math.min(screenH - 96 - lift, cap - PILL_RAISE_VP - BOTTOM_SAFE_INSET_VP));
+    return Math.max(220, Math.min(420, screenH - 96 - lift, cap - PILL_RAISE_VP - BOTTOM_SAFE_INSET_VP));
   }
 
   // heightVp includes the header, row padding and any default digit bonus.
@@ -359,12 +359,7 @@ class PanelLayout {
       this.fixedWindowCapVp(screenH) - heightVp - PILL_RAISE_VP - BOTTOM_SAFE_INSET_VP));
   }
 
-  /** 固定键盘高度下限 (vp)：数字行开启时永不消失——PanelLayout 与面板共用
-   *  「数字行可用高 ≥ 240vp」阈值，固定形态窗口高 = panelHeight +
-   *  PILL_RAISE_VP 恰好抵消拼音带，故启用数字行时最小 240vp，否则 220vp。 */
-  minFixedHeightVp(): number {
-    return imeStorage.get<boolean>('numberRowEnabled') !== false ? 240 : 220;
-  }
+  minFixedHeightVp(): number { return 220; }
 
   /** Current bottom offset in vp (distance from keyboard bottom to the
    * screen bottom edge, scoped to the active mode). */
@@ -382,9 +377,8 @@ class PanelLayout {
     const screen = display.getDefaultDisplaySync();
     const screenH = screen.height / screen.densityPixels;
     const baseH = this.mode === 'floating' ? this.floatingBaseHeightVp() : this.panelHeight;
-    const extra = this.panelHeight === DEFAULT_HEIGHT && imeStorage.get<boolean>('numberRowEnabled') !== false ? DIGIT_EXTENSION : 0;
     const maxOffset = this.mode === 'floating' || this.mode === 'voice' ?
-      Math.max(0, Math.min(MAX_BOTTOM_OFFSET_VP, screenH - baseH - 12)) : this.maxFixedBottomVp(baseH + extra, screenH);
+      Math.max(0, Math.min(MAX_BOTTOM_OFFSET_VP, screenH - baseH - 12)) : this.maxFixedBottomVp(baseH, screenH);
     const target = this.clamp(offsetVp, 0, maxOffset);
     if (Math.abs(target - this.bottomOffset) < 0.5) return;
     this.bottomOffset = target;
@@ -591,16 +585,9 @@ class PanelLayout {
     this.geometry = '';
     // The safe area belongs to the native window, never to the typing rows.
     const inset = floating ? 0 : BOTTOM_SAFE_INSET_VP;
-    const extra = digits && this.panelHeight === DEFAULT_HEIGHT ? DIGIT_EXTENSION : 0;
-    // The raised pinyin pill floats above the candidate strip, so the window
-    // carries PILL_RAISE_VP of extra height for its band; key rows are sized
-    // below from the same total, so they never shrink when a draft appears.
-    const requestedHeight = floating ? Math.round((this.floatHeight > 0 ? this.floatHeight : 304 * this.scale) + extensionSnapshot) : this.panelHeight + extra + inset + PILL_RAISE_VP + extensionSnapshot;
-    // Toolbar and composition occupy the same slot; only the three row gaps are extra.
-    // 65% remains a preferred safety cap, not permission to compress the
-    // encoding/candidate header. Preserve 12vp rows on very short screens,
-    // but never ask the native panel to extend beyond the physical display.
-    const minimumPanelVp = KEYBOARD_CHROME + inset + 3 * ROW_GAP + 4 * 12 + (floating ? 30 : 0) + extensionSnapshot;
+    const pill = floating ? 0 : PILL_RAISE_VP;
+    const requestedHeight = (floating ? this.floatingBaseHeightVp() : this.panelHeight + inset + pill) + extensionSnapshot;
+    const minimumPanelVp = ImeThemeV2.headerHeight + inset + pill + 4 * 12 + extensionSnapshot;
     // The 65%-of-screen cap applies to the keyboard proper; a raised card
     // may protrude past it (Android RaisedKeyboardHost grows the window by
     // the extension height on top of the keyboard) but never past the
@@ -623,7 +610,7 @@ class PanelLayout {
     // cap 先装完整 requestedHeight(键+卡+拼音带)，余量才给距底带；救不回时
     // maxPanelVp 的 70% 封顶再兜底，键区与卡片仍完整可见（同 HM-N1-GUARD）。
     // minimumPanelVp 地板保留为下限护栏，不再是唯一让位标准。不回写存盘值。
-    const baseBottom = floating ? 0 : Math.min(bottomBandRaw, this.maxFixedBottomVp(this.panelHeight + extra, screen.height / density));
+    const baseBottom = floating ? 0 : Math.min(bottomBandRaw, this.maxFixedBottomVp(this.panelHeight, screen.height / density));
     const bottomBand = Math.min(baseBottom, Math.max(0, fixedCapVp - requestedHeight));
     // HM-N1-GUARD: FLG_FIXED 窗口高为 SDK 硬上限 70% 屏高（@ohos.inputMethodEngine.d.ts
     // adjustPanelRect 注释）。65% 首选上限按设计放卡片外凸，但总高超过 70% 时末段钳制会把
@@ -632,8 +619,9 @@ class PanelLayout {
     // 浮动态上限为全屏高不受此限。minimumPanelVp 地板同样不得越 70%（极矮屏优先保卡）。
     const maxPanelVp = Math.min(fixedCapVp, screen.height / density, requestedHeight + bottomBand,
       Math.max(Math.min(minimumPanelVp + bottomBand, fixedCapVp), Math.floor(screen.height * 0.65 / density) + extensionSnapshot + bottomBand));
-    const showNumberRow = digits && maxPanelVp - inset - PILL_RAISE_VP - (floating ? 30 : 0) >= 240;
-    const rows = 4;
+    const surfaceVp = maxPanelVp - bottomBand - inset - pill - extensionSnapshot;
+    const showNumberRow = digits && surfaceVp >= 220;
+    const rows = showNumberRow ? 5 : 4;
     const width = floating ? Math.round(Math.min(screen.width - 16 * density, Math.max(240 * density, (this.floatWidth > 0 ? this.floatWidth : Math.min(screen.width / density * 0.9, 400 * this.scale)) * density))) : screen.width;
     const split = layout === 'split';
     const gap = KEY_GAP;
@@ -650,12 +638,9 @@ class PanelLayout {
     const onehandLeftInset = onehand && !leftHandSnapshot ? padVp : 0;
     const onehandRightInset = onehand && leftHandSnapshot ? padVp : 0;
     const keyWidth = (keyboardWidth - gaps * gap) / columns;
-    // Do not cap fixed rows at 52vp or round each row down: the selected total
-    // height must be used in full. Floating keeps its independent key-width cap.
-    const availableKeyHeight = (maxPanelVp - bottomBand - inset - PILL_RAISE_VP - KEYBOARD_CHROME - (floating ? 30 : 0) - extensionSnapshot - (rows - 1) * ROW_GAP) / rows;
-    const keyHeight = Math.max(12, floating ? Math.min(keyWidth, availableKeyHeight) : availableKeyHeight);
-    const fittedHeight = rows * keyHeight + (rows - 1) * ROW_GAP + inset + PILL_RAISE_VP + KEYBOARD_CHROME + (floating ? 30 : 0) + extensionSnapshot + bottomBand;
-    const baseWindowVp = Math.min(maxPanelVp, fittedHeight);
+    // V2 keys pad inside their equal-weight rows.
+    const keyHeight = Math.max(1, (surfaceVp - ImeThemeV2.headerHeight) / rows);
+    const baseWindowVp = maxPanelVp;
     const resizeVp = floating ? 0 : Math.min(resizeSnapshot, Math.max(0, fixedCapVp - baseWindowVp));
     let height = Math.round((baseWindowVp + resizeVp) * density);
     const flag = floating ? inputMethodEngine.PanelFlag.FLG_FLOATING : inputMethodEngine.PanelFlag.FLG_FIXED;
@@ -827,8 +812,6 @@ class PanelLayout {
     });
   }
 
-  // Screen-limited customization range (420vp hard cap removed); the floor
-  // keeps the enabled number row alive (minFixedHeightVp).
   // Floating keeps resize(delta)'s independent scale and voice its small window.
   resizePanel(delta: number): void {
     if (!Number.isFinite(delta)) return;

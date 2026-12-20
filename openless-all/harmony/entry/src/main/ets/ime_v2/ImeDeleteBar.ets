@@ -1,4 +1,5 @@
 import { ImeThemeV2 as T } from './ImeThemeV2'
+import { inputSession as session } from '../inputmethod/InputSession'
 
 export enum DeletePhase {
   Idle, Pressed, ClearArmed, Suppressed, Preview, Repeat
@@ -10,11 +11,15 @@ export class DeleteGesture {
   steps: number = 0
 
   move(dx: number, dy: number): void {
-    if (this.phase === DeletePhase.Idle) return
+    if (this.phase === DeletePhase.Idle || this.phase === DeletePhase.Suppressed) return
     const clear = -dy > 30 && -dy > 1.3 * Math.abs(dx)
     const left = -dx >= 20 && -dx > 1.3 * Math.abs(dy)
     if (this.phase === DeletePhase.Repeat) {
       if (Math.abs(dx) >= 20 || Math.abs(dy) > 30) this.phase = DeletePhase.Idle
+      return
+    }
+    if (this.phase === DeletePhase.ClearArmed) {
+      if (!clear) this.phase = DeletePhase.Suppressed
       return
     }
     if (dy > 30) {
@@ -22,11 +27,9 @@ export class DeleteGesture {
       this.steps = 0
     } else if (left || this.phase === DeletePhase.Preview) {
       this.phase = DeletePhase.Preview
-      this.steps = left ? Math.min(128, Math.floor(-dx / 20)) : 0
+      this.steps = dx <= -20 ? Math.min(128, Math.floor(-dx / 20)) : 0
     } else if (clear && this.phase === DeletePhase.Pressed) {
       this.phase = DeletePhase.ClearArmed
-    } else if (!clear && this.phase === DeletePhase.ClearArmed) {
-      this.phase = DeletePhase.Suppressed
     } else if (dx >= 20 && this.phase === DeletePhase.Pressed) {
       this.phase = DeletePhase.Suppressed
     }
@@ -42,10 +45,13 @@ export struct ImeDeleteBar {
   @Prop bodyHeight: number = T.referenceHeight
   @Prop bodyTop: number = T.headerHeight
   @Prop composing: boolean = false
+  @Prop wordMode: boolean = false
+  @Prop overlayKey: boolean = false
+  private owner: number = -1
   @Prop @Watch('abortPress') sessionEpoch: number = 0
   @Prop holdDelay: number = T.holdDelay
   @Prop repeatMs: number = 80
-  onDelete: (count: number) => Promise<boolean> = async (_count: number) => false
+  onDelete: (count: number, swipe: boolean, repeat: boolean) => boolean = () => false
   onClear: (codes: boolean) => void = (_codes: boolean) => {}
   onArm?: () => void
 
@@ -70,19 +76,20 @@ export struct ImeDeleteBar {
     this.generation++
     if (this.timerId >= 0) clearTimeout(this.timerId)
     this.timerId = -1
+    if (this.pointerId >= 0 && this.owner === session.bindingVersion()) session.endDeletePress()
     this.pointerId = -1
     this.gestureState = new DeleteGesture()
     this.phase = DeletePhase.Idle
     this.count = 0
   }
 
-  private async repeatDelete(token: number): Promise<void> {
+  private repeatDelete(token: number): void {
     if (token !== this.generation || (this.phase !== DeletePhase.Pressed &&
       this.phase !== DeletePhase.Repeat)) return
     this.gestureState.phase = DeletePhase.Repeat
     this.phase = DeletePhase.Repeat
     try {
-      const accepted = await this.onDelete(1)
+      const accepted = this.owner === session.bindingVersion() && this.onDelete(1, false, true)
       if (token !== this.generation) return
       if (!accepted) {
         this.abortPress()
@@ -96,6 +103,8 @@ export struct ImeDeleteBar {
 
   private beginPress(point: TouchObject): void {
     this.abortPress()
+    this.owner = session.bindingVersion()
+    session.beginDeletePress()
     this.pointerId = point.id
     this.originX = point.windowX
     this.originY = point.windowY
@@ -111,10 +120,11 @@ export struct ImeDeleteBar {
     const steps = ending === DeletePhase.Pressed ? 1 : this.count
     const codes = this.clearCodes
     this.abortPress()
+    if (this.owner !== session.bindingVersion()) return
     if (ending === DeletePhase.ClearArmed && codes === this.composing) {
       this.onClear(codes)
     } else if (steps > 0) {
-      this.onDelete(steps).catch(() => false)
+      this.onDelete(steps, ending === DeletePhase.Preview, false)
     }
   }
 
@@ -129,7 +139,13 @@ export struct ImeDeleteBar {
       return
     }
     if (point.id !== this.pointerId) return
-    this.gestureState.move(point.windowX - this.originX, point.windowY - this.originY)
+    const dx = point.windowX - this.originX
+    const dy = point.windowY - this.originY
+    if (this.phase === DeletePhase.Pressed && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) {
+      clearTimeout(this.timerId)
+      this.timerId = -1
+    }
+    this.gestureState.move(dx, dy)
     const previous = this.phase
     this.phase = this.gestureState.phase
     this.count = this.gestureState.steps
@@ -143,16 +159,17 @@ export struct ImeDeleteBar {
 
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
-      Text('⌫')
+      Text(this.overlayKey ? '' : '⌫')
         .width('100%').height('100%').textAlign(TextAlign.Center)
         .fontSize(T.font(T.keyFont)).fontColor(T.label)
-        .borderRadius(T.keyRadius).backgroundColor(T.functionKey)
+        .borderRadius(T.keyRadius).backgroundColor(this.overlayKey ? Color.Transparent : T.functionKey)
+        .hitTestBehavior(HitTestMode.Block)
         .accessibilityText('删除')
         .onTouch((event: TouchEvent) => this.track(event))
       if (this.phase === DeletePhase.Pressed || this.phase === DeletePhase.ClearArmed ||
         this.phase === DeletePhase.Preview) {
-        Text(this.phase === DeletePhase.Preview ? `删除 ${this.count}` :
-          (this.clearCodes ? '清除编码' : '清空全部文字'))
+        Text(this.phase === DeletePhase.Preview ? (this.count ? `删${this.count}${this.wordMode && !this.clearCodes ? '词' : '字'}` : '取消') :
+          (this.clearCodes ? '清除编码' : this.wordMode ? '清空全部文字' : '全选文字'))
           .fontSize(T.font(T.hintFont)).fontColor(T.onAccent)
           .width(this.stripWidth).height(this.stripHeight).textAlign(TextAlign.Center)
           .borderRadius(4).backgroundColor(this.phase === DeletePhase.ClearArmed ? T.error : T.accent)

@@ -53,9 +53,9 @@ export struct ImeCandidateBar {
   @Prop slots: string[] = IME_TOOLBAR_DEFAULT
   @Prop tools: string[] = IME_TOOL_ORDER
   @Prop inputs: ImeMenuChoice[] = [
-    { id: 'full', label: '拼音全键' }, { id: 't9', label: '拼音九键' },
-    { id: 'handwriting', label: '手写' }, { id: 'wubi', label: '五笔' },
-    { id: 'stroke', label: '笔画' }, { id: 'double', label: '双拼' }
+    { id: 't9', label: '拼音九键' }, { id: 'full', label: '拼音二十六键' },
+    { id: 'handwriting', label: '手写' }, { id: 'wubi', label: '五笔键盘' },
+    { id: 'double', label: '双拼键盘' }, { id: 'stroke', label: '笔画键盘' }
   ]
   @Prop forms: ImeMenuChoice[] = [
     { id: 'standard', label: '普通模式' }, { id: 'onehand', label: '单手模式' },
@@ -63,7 +63,10 @@ export struct ImeCandidateBar {
   ]
   @Prop activeInput: string = ''
   @Prop activeForm: string = ''
-  onChoose: (index: number) => void = (_index: number) => {}
+  @Prop @Watch('resetPanel') sessionEpoch: number = 0
+  @Prop @Watch('openRequested') menuRequest: string = ''
+  onMore?: () => void
+  onChoose: (index: number, label: string) => void = (_index: number, _label: string) => {}
   onAction: (tab: ImeMenuTab, id: string) => void = (_tab: ImeMenuTab, _id: string) => {}
   onHide: () => void = () => {}
   onPanelChange?: (opened: boolean) => void
@@ -81,8 +84,19 @@ export struct ImeCandidateBar {
     return indices
   }
 
+  private resetPanel(): void { this.showPanel(false) }
+
+  private openRequested(): void {
+    if (this.menuRequest === '键盘' || this.menuRequest === '工具') {
+      this.menuOpen = true
+      this.expanded = false
+      this.tab = this.menuRequest === '键盘' ? ImeMenuTab.Input : ImeMenuTab.Tools
+      this.onPanelChange?.(true)
+    }
+  }
+
   private refresh(): void {
-    if (this.menuOpen || (this.expanded && !this.candidates.length)) this.showPanel(false)
+    if ((this.menuOpen && this.candidates.length && !this.menuRequest) || (this.expanded && !this.candidates.length)) this.showPanel(false)
     else this.reflow()
   }
 
@@ -107,13 +121,19 @@ export struct ImeCandidateBar {
   }
 
   private dispatch(tab: ImeMenuTab, id: string): void {
+    if (id === 'modes') {
+      this.showPanel(true)
+      this.tab = ImeMenuTab.Input
+      return
+    }
     if (this.menuOpen) this.showPanel(false)
     this.onAction(tab, id)
   }
 
-  private choose(index: number): void {
+  private choose(index: number, label: string): void {
+    if (!label || this.candidates[index] !== label) return
     if (this.expanded) this.showPanel(false)
-    this.onChoose(index)
+    this.onChoose(index, label)
   }
 
   private pages(): number[] {
@@ -137,7 +157,9 @@ export struct ImeCandidateBar {
           .enabled(!!this.slots[i]).accessibilityText(this.slots[i] ? imeToolLabel(this.slots[i]) : '')
           .onClick(() => this.dispatch(ImeMenuTab.Tools, this.slots[i]))
       })
-      Image($r('app.media.ime_chevron_down')).width(30 * T.toolbarRatio(this.panelWidth)).aspectRatio(1)
+      Row() {
+        Image($r('app.media.ime_chevron_down')).width(30 * T.toolbarRatio(this.panelWidth)).aspectRatio(1)
+      }.width(44).height('100%').justifyContent(FlexAlign.Center)
         .accessibilityText('收起键盘').onClick(() => { this.showPanel(false); this.onHide() })
     }.width('100%').height(T.headerHeight).padding({ left: 8, right: 8 })
   }
@@ -151,10 +173,12 @@ export struct ImeCandidateBar {
             Text(value).fontSize(T.candidateSize(this.candidateLevel, this.fontFactor))
               .fontColor(T.label).maxLines(1).constraintSize({ minWidth: 42 })
               .padding({ left: 12, right: 12 }).height(T.headerHeight).textAlign(TextAlign.Center)
-              .onClick(() => this.choose(i))
+              .onClick(() => this.choose(i, value))
           }
         }, (value: string, i: number) => `${i}:${value}`)
-      }.listDirection(Axis.Horizontal).layoutWeight(1).scrollBar(BarState.Off)
+      }.listDirection(Axis.Horizontal).layoutWeight(1).scrollBar(BarState.Off).clip(true)
+        .onReachEnd(() => { this.onMore?.() })
+      Divider().vertical(true).height(24).strokeWidth(1).color(T.separator).hitTestBehavior(HitTestMode.None)
       Image(this.expanded ? $r('app.media.ime_chevron_up') : $r('app.media.ime_chevron_down'))
         .width(T.headerHeight).height(T.headerHeight).padding(9)
         .accessibilityText(this.expanded ? '收起候选' : '展开候选').onClick(() => this.showPanel(!this.expanded))
@@ -171,7 +195,7 @@ export struct ImeCandidateBar {
               ForEach(line.cells, (cell: CandidateCell) => {
                 Text(this.candidates[cell.index]).fontSize(T.candidateSize(this.candidateLevel, this.fontFactor))
                   .fontColor(T.label).textAlign(TextAlign.Center).maxLines(1)
-                  .width(`${cell.spanPx}px`).height(T.rowHeight).onClick(() => this.choose(cell.index))
+                  .width(`${cell.spanPx}px`).height(T.rowHeight).onClick(() => this.choose(cell.index, this.candidates[cell.index]))
               })
             }.width('100%')
             ForEach(line.edges, (edge: number) => {
@@ -181,8 +205,9 @@ export struct ImeCandidateBar {
             Row().width('100%').height(1).backgroundColor(T.separator).hitTestBehavior(HitTestMode.None)
           }.width('100%').height(T.rowHeight)
         }
-      })
-    }.width('100%').height(this.bodyHeight)
+      }, (line: CandidateLine) => line.cells.map((cell: CandidateCell) =>
+        `${cell.index}:${cell.spanPx}:${this.candidates[cell.index]}`).join('|'))
+    }.width('100%').height(this.bodyHeight).onReachEnd(() => { this.onMore?.() })
   }
 
   @Builder
@@ -194,8 +219,11 @@ export struct ImeCandidateBar {
             GridItem() {
               Column({ space: 3 }) {
                 ImeToolIcon({ glyph: id, iconSize: T.toolSide(this.panelWidth, columns) / 2 })
-                Text(imeToolLabel(id)).fontSize(T.font(T.hintFont)).fontColor(T.label).maxLines(1)
-              }.onClick(() => this.dispatch(ImeMenuTab.Tools, id))
+                Text(id === 'resize' ? '大小与位置' : id === 'customize' ? '工具栏' : imeToolLabel(id))
+                  .fontSize(T.font(T.hintFont)).minFontSize('8vp').maxFontSize('11vp').fontColor(T.label).maxLines(1)
+              }.width(T.toolSide(this.panelWidth, columns)).height(Math.min(62, (this.bodyHeight - 60) / 2))
+                .justifyContent(FlexAlign.Center).borderRadius(16).backgroundColor(T.key)
+                .accessibilityText(imeToolLabel(id)).onClick(() => this.dispatch(ImeMenuTab.Tools, id))
             }
           })
         }.columnsTemplate('1fr '.repeat(columns).trim()).rowsTemplate('1fr 1fr').columnsGap(12)
@@ -234,7 +262,7 @@ export struct ImeCandidateBar {
 
   build() {
     Column() {
-      if (this.candidates.length > 0) {
+      if (!this.menuOpen && this.candidates.length > 0) {
         this.strip()
         if (this.expanded) {
           this.gridLines()

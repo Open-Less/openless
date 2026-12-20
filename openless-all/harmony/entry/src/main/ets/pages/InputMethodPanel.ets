@@ -1,7 +1,9 @@
 import { FrameCallback } from '@kit.ArkUI'
 import { inputMethod } from '@kit.IMEKit'
 import { inputSession as session, imeStorage } from '../inputmethod/InputSession'
-import { panelLayout } from '../inputmethod/PanelLayout'
+import { panelLayout, raisedExtensionHeight } from '../inputmethod/PanelLayout'
+import { PILL_RAISE_VP } from '../inputmethod/KeyboardMetrics'
+import { imeTool, IME_TOOLBAR_DEFAULT, IME_TOOL_ORDER } from '../inputmethod/ImeTools'
 import { switchKeyboardMode } from '../inputmethod/ImeKeyboardMode'
 import type { LiveRow } from '../imeactor/ImeLiveController'
 import { ImeThemeV2 } from '../ime_v2/ImeThemeV2'
@@ -14,7 +16,7 @@ import { ImeClipboard } from '../components/ime/ImeClipboard'
 import { ImeEmojiPanel } from '../components/ime/ImeEmojiPanel'
 import { ImeInk } from '../components/ime/ImeInk'
 import { ImeStrokeKeyboard } from '../components/ime/ImeStrokeKeyboard'
-import { ImeVoice } from '../components/ime/ImeFunctionPanels'
+import { ImeVoice, ImeFunctionPanels, AssistantPanel, RemoteComputerPanel, ImeKeyboardResizeOverlay } from '../components/ime/ImeFunctionPanels'
 
 class PresentationFrame extends FrameCallback {
   private apply: () => void
@@ -26,6 +28,16 @@ class PresentationFrame extends FrameCallback {
 @Component
 struct InputMethodPanel {
   @State panel: string = ''
+  @State @Watch('resizeCard') raised: string = ''
+  @State draftSlots: string[] = []
+  @State draftTools: string[] = []
+  @State widthVp: number = ImeThemeV2.referenceWidth
+  @LocalStorageProp('keyboardExtensionHeight') extension: number = 0
+  @LocalStorageProp('touchEpoch') epoch: number = 0
+  @LocalStorageProp('holdDelay') delay: number = 350
+  @LocalStorageProp('toolbarActions') slots: string[] = IME_TOOLBAR_DEFAULT
+  @LocalStorageProp('imeTools') tools: string[] = IME_TOOL_ORDER
+  @LocalStorageProp('actorPro') pro: string = ''
   @State keyboard: string = '全键'
   @State expanded: boolean = false
   @State heightVp: number = ImeThemeV2.referenceHeight
@@ -49,7 +61,7 @@ struct InputMethodPanel {
   @LocalStorageProp('actorRows') rows: LiveRow[] = []
   @LocalStorageProp('voicePhase') phase: string = 'idle'
   private holding: boolean = false
-  private readonly tools: string[] = ['modes', 'kaomoji', 'clipboard', 'settings', 'system', 'symbols', 'numbers']
+  private resizeCard(): void { void panelLayout.setExtensionHeight(raisedExtensionHeight(this.raised)) }
 
   aboutToAppear(): void {
     const ui = this.getUIContext()
@@ -67,18 +79,30 @@ struct InputMethodPanel {
   private reset(): void {
     if (this.holding) this.voice('cancel')
     this.panel = ''
+    this.raised = ''
+    this.expanded = false
     this.restore()
     imeStorage.setOrCreate('inkCandidates', [] as string[])
   }
-  private body(): number { return Math.max(1, this.heightVp - ImeThemeV2.headerHeight - this.bottom) }
+  private pill(): number { return this.mode === 'floating' || this.mode === 'voice' ? 0 : PILL_RAISE_VP }
+  private body(): number {
+    return Math.max(1, this.heightVp - this.pill() - this.extension - ImeThemeV2.headerHeight - this.bottom)
+  }
+  private activeInput(): string {
+    if (this.keyboard === '九键') return 't9'
+    if (this.keyboard === '手写') return 'handwriting'
+    if (this.keyboard === '笔画键盘') return 'stroke'
+    const scheme = this.pro ? session.actorProConfig().scheme || 'full' : 'full'
+    if (this.keyboard === '五笔键盘' || scheme.startsWith('wubi')) return 'wubi'
+    return scheme === 'full' ? 'full' : 'double'
+  }
   private labels(): string[] {
     if (this.zh && this.keyboard === '手写' && !this.panel) return this.ink
     if (this.live) return this.rows.map((row: LiveRow) => session.actorCandidateLabel(row))
     return !this.zh && this.english.length ? this.english : this.words
   }
-  private choose(i: number): void {
-    const text = this.labels()[i]
-    if (!text) return
+  private choose(i: number, text: string): void {
+    if (!this.connected || !text || this.labels()[i] !== text) return
     if (this.zh && this.keyboard === '手写' && !this.panel) session.replaceInk(text)
     else if (this.live) {
       const row = (imeStorage.get<LiveRow[]>('actorRows') || [])[i]
@@ -107,16 +131,37 @@ struct InputMethodPanel {
   private input(id: string): void {
     const name = id === 't9' ? '拼音九键' : id === 'handwriting' ? '手写' : id === 'stroke' ? '笔画键盘' :
       id === 'wubi' ? '五笔键盘' : id === 'double' ? '双拼键盘' : '拼音二十六键'
+    if (!this.live) {
+      if (id === 'wubi' || id === 'double') session.selectActorScheme(id === 'wubi')
+      else if (id === 't9') session.selectNinePinyin()
+      else if (id === 'full') session.selectFullPinyin()
+    }
     this.keyboard = switchKeyboardMode(name, this.live, this.enabledActor, this.zh).keyboard
     this.panel = ''
   }
   private open(id: string): void {
+    const target = imeTool(id).panel
+    if (raisedExtensionHeight(target)) {
+      this.raised = this.raised === target ? '' : target
+      this.panel = ''
+      return
+    }
     if (id === 'settings') session.settings()
-    else if (id === 'system' || id === 'systemIme') inputMethod.getSetting().showOptionalInputMethods().catch(() => {})
-    else if (id === 'modes') this.panel = '键盘'
-    else if (id === 'emoji' || id === 'kaomoji') this.panel = '表情'
-    else if (id === 'clipboard') this.panel = '剪贴板'
-    else this.panel = id === 'numbers' ? '数字' : id === 'symbols' ? '符号' : ''
+    else if (id === 'system' || id === 'systemIme') {
+      inputMethod.getSetting().showOptionalInputMethods().catch(() => { this.panel = '键盘' })
+    } else if (id === 'handwriting') this.input(id)
+    else if (id === 'language') session.toggleLanguage()
+    else if (id === 'floating' || id === 'onehand') {
+      this.panel = ''
+      panelLayout.select(this.mode === id ? 'standard' : id)
+    } else {
+      if (id === 'customize') {
+        this.draftSlots = this.slots.filter((slot: string) => !!slot)
+        this.draftTools = session.imeToolOrder()
+      }
+      this.panel = id === 'emoji' ? '表情' : target
+      if (id === 'photo') session.openPhotoCapture()
+    }
   }
   private action(tab: ImeMenuTab, id: string): void {
     if (tab === ImeMenuTab.Input) this.input(id)
@@ -124,30 +169,59 @@ struct InputMethodPanel {
     else this.open(id)
   }
 
+  private remove(n: number, swipe: boolean, repeat: boolean): boolean {
+    if (!this.connected || this.phase !== 'idle') return false
+    if (swipe && this.live && !this.draft) return session.actorDeleteGesture(n, true, false)
+    // Never let a swipe through a short draft spill into committed text.
+    const count = swipe && this.draft ? Math.min(n, this.draft.length) : n
+    for (let i = 0; i < count; i++) session.backspace(repeat)
+    return true
+  }
+
+  private clear(codes: boolean): void {
+    if (!this.connected || this.phase !== 'idle') return
+    if (codes) session.clearPreedit(this.draft)
+    else if (this.live) session.actorClearField()
+    else session.selectAll()
+  }
+
+  // Mirror only the delete slot of the unmodified V2 weighted layouts.
+  private deleteWidth(): number {
+    if (this.panel === '数字') return this.widthVp / 5
+    if (this.panel === '符号') return this.widthVp * 1.5 / 9
+    if (this.zh && this.keyboard === '九键') return this.widthVp * (this.mode === 'split' ? 1 / 7.6 : 1.05 / 5)
+    return this.widthVp * (this.mode === 'split' ? 6 / 70 : 0.15)
+  }
+  private deleteRow(): number {
+    if (this.panel === '数字' || this.panel === '符号' || (this.zh && this.keyboard === '九键')) return this.body() / 4
+    return this.body() / (this.digits && this.fits ? 5 : 4)
+  }
+  private deleteTop(): number {
+    if (this.panel === '数字' || (!this.panel && this.zh && this.keyboard === '九键')) return 0
+    return this.body() - 2 * this.deleteRow()
+  }
+  @Builder
+  private deleteKey(overlay: boolean, width: number, top: number) {
+    ImeDeleteBar({ composing: !!this.draft, wordMode: this.live, overlayKey: overlay,
+      sessionEpoch: this.epoch, holdDelay: this.delay, panelWidth: this.widthVp, bodyHeight: this.body(),
+      keyLeft: this.widthVp - width, keyTop: top,
+      onDelete: (n: number, swipe: boolean, repeat: boolean) => this.remove(n, swipe, repeat),
+      onClear: (codes: boolean) => this.clear(codes) })
+  }
+
   @Builder
   private bodyView() {
     if (this.mode === 'voice' || ['processing', 'review', 'preview_only', 'outcome_unknown'].includes(this.phase)) {
       ImeVoice({ panel: $panel, compact: this.mode === 'voice' })
-    } else if (this.panel === '键盘' || this.panel === '键盘大小') {
-      Button('拼音 26 键').onClick(() => this.input('full'))
-      Button('拼音九键').onClick(() => this.input('t9'))
-      Button(this.mode === 'split' ? '普通模式' : '拇指分裂')
-        .onClick(() => this.action(ImeMenuTab.Form, this.mode === 'split' ? 'standard' : 'split'))
-      Button('返回').onClick(() => { this.panel = '' })
+    } else if (['拍照输入', '定制工具栏', '语音'].includes(this.panel)) {
+      ImeFunctionPanels({ panel: $panel, raisedPanel: $raised, keyboard: $keyboard,
+        draftSlots: $draftSlots, draftTools: $draftTools })
     } else if (this.panel === '剪贴板') {
       Column() { ImeClipboard() }.layoutWeight(1).width('100%')
       Row() {
         Button('返回键盘').layoutWeight(1).onClick(() => { this.panel = '' })
         Column() {
-          ImeDeleteBar({ composing: !!this.draft, bodyHeight: this.body(),
-            onDelete: async (n: number): Promise<boolean> => {
-              if (!this.connected) return false
-              for (let i = 0; i < n; i++) session.backspace()
-              return true
-            }, onClear: (codes: boolean) => {
-              if (codes) session.clearPreedit(this.draft)
-              else session.actorClearField()
-            } })
+          this.deleteKey(false, 70, this.body() - 42)
         }.width(70).height(40)
       }.height(44).width('100%')
     } else if (this.panel === '表情') {
@@ -177,18 +251,50 @@ struct InputMethodPanel {
   }
 
   build() {
-    Column() {
-      ImeCandidateBar({ candidates: this.labels(), candidateLevel: this.level, bodyHeight: this.body(),
-        slots: this.tools.slice(0, 4), tools: this.tools, activeForm: this.mode,
-        activeInput: this.keyboard === '九键' ? 't9' : this.keyboard === '全键' ? 'full' : '',
-        onChoose: (i: number) => this.choose(i), onHide: () => session.hide(),
-        onAction: (tab: ImeMenuTab, id: string) => this.action(tab, id),
-        onPanelChange: (open: boolean) => { this.expanded = open } })
-      if (!this.expanded) {
-        Column() { this.bodyView() }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center)
+    Stack({ alignContent: Alignment.BottomStart }) {
+      Column() {
+        if (this.pill() > 0) {
+          Text(this.draft).height(this.pill()).maxLines(1).fontSize('14vp').fontColor(ImeThemeV2.label)
+            .padding({ left: 8, right: 8 }).borderRadius(8)
+            .backgroundColor(this.draft ? ImeThemeV2.surface : Color.Transparent).alignSelf(ItemAlign.Start)
+        }
+        if (this.extension > 0) {
+          Column() {
+            if (this.raised === '输入到电脑') {
+              RemoteComputerPanel({ panel: $raised })
+            } else if (this.raised) {
+              AssistantPanel({ panel: $raised, polish: this.raised === '润色' })
+            }
+          }.width('100%').height(this.extension)
+        }
+        ImeCandidateBar({ candidates: this.labels(), candidateLevel: this.level, bodyHeight: this.body(),
+          slots: this.slots, tools: this.tools, activeForm: this.mode, activeInput: this.activeInput(),
+          sessionEpoch: this.epoch, menuRequest: this.panel,
+          onChoose: (i: number, label: string) => this.choose(i, label), onHide: () => session.hide(),
+          onMore: () => { if (this.zh && !this.live && this.keyboard !== '手写') session.loadMoreCandidates() },
+          onAction: (tab: ImeMenuTab, id: string) => this.action(tab, id),
+          onPanelChange: (open: boolean) => {
+            this.expanded = open
+            if (!open && (this.panel === '键盘' || this.panel === '工具')) this.panel = ''
+          } })
+        if (!this.expanded) {
+          Stack({ alignContent: Alignment.TopStart }) {
+            Column() { this.bodyView() }.width('100%').height('100%').justifyContent(FlexAlign.Center)
+            if (this.phase === 'idle' && this.mode !== 'voice' && (this.panel === '数字' || this.panel === '符号' ||
+              (!this.panel && (!this.zh || (this.keyboard !== '手写' && this.keyboard !== '笔画键盘'))))) {
+              Column() { this.deleteKey(true, this.deleteWidth(), this.deleteTop()) }
+                .width(this.deleteWidth()).height(this.deleteRow()).hitTestBehavior(HitTestMode.Block)
+                .position({ x: this.widthVp - this.deleteWidth(), y: this.deleteTop() })
+            }
+          }.width('100%').layoutWeight(1)
+            .onAreaChange((_old: Area, area: Area) => { this.widthVp = Number(area.width) })
+        }
+      }.width('100%').height('100%').padding({ left: this.left, right: this.right, bottom: this.bottom })
+      if (this.panel === '键盘大小') {
+        ImeKeyboardResizeOverlay({ panel: $panel,
+          onPreview: (_body: number, _bottom: number, room: number) => { void panelLayout.setResizeAvoidHeight(room) } })
       }
-    }.width('100%').height('100%').backgroundColor(ImeThemeV2.surface)
-      .padding({ left: this.left, right: this.right, bottom: this.bottom })
+    }.width('100%').height('100%')
       .onAreaChange((_old: Area, area: Area) => { this.heightVp = Number(area.height) })
   }
 }
