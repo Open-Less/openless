@@ -94,6 +94,8 @@ internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context)
     private var gestureRequest: Long? = null
     private var pointerId = MotionEvent.INVALID_POINTER_ID
     private var approved = false
+    private var downInside = false
+    private var buttonHit = false
     private var gestureOwner: (() -> Unit)? = null
     private var forwarding = false
     override val face = ComposeView(context)
@@ -149,17 +151,17 @@ internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context)
 
     internal fun onButtonClick(snapshot: BallFrame) {
         val start = down
-        // Active touch releases belong to dispatchTouchEvent, not the rendered
-        // closure. Non-touch actions still require the exact current snapshot.
         if (start?.active == true || !live(snapshot)) return
-        if (start != null && approved && (snapshot !== start || !livePress(start))) return
+        if (start != null && approved) {
+            // Preserve the fork's existing edge tolerance, but never toggle voice
+            // from inside child dispatch. A repeated callback is still one hit.
+            if (snapshot === start && livePress(start)) buttonHit = true
+            return
+        }
         when {
             snapshot.expanded -> frame = snapshot.copy(expanded = false)
             !snapshot.tapMode && snapshot.mayExpand -> expandGuide(snapshot)
-            snapshot.mayClick && (start == null || approved) -> {
-                approved = false
-                performClick()
-            }
+            snapshot.mayClick && start == null -> performClick()
         }
     }
 
@@ -224,6 +226,10 @@ internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context)
     override fun onInterceptTouchEvent(ev: MotionEvent) = true
     override fun approveTap() { approved = true }
 
+    // The candidate face fills the window, including the legacy icon padding.
+    private fun insideBall(event: MotionEvent) =
+        event.x >= 0f && event.x < width && event.y >= 0f && event.y < height
+
     private fun resetGesture() {
         down = null
         readyFrame = null
@@ -231,6 +237,8 @@ internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context)
         pointerId = MotionEvent.INVALID_POINTER_ID
         gestureOwner = null
         approved = false
+        downInside = false
+        buttonHit = false
         forwarding = false
     }
 
@@ -240,6 +248,7 @@ internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context)
         if (action == MotionEvent.ACTION_DOWN) {
             resetGesture()
             down = frame
+            downInside = insideBall(event)
             pointerId = event.getPointerId(0)
             gestureOwner = discardNativeGesture
             forwarding = frame.expanded || (frame.tapMode && frame.mayClick)
@@ -275,13 +284,14 @@ internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context)
             } else face.dispatchTouchEvent(event)
         }
         if (interrupted || up || cancel) {
-            // The button got its real events for feedback, but may have yielded to
-            // scroll or still hold an Armed callback. Only native approval commits
-            // a touch stop. Recheck continuity after synchronous child dispatch.
-            val stop = release == BallFrame.Release.Voice && start.active && approved &&
-                down === start && gestureRequest == start.activeRequestId && livePress(start)
+            // ButtonCore can yield even on UP without a MOVE. Recover a missing
+            // start only inside the ball; native stops keep their swipe policy.
+            // Recheck after feedback and consume the press before toggling voice.
+            val voice = release == BallFrame.Release.Voice && approved && down === start &&
+                gestureRequest == start.activeRequestId && livePress(start) &&
+                (start.active || buttonHit || (downInside && insideBall(event)))
             resetGesture()
-            if (stop) performClick()
+            if (voice) performClick()
             if (release == BallFrame.Release.Expand) expandGuide(start)
         }
         return true

@@ -154,11 +154,12 @@ class OverlayBallDispatchTest {
         }
     }
 
-    private fun touch(action: Int, x: Float = 0f, count: Int = 1, firstId: Int = 0, held: Boolean = false) {
+    private fun touch(action: Int, x: Float = 0f, count: Int = 1, firstId: Int = 0, held: Boolean = false,
+        y: Float = 0f) {
         val duration = if (held) ViewConfiguration.getLongPressTimeout().toLong() else 0L
         val event = MotionEvent.obtain(1L, 1L + duration, action, count,
             Array(count) { i -> MotionEvent.PointerProperties().apply { id = firstId + i } },
-            Array(count) { MotionEvent.PointerCoords().apply { this.x = x } },
+            Array(count) { MotionEvent.PointerCoords().apply { this.x = x; this.y = y } },
             0, 0, 1f, 1f, 0, 0, 0, 0)
         try { assertTrue(ball.dispatchTouchEvent(event)) } finally { event.recycle() }
     }
@@ -187,6 +188,130 @@ class OverlayBallDispatchTest {
             true
         }
         return events
+    }
+
+    private fun idleTap(callback: Boolean) = withBall {
+        val side = (72 * service.resources.displayMetrics.density).toInt()
+        ball.layout(0, 0, side, side)
+        val center = side / 2f
+        val slop = ViewConfiguration.get(service).scaledTouchSlop
+        val up = if (callback) center else center + slop + 1f
+        assertTrue(up < ball.width && (callback || up - center > slop))
+        val idle = ball.frame
+        val listener = Shadows.shadowOf(ball).onClickListener!!
+        var clicks = 0
+        ball.setOnClickListener { view ->
+            clicks++
+            listener.onClick(view)
+        }
+        val events = observeFace {
+            if (callback) {
+                ball.onButtonClick(idle)
+                ball.onButtonClick(idle)
+            }
+            assertEquals(0, clicks)
+        }
+        touch(MotionEvent.ACTION_DOWN, center, y = center)
+        // No MOVE: the service has not dragged, even if ButtonCore yields on UP.
+        touch(MotionEvent.ACTION_UP, up, y = center)
+        touch(MotionEvent.ACTION_UP, up, y = center)
+        ball.onButtonClick(idle)
+        assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP), events)
+        assertEquals(1, clicks)
+        assertEquals(listOf("start"), actions)
+        assertEquals(app.fake.owner, app.fake.commandOwners.single())
+        assertEquals(app.fake.commands.single().getLong("requestId"), ball.frame.activeRequestId)
+        assertEquals(OverlayVisualState.Armed, ball.frame.visual)
+        confirmRecording() // A second toggle while Armed would queue a stop.
+        ball.onButtonClick(idle)
+        assertEquals(listOf("start"), actions)
+        assertEquals(1, clicks)
+    }
+
+    @Test fun idleUpBeyondSlopWithoutMoveOrCallbackStartsOnce() = idleTap(callback = false)
+
+    @Test fun idleButtonCallbacksCannotDoubleToggle() = idleTap(callback = true)
+
+    @Test fun onlyCurrentButtonHitKeepsExistingEdgeTolerance() = withBall {
+        ball.layout(0, 0, 100, 100)
+        val stale = ball.frame
+        ball.render(OverlayVisualState.Idle, false, null)
+        ball.render(OverlayVisualState.Idle, true, null)
+        observeFace { ball.onButtonClick(stale) }
+        touch(MotionEvent.ACTION_DOWN, 99f)
+        touch(MotionEvent.ACTION_UP, 100f)
+        assertTrue(actions.isEmpty())
+        val current = ball.frame
+        observeFace { ball.onButtonClick(current) }
+        touch(MotionEvent.ACTION_DOWN, 99f)
+        touch(MotionEvent.ACTION_UP, 100f)
+        assertEquals(listOf("start"), actions)
+    }
+
+    @Test fun idleFallbackRequiresBothEndsInsideAndNativeApproval() = withBall {
+        ball.layout(0, 0, 100, 100)
+        val events = observeFace()
+        touch(MotionEvent.ACTION_DOWN, 50f)
+        touch(MotionEvent.ACTION_UP, 100f)
+        touch(MotionEvent.ACTION_DOWN, -1f)
+        touch(MotionEvent.ACTION_UP, 50f)
+        touch(MotionEvent.ACTION_DOWN, 50f)
+        touch(MotionEvent.ACTION_MOVE, 80f)
+        touch(MotionEvent.ACTION_UP, 80f)
+        assertEquals(MotionEvent.ACTION_CANCEL, events.last())
+        touch(MotionEvent.ACTION_DOWN, 50f)
+        touch(MotionEvent.ACTION_CANCEL, 50f)
+        touch(MotionEvent.ACTION_UP, 50f)
+        touch(MotionEvent.ACTION_DOWN, 50f)
+        interrupt(1, moveAfterLift = false)
+        touch(MotionEvent.ACTION_DOWN, 50f)
+        touch(MotionEvent.ACTION_UP, 50f, firstId = 1)
+        assertTrue(actions.isEmpty())
+        assertFalse(ball.frame.expanded)
+        touch(MotionEvent.ACTION_DOWN, 50f)
+        touch(MotionEvent.ACTION_UP, 50f)
+        assertEquals(listOf("start"), actions)
+    }
+
+    @Test fun idleHitCannotSurviveAvailabilityLossOrRebindDuringUp() = withBall {
+        ball.layout(0, 0, 100, 100)
+        for (rebind in listOf(false, true)) {
+            val idle = ball.frame
+            val events = observeFace {
+                ball.onButtonClick(idle)
+                if (rebind) {
+                    service.javaClass.getDeclaredMethod("revokeNativeRoot").apply { isAccessible = true }.invoke(service)
+                    refresh()
+                } else {
+                    ball.render(OverlayVisualState.Idle, false, null)
+                    ball.render(OverlayVisualState.Idle, true, null)
+                }
+                ball.onButtonClick(ball.frame)
+            }
+            touch(MotionEvent.ACTION_DOWN)
+            touch(MotionEvent.ACTION_UP)
+            assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP), events)
+            assertTrue(idle == ball.frame && idle !== ball.frame)
+            ball.onButtonClick(idle)
+            assertTrue(actions.isEmpty())
+        }
+        ball.onButtonClick(ball.frame)
+        assertEquals(listOf("start"), actions)
+    }
+
+    @Test fun idleReleaseCannotStopRequestStartedDuringFeedback() = withBall {
+        ball.layout(0, 0, 100, 100)
+        val idle = ball.frame
+        val events = observeFace {
+            assertTrue(ball.performClick())
+            ball.onButtonClick(idle)
+            ball.onButtonClick(ball.frame)
+        }
+        touch(MotionEvent.ACTION_DOWN)
+        touch(MotionEvent.ACTION_UP)
+        assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP), events)
+        confirmRecording()
+        assertEquals(listOf("start"), actions)
     }
 
     private fun readyDuringTap(recomposed: Boolean) = withBall {
