@@ -663,7 +663,17 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     phase = .inserting
     let hadSelection = !(contextProvider.currentSelectedText()?.isEmpty ?? true)
     contextProvider.insertVoiceText(request.text)
-    try? mailbox.acknowledgeInsertion(request.id)
+    do {
+      try mailbox.acknowledgeInsertion(request.id)
+    } catch {
+      // UIKit has already received the write. Preserve the non-replayable
+      // attempt when the mailbox acknowledgement fails.
+      try? mailbox.revokeInsertion(request.id)
+      undoRecord = nil
+      needsPendingInsertionCheck = false
+      resetVoiceState(to: .idle)
+      return true
+    }
     needsPendingInsertionCheck = false
 
     undoRecord = KeyboardUndoRecord(

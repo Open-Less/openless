@@ -14,6 +14,7 @@ pub(crate) struct HostPaths {
     pub cache_dir: PathBuf,
     pub home_dir: Option<PathBuf>,
     pub recordings_dir: PathBuf,
+    pub config_dir: PathBuf,
 }
 
 pub(crate) fn resolve_paths() -> Result<HostPaths> {
@@ -28,6 +29,7 @@ pub(crate) fn resolve_paths() -> Result<HostPaths> {
     Ok(HostPaths {
         cache_dir: data_dir.join("cache"),
         recordings_dir: data_dir.join("recordings"),
+        config_dir: data_root.join(crate::build_identity::BUNDLE_ID),
         data_dir,
         home_dir,
     })

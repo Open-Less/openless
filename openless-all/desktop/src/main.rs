@@ -162,7 +162,11 @@ fn connect(
         .ok()
         .map(Arc::new);
     let slot = core_adapters::backend_slot();
-    let host = desktop_host::AppHandle::new(slot.clone(), messages.clone());
+    let host = desktop_host::AppHandle::new(
+        slot.clone(),
+        messages.clone(),
+        paths.config_dir.clone(),
+    );
     let app = core_adapters::app_handle_slot();
     *app.lock() = Some(host.clone());
     let status = Arc::new(Mutex::new(HotkeyStatus::for_profile(&profile)));

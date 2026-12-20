@@ -44,14 +44,20 @@ pub(crate) struct AppHandle {
     pub messages: async_channel::Sender<HostMessage>,
     mic: Arc<Monitor>,
     placement: Arc<VocabPlacementState>,
+    config_dir: PathBuf,
 }
 impl AppHandle {
-    pub fn new(backend: BackendSlot, messages: async_channel::Sender<HostMessage>) -> Self {
+    pub fn new(
+        backend: BackendSlot,
+        messages: async_channel::Sender<HostMessage>,
+        config_dir: PathBuf,
+    ) -> Self {
         Self {
             backend,
             messages,
             mic: Arc::default(),
             placement: Arc::default(),
+            config_dir,
         }
     }
     #[cfg(target_os = "macos")]
@@ -65,16 +71,8 @@ impl AppHandle {
     }
 }
 
-pub(crate) fn config_dir(_: &AppHandle) -> anyhow::Result<PathBuf> {
-    #[cfg(target_os = "macos")]
-    let path =
-        PathBuf::from(std::env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("Missing HOME"))?)
-            .join("Library/Application Support");
-    #[cfg(windows)]
-    let path = PathBuf::from(
-        std::env::var_os("APPDATA").ok_or_else(|| anyhow::anyhow!("Missing APPDATA"))?,
-    );
-    Ok(path.join(crate::build_identity::BUNDLE_ID))
+pub(crate) fn config_dir(host: &AppHandle) -> anyhow::Result<PathBuf> {
+    Ok(host.config_dir.clone())
 }
 pub(crate) fn microphone(host: &AppHandle) -> &Monitor {
     &host.mic

@@ -29,6 +29,15 @@ use std::{
     time::Duration,
 };
 
+/// Deliver an input edge without allowing queue pressure to turn it into a
+/// partial gesture. These messages are the source of truth for recording and
+/// selection lifecycles, so dropping one can strand the client in a terminal
+/// state. The UI queue is bounded by design, and blocking here is preferable
+/// to silently losing a press or release.
+fn send_critical_message(messages: &async_channel::Sender<HostMessage>, message: HostMessage) {
+    let _ = messages.send_blocking(message);
+}
+
 #[derive(Default)]
 struct Registration {
     modifier: Option<HotkeyMonitor>,
@@ -269,12 +278,16 @@ impl Platform {
                 }
                 (Shortcut::Select, Combo::Pressed { at }) if held.is_none() => {
                     held = Some(hotkey::next_press_id());
-                    let _ =
-                        send.try_send(HostMessage::SelectionEdge(SelectionEdge::Pressed { at }));
+                    send_critical_message(
+                        &send,
+                        HostMessage::SelectionEdge(SelectionEdge::Pressed { at }),
+                    );
                 }
                 (Shortcut::Select, Combo::Released { at }) if held.take().is_some() => {
-                    let _ =
-                        send.try_send(HostMessage::SelectionEdge(SelectionEdge::Released { at }));
+                    send_critical_message(
+                        &send,
+                        HostMessage::SelectionEdge(SelectionEdge::Released { at }),
+                    );
                 }
                 (Shortcut::Dictate | Shortcut::Select, _) => {}
                 (_, Combo::Pressed { .. }) => {
@@ -354,7 +367,7 @@ impl Platform {
         relay("dictation-edges", events, move |event| {
             if muted.load(Ordering::Acquire) {
                 if matches!(event, HotkeyEvent::FnRecordingPressed) {
-                    let _ = send.try_send(HostMessage::FnPressed);
+                    send_critical_message(&send, HostMessage::FnPressed);
                 }
                 return;
             }
@@ -390,15 +403,21 @@ impl Platform {
                     runtime::spawn(action(core, Shortcut::Translate));
                 }
                 HotkeyEvent::SelectionPolishShortcutPressed => {
-                    let _ = send.try_send(HostMessage::SelectionEdge(SelectionEdge::Pressed {
-                        at: std::time::Instant::now(),
-                    }));
+                    send_critical_message(
+                        &send,
+                        HostMessage::SelectionEdge(SelectionEdge::Pressed {
+                            at: std::time::Instant::now(),
+                        }),
+                    );
                 }
                 HotkeyEvent::QaShortcutPressed => {}
                 HotkeyEvent::SelectionPolishShortcutReleased => {
-                    let _ = send.try_send(HostMessage::SelectionEdge(SelectionEdge::Released {
-                        at: std::time::Instant::now(),
-                    }));
+                    send_critical_message(
+                        &send,
+                        HostMessage::SelectionEdge(SelectionEdge::Released {
+                            at: std::time::Instant::now(),
+                        }),
+                    );
                 }
                 HotkeyEvent::FnRecordingPressed => {}
             }
@@ -408,7 +427,7 @@ impl Platform {
         relay("cancel", esc, move |()| {
             if let Some(core) = weak.upgrade() {
                 if let Some(id) = core.dictation_cancel_target() {
-                    let _ = send.try_send(HostMessage::RecordingEscape(id));
+                    send_critical_message(&send, HostMessage::RecordingEscape(id));
                 }
             }
         })?;
