@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { APP_ROOT, runCommand } from '../context.mjs';
@@ -5,6 +7,72 @@ import { buildNpmEnv } from '../toolchain.mjs';
 import { computeNpmDependencyHash } from '../version.mjs';
 
 const STAMP_FILE = '.openless-lock-hash';
+const DIST_STAMP_FILE = '.openless-dist-hash';
+
+
+function localFrontendInputs(repoRoot) {
+  const paths = [
+    'openless-all/app',
+    'openless-all/android/frontend',
+    'openless-all/harmony/entry/src/main/ets',
+    '.gitattributes',
+    '.gitignore',
+    '.npmrc',
+    'scripts/cicd/lib/context.mjs',
+    'scripts/cicd/lib/version.mjs',
+    'scripts/cicd/lib/toolchain.mjs',
+    'scripts/cicd/lib/platforms/frontend.mjs',
+  ];
+  return execFileSync('git', ['ls-files', '-z', '--', ...paths], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+    maxBuffer: 32 * 1024 * 1024,
+  })
+    .split('\0')
+    .filter(Boolean)
+    .sort();
+}
+
+export function computeLocalFrontendDistDigest({ appRoot = APP_ROOT, env = process.env } = {}) {
+  const repoRoot = resolve(appRoot, '..', '..');
+  const hash = createHash('sha256');
+  let files = [];
+  try {
+    files = localFrontendInputs(repoRoot);
+  } catch {
+    files = [];
+  }
+  for (const relativePath of files) {
+    hash.update(relativePath).update('\0');
+    const fullPath = join(repoRoot, relativePath);
+    if (existsSync(fullPath)) {
+      hash.update(readFileSync(fullPath));
+    } else {
+      hash.update('<deleted>');
+    }
+    hash.update('\0');
+  }
+  if (files.length === 0) {
+    for (const name of ['package.json', 'package-lock.json', 'vite.config.ts', 'tsconfig.json']) {
+      const fullPath = join(appRoot, name);
+      if (existsSync(fullPath)) hash.update(name).update('\0').update(readFileSync(fullPath));
+    }
+  }
+  const environment = Object.entries(env)
+    .filter(([name]) => /^(VITE_|TAURI_|NODE_ENV$|NODE_OPTIONS$|TZ$|LANG$|LC_|BUNDLE_FLAVOR$)/.test(name))
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  let npmVersion = '';
+  try {
+    npmVersion = execFileSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['--version'], {
+      cwd: appRoot,
+      encoding: 'utf8',
+    }).trim();
+  } catch {
+    npmVersion = '';
+  }
+  hash.update(JSON.stringify([process.versions, npmVersion, process.platform, process.arch, environment]));
+  return hash.digest('hex');
+}
 
 export function ensureNodeModules({
   appRoot = APP_ROOT,
@@ -75,6 +143,20 @@ export function ensureFrontendDist({
     return { reusedPrebuilt: true, distDir };
   }
 
+  const stampPath = join(distDir, DIST_STAMP_FILE);
+  const digest = dryRun ? '' : computeLocalFrontendDistDigest({ appRoot, env });
+  if (
+    !forceRebuild &&
+    !dryRun &&
+    existsSync(indexHtml) &&
+    existsSync(stampPath) &&
+    readFileSync(stampPath, 'utf8').trim() === digest
+  ) {
+    process.stdout.write(`[frontend] reusing built dist (source unchanged) at ${distDir}\n`);
+    return { reusedPrebuilt: true, reusedLocal: true, distDir };
+  }
+
+  if (!dryRun) rmSync(stampPath, { force: true });
   ensureNodeModules({ appRoot, dryRun, env });
   const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
   // The full contract suite runs the prebuild contracts once; the bundle step
@@ -85,6 +167,7 @@ export function ensureFrontendDist({
     dryRun,
     title: 'Build frontend bundle (tsc + vite)',
   });
+  if (!dryRun) writeFileSync(stampPath, `${digest}\n`, 'utf8');
   return { reusedPrebuilt: false, distDir };
 }
 

@@ -7,6 +7,7 @@ import {
   commandExists,
   ensureScratchDir,
   gitSha,
+  isCi,
   resolvePythonCommand,
   runCommand,
   writeGithubOutput,
@@ -146,9 +147,16 @@ export function buildIos({
   });
 
   const xcodeConfig = mode === 'debug' ? 'Debug' : 'Release';
+  const ci = isCi(cargoEnv);
+  const localDerivedData = join(IOS_ROOT, '.build', 'DerivedData');
   const derivedData =
-    cargoEnv.OPENLESS_DERIVED_DATA || ensureScratchDir('openless-ios-derived-');
-  const shouldCleanDerived = !cargoEnv.OPENLESS_DERIVED_DATA;
+    cargoEnv.OPENLESS_DERIVED_DATA ||
+    (ci ? ensureScratchDir('openless-ios-derived-') : localDerivedData);
+  const shouldCleanDerived = !cargoEnv.OPENLESS_DERIVED_DATA && ci;
+  if (!cargoEnv.OPENLESS_DERIVED_DATA && !ci) {
+    if (!dryRun) mkdirSync(localDerivedData, { recursive: true });
+    process.stdout.write(`[ios] Reusing persistent local DerivedData at ${localDerivedData}\n`);
+  }
 
   try {
     runCommand('bash', ['scripts/build.sh', target, xcodeConfig, signing], {

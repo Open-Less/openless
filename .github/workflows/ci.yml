@@ -118,6 +118,7 @@ jobs:
         run: echo "version=$(xcodebuild -version | tr '\n' '-')" >> "$GITHUB_OUTPUT"
 
       - uses: ./.github/actions/setup-rust
+        id: rust
         with:
           components: clippy
           cache-key: ios-host-${{ steps.xcode.outputs.version }}
@@ -138,6 +139,13 @@ jobs:
 
       - name: Run iOS host, SwiftPM, prediction and audio checks
         run: node scripts/cicd/cli.mjs check ios --skip-core-tests
+
+      - uses: ./.github/actions/save-rust-target-cache
+        with:
+          hit: ${{ steps.rust.outputs.target-cache-hit }}
+          key: ${{ steps.rust.outputs.target-cache-key }}
+          paths: ${{ steps.rust.outputs.target-cache-paths }}
+          save: ${{ steps.rust.outputs.target-cache-save }}
 
   macos:
     name: macOS Checks
@@ -170,6 +178,7 @@ jobs:
         run: python3 openless-all/macos/scripts/macos-dmg-layout.test.py
 
       - uses: ./.github/actions/setup-rust
+        id: rust
         with:
           cache-key: gpui-macos-${{ runner.arch }}
           profile: check
@@ -179,6 +188,12 @@ jobs:
         run: node scripts/cicd/cli.mjs check macos
 
       - uses: ./.github/actions/smoke-desktop
+      - uses: ./.github/actions/save-rust-target-cache
+        with:
+          hit: ${{ steps.rust.outputs.target-cache-hit }}
+          key: ${{ steps.rust.outputs.target-cache-key }}
+          paths: ${{ steps.rust.outputs.target-cache-paths }}
+          save: ${{ steps.rust.outputs.target-cache-save }}
 
   windows:
     name: Windows Checks
@@ -206,6 +221,7 @@ jobs:
       - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
 
       - uses: ./.github/actions/setup-rust
+        id: rust
         with:
           cache-key: gpui-windows-x64
           profile: check
@@ -215,6 +231,12 @@ jobs:
         run: node scripts/cicd/cli.mjs check windows
 
       - uses: ./.github/actions/smoke-desktop
+      - uses: ./.github/actions/save-rust-target-cache
+        with:
+          hit: ${{ steps.rust.outputs.target-cache-hit }}
+          key: ${{ steps.rust.outputs.target-cache-key }}
+          paths: ${{ steps.rust.outputs.target-cache-paths }}
+          save: ${{ steps.rust.outputs.target-cache-save }}
 
   capsule:
     name: Shared capsule behavior
@@ -227,12 +249,24 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-rust
+        id: rust
         with:
           components: clippy
           cache-key: capsule
+          registry-key: linux-cargo-registry
+          registry-workspaces: |
+            openless-all/app -> target
+            openless-all/desktop/linux -> target
           profile: check
           workspaces: openless-all/app -> ../desktop/linux/target
       - run: node scripts/cicd/cli.mjs check capsule --shared-only
+
+      - uses: ./.github/actions/save-rust-target-cache
+        with:
+          hit: ${{ steps.rust.outputs.target-cache-hit }}
+          key: ${{ steps.rust.outputs.target-cache-key }}
+          paths: ${{ steps.rust.outputs.target-cache-paths }}
+          save: ${{ steps.rust.outputs.target-cache-save }}
 
   linux:
     name: Linux Checks
@@ -255,13 +289,16 @@ jobs:
           profile: linux-host
 
       - uses: ./.github/actions/setup-rust
+        id: rust
         with:
-          cache-key: linux-host-checks
-          profile: check
-          cache-on-failure: 'false'
-          workspaces: |
+          cache-key: linux-checks
+          registry-key: linux-cargo-registry
+          registry-workspaces: |
             openless-all/app -> target
             openless-all/desktop/linux -> target
+          profile: check
+          cache-on-failure: 'false'
+          workspaces: openless-all/desktop/linux -> target
 
       - name: Build GPUI and check the Linux host
         if: inputs.platform != 'linux-x11'
@@ -278,6 +315,13 @@ jobs:
           # The server must stay ready between tests when the last X11 client disconnects.
           xvfb-run -a --server-args='-screen 0 1280x1024x24 -noreset' \
             cargo test --locked -p openless-linux-host --lib references_x11_ -- --ignored --test-threads=1
+
+      - uses: ./.github/actions/save-rust-target-cache
+        with:
+          hit: ${{ steps.rust.outputs.target-cache-hit }}
+          key: ${{ steps.rust.outputs.target-cache-key }}
+          paths: ${{ steps.rust.outputs.target-cache-paths }}
+          save: ${{ steps.rust.outputs.target-cache-save }}
 
   linux-contracts:
     name: Linux Host Contracts
@@ -298,17 +342,27 @@ jobs:
       - uses: ./.github/actions/setup-linux-deps
 
       - uses: ./.github/actions/setup-rust
+        id: rust
         with:
           components: clippy
-          cache-key: linux-host-checks
-          profile: check
-          cache-on-failure: 'false'
-          workspaces: |
+          cache-key: linux-contracts
+          registry-key: linux-cargo-registry
+          registry-workspaces: |
             openless-all/app -> target
             openless-all/desktop/linux -> target
+          profile: check
+          cache-on-failure: 'false'
+          workspaces: openless-all/app -> target
 
       - name: Test and lint the Linux host and runtime contracts
         run: node scripts/cicd/cli.mjs check linux --contracts-only
+
+      - uses: ./.github/actions/save-rust-target-cache
+        with:
+          hit: ${{ steps.rust.outputs.target-cache-hit }}
+          key: ${{ steps.rust.outputs.target-cache-key }}
+          paths: ${{ steps.rust.outputs.target-cache-paths }}
+          save: ${{ steps.rust.outputs.target-cache-save }}
 
   core-tests:
     name: Shared Core Tests
@@ -330,17 +384,27 @@ jobs:
           node-version: '24'
 
       - uses: ./.github/actions/setup-rust
+        id: rust
         with:
-          cache-key: linux-host-checks
-          profile: check
-          cache-on-failure: 'false'
-          workspaces: |
+          cache-key: core-tests
+          registry-key: linux-cargo-registry
+          registry-workspaces: |
             openless-all/app -> target
             openless-all/desktop/linux -> target
+          profile: check
+          cache-on-failure: 'false'
+          workspaces: openless-all/app -> target
 
       - name: Test shared Core and ask host
         working-directory: openless-all/app
         run: cargo test --locked -p openless-core -p openless-ask-host
+
+      - uses: ./.github/actions/save-rust-target-cache
+        with:
+          hit: ${{ steps.rust.outputs.target-cache-hit }}
+          key: ${{ steps.rust.outputs.target-cache-key }}
+          paths: ${{ steps.rust.outputs.target-cache-paths }}
+          save: ${{ steps.rust.outputs.target-cache-save }}
 
   core-lints:
     name: Shared Core Lints & Boundaries
@@ -364,14 +428,17 @@ jobs:
       - uses: ./.github/actions/setup-linux-deps
 
       - uses: ./.github/actions/setup-rust
+        id: rust
         with:
           components: clippy
-          cache-key: linux-host-checks
-          profile: check
-          cache-on-failure: 'false'
-          workspaces: |
+          cache-key: core-lints
+          registry-key: linux-cargo-registry
+          registry-workspaces: |
             openless-all/app -> target
             openless-all/desktop/linux -> target
+          profile: check
+          cache-on-failure: 'false'
+          workspaces: openless-all/app -> target
 
       - name: Lint shared Core and test desktop host TLS contracts
         working-directory: openless-all/app
@@ -389,6 +456,13 @@ jobs:
           pwsh -NoProfile -File scripts/check-core-test-isolation.ps1
           pwsh -NoProfile -File scripts/check-core-runtime-seam.ps1
           pwsh -NoProfile -File ../linux/scripts/check-linux-public-surface.ps1
+
+      - uses: ./.github/actions/save-rust-target-cache
+        with:
+          hit: ${{ steps.rust.outputs.target-cache-hit }}
+          key: ${{ steps.rust.outputs.target-cache-key }}
+          paths: ${{ steps.rust.outputs.target-cache-paths }}
+          save: ${{ steps.rust.outputs.target-cache-save }}
 
   linux-packages:
     needs: plan

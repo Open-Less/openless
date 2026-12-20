@@ -40,18 +40,64 @@ jobs:
         uses: ./.github/actions/setup-linux-deps
       - if: matrix.format == 'deb'
         uses: ./.github/actions/setup-rust
+        id: rust
         with:
           cache-key: linux-host-packages-${{ inputs.mode }}-${{ inputs.ci && 'ci' || 'build' }}
+          registry-key: linux-cargo-registry
+          registry-workspaces: |
+            openless-all/app -> target
+            openless-all/desktop/linux -> target
           remote-objects: ${{ inputs.remote_objects }}
           profile: check
           cache-on-failure: 'false'
+          source-workspaces: |
+            openless-all/app -> target
+            openless-all/desktop/linux -> target
           workspaces: openless-all/app -> target
+      - name: Restore Fedora RPM build cache
+        if: matrix.format == 'rpm'
+        id: rpm-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            openless-all/app/.cache/rpm/libdnf5
+            openless-all/app/.cache/rpm/dnf
+            openless-all/app/.cache/rpm/cargo
+            openless-all/app/.cache/rpm/rustup
+            openless-all/app/.cache/rpm/target
+            openless-all/app/.cache/rpm/fcitx5-plugin
+          key: rpm-cache-v1-${{ inputs.mode }}-${{ inputs.ci && 'ci' || 'build' }}-${{ hashFiles('openless-all/app/Cargo.lock', 'openless-all/desktop/linux/Cargo.lock', 'openless-all/linux/scripts/fedora-host-packages.sh', 'openless-all/linux/scripts/package-linux.sh', 'openless-all/linux/scripts/build-linux-packages.sh') }}
+          restore-keys: |
+            rpm-cache-v1-${{ inputs.mode }}-${{ inputs.ci && 'ci' || 'build' }}-
       - name: Build and test native package
         env:
           FORMAT: ${{ matrix.format }}
           BUILD_MODE: ${{ inputs.mode }}
           OPENLESS_LINUX_CI: ${{ inputs.ci && '1' || '0' }}
         run: node scripts/cicd/cli.mjs linux --mode "$BUILD_MODE" --format "$FORMAT"
+      - uses: ./.github/actions/save-rust-target-cache
+        if: matrix.format == 'deb'
+        with:
+          hit: ${{ steps.rust.outputs.target-cache-hit }}
+          key: ${{ steps.rust.outputs.target-cache-key }}
+          paths: ${{ steps.rust.outputs.target-cache-paths }}
+          save: ${{ steps.rust.outputs.target-cache-save }}
+      - name: Save Fedora RPM build cache
+        if: >-
+          matrix.format == 'rpm' && steps.rpm-cache.outputs.cache-hit != 'true' &&
+          (github.event_name == 'workflow_dispatch' ||
+           (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')))
+        uses: actions/cache/save@v5
+        continue-on-error: true
+        with:
+          path: |
+            openless-all/app/.cache/rpm/libdnf5
+            openless-all/app/.cache/rpm/dnf
+            openless-all/app/.cache/rpm/cargo
+            openless-all/app/.cache/rpm/rustup
+            openless-all/app/.cache/rpm/target
+            openless-all/app/.cache/rpm/fcitx5-plugin
+          key: ${{ steps.rpm-cache.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v6
         with:
           name: linux-${{ matrix.format }}-verified

@@ -9,13 +9,19 @@ export function extractCacheFamily(key) {
   if (k.startsWith('frontend-dist-') || k.startsWith('windows-ime-')) {
     return k.replace(/-(?:[0-9a-f]{40}|[0-9a-f]{64})$/, '');
   }
+  if (k.startsWith('node-modules-') || k.startsWith('rpm-cache-')) {
+    return k.replace(/-[0-9a-f]{32,64}$/, '');
+  }
+  if (k.startsWith('rust-target-')) {
+    return k.replace(/-[0-9a-f]{16}$/, '');
+  }
   if (k.startsWith('gradle-home-v1|')) {
     return k.replace(/-[0-9a-f]{40}$/, '');
   }
   if (/^gradle-[a-z-]+-v\d+-/.test(k)) {
     return k.replace(/-[0-9a-f]{16,64}$/, '');
   }
-  if (k.startsWith('v0-rust-') || k.startsWith('v1-rust-') || k.startsWith('v2-rust-')) {
+  if (/^(?:v\d+-rust-)/.test(k)) {
     return k.replace(/-[0-9a-f]{8}-[0-9a-f]{8}$/, '');
   }
   if (k.startsWith('ios-native-') || k.startsWith('ios-device-core-') || k.startsWith('harmony-rime-') || k.startsWith('mobile-rime-') || k.startsWith('rime-android-stage-')) {

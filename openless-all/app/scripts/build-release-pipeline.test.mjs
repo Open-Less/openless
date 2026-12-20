@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { planCachePruning } from '../../../scripts/cicd/lib/cache/prune.mjs';
+import { extractCacheFamily, planCachePruning } from '../../../scripts/cicd/lib/cache/prune.mjs';
 import { REPO_ROOT, resolvePythonCommand } from '../../../scripts/cicd/lib/context.mjs';
 import { findReleaseCandidate } from '../../../scripts/cicd/lib/release/candidate.mjs';
 import { publishReleaseAssets } from '../../../scripts/cicd/lib/release/github-release.mjs';
@@ -214,6 +214,23 @@ try {
   assert.deepEqual(
     plan.toDelete.map((d) => d.entry.id).sort((a, b) => a - b),
     [1, 2, 3, 6],
+  );
+
+  assert.equal(
+    extractCacheFamily('rust-target-core-tests-Linux-X64-0123456789abcdef-fedcba9876543210'),
+    'rust-target-core-tests-Linux-X64-0123456789abcdef',
+  );
+  assert.equal(
+    extractCacheFamily(`node-modules-Linux-x64-node24-${'a'.repeat(64)}`),
+    'node-modules-Linux-x64-node24',
+  );
+  assert.equal(
+    extractCacheFamily(`rpm-cache-v1-fast-ci-${'b'.repeat(64)}`),
+    'rpm-cache-v1-fast-ci',
+  );
+  assert.equal(
+    extractCacheFamily('v3-rust-linux-cargo-registry-Linux-x64-aabbccdd-11223344'),
+    'v3-rust-linux-cargo-registry-Linux-x64',
   );
 
   const safePlan = planCachePruning(

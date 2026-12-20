@@ -266,7 +266,7 @@ jobs:
           workspaces: openless-all/desktop -> target
 
       - name: Build, ad-hoc sign, strip quarantine & verify macOS DMG
-        if: needs.plan.outputs.cache_only != 'true' || steps.rust.outputs.cache-hit != 'true'
+        if: needs.plan.outputs.cache_only != 'true' || steps.rust.outputs.target-cache-hit != 'true'
         env:
           OPENLESS_BUILD_ID: ${{ needs.plan.outputs.source_sha }}
           APPLE_CERTIFICATE: ${{ needs.plan.outputs.release_signing == 'true' && secrets.APPLE_CERTIFICATE || '' }}
@@ -287,6 +287,12 @@ jobs:
           [ -n "$SMOKE_FLAG" ] && args+=("$SMOKE_FLAG")
           node scripts/cicd/cli.mjs "${args[@]}"
 
+      - uses: ./.github/actions/save-rust-target-cache
+        with:
+          hit: ${{ steps.rust.outputs.target-cache-hit }}
+          key: ${{ steps.rust.outputs.target-cache-key }}
+          paths: ${{ steps.rust.outputs.target-cache-paths }}
+          save: ${{ steps.rust.outputs.target-cache-save }}
 
       - name: Upload macOS package artifacts (${{ matrix.arch }})
         if: needs.plan.outputs.cache_only != 'true'
@@ -339,7 +345,7 @@ jobs:
         if: needs.plan.outputs.cache_only != 'true' && hashFiles('.github/actions/build-windows-ime/action.yml') != ''
 
       - name: Build Windows TSF IME, NSIS & MSI installers + provenance
-        if: needs.plan.outputs.cache_only != 'true' || steps.rust.outputs.cache-hit != 'true'
+        if: needs.plan.outputs.cache_only != 'true' || steps.rust.outputs.target-cache-hit != 'true'
         shell: bash
         env:
           OPENLESS_BETA_PACKAGE: ${{ inputs.full_beta && '1' || '0' }}
@@ -358,6 +364,12 @@ jobs:
           [ -n "$DIAG_FLAG" ] && args+=("$DIAG_FLAG")
           node scripts/cicd/cli.mjs "${args[@]}"
 
+      - uses: ./.github/actions/save-rust-target-cache
+        with:
+          hit: ${{ steps.rust.outputs.target-cache-hit }}
+          key: ${{ steps.rust.outputs.target-cache-key }}
+          paths: ${{ steps.rust.outputs.target-cache-paths }}
+          save: ${{ steps.rust.outputs.target-cache-save }}
 
       - name: Upload Windows package & diagnostic symbol artifacts
         if: needs.plan.outputs.cache_only != 'true'
@@ -400,6 +412,7 @@ jobs:
           xcode-version: ${{ steps.xcode.outputs.version }}
 
       - uses: ./.github/actions/setup-rust
+        id: rust
         with:
           targets: aarch64-apple-ios
           cache-key: ios-device-${{ steps.xcode.outputs.version }}
@@ -432,6 +445,13 @@ jobs:
           node scripts/cicd/cli.mjs ios --target device --mode "$BUILD_MODE" --signing unsigned "${args[@]}"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
+
+      - uses: ./.github/actions/save-rust-target-cache
+        with:
+          hit: ${{ steps.rust.outputs.target-cache-hit }}
+          key: ${{ steps.rust.outputs.target-cache-key }}
+          paths: ${{ steps.rust.outputs.target-cache-paths }}
+          save: ${{ steps.rust.outputs.target-cache-save }}
 
       - name: Sign iOS app and keyboard and validate the exported IPA
         if: inputs.full_beta || inputs.platform == 'release-candidate'

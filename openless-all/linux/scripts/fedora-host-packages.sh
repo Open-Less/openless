@@ -12,9 +12,17 @@ case "$MODE" in
       vulkan-loader-devel nodejs rpm-build
     # Fedora 43's distro Rust predates the workspace MSRV. Use the same stable
     # toolchain as CI, but install and execute it inside Fedora (not on Ubuntu).
-    curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh
-    sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain "${OPENLESS_RUST_TOOLCHAIN:-1.99.0}"
+    # The toolchain lives in the mounted cache, so warm runs skip the download.
+    toolchain="${OPENLESS_RUST_TOOLCHAIN:-1.99.0}"
+    if [ ! -x "$HOME/.cargo/bin/rustup" ]; then
+      curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh
+      sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain "$toolchain"
+    fi
     export PATH="$HOME/.cargo/bin:$PATH"
+    if ! rustup toolchain list | grep -q "^${toolchain}"; then
+      rustup toolchain install "$toolchain" --profile minimal
+    fi
+    rustup default "$toolchain" >/dev/null
     rustc --version
     # Never reuse Ubuntu native objects or binaries: even Rust can acquire a newer
     # glibc/libstdc++ symbol requirement through native dependencies and build.rs.
