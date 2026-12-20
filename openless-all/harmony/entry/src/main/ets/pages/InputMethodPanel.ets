@@ -46,7 +46,7 @@ struct InputMethodPanel {
   // 的透明带高度，与 inset 并列计入 host Column，使下边手柄抬升键盘时
   // 按键真实上移而不是被压缩；悬浮形态为 0（整窗以距底锚定）。
   @LocalStorageProp('keyboardBottomOffset') bottomOff: number = 0
-  @LocalStorageProp('keyboardLayout') mode: string = 'standard'
+  @LocalStorageProp('keyboardLayout') @Watch('layoutChanged') mode: string = 'standard'
   @LocalStorageProp('numberRowEnabled') @Watch('resize') digits: boolean = true
   @LocalStorageProp('showNumberRow') fits: boolean = true
   @LocalStorageProp('chinese') @Watch('onKeyboardChange') zh: boolean = true
@@ -152,7 +152,12 @@ struct InputMethodPanel {
     this.syncKeyboard()
     this.syncRaisedCard()
   }
+  private layoutChanged(): void {
+    this.finishFloatMove()
+    if (this.previewBody >= 0) this.clearPreview()
+  }
   aboutToDisappear(): void {
+    this.layoutChanged()
     this.unbindHostKeyboard()
     // [hfix] 面板销毁边界：unbindPresentationFrame 只清候选前端，
     // 不清语音/宿主预览。录音中（starting/recording）面板消失多为
@@ -195,6 +200,7 @@ struct InputMethodPanel {
   }
   private raisedDuration(): number { return imeStorage.get<boolean>('imeReducedMotion') === true ? 0 : 220 }
   private panelChanged(): void {
+    if (this.panel === '键盘大小') this.finishFloatMove()
     if (this.panel === '定制工具栏') this.initToolbarDraft()
     if (this.panel && !['工具', '候选', '数字', '符号'].includes(this.panel)) this.raisedPanel = ''
     if (this.panel !== '键盘大小' && this.previewBody >= 0) {
@@ -397,7 +403,7 @@ struct InputMethodPanel {
     // 三卡上下抖的 ArkUI 颤动面（固定态外层已全透明，灰条理由不再成立）。
     // 开卡时窗口已先高于目标槽，卡片在窗口内以目标全高挂载并居中于槽内
     // （见 build 中 clip），槽高等于发布高后原生/ArkUI 同帧落地。
-    return this.extensionVp
+    return this.panel === '键盘大小' ? 0 : this.extensionVp
   }
   private surfaceHeight(): number {
     const content = this.body() + HEADER_HEIGHT + this.bottomBand() + this.cardSlot()
@@ -410,6 +416,7 @@ struct InputMethodPanel {
     return this.fixed() ? content : content + this.tail()
   }
   private clearPreview(): void {
+    void panelLayout.setResizeAvoidHeight(0)
     this.previewRevision++
     this.previewEpoch++
     this.previewBody = -1
@@ -434,7 +441,7 @@ struct InputMethodPanel {
   private previewAvoidTarget: number = 0
   private previewAvoidPumping: boolean = false
   private previewEpoch: number = 0
-  // 拖动过程节流：同一时刻只挂一笔 setExtensionHeight，期间目标只记最新值，
+  // 拖动过程节流：同一时刻只挂一笔 setResizeAvoidHeight，期间目标只记最新值，
   // 落地后再补发最新目标（按帧合流，不堆积原生 resize）。
   private pumpPreviewAvoid(): void {
     if (this.previewAvoidPumping) return
@@ -443,7 +450,7 @@ struct InputMethodPanel {
     if (target === this.previewAvoidApplied) return
     this.previewAvoidApplied = target
     this.previewAvoidPumping = true
-    void panelLayout.setExtensionHeight(target).then(() => {
+    void panelLayout.setResizeAvoidHeight(target).then(() => {
       if (epoch !== this.previewEpoch) return
       this.previewAvoidPumping = false
       if (Math.round(this.previewAvoidTarget) !== this.previewAvoidApplied) this.pumpPreviewAvoid()
@@ -461,13 +468,11 @@ struct InputMethodPanel {
         this.previewRoom = 0
         const screen = panelLayout.screenSizeVp()
         const baseWindow = Math.max(0, Math.round(this.heightVp - this.extensionVp))
-        this.previewVisibleCap = Math.max(0, Math.floor(screen[1] * 0.7) - baseWindow)
-        this.previewAvoidApplied = Math.round(this.extensionVp)
+        this.previewVisibleCap = Math.max(0, panelLayout.fixedWindowCapVp(screen[1]) - baseWindow)
+        this.previewAvoidApplied = 0
         this.previewEpoch++
         this.previewAvoidPumping = false
       }
-      this.previewBody = body
-      this.previewBottom = bottom
       const room = Math.max(0, Math.round(headroom))
       if (room > this.previewRoom) this.previewRoom = room
       const startBottom = this.previewStartBottom >= 0 ? this.previewStartBottom : this.bottomBand()
@@ -475,8 +480,10 @@ struct InputMethodPanel {
       // （上边调高加 body；下边抬起加 bottomBand），并钳在拖动余量与当前
       // 面板可见区上限内（固定形态 70% 屏高硬限），确保调高时窗口/避让线
       // 同步上移且不超出可见区被裁切。
-      const growth = Math.max(0, body - this.previewStartBody) + Math.max(0, bottom - startBottom)
       const limit = Math.min(this.previewRoom, this.previewVisibleCap)
+      this.previewBody = Math.min(body, this.previewStartBody + limit)
+      this.previewBottom = Math.min(bottom, startBottom + limit - Math.max(0, this.previewBody - this.previewStartBody))
+      const growth = Math.max(0, this.previewBody - this.previewStartBody) + Math.max(0, this.previewBottom - startBottom)
       this.previewAvoidTarget = Math.max(0, Math.min(limit, Math.round(growth)))
       this.pumpPreviewAvoid()
       return
@@ -485,7 +492,7 @@ struct InputMethodPanel {
     this.previewEpoch++
     this.previewAvoidPumping = false
     this.previewAvoidTarget = 0
-    void panelLayout.setExtensionHeight(0).then(() => panelLayout.refresh()).then(() => {
+    void panelLayout.setResizeAvoidHeight(0).then(() => panelLayout.refresh()).then(() => {
       if (revision === this.previewRevision) this.clearPreview()
     })
   }
@@ -624,18 +631,24 @@ struct InputMethodPanel {
       .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
       .hitTestBehavior(HitTestMode.Transparent)
   }
+  private finishFloatMove(): void {
+    this.moveActive = false
+    this.movePointer = -1
+    panelLayout.endMove()
+  }
   private floatMoveTouch(e: TouchEvent): void {
+    if (e.type === TouchType.Cancel) { this.finishFloatMove(); return }
     // HM-Q3：大小调整态面板静止（松手才 resize），工具栏移位必须让位，避免
     // 四边手柄拖动同时触发整窗 moveTo 与原生 resize 的叠加振荡。
     // HM-Fix-6 悬浮移位：按住顶部工具栏拖动整窗。仅 floating 生效；
     // displayX/displayY 是应用屏幕坐标系（单位 vp —— SDK TouchObject
     // 文档明确标注），原生窗口随 moveTo 移动不会漂移。切勿再除以 density：
     // 那会把位移缩小 density 倍（HM 复核修复）。
-    if (this.mode !== 'floating' || this.panel === '键盘大小') { if (this.moveActive) { this.moveActive = false; panelLayout.endMove() } return }
+    if (this.mode !== 'floating' || this.panel === '键盘大小') return
     // 悬浮移位范围：仅顶部工具栏带可拖动整窗（见下方 Down 处的 windowY 门）；
     // 可滚动面板与升起卡片不参与，避免与页内滚动 / 卡片手势冲突。
     if (this.raisedPanel !== '' || ['表情', '符号', '数字', '工具', '候选', '剪贴板'].includes(this.panel)) {
-      if (this.moveActive) { this.moveActive = false; panelLayout.endMove() }
+      if (this.moveActive) this.finishFloatMove()
       return
     }
     const touch: TouchObject[] = e.touches
@@ -672,11 +685,7 @@ struct InputMethodPanel {
       panelLayout.drag(cx - this.moveDownX, cy - this.moveDownY)
       return
     }
-    if ((e.type === TouchType.Up || e.type === TouchType.Cancel) && mine.length > 0) {
-      this.moveActive = false
-      this.movePointer = -1
-      panelLayout.endMove()
-    }
+    if (e.type === TouchType.Up && mine.length > 0) this.finishFloatMove()
   }
   build() {
     // HM-Q4: the root Column keeps every existing modifier; the one-hand
@@ -685,6 +694,10 @@ struct InputMethodPanel {
     // Bottom anchoring keeps the typing surface stationary even when native
     // resize and ArkUI state publication arrive in different frames.
     Stack({ alignContent: this.rightInset > 0 ? Alignment.BottomEnd : Alignment.BottomStart }) {
+    if (this.mode === 'onehand') {
+      Column().width('100%').height(this.body() + HEADER_HEIGHT)
+        .margin({ bottom: this.bottomBand() }).backgroundColor(ImeTheme.keyboard).hitTestBehavior(HitTestMode.None)
+    }
     Column() {
       if (this.mode === 'voice') {
         ImeVoice({ panel: $panel, compact: true })
@@ -697,11 +710,11 @@ struct InputMethodPanel {
               AssistantPanel({ panel: $raisedPanel, polish: this.raisedPanel === '润色' })
             }
           }.width('100%').height(this.cardSlot()).clip(true)
-        } else if (this.extensionVp > 0) {
+        } else if (this.cardSlot() > 0) {
           // 关闭中（发布尚未落地）：空槽占住已释放的扩展高度，使根 Column
           // 子项总和恒等于 surfaceHeight()——底对齐的键盘不会因缺槽而悬浮，
           // 窗口缩回与槽位塌缩同帧完成，不留空白灰条。
-          Column().width('100%').height(this.extensionVp)
+          Column().width('100%').height(this.cardSlot())
         }
         if (this.panel === '定制工具栏') {
           // HM-Fix-6：编辑态顶部条 = 实时预览（✕ / 已固定图标点按删除 / ✓）
@@ -728,7 +741,8 @@ struct InputMethodPanel {
             // emoji page can span edge to edge, and grow it by the reserved
             // bottom band so it paints to the window's bottom edge
             // (see ImeEmojiPanel / emojiExtend below).
-            ImeEmojiPanel({ panel: $panel, outerLeft: 5 + this.leftInset + this.sidePad(), outerRight: 5 + this.rightInset + this.sidePad() })
+            ImeEmojiPanel({ panel: $panel, bodyHeight: this.body(), keyHeight: this.keyHeight(),
+              outerLeft: 5 + this.leftInset + this.sidePad(), outerRight: 5 + this.rightInset + this.sidePad() })
           } else if (['数字', '符号'].includes(this.panel)) {
             // Android keeps the symbol page open until × closes it; the rail lock
             // pins the current category against flip/category switching.

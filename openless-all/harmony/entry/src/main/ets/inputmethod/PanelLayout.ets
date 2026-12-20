@@ -69,7 +69,18 @@ class PanelLayout {
   // 键盘底部距屏幕底边的距离 (vp，HM-R3)：下边手柄的调整对象（固定形态
   // 靠窗口底部留白带抬高、悬浮形态整窗抬升）；与旧 y 分数互斥，attach 时
   // 优先读 bottom_offset，缺失才由旧 y 一次性换算迁移。
-  private bottomOffset: number = 0;
+  private fixedBottomOffset: number = 0;
+  private floatingBottomOffset: number = 0;
+  private voiceBottomOffset: number = 0;
+  private get bottomOffset(): number {
+    return this.mode === 'floating' ? this.floatingBottomOffset :
+      (this.mode === 'voice' ? this.voiceBottomOffset : this.fixedBottomOffset);
+  }
+  private set bottomOffset(value: number) {
+    if (this.mode === 'floating') this.floatingBottomOffset = value;
+    else if (this.mode === 'voice') this.voiceBottomOffset = value;
+    else this.fixedBottomOffset = value;
+  }
   private boundsMoving: boolean = false;
   private nextFloatWidth: number = 0;
   private nextFloatHeight: number = 0;
@@ -81,7 +92,8 @@ class PanelLayout {
   // computer input). Android RaisedKeyboardHost parity: the card protrudes
   // UP and the keyboard below keeps its exact height — the window grows by
   // this amount instead of the keys shrinking. 0 = no card.
-  private extensionHeight: number = 0;
+  private raisedCardHeight: number = 0;
+  private resizeAvoidHeight: number = 0;
   // Single-hand edge side (spec G1 #1.6): settings key `actorLeftHand` in
   // ime_cloud_candidates, loaded at attach and mirrored to 0-content insets
   // so the panel can pad the keyboard to the chosen edge. Default right.
@@ -116,7 +128,9 @@ class PanelLayout {
     const pendingCustomized = this.heightCustomized;
     const pendingX = this.x;
     const pendingY = this.y;
-    const pendingBottom = this.bottomOffset;
+    const pendingFixed = this.fixedBottomOffset;
+    const pendingFloating = this.floatingBottomOffset;
+    const pendingVoice = this.voiceBottomOffset;
     const pendingFloatW = this.floatWidth;
     const pendingFloatH = this.floatHeight;
     let fallbackHeight = this.resolveDefaultHeight(Number.NaN, Number.NaN);
@@ -139,11 +153,14 @@ class PanelLayout {
       const heightCustomized = rawCustomized === true;
       const migratedHeight = !hasCustomizedKey && (savedHeight === 300 || savedHeight === 360)
         ? fallbackHeight : savedHeight;
-      const maxPanelVp = this.maxFixedHeightVp();
+      const maxPanelVp = this.maxFixedHeightVp(0);
       const panelHeight = this.clamp(migratedHeight, Math.min(this.minFixedHeightVp(), maxPanelVp), maxPanelVp);
       const x = this.clamp(Number(await settings.get('x', 0.5)), 0, 1);
       const y = this.clamp(Number(await settings.get('y', 0.7)), 0, 1);
       const savedBottom = Number(await settings.get('bottom_offset', -1));
+      const fixed = Number(await settings.get('fixed_bottom_offset', -1));
+      const floating = Number(await settings.get('floating_bottom_offset', -1));
+      const voice = Number(await settings.get('voice_bottom_offset', -1));
       // HM-S5 #3: a marker written by save() proves bottom_offset was an
       // explicit value stored by this schema.
       const bottomMarker = await settings.get(BOTTOM_OFFSET_MARKER_KEY, ABSENT_VALUE);
@@ -179,6 +196,10 @@ class PanelLayout {
       const legacyBaseH = floatHeight >= 220 ? floatHeight : 304 * scale;
       const legacyAutoBottom = this.clamp((1 - 0.7) * Math.max(0, screenH - legacyBaseH), 0, MAX_BOTTOM_OFFSET_VP);
       const isLegacyAuto = savedBottom >= 0 && !bottomTrusted && Math.abs(savedBottom - legacyAutoBottom) <= 1;
+      // Legacy shared value belongs only to the mode that wrote it.
+      this.fixedBottomOffset = 0;
+      this.floatingBottomOffset = 0;
+      this.voiceBottomOffset = 0;
       if (savedBottom >= 0 && !isLegacyAuto) {
         this.bottomOffset = this.clamp(savedBottom, 0, MAX_BOTTOM_OFFSET_VP);
       } else if (this.mode === 'floating' && Math.abs(y - 0.7) > 0.001) {
@@ -189,12 +210,11 @@ class PanelLayout {
       } else {
         this.bottomOffset = 0;
       }
+      if (fixed >= 0) this.fixedBottomOffset = Math.min(fixed, MAX_BOTTOM_OFFSET_VP);
+      if (floating >= 0) this.floatingBottomOffset = Math.min(floating, screenH);
+      if (voice >= 0) this.voiceBottomOffset = Math.min(voice, screenH);
       this.leftHand = leftHand;
-      // hqa1: bottomOffset 在上方钳制 panelHeight 之后才由存盘值定版；存盘
-      // 的高+距底组合在新上限（65% 扣距底）下可能超顶边可见界——定版后按
-      // 当前距底复钳一次（仅固定形态，悬浮/语音不走此上限），使 attach 发布
-      // 高与覆盖层/PanelLayout.maxFixedHeightVp 同口径，不再只靠 apply 的
-      // 70% 让位兜底。已落盘的 panelHeight 不回写，内存值随下次 save 收敛。
+      // Refit after restoring the fixed offset.
       if (this.mode !== 'floating' && this.mode !== 'voice' && !hasPending) {
         const reMax = this.maxFixedHeightVp();
         this.panelHeight = this.clamp(this.panelHeight, Math.min(this.minFixedHeightVp(), reMax), reMax);
@@ -208,7 +228,9 @@ class PanelLayout {
         this.heightCustomized = pendingCustomized;
         this.x = pendingX;
         this.y = pendingY;
-        this.bottomOffset = pendingBottom;
+        this.fixedBottomOffset = pendingFixed;
+        this.floatingBottomOffset = pendingFloating;
+        this.voiceBottomOffset = pendingVoice;
         this.floatWidth = pendingFloatW;
         this.floatHeight = pendingFloatH;
         this.dirty = true;
@@ -224,7 +246,9 @@ class PanelLayout {
         this.heightCustomized = pendingCustomized;
         this.x = pendingX;
         this.y = pendingY;
-        this.bottomOffset = pendingBottom;
+        this.fixedBottomOffset = pendingFixed;
+        this.floatingBottomOffset = pendingFloating;
+        this.voiceBottomOffset = pendingVoice;
         this.floatWidth = pendingFloatW;
         this.floatHeight = pendingFloatH;
         this.dirty = true;
@@ -243,7 +267,14 @@ class PanelLayout {
     if (this.dirty && this.panel === panel) await this.save();
   }
 
-  detach(): void { this.panel = undefined; this.extensionHeight = 0; }
+  detach(): void { this.panel = undefined; this.raisedCardHeight = 0; this.resizeAvoidHeight = 0; }
+
+  setResizeAvoidHeight(heightVp: number): Promise<void> {
+    const target = Number.isFinite(heightVp) ? Math.max(0, heightVp) : 0;
+    if (target === this.resizeAvoidHeight) return Promise.resolve();
+    this.resizeAvoidHeight = target;
+    return this.refresh();
+  }
 
   /**
    * Open/close the raised extension card above the keyboard (Android
@@ -253,12 +284,12 @@ class PanelLayout {
    */
   setExtensionHeight(heightVp: number): Promise<void> {
     const target = Number.isFinite(heightVp) ? Math.max(0, heightVp) : 0;
-    if (Math.abs(target - this.extensionHeight) < 0.5) return Promise.resolve();
+    if (Math.abs(target - this.raisedCardHeight) < 0.5) return Promise.resolve();
     // HM-S5 #2: the raised card grows the window UP only. bottomOffset is the
     // distance from the keyboard bottom to the screen bottom and is wholly
     // independent of extensionHeight — never touch it here (apply() adds the
     // extension exclusively to the top band).
-    this.extensionHeight = target;
+    this.raisedCardHeight = target;
     // Keep the cached geometry key: apply() already includes extensionHeight
     // in it, so the next apply runs on a real change while an open→close
     // toggle that returns to the cached state becomes a no-op (no extra
@@ -289,7 +320,7 @@ class PanelLayout {
   }
 
   /** Current raised-extension height in vp (0 = closed). */
-  extensionHeightVp(): number { return this.extensionHeight; }
+  extensionHeightVp(): number { return this.raisedCardHeight; }
 
   private resolveDefaultHeight(widthVp: number, heightVp: number): number {
     let deviceType = '';
@@ -312,14 +343,20 @@ class PanelLayout {
    *  留白带（见 apply() 的 bottomBand），故上限须再扣当前 bottomOffset，
    *  否则距底抬升后调高到上限会把窗口顶边（含工具栏）推出可视区。
    *  仅固定形态（非 floating/voice）扣距底；悬浮/语音不走此上限。 */
-  maxFixedHeightVp(): number {
-    try {
-      const screen = display.getDefaultDisplaySync();
-      const screenH = screen.height / screen.densityPixels;
-      const lift = (this.mode === 'floating' || this.mode === 'voice') ? 0 : Math.max(0, this.bottomOffset);
-      const fitted = Math.floor(screenH * 0.65) - PILL_RAISE_VP - lift;
-      return Math.max(220, Math.min(screenH - 96 - lift, fitted));
-    } catch (_) { return 220; }
+  fixedWindowCapVp(screenH: number): number { return Math.floor(screenH * 7 / 10); }
+
+  maxFixedHeightVp(lift: number = this.fixedBottomOffset, screenH: number = 0): number {
+    if (screenH <= 0) {
+      try { screenH = this.screenSizeVp()[1]; } catch (_) { return 220; }
+    }
+    const cap = Math.min(Math.floor(screenH * 0.65), this.fixedWindowCapVp(screenH) - lift);
+    return Math.max(220, Math.min(screenH - 96 - lift, cap - PILL_RAISE_VP - BOTTOM_SAFE_INSET_VP));
+  }
+
+  // heightVp includes the header, row padding and any default digit bonus.
+  maxFixedBottomVp(heightVp: number, screenH: number): number {
+    return Math.max(0, Math.min(MAX_BOTTOM_OFFSET_VP, screenH - heightVp - 96,
+      this.fixedWindowCapVp(screenH) - heightVp - PILL_RAISE_VP - BOTTOM_SAFE_INSET_VP));
   }
 
   /** 固定键盘高度下限 (vp)：数字行开启时永不消失——PanelLayout 与面板共用
@@ -330,7 +367,7 @@ class PanelLayout {
   }
 
   /** Current bottom offset in vp (distance from keyboard bottom to the
-   * screen bottom edge; floating and fixed share this one value). */
+   * screen bottom edge, scoped to the active mode). */
   panelBottomOffsetVp(): number { return this.bottomOffset; }
 
   /**
@@ -345,7 +382,9 @@ class PanelLayout {
     const screen = display.getDefaultDisplaySync();
     const screenH = screen.height / screen.densityPixels;
     const baseH = this.mode === 'floating' ? this.floatingBaseHeightVp() : this.panelHeight;
-    const maxOffset = Math.max(0, Math.min(MAX_BOTTOM_OFFSET_VP, screenH - baseH - 12));
+    const extra = this.panelHeight === DEFAULT_HEIGHT && imeStorage.get<boolean>('numberRowEnabled') !== false ? DIGIT_EXTENSION : 0;
+    const maxOffset = this.mode === 'floating' || this.mode === 'voice' ?
+      Math.max(0, Math.min(MAX_BOTTOM_OFFSET_VP, screenH - baseH - 12)) : this.maxFixedBottomVp(baseH + extra, screenH);
     const target = this.clamp(offsetVp, 0, maxOffset);
     if (Math.abs(target - this.bottomOffset) < 0.5) return;
     this.bottomOffset = target;
@@ -418,7 +457,7 @@ class PanelLayout {
       this.scale = 1;
       this.floatWidth = 0;
       this.floatHeight = 0;
-      this.bottomOffset = 0;
+      this.floatingBottomOffset = 0;
       this.geometry = '';
       this.dirty = true;
       if (this.mode === 'floating') await this.apply();
@@ -454,7 +493,7 @@ class PanelLayout {
 
   /** Floating position [x fraction 0..1, bottomOffset vp] (HM-R3：第二项
    * 由旧 y 分数改为距底距离，供大小覆盖层初值换算）。 */
-  floatingOffset(): number[] { return [this.x, this.bottomOffset]; }
+  floatingOffset(): number[] { return [this.x, this.floatingBottomOffset]; }
 
   /**
    * Persist floating bounds from the four-edge editor, coalescing a drag
@@ -517,7 +556,7 @@ class PanelLayout {
       // The panel can be detached/replaced while resize is in flight: never
       // move or write back through a stale owner.
       if (this.panel !== panel) return;
-      // HM-R3: 语音窗同样以距底定位（与悬浮形态共用 bottomOffset）。
+      // Voice has its own bottom anchor.
       await panel.moveTo(Math.round(this.x * (screen.width - capWidth)),
         Math.max(0, screen.height - capHeight - Math.round(this.bottomOffset * density)));
       if (this.panel !== panel) return;
@@ -537,14 +576,15 @@ class PanelLayout {
     // extensionHeight while panel.resize() is awaited; publishing a height
     // computed for one extension together with the newer extension value
     // made the ArkUI keyboard jump up/down on every 翻译/润色 toggle.
-    const extensionSnapshot = this.extensionHeight;
+    const extensionSnapshot = this.raisedCardHeight;
+    const resizeSnapshot = this.resizeAvoidHeight;
     const bottomSnapshot = this.bottomOffset;
     const modeSnapshot = this.mode;
     const leftHandSnapshot = this.leftHand;
     // HM-Q4: leftHand is part of the geometry key — flipping the single-hand
     // edge swaps the published insets, which the cached-geometry early
     // return above would otherwise swallow until an unrelated resize.
-    const geometry = screen.width + ':' + screen.height + ':' + density + ':' + modeSnapshot + ':' + this.scale + ':' + this.panelHeight + ':' + digits + ':' + this.floatWidth + ':' + this.floatHeight + ':' + this.x + ':' + bottomSnapshot + ':' + extensionSnapshot + ':' + String(leftHandSnapshot);
+    const geometry = screen.width + ':' + screen.height + ':' + density + ':' + modeSnapshot + ':' + this.scale + ':' + this.panelHeight + ':' + digits + ':' + this.floatWidth + ':' + this.floatHeight + ':' + this.x + ':' + bottomSnapshot + ':' + extensionSnapshot + ':' + resizeSnapshot + ':' + String(leftHandSnapshot);
     // A resize can itself emit display/keyboard notifications. Do not resize
     // again unless the screen or requested layout actually changed.
     if (this.geometry === geometry) return;
@@ -569,7 +609,7 @@ class PanelLayout {
     // HM-R3: 固定形态窗口在键盘之下还要装 bottomOffset 的留白带，总高
     // 上限同步放宽（且永不越物理屏、永不低于最小可用高），使下边手柄
     // 抬升距底时键盘真实高度不被 65% 上限压缩。
-    const fixedCapVp = floating ? screen.height / density : Math.floor(screen.height * 0.7 / density);
+    const fixedCapVp = floating ? screen.height / density : this.fixedWindowCapVp(screen.height / density);
     // Toolfix: FLG_FIXED 70% 硬上限内，距底留白带须给升起卡片+键盘最小行让位。
     // 旧口径 bottomBand 全额计入后 fitted 可超窗（矮屏+大 bottomOffset+高面板
     // 时 fitted 535 > 窗 420），发布高被钳、渲染 body() 反推塌到 0，表现为
@@ -583,8 +623,8 @@ class PanelLayout {
     // cap 先装完整 requestedHeight(键+卡+拼音带)，余量才给距底带；救不回时
     // maxPanelVp 的 70% 封顶再兜底，键区与卡片仍完整可见（同 HM-N1-GUARD）。
     // minimumPanelVp 地板保留为下限护栏，不再是唯一让位标准。不回写存盘值。
-    const bottomBand = floating ? 0 : Math.min(bottomBandRaw,
-      Math.max(0, fixedCapVp - requestedHeight));
+    const baseBottom = floating ? 0 : Math.min(bottomBandRaw, this.maxFixedBottomVp(this.panelHeight + extra, screen.height / density));
+    const bottomBand = Math.min(baseBottom, Math.max(0, fixedCapVp - requestedHeight));
     // HM-N1-GUARD: FLG_FIXED 窗口高为 SDK 硬上限 70% 屏高（@ohos.inputMethodEngine.d.ts
     // adjustPanelRect 注释）。65% 首选上限按设计放卡片外凸，但总高超过 70% 时末段钳制会把
     // 顶部卡片区截出窗外——翻译/润色/输入到电脑表现为「完全打不开」。故固定态先把总高
@@ -615,7 +655,9 @@ class PanelLayout {
     const availableKeyHeight = (maxPanelVp - bottomBand - inset - PILL_RAISE_VP - KEYBOARD_CHROME - (floating ? 30 : 0) - extensionSnapshot - (rows - 1) * ROW_GAP) / rows;
     const keyHeight = Math.max(12, floating ? Math.min(keyWidth, availableKeyHeight) : availableKeyHeight);
     const fittedHeight = rows * keyHeight + (rows - 1) * ROW_GAP + inset + PILL_RAISE_VP + KEYBOARD_CHROME + (floating ? 30 : 0) + extensionSnapshot + bottomBand;
-    let height = Math.round(Math.min(maxPanelVp, fittedHeight) * density);
+    const baseWindowVp = Math.min(maxPanelVp, fittedHeight);
+    const resizeVp = floating ? 0 : Math.min(resizeSnapshot, Math.max(0, fixedCapVp - baseWindowVp));
+    let height = Math.round((baseWindowVp + resizeVp) * density);
     const flag = floating ? inputMethodEngine.PanelFlag.FLG_FLOATING : inputMethodEngine.PanelFlag.FLG_FIXED;
     if (flag !== this.flag) { panel.changeFlag(flag); this.flag = flag; }
     // HM-N1 系统底部返回键条带覆盖：FLG_FIXED 面板 resize() 只定尺寸，停靠
@@ -630,46 +672,24 @@ class PanelLayout {
     // 系统导航，只消除键底与屏幕底边之间的空白带。底距抬升（bottomOffset
     // 透明带）仍计入矩形总高，从屏幕底边向上计。失败时回退 resize()，
     // 行为与旧版一致（回到系统默认停靠位）。
-    // Candidate r8: do not let the transparent pill band (and any raised
-    // extension above the candidate strip) drive extra system avoidance.
-    // The window stays full-height so the pill/extended card can paint
-    // over it, but the avoid line / input region start BELOW those bands:
-    // the host editor only avoids the real typing surface (toolbar +
-    // candidates + keys), exactly like Android onComputeInsets
-    // (OpenLessImeService: contentTopInsets = body.top, touchableRegion
-    // excludes the transparent headroom except the visible pill). SDK
-    // basis (local d.ts @ohos.inputMethodEngine, since 15):
+    // Only the transparent pill and raised card are exempt from host avoidance.
+    // Resize growth is part of the typing surface, not another card.
     // EnhancedPanelRect.portraitAvoidY/landscapeAvoidY — "Distance between
     // the avoid line and the top of the panel ... Other system components
     // in the application avoid the input method panel area below the
     // avoid line"; portraitInputRegion — "Region where the panel receives
     // input events ... relative to the left vertex of the panel window".
-    // The band itself stays input-transparent in ArkUI via
-    // HitTestMode.Transparent (InputMethodPanel / ImeHeaderBar).
-    // NOTE: portraitInputRegion is a hard gate — touches outside it never
-    // reach the ArkUI tree. Pulling it below the band would make the pill
-    // (which floats in the band) unreachable, so the input region keeps
-    // the FULL window (band included); the band is made touch-transparent
-    // in ArkUI instead, and only the avoid line moves. The pill's own
-    // strip is the single touchable row inside the band.
-    const bandPx = floating ? 0 : Math.round((PILL_RAISE_VP + extensionSnapshot) * density);
     if (!floating) {
       // 固定态 SDK 硬上限 70% 屏高：超限时钳制（此前 resize() 同样受限）。
-      height = Math.min(height, Math.floor(screen.height * 0.7));
+      height = Math.min(height, Math.floor(screen.height * 7 / 10));
       const topPx = Math.max(0, screen.height - height);
-      // Avoid line below the transparent bands: the host editor stops
-      // avoiding the band (no extra shift when the pill appears/disappears).
-      // [jedit] 上轮"输入区必须全窗否则切掉拼音"系误判几何：拼音 pill 在
-      // ArkUI 中位于 bandPx 之下（InputMethodPanel 顶 padding=PILL_RAISE，
-      // pill 以 header Stack y=0 绝对定位），0..bandPx 顶段是纯透明窗口
-      // 垫高、无任何控件，全窗输入区反而把宿主编辑框上半截盖住无法点击
-      // （任务"编辑框边界和点击区扩大、光标对齐"）。现输入区与避让线同起
-      // 于 bandPx（安卓 onComputeInsets: touchableRegion=body 矩形+可见
-      // pill 并集、透明带不进触摸区同义；SDK d.ts portraitInputRegion
-      // "相对窗左顶点、1-4 区"，现单区从 bandPx 起合规）。避让线再按 SDK
-      // 硬限钳制：固定态避让线距屏底 <=70% 屏高（height-avoidY<=70%屏高）。
-      const avoidY = Math.min(Math.max(0, bandPx), Math.max(0, height - 1));
-      const inputTop = Math.min(avoidY, Math.max(0, height - 1));
+      // Anchor avoidance to the card-free keyboard even when the cap consumes
+      // some bottom space. Round the avoided height once, not each band.
+      const avoidVp = Math.min(fixedCapVp, Math.min(requestedHeight - extensionSnapshot,
+        Math.floor(screen.height * 0.65 / density)) + baseBottom + resizeVp) - PILL_RAISE_VP;
+      const avoidY = Math.max(0, height - Math.max(1, Math.round(avoidVp * density)));
+      // The native input gate must include the entire raised card.
+      const inputTop = Math.min(Math.floor(PILL_RAISE_VP * density), Math.max(0, height - 1));
       const inputHeight = Math.max(1, height - inputTop);
       const enhanced: inputMethodEngine.EnhancedPanelRect = {
         landscapeRect: { left: 0, top: topPx, width, height },
@@ -696,7 +716,7 @@ class PanelLayout {
       await panel.resize(width, height);
     }
     if (this.panel !== panel) return;
-    if (this.extensionHeight !== extensionSnapshot || this.bottomOffset !== bottomSnapshot) return;
+    if (this.raisedCardHeight !== extensionSnapshot || this.resizeAvoidHeight !== resizeSnapshot || this.bottomOffset !== bottomSnapshot) return;
     if (floating) await panel.moveTo(Math.round(this.x * (screen.width - width)),
       this.floatingTopPx(screen.height, density, height));
     if (this.panel !== panel) return;
@@ -704,7 +724,7 @@ class PanelLayout {
     // in flight: this pass is superseded. Skip publishing so the queued apply
     // lands the final (height, extension, bottomOffset) set atomically; the
     // keyboard stays anchored at the bottom instead of jumping mid-toggle.
-    if (this.extensionHeight !== extensionSnapshot || this.bottomOffset !== bottomSnapshot || this.mode !== modeSnapshot) return;
+    if (this.raisedCardHeight !== extensionSnapshot || this.resizeAvoidHeight !== resizeSnapshot || this.bottomOffset !== bottomSnapshot || this.mode !== modeSnapshot) return;
     this.width = width;
     this.height = height;
     this.geometry = geometry;
@@ -753,15 +773,8 @@ class PanelLayout {
     this.queue = this.queue.then(async (): Promise<void> => {
       if (this.panel !== panel) return;
       const previous = this.mode;
-      const previousBottomOffset = this.bottomOffset;
       this.mode = mode;
       this.dirty = true;
-      // HM-P1-F: 悬浮/语音移位的距底不能带回固定键盘变成底部留白带；回到
-      // standard/split/onehand 一律用合理默认 0（真正贴底）。
-      if ((previous === 'floating' || previous === 'voice') &&
-        mode !== 'floating' && mode !== 'voice') {
-        this.bottomOffset = 0;
-      }
       try { await this.apply(); }
       catch (error) {
         console.error('[OpenLess IME] layout failed: ' + JSON.stringify(error));
@@ -769,7 +782,6 @@ class PanelLayout {
         // old target: do not roll the new panel back or overwrite its status.
         if (this.panel !== panel) return;
         this.mode = previous;
-        this.bottomOffset = previousBottomOffset;
         await this.apply(); throw new Error('layout failed');
       }
       // apply() can early-return after its owner checks; a stale select must not
@@ -864,7 +876,9 @@ class PanelLayout {
   private moveHeightPx: number = 0
   private moveDensityPx: number = 1
 
+  private moveStarted: boolean = false;
   beginMove(): void {
+    this.moveStarted = true;
     this.dragX = this.x; this.dragY = this.bottomOffset;
     try {
       const screen = display.getDefaultDisplaySync();
@@ -937,13 +951,15 @@ class PanelLayout {
   }
 
   endMove(): void {
+    if (!this.moveStarted) return;
+    this.moveStarted = false;
     const panel = this.panel;
     // HM-Fix: 解耦泵可能还有最新一笔 nextX/nextY 未落地，落盘前先同步内存目标，
     // 否则松手保存的是上一帧位置（慢半拍）。px->vp 除法与 drag 内口径一致。
     if (this.moveDensityPx > 0) {
-      this.x = this.nextX; this.bottomOffset = this.nextY / this.moveDensityPx;
+      this.x = this.nextX; this.floatingBottomOffset = this.nextY / this.moveDensityPx;
       if (this.moveHeightPx > 0) {
-        this.y = this.clamp(1 - this.bottomOffset /
+        this.y = this.clamp(1 - this.floatingBottomOffset /
           Math.max(1, this.moveHeightPx / this.moveDensityPx - this.floatingBaseHeightVp()), 0, 1);
       }
       this.dirty = true;
@@ -979,7 +995,9 @@ class PanelLayout {
       const y = this.y;
       const floatWidth = this.floatWidth;
       const floatHeight = this.floatHeight;
-      const bottomOffset = this.bottomOffset;
+      const fixedBottom = this.fixedBottomOffset;
+      const floatingBottom = this.floatingBottomOffset;
+      const voiceBottom = this.voiceBottomOffset;
       await settings.put('mode', mode);
       if (this.panel !== panel || this.settings !== settings) return;
       await settings.put('scale', scale);
@@ -992,11 +1010,11 @@ class PanelLayout {
       if (this.panel !== panel || this.settings !== settings) return;
       await settings.put('y', y);
       if (this.panel !== panel || this.settings !== settings) return;
-      await settings.put('bottom_offset', bottomOffset);
+      await settings.put('fixed_bottom_offset', fixedBottom);
       if (this.panel !== panel || this.settings !== settings) return;
-      // Mark bottom_offset as an explicit value of this schema so attach()
-      // never mistakes it for HM-R3's legacy auto-migrated band.
-      await settings.put(BOTTOM_OFFSET_MARKER_KEY, true);
+      await settings.put('floating_bottom_offset', floatingBottom);
+      if (this.panel !== panel || this.settings !== settings) return;
+      await settings.put('voice_bottom_offset', voiceBottom);
       if (this.panel !== panel || this.settings !== settings) return;
       await settings.put('float_width', floatWidth);
       if (this.panel !== panel || this.settings !== settings) return;

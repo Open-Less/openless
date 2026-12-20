@@ -1005,18 +1005,11 @@ export struct ImeKeyboardResizeOverlay {
    *  与 PanelLayout.maxFixedHeightVp 同口径。下限由数字行状态决定
    *  （moveEdge 内 minFixedHeight 口径），屏幕极矮时钳制区间退化为上限。 */
   private maxFixedHeight(): number {
-    const screen: number[] = this.screenSize()
-    const inset = imeStorage.get<number>('keyboardBottomSafeInset') || 0
-    // hqa1: 与 PanelLayout.maxFixedHeightVp() 同口径——窗口总高含距底留白带，
-    // 65% 首选界须扣按下时的距底 startBottom，否则距底抬升后覆盖层按旧上限
-    // 预览增长、松手被 PanelLayout 新上限回钳，工具栏在拖动期顶出可视区。
-    const fitted = Math.floor(screen[1] * 0.65) - inset - PILL_RAISE_VP - Math.max(0, this.startBottom)
-    return Math.max(220, Math.min(fitted, screen[1] - this.startBottom - 96))
+    return panelLayout.maxFixedHeightVp(this.startBottom, this.screenSize()[1])
   }
   /** 距底上限：键盘底边抬升的同时上边线仍须留在画面内。 */
   private maxBottomOffset(heightVp: number): number {
-    const screen: number[] = this.screenSize()
-    return Math.max(0, Math.min(MAX_BOTTOM_OFFSET_VP, screen[1] - heightVp - 96))
+    return panelLayout.maxFixedBottomVp(heightVp, this.screenSize()[1])
   }
   private persist(edge: string): void {
     if (this.floating()) {
@@ -1116,6 +1109,9 @@ export struct ImeKeyboardResizeOverlay {
       // 每次按下先把悬浮窗口几何同步到 PanelLayout 实际值，保证基准/锚点准确。
       if (this.floating()) this.syncFloatingActual()
       this.startBody = this.areaH
+      if (!this.floating() && !this.voice()) {
+        this.boxBottom = Math.min(this.boxBottom, this.maxBottomOffset(this.startBody + HEADER_HEIGHT + 8))
+      }
       this.reserved = false
       if (!this.floating() && edge === 'top') {
         // Use the fitted height (including the default number-row bonus).
@@ -1170,8 +1166,12 @@ export struct ImeKeyboardResizeOverlay {
       // 数字行开启时最小高度 240vp（数字行可用高阈值），保证已启用数字行
       // 永不消失；屏幕极矮时退化为上限，钳制区间不反转。
       const floor = top ? Math.min(this.digits ? 240 : 220, limit) : 0
-      if (top) this.boxH = this.clamp(this.startH - dy, floor, limit)
-      else this.boxBottom = this.clamp(this.startBottom - dy, 0, limit)
+      if (top) {
+        this.boxH = this.clamp(Math.round(this.startH - dy), floor, limit)
+        if (this.digits && this.boxH === DEFAULT_HEIGHT) {
+          this.boxH += this.boxH < this.startH || this.boxH + 1 > limit ? -1 : 1
+        }
+      } else this.boxBottom = this.clamp(Math.round(this.startBottom - dy), 0, limit)
       const room = !this.reserved && dy < 0 ? Math.max(0, limit - (top ? this.startH : this.startBottom)) : 0
       if (room > 0) this.reserved = true
       this.onPreview(this.startBody + (this.boxH - this.startH), this.boxBottom, room)
