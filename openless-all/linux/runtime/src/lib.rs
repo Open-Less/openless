@@ -1,6 +1,6 @@
 mod desktop;
 pub use desktop::{DesktopEvent, DesktopSession, Renderer};
-use openless_core::HostAction;
+use openless_core::{HostAction, LiveSettings};
 pub use system::app_icons;
 use tokio::sync::mpsc;
 
@@ -12,8 +12,6 @@ mod ask;
 mod host;
 mod hotkeys;
 mod lifecycle;
-#[path = "../../../app/hosts/live_settings.rs"]
-mod live_settings;
 mod local_asr;
 mod recording_events;
 mod shortcut_capture;
@@ -587,7 +585,7 @@ fn init_host(headless: bool, host_events: mpsc::Sender<DesktopEvent>) -> Host {
                 let mut events = backend.subscribe();
                 runtime.spawn(async move {
                     let mut last = None;
-                    let mut current = live_settings::LiveSettings::default();
+                    let mut current = LiveSettings::default();
                     loop {
                         let prefs = backend.get_preferences();
                         insertion_priority.set(&prefs.linux_insertion_backend_priority);

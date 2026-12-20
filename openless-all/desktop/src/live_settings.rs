@@ -1,31 +1,19 @@
 //! Apply committed settings off the render thread. Re-read Core after a burst of
 //! changes so an old audio configuration cannot outlive a newer one.
-use openless_core::{net, ChannelKind, OpenLessBackend, UserPreferences};
+use openless_core::{OpenLessBackend, UserPreferences};
 
 #[derive(Default)]
 pub(crate) struct LiveSettings {
-    thinking: Option<bool>,
+    core: openless_core::LiveSettings,
     #[cfg(windows)]
     audio: Option<AudioSettings>,
 }
 
 impl LiveSettings {
     pub(crate) async fn apply(&mut self, core: &OpenLessBackend, prefs: &UserPreferences) {
-        if net::use_system_proxy() != prefs.use_system_proxy {
-            net::set_use_system_proxy(prefs.use_system_proxy);
-        }
+        self.core.apply(core, prefs).await;
         #[cfg(windows)]
         self.configure_audio(core, prefs).await;
-        if self
-            .thinking
-            .is_some_and(|last| last != prefs.llm_thinking_enabled)
-        {
-            if let Err(error) = core.invalidate_channel_tests(ChannelKind::Llm).await {
-                log::warn!("Failed to invalidate model checks: {:?}", error.code);
-                return;
-            }
-        }
-        self.thinking = Some(prefs.llm_thinking_enabled);
     }
 }
 

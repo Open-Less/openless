@@ -98,6 +98,7 @@ pub mod provider_transport;
 pub mod providers;
 pub mod qa_service;
 pub mod recording_retention;
+pub mod runtime_settings;
 pub mod assistant_api;
 pub mod assistant;
 mod remote_input_service;
@@ -283,6 +284,7 @@ pub use config::{
     BackendConfig, BackendDependencies, Clock, SystemClock, TaskSpawner, TokioTaskSpawner,
 };
 pub use correction::{apply_correction_rules, CorrectionRuleStore};
+pub use runtime_settings::LiveSettings;
 pub use credentials::{
     ChannelKind, ChannelMutation, ChannelMutationResult, ChannelSummary, ChannelTestSummary,
     CredentialDirectory, CredentialKey, CredentialMetadata, CredentialMetadataStore,
