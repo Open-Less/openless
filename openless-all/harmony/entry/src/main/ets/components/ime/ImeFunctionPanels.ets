@@ -476,8 +476,9 @@ export struct AssistantPanel {
   }
   private translationBoxTap(): void {
     if (!this.engineReady()) return
+    // 小艺 photo_3 → photo_5：点按只进入输入态（占位从「点击开始翻译」切到
+    // 「输入要翻译的内容」）；真正发起翻译由上屏箭头触发。
     this.inputting = true
-    if (!this.studio.preview) session.actorTranslationSource()
   }
   /** 右侧发送箭头：有译文预览则上屏；否则对当前选区/草稿发起翻译。 */
   private translationArrowAction(): void {
@@ -542,7 +543,7 @@ export struct AssistantPanel {
         .bindMenu(this.selectorMenu())
     }
   }
-  /** 小艺参考图 photo_3/photo_5：白底圆角输入框（占位「点击开始翻译/输入要
+  /** 小艺参考图：翻译条第二行白底圆角输入框（占位「点击开始翻译/输入要
    *  翻译的内容」+ 右侧发送箭头）；固定 44vp 槽高，展开工具面板时随
    *  raisedPanel 常驻本卡片，不增减高度、不重排，避免上下抖动。 */
   @Builder translationInputBox() {
@@ -571,8 +572,8 @@ export struct AssistantPanel {
     .alignItems(VerticalAlign.Center)
     .backgroundColor(ImeTheme.elevated).borderRadius(16)
   }
-  /** HM-R3 右侧动作为发送箭头图标（不显示「上屏」两字）：翻译 = 把译文
-   * 发送上屏；润色有预览时发送替换/插入，每步沿用既有链路。 */
+  /** HM-R3 润色预览的发送箭头（白字实心按钮）；翻译条改用 translationInputBox
+   *  内嵌的 accent 描边箭头。润色有预览时发送替换/插入，每步沿用既有链路。 */
   @Builder sendArrowButton() {
     Stack({ alignContent: Alignment.Center }) {
       ImeToolIcon({ glyph: 'send', iconSize: 20, foreground: '#FFFFFF' })
