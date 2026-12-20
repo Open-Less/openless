@@ -23,6 +23,13 @@ export function buildLinux({
   if (!['all', 'deb', 'rpm'].includes(format)) throw new Error(`Unknown Linux package format: ${format}`);
 
   const cargoEnv = buildCargoEnv({ baseEnv: env, platform: 'linux', mode });
+  const ciFast = env.OPENLESS_LINUX_CI === '1';
+  if (ciFast) {
+    // CI packaging validates installers, ELF linkage and payload contents, not
+    // runtime performance; keep published release builds fully optimized.
+    cargoEnv.CARGO_PROFILE_RELEASE_OPT_LEVEL = '0';
+    cargoEnv.CARGO_PROFILE_RELEASE_DEBUG = '0';
+  }
 
   checkRuntime('linux', cargoEnv, dryRun);
   if (!packageArtifacts || mode === 'debug') {
@@ -65,7 +72,7 @@ export function buildLinux({
       ...cargoEnv,
       OPENLESS_LINUX_VERSION: linuxVersion,
     };
-    if (mode === 'fast') pkgEnv.OPENLESS_LINUX_FAST = '1';
+    if (mode === 'fast' || ciFast) pkgEnv.OPENLESS_LINUX_FAST = '1';
     if (format !== 'rpm') pkgEnv.OPENLESS_SKIP_FCITX5_PLUGIN = '1';
     runCommand('bash', [join(LINUX_ROOT, 'scripts', 'build-linux-packages.sh'), format], {
       cwd: APP_ROOT,

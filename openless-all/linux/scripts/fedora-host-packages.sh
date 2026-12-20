@@ -23,6 +23,10 @@ case "$MODE" in
       export CARGO_PROFILE_RELEASE_LTO=false
       export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
     fi
+    if [ "${OPENLESS_LINUX_CI:-0}" = 1 ]; then
+      export CARGO_PROFILE_RELEASE_OPT_LEVEL=0
+      export CARGO_PROFILE_RELEASE_DEBUG=0
+    fi
     export OPENLESS_FCITX5_PLUGIN_ROOT=/build/fcitx5-plugin
     export OPENLESS_PACKAGE_OUTPUT=/build/packages
     unset OPENLESS_HOST_BINARY OPENLESS_DESKTOP_BINARY OPENLESS_NOTICES_DIR

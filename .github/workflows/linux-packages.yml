@@ -50,6 +50,7 @@ jobs:
         env:
           FORMAT: ${{ matrix.format }}
           BUILD_MODE: ${{ inputs.mode }}
+          OPENLESS_LINUX_CI: ${{ inputs.ci && '1' || '0' }}
         run: node scripts/cicd/cli.mjs linux --mode "$BUILD_MODE" --format "$FORMAT"
       - uses: actions/upload-artifact@v6
         with:
