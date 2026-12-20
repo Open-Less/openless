@@ -33,9 +33,12 @@ impl<T: Render> ToolWindow<T> {
             show: !cfg!(windows),
             focus: !cfg!(any(windows, target_os = "linux")),
             #[cfg(target_os = "linux")]
-            window_decorations: Some(WindowDecorations::Client),
+            window_decorations: Some(WindowDecorations::Server),
             #[cfg(target_os = "linux")]
-            titlebar: None,
+            titlebar: Some(TitlebarOptions {
+                title: Some(title.clone()),
+                ..Default::default()
+            }),
             #[cfg(not(target_os = "linux"))]
             titlebar: Some(TitlebarOptions {
                 title: Some(title.clone()),
