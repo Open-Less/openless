@@ -49,7 +49,9 @@ fn limit_choices(choices: &mut Vec<Choice>) {
         } else {
             6
         };
-        let quota = [3, 4, 10, 6, 4, 3, 2][class];
+        // Keep the adaptive whole-sentence window (3/4/5) reachable while the
+        // other classes stay bounded; long sentences still use only the top slots.
+        let quota = [5, 4, 10, 6, 4, 3, 2][class];
         if counts[class] >= quota { return false; }
         counts[class] += 1;
         true

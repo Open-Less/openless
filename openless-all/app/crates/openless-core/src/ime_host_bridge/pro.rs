@@ -12,7 +12,7 @@ const MERGE_COLLECT_CAP: usize = 96;
 // Length-tier quotas for final pure-Han rows: long sentence/whole-phrase rows
 // stay rare, three-character words bounded, two-character words plentiful,
 // and one-character rows only fill the tail as a fallback.
-const LONG_QUOTA: usize = 4;
+const LONG_QUOTA: usize = 3;
 const THREE_QUOTA: usize = 4;
 const TWO_QUOTA: usize = 10;
 const ONE_QUOTA: usize = 6;
@@ -157,6 +157,12 @@ fn reserve_exact_and_composed(
     }
 }
 
+// Fuzzy/initial lanes carry the configured edit penalty. Dividing by 50 keeps
+// a default 800-point penalty material (~16 score units) yet small enough to
+// leave the corrected row selectable above the raw escape.
+fn edit_cost_penalty(cost: u16) -> i64 {
+    -i64::from(cost) / 50
+}
 fn error(e: features::Error) -> Error {
     match e {
         features::Error::Privacy => Error::PrivacyDenied,
@@ -720,9 +726,7 @@ impl Controller {
                 && (composed.is_empty() || native_full)
                 && result.ranked.first().is_some_and(|c| c.id == 0));
         let best = composed.iter().map(|r| r.score).max().unwrap_or_default();
-        let strong_graph = composed
-            .iter()
-            .any(|r| !r.pinyin_competitor || (!r.mixed && folded.len() >= 16));
+        let strong_graph = composed.iter().any(|r| !r.pinyin_competitor);
         let mut ranked: Vec<_> = result
             .ranked
             .into_iter()
@@ -747,7 +751,7 @@ impl Controller {
                     };
                     let weak = row.pinyin_competitor
                         && row.completion == 0
-                        && (row.mixed || (folded.len() < 16 && !exact.is_empty()));
+                        && (row.mixed || !exact.is_empty());
                     let context = if row.mixed {
                         english::context_gain(&row.text)
                     } else {
@@ -763,7 +767,7 @@ impl Controller {
                 } else {
                     0
                 };
-                let adjusted = c.score + joint_gain - i64::from(cost) / 100;
+                let adjusted = c.score + joint_gain + edit_cost_penalty(cost);
                 if cost > 0 && adjusted <= raw_score {
                     return None;
                 }
@@ -1104,5 +1108,28 @@ mod merge_budget_tests {
         reserve_exact_and_composed(&mut texts, &["原生正确候选".into()], &composed, "input");
         assert_eq!(texts.len(), 29);
         assert_eq!(texts[8].0, "原生正确候选");
+    }
+
+    #[test]
+    fn final_page_caps_whole_sentences_before_common_words() {
+        let long: Vec<String> = ["长句子候选甲", "长句子候选乙", "长句子候选丙", "长句子候选丁", "长句子候选戊"]
+            .into_iter()
+            .map(String::from)
+            .chain(["三字词甲", "三字词乙", "三字词丙", "三字词丁"].into_iter().map(String::from))
+            .chain(["常用".to_string(), "词表".to_string()])
+            .collect();
+        let out = trim_final_output(long, true);
+        let sentences = out
+            .iter()
+            .filter(|s| is_pure_han_text(s) && s.chars().count() >= 5)
+            .count();
+        assert!(sentences <= LONG_QUOTA, "{out:?}");
+        assert!(out.iter().take(8).any(|s| s == "常用"), "{out:?}");
+    }
+
+    #[test]
+    fn fuzzy_edit_penalty_is_material_and_keeps_rows_above_raw() {
+        assert!(edit_cost_penalty(800) <= -12);
+        assert!(edit_cost_penalty(800) > -30);
     }
 }

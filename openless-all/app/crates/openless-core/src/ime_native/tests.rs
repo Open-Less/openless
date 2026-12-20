@@ -1030,6 +1030,36 @@ fn single_and_two_syllable_readings_rank_by_real_frequency() {
     assert_eq!(top(&d, "xian", FULL), "先");
 }
 
+/// High-frequency single characters must not make the decoder prefer a
+/// multi-token split over a real multi-syllable word (both full pinyin and
+/// initial abbreviation).
+#[test]
+fn high_frequency_single_characters_do_not_beat_a_multi_syllable_word() {
+    let rows = [
+        ("shi", "是", 200_000_000),
+        ("jian", "件", 200_000_000),
+        ("shi jian", "时间", 100_000),
+    ];
+    let d = Dictionary::new(vec![fixture(Kind::Pinyin, &rows)]);
+    assert_eq!(top(&d, "shijian", FULL), "时间");
+    assert_eq!(top(&d, "sj", FULL), "时间");
+}
+
+/// The same token-partition guard prevents a long all-single-character
+/// sentence from outranking a real phrase covering the same input bytes.
+#[test]
+fn long_single_character_sentence_does_not_beat_a_multi_character_word() {
+    let rows = [
+        ("zhe", "这", 200_000_000),
+        ("ge", "个", 200_000_000),
+        ("ren", "人", 200_000_000),
+        ("hen", "很", 200_000_000),
+        ("zhe ge ren hen", "这个人很", 100_000),
+    ];
+    let d = Dictionary::new(vec![fixture(Kind::Pinyin, &rows)]);
+    assert_eq!(top(&d, "zhegerenhen", FULL), "这个人很");
+}
+
 fn locked_query(d: &Dictionary, raw: &str, locks: &[&str]) -> Reply {
     let (_, stamp) = reserve(&mut session(raw), d, FULL);
     let locks: Vec<String> = locks.iter().map(|s| (*s).to_string()).collect();
