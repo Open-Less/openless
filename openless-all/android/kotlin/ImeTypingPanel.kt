@@ -252,17 +252,21 @@ internal class ImeTypingPanel(
             candidateStrip.setEmptyHint(message)
         }
         voiceSheet.visibility = if (holdingVoice || recording || busy) VISIBLE else GONE
-        voiceHint.text = when {
-            holdingVoice && voiceCancelled -> if (english) "Release to cancel" else "松开取消"
-            holdingVoice -> if (english) "Release to insert · Slide up to cancel" else "松开输入 · 上滑取消"
-            busy -> if (english) "Processing…" else "正在处理…"
-            else -> ""
-        }
-        voiceHint.setTextColor(if (voiceCancelled) palette.error else palette.secondaryText)
+        renderVoiceHint()
         if (level != null) voiceWaveform.push(if (recording && level.isFinite()) level.coerceIn(0f, 1f) else 0f)
         if (!recording) voiceWaveform.clear()
         candidateStrip.setBlocked(recording || busy)
         updateGridAccessibility()
+    }
+
+    private fun renderVoiceHint() {
+        voiceHint.text = when {
+            holdingVoice && voiceCancelled -> if (english) "Release to cancel" else "松开取消"
+            holdingVoice -> if (english) "Release to insert · Slide up to cancel" else "松开输入 · 上滑取消"
+            processing -> if (english) "Processing…" else "正在处理…"
+            else -> ""
+        }
+        voiceHint.setTextColor(if (voiceCancelled) palette.error else palette.secondaryText)
     }
 
     private fun renderVoiceCancel(cancellable: Boolean) {
@@ -978,7 +982,14 @@ internal class ImeTypingPanel(
             val rejected = voiceRejected
             val terminal = hit(x, y)
             val hadTarget = terminal == pressed && pressed != null
+            // Processing can precede UP. The host need not render again on release.
+            // Carry only the current grant, never the callback from the held gesture.
+            val busyCancel = if (wasVoice && !cancelled && processing && !listening) voiceCancelModel?.enabled else null
             finishTouch()
+            if (busyCancel != null) {
+                renderVoiceCancel(busyCancel)
+                renderVoiceHint()
+            }
             when {
                 wasVoice -> onVoiceEnd(cancelled)
                 wasCursorSlide -> Unit
