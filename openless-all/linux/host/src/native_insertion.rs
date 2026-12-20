@@ -293,7 +293,9 @@ impl TextInsertionSession for AccessibilitySession {
             *delivery = result
                 .as_ref()
                 .err()
-                .filter(|error| error.code == BackendErrorCode::OutcomeUnknown)
+                .filter(|error| {
+                    error.code == BackendErrorCode::OutcomeUnknown && session.target.is_none()
+                })
                 .cloned();
             result
         })

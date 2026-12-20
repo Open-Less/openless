@@ -2274,6 +2274,18 @@ impl ActiveTextInsertion {
         result
     }
 
+    async fn copy(&self, text: String) -> Result<(), BackendError> {
+        let attempt = self.begin_insert_attempt("copy_after_insert_failure", &text);
+        let result = self.platform.copy(text).await;
+        log::info!(
+            "[insert-diagnostics] session_id={} attempt={} operation=copy_after_insert_failure result={:?}",
+            self.session_id,
+            attempt,
+            result.as_ref().map(|_| ()).map_err(|error| error.code),
+        );
+        result
+    }
+
     fn push(self: &Arc<Self>, delta: &crate::types::PolishDelta) {
         if !self.streaming || delta.is_final {
             return;
@@ -11526,7 +11538,40 @@ impl OpenLessBackend {
                 )
             })?;
         let insertion = insertion.await?;
-        let result = insertion.finish(final_text).await;
+        let finish_result = insertion.finish(final_text.clone()).await;
+        let result = match finish_result {
+            Ok(outcome) => Ok(outcome),
+            Err(error) if self.can_copy_after_insertion_failure(session_id, &error) => {
+                log::info!(
+                    "[insert-diagnostics] session_id={} operation=copy_after_insert_failure error={:?}",
+                    session_id,
+                    error.code,
+                );
+                match insertion.copy(final_text).await {
+                    Ok(()) => {
+                        // A failed native finish may still own a composition or input-source
+                        // lease. Reuse the normal cleanup path after preserving the result.
+                        if let Err(cleanup_error) = self.cancel_text_insertion(session_id).await {
+                            log::warn!(
+                                "[insert-diagnostics] session_id={} operation=cleanup_after_copy_fallback error={:?}",
+                                session_id,
+                                cleanup_error.code,
+                            );
+                        }
+                        Ok(InsertOutcome::CopiedFallback)
+                    }
+                    Err(copy_error) => {
+                        log::warn!(
+                            "[insert-diagnostics] session_id={} operation=copy_after_insert_failure error={:?}",
+                            session_id,
+                            copy_error.code,
+                        );
+                        Err(error)
+                    }
+                }
+            }
+            Err(error) => Err(error),
+        };
         let keep_for_cleanup =
             result.is_err() && insertion.platform.retains_cleanup_on_terminal_error();
         let mut insertions = self
@@ -11544,6 +11589,20 @@ impl OpenLessBackend {
             insertions.remove(&session_id);
         }
         result
+    }
+
+    fn can_copy_after_insertion_failure(
+        &self,
+        session_id: SessionId,
+        error: &BackendError,
+    ) -> bool {
+        if error.code == BackendErrorCode::Cancelled {
+            return false;
+        }
+        let state = self.state.read().expect("backend state lock poisoned");
+        state
+            .session(session_id)
+            .is_some_and(|snapshot| snapshot.phase == DictationPhase::Inserting)
     }
 
     fn cancel_text_insertion(
@@ -20865,11 +20924,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn insertion_failure_persists_generated_text_and_releases_the_session() {
+    async fn insertion_failure_copies_generated_text_and_releases_the_session() {
         crate::testing::logging::start();
         let data_dir = std::env::temp_dir().join(format!(
             "openless-core-insert-failure-history-{}",
             uuid::Uuid::new_v4().simple()
+        ));
+        let inserter = Arc::new(crate::testing::FixtureTextInserter::failing(
+            BackendError::new(BackendErrorCode::Platform, "fixture insertion failure"),
         ));
         let backend = OpenLessBackend::new(
             BackendConfig {
@@ -20878,9 +20940,7 @@ mod tests {
             },
             BackendDependencies {
                 host_actions: Arc::new(FakeHost::default()),
-                text_inserter: Arc::new(crate::testing::FixtureTextInserter::failing(
-                    BackendError::new(BackendErrorCode::Platform, "fixture insertion failure"),
-                )),
+                text_inserter: inserter.clone(),
                 dictation_engine: Arc::new(
                     crate::testing::FixtureDictationEngine::successful_with_metadata(
                         "raw voice",
@@ -20904,18 +20964,17 @@ mod tests {
         backend.start().await.unwrap();
 
         let session_id = backend.start_dictation().await.unwrap();
-        let error = backend
+        let result = backend
             .stop_dictation()
             .await
-            .expect_err("insertion must fail");
-
-        assert_eq!(error.code, BackendErrorCode::Platform);
+            .expect("insertion failure must preserve the generated text");
+        assert_eq!(result.inserted, crate::types::InsertStatus::CopiedFallback);
         let logs = crate::testing::logging::matching(&format!(
             "[insert-diagnostics] session_id={session_id} "
         ));
         assert!(logs
             .iter()
-            .any(|line| line.contains("attempt=1 operation=insert_final result=Err(Platform)")));
+            .any(|line| line.contains("operation=copy_after_insert_failure error=Platform")));
         assert!(!logs
             .iter()
             .any(|line| line.contains("generated text")
@@ -20926,13 +20985,17 @@ mod tests {
         assert_eq!(history[0].raw_transcript, "raw voice");
         assert_eq!(history[0].final_text, "generated text");
         assert_eq!(history[0].polish_source.as_deref(), Some("polished source"));
-        assert_eq!(history[0].error_code.as_deref(), Some("insertFailed"));
+        assert_eq!(history[0].error_code, None);
         assert_eq!(
             history[0].insert_status,
-            crate::types::HistoryInsertStatus::Failed
+            crate::types::HistoryInsertStatus::CopiedFallback
         );
         assert_eq!(backend.snapshot().dictation.phase, DictationPhase::Idle);
-        assert!(backend.list_activity().unwrap().is_empty());
+        assert!(!backend.list_activity().unwrap().is_empty());
+        assert!(inserter.actions().iter().any(|action| matches!(
+            action,
+            crate::testing::FixtureInsertionAction::Copy { text, .. } if text == "generated text"
+        )));
 
         let _ = crate::fs_ops::remove_dir_all(data_dir);
     }
