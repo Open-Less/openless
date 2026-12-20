@@ -24,7 +24,8 @@ export class ImeTheme {
   static readonly teal: Resource = $r('app.color.ime_voice_teal');
   static readonly blue: Resource = $r('app.color.ime_voice_blue');
   static readonly panel: Resource = $r('app.color.ime_panel_surface');
-  static readonly elevated: Resource = $r('app.color.ime_panel_elevated');
+  // 小艺参考图底色：略深一档的浅灰（dark 同步 #292C31），避免纯白 #FFFFFF 底。
+  static readonly elevated: Resource = $r('app.color.ime_panel_surface');
   static readonly selected: Resource = $r('app.color.ime_panel_selected');
   static readonly error: Resource = $r('app.color.ime_error');
 }

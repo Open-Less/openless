@@ -426,6 +426,11 @@ export struct AssistantPanel {
   @LocalStorageProp('actorActive') live: boolean = false
   @LocalStorageProp('fullAccess') access: boolean = false
   @LocalStorageProp('actorPro') config: string = '{}'
+  aboutToAppear(): void {
+    // 补充申请避让：翻译/润色以凸出卡片（raised extension）呈现，进入时同步
+    // 申请该高度，让面板按卡片上抬并刷新避让区，不遮住宿主编辑框。
+    void panelLayout.setExtensionHeight(RAISED_ASSISTANT_HEIGHT)
+  }
   aboutToDisappear(): void {
     // HM-R3: 仅当确实有进行中的生成/已生成的预览时才取消并清状态；
     // 无输入未操作时面板卸载绝不写「已取消，原文保留」之类文案——那正是
@@ -475,16 +480,20 @@ export struct AssistantPanel {
     return this.displayText() === ''
   }
   private translationBoxTap(): void {
-    if (!this.engineReady()) return
-    // 小艺 photo_3 → photo_5：点按只进入输入态（占位从「点击开始翻译」切到
-    // 「输入要翻译的内容」）；真正发起翻译由上屏箭头触发。
+    if (!this.engineReady()) { this.enableFeature(); return }
+    // 小艺 photo_3 → photo_5：点按进入输入态（占位从「点击开始翻译」切到
+    // 「输入要翻译的内容」）并真正对当前选区/草稿发起翻译；同时再次确认
+    // 凸出卡片避让高度。
     this.inputting = true
+    void panelLayout.setExtensionHeight(RAISED_ASSISTANT_HEIGHT)
+    if (!this.studio.preview) session.actorTranslationSource()
   }
   /** 右侧发送箭头：有译文预览则上屏；否则对当前选区/草稿发起翻译。 */
   private translationArrowAction(): void {
     if (!this.engineReady()) { this.enableFeature(); return }
     if (this.studio.preview) { session.actorTranslationCommit(); return }
     this.inputting = true
+    void panelLayout.setExtensionHeight(RAISED_ASSISTANT_HEIGHT)
     session.actorTranslationSource()
   }
   /** HM-R3: 幻影文案过滤——取消语义的残留 status 永不显示（无输入未操作
@@ -502,9 +511,11 @@ export struct AssistantPanel {
     session.setTranslationLanguage(code)
   }
   @Builder closeButton() {
-    // 小艺参考图 photo_3：右上角浅底圆形 ✕ 关闭。
-    Text('✕').fontSize('16vp').fontColor(ImeTheme.label).width(34).height(34)
-      .textAlign(TextAlign.Center).borderRadius(17).backgroundColor(ImeTheme.key)
+    // 小艺参考图 photo_3：右上角浅底圆形 ✕ 关闭。用 Button 承载点击，
+    // 避免 Text 命中/无障碍语义被裁切导致点按无效。
+    Button({ type: ButtonType.Circle }) {
+      Text('✕').fontSize('16vp').fontColor(ImeTheme.label).textAlign(TextAlign.Center)
+    }.width(34).height(34).backgroundColor(ImeTheme.elevated)
       .accessibilityText('关闭并收起')
       .onClick(() => { this.panel = '' })
   }
@@ -530,20 +541,25 @@ export struct AssistantPanel {
   }
   @Builder topSelector() {
     if (this.polish) {
-      Text(this.selectorLabel() + ' ▾').fontSize('12vp').fontColor(ImeTheme.label)
-        .padding({ left: 10, right: 10, top: 6, bottom: 6 }).backgroundColor(ImeTheme.key).borderRadius(8)
+      Button({ type: ButtonType.Normal }) {
+        Text(this.selectorLabel() + ' ▾').fontSize('12vp').fontColor(ImeTheme.label)
+          .maxLines(1)
+      }.height(34).padding({ left: 10, right: 10, top: 6, bottom: 6 })
+        .backgroundColor(ImeTheme.elevated).borderRadius(8)
         .accessibilityText('润色风格选择器')
         .bindMenu(this.selectorMenu())
     } else {
       // 小艺参考图 photo_3：左上语言切换胶囊「中 ⇌ 英 ▾」（点按选目标语言）。
-      Text(this.selectorLabel() + ' ▾').fontSize('13vp').fontColor(ImeTheme.label)
-        .padding({ left: 12, right: 12, top: 7, bottom: 7 })
-        .backgroundColor(ImeTheme.key).borderRadius(18)
+      Button({ type: ButtonType.Normal }) {
+        Text(this.selectorLabel() + ' ▾').fontSize('13vp').fontColor(ImeTheme.label)
+          .maxLines(1)
+      }.height(34).padding({ left: 12, right: 12, top: 7, bottom: 7 })
+        .backgroundColor(ImeTheme.elevated).borderRadius(18)
         .accessibilityText('翻译语言切换：' + this.langLabel(this.studio.source || 'zh') + '到' + this.langLabel(this.studio.target || 'en'))
         .bindMenu(this.selectorMenu())
     }
   }
-  /** 小艺参考图：翻译条第二行白底圆角输入框（占位「点击开始翻译/输入要
+  /** 小艺参考图：翻译条第二行浅灰圆角输入框（占位「点击开始翻译/输入要
    *  翻译的内容」+ 右侧发送箭头）；固定 44vp 槽高，展开工具面板时随
    *  raisedPanel 常驻本卡片，不增减高度、不重排，避免上下抖动。 */
   @Builder translationInputBox() {
@@ -629,13 +645,13 @@ export struct AssistantPanel {
             Scroll() {
               Text(this.displayText()).fontSize('13vp').maxLines(3).width('100%')
             }.layoutWeight(1).height(44).scrollBar(BarState.Off)
-              .backgroundColor(ImeTheme.key).borderRadius(8).padding({ left: 8, right: 8, top: 4, bottom: 4 })
+              .backgroundColor(ImeTheme.elevated).borderRadius(8).padding({ left: 8, right: 8, top: 4, bottom: 4 })
               .accessibilityText('润色预览')
             this.sendArrowButton()
           }
         }.width('100%').height(44).alignItems(VerticalAlign.Center)
       } else {
-        // 小艺参考图：翻译条第二行固定为白底圆角输入框（44vp 槽高不变）；
+        // 小艺参考图：翻译条第二行固定为浅灰圆角输入框（44vp 槽高不变）；
         // 展开工具面板时 raisedPanel 常驻，同一槽位不增不减，故无上下抖动。
         this.translationInputBox()
       }
