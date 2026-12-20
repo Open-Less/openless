@@ -27,7 +27,6 @@ mod vocabulary_position;
 
 #[path = "../../app/hosts/filesystem.rs"]
 mod filesystem;
-#[path = "../../app/hosts/live_settings.rs"]
 mod live_settings;
 
 #[cfg_attr(
