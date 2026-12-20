@@ -146,9 +146,7 @@ function isPublishableReleaseAsset(fileName) {
   if (
     fileName.startsWith('OpenLess_macos_') ||
     fileName.startsWith('OpenLess_windows_') ||
-    fileName.startsWith('OpenLess_android_') ||
     fileName.includes('-signed.') ||
-    fileName.startsWith('OpenLess-android-debug-') ||
     fileName === 'openless.exe' ||
     fileName.endsWith('.pdb') ||
     fileName.endsWith('.json') ||

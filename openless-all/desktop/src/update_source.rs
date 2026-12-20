@@ -68,10 +68,6 @@ mod tests {
             ("darwin", "aarch64", "latest-darwin-aarch64.json"),
             ("darwin", "x86_64", "latest-darwin-x86_64.json"),
             ("windows", "x86_64", "latest-windows-x86_64.json"),
-            ("android", "aarch64", "latest-android-aarch64.json"),
-            ("android", "armv7", "latest-android-armv7.json"),
-            ("android", "x86_64", "latest-android-x86_64.json"),
-            ("android", "i686", "latest-android-i686.json"),
         ] {
             assert!(
                 manifest_url(UpdateChannel::Stable, target, arch).ends_with(expected),

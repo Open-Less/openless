@@ -13,19 +13,19 @@ OpenLess has one Rust Core per profile. GPUI desktop clients, native platform ho
 | Desktop shell | [`desktop/src/main.rs`](../openless-all/desktop/src/main.rs), [`desktop/ui/src/shell.rs`](../openless-all/desktop/ui/src/shell.rs) |
 | Native hosts | [`macos/host/src/`](../openless-all/macos/host/src/), [`windows/host/src/`](../openless-all/windows/host/src/), [`linux/host/src/`](../openless-all/linux/host/src/) |
 | Linux runtime and input | [`linux/runtime/src/`](../openless-all/linux/runtime/src/), [`linux/fcitx5-plugin/`](../openless-all/linux/fcitx5-plugin/) |
-| Mobile hosts | [`android/rust/`](../openless-all/android/rust/), [`harmony/rust/`](../openless-all/harmony/rust/), [`ios/CoreHost/`](../openless-all/ios/CoreHost/) |
+| Native hosts | [`ios/CoreHost/`](../openless-all/ios/CoreHost/) and desktop hosts under `desktop/` |
 | UI and shared resources | [`desktop/ui/src/`](../openless-all/desktop/ui/src/), [`app/shared/`](../openless-all/app/shared/) |
 
 ## Executable boundaries
 
-Source contracts and build checks are the authority for platform isolation, filesystem installation, event routing, storage recovery, and package composition. Run the relevant checks through `./build check` or the subsystem test commands in the source tree. The frontend prebuild also verifies the agent-text inventory, Android IPC boundaries, and Harmony startup contracts.
+Source contracts and build checks are the authority for platform isolation, filesystem installation, event routing, storage recovery, and package composition. Run the relevant checks through `./build check` or the subsystem test commands in the source tree. The frontend prebuild also verifies the agent-text inventory, native host contracts.
 
 ## Runtime shape
 
 A native shortcut or command creates a Core session with a session ID. Audio capture, recognition, optional polish or translation, ordered delivery, insertion, and history publish typed events. The window owner confirms or cancels requests by session ID, so late results cannot modify a later session. Platform hosts own native permissions, focus evidence, text insertion, credential storage, and filesystem operations.
 
-The storage and filesystem operator rules are documented in the [SQLite recovery runbook](development/core-sqlite-store.md). Linux fallback order and headless operation are documented in the [Linux guide](linux-cli-and-fallbacks.md). Android and iOS retain separate platform notes for device validation, keyboard provenance, and non-code constraints.
+The storage and filesystem operator rules are documented in the [SQLite recovery runbook](development/core-sqlite-store.md). Linux fallback order and headless operation are documented in the [Linux guide](linux-cli-and-fallbacks.md). iOS retains separate platform notes for device validation and keyboard provenance.
 
 ## Mobile clients
 
-[Android](../openless-all/android/README.md) and [HarmonyOS](../openless-all/harmony/) use native bridges around Core and share mobile input-method resources. [iOS](../openless-all/ios/) ships native App, Keyboard, and CoreHost targets. Desktop packages use GPUI and platform-specific hosts under `macos`, `windows`, and `linux`.
+[iOS](../openless-all/ios/) ships native App, Keyboard, and CoreHost targets. Desktop packages use GPUI and platform-specific hosts under `macos`, `windows`, and `linux`.

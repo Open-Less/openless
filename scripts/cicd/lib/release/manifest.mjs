@@ -10,7 +10,6 @@ import {
 } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import {
-  ANDROID_TAURI_ROOT,
   DEFAULT_CDN_BASE_URL,
   DESKTOP_ROOT,
 } from '../context.mjs';
@@ -18,13 +17,6 @@ import { parseReleaseTag, readAllVersions } from '../version.mjs';
 
 export const SIGNATURE_INDEX_NAME = 'updater-signatures.json';
 export const SHA256SUMS_NAME = 'SHA256SUMS';
-
-export const ANDROID_ABI_TO_ARCH = {
-  'arm64-v8a': 'aarch64',
-  'armeabi-v7a': 'armv7',
-  x86: 'i686',
-  x86_64: 'x86_64',
-};
 
 export function sha256Buffer(buf) {
   return createHash('sha256').update(buf).digest('hex');
@@ -53,7 +45,7 @@ export function decodeMinisignCommentVersion(signatureB64) {
 
 function defaultBundleDirForTarget(target) {
   if (target === 'darwin' || target === 'windows') return join(DESKTOP_ROOT, 'target', 'release', 'bundle');
-  return join(ANDROID_TAURI_ROOT, 'target', 'release', 'bundle');
+  return join(DESKTOP_ROOT, 'target', 'release', 'bundle');
 }
 
 export function writeUpdaterManifest({
@@ -79,20 +71,7 @@ export function writeUpdaterManifest({
   }
 
   let artifactPath = null;
-  if (target === 'android') {
-    const abiEntry = Object.entries(ANDROID_ABI_TO_ARCH).find(([, a]) => a === arch);
-    if (!abiEntry) throw new Error(`Unsupported Android updater arch: ${arch}`);
-    const [abi] = abiEntry;
-    const exact = join(bundleDir, `OpenLess_${version}_${abi}.apk`);
-    if (existsSync(exact)) {
-      artifactPath = exact;
-    } else if (existsSync(bundleDir)) {
-      const match = readdirSync(bundleDir)
-        .filter((name) => name.endsWith(`_${abi}.apk`) && !name.startsWith('OpenLess_android_'))
-        .sort()[0];
-      if (match) artifactPath = join(bundleDir, match);
-    }
-  } else if (target === 'darwin') {
+  if (target === 'darwin') {
     for (const rel of [`macos/OpenLess_${arch}.app.tar.gz`, `OpenLess_${arch}.app.tar.gz`, 'macos/OpenLess.app.tar.gz']) {
       const p = join(bundleDir, rel);
       if (existsSync(p)) {
@@ -313,10 +292,6 @@ export function stageCompatibilityAliases({ sourceDir, outputDir }) {
       match: (n) => n.endsWith('_x64-setup.exe') && !n.startsWith('OpenLess_windows_'),
       alias: 'OpenLess_windows_x86_64-setup.exe',
     },
-    ...['arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64'].map((abi) => ({
-      match: (n) => n.endsWith(`_${abi}.apk`) && !n.startsWith('OpenLess_android_'),
-      alias: `OpenLess_android_${abi}.apk`,
-    })),
   ];
 
   for (const rule of rules) {

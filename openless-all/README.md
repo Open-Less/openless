@@ -52,7 +52,6 @@ Start with the affected workflow in the running client. For changes to the capsu
 ./build impact --base WORKTREE
 ```
 
-The desktop checks build the actual binary. Use `./build check frontend` for changes to the Android and HarmonyOS web frontend. [The CI workflow](../.github/workflows/ci.yml) supports `platform=desktop` for all three native clients and the shared capsule library.
 
 ## Packages
 
@@ -81,21 +80,6 @@ printf '{}\n' | openless ctl config call sherpa_engine_prepare
 
 Build `openless-linux-runtime` with `--no-default-features` to omit native local inference and the X11 clipboard adapter, or enable `x11-clipboard` separately.
 
-## Android Build
-
-See [`android/README.md`](android/README.md#build-and-verification) for Android SDK/NDK versions, generated Tauri Android scaffolding, APK builds across ABIs (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`), and device verification.
-
-## HarmonyOS Build
-
-Requirements: HarmonyOS Command Line Tools (`../harmony/scripts/prepare-harmony-sdk.sh` fetches the pinned archive with SHA-256 verification), Python 3, Node.js 22+, and `rustup target add aarch64-unknown-linux-ohos`.
-
-```bash
-cd openless-all/app
-bash ../harmony/scripts/build-harmony-frontend.sh
-```
-
-Unsigned HAP output is placed under `${OPENLESS_CACHE_ROOT:-/data-win/openless-cache}/harmony/openless-project/entry/build/default/outputs/default/`. The packaging script stages deliverables in `app/target/harmony-packages/`.
-
 ## iOS Build
 
 The native SwiftUI/UIKit app, keyboard extension, and Rust `CoreHost` live under [`openless-all/ios/`](ios/). Build an unsigned device `.ipa` locally (requires macOS with Xcode) via `./build ios`, or dispatch on GitHub Actions via `./build ios --cloud`. See [docs/design/ios-ui-architecture-redesign.md](../docs/design/ios-ui-architecture-redesign.md), [ios/KEYBOARD.md](ios/KEYBOARD.md), and [ios/MATERIALS.md](ios/MATERIALS.md) for entry points, keyboard notes, and external materials.
@@ -114,6 +98,4 @@ These build outputs are intentionally untracked:
 - `desktop/target/`
 - `desktop/linux/target/`
 - `desktop/packaging/node_modules/`
-- `app/src-tauri/target/`
-- `app/src-tauri/gen/`
 - `.DS_Store`

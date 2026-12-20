@@ -12,9 +12,6 @@ import {
   writeGithubOutput,
 } from './lib/context.mjs';
 import { computeImpact } from './lib/impact.mjs';
-import { ANDROID_ABI_MATRIX, buildAndroid, checkAndroid, parseAndroidAbis } from './lib/platforms/android.mjs';
-import { ensureFrontendDist, runFrontendChecks } from './lib/platforms/frontend.mjs';
-import { buildHarmony, checkHarmony } from './lib/platforms/harmony.mjs';
 import { buildIos, checkIos } from './lib/platforms/ios.mjs';
 import { buildLinux, checkLinux } from './lib/platforms/linux.mjs';
 import { checkCapsule } from './lib/platforms/desktop.mjs';
@@ -77,7 +74,7 @@ Usage:
   ./build cache <report|prune> [options]    Inspect or enforce the GitHub Actions cache budget
 
 Platforms:
-  frontend | macos | macos-aarch64 | macos-x86_64 | windows | linux | ios
+macos | macos-aarch64 | macos-x86_64 | windows | linux | ios
 
 Native checks:
   check macos | check windows | check linux --no-package | check capsule
@@ -120,12 +117,6 @@ async function handlePlatformBuild(platformArg, flags) {
       : process.env.OPENLESS_PREBUILT_DIST || '';
 
   switch (platformArg) {
-    case 'frontend':
-      return ensureFrontendDist({
-        prebuiltDist,
-        forceRebuild: !prebuiltDist,
-        dryRun,
-      });
     case 'macos':
     case 'macos-aarch64':
     case 'macos-x86_64': {
@@ -161,16 +152,6 @@ async function handlePlatformBuild(platformArg, flags) {
         format: flags.format ?? 'all',
         dryRun,
       });
-    case 'android':
-      return buildAndroid({
-        abis: String(flags.abis || flags.abi || process.env.OPENLESS_ANDROID_TARGETS || 'aarch64'),
-        mode: typeof flags.mode === 'string' ? flags.mode : 'auto',
-        signMode: typeof flags.sign === 'string' ? flags.sign : 'auto',
-        outputDir: typeof flags['output-dir'] === 'string' ? flags['output-dir'] : '',
-        label: typeof flags.label === 'string' ? flags.label : 'build',
-        prebuiltDist,
-        dryRun,
-      });
     case 'ios':
       return buildIos({
         target: typeof flags.target === 'string' ? flags.target : 'device',
@@ -178,12 +159,6 @@ async function handlePlatformBuild(platformArg, flags) {
         signing: typeof flags.signing === 'string' ? flags.signing : 'unsigned',
         packageIpa: !asBool(flags['no-ipa']),
         outputDir: typeof flags['output-dir'] === 'string' ? flags['output-dir'] : '',
-        dryRun,
-      });
-    case 'harmony':
-      return buildHarmony({
-        channel: typeof flags.channel === 'string' ? flags.channel : 'none',
-        uploadAppGallery: asBool(flags['upload-appgallery']),
         dryRun,
       });
     default:
@@ -211,12 +186,6 @@ async function handleCheck(areaArg, flags) {
       process.stdout.write(`[version] OK: all synced version files match ${res.version}\n`);
       return;
     }
-    case 'frontend':
-      return runFrontendChecks({
-        platformOnly: typeof flags['platform-only'] === 'string' ? flags['platform-only'] : '',
-        prebuiltDist,
-        dryRun,
-      });
     case 'macos':
       return checkMacos({
         dryRun,
@@ -227,16 +196,8 @@ async function handleCheck(areaArg, flags) {
       });
     case 'linux':
       return checkLinux({ dryRun, packageArtifacts: !asBool(flags['no-package']) });
-    case 'android':
-      return checkAndroid({
-        runEmulator: asBool(flags.emulator),
-        prebuiltDist,
-        dryRun,
-      });
     case 'ios':
       return checkIos({ dryRun });
-    case 'harmony':
-      return checkHarmony({ dryRun });
     case 'capsule':
       return checkCapsule({ dryRun, sharedOnly: asBool(flags['shared-only']) });
     default:
@@ -421,28 +382,8 @@ function handleRelease(positionals, flags) {
     );
     return;
   }
-  if (sub === 'android-matrix') {
-    const raw = positionals[1] || flags.abis || 'aarch64';
-    const entries =
-      raw === 'all'
-        ? ANDROID_ABI_MATRIX
-        : parseAndroidAbis(raw, { defaultAbis: ['aarch64'] });
-    const matrix = JSON.stringify(
-      entries.map((e) => ({
-        abi: e.abi,
-        rust_target: e.rustTarget,
-        gradle_abi: e.gradleAbi,
-        output_key: e.outputKey,
-      })),
-    );
-    if (asBool(flags['github-output'])) {
-      writeGithubOutput({ matrix });
-    }
-    process.stdout.write(`${matrix}\n`);
-    return;
-  }
   throw new Error(
-    `Unknown release subcommand "${sub}". Expected prepare, publish, manifest, homebrew, mirror, or android-matrix.`,
+    `Unknown release subcommand "${sub}". Expected prepare, publish, manifest, homebrew, mirror.`,
   );
 }
 

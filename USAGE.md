@@ -38,25 +38,10 @@ Install the desktop DEB or RPM for the GPUI interface and Fcitx5 integration. Us
 2. Check the shortcut status in Settings. Enable the OpenLess addon if you use Fcitx5.
 3. Update with your distribution's package tools.
 
-### Android (8.0+)
-
-1. Download `OpenLess_<version>_arm64-v8a.apk` from [GitHub Releases](https://github.com/Open-Less/openless/releases/latest) (use `armeabi-v7a` for older 32-bit devices).
-2. Allow installing unknown apps and install the APK.
-3. Grant microphone permission on first recording. To dictate into other apps, enable the OpenLess keyboard in system input-method settings and switch to it.
-4. Check for updates under **Settings → About & updates**.
-
 ### iOS (16+)
 
 1. Native iOS app, keyboard extension, and Rust `CoreHost` live under [`openless-all/ios/`](openless-all/ios/) (unsigned device `.ipa` builds via `./build ios` or `./build ios --cloud`; sign with Xcode / AltStore / SideStore / Sideloadly to install on an iPhone).
 2. See [docs/design/ios-ui-architecture-redesign.md](docs/design/ios-ui-architecture-redesign.md), [openless-all/ios/KEYBOARD.md](openless-all/ios/KEYBOARD.md), and [openless-all/ios/MATERIALS.md](openless-all/ios/MATERIALS.md) for architecture entry points, keyboard notes, and external materials.
-
-### HarmonyOS (adapting)
-
-1. Download the unsigned `OpenLess_harmony_arm64.hap` from the release assets.
-2. Sign it for your device before installing (devices reject unsigned HAPs; debug certificate must match bundle `openless.hm.com` and profile must include your device). DevEco Studio automatic signing handles this, or place signing files in `~/.local/share/harmony/signing/local-test` (`OPENLESS_HARMONY_SIGNING_DIR`).
-3. Install with DevEco Studio or `hdc`. Open the main app once to configure speech services before using the input method.
-
----
 
 ## First-Time Setup
 
@@ -64,9 +49,7 @@ Install the desktop DEB or RPM for the GPUI interface and Fcitx5 integration. Us
 
 - **macOS**: Open **System Settings → Privacy & Security** and grant **Microphone** and **Accessibility**. After granting Accessibility, **quit OpenLess completely and relaunch** so global hotkeys take effect.
 - **Windows**: Grant **Microphone** permission when prompted, then check **Settings → Permissions & data** to confirm the global hotkey listener is active.
-- **Android**: Grant **Microphone** on first use and enable **OpenLess Keyboard** under System Settings → Language & input. Accessibility is optional and only needed if you enable local vocabulary learning inside supported editors.
 - **iOS**: Grant **Microphone** (and Speech Recognition if used). Enable **Settings → General → Keyboard → Keyboards → Add New Keyboard → OpenLess** and turn on **Allow Full Access** for shared settings and voice control.
-- **HarmonyOS**: Grant **Microphone** and **Network**, then enable **OpenLess InputMethod** in system input-method settings (no accessibility permission required).
 
 ### Configure Speech & Model Services
 
@@ -116,7 +99,6 @@ Desktop hosts provide a standalone **Ask** window and selected-text rewrite work
 
 - **Personal Dictionary**: Add names, domain terms, and acronyms under **Dictionary**. Enabled entries are sent as ASR hotwords (where supported) and injected into the polish prompt.
 - **Learn from Corrections (experimental, opt-in)**: Under **Settings → Experiments & Extensions**, OpenLess can observe post-insertion edits in supported editors and suggest new terms for explicit confirmation (never silently added, never uploaded).
-- **Cursor Context (opt-in, off by default)**: Under **Settings → Privacy → Data storage**, OpenLess can read a few hundred characters around the caret (macOS / Windows UIA / Android IME `InputConnection`) to disambiguate homophones. Password fields, Secure Input, password managers, and terminals are always excluded.
 
 ### History, Remote Input & Encrypted Cloud Sync
 
@@ -151,8 +133,6 @@ This is a Windows OS limitation ([issue #457](https://github.com/Open-Less/openl
 **Q: How do I use local ASR so audio never leaves my machine?**  
 Download a local model (Windows: **Settings → AI & Models → Local ASR Models**; macOS: **Settings → Experiments & Extensions → Experimental Local Speech Models**), then enable the local provider in **ASR Providers** and **drag it to the very top** of the list. Requests always use the first enabled provider (switch back to Traditional mode if you were in Multimodal mode).
 
-**Q: Do Linux, iOS, or HarmonyOS support auto-updates?**  
-No. Linux is updated via rebuilt source or manually installed packages; iOS is rebuilt and signed from source; HarmonyOS currently requires installing a new signed HAP.
 
 ---
 

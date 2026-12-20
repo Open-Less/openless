@@ -36,25 +36,10 @@ brew update && brew upgrade openless
 2. 在设置中检查快捷键状态。使用 Fcitx5 时，启用 OpenLess 插件。
 3. 使用系统包管理器更新。命令行用法见 [Linux CLI 指南](docs/linux-cli-and-fallbacks.md)。
 
-### Android（8.0 及以上）
-
-1. 前往 [GitHub Releases](https://github.com/Open-Less/openless/releases/latest) 下载 `OpenLess_<version>_arm64-v8a.apk`（老款 32 位设备选择 `armeabi-v7a`）。
-2. 允许安装未知来源应用并完成安装。
-3. 首次录音时授予麦克风权限；如需在其他应用中输入文字，请在系统「语言与输入法」中启用 OpenLess 键盘并设为当前输入法。
-4. 应用内更新位于「设置 → 关于与更新」。
-
 ### iOS（16 及以上）
 
 1. 原生 iOS 应用、键盘扩展与 Rust `CoreHost` 位于 [`openless-all/ios/`](openless-all/ios/)（可通过 `./build ios` 或 `./build ios --cloud` 构建未签名设备 IPA，真机安装需通过 Xcode / AltStore / SideStore / Sideloadly 签名）。
 2. 架构入口、键盘说明与外部物料清单见 [iOS 架构索引](docs/design/ios-ui-architecture-redesign.md)、[openless-all/ios/KEYBOARD.md](openless-all/ios/KEYBOARD.md) 与 [openless-all/ios/MATERIALS.md](openless-all/ios/MATERIALS.md)。
-
-### HarmonyOS（适配中）
-
-1. 从同一 Release 下载未签名的 `OpenLess_harmony_arm64.hap`。
-2. 安装到手机/平板前需使用匹配包名 `openless.hm.com` 且包含本机的调试证书与 Profile 签名（可使用 DevEco Studio 自动签名，或将签名材料放入 `~/.local/share/harmony/signing/local-test`，可通过 `OPENLESS_HARMONY_SIGNING_DIR` 覆盖）。
-3. 通过 DevEco Studio 或 `hdc` 安装；首次请先打开主应用完成语音服务配置再切换输入法。
-
----
 
 ## 首次配置
 
@@ -62,9 +47,7 @@ brew update && brew upgrade openless
 
 - **macOS**：在「系统设置 → 隐私与安全」中授予 **麦克风** 与 **辅助功能** 权限。授予辅助功能后必须**完全退出并重新启动** OpenLess，全局快捷键才会生效。
 - **Windows**：按提示授予 **麦克风** 权限，并在「设置 → 权限与数据」确认全局快捷键监听器状态为「已启动」。
-- **Android**：首次录音时授予 **麦克风** 权限，并在系统输入法设置中启用 **OpenLess 键盘**。无障碍权限为可选项，仅在启用「从纠正中学习」观察编辑器文本时需要。
 - **iOS**：按提示授予 **麦克风**（及语音识别，如启用）。在「系统设置 → 通用 → 键盘 → 键盘 → 添加新键盘 → OpenLess」启用键盘，并开启 **允许完全访问** 以共享设置与语音控制。
-- **HarmonyOS**：按系统声明授予 **麦克风** 与 **网络** 权限，在系统输入法管理中启用「OpenLess 输入法」即可（无需无障碍权限）。
 
 ### 配置语音与模型服务
 
@@ -114,7 +97,6 @@ brew update && brew upgrade openless
 
 - **个人词典**：在主窗口 → **词典** 中添加人名、产品名与术语。已启用词条会自动作为 ASR 热词（渠道支持时）并注入润色提示词。
 - **从纠正中学习（实验性，默认关闭）**：在「设置 → 实验与扩展」开启后，可在支持的编辑器里观察你对落字结果的修正并弹窗询问是否记住；所有建议均须手动确认，不静默学习、不上传。
-- **光标上下文（默认关闭）**：在「设置 → 隐私 → 数据存储」开启后，听写时会读取光标前后数百字符（macOS / Windows UIA / Android 键盘 `InputConnection`），辅助模型区分同音字。密码框、安全输入、密码管理器与终端始终自动排除。
 
 ### 历史记录、手机远程输入与加密云同步
 
