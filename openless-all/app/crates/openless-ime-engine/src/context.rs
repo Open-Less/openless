@@ -483,8 +483,7 @@ fn looks_like_email_token(token: &str) -> bool {
 }
 
 fn looks_like_version_token(token: &str) -> bool {
-    let trimmed =
-        token.trim_end_matches(|ch: char| matches!(ch, '.' | ',' | ';' | ':' | '!' | '?'));
+    let trimmed = token.trim_end_matches(['.', ',', ';', ':', '!', '?']);
     if trimmed.is_empty() {
         return false;
     }
@@ -882,7 +881,7 @@ pub fn english_prefix_hit_len(input: &str, candidate_text: &str) -> usize {
         if !input_ch.is_ascii() {
             break;
         }
-        if input_ch.to_ascii_lowercase() != candidate_ch.to_ascii_lowercase() {
+        if !input_ch.eq_ignore_ascii_case(&candidate_ch) {
             break;
         }
         hit += 1;
@@ -911,14 +910,13 @@ pub fn is_complete_entity_match(input: &str, candidate_text: &str) -> bool {
 
 fn is_short_english_word(text: &str) -> bool {
     let count = text.chars().count();
-    count >= 1
-        && count <= SHORT_ENGLISH_MAX_CHARS
+    (1..=SHORT_ENGLISH_MAX_CHARS).contains(&count)
         && text.chars().all(|ch| ch.is_ascii_alphabetic())
 }
 
 fn is_short_lowercase_ascii_word(text: &str) -> bool {
     let count = text.chars().count();
-    count >= 1 && count <= SHORT_ENGLISH_MAX_CHARS && text.chars().all(|ch| ch.is_ascii_lowercase())
+    (1..=SHORT_ENGLISH_MAX_CHARS).contains(&count) && text.chars().all(|ch| ch.is_ascii_lowercase())
 }
 
 fn is_english_candidate(candidate: &Candidate) -> bool {

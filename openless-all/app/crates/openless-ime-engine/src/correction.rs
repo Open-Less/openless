@@ -99,15 +99,11 @@ impl CorrectionSafety {
 /// Returns `true` when `text` contains an obvious URL pattern.
 pub fn text_looks_like_url(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    if lower.contains("://")
+    lower.contains("://")
         || lower.contains("http:/")
         || lower.contains("https:/")
         || lower.contains("www.")
         || lower.contains("ftp.")
-    {
-        return true;
-    }
-    false
 }
 
 /// Returns `true` when `text` contains an obvious email address pattern.
@@ -647,7 +643,7 @@ fn touch_key_string(samples: &[TouchSample]) -> String {
 }
 
 fn axis_edge_proximity(value: f32, size: f32) -> f32 {
-    if !(size > 0.0) || !value.is_finite() {
+    if size.is_nan() || size <= 0.0 || !value.is_finite() {
         return 0.0;
     }
     let t = (value / size).rem_euclid(1.0);

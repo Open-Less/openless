@@ -911,7 +911,7 @@ mod tests {
         assert_eq!(store.undo(second), Ok(false));
         assert_eq!(store.undo(RecordId(999)), Err(LearningError::NotFound));
 
-        assert_eq!(store.undo(first).unwrap(), true);
+        assert!(store.undo(first).unwrap());
         assert_eq!(store.stats(&key, 200).total_confirmations, 0);
         assert_eq!(store.stats(&key, 200).last_confirmed_at, None);
         assert_eq!(store.undo_last().unwrap(), None);
@@ -1101,7 +1101,7 @@ mod tests {
             .unwrap();
         let deletion = store.delete_key(&key, start + 10).unwrap();
         assert_eq!(store.stats(&key, start + 10).total_confirmations, 0);
-        assert_eq!(store.record_count() > 0, true);
+        assert!(store.record_count() > 0);
         assert_eq!(store.stats(&key, start + 10).recent_rejections, 1);
         assert!(store.score_multiplier(&key, start + 10) < 1.0);
         // Idempotent deletion returns the same tombstone id.

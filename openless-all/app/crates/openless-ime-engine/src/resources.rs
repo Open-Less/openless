@@ -665,8 +665,8 @@ impl ResourceManager {
     where
         F: FnOnce() -> Result<Resource, ResourceError>,
     {
-        let loaded = catch_unwind(AssertUnwindSafe(loader))
-            .unwrap_or_else(|_| Err(ResourceError::LoaderPanicked));
+        let loaded =
+            catch_unwind(AssertUnwindSafe(loader)).unwrap_or(Err(ResourceError::LoaderPanicked));
         match loaded {
             Ok(resource) => {
                 let actual = resource.kind();

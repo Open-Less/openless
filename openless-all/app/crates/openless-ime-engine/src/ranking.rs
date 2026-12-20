@@ -23,8 +23,8 @@ use crate::correction::{
     evaluate_correction_safety, text_looks_like_code, text_looks_like_email, text_looks_like_url,
     CorrectionBlockReason, CorrectionSafety,
 };
-use crate::recall::source_index;
 use crate::protocol::{Candidate, CandidateId, CandidateSource, FieldKind};
+use crate::recall::source_index;
 
 /// Initial model feature dimensionality (plan §8.1: retains 32 dimensions).
 pub const FEATURE_DIMENSIONS: usize = 32;
@@ -264,10 +264,7 @@ pub fn is_low_quality_filler(text: &str) -> bool {
         return true;
     }
     let chars: Vec<char> = text.chars().collect();
-    if chars.len() >= 6 && chars.iter().all(|ch| *ch == chars[0]) {
-        return true;
-    }
-    false
+    chars.len() >= 6 && chars.iter().all(|ch| *ch == chars[0])
 }
 
 fn blocked_correction_reason(safety: &CorrectionSafety) -> FilterReason {

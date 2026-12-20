@@ -437,12 +437,12 @@ pub fn balance_candidate_quotas(candidates: Vec<Candidate>, input_len: u32) -> V
     }
 
     if order.len() < CANDIDATE_BAR_SIZE {
-        for index in 0..candidates.len() {
+        for (index, is_selected) in selected.iter_mut().enumerate() {
             if order.len() >= CANDIDATE_BAR_SIZE {
                 break;
             }
-            if !selected[index] {
-                selected[index] = true;
+            if !*is_selected {
+                *is_selected = true;
                 order.push(index);
             }
         }

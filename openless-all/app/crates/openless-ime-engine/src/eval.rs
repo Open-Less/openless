@@ -1304,7 +1304,7 @@ mod tests {
     #[test]
     fn misses_and_empty_replays_have_zero_rates() {
         let case = ReplayCase::new(1, "mi", "密");
-        let report = evaluate_replay(&[case.clone()], &[output(Vec::new(), 10)]);
+        let report = evaluate_replay(std::slice::from_ref(&case), &[output(Vec::new(), 10)]);
         assert_eq!(report.metrics.top1_hits, 0);
         assert_eq!(report.metrics.recall_at_50_hits, 0);
         approx(report.metrics.recall_at_50_rate(), 0.0);
@@ -1386,7 +1386,7 @@ mod tests {
             ReplayCase::new(1, "yi", "一"),
             ReplayCase::new(2, "er", "二"),
         ];
-        let outputs = vec![
+        let outputs = [
             output(vec![candidate(1, "一", 0, 2)], 500),
             output(vec![candidate(2, "二", 0, 2)], 600),
             output(vec![], 700),
@@ -1715,8 +1715,10 @@ mod tests {
             &[5_000_000],
             &consistency_reports,
         );
-        let mut thresholds = ReleaseThresholds::default();
-        thresholds.min_top1 = Some(0.9);
+        let thresholds = ReleaseThresholds {
+            min_top1: Some(0.9),
+            ..ReleaseThresholds::default()
+        };
         let gate = report.evaluate_release(&thresholds);
         assert!(gate.passed);
         assert!(gate.failures.is_empty());
