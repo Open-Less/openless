@@ -165,13 +165,10 @@ export struct ImeCandidateBar {
           })
         ForEach(this.positions, (i: number) => {
           if (i === Math.floor(IME_TOOLBAR_SLOTS / 2)) {
-            Image(this.menuOpen ? $r('app.media.ime_chevron_up') : $r('app.media.ime_chevron_down'))
+            Image($r('app.media.ime_chevron_down'))
               .width(32 * T.toolbarRatio(this.panelWidth)).height(T.headerHeight).objectFit(ImageFit.Contain)
-              .accessibilityText(this.menuOpen ? '收起工具栏' : '展开工具栏')
-              .onClick(() => {
-                if (this.menuOpen) this.showPanel(false)
-                else this.openMenu(ImeMenuTab.Tools)
-              })
+              .accessibilityText('展开工具栏')
+              .onClick(() => this.openMenu(ImeMenuTab.Tools))
           }
           Row() {
             if (this.slots[i] !== undefined && this.slots[i].length > 0) {
@@ -185,12 +182,10 @@ export struct ImeCandidateBar {
           ImeToolIcon({ glyph: 'resize', iconSize: 24 * T.toolbarRatio(this.panelWidth) })
         }.width(36).height('100%').justifyContent(FlexAlign.Center)
           .accessibilityText('大小与位置').onClick(() => this.dispatch(ImeMenuTab.Tools, 'resize'))
-        if (!this.menuOpen) {
-          Row() {
-            Image($r('app.media.ime_chevron_down')).width(30 * T.toolbarRatio(this.panelWidth)).aspectRatio(1)
-          }.width(44).height('100%').justifyContent(FlexAlign.Center)
-            .accessibilityText('收起键盘').onClick(() => { this.showPanel(false); this.onHide() })
-        }
+        Row() {
+          Image($r('app.media.ime_chevron_down')).width(30 * T.toolbarRatio(this.panelWidth)).aspectRatio(1)
+        }.width(44).height('100%').justifyContent(FlexAlign.Center)
+          .accessibilityText('收起键盘').onClick(() => { this.showPanel(false); this.onHide() })
       }.width('100%').height(T.headerHeight).padding({ left: 8, right: 8 })
   }
 
@@ -288,24 +283,23 @@ export struct ImeCandidateBar {
             .borderRadius(13).backgroundColor(this.tab === i ? T.key : Color.Transparent).fontColor(T.label)
             .accessibilityText(title + (this.tab === i ? '，已选中' : '')).onClick(() => { this.tab = i })
         })
-      }.height(32).width('88%').alignSelf(ItemAlign.Center).borderRadius(16).backgroundColor(T.functionKey).padding({ left: 3, right: 3 })
+      }.height(30).width('72%').alignSelf(ItemAlign.Center).borderRadius(16).backgroundColor(T.functionKey).padding({ left: 3, right: 3 })
       if (this.tab === ImeMenuTab.Tools) {
         this.toolPages(T.toolColumns(this.panelWidth))
-      } else if (this.tab === ImeMenuTab.Input) {
+      } else {
         List() {
           ForEach(this.inputs, (item: ImeMenuChoice) => {
             ListItem() {
               Row() {
                 Text(item.label).layoutWeight(1).fontSize(T.font(T.menuFont)).fontColor(T.label)
                 if (item.id === this.activeInput) Text('✓').fontSize(T.font(T.menuFont)).fontColor(T.accent)
-              }.width('100%').height(44).padding({ left: 16, right: 16 })
+              }.width('100%').height(38).padding({ left: 16, right: 16 })
                 .backgroundColor(item.id === this.activeInput ? T.selected : T.key)
                 .accessibilityText(item.label + (item.id === this.activeInput ? '，已选中' : '，点击切换'))
                 .onClick(() => this.dispatch(ImeMenuTab.Input, item.id))
-            }.width('100%').padding({ bottom: 6 })
+            }.width('100%').padding({ bottom: 4 })
           }, (item: ImeMenuChoice) => item.id)
         }.width('100%').layoutWeight(1).scrollBar(BarState.Auto)
-      } else {
         Grid() {
           ForEach(this.forms, (item: ImeMenuChoice) => {
             GridItem() {
