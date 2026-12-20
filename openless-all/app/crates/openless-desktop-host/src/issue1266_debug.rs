@@ -2,18 +2,18 @@
 
 use serde::Serialize;
 
-pub(crate) const ATTEMPT: &str = "A1-owner-thread-target";
-pub(crate) const CHANGE: &str = "C1-windows-target-storage";
+pub const ATTEMPT: &str = "A1-owner-thread-target";
+pub const CHANGE: &str = "C1-windows-target-storage";
 
-pub(crate) const SESSION: &str = "issue-1266-2e2c7a47";
-pub(crate) const LOG_NAME: &str = "openless-issue-1266-2e2c7a47-session.ndjson";
+pub const SESSION: &str = "issue-1266-2e2c7a47";
+pub const LOG_NAME: &str = "openless-issue-1266-2e2c7a47-session.ndjson";
 
-pub(crate) const fn enabled() -> bool {
+pub const fn enabled() -> bool {
     cfg!(feature = "issue-1266-diagnostics")
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
-pub(crate) enum Probe {
+pub enum Probe {
     P1,
     P2,
     P3,
@@ -37,7 +37,7 @@ impl Probe {
 
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Event {
+pub enum Event {
     Requested, Acquired, Released, DispatchReturned, HandleCloneEntered, HandleCloneReturned, Entered, Returned,
     Consumed, HandlerEntered, HandlerReturned, ScopeLeft,
     AckWait, AckReceived, AckTimedOut, WindowFound, SubmitAck, QueryCount,
@@ -48,11 +48,11 @@ pub(crate) enum Event {
 
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Outcome { Observed, Returned, Ok, Error, Unknown, Accepted, Rejected, Skipped }
+pub enum Outcome { Observed, Returned, Ok, Error, Unknown, Accepted, Rejected, Skipped }
 
 #[derive(Clone, Copy, Debug, Default, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Kind {
+pub enum Kind {
     #[default]
     None,
     Settings, MainHotkey, QaHotkey, SelectionHotkey, CodingHotkey, ComboHotkey,
@@ -63,19 +63,19 @@ pub(crate) enum Kind {
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize)]
-pub(crate) struct Facts {
+pub struct Facts {
     pub kind: Kind,
     pub value: u64,
     pub flag: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Operation { id: u64, parent: u64, probe: Probe }
+pub struct Operation { id: u64, parent: u64, probe: Probe }
 
 impl Operation {
-    pub(crate) fn new(probe: Probe) -> Self { Self::child(probe, None) }
+    pub fn new(probe: Probe) -> Self { Self::child(probe, None) }
 
-    pub(crate) fn child(probe: Probe, parent: Option<Self>) -> Self {
+    pub fn child(probe: Probe, parent: Option<Self>) -> Self {
         #[cfg(any(test, feature = "issue-1266-diagnostics"))]
         let id = sink::NEXT_OPERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         #[cfg(not(any(test, feature = "issue-1266-diagnostics")))]
@@ -83,27 +83,27 @@ impl Operation {
         Self { id, parent: parent.map_or(0, |operation| operation.id), probe }
     }
 
-    pub(crate) fn record(self, event: Event, outcome: Outcome, facts: Facts) {
+    pub fn record(self, event: Event, outcome: Outcome, facts: Facts) {
         #[cfg(any(test, feature = "issue-1266-diagnostics"))]
         sink::record(self, event, outcome, facts);
         #[cfg(not(any(test, feature = "issue-1266-diagnostics")))]
         let _ = (self, event, outcome, facts);
     }
 
-    pub(crate) fn mark(self, event: Event) {
+    pub fn mark(self, event: Event) {
         self.record(event, Outcome::Observed, Facts::default());
     }
 
-    pub(crate) fn scope(self) -> Scope { Scope(self) }
+    pub fn scope(self) -> Scope { Scope(self) }
 }
 
-pub(crate) struct Scope(Operation);
+pub struct Scope(Operation);
 impl Drop for Scope {
     fn drop(&mut self) { self.0.mark(Event::ScopeLeft); }
 }
 
 #[cfg(feature = "issue-1266-diagnostics")]
-pub(crate) use main_dispatch::MainDispatch;
+pub use main_dispatch::MainDispatch;
 
 #[cfg(any(test, feature = "issue-1266-diagnostics"))]
 mod main_dispatch {
@@ -120,23 +120,23 @@ mod main_dispatch {
     pub(super) fn thread_label() -> u64 { THREAD_LABEL.with(|label| *label) }
 
     #[derive(Clone, Copy)]
-    pub(crate) struct MainDispatch { operation: Operation, kind: Kind }
+    pub struct MainDispatch { operation: Operation, kind: Kind }
     impl MainDispatch {
-        pub(crate) fn new(kind: Kind) -> Self {
+        pub fn new(kind: Kind) -> Self {
             let operation = Operation::child(Probe::P2, EXECUTING.with(Cell::get));
             let dispatch = Self { operation, kind };
             dispatch.record(Event::Requested, Outcome::Observed);
             dispatch
         }
 
-        pub(crate) fn clone_handle<R>(self, clone: impl FnOnce() -> R) -> R {
+        pub fn clone_handle<R>(self, clone: impl FnOnce() -> R) -> R {
             self.record(Event::HandleCloneEntered, Outcome::Observed);
             let result = clone();
             self.record(Event::HandleCloneReturned, Outcome::Returned);
             result
         }
 
-        pub(crate) fn wrap(self, task: impl FnOnce() + Send + 'static)
+        pub fn wrap(self, task: impl FnOnce() + Send + 'static)
             -> impl FnOnce() + Send + 'static {
             move || {
                 let previous = EXECUTING.with(|current| current.replace(Some(self.operation)));
@@ -147,7 +147,7 @@ mod main_dispatch {
             }
         }
 
-        pub(crate) fn dispatched(self, accepted: bool) {
+        pub fn dispatched(self, accepted: bool) {
             self.record(Event::DispatchReturned, if accepted { Outcome::Ok } else { Outcome::Error });
         }
 
@@ -166,15 +166,15 @@ mod main_dispatch {
 }
 
 #[cfg(feature = "issue-1266-diagnostics")]
-pub(crate) struct HostGuard<'a> {
+pub struct HostGuard<'a> {
     guard: Option<parking_lot::MutexGuard<'a, ()>>,
     operation: Operation,
     kind: Kind,
 }
 #[cfg(not(feature = "issue-1266-diagnostics"))]
-pub(crate) type HostGuard<'a> = parking_lot::MutexGuard<'a, ()>;
+pub type HostGuard<'a> = parking_lot::MutexGuard<'a, ()>;
 
-pub(crate) fn lock_host(mutex: &parking_lot::Mutex<()>, kind: Kind) -> HostGuard<'_> {
+pub fn lock_host(mutex: &parking_lot::Mutex<()>, kind: Kind) -> HostGuard<'_> {
     #[cfg(feature = "issue-1266-diagnostics")]
     {
         let operation = Operation::new(Probe::P1);
@@ -196,12 +196,12 @@ impl Drop for HostGuard<'_> {
     }
 }
 
-pub(crate) fn initialize() {
+pub fn initialize() {
     #[cfg(all(feature = "issue-1266-diagnostics", not(test)))]
     sink::initialize();
 }
 
-pub(crate) fn build_id() -> &'static str {
+pub fn build_id() -> &'static str {
     let value = option_env!("OPENLESS_BUILD_ID").unwrap_or("unbound");
     if value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) { value }
     else { "unbound" }
@@ -211,7 +211,7 @@ fn legacy_is_mapped(event: &str, outcome: &str) -> bool {
     matches!((event, outcome), ("cancel", "entered") | ("cancel", "returned"))
 }
 
-pub(crate) fn legacy(event: &str, outcome: &str) {
+pub fn legacy(event: &str, outcome: &str) {
     #[cfg(feature = "issue-1266-diagnostics")]
     if let Some(sink) = sink::SINK.get() {
         use std::sync::atomic::Ordering::Relaxed;
@@ -224,7 +224,7 @@ pub(crate) fn legacy(event: &str, outcome: &str) {
 }
 
 #[derive(Default, Serialize)]
-pub(crate) struct Health {
+pub struct Health {
     enabled: bool,
     build_id: &'static str,
     run_id: Option<String>,
@@ -240,7 +240,7 @@ pub(crate) struct Health {
     flushed: u64,
 }
 
-pub(crate) fn health() -> Health {
+pub fn health() -> Health {
     #[allow(unused_mut)]
     let mut health = Health { enabled: enabled(), build_id: build_id(), ..Health::default() };
     #[cfg(feature = "issue-1266-diagnostics")]
@@ -258,7 +258,9 @@ mod sink {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
     use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
     use std::sync::{Arc, OnceLock};
-    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+    use std::time::Instant;
+    #[cfg(all(feature = "issue-1266-diagnostics", not(test)))]
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     pub(super) static NEXT_OPERATION: AtomicU64 = AtomicU64::new(1);
     static SEQUENCES: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];

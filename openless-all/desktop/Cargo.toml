@@ -19,7 +19,7 @@ path = "src/main.rs"
 test = false
 
 [features]
-issue-1266-diagnostics = []
+issue-1266-diagnostics = ["openless-desktop-host/issue-1266-diagnostics"]
 perf-bench = ["openless-ui/perf-bench"]
 
 [[example]]

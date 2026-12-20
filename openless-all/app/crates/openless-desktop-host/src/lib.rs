@@ -7,6 +7,7 @@ pub mod endpoint_security;
 pub mod external_url;
 pub mod global_hotkey_runtime;
 pub mod insertion;
+pub mod issue1266_debug;
 pub mod native_audio_cue;
 pub mod remote_server;
 pub mod selection;

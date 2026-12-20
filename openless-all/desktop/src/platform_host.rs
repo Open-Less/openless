@@ -26,12 +26,7 @@ pub(crate) mod hotkey;
 #[cfg_attr(target_os = "macos", path = "../../macos/host/src/insertion.rs")]
 #[cfg_attr(target_os = "windows", path = "../../windows/host/src/insertion.rs")]
 pub(crate) mod insertion;
-#[cfg_attr(target_os = "macos", path = "../../macos/host/src/issue1266_debug.rs")]
-#[cfg_attr(
-    target_os = "windows",
-    path = "../../windows/host/src/issue1266_debug.rs"
-)]
-pub(crate) mod issue1266_debug;
+pub(crate) use openless_desktop_host::issue1266_debug;
 #[cfg_attr(target_os = "macos", path = "../../macos/host/src/permissions.rs")]
 #[cfg_attr(target_os = "windows", path = "../../windows/host/src/permissions.rs")]
 pub(crate) mod permissions;
