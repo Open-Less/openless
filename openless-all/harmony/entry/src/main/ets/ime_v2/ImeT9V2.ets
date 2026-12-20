@@ -201,9 +201,10 @@ export struct ImeT9V2 {
             .width('100%').maxLines(2).fontColor(ImeThemeV2.secondary)
         }
         .layoutWeight(0.95).height('100%').padding({ left: 2, right: 2, top: 1, bottom: 1 })
-        .onClick(() => {
+        .hitTestBehavior(HitTestMode.Block)
+        .gesture(TapGesture().onAction(() => {
           if (!this.busy && !this.recording) this.swapped = !this.swapped
-        })
+        }))
         this.thumb(false)
       } else {
         Column() {

@@ -93,8 +93,12 @@ export struct ImeNumSymV2 {
     .gesture(GestureGroup(GestureMode.Exclusive,
       LongPressGesture({ duration: this.hold, repeat: false })
         .onAction(() => this.voicePhase('start'))
-        .onActionEnd(() => this.voicePhase('end'))
-        .onActionCancel(() => this.voicePhase('cancel')),
+        .onActionEnd(() => {
+          if (this.speaking) this.voicePhase('end')
+        })
+        .onActionCancel(() => {
+          if (this.speaking) this.voicePhase('cancel')
+        }),
       TapGesture().onAction(() => this.onSpace())
     ))
   }
