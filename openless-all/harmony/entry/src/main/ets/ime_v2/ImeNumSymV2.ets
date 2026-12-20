@@ -105,12 +105,10 @@ export struct ImeNumSymV2 {
       Stack() {
         Column() {
           ForEach(['+', '-', '*', '/'], (op: string) => {
-            Text(op).minFontSize('8vp').maxFontSize(this.tileSize(op)).maxLines(1)
-              .width('100%').layoutWeight(1).textAlign(TextAlign.Center).fontColor(ImeThemeV2.label)
-              .onClick(() => this.activate(op))
+            this.tile(op)
           }, (op: string) => op)
-        }.width('100%').height('100%').borderRadius(6).backgroundColor(ImeThemeV2.functionKey)
-      }.height('100%').layoutWeight(1).padding(2)
+        }.width('100%').height('100%')
+      }.height('100%').layoutWeight(1)
       Column() {
         ForEach(['123', '456', '789'], (digits: string) => {
           Row() {
@@ -181,7 +179,7 @@ export struct ImeNumSymV2 {
       } else {
         this.numberPad()
       }
-    }.width('100%').height('100%').clip(true)
+    }.width('100%').height('100%').backgroundColor(ImeThemeV2.surface).clip(true)
     .onAreaChange((_old: Area, area: Area) => {
       this.uiScale = ImeThemeV2.bodyScale(Number(area.width), Number(area.height))
     })

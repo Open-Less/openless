@@ -271,7 +271,7 @@ struct InputMethodPanel {
         if (this.pill() > 0) {
           Text(this.draft).height(this.pill()).maxLines(1).fontSize('14vp').fontColor(ImeThemeV2.label)
             .padding({ left: 8, right: 8 }).borderRadius(8)
-            .backgroundColor(this.draft ? ImeThemeV2.surface : Color.Transparent).alignSelf(ItemAlign.Start)
+            .backgroundColor(ImeThemeV2.surface).alignSelf(ItemAlign.Start)
             .onAreaChange((_old: Area, area: Area) => {
               this.preeditViewportLeft = Number(area.globalPosition.x)
               this.preeditViewportWidth = Number(area.width)
@@ -284,7 +284,7 @@ struct InputMethodPanel {
             } else if (this.raised) {
               AssistantPanel({ panel: $raised, polish: this.raised === '润色' })
             }
-          }.width('100%').height(this.extension)
+          }.width('100%').height(this.extension).backgroundColor(ImeThemeV2.surface)
         }
         ImeCandidateBar({ candidates: this.labels(), candidateLevel: this.level, bodyHeight: this.body(),
           slots: this.slots, tools: this.tools, activeForm: this.mode, activeInput: this.activeInput(),
@@ -295,25 +295,27 @@ struct InputMethodPanel {
           onPanelChange: (open: boolean) => {
             this.expanded = open
             if (!open && (this.panel === '键盘' || this.panel === '工具')) this.panel = ''
-          } })
+          } }).backgroundColor(ImeThemeV2.surface)
         if (!this.expanded) {
           Stack({ alignContent: Alignment.TopStart }) {
             Column() { this.bodyView() }.width('100%').height('100%').justifyContent(FlexAlign.Center)
+              .backgroundColor(ImeThemeV2.surface)
             if (this.phase === 'idle' && this.mode !== 'voice' && (this.panel === '数字' || this.panel === '符号' ||
               (!this.panel && (!this.zh || (this.keyboard !== '手写' && this.keyboard !== '笔画键盘'))))) {
               Column() { this.deleteKey(true, this.deleteWidth(), this.deleteTop()) }
                 .width(this.deleteWidth()).height(this.deleteRow()).hitTestBehavior(HitTestMode.Block)
                 .position({ x: this.widthVp - this.deleteWidth(), y: this.deleteTop() })
             }
-          }.width('100%').layoutWeight(1)
+          }.width('100%').layoutWeight(1).backgroundColor(ImeThemeV2.surface)
             .onAreaChange((_old: Area, area: Area) => { this.widthVp = Number(area.width) })
         }
       }.width('100%').height('100%').padding({ left: this.left, right: this.right, bottom: this.bottom })
+        .backgroundColor(ImeThemeV2.surface)
       if (this.panel === '键盘大小') {
         ImeKeyboardResizeOverlay({ panel: $panel,
           onPreview: (_body: number, _bottom: number, room: number) => { void panelLayout.setResizeAvoidHeight(room) } })
       }
-    }.width('100%').height('100%')
+    }.width('100%').height('100%').backgroundColor(ImeThemeV2.surface)
       .onAreaChange((_old: Area, area: Area) => { this.heightVp = Number(area.height) })
   }
 }

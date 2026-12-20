@@ -10,7 +10,7 @@ export struct ImeT9V2 {
   @Prop enterLabel: string = '回车'
   @State private swapped: boolean = false
   @State private recording: boolean = false
-  @State private inset: number = 1.5
+  @State private inset: number = 2
   @State private uiScale: number = 1
   @LocalStorageProp('keyFontSize') keyFont: number = 22
   @LocalStorageProp('holdDelay') hold: number = 350
@@ -57,7 +57,7 @@ export struct ImeT9V2 {
       }
       .borderRadius(ImeThemeV2.keyRadius).width('100%').height('100%').backgroundColor(ImeThemeV2.key)
     }
-    .height('100%').layoutWeight(1).padding(this.split ? 1 : this.inset)
+    .height('100%').layoutWeight(1).padding(this.inset)
     .gesture(GestureGroup(GestureMode.Exclusive,
       PanGesture({ direction: PanDirection.Up, distance: this.distance })
         .onActionStart(() => this.tapCell(n, true)),
@@ -109,7 +109,7 @@ export struct ImeT9V2 {
         .backgroundColor(code === 'enter' ? ImeThemeV2.accent :
           code === '。' ? ImeThemeV2.key : ImeThemeV2.functionKey).borderRadius(ImeThemeV2.keyRadius)
     }
-    .layoutWeight(units).width('100%').height('100%').padding(this.split ? 1 : this.inset)
+    .layoutWeight(units).width('100%').height('100%').padding(this.inset)
     .gesture(GestureGroup(GestureMode.Exclusive,
       LongPressGesture({ duration: this.hold, repeat: false })
         .onAction(() => this.dispatch(code === '中/英' ? 'modes' : code)),
@@ -127,12 +127,10 @@ export struct ImeT9V2 {
       Stack() {
         Column() {
           ForEach(['，', '。', '？', '！'], (mark: string) => {
-            Text(mark).fontSize(ImeThemeV2.font(18, this.uiScale)).fontColor(ImeThemeV2.label)
-              .width('100%').layoutWeight(1).textAlign(TextAlign.Center)
-              .onClick(() => this.dispatch(mark))
+            this.actionKey(mark)
           }, (mark: string) => mark)
-        }.width('100%').height('100%').backgroundColor(ImeThemeV2.key).borderRadius(10)
-      }.width('100%').layoutWeight(3).padding(this.split ? 1 : this.inset)
+        }.width('100%').height('100%')
+      }.width('100%').layoutWeight(3)
       this.actionKey('符号')
     }.height('100%').layoutWeight(this.split ? 0.85 : 1.05)
   }
@@ -206,7 +204,7 @@ export struct ImeT9V2 {
         this.actionKey('enter', 2)
       }.height('100%').layoutWeight(this.split ? 1 : 1.05)
     }
-    .width('100%').height('100%')
+    .width('100%').height('100%').backgroundColor(ImeThemeV2.surface)
     .onAreaChange((_old: Area, area: Area) => {
       this.uiScale = ImeThemeV2.bodyScale(Number(area.width), Number(area.height))
       this.inset = Math.max(2, Number(area.width) / 260)

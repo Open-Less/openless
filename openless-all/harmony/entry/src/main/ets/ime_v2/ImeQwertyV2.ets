@@ -218,7 +218,7 @@ export struct ImeQwertyV2 {
           this.cap('enter', 1.8)
         }
       }.width('100%').layoutWeight(1)
-    }.width('100%').height('100%')
+    }.width('100%').height('100%').backgroundColor(ImeThemeV2.surface)
     .onAreaChange((_old: Area, area: Area) => {
       this.uiScale = ImeThemeV2.bodyScale(Number(area.width), Number(area.height))
     })
