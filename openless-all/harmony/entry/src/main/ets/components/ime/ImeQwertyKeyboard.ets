@@ -15,7 +15,6 @@ const FLYPY = 'a in ao ai e en eng ang ch·i an ing·uai iang·uang ian iao o·u
 class OneHandRailOverlayArgs {
   x: number = 0
   w: number = 0
-  bg: string = '#E3E4E6'
   onEdit: () => void = () => {}
   onFlip: () => void = () => {}
   onFull: () => void = () => {}
@@ -42,7 +41,7 @@ function oneHandRailOverlay(args: OneHandRailOverlayArgs) {
       oneHandOverlayButton($r('app.media.ime_standard'), '全键盘', () => args.onFull())
     }.width(args.w).height('100%')
       .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
-      .backgroundColor(args.bg).position({ x: args.x, y: 0 })
+      .backgroundColor(ImeTheme.keyboard).position({ x: args.x, y: 0 })
   }.width('100%').height('100%').hitTestBehavior(HitTestMode.None)
 }
 
@@ -59,7 +58,8 @@ export struct ImeQwertyKeyboard {
   @LocalStorageProp('actorLeftHand') @Watch('refreshOverlay') leftHand: boolean = false
   @LocalStorageProp('onehandLeftInset') @Watch('refreshOverlay') leftInset: number = 0
   @LocalStorageProp('onehandRightInset') @Watch('refreshOverlay') rightInset: number = 0
-  @LocalStorageProp('keyboardWidth') keyboardWidth: number = 0
+  @LocalStorageProp('keyboardSideInset') @Watch('refreshOverlay') sideInset: number = 0
+  @LocalStorageProp('keyboardWidth') @Watch('refreshOverlay') keyboardWidth: number = 0
   @State private compW: number = 0
   private railOverlay: ComponentContent<OneHandRailOverlayArgs> | undefined = undefined
   private overlayReady: boolean = false
@@ -272,13 +272,17 @@ export struct ImeQwertyKeyboard {
     const hostNarrowed: boolean = this.layout === 'onehand' && !this.oneHandSelf() && this.compW > 0
       && (this.leftInset > 0 || this.rightInset > 0)
     if (!this.overlayReady || !hostNarrowed) { this.removeRailOverlay(); return }
-    let screenW: number = 360
+    let screenW: number = 0
     try { const s = display.getDefaultDisplaySync(); screenW = s.width / s.densityPixels } catch (_) {}
-    const pad: number = 5 + Math.max(Number(this.leftInset || 0), Number(this.rightInset || 0))
+    const kw: number = Number(this.keyboardWidth || 0)
+    const side: number = Math.max(0, Number(this.sideInset || 0))
+    const pad: number = 5 + side + Math.max(Number(this.leftInset || 0), Number(this.rightInset || 0))
+    // 面板窗口宽：固定态铺满屏宽；取不到时按 PanelLayout 的键盘宽反推。
+    const windowW: number = screenW > 0 ? screenW
+      : (kw > 0 ? kw + 12 + Number(this.leftInset || 0) + Number(this.rightInset || 0) : 360)
     const args = new OneHandRailOverlayArgs()
-    args.w = pad
-    args.x = this.leftHand ? Math.max(0, screenW - pad) : 0
-    args.bg = ImeTheme.keyboard
+    args.w = Math.min(pad, windowW)
+    args.x = this.leftHand ? Math.max(0, windowW - pad) : 0
     args.onEdit = () => { this.panel = '定制工具栏' }
     args.onFlip = () => { session.setActorLeftHand(!this.leftHand) }
     args.onFull = () => { session.exitOneHand() }
