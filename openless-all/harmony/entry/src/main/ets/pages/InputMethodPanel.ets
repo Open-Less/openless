@@ -176,6 +176,14 @@ struct InputMethodPanel {
     else this.open(id)
   }
 
+  private movePreeditFromTap(event: TouchEvent): void {
+    if (event.type !== TouchType.Up || !event.changedTouches.length) return
+    const x = event.changedTouches[0].windowX - this.preeditViewportLeft
+    const count = Array.from(this.draft).length
+    const position = this.preeditViewportWidth > 0 ?
+      Math.round(Math.max(0, Math.min(1, x / this.preeditViewportWidth)) * count) : count
+    session.movePreeditCursor(position)
+  }
   private remove(n: number, swipe: boolean, repeat: boolean): boolean {
     if (!this.connected || this.phase !== 'idle') return false
     if (swipe && this.live && !this.draft) return session.actorDeleteGesture(n, true, false)
@@ -264,6 +272,10 @@ struct InputMethodPanel {
           Text(this.draft).height(this.pill()).maxLines(1).fontSize('14vp').fontColor(ImeThemeV2.label)
             .padding({ left: 8, right: 8 }).borderRadius(8)
             .backgroundColor(this.draft ? ImeThemeV2.surface : Color.Transparent).alignSelf(ItemAlign.Start)
+            .onAreaChange((_old: Area, area: Area) => {
+              this.preeditViewportLeft = Number(area.globalPosition.x)
+              this.preeditViewportWidth = Number(area.width)
+            }).onTouch((event: TouchEvent) => this.movePreeditFromTap(event))
         }
         if (this.extension > 0) {
           Column() {

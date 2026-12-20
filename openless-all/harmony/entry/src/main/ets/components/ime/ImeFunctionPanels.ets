@@ -1279,13 +1279,10 @@ export struct ImeKeyboardResizeOverlay {
     this.dragDx = newLeft - left0
     // 预览框顶边：顶角随手移动（上移 -dragH），底角顶边锚定（不动）。
     this.dragDy = topC ? -this.dragH : 0
-    // HM-Fix: 拖动期只更新 ArkUI 状态预览（dragDx/dy/w/h 即时跟手），
-    // 不再逐帧调 setFloatingBounds——后者每帧走 queue+resize+moveTo，
-    // 原生窗口真值与预览框双倍跟随、四角必然错位且卡顿。松手时
-    // edgeTouch 的 Up 分支统一 persist() 落一次原生 resize+moveTo+save。
-    // (四边 top/bottom 仍逐帧调原生整窗跟随，与四角改预览-only 前口径一致的
-    //  分工：四边改的是整窗位置/高度需真窗跟随；四角是框体缩放，预览框
-    //  即真值，松手落盘即可。)
+    // Keep the actual floating keyboard aligned with the live corner preview.
+    // PanelLayout coalesces successive bounds requests during the gesture.
+    panelLayout.setFloatingBounds(this.boxW, this.boxH, this.offX, this.boxBottom)
+    // HM-Fix: dragDx/dy/w/h also drive the ArkUI outline and handles.
   }
   /** preview frame geometry in overlay-local vp. During a drag the frame spans
    *  the target keyboard rect; when idle it matches the current geometry. */
