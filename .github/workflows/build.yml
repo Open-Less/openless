@@ -410,7 +410,7 @@ jobs:
 
   android:
     name: Build Android (${{ matrix.abi }})
-    needs: [plan, frontend]
+    needs: [plan]
     if: needs.plan.outputs.build_android == 'true'
     strategy:
       fail-fast: false
@@ -426,11 +426,10 @@ jobs:
           submodules: false
           persist-credentials: false
 
-      - name: Download shared frontend dist
-        uses: actions/download-artifact@v7
+      - uses: ./.github/actions/build-frontend
         with:
-          name: build-frontend-dist
-          path: openless-all/app/dist
+          source-sha: ${{ needs.plan.outputs.source_sha }}
+          artifact-name: ''
 
       - uses: ./.github/actions/setup-linux-deps
         with:
