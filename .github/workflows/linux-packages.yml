@@ -45,7 +45,7 @@ jobs:
           remote-objects: ${{ inputs.remote_objects }}
           profile: check
           cache-on-failure: 'false'
-          workspaces: openless-all/desktop/linux -> target
+          workspaces: openless-all/app -> target
       - name: Build and test native package
         env:
           FORMAT: ${{ matrix.format }}
