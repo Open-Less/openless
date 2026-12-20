@@ -83,6 +83,10 @@ fn rank_span(mut rows: Vec<(u8, Choice)>, at: usize, n: usize, nine: bool) -> Ve
 #[cfg(test)]
 mod span_tests {
     use super::*;
+    use super::super::{
+        lexicon::Dictionary,
+        tests::{fixture, query, FULL},
+    };
     fn row(end: usize, text: &str, tier: u8, score: i64) -> (u8, Choice) {
         (tier, Choice { id: CandidateId(0), text: text.into(), bytes: 0..end,
             source: Kind::Pinyin, score, completion: false })
