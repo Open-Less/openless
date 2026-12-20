@@ -265,7 +265,7 @@ export struct ImeCandidateBar {
     Column() {
       Row() {
         ForEach(this.tabs, (title: string, i: number) => {
-          Text(title).layoutWeight(1).height(28).textAlign(TextAlign.Center).fontSize(T.font(T.menuFont) * 0.88)
+          Text(title).layoutWeight(1).height(28).textAlign(TextAlign.Center).fontSize(T.font(Math.round(T.menuFont * 0.88)))
             .maxLines(1).minFontSize('9vp').textOverflow({ overflow: TextOverflow.Ellipsis })
             .borderRadius(13).backgroundColor(this.tab === i ? T.key : Color.Transparent).fontColor(T.label)
             .accessibilityText(title + (this.tab === i ? '，已选中' : '')).onClick(() => { this.tab = i })
