@@ -70,6 +70,9 @@ jobs:
           node scripts/cicd/cli.mjs impact --base "$BASE_SHA" --compare-trees \
             --platform "$INPUT_PLATFORM" --labels "$PR_LABELS" --github-output
 
+      - name: Verify remaining platform boundary
+        run: node scripts/cicd/remaining-platform-contract.test.mjs
+
   macos:
     name: macOS Checks
     needs: [plan]
@@ -261,7 +264,6 @@ jobs:
           [ "$PLAN" = "success" ] || { echo "::error::plan job failed ($PLAN)"; exit 1; }
           failed=()
           for pair in \
-            "frontend-contracts:$FRONTEND_CONTRACTS" \
             "macos:$MACOS" \
             "windows:$WINDOWS" \
             "capsule:$CAPSULE" \

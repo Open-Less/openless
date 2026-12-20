@@ -198,7 +198,6 @@ jobs:
           {
             echo "mode=$INPUT_MODE"
             echo "cache_only=$CACHE_ONLY"
-            echo "need_frontend=$need_frontend"
             echo "build_macos=$build_macos"
             echo "macos_matrix=$macos_matrix"
             echo "build_windows=$windows"
