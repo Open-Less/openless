@@ -43,26 +43,27 @@ class ToolbarMenuOverlayArgs {
 @Builder
 function toolbarMenuRow(args: ToolbarMenuOverlayArgs, id: string, label: string, glyph: string, divider: boolean) {
   Column() {
-    Row({ space: 10 }) {
+    Row({ space: 12 }) {
       ImeToolIcon({ glyph: glyph, iconSize: 20 })
-      Text(label).fontSize('14vp').fontColor(ImeTheme.label).maxLines(1)
+      Text(label).fontSize('15vp').fontColor(ImeTheme.label).maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
     }
-    .width('100%').height(46).padding({ left: 12, right: 12 })
-    .borderRadius(10)
+    .width('100%').height(46).padding({ left: 16, right: 16 })
     .accessibilityText(label)
     .onClick(() => args.onPick(id))
     if (divider) {
-      Row().width('100%').height(1).backgroundColor(ImeTheme.separator).margin({ top: 2, bottom: 2 })
+      Row() {
+        Row().width('100%').height(1).backgroundColor(ImeTheme.separator)
+      }.width('100%').padding({ left: 46, right: 16 })
     }
   }
   .width('100%')
 }
 
 /**
- * photo_4 工具栏下拉菜单：白底圆角气泡浮层，挂在窗口 OverlayManager 上以
- * 便超出 50vp 顶栏的部分也能完整显示并接收点按。分组分隔线：
- * 快捷翻译 / 润色帮写 ── 拍摄输入 / 语音键盘 ── 语音设置。
+ * photo_4 工具栏下拉菜单（Android ImeToolDropdownMenu）：白底圆角气泡浮层，
+ * 挂在窗口 OverlayManager 上，锚定在顶栏右缘下方（showAsDropDown width-224, y+2）。
+ * 分隔线在每一行之间，左缩进 46 / 右缩进 16（与 Android 一致）。
  */
 @Builder
 function toolbarMenuOverlay(args: ToolbarMenuOverlayArgs) {
@@ -77,16 +78,16 @@ function toolbarMenuOverlay(args: ToolbarMenuOverlayArgs) {
         if (e.type === TouchType.Down) args.onClose()
       })
     Column() {
-      toolbarMenuRow(args, 'translation', '快捷翻译', 'translation', false)
+      toolbarMenuRow(args, 'translation', '快捷翻译', 'translation', true)
       toolbarMenuRow(args, 'polish', '润色帮写', 'polish', true)
-      toolbarMenuRow(args, 'photo', '拍摄输入', 'photo', false)
+      toolbarMenuRow(args, 'photo', '拍摄输入', 'photo', true)
       toolbarMenuRow(args, 'voice', '语音键盘', 'voice', true)
       toolbarMenuRow(args, 'voicesettings', '语音设置', 'settings', false)
     }
-    .width(216)
-    .padding({ left: 6, right: 6, top: 6, bottom: 6 })
+    .width(224)
+    .padding({ top: 6, bottom: 6 })
     .backgroundColor(ImeTheme.elevated)
-    .borderRadius(16)
+    .borderRadius(18)
     .border({ width: 0.5, color: ImeTheme.separator })
     .shadow({ radius: 18, color: ImeTheme.shadow, offsetX: 0, offsetY: 6 })
     .position({ x: args.menuX, y: args.menuY })
@@ -553,8 +554,11 @@ export struct ImeHeaderBar {
   // 复用 @Link panel / raisedPanel 与 session，与既有工具入口同源。
   @State private menuOpen: boolean = false
   private menuOverlay: ComponentContent<ToolbarMenuOverlayArgs> | undefined = undefined
-  private menuAnchorX: number = 0
-  private menuAnchorY: number = 0
+  private barLeft: number = 0
+  private barTop: number = 0
+  private barWidth: number = 0
+  private barHeight: number = 0
+  private brandLongAt: number = 0
   private menuGuardUntil: number = 0
   aboutToDisappear(): void {
     const content = this.menuOverlay
@@ -572,11 +576,15 @@ export struct ImeHeaderBar {
     } catch (_) { return 360 }
   }
   private openMenu(): void {
-    const menuW: number = 216
+    // Android ImeKeyboardHeader.showModeMenu: showAsDropDown(header, width - 224, 2)
+    // — the bubble is right-aligned under the toolbar, regardless of the left trigger.
+    const menuW: number = 224
     const maxX: number = Math.max(8, this.windowWidth() - menuW - 8)
+    const right: number = this.barWidth > 0 ? this.barLeft + this.barWidth : this.windowWidth()
+    const bottom: number = this.barHeight > 0 ? this.barTop + this.barHeight : 50
     const args = new ToolbarMenuOverlayArgs()
-    args.menuX = Math.max(8, Math.min(this.menuAnchorX - menuW, maxX))
-    args.menuY = Math.round(this.menuAnchorY + 6)
+    args.menuX = Math.max(8, Math.min(right - menuW, maxX))
+    args.menuY = Math.round(bottom + 2)
     args.onPick = (id: string) => this.runMenu(id)
     args.onClose = () => {
       this.menuGuardUntil = Date.now() + 300
@@ -636,6 +644,12 @@ export struct ImeHeaderBar {
       session.settings()
     }
   }
+  private toolPanelOpen(): boolean {
+    return this.panel === '工具' || this.panel === '键盘'
+  }
+  private clearBrandToolPanel(): void {
+    if (imeStorage.get<boolean>('brandToolPanel') === true) imeStorage.setOrCreate('brandToolPanel', false)
+  }
   @Builder brand() {
     if (this.panel === '剪贴板') {
       // HM-R4 剪贴板极简顶栏：左侧只留一个简洁返回按钮（左向 chevron，
@@ -644,7 +658,7 @@ export struct ImeHeaderBar {
         .commands(scaleHeaderPathCommands('M19.7 5.8 L10.5 15 L19.7 24.2', this.getUIContext().vp2px(1)))
         .stroke(ImeTheme.label).strokeWidth(3).strokeLineCap(LineCapStyle.Round)
         .strokeLineJoin(LineJoinStyle.Round).fill(Color.Transparent)
-    } else if (this.panel === '工具') {
+    } else if (this.toolPanelOpen()) {
       // Expanded (Android setPanelExpanded on the ⌘ button): the same slot
       // draws a downward chevron, and tapping it collapses the tool page.
       // A drawn Path, not a font glyph: the font's small ⌄ ink sits low in its
@@ -676,12 +690,22 @@ export struct ImeHeaderBar {
     // so the 38vp mark / 30vp chevron sit exactly centred.
     Stack({ alignContent: Alignment.Center }) { this.brand() }
       .width(size).height(size).borderRadius(8).backgroundColor(ImeTheme.key)
-      .accessibilityText(this.panel === '剪贴板' ? '返回键盘' : (this.panel === '工具' ? '收起面板' : 'OpenLess 工具'))
+      .accessibilityText(this.panel === '剪贴板' ? '返回键盘' : (this.toolPanelOpen() ? '收起面板' : 'OpenLess 工具'))
+      // Android ImeKeyboardHeader.menuButton (tag ime-toolbar-more): the left
+      // OpenLess button toggles the photo_2 three-tab tool panel; its long
+      // press opens the photo_4 5-item quick-tools dropdown (no toolbar ⋯).
+      .gesture(LongPressGesture({ repeat: false, duration: 400 }).onAction((_event: GestureEvent) => {
+        this.brandLongAt = Date.now()
+        if (this.panel !== '剪贴板') this.toggleMenu()
+      }))
       // HM-R4: on the clipboard page the left slot is a plain back button
       // (back to the keyboard), not the tool-page toggle.
       .onClick(() => {
+        if (this.menuOpen || Date.now() - this.brandLongAt < 500) return
         if (this.panel === '剪贴板') { this.panel = ''; return }
-        this.panel = this.panel === '工具' ? '' : '工具'
+        if (this.toolPanelOpen()) { this.clearBrandToolPanel(); this.panel = ''; return }
+        imeStorage.setOrCreate('brandToolPanel', true)
+        this.panel = '键盘'
       })
   }
   // The four pinned slots come from InputSession (Android ImeToolbarConfig):
@@ -872,42 +896,43 @@ export struct ImeHeaderBar {
     this.pillScroll = target
     this.pinyinScroller.scrollTo({ xOffset: target, yOffset: 0 })
   }
-  private caretOnScreen(): boolean {
-    const x = this.caretX() - this.pillScroll
-    const viewport = this.pillViewport > 0 ? this.pillViewport : this.pillWidth()
-    return x >= 0 && x <= viewport
-  }
   private pinyinScroller: Scroller = new Scroller()
+  // Android ImeTypingPanel.measurePill: collapsed pill is 36dp with 15sp
+  // palette.text label and NO clear button / collapsed caret. Harmony's
+  // fixed forms already reserve PILL_RAISE (18vp) above the header plus the
+  // header's own 18vp preedit band, so a 36vp pill sits at y=-18 exactly
+  // above the candidate row without moving the frozen candidate Y slot.
+  // Floating/voice keep the 18vp band geometry.
+  private pillRaised(): boolean {
+    const layout: string = imeStorage.get<string>('keyboardLayout') || 'standard'
+    return layout !== 'floating' && layout !== 'voice'
+  }
+  private pillHeight(): number { return this.pillRaised() ? 36 : PREEDIT_HEIGHT }
+  private pillY(): number { return this.pillRaised() ? -PREEDIT_HEIGHT : 0 }
+  private pillFontSize(): string { return this.pillRaised() ? '15vp' : '13vp' }
+  private pillPaddingX(): number { return this.pillRaised() ? 12 : 6 }
   @Builder pinyinBar() {
-    Row({ space: 4 }) {
+    Row() {
       Stack({ alignContent: Alignment.TopStart }) {
         Scroll(this.pinyinScroller) {
           Row() {
             ForEach(Array.from(this.displayMap().display), (ch: string, index: number) => {
-              Text(ch).fontSize('13vp')
-                .fontColor(ch === "'" ? ImeTheme.secondary : ImeTheme.label)
+              Text(ch).fontSize(this.pillFontSize())
+                .fontColor(ImeTheme.label)
                 .maxLines(1)
-                // Keep a clear 3vp gutter between glyph boxes so the 1.6vp
-                // caret, centred on a character boundary, never overlaps ink.
                 .padding({ left: 1.5, right: 1.5 })
                 .onAreaChange((_previous: Area, current: Area) => this.measureChar(ch, index, current))
                 .accessibilityText(`拼音字符 ${index + 1}`)
             }, (ch: string, index: number) => `pc:${index}:${ch}`)
-          }.height(PREEDIT_HEIGHT)
+          }.height('100%')
         }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
-          .width(this.pillWidth()).height(PREEDIT_HEIGHT)
+          .width('100%').height('100%')
           .hitTestBehavior(HitTestMode.Default)
-          // QA: 手动横滚必须实时同步 pillScroll，否则 caret Rect（caretX-pillScroll）
-          // 与 pillTouch 的 `p.x+pillScroll` 点击映射都停留在旧偏移，出现错位。
-          // onDidScroll 在用户滚动与 scrollTo 后都触发；赋值后 followCaret 的
-          // |target-pillScroll|<1 守卫避免反向 scrollTo 死循环。
+          // QA: 手动横滚必须实时同步 pillScroll。
           .onDidScroll(() => { this.pillScroll = this.pinyinScroller.currentOffset().xOffset })
           .onAreaChange((_previous: Area, current: Area) => {
             const w = Number(current.width)
-            // Candidate r8: record the viewport's left edge in window
-            // coordinates (vp) so pillTouch can convert touch.windowX
-            // into viewport-local coordinates independent of the
-            // component-local x, which the Scroll reports pre-scroll.
+            // Candidate r8: record viewport left edge in window vp for tap mapping.
             const left = Number(current.globalPosition.x)
             if (Number.isFinite(left)) this.pillViewportLeft = left
             if (Number.isFinite(w) && w > 0 && Math.abs(w - this.pillViewport) > 0.5) {
@@ -916,28 +941,17 @@ export struct ImeHeaderBar {
             }
           })
           .onTouch((e: TouchEvent) => this.pillTouch(e))
-        Rect().width(1.6).height(PREEDIT_HEIGHT - 4)
-          .fill(ImeTheme.accent)
-          // Candidate r8: position the caret from the LIVE scroll offset,
-          // not the @State mirror (which only refreshes on onDidScroll and
-          // lags a programmatic followCaret scrollTo by a frame, drawing
-          // the caret one scroll-step away from the glyphs). The mirror
-          // still drives tap mapping fallback; currentOffset() is exact.
-          .position({ x: this.caretX() - this.pinyinScroller.currentOffset().xOffset - 0.8, y: 2 })
-          .opacity(this.caretOnScreen() ? 1 : 0)
-          .hitTestBehavior(HitTestMode.None)
-          .accessibilityText('拼音光标')
-      }.width(this.pillWidth()).height(PREEDIT_HEIGHT)
-      Text('✕').fontSize(11).fontColor(ImeTheme.secondary).width(22).height(PREEDIT_HEIGHT)
-        .textAlign(TextAlign.Center).onClick(() => session.clearPreedit(this.draft))
-        .accessibilityText('清除编码')
-    }.alignItems(VerticalAlign.Center)
+      }.width('100%').height('100%')
+    }.width('100%').height('100%').alignItems(VerticalAlign.Center)
   }
   @State private headerWidth: number = 0
   private pillWidth(): number {
+    // Android measurePill: min(content + horizontal padding, 72% available).
     const text = this.contentWidth()
-    const available = this.headerWidth > 0 ? Math.max(48, this.headerWidth - 46) : 320
-    return Math.min(320, available, Math.max(48, (text > 0 ? text : Array.from(this.displayMap().display).length * 8) + 8))
+    const pad = this.pillPaddingX() * 2
+    const maxWidth = this.headerWidth > 0 ? Math.max(48, (this.headerWidth - 12) * 0.72) : 240
+    const content = (text > 0 ? text : Array.from(this.displayMap().display).length * 9) + pad
+    return Math.min(maxWidth, Math.max(48, content))
   }
   @Builder otpChip() {
     // 验证码一键条：候选栏首位，点按逐字上屏并自动消费（见 InputSession.useOtpSuggestion）。
@@ -1030,7 +1044,7 @@ export struct ImeHeaderBar {
               ForEach([0, 1, 2, 3], (index: number) => {
                 Stack({ alignContent: Alignment.Center }) {
                   // HM-R4: clipboard page hides the four pinned slots.
-                  if (this.panel !== '工具' && this.panel !== '剪贴板') {
+                  if (!this.toolPanelOpen() && this.panel !== '剪贴板') {
                     // HM-S3: transparent slot (no white disc) and nothing at all
                     // for an empty slot; the glyph is enlarged to 28vp so the
                     // four tools read clearly without the round backing.
@@ -1046,32 +1060,12 @@ export struct ImeHeaderBar {
                 }.layoutWeight(1).height(34)
               }, (index: number) => `pinned${index}`)
             }.margin({ left: 14 }).layoutWeight(1)
-            // photo_4 工具栏下拉菜单触发：⋯ 入口打开白底圆角气泡浮层
-            // （快捷翻译 / 润色帮写 / 拍摄输入 / 语音键盘 / 语音设置）。
-            // 展开工具页 / 剪贴板页与四个固定槽同守卫，不额外露出入口。
-            if (this.panel !== '工具' && this.panel !== '剪贴板') {
-              Stack({ alignContent: Alignment.Center }) {
-                Text('⋯').fontSize(22).fontColor(this.menuOpen ? ImeTheme.accent : ImeTheme.secondary)
-                  .textAlign(TextAlign.Center)
-              }
-              .width(34).height(34).borderRadius(17)
-              .accessibilityText('工具栏下拉菜单')
-              .onAreaChange((_old: Area, area: Area) => {
-                const rx: number = Number(area.globalPosition.x) + Number(area.width)
-                const by: number = Number(area.globalPosition.y) + Number(area.height)
-                if (Number.isFinite(rx) && Number.isFinite(by)) {
-                  this.menuAnchorX = rx
-                  this.menuAnchorY = by
-                }
-              })
-              .onClick(() => this.toggleMenu())
-            }
             // HM-Fix-3: while the tool panel is expanded its brand slot already
             // shows the collapse chevron, so the rightmost hide-keyboard
             // arrow is hidden rather than showing two down arrows at once.
             // HM-R4: clipboard page also hides the hide-keyboard button —
             // only the left back button remains in the top bar.
-            if (this.panel !== '工具' && this.panel !== '剪贴板') {
+            if (!this.toolPanelOpen() && this.panel !== '剪贴板') {
               Stack({ alignContent: Alignment.Center }) {
                 // HM-Q4: drawn 30vp chevron (was 26vp), centred in the 38vp
                 // slot like brand(). Ink centred on 15.0 as in brand().
@@ -1092,11 +1086,11 @@ export struct ImeHeaderBar {
         // from the keyboard ground.
         Row() {
           this.pinyinBar()
-        }.position({ x: 4, y: 0 }).width(this.pillWidth() + 38).height(PREEDIT_HEIGHT)
-          .padding({ left: 6, right: 4 })
-          .backgroundColor(ImeTheme.elevated).borderRadius(9)
-          // Default (not Block) so the scroll/caret and the right ✕ receive
-          // taps; Default still shields the header/candidates behind the pill.
+        }.position({ x: 2, y: this.pillY() }).width(this.pillWidth()).height(this.pillHeight())
+          .padding({ left: this.pillPaddingX(), right: this.pillPaddingX(),
+            top: this.pillRaised() ? 5 : 0, bottom: this.pillRaised() ? 5 : 0 })
+          // Android preeditBar: palette.key ground, 6dp corners, no clear ✕.
+          .backgroundColor(ImeTheme.key).borderRadius(6)
           .hitTestBehavior(HitTestMode.Default)
       }
       // Invisible full-height swipe strip above the header row: owns the
@@ -1111,12 +1105,23 @@ export struct ImeHeaderBar {
             else if (Math.abs(dx) > 80 && Math.abs(dx) > Math.abs(dy) * 1.4) this.onStep(dx < 0 ? 1 : -1)
           }))
     }.height(this.headerHeight()).width('100%')
+      // The raised pinyin pill sits at y=-PREEDIT_HEIGHT in the reserved
+      // transparent band above this header (Android preedit overhang); never
+      // clip it at this component's own 50vp box.
+      .clip(false)
       // [hfix] 量化写 @State：无条件赋值在浮点抖动下反复触发重排→新
       // area→再写，形成自反馈（与 Candidates.trackWidth / 拖动框同口径，
       // 差异 <1vp 直接跳过）。
       .onAreaChange((_old: Area, area: Area) => {
         const w: number = Number(area.width)
+        const h: number = Number(area.height)
+        const x: number = Number(area.globalPosition.x)
+        const y: number = Number(area.globalPosition.y)
         if (Number.isFinite(w) && Math.abs(w - this.headerWidth) >= 1) this.headerWidth = w
+        if (Number.isFinite(x)) this.barLeft = x
+        if (Number.isFinite(y)) this.barTop = y
+        if (Number.isFinite(w)) this.barWidth = w
+        if (Number.isFinite(h)) this.barHeight = h
       })
   }
 }

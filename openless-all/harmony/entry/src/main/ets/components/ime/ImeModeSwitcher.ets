@@ -1,6 +1,7 @@
 import { ImeTheme } from '../../inputmethod/ImeTheme'
 import { ImeMetrics } from './ImeMetrics'
 import {
+  IME_MODES, IME_MODE_FULL_LABELS, IME_FORM_IDS, IME_FORM_LABELS,
   SystemImeEntry, loadSystemImes, switchToSystemIme, currentKeyboardModeId
 } from '../../inputmethod/ImeKeyboardMode'
 import { panelLayout } from '../../inputmethod/PanelLayout'
@@ -9,17 +10,223 @@ import { inputMethod } from '@kit.IMEKit'
 import { ImeToolIcon } from './ImeToolIcon'
 
 /**
- * 小艺参考图 photo_2 工具面板：
- *  - 顶部左侧圆形收起按钮 + 居中分段栏（常用功能 | 输入方式 | 键盘模式）；
- *  - 主体 2 行 × 8 列 圆角白底图标网格（仅 244vp 窄浮框退化为 2 行 × 4 列）；
- *  - 底部轮播指示点（随页数动态生成）。
- * 原先分散的“键盘模式列表 / 其他输入法 / 底部形态条”统一收进三个分段：
- *  - 常用功能：常用动作与键盘形态（全部落到既有 session / panelLayout / 回调）；
- *  - 输入方式：其他已启用系统输入法（inputMethod API 直接切换）+ 系统选择；
- *  - 键盘模式：本键盘布局（26键/9键/手写/五笔/笔画）+ 形态（普通/拇指/单手/悬浮窗）。
- * 公开属性与回调（currentKeyboard / slideMode / slideForm / onChooseMode /
- * onSlide / onClose / onResize）保持不变，调用方无需改动。
+ * Self-drawn compact keyboard-mode float (小艺-style), shared by the dedicated
+ * 键盘MODE key tap and the 中/英 long press. Layout, top to bottom:
+ *  - a vertical list of this keyboard's own layouts (26键/九键/手写/中文五笔/笔画键盘, each independent);
+ *  - the other enabled system input methods, loaded and switched through the
+ *    HarmonyOS inputMethod APIs (no system picker sheet);
+ *  - a horizontal strip of panel forms (普通/拇指/单手/悬浮), applied via
+ *    PanelLayout so the native panel flag/geometry stays the one authority.
+ * No keyboard-size entry is rendered here: size/position adjustment lives on
+ * its own overlay, matching Android's ImeKeyboardModePopup (mode list + form
+ * strip only).
+ * The current mode/form/IME is marked instead of re-styling the popup shell.
+ * No shadow is painted anywhere in this float, on any surface.
  */
+@Component
+export struct ImeModeSwitcher {
+  @Prop currentKeyboard: string = '全键'
+  // Slide-to-select highlight from the owning finger (see ImeKey.modeChoice).
+  @Prop slideMode: string = ''
+  @Prop slideForm: string = ''
+  onChooseMode: (id: string) => void = () => {}
+  onSlide: (mode: string, form: string) => void = (_m: string, _f: string) => {}
+  onClose: () => void = () => {}
+  /** Kept only for source compatibility with callers that still pass it;
+   *  the float no longer renders a size entry, so it is never invoked here. */
+  onResize: () => void = () => {}
+  @State layout: string = 'standard'
+  @State systemImes: SystemImeEntry[] = []
+  @State loading: boolean = true
+  @State notice: string = ''
+  // Top-left OpenLess icon expansion (panel='键盘' + brandToolPanel flag):
+  // Android ImeToolPager photo_2 three-segment panel (常用功能|输入方式|键盘模式).
+  // Bottom 中/英 long press and 键盘 key keep the original compact mode float.
+  @State private toolPanel: boolean = false
+
+  aboutToAppear(): void {
+    this.toolPanel = imeStorage.get<boolean>('brandToolPanel') === true
+    // The window-level OverlayManager float (ImeKey modeFloatOverlay) is not
+    // under the page's LocalStorage tree, so @LocalStorageProp fell back to
+    // its default 'standard' there and 普通 was always highlighted. Read the
+    // real form PanelLayout publishes (standard/split/onehand/floating) from
+    // the shared imeStorage; the float is re-created on every open, so this
+    // snapshot is the live current form.
+    this.layout = imeStorage.get<string>('keyboardLayout') || 'standard'
+    loadSystemImes().then((list: SystemImeEntry[]) => {
+      this.systemImes = list
+      this.loading = false
+    }).catch(() => { this.loading = false })
+  }
+
+  aboutToDisappear(): void {
+    if (this.toolPanel) imeStorage.setOrCreate('brandToolPanel', false)
+  }
+
+  private clearBrandToolPanel(): void {
+    if (imeStorage.get<boolean>('brandToolPanel') === true) imeStorage.setOrCreate('brandToolPanel', false)
+  }
+
+  private badge(id: string): string {
+    if (id === '拼音二十六键') return '26'
+    if (id === '拼音九键') return '9'
+    if (id === '手写') return '手'
+    if (id === '五笔键盘') return '五'
+    return '笔'
+  }
+
+  private chooseSystem(entry: SystemImeEntry): void {
+    if (entry.current) { this.onClose(); return }
+    switchToSystemIme(entry).then((ok: boolean) => {
+      if (ok) this.onClose()
+      else this.notice = '切换输入法失败，请在系统设置中重试'
+    }).catch(() => { this.notice = '切换输入法失败，请在系统设置中重试' })
+  }
+
+  private openSystemPicker(): void {
+    try {
+      const setting = inputMethod.getSetting()
+      setting.displayOptionalInputMethod().then(() => this.onClose()).catch(() => {})
+    } catch (_) {
+      this.notice = '无法打开系统输入法选择'
+    }
+  }
+
+  private chooseForm(id: string): void {
+    panelLayout.select(id)
+    this.onClose()
+  }
+
+  @Builder modeRow(id: string, i: number) {
+    Row() {
+      Text(this.badge(id)).width(28).textAlign(TextAlign.Center)
+        .fontSize('12vp').fontColor(this.slideMode === id ? ImeTheme.accent : ImeTheme.secondary).maxLines(1)
+      Text(IME_MODE_FULL_LABELS[i]).layoutWeight(1).fontSize('13vp')
+        .fontColor((this.slideMode === id || currentKeyboardModeId(this.currentKeyboard) === id) ? ImeTheme.accent : ImeTheme.label)
+        .fontWeight((this.slideMode === id || currentKeyboardModeId(this.currentKeyboard) === id) ? FontWeight.Medium : FontWeight.Normal)
+        .maxLines(1)
+      if (this.slideMode === id || currentKeyboardModeId(this.currentKeyboard) === id) {
+        Text('✓').fontSize('13vp').fontColor(ImeTheme.accent).width(20).textAlign(TextAlign.Center)
+      }
+    }
+    .width('100%').height(30).padding({ left: 4, right: 6 })
+    .borderRadius(8)
+    .backgroundColor(this.slideMode === id ? ImeTheme.accent : (currentKeyboardModeId(this.currentKeyboard) === id ? ImeTheme.selected : Color.Transparent))
+    .onClick(() => this.onChooseMode(id))
+  }
+
+  @Builder systemRow(entry: SystemImeEntry) {
+    Row() {
+      Text(entry.current ? '●' : '○').width(28).textAlign(TextAlign.Center)
+        .fontSize('10vp').fontColor(entry.current ? ImeTheme.accent : ImeTheme.secondary)
+      Text(entry.label).layoutWeight(1).fontSize('13vp').maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .fontColor(entry.current ? ImeTheme.accent : ImeTheme.label)
+        .fontWeight(entry.current ? FontWeight.Medium : FontWeight.Normal)
+      if (entry.current) {
+        Text('当前').fontSize('11vp').fontColor(ImeTheme.secondary)
+      }
+    }
+    .width('100%').height(30).padding({ left: 4, right: 10 })
+    .borderRadius(8)
+    .backgroundColor(entry.current ? ImeTheme.selected : Color.Transparent)
+    .onClick(() => this.chooseSystem(entry))
+  }
+
+  private formIcon(id: string): ResourceStr {
+    if (id === 'split') return $r('app.media.ime_split')
+    if (id === 'onehand') return $r('app.media.ime_onehand')
+    if (id === 'floating') return $r('app.media.ime_floating')
+    return $r('app.media.ime_standard')
+  }
+
+  @Builder formCell(id: string, i: number) {
+    // HM-R2: iconled form button in the fixed bottom strip -- icon above
+    // label, selected form on the accent fill with the accent foreground.
+    Column({ space: 3 }) {
+      Image(this.formIcon(id)).width(22).height(22).objectFit(ImageFit.Contain)
+        .fillColor((this.layout === id || this.slideForm === id) ? '#FFFFFF' : ImeTheme.secondary)
+      Text(IME_FORM_LABELS[i]).fontSize('12vp').maxLines(1)
+        .minFontSize('10vp').maxFontSize('12vp')
+        .fontColor((this.layout === id || this.slideForm === id) ? '#FFFFFF' : ImeTheme.secondary)
+        .fontWeight(this.layout === id ? FontWeight.Medium : FontWeight.Normal)
+    }
+    .layoutWeight(1).height(52).justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
+    .borderRadius(10)
+    .backgroundColor(this.slideForm === id ? ImeTheme.accent : (this.layout === id ? ImeTheme.selected : Color.Transparent))
+    .accessibilityText(IME_FORM_LABELS[i] + '键盘形态')
+    .onClick(() => this.chooseForm(id))
+  }
+
+  build() {
+    if (this.toolPanel) {
+      // Android ImeToolPager (photo_2): the top-left OpenLess icon expansion.
+      ImeToolPanelView({
+        currentKeyboard: this.currentKeyboard,
+        onChooseMode: (id: string) => this.onChooseMode(id),
+        onClose: () => { this.clearBrandToolPanel(); this.onClose() },
+        onResize: () => { this.clearBrandToolPanel(); this.onResize() }
+      })
+    } else {
+      // HM-R2: two stacked bands -- the upper band scrolls (own layouts +
+      // other system IMEs), the lower band is the fixed
+      // four-button form strip pinned to the float's bottom edge, outside
+      // any scroll so it never scrolls away. The caller sizes this
+      // component to the full float.
+      Column({ space: 2 }) {
+        Scroll() {
+          Column({ space: 2 }) {
+            ForEach(IME_MODES, (id: string, i: number) => { this.modeRow(id, i) }, (id: string) => id)
+            Row().width('100%').height(1).backgroundColor(ImeTheme.separator).margin({ top: 4, bottom: 4 })
+            Text('其他输入法').fontSize('10vp').fontColor(ImeTheme.secondary).padding({ left: 6 })
+            if (this.loading) {
+              Text('正在读取系统输入法…').fontSize('12vp').fontColor(ImeTheme.secondary)
+                .height(30).padding({ left: 10 })
+            } else if (this.systemImes.length === 0) {
+              Row() {
+                Text('未检测到其他已启用输入法').layoutWeight(1).fontSize('12vp').fontColor(ImeTheme.secondary).maxLines(1)
+                Text('系统选择 ›').fontSize('12vp').fontColor(ImeTheme.accent)
+              }.width('100%').height(30).padding({ left: 10, right: 10 })
+                .onClick(() => this.openSystemPicker())
+            } else {
+              ForEach(this.systemImes.slice(0, 4), (entry: SystemImeEntry) => { this.systemRow(entry) },
+                (entry: SystemImeEntry) => entry.id)
+              if (this.systemImes.length > 4) {
+                Text('更多输入法 ›').fontSize('12vp').fontColor(ImeTheme.secondary).height(26).padding({ left: 10 })
+                  .onClick(() => this.openSystemPicker())
+              }
+            }
+            if (this.notice) {
+              Text(this.notice).fontSize('11vp').fontColor(ImeTheme.secondary).maxLines(2).padding({ left: 10, right: 10 })
+            }
+          }
+          .width('100%').padding({ left: 8, right: 8, top: 8, bottom: 4 })
+        }.scrollable(ScrollDirection.Vertical).scrollBar(BarState.Off).layoutWeight(1).width('100%')
+        Row().width('100%').height(1).backgroundColor(ImeTheme.separator).margin({ left: 8, right: 8, top: 2, bottom: 2 })
+        Row({ space: 2 }) {
+          ForEach(IME_FORM_IDS, (id: string, i: number) => { this.formCell(id, i) }, (id: string) => id)
+        }.width('100%').padding({ left: 8, right: 8 }).margin({ bottom: 4 })
+      }
+      .width('100%').height('100%').padding({ left: 0, right: 0, top: 0, bottom: 8 })
+      .shadow({ radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 })
+      // HM-S1: Default, NOT Block. HitTestMode.Block blocks this component's
+      // own descendants from the touch test, which made every mode row and
+      // form cell (all onClick) unreachable -- the float could be opened and
+      // closed but never chose anything. Default lets the rows receive taps
+      // while the card shell still keeps them away from the keyboard behind.
+      .hitTestBehavior(HitTestMode.Default)
+      .accessibilityText('键盘模式')
+    }
+  }
+}
+
+/* ------------------------------------------------------------------------- *
+ * Android ImeToolPager photo_2 three-segment tool panel (top-left OpenLess
+ * icon expansion): 常用功能 | 输入方式 | 键盘模式, 2 rows x 8 columns tile grid
+ * (compact 4 columns), carousel dots. Header row is 36dp (Android latest
+ * IME_TOOLBAR_ROW_DP) and the collapse control is the main toolbar brand
+ * chevron (Android removed ImeToolPager's own circular collapse button).
+ * ------------------------------------------------------------------------- */
 
 interface TileItem {
   id: string
@@ -31,22 +238,6 @@ interface TileItem {
   modeId: string
   /** 非空表示系统输入法瓷贴，值为 SystemImeEntry.id。 */
   sysId: string
-}
-
-/** Path.commands is px while the authored chevron authored in vp. */
-function scaleTileCommands(commands: string, scale: number): string {
-  const tokens = commands.match(/[A-Za-z]|-?\d*\.?\d+/g)
-  if (!tokens) return commands
-  const out: string[] = []
-  for (const token of tokens) {
-    if (/^[A-Za-z]$/.test(token)) {
-      out.push(token)
-    } else {
-      const rounded: number = Math.round(Number(token) * scale * 100) / 100
-      out.push(String(rounded === 0 ? 0 : rounded))
-    }
-  }
-  return out.join(' ')
 }
 
 const TABS: string[] = ['常用功能', '输入方式', '键盘模式']
@@ -86,19 +277,15 @@ const FORM_TILES: TileItem[] = [
 ]
 
 @Component
-export struct ImeModeSwitcher {
+struct ImeToolPanelView {
   @Prop currentKeyboard: string = '全键'
-  // Slide-to-select highlight from the owning finger (see ImeKey.modeChoice).
-  @Prop slideMode: string = ''
-  @Prop slideForm: string = ''
   onChooseMode: (id: string) => void = () => {}
-  onSlide: (mode: string, form: string) => void = (_m: string, _f: string) => {}
   onClose: () => void = () => {}
   onResize: () => void = () => {}
-  @State layout: string = 'standard'
-  @State systemImes: SystemImeEntry[] = []
-  @State loading: boolean = true
-  @State notice: string = ''
+  @State private layout: string = 'standard'
+  @State private systemImes: SystemImeEntry[] = []
+  @State private loading: boolean = true
+  @State private notice: string = ''
   // 当前分段（0 常用功能 / 1 输入方式 / 2 键盘模式）与轮播页码。
   @State private tab: number = 0
   @State private page: number = 0
@@ -107,12 +294,6 @@ export struct ImeModeSwitcher {
   private pager: SwiperController = new SwiperController()
 
   aboutToAppear(): void {
-    // The window-level OverlayManager float (ImeKey modeFloatOverlay) is not
-    // under the page's LocalStorage tree, so @LocalStorageProp fell back to
-    // its default 'standard' there and 普通 was always highlighted. Read the
-    // real form PanelLayout publishes (standard/split/onehand/floating) from
-    // the shared imeStorage; the float is re-created on every open, so this
-    // snapshot is the live current form.
     this.layout = imeStorage.get<string>('keyboardLayout') || 'standard'
     loadSystemImes().then((list: SystemImeEntry[]) => {
       this.systemImes = list
@@ -164,8 +345,8 @@ export struct ImeModeSwitcher {
 
   private iconSize(): number { return this.compact ? 20 : 26 }
   private labelSize(): string { return this.compact ? '9vp' : '11vp' }
-  private tileHeight(): number { return this.compact ? 54 : 68 }
-  private tileGap(): number { return this.compact ? 6 : 8 }
+  private tileHeight(): number { return this.compact ? 54 : 62 }
+  private tileGap(): number { return this.compact ? 6 : 12 }
 
   private systemTiles(): TileItem[] {
     const out: TileItem[] = []
@@ -216,9 +397,9 @@ export struct ImeModeSwitcher {
   }
 
   private tileSelected(item: TileItem): boolean {
-    if (item.form) return this.layout === item.form || this.slideForm === item.form
+    if (item.form) return this.layout === item.form
     if (item.modeId) {
-      return currentKeyboardModeId(this.currentKeyboard) === item.modeId || this.slideMode === item.modeId
+      return currentKeyboardModeId(this.currentKeyboard) === item.modeId
     }
     if (item.sysId) {
       for (const entry of this.systemImes) {
@@ -248,53 +429,36 @@ export struct ImeModeSwitcher {
     }
   }
 
-  @Builder collapseButton() {
-    Stack({ alignContent: Alignment.Center }) {
-      Path().width(16).height(16)
-        .commands(scaleTileCommands('M3.5 10.2 L8 5.7 L12.5 10.2', this.getUIContext().vp2px(1)))
-        .stroke(ImeTheme.label).strokeWidth(2)
-        .strokeLineCap(LineCapStyle.Round).strokeLineJoin(LineJoinStyle.Round)
-        .fill(Color.Transparent)
-    }
-    .width(this.compact ? 28 : 34).height(this.compact ? 28 : 34)
-    .borderRadius(this.compact ? 14 : 17)
-    .backgroundColor(ImeTheme.key)
-    .border({ width: 0.5, color: ImeTheme.separator })
-    .accessibilityText('收起面板')
-    .onClick(() => this.onClose())
-  }
-
   @Builder tabBar() {
-    Row({ space: 2 }) {
+    Row({ space: 0 }) {
       ForEach(TABS, (label: string, index: number) => {
         Text(label)
-          .fontSize(this.compact ? '10vp' : '13vp')
+          .fontSize(this.compact ? '10vp' : '12vp')
           .fontColor(this.tab === index ? ImeTheme.label : ImeTheme.secondary)
           .fontWeight(this.tab === index ? FontWeight.Medium : FontWeight.Normal)
           .maxLines(1)
-          .padding({
-            left: this.compact ? 6 : 16, right: this.compact ? 6 : 16, top: 6, bottom: 6
-          })
+          .minFontSize('9vp').maxFontSize(this.compact ? '10vp' : '12vp')
+          .height(30)
+          .padding({ left: 8, right: 8 })
           .backgroundColor(this.tab === index ? ImeTheme.key : Color.Transparent)
-          .borderRadius(12)
+          .borderRadius(13)
           .accessibilityText(label)
           .onClick(() => this.selectTab(index))
       }, (label: string) => label)
     }
-    .padding(2)
+    .padding(3)
     .backgroundColor(ImeTheme.separator)
-    .borderRadius(14)
+    .borderRadius(16)
   }
 
   @Builder topBar() {
+    // Android bd47091ca: ImeToolPager header row 44dp -> 36dp, collapse
+    // circle removed (main header brand icon becomes the collapse chevron).
     Row() {
-      Row() { this.collapseButton() }
-        .width(this.compact ? 28 : 34).justifyContent(FlexAlign.Start)
-      Row() { this.tabBar() }
-        .layoutWeight(1).justifyContent(FlexAlign.Center)
-      Row().width(this.compact ? 28 : 34)
+      this.tabBar()
     }
-    .width('100%').height(this.compact ? 40 : 46).alignItems(VerticalAlign.Center)
+    .width('100%').height(this.compact ? 32 : 36).justifyContent(FlexAlign.Center)
+    .alignItems(VerticalAlign.Center)
   }
 
   @Builder tile(item: TileItem, selected: boolean) {
@@ -369,12 +533,10 @@ export struct ImeModeSwitcher {
       this.dotsRow()
     }
     .width('100%').height('100%')
-    .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+    .padding({ left: 10, right: 10, top: 4, bottom: 4 })
     .backgroundColor(ImeTheme.panel)
     .borderRadius(14)
-    // Default, NOT Block: Block blocks descendants from the touch test (the
-    // old float bug). Default lets every tile/tab/dot receive taps while the
-    // panel shell still shields the keyboard behind it.
+    // Default, NOT Block: Block blocks descendants from the touch test.
     .hitTestBehavior(HitTestMode.Default)
     .accessibilityText('键盘工具面板')
     // 窄宿主（ImeKey 244vp 浮框）自动收为 4 列；面板（≥300vp，含手机 360vp）
