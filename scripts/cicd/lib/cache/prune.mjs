@@ -9,8 +9,11 @@ export function extractCacheFamily(key) {
   if (k.startsWith('frontend-dist-') || k.startsWith('windows-ime-')) {
     return k.replace(/-(?:[0-9a-f]{40}|[0-9a-f]{64})$/, '');
   }
-  if (k.startsWith('node-modules-') || k.startsWith('rpm-cache-')) {
+  if (k.startsWith('node-modules-')) {
     return k.replace(/-[0-9a-f]{32,64}$/, '');
+  }
+  if (k.startsWith('rpm-cache-')) {
+    return k.replace(/-[0-9a-f]{16,64}$/, '');
   }
   if (k.startsWith('rust-target-')) {
     return k.replace(/-[0-9a-f]{16}$/, '');

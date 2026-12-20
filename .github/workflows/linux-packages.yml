@@ -54,6 +54,18 @@ jobs:
             openless-all/app -> target
             openless-all/desktop/linux -> target
           workspaces: openless-all/app -> target
+      - name: Compute Fedora RPM source cache identity
+        if: matrix.format == 'rpm'
+        id: rpm-source
+        shell: bash
+        env:
+          INPUT_WORKSPACES: |
+            openless-all/app -> target
+            openless-all/desktop/linux -> target
+        run: |
+          set -euo pipefail
+          hash="$(node scripts/cicd/lib/rust-cache.mjs source-hash --workspaces "$INPUT_WORKSPACES")"
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
       - name: Restore Fedora RPM build cache
         if: matrix.format == 'rpm'
         id: rpm-cache
@@ -66,9 +78,17 @@ jobs:
             openless-all/app/.cache/rpm/rustup
             openless-all/app/.cache/rpm/target
             openless-all/app/.cache/rpm/fcitx5-plugin
-          key: rpm-cache-v1-${{ inputs.mode }}-${{ inputs.ci && 'ci' || 'build' }}-${{ hashFiles('openless-all/app/Cargo.lock', 'openless-all/desktop/linux/Cargo.lock', 'openless-all/linux/scripts/fedora-host-packages.sh', 'openless-all/linux/scripts/package-linux.sh', 'openless-all/linux/scripts/build-linux-packages.sh') }}
+          key: rpm-cache-v1-${{ inputs.mode }}-${{ inputs.ci && 'ci' || 'build' }}-${{ hashFiles('openless-all/linux/scripts/fedora-host-packages.sh', 'openless-all/linux/scripts/package-linux.sh', 'openless-all/linux/scripts/build-linux-packages.sh') }}-${{ steps.rpm-source.outputs.hash }}
           restore-keys: |
             rpm-cache-v1-${{ inputs.mode }}-${{ inputs.ci && 'ci' || 'build' }}-
+      - name: Normalize source timestamps for an exact Fedora RPM cache hit
+        if: matrix.format == 'rpm' && steps.rpm-cache.outputs.cache-hit == 'true'
+        shell: bash
+        env:
+          INPUT_WORKSPACES: |
+            openless-all/app -> target
+            openless-all/desktop/linux -> target
+        run: node scripts/cicd/lib/rust-cache.mjs touch --workspaces "$INPUT_WORKSPACES"
       - name: Build and test native package
         env:
           FORMAT: ${{ matrix.format }}

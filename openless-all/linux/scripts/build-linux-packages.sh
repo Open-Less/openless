@@ -23,6 +23,16 @@ if [[ $format == all || $format == rpm ]]; then
   cache_root=${OPENLESS_RPM_CACHE_DIR:-$app/.cache/rpm}
   mkdir -p "$cache_root/libdnf5" "$cache_root/dnf" "$cache_root/cargo" \
     "$cache_root/rustup" "$cache_root/target" "$cache_root/fcitx5-plugin"
+  # The Fedora container runs as root; the cache restore runs as the runner
+  # user. Normalize ownership so GitHub Actions can archive the tree.
+  normalize_cache() {
+    if [ "$(id -u)" = 0 ]; then
+      chown -R --reference="$cache_root" "$cache_root"
+    else
+      docker run --rm -v "$cache_root:/cache" fedora:43 chown -R "$(id -u):$(id -g)" /cache
+    fi
+  }
+  trap 'normalize_cache; rm -rf -- "$artifacts"' EXIT
   common=(--rm -v "$repo:/src:ro" \
     -v "$cache_root/libdnf5:/var/cache/libdnf5" \
     -v "$cache_root/dnf:/var/cache/dnf" \
@@ -34,6 +44,7 @@ if [[ $format == all || $format == rpm ]]; then
     -v "$cache_root/fcitx5-plugin:/build/fcitx5-plugin" \
     -e OPENLESS_LINUX_VERSION \
     fedora:43 bash /src/openless-all/linux/scripts/fedora-host-packages.sh build
+  normalize_cache
   docker run "${common[@]}" -v "$artifacts:/artifacts:ro" \
     fedora:43 bash /src/openless-all/linux/scripts/fedora-host-packages.sh verify
   mkdir -p "$output"

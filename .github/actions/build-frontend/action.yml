@@ -4,10 +4,6 @@ inputs:
   source-sha:
     description: SHA of the checked-out source commit
     required: true
-  artifact-name:
-    description: Artifact name for downstream jobs in this workflow (empty skips upload)
-    required: false
-    default: ''
 outputs:
   cache-hit:
     description: Whether this exact web compilation was reused
@@ -58,16 +54,6 @@ runs:
       with:
         path: ${{ steps.inputs.outputs.path }}
         key: ${{ steps.dist.outputs.cache-primary-key }}
-
-    - name: Upload shared frontend bundle for downstream jobs
-      if: inputs.artifact-name != ''
-      uses: actions/upload-artifact@v6
-      with:
-        name: ${{ inputs.artifact-name }}
-        path: ${{ steps.inputs.outputs.path }}
-        if-no-files-found: error
-        include-hidden-files: true
-        retention-days: 3
 
     - name: Restore full checkout for downstream steps
       if: always()

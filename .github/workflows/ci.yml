@@ -85,11 +85,12 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/build-frontend
+        id: frontend
         with:
           source-sha: ${{ github.sha }}
-          artifact-name: ci-frontend-dist
 
       - uses: ./.github/actions/setup-node-deps
+        if: steps.frontend.outputs.cache-hit == 'true'
 
       - name: Run full frontend contract suite
         run: node scripts/cicd/cli.mjs check frontend --prebuilt-dist openless-all/app/dist
