@@ -217,10 +217,13 @@ fun OpenLessListRow(
     enabled: Boolean = true,
     trailing: (@Composable () -> Unit)? = null,
     semanticsModifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
 ) {
     MochiListRow(
         title = title,
         modifier = modifier.then(semanticsModifier),
+        onClick = onClick,
+        chevron = onClick != null,
         subtitle = subtitle,
         trailing = trailing,
         enabled = enabled,
