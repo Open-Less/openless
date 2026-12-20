@@ -23,6 +23,7 @@ struct DictusKeyboardPreviewCard: View {
 
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.adaptiveWindow) private var adaptiveWindow
 
   private var isActualSize: Bool {
     renderMode == .actualSize
@@ -32,9 +33,21 @@ struct DictusKeyboardPreviewCard: View {
     KeyboardThemeColors.resolved(isDark: colorScheme == .dark)
   }
 
+  private var referenceWindowSize: CGSize {
+    if adaptiveWindow.windowSize.width > 0, adaptiveWindow.windowSize.height > 0 {
+      return adaptiveWindow.windowSize
+    }
+    return CGSize(width: 393, height: 852)
+  }
+
   private var geometry: KeyPlaneGeometry {
     if isActualSize {
-      return KeyPlaneGeometry.current()
+      let size = referenceWindowSize
+      return KeyPlaneGeometry.resolved(
+        screenSize: size,
+        isPad: UIDevice.current.userInterfaceIdiom == .pad,
+        isLandscape: size.width > size.height
+      )
     }
     return KeyPlaneGeometry.resolved(
       screenSize: CGSize(width: 393, height: 852),
@@ -44,7 +57,13 @@ struct DictusKeyboardPreviewCard: View {
   }
 
   private var layout: KeyboardLayoutDefinition {
-    let needsGlobe = isActualSize ? !DictusDeviceContext.current.hasSensorHousing : true
+    let needsGlobe: Bool
+    if isActualSize {
+      let size = referenceWindowSize
+      needsGlobe = max(size.width, size.height) < 812
+    } else {
+      needsGlobe = true
+    }
     return OpenLessKeyboardLayouts.build(
       language: language,
       needsGlobe: needsGlobe,

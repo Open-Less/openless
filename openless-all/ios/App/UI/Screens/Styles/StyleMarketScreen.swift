@@ -15,6 +15,7 @@ struct StyleMarketScreen: View {
   @State private var likeShakeTriggers: [String: CGFloat] = [:]
   @State private var likeErrors: [String: String] = [:]
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.adaptiveWindow) private var adaptiveWindow
 
   private var installedOriginIDs: Set<String> {
     Set((content.installedStylesState.value?.packs ?? []).compactMap(\.originPackId))
@@ -42,7 +43,8 @@ struct StyleMarketScreen: View {
             SkeletonCardListView(style: .market)
           } content: {
             if let err = content.marketState.error, filteredItems.isEmpty {
-              VStack(spacing: 0) {
+              AdaptivePaneContainer {
+                VStack(spacing: 0) {
                 FlatEmptyStateView(
                   icon: .alert,
                   title: "无法读取风格市场",
@@ -63,19 +65,20 @@ struct StyleMarketScreen: View {
                 .buttonStyle(LiquidGlassPressButtonStyle())
                 .padding(.top, -24)
               }
+              }
             } else if filteredItems.isEmpty {
-              FlatEmptyStateView(
-                icon: .grid,
-                title: "没有匹配的市场风格",
-                subtitle: "试试其他关键词或下拉刷新。"
-              )
+              AdaptivePaneContainer {
+                FlatEmptyStateView(
+                  icon: .grid,
+                  title: "没有匹配的市场风格",
+                  subtitle: "试试其他关键词或下拉刷新。"
+                )
+              }
             } else {
-              LazyVStack(spacing: 10) {
-                ForEach(Array(filteredItems.enumerated()), id: \.element.id) { index, item in
-                  marketRow(item)
-                    .staggeredEntrance(index: index)
-                    .transition(.opacity)
-                }
+              AdaptiveCardColumns(items: filteredItems, minItemWidth: 288, itemSpacing: 16) { index, item in
+                marketRow(item)
+                  .staggeredEntrance(index: index)
+                  .transition(.opacity)
               }
               .animation(
                 AppDesign.Motion.resolve(AppDesign.Motion.inScreenReorder, reduceMotion: reduceMotion),
@@ -84,7 +87,6 @@ struct StyleMarketScreen: View {
             }
           }
         }
-        .padding(.horizontal, AppDesign.Space.page)
         .padding(.top, 12)
         .padding(.bottom, AppDesign.Space.searchBarClearance + 20)
       }
@@ -94,8 +96,10 @@ struct StyleMarketScreen: View {
         await content.loadMarketStyles(query: searchQuery, forceRefresh: true)
       }
 
-      FloatingLiquidSearchBar(text: $searchQuery, placeholder: "搜索风格") {
-        Task { await content.loadMarketStyles(query: searchQuery, forceRefresh: true) }
+      AdaptiveBottomSearchContainer {
+        FloatingLiquidSearchBar(text: $searchQuery, placeholder: "搜索风格") {
+          Task { await content.loadMarketStyles(query: searchQuery, forceRefresh: true) }
+        }
       }
     }
     .opaqueRouteSurface()
@@ -265,6 +269,7 @@ struct StyleMarketDetailView: View {
   @State private var installError: String?
   @State private var likeShakeTrigger: CGFloat = 0
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.adaptiveWindow) private var adaptiveWindow
 
   private var isInstalled: Bool {
     (content.installedStylesState.value?.packs ?? []).contains { $0.originPackId == style.id }

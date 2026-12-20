@@ -2397,3 +2397,57 @@ struct KubaiDuotoneIcon: View {
     animStart = nil
   }
 }
+
+// MARK: - Kubai SVG Rasterizer (Native Tab Bar / Native Menu)
+
+/// Rasterizes the exact Kubai SVG path catalog into a template UIImage so native UIKit
+/// surfaces (UITabBar, UIMenu) use the same vector artwork as SwiftUI `KubaiLineIcon`.
+@MainActor
+enum KubaiIconRasterizer {
+  private static var cache: [String: UIImage] = [:]
+
+  static func image(
+    for name: KubaiLineName,
+    size: CGFloat = 24,
+    strokeWidth: CGFloat = 1.85
+  ) -> UIImage {
+    let key = "\(name.rawValue)-\(size)-\(strokeWidth)"
+    if let cached = cache[key] { return cached }
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 3
+    format.opaque = false
+    let renderer = UIGraphicsImageRenderer(size: CGSize(width: size, height: size), format: format)
+    let image = renderer.image { context in
+      let cg = context.cgContext
+      let scale = size / 24.0
+      cg.scaleBy(x: scale, y: scale)
+      cg.setAllowsAntialiasing(true)
+      cg.setShouldAntialias(true)
+      let black = UIColor.black.cgColor
+      for layer in KubaiLineCatalog.layers(for: name) {
+        let opacity = CGFloat(layer.restOpacity)
+        guard opacity > 0.01 else { continue }
+        cg.saveGState()
+        cg.setAlpha(opacity)
+        let path = layer.geometry.cgPath
+        switch layer.style {
+        case .fill, .secondaryFill:
+          cg.addPath(path)
+          cg.setFillColor(black)
+          cg.fillPath()
+        case .stroke(let widthFactor), .secondaryStroke(let widthFactor):
+          cg.addPath(path)
+          cg.setStrokeColor(black)
+          cg.setLineWidth((strokeWidth / scale) * widthFactor)
+          cg.setLineCap(.round)
+          cg.setLineJoin(.round)
+          cg.strokePath()
+        }
+        cg.restoreGState()
+      }
+    }
+    let template = image.withRenderingMode(.alwaysTemplate)
+    cache[key] = template
+    return template
+  }
+}

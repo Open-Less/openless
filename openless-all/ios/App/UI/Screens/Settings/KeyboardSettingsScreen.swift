@@ -10,6 +10,7 @@ struct KeyboardSettingsScreen: View {
   @ObservedObject var content: ContentLibraryUseCase
   let router: AppRouter
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.adaptiveWindow) private var adaptiveWindow
 
   private var activeStyleTitle: String {
     let activeID = content.installedStylesState.value?.activeStylePackId ?? "builtin.raw"
@@ -36,9 +37,29 @@ struct KeyboardSettingsScreen: View {
     voice.preferences.heightScale == .standard
   }
 
+  private var windowGeometry: KeyPlaneGeometry {
+    let size = adaptiveWindow.windowSize.width > 0 ? adaptiveWindow.windowSize : CGSize(width: 393, height: 852)
+    return KeyPlaneGeometry.resolved(
+      screenSize: size,
+      isPad: UIDevice.current.userInterfaceIdiom == .pad,
+      isLandscape: size.width > size.height
+    )
+  }
+
   private var realKeyboardHeight: Int {
-    let geometry = KeyPlaneGeometry.current()
-    return Int(geometry.totalKeyboardHeight(scale: voice.preferences.heightScale).rounded())
+    Int(windowGeometry.totalKeyboardHeight(scale: voice.preferences.heightScale).rounded())
+  }
+
+  /// Width available to the keyboard preview inside the current detail pane.
+  private var previewAvailableWidth: CGFloat {
+    if let split = adaptiveWindow.settingsSplitRects(detailMinimumWidth: 344) {
+      return min(max(0, split.detail.width), 680)
+    }
+    return adaptiveWindow.usableWidth
+  }
+
+  private var previewNaturalWidth: CGFloat {
+    max(adaptiveWindow.usableWidth, 320)
   }
 
   var body: some View {
@@ -56,17 +77,33 @@ struct KeyboardSettingsScreen: View {
           }
           .padding(.horizontal, AppDesign.Space.page)
 
-          DictusKeyboardPreviewCard(
-            heightScale: voice.preferences.heightScale,
-            voiceButtonPlacement: voice.preferences.voiceButtonPlacement,
-            longPressSpaceRecords: voice.preferences.longPressSpaceRecords,
-            language: voice.preferences.language,
-            activeStyleTitle: activeStyleTitle,
-            localizer: controller.interfacePreferences.localizer,
-            renderMode: .actualSize
-          )
-          .frame(maxWidth: .infinity)
-          .accessibilityIdentifier("dictusKeyboardPreviewCard")
+          let naturalWidth = previewNaturalWidth
+          let availableWidth = max(1, previewAvailableWidth)
+          let scale = min(1, availableWidth / naturalWidth)
+          let scaledHeight = CGFloat(realKeyboardHeight) * scale
+          VStack(alignment: .leading, spacing: 6) {
+            if scale < 0.985 {
+              Label("缩略预览", systemImage: "rectangle.compress.vertical")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(AppDesign.inkSecondary)
+                .padding(.horizontal, AppDesign.Space.page)
+                .accessibilityIdentifier("dictusKeyboardPreviewThumbnailBadge")
+            }
+            DictusKeyboardPreviewCard(
+              heightScale: voice.preferences.heightScale,
+              voiceButtonPlacement: voice.preferences.voiceButtonPlacement,
+              longPressSpaceRecords: voice.preferences.longPressSpaceRecords,
+              language: voice.preferences.language,
+              activeStyleTitle: activeStyleTitle,
+              localizer: controller.interfacePreferences.localizer,
+              renderMode: .actualSize
+            )
+            .frame(width: naturalWidth)
+            .scaleEffect(scale, anchor: .topLeading)
+            .frame(width: naturalWidth * scale, height: scaledHeight, alignment: .topLeading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("dictusKeyboardPreviewCard")
+          }
         }
 
         VStack(alignment: .leading, spacing: AppDesign.Space.section) {
