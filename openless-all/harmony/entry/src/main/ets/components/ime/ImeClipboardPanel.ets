@@ -3,13 +3,13 @@
  *
  * 对齐安卓真源 openless-all/android/kotlin/ImeClipboardPanel.kt（dp → vp 1:1）：
  * - 顶部 54vp 条：居中的胶囊选择框（剪贴板 / 常用语，胶囊底色 palette.key、
- *   圆角 17、内边距 3、左右各留 60vp），选中项下方一块滑动指示条
+ *   圆角 17、内边距 3，左右等宽动作槽保证居中），选中项下方一块滑动指示条
  *   （圆角 14、accent 半透明 0x33，进度在 180ms 内插值；reduced motion /
- *   未挂载时直接落位）；常用语页右侧显示 36×34 的“＋”新增按钮（圆角 8）。
+ *   未挂载时直接落位）；左侧为 36×34 返回键，右侧为 36×34 清空键，
+ *   常用语页另显示 36×34 的“＋”新增按钮（均圆角 8）。
  * - 标签文案（14sp）随指示条进度在 secondaryText ↔ accent 之间插值，
  *   透明度 0.72 → 1.0，选中项粗体。
- * - 剪贴板页分类行：全部 / 最近（最近 3 快捷） / 文本 / 数字 / 链接；
- *   历史条目上限 200（`IME_CLIP_HISTORY_LIMIT`）。
+ * - 历史条目上限 200（`IME_CLIP_HISTORY_LIMIT`）；分类筛选逻辑保留但不再占顶部栏。
  * - 列表（Scroll + Column）：条目卡 8vp 圆角、palette.key 底、最小高 48vp、
  *   15sp 两行截断；预览文本经 T09 `previewText` 按字素安全截断（最多 96 个字素），
  *   置顶/收藏条目带“↑  ”前缀。点击卡片直接上屏（最近历史仅在上屏成功后由
@@ -24,8 +24,8 @@
  * - 覆盖预览：`showPreview(text, confirm)` 用顶层 Stack 覆盖（保留面板总高），
  *   全文可滚动 + 取消 / 上屏双键（上屏需校验代际、overlay 归属与 blocked）；
  *   润色菜单同样以覆盖层呈现，小高度可滚动。
- * - 底部动作条：清空（只移除未收藏/未置顶条目，收藏保留；无可清内容时禁用）
- *   与返回。
+ * - 清空只移除未收藏/未置顶条目（收藏保留；无可清内容时禁用），与返回一并
+ *   收敛在顶部条左右动作槽，列表占满剩余主空间。
  *
  * 交互契约：
  * - 历史 ≤ 200；最近 3 快捷（最近分类）；单条收藏（保存为常用语）/ 删除；
@@ -42,7 +42,7 @@
  *
  * ArkUI 要点：
  * - 根 Stack 承载“内容 Column + 顶层覆盖层”，高度 100% 填满宿主键盘区；
- * - 标签/指示条/分类行/列表/底部动作条全部使用 palette 语义色，浅灰底
+ * - 标签/指示条/顶部动作键/列表全部使用 palette 语义色，浅灰底
  *   （亮色 surface 0xFFD3D5DA）；指示条动画经 `animateTo` 并受 reduced motion 门禁；
  * - 指示条宽度由胶囊 `onAreaChange` 实测（宽度 − 6vp 后二分），未测得前居左占半；
  * - 列表滚动位置在数据更新时经 `setTimeout(0)` 异步恢复，reset 时回到顶部。
@@ -58,6 +58,7 @@ import {
   resolveImePalette
 } from './ImeThemeTokens';
 import { previewText } from './ImeTextUtils';
+import { notify } from '../Kit';
 
 /* ------------------------------------------------------------------ */
 /* 常量（安卓 dp → 鸿蒙 vp 1:1）                                        */
@@ -92,6 +93,10 @@ export const IME_CLIP_ADD_BUTTON_HEIGHT_VP: number = 34;
 export const IME_CLIP_ADD_BUTTON_RADIUS_VP: number = 8;
 /** 新增常用语按钮距右边缘（安卓 `dp(14)`）。 */
 export const IME_CLIP_ADD_BUTTON_MARGIN_RIGHT_VP: number = 14;
+/** 顶部条左右动作槽等宽，保证胶囊居中且返回/清空可达。 */
+export const IME_CLIP_SIDE_SLOT_WIDTH_VP: number = 88;
+/** 顶部条动作槽内侧留白。 */
+export const IME_CLIP_SIDE_PADDING_VP: number = 8;
 
 /** 分类行高度。 */
 export const IME_CLIP_CATEGORY_HEIGHT_VP: number = 32;
@@ -865,6 +870,7 @@ export struct ImeClipboardPanel {
     this.dismissOverlay();
     this.scrollToTop();
     this.onTabChanged(true);
+    notify('已保存为常用语');
   }
 
   private runPhraseAction(kind: string, entry: ImeClipboardEntry, rendered: number): void {
@@ -875,7 +881,7 @@ export struct ImeClipboardPanel {
     this.actionGeneration = this.actionGeneration + 1;
     if (kind === 'pin') {
       const toggled: boolean = !entry.pinned;
-      this.phraseRows = this.phraseRows.map((row: ImeClipboardEntry): ImeClipboardEntry => {
+      const updated: ImeClipboardEntry[] = this.phraseRows.map((row: ImeClipboardEntry): ImeClipboardEntry => {
         if (row.text !== entry.text) {
           return row;
         }
@@ -887,6 +893,9 @@ export struct ImeClipboardPanel {
         };
         return changed;
       });
+      // 与安卓 sortedByDescending { pinned } 对齐：稳定地让置顶项立刻移到最前。
+      this.phraseRows = updated.filter((row: ImeClipboardEntry): boolean => row.pinned)
+        .concat(updated.filter((row: ImeClipboardEntry): boolean => !row.pinned));
       this.generation = this.generation + 1;
       this.restoreScroll(this.currentScrollOffset());
       this.onTogglePin(entry);
@@ -1013,6 +1022,34 @@ export struct ImeClipboardPanel {
   @Builder
   topStrip() {
     Row() {
+      // 左侧返回键（移除底栏后保留返回可达性）。
+      Row() {
+        Button({ type: ButtonType.Normal }) {
+          Text(this.localized('返回', 'Back'))
+            .fontSize(IME_CLIP_PHRASE_ACTION_FONT_VP)
+            .fontColor(this.palette.text)
+            .maxLines(1)
+            .textAlign(TextAlign.Center)
+        }
+        .width(IME_CLIP_ACTION_BUTTON_WIDTH_VP)
+        .height(IME_CLIP_ADD_BUTTON_HEIGHT_VP)
+        .padding(0)
+        .backgroundColor(this.palette.key)
+        .borderRadius(IME_CLIP_ADD_BUTTON_RADIUS_VP)
+        .opacity(this.isBlocked() ? IME_CLIP_BLOCKED_ALPHA : 1)
+        .focusable(true)
+        .id('ime-clip-back')
+        .accessibilityText(this.localized('返回', 'Back'))
+        .onClick(() => {
+          this.goBack();
+        })
+      }
+      .width(IME_CLIP_SIDE_SLOT_WIDTH_VP)
+      .height('100%')
+      .justifyContent(FlexAlign.Start)
+      .padding({ left: IME_CLIP_SIDE_PADDING_VP })
+      .alignItems(VerticalAlign.Center)
+
       // 居中胶囊选择框：剪贴板 | 常用语（选中项下方滑动指示条）。
       Stack({ alignContent: Alignment.Start }) {
         Row()
@@ -1040,8 +1077,29 @@ export struct ImeClipboardPanel {
         this.measureTabPill(parseLengthVp(newValue.width));
       })
 
-      // 常用语页的新增按钮（与胶囊右侧 60vp 留白区域对齐）。
-      Row() {
+      // 右侧动作槽：清空 + 常用语页新增按钮。
+      Row({ space: 4 }) {
+        Button({ type: ButtonType.Normal }) {
+          Text(this.localized('清空', 'Clear'))
+            .fontSize(IME_CLIP_PHRASE_ACTION_FONT_VP)
+            .fontColor(this.palette.error)
+            .maxLines(1)
+            .textAlign(TextAlign.Center)
+        }
+        .width(IME_CLIP_ACTION_BUTTON_WIDTH_VP)
+        .height(IME_CLIP_ADD_BUTTON_HEIGHT_VP)
+        .padding(0)
+        .backgroundColor(this.palette.key)
+        .borderRadius(IME_CLIP_ADD_BUTTON_RADIUS_VP)
+        .opacity(this.canClear() ? 1 : IME_CLIP_BLOCKED_ALPHA)
+        .enabled(this.canClear())
+        .focusable(true)
+        .id('ime-clip-clear')
+        .accessibilityText(this.localized('清空', 'Clear'))
+        .onClick(() => {
+          this.clearCurrent();
+        })
+
         if (this.showingPhrases) {
           Button({ type: ButtonType.Normal }) {
             Text('＋')
@@ -1064,56 +1122,15 @@ export struct ImeClipboardPanel {
           })
         }
       }
-      .width(IME_CLIP_TAB_SIDE_MARGIN_VP)
+      .width(IME_CLIP_SIDE_SLOT_WIDTH_VP)
       .height('100%')
       .justifyContent(FlexAlign.End)
-      .padding({ right: IME_CLIP_ADD_BUTTON_MARGIN_RIGHT_VP })
-    }
-    .width('100%')
-    .height(IME_CLIP_STRIP_HEIGHT_VP)
-    .padding({ left: IME_CLIP_TAB_SIDE_MARGIN_VP })
-    .alignItems(VerticalAlign.Center)
-  }
-
-  @Builder
-  categoryBar() {
-    Scroll() {
-      Row() {
-        ForEach(IME_CLIP_CATEGORIES, (category: ImeClipboardCategory) => {
-          Button({ type: ButtonType.Normal }) {
-            Text(this.categoryLabel(category))
-              .fontSize(IME_CLIP_CATEGORY_FONT_VP)
-              .fontWeight(this.category === category ? FontWeight.Bold : FontWeight.Normal)
-              .fontColor(this.category === category ? this.palette.accent : this.palette.secondaryText)
-              .maxLines(1)
-              .textAlign(TextAlign.Center)
-          }
-          .height(IME_CLIP_CATEGORY_CHIP_HEIGHT_VP)
-          .padding({ left: 10, right: 10 })
-          .margin({ left: 4, right: 4 })
-          .backgroundColor(this.category === category ? this.palette.key : 0x00000000)
-          .borderRadius(IME_CLIP_CATEGORY_CHIP_RADIUS_VP)
-          .stateEffect(false)
-          .focusable(true)
-          .id('ime-clip-category-' + this.categoryKey(category))
-          .accessibilityText(this.categoryLabel(category))
-          .accessibilitySelected(this.category === category)
-          .onClick(() => {
-            this.selectCategory(category);
-          })
-        }, (category: ImeClipboardCategory) =>
-          this.categoryKey(category) + ':' + (this.category === category ? 'on' : 'off'))
-      }
-      .padding({ left: 8, right: 8 })
-      .height(IME_CLIP_CATEGORY_HEIGHT_VP)
+      .padding({ right: IME_CLIP_SIDE_PADDING_VP })
       .alignItems(VerticalAlign.Center)
     }
     .width('100%')
-    .height(IME_CLIP_CATEGORY_HEIGHT_VP)
-    .scrollable(ScrollDirection.Horizontal)
-    .scrollBar(BarState.Off)
-    .edgeEffect(EdgeEffect.None)
-    .opacity(this.isBlocked() ? IME_CLIP_BLOCKED_ALPHA : 1)
+    .height(IME_CLIP_STRIP_HEIGHT_VP)
+    .alignItems(VerticalAlign.Center)
   }
 
   @Builder
@@ -1238,57 +1255,6 @@ export struct ImeClipboardPanel {
     })
     .alignItems(VerticalAlign.Center)
     .opacity(this.isBlocked() ? IME_CLIP_BLOCKED_ALPHA : 1)
-  }
-
-  @Builder
-  bottomBar() {
-    Row() {
-      Button({ type: ButtonType.Normal }) {
-        Text(this.localized('清空', 'Clear'))
-          .fontSize(14)
-          .fontColor(this.palette.error)
-          .maxLines(1)
-          .textAlign(TextAlign.Center)
-      }
-      .layoutWeight(1)
-      .height(IME_CLIP_BOTTOM_BUTTON_HEIGHT_VP)
-      .padding(0)
-      .margin({ right: 8 })
-      .backgroundColor(this.palette.key)
-      .borderRadius(IME_CLIP_BOTTOM_BUTTON_RADIUS_VP)
-      .opacity(this.canClear() ? 1 : IME_CLIP_BLOCKED_ALPHA)
-      .enabled(this.canClear())
-      .focusable(true)
-      .id('ime-clip-clear')
-      .accessibilityText(this.localized('清空', 'Clear'))
-      .onClick(() => {
-        this.clearCurrent();
-      })
-
-      Button({ type: ButtonType.Normal }) {
-        Text(this.localized('返回', 'Back'))
-          .fontSize(14)
-          .fontColor(this.palette.text)
-          .maxLines(1)
-          .textAlign(TextAlign.Center)
-      }
-      .layoutWeight(1)
-      .height(IME_CLIP_BOTTOM_BUTTON_HEIGHT_VP)
-      .padding(0)
-      .backgroundColor(this.palette.key)
-      .borderRadius(IME_CLIP_BOTTOM_BUTTON_RADIUS_VP)
-      .opacity(this.isBlocked() ? IME_CLIP_BLOCKED_ALPHA : 1)
-      .focusable(true)
-      .id('ime-clip-back')
-      .accessibilityText(this.localized('返回', 'Back'))
-      .onClick(() => {
-        this.goBack();
-      })
-    }
-    .width('100%')
-    .height(IME_CLIP_BOTTOM_BAR_HEIGHT_VP)
-    .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-    .alignItems(VerticalAlign.Center)
   }
 
   @Builder
@@ -1441,10 +1407,6 @@ export struct ImeClipboardPanel {
       Column() {
         this.topStrip()
 
-        if (!this.showingPhrases) {
-          this.categoryBar()
-        }
-
         Scroll(this.listScroller) {
           Column() {
             if (this.isEmpty()) {
@@ -1463,12 +1425,6 @@ export struct ImeClipboardPanel {
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.None)
         .id('ime-clipboard-list')
-
-        Divider()
-          .strokeWidth(1)
-          .color(this.palette.separator)
-
-        this.bottomBar()
       }
       .width('100%')
       .height('100%')
