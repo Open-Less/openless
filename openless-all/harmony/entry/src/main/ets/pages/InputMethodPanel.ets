@@ -27,6 +27,8 @@ class PresentationFrame extends FrameCallback {
 @Component
 struct InputMethodPanel {
   @State panel: string = ''
+  @State modePopup: boolean = false
+  @State clipPhrases: boolean = false
   @State @Watch('resizeCard') raised: string = ''
   @State draftSlots: string[] = []
   @State draftTools: string[] = []
@@ -172,6 +174,11 @@ struct InputMethodPanel {
   private open(id: string): void {
     if (id === 'back') {
       this.panel = ''
+      this.modePopup = false
+      return
+    }
+    if (id === 'modes') {
+      this.modePopup = !this.modePopup
       return
     }
     const target = imeTool(id).panel
@@ -234,7 +241,7 @@ struct InputMethodPanel {
       ImeFunctionPanels({ panel: $panel, raisedPanel: $raised, keyboard: $keyboard,
         draftSlots: $draftSlots, draftTools: $draftTools })
     } else if (this.panel === '剪贴板') {
-      Column() { ImeClipboard() }.layoutWeight(1).width('100%')
+      Column() { ImeClipboard({ phrases: this.clipPhrases }) }.layoutWeight(1).width('100%')
     } else if (this.panel === '表情') {
       ImeEmojiPanel({ panel: $panel, bodyHeight: this.body(), keyHeight: this.body() / 5 })
     } else if (this.panel === '数字' || this.panel === '符号') {
@@ -269,15 +276,15 @@ struct InputMethodPanel {
         if (this.left > 24 || this.right > 24) {
           Row() {
             Column({ space: 14 }) {
-              Text(this.left > 24 ? '←' : '→')
+              Text('⇄')
                 .fontSize('20vp').fontColor(ImeThemeV2.label).fontWeight(FontWeight.Medium)
-                .width(40).height(40).textAlign(TextAlign.Center).borderRadius(20)
-                .backgroundColor(ImeThemeV2.functionKey).accessibilityText('切换单手方向')
+                .width(44).height(44).textAlign(TextAlign.Center).borderRadius(14)
+                .backgroundColor(ImeThemeV2.key).accessibilityText('切换单手方向')
                 .onClick(() => { panelLayout.setLeftHand(this.left > 24) })
-              Text('⤢')
+              Text('⛶')
                 .fontSize('18vp').fontColor(ImeThemeV2.label)
-                .width(40).height(40).textAlign(TextAlign.Center).borderRadius(20)
-                .backgroundColor(ImeThemeV2.functionKey).accessibilityText('恢复标准键盘')
+                .width(44).height(44).textAlign(TextAlign.Center).borderRadius(14)
+                .backgroundColor(ImeThemeV2.key).accessibilityText('恢复标准键盘')
                 .onClick(() => { this.action(ImeMenuTab.Form, 'standard') })
             }
             .width(this.left > 24 ? this.left : this.right).height('100%')
@@ -325,10 +332,19 @@ struct InputMethodPanel {
           Row() {
             Text('←').fontSize('20vp').fontColor(ImeThemeV2.label).width(44).height('100%')
               .textAlign(TextAlign.Center).accessibilityText('返回键盘').onClick(() => { this.panel = '' })
-            Text('剪贴板').layoutWeight(1).fontSize('15vp').fontWeight(FontWeight.Medium)
-              .fontColor(ImeThemeV2.label).textAlign(TextAlign.Center)
+            Row() {
+              Text('剪贴板').layoutWeight(1).height(28).fontSize('13vp').textAlign(TextAlign.Center)
+                .fontColor(ImeThemeV2.label).borderRadius(12)
+                .backgroundColor(!this.clipPhrases ? ImeThemeV2.key : Color.Transparent)
+                .onClick(() => { this.clipPhrases = false })
+              Text('常用语').layoutWeight(1).height(28).fontSize('13vp').textAlign(TextAlign.Center)
+                .fontColor(ImeThemeV2.label).borderRadius(12)
+                .backgroundColor(this.clipPhrases ? ImeThemeV2.key : Color.Transparent)
+                .onClick(() => { this.clipPhrases = true })
+            }.width(148).height(32).padding(2).borderRadius(14).backgroundColor(ImeThemeV2.functionKey)
             Row().width(44).height('100%')
-          }.width('100%').height(ImeThemeV2.headerHeight).backgroundColor(ImeThemeV2.surface)
+          }.width('100%').height(ImeThemeV2.headerHeight).justifyContent(FlexAlign.SpaceBetween)
+            .backgroundColor(ImeThemeV2.surface)
         } else {
           ImeCandidateBar({ candidates: this.labels(), candidateLevel: this.level, bodyHeight: this.body(),
             slots: this.slots, tools: this.tools, activeForm: this.mode, activeInput: this.activeInput(),
@@ -342,12 +358,7 @@ struct InputMethodPanel {
             } }).backgroundColor(ImeThemeV2.surface)
             .onTouch((event: TouchEvent) => this.moveFloatingToolbar(event))
         }
-        if (this.expanded) {
-          Stack({ alignContent: Alignment.TopStart }) {
-            Column() { this.bodyView() }.width('100%').height('100%').justifyContent(FlexAlign.Center)
-              .backgroundColor(Color.Transparent)
-          }.width('100%').layoutWeight(1).backgroundColor(Color.Transparent)
-        } else {
+        if (!this.expanded) {
           Stack({ alignContent: Alignment.TopStart }) {
             Column() { this.bodyView() }.width('100%').height('100%').justifyContent(FlexAlign.Center)
               .backgroundColor(ImeThemeV2.surface)
@@ -359,6 +370,47 @@ struct InputMethodPanel {
         right: this.mode === 'floating' ? 0 : this.right + this.sideInsetVp,
         bottom: this.bottom + this.bottomSafeInsetVp
       })
+      if (this.modePopup) {
+        Stack({ alignContent: Alignment.BottomStart }) {
+          Row().width('100%').height('100%').backgroundColor('#33000000')
+            .onClick(() => { this.modePopup = false })
+          Column({ space: 6 }) {
+            List({ space: 4 }) {
+              ForEach([
+                ['full', '拼音26键'], ['t9', '拼音9键'], ['handwriting', '手写'],
+                ['wubi', '五笔'], ['double', '双拼'], ['stroke', '笔画'], ['systemIme', '切换其他输入法']
+              ], (item: string[]) => {
+                ListItem() {
+                  Row() {
+                    Text(item[1]).layoutWeight(1).fontSize('13vp').fontColor(ImeThemeV2.label)
+                    if (item[0] === this.activeInput()) Text('✓').fontSize('13vp').fontColor(ImeThemeV2.accent)
+                  }.width('100%').height(34).padding({ left: 12, right: 12 }).borderRadius(8)
+                    .backgroundColor(item[0] === this.activeInput() ? ImeThemeV2.selected : ImeThemeV2.key)
+                    .onClick(() => {
+                      this.modePopup = false
+                      if (item[0] === 'systemIme') this.open('systemIme')
+                      else this.input(item[0])
+                    })
+                }
+              })
+            }.width('100%').height(136).scrollBar(BarState.Off)
+            Row({ space: 6 }) {
+              ForEach([
+                ['standard', '普通'], ['split', '拇指'], ['onehand', '单手'], ['floating', '悬浮']
+              ], (f: string[]) => {
+                Text(f[1]).layoutWeight(1).height(34).fontSize('12vp').textAlign(TextAlign.Center)
+                  .fontColor(ImeThemeV2.label).borderRadius(10)
+                  .backgroundColor(f[0] === this.mode ? ImeThemeV2.selected : ImeThemeV2.functionKey)
+                  .onClick(() => {
+                    this.modePopup = false
+                    this.action(ImeMenuTab.Form, f[0])
+                  })
+              })
+            }.width('100%')
+          }.width(220).padding(10).margin({ left: 12, bottom: 52 }).borderRadius(16)
+            .backgroundColor(ImeThemeV2.surface)
+        }.width('100%').height('100%').zIndex(10)
+      }
       if (this.panel === '键盘大小') {
         ImeKeyboardResizeOverlay({ panel: $panel,
           onPreview: (_body: number, _bottom: number, room: number) => { void panelLayout.setResizeAvoidHeight(room) } })

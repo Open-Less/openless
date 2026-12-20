@@ -150,7 +150,7 @@ export struct ImeCandidateBar {
 
   private pages(): number[] {
     const pages: number[] = []
-    for (let i = 0; i < this.tools.length; i += 2 * T.toolColumns(this.panelWidth)) pages.push(i)
+    for (let i = 0; i < this.tools.length; i += 8) pages.push(i)
     return pages
   }
 
@@ -230,23 +230,22 @@ export struct ImeCandidateBar {
   }
 
   @Builder
-  private toolPages(columns: number) {
+  private toolPages(_columns: number) {
     Swiper() {
       ForEach(this.pages(), (start: number) => {
         Grid() {
-          ForEach(this.tools.slice(start, start + columns * 2), (id: string) => {
+          ForEach(this.tools.slice(start, start + 8), (id: string) => {
             GridItem() {
-              Column({ space: 3 }) {
-                ImeToolIcon({ glyph: id, iconSize: T.toolSide(this.panelWidth, columns) / 2 })
+              Column({ space: 5 }) {
+                ImeToolIcon({ glyph: id, iconSize: 28 })
                 Text(id === 'resize' ? '大小与位置' : id === 'customize' ? '工具栏' : imeToolLabel(id))
-                  .fontSize(T.font(T.hintFont)).minFontSize('8vp').maxFontSize('11vp').fontColor(T.label).maxLines(1)
-              }.width(T.toolSide(this.panelWidth, columns)).height(Math.min(62, (this.bodyHeight - 60) / 2))
-                .justifyContent(FlexAlign.Center).borderRadius(16).backgroundColor(T.key)
+                  .fontSize(T.font(11)).fontColor(T.label).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              }.width('100%').height('100%').justifyContent(FlexAlign.Center).borderRadius(14).backgroundColor(T.key)
                 .accessibilityText(imeToolLabel(id)).onClick(() => this.dispatch(ImeMenuTab.Tools, id))
             }
           })
-        }.columnsTemplate('1fr '.repeat(columns).trim()).rowsTemplate('1fr 1fr').columnsGap(12)
-          .padding({ left: 10, right: 10, bottom: 18 })
+        }.columnsTemplate('1fr 1fr 1fr 1fr').rowsTemplate('1fr 1fr').columnsGap(10).rowsGap(10)
+          .width('100%').height('100%').padding({ left: 12, right: 12, top: 8, bottom: 18 })
       })
     }.loop(false).indicator(this.pages().length > 1).layoutWeight(1).width('100%')
   }
@@ -282,38 +281,38 @@ export struct ImeCandidateBar {
         this.toolPages(T.toolColumns(this.panelWidth))
       } else if (this.tab === ImeMenuTab.Input) {
         Grid() {
-          ForEach(this.inputs, (item: ImeMenuChoice) => {
+          ForEach(this.inputs.slice(0, 8), (item: ImeMenuChoice) => {
             GridItem() {
-              Column({ space: 4 }) {
-                Image(this.choiceIcon(item.id)).width(26).height(26).objectFit(ImageFit.Contain)
+              Column({ space: 5 }) {
+                Image(this.choiceIcon(item.id)).width(28).height(28).objectFit(ImageFit.Contain)
                 Text(item.label).width('100%').textAlign(TextAlign.Center).fontColor(T.label)
-                  .fontSize(T.font(12)).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-              }.width('100%').height(58).justifyContent(FlexAlign.Center)
-                .borderRadius(12)
+                  .fontSize(T.font(11)).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              }.width('100%').height('100%').justifyContent(FlexAlign.Center)
+                .borderRadius(14)
                 .backgroundColor(item.id === this.activeInput ? T.selected : T.key)
                 .accessibilityText(item.label + (item.id === this.activeInput ? '，已选中' : '，点击切换'))
                 .onClick(() => this.dispatch(ImeMenuTab.Input, item.id))
             }
           }, (item: ImeMenuChoice) => item.id)
-        }.columnsTemplate('1fr 1fr 1fr').columnsGap(10).rowsGap(10)
-          .width('100%').layoutWeight(1).padding({ left: 12, right: 12, top: 8, bottom: 8 })
+        }.columnsTemplate('1fr 1fr 1fr 1fr').rowsTemplate('1fr 1fr').columnsGap(10).rowsGap(10)
+          .width('100%').layoutWeight(1).padding({ left: 12, right: 12, top: 8, bottom: 12 })
       } else {
         Grid() {
           ForEach(this.forms, (item: ImeMenuChoice) => {
             GridItem() {
               Column({ space: 5 }) {
-                Image(this.choiceIcon(item.id)).width(30).height(30).objectFit(ImageFit.Contain)
+                Image(this.choiceIcon(item.id)).width(28).height(28).objectFit(ImageFit.Contain)
                 Text(item.label).width('100%').textAlign(TextAlign.Center).fontColor(T.label)
-                  .fontSize(T.font(T.menuFont)).maxLines(1)
-              }.width('100%').height(64).justifyContent(FlexAlign.Center)
+                  .fontSize(T.font(12)).maxLines(1)
+              }.width('100%').height('100%').justifyContent(FlexAlign.Center)
                 .borderRadius(14)
                 .backgroundColor(item.id === this.activeForm ? T.selected : T.key)
                 .accessibilityText(item.label + (item.id === this.activeForm ? '，已选中' : '，点击切换'))
                 .onClick(() => this.dispatch(ImeMenuTab.Form, item.id))
             }
           })
-        }.columnsTemplate('1fr 1fr').columnsGap(10).rowsGap(10)
-          .width('100%').layoutWeight(1).padding({ left: 12, right: 12, top: 8, bottom: 8 })
+        }.columnsTemplate('1fr 1fr 1fr 1fr').rowsTemplate('1fr 1fr').columnsGap(10).rowsGap(10)
+          .width('100%').layoutWeight(1).padding({ left: 12, right: 12, top: 8, bottom: 12 })
       }
     }.width('100%').height(this.bodyHeight)
   }

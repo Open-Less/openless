@@ -11,7 +11,7 @@ import { ImeTheme } from '../../inputmethod/ImeTheme'
 let clipboardPermissionRequested: boolean = false
 @Component
 export struct ImeClipboard {
-  @State phrases: boolean = false
+  @Prop phrases: boolean = false
   @State phraseEditing: boolean = false
   @State editingPhrase: string = ''
   @State phraseTrigger: string = ''
