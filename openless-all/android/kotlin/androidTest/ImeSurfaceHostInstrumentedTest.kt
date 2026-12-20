@@ -277,6 +277,41 @@ class ImeSurfaceHostInstrumentedTest {
         }
     }
 
+    @Test fun heldSpaceCanCancelStartingBeforeFirstSessionFrame() = withTypingPanel(true) { panel, slots, ends ->
+        val space = HeldSpace(panel, slots)
+        val service = panel.context as OpenLessImeService
+        val owner = ImeRequestOwner(field(service, "sessionEpoch") as Long, 41L)
+        // Seed the admitted request without a microphone or JNI. The source contract
+        // checks that onVoiceStart performs the second render before returning.
+        setField(service, "typingPanel", panel)
+        setField(service, "imeRequestId", owner.requestId)
+        setField(service, "activeImeOwner", owner)
+        service.recording = true
+        val render = OpenLessImeService::class.java.getDeclaredMethod("renderVoiceUi", java.lang.Boolean.TYPE)
+            .apply { isAccessible = true }
+        render.invoke(service, false)
+        val slot = slots.single { it.model is ImeControlContent.VoiceCancel }
+        val unowned = slot.cancelButton()
+        assertFalse(unowned.enabled)
+
+        setField(service, "typingVoiceOwner", owner)
+        render.invoke(service, false)
+        val snapshot = OpenLessImeService::class.java.getDeclaredMethod("voiceUiState")
+            .apply { isAccessible = true }.invoke(service) as ImeVoiceUiSnapshot
+        assertEquals(ImeVoicePhase.STARTING, snapshot.phase)
+        val starting = slot.cancelButton()
+        assertTrue(starting.enabled)
+        space.send(MotionEvent.ACTION_MOVE) // refreshHeldVoice only; no capsule or session event
+        assertSame(starting, slot.cancelButton())
+        unowned.cancel()
+        assertTrue(ends.isEmpty())
+        starting.cancel()
+        assertFalse(space.holding)
+        space.send(MotionEvent.ACTION_UP)
+        starting.cancel()
+        assertEquals(listOf(true), ends)
+    }
+
     @Test fun typingVoiceHeldSpaceCancelClearsPointerBeforeUp() = withTypingPanel(true) { panel, slots, ends ->
         val space = HeldSpace(panel, slots)
         panel.renderVoice("Starting", false, true, cancellable = false)
