@@ -1,9 +1,7 @@
 package com.openless.app
 
 import android.content.Context
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
@@ -23,7 +21,7 @@ import kotlin.math.abs
 /** IME-only, viewport-sized pages. Wide surfaces prefer 2 x 8; phones fall back to 2 x 4. */
 internal const val IME_TILE_DP = 62
 private const val IME_PAGE_PADDING_DP = 10
-private const val IME_TOOLBAR_ROW_DP = 44
+private const val IME_TOOLBAR_ROW_DP = 36
 private const val IME_MIN_WIDE_TILE_DP = 44
 
 internal class ImeToolPager(
@@ -125,38 +123,8 @@ internal class ImeToolPager(
 
     private fun buildHeaderRow(): View = FrameLayout(context).apply {
         tag = "ime-tools-header"
-        val circleColor = if (palette.dark) palette.auxiliary else 0xFFE2E4E8.toInt()
-        val collapse = object : View(context) {
-            private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-            override fun onDraw(canvas: Canvas) {
-                paint.style = Paint.Style.STROKE
-                paint.strokeWidth = dp(2).coerceAtLeast(1).toFloat()
-                paint.strokeCap = Paint.Cap.ROUND
-                paint.strokeJoin = Paint.Join.ROUND
-                paint.color = palette.text
-                val cx = width / 2f
-                val cy = height / 2f
-                val reach = width * .26f
-                val lift = reach * .62f
-                canvas.drawLine(cx - reach, cy + lift * .45f, cx, cy - lift * .55f, paint)
-                canvas.drawLine(cx, cy - lift * .55f, cx + reach, cy + lift * .45f, paint)
-            }
-        }.apply {
-            tag = "ime-tools-collapse"
-            contentDescription = "收起面板"
-            isClickable = true
-            isFocusable = true
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(circleColor)
-            }
-            setOnClickListener { collapsePanel() }
-        }
-        addView(collapse, FrameLayout.LayoutParams(dp(32), dp(32), Gravity.START or Gravity.CENTER_VERTICAL).apply {
-            marginStart = dp(12)
-        })
         val tabs = buildTabs()
-        addView(tabs, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(32), Gravity.CENTER))
+        addView(tabs, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(32), Gravity.CENTER_HORIZONTAL or Gravity.TOP))
     }
 
     private fun buildTabs(): LinearLayout {
@@ -381,16 +349,6 @@ internal class ImeToolPager(
             node = node.parent
         }
         return null
-    }
-
-    private fun collapsePanel() {
-        val root = rootView
-        root?.findViewWithTag<View>("ime-toolbar-more")?.let { if (it !== this) { it.performClick(); return } }
-        var parent: android.view.ViewParent? = this.parent
-        while (parent is View) {
-            parent.findViewWithTag<View>("ime-toolbar-more")?.let { if (it !== this) { it.performClick(); return } }
-            parent = parent.parent
-        }
     }
 
     /** Rebuild page placeholders and carousel dots after a column breakpoint change. */

@@ -206,12 +206,12 @@ internal class ImeKeyboardHeader(
         addView(menuButton, LayoutParams(dp(30), dp(30)))
         val dot = View(context).apply {
             tag = "ime-backend-link-indicator"
-            visibility = VISIBLE
+            visibility = GONE
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL }
         }
         indicatorView = dot
-        addView(dot, LayoutParams(dp(9), dp(9)).apply { marginStart = dp(5) })
+        addView(dot, LayoutParams(0, 0))
         shortcuts.tag = "ime-toolbar-fixed-slots"
         addView(shortcuts, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply { marginStart = dp(12) })
         addView(hideButton, LayoutParams(dp(30), dp(30)))
