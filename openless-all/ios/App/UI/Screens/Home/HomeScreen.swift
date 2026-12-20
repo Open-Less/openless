@@ -14,6 +14,7 @@ struct HomeScreen: View {
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.appAccentColor) private var appAccentColor
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.adaptiveWindow) private var adaptiveWindow
 
   var body: some View {
     let _ = appAccentColor
@@ -27,9 +28,9 @@ struct HomeScreen: View {
           // Settings 2x2 Clean White Shortcut Cards (includes explicit Add Keyboard card)
           settingsShortcutSection
         }
-        .padding(.horizontal, AppDesign.Space.page)
+        .padding(.horizontal, adaptiveWindow.pageMargin)
         .padding(.top, 8)
-        .padding(.bottom, AppDesign.Space.dockClearance)
+        .padding(.bottom, adaptiveWindow.rootScrollBottomClearance)
       }
       .onChange(of: scrollToTopTick) { _ in
         withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {

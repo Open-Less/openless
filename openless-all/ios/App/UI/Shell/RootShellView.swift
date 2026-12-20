@@ -495,8 +495,9 @@ struct RootShellView: View {
   @StateObject private var router = AppRouter()
   @StateObject private var settingsSearch = SettingsSearchStore()
   @StateObject private var keyboardVisibility = KeyboardVisibilityStore()
+  @StateObject private var adaptiveModel = AdaptiveWindowModel()
 
-  @State private var rootSafeAreaTop: CGFloat = RootShellView.initialSafeAreaTop()
+  @State private var rootSafeAreaTop: CGFloat = 0
   @State private var wordSheetRecessionProgress: CGFloat = 0
   @State private var wordSheetRecessionInteractive = false
   @State private var centerLiftRecessionProgress: CGFloat = 0
@@ -646,6 +647,7 @@ struct RootShellView: View {
       }
     }
     .environment(\.rootSafeAreaTop, rootSafeAreaTop)
+    .environment(\.adaptiveWindow, adaptiveModel.geometry)
     .dialogAPIHost(dialogAPI)
     .onReceive(dialogAPI.$wordSheetRecessionProgress.removeDuplicates()) { progress in
       wordSheetRecessionProgress = progress
@@ -657,18 +659,28 @@ struct RootShellView: View {
     }
     .background {
       GeometryReader { proxy in
+        let snapshot = proxy.adaptiveSnapshot()
         Color.clear
           .onAppear {
-            if proxy.safeAreaInsets.top > 0 {
-              rootSafeAreaTop = proxy.safeAreaInsets.top
-            }
+            adaptiveModel.updateSnapshot(snapshot)
+            rootSafeAreaTop = snapshot.safeAreaInsets.top
           }
-          .onChange(of: proxy.safeAreaInsets.top) { top in
-            if top > 0 {
-              rootSafeAreaTop = top
-            }
+          .onChange(of: snapshot) { next in
+            adaptiveModel.updateSnapshot(next)
+            rootSafeAreaTop = next.safeAreaInsets.top
           }
       }
+      .ignoresSafeArea()
+    }
+    .background {
+      AdaptiveTraitObserver(
+        onChange: { traits in
+          adaptiveModel.updateTraits(edge: traits.edge, safeAreaInsets: traits.safeAreaInsets)
+        },
+        onFoldable: { adaptiveModel.markFoldableDevice() }
+      )
+      .allowsHitTesting(false)
+      .accessibilityHidden(true)
     }
     .onChange(of: router.selectedTab) { nextTab in
       let dir: CGFloat = nextTab.rawValue >= lastSelectedTab.rawValue ? 1 : -1
@@ -793,130 +805,13 @@ struct RootShellView: View {
 
   @ViewBuilder
   private func destinationView(for route: AppRoute) -> some View {
-    switch route {
-    case .history:
-      HistoryScreen(
-        content: controller.content,
-        providers: controller.providers,
-        router: router,
-        dialogAPI: dialogAPI,
-        zoomNS: zoomNS
-      )
-
-    case .historyDetail(let entry):
-      HistoryDetailView(
-        entry: entry,
-        content: controller.content,
-        providers: controller.providers,
-        dialogAPI: dialogAPI
-      )
-      .zoomTransitionDestination(id: "history-\(entry.id)", in: zoomNS)
-
-    case .styleMarket:
-      StyleMarketScreen(
-        content: controller.content,
-        router: router,
-        dialogAPI: dialogAPI,
-        zoomNS: zoomNS
-      )
-
-    case .styleMarketDetail(let style):
-      StyleMarketDetailView(
-        style: style,
-        content: controller.content,
-        dialogAPI: dialogAPI
-      )
-      .zoomTransitionDestination(id: "market-\(style.id)", in: zoomNS)
-
-    case .styleDetail(let style):
-      StyleDetailView(
-        style: style,
-        content: controller.content,
-        providers: controller.providers,
-        dialogAPI: dialogAPI
-      )
-      .zoomTransitionDestination(id: "style-\(style.id)", in: zoomNS)
-
-    case .translation:
-      TranslationScreen(
-        content: controller.content,
-        providers: controller.providers,
-        dialogAPI: dialogAPI
-      )
-      .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
-
-    case .account:
-      AccountSettingsScreen(
-        account: controller.account,
-        dialogAPI: dialogAPI
-      )
-      .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
-
-    case .speechSettings:
-      VoiceSettingsScreen(
-        voice: controller.voice,
-        providers: controller.providers,
-        router: router,
-        dialogAPI: dialogAPI
-      )
-      .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
-
-    case .audioEnhancement:
-      AudioEnhancementScreen(
-        voice: controller.voice,
-        dialogAPI: dialogAPI
-      )
-
-    case .keyboardSettings:
-      KeyboardSettingsScreen(
-        controller: controller,
-        voice: controller.voice,
-        content: controller.content,
-        router: router
-      )
-      .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
-
-    case .keyboardTrial:
-      KeyboardTrialView(
-        voice: controller.voice,
-        preferences: controller.interfacePreferences
-      )
-
-    case .keyboardInstallation:
-      KeyboardInstallationView(controller: controller)
-        .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
-
-    case .typingSettings:
-      TypingSettingsScreen(voice: controller.voice)
-        .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
-
-    case .interfacePreferences:
-      InterfacePreferencesScreen(preferences: controller.interfacePreferences)
-        .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
-
-    case .developerMode:
-      DeveloperSettingsScreen(
-        controller: controller,
-        providers: controller.providers,
-        dialogAPI: dialogAPI
-      )
-      .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
-
-    case .help:
-      HelpAboutScreen(section: .help, router: router)
-        .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
-
-    case .releaseNotes:
-      HelpAboutScreen(section: .releaseNotes, router: router)
-
-    case .privacy:
-      HelpAboutScreen(section: .privacy, router: router)
-        .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
-
-    case .licenses:
-      HelpAboutScreen(section: .licenses, router: router)
-        .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
-    }
+    AppRouteView(
+      route: route,
+      controller: controller,
+      router: router,
+      dialogAPI: dialogAPI,
+      zoomNS: zoomNS
+    )
   }
 
   private func handleFABAction(_ action: FABAction) {

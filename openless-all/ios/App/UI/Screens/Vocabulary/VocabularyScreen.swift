@@ -30,6 +30,7 @@ struct VocabularyScreen: View {
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.appAccentColor) private var appAccentColor
+  @Environment(\.adaptiveWindow) private var adaptiveWindow
 
   private enum GroupEditorSheetTarget: Identifiable {
     case create
@@ -182,9 +183,9 @@ struct VocabularyScreen: View {
           }
         }
       }
-      .padding(.horizontal, AppDesign.Space.page)
+      .padding(.horizontal, adaptiveWindow.pageMargin)
       .padding(.top, 8)
-      .padding(.bottom, AppDesign.Space.dockClearance)
+      .padding(.bottom, adaptiveWindow.rootScrollBottomClearance)
       .animation(
         AppDesign.Motion.resolve(AppDesign.Motion.easeOutDefault, reduceMotion: reduceMotion),
         value: selectedSource
@@ -206,7 +207,7 @@ struct VocabularyScreen: View {
     .background { PersistentAppBackground() }
     .safeAreaInset(edge: .top, spacing: 0) {
       fixedTopControls
-        .padding(.horizontal, AppDesign.Space.page)
+        .padding(.horizontal, adaptiveWindow.pageMargin)
         .padding(.vertical, 6)
     }
     .navigationTitle(router.vocabSelectionMode ? "选择词条" : (activeGroup?.name ?? "词典"))

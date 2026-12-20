@@ -22,6 +22,7 @@ struct SettingsScreen: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.appAccentColor) private var appAccentColor
+  @Environment(\.adaptiveWindow) private var adaptiveWindow
 
   init(
     controller: AppController,
@@ -120,9 +121,9 @@ struct SettingsScreen: View {
           AppDesign.Motion.resolve(AppDesign.Motion.inScreenReorder, reduceMotion: reduceMotion),
           value: trimmedQuery
         )
-        .padding(.horizontal, AppDesign.Space.page)
+        .padding(.horizontal, adaptiveWindow.pageMargin)
         .padding(.top, 8)
-        .padding(.bottom, AppDesign.Space.dockClearance)
+        .padding(.bottom, adaptiveWindow.rootScrollBottomClearance)
       }
       .scrollDismissesKeyboard(.interactively)
       .onChange(of: scrollToTopTick) { _ in
