@@ -45,6 +45,10 @@ impl Render for HistoryDocumentView {
         };
         let mut tabs = Vec::with_capacity(4);
         let latest = s.history.polish.as_ref().and_then(|v| v.results.first());
+        tabs.push((Tab::Result, summary));
+        if !r.raw_transcript.is_empty() {
+            tabs.push((Tab::Original, s.t("history.rawLabel")))
+        }
         if s.history.polish.is_some() {
             tabs.push((
                 Tab::Polish,
@@ -52,10 +56,6 @@ impl Render for HistoryDocumentView {
                     .map(|v| v.title.clone())
                     .unwrap_or_else(|| s.t("history.repolish.pendingTab")),
             ));
-        }
-        tabs.push((Tab::Result, summary));
-        if !r.raw_transcript.is_empty() {
-            tabs.push((Tab::Original, s.t("history.rawLabel")))
         }
         if recognition.is_some() || pending == Some(Pending::Recognition) {
             tabs.push((Tab::Recognition, s.t("history.retranscribeTab")));
@@ -241,26 +241,28 @@ impl Render for HistoryDocumentView {
                 body,
                 w,
             ))
-            .when(!text.trim().is_empty(), |d| {
-                d.child(
-                    row()
-                        .justify_end()
-                        .flex_shrink_0()
-                        .px(dp(12.))
-                        .py(dp(8.))
-                        .border_t_1()
-                        .border_color(p.line)
-                        .child(
-                            p.tool("copy-result", "copy", copy_hint)
-                                .rounded(radius::sm())
-                                .on_press(
-                                Workspace::ws_click(&ws, move |s, _, cx| {
-                                    s.copy(text.to_string(), cx)
-                                }),
+            .child(
+                row()
+                    .justify_end()
+                    .flex_shrink_0()
+                    .px(dp(12.))
+                    .py(dp(8.))
+                    .border_t_1()
+                    .border_color(p.line)
+                    .child(
+                        p.tool("copy-result", "copy", copy_hint)
+                            .rounded(radius::sm())
+                            .when_else(
+                                text.trim().is_empty(),
+                                |d| d.opacity(0.35).cursor_default(),
+                                |d| {
+                                    d.on_press(Workspace::ws_click(&ws, move |s, _, cx| {
+                                        s.copy(text.to_string(), cx)
+                                    }))
+                                },
                             ),
-                        ),
-                )
-            })
+                    ),
+            )
     }
 }
 
@@ -513,7 +515,13 @@ impl Workspace {
                 )
             })
             .child(p.numeric(self.history_stamp(&r), 13., p.secondary))
-            .child(p.badge(style.clone()).max_w(dp(180.)).overflow_hidden())
+            .child(
+                p.badge(style.clone())
+                    .max_w(dp(180.))
+                    .min_w_0()
+                    .truncate()
+                    .hover_if_truncated_inset(p, 11., FontWeight::NORMAL, 16., style.clone()),
+            )
             .when(r.pipeline_mode.as_deref() == Some("multimodal"), |d| {
                 d.child(
                     p.badge(self.t("history.multimodalPipeline"))
@@ -521,7 +529,7 @@ impl Workspace {
                         .text_color(p.blue),
                 )
             })
-            .child(label(
+            .child(p.numeric(
                 self.lang.fmt(
                     "history.recorded",
                     &[(
@@ -566,6 +574,10 @@ impl Workspace {
             };
             let mut tabs = Vec::with_capacity(4);
             let latest = self.history.polish.as_ref().and_then(|v| v.results.first());
+            tabs.push((Tab::Result, summary));
+            if !r.raw_transcript.is_empty() {
+                tabs.push((Tab::Original, self.t("history.rawLabel")))
+            }
             if self.history.polish.is_some() {
                 tabs.push((
                     Tab::Polish,
@@ -573,10 +585,6 @@ impl Workspace {
                         .map(|v| v.title.clone())
                         .unwrap_or_else(|| self.t("history.repolish.pendingTab")),
                 ));
-            }
-            tabs.push((Tab::Result, summary));
-            if !r.raw_transcript.is_empty() {
-                tabs.push((Tab::Original, self.t("history.rawLabel")))
             }
             if self.history.recognition.is_some()
                 || self.history.pending == Some(Pending::Recognition)
@@ -639,24 +647,28 @@ impl Workspace {
                     body,
                     w,
                 ))
-                .when(!text.trim().is_empty(), |d| {
-                    d.child(
-                        row()
-                            .justify_end()
-                            .flex_shrink_0()
-                            .px(dp(12.))
-                            .py(dp(8.))
-                            .border_t_1()
-                            .border_color(p.line)
-                            .child(
-                                p.tool("copy-result", "copy", self.t("common.copy"))
-                                    .rounded(radius::sm())
-                                    .on_press(
-                                        self.click(cx, move |s, _, cx| s.copy(text.to_string(), cx)),
-                                    ),
-                            ),
-                    )
-                })
+                .child(
+                    row()
+                        .justify_end()
+                        .flex_shrink_0()
+                        .px(dp(12.))
+                        .py(dp(8.))
+                        .border_t_1()
+                        .border_color(p.line)
+                        .child(
+                            p.tool("copy-result", "copy", self.t("common.copy"))
+                                .rounded(radius::sm())
+                                .when_else(
+                                    text.trim().is_empty(),
+                                    |d| d.opacity(0.35).cursor_default(),
+                                    |d| {
+                                        d.on_press(self.click(cx, move |s, _, cx| {
+                                            s.copy(text.to_string(), cx)
+                                        }))
+                                    },
+                                ),
+                        ),
+                )
                 .into_any_element()
         } else {
             let weak = cx.weak_entity();
@@ -703,21 +715,27 @@ impl Workspace {
             .rounded(radius::card())
             .overflow_hidden()
             .flex_1()
-            .gap(dp(12.))
             .child(header)
-            .children(audio_player)
+            .child(crate::motion::Disclosure {
+                id: "history-audio-slot".into(),
+                body: audio_player.map(|player| div().pt(dp(12.)).child(player)),
+            })
             .when(asr.is_some() || polish.is_some(), |d| {
                 d.child(
                     row()
                         .hover_group("history-pipeline")
+                        .pt(dp(12.))
                         .flex_shrink_0()
                         .gap(dp(8.))
                         .children(asr)
                         .children(polish),
                 )
             })
-            .child(content)
-            .children(learning)
+            .child(div().flex().flex_col().flex_1().min_h_0().pt(dp(12.)).child(content))
+            .child(crate::motion::Disclosure {
+                id: "history-learning-slot".into(),
+                body: learning.map(|el| div().pt(dp(12.)).child(el)),
+            })
     }
 }
 
@@ -790,23 +808,47 @@ impl Workspace {
                 )
                 .busy(busy),
             )
-            .when(!state.results.is_empty(), |d| {
-                d.child(
-                    p.tool("clear-versions", "trash", self.t("history.repolish.clear"))
-                        .when_else(
-                            busy,
-                            |d| d.opacity(0.4).cursor_default(),
-                            |d| {
-                                d.on_press(self.click(cx, |s, _, cx| {
-                                    if let Some(state) = &mut s.history.polish {
-                                        state.results.clear();
-                                        cx.notify()
+            .child(
+                p.tool("clear-versions", "trash", self.t("history.repolish.clear"))
+                    .when_else(
+                        busy || state.results.is_empty(),
+                        |d| d.opacity(0.35).cursor_default(),
+                        |d| {
+                            d.on_press(self.click(cx, |s, _, cx| {
+                                let record_id = s.selected.clone();
+                                if let Some(state) = &mut s.history.polish {
+                                    let saved = std::mem::take(&mut state.results);
+                                    let cached = record_id
+                                        .as_deref()
+                                        .and_then(|id| s.history.saved_polishes.remove(id));
+                                    let generation = s.history.generation;
+                                    if !saved.is_empty() {
+                                        s.toast_undo(
+                                            s.t("desktop.repolishCleared"),
+                                            std::rc::Rc::new(move |s, _, cx| {
+                                                if let (Some(id), Some(cached_entries)) =
+                                                    (&record_id, &cached)
+                                                {
+                                                    s.history
+                                                        .saved_polishes
+                                                        .insert(id.clone(), cached_entries.clone());
+                                                }
+                                                if s.history.generation == generation
+                                                    && let Some(st) = &mut s.history.polish
+                                                {
+                                                    st.results = saved.clone();
+                                                    cx.notify();
+                                                }
+                                            }),
+                                            cx,
+                                        );
                                     }
-                                }))
-                            },
-                        ),
-                )
-            });
+                                    cx.notify()
+                                }
+                            }))
+                        },
+                    ),
+            );
         let retry_id = r.id.clone();
         let start_id = r.id.clone();
         let error_card = state.error.clone().map(|raw| {
@@ -892,7 +934,7 @@ impl Workspace {
                     .child(
                         row()
                             .gap(dp(8.))
-                            .child(label(title, 13., p.secondary).flex_1().overflow_hidden())
+                            .child(p.truncated(title, 13., FontWeight::NORMAL, p.secondary).flex_1())
                             .when(!copy.is_empty(), |d| {
                                 d.child(
                                     p.tool(("copy-version", key), "copy", self.t("common.copy"))

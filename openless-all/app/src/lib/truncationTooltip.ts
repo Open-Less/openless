@@ -73,15 +73,39 @@ export function installTruncationTooltips() {
     node.style.opacity = '1';
   });
 
-  function findTruncated(target: EventTarget | null): { el: HTMLElement; text: string } | null {
+  function isTruncatedElement(node: HTMLElement): boolean {
+    if (node.hasAttribute('title')) return false;
+    const style = getComputedStyle(node);
+    if (style.textOverflow === 'ellipsis' && node.scrollWidth > node.clientWidth + 1) {
+      return true;
+    }
+    const clamp = style.getPropertyValue('-webkit-line-clamp') || style.getPropertyValue('line-clamp');
+    if (clamp && clamp !== 'none' && clamp !== '0' && node.scrollHeight > node.clientHeight + 1) {
+      return true;
+    }
+    return false;
+  }
+
+  function findTruncated(
+    target: EventTarget | null,
+    includeDescendants = false,
+  ): { el: HTMLElement; text: string } | null {
     if (!(target instanceof Element)) return null;
     for (let node: Element | null = target; node; node = node.parentElement) {
       if (!(node instanceof HTMLElement)) continue;
-      if (getComputedStyle(node).textOverflow !== 'ellipsis') continue;
-      if (node.hasAttribute('title')) return null;
-      const text = node.textContent?.trim();
-      if (text && node.scrollWidth > node.clientWidth + 1) return { el: node, text };
-      return null;
+      if (isTruncatedElement(node)) {
+        const text = node.textContent?.trim();
+        return text ? { el: node, text } : null;
+      }
+      if (getComputedStyle(node).textOverflow === 'ellipsis') return null;
+    }
+    if (includeDescendants && target instanceof HTMLElement) {
+      for (const child of target.querySelectorAll<HTMLElement>('*')) {
+        if (isTruncatedElement(child)) {
+          const text = child.textContent?.trim();
+          if (text) return { el: child, text };
+        }
+      }
     }
     return null;
   }
@@ -122,8 +146,10 @@ export function installTruncationTooltips() {
   });
 
   document.addEventListener('focusin', (event) => {
-    const hit = findTruncated(event.target);
-    if (!hit || !hit.el.matches(':focus-visible')) return;
+    const focusTarget = event.target instanceof HTMLElement ? event.target : null;
+    if (!focusTarget || !focusTarget.matches(':focus-visible')) return;
+    const hit = findTruncated(focusTarget, true);
+    if (!hit) return;
     activeEl = hit.el;
     controller.focusTrigger({ id: hit.text, anchor: hit.el, data: hit.text });
   });

@@ -22,6 +22,8 @@ pub(crate) struct Updates {
     checking: Option<UpdateChannel>,
     serial: u64,
     offer: Option<(Release, bool, UpdateChannel)>,
+    pending_release: Option<(Release, UpdateChannel)>,
+    pub(crate) check_error: Option<(SharedString, UpdateChannel)>,
     transfer: Option<(u64, Option<u64>)>,
     current: Option<UpdateChannel>,
 }
@@ -66,6 +68,7 @@ impl Workspace {
         let serial = self.updates.serial;
         self.updates.checking = Some(channel);
         self.updates.current = None;
+        self.updates.check_error = None;
         self.updates.offer = None;
         self.work(
             cx,
@@ -80,11 +83,20 @@ impl Workspace {
                 }
                 match result {
                     Ok(Some(release)) if !background || release.package.is_some() => {
-                        s.updates.offer = Some((release, background, channel))
+                        if background {
+                            s.notify_available_update(release, channel, cx);
+                        } else {
+                            s.updates.offer = Some((release, false, channel));
+                        }
                     }
                     Ok(None) if !background => {
                         s.updates.current = Some(channel);
-                        s.toast(s.t("settings.about.upToDate"), false, cx);
+                        s.resolve_notification("app-update", cx);
+                        s.toast_status(
+                            s.t("settings.about.upToDate"),
+                            crate::toast::ToastTone::Done,
+                            cx,
+                        );
                         cx.spawn(async move |view, cx| {
                             Timer::after(Duration::from_millis(2500)).await;
                             let _ = view.update(cx, |s, cx| {
@@ -96,12 +108,86 @@ impl Workspace {
                         })
                         .detach();
                     }
-                    Err(_) if !background => s.toast(s.t("settings.about.updateError"), true, cx),
+                    Err(_) if !background => {
+                        s.updates.check_error =
+                            Some((s.t("settings.about.updateError"), channel));
+                    }
                     _ => {}
                 }
             },
         );
         cx.notify()
+    }
+
+    pub(crate) fn notify_available_update(
+        &mut self,
+        release: Release,
+        channel: UpdateChannel,
+        cx: &mut Context<Self>,
+    ) {
+        let current = env!("CARGO_PKG_VERSION");
+        let id = if current.contains('-') && channel == UpdateChannel::Stable {
+            "stableChannelSwitch"
+        } else {
+            "available"
+        };
+        let title = self.t(&format!("settings.about.updateDialog.{id}.title"));
+        let body = if release.package.is_some() {
+            self.lang.fmt(
+                &format!("settings.about.updateDialog.{id}.desc"),
+                &[
+                    ("version", release.version.clone()),
+                    ("currentVersion", current.into()),
+                ],
+            )
+        } else {
+            self.lang.fmt(
+                "desktop.manualRelease",
+                &[("version", release.version.clone())],
+            )
+        };
+        let action_label = self.t(if release.package.is_some() {
+            "settings.about.updateDialog.install"
+        } else {
+            "settings.about.openReleases"
+        });
+        self.updates.pending_release = Some((release, channel));
+        let spec = crate::notifications::NotificationSpec::new(
+            title,
+            body,
+            crate::notifications::NotifKind::Update,
+        )
+        .key("app-update")
+        .decision()
+        .action(crate::notifications::NotifAction::primary(
+            action_label,
+            Rc::new(|s, w, cx| {
+                if s.has_dialog() || s.updates.transfer.is_some() {
+                    if let Some((rel, ch)) = s.updates.pending_release.take() {
+                        s.updates.offer = Some((
+                            Release {
+                                version: rel.version.clone(),
+                                notes: rel.notes.clone(),
+                                package: rel.package.clone(),
+                            },
+                            false,
+                            ch,
+                        ));
+                        s.notify_available_update(rel, ch, cx);
+                    }
+                    s.toast_status(
+                        s.t("desktop.updateBusy"),
+                        crate::toast::ToastTone::Warning,
+                        cx,
+                    );
+                    return;
+                }
+                if let Some((rel, ch)) = s.updates.pending_release.take() {
+                    s.present_update_dialog(rel, ch, w, cx);
+                }
+            }),
+        ));
+        self.notify(spec, cx);
     }
     pub(crate) fn update_button(
         &self,
@@ -155,6 +241,16 @@ impl Workspace {
         if background && (!self.prefs.auto_update_check || self.update_channel() != channel) {
             return;
         }
+        self.present_update_dialog(release, channel, w, cx);
+    }
+
+    fn present_update_dialog(
+        &mut self,
+        release: Release,
+        channel: UpdateChannel,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let current = env!("CARGO_PKG_VERSION");
         let id = if current.contains('-') && channel == UpdateChannel::Stable {
             "stableChannelSwitch"
@@ -192,7 +288,7 @@ impl Workspace {
         });
         self.dialog_content(move |s, _| {
             if let Some((bytes, total)) = s.updates.transfer {
-                let downloaded = format!("{:.1} MiB", bytes as f64 / 1048576.);
+                let downloaded = format!("{:.1}\u{00A0}MiB", bytes as f64 / 1048576.);
                 let percent = total.map(|t| (bytes as f64 / t.max(1) as f64).min(1.) as f32);
                 let message = if let (Some(t), Some(f)) = (total, percent) {
                     s.lang.fmt(
@@ -200,7 +296,7 @@ impl Workspace {
                         &[
                             ("progress", format!("{:.0}", f * 100.)),
                             ("downloaded", downloaded),
-                            ("total", format!("{:.1} MiB", t as f64 / 1048576.)),
+                            ("total", format!("{:.1}\u{00A0}MiB", t as f64 / 1048576.)),
                         ],
                     )
                 } else {
@@ -216,17 +312,21 @@ impl Workspace {
                         13.,
                         s.p.ink,
                     ))
-                    .when_some(percent, |d, part| {
-                        d.child(
-                            div()
-                                .w_full()
-                                .h(dp(6.))
-                                .rounded_full()
-                                .bg(s.p.line)
-                                .child(div().rounded_full().h_full().w(relative(part)).bg(s.p.ink)),
-                        )
-                    })
-                    .child(label(message, 12., s.p.secondary));
+                    .child(
+                        div()
+                            .w_full()
+                            .h(dp(6.))
+                            .rounded_full()
+                            .bg(s.p.line)
+                            .child(
+                                div()
+                                    .rounded_full()
+                                    .h_full()
+                                    .w(relative(percent.unwrap_or(0.)))
+                                    .bg(s.p.ink),
+                            ),
+                    )
+                    .child(s.p.numeric(message, 12., s.p.secondary));
             }
             col().when(!notes.is_empty(), |d| {
                 d.child(paragraph(notes.clone(), 13., s.p.secondary))
@@ -289,12 +389,23 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.resolve_notification("app-update", cx);
         let action = Rc::new(RefCell::new(Some(finalize)));
+        let ready_title = self.t("settings.about.updateDialog.downloaded.title");
+        let ready_body = self
+            .lang
+            .fmt("desktop.updatePrepared", &[("version", version)]);
+        let restart_label = self.t("settings.about.updateDialog.restartNow");
+        let notif_spec = update_ready_notification_spec(
+            ready_title.clone(),
+            ready_body.clone(),
+            restart_label.clone(),
+            action.clone(),
+        );
         self.dialog(
-            self.t("settings.about.updateDialog.downloaded.title"),
-            self.lang
-                .fmt("desktop.updatePrepared", &[("version", version)]),
-            self.t("settings.about.updateDialog.restartNow"),
+            ready_title,
+            ready_body,
+            restart_label,
             vec![],
             w,
             cx,
@@ -307,6 +418,7 @@ impl Workspace {
                 };
                 match finish() {
                     Ok(()) => {
+                        s.resolve_notification("app-update-ready", cx);
                         s.confirmed(cx);
                         #[cfg(target_os = "macos")]
                         cx.restart();
@@ -320,6 +432,115 @@ impl Workspace {
                 }
             },
         );
-        self.dialog_options(450., false, true)
+        self.dialog_options(450., false, true);
+        // Keep a persistent reminder in the notification inbox if user postpones restart.
+        self.notify(notif_spec, cx);
+    }
+}
+
+fn update_ready_notification_spec(
+    ready_title: SharedString,
+    ready_body: SharedString,
+    restart_label: SharedString,
+    notif_action: Rc<RefCell<Option<Finalize>>>,
+) -> crate::notifications::NotificationSpec {
+    let title = ready_title.clone();
+    let body = ready_body.clone();
+    let label = restart_label.clone();
+    let cb_action = notif_action.clone();
+    crate::notifications::NotificationSpec::new(
+        ready_title,
+        ready_body,
+        crate::notifications::NotifKind::Update,
+    )
+    .key("app-update-ready")
+    .decision()
+    .action(crate::notifications::NotifAction::primary(
+        restart_label,
+        Rc::new(move |s, w, cx| {
+            if !s.can_restart() || s.has_dialog() || s.has_unsaved_style_draft() {
+                if s.style_editor_dirty() && !s.has_dialog() {
+                    s.close_style_editor(false, w, cx);
+                } else {
+                    s.toast_status(
+                        s.t("desktop.updateBusy"),
+                        crate::toast::ToastTone::Warning,
+                        cx,
+                    );
+                }
+                // invoke_action already dismissed this card before running the
+                // callback; re-push the full actionable spec (deduped by key)
+                // so both the reminder and its restart button survive while busy.
+                s.notify(
+                    update_ready_notification_spec(
+                        title.clone(),
+                        body.clone(),
+                        label.clone(),
+                        cb_action.clone(),
+                    ),
+                    cx,
+                );
+                return;
+            }
+            let Some(finish) = cb_action.borrow_mut().take() else {
+                return;
+            };
+            match finish() {
+                Ok(()) => {
+                    s.resolve_notification("app-update-ready", cx);
+                    #[cfg(target_os = "macos")]
+                    cx.restart();
+                    #[cfg(windows)]
+                    cx.quit();
+                }
+                Err(_) => {
+                    s.toast_status(
+                        s.t("settings.about.updateError"),
+                        crate::toast::ToastTone::Error,
+                        cx,
+                    );
+                }
+            }
+        }),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Finalize, update_ready_notification_spec};
+    use std::{
+        cell::RefCell,
+        rc::Rc,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
+
+    #[test]
+    fn update_ready_notification_spec_attaches_restart_action() {
+        let called = Arc::new(AtomicBool::new(false));
+        let called_clone = called.clone();
+        let finalize: Finalize = Box::new(move || {
+            called_clone.store(true, Ordering::SeqCst);
+            Ok(())
+        });
+        let action = Rc::new(RefCell::new(Some(finalize)));
+        let spec = update_ready_notification_spec(
+            "Ready".into(),
+            "Prepared".into(),
+            "Restart".into(),
+            action.clone(),
+        );
+        assert_eq!(
+            spec.dedup_key.as_ref().map(|k| k.as_ref()),
+            Some("app-update-ready")
+        );
+        assert!(spec.needs_decision);
+        assert_eq!(spec.actions.len(), 1);
+        assert_eq!(spec.actions[0].label.as_ref(), "Restart");
+        assert!(spec.actions[0].primary);
+        assert!(action.borrow().is_some());
+        assert!(!called.load(Ordering::SeqCst));
     }
 }

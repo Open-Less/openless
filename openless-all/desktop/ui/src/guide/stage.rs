@@ -90,7 +90,13 @@ impl Workspace {
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .flex_1(),
                                     )
-                                    .when(selected, |d| d.child(icon("check", 15., p.blue))),
+                                    .child(
+                                        row()
+                                            .size(dp(15.))
+                                            .justify_center()
+                                            .flex_shrink_0()
+                                            .when(selected, |d| d.child(icon("check", 15., p.blue))),
+                                    ),
                             )
                             .child(paragraph(
                                 self.t(&format!("desktopGuide.{id}Hint")),
@@ -213,8 +219,9 @@ impl Workspace {
     fn guide_detail(&mut self, step: &str, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.p;
         let title = self.guide_title(step);
-        let mut main = col().gap(dp(17.)).flex_auto().child(
+        let mut main = col().gap(dp(17.)).flex_auto().min_w_0().child(
             paragraph(title, if step == "welcome" { 28. } else { 22. }, p.ink)
+                .text_wrap_balance()
                 .font_weight(FontWeight::SEMIBOLD)
                 .line_height(dp(if step == "welcome" { 38. } else { 32. })),
         );
@@ -300,7 +307,11 @@ impl Workspace {
                             .child(label(title, 14., p.ink).flex_1())
                             .child(self.permission_controls(mic, cx)),
                     )
-                    .child(paragraph(self.t(hint), 12., p.muted));
+                    .child(
+                        div()
+                            .min_h(dp(38.))
+                            .child(paragraph(self.t(hint), 12., p.muted)),
+                    );
             }
             "mode" => main = main.child(self.guide_mode(cx)),
             "recognition" | "polish" => {
@@ -334,21 +345,24 @@ impl Workspace {
                             )
                             .flex_1(),
                         )
-                        .child(
-                            p.button(
-                                "configure",
-                                self.t(if configured {
-                                    "desktopGuide.edit"
-                                } else {
-                                    "desktopGuide.configure"
-                                }),
+                        .child({
+                            let label_text = self.t(if configured {
+                                "desktopGuide.edit"
+                            } else {
+                                "desktopGuide.configure"
+                            });
+                            p.morph(
+                                SharedString::from(format!("guide-configure-morph-{route}")),
+                                p.control("configure")
+                                    .bg(p.surface)
+                                    .named(label_text.clone())
+                                    .on_press(self.click(cx, move |s, _, cx| {
+                                        s.open_setup(Setup::Model(route), cx)
+                                    })),
+                                label_text,
+                                p.text,
                             )
-                            .on_press(
-                                self.click(cx, move |s, _, cx| {
-                                    s.open_setup(Setup::Model(route), cx)
-                                }),
-                            ),
-                        ),
+                        }),
                 );
             }
             "shortcut" => {
@@ -364,18 +378,24 @@ impl Workspace {
                             .child(
                                 label(self.t("settings.shortcuts.startStop"), 14., p.text).flex_1(),
                             )
-                            .child(
-                                p.button(
-                                    "choose",
-                                    if active.is_empty() {
-                                        self.t("uiRefinement.unassigned")
-                                    } else {
-                                        active.into()
-                                    },
+                            .child({
+                                let choose_label: SharedString = if active.is_empty() {
+                                    self.t("uiRefinement.unassigned")
+                                } else {
+                                    active.into()
+                                };
+                                p.morph(
+                                    "guide-choose-morph",
+                                    p.control("choose")
+                                        .bg(p.bg)
+                                        .named(choose_label.clone())
+                                        .on_press(
+                                            self.click(cx, |s, w, cx| s.record_shortcut(w, cx)),
+                                        ),
+                                    choose_label,
+                                    p.text,
                                 )
-                                .bg(p.bg)
-                                .on_press(self.click(cx, |s, w, cx| s.record_shortcut(w, cx))),
-                            ),
+                            }),
                     )
                     .child(paragraph(
                         self.t(if cfg!(windows) {
@@ -406,6 +426,7 @@ impl Workspace {
                             .gap(dp(10.))
                             .child(paragraph(self.guide_title(id), 13., p.text).flex_1())
                             .child(self.status_badge(
+                                SharedString::from(format!("guide-status-{id}")),
                                 self.t(if done {
                                     "desktopGuide.allSet"
                                 } else {
@@ -485,24 +506,31 @@ impl Workspace {
                 )
             })
             .child(div().flex_1())
-            .child(
-                p.primary(
-                    "next-step",
-                    self.t(if self.guide.checking {
-                        "common.loading"
-                    } else {
-                        next
-                    }),
+            .child({
+                let next_settled = self.t(next);
+                let next_name = self.t(if self.guide.checking {
+                    "common.loading"
+                } else {
+                    next
+                });
+                p.morph(
+                    "guide-next-morph",
+                    p.solid("next-step", p.ink)
+                        .named(next_name)
+                        .rounded_full()
+                        .when_else(
+                            disabled,
+                            |d| d.opacity(0.48).cursor_default(),
+                            |d| d.on_press(self.click(cx, |s, _, cx| s.continue_guide(cx))),
+                        ),
+                    next_settled,
+                    p.bg,
                 )
-                .min_w(dp(150.))
-                .h(dp(42.))
-                .rounded_full()
-                .when_else(
-                    disabled,
-                    |d| d.opacity(0.48),
-                    |d| d.on_press(self.click(cx, |s, _, cx| s.continue_guide(cx))),
-                ),
-            );
+                .min_w(150.)
+                .height(42.)
+                .pad_x(18.)
+                .busy(self.guide.checking)
+            });
         let height = (self.size.height - 330.).clamp(160., 370.);
         let header = row()
             .justify_between()
@@ -582,15 +610,19 @@ impl Workspace {
                                         detail.flex_shrink_0(),
                                         w,
                                     ))
-                                    .child(
-                                        div()
-                                            .pt(dp(8.))
-                                            .min_h(dp(28.))
-                                            .flex_shrink_0()
-                                            .when_some(self.guide.error.clone(), |d, text| {
-                                                d.child(paragraph(text, 13., p.red))
-                                            }),
-                                    )
+                                    .child(crate::motion::Disclosure {
+                                        id: "guide-step-error".into(),
+                                        body: Some(
+                                            div()
+                                                .w_full()
+                                                .pt(dp(8.))
+                                                .min_h(dp(28.))
+                                                .flex_shrink_0()
+                                                .when_some(self.guide.error.clone(), |d, text| {
+                                                    d.child(paragraph(text, 13., p.red))
+                                                }),
+                                        ),
+                                    })
                                     .child(div().flex_grow()),
                             )
                             .child(actions),

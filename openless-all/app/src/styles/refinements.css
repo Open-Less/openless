@@ -13,7 +13,9 @@ pre {
   font-family: var(--ol-font-mono);
 }
 time,
+output,
 [data-numeric],
+.ol-text-numeric,
 .ol-shortcuts-count {
   font-family: var(--ol-font-numeric);
 }

@@ -60,23 +60,32 @@
   }
 }
 
-:where(h1, h2, h3) {
+:where(h1, h2, h3, .help-title) {
   text-wrap: balance;
   overflow-wrap: anywhere;
 }
-:where(p, li) {
+:where(p, li, .field-label, .result-text, .status-bar) {
   text-wrap: pretty;
+}
+:where(.pin-input, #status-text, .status-bar) {
+  font-variant-numeric: tabular-nums;
 }
 :where(button, .help-link) {
   white-space: nowrap;
+  flex-shrink: 0;
 }
-:where(html:lang(zh)) {
+:where([lang]:lang(zh)) {
   text-autospace: normal;
   text-spacing-trim: trim-start;
 }
-:where(input, textarea, code, pre) {
+:where([lang]:not(:lang(zh)), input, textarea, select, code, pre, kbd, samp, [contenteditable]) {
   text-autospace: no-autospace;
   text-spacing-trim: initial;
+}
+.ol-heading-words:lang(zh) {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
 }
 
 [data-ol-theme='dark'] {
@@ -275,6 +284,15 @@ body {
   border-radius: var(--r-xl);
   background: var(--surface-2);
   border: 0.5px solid var(--line);
+  container-name: ol-prose;
+  container-type: inline-size;
+}
+@container ol-prose (min-width: 15em) {
+  .help-step:lang(zh) {
+    max-inline-size: 26em;
+    max-inline-size: round(down, min(100%, 26em), 1em);
+    text-align: justify;
+  }
 }
 .help-title {
   font-size: 13.5px;
@@ -307,6 +325,9 @@ body {
 }
 .help-link {
   display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding: 9px 16px;
   border-radius: var(--control-radius);
   border: none;
@@ -346,6 +367,10 @@ body {
   box-shadow: var(--shadow-sm);
 }
 .rec-header-title {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   font-weight: 700;
   font-size: 16px;
   letter-spacing: 0.2px;
@@ -353,6 +378,7 @@ body {
 }
 .mode-switch {
   margin-left: auto;
+  flex-shrink: 0;
   display: inline-flex;
   background: var(--surface-2);
   border: 0.5px solid var(--line);
@@ -415,6 +441,13 @@ body {
 }
 .record-btn:active {
   transform: scale(0.97);
+}
+.record-btn-label {
+  white-space: normal;
+  text-wrap: balance;
+  text-align: center;
+  max-width: 100%;
+  padding: 0 12px;
 }
 
 .record-btn-ring {
@@ -517,6 +550,7 @@ body {
   color: var(--ink);
   text-align: center;
   max-width: 90%;
+  overflow-wrap: anywhere;
 }
 .status-bar.is-error {
   color: var(--danger);
@@ -640,6 +674,29 @@ body {
   font-size: 13px;
   color: var(--ink-3);
   cursor: pointer;
+}
+.insert-toggle-text {
+  min-width: 0;
+  text-wrap: pretty;
+}
+.ol-trunc-tip {
+  position: fixed;
+  z-index: 10000;
+  max-width: min(260px, calc(100vw - 16px));
+  padding: 6px 10px;
+  border-radius: var(--control-radius);
+  border: 0.5px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-md);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity var(--duration-hover, 140ms) var(--ease-out, ease-out);
 }
 .insert-switch {
   position: absolute;

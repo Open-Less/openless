@@ -615,7 +615,7 @@ impl Workspace {
             })));
 
         let specs = rows_for(tab);
-        let mut slider_rows = col().gap(dp(4.)).flex_shrink_0();
+        let mut slider_rows = col().gap(dp(4.)).min_h(dp(132.)).flex_shrink_0();
         for spec in &specs {
             slider_rows = slider_rows.child(self.tuning_slider(spec, &cfg, w, cx));
         }
@@ -758,17 +758,21 @@ impl Workspace {
                                 s.replay_motion_kind(tab, w, cx);
                             })),
                     )
-                    .when(dirty, |d| {
-                        d.child(
-                            p.button("motion-reset", "Reset")
-                                .h(dp(28.))
-                                .px(dp(9.))
-                                .on_press(self.click(cx, move |s, w, cx| {
-                                    update_config(|c| c.reset_kind(tab));
-                                    s.replay_motion_kind(tab, w, cx);
-                                })),
-                        )
-                    })
+                    .child(
+                        p.button("motion-reset", "Reset")
+                            .h(dp(28.))
+                            .px(dp(9.))
+                            .when_else(
+                                dirty,
+                                |d| {
+                                    d.on_press(self.click(cx, move |s, w, cx| {
+                                        update_config(|c| c.reset_kind(tab));
+                                        s.replay_motion_kind(tab, w, cx);
+                                    }))
+                                },
+                                |d| d.opacity(0.35).cursor_default(),
+                            ),
+                    )
                     .child(
                         row()
                             .hover_group("motion-header")

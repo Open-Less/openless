@@ -94,10 +94,13 @@ pub(crate) struct Panel {
     reduced: bool,
     regions: super::regions::Regions,
     picker: Option<picker::Options>,
+    picker_notice: Option<SharedString>,
+    picker_notice_task: Option<Task<()>>,
     picker_surface: Surface,
     style_picker_enabled: bool,
     satellite: Surface,
     badges: Surface,
+    rail_surface: Surface,
     badge_cache: BadgeCache,
     palette_cache: Option<(bool, Palette)>,
     lens: Vec<(SharedString, f32)>,
@@ -107,7 +110,9 @@ pub(super) fn processing(phase: &str) -> bool {
     matches!(phase, "transcribing" | "polishing" | "inserting")
 }
 fn line(text: impl Into<SharedString>, font: f32, color: Hsla) -> Div {
-    div()
+    static TABULAR: std::sync::LazyLock<FontFeatures> =
+        std::sync::LazyLock::new(|| FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])));
+    let mut el = div()
         .flex()
         .whitespace_nowrap()
         .flex_shrink_0()
@@ -115,7 +120,11 @@ fn line(text: impl Into<SharedString>, font: f32, color: Hsla) -> Div {
         .text_color(color)
         .line_height(px(font * 1.32))
         .font_weight(FontWeight::MEDIUM)
-        .child(text.into())
+        .child(text.into());
+    el.text_style()
+        .get_or_insert_with(Default::default)
+        .font_features = Some(TABULAR.clone());
+    el
 }
 fn measure(w: &Window, text: &str, font: f32) -> f32 {
     let mut style = w.text_style();
@@ -190,9 +199,12 @@ impl Panel {
             reduced,
             regions: Default::default(),
             picker: None,
+            picker_notice: None,
+            picker_notice_task: None,
             picker_surface: Default::default(),
             satellite: Default::default(),
             badges: Default::default(),
+            rail_surface: Default::default(),
             badge_cache,
             palette_cache: None,
             lens: Vec::new(),
@@ -349,14 +361,13 @@ impl Panel {
         })
     }
 
-    fn selection_notice(&self, now: f64, dark: bool) -> Stateful<Div> {
+    fn selection_notice_text(&self) -> SharedString {
         let state = &self.frame.state;
         let phase = state.phase.as_str();
         let running = processing(phase);
-        let failed = phase == "error";
         let completed = phase == "completed";
         let cancelled = phase == "cancelled";
-        let text: SharedString = if !state.text.trim().is_empty() {
+        if !state.text.trim().is_empty() {
             state.text.replace(['\r', '\n'], " ").into()
         } else if running {
             self.lang.t("capsule.selectionPolish.polishing")
@@ -366,7 +377,17 @@ impl Panel {
             self.lang.t("capsule.selectionPolish.noSelection")
         } else {
             self.lang.t("capsule.selectionPolish.failed")
-        };
+        }
+    }
+
+    fn selection_notice(&self, now: f64, dark: bool, width: f32) -> Stateful<Div> {
+        let state = &self.frame.state;
+        let phase = state.phase.as_str();
+        let running = processing(phase);
+        let failed = phase == "error";
+        let completed = phase == "completed";
+        let cancelled = phase == "cancelled";
+        let text = self.selection_notice_text();
         let accent: Hsla = if failed {
             rgb(if dark { 0xff8278 } else { 0xdc2626 }).into()
         } else if completed {
@@ -410,6 +431,7 @@ impl Panel {
         );
         row()
             .id("selection-notice")
+            .w(px(width))
             .h(px(34.))
             .max_w(px(360.))
             .px(px(14.))
@@ -526,15 +548,17 @@ impl Panel {
                 }));
             } else {
                 message = message.child(
-                    div()
-                        .max_w_full()
-                        .text_ellipsis()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_color(ink)
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(title.clone()),
+                    p.tabular(
+                        div()
+                            .max_w_full()
+                            .text_ellipsis()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_color(ink)
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(title.clone()),
+                    ),
                 );
             }
             pill = pill.child(message);
@@ -578,21 +602,33 @@ impl Panel {
             ),
         ] {
             if let Some(title) = title {
-                let enabled = self.frame.interactive
+                let supports_picker = self.frame.interactive
                     && state.phase == "recording"
-                    && !state.warming
                     && (picker != Picker::Style || self.style_picker_enabled);
+                let enabled = supports_picker && !state.warming;
                 row = row.child(
                     badge(id)
                         .max_w(px(170.))
                         .overflow_hidden()
                         .child(line(title, 12., p.blue))
+                        .when(supports_picker, |d| {
+                            d.child(
+                                crate::widgets::row()
+                                    .size(px(11.))
+                                    .justify_center()
+                                    .flex_shrink_0()
+                                    .child(icon(
+                                        "chevDown",
+                                        11.,
+                                        p.blue.opacity(if enabled { 1. } else { 0. }),
+                                    )),
+                            )
+                        })
                         .when(enabled, |d| {
                             self.regions
                                 .mark(d)
                                 .cursor_pointer()
                                 .hover(move |d| d.bg(p.subtle))
-                                .child(icon("chevDown", 11., p.blue))
                                 .on_click(
                                     cx.listener(move |s, _, _, cx| s.toggle_picker(picker, cx)),
                                 )
@@ -605,6 +641,16 @@ impl Panel {
                 badge("refs")
                     .child(icon("paperclip", 13., p.text))
                     .child(line(title, 12., p.text)),
+            );
+        }
+        if let Some(err) = self.picker_notice.clone() {
+            row = row.child(
+                badge("picker-error")
+                    .max_w(px(260.))
+                    .overflow_hidden()
+                    .border_color(p.red.opacity(0.45))
+                    .child(icon("alert", 13., p.red))
+                    .child(line(err, 12., p.red)),
             );
         }
         row
@@ -623,7 +669,11 @@ impl Render for Panel {
         let recording = state.phase == "recording";
         let running = processing(&state.phase);
         if state.selection_polish {
-            let motion = self.motion.update(&self.frame, now, 116., None, self.reduced);
+            let dark = self.dark(w);
+            let notice_text = self.selection_notice_text();
+            let text_w = measure(w, notice_text.as_ref(), 13.);
+            let target_w = (text_w + 54.).clamp(116., 360.);
+            let motion = self.motion.update(&self.frame, now, target_w, None, self.reduced);
             self.rail.reset();
             self.scheduled = motion || (running && !self.reduced);
             if self.scheduled {
@@ -633,6 +683,7 @@ impl Render for Panel {
             let scale = 1. - 0.04 * hidden;
             let offset = point(px(0.), px(-3. * hidden));
             let opacity = self.motion.opacity.value(now);
+            let notice_w = self.motion.width.value(now);
             let stage = col()
                 .relative()
                 .size_full()
@@ -640,7 +691,7 @@ impl Render for Panel {
                 .justify_end()
                 .pb(px(16.))
                 .child(motion::project(
-                    self.selection_notice(now, self.dark(w)),
+                    self.selection_notice(now, dark, notice_w),
                     scale,
                     offset,
                     opacity,
@@ -819,7 +870,14 @@ impl Render for Panel {
             true,
         ));
         if has_text {
-            stage = stage.child(self.rail.render(w, p, now, self.reduced))
+            stage = stage.child(self.rail_surface.show(
+                (),
+                Effect::Badge,
+                self.rail.render(w, p, now, self.reduced),
+                w,
+            ));
+        } else {
+            stage = stage.children(self.rail_surface.hide(w));
         }
         if has_badge && !self.frame.leaving {
             let badges = self.badges(p, self.motion.badge_bottom.value(now), cx);

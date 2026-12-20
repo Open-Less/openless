@@ -143,6 +143,7 @@ pub(super) struct Editor {
     pub saving: bool,
     pub siwc: Option<openless_core::siwc::SiwcStatus>,
     pub notice: Option<(SharedString, bool)>,
+    pub json_reset: Option<&'static str>,
 
     saved: Values,
     changes: BTreeSet<&'static str>,
@@ -209,6 +210,7 @@ impl Editor {
             pending: false,
             saving: false,
             notice: None,
+            json_reset: None,
             changes: Default::default(),
             next: None,
             debounce: None,
@@ -323,8 +325,10 @@ impl Workspace {
         let preset = first.provider_type.as_str().to_owned();
         let core = self.desktop.core.clone();
         services.opening = true;
+        services.opening_channel = Some(true);
         services.generation += 1;
         let epoch = services.generation;
+        self.changed = std::time::Instant::now();
         self.work(
             cx,
             async move {
@@ -375,10 +379,15 @@ impl Workspace {
     }
     fn open_scope(&mut self, scope: Scope, draft: bool, cx: &mut Context<Self>) {
         let core = self.desktop.core.clone();
+        let opening_channel = scope.kind().map(|_| draft);
         let state = &mut self.settings.services;
         state.generation += 1;
         let epoch = state.generation;
         state.opening = true;
+        state.opening_channel = opening_channel;
+        if opening_channel.is_some() {
+            self.changed = std::time::Instant::now();
+        }
         self.work(
             cx,
             async move { Editor::load(&core, scope, draft).await },
@@ -407,6 +416,7 @@ impl Workspace {
             }
             return;
         }
+        let was_channel = state.opening_channel.take().is_some();
         state.opening = false;
         match result {
             Ok(editor) => {
@@ -419,7 +429,9 @@ impl Workspace {
                 if local {
                     self.fetch_models(cx)
                 }
-                self.changed = std::time::Instant::now();
+                if !was_channel {
+                    self.changed = std::time::Instant::now();
+                }
                 self.ui.refocus = true;
                 if watch {
                     self.watch_sign_in(cx)
@@ -531,6 +543,13 @@ impl Workspace {
 
     pub(crate) fn before_channel_change(&mut self, next: Next, cx: &mut Context<Self>) -> bool {
         let Some(editor) = self.settings.services.editor.as_mut() else {
+            if self.settings.services.opening_channel.is_some() {
+                if matches!(next, Next::List) {
+                    self.continue_after_channel(Next::List, cx);
+                    return true;
+                }
+                self.services_left();
+            }
             return false;
         };
         if editor.pending {
@@ -962,7 +981,14 @@ impl Workspace {
                         }
                     }
                     Ok(_) => (s.lang.t(success), false),
-                    Err(_) => (s.lang.t("settings.providers.validateFailed"), true),
+                    Err(_) => (
+                        s.lang.t(if models {
+                            "desktop.fetchModelsFailed"
+                        } else {
+                            "settings.providers.validateFailed"
+                        }),
+                        true,
+                    ),
                 };
                 editor.notice = Some(notice)
             },

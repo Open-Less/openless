@@ -173,6 +173,7 @@ export function DebugToolsSection() {
             <Btn
               variant="ghost"
               size="sm"
+              className={probeCountdown > 0 ? 'ol-text-numeric' : undefined}
               disabled={probeCountdown > 0}
               onClick={() => void onProbeCursorContext()}
             >
@@ -198,8 +199,8 @@ export function DebugToolsSection() {
             >
               <div>
                 <b>{probeResult.status}</b>
-                {probeResult.reason ? ` — ${probeResult.reason}` : ''}
-                {` · ${probeResult.elapsedMs}ms`}
+                {probeResult.reason ? ` —\u00A0${probeResult.reason}` : ''}
+                {` · ${probeResult.elapsedMs}\u00A0ms`}
               </div>
               <div style={{ color: 'var(--ol-ink-4)' }}>
                 {probeResult.appName ?? '?'} ({probeResult.bundleId ?? '?'})

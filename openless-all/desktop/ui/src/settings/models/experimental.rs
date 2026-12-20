@@ -77,15 +77,14 @@ impl Workspace {
     pub(super) fn experimental_models(&self, cx: &Context<Self>) -> Div {
         let p = self.p;
         let state = &self.settings.models;
-        let mut body = col().gap(dp(14.));
         let ready = state
             .experimental
             .iter()
             .filter(|item| item.phase == Phase::Ready && item.needs_guidance)
             .map(|item| item.model.name())
             .collect::<Vec<_>>();
-        if !ready.is_empty() {
-            body = body.child(
+        let ready_card = (!ready.is_empty()).then(|| {
+            div().pb(dp(14.)).child(
                 self.group_card("experimentalAsr.readyTitle")
                     .gap(dp(10.))
                     .child(paragraph(ready.join(" / "), 14., p.ink))
@@ -108,8 +107,12 @@ impl Workspace {
                                     ),
                             ),
                     ),
-            );
-        }
+            )
+        });
+        let mut body = col().child(crate::motion::Disclosure {
+            id: "experimental-ready-guidance".into(),
+            body: ready_card,
+        });
         for (i, model) in Model::ALL.into_iter().enumerate() {
             let status = state.experimental.iter().find(|s| s.model == model);
             let enabled = status.is_some_and(|v| v.enabled);
@@ -131,9 +134,9 @@ impl Workspace {
                 serde_json::json!(phase).as_str().unwrap_or("disabled")
             ));
             let title = self.t(&format!("experimentalAsr.{label_key}"));
+            let show_remove = !enabled && downloaded > 0;
             let mut card = self
                 .group_card("")
-                .gap(dp(9.))
                 .child(
                     row()
                         .gap(dp(8.))
@@ -146,7 +149,7 @@ impl Workspace {
                             )
                         })
                         .child(div().flex_1())
-                        .child(self.status_badge(stage, phase == Phase::Ready))
+                        .child(self.status_badge(("exp-status", i), stage, phase == Phase::Ready))
                         .when(phase == Phase::Failed, |d| {
                             d.child(
                                 p.button(("retry", i), self.t("experimentalAsr.retry"))
@@ -155,12 +158,18 @@ impl Workspace {
                                     })),
                             )
                         })
-                        .when(!enabled && downloaded > 0 && !busy, |d| {
+                        .when(show_remove, |d| {
                             d.child(
                                 p.tool(("remove", i), "trash", self.t("localAsr.delete"))
-                                    .on_press(self.click(cx, move |s, w, cx| {
-                                        s.experimental_delete(model, w, cx)
-                                    })),
+                                    .when_else(
+                                        busy,
+                                        |d| d.opacity(0.35).cursor_default(),
+                                        |d| {
+                                            d.on_press(self.click(cx, move |s, w, cx| {
+                                                s.experimental_delete(model, w, cx)
+                                            }))
+                                        },
+                                    ),
                             )
                         })
                         .child(
@@ -174,34 +183,40 @@ impl Workspace {
                             .disabled(busy || (!available && !enabled)),
                         ),
                 )
-                .child(paragraph(
+                .child(div().pt(dp(9.)).child(paragraph(
                     self.t(&format!("experimentalAsr.{desc}")),
                     13.,
                     p.secondary,
-                ))
-                .child(label(bytes(total), 12., p.muted));
+                )))
+                .child(div().pt(dp(9.)).child(p.numeric(bytes(total), 12., p.muted)));
             if !available {
                 let reason = status
                     .and_then(|v| v.unavailable_reason.as_ref())
                     .and_then(|r| self.lang.find(&format!("experimentalAsr.{r}")))
                     .unwrap_or_else(|| self.t("experimentalAsr.desktopRuntimeRequired"));
-                card = card.child(paragraph(reason, 12., p.muted))
+                card = card.child(div().pt(dp(9.)).child(paragraph(reason, 12., p.muted)))
             }
-            if matches!(phase, Phase::Downloading | Phase::Preparing)
-                || downloaded > 0 && downloaded < total
-            {
-                card = card.child(progress_bar(downloaded, total, p))
-            }
-            if let Some(error) = status.and_then(|v| v.error.as_ref()) {
-                card = card.child(paragraph(error.clone(), 12., p.red))
-            }
-            body = body.child(card)
+            let show_progress = matches!(phase, Phase::Downloading | Phase::Preparing)
+                || downloaded > 0 && downloaded < total;
+            card = card
+                .child(crate::motion::Disclosure {
+                    id: ("exp-progress", i).into(),
+                    body: show_progress
+                        .then(|| div().pt(dp(9.)).child(progress_bar(downloaded, total, p))),
+                })
+                .child(crate::motion::Disclosure {
+                    id: ("exp-error", i).into(),
+                    body: status
+                        .and_then(|v| v.error.as_ref())
+                        .map(|error| div().pt(dp(9.)).child(paragraph(error.clone(), 12., p.red))),
+                });
+            body = body.child(div().pb(dp(14.)).child(card))
         }
-        body.child(paragraph(
+        body.child(div().pb(dp(14.)).child(paragraph(
             self.t("experimentalAsr.memoryHint"),
             12.,
             p.muted,
-        ))
+        )))
         .child(
             row().justify_end().child(
                 p.button("open-asr", self.t("experimentalAsr.openChannels"))

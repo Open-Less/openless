@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { RestoreMode, RestorePreview, SyncConflictChoice } from '../../api/cloud-sync';
 import { Button as Btn } from '../../ui/controls/Button';
+import { HeadingText } from '../../ui/layout/HeadingText';
 
 const categoryKeys = [
   'preferences',
@@ -83,7 +84,7 @@ export function RestoreReview({
         {Object.entries(preview.counts)
           .filter(([, count]) => count > 0)
           .map(([kind, count]) => (
-            <li key={kind}>
+            <li key={kind} className="ol-text-numeric">
               {t(`cloudSyncE2ee.categories.${categoryKey(kind)}`)}: {count}
             </li>
           ))}
@@ -97,7 +98,9 @@ export function RestoreReview({
         style={{ border: 0, padding: 0, margin: 0, display: 'grid', gap: 9 }}
         disabled={busy}
       >
-        <legend>{t('cloudSyncE2ee.restoreMode')}</legend>
+        <legend className="ol-card-title">
+          <HeadingText>{t('cloudSyncE2ee.restoreMode')}</HeadingText>
+        </legend>
         <label>
           <input
             type="radio"
@@ -147,7 +150,7 @@ export function RestoreReview({
         preview.conflicts.length > 0 && (
           <>
             <p>{t('cloudSyncE2ee.mergeOverwriteDirection')}</p>
-            <p>
+            <p className="ol-text-numeric">
               {t('cloudSyncE2ee.conflictProgress', { selected, total: preview.conflicts.length })}
             </p>
             {preview.conflicts
@@ -162,11 +165,13 @@ export function RestoreReview({
                     padding: 12,
                   }}
                 >
-                  <legend>
-                    {t('cloudSyncE2ee.conflictItem', {
-                      index: page * pageSize + index + 1,
-                      category: t(`cloudSyncE2ee.categories.${categoryKey(conflict.kind)}`),
-                    })}
+                  <legend className="ol-card-title">
+                    <HeadingText>
+                      {t('cloudSyncE2ee.conflictItem', {
+                        index: page * pageSize + index + 1,
+                        category: t(`cloudSyncE2ee.categories.${categoryKey(conflict.kind)}`),
+                      })}
+                    </HeadingText>
                   </legend>
                   {(conflict.localLabel || conflict.cloudLabel) && (
                     <p style={{ overflowWrap: 'anywhere', fontWeight: 600 }}>
@@ -206,7 +211,7 @@ export function RestoreReview({
                 <Btn disabled={page === 0 || busy} onClick={() => setPage((value) => value - 1)}>
                   {t('cloudSyncE2ee.previous')}
                 </Btn>
-                <span>
+                <span className="ol-text-numeric">
                   {page + 1} / {Math.ceil(preview.conflicts.length / pageSize)}
                 </span>
                 <Btn

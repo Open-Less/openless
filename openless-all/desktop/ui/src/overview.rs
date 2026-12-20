@@ -603,30 +603,31 @@ impl Workspace {
         }
         let bars = o.bars();
         let points = o.points();
-        let dates =
-            row()
-                .justify_between()
-                .mt(dp(8.))
-                .children(points.iter().enumerate().filter_map(|(i, (date, _))| {
-                    if dense && !matches!(i, 0 | 14 | 29) {
-                        return None;
-                    }
-                    let s = if dense {
-                        date.format("%m/%d").to_string().into()
-                    } else {
-                        const WEEK_KEYS: [&str; 7] = [
-                            "overview.weekDays.0",
-                            "overview.weekDays.1",
-                            "overview.weekDays.2",
-                            "overview.weekDays.3",
-                            "overview.weekDays.4",
-                            "overview.weekDays.5",
-                            "overview.weekDays.6",
-                        ];
-                        l.t(WEEK_KEYS[date.weekday().num_days_from_sunday() as usize])
-                    };
-                    Some(label(s, 10., p.muted))
-                }));
+        let dates = row()
+            .h(dp(15.))
+            .flex_shrink_0()
+            .justify_between()
+            .mt(dp(8.))
+            .children(points.iter().enumerate().filter_map(|(i, (date, _))| {
+                if dense && !matches!(i, 0 | 14 | 29) {
+                    return None;
+                }
+                let s = if dense {
+                    date.format("%m/%d").to_string().into()
+                } else {
+                    const WEEK_KEYS: [&str; 7] = [
+                        "overview.weekDays.0",
+                        "overview.weekDays.1",
+                        "overview.weekDays.2",
+                        "overview.weekDays.3",
+                        "overview.weekDays.4",
+                        "overview.weekDays.5",
+                        "overview.weekDays.6",
+                    ];
+                    l.t(WEEK_KEYS[date.weekday().num_days_from_sunday() as usize])
+                };
+                Some(p.numeric(s, 10., p.muted))
+            }));
         p.card()
             .w(relative(if compact {
                 0.575
@@ -652,9 +653,10 @@ impl Workspace {
                     .when_else(compact, |d| d.items_center().gap(dp(10.)), |d| d.flex_col())
                     .child(
                         p.numeric(o.number(total, l), if compact { 21. } else { 26. }, p.ink)
+                            .when(compact, |d| d.min_w(dp(84.)))
                             .font_weight(FontWeight::SEMIBOLD),
                     )
-                    .child(label(
+                    .child(p.numeric(
                         l.fmt(
                             "overview.period.dailyAverage",
                             &[("value", o.number((total + n / 2) / n, l).to_string())],
@@ -733,6 +735,7 @@ impl Workspace {
                                 .id(("bar", i))
                                 .flex_1()
                                 .h_full()
+                                .overflow_hidden()
                                 .justify_end()
                                 .items_center()
                                 .gap(dp(4.))
@@ -740,25 +743,41 @@ impl Workspace {
                                 .when(value != 0, |d| d.hover(move |s| s.bg(p.hover.opacity(0.6))))
                                 .when(!dense && !compact, |d| {
                                     d.child(
-                                        label(caption, 9.5, color)
-                                            .whitespace_nowrap()
+                                        row()
+                                            .h(dp(14.))
+                                            .flex_shrink_0()
+                                            .justify_center()
+                                            .max_w_full()
                                             .overflow_hidden()
-                                            .max_w_full(),
+                                            .child(
+                                                p.numeric(caption, 9.5, color)
+                                                    .whitespace_nowrap()
+                                                    .overflow_hidden()
+                                                    .max_w_full(),
+                                            ),
                                     )
                                 })
                                 .child(
                                     div()
+                                        .flex()
+                                        .flex_1()
                                         .w_full()
-                                        .h(relative(height))
-                                        .min_h(dp(2.))
-                                        .rounded(dp(if dense { 2. } else { 4. }))
-                                        .bg(color.opacity(if value == 0 {
-                                            0.15
-                                        } else if last {
-                                            1.
-                                        } else {
-                                            0.85
-                                        })),
+                                        .min_h_0()
+                                        .items_end()
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .h(relative(height))
+                                                .min_h(dp(2.))
+                                                .rounded(dp(if dense { 2. } else { 4. }))
+                                                .bg(color.opacity(if value == 0 {
+                                                    0.15
+                                                } else if last {
+                                                    1.
+                                                } else {
+                                                    0.85
+                                                })),
+                                        ),
                                 )
                                 .hover_label_in("overview-period", Placement::Top, desc)
                         },
@@ -825,10 +844,10 @@ impl Workspace {
                                 ),
                             )
                             .into_any_element()
-                    } else if self.loading || !self.ready {
+                    } else if !self.ready {
                         let skel_rows = crate::skeleton::fill_rows(
-                            (self.size.height * 0.42).max(186.),
-                            62.,
+                            (self.size.height * 0.42).max(225.),
+                            75.,
                             3,
                             10,
                         );
@@ -836,11 +855,13 @@ impl Workspace {
                             .flex_1()
                             .min_h_0()
                             .overflow_hidden()
-                            .p(dp(12.))
-                            .child(crate::skeleton::list_rows(
+                            .child(crate::skeleton::list_rows_sized(
                                 "overview-recent-skel",
                                 p,
                                 skel_rows,
+                                75.,
+                                0.,
+                                false,
                             ))
                             .into_any_element()
                     } else {
@@ -879,6 +900,7 @@ impl Workspace {
                                 range.map(|i| s.recent_row(&ws_list, i)).collect::<Vec<_>>()
                             },
                         )
+                        .track_scroll(self.recent_scroll.clone())
                         .with_item_height(dp(75.).to_pixels(rem))
                         .flex_1()
                         .min_h_0(),
@@ -911,12 +933,13 @@ impl Workspace {
                     .gap(dp(6.))
                     .items_start()
                     .child(p.numeric(time, 12., p.muted))
-                    .child(
-                        p.badge(self.history_style(r))
+                    .child({
+                        let badge_text = self.history_style(r);
+                        p.badge(badge_text.clone())
                             .max_w(dp(86.))
-                            .whitespace_nowrap()
-                            .overflow_hidden(),
-                    ),
+                            .truncate()
+                            .hover_if_truncated_inset(p, 11., FontWeight::NORMAL, 16., badge_text)
+                    }),
             )
             .child(
                 p.body(
@@ -998,12 +1021,13 @@ impl Workspace {
         } else {
             o.year
         };
-        let title = label(
-            format!("{} · {year}", l.count("overview.activityCount", o.total)),
-            if large { 16. } else { 14. },
-            p.ink,
-        )
-        .font_weight(FontWeight::MEDIUM);
+        let title = p
+            .numeric(
+                format!("{} · {year}", l.count("overview.activityCount", o.total)),
+                if large { 16. } else { 14. },
+                p.ink,
+            )
+            .font_weight(FontWeight::MEDIUM);
         let stats = div()
             .flex()
             .when_else(
@@ -1065,6 +1089,7 @@ impl Workspace {
         let top_apps: Vec<_> = o.apps.iter().take(3).collect();
         let avatar_size = if compact { 22. } else { 26. };
         let avatar_step = if compact { 16. } else { 18. };
+        let reserved_stack_w = avatar_size + 2. * avatar_step;
         let stack_w = if top_apps.is_empty() {
             0.
         } else {
@@ -1145,21 +1170,28 @@ impl Workspace {
                             .whitespace_nowrap()
                             .overflow_hidden(),
                     )
-                    .when(preview_alpha > 0.01 && !top_apps.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .flex_shrink_0()
-                                .w(dp(stack_w))
-                                .h(dp(avatar_size))
-                                .child(crate::motion::project(
-                                    preview,
-                                    1.,
-                                    point(px(0.), dp(-3. * progress).to_pixels(w.rem_size())),
-                                    preview_alpha,
-                                    false,
-                                )),
-                        )
-                    })
+                    .child(
+                        row()
+                            .flex_shrink_0()
+                            .justify_end()
+                            .w(dp(reserved_stack_w))
+                            .h(dp(avatar_size))
+                            .when(preview_alpha > 0.01 && !top_apps.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .w(dp(stack_w))
+                                        .h(dp(avatar_size))
+                                        .child(crate::motion::project(
+                                            preview,
+                                            1.,
+                                            point(px(0.), dp(-3. * progress).to_pixels(w.rem_size())),
+                                            preview_alpha,
+                                            false,
+                                        )),
+                                )
+                            }),
+                    )
                     .child(
                         div()
                             .flex_shrink_0()
@@ -1226,7 +1258,7 @@ impl Workspace {
                         .flex_shrink_0()
                         .hover(move |d| d.bg(p.surface))
                         .child(
-                            label((i + 1).to_string(), 12., p.muted)
+                            p.numeric((i + 1).to_string(), 12., p.muted)
                                 .w(dp(14.))
                                 .text_center(),
                         )
@@ -1256,10 +1288,8 @@ impl Workspace {
                                 .into_any_element()
                         })
                         .child(
-                            label(name.clone(), 13., p.text)
-                                .flex_1()
-                                .whitespace_nowrap()
-                                .overflow_hidden(),
+                            p.truncated(name.clone(), 13., FontWeight::NORMAL, p.text)
+                                .flex_1(),
                         )
                         .child(p.numeric(l.number(count), 13., p.secondary))
                 }));

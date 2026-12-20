@@ -6,9 +6,11 @@ use std::time::Duration;
 pub(super) struct Diagnostics {
     seconds: Option<u8>,
     result: Option<serde_json::Value>,
+    probe_error: Option<SharedString>,
     probe: Option<Task<()>>,
     inspect: Option<Task<()>>,
     owner: Option<String>,
+    hotword_error: Option<SharedString>,
     rows: Vec<hotword_trace::Request>,
 }
 impl Drop for Diagnostics {
@@ -28,6 +30,7 @@ impl Workspace {
             return;
         }
         debug.result = None;
+        debug.probe_error = None;
         debug.seconds = Some(5);
         let platform = self.desktop.platform.clone();
         debug.probe = Some(cx.spawn(async move |weak, cx| {
@@ -45,11 +48,15 @@ impl Workspace {
             }
             let result = tokio::spawn(platform.cursor_context()).await;
             let _ = weak.update(cx, |s, cx| {
+                let err_msg = s.t("common.operationFailed");
                 let state = &mut s.settings.advanced.debug;
                 state.seconds = None;
                 match result {
-                    Ok(Ok(probe)) => state.result = Some(probe),
-                    _ => s.toast(s.t("common.operationFailed"), true, cx),
+                    Ok(Ok(probe)) => {
+                        state.result = Some(probe);
+                        state.probe_error = None;
+                    }
+                    _ => state.probe_error = Some(err_msg),
                 }
                 cx.notify()
             });
@@ -61,14 +68,19 @@ impl Workspace {
         if let Some(previous) = state.owner.take() {
             let _ = hotword_trace::control("stop", &previous);
             state.inspect = None;
+            state.hotword_error = None;
             state.rows.clear();
             cx.notify();
             return;
         }
         let id = uuid::Uuid::new_v4().to_string();
         if hotword_trace::control("start", &id).is_err() {
-            return self.toast(self.t("settings.debug.hotwordError"), true, cx);
+            let err = self.t("settings.debug.hotwordError");
+            self.settings.advanced.debug.hotword_error = Some(err);
+            cx.notify();
+            return;
         }
+        state.hotword_error = None;
         state.owner = Some(id.clone());
         state.inspect = Some(cx.spawn(async move |weak, cx| {
             loop {
@@ -102,7 +114,7 @@ impl Workspace {
         }));
         cx.notify()
     }
-    fn export_diagnostics(&self, cx: &mut Context<Self>) {
+    pub(crate) fn export_diagnostics(&self, cx: &mut Context<Self>) {
         let when = chrono::Utc::now().format("%Y%m%d-%H%M%S");
         let platform = self.desktop.platform.clone();
         self.save_to(format!("openless-{when}.log"), cx, move |path| {
@@ -133,7 +145,7 @@ impl Workspace {
                 self.t(key)
             };
             let formatted = value
-                .map(|v| format!("{:.2} ms", v as f64 / 1000.))
+                .map(|v| format!("{:.2}\u{00A0}ms", v as f64 / 1000.))
                 .unwrap_or_else(|| "—".into());
             text.push_str(&format!("{name}  {formatted}\n"));
             card = card.child(
@@ -150,7 +162,12 @@ impl Workspace {
                                 .w(relative(value.unwrap_or_default() as f32 / max as f32)),
                         ),
                     )
-                    .child(label(formatted, 13., p.secondary).w(dp(112.)).justify_end()),
+                    .child(
+                        p.numeric(formatted, 13., p.secondary)
+                            .w(dp(112.))
+                            .justify_end()
+                            .flex_shrink_0(),
+                    ),
             )
         }
         card.child(
@@ -183,12 +200,13 @@ impl Workspace {
                 }
             },
         );
-        let mut archive = self.group_card("settings.debug.title").child(self.setting(
+        let archive = self.group_card("settings.debug.title").child(self.setting(
             "settings.recording.recordAudioForDebugLabel",
             "settings.recording.recordAudioForDebugDesc",
             recording,
         ));
-        if v.record_audio_for_debug {
+        let archive_options = v.record_audio_for_debug.then(|| {
+            let mut inner = col();
             for (key, name, on, other) in [
                 (
                     "/debugArchiveProcessed",
@@ -219,22 +237,28 @@ impl Workspace {
                         }
                     },
                 );
-                archive = archive.child(self.setting(
+                inner = inner.child(self.setting(
                     &format!("settings.recording.{name}Label"),
                     &format!("settings.recording.{name}Desc"),
                     toggle,
                 ));
             }
-        }
-        archive = archive.child(self.number_row(
-            "/audioRecordingMaxEntries",
-            "settings.recording.audioRecordingMaxEntriesLabel",
-            "settings.recording.audioRecordingMaxEntriesDesc",
-            v.audio_recording_max_entries.unwrap_or(200),
-            1,
-            200,
-            cx,
-        ));
+            inner
+        });
+        let archive = archive
+            .child(crate::motion::Disclosure {
+                id: "debug-archive-options".into(),
+                body: archive_options,
+            })
+            .child(self.number_row(
+                "/audioRecordingMaxEntries",
+                "settings.recording.audioRecordingMaxEntriesLabel",
+                "settings.recording.audioRecordingMaxEntriesDesc",
+                v.audio_recording_max_entries.unwrap_or(200),
+                1,
+                200,
+                cx,
+            ));
         let countdown = debug
             .seconds
             .map(|n| {
@@ -244,109 +268,153 @@ impl Workspace {
                 )
             })
             .unwrap_or_else(|| self.t("settings.debug.cursorProbeBtn"));
-        let mut card = self.group_card("").child(
-            self.setting(
+        let probe_report = debug
+            .result
+            .as_ref()
+            .map(|probe| {
+                let status = probe["status"].as_str().unwrap_or("—");
+                let app = probe["appName"].as_str().unwrap_or("—");
+                let reason = probe["reason"].as_str().unwrap_or("");
+                let ms = probe["elapsedMs"].as_u64().unwrap_or_default();
+                let mut report = col()
+                    .bg(p.surface)
+                    .rounded(radius::inner(radius::CARD, 16.))
+                    .p(dp(12.))
+                    .gap(dp(8.))
+                    .child(p.numeric(
+                        format!("{app} · {status} {reason} · {ms}\u{00A0}ms"),
+                        12.,
+                        p.muted,
+                    ));
+                if let Some(content) = probe["window"]["text"].as_str() {
+                    let offset = probe["window"]["cursor"].as_u64().unwrap_or(0) as usize;
+                    let left = content.chars().take(offset).collect::<String>();
+                    let right = &content[left.len()..];
+                    let text = format!("{left}⟦{}⟧{right}", self.t("settings.debug.cursorLabel"));
+                    report = report.child(paragraph(text, 13., p.ink));
+                }
+                report
+            })
+            .or_else(|| {
+                debug.probe_error.clone().map(|err| {
+                    col()
+                        .bg(p.red.opacity(0.08))
+                        .rounded(radius::inner(radius::CARD, 16.))
+                        .p(dp(12.))
+                        .child(paragraph(err, 13., p.red))
+                })
+            });
+        let running = debug.owner.is_some();
+        let hotword_label = self.t(if running {
+            "settings.debug.hotwordStop"
+        } else {
+            "settings.debug.hotwordStart"
+        });
+        let hotword_body = if let Some(err) = debug.hotword_error.clone() {
+            Some(
+                col()
+                    .w_full()
+                    .bg(p.red.opacity(0.08))
+                    .rounded(radius::inner(radius::CARD, 16.))
+                    .p(dp(12.))
+                    .child(paragraph(err, 13., p.red)),
+            )
+        } else {
+            (running || !debug.rows.is_empty()).then(|| {
+                let mut list = col().w_full().gap(dp(8.));
+                if running && debug.rows.is_empty() {
+                    list = list.child(self.empty_state(
+                        "hotword-waiting",
+                        EmptySize::Row,
+                        EmptyKind::FirstUse,
+                        self.t("emptyStates.firstUse.hotwordWaitingTitle"),
+                    ));
+                }
+                for entry in &debug.rows {
+                    let candidates = self.lang.fmt(
+                        "settings.debug.hotwordCandidates",
+                        &[("n", entry.candidates.to_string())],
+                    );
+                    list = list.child(
+                        col()
+                            .gap(dp(8.))
+                            .bg(p.surface)
+                            .p(dp(12.))
+                            .rounded(radius::inner(radius::CARD, 16.))
+                            .flex_shrink_0()
+                            .child(
+                                p.numeric(format!("{} · {candidates}", entry.provider), 13., p.ink)
+                                    .font_weight(FontWeight::MEDIUM),
+                            )
+                            .when(entry.fields.is_empty(), |d| {
+                                d.child(paragraph(
+                                    self.t("settings.debug.hotwordNone"),
+                                    12.,
+                                    p.muted,
+                                ))
+                            })
+                            .children(entry.fields.iter().map(|field| {
+                                paragraph(
+                                    format!(
+                                        "{} ({})  {}",
+                                        field.name,
+                                        field.count,
+                                        field.words.join(", ")
+                                    ),
+                                    12.,
+                                    p.text,
+                                )
+                            })),
+                    );
+                }
+                list.pb(dp(4.))
+            })
+        };
+        let mut card = self
+            .group_card("")
+            .child(self.setting(
                 "settings.debug.cursorProbeLabel",
                 "settings.debug.cursorProbeDesc",
-                p.button("probe", countdown)
-                    .on_press(self.click(cx, |s, _, cx| {
-                        if s.settings.advanced.debug.seconds.is_some() {
-                            let state = &mut s.settings.advanced.debug;
-                            state.seconds = None;
-                            state.probe = None;
-                            cx.notify();
-                        } else {
-                            s.start_probe(cx)
-                        }
-                    })),
-            ),
-        );
-        if let Some(probe) = &debug.result {
-            let status = probe["status"].as_str().unwrap_or("—");
-            let app = probe["appName"].as_str().unwrap_or("—");
-            let reason = probe["reason"].as_str().unwrap_or("");
-            let ms = probe["elapsedMs"].as_u64().unwrap_or_default();
-            let mut report = col()
-                .bg(p.surface)
-                .rounded(radius::inner(radius::CARD, 16.))
-                .p(dp(12.))
-                .gap(dp(8.))
-                .child(paragraph(
-                    format!("{app} · {status} {reason} · {ms} ms"),
-                    12.,
-                    p.muted,
-                ));
-            if let Some(content) = probe["window"]["text"].as_str() {
-                let offset = probe["window"]["cursor"].as_u64().unwrap_or(0) as usize;
-                let left = content.chars().take(offset).collect::<String>();
-                let right = &content[left.len()..];
-                let text = format!("{left}⟦{}⟧{right}", self.t("settings.debug.cursorLabel"));
-                report = report.child(paragraph(text, 13., p.ink));
-            }
-            card = card.child(report);
-        }
-        let running = debug.owner.is_some();
-        card = card.child(
-            self.setting(
+                p.morph(
+                    "probe-morph",
+                    p.control("probe")
+                        .bg(p.surface)
+                        .named(countdown.clone())
+                        .on_press(self.click(cx, |s, _, cx| {
+                            if s.settings.advanced.debug.seconds.is_some() {
+                                let state = &mut s.settings.advanced.debug;
+                                state.seconds = None;
+                                state.probe = None;
+                                cx.notify();
+                            } else {
+                                s.start_probe(cx)
+                            }
+                        })),
+                    countdown,
+                    p.text,
+                ),
+            ))
+            .child(crate::motion::Disclosure {
+                id: "debug-probe-report".into(),
+                body: probe_report,
+            })
+            .child(self.setting(
                 "settings.debug.hotwordLabel",
                 "settings.debug.hotwordDesc",
-                p.button(
-                    "inspect-hotwords",
-                    self.t(if running {
-                        "settings.debug.hotwordStop"
-                    } else {
-                        "settings.debug.hotwordStart"
-                    }),
-                )
-                .on_press(self.click(cx, |s, _, cx| s.inspect_hotwords(cx))),
-            ),
-        );
-        if running && debug.rows.is_empty() {
-            card = card.child(self.empty_state(
-                "hotword-waiting",
-                EmptySize::Row,
-                EmptyKind::FirstUse,
-                self.t("emptyStates.firstUse.hotwordWaitingTitle"),
-            ));
-        }
-        for entry in &debug.rows {
-            let candidates = self.lang.fmt(
-                "settings.debug.hotwordCandidates",
-                &[("n", entry.candidates.to_string())],
-            );
-            card = card.child(
-                col()
-                    .gap(dp(8.))
-                    .bg(p.surface)
-                    .p(dp(12.))
-                    .rounded(radius::inner(radius::CARD, 16.))
-                    .mb(dp(8.))
-                    .flex_shrink_0()
-                    .child(
-                        label(format!("{} · {candidates}", entry.provider), 13., p.ink)
-                            .font_weight(FontWeight::MEDIUM),
-                    )
-                    .when(entry.fields.is_empty(), |d| {
-                        d.child(paragraph(
-                            self.t("settings.debug.hotwordNone"),
-                            12.,
-                            p.muted,
-                        ))
-                    })
-                    .children(entry.fields.iter().map(|field| {
-                        paragraph(
-                            format!(
-                                "{} ({})  {}",
-                                field.name,
-                                field.count,
-                                field.words.join(", ")
-                            ),
-                            12.,
-                            p.text,
-                        )
-                    })),
-            );
-        }
+                p.morph(
+                    "inspect-hotwords-morph",
+                    p.control("inspect-hotwords")
+                        .bg(p.surface)
+                        .named(hotword_label.clone())
+                        .on_press(self.click(cx, |s, _, cx| s.inspect_hotwords(cx))),
+                    hotword_label,
+                    p.text,
+                ),
+            ))
+            .child(crate::motion::Disclosure {
+                id: "debug-hotword-body".into(),
+                body: hotword_body,
+            });
         let shortcut = if cfg!(target_os = "macos") {
             "⌘⇧M"
         } else {
