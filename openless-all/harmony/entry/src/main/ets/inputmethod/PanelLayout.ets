@@ -26,14 +26,17 @@ const BOTTOM_OFFSET_MARKER_KEY: string = 'bottom_offset_v2';
 // (a stored boolean `false` must not look like "never written").
 const ABSENT_VALUE: string = '__openless_absent__';
 
-const DEFAULT_HEIGHT: number = ImeThemeV2.referenceHeight;
+const DEFAULT_HEIGHT: number = 300;
 
-// Normal and Split must both remain selectable on a landscape tablet.
+// Android OpenLessImeService.kt / ImeFlexShell default is 300dp. Keep the
+// Harmony declaration at that physical keyboard baseline on tablets, while
+// user-selected heights continue through the screen-aware caps below.
 export function resolveTypingLayout(requested: string, _widthVp: number, _heightVp: number): string {
   return requested;
 }
 
-// Tablets adapt horizontally; the typing rows keep the same physical vp size.
+// Android default is 300dp. The fixed panel's declared height is capped for
+// both orientations below because ImsaKit validates both rects.
 export function defaultPanelHeight(_deviceType: string, _widthVp: number, _heightVp: number): number {
   return DEFAULT_HEIGHT;
 }
