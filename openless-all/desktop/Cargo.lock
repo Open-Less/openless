@@ -6067,6 +6067,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "openless-desktop-audio-cue"
+version = "0.1.0"
+dependencies = [
+ "cpal",
+ "log",
+]
+
+[[package]]
 name = "openless-desktop-host"
 version = "0.1.0"
 dependencies = [
@@ -6080,6 +6088,7 @@ dependencies = [
  "log",
  "openless-capsule",
  "openless-core",
+ "openless-desktop-audio-cue",
  "parking_lot",
  "rcgen",
  "reqwest",

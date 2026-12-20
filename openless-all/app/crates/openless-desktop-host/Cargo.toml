@@ -13,6 +13,7 @@ openless-core = { path = "../openless-core", features = ["test-filesystem"] }
 
 [dependencies]
 openless-capsule = { path = "../openless-capsule", features = ["picker"] }
+openless-desktop-audio-cue = { path = "../openless-desktop-audio-cue" }
 openless-core = { path = "../openless-core" }
 anyhow = "1"
 base64 = "0.23"

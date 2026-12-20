@@ -1,0 +1,13 @@
+[package]
+name = "openless-desktop-audio-cue"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+log = "0.4"
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+cpal_desktop = { package = "cpal", version = "=0.15.3", path = "../../vendor/cpal" }
