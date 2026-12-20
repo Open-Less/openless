@@ -118,12 +118,19 @@ export struct ImeSymbolBar {
 
 @Component
 export struct ImeSymbolKeyboard {
-  @Link panel: string
+  @Link @Watch('onPanelChanged') panel: string
   @Link raisedPanel: string
   onStep: (direction: number) => void = (direction: number) => {}
   @Prop h: number = 44
   @State category: number = 0
   @State locked: boolean = false
+  // 符号键展开先落在带「更多」的数字/符号页（photo_1），点「更多」才进入
+  // 全屏符号页（photo_6）；离开符号面板时复位，下次仍从 photo_1 开始。
+  @State fullSymbols: boolean = false
+
+  private onPanelChanged(): void {
+    if (this.panel !== '符号') this.fullSymbols = false
+  }
 
   // HM-Fix-4: glyph scale follows the keyboard height, exactly like the
   // 26-key layers (ImeMetrics.scaleFor).
@@ -257,7 +264,7 @@ export struct ImeSymbolKeyboard {
         this.symbolRail()
       }.width('100%').layoutWeight(1).height(0).alignItems(VerticalAlign.Center)
       this.categories()
-    }.width('100%').height('100%')
+    }.width('100%').height('100%').clip(true)
   }
 
   // photo_1 数字键盘：白底圆角键，灰色功能/退格键；统一键宽网格。
@@ -294,7 +301,10 @@ export struct ImeSymbolKeyboard {
       }.width('100%').layoutWeight(1).height(0).alignItems(VerticalAlign.Center)
 
       Row({ space: ImeMetrics.GAP }) {
-        this.numericCap('更多', ImeMetrics.RAIL, true, 1.35, () => { this.panel = '符号' })
+        this.numericCap('更多', ImeMetrics.RAIL, true, 1.35, () => {
+          this.fullSymbols = true
+          if (this.panel !== '符号') this.panel = '符号'
+        })
         ForEach(['@', '...', '~', '、', '?', '!', '.'], (v: string) => {
           this.numericCap(v, ImeMetrics.RAIL, false, 1, () => this.tapPunctuation(v))
         }, (v: string, i: number) => `punctB:${i}:${v}`)
@@ -316,11 +326,11 @@ export struct ImeSymbolKeyboard {
 
   build() {
     Column() {
-      if (this.panel === '数字') {
-        this.numbers()
-      } else {
+      if (this.panel === '符号' && this.fullSymbols) {
         this.symbolPage()
+      } else {
+        this.numbers()
       }
-    }.width('100%').height('100%')
+    }.width('100%').height('100%').backgroundColor(ImeTheme.keyboard).clip(true)
   }
 }

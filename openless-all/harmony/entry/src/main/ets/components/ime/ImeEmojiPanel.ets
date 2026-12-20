@@ -282,6 +282,7 @@ export struct ImeEmojiPanel {
         '1fr 1fr 1fr 1fr 1fr 1fr 1fr 1fr' : (this.columns() === 4 ? '1fr 1fr 1fr 1fr' : '1fr 1fr 1fr'))
       .rowsGap(2).columnsGap(2).width('100%').layoutWeight(1)
       .padding({ left: 16, right: 16 })
+      .backgroundColor(ImeTheme.keyboard)
       .scrollBar(BarState.Off).edgeEffect(EdgeEffect.None)
       // Bottom bar: fixed return cell | scrolling categories | fixed ⌫.
       // Same colour as the keyboard surface (ImeTheme.keyboard) above it.
@@ -304,7 +305,7 @@ export struct ImeEmojiPanel {
           .onClick(() => session.backspace())
       }.width('100%').height(46).padding({ top: 7, bottom: 7, left: 4, right: 4 })
       .backgroundColor(ImeTheme.keyboard)
-    }.width('100%').height('100%').padding({ bottom: 6 })
+    }.width('100%').height('100%').clip(true)
     .backgroundColor(ImeTheme.keyboard)
   }
 }
