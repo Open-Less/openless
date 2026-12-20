@@ -43,6 +43,7 @@ impl Controller {
         &mut self,
         scope: Scope,
         operation: AiOperation,
+        cursor_before: Option<&str>,
         host: &mut impl HostExecutor,
         events: &mut Vec<Event>,
     ) -> Result<(), Error> {
@@ -57,6 +58,11 @@ impl Controller {
                 .skip(current.selection.start as usize)
                 .take((current.selection.end - current.selection.start) as usize)
                 .collect()
+        } else if let Some(before) = cursor_before {
+            if !short_text(before, tx::ImeTransaction::MAX_CONTEXT_CHARS) {
+                return Err(Error::Limit);
+            }
+            before.to_owned()
         } else {
             self.composition.clone()
         };

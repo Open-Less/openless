@@ -238,6 +238,8 @@ pub enum Command {
     PlanAi {
         scope: Scope,
         operation: crate::ime_twenty::AiOperation,
+        #[serde(default)]
+        cursor_before: Option<String>,
     },
     ClaimAi {
         ticket: Id,
@@ -261,6 +263,7 @@ pub enum Command {
     RecommendClipboard {
         persistent: Vec<crate::ime_twenty::ClipboardRecommendation>,
     },
+    ExtractSmsCode { text: String },
     PlanTranslation {
         scope: Scope,
         source: crate::ime_fifteen::Language,
@@ -698,6 +701,7 @@ pub struct Snapshot {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
+    SmsCodeCandidate { code: String },
     LexiconMatches {
         revision: Id,
         matches: Vec<context_lexicon::LexiconHit>,
@@ -2624,7 +2628,15 @@ impl Controller {
                 // to the native final guard BEFORE dispatching the sole write action.
                 self.dispatch_write(current, write, host, events)?;
             }
-            Command::PlanAi { scope, operation } => self.plan_ai(scope, operation, host, events)?,
+            Command::PlanAi {
+                scope,
+                operation,
+                cursor_before,
+            } => self.plan_ai(scope, operation, cursor_before.as_deref(), host, events)?,
+            Command::ExtractSmsCode { text } => {
+                let code = otp::extract_sms_code(&text).ok_or(Error::InvalidInput)?;
+                events.push(Event::SmsCodeCandidate { code });
+            }
             Command::ConfigureModelLayers { layers } => {
                 if self.model_layers.l2_nnlm != layers.l2_nnlm {
                     self.rerank_tickets.clear();
@@ -3454,6 +3466,7 @@ fn short_text(s: &str, limit: usize) -> bool {
 }
 
 mod calculator;
+mod otp;
 mod input_modes;
 mod context;
 mod daily;
