@@ -19,6 +19,7 @@ const ONE_QUOTA: usize = 6;
 const TIER_QUOTA: [usize; 5] = [0, ONE_QUOTA, TWO_QUOTA, THREE_QUOTA, LONG_QUOTA];
 const POOL_TWO_RESERVE: usize = 12;
 const POOL_THREE_RESERVE: usize = 4;
+const POOL_EXACT_RESERVE: usize = MERGE_POOL_CAP - POOL_TWO_RESERVE - POOL_THREE_RESERVE;
 fn is_pure_han_text(text: &str) -> bool {
     !text.is_empty()
         && text
@@ -28,8 +29,8 @@ fn is_pure_han_text(text: &str) -> bool {
 fn han_tier(text: &str) -> usize {
     text.chars().count().min(4)
 }
-/// Reserve exact decoder rows and ample two/three-character Han words inside
-/// the bounded recall pool, preserving original lane order for the reranker.
+/// Reserve up to sixteen exact decoder rows, plus ample two/three-character
+/// Han words inside the bounded recall pool, preserving original lane order.
 fn trim_merge_pool(texts: &mut Vec<(String, u16)>, exact: &[String]) {
     if texts.len() <= MERGE_POOL_CAP {
         return;
@@ -37,7 +38,7 @@ fn trim_merge_pool(texts: &mut Vec<(String, u16)>, exact: &[String]) {
     let mut keep = vec![false; texts.len()];
     let mut kept = 0usize;
     for (i, (text, _)) in texts.iter().enumerate() {
-        if kept == MERGE_POOL_CAP {
+        if kept == POOL_EXACT_RESERVE {
             break;
         }
         if exact.iter().any(|e| e == text) {
@@ -1062,6 +1063,38 @@ impl Controller {
 #[cfg(test)]
 mod merge_budget_tests {
     use super::*;
+
+    #[test]
+    fn exact_rows_cannot_crowd_out_short_han_reserves() {
+        let exact: Vec<String> = (0..40)
+            .map(|i| char::from_u32(0x4e00 + i).unwrap().to_string())
+            .collect();
+        let mut texts: Vec<_> = exact.iter().cloned().map(|s| (s, 0)).collect();
+        texts.extend((0..20).map(|i| (format!("甲{}", char::from_u32(0x5000 + i).unwrap()), 0)));
+        texts.extend((0..20).map(|i| (format!("乙{}丙", char::from_u32(0x5100 + i).unwrap()), 0)));
+
+        trim_merge_pool(&mut texts, &exact);
+
+        assert_eq!(texts.len(), MERGE_POOL_CAP);
+        assert_eq!(
+            texts.iter().filter(|(s, _)| exact.contains(s)).count(),
+            POOL_EXACT_RESERVE
+        );
+        assert_eq!(
+            texts
+                .iter()
+                .filter(|(s, _)| is_pure_han_text(s) && s.chars().count() == 2)
+                .count(),
+            POOL_TWO_RESERVE
+        );
+        assert_eq!(
+            texts
+                .iter()
+                .filter(|(s, _)| is_pure_han_text(s) && s.chars().count() == 3)
+                .count(),
+            POOL_THREE_RESERVE
+        );
+    }
 
     #[test]
     fn final_output_preserves_semantic_order() {
