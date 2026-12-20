@@ -180,10 +180,12 @@ export struct ImeCandidateBar {
         ImeToolIcon({ glyph: 'resize', iconSize: 24 * T.toolbarRatio(this.panelWidth) })
       }.width(36).height('100%').justifyContent(FlexAlign.Center)
         .accessibilityText('大小与位置').onClick(() => this.dispatch(ImeMenuTab.Tools, 'resize'))
-      Row() {
-        Image($r('app.media.ime_chevron_down')).width(30 * T.toolbarRatio(this.panelWidth)).aspectRatio(1)
-      }.width(44).height('100%').justifyContent(FlexAlign.Center)
-        .accessibilityText('收起键盘').onClick(() => { this.showPanel(false); this.onHide() })
+      if (!this.menuOpen) {
+        Row() {
+          Image($r('app.media.ime_chevron_down')).width(30 * T.toolbarRatio(this.panelWidth)).aspectRatio(1)
+        }.width(44).height('100%').justifyContent(FlexAlign.Center)
+          .accessibilityText('收起键盘').onClick(() => { this.showPanel(false); this.onHide() })
+      }
     }.width('100%').height(T.headerHeight).padding({ left: 8, right: 8 })
   }
 
@@ -255,6 +257,17 @@ export struct ImeCandidateBar {
     }.loop(false).indicator(this.pages().length > 1).layoutWeight(1).width('100%')
   }
 
+  private choiceIcon(id: string): ResourceStr {
+    if (id === 't9') return $r('app.media.ime_keyboard')
+    if (id === 'handwriting') return $r('app.media.ime_handwriting')
+    if (id === 'wubi') return $r('app.media.ime_wubi')
+    if (id === 'double') return $r('app.media.ime_switch')
+    if (id === 'stroke') return $r('app.media.ime_stroke')
+    if (id === 'onehand') return $r('app.media.ime_onehand')
+    if (id === 'floating') return $r('app.media.ime_floating')
+    return $r('app.media.ime_standard')
+  }
+
   private menuChoices(): ImeMenuChoice[] {
     if (this.tab === ImeMenuTab.Input) return this.inputs
     return this.forms
@@ -277,12 +290,16 @@ export struct ImeCandidateBar {
         Grid() {
           ForEach(this.menuChoices(), (item: ImeMenuChoice) => {
             GridItem() {
-              Text(item.label).width('100%').height(48).textAlign(TextAlign.Center).fontColor(T.label)
-                .fontSize(T.font(T.menuFont)).borderRadius(14)
+              Column({ space: 5 }) {
+                Image(this.choiceIcon(item.id)).width(30).height(30).objectFit(ImageFit.Contain)
+                Text(item.label).width('100%').textAlign(TextAlign.Center).fontColor(T.label)
+                  .fontSize(T.font(T.menuFont)).maxLines(2)
+              }.width(T.toolSide(this.panelWidth, 3)).height(70).justifyContent(FlexAlign.Center)
+                .borderRadius(14)
+                .backgroundColor(item.id === (this.tab === ImeMenuTab.Input ? this.activeInput : this.activeForm) ? T.selected : T.key)
                 .accessibilityText(item.label + (item.id ===
                   (this.tab === ImeMenuTab.Input ? this.activeInput : this.activeForm) ? '，已选中' : '，点击切换'))
-                .backgroundColor(item.id === (this.tab === ImeMenuTab.Input ? this.activeInput : this.activeForm) ?
-                  T.selected : T.key).onClick(() => this.dispatch(this.tab, item.id))
+                .onClick(() => this.dispatch(this.tab, item.id))
             }
           })
         }.columnsTemplate('1fr 1fr 1fr').rowsTemplate('1fr 1fr').columnsGap(8).rowsGap(8)

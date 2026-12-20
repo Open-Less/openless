@@ -134,21 +134,26 @@ export struct ImeDeleteBar {
   }
 
   private track(event: TouchEvent): void {
-    if (event.type === TouchType.Cancel || event.touches.length > 1 || !event.changedTouches.length) {
+    if (event.type === TouchType.Cancel || event.touches.length > 1) {
       this.abortPress()
       return
     }
+    const points = event.changedTouches.length ? event.changedTouches : event.touches
     if (event.type === TouchType.Down) {
+      if (!points.length) return
       if (this.pointerId >= 0) this.abortPress()
-      else this.beginPress(event.changedTouches[0])
+      else this.beginPress(points[0])
       return
     }
     if (this.owner !== session.bindingVersion()) {
       this.abortPress()
       return
     }
-    const point = event.changedTouches.find((touch: TouchObject) => touch.id === this.pointerId)
-    if (!point) return
+    const point = points.find((touch: TouchObject) => touch.id === this.pointerId)
+    if (!point) {
+      if (event.type === TouchType.Up) this.release()
+      return
+    }
     const dx = point.windowX - this.originX
     const dy = point.windowY - this.originY
     if (this.phase === DeletePhase.Pressed && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) {
@@ -173,9 +178,7 @@ export struct ImeDeleteBar {
         .width('100%').height('100%').textAlign(TextAlign.Center)
         .fontSize(T.font(T.keyFont)).fontColor(T.label)
         .borderRadius(T.keyRadius).backgroundColor(this.overlayKey ? Color.Transparent : T.functionKey)
-        .hitTestBehavior(HitTestMode.Block)
-        .accessibilityText('删除')
-        .onTouch((event: TouchEvent) => this.track(event))
+        .hitTestBehavior(HitTestMode.None)
       if (this.phase === DeletePhase.Pressed || this.phase === DeletePhase.ClearArmed ||
         this.phase === DeletePhase.Preview) {
         Text(this.phase === DeletePhase.Preview ? (this.count ? `删${this.count}${this.wordMode && !this.clearCodes ? '词' : '字'}` : '取消') :
@@ -189,6 +192,12 @@ export struct ImeDeleteBar {
       }
     }
     .width('100%').height('100%').clip(false)
+    .hitTestBehavior(HitTestMode.Block)
+    .accessibilityText('删除')
+    .onTouch((event: TouchEvent) => {
+      event.stopPropagation()
+      this.track(event)
+    })
     .zIndex(this.phase === DeletePhase.Idle ? 0 : 1)
     .onAreaChange((_old: Area, area: Area) => { this.capWidth = Number(area.width) })
   }

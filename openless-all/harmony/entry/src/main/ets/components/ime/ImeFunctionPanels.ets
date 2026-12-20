@@ -1208,7 +1208,11 @@ export struct ImeKeyboardResizeOverlay {
         if (this.digits && this.boxH === DEFAULT_HEIGHT) {
           this.boxH += this.boxH < this.startH || this.boxH + 1 > limit ? -1 : 1
         }
-      } else this.boxBottom = this.clamp(Math.round(this.startBottom - dy), 0, limit)
+        panelLayout.setPanelHeight(this.boxH)
+      } else {
+        this.boxBottom = this.clamp(Math.round(this.startBottom - dy), 0, limit)
+        panelLayout.setPanelBottomOffset(this.boxBottom)
+      }
       const room = !this.reserved && dy < 0 ? Math.max(0, limit - (top ? this.startH : this.startBottom)) : 0
       if (room > 0) this.reserved = true
       this.onPreview(this.startBody + (this.boxH - this.startH), this.boxBottom, room)

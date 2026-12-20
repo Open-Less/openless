@@ -18,6 +18,7 @@ export struct ImeNumSymV2 {
   @Prop symbols: boolean = false
   @Prop enterLabel: string = '回车'
   @State private categoryIndex: number = 0
+  @State private fullSymbols: boolean = false
   @State private uiScale: number = 1
   @LocalStorageProp('keyFontSize') keyFont: number = 22
   @LocalStorageProp('holdDelay') hold: number = 350
@@ -39,6 +40,8 @@ export struct ImeNumSymV2 {
 
   private activate(code: string): void {
     switch (code) {
+      case '更多': this.fullSymbols = true; break
+      case '收起': this.fullSymbols = false; this.categoryIndex = 0; break
       case '符号': this.onOpenPanel('symbols'); break
       case '123': this.onOpenPanel('numbers'); break
       case '返回':
@@ -51,38 +54,41 @@ export struct ImeNumSymV2 {
 
   private fillFor(code: string): Resource {
     if (code === '返回' || code === '←') return ImeThemeV2.accent
-    if (code === '⌫' || code === '123' || code === '符号' || code === 'enter') return ImeThemeV2.functionKey
+    if (code === '⌫' || code === '123' || code === '符号' || code === 'enter' ||
+      code === '更多' || code === '收起') return ImeThemeV2.functionKey
     if (!this.symbols && '+-*/@.'.includes(code)) return ImeThemeV2.functionKey
     return ImeThemeV2.key
   }
 
   private tileSize(code: string): string {
-    return ImeThemeV2.font(code.length > 1 ? 16 : this.keyFont * (this.symbols ? 0.85 : 1), this.uiScale)
+    return ImeThemeV2.font(code === '123' ? 13 : code.length > 1 ? 15 : this.keyFont * 0.86, this.uiScale)
   }
 
   @Builder
   private tile(code: string, units: number = 1) {
     Stack() {
-      Text(code === 'enter' ? this.enterLabel : (this.symbols && code === '123' ? '更多' : code))
-        .minFontSize('8vp').maxFontSize(this.tileSize(code))
+      Text(code === 'enter' ? this.enterLabel : code)
+        .fontSize(this.tileSize(code)).minFontSize('8vp').maxFontSize(this.tileSize(code))
         .fontColor(code === '返回' || code === '←' ? ImeThemeV2.onAccent : ImeThemeV2.label)
         .textAlign(TextAlign.Center).maxLines(1)
         .width('100%').height('100%')
-        .borderRadius(6).backgroundColor(this.fillFor(code))
+        .borderRadius(ImeThemeV2.keyRadius).backgroundColor(this.fillFor(code))
+        .hitTestBehavior(HitTestMode.None)
     }
-    .width('100%').height('100%').layoutWeight(units).padding(2)
+    .height('100%').layoutWeight(units).padding(3)
+    .hitTestBehavior(HitTestMode.Block)
     .onClick(() => this.activate(code))
   }
 
   @Builder
   private voiceSpace() {
     Stack() {
-      Text('空格').fontSize(ImeThemeV2.font(16, this.uiScale)).fontColor(ImeThemeV2.label)
+      Text('空格').fontSize(ImeThemeV2.font(15, this.uiScale)).fontColor(ImeThemeV2.label)
         .accessibilityText('空格，按住说话')
         .width('100%').height('100%').textAlign(TextAlign.Center)
         .borderRadius(6).backgroundColor(ImeThemeV2.functionKey)
     }
-    .layoutWeight(1).height('100%').padding(2)
+    .layoutWeight(1).height('100%').padding(3)
     .gesture(GestureGroup(GestureMode.Exclusive,
       LongPressGesture({ duration: this.hold, repeat: false })
         .onAction(() => this.voicePhase('start'))
@@ -132,13 +138,14 @@ export struct ImeNumSymV2 {
   @Builder
   private categoryTab(icon: string, slot: number) {
     Stack() {
-      Text(icon).minFontSize('8vp').maxFontSize(ImeThemeV2.font(16, this.uiScale)).maxLines(1)
+      Text(icon).fontSize(ImeThemeV2.font(15, this.uiScale))
+        .minFontSize('8vp').maxFontSize(ImeThemeV2.font(15, this.uiScale)).maxLines(1)
         .accessibilityText('符号分类：' + CATEGORIES[slot]).fontColor(ImeThemeV2.label)
         .textAlign(TextAlign.Center).width('100%').height('100%')
         .backgroundColor(this.categoryIndex === slot ? ImeThemeV2.selected : ImeThemeV2.functionKey)
         .borderRadius(6)
     }
-    .height('100%').layoutWeight(1).padding(2)
+    .height('100%').layoutWeight(1).padding(3)
     .onClick(() => {
       this.categoryIndex = slot
     })
@@ -150,9 +157,11 @@ export struct ImeNumSymV2 {
       if (startAt === 20) {
         this.tile('123', 1.5)
       }
-      ForEach(PAGES[this.categoryIndex].slice(startAt, startAt + 10).split(''), (value: string) => {
-        this.tile(value)
-      }, (value: string) => value)
+      Row() {
+        ForEach(PAGES[this.categoryIndex].slice(startAt, startAt + 10).split(''), (value: string) => {
+          this.tile(value)
+        }, (value: string) => value)
+      }.height('100%').layoutWeight(startAt === 20 ? 6 : 10)
       if (startAt === 20) {
         this.tile('⌫', 1.5)
       }
@@ -166,9 +175,16 @@ export struct ImeNumSymV2 {
     this.symbolRow(20)
     Row() {
       this.tile('←', 1.35)
-      ForEach(TABS, (icon: string, slot: number) => {
-        this.categoryTab(icon, slot)
-      }, (icon: string) => icon)
+      if (this.fullSymbols) {
+        ForEach(TABS, (icon: string, slot: number) => {
+          this.categoryTab(icon, slot)
+        }, (icon: string) => icon)
+        this.tile('收起', 1.35)
+      } else {
+        this.tile('123', 1.5)
+        this.tile('更多', 3)
+        this.tile('enter', 1.5)
+      }
     }.width('100%').layoutWeight(1)
   }
 

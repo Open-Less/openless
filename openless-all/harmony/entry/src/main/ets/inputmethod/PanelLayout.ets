@@ -7,11 +7,9 @@ import { deviceInfo } from '@kit.BasicServicesKit';
 import { preferences } from '@kit.ArkData';
 import { imeStorage } from './InputSession';
 
-// HM-P1-F: fixed form no longer reserves a separate 24vp band below the typing
-// rows. bottomOffset alone is the distance from the keyboard bottom to the
-// display bottom, so its 0 floor lets the keyboard sit truly flush with the
-// screen bottom. Kept exported (value 0) for default-prop importers.
-export const BOTTOM_SAFE_INSET_VP: number = 0;
+// Keep a small physical bottom band so the keyboard never occupies the
+// system navigation/back-key hit area.
+export const BOTTOM_SAFE_INSET_VP: number = 16;
 
 /** 键盘底部距屏幕底边的最大距离 (vp，HM-R3)：固定形态靠窗口底部留白带
  * 抬高键盘、悬浮形态整窗底边距；超过即钳制，与上边可见钳制共同保证

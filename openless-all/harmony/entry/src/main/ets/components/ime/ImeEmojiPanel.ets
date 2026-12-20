@@ -256,8 +256,7 @@ export struct ImeEmojiPanel {
         ForEach(this.items(), (value: string) => {
           GridItem() {
             Text(value).fontSize(`${this.glyphSizeFor(value)}vp`).fontColor(ImeTheme.label)
-              .textAlign(TextAlign.Center).width('100%').height(this.cellHeight()).maxLines(2)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .textAlign(TextAlign.Center).width('100%').height(this.cellHeight()).maxLines(1)
               .accessibilityText(`输入 ${value}`)
               .onClick(() => session.insertKaomoji(value))
           }
