@@ -131,11 +131,28 @@ internal object RimePrediction {
         rime.distinct().take(16).forEachIndexed { i, word -> add(word, 68.0 - i * 4) }
         personal.forEach { (word, score) -> if (score > 0) add(word, score.coerceAtMost(240.0)) }
         // Structural grammar continuations fill the slots the lexical layers left
-        // empty. Single characters such as 「的/地/得」 are legitimate here, but a
-        // word a stronger layer already scored is never counted twice.
-        structural(before).forEach { (_, text, score) -> if (text !in scores) scores[text] = score }
-        return scores.keys.sortedByDescending { scores[it] }.take(6)
+        // empty. A word a stronger layer already scored is never counted twice;
+        // bare particles/bound suffixes it produces are dropped from the visible
+        // prediction list (see [bareGrammarFillers]).
+        structural(before).forEach { (_, text, score) ->
+            if (text !in scores && !paddingFill(text, local)) scores[text] = score
+        }
+        val ranked = scores.keys.sortedByDescending { scores[it] }.take(6)
+        return ImeChineseCandidateOrder.predictionByLengthDesc(ranked)
     }
+
+    // Bare particles and bound morphemes that the structural layer emits as slot
+    // filler (e.g. 「他非常认真」→「地」, 「明白了」→「吗/呢/吧」, 「谢谢你」→「们」).
+    // They remain in structural() for the native reranker dictionary, but read as
+    // nonsense when shown alone as prediction chips. Curated continuations that
+    // legitimately end in one of them (e.g. 「辛苦了」「可以吗」) stay because they
+    // are in `local`.
+    private val bareGrammarFillers = setOf(
+        "的", "地", "得", "着", "吗", "呢", "吧", "们", "么", "啊", "呀", "嘛", "哦"
+    )
+
+    private fun paddingFill(text: String, local: List<String>): Boolean =
+        text.length == 1 && text !in local && text in bareGrammarFillers
 
     fun append(context: String, committed: String): String {
         val text = context + committed

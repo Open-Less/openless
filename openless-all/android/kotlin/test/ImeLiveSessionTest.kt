@@ -1275,7 +1275,9 @@ class ImeLiveSessionTest {
             h.model.input("nihao")
             val row = h.await { it.second.any { r -> r.text == "你好" } }.second.first { it.text == "你好" }
             h.model.choose(row)
-            val next = h.await { it.second.firstOrNull()?.text == "世界" && it.second.any { r -> r.text == "请问" } }
+            val next = h.await { it.second.any { r -> r.text == "世界" } && it.second.any { r -> r.text == "请问" } }
+            // Prediction chips are shown strictly long to short.
+            assertEquals("很高兴认识你", next.second.first().text)
             assertEquals(1, next.second.count { it.text == "世界" })
             assertTrue(next.second.all { it.id == "prediction" })
             assertEquals(1, h.editor.writes)

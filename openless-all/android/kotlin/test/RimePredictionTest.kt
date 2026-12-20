@@ -1,12 +1,13 @@
 package com.openless.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RimePredictionTest {
     @Test fun localFallbackKeepsMeaningfulSingleCharactersAndHonorsBoundaries() {
-        assertEquals("见", RimePrediction.next("那就回头", emptyList(), emptyList()).first())
-        assertEquals("晚上", RimePrediction.next("今天", emptyList(), emptyList()).first())
+        assertEquals(listOf("再说", "联系", "见"), RimePrediction.next("那就回头", emptyList(), emptyList()))
+        assertEquals("有空吗", RimePrediction.next("今天", emptyList(), emptyList()).first())
         assertEquals("我是", RimePrediction.next("大家好", emptyList(), emptyList()).first())
         assertEquals(emptyList<String>(), RimePrediction.next("今天。", emptyList(), emptyList()))
         assertEquals(listOf("world"), RimePrediction.next("hello ", listOf("world"), listOf("world")))
@@ -47,5 +48,26 @@ class RimePredictionTest {
 
     @Test fun contextKeepsEightWholeCodePoints() {
         assertEquals("𠀀一二三四五六七", RimePrediction.append("天气𠀀一二三四五六", "七"))
+    }
+
+    @Test fun predictionCandidatesAreStrictlyLongToShortAndStableWithinEqualLength() {
+        // Longer predicted phrases move ahead of short ones, while rows of the
+        // same length keep the score/semantic order they were authored with.
+        val hello = RimePrediction.next("你好", emptyList(), emptyList())
+        assertEquals(listOf("很高兴认识你", "有什么事", "请问", "世界"), hello)
+        assertTrue(ImeChineseCandidateOrder.isStrictByLength(hello))
+        val today = RimePrediction.next("今天", emptyList(), emptyList())
+        assertEquals(listOf("有空吗", "晚上", "下午", "上午", "天气"), today)
+        assertTrue(ImeChineseCandidateOrder.isStrictByLength(today))
+    }
+
+    @Test fun predictionDropsBareParticlePaddingFromStructuralLayer() {
+        // Structural grammar tails still feed the native reranker dictionary,
+        // but bare particles/bound suffixes are not shown as prediction chips.
+        assertEquals(emptyList<String>(), RimePrediction.next("他非常认真", emptyList(), emptyList()))
+        assertEquals(emptyList<String>(), RimePrediction.next("明白了", emptyList(), emptyList()))
+        // Curated continuations that legitimately contain the particle remain.
+        assertEquals(listOf("大家了", "你了", "了"), RimePrediction.next("辛苦", emptyList(), emptyList()))
+        assertTrue("吗" in RimePrediction.next("可以", emptyList(), emptyList()))
     }
 }

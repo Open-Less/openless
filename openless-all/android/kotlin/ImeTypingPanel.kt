@@ -1189,9 +1189,10 @@ internal class ImeTypingPanel(
                 "中/EN", "键盘" -> ImeKeyAction.Language
                 "分词" -> ImeKeyAction.Text("'")
                 "符号" -> ImeKeyAction.ToggleSymbols
+                "表情" -> ImeKeyAction.ToggleSymbols
                 "123" -> ImeKeyAction.ToggleNumbers
-                "回车" -> ImeKeyAction.Enter
-                "重输" -> ImeKeyAction.Text("")
+                "回车", "换行" -> ImeKeyAction.Enter
+                "重输", "清空" -> ImeKeyAction.Text("")
                 else -> ImeKeyAction.Text(value.take(1))
             }
             val label = when {
@@ -1206,10 +1207,14 @@ internal class ImeTypingPanel(
                 else -> null
             }
             val spec = ImeKeySpec("t9-${value.lowercase()}", label, action, secondary = secondary,
-                auxiliary = value in listOf("⌫", "重输", "符号", "123", "中/EN", "键盘"))
+                auxiliary = value in listOf("⌫", "重输", "清空", "换行", "表情", "符号", "123", "中/EN", "键盘"))
             val key = KeyCapView(context, spec).apply {
                 setOnClickListener { if (isAttachedToWindow && !listening && !processing) {
-                    if (value == "重输") onClearPreedit() else onAction(action)
+                    when (value) {
+                        "重输", "清空" -> onClearPreedit()
+                        "表情" -> openEmojiPanel()
+                        else -> onAction(action)
+                    }
                 } }
             }
             when {
@@ -1285,12 +1290,11 @@ internal class ImeTypingPanel(
             board.addSlot(keyFor("回车"), col = 4, row = 2, rowSpan = 2)
             t9Panel.addView(board, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         } else {
-            // Independent half pads (45/10/45, Harmony ImeT9Keyboard
-            // splitLeftHalf/splitRightHalf): each half is a vertical stack
-            // of a 3x3 grid (weight 3) over its bottom row (weight 1).
-            // Row 1 of each grid carries the outer half-key inset: the
-            // outer key takes half weight and a half-unit spacer closes
-            // the outer edge, centre seam flush (isSplitInsetRow parity).
+            // Thumb (Split) nine-key surface, aligned with the Xiaoyi
+            // reference: left punctuation rail (，。？！) + 1-9/0 numeric
+            // pad, a blank centre carrying the left/right swap key, the
+            // right nine-key pinyin pad (分词/ABC..WXYZ + 0空格 / . / 表情),
+            // and the far-right action rail (退格 / 清空 / 换行 spanning two rows).
             fun digitKey(n: Int): KeyCapView {
                 val spec = ImeKeySpec("t9-digit-$n", n.toString(), ImeKeyAction.Text(n.toString(), literalDecimal = true), secondary = n.toString(), auxiliary = true)
                 return KeyCapView(context, spec).apply {
@@ -1310,54 +1314,55 @@ internal class ImeTypingPanel(
                 }
                 return row
             }
-            fun gridHalf(digits: Boolean, leftHalf: Boolean): LinearLayout {
-                val col = LinearLayout(context).apply { orientation = VERTICAL }
-                for (r in 0..2) {
-                    val keysRow = mutableListOf<Pair<View, Float>>()
-                    val inset = r == 1
-                    if (inset && leftHalf) keysRow.add(View(context).apply { visibility = INVISIBLE } to 0.5f)
-                    for (c in 0..2) {
-                        val n = r * 3 + c + 1
-                        val key = if (digits) digitKey(n) else keyFor(block[r * 3 + c])
-                        keysRow.add(key to 1f)
-                    }
-                    if (inset && !leftHalf) keysRow.add(View(context).apply { visibility = INVISIBLE } to 0.5f)
-                    col.addView(weightedRow(keysRow), LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+            fun stack(rows: List<Pair<View, Float>>): LinearLayout =
+                LinearLayout(context).apply {
+                    orientation = VERTICAL
+                    rows.forEach { (view, weight) -> addView(view, LayoutParams(LayoutParams.MATCH_PARENT, 0, weight)) }
                 }
-                return col
+            // Left: 1-9 over a full-width 0, matching a numeric keypad.
+            val digits = stack((0..2).map { r ->
+                weightedRow((0..2).map { c -> digitKey(r * 3 + c + 1) to 1f }) to 1f
+            } + listOf(weightedRow(listOf(digitKey(0) to 1f)) to 1f)).apply { tag = "ime-t9-digits" }
+            // Right: 3x3 pinyin groups plus 0空格 / . / 表情.
+            val pinyin = stack((0..2).map { r ->
+                weightedRow((0..2).map { c -> keyFor(block[r * 3 + c]) to 1f }) to 1f
+            } + listOf(weightedRow(listOf(
+                keyFor("空格") to 1.6f,
+                punctKey(if (english) "." else "。") to 0.7f,
+                keyFor("表情").apply { tag = "ime-t9-emoji" } to 0.7f,
+            )) to 1f)).apply { tag = "ime-t9-pinyin" }
+            // Far-right action rail: 退格, 清空, 换行 (two rows tall).
+            val actions = LinearLayout(context).apply { orientation = VERTICAL; tag = "ime-t9-actions" }
+            listOf(
+                keyFor("⌫") to 1f,
+                keyFor("清空").apply { tag = "ime-t9-clear" } to 1f,
+                keyFor("换行").apply { tag = "ime-t9-enter" } to 2f,
+            ).forEach { (view, weight) ->
+                actions.addView(view, LayoutParams(LayoutParams.MATCH_PARENT, 0, weight).apply { setMargins(dp(1), dp(1), dp(1), dp(1)) })
             }
-            fun half(digits: Boolean, leftHalf: Boolean, bottom: LinearLayout): LinearLayout {
-                val col = LinearLayout(context).apply { orientation = VERTICAL }
-                col.addView(gridHalf(digits, leftHalf), LayoutParams(LayoutParams.MATCH_PARENT, 0, 3f))
-                col.addView(bottom, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
-                return col
-            }
+            // Centre blank gap with the left/right swap button.
             val swapKey = label("⇄\n互换", 13f).apply {
                 tag = "ime-t9-swap"; gravity = Gravity.CENTER; maxLines = 2
                 setTextColor(palette.secondaryText)
-                setOnClickListener { if (isAttachedToWindow && !listening && !processing) { t9SwapSides = !t9SwapSides; setExperimentalT9(true, syllables) } }
+                setOnClickListener { if (isAttachedToWindow && !listening && !processing) { t9SwapSides = !t9SwapSides; setExperimentalT9(true, t9Syllables) } }
             }
-            val leftBottom = weightedRow(listOf(
-                keyFor("符号") to 1.3f,
-                keyFor("中/EN") to 1.3f,
-                // Harmony split bottom-left: 符号/中/键盘(1.2)/逗号(0.8).
-                // Android has no resize panel; the 键盘 key anchors the
-                // same mode/form popup the 中/EN key opens.
-                keyFor("键盘") to 1.2f,
-                punctKey(if (english) "," else "，") to 0.8f,
-            ))
-            val rightBottom = weightedRow(listOf(
-                keyFor("123") to 1f,
-                keyFor("重输") to 0.6f,
-                keyFor("空格") to 1.8f,
-                punctKey(if (english) "." else "。") to 0.8f,
-                keyFor("⌫") to 0.6f,
-                keyFor("回车") to 1.2f,
-            ))
+            val swapGap = FrameLayout(context).apply { tag = "ime-t9-swap-gap" }
+            swapGap.addView(swapKey, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER).apply { setMargins(dp(2), 0, dp(2), 0) })
             val splitRow = LinearLayout(context).apply { orientation = HORIZONTAL; tag = "ime-t9-split" }
-            splitRow.addView(half(t9SwapSides, true, leftBottom), LayoutParams(0, LayoutParams.MATCH_PARENT, 4.5f))
-            splitRow.addView(swapKey, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) })
-            splitRow.addView(half(!t9SwapSides, false, rightBottom), LayoutParams(0, LayoutParams.MATCH_PARENT, 4.5f))
+            fun addSplit(view: View, weight: Float) { splitRow.addView(view, LayoutParams(0, LayoutParams.MATCH_PARENT, weight)) }
+            if (!t9SwapSides) {
+                addSplit(left, 0.85f)
+                addSplit(digits, 2.4f)
+                addSplit(swapGap, 0.95f)
+                addSplit(pinyin, 2.4f)
+                addSplit(actions, 1.0f)
+            } else {
+                addSplit(actions, 1.0f)
+                addSplit(pinyin, 2.4f)
+                addSplit(swapGap, 0.95f)
+                addSplit(digits, 2.4f)
+                addSplit(left, 0.85f)
+            }
             t9Panel.addView(splitRow, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         }
     }

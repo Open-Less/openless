@@ -153,7 +153,9 @@ class ImeCandidateRaceTest {
             controller.appendLetter('n') { rows = it }; drain()
             controller.recordCommittedText("你好")
             controller.selectCandidate(rows.first()) { rows = it }; drain()
-            assertEquals(listOf("世界", "请问", "很高兴认识你", "朋友", "有什么事"), rows)
+            // Prediction rows are displayed strictly long to short; equal length
+            // rows keep their score order (世界 before 请问 before 朋友).
+            assertEquals(listOf("很高兴认识你", "有什么事", "世界", "请问", "朋友"), rows)
             assertEquals("rime-prediction", controller.candidateIdentity("世界").source)
             var deletes = 0
             controller.backspace({ rows = it }, { deletes++ }); drain()

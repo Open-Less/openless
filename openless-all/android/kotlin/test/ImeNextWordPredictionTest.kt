@@ -25,9 +25,14 @@ class ImeNextWordPredictionTest {
     // ------------------------------------------------------------------
 
     @Test fun particleFollowsWordClassInsteadOfAlwaysDefaultingToDe() {
-        assertEquals("地", RimePrediction.next("他非常认真", emptyList(), emptyList()).first())
-        assertEquals("的", RimePrediction.next("这个东西很漂亮", emptyList(), emptyList()).first())
-        assertEquals("得", RimePrediction.next("他跑", emptyList(), emptyList()).first())
+        // Bare particles still reach the native reranker dictionary...
+        assertEquals("地", RimePrediction.structural("他非常认真").first().second)
+        assertEquals("的", RimePrediction.structural("这个东西很漂亮").first().second)
+        assertEquals("得", RimePrediction.structural("他跑").first().second)
+        // ...but are filtered from the visible prediction chips as padding.
+        assertEquals(emptyList<String>(), RimePrediction.next("他非常认真", emptyList(), emptyList()))
+        assertEquals(emptyList<String>(), RimePrediction.next("这个东西很漂亮", emptyList(), emptyList()))
+        assertEquals(emptyList<String>(), RimePrediction.next("他跑", emptyList(), emptyList()))
         // A bare character is not enough evidence for a complement particle.
         assertFalse("得" in RimePrediction.structural("跑").map { it.second })
         assertEquals(emptyList<String>(), RimePrediction.next("今天。", emptyList(), emptyList()))
@@ -44,12 +49,13 @@ class ImeNextWordPredictionTest {
 
     @Test fun structuralLayerNeverOutranksCuratedOrPersonalEvidence() {
         // Curated bigram keeps its order; grammar only fills slots nothing else claimed.
-        assertEquals(listOf("见", "再说", "联系"), RimePrediction.next("那就回头", emptyList(), emptyList()))
+        assertEquals(listOf("再说", "联系", "见"), RimePrediction.next("那就回头", emptyList(), emptyList()))
         val picks = RimePrediction.history("一起去北京") { key -> if (key == "北京") listOf("出差" to 200.0) else emptyList() }
-        assertEquals(listOf("出差", "旅游", "时间", "大学", "市", "欢迎你"),
+        assertEquals(listOf("欢迎你", "出差", "旅游", "时间", "大学", "市"),
             RimePrediction.next("一起去北京", listOf("旅游", "旅游", "啊"), listOf("旅游", "旅游", "!", "啊", "欢迎你", ""), picks))
-        // Nothing curated matched, so the grammar layer is what is left.
-        assertEquals(listOf("地"), RimePrediction.next("他非常认真", emptyList(), emptyList()))
+        // Nothing curated matched, and the bare grammar particle is filtered
+        // from visible predictions.
+        assertEquals(emptyList<String>(), RimePrediction.next("他非常认真", emptyList(), emptyList()))
     }
 
     @Test fun tailKeepsWholeCodePoints() {

@@ -238,6 +238,51 @@ class ImeLiveSession(
         if (!t9Enabled || source != input) return null
         return rows.firstNotNullOfOrNull { byWord[it.text] }
     }
+    // Ordinary nine-key digits (optionally split by 分词) are a code, not
+    // output. Literal digits from the numeric pad / hold-swipe keep
+    // literalDraft=true and remain committable as digits.
+    private fun isT9CodeDigits(value: String): Boolean =
+        value.isNotEmpty() && value.all { it in '0'..'9' || it == '\'' } && value.any { it in '0'..'9' }
+    private fun t9DigitDraft(): Boolean = t9Enabled && !literalDraft && isT9CodeDigits(raw)
+    private fun t9HanRow(): ImeLiveRow? {
+        if (!t9DigitDraft()) return null
+        return lastRows.firstOrNull { it.id.startsWith("t9local:") }
+            ?: lastRows.firstOrNull {
+                it.id != "0" && !it.id.startsWith("t9:") && it.revision == revision && it.text.any(::isPinyinHan)
+            }
+    }
+    /** Drop a nine-key digit draft that has no selected Han candidate; never
+     *  write the raw digit string to the host editor. */
+    private fun discardT9DigitDraft() {
+        raw = ""; ink = emptyList(); literalDraft = false; samples.clear(); draftCursor = -1
+        lastRows = emptyList(); t9Rows = emptyList(); t9Source = ""; readings = "" to emptyMap()
+        command(JSONObject().put("command", "cancel"))
+        refresh(capture())
+        render(raw, lastRows, "")
+        paintStudio()
+    }
+    /** Finish a nine-key draft through its first Han candidate (native or local
+     *  fallback), keeping candidate 0 (raw digits) out of lock_and_commit. */
+    private fun commitT9HanRow(row: ImeLiveRow, focused: Long): Boolean {
+        if (row.id.startsWith("t9local:")) {
+            val current = capture()
+            if (focused != focus.get() || closed.get()) return false
+            segments = emptyMap(); candidatePage = null; samples.clear(); draftCursor = -1
+            raw = row.text; literalDraft = true; lastRows = emptyList()
+            refresh(current, paint = false)
+            commitConverted(current, focused)
+            return !blocked && raw.isEmpty() && focused == focus.get()
+        }
+        pushState(capture())
+        val response = command(JSONObject().put("command", "lock_and_commit").put("revision", row.revision)
+            .put("candidate", row.id).put("learning", JSONObject.NULL), tolerate = true)
+        if (events(response).any { it.optString("event") == "rejected" }) {
+            render(raw, lastRows, "候选已更新，请重新选择")
+            return false
+        }
+        drain(focused)
+        return !blocked && raw.isEmpty() && focused == focus.get()
+    }
     private val initialPro = runCatching { JSONObject(proConfig) }.getOrElse { JSONObject() }
     private var traditional = initialPro.optBoolean("traditional",false)
     val glideEnabled: Boolean get() = !t9Enabled && (english || initialPro.optString("scheme", "full") == "full")
@@ -773,6 +818,12 @@ class ImeLiveSession(
                 if (raw.isNotEmpty()) query(selectionEpoch)
                 return@enqueue
             }
+            if (t9DigitDraft() && (row.id == "0" || row.text == raw)) {
+                // Never commit the bare nine-key digit code through candidate 0.
+                val candidate = t9HanRow()
+                if (candidate == null) discardT9DigitDraft() else commitT9HanRow(candidate, event)
+                return@enqueue
+            }
             if (row.id.startsWith("math:")) {
                 if (selectionEpoch != epoch.get() || row !in lastRows || translationEnabled) return@enqueue
                 val math = ImeCalculation.from(raw)?.takeIf { it.expression == raw } ?: return@enqueue
@@ -842,10 +893,10 @@ class ImeLiveSession(
             val needsConversion = supportsBoundaries && !literalDraft && ImePinyinSpace.spelling(raw)
             val preferred = if (needsConversion) lastRows.firstOrNull {
                 it.id != "0" && it.revision == revision && !it.text.equals(raw, ignoreCase = true)
-            } else if (t9Enabled && !literalDraft && raw.isNotEmpty() && raw.all { it in '0'..'9' }) {
+            } else if (t9DigitDraft()) {
                 // Ordinary nine-key Space commits the first Han candidate,
-                // never a bare digit row standing in for Chinese.
-                lastRows.firstOrNull { it.id.startsWith("t9local:") } ?: lastRows.firstOrNull()
+                // never a bare digit string standing in for Chinese.
+                t9HanRow()
             } else lastRows.firstOrNull()
             if (needsConversion && (preferred == null || preferred.id.startsWith("segment:"))) {
                 if (knownDocumentRevision != snapshotBefore.state.getString("document_revision")) return@enqueue
@@ -1102,6 +1153,14 @@ class ImeLiveSession(
     fun symbolInput(channel:String,symbol:String,done:(List<String>)->Unit={}){if(toolEditor){input(symbol);return};if(blocked)return;invalidate();enqueue{punctuationNow(symbol,channel);if(!blocked)symbolLayout(channel,done)}}
     private fun finishPendingWord(focused: Long): Boolean {
         if (raw.isEmpty()) return true
+        if (t9DigitDraft()) {
+            val candidate = t9HanRow()
+            if (candidate == null) {
+                discardT9DigitDraft()
+                return !blocked && raw.isEmpty() && focused == focus.get()
+            }
+            return commitT9HanRow(candidate, focused)
+        }
         val row = lastRows.firstOrNull()?.let {
             if (it.id.startsWith("math:")) ImeLiveRow("0", raw, revision) else it
         } ?: return false
@@ -1197,7 +1256,21 @@ class ImeLiveSession(
             drain(event)
         }
     }
-    fun confirm() { lastRows.firstOrNull()?.let { if (it.id.startsWith("math:")) commitRaw() else choose(it) } }
+    fun confirm() {
+        if (blocked) return
+        if (t9Enabled && isT9CodeDigits(raw)) {
+            val focused = focus.get()
+            invalidate(); enqueue {
+                if (blocked || focused != focus.get()) return@enqueue
+                if (t9DigitDraft()) {
+                    val candidate = t9HanRow()
+                    if (candidate == null) discardT9DigitDraft() else commitT9HanRow(candidate, focused)
+                } else commitRawNow(focused)
+            }
+            return
+        }
+        lastRows.firstOrNull()?.let { if (it.id.startsWith("math:")) commitRaw() else choose(it) }
+    }
     fun hasDraft(): Boolean = raw.isNotEmpty()
     fun commitRaw() {
         if (toolEditor) { input("\n"); return }
@@ -1225,6 +1298,11 @@ class ImeLiveSession(
     private fun commitRawNow(focused: Long) {
         lastSpaceAt = 0
         if (focused != focus.get() || raw.isEmpty()) return
+        if (t9DigitDraft()) {
+            val candidate = t9HanRow()
+            if (candidate == null) discardT9DigitDraft() else commitT9HanRow(candidate, focused)
+            return
+        }
         refresh(capture())
         val response = command(JSONObject().put("command", "lock_and_commit")
             .put("revision", revision).put("candidate", "0").put("learning", JSONObject.NULL), tolerate = true)
@@ -1724,6 +1802,9 @@ class ImeLiveSession(
                                 if (snapshot.getString("preferred") == "0") listOf(original) + first else first + original
                             } else rows.distinctBy { it.id }
                         lastRows = lastRows.filter(::visibleTypingRow)
+                        // A bare nine-key digit string is a code, not output:
+                        // never expose row 0 (raw digits) as a candidate.
+                        if (t9DigitDraft()) lastRows = lastRows.filterNot { it.id == "0" && it.text == raw }
                         // Publish the new revision once. Exposing the native prefix
                         // first would briefly arm a host commit for a local edit.
                         if (partial.isNotEmpty() && candidateEvent == epoch.get() &&

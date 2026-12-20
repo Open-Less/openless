@@ -65,6 +65,18 @@ class ImeChineseCandidateOrderTest {
         assertTrue(ImeChineseCandidateOrder.isChineseCandidate("中国"))
     }
 
+    @Test fun predictionOrderIsStrictLongToShortAndStableForEqualLength() {
+        // Prediction-mode display order: strictly longest first, equal length
+        // rows retain the score order they arrived in.
+        val rows = listOf("请问", "很高兴认识你", "有什么事", "世界")
+        val ordered = ImeChineseCandidateOrder.predictionByLengthDesc(rows)
+        assertEquals(listOf("很高兴认识你", "有什么事", "请问", "世界"), ordered)
+        assertTrue(ImeChineseCandidateOrder.isStrictByLength(ordered))
+        val equal = listOf("请问", "世界", "你好")
+        assertEquals(equal, ImeChineseCandidateOrder.predictionByLengthDesc(equal))
+        assertEquals(emptyList<String>(), ImeChineseCandidateOrder.predictionByLengthDesc(emptyList()))
+    }
+
     @Test fun extensionBHanCountsByCodePointNotUtf16Length() {
         // U+20000 (Extension B) is one character in two UTF-16 code
         // units; "𐀀𐀀" (2 glyphs, UTF-16 length 4) must not outrank a

@@ -51,6 +51,17 @@ internal object ImeChineseCandidateOrder {
         return rows.sortedByDescending(::lengthOf)
     }
 
+    /**
+     * Stable long-to-short order for next-word prediction rows. Equal-length
+     * rows keep their original semantic/score order. Kept separate from
+     * [byLengthDesc] so prediction-mode display sorting can never change the
+     * normal pinyin preferred-first candidate contract.
+     */
+    fun predictionByLengthDesc(rows: List<String>): List<String> {
+        if (rows.size < 2) return rows
+        return rows.sortedByDescending(::lengthOf)
+    }
+
     /** Length key used by per-group sorting. */
     fun lengthOf(text: String): Int = hanCount(text)
 }
