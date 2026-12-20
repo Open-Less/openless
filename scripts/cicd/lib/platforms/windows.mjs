@@ -95,13 +95,20 @@ export function prepareWixOverlay({
       nextFragments.length > 0 ? nextFragments : [resolvedRel];
   }
 
+  if (parsed.channel === 'beta' && process.env.OPENLESS_BETA_PACKAGE === '1') {
+    overlay.bundle.windows.nsis = { compression: 'zlib' };
+  }
+
   const overlayPath = join(bundleRoot, 'target', 'tauri.native.json');
   mkdirSync(dirname(overlayPath), { recursive: true });
-  writeFileSync(overlayPath, `${JSON.stringify(overlay, null, 2)}\n`, 'utf8');
+  const content = `${JSON.stringify(overlay, null, 2)}\n`;
+  if (!existsSync(overlayPath) || readFileSync(overlayPath, 'utf8') !== content) {
+    writeFileSync(overlayPath, content, 'utf8');
+  }
   return { overlayPath, parsed };
 }
 
-function buildWindowsImeDlls({ dryRun = false, env = process.env } = {}) {
+export function buildWindowsImeDlls({ dryRun = false, env = process.env } = {}) {
   const imeScript = join(WINDOWS_ROOT, 'scripts', 'windows-ime-build.ps1');
   const imeRoot = join(DESKTOP_ROOT, 'target', 'windows-ime-msvc');
   const targets = [
@@ -112,6 +119,9 @@ function buildWindowsImeDlls({ dryRun = false, env = process.env } = {}) {
   for (const t of targets) {
     const outDir = join(imeRoot, t.folder, 'Release');
     const objDir = join(imeRoot, 'obj', t.folder, 'Release');
+    const dllPath = join(outDir, 'OpenLessIme.dll');
+    outputs[t.key] = dllPath;
+    if (env.OPENLESS_PREBUILT_WINDOWS_IME === '1' && existsSync(dllPath)) continue;
     runCommand(
       'pwsh',
       [
@@ -136,11 +146,9 @@ function buildWindowsImeDlls({ dryRun = false, env = process.env } = {}) {
         title: `Build Windows TSF IME (${t.platform})`,
       },
     );
-    const dllPath = join(outDir, 'OpenLessIme.dll');
     if (!dryRun && !existsSync(dllPath)) {
       throw new Error(`Expected OpenLessIme.dll at ${dllPath}`);
     }
-    outputs[t.key] = dllPath;
   }
   return outputs;
 }
