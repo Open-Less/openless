@@ -59,6 +59,8 @@ struct InputMethodPanel {
   @LocalStorageProp('candidates') words: string[] = []
   private preeditViewportLeft: number = 0
   private preeditViewportWidth: number = 0
+  @State private modeAnchorX: number = 12
+  @State private modeAnchorW: number = 48
   @LocalStorageProp('englishCandidates') english: string[] = []
   @LocalStorageProp('inkCandidates') ink: string[] = []
   @LocalStorageProp('candidateSize') level: number = 1
@@ -261,13 +263,15 @@ struct InputMethodPanel {
         onKey: (v: string, literal: boolean) => this.sendKey(v, literal), onBackspace: () => { this.remove(1, false) },
         onSpace: () => session.space(), onEnter: () => session.enter(), onSwitchMode: () => session.toggleLanguage(),
         onClearComposition: () => session.clearPreedit(this.draft),
-        onOpenPanel: (id: string) => this.open(id), onVoice: (event: string) => this.voice(event) })
+        onOpenPanel: (id: string) => this.open(id), onVoice: (event: string) => this.voice(event),
+        onModeAnchor: (x: number, w: number) => { this.modeAnchorX = x; this.modeAnchorW = w } })
     } else {
       ImeQwertyV2({ english: !this.zh, composing: !!this.draft, numberRow: this.digits && this.fits,
         split: this.mode === 'split', enterLabel: this.enterLabel,
         onKey: (v: string, literal: boolean) => this.sendKey(v, literal), onBackspace: () => { this.remove(1, false) },
         onSpace: () => session.space(), onEnter: () => session.enter(), onSwitchMode: () => session.toggleLanguage(),
-        onOpenPanel: (id: string) => this.open(id), onVoice: (event: string) => this.voice(event) })
+        onOpenPanel: (id: string) => this.open(id), onVoice: (event: string) => this.voice(event),
+        onModeAnchor: (x: number, w: number) => { this.modeAnchorX = x; this.modeAnchorW = w } })
     }
   }
 
@@ -300,16 +304,31 @@ struct InputMethodPanel {
         }
       }
       Column() {
-        if (this.draft) {
+        if (this.pill() > 0) {
+          Row() {
+            if (this.draft) {
+              Text(this.draft).height(this.pill()).maxLines(1).fontSize('14vp').fontColor(ImeThemeV2.label)
+                .padding({ left: 10, right: 10 })
+                .backgroundColor(ImeThemeV2.surface).borderRadius({ topLeft: 8, topRight: 8 })
+                .hitTestBehavior(HitTestMode.Block)
+                .onAreaChange((_old: Area, area: Area) => {
+                  this.preeditViewportLeft = Number(area.globalPosition.x)
+                  this.preeditViewportWidth = Number(area.width)
+                }).onTouch((event: TouchEvent) => this.movePreeditFromTap(event))
+            }
+          }.width('100%').height(this.pill()).backgroundColor(Color.Transparent)
+            .hitTestBehavior(this.draft ? HitTestMode.Block : HitTestMode.Transparent)
+        } else if (this.draft) {
           Text(this.draft).height(PILL_RAISE_VP).maxLines(1).fontSize('14vp').fontColor(ImeThemeV2.label)
             .padding({ left: 10, right: 10 })
-            .backgroundColor(Color.Transparent).alignSelf(ItemAlign.Start)
+            .backgroundColor(ImeThemeV2.surface).alignSelf(ItemAlign.Start)
             .hitTestBehavior(HitTestMode.Block)
             .onAreaChange((_old: Area, area: Area) => {
               this.preeditViewportLeft = Number(area.globalPosition.x)
               this.preeditViewportWidth = Number(area.width)
             }).onTouch((event: TouchEvent) => this.movePreeditFromTap(event))
         }
+        Column() {
         if (this.raised) {
           Column() {
             if (this.raised === '输入到电脑') {
@@ -320,7 +339,7 @@ struct InputMethodPanel {
           }.width('100%').height(raisedExtensionHeight(this.raised)).backgroundColor(ImeThemeV2.surface)
             .hitTestBehavior(HitTestMode.Block).zIndex(5)
         }
-        if (this.panel !== '剪贴板') {
+        if (this.panel !== '剪贴板' && this.panel !== '定制工具栏') {
           ImeCandidateBar({ candidates: this.labels(), candidateLevel: this.level, bodyHeight: this.body(),
             slots: this.slots, tools: this.tools, activeForm: this.mode, activeInput: this.activeInput(),
             sessionEpoch: this.epoch, menuRequest: this.panel,
@@ -340,6 +359,7 @@ struct InputMethodPanel {
           }.width('100%').layoutWeight(1).backgroundColor(ImeThemeV2.surface)
             .onAreaChange((_old: Area, area: Area) => { this.widthVp = Number(area.width) })
         }
+        }.width('100%').layoutWeight(1).backgroundColor(ImeThemeV2.surface)
       }.width('100%').height('100%').padding({
         left: this.mode === 'floating' ? 0 : this.left + this.sideInsetVp,
         right: this.mode === 'floating' ? 0 : this.right + this.sideInsetVp,
@@ -387,7 +407,9 @@ struct InputMethodPanel {
                   })
               })
             }.width('100%')
-          }.width(228).padding(10).margin({ left: 12, bottom: 52 }).borderRadius(16)
+          }.width(228).padding(10)
+            .margin({ left: Math.max(8, Math.min(Math.max(8, this.widthVp - 236), this.modeAnchorX + this.modeAnchorW / 2 - 114)), bottom: 52 })
+            .borderRadius(16)
             .backgroundColor(ImeThemeV2.surface)
         }.width('100%').height('100%').zIndex(10)
       }
@@ -400,7 +422,7 @@ struct InputMethodPanel {
           .position({ x: 0, y: this.heightVp - this.bottomSafeInsetVp })
           .hitTestBehavior(HitTestMode.None)
       }
-    }.width('100%').height('100%').backgroundColor(ImeThemeV2.surface)
+    }.width('100%').height('100%').backgroundColor(this.mode === 'floating' ? ImeThemeV2.surface : Color.Transparent)
       .borderRadius(this.mode === 'floating' ? 14 : 0).clip(this.mode === 'floating')
       .onAreaChange((_old: Area, area: Area) => { this.heightVp = Number(area.height) })
   }

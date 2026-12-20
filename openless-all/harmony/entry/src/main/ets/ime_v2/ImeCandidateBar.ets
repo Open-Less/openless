@@ -270,6 +270,20 @@ export struct ImeCandidateBar {
 
   private menuSwiper: SwiperController = new SwiperController()
 
+  private pageForTab(tab: ImeMenuTab): number {
+    const toolPages = Math.max(1, this.pages().length)
+    if (tab === ImeMenuTab.Tools) return 0
+    if (tab === ImeMenuTab.Input) return toolPages
+    return toolPages + 1
+  }
+
+  private tabForPage(idx: number): ImeMenuTab {
+    const toolPages = Math.max(1, this.pages().length)
+    if (idx < toolPages) return ImeMenuTab.Tools
+    if (idx === toolPages) return ImeMenuTab.Input
+    return ImeMenuTab.Form
+  }
+
   @Builder
   private menu() {
     Column() {
@@ -280,12 +294,26 @@ export struct ImeCandidateBar {
             .borderRadius(13).backgroundColor(this.tab === i ? T.key : Color.Transparent).fontColor(T.label)
             .accessibilityText(title + (this.tab === i ? '，已选中' : '')).onClick(() => {
               this.tab = i
-              this.menuSwiper.changeIndex(i, true)
+              this.menuSwiper.changeIndex(this.pageForTab(i), true)
             })
         })
       }.height(30).width('72%').alignSelf(ItemAlign.Center).borderRadius(16).backgroundColor(T.functionKey).padding({ left: 3, right: 3 })
       Swiper(this.menuSwiper) {
-        this.toolPages(4)
+        ForEach(this.pages(), (start: number) => {
+          Grid() {
+            ForEach(this.tools.slice(start, start + 8), (id: string) => {
+              GridItem() {
+                Column({ space: 5 }) {
+                  ImeToolIcon({ glyph: id, iconSize: 28 })
+                  Text(id === 'resize' ? '大小与位置' : id === 'customize' ? '工具栏' : imeToolLabel(id))
+                    .fontSize(T.font(11)).fontColor(T.label).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                }.width('100%').height('100%').justifyContent(FlexAlign.Center).borderRadius(14).backgroundColor(T.key)
+                  .accessibilityText(imeToolLabel(id)).onClick(() => this.dispatch(ImeMenuTab.Tools, id))
+              }
+            })
+          }.columnsTemplate('1fr 1fr 1fr 1fr').rowsTemplate('1fr 1fr').columnsGap(10).rowsGap(10)
+            .width('100%').height('100%').padding({ left: 12, right: 12, top: 8, bottom: 18 })
+        })
         Grid() {
           ForEach(this.inputs.slice(0, 8), (item: ImeMenuChoice) => {
             GridItem() {
@@ -318,8 +346,8 @@ export struct ImeCandidateBar {
           })
         }.columnsTemplate('1fr 1fr 1fr 1fr').rowsTemplate('1fr 1fr').columnsGap(10).rowsGap(10)
           .width('100%').height('100%').padding({ left: 12, right: 12, top: 8, bottom: 12 })
-      }.index(this.tab).loop(false).indicator(false).layoutWeight(1).width('100%')
-        .onChange((idx: number) => { this.tab = idx })
+      }.index(this.pageForTab(this.tab)).loop(false).indicator(false).layoutWeight(1).width('100%')
+        .onChange((idx: number) => { this.tab = this.tabForPage(idx) })
     }.width('100%').height(this.bodyHeight)
   }
 

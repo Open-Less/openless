@@ -644,8 +644,8 @@ class PanelLayout {
     this.geometry = '';
     // The safe area belongs to the native window, never to the typing rows.
     const inset = floating ? 0 : BOTTOM_SAFE_INSET_VP;
-    const pill = 0;
-    const requestedHeight = baseHeightVp + extensionSlotVp;
+    const pill = floating ? 0 : PILL_RAISE_VP;
+    const requestedHeight = baseHeightVp + extensionSlotVp + pill;
     const minimumPanelVp = ImeThemeV2.headerHeight + inset + pill + 4 * 12 + extensionSlotVp;
     // The 65%-of-screen cap applies to the keyboard proper; a raised card
     // may protrude past it (Android RaisedKeyboardHost grows the window by
@@ -736,11 +736,12 @@ class PanelLayout {
         landscapeRect: { left: 0, top: shortSide - landscapeHeight, width: longSide, height: landscapeHeight },
         portraitRect: { left: 0, top: longSide - portraitHeight, width: shortSide, height: portraitHeight }
       };
+      const pillPx = Math.round(pill * density);
       const enhanced: inputMethodEngine.EnhancedPanelRect = {
         landscapeRect: rect.landscapeRect,
         portraitRect: rect.portraitRect,
-        landscapeAvoidY: 0,
-        portraitAvoidY: 0,
+        landscapeAvoidY: pillPx,
+        portraitAvoidY: pillPx,
         landscapeInputRegion: [{ left: 0, top: 0, width: longSide, height: landscapeHeight }],
         portraitInputRegion: [{ left: 0, top: 0, width: shortSide, height: portraitHeight }]
       };
