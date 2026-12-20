@@ -58,6 +58,7 @@ class PanelLayout {
   private width: number = 0;
   private height: number = 0;
   private queue: Promise<void> = Promise.resolve();
+  private queuedPanelHeight: number = Number.NaN;
   private dragX: number = 0;
   private dragY: number = 0;
   private nextX: number = 0;
@@ -411,9 +412,29 @@ class PanelLayout {
   setPanelHeight(heightVp: number): void {
     if (!Number.isFinite(heightVp)) return;
     const maxVp = this.maxFixedHeightVp();
-    const target = this.clamp(heightVp, Math.min(this.minFixedHeightVp(), maxVp), maxVp);
-    if (Math.abs(target - this.panelHeight) < 0.5) return;
-    this.resizePanel(target - this.panelHeight);
+    this.queuedPanelHeight = this.clamp(heightVp, Math.min(this.minFixedHeightVp(), maxVp), maxVp);
+    const panel = this.panel;
+    this.queue = this.queue.then(async (): Promise<void> => {
+      const target = this.queuedPanelHeight;
+      if (!Number.isFinite(target) || !panel || this.panel !== panel || this.mode === 'floating' || this.mode === 'voice' ||
+        Math.abs(target - this.panelHeight) < 0.5) return;
+      const previous = this.panelHeight;
+      const previousCustomized = this.heightCustomized;
+      this.panelHeight = target;
+      this.heightCustomized = true;
+      this.dirty = true;
+      try { await this.apply(); }
+      catch (_) {
+        if (this.panel !== panel) return;
+        this.panelHeight = previous;
+        this.heightCustomized = previousCustomized;
+        await this.apply();
+        throw new Error('panel height failed');
+      }
+      if (this.panel === panel) await this.save();
+    }).catch(() => {
+      if (this.panel === panel) imeStorage.setOrCreate('status', '键盘高度调整失败');
+    });
   }
 
   resetPanelHeight(): void { this.setPanelHeight(DEFAULT_HEIGHT); }

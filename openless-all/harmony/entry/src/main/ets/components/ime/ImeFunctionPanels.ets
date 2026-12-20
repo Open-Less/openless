@@ -530,7 +530,11 @@ export struct AssistantPanel {
     return text
   }
   private async selectPolishPack(pack: StylePack): Promise<void> {
-    const epoch: number = ++this.styleReadEpoch
+    // 风格切换立即使当前生成失效，旧结果不得继续显示或提交。
+    ++this.styleReadEpoch
+    if (this.studio.aiBusy) session.actorAiCancel()
+    this.studio = Object.assign({}, this.studio, { aiPreview: '', aiStatus: '', aiBusy: false }) as LiveStudio
+    const epoch: number = this.styleReadEpoch
     try {
       const snapshot = await Api.activateStylePack(pack.id)
       if (epoch !== this.styleReadEpoch) return
@@ -1117,6 +1121,12 @@ export struct ImeKeyboardResizeOverlay {
       if (e.type === TouchType.Cancel) {
         this.boxW = this.startW; this.boxH = this.startH; this.boxBottom = this.startBottom
         this.offX = this.startOffX; this.sideInset = this.startInset
+        if (this.floating()) {
+          panelLayout.setFloatingBounds(this.startW, this.startH, this.startOffX, this.startBottom)
+        } else {
+          panelLayout.setPanelHeight(this.startH)
+          panelLayout.setPanelBottomOffset(this.startBottom)
+        }
       }
       // jmove 浮窗中间柄：位移已由 moveEdge 逐帧喂 PanelLayout.drag 的独立
       // moveTo 泵（与工具栏整窗拖同一条已验证跟手链），松手只 endMove 落盘，

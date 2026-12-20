@@ -45,6 +45,8 @@ struct InputMethodPanel {
   @LocalStorageProp('keyboardSurface') @Watch('restore') surface: string = 'pinyin26'
   @LocalStorageProp('keyboardLayout') mode: string = 'standard'
   @LocalStorageProp('keyboardBottomOffset') bottom: number = 0
+  @LocalStorageProp('keyboardBottomSafeInset') bottomSafeInsetVp: number = 0
+  @LocalStorageProp('keyboardSideInset') sideInsetVp: number = 0
   @LocalStorageProp('onehandLeftInset') left: number = 0
   @LocalStorageProp('onehandRightInset') right: number = 0
   @LocalStorageProp('numberRowEnabled') @Watch('resize') digits: boolean = true
@@ -115,8 +117,9 @@ struct InputMethodPanel {
   }
   private pill(): number { return this.mode === 'floating' || this.mode === 'voice' ? 0 : PILL_RAISE_VP }
   private body(): number {
-    return Math.max(1, this.heightVp - this.pill() - this.extension - ImeThemeV2.headerHeight - this.bottom)
+    return Math.max(1, this.heightVp - this.pill() - this.extension - ImeThemeV2.headerHeight - this.bottom - this.bottomSafeInsetVp)
   }
+  private contentWidth(): number { return Math.max(1, this.widthVp) }
   private activeInput(): string {
     if (this.keyboard === '九键') return 't9'
     if (this.keyboard === '手写') return 'handwriting'
@@ -228,10 +231,11 @@ struct InputMethodPanel {
 
   // Mirror only the delete slot of the unmodified V2 weighted layouts.
   private deleteWidth(): number {
-    if (this.panel === '数字') return this.widthVp / 5
-    if (this.panel === '符号') return this.widthVp * 1.5 / 9
-    if (this.zh && this.keyboard === '九键') return this.widthVp * (this.mode === 'split' ? 1 / 7.6 : 1.05 / 5)
-    return this.widthVp * (this.mode === 'split' ? 6 / 70 : 0.15)
+    const width = this.contentWidth()
+    if (this.panel === '数字') return width / 5
+    if (this.panel === '符号') return width * 1.5 / 9
+    if (this.zh && this.keyboard === '九键') return width * (this.mode === 'split' ? 1 / 7.6 : 1.05 / 5)
+    return width * (this.mode === 'split' ? 6 / 70 : 0.15)
   }
   private deleteRow(): number {
     if (this.panel === '数字' || this.panel === '符号' || (this.zh && this.keyboard === '九键')) return this.body() / 4
@@ -244,8 +248,8 @@ struct InputMethodPanel {
   @Builder
   private deleteKey(overlay: boolean, width: number, top: number) {
     ImeDeleteBar({ composing: !!this.draft, preedit: this.draft, wordMode: this.live, overlayKey: overlay,
-      sessionEpoch: this.epoch, holdDelay: this.delay, panelWidth: this.widthVp, bodyHeight: this.body(),
-      keyLeft: this.widthVp - width, keyTop: top,
+      sessionEpoch: this.epoch, holdDelay: this.delay, panelWidth: this.contentWidth(), bodyHeight: this.body(),
+      keyLeft: this.contentWidth() - width, keyTop: top,
       onDelete: (n: number, swipe: boolean, repeat: boolean) => this.remove(n, swipe, repeat),
       onClear: (codes: boolean, expectedPreedit: string) => this.clear(codes, expectedPreedit) })
   }
@@ -334,17 +338,23 @@ struct InputMethodPanel {
               (!this.panel && (!this.zh || (this.keyboard !== '手写' && this.keyboard !== '笔画键盘'))))) {
               Column() { this.deleteKey(true, this.deleteWidth(), this.deleteTop()) }
                 .width(this.deleteWidth()).height(this.deleteRow()).hitTestBehavior(HitTestMode.Block)
-                .position({ x: this.widthVp - this.deleteWidth(), y: this.deleteTop() })
+                .position({ x: this.contentWidth() - this.deleteWidth(), y: this.deleteTop() })
             }
           }.width('100%').layoutWeight(1).backgroundColor(ImeThemeV2.surface)
             .onAreaChange((_old: Area, area: Area) => { this.widthVp = Number(area.width) })
         }
-      }.width('100%').height('100%').padding({ left: this.left, right: this.right, bottom: this.bottom })
+      }.width('100%').height('100%').padding({ left: this.left + this.sideInsetVp, right: this.right + this.sideInsetVp,
+        bottom: this.bottom + this.bottomSafeInsetVp })
       if (this.panel === '键盘大小') {
         ImeKeyboardResizeOverlay({ panel: $panel,
           onPreview: (_body: number, _bottom: number, room: number) => { void panelLayout.setResizeAvoidHeight(room) } })
       }
-    }.width('100%').height('100%').backgroundColor(ImeThemeV2.surface)
+      if (this.bottomSafeInsetVp > 0) {
+        Row().width('100%').height(this.bottomSafeInsetVp).backgroundColor(ImeThemeV2.surface)
+          .position({ x: 0, y: this.heightVp - this.bottomSafeInsetVp })
+          .hitTestBehavior(HitTestMode.None)
+      }
+    }.width('100%').height('100%').backgroundColor(this.mode === 'onehand' || this.mode === 'floating' ? ImeThemeV2.surface : Color.Transparent)
       .borderRadius(this.mode === 'floating' ? 14 : 0).clip(this.mode === 'floating')
       .onAreaChange((_old: Area, area: Area) => { this.heightVp = Number(area.height) })
   }

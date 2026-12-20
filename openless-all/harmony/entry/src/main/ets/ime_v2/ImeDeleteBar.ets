@@ -113,10 +113,6 @@ export struct ImeDeleteBar {
     this.gestureState.phase = DeletePhase.Pressed
     this.phase = DeletePhase.Pressed
     const token = this.generation
-    if (!this.onDelete(1, false, false)) {
-      this.abortPress()
-      return
-    }
     this.timerId = setTimeout(() => { this.repeatDelete(token) }, T.holdMs(this.holdDelay))
   }
 
@@ -124,12 +120,15 @@ export struct ImeDeleteBar {
     const ending = this.phase
     const steps = ending === DeletePhase.Preview ? this.count : 0
     const codes = this.clearCodes
+    const shortPress = ending === DeletePhase.Pressed
     this.abortPress()
     if (this.owner !== session.bindingVersion()) return
     if (ending === DeletePhase.ClearArmed && codes === this.composing) {
       this.onClear(codes, this.pressedPreedit)
     } else if (steps > 0) {
-      this.onDelete(steps, ending === DeletePhase.Preview, false)
+      this.onDelete(steps, true, false)
+    } else if (shortPress) {
+      this.onDelete(1, false, false)
     }
   }
 

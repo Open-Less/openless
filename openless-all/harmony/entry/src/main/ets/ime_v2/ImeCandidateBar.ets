@@ -151,40 +151,41 @@ export struct ImeCandidateBar {
   @Builder
   private buildToolbar() {
     Column() {
-      Image(this.menuOpen ? $r('app.media.ime_chevron_down') : $r('app.media.openless_icon')).width(32 * T.toolbarRatio(this.panelWidth))
-        .height(32 * T.toolbarRatio(this.panelWidth)).objectFit(ImageFit.Contain)
-        .borderRadius(8).accessibilityText(this.menuOpen ? '返回键盘' : 'OpenLess').onClick(() => {
-          if (this.menuOpen) this.showPanel(false)
-          else this.openMenu(ImeMenuTab.Tools)
-        })
       Row() {
-        if (i === Math.floor(IME_TOOLBAR_SLOTS / 2)) {
-          Image(this.menuOpen ? $r('app.media.ime_chevron_up') : $r('app.media.ime_chevron_down'))
-            .width(32 * T.toolbarRatio(this.panelWidth)).height(T.headerHeight).objectFit(ImageFit.Contain)
-            .accessibilityText(this.menuOpen ? '收起工具栏' : '展开工具栏')
-            .onClick(() => {
-              if (this.menuOpen) this.showPanel(false)
-              else this.openMenu(ImeMenuTab.Tools)
-            })
-        }
-        Row() {
-          if (this.slots[i] !== undefined && this.slots[i].length > 0) {
-            ImeToolIcon({ glyph: this.slots[i], iconSize: 30 * T.toolbarRatio(this.panelWidth) })
+        Image(this.menuOpen ? $r('app.media.ime_chevron_down') : $r('app.media.openless_icon')).width(32 * T.toolbarRatio(this.panelWidth))
+          .height(32 * T.toolbarRatio(this.panelWidth)).objectFit(ImageFit.Contain)
+          .borderRadius(8).accessibilityText(this.menuOpen ? '返回键盘' : 'OpenLess').onClick(() => {
+            if (this.menuOpen) this.showPanel(false)
+            else this.openMenu(ImeMenuTab.Tools)
+          })
+        ForEach(this.positions, (i: number) => {
+          if (i === Math.floor(IME_TOOLBAR_SLOTS / 2)) {
+            Image(this.menuOpen ? $r('app.media.ime_chevron_up') : $r('app.media.ime_chevron_down'))
+              .width(32 * T.toolbarRatio(this.panelWidth)).height(T.headerHeight).objectFit(ImageFit.Contain)
+              .accessibilityText(this.menuOpen ? '收起工具栏' : '展开工具栏')
+              .onClick(() => {
+                if (this.menuOpen) this.showPanel(false)
+                else this.openMenu(ImeMenuTab.Tools)
+              })
           }
-        }.layoutWeight(1).height('100%').justifyContent(FlexAlign.Center)
-          .enabled(!!this.slots[i]).accessibilityText(this.slots[i] ? imeToolLabel(this.slots[i]) : '')
-          .onClick(() => this.dispatch(ImeMenuTab.Tools, this.slots[i]))
+          Row() {
+            if (this.slots[i] !== undefined && this.slots[i].length > 0) {
+              ImeToolIcon({ glyph: this.slots[i], iconSize: 30 * T.toolbarRatio(this.panelWidth) })
+            }
+          }.layoutWeight(1).height('100%').justifyContent(FlexAlign.Center)
+            .enabled(!!this.slots[i]).accessibilityText(this.slots[i] ? imeToolLabel(this.slots[i]) : '')
+            .onClick(() => this.dispatch(ImeMenuTab.Tools, this.slots[i]))
         })
-      }
-      Row() {
-        ImeToolIcon({ glyph: 'resize', iconSize: 24 * T.toolbarRatio(this.panelWidth) })
-      }.width(36).height('100%').justifyContent(FlexAlign.Center)
-        .accessibilityText('大小与位置').onClick(() => this.dispatch(ImeMenuTab.Tools, 'resize'))
-      if (!this.menuOpen) {
         Row() {
-          Image($r('app.media.ime_chevron_down')).width(30 * T.toolbarRatio(this.panelWidth)).aspectRatio(1)
-        }.width(44).height('100%').justifyContent(FlexAlign.Center)
-          .accessibilityText('收起键盘').onClick(() => { this.showPanel(false); this.onHide() })
+          ImeToolIcon({ glyph: 'resize', iconSize: 24 * T.toolbarRatio(this.panelWidth) })
+        }.width(36).height('100%').justifyContent(FlexAlign.Center)
+          .accessibilityText('大小与位置').onClick(() => this.dispatch(ImeMenuTab.Tools, 'resize'))
+        if (!this.menuOpen) {
+          Row() {
+            Image($r('app.media.ime_chevron_down')).width(30 * T.toolbarRatio(this.panelWidth)).aspectRatio(1)
+          }.width(44).height('100%').justifyContent(FlexAlign.Center)
+            .accessibilityText('收起键盘').onClick(() => { this.showPanel(false); this.onHide() })
+        }
       }
     }.width('100%').height(T.headerHeight).padding({ left: 8, right: 8 })
   }
