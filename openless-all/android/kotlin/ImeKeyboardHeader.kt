@@ -192,8 +192,9 @@ internal class ImeKeyboardHeader(
             tag = "ime-toolbar-more"; setTextColor(palette.accent)
             background = GradientDrawable().apply { cornerRadius=dp(7).toFloat(); setColor(palette.key) }
             setOnLongClickListener {
-                if (!expanded) { toolsPopup?.dismiss(); onSettings() }
-                !expanded
+                toolsPopup?.dismiss()
+                onSettings()
+                true
             }
         }
         toolsPopup = android.widget.PopupWindow(menu, dp(DROPDOWN_WIDTH_DP), LayoutParams.WRAP_CONTENT, true).apply {
@@ -293,7 +294,7 @@ internal class ImeKeyboardHeader(
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 ++dispatchGeneration
-                // Buttons own horizontal gestures; only empty header space can dismiss downward.
+                // Horizontal swipes step input modes; empty header space can also dismiss downward.
                 gesture?.begin(event.x, event.y, horizontal = true, down = true)
             }
             MotionEvent.ACTION_MOVE -> {
