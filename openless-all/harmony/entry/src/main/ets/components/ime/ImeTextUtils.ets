@@ -318,7 +318,7 @@ export function previewText(
   text: string,
   maxGraphemes: number,
   collapseWhitespace: boolean = true,
-  ellipsis: string = IME_TEXT_ELLIPSIS,
+  ellipsis: string = IME_TEXT_ELLIPSIS
 ): string {
   if (!Number.isFinite(maxGraphemes) || maxGraphemes <= 0) {
     throw new Error('maxGraphemes must be positive');
@@ -518,7 +518,7 @@ export function estimateCandidateCellWidth(
   label: string,
   fontSizeVp: number,
   horizontalPaddingVp: number = IME_CANDIDATE_HORIZONTAL_PADDING_VP,
-  minWidthVp: number = IME_CANDIDATE_MIN_WIDTH_VP,
+  minWidthVp: number = IME_CANDIDATE_MIN_WIDTH_VP
 ): number {
   const natural: number = Math.ceil(estimateTextWidth(label, fontSizeVp)) + finiteNonNegative(horizontalPaddingVp);
   return Math.max(finiteNonNegative(minWidthVp), natural);
@@ -533,7 +533,7 @@ export function estimateCandidateSlotWidth(
   fontSizeVp: number,
   horizontalPaddingVp: number = IME_CANDIDATE_HORIZONTAL_PADDING_VP,
   minWidthVp: number = IME_CANDIDATE_MIN_WIDTH_VP,
-  slotGapVp: number = IME_CANDIDATE_SLOT_GAP_VP,
+  slotGapVp: number = IME_CANDIDATE_SLOT_GAP_VP
 ): number {
   return estimateCandidateCellWidth(label, fontSizeVp, horizontalPaddingVp, minWidthVp) + finiteNonNegative(slotGapVp);
 }
@@ -551,7 +551,7 @@ export function estimateExpandedCandidateCellWidth(
   fontSizeVp: number,
   columnWidthVp: number,
   fullWidthVp: number,
-  cellHorizontalPaddingVp: number = IME_EXPANDED_CELL_HORIZONTAL_PADDING_VP,
+  cellHorizontalPaddingVp: number = IME_EXPANDED_CELL_HORIZONTAL_PADDING_VP
 ): number {
   const rowWidth: number = Math.max(finiteNonNegative(fullWidthVp), 1);
   const minCell: number = Math.min(Math.max(finiteNonNegative(columnWidthVp), 1), rowWidth);
@@ -572,7 +572,7 @@ export function previewToWidth(
   maxWidthVp: number,
   fontSizeVp: number,
   ellipsis: string = IME_TEXT_ELLIPSIS,
-  collapseWhitespace: boolean = true,
+  collapseWhitespace: boolean = true
 ): string {
   if (!Number.isFinite(maxWidthVp) || maxWidthVp <= 0) return '';
   const source: string = collapseWhitespace ? text.trim().replace(/\s+/g, ' ') : text;
