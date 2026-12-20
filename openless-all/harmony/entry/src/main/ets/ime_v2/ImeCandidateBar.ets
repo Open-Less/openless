@@ -150,15 +150,14 @@ export struct ImeCandidateBar {
 
   @Builder
   private buildToolbar() {
-    Row() {
+    Column() {
       Image(this.menuOpen ? $r('app.media.ime_chevron_down') : $r('app.media.openless_icon')).width(32 * T.toolbarRatio(this.panelWidth))
         .height(32 * T.toolbarRatio(this.panelWidth)).objectFit(ImageFit.Contain)
         .borderRadius(8).accessibilityText(this.menuOpen ? '返回键盘' : 'OpenLess').onClick(() => {
           if (this.menuOpen) this.showPanel(false)
           else this.openMenu(ImeMenuTab.Tools)
         })
-        .margin({ right: 12 * T.toolbarRatio(this.panelWidth) })
-      ForEach(this.positions, (i: number) => {
+      Row() {
         if (i === Math.floor(IME_TOOLBAR_SLOTS / 2)) {
           Image(this.menuOpen ? $r('app.media.ime_chevron_up') : $r('app.media.ime_chevron_down'))
             .width(32 * T.toolbarRatio(this.panelWidth)).height(T.headerHeight).objectFit(ImageFit.Contain)
@@ -175,7 +174,8 @@ export struct ImeCandidateBar {
         }.layoutWeight(1).height('100%').justifyContent(FlexAlign.Center)
           .enabled(!!this.slots[i]).accessibilityText(this.slots[i] ? imeToolLabel(this.slots[i]) : '')
           .onClick(() => this.dispatch(ImeMenuTab.Tools, this.slots[i]))
-      })
+        })
+      }
       Row() {
         ImeToolIcon({ glyph: 'resize', iconSize: 24 * T.toolbarRatio(this.panelWidth) })
       }.width(36).height('100%').justifyContent(FlexAlign.Center)
@@ -257,6 +257,17 @@ export struct ImeCandidateBar {
     }.loop(false).indicator(this.pages().length > 1).layoutWeight(1).width('100%')
   }
 
+  private choiceIcon(id: string): ResourceStr {
+    if (id === 'onehand') return $r('app.media.ime_onehand')
+    if (id === 'floating') return $r('app.media.ime_floating')
+    if (id === 'split') return $r('app.media.ime_split')
+    if (id === 'standard') return $r('app.media.ime_standard')
+    if (id === 't9' || id === 'full') return $r('app.media.ime_keyboard')
+    if (id === 'double') return $r('app.media.ime_switch')
+    if (id === 'handwriting' || id === 'wubi' || id === 'stroke') return $r('app.media.ime_keyboard')
+    return $r('app.media.ime_standard')
+  }
+
   private menuChoices(): ImeMenuChoice[] {
     if (this.tab === ImeMenuTab.Input) return this.inputs
     return this.forms
@@ -302,14 +313,10 @@ export struct ImeCandidateBar {
     Column() {
       if (!this.menuOpen && this.candidates.length > 0) {
         this.strip()
-        if (this.expanded) {
-          this.gridLines()
-        }
-      Column() {
+        if (this.expanded) this.gridLines()
+      } else {
         this.buildToolbar()
-        if (this.menuOpen) {
-          this.menu()
-        }
+        if (this.menuOpen) this.menu()
       }
     }.width('100%').backgroundColor(T.keyboard)
       .onAreaChange((_old: Area, area: Area) => {

@@ -130,6 +130,14 @@ export struct ImeQwertyV2 {
           (code.length === 1 && code !== '⌫' && code !== '符') || code === '空格' ? ImeThemeV2.key : ImeThemeV2.functionKey))
     }
     .layoutWeight((code === 'shift' || code === '⌫') && !this.split ? 1.5 : units).height('100%').padding(3)
+    .onTouch((event: TouchEvent) => {
+      if (code !== '空格') return
+      if (event.type === TouchType.Down) {
+        this.voicePhase('start')
+      } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+        this.voicePhase(event.type === TouchType.Up ? 'end' : 'cancel')
+      }
+    })
     .gesture(GestureGroup(GestureMode.Exclusive,
       PanGesture({ direction: PanDirection.Up, distance: this.distance })
         .onActionStart(() => {

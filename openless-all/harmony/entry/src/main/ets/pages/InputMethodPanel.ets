@@ -259,12 +259,6 @@ struct InputMethodPanel {
         draftSlots: $draftSlots, draftTools: $draftTools })
     } else if (this.panel === '剪贴板') {
       Column() { ImeClipboard() }.layoutWeight(1).width('100%')
-      Row() {
-        Button('返回键盘').layoutWeight(1).onClick(() => { this.panel = '' })
-        Column() {
-          this.deleteKey(false, 70, this.body() - 42)
-        }.width(70).height(40)
-      }.height(44).width('100%')
     } else if (this.panel === '表情') {
       ImeEmojiPanel({ panel: $panel, bodyHeight: this.body(), keyHeight: this.body() / 5 })
     } else if (this.panel === '数字' || this.panel === '符号') {
@@ -300,7 +294,7 @@ struct InputMethodPanel {
       Column() {
         if (this.pill() > 0) {
           Text(this.draft).height(this.pill()).maxLines(1).fontSize('14vp').fontColor(ImeThemeV2.label)
-            .padding({ left: 8, right: 8 }).borderRadius(8)
+            .padding({ left: 8, right: 8 })
             .backgroundColor(Color.Transparent).alignSelf(ItemAlign.Start)
             .onAreaChange((_old: Area, area: Area) => {
               this.preeditViewportLeft = Number(area.globalPosition.x)
@@ -327,7 +321,12 @@ struct InputMethodPanel {
             if (!open && (this.panel === '键盘' || this.panel === '工具')) this.panel = ''
           } }).backgroundColor(ImeThemeV2.surface)
           .onTouch((event: TouchEvent) => this.moveFloatingToolbar(event))
-        if (!this.expanded) {
+        if (this.expanded) {
+          Stack({ alignContent: Alignment.TopStart }) {
+            Column() { this.bodyView() }.width('100%').height('100%').justifyContent(FlexAlign.Center)
+              .backgroundColor(Color.Transparent)
+          }.width('100%').layoutWeight(1).backgroundColor(Color.Transparent)
+        } else {
           Stack({ alignContent: Alignment.TopStart }) {
             Column() { this.bodyView() }.width('100%').height('100%').justifyContent(FlexAlign.Center)
               .backgroundColor(ImeThemeV2.surface)
