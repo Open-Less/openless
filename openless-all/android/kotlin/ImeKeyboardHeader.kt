@@ -25,9 +25,10 @@ internal class ImeKeyboardHeader(
     private val onModeStep: (Int) -> Unit,
     private val onHide: () -> Unit,
 ) : LinearLayout(context) {
-    val indicator: View
+    private var indicatorView: View? = null
+    val indicator: View get() = indicatorView ?: error("ImeKeyboardHeader not initialized")
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
-    private val gesture = ImeGestureSession(touchSlop)
+    private var gesture: ImeGestureSession? = null
     private var dispatchGeneration = 0L
     private var pulse: ObjectAnimator? = null
     private var ready = true
@@ -176,6 +177,7 @@ internal class ImeKeyboardHeader(
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(22), dp(8), dp(22), dp(8))
         tag = "ime-compact-toolbar"
+        gesture = ImeGestureSession(touchSlop)
         // White bubble dropdown (photo_4): quick tools + voice settings, grouped hairlines.
         val menu = ImeToolDropdownMenu(context, palette,
             onTranslation = { runDropdownAction("translation") },
@@ -189,6 +191,10 @@ internal class ImeKeyboardHeader(
         }.apply {
             tag = "ime-toolbar-more"; setTextColor(palette.accent)
             background = GradientDrawable().apply { cornerRadius=dp(7).toFloat(); setColor(palette.key) }
+            setOnLongClickListener {
+                if (!expanded) { toolsPopup?.dismiss(); onSettings() }
+                !expanded
+            }
         }
         toolsPopup = android.widget.PopupWindow(menu, dp(DROPDOWN_WIDTH_DP), LayoutParams.WRAP_CONTENT, true).apply {
             setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
@@ -197,12 +203,14 @@ internal class ImeKeyboardHeader(
         }
         logo = menuButton
         addView(menuButton, LayoutParams(dp(30), dp(30)))
-        indicator = View(context).apply {
-            visibility = GONE
+        val dot = View(context).apply {
+            tag = "ime-backend-link-indicator"
+            visibility = VISIBLE
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL }
         }
-        addView(indicator, LayoutParams(0, 0))
+        indicatorView = dot
+        addView(dot, LayoutParams(dp(9), dp(9)).apply { marginStart = dp(5) })
         shortcuts.tag = "ime-toolbar-fixed-slots"
         addView(shortcuts, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply { marginStart = dp(12) })
         addView(hideButton, LayoutParams(dp(30), dp(30)))
@@ -247,7 +255,8 @@ internal class ImeKeyboardHeader(
 
     fun renderLink(color: Int, healthy: Boolean) {
         ready = healthy
-        (indicator.background as GradientDrawable).apply {
+        val dot = indicatorView ?: return
+        (dot.background as GradientDrawable).apply {
             setColor(color)
             setStroke(if (Color.luminance(color) > 0.75 && Color.luminance(palette.surface) > 0.5) dp(1) else 0, palette.separator)
         }
@@ -256,14 +265,15 @@ internal class ImeKeyboardHeader(
     }
 
     private fun ensurePulse() {
-        if (indicator.visibility != VISIBLE || !isAttachedToWindow || !isShown || !ValueAnimator.areAnimatorsEnabled()) {
+        val dot = indicatorView ?: return
+        if (dot.visibility != VISIBLE || !isAttachedToWindow || !isShown || !ValueAnimator.areAnimatorsEnabled()) {
             pulse?.cancel()
             pulse = null
-            indicator.alpha = 1f
+            dot.alpha = 1f
             return
         }
         if (pulse?.isRunning == true) return
-        pulse = ObjectAnimator.ofFloat(indicator, View.ALPHA, 1f, 0.4f).apply {
+        pulse = ObjectAnimator.ofFloat(dot, View.ALPHA, 1f, 0.4f).apply {
             duration = if (ready) 1800L else 900L
             repeatMode = ValueAnimator.REVERSE
             repeatCount = ValueAnimator.INFINITE
@@ -284,13 +294,14 @@ internal class ImeKeyboardHeader(
             MotionEvent.ACTION_DOWN -> {
                 ++dispatchGeneration
                 // Buttons own horizontal gestures; only empty header space can dismiss downward.
-                gesture.begin(event.x, event.y, horizontal = false, down = true)
+                gesture?.begin(event.x, event.y, horizontal = true, down = true)
             }
-            MotionEvent.ACTION_MOVE -> if (gesture.move(event.x, event.y) != ImeGestureSession.Axis.NONE) {
-                parent?.requestDisallowInterceptTouchEvent(true)
+            MotionEvent.ACTION_MOVE -> {
+                val axis = gesture?.move(event.x, event.y) ?: ImeGestureSession.Axis.NONE
+                if (axis != ImeGestureSession.Axis.NONE) parent?.requestDisallowInterceptTouchEvent(true)
             }
         }
-        return gesture.axis != ImeGestureSession.Axis.NONE
+        return (gesture?.axis ?: ImeGestureSession.Axis.NONE) != ImeGestureSession.Axis.NONE
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -299,9 +310,9 @@ internal class ImeKeyboardHeader(
             return true
         }
         when (event.actionMasked) {
-            MotionEvent.ACTION_MOVE -> gesture.move(event.x, event.y)
+            MotionEvent.ACTION_MOVE -> gesture?.move(event.x, event.y)
             MotionEvent.ACTION_UP -> {
-                val direction = gesture.release(event.x, event.y, maxOf(width / 3f, touchSlop), dp(100).toFloat())
+                val direction = gesture?.release(event.x, event.y, maxOf(width / 3f, touchSlop), dp(100).toFloat())
                 val generation = dispatchGeneration
                 post {
                     if (generation == dispatchGeneration && isAttachedToWindow && isShown) {
@@ -323,10 +334,10 @@ internal class ImeKeyboardHeader(
         toolsPopup?.dismiss()
         brandControls?.cancelInteractions()
         modes?.cancelInteractions()
-        gesture.cancel()
+        gesture?.cancel()
         pulse?.cancel()
         pulse = null
-        indicator.alpha = 1f
+        indicatorView?.alpha = 1f
         fun cancel(view: View) {
             view.isPressed = false
             view.cancelPendingInputEvents()

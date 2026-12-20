@@ -16,6 +16,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import kotlin.math.abs
 
@@ -51,6 +52,10 @@ internal class ImeToolPager(
     private val tabLabels = listOf("常用功能", "输入方式", "键盘模式")
     private val tabViews = mutableListOf<TextView>()
     private var selectedTab = 0
+    private val tabContent = FrameLayout(context).apply {
+        tag = "ime-tools-tab-content"
+        visibility = GONE
+    }
     private var downX = 0f
     private var startPage = 0
     private var tracker: VelocityTracker? = null
@@ -113,6 +118,7 @@ internal class ImeToolPager(
             gravity = Gravity.CENTER
         }
         addView(indicators, LayoutParams(LayoutParams.MATCH_PARENT, dp(24)))
+        addView(tabContent, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         rebuildPages()
         showPage(0, false)
     }
@@ -209,6 +215,172 @@ internal class ImeToolPager(
         if (index !in tabLabels.indices || index == selectedTab) return
         selectedTab = index
         paintTabs(if (palette.dark) palette.key else Color.WHITE)
+        showTab(index)
+    }
+
+    private fun showTab(index: Int) {
+        pageAnimator?.cancel(); pageAnimator = null
+        gatedStream = false; touchActive = false
+        tracker?.recycle(); tracker = null
+        tabContent.removeAllViews()
+        if (index == 0) {
+            tabContent.visibility = GONE
+            scroll.visibility = VISIBLE
+            indicators.visibility = VISIBLE
+            showPage(selectedPage, false)
+            requestLayout()
+            return
+        }
+        scroll.visibility = GONE
+        indicators.visibility = GONE
+        tabContent.addView(
+            if (index == 1) buildInputModes() else buildKeyboardModes(),
+            FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT),
+        )
+        tabContent.visibility = VISIBLE
+        requestLayout()
+    }
+
+    /** 输入方式页：复用服务既有的笔画 / 剪贴板 / 键盘切换入口。 */
+    private fun buildInputModes(): View {
+        val current = (context as? OpenLessImeService)?.inputMode
+        val modes = listOf(
+            Triple("stroke", "笔画", OpenLessImeService.InputMode.STROKE),
+            Triple("clipboard", "剪贴板", OpenLessImeService.InputMode.CLIPBOARD),
+            Triple("english", "键盘", OpenLessImeService.InputMode.ENGLISH),
+        )
+        val options: List<Triple<String, String, () -> Unit>> = modes.map { (id, label, mode) ->
+            Triple(id, label, { selectInputMode(mode) })
+        }
+        return optionGrid("ime-tools-input", options) { id ->
+            modes.any { it.first == id && it.third == current }
+        }
+    }
+
+    /** 键盘模式页：上方切换键盘方案，下方切换键盘形态。 */
+    private fun buildKeyboardModes(): View {
+        val selectedChoice = (context as? OpenLessImeService)?.selectedKeyboardChoice()
+        val selectedForm = context.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE)
+            .getString("ime_keyboard_form", null)
+            ?.let { name -> ImeKeyboardForm.entries.firstOrNull { it.name == name } }
+            ?: ImeKeyboardForm.Normal
+        val choices: List<Triple<String, String, () -> Unit>> = ImeKeyboardChoices.all.map { choice ->
+            Triple(choice.id, choice.label, { selectKeyboardChoice(choice.id) })
+        }
+        val forms: List<Triple<String, String, () -> Unit>> = ImeKeyboardForm.entries.map { form ->
+            Triple(form.name, form.title, { selectKeyboardForm(form) })
+        }
+        val column = LinearLayout(context).apply {
+            orientation = VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+        }
+        column.addView(
+            optionGrid("ime-tools-keyboard-mode", choices) { it == selectedChoice },
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
+        )
+        column.addView(
+            optionGrid("ime-tools-keyboard-form", forms) { it == selectedForm.name },
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
+        )
+        return ScrollView(context).apply {
+            isFillViewport = true
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(column, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
+    }
+
+    private fun optionGrid(
+        tagPrefix: String,
+        options: List<Triple<String, String, () -> Unit>>,
+        isActive: (String) -> Boolean,
+    ): LinearLayout {
+        val grid = LinearLayout(context).apply {
+            orientation = VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+        }
+        options.chunked(3).forEach { rowItems ->
+            val row = LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER
+            }
+            rowItems.forEach { (id, label, action) ->
+                val active = isActive(id)
+                val card = TextView(context).apply {
+                    tag = "$tagPrefix-$id"
+                    text = label
+                    textSize = 14f
+                    gravity = Gravity.CENTER
+                    includeFontPadding = false
+                    isSingleLine = true
+                    setTextColor(if (active) palette.accent else palette.text)
+                    setTypeface(Typeface.DEFAULT, if (active) Typeface.BOLD else Typeface.NORMAL)
+                    isSelected = active
+                    isFocusable = true
+                    isClickable = true
+                    contentDescription = "$label，${if (active) "已选中" else "点击切换"}"
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(14).toFloat()
+                        setColor(if (active) (palette.accent and 0x00ffffff) or 0x22000000 else palette.key)
+                    }
+                    setOnClickListener { action() }
+                }
+                row.addView(card, LayoutParams(0, dp(48), 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) })
+            }
+            repeat(3 - rowItems.size) {
+                row.addView(View(context), LayoutParams(0, 1, 1f))
+            }
+            grid.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
+        return grid
+    }
+
+    private fun selectInputMode(target: OpenLessImeService.InputMode) {
+        val service = context as? OpenLessImeService ?: return
+        closeToolsAndResetTab()
+        val order = listOf(
+            OpenLessImeService.InputMode.STROKE,
+            OpenLessImeService.InputMode.CLIPBOARD,
+            OpenLessImeService.InputMode.ENGLISH,
+        )
+        val goal = order.indexOf(target)
+        if (goal < 0) return
+        var steps = order.size
+        while (steps-- > 0) {
+            val current = order.indexOf(service.inputMode)
+            if (current < 0 || current == goal) break
+            service.swipeInputMode(if (goal > current) 1 else -1)
+        }
+    }
+
+    private fun selectKeyboardChoice(choice: String) {
+        val service = context as? OpenLessImeService ?: return
+        closeToolsAndResetTab()
+        service.selectKeyboardChoice(choice)
+    }
+
+    private fun selectKeyboardForm(form: ImeKeyboardForm) {
+        val host = hostPanel()
+        closeToolsAndResetTab()
+        context.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE).edit()
+            .putString("ime_keyboard_form", form.name).apply()
+        host?.setKeyboardForm(form)
+    }
+
+    private fun closeToolsAndResetTab() {
+        hostPanel()?.closeTransientUi()
+        if (selectedTab != 0) selectTab(0)
+    }
+
+    private fun hostPanel(): ImeTypingPanel? {
+        var node: android.view.ViewParent? = parent
+        while (node is View) {
+            if (node is ImeTypingPanel) return node
+            node = node.parent
+        }
+        return null
     }
 
     private fun collapsePanel() {
