@@ -369,7 +369,7 @@ impl Controller {
             .as_ref()
             .filter(|p| p.id == ticket && p.lease.is_none())
             .ok_or(Error::StaleHandle)?;
-        if p.queries.len() < 2 || results.len() != 1 || evidence.len() > 1 {
+        if p.queries.is_empty() || results.len() != 1 || evidence.len() > 1 {
             return Err(Error::InvalidInput);
         }
         let (queries, initial_start, input, scope, lexicon_enabled) = (
@@ -911,7 +911,11 @@ impl Controller {
         // Exact user shortcuts always occupy index 1, including digit-only input.
         // Keep an ordinary candidate first, using the literal input if none exists.
         if let Some(text) = &shortcut_text {
-            super::input_modes::place_shortcut(&mut output, &p.input, text, CANDIDATE_CAP);
+            if self.pro.config.templates {
+                output.insert(0, text.clone());
+            } else {
+                super::input_modes::place_shortcut(&mut output, &p.input, text, CANDIDATE_CAP);
+            }
         }
         let display_hits: BTreeMap<_, _> = hits
             .into_iter()

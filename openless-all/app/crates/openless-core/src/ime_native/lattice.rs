@@ -3,7 +3,7 @@ use super::{
     *,
 };
 use std::{cmp::Reverse, collections::HashSet};
-const BEAM: usize = 32;
+const BEAM: usize = 64;
 // A long composition keeps more candidates alive: the mid-sentence window must
 // not lose a rare but syntactically correct reading like 照 once the left
 // context has settled.
@@ -452,7 +452,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
             }
         }
         let mut floor = i64::MIN;
-        let mut floor_tier = phonetic::CORRECTED;
+        let floor_tier = phonetic::CORRECTED;
         let mut best = [[i64::MIN; 22]; 3];
         edges.retain(|(at, edge, _)| {
             if prefixes[*at].is_empty() {
@@ -527,7 +527,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                     valid |= bit;
                 }
                 let (delta, history) = memo[path.state];
-                let score = base + delta;
+                let score = base + delta + i64::try_from(first_end.saturating_sub(2)).unwrap_or(0) * 10;
                 if score < cutoff {
                     continue;
                 }
@@ -545,14 +545,13 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                     first_end,
                     edited,
                     languages,
-                    completion: edge.completion,
+                    completion: edge.completion && (edge.end != n || n <= 8),
                     tier,
                     spatial: path.spatial || edge.spatial,
                 });
                 if target.len() >= cap + 12 || (target.len() == cap && floor == i64::MIN) {
                     prune(target, cap);
                     if target.len() == cap && target.iter().all(|p| !p.completion) {
-                        floor_tier = target.last().unwrap().tier;
                         floor = target.iter().map(|p| p.score).min().unwrap();
                     }
                 }
@@ -566,7 +565,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
             });
         }
         prune(target, cap);
-        target.sort_unstable_by_key(|p| (p.tier, p.completion, Reverse(p.score)));
+        target.sort_unstable_by_key(|p| (p.tier, p.completion, Reverse(p.first_end), Reverse(p.score)));
         if end < n {
             for i in 0..target.len() {
                 let p = &target[i];

@@ -46,6 +46,9 @@ impl NativeImeEngine {
 
     /// Separate exact-syllable tail: never competes for beam space or L2 scores.
     pub fn set_cjk(&mut self, readings: &Readings) -> Result<(), Reject> {
+        if readings.iter().count() < 1024 {
+            return Err(Reject::Resource);
+        }
         let mut index = BTreeMap::<String, Vec<_>>::new();
         // A reading table is intentionally sparse. Requiring every code point in
         // the CJK block made a valid table fail because uncommon characters are

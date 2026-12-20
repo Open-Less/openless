@@ -36,7 +36,7 @@ fn classify(edge: &mut Edge) {
     if edge.tier == EXACT {
         // An intentional initial is classified independently from corrections;
         // touch-backed substitutions remain corrected even on a mixed walk.
-        edge.tier = if edge.touch.is_some() {
+        edge.tier = if edge.touch.is_some_and(|penalty| penalty != 0) {
             CORRECTED
         } else if edge.initials > 0 {
             INITIAL
@@ -613,7 +613,7 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                     if let Some(next) = node.child(near) {
                         let nasal =
                             near == b'n' && !node.syllable_start() && ime_pro::nasal_typo(raw, at);
-                        push(next, at + 1, if nasal { -350 } else { -900 });
+                        push(next, at + 1, if nasal { 0 } else { -900 });
                     }
                 }
                 if matches!(key, b'z' | b'c' | b's') && node.syllable_start() {

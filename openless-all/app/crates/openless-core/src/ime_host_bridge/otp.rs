@@ -1,1 +1,35 @@
-/// Extract the first standalone 4–8 digit SMS verification code.\npub fn extract_sms_code(text: &str) -> Option<String> {\n    let bytes = text.as_bytes();\n    let mut start = 0;\n    while start < bytes.len() {\n        if bytes[start].is_ascii_digit()\n            && (start == 0 || !bytes[start - 1].is_ascii_alphanumeric())\n        {\n            let mut end = start;\n            while end < bytes.len() && bytes[end].is_ascii_digit() {\n                end += 1;\n            }\n            let len = end - start;\n            if (4..=8).contains(&len)\n                && (end == bytes.len() || !bytes[end].is_ascii_alphanumeric())\n            {\n                return Some(text[start..end].to_owned());\n            }\n            start = end.max(start + 1);\n        } else {\n            start += 1;\n        }\n    }\n    None\n}\n\n#[cfg(test)]\nmod tests {\n    use super::extract_sms_code;\n\n    #[test]\n    fn extracts_standalone_four_to_eight_digit_codes() {\n        for (text, expected) in [\n            ("验证码：1234", Some("1234")),\n            ("code 01234567.", Some("01234567")),\n            ("验证码 123", None),\n            ("验证码 123456789", None),\n            ("订单A123456B", None),\n        ] {\n            assert_eq!(extract_sms_code(text).as_deref(), expected);\n        }\n    }\n}\n
+/// Extract the first standalone 4-8 digit ASCII SMS verification code.
+pub fn extract_sms_code(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            let len = i - start;
+            let left_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+            let right_ok = i == bytes.len() || !bytes[i].is_ascii_alphanumeric();
+            if (4..=8).contains(&len) && left_ok && right_ok {
+                return Some(text[start..i].to_string());
+            }
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_sms_code;
+
+    #[test]
+    fn extracts_standalone_4_to_8_digit_codes() {
+        assert_eq!(extract_sms_code("您的验证码是 482910，5分钟内有效"), Some("482910".into()));
+        assert_eq!(extract_sms_code("Code: 1234."), Some("1234".into()));
+        assert_eq!(extract_sms_code("ID abc123456def 98765432"), Some("98765432".into()));
+        assert_eq!(extract_sms_code("short 123 or long 123456789"), None);
+    }
+}

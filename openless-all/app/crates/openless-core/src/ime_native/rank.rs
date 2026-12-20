@@ -209,7 +209,7 @@ mod particle_tests {
 // token. The logarithmic lexical scale is 100 * ln(count), with saturation
 // compression above 1e6. A 1800-unit split cost leaves ordinary frequency
 // differences visible and keeps low-frequency phrase evidence competitive.
-const TOKEN_PARTITION: i64 = 1800;
+const TOKEN_PARTITION: i64 = 2000;
 pub(super) fn prior(edge: &Edge) -> i64 {
     let count = edge.frequency.clamp(1, 1_000_000_000);
     let log = (100.0 * f64::from(count).ln()) as i64;
