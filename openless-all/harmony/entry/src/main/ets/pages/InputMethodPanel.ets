@@ -269,15 +269,26 @@ struct InputMethodPanel {
       }
       Column() {
         if (this.draft) {
-          Text(this.draft).height(PILL_RAISE_VP).maxLines(1).fontSize('14vp').fontColor(ImeThemeV2.label)
-            .position({ x: 0, y: -this.pill() }).zIndex(1)
-            .padding({ left: 8, right: 8 })
-            .backgroundColor(Color.Transparent).alignSelf(ItemAlign.Start)
-            .hitTestBehavior(HitTestMode.Block)
-            .onAreaChange((_old: Area, area: Area) => {
-              this.preeditViewportLeft = Number(area.globalPosition.x)
-              this.preeditViewportWidth = Number(area.width)
-            }).onTouch((event: TouchEvent) => this.movePreeditFromTap(event))
+          if (this.mode === 'floating') {
+            Text(this.draft).height(PILL_RAISE_VP).maxLines(1).fontSize('14vp').fontColor(ImeThemeV2.label)
+              .padding({ left: 8, right: 8 })
+              .backgroundColor(Color.Transparent).alignSelf(ItemAlign.Start)
+              .hitTestBehavior(HitTestMode.Block)
+              .onAreaChange((_old: Area, area: Area) => {
+                this.preeditViewportLeft = Number(area.globalPosition.x)
+                this.preeditViewportWidth = Number(area.width)
+              }).onTouch((event: TouchEvent) => this.movePreeditFromTap(event))
+          } else {
+            Text(this.draft).height(PILL_RAISE_VP).maxLines(1).fontSize('14vp').fontColor(ImeThemeV2.label)
+              .position({ x: 0, y: -this.pill() }).zIndex(1)
+              .padding({ left: 8, right: 8 })
+              .backgroundColor(Color.Transparent).alignSelf(ItemAlign.Start)
+              .hitTestBehavior(HitTestMode.Block)
+              .onAreaChange((_old: Area, area: Area) => {
+                this.preeditViewportLeft = Number(area.globalPosition.x)
+                this.preeditViewportWidth = Number(area.width)
+              }).onTouch((event: TouchEvent) => this.movePreeditFromTap(event))
+          }
         }
         if (this.raised) {
           Column() {
