@@ -203,6 +203,7 @@ internal fun ShellStage(content: @Composable () -> Unit) {
 private fun Modifier.edgeReturn(owner: ShellBackOwner) = pointerInput(owner) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        if (down.isConsumed || currentEvent.changes.size != 1) return@awaitEachGesture
         val page = owner.target ?: return@awaitEachGesture
         val slide = page.slide ?: return@awaitEachGesture
         if (!owner.canBegin(page) || size.width < MotionTokens.EdgeBackEdgeZoneDp * density) return@awaitEachGesture
@@ -211,6 +212,9 @@ private fun Modifier.edgeReturn(owner: ShellBackOwner) = pointerInput(owner) {
         ))
         val id = down.id.value
         var pose = controller.begin(controller.initialState(), id, down.position.x)
+        // Finish this DOWN before arbitrating moves in Main. A button can reserve
+        // the tap in Main yet yield the first move beyond touch slop to us.
+        awaitPointerEvent(PointerEventPass.Final)
         var claimed = false
         try {
             while (pose.isTracking) {
@@ -221,7 +225,7 @@ private fun Modifier.edgeReturn(owner: ShellBackOwner) = pointerInput(owner) {
                 val delta = change.position - down.position
                 if (!claimed) {
                     if (!owner.canBegin(page) || !change.pressed || delta.x < 0f || abs(delta.y) > viewConfiguration.touchSlop) break
-                    if (delta.x < viewConfiguration.touchSlop) continue
+                    if (delta.x <= viewConfiguration.touchSlop) continue
                     owner.claim(page)
                     claimed = true
                 }

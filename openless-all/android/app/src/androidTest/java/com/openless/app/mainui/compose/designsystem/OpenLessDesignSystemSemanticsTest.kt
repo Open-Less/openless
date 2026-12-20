@@ -5,6 +5,7 @@ import android.view.View
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
@@ -15,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.InputModeManager
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -47,6 +49,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.unit.dp
 import com.openless.app.mainui.compose.assembly.ChildPage
+import com.openless.app.mainui.compose.assembly.ShellLevel
 import com.openless.app.mainui.compose.assembly.ShellStage
 import com.openless.app.mainui.compose.bridge.ConnectionState
 import com.openless.app.mainui.compose.bridge.Issue14UiIntent
@@ -292,6 +295,66 @@ class OpenLessDesignSystemSemanticsTest {
         composeTestRule.runOnIdle { assertEquals(0, pops) }
         composeTestRule.onNodeWithTag(NAVIGATION_BACK).performClick()
         composeTestRule.runOnIdle { assertEquals(1, pops) }
+    }
+
+    @Test fun edgeOverButtonSeparatesTapFromYieldedAndChildOwnedDrags() {
+        val actions = mutableListOf<String>()
+        var childDistance = 0f
+        composeTestRule.setContent {
+            OpenLessTheme {
+                ShellStage {
+                    ShellLevel(open = true, push = false, returnOnly = true, source = {}) {
+                        ChildPage(onBack = { actions.add("pop") }, popsPage = true) {
+                            // Use different callbacks: the vocabulary page normally closes on either action.
+                            OpenLessSemanticButton("Return to list", modifier = Modifier.fillMaxWidth(),
+                                onClick = { actions.add("tap") })
+                            Box(Modifier.fillMaxWidth().pointerInput(Unit) {
+                                detectHorizontalDragGestures(
+                                    onDragEnd = { actions.add("child") },
+                                    onHorizontalDrag = { _, dx -> childDistance += dx },
+                                )
+                            }) {
+                                OpenLessSemanticButton("Draggable row", modifier = Modifier.fillMaxWidth(),
+                                    onClick = { actions.add("row tap") })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        val button = composeTestRule.onNodeWithText("Return to list").assertHasClickAction()
+        val row = composeTestRule.onNodeWithText("Draggable row").assertHasClickAction()
+        fun dragFromEdge(node: SemanticsNodeInteraction) {
+            node.performTouchInput {
+                down(Offset(1f, center.y))
+                moveTo(Offset(width * .35f, center.y), delayMillis = 250L)
+                moveTo(Offset(width * .55f, center.y), delayMillis = 200L)
+            }
+        }
+        val root = composeTestRule.onRoot()
+        dragFromEdge(row)
+        root.performTouchInput { up() }
+        composeTestRule.runOnIdle {
+            assertTrue(childDistance > 0f)
+            assertEquals(listOf("child"), actions)
+        }
+
+        val back = composeTestRule.onNodeWithTag(NAVIGATION_BACK)
+        val origin = back.fetchSemanticsNode().positionInRoot.x
+        dragFromEdge(button)
+        if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            val dx = root.fetchSemanticsNode().size.width * .55f - 1f
+            assertEquals(origin + dx, back.fetchSemanticsNode().positionInRoot.x, 1f)
+        }
+        root.performTouchInput { cancel() }
+        assertEquals(origin, back.fetchSemanticsNode().positionInRoot.x, .5f)
+        composeTestRule.runOnIdle { assertEquals(listOf("child"), actions) }
+
+        button.performTouchInput { click(Offset(1f, center.y)) }
+        composeTestRule.runOnIdle { assertEquals(listOf("child", "tap"), actions) }
+        dragFromEdge(button)
+        root.performTouchInput { up() }
+        composeTestRule.runOnIdle { assertEquals(listOf("child", "tap", "pop"), actions) }
     }
 
     @Test fun unavailableVocabularyCancelThenEdgeButtonAndSystemEachCloseOnce() {
