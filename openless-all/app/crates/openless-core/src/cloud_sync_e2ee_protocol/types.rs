@@ -24,6 +24,28 @@ pub(crate) const PAD_BLOCK_BYTES: usize = 65_536;
 pub(crate) const MAX_DOCUMENTS: usize = 100_000;
 pub(crate) const MAX_JSON_DEPTH: usize = 64;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CryptoProfile {
+    Argon2idXChaCha20Poly1305V1,
+}
+
+impl CryptoProfile {
+    pub(crate) const CURRENT: Self = Self::Argon2idXChaCha20Poly1305V1;
+
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Argon2idXChaCha20Poly1305V1 => CRYPTO_PROFILE,
+        }
+    }
+
+    pub(crate) fn parse(value: &str) -> Result<Self> {
+        match value {
+            CRYPTO_PROFILE => Ok(Self::CURRENT),
+            _ => Err(Error::UnsupportedProtocol),
+        }
+    }
+}
+
 pub(crate) trait Validate {
     fn validate(&self) -> Result<()>;
 }
@@ -454,7 +476,7 @@ impl SnapshotUpload {
     pub(crate) fn validate_header(&self) -> Result<()> {
         if self.protocol_version != PROTOCOL_VERSION
             || self.payload_schema_version != 1
-            || self.crypto_profile != CRYPTO_PROFILE
+            || CryptoProfile::parse(&self.crypto_profile).is_err()
             || self.aead != AEAD_NAME
             || self.codec != CODEC_NAME
         {
@@ -530,7 +552,7 @@ pub(crate) struct Capabilities {
 impl Validate for Capabilities {
     fn validate(&self) -> Result<()> {
         if self.protocol_version != PROTOCOL_VERSION
-            || self.crypto_profile != CRYPTO_PROFILE
+            || CryptoProfile::parse(&self.crypto_profile).is_err()
             || self.max_http_body_bytes != HTTP_BODY_LIMIT as u64
             || self.max_ciphertext_bytes != MAX_CIPHERTEXT_BYTES as u64
             || self.max_plaintext_json_bytes != MAX_PLAINTEXT_JSON_BYTES as u64

@@ -170,7 +170,7 @@ impl EncryptContext {
             revision: self.base_revision.checked_next()?,
             operation_id: self.operation_id.clone(),
             kind: self.kind,
-            crypto_profile: CRYPTO_PROFILE.into(),
+            crypto_profile: CryptoProfile::CURRENT.as_str().into(),
             kdf: self.kdf.clone(),
             aead: AEAD_NAME.into(),
             codec: CODEC_NAME.into(),
@@ -186,7 +186,7 @@ pub(crate) fn aad(snapshot: &SnapshotUpload) -> Result<Vec<u8>> {
     snapshot.kdf.validate()?;
     if snapshot.protocol_version != PROTOCOL_VERSION
         || snapshot.payload_schema_version != 1
-        || snapshot.crypto_profile != CRYPTO_PROFILE
+        || CryptoProfile::parse(&snapshot.crypto_profile).is_err()
         || snapshot.aead != AEAD_NAME
         || snapshot.codec != CODEC_NAME
     {

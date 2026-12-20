@@ -22,6 +22,24 @@ fn canonical_revision_preserves_uint64_without_float_conversion() {
 }
 
 #[test]
+fn unknown_crypto_profiles_are_rejected_before_dispatch() {
+    assert!(matches!(
+        CryptoProfile::parse(CRYPTO_PROFILE),
+        Ok(CryptoProfile::CURRENT)
+    ));
+    for unknown in [
+        "argon2id-xchacha20poly1305-v2",
+        "hybrid-ml-kem-xchacha20poly1305-v1",
+        "",
+    ] {
+        assert!(matches!(
+            CryptoProfile::parse(unknown),
+            Err(Error::UnsupportedProtocol)
+        ));
+    }
+}
+
+#[test]
 fn ids_base64_hash_and_etags_are_canonical() {
     for invalid in [
         "BE406CA5-37FA-4B26-9A9A-74C1AAD48EAE",
