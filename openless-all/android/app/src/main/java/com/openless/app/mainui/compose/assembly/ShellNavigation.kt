@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
@@ -24,12 +25,16 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.*
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.PointerInputModifierNode
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.openless.app.mainui.compose.designsystem.LocalBackButtonHit
 import com.openless.app.mainui.compose.designsystem.OpenLessTheme
 import com.openless.app.mainui.compose.motion.*
 import kotlinx.coroutines.CoroutineScope
@@ -62,6 +67,8 @@ private class ShellBackOwner(
     val hideIme: () -> Unit,
 ) : OnBackPressedCallback(true) {
     var target by mutableStateOf<BackTarget?>(null)
+    var buttonDown: PointerId? = null
+    var buttonRelease: PointerId? = null
     var reduced = false
     var active = true
     private var settling: Job? = null
@@ -71,6 +78,8 @@ private class ShellBackOwner(
     val blockInput: Boolean get() = busy || target?.slide?.entering == true
 
     fun invalidate() {
+        buttonDown = null
+        buttonRelease = null
         settling?.cancel()
         settling = null
         dragging = null
@@ -189,7 +198,7 @@ internal fun ShellStage(content: @Composable () -> Unit) {
             host.lifecycle.removeObserver(observer)
         }
     }
-    CompositionLocalProvider(LocalTargetOwner provides owner) {
+    CompositionLocalProvider(LocalTargetOwner provides owner, LocalBackButtonHit provides MarkBackHit(owner)) {
         Box(Modifier.fillMaxSize().clipToBounds().edgeReturn(owner)) {
             content()
             // Prevent another control (including an exposed source row) from taking a new down
@@ -199,27 +208,74 @@ internal fun ShellStage(content: @Composable () -> Unit) {
     }
 }
 
+// Only the actual Back hit path participates. The stage sees all fingers, so a
+// release needs its approval before the adapter's observer runs in Initial.
+private data class MarkBackHit(val owner: ShellBackOwner) : ModifierNodeElement<BackHitNode>() {
+    override fun create() = BackHitNode(owner)
+    override fun update(node: BackHitNode) { node.owner = owner }
+}
+
+private class BackHitNode(var owner: ShellBackOwner) : Modifier.Node(), PointerInputModifierNode {
+    override fun interceptOutOfBoundsChildEvents() = true
+    override fun onPointerEvent(pointerEvent: PointerEvent, pass: PointerEventPass, bounds: IntSize) {
+        if (pass != PointerEventPass.Initial) return
+        val change = pointerEvent.changes.singleOrNull() ?: return
+        if (change.changedToDown()) {
+            owner.buttonDown = change.id
+            owner.buttonRelease = null
+        } else if (change.changedToUp()) {
+            if (owner.buttonRelease != change.id) change.consume()
+            owner.buttonRelease = null
+        }
+    }
+    override fun onCancelPointerInput() = Unit
+}
+
 private fun Modifier.edgeReturn(owner: ShellBackOwner) = pointerInput(owner) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        owner.buttonDown = null
+        owner.buttonRelease = null
+        if (down.isConsumed || currentEvent.changes.size != 1) return@awaitEachGesture
         val page = owner.target ?: return@awaitEachGesture
-        if (!owner.canBegin(page) || size.width < MotionTokens.EdgeBackEdgeZoneDp * density) return@awaitEachGesture
-        val controller = OpenLessEdgeBackController(EdgeBackConfig.fromDensity(
+        val slide = page.slide
+        val imeAtDown = owner.imeVisible()
+        val canDrag = slide != null && owner.canBegin(page) && size.width >= MotionTokens.EdgeBackEdgeZoneDp * density
+        awaitPointerEvent(PointerEventPass.Final)
+        val fromBack = owner.buttonDown == down.id
+        if (!canDrag && !fromBack) return@awaitEachGesture
+        val controller = if (canDrag) OpenLessEdgeBackController(EdgeBackConfig.fromDensity(
             size.width.toFloat(), density, commitDisplacementFraction = .28f, commitVelocityPxPerSecond = 450f * density,
-        ))
+        )) else null
         val id = down.id.value
-        var pose = controller.begin(controller.initialState(), id, down.position.x)
+        var pose = controller?.let { it.begin(it.initialState(), id, down.position.x) }
+        var dragCandidate = pose?.isTracking == true
         var claimed = false
         try {
-            while (pose.isTracking) {
-                // Give scrollable rows first refusal until the stage has actually claimed the drag.
-                val event = awaitPointerEvent(if (claimed) PointerEventPass.Initial else PointerEventPass.Main)
+            while (fromBack || dragCandidate) {
+                // Only the non-yielding Back reserves every move in Main. All other
+                // controls still have first refusal until the stage claims the drag.
+                val event = awaitPointerEvent(if (claimed || fromBack) PointerEventPass.Initial else PointerEventPass.Main)
+                // A second finger may never reach Back. Leaving without approving
+                // its eventual UP vetoes the tap, without consuming the other finger.
                 val change = event.changes.singleOrNull() ?: break
-                if (change.id != down.id || change.isConsumed || !change.position.x.isFinite()) break
+                if (change.id != down.id || change.isConsumed || !change.position.x.isFinite() || !change.position.y.isFinite()) break
                 val delta = change.position - down.position
+                if (fromBack && (owner.buttonDown != down.id || !owner.active || owner.target !== page ||
+                        owner.blockInput || owner.imeVisible() != imeAtDown)) break
+                if (fromBack && !claimed && !change.pressed) {
+                    if (change.changedToUp() && event.type == PointerEventType.Release) owner.buttonRelease = down.id
+                    break
+                }
+                if (!dragCandidate || controller == null || pose == null || slide == null) continue
                 if (!claimed) {
-                    if (!owner.canBegin(page) || !change.pressed || delta.x < 0f || abs(delta.y) > viewConfiguration.touchSlop) break
-                    if (delta.x < viewConfiguration.touchSlop) continue
+                    if (!owner.canBegin(page) || !change.pressed) break
+                    if (delta.x < 0f || abs(delta.y) > viewConfiguration.touchSlop) {
+                        // Retire only the drag. A small left jitter can still be a tap.
+                        dragCandidate = false
+                        continue
+                    }
+                    if (delta.x <= viewConfiguration.touchSlop) continue
                     owner.claim(page)
                     claimed = true
                 }
@@ -236,10 +292,11 @@ private fun Modifier.edgeReturn(owner: ShellBackOwner) = pointerInput(owner) {
                 val elapsed = (change.uptimeMillis - change.previousUptimeMillis).coerceAtLeast(1L)
                 val speed = (change.position.x - change.previousPosition.x) * 1000f / elapsed
                 pose = controller.update(pose, id, change.position.x, speed)
-                if (!owner.reduced) page.slide?.fraction = pose.progress
+                if (!owner.reduced) slide.fraction = pose.progress
             }
         } finally {
-            if (claimed && pose.isTracking) {
+            owner.buttonDown = null
+            if (claimed && controller != null && pose != null && pose.isTracking) {
                 controller.cancel(pose, id, EdgeBackCancelReason.POINTER_CANCEL)
                 owner.finish(page, commit = false)
             }
@@ -252,15 +309,23 @@ private fun Modifier.edgeReturn(owner: ShellBackOwner) = pointerInput(owner) {
 internal fun ShellLevel(
     open: Boolean,
     push: Boolean,
+    returnOnly: Boolean = false,
+    sourceKey: Any? = null,
+    sourceMenuOpen: Boolean = false,
+    fromFab: Boolean = false,
     source: @Composable () -> Unit,
     destination: @Composable () -> Unit,
 ) {
     val reduced = OpenLessTheme.tokens.motion.reduced
     val front = LocalFront.current
-    val focus = remember { FocusRequester() }
-    var hadFocus by remember { mutableStateOf(false) }
-    val prior = remember { mutableStateOf(open) }
-    val slide = remember(open, push) { if (open && push) Slide(!prior.value && !reduced) else null }
+    // A replacement route is not a pop to the previous route's focused child.
+    val focus = remember(sourceKey) { FocusRequester() }
+    var hadFocus by remember(sourceKey) { mutableStateOf(false) }
+    val prior = remember(sourceKey) { mutableStateOf(open) }
+    // A page may have an interactive exit without a push. Only a pop target can move it.
+    val slide = remember(sourceKey, open, push, returnOnly) {
+        if (open && (push || returnOnly)) Slide(enter = push && !prior.value && !reduced) else null
+    }
     val returning = !open && prior.value
     SideEffect { prior.value = open }
     LaunchedEffect(slide, reduced) {
@@ -270,17 +335,22 @@ internal fun ShellLevel(
         }
     }
     val childFocus = remember { FocusRequester() }
-    LaunchedEffect(open) {
-        if (front && hadFocus) {
+    val focusChild = open && !prior.value && (hadFocus || fromFab)
+    val restoreSource = returning && hadFocus
+    LaunchedEffect(sourceKey, open) {
+        if (front && (focusChild || restoreSource)) {
             // Request after placement, not while the source is still excluded from layout.
             withFrameNanos { }
-            if (open) childFocus.requestFocus() else if (returning) focus.requestFocus()
+            if (focusChild) childFocus.requestFocus() else focus.requestFocus()
         }
     }
     Box(Modifier.fillMaxSize()) {
         CompositionLocalProvider(LocalFront provides (front && !open)) {
-            Box(primaryLayer(open).focusRequester(focus).onFocusChanged {
-                if (!open && front) hadFocus = it.hasFocus
+            Box(primaryLayer(open).focusRequester(focus).focusProperties {
+                if (open) onEnter = { cancelFocusChange() }
+            }.onFocusChanged {
+                // The FAB portal borrows focus before its destination opens.
+                if (!open && front && !sourceMenuOpen) hadFocus = it.hasFocus
             }.focusRestorer().focusGroup().layout { measurable, constraints ->
                 val child = measurable.measure(constraints)
                 layout(child.width, child.height) {

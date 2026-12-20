@@ -169,6 +169,54 @@ class AssemblyContractTest {
         assertEquals(2, exits)
     }
 
+    @Test fun vocabularyEdgeAndDispatcherShareTheGuardedPageExit() {
+        var page: VocabularySecondaryState? = null
+        var exits = 0
+        fun binding() = VocabularyPageBack(page, { page }) { exits++ }
+        fun assertExit(state: VocabularySecondaryState?) {
+            page = state
+            val back = binding()
+            assertTrue(back.popsPage)
+            val before = exits
+            checkNotNull(back.onBack).invoke()
+            assertEquals(before + 1, exits)
+        }
+
+        assertExit(null) // Both loading and a failed dictionary read leave page null.
+        val idle = VocabularySecondaryState.open(listOf(VocabularyWord("1", "first")), 1)
+        assertExit(idle)
+        val armed = checkNotNull(binding().onBack)
+        val menu = idle.enter(WordEntry.Menu)
+        val selecting = menu.actOn(VocabularyAction.Select)
+        val confirm = selecting.actOn(VocabularyAction.SelectAll).actOn(VocabularyAction.Delete)
+        for (layer in listOf(menu, idle.enter(WordEntry.Add), selecting, confirm)) {
+            page = layer
+            val back = binding()
+            assertFalse(back.popsPage)
+            assertNull(back.onBack)
+            armed() // Even before the shell has observed the new target.
+        }
+        val pending = confirm.actOn(VocabularyAction.Confirm)
+        val request = checkNotNull(pending.pending)
+        for (writing in listOf(pending, idle.actOn(VocabularyAction.ToggleEnabled("1", false)))) {
+            page = writing
+            val back = binding()
+            assertFalse(back.popsPage)
+            checkNotNull(back.onBack).invoke()
+            armed()
+        }
+        page = selecting.actOn(VocabularyAction.Cancel)
+        armed() // Returning to an idle gallery must not revive the old gesture.
+        assertEquals(2, exits)
+        assertExit(page)
+        val unknown = pending.reduce(VocabularyEvent.Reply(request, VocabularyResult.Unknown)).state
+        assertTrue(unknown.uncertain && unknown.panel == VocabularyPanel.DeleteSelected)
+        assertExit(unknown)
+        val applied = pending.reduce(VocabularyEvent.Reply(request, VocabularyResult.Applied)).state
+        assertExit(applied)
+        assertExit(applied.reduce(VocabularyEvent.Settled(checkNotNull(applied.removal))).state)
+    }
+
     @Test fun onlyRejectedDictionaryValuesSuppressReload() {
         fun row(id: String) = JSONObject().put("id", id).put("phrase", "fixture").put("enabled", true)
         fun rejected(value: Any) {
@@ -281,8 +329,10 @@ class AssemblyContractTest {
         val shell = source("host/ComposeMochiShell")
         val switch = shell.substringAfter("private fun ComposeMochiShellContent(").substringBefore("private fun PrimaryContent(")
         assertTrue(switch.substringBefore("when {").contains("val wordList = rememberSaveableStateHolder()"))
-        assertTrue(switch.contains("VocabularyPage(state, entry, refresh) { words = null; refresh() }"))
-        assertTrue(switch.substringAfter("PrimaryBack(state, onIntent)").contains("{ preferences = it }, wordList)"))
+        val exit = switch.substringAfter("val close = { words = null; refresh() }", "")
+        assertTrue(exit.substringAfter("CompositionLocalProvider(LocalPageExit provides close)", "")
+            .contains("VocabularyPage(state, entry, refresh, close)"))
+        assertTrue(switch.substringAfter("PrimaryBack(state, onIntent)").contains("{ if (interactive) preferences = it }, wordList)"))
         val words = shell.substringAfter("PrimaryRouteId.VOCABULARY -> key(").substringBefore("GlobalDockAndFab(")
         assertTrue(words.contains("val placeholder = state.bridge.vocabularyLoading"))
         assertTrue(words.contains("initialScrollPosition = initial"))
@@ -406,7 +456,11 @@ class AssemblyContractTest {
         val reload = page.substringBefore("OpenLessSemanticButton(label = \"Reload\"")
         assertTrue(reload.trimEnd().endsWith("if (current?.uncertain == true || problem?.retryable == true) {"))
         assertEquals(1, page.split("reload++").size - 1)
-        assertTrue(page.contains("ChildPage(onBack = vocabularyBack(current)"))
+        assertTrue(page.substringAfter("if (!ready", "").substringBefore("return").contains("ChildPage(onBack = close)"))
+        val binding = page.substringAfter("val back = VocabularyPageBack(current, { page }) { if (port === active) close() }", "")
+        assertTrue(binding.substringAfter("Box(primaryLayer(masked = modal)) {", "").trimStart()
+            .startsWith("ChildPage(onBack = back.onBack, popsPage = back.popsPage) {"))
+        assertTrue(page.contains("val modal = current != null && !current.uncertain && current.panel != VocabularyPanel.None"))
         assertTrue(page.contains("Lifecycle.Event.ON_START -> if (port == null)"))
         assertTrue(page.contains("port = VocabularyPort(gateway, commands, lifecycle, filter)"))
         assertTrue(page.contains("Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> release()"))

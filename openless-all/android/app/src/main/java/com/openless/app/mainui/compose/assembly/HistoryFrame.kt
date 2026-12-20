@@ -21,6 +21,7 @@ internal fun day(value: String): LocalDate? = try {
 
 @Composable
 internal fun HistoryFrame(
+    allowPageDrag: Boolean,
     state: HistorySecondaryUiState,
     items: List<HistoryRecordUi>,
     detailMounted: Boolean,
@@ -53,7 +54,7 @@ internal fun HistoryFrame(
         else -> null
     }
     ShellLevel(open = editing && idle, push = true, source = {
-        ChildPage(onBack = back, popsPage = idle && back == null, actions = {
+        ChildPage(onBack = back, popsPage = allowPageDrag && idle && back == null, actions = {
             if (!detailMounted && (idle || state.menuOpen) && !state.selection.isSelecting &&
                 !state.detailOpen && state.liftedRecordId == null
             ) {

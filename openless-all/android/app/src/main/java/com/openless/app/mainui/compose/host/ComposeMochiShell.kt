@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -41,11 +42,13 @@ import androidx.compose.ui.unit.dp
 import com.openless.app.mainui.components.DockLabels
 import com.openless.app.mainui.compose.assembly.*
 import com.openless.app.mainui.compose.bridge.ConnectionState
+import com.openless.app.mainui.compose.bridge.Issue14UiIntent
 import com.openless.app.mainui.compose.components.dock.DockRootPage
 import com.openless.app.mainui.compose.components.dock.GlobalDockAndFab
 import com.openless.app.mainui.compose.designsystem.PrimaryDockLayout
 import com.openless.app.mainui.compose.designsystem.OpenLessCanvas
 import com.openless.app.mainui.compose.designsystem.OpenLessComponentState
+import com.openless.app.mainui.compose.designsystem.OpenLessEmptyState
 import com.openless.app.mainui.compose.designsystem.OpenLessGlassSurface
 import com.openless.app.mainui.compose.designsystem.OpenLessLightCanvas
 import com.openless.app.mainui.compose.designsystem.OpenLessPageLayer
@@ -57,12 +60,17 @@ import com.openless.app.mainui.compose.history.HistoryListPhase
 import com.openless.app.mainui.compose.history.HistoryScreen
 import com.openless.app.mainui.compose.navigation.FabRoute
 import com.openless.app.mainui.compose.navigation.GlobalNavigationAccessibilityLabels
+import com.openless.app.mainui.compose.navigation.PrimaryNavigationIntent
 import com.openless.app.mainui.compose.navigation.PrimaryRouteId
 import com.openless.app.mainui.compose.navigation.ScrollPositionPx
+import com.openless.app.mainui.compose.navigation.reducePrimaryNavigation
 import com.openless.app.mainui.compose.navigation.toFabRouteOrNull
 import com.openless.app.mainui.compose.overview.OverviewIntent
 import com.openless.app.mainui.compose.routes.home.HomeRoute
 import com.openless.app.mainui.compose.routes.settings.SettingsRoute
+import com.openless.app.mainui.compose.routes.settings.SettingsRouteLoad
+import com.openless.app.mainui.compose.routes.settings.SettingsRowDestination
+import com.openless.app.mainui.compose.routes.settings.settingsRouteSearchSections
 import com.openless.app.mainui.compose.routes.styles.StyleRoute
 import com.openless.app.mainui.compose.routes.vocab.VocabularyRoute
 import com.openless.app.mainui.compose.routes.vocab.VocabularyRouteIntent
@@ -106,10 +114,12 @@ fun ComposeMochiShell(
     // Share the page's visibility decision with the sibling chrome, not its transform.
     val words = rememberPageEntry(state, WordEntry.entries)
     val preferences = rememberPageEntry(state, SettingsEntry.entries)
+    val about = rememberPageEntry(state, aboutDestinations)
     val route = state.primaryNavigation.route
     val wordPage = route.id == PrimaryRouteId.VOCABULARY && words.value != null
     val settingsPage = preferences.value != null && (route.id == PrimaryRouteId.SETTINGS || route.id == PrimaryRouteId.HOME)
-    val primary = !state.recoveryClosed && state.historySecondary == null && !wordPage && !settingsPage &&
+    val aboutPage = route.id == PrimaryRouteId.SETTINGS && about.value != null
+    val primary = !state.recoveryClosed && state.historySecondary == null && !wordPage && !settingsPage && !aboutPage &&
         route.toFabRouteOrNull() != FabRoute.MARKET && route.toFabRouteOrNull() != FabRoute.TRANSLATION
     // HistoryDetailSheet is a real 82%-height sheet. The FAB flyout is not.
     val detail = !state.recoveryClosed && state.history.detail != HistoryDetailPhase.Closed && (state.historySecondary != null ||
@@ -122,19 +132,25 @@ fun ComposeMochiShell(
         floating = { if (primary) FloatingChrome(state, onIntent) },
     ) {
         OpenLessPageLayer(transparent = !wordPage) {
-            DockRootPage(state.primaryNavigation.selectedDockItem.takeIf { primary }) {
-                ShellStage {
-                    key(state.bridge.route, state.bridge.section, state.historySecondary != null) {
-                        val safe = Modifier.fillMaxSize().safeDrawingPadding()
-                        val source = if (route.id == PrimaryRouteId.SETTINGS) {
-                            Modifier.fillMaxSize().windowInsetsPadding(
-                                WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
-                            )
-                        } else safe
-                        ComposeMochiShellContent(state, onIntent, safe, source, words, preferences, primary, detail)
-                    }
-                }
+            ShellStage {
+                ComposeMochiShellContent(state, onIntent, words, preferences, about, primary, detail)
             }
+        }
+    }
+}
+
+// The root's saveable slot and bottom clearance belong to the source, never to
+// the full-screen destination. Covering a root does not change its identity.
+@Composable
+private fun DockSource(state: ComposeHostState, primary: Boolean, content: @Composable (Modifier) -> Unit) {
+    DockRootPage(state.primaryNavigation.selectedDockItem.takeIf { primary }) {
+        key(state.bridge.route, state.primaryNavigation.route) {
+            val source = if (state.primaryNavigation.route.id == PrimaryRouteId.SETTINGS) {
+                Modifier.fillMaxSize().windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
+                )
+            } else Modifier.fillMaxSize().safeDrawingPadding()
+            content(source)
         }
     }
 }
@@ -172,17 +188,33 @@ private fun ComposeHostFallbackNotice(
     }
 }
 
+private val aboutDestinations = listOf(
+    SettingsRowDestination.Help, SettingsRowDestination.ReleaseNotes,
+    SettingsRowDestination.Privacy, SettingsRowDestination.Licenses,
+)
+
+// Market and Translation change the bridge route. Project the same predecessor
+// as host Back without dispatching it or retaining a second business snapshot.
+private fun ComposeHostState.stylePageSource(): ComposeHostState {
+    val previous = reducePrimaryNavigation(primaryNavigation.copy(fabMenuOpen = false), PrimaryNavigationIntent.Back).state
+    val navigate = bridgeIntentForPrimaryRoute(previous.route) as Issue14UiIntent.Navigate
+    return copy(
+        primaryNavigation = previous,
+        bridge = bridge.copy(route = navigate.route, section = primaryRouteBackSection(previous.route, bridge.section)),
+    )
+}
+
 @Composable
 private fun ComposeMochiShellContent(
     state: ComposeHostState,
     onIntent: (ComposeHostIntent) -> Unit,
-    modifier: Modifier,
-    sourceModifier: Modifier,
     wordState: MutableState<WordEntry?>,
     preferencesState: MutableState<SettingsEntry?>,
+    aboutState: MutableState<SettingsRowDestination?>,
     primary: Boolean,
     detail: Boolean,
 ) {
+    val modifier = Modifier.fillMaxSize().safeDrawingPadding()
     // A terminal host only accepts ReturnToViews. A restored sheet or FAB must not trap focus.
     if (state.recoveryClosed) {
         Box(modifier.padding(vertical = OpenLessTheme.tokens.spacing.section)) {
@@ -193,38 +225,50 @@ private fun ComposeMochiShellContent(
     var words by wordState
     var preferences by preferencesState
     val section = preferences
+    val info = aboutState.value
     val entry = words
     val route = state.primaryNavigation.route
-    val wordList = rememberSaveableStateHolder()
     val history = state.historySecondary != null
     val settings = route.id == PrimaryRouteId.SETTINGS
-    // A statistic card, dictionary overlay or detail sheet owns its own transform.
-    // Only an actual hierarchy is allowed to translate both layers.
     val fromFab = state.historySecondary?.route?.entry == HistorySecondaryEntry.GLOBAL_FAB
     val stylePage = route.toFabRouteOrNull() == FabRoute.MARKET || route.toFabRouteOrNull() == FabRoute.TRANSLATION
+    val source = if (stylePage) state.stylePageSource() else state
     val hierarchy = !detail && (settings || fromFab || stylePage || (route.id == PrimaryRouteId.HOME && section != null))
-    ShellLevel(open = !primary, push = hierarchy, source = {
-        // Keep the exact settings scroll/focus subtree, not a second copy of its business state.
-        // Other host destinations own their own saveable list/route restoration.
-        if (primary || settings || (route.id == PrimaryRouteId.HOME && (section != null || fromFab))) {
-            Box(sourceModifier) {
-                if (primary) PrimaryBack(state, onIntent)
-                PrimaryContent(state, onIntent, primary, detail, { words = it }, { preferences = it }, wordList)
+    // The statistics card opens a plain list, not a container transform. VocabularyPage
+    // advertises the exact LocalPageExit only for its unavailable page, never its portal.
+    val statisticHistory = route.id == PrimaryRouteId.HOME &&
+        state.historySecondary?.route?.entry == HistorySecondaryEntry.STATISTIC_CARD
+    val returnOnly = !detail && (statisticHistory || (route.id == PrimaryRouteId.VOCABULARY && entry != null))
+    ShellLevel(
+        open = !primary, push = hierarchy, returnOnly = returnOnly,
+        sourceKey = source.primaryNavigation.route,
+        sourceMenuOpen = state.primaryNavigation.fabMenuOpen, fromFab = fromFab || stylePage,
+        source = {
+            DockSource(source, primary = source.primaryNavigation.selectedDockItem != null) { sourceModifier ->
+                val wordList = rememberSaveableStateHolder()
+                Box(sourceModifier) {
+                    if (primary) PrimaryBack(state, onIntent)
+                    val interactive = primary && !state.primaryNavigation.fabMenuOpen
+                    PrimaryContent(source, { if (interactive) onIntent(it) }, primary, detail,
+                        { if (interactive) aboutState.value = it },
+                        { if (interactive) words = it }, { if (interactive) preferences = it }, wordList)
+                }
             }
-        }
-    }) {
-        key(state.bridge.route, state.bridge.section, history, section, entry) {
+        },
+    ) {
+        key(state.bridge.route, state.bridge.section, history, section, entry, info) {
             Box(modifier = modifier) {
                 if (state.historySecondary != null) {
                     ComposeHostFallbackNotice(state, onIntent, Modifier.fillMaxSize()) {
                         val tokens = OpenLessTheme.tokens
                         HistoryFrame(
-                        state = state.historySecondary,
-                        items = state.history.items,
-                        detailMounted = detail,
-                        clearQuery = { onIntent(ComposeHostIntent.HistoryQueryChanged("")) },
-                        dispatch = { onIntent(ComposeHostIntent.HistorySecondary(it)) },
-                    ) { records, dispatch ->
+                            allowPageDrag = hierarchy || returnOnly,
+                            state = state.historySecondary,
+                            items = state.history.items,
+                            detailMounted = detail,
+                            clearQuery = { onIntent(ComposeHostIntent.HistoryQueryChanged("")) },
+                            dispatch = { onIntent(ComposeHostIntent.HistorySecondary(it)) },
+                        ) { records, dispatch ->
                         val secondaryDetailOpen = state.historySecondary.detailOpen
                         val detailMounted = state.history.detail != HistoryDetailPhase.Closed
                         HistorySecondaryScreen(
@@ -271,7 +315,16 @@ private fun ComposeMochiShellContent(
                 when {
                     route.id == PrimaryRouteId.VOCABULARY && entry != null -> {
                         val refresh = { onIntent(ComposeHostIntent.Vocabulary(VocabularyRouteIntent.Refresh)) }
-                        VocabularyPage(state, entry, refresh) { words = null; refresh() }
+                        val close = { words = null; refresh() }
+                        CompositionLocalProvider(LocalPageExit provides close) {
+                            VocabularyPage(state, entry, refresh, close)
+                        }
+                    }
+                    settings && info != null -> ChildPage(onBack = { aboutState.value = null }, popsPage = true) {
+                        val ready = state.settings.load as? SettingsRouteLoad.Ready
+                        val row = ready?.let { settingsRouteSearchSections(it.snapshot, "").about }
+                            ?.firstOrNull { it.destination == info }
+                        OpenLessEmptyState(title = row?.title ?: info.name, message = "Not available in this version.")
                     }
                     section != null && (route.id == PrimaryRouteId.SETTINGS || route.id == PrimaryRouteId.HOME) ->
                         SecondarySettings(section, { onIntent(ComposeHostIntent.ReturnToViews) }) { preferences = null }
@@ -290,6 +343,7 @@ private fun PrimaryContent(
     onIntent: (ComposeHostIntent) -> Unit,
     primary: Boolean,
     detail: Boolean,
+    openAbout: (SettingsRowDestination) -> Unit,
     openWords: (WordEntry) -> Unit,
     openSettings: (SettingsEntry) -> Unit,
     wordList: SaveableStateHolder,
@@ -321,6 +375,16 @@ private fun PrimaryContent(
                     reserveDockClearance = false,
                     state = state.settings,
                     onIntent = { value -> onIntent(ComposeHostIntent.Settings(value)) },
+                    onDestination = { destination ->
+                        when (destination) {
+                            // "Add OpenLess Keyboard" is installation, not the preferences link.
+                            SettingsRowDestination.Keyboard -> openSettings(SettingsEntry.Installation)
+                            SettingsRowDestination.Voice -> openSettings(SettingsEntry.Voice)
+                            SettingsRowDestination.Typing -> openSettings(SettingsEntry.Typing)
+                            in aboutDestinations -> openAbout(destination)
+                            else -> Unit // Appearance and retention controls edit in place.
+                        }
+                    },
                     modifier = Modifier.weight(1f),
                 )
                 SettingsLinks(openSettings) { onIntent(ComposeHostIntent.Overview(OverviewIntent.OpenHistory)) }
@@ -339,7 +403,8 @@ private fun PrimaryContent(
                 verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
             ) {
                 when (ComposeHostRouteRegistry.registrationFor(state.bridge.route)?.id) {
-                    PrimaryRouteId.HOME -> key(state.bridge.route, state.bridge.section) {
+                    // Back to Home carries the last style section, not a new Home page.
+                    PrimaryRouteId.HOME -> key(state.bridge.route) {
                         HomeRoute(
                             reserveDockClearance = false,
                             state = overviewUiStateForHost(state.bridge, state.history),
@@ -354,12 +419,13 @@ private fun PrimaryContent(
                     }
                     PrimaryRouteId.HISTORY -> key(state.bridge.route, state.bridge.section) {
                         HistoryScreen(
-                            state = state.history,
+                            // Only the foreground history owns the detail sheet.
+                            state = if (primary || !detail) state.history else state.history.copy(detail = HistoryDetailPhase.Closed),
                             onIntent = { value -> onIntent(ComposeHostIntent.History(value)) },
                             modifier = Modifier.weight(1f).fillMaxWidth(),
                         )
                     }
-                    PrimaryRouteId.VOCABULARY -> key(state.bridge.route, state.bridge.section) {
+                    PrimaryRouteId.VOCABULARY -> key(state.bridge.route) {
                         // Close refreshes the dictionary. Never let the short loading layout
                         // consume and clamp the saved LazyColumn index and row offset.
                         val placeholder = state.bridge.vocabularyLoading ||

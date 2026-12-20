@@ -3,6 +3,8 @@ package com.openless.app.mainui.compose.designsystem
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -12,14 +14,36 @@ import com.openless.app.mainui.compose.designsystem.mochi.NavigationBackAction
 import com.openless.app.mainui.compose.designsystem.mochi.ScrollingTitle
 
 internal const val NAVIGATION_BACK = "openless.navigation.back"
+internal val LocalBackButtonHit = staticCompositionLocalOf<Modifier> { Modifier }
 
 @Composable
 internal fun OpenLessBackButton(onBack: () -> Unit) {
     NavigationBackAction(
         modifier = Modifier.testTag(NAVIGATION_BACK).actionTarget(
             OpenLessComponentState(), null, OpenLessTheme.tokens.shapes.pill, onBack,
-        ),
+        ).then(LocalBackButtonHit.current),
         onClick = onBack,
+    )
+}
+
+/** The list row owns taps and accessibility activation; actionTarget adds keyboard and focus. */
+@Composable
+internal fun OpenLessNavigationRow(
+    title: String,
+    description: String,
+    modifier: Modifier,
+    subtitle: String?,
+    onClick: (() -> Unit)?,
+) {
+    val state = OpenLessComponentState(enabled = onClick != null)
+    // The fork keys its tap detector to row identity, which outlives a covered source.
+    val currentClick = rememberUpdatedState(onClick)
+    com.openless.app.mainui.compose.designsystem.mochi.OpenLessListRow(
+        title = title,
+        modifier = modifier.actionTarget(state, description, OpenLessTheme.tokens.shapes.control) { currentClick.value?.invoke() },
+        subtitle = subtitle,
+        enabled = state.enabled,
+        onClick = if (onClick == null) null else ({ currentClick.value?.invoke() }),
     )
 }
 
