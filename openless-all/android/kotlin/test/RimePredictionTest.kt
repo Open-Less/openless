@@ -20,7 +20,7 @@ class RimePredictionTest {
         } }
         val rows = RimePrediction.next("一起去北京", listOf("旅游", "旅游", "啊"),
             listOf("旅游", "旅游", "!", "啊", "欢迎你", ""), picks)
-        assertEquals(listOf("出差", "旅游", "时间", "大学", "市", "欢迎你"), rows)
+        assertEquals(listOf("欢迎你", "出差", "旅游", "时间", "大学", "市"), rows)
         assertEquals(listOf("出差", "旅游"), RimePrediction.next("北京", listOf("旅游"), emptyList(), picks).filter { it in listOf("旅游", "出差") })
     }
     @Test fun movesOnlyExistingCandidatesAndPreservesDefault() {
