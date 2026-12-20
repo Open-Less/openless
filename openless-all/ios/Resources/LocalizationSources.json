@@ -14601,6 +14601,12 @@
       ],
       "translationSource": "Native iOS App & Backend rewrite"
     },
+    "缩略预览": {
+      "callsites": [
+        "App/UI/Screens/Settings/KeyboardSettingsScreen.swift:86"
+      ],
+      "translationSource": "Native iOS translation"
+    },
     "键盘": {
       "callsites": [
         "App/SettingsView.swift:18"

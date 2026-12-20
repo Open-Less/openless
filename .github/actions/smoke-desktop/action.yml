@@ -15,6 +15,7 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
+        export OPENLESS_LINUX_FAST=1
         export OPENLESS_SKIP_FCITX5_PLUGIN=1
         export OPENLESS_LINUX_VERSION="$(cut -d+ -f1 VERSION)-$(cat openless-all/linux/host/package-revision)"
         export OPENLESS_DESKTOP_BINARY="$PWD/openless-all/desktop/linux/target/debug/openless"

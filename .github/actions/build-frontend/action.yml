@@ -68,3 +68,8 @@ runs:
         if-no-files-found: error
         include-hidden-files: true
         retention-days: 3
+
+    - name: Restore full checkout for downstream steps
+      if: always()
+      shell: bash
+      run: git sparse-checkout disable
