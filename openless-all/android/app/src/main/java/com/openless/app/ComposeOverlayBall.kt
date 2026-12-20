@@ -85,11 +85,12 @@ internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context)
     override val savedStateRegistry get() = registry.savedStateRegistry
     private val scope = MainScope()
     private var disposed = false
-    private var frame by mutableStateOf(BallFrame())
+    internal var frame by mutableStateOf(BallFrame())
+        private set
     private var guide by mutableStateOf<OverlaySwipeGuide?>(null)
     private var down: BallFrame? = null
     private var approved = false
-    private var multiple = false
+    private var gestureOwner: (() -> Unit)? = null
     private var forwarding = false
     override val face = ComposeView(context)
 
@@ -183,7 +184,9 @@ internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context)
     override fun disposeFace() {
         if (disposed) return
         disposed = true
+        frame = BallFrame()
         down = null
+        gestureOwner = null
         scope.cancel()
         face.disposeComposition()
         life.currentState = Lifecycle.State.DESTROYED
@@ -202,17 +205,21 @@ internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context)
         if (action == MotionEvent.ACTION_DOWN) {
             down = frame
             approved = false
-            multiple = false
+            gestureOwner = discardNativeGesture
             forwarding = frame.expanded || (frame.tapMode && frame.mayClick)
         }
         val start = down ?: return true
-        if (action == MotionEvent.ACTION_POINTER_DOWN) multiple = true
-        // Latch the owner even when a frame changes mid-press. The closing UP must
-        // never pass to the service (including its press-to-talk DOWN path).
-        if (!start.expanded) super.dispatchTouchEvent(event)
+        // A preview can change the frame during a valid swipe. Only the original
+        // binding may finish it; never send a synthetic session CANCEL to the service.
+        val interrupted = gestureOwner == null || gestureOwner !== discardNativeGesture ||
+            event.pointerCount > 1 || action == MotionEvent.ACTION_POINTER_DOWN ||
+            action == MotionEvent.ACTION_POINTER_UP
+        if (!start.expanded) {
+            if (interrupted) gestureOwner?.invoke() else super.dispatchTouchEvent(event)
+        }
         val up = action == MotionEvent.ACTION_UP
         val cancel = action == MotionEvent.ACTION_CANCEL
-        val valid = live(start) && !multiple && !cancel
+        val valid = live(start) && !interrupted && !cancel
         val release = if (up && valid) start.release(approved,
             event.eventTime - event.downTime >= ViewConfiguration.getLongPressTimeout().toLong())
             else BallFrame.Release.Ignore
@@ -227,8 +234,9 @@ internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context)
                 } finally { stop.recycle() }
             } else face.dispatchTouchEvent(event)
         }
-        if (up || cancel) {
+        if (interrupted || up || cancel) {
             down = null
+            gestureOwner = null
             approved = false
             forwarding = false
             if (release == BallFrame.Release.Expand) expandGuide(start)

@@ -1,12 +1,25 @@
 package com.openless.app
 
+import android.app.Activity
+import android.app.Application
+import android.os.Looper
+import android.view.MotionEvent
+import android.view.ViewConfiguration
+import android.view.WindowManager
+import android.widget.FrameLayout
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import com.openless.app.mainui.compose.designsystem.overlayLegendAnchors
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
+import org.robolectric.annotation.Config
 
 class OverlayBallFrameTest {
     private val idle = BallFrame(available = true)
@@ -83,5 +96,162 @@ class OverlayBallFrameTest {
         assertFalse(live.mayExpand)
         assertEquals(BallFrame.Release.Voice, live.release(true, true))
         assertFalse(idle.copy(visual = OverlayVisualState.Processing).mayExpand)
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [29], manifest = Config.NONE, application = OverlayBallDispatchTest.TestApp::class)
+class OverlayBallDispatchTest {
+    class TestApp : Application(), OpenLessProducerCaptureOwner {
+        val fake = OverlayProducerServiceRoutingTest.FakeBridge()
+        var failObserve = false
+        override val producerCaptureBridge = object : OpenLessProducerCaptureBridge by fake {
+            override fun observe(owner: CaptureProducerOwner, callback: (String) -> Unit): AutoCloseable {
+                check(!failObserve)
+                return fake.observe(owner, callback)
+            }
+        }
+    }
+
+    private lateinit var service: OpenLessOverlayService
+    private lateinit var ball: ComposeOverlayBall
+    private val app get() = service.application as TestApp
+    private val actions get() = app.fake.commands.map { it.getString("action") }
+
+    private fun refresh() {
+        service.javaClass.getDeclaredMethod("refreshExistingOverlayLayout", FrameLayout::class.java,
+            WindowManager.LayoutParams::class.java).apply { isAccessible = true }
+            .invoke(service, ball, ball.layoutParams)
+    }
+
+    private fun withBall(block: () -> Unit) {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().visible()
+        val controller = Robolectric.buildService(OpenLessOverlayService::class.java).create()
+        service = controller.get()
+        ball = ComposeOverlayBall(service)
+        val window = activity.get().window
+        try {
+            // Attach the real dispatch root, not a system overlay or a rendered composition.
+            window.windowManager.addView(ball, WindowManager.LayoutParams().apply {
+                type = WindowManager.LayoutParams.TYPE_APPLICATION_PANEL
+                token = window.decorView.windowToken
+            })
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(ball.isAttachedToWindow)
+            service.javaClass.getDeclaredField("iconButton").apply { isAccessible = true }.set(service, ball.face)
+            refresh()
+            assertTrue(ball.frame.mayClick && ball.frame.mayExpand)
+            block()
+            val beforeDetach = actions
+            window.windowManager.removeViewImmediate(ball)
+            assertFalse(ball.isAttachedToWindow || ball.frame.available)
+            ball.performClick()
+            assertEquals(beforeDetach, actions)
+        } finally {
+            if (ball.isAttachedToWindow) window.windowManager.removeViewImmediate(ball)
+            controller.destroy()
+            activity.pause().stop().destroy()
+        }
+    }
+
+    private fun touch(action: Int, x: Float = 0f, count: Int = 1, firstId: Int = 0, held: Boolean = false) {
+        val duration = if (held) ViewConfiguration.getLongPressTimeout().toLong() else 0L
+        val event = MotionEvent.obtain(1L, 1L + duration, action, count,
+            Array(count) { i -> MotionEvent.PointerProperties().apply { id = firstId + i } },
+            Array(count) { MotionEvent.PointerCoords().apply { this.x = x } },
+            0, 0, 1f, 1f, 0, 0, 0, 0)
+        try { assertTrue(ball.dispatchTouchEvent(event)) } finally { event.recycle() }
+    }
+
+    private fun interrupt(firstLift: Int, moveAfterLift: Boolean = true) {
+        touch(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), count = 2)
+        touch(MotionEvent.ACTION_POINTER_UP or (firstLift shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), count = 2)
+        if (moveAfterLift) touch(MotionEvent.ACTION_MOVE, x = -1000f, firstId = 1 - firstLift)
+        touch(MotionEvent.ACTION_UP, firstId = 1 - firstLift, held = true)
+    }
+
+    private fun confirmRecording() {
+        val sid = "00000000-0000-0000-0000-000000000001"
+        app.fake.event("started", app.fake.commands.single().getLong("requestId"), sid)
+        service.onCapsuleStateChangedWithSession("recording", null, 0.5f, sid)
+        assertEquals(OverlayVisualState.Recording, ball.frame.visual)
+    }
+
+    @Test fun secondPointerDropsPreviewAndTailButNextSingleSwipeCommits() = withBall {
+        assertTrue(ball.performClick())
+        confirmRecording()
+        for (firstLift in 0..1) {
+            touch(MotionEvent.ACTION_DOWN)
+            touch(MotionEvent.ACTION_MOVE, x = -1000f)
+            assertEquals(OverlayVisualState.Processing, ball.frame.visual)
+            interrupt(firstLift)
+            assertEquals(listOf("start"), actions)
+            assertEquals(OverlayVisualState.Recording, ball.frame.visual)
+        }
+        touch(MotionEvent.ACTION_DOWN)
+        touch(MotionEvent.ACTION_MOVE, x = -1000f)
+        touch(MotionEvent.ACTION_UP)
+        assertEquals(listOf("start", "stop"), actions)
+        assertTrue(app.fake.commands.last().getBoolean("translation"))
+        assertFalse(ball.frame.available)
+    }
+
+    @Test fun interruptedHoldDoesNotStopOrCancelButRealCancelStillWorks() = withBall {
+        val prefs = app.filesDir.resolve("OpenLess/preferences.json")
+        prefs.parentFile!!.mkdirs()
+        prefs.writeText("""{"androidOverlayActivationMode":"long_press"}""")
+        try {
+            refresh()
+            touch(MotionEvent.ACTION_DOWN)
+            confirmRecording()
+            interrupt(1, moveAfterLift = false)
+            touch(MotionEvent.ACTION_CANCEL)
+            assertEquals(listOf("start"), actions)
+            touch(MotionEvent.ACTION_DOWN)
+            touch(MotionEvent.ACTION_CANCEL)
+            assertEquals(listOf("start", "cancel"), actions)
+            app.fake.event("cancelled", app.fake.commands.first().getLong("requestId"), "00000000-0000-0000-0000-000000000001")
+            touch(MotionEvent.ACTION_DOWN)
+            app.fake.event("started", app.fake.commands.last().getLong("requestId"), "00000000-0000-0000-0000-000000000002")
+            touch(MotionEvent.ACTION_UP)
+            assertEquals(listOf("start", "cancel", "start", "stop"), actions)
+        } finally { prefs.delete() }
+    }
+
+    @Test fun failedRegistrationThenSameRootRetryRestoresGuideWithoutProducerFrame() = withBall {
+        val oldClick = Shadows.shadowOf(ball).onClickListener!!
+        touch(MotionEvent.ACTION_DOWN)
+        fun revoke() = service.javaClass.getDeclaredMethod("revokeNativeRoot").apply { isAccessible = true }.invoke(service)
+        revoke()
+        assertFalse(ball.frame.available)
+        app.failObserve = true
+        refresh()
+        assertFalse(ball.frame.mayClick || ball.frame.mayExpand)
+        assertFalse(ball.performClick())
+        app.failObserve = false
+        refresh()
+        assertTrue(ball.isAttachedToWindow && ball.frame.mayClick && ball.frame.mayExpand)
+        oldClick.onClick(ball)
+        touch(MotionEvent.ACTION_UP, held = true)
+        assertFalse(ball.frame.expanded)
+        assertTrue(actions.isEmpty())
+        touch(MotionEvent.ACTION_DOWN)
+        touch(MotionEvent.ACTION_UP, held = true)
+        assertTrue(ball.frame.expanded)
+        revoke()
+        assertFalse(ball.frame.available || ball.frame.expanded)
+        refresh()
+        assertTrue(ball.performClick())
+        assertEquals(listOf("start"), actions)
+        touch(MotionEvent.ACTION_DOWN)
+        revoke()
+        refresh()
+        assertTrue(ball.frame.mayExpand)
+        // A late CANCEL from the revoked press must not end the replacement request.
+        assertTrue(ball.performClick())
+        touch(MotionEvent.ACTION_CANCEL)
+        assertEquals(listOf("start", "start"), actions)
+        assertEquals(app.fake.owner, app.fake.commandOwners.last())
+        assertTrue(ball.frame.active && ball.frame.available)
     }
 }
