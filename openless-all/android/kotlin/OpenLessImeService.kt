@@ -159,7 +159,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             }
         }
     }
-    private fun stopLiveIme() {
+    private fun stopLiveIme(preservePresentation: Boolean = false) {
         localChinese.reset()
         keyboardSwitchGeneration++
         pendingKeyboardChoice = null
@@ -169,7 +169,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // Establish closing synchronously, before detaching the old renderer. Completion
         // drains off the UI thread; all writer admission stays barred meanwhile.
         liveIme?.let { liveWriterOwner.retire(it) }
-        typingPanel?.clearExperiment()
+        typingPanel?.clearExperiment(preservePresentation = preservePresentation)
         liveIme = null; liveImePort = null
         typingPanel?.setClipboardSuggestion(null,{},{})
         typingPanel?.setLiveSuggestionChips(emptyList())
@@ -287,7 +287,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 renderClipboardQuickChip()
                 if (model.blocked) updateStatus(hint)
             } },
-            exited = { android.os.Handler(Looper.getMainLooper()).post { if (liveIme === model) { temporaryFeature=null;liveIme = null; liveImePort = null; typingPanel?.clearExperiment(); decoder.close(); liveImeDecoder = null; renderEnglishCandidates(emptyList()) } } },
+            exited = { android.os.Handler(Looper.getMainLooper()).post { if (liveIme === model) { temporaryFeature=null;liveIme = null; liveImePort = null
+                // Keep the current keyboard form/font instead of snapping back to the
+                // plain 26-key Normal layout, then repaint the mode the user is on.
+                typingPanel?.clearExperiment(preservePresentation = true); decoder.close(); liveImeDecoder = null
+                renderTypingKeyboard(); refreshLatinCandidateBar() } } },
             learning = prefs.getBoolean("ime_actor_enabled", false) && prefs.getBoolean("ime_actor_learning", false) && personalizedLearningAllowed() && ImeContactNames.names(this).isEmpty(),
             // Cursor context / next-word prediction: password fields, hosts with
             // IME_FLAG_NO_PERSONALIZED_LEARNING and sensitive packages stay out.
@@ -2527,7 +2531,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         if (!isLocalKeyboardMode(choice)) return
         // The saved preference already names the local mode; only the tool-only
         // actor stands between it and the local session.
-        stopLiveIme()
+        // Preserve the current form/font: the default clear would reset the panel to
+        // the Normal 26-key surface and flash before the local repaint below lands.
+        stopLiveIme(preservePresentation = true)
         val panel = typingPanel ?: return
         panel.submitCandidates(emptyList(), null, null)
         // Repaint this panel in place: a surface rebuild would discard the
