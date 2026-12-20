@@ -260,8 +260,10 @@ export struct ImeEmojiPanel {
   }
 
   build() {
+    // 弹性高度外壳：严格跟随外层键盘高度缩放，裁掉溢出并以键盘底色铺满。
     Column() {
-      Text(this.heading()).fontSize('13vp').fontColor(ImeTheme.secondary)
+      Column() {
+        Text(this.heading()).fontSize('13vp').fontColor(ImeTheme.secondary)
         .width('100%').height(30).textAlign(TextAlign.Start).padding({ left: 16, right: 16 })
       // HM-X2: ONE scroll container. The old Scroll { Grid() } nested a
       // vertically scrollable Grid inside a vertical Scroll, so every drag had
@@ -304,7 +306,8 @@ export struct ImeEmojiPanel {
           .onClick(() => session.backspace())
       }.width('100%').height(46).padding({ top: 7, bottom: 7, left: 4, right: 4 })
       .backgroundColor(ImeTheme.keyboard)
-    }.width('100%').height('100%').padding({ bottom: 6 })
-    .backgroundColor(ImeTheme.keyboard)
+      }.width('100%').height('100%').padding({ bottom: 6 })
+      .backgroundColor(ImeTheme.keyboard)
+    }.width('100%').height('100%').clip(true).backgroundColor(ImeTheme.keyboard)
   }
 }

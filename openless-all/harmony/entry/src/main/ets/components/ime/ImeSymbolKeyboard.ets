@@ -315,12 +315,15 @@ export struct ImeSymbolKeyboard {
   }
 
   build() {
+    // 弹性高度外壳：严格跟随外层键盘高度缩放，裁掉溢出并以键盘底色铺满。
     Column() {
-      if (this.panel === '数字') {
-        this.numbers()
-      } else {
-        this.symbolPage()
-      }
-    }.width('100%').height('100%')
+      Column() {
+        if (this.panel === '数字') {
+          this.numbers()
+        } else {
+          this.symbolPage()
+        }
+      }.width('100%').height('100%')
+    }.width('100%').height('100%').clip(true).backgroundColor(ImeTheme.keyboard)
   }
 }
