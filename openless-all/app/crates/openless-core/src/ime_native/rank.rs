@@ -78,7 +78,7 @@ impl Models {
         self.words.as_ref().map_or(0, |m| gain(m, &[word], "</s>"))
     }
     pub(super) fn upper(&self, text: &str) -> i64 {
-        8 * WEIGHT
+        8 * WEIGHT * PARTICLE_WEIGHT
             * (i64::from(self.words.is_some())
                 + if self.chars.is_some() {
                     text.chars().count() as i64
@@ -90,29 +90,35 @@ impl Models {
         &self,
         req: &Request<'_>,
         last: Option<(&str, Kind)>,
+        context: [&'a str; 2],
+        text: &'a str,
+    ) -> (i64, [&'a str; 2]) {
+        self.advance_from(last.map_or_else(|| prefix(req), |p| p.0), context, text)
+    }
+    fn advance_from<'a>(
+        &self,
+        previous: &str,
         mut context: [&'a str; 2],
         text: &'a str,
     ) -> (i64, [&'a str; 2]) {
-        let mut score = particle_cost(last.map_or_else(|| prefix(req), |p| p.0), text);
-        let previous = last.map_or_else(|| prefix(req), |p| p.0);
+        let mut score = particle_cost(previous, text);
         if let Some(m) = &self.words {
             // A shared OLZHNG1 table backs off one bit per missing order.
             // On single-character boundaries its fallback is the word bigram.
             if self.chars.as_ref().is_some_and(|c| Arc::ptr_eq(c, m))
                 && previous == context[1]
-                && text.chars().nth(1).is_none()
+                && text.chars().count() == 1
             {
                 let hist = &context[usize::from(context[0].is_empty())..];
                 let (value, skipped) = m.score_token(hist, text);
                 let chars = evidence(m, text, hist.len(), value, skipped);
-                let words = if hist.len() == 1 {
+                let words = if hist.len() == 1 || (hist[0] != "<s>" && skipped == 0) {
                     chars
-                } else if skipped == 0 {
-                    gain(m, &[previous], text)
                 } else {
-                    evidence(m, text, 1, value + 1., skipped - 1)
+                    gain(m, &[previous], text)
                 };
-                return (chars + words, [context[1], text]);
+                score += weighted(hist[0], text, chars) + weighted(previous, text, words);
+                return (score, [context[1], text]);
             }
             // Use the widest available order: a word trigram when both history
             // slots are filled, otherwise the bigram. Summing both would count
@@ -146,6 +152,58 @@ impl Models {
             }
         }
         (score, context)
+    }
+}
+
+#[cfg(test)]
+mod particle_tests {
+    use super::*;
+    use crate::ime_resources::{ResourceKey, ResourceOwner};
+
+    fn model() -> Arc<CompactLm> {
+        let header = serde_json::json!({"format":"OLZHNG1","version":1,"order":3,
+            "vocabulary":["<unk>","我","的"],"counts":[2,2,1],
+            "quantization_bits":8,"backoff_penalty_log2":1.0}).to_string();
+        let mut bytes = b"OLZHNG1\0".to_vec();
+        bytes.extend((header.len() as u32).to_le_bytes());
+        bytes.extend(header.as_bytes());
+        for (key, q) in [(1u64, 96), (2, 96), (1 << 21 | 2, 0), (2 << 21 | 1, 0),
+            (1 << 42 | 2 << 21 | 1, 80)] {
+            bytes.extend(key.to_le_bytes());
+            bytes.push(q);
+        }
+        let key = ResourceKey { kind: "lm".into(), locale: "zh".into(),
+            content_hash: "fixture".into(), format_version: 1 };
+        Arc::new(CompactLm::parse(Arc::new(ResourceOwner::owned(key, bytes))).unwrap())
+    }
+
+    #[test]
+    fn shared_matches_independent_particle_scores() {
+        let m = model();
+        let shared = Models { chars: Some(m.clone()), words: Some(m.clone()) };
+        let split = Models { chars: Some(m), words: Some(model()) };
+        for history in [["", "<s>"], ["", "我"], ["我", "的"], ["的", "我"], ["<s>", "的"]] {
+            for text in ["的", "地", "得", "我"] {
+                assert_eq!(shared.advance_from(history[1], history, text),
+                    split.advance_from(history[1], history, text), "{history:?} {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn upper_bounds_particle_delta() {
+        let m = model();
+        for chars in [None, Some(m.clone())] {
+            for words in [None, Some(m.clone()), Some(model())] {
+                let models = Models { chars: chars.clone(), words };
+                for history in [["", "我"], ["", "的"], ["我", "的"], ["的", "我"]] {
+                    for text in ["的", "我", "我的", "的我", "地", "得"] {
+                        let delta = models.advance_from(history[1], history, text).0;
+                        assert!(delta <= models.upper(text), "{history:?} {text} {delta}");
+                    }
+                }
+            }
+        }
     }
 }
 

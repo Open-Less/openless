@@ -80,41 +80,19 @@ fn trim_merge_pool(texts: &mut Vec<(String, u16)>, exact: &[String]) {
         k
     });
 }
-/// Apply per-tier pure-Han quotas and the total page cap while keeping
-/// non-Chinese rows (emoji appendages, raw escapes, mixed Latin rows) anchored
-/// in their reranker slots.
-fn trim_final_output(output: Vec<String>, promote_han_length: bool) -> Vec<String> {
-    let mut han: Vec<String> = output
-        .iter()
-        .filter(|s| is_pure_han_text(s))
-        .cloned()
-        .collect();
-    if promote_han_length && han.len() > 1 {
-        han.sort_by(|a, b| b.chars().count().cmp(&a.chars().count()));
-    }
+/// Apply quotas without moving surviving rows across reranker positions.
+fn trim_final_output(mut output: Vec<String>) -> Vec<String> {
     let mut counts = [0usize; 5];
-    let mut kept = Vec::with_capacity(han.len());
-    for text in han {
-        let tier = han_tier(&text);
-        if counts[tier] >= TIER_QUOTA[tier] {
-            continue;
+    output.retain(|text| {
+        if !is_pure_han_text(text) {
+            return true;
         }
+        let tier = han_tier(text);
         counts[tier] += 1;
-        kept.push(text);
-    }
-    let mut kept = kept.into_iter();
-    let mut rebuilt = Vec::with_capacity(output.len());
-    for slot in output {
-        if is_pure_han_text(&slot) {
-            if let Some(text) = kept.next() {
-                rebuilt.push(text);
-            }
-        } else {
-            rebuilt.push(slot);
-        }
-    }
-    rebuilt.truncate(CANDIDATE_CAP);
-    rebuilt
+        counts[tier] <= TIER_QUOTA[tier]
+    });
+    output.truncate(CANDIDATE_CAP);
+    output
 }
 #[derive(Default)]
 pub(super) struct ProState {
@@ -881,23 +859,7 @@ impl Controller {
         if self.pro.config.t9 {
             output.retain(|s| !s.chars().any(|c| c.is_ascii_digit()));
         }
-        // Final display order (all Chinese lanes, incl. short T9 drafts): among
-        // rows that contain Chinese, more characters first within the same
-        // consumed span. Non-Chinese rows (raw English, emoji appendages) keep
-        // their reranker positions — Chinese length must never promote an emoji
-        // above its word, so such rows are anchored in place and only the
-        // Chinese slots are re-ordered among themselves. Stable within equal
-        // lengths: paging (fixed 6/page, by id) and commit indices never jump;
-        // consumption ends travel with each candidate unchanged. A long T9
-        // draft keeps the reranker score order: blindly promoting the longest
-        // row there surfaces an overlong garbage concatenation from an
-        // ambiguous digit run above the best-scored reading.
-        // Pure-Han rows are ordered by length tier and bounded per tier; a
-        // word+emoji appendage (我很开心😄) or mixed Han+Latin row is not pure
-        // Han and stays anchored in its reranker slot instead of moving.
-        // Long T9 drafts keep reranker score order, but still respect quotas.
-        let promote_han_length = !self.pro.config.t9 || p.input.chars().count() <= 8;
-        output = trim_final_output(output, promote_han_length);
+        output = trim_final_output(output);
         let display_hits: BTreeMap<_, _> = hits
             .into_iter()
             .rev()
@@ -1099,7 +1061,13 @@ impl Controller {
 
 #[cfg(test)]
 mod merge_budget_tests {
-    use super::reserve_exact_and_composed;
+    use super::*;
+
+    #[test]
+    fn final_output_preserves_semantic_order() {
+        let rows = ["常用", "AI", "低置信长串候选"].map(String::from).to_vec();
+        assert_eq!(trim_final_output(rows.clone()), rows);
+    }
 
     #[test]
     fn exact_native_survives_full_lexicon_and_composition() {
@@ -1118,7 +1086,7 @@ mod merge_budget_tests {
             .chain(["三字词甲", "三字词乙", "三字词丙", "三字词丁"].into_iter().map(String::from))
             .chain(["常用".to_string(), "词表".to_string()])
             .collect();
-        let out = trim_final_output(long, true);
+        let out = trim_final_output(long);
         let sentences = out
             .iter()
             .filter(|s| is_pure_han_text(s) && s.chars().count() >= 5)

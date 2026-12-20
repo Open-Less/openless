@@ -58,6 +58,49 @@ fn limit_choices(choices: &mut Vec<Choice>) {
     });
     choices.truncate(MAX_CHOICES);
 }
+// Each beam has one bytes.end, so text alone identifies duplicates here.
+fn rank_span(mut rows: Vec<(u8, Choice)>, at: usize, n: usize, nine: bool) -> Vec<Choice> {
+    let rank = |(tier, c): &(u8, Choice)| (c.completion, *tier, Reverse(c.score));
+    rows.sort_by(|a, b| a.1.text.cmp(&b.1.text).then_with(|| rank(a).cmp(&rank(b))));
+    rows.dedup_by(|a, b| a.1.text == b.1.text);
+    rows.sort_by_key(rank);
+    if at == n && n >= LONG_INPUT {
+        let mut sentences = 0;
+        rows.retain(|(_, c)| c.completion || {
+            sentences += 1;
+            sentences <= long_sentences(n)
+        });
+    }
+    if nine && n <= 8 {
+        rows.sort_by_key(|(_, c)| Reverse(c.text.chars().count()));
+    }
+    rows.into_iter().map(|(_, c)| c).collect()
+}
+
+#[cfg(test)]
+mod span_tests {
+    use super::*;
+    fn row(end: usize, text: &str, tier: u8, score: i64) -> (u8, Choice) {
+        (tier, Choice { id: CandidateId(0), text: text.into(), bytes: 0..end,
+            source: Kind::Pinyin, score, completion: false })
+    }
+
+    #[test]
+    fn sentence_quota_counts_unique_best_readings() {
+        let rows = vec![row(14, "甲", 1, 100), row(14, "甲", 0, 1), row(14, "甲", 0, 4),
+            row(14, "乙", 1, 90), row(14, "丙", 0, 3), row(14, "丁", 0, 2)];
+        let out = rank_span(rows, 14, 14, false);
+        assert_eq!(out.iter().map(|c| c.score).collect::<Vec<_>>(), [4, 3, 2]);
+    }
+
+    #[test]
+    fn long_nine_keeps_tier_then_score() {
+        let rows = vec![row(9, "甲乙丙", 1, 99), row(9, "甲乙", 0, 1), row(9, "甲", 0, 2)];
+        let out = rank_span(rows, 9, 9, true);
+        assert_eq!(out.iter().map(|c| c.score).collect::<Vec<_>>(), [2, 1, 99]);
+    }
+}
+
 const LONG_SENTENCES: usize = 3;
 fn long_sentences(n: usize) -> usize {
     if n > 30 {
@@ -470,9 +513,8 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
         .iter()
         .any(|p| !p.completion && p.tier == phonetic::EXACT);
     let mut choices = Vec::new();
-    let mut seen = HashSet::new();
-    let mut sentences = 0;
     for (at, beam) in graph.into_iter().enumerate().rev() {
+        let mut rows = Vec::new();
         for path in beam {
             if at == n
                 && covered
@@ -482,18 +524,8 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
             {
                 continue;
             }
-            // A long composition offers only a few whole-sentence predictions;
-            // the rest of the page decays into shorter prefixes and single
-            // characters so a wrong sentence is one short step away.
-            if at == n && !path.completion && n >= LONG_INPUT {
-                if sentences >= long_sentences(n) {
-                    continue;
-                }
-                sentences += 1;
-            }
             if let Some((_, source)) = path.last {
-                seen.insert((at, path.text.clone()));
-                choices.push((
+                rows.push((
                     path.tier,
                     Choice {
                         id: CandidateId(0),
@@ -506,42 +538,11 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                 ));
             }
         }
-        if seen.len() >= cap * 2 {
+        // Beams already arrive in descending consumed-span order.
+        choices.extend(rank_span(rows, at, n, req.stamp.mode == Mode::Nine));
+        if choices.len() >= cap * 2 {
             break;
         }
-    }
-    // Tier first, score second: an exact full spelling always precedes an
-    // abbreviation, which always precedes a repaired reading of the same span.
-    choices.sort_by(|(ta, a), (tb, b)| {
-        (
-            Reverse(a.bytes.end),
-            a.completion,
-            *ta,
-            Reverse(a.score),
-            &a.text,
-        )
-            .cmp(&(
-                Reverse(b.bytes.end),
-                b.completion,
-                *tb,
-                Reverse(b.score),
-                &b.text,
-            ))
-    });
-    let mut choices: Vec<Choice> = choices.into_iter().map(|(_, c)| c).collect();
-    seen.clear();
-    choices.retain(|c| seen.insert((c.bytes.end, c.text.clone())));
-    // Final display order for nine-key drafts: the consumed span stays the
-    // primary key so partial-prefix candidates never jump ahead of a longer
-    // consumed span. Within the same span more Chinese characters first,
-    // preserving the score/tier order above for equal-length ties (stable
-    // sort), so a two-char reading precedes a one-char one on the same digits.
-    if req.stamp.mode == Mode::Nine {
-        choices.sort_by(|a, b| {
-            Reverse(a.bytes.end)
-                .cmp(&Reverse(b.bytes.end))
-                .then_with(|| b.text.chars().count().cmp(&a.text.chars().count()))
-        });
     }
     if let Some(i) = alternate
         .and_then(|text| {
