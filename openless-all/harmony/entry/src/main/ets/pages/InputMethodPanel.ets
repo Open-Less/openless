@@ -1064,7 +1064,7 @@ struct InputMethodPanel {
       voiceHoldMs: 500,
       repeatIntervalMs: 60,
       blocked: this.isBlocked(),
-      header: this.strokeHeaderBuilder,
+      header: (): void => { this.strokeHeaderBuilder() },
       controller: this.strokeController,
       onCommand: (command: string): void => { this.handleStrokeCommand(command) },
       onText: (text: string): void => { this.commitLiteral(text) },
@@ -1129,7 +1129,7 @@ struct InputMethodPanel {
     ImeVoicePage({
       palette: this.paletteState,
       englishUi: false,
-      header: this.voiceHeaderBuilder,
+      header: (): void => { this.voiceHeaderBuilder() },
       statusText: this.status,
       recording: this.voicePhase === 'recording',
       processing: this.voicePhase === 'processing' || this.voicePhase === 'inserting',
@@ -1258,7 +1258,7 @@ struct InputMethodPanel {
   @Builder
   keyboardSurfaceBuilder() {
     ImeFormShell({
-      content: this.formContentBuilder,
+      content: (): void => { this.formContentBuilder() },
       palette: this.paletteState,
       form: this.form,
       insets: this.windowInsets(),
@@ -1299,8 +1299,8 @@ struct InputMethodPanel {
         draftKey: '',
         surfaceHeight: 0,
         onSurfaceSize: (_size: ImeSurfaceSize): void => { this.syncAll() },
-        keyboard: this.keyboardSurfaceBuilder,
-        draft: this.draftSlotBuilder
+        keyboard: (): void => { this.keyboardSurfaceBuilder() },
+        draft: (): void => { this.draftSlotBuilder() }
       })
     }
     .width('100%')
