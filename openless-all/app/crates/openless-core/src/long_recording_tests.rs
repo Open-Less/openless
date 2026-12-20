@@ -367,10 +367,10 @@ async fn long_recording_real_http_truncation_is_retried_without_typing_partial_o
                 .unwrap();
             assert!(!prompt.contains("…[truncated]"));
             let input = prompt
-                .split_once("<raw_transcript>\n")
+                .split_once("<speech>\n")
                 .unwrap()
                 .1
-                .split_once("\n</raw_transcript>")
+                .split_once("\n</speech>")
                 .unwrap()
                 .0
                 .to_string();

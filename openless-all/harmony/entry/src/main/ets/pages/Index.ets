@@ -12,8 +12,11 @@ struct Index {
   private api: HarmonyApi = new HarmonyApi();
   @State private backendReady: boolean = false;
   @State private startupError: string = '';
+  @State private detailsOpen: boolean = false;
 
-  aboutToAppear(): void {
+  private initRuntime(): void {
+    this.startupError = '';
+    this.backendReady = false;
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       console.info('[OpenLess Native] backend dataDir=' + context.filesDir + '/openless');
@@ -21,16 +24,26 @@ struct Index {
       const result = nativeHost.initBackend(context.filesDir + '/openless', context.cacheDir + '/openless');
       const response: Record<string, Object> = JSON.parse(result);
       if (response['ok'] !== true) {
-        this.startupError = String(response['error']);
+        const detail = String(response['error'] ?? '');
+        console.error('[OpenLess Native] startup failed: ' + detail);
+        this.startupError = detail || 'unknown';
       } else {
         this.api.restoreCredentials().then(() => {
           this.backendReady = true;
           console.info('[OpenLess Native] Rust core and secure vault ready');
-        }).catch((error: Error) => { this.startupError = String(error); });
+        }).catch((error: Error) => {
+          console.error('[OpenLess Native] restoreCredentials failed: ' + String(error));
+          this.startupError = String(error);
+        });
       }
     } catch (error) {
+      console.error('[OpenLess Native] init exception: ' + String(error));
       this.startupError = String(error);
     }
+  }
+
+  aboutToAppear(): void {
+    this.initRuntime();
   }
 
   aboutToDisappear(): void {
@@ -44,9 +57,47 @@ struct Index {
   build() {
     Column() {
       if (this.startupError) {
-        Text('后端启动失败：' + this.startupError).padding(24)
+        Column({ space: 12 }) {
+          Text('无法启动 OpenLess 服务')
+            .fontSize(17)
+            .fontWeight(FontWeight.Medium)
+            .textAlign(TextAlign.Center)
+          Text('初始化本地服务时遇到问题，你的本地数据未丢失。')
+            .fontSize(13)
+            .fontColor('#71717a')
+            .textAlign(TextAlign.Center)
+          Button('重试')
+            .onClick(() => { this.initRuntime(); })
+          Button(this.detailsOpen ? '收起详情' : '查看详情')
+            .type(ButtonType.Normal)
+            .backgroundColor(Color.Transparent)
+            .fontColor('#71717a')
+            .fontSize(12)
+            .onClick(() => { this.detailsOpen = !this.detailsOpen; })
+          if (this.detailsOpen) {
+            Text(this.startupError)
+              .fontSize(11)
+              .fontColor('#71717a')
+              .padding(10)
+              .width('100%')
+          }
+        }
+        .width('100%')
+        .height('100%')
+        .padding({ left: 28, right: 28 })
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
       } else if (!this.backendReady) {
-        Text('正在启动后端…').padding(24)
+        Column({ space: 12 }) {
+          LoadingProgress().width(28).height(28)
+          Text('正在启动本地服务…')
+            .fontSize(13)
+            .fontColor('#71717a')
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
       } else {
       Web({ src: $rawfile('web/index.html'), controller: this.controller })
         .javaScriptProxy({ object: this.api, name: 'OpenLessHarmonyApi', methodList: ['invoke', 'request', 'takeResult'], controller: this.controller })

@@ -55,8 +55,8 @@
   flex: 1 1 auto;
 }
 .ol-dialog-overlay:not(.is-closing) .ol-dialog-card :is(.ol-dialog-body, .ol-channel-dialog-body) {
-  animation: ol-content-lag-in var(--ol-m-page-duration, 240ms) var(--ease-out-strong)
-    var(--ol-m-content-lag, 25ms) backwards;
+  animation: ol-content-lag-in var(--duration-sm) var(--ease-out-strong)
+    var(--ol-m-content-lag, 100ms) backwards;
 }
 @media (prefers-reduced-motion: reduce) {
   .ol-dialog-overlay:not(.is-closing) .ol-dialog-card :is(.ol-dialog-body, .ol-channel-dialog-body) {

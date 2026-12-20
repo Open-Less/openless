@@ -18,12 +18,14 @@ pub fn set_app_style_assignment(
     core: CoreState<'_>,
     assignment: AppStyleAssignment,
 ) -> Result<AppStyleRouting, String> {
-    core.set_app_style_assignment(assignment).map_err(|error| error.to_string())
+    core.set_app_style_assignment(assignment)
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
 pub fn clear_input_app_history(core: CoreState<'_>) -> Result<AppStyleRouting, String> {
-    core.clear_input_app_history().map_err(|error| error.to_string())
+    core.clear_input_app_history()
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -31,29 +33,16 @@ pub async fn get_input_app_icons(
     app: AppHandle,
     core: CoreState<'_>,
 ) -> Result<std::collections::BTreeMap<String, String>, String> {
-    let inputs = core.app_style_routing().map_err(|error| error.to_string())?
-        .apps.into_iter().map(|entry| entry.app);
-    #[cfg(target_os = "macos")]
-    return Ok(crate::activity_app_icons::macos_input_app_icons(&app, inputs.collect()).await);
-    #[cfg(target_os = "windows")]
-    {
-        let _ = app;
-        Ok(crate::activity_app_icons::windows_icons(inputs.map(|app| app.id).collect()).await)
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let inputs = core
+        .app_style_routing()
+        .map_err(|error| error.to_string())?
+        .apps
+        .into_iter()
+        .map(|entry| entry.app);
     {
         let _ = (app, inputs);
         Ok(Default::default())
     }
-}
-
-fn refresh_tray_menu_async(app: &AppHandle) {
-    let app_for_main = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        if let Err(err) = crate::refresh_tray_microphone_menu(&app_for_main) {
-            log::warn!("[tray] refresh after style change failed: {err}");
-        }
-    });
 }
 
 pub(crate) fn activate_style_pack_by_id(
@@ -71,7 +60,7 @@ pub(crate) fn activate_style_pack_by_id(
         pack.enabled
     );
     let pack = backend.activate_style_pack(id).map_err(|e| e.to_string())?;
-    refresh_tray_menu_async(app);
+
     log::info!("[style-pack] activate helper applied id={id}");
     Ok(pack)
 }
@@ -112,7 +101,7 @@ pub fn create_style_pack_from_template(
     let created = core
         .create_style_pack(template)
         .map_err(|e| e.to_string())?;
-    refresh_tray_menu_async(&app);
+
     Ok(created)
 }
 
@@ -131,7 +120,7 @@ pub fn save_style_pack(
     let saved = core
         .update_style_pack(style_pack)
         .map_err(|e| e.to_string())?;
-    refresh_tray_menu_async(&app);
+
     Ok(saved)
 }
 
@@ -188,7 +177,7 @@ pub fn set_style_pack_enabled(
     );
     core.set_style_pack_enabled(&id, enabled)
         .map_err(|e| e.to_string())?;
-    refresh_tray_menu_async(&app);
+
     let prefs = core.get_preferences();
     core.list_style_packs(&prefs.active_style_pack_id)
         .map_err(|e| e.to_string())
@@ -204,7 +193,7 @@ pub fn reset_builtin_style_pack(
     let saved = core
         .reset_builtin_style_pack(&id)
         .map_err(|e| e.to_string())?;
-    refresh_tray_menu_async(&app);
+
     Ok(saved)
 }
 
@@ -218,7 +207,7 @@ pub fn delete_style_pack(
     let _host_guard = coord.lock_settings_host();
     log::info!("[style-pack] command delete requested id={id}");
     let outcome = core.remove_style_pack(&id).map_err(|e| e.to_string())?;
-    refresh_tray_menu_async(&app);
+
     if let Some(change) = &outcome.effects.hotkeys {
         if let Err(error) = coord.apply_hotkey_runtime_change(change) {
             log::warn!("[style-pack] refresh hotkeys after delete failed: {error}");
@@ -240,7 +229,6 @@ pub fn import_style_pack_from_zip(
             "file-path"
         }
     );
-    #[cfg(target_os = "android")]
     if zip_path.starts_with("content://") {
         let bytes = crate::android::jni::android::read_content_uri(
             &zip_path,
@@ -268,11 +256,13 @@ pub fn export_style_pack_to_zip(
             "file-path"
         }
     );
-    #[cfg(target_os = "android")]
     {
         crate::style_zip_transfer::export_zip(
             &target_path,
-            || core.export_style_pack_bytes(&id).map_err(|error| error.to_string()),
+            || {
+                core.export_style_pack_bytes(&id)
+                    .map_err(|error| error.to_string())
+            },
             crate::android::jni::android::write_content_uri,
             || {
                 core.export_style_pack_path(&id, std::path::Path::new(&target_path))
@@ -280,9 +270,6 @@ pub fn export_style_pack_to_zip(
             },
         )?;
     }
-    #[cfg(not(target_os = "android"))]
-    core.export_style_pack_path(&id, std::path::Path::new(&target_path))
-        .map_err(|e| e.to_string())?;
     Ok(target_path)
 }
 
@@ -311,6 +298,6 @@ pub fn set_style_enabled(
     );
     core.set_style_pack_enabled(&pack_id, enabled)
         .map_err(|e| e.to_string())?;
-    refresh_tray_menu_async(&app);
+
     Ok(())
 }

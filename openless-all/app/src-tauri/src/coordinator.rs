@@ -5,8 +5,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 
-#[cfg(target_os = "windows")]
-use crate::asr::local::{FoundryLocalRuntime, SherpaOnnxRuntime};
 use crate::combo_hotkey::{ComboHotkeyError, ComboHotkeyEvent, ComboHotkeyMonitor};
 use crate::hotkey::{HotkeyEvent, HotkeyMonitor};
 use crate::insertion::TextInserter;
@@ -14,7 +12,7 @@ use crate::persistence::{
     ActivityStore, CorrectionRuleStore, DictionaryStore, HistoryStore, PreferencesStore,
     StylePackStore,
 };
-use crate::qa_adapter::TauriQaHostContext;
+use crate::qa_adapter::QaHostContext;
 
 use crate::types::{
     CapsulePayload, CapsuleState, CapsuleStyle, HotkeyCapability, HotkeyStatus, HotkeyStatusState,
@@ -24,287 +22,31 @@ mod capsule_focus;
 #[path = "coordinator/dictation_core.rs"]
 mod dictation;
 mod hotkey_loops;
-#[cfg(not(mobile))]
-mod style_menu;
 mod native_dictation_key;
 mod restore_runtime;
-#[cfg(all(not(mobile), target_os = "windows"))]
-pub(crate) mod selection_voice_session;
 pub(crate) mod voice_edit_session;
-use capsule_focus::*;
 use crate::capsule_feedback::{
     core_capsule_hide_delay, VoiceActivationFeedback, CAPSULE_AUTO_HIDE_DELAY_MS,
 };
+use capsule_focus::*;
 pub(crate) use capsule_focus::{
     capture_external_focus_target, capture_focus_target, capture_frontmost_app,
     restore_focus_target_if_possible,
 };
 use hotkey_loops::*;
-#[cfg(not(mobile))]
-use style_menu::*;
 use native_dictation_key::try_install_mouse_dictation;
 
 pub(crate) use dictation::{less_computer_event_replay_after, LessComputerEventReplay};
 
 pub(super) fn qa_event_target() -> &'static str {
-    #[cfg(target_os = "android")]
     {
         "main"
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        "qa"
     }
 }
 
 #[cfg(any(debug_assertions, test))]
 use dictation::{handle_pressed, handle_released};
 use dictation::{handle_pressed_edge, handle_released_edge, handle_trigger_combined};
-
-/// Window width of the vocabulary suggestion card (logical points).
-const VOCAB_CARD_WIDTH: f64 = 320.0;
-const VOCAB_CARD_ROW_HEIGHT: f64 = 36.0;
-const VOCAB_CARD_CHROME_HEIGHT: f64 = 72.0;
-const VOCAB_CARD_EDGE_MARGIN: f64 = 24.0;
-
-/// Shows the vocabulary suggestion card by reusing and resizing the capsule window.
-fn show_vocab_suggestion_card(inner: &Arc<Inner>) {
-    let epoch = inner.vocab_card_epoch.next();
-    let Some(capsule) = inner.host.capsule_window() else {
-        return;
-    };
-    let inner_for_main = Arc::clone(inner);
-    let _ = capsule.run_on_main_thread(move |capsule| {
-        let inner = inner_for_main;
-        if !inner.vocab_card_epoch.is_current(epoch) {
-            return;
-        }
-        let pending = inner.backend.pending_corrections();
-        if pending.is_empty() {
-            return;
-        }
-        let height = VOCAB_CARD_CHROME_HEIGHT + VOCAB_CARD_ROW_HEIGHT * pending.len() as f64;
-        let observation_ids: Vec<_> = pending.iter().map(|item| item.observation_id).collect();
-        if inner.backend.snapshot().dictation.phase != openless_core::DictationPhase::Idle
-            || inner.backend.less_computer_active_session().is_some()
-        {
-            log::debug!("[vocab-card] suppressed: a dictation session is in flight");
-            inner.backend.dismiss_pending_corrections();
-            return;
-        }
-        inner.vocab_card_visible.store(true, Ordering::SeqCst);
-        #[cfg(not(mobile))]
-        if let Err(e) = capsule.set_card_hit_test_mode() {
-            log::warn!("[vocab-card] enabling card hit testing failed: {e}");
-            hide_vocab_suggestion_card(&inner);
-            return;
-        }
-        #[cfg(not(target_os = "windows"))]
-        if let Err(e) = capsule.set_size(VOCAB_CARD_WIDTH, height) {
-            log::warn!("[vocab-card] resize failed: {e}");
-            hide_vocab_suggestion_card(&inner);
-            return;
-        }
-        if let Err(e) = capsule.position_vocab_card(
-            VOCAB_CARD_WIDTH,
-            height,
-            VOCAB_CARD_EDGE_MARGIN,
-            &observation_ids,
-            inner
-                .backend
-                .get_preferences()
-                .vocabulary_learning_settings
-                .suggestion_position,
-        ) {
-            log::warn!("[vocab-card] position failed: {e}");
-            hide_vocab_suggestion_card(&inner);
-            return;
-        }
-        if let Err(e) = capsule.refresh_card_hit_test() {
-            log::warn!("[vocab-card] refreshing card hit testing failed: {e}");
-            hide_vocab_suggestion_card(&inner);
-            return;
-        }
-        capsule.invalidate_layout();
-        if !capsule.show_vocab_card() {
-            log::warn!("[vocab-card] no-activate show failed; suppressing this presentation");
-            let _ = capsule.hide();
-            #[cfg(not(mobile))]
-            let _ = capsule.restore_capsule_hit_test_mode();
-            inner.vocab_card_visible.store(false, Ordering::SeqCst);
-            inner.backend.dismiss_pending_corrections();
-        }
-        #[cfg(target_os = "macos")]
-        capsule.restore_main_window_key_if_active();
-    });
-}
-
-/// Dismisses the vocabulary suggestion card and restores the capsule window.
-fn hide_vocab_suggestion_card(inner: &Arc<Inner>) {
-    let epoch = inner
-        .vocab_card_epoch
-        .request_hide(&inner.vocab_card_visible);
-    inner.backend.dismiss_pending_corrections();
-    let Some(epoch) = epoch else {
-        return;
-    };
-    let Some(capsule) = inner.host.capsule_window() else {
-        return;
-    };
-    let inner = Arc::clone(inner);
-    let _ = capsule.run_on_main_thread(move |capsule| {
-        if !inner.vocab_card_epoch.is_current(epoch) {
-            return;
-        }
-        let _ = capsule.hide();
-        #[cfg(not(mobile))]
-        if let Err(e) = capsule.restore_capsule_hit_test_mode() {
-            log::warn!("[vocab-card] restoring capsule hit testing failed: {e}");
-        }
-        #[cfg(mobile)]
-        if let Err(e) = capsule.restore_capsule_geometry() {
-            log::warn!("[vocab-card] restoring capsule geometry failed: {e}");
-        }
-        inner.vocab_card_visible.store(false, Ordering::SeqCst);
-    });
-}
-
-const FALLBACK_CARD_WIDTH: f64 = 360.0;
-const FALLBACK_CARD_INITIAL_HEIGHT: f64 = 260.0;
-const FALLBACK_CARD_MIN_HEIGHT: f64 = 96.0;
-const FALLBACK_CARD_MAX_HEIGHT: f64 = 320.0;
-
-fn validated_fallback_card_height(
-    active_presentation_id: Option<u64>,
-    presentation_id: u64,
-    height: f64,
-) -> Result<Option<f64>, String> {
-    if !height.is_finite() {
-        return Err("fallback card height must be finite".into());
-    }
-    if active_presentation_id != Some(presentation_id) {
-        return Ok(None);
-    }
-    Ok(Some(
-        height
-            .ceil()
-            .clamp(FALLBACK_CARD_MIN_HEIGHT, FALLBACK_CARD_MAX_HEIGHT),
-    ))
-}
-
-/// Shows the insert-fallback card with a copy button when insertion into the target app fails.
-fn show_insert_fallback_card(inner: &Arc<Inner>, text: String, reason: &'static str) {
-    if text.trim().is_empty() {
-        return;
-    }
-    let Some(capsule) = inner.host.capsule_window() else {
-        return;
-    };
-    let inner_for_main = Arc::clone(inner);
-    let _ = capsule.run_on_main_thread(move |capsule| {
-        let inner = inner_for_main;
-        if inner.backend.snapshot().dictation.phase != openless_core::DictationPhase::Idle
-            || inner.backend.less_computer_active_session().is_some()
-        {
-            log::debug!("[fallback-card] suppressed: a dictation session is in flight");
-            return;
-        }
-        let presentation_id = inner.host.begin_insert_fallback_card();
-        let payload = crate::types::InsertFallbackCardPayload {
-            text,
-            reason: reason.to_string(),
-            presentation_id,
-        };
-        #[cfg(not(mobile))]
-        if let Err(e) = capsule.set_card_hit_test_mode() {
-            log::warn!("[fallback-card] enabling card hit testing failed: {e}");
-        }
-        if let Err(e) = capsule.set_size(FALLBACK_CARD_WIDTH, FALLBACK_CARD_INITIAL_HEIGHT) {
-            log::warn!("[fallback-card] resize failed: {e}");
-        }
-        if let Err(e) =
-            capsule.position_fallback_card(FALLBACK_CARD_WIDTH, FALLBACK_CARD_INITIAL_HEIGHT)
-        {
-            log::warn!("[fallback-card] position failed: {e}");
-        }
-        if let Err(e) = capsule.refresh_card_hit_test() {
-            log::warn!("[fallback-card] refreshing card hit testing failed: {e}");
-        }
-        capsule.invalidate_layout();
-        inner.host.emit_insert_fallback(&payload);
-        capsule.show_for_recording(true);
-        #[cfg(target_os = "macos")]
-        capsule.restore_main_window_key_if_active();
-        log::info!(
-            "[fallback-card] shown: reason={reason} chars={}",
-            payload.text.chars().count()
-        );
-    });
-}
-
-fn report_insert_fallback_card_height(
-    inner: &Arc<Inner>,
-    presentation_id: u64,
-    height: f64,
-) -> Result<(), String> {
-    let active_presentation_id = inner.host.active_insert_fallback_presentation_id();
-    let Some(height) =
-        validated_fallback_card_height(active_presentation_id, presentation_id, height)?
-    else {
-        return Ok(());
-    };
-    let Some(capsule) = inner.host.capsule_window() else {
-        return Ok(());
-    };
-    let inner_for_main = Arc::clone(inner);
-    capsule.run_on_main_thread(move |capsule| {
-        if !inner_for_main
-            .host
-            .insert_fallback_presentation_is_current(presentation_id)
-        {
-            return;
-        }
-        if let Err(e) = capsule.set_size(FALLBACK_CARD_WIDTH, height) {
-            log::warn!("[fallback-card] measured resize failed: {e}");
-        }
-        if let Err(e) = capsule.position_fallback_card(FALLBACK_CARD_WIDTH, height) {
-            log::warn!("[fallback-card] measured position failed: {e}");
-        }
-        if let Err(e) = capsule.refresh_card_hit_test() {
-            log::warn!("[fallback-card] refreshing measured card hit testing failed: {e}");
-        }
-    })
-}
-
-fn hide_insert_fallback_card(inner: &Arc<Inner>) {
-    let _event_guard = inner.capsule_event_lock.lock();
-    let (was_visible, deferred_capsule) = inner.host.dismiss_insert_fallback_card();
-    if !was_visible {
-        return;
-    }
-    let Some(capsule) = inner.host.capsule_window() else {
-        return;
-    };
-    let host = inner.host.clone();
-    let backend = Arc::clone(&inner.backend);
-    let _ = capsule.run_on_main_thread(move |capsule| {
-        host.clear_insert_fallback();
-        let _ = capsule.hide();
-        #[cfg(not(mobile))]
-        if let Err(e) = capsule.restore_capsule_hit_test_mode() {
-            log::warn!("[fallback-card] restoring capsule hit testing failed: {e}");
-        }
-        #[cfg(mobile)]
-        if let Err(e) = capsule.restore_capsule_geometry() {
-            log::warn!("[fallback-card] restoring capsule geometry failed: {e}");
-        }
-        if let Some(payload) = deferred_capsule {
-            let preferences = backend.get_preferences();
-            let show_capsule = payload.selection_polish || preferences.show_capsule;
-            capsule.apply_capsule_payload(&payload, show_capsule, preferences.capsule_style, true);
-        }
-    });
-}
 
 pub struct Coordinator {
     inner: Arc<Inner>,
@@ -351,9 +93,9 @@ fn shared_backend_from_stores(
     vocab: &DictionaryStore,
     correction_rules: &CorrectionRuleStore,
     app: crate::core_adapters::AppHandleSlot,
-    native_asr: crate::core_adapters::TauriNativeAsrDependencies,
+    native_asr: crate::core_adapters::NativeAsrDependencies,
     hotkey_status: Arc<Mutex<HotkeyStatus>>,
-    qa_context: Arc<TauriQaHostContext>,
+    qa_context: Arc<QaHostContext>,
     startup_error: Option<openless_core::BackendError>,
 ) -> Arc<openless_core::OpenLessBackend> {
     let data_dir = crate::persistence::data_dir().unwrap_or_else(|error| {
@@ -383,36 +125,14 @@ fn shared_backend_from_stores(
         preferences: prefs.core(),
         history: history.core(),
         activity: activity.core(),
-        expression_profile: openless_core::expression_observation::open_shared_expression_profile(
-            config.data_dir.join("expression-profile.json"),
-        ),
+        expression_profile:
+            openless_core::expression_observation::open_shared_expression_profile_at_data_dir(
+                &config.data_dir,
+            ),
         vocabulary: vocab.core(),
         correction_rules: correction_rules.core(),
         style_packs: style_packs.core(),
     };
-    #[cfg(not(mobile))]
-    let usage_recorder = {
-        let usage_app = Arc::clone(&app);
-        let notify_usage_changed = move || {
-            crate::tauri_coordinator_host::notify_service_usage_changed(&usage_app);
-        };
-        match openless_core::usage_ledger::UsageLedger::open(
-            config.data_dir.join("service-usage.json"),
-        )
-        .and_then(|ledger| {
-            openless_core::usage_ledger::UsageRecorder::start_with_change_listener(
-                Arc::new(ledger),
-                notify_usage_changed,
-            )
-        }) {
-            Ok(recorder) => Some(Arc::new(recorder)),
-            Err(error) => {
-                log::warn!("service usage unavailable: {error}");
-                None
-            }
-        }
-    };
-    #[cfg(mobile)]
     let usage_recorder = None;
     let backend_slot = crate::core_adapters::backend_slot();
     let mut dependencies = crate::core_adapters::backend_dependencies(
@@ -451,21 +171,6 @@ fn shared_backend_from_stores(
     backend
 }
 
-#[cfg(all(not(mobile), target_os = "windows"))]
-fn bind_qa_selection_voice_target(
-    qa_context: &Arc<TauriQaHostContext>,
-    selection_voice_host: &Arc<Mutex<selection_voice_session::SelectionVoiceHostState>>,
-) {
-    let selection_voice_host = Arc::clone(selection_voice_host);
-    qa_context.set_selection_voice_target_binder(Arc::new(move |session_id, target| {
-        selection_voice_session::bind_selection_voice_target_state(
-            &selection_voice_host,
-            session_id,
-            target,
-        )
-    }));
-}
-
 struct StylePackHotkeyRegistration {
     binding: crate::types::ShortcutBinding,
     _monitor: ComboHotkeyMonitor,
@@ -479,8 +184,7 @@ struct Inner {
     settings_host_gate: Mutex<()>,
     hotkey_resume_started: AtomicBool,
     inserter: TextInserter,
-    vocab_card_visible: AtomicBool,
-    vocab_card_epoch: crate::vocab_card_placement::PresentationEpoch,
+
     hotkey: Mutex<Option<HotkeyMonitor>>,
     hotkey_status: Arc<Mutex<HotkeyStatus>>,
     window_hotkey_press_id: AtomicU64,
@@ -489,7 +193,6 @@ struct Inner {
     less_computer_combo_pending_press: Mutex<Option<crate::hotkey::HotkeyCombinedEdge>>,
     combo_hotkey: Mutex<Option<ComboHotkeyMonitor>>,
     side_aware_combo: Mutex<Option<crate::side_aware_combo::SideAwareComboMonitor>>,
-    /// Mouse4/Mouse5 听写监听（WH_MOUSE_LL）；与 combo / side-aware 互斥。
     mouse_dictation: Mutex<Option<crate::mouse_dictation::MouseDictationMonitor>>,
     translation_hotkey: Mutex<Option<ComboHotkeyMonitor>>,
     skip_auto_style_hotkey: Mutex<Option<ComboHotkeyMonitor>>,
@@ -497,12 +200,6 @@ struct Inner {
     open_app_hotkey: Mutex<Option<ComboHotkeyMonitor>>,
     quick_note_hotkey: Mutex<Option<ComboHotkeyMonitor>>,
     style_pack_hotkeys: Mutex<std::collections::HashMap<String, StylePackHotkeyRegistration>>,
-    #[cfg(not(mobile))]
-    selection_polish_hotkey: Mutex<Option<ComboHotkeyMonitor>>,
-    #[cfg(all(not(mobile), target_os = "windows"))]
-    selection_voice_host: Arc<Mutex<selection_voice_session::SelectionVoiceHostState>>,
-    #[cfg(all(not(mobile), target_os = "windows"))]
-    selection_voice_capture: Mutex<Option<Arc<openless_core::VoiceTranscriptionSession>>>,
     voice_edit_host: Arc<Mutex<voice_edit_session::VoiceEditHostState>>,
     coding_agent_modifier_hotkey: Mutex<Option<HotkeyMonitor>>,
     coding_agent_combo_hotkey: Mutex<Option<ComboHotkeyMonitor>>,
@@ -511,7 +208,7 @@ struct Inner {
     capsule_event_lock: Mutex<()>,
     voice_activation_feedback: Mutex<VoiceActivationFeedback>,
     selection_polish_capsule_active: AtomicBool,
-    qa_context: Arc<TauriQaHostContext>,
+    qa_context: Arc<QaHostContext>,
     shutdown: AtomicBool,
 }
 
@@ -523,7 +220,6 @@ enum ActionHotkeyKind {
 }
 
 impl Coordinator {
-    #[cfg(mobile)]
     pub(crate) fn bind_selection_voice_target(
         &self,
         _session_id: openless_core::SessionId,
@@ -533,15 +229,6 @@ impl Coordinator {
     }
 
     pub fn new() -> Self {
-        #[cfg(target_os = "windows")]
-        {
-            Self::new_with_local_runtimes(
-                Arc::new(FoundryLocalRuntime::new()),
-                Arc::new(SherpaOnnxRuntime::new()),
-            )
-        }
-
-        #[cfg(not(target_os = "windows"))]
         {
             let gate = startup_sync_gate();
             let mut startup_error = gate.as_ref().err().cloned();
@@ -586,14 +273,16 @@ impl Coordinator {
 
             let app = crate::core_adapters::app_handle_slot();
             #[cfg(local_asr_sherpa)]
-            let native_asr = crate::core_adapters::TauriNativeAsrDependencies::new(
+            let native_asr = crate::core_adapters::NativeAsrDependencies::new(
                 Arc::new(crate::asr::local::FoundryLocalRuntime::new()),
                 Arc::new(crate::asr::local::SherpaOnnxRuntime::new()),
             );
             #[cfg(not(local_asr_sherpa))]
-            let native_asr = crate::core_adapters::TauriNativeAsrDependencies::new();
-            let hotkey_status = Arc::new(Mutex::new(HotkeyStatus::default()));
-            let qa_context = Arc::new(TauriQaHostContext::default());
+            let native_asr = crate::core_adapters::NativeAsrDependencies::new();
+            let hotkey_status = Arc::new(Mutex::new(HotkeyStatus::for_profile(
+                &crate::build_identity::platform_profile(),
+            )));
+            let qa_context = Arc::new(QaHostContext::default());
             let backend = shared_backend_from_stores(
                 &history,
                 &activity,
@@ -608,15 +297,11 @@ impl Coordinator {
                 startup_error,
             );
 
-            let host = crate::tauri_coordinator_host::TauriCoordinatorHost::new(
-                Arc::clone(&app),
-                Arc::clone(&qa_context),
+            let host = crate::tauri_coordinator_host::TauriCoordinatorHost::new(Arc::clone(&app));
+            let hotkey_runtime_target = openless_core::HotkeyRuntimeTarget::from_preferences(
+                &backend.get_preferences(),
+                &crate::build_identity::platform_profile(),
             );
-            let voice_surface_host = host.clone();
-            qa_context.bind_voice_surface_owner(Arc::new(move |active| {
-                voice_surface_host.set_qa_voice_active(active)
-            }));
-            let hotkey_runtime_target = (&backend.get_preferences()).into();
             let inner = Arc::new(Inner {
                 host,
                 backend,
@@ -625,8 +310,7 @@ impl Coordinator {
                 settings_host_gate: Mutex::new(()),
                 hotkey_resume_started: AtomicBool::new(false),
                 inserter: TextInserter::new(),
-                vocab_card_visible: AtomicBool::new(false),
-            vocab_card_epoch: crate::vocab_card_placement::PresentationEpoch::default(),
+
                 hotkey: Mutex::new(None),
                 hotkey_status,
                 window_hotkey_press_id: AtomicU64::new(0),
@@ -642,14 +326,6 @@ impl Coordinator {
                 open_app_hotkey: Mutex::new(None),
                 quick_note_hotkey: Mutex::new(None),
                 style_pack_hotkeys: Mutex::new(std::collections::HashMap::new()),
-                #[cfg(not(mobile))]
-                selection_polish_hotkey: Mutex::new(None),
-                #[cfg(all(not(mobile), target_os = "windows"))]
-                selection_voice_host: Arc::new(Mutex::new(
-                    selection_voice_session::SelectionVoiceHostState::default(),
-                )),
-                #[cfg(all(not(mobile), target_os = "windows"))]
-                selection_voice_capture: Mutex::new(None),
                 voice_edit_host: Arc::new(Mutex::new(
                     voice_edit_session::VoiceEditHostState::default(),
                 )),
@@ -663,144 +339,8 @@ impl Coordinator {
                 qa_context: Arc::clone(&qa_context),
                 shutdown: AtomicBool::new(false),
             });
-            #[cfg(all(not(mobile), target_os = "windows"))]
-            bind_qa_selection_voice_target(&qa_context, &inner.selection_voice_host);
-            #[cfg(not(mobile))]
-            configure_style_menu(&inner);
             Self { inner }
         }
-    }
-
-    #[cfg(target_os = "windows")]
-    pub fn new_with_foundry_runtime(foundry_local_runtime: Arc<FoundryLocalRuntime>) -> Self {
-        Self::new_with_local_runtimes(foundry_local_runtime, Arc::new(SherpaOnnxRuntime::new()))
-    }
-
-    #[cfg(target_os = "windows")]
-    pub fn new_with_local_runtimes(
-        foundry_local_runtime: Arc<FoundryLocalRuntime>,
-        sherpa_onnx_runtime: Arc<SherpaOnnxRuntime>,
-    ) -> Self {
-        let gate = startup_sync_gate();
-        let mut startup_error = gate.as_ref().err().cloned();
-        let _sync_gate = gate.ok();
-        let history = startup_store(
-            &mut startup_error,
-            HistoryStore::new,
-            HistoryStore::new_fallback,
-        );
-        let prefs = startup_store(
-            &mut startup_error,
-            PreferencesStore::new,
-            PreferencesStore::new_fallback,
-        );
-        if startup_error.is_none()
-            && _sync_gate
-                .as_ref()
-                .is_some_and(|gate| !gate.recovery_required().unwrap_or(true))
-        {
-            crate::net::set_use_system_proxy(prefs.get().use_system_proxy);
-        }
-        let style_packs = startup_store(
-            &mut startup_error,
-            || StylePackStore::new(&prefs),
-            StylePackStore::new_fallback,
-        );
-        let vocab = startup_store(
-            &mut startup_error,
-            DictionaryStore::new,
-            DictionaryStore::new_fallback,
-        );
-        let correction_rules = startup_store(
-            &mut startup_error,
-            CorrectionRuleStore::new,
-            CorrectionRuleStore::new_fallback,
-        );
-        let activity = startup_store(
-            &mut startup_error,
-            ActivityStore::load,
-            ActivityStore::new_fallback,
-        );
-
-        let app = crate::core_adapters::app_handle_slot();
-        let hotkey_status = Arc::new(Mutex::new(HotkeyStatus::default()));
-        let selection_voice_host = Arc::new(Mutex::new(
-            selection_voice_session::SelectionVoiceHostState::default(),
-        ));
-        let qa_context = Arc::new(TauriQaHostContext::default());
-        let backend = shared_backend_from_stores(
-            &history,
-            &activity,
-            &prefs,
-            &style_packs,
-            &vocab,
-            &correction_rules,
-            Arc::clone(&app),
-            crate::core_adapters::TauriNativeAsrDependencies::new(
-                Arc::clone(&foundry_local_runtime),
-                Arc::clone(&sherpa_onnx_runtime),
-            ),
-            Arc::clone(&hotkey_status),
-            Arc::clone(&qa_context),
-            startup_error,
-        );
-
-        let host = crate::tauri_coordinator_host::TauriCoordinatorHost::new(
-            Arc::clone(&app),
-            Arc::clone(&qa_context),
-        );
-        let voice_surface_host = host.clone();
-        qa_context.bind_voice_surface_owner(Arc::new(move |active| {
-            voice_surface_host.set_qa_voice_active(active)
-        }));
-        let hotkey_runtime_target = (&backend.get_preferences()).into();
-        let inner = Arc::new(Inner {
-            host,
-            backend,
-            less_computer_voice: Mutex::new(None),
-            hotkey_runtime_target: Mutex::new(hotkey_runtime_target),
-            settings_host_gate: Mutex::new(()),
-            hotkey_resume_started: AtomicBool::new(false),
-            inserter: TextInserter::new(),
-            vocab_card_visible: AtomicBool::new(false),
-            vocab_card_epoch: crate::vocab_card_placement::PresentationEpoch::default(),
-            hotkey: Mutex::new(None),
-            hotkey_status,
-            window_hotkey_press_id: AtomicU64::new(0),
-            shortcut_recording_active: AtomicBool::new(false),
-            less_computer_press_generation: AtomicU64::new(0),
-            less_computer_combo_pending_press: Mutex::new(None),
-            combo_hotkey: Mutex::new(None),
-            side_aware_combo: Mutex::new(None),
-            mouse_dictation: Mutex::new(None),
-            translation_hotkey: Mutex::new(None),
-                skip_auto_style_hotkey: Mutex::new(None),
-            switch_style_hotkey: Mutex::new(None),
-            open_app_hotkey: Mutex::new(None),
-            quick_note_hotkey: Mutex::new(None),
-            style_pack_hotkeys: Mutex::new(std::collections::HashMap::new()),
-            #[cfg(not(mobile))]
-            selection_polish_hotkey: Mutex::new(None),
-            #[cfg(all(not(mobile), target_os = "windows"))]
-            selection_voice_host: Arc::clone(&selection_voice_host),
-            #[cfg(all(not(mobile), target_os = "windows"))]
-            selection_voice_capture: Mutex::new(None),
-            voice_edit_host: Arc::new(
-                Mutex::new(voice_edit_session::VoiceEditHostState::default()),
-            ),
-            coding_agent_modifier_hotkey: Mutex::new(None),
-            coding_agent_combo_hotkey: Mutex::new(None),
-            last_capsule_state: Mutex::new(None),
-            capsule_event_epoch: AtomicU64::new(0),
-            capsule_event_lock: Mutex::new(()),
-            voice_activation_feedback: Mutex::new(VoiceActivationFeedback::default()),
-            selection_polish_capsule_active: AtomicBool::new(false),
-            qa_context: Arc::clone(&qa_context),
-            shutdown: AtomicBool::new(false),
-        });
-        bind_qa_selection_voice_target(&qa_context, &selection_voice_host);
-        configure_style_menu(&inner);
-        Self { inner }
     }
 
     pub fn startup_error(&self) -> Option<openless_core::BackendError> {
@@ -864,19 +404,7 @@ impl Coordinator {
         voice_edit_session::snapshot(&self.inner)
     }
 
-    pub fn show_core_insert_fallback(&self, text: String, reason: &str) {
-        let reason = match reason {
-            "partial_stream" => crate::types::INSERT_FALLBACK_REASON_PARTIAL_STREAM,
-            _ => crate::types::INSERT_FALLBACK_REASON_INSERT_FAILED,
-        };
-        show_insert_fallback_card(&self.inner, text, reason);
-    }
-
     pub fn present_core_capsule(&self, payload: CapsulePayload) {
-        #[cfg(not(mobile))]
-        if self.inner.host.ask_owns_capsule() {
-            return;
-        }
         let captured_revision = self.inner.host.capsule_revision();
         let _ = self.present_core_capsule_at_revision(payload, None, captured_revision);
     }
@@ -904,8 +432,10 @@ impl Coordinator {
         let (epoch, revision) = {
             let _guard = self.inner.capsule_event_lock.lock();
             let other_owner = self.selection_voice_owns_capsule()
-                || self.inner.selection_polish_capsule_active.load(Ordering::SeqCst)
-                || self.inner.vocab_card_visible.load(Ordering::SeqCst)
+                || self
+                    .inner
+                    .selection_polish_capsule_active
+                    .load(Ordering::SeqCst)
                 || self.inner.qa_context.is_panel_visible()
                 || self.inner.backend.less_computer_active_session().is_some();
             if !crate::capsule_feedback::can_present_feedback(
@@ -918,31 +448,23 @@ impl Coordinator {
             let Some(revision) = self.inner.host.capsule_feedback_revision() else {
                 return;
             };
-            (self.inner.capsule_event_epoch.load(Ordering::SeqCst), revision)
+            (
+                self.inner.capsule_event_epoch.load(Ordering::SeqCst),
+                revision,
+            )
         };
-        let payload = crate::capsule_feedback::voice_activation_payload(
-            enabled, preferences.capsule_style,
-        );
+        let payload =
+            crate::capsule_feedback::voice_activation_payload(enabled, preferences.capsule_style);
         let _ = self.present_core_capsule_at_revision(payload, Some(epoch), revision);
     }
 
     pub(crate) fn selection_voice_owns_capsule(&self) -> bool {
-        #[cfg(all(not(mobile), target_os = "windows"))]
-        {
-            selection_voice_session::selection_voice_owns_capsule(&self.inner)
-        }
-        #[cfg(not(all(not(mobile), target_os = "windows")))]
         {
             false
         }
     }
 
     pub(crate) fn selection_voice_accepts_level(&self, session_id: &str) -> bool {
-        #[cfg(all(not(mobile), target_os = "windows"))]
-        {
-            selection_voice_session::selection_voice_accepts_level(&self.inner, session_id)
-        }
-        #[cfg(not(all(not(mobile), target_os = "windows")))]
         {
             let _ = session_id;
             false
@@ -954,38 +476,8 @@ impl Coordinator {
         payload: CapsulePayload,
         expected_epoch: Option<u64>,
     ) -> Option<u64> {
-        #[cfg(not(mobile))]
-        if self.inner.host.ask_owns_capsule() {
-            return None;
-        }
         let captured_revision = self.inner.host.capsule_revision();
         self.present_core_capsule_at_revision(payload, expected_epoch, captured_revision)
-    }
-
-    #[cfg(not(mobile))]
-    pub(crate) fn present_ask_capsule(&self, payload: CapsulePayload) {
-        let Some(id) = &payload.session_id else { return };
-        let revision = self.inner.host.claim_ask_capsule(id);
-        let _ = self.present_core_capsule_at_revision(payload, None, revision);
-    }
-
-    #[cfg(not(mobile))]
-    pub(crate) async fn dispatch_ask_passthrough(&self, edge: openless_core::DictationHotkeyEdge) {
-        if let Err(error) = dictation::dispatch(&self.inner, edge).await {
-            log::warn!("[ask] ordinary shortcut dispatch failed: {error}");
-        }
-    }
-
-    #[cfg(not(mobile))]
-    pub(crate) async fn dispatch_ask_arbitrated_press(
-        &self,
-        edge: openless_core::DictationHotkeyEdge,
-        still_held: impl Fn() -> bool + Send + Sync + 'static,
-    ) {
-        if let Err(error) = dictation::dispatch_arbitrated_press(&self.inner, edge, still_held).await
-        {
-            log::warn!("[ask] ordinary Fn dispatch failed: {error}");
-        }
     }
 
     fn present_core_capsule_at_revision(
@@ -1028,7 +520,6 @@ impl Coordinator {
         previous: &crate::types::UserPreferences,
         next: &crate::types::UserPreferences,
     ) {
-        #[cfg(target_os = "android")]
         {
             use crate::types::android_types::{
                 classify_android_overlay_settings_change, AndroidOverlaySettingsAction,
@@ -1051,7 +542,6 @@ impl Coordinator {
         from: crate::types::AndroidOverlayTrigger,
         to: crate::types::AndroidOverlayTrigger,
     ) {
-        #[cfg(target_os = "android")]
         {
             use crate::types::AndroidOverlayTrigger;
             fn overlay_trigger_log_name(trigger: AndroidOverlayTrigger) -> &'static str {
@@ -1087,7 +577,6 @@ impl Coordinator {
     }
 
     pub fn apply_android_overlay_on_startup(&self) {
-        #[cfg(target_os = "android")]
         {
             use crate::types::AndroidOverlayTrigger;
             match self.android_overlay_trigger() {
@@ -1104,7 +593,6 @@ impl Coordinator {
     }
 
     pub fn refresh_android_overlay_layout(&self) {
-        #[cfg(target_os = "android")]
         {
             let _ = crate::android::refresh_android_overlay_layout();
         }
@@ -1139,16 +627,8 @@ impl Coordinator {
                 if inner.backend.ensure_runtime_ready().is_ok() {
                     let coord = Coordinator { inner };
                     coord.start_hotkey_listener();
-                    #[cfg(not(mobile))]
-                    coord.start_selection_polish_hotkey_listener();
                     coord.start_combo_hotkey_listener();
                     coord.start_translation_hotkey_listener();
-                    #[cfg(any(target_os = "macos", target_os = "windows"))]
-                    {
-                        let style_inner = Arc::clone(&coord.inner);
-                        std::thread::Builder::new().name("openless-style-hotkey-supervisor".into())
-                            .spawn(move || skip_auto_style_hotkey_supervisor_loop(style_inner)).ok();
-                    }
                     coord.start_switch_style_hotkey_listener();
                     coord.start_open_app_hotkey_listener();
                     coord.start_quick_note_hotkey_listener();
@@ -1191,32 +671,6 @@ impl Coordinator {
         update_coding_agent_hotkey_binding_now(&self.inner)
     }
 
-    #[cfg(not(mobile))]
-    pub fn start_selection_polish_hotkey_listener(&self) {
-        let inner = Arc::clone(&self.inner);
-        std::thread::Builder::new()
-            .name("openless-selection-polish-hotkey-supervisor".into())
-            .spawn(move || selection_polish_hotkey_supervisor_loop(inner))
-            .ok();
-    }
-
-    #[cfg(not(mobile))]
-    pub fn stop_selection_polish_hotkey_listener(&self) {
-        take_selection_polish_hotkey_on_main_thread(&self.inner);
-    }
-
-    #[cfg(not(mobile))]
-    pub(crate) fn try_update_selection_polish_hotkey_binding(&self) -> Result<(), String> {
-        try_update_selection_polish_hotkey_binding(&self.inner)
-    }
-
-    #[cfg(not(mobile))]
-    pub(crate) fn update_selection_polish_hotkey_binding(&self) {
-        if let Err(error) = self.try_update_selection_polish_hotkey_binding() {
-            log::warn!("[coord] update selection polish hotkey binding failed: {error}");
-        }
-    }
-
     pub fn start_combo_hotkey_listener(&self) {
         let inner = Arc::clone(&self.inner);
         std::thread::Builder::new()
@@ -1243,9 +697,14 @@ impl Coordinator {
 
     pub fn stop_skip_auto_style_hotkey_listener(&self) {
         let inner = Arc::clone(&self.inner);
-        if self.inner.host.run_on_main_thread(move || {
-            inner.skip_auto_style_hotkey.lock().take();
-        }).is_err() {
+        if self
+            .inner
+            .host
+            .run_on_main_thread(move || {
+                inner.skip_auto_style_hotkey.lock().take();
+            })
+            .is_err()
+        {
             self.inner.skip_auto_style_hotkey.lock().take();
         }
     }
@@ -1395,31 +854,8 @@ impl Coordinator {
         let preferences = self.inner.backend.get_preferences();
         self.inner
             .host
-            .cache_capsule_display_mode(preferences.capsule_display_mode);
-        self.inner
-            .host
             .cache_capsule_style(preferences.capsule_style);
     }
-    pub(crate) fn refresh_vocab_suggestion_presentation(&self, has_pending: bool) {
-        if has_pending {
-            show_vocab_suggestion_card(&self.inner);
-        } else {
-            hide_vocab_suggestion_card(&self.inner);
-        }
-    }
-
-    pub fn dismiss_insert_fallback_card(&self) {
-        hide_insert_fallback_card(&self.inner);
-    }
-
-    pub fn report_insert_fallback_card_height(
-        &self,
-        presentation_id: u64,
-        height: f64,
-    ) -> Result<(), String> {
-        report_insert_fallback_card_height(&self.inner, presentation_id, height)
-    }
-
     fn try_ensure_modifier_hotkey_monitor(
         &self,
         binding: crate::types::HotkeyBinding,
@@ -1433,8 +869,6 @@ impl Coordinator {
         let combo_tx = spawn_combo_abort_bridge(&self.inner, handle_trigger_combined);
         match HotkeyMonitor::start(binding, tx, cancel_tx, combo_tx) {
             Ok(monitor) => {
-                #[cfg(not(mobile))]
-                configure_shift_translation(&self.inner, &monitor);
                 let adapter = monitor.kind();
                 let inner_clone = Arc::clone(&self.inner);
                 std::thread::Builder::new()
@@ -1482,16 +916,8 @@ impl Coordinator {
         let previous = &change.previous;
         let next = &change.next;
         *self.inner.hotkey_runtime_target.lock() = next.clone();
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
-        if previous.skip_auto_style != next.skip_auto_style {
-            try_update_skip_auto_style_hotkey_binding(&self.inner)?;
-        }
         if previous.translation != next.translation {
             self.try_update_translation_hotkey_binding()?;
-        }
-        #[cfg(not(mobile))]
-        if previous.selection_polish != next.selection_polish {
-            self.try_update_selection_polish_hotkey_binding()?;
         }
         if previous.style_packs != next.style_packs {
             self.try_update_style_pack_hotkey_bindings()?;
@@ -1519,12 +945,14 @@ impl Coordinator {
     }
 
     pub(crate) fn lock_settings_host(&self) -> crate::issue1266_debug::HostGuard<'_> {
-        crate::issue1266_debug::lock_host(&self.inner.settings_host_gate, crate::issue1266_debug::Kind::Settings)
+        crate::issue1266_debug::lock_host(
+            &self.inner.settings_host_gate,
+            crate::issue1266_debug::Kind::Settings,
+        )
     }
 
     pub(crate) async fn dismiss_less_computer(&self) -> Result<(), String> {
         self.inner.backend.services().less_computer.dismiss();
-        self.inner.host.hide_less_computer();
         let result = cancel_active_less_computer(&self.inner).await;
         result.map(|_| ()).map_err(|error| error.to_string())
     }
@@ -1617,25 +1045,10 @@ impl Coordinator {
     }
 
     pub fn set_shortcut_recording_active(&self, active: bool) {
-        #[cfg(not(mobile))]
-        crate::ask_window::hotkey::set_suspended(active);
         self.inner
             .shortcut_recording_active
             .store(active, Ordering::SeqCst);
-        #[cfg(not(mobile))]
-        let sync_ok = self.inner.hotkey.lock().as_ref().map(|m| {
-            m.set_recording_active(active);
-            true
-        });
-        #[cfg(mobile)]
         let sync_ok = None;
-        #[cfg(not(mobile))]
-        if let Some(monitor) = self.inner.coding_agent_modifier_hotkey.lock().as_ref() {
-            monitor.set_recording_active(active);
-            if active {
-                monitor.reset_held_state();
-            }
-        }
         if active {
             reset_shortcut_held_state(&self.inner);
         }
@@ -1689,17 +1102,6 @@ mod core_capsule_tests {
     }
 }
 
-#[cfg(not(mobile))]
-fn schedule_selection_polish_capsule_idle(inner: &Arc<Inner>, epoch: Option<u64>, delay_ms: u64) {
-    let Some(epoch) = epoch else { return };
-    let inner = Arc::clone(inner);
-    let spawner = inner.host.clone();
-    spawner.spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
-        hide_selection_polish_capsule_if_current(&inner, epoch);
-    });
-}
-
 #[cfg(test)]
 mod startup_restore_tests {
     use super::*;
@@ -1717,7 +1119,9 @@ mod startup_restore_tests {
         );
         assert_eq!(second, 9);
         let backend = openless_core::OpenLessBackend::blocked_startup(
-            openless_core::BackendConfig::default(),
+            openless_core::BackendConfig::for_profile(
+                crate::build_identity::platform_profile().with_capabilities(Default::default()),
+            ),
             failure.unwrap(),
         );
         assert!(backend.startup_error().is_some());

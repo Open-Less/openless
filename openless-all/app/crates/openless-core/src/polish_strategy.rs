@@ -4,13 +4,13 @@ use std::fmt;
 
 use rhai::{Dynamic, Engine, Map, Scope};
 
-const MAX_SCRIPT_BYTES: usize = 32 * 1024;
+pub const MAX_SCRIPT_BYTES: usize = 32 * 1024;
 const MAX_INPUT_TEXT_BYTES: usize = 128 * 1024;
 const MAX_OPERATIONS: u64 = 50_000;
 const MAX_CALL_LEVELS: usize = 16;
 const MAX_STRING_BYTES: usize = 256 * 1024;
 const MAX_COLLECTION_ITEMS: usize = 256;
-const MAX_OUTPUT_TOKENS: u32 = 1_000_000;
+pub const MAX_OUTPUT_TOKENS: u32 = 1_000_000;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PolishStrategyConfig {
@@ -346,7 +346,7 @@ mod tests {
     fn filesystem_imports_fail_open_even_when_the_module_exists() {
         let path =
             std::env::temp_dir().join(format!("openless-strategy-{}.rhai", uuid::Uuid::new_v4()));
-        std::fs::write(&path, "fn decision() { #{ action: \"skip\" } }").unwrap();
+        crate::fs_ops::write(&path, "fn decision() { #{ action: \"skip\" } }").unwrap();
         let module = serde_json::to_string(path.with_extension("").to_str().unwrap()).unwrap();
         let direct =
             format!("import {module} as external; fn strategy(input) {{ external::decision() }}");
@@ -356,7 +356,7 @@ mod tests {
         );
         let direct_result = evaluate(&config(&direct), &input("hello"));
         let dynamic_result = evaluate(&config(&dynamic), &input("hello"));
-        std::fs::remove_file(path).unwrap();
+        crate::fs_ops::remove_file(path).unwrap();
         assert_eq!(direct_result, None);
         assert_eq!(dynamic_result, None);
     }

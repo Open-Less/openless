@@ -1,7 +1,4 @@
-//! Linux 平台适配层：Core 的 Linux 音频/凭据/输入/设置适配器 + 托盘 + 热键。
-//!
-//! 这里**不包含任何 UI 渲染**：窗口层由宿主进程（当前的 Qt/WebKit 宿主
-//! `openless-linux-web`）负责，本 crate 只提供后端装配与平台能力。
+pub const INSTALL_DIRECTORY: &str = env!("OPENLESS_BUILD_DIRECTORY");
 
 pub use openless_core::{
     BackendError, BackendErrorCode, BackendEvent, BackendSnapshot, CliDispatchOutcome, CliIntent,
@@ -10,9 +7,24 @@ pub use openless_core::{
     SettingsUpdateOutcome, UserPreferences,
 };
 
-extern crate self as openless_linux_egui;
-
+pub mod ask_target;
 mod audio;
+mod mpris;
+pub mod notifications;
+pub mod portal_context;
+pub mod activation;
+#[cfg(target_os = "linux")]
+mod capability_matrix;
+#[cfg(target_os = "linux")]
+pub use capability_matrix::matrix as capability_matrix;
+pub mod sandbox_secret;
+mod commit_epoch;
+pub mod foreign_toplevel;
+#[cfg(target_os = "linux")]
+pub mod audio_devices;
+pub mod ibus;
+pub mod remote_desktop;
+pub mod session_lifecycle;
 mod audio_cue;
 mod audio_mute;
 mod audio_player;
@@ -20,6 +32,10 @@ mod backend;
 pub mod local_asr;
 mod capabilities;
 mod credentials;
+#[cfg(target_os = "linux")]
+mod systemd_credentials;
+#[cfg(target_os = "linux")]
+mod secret_backend;
 #[cfg(target_os = "linux")]
 mod passive_secret;
 mod desktop;
@@ -41,7 +57,7 @@ mod global_shortcuts;
 #[cfg(target_os = "linux")]
 mod x11_hotkeys;
 #[cfg(target_os = "linux")]
-pub use active_window::{active_app_metadata, detect_active_input_app, detect_active_program, ActiveApp};
+pub use active_window::{active_app_metadata, detect_active_input_app, detect_active_program, window_inventory, ActiveApp};
 #[cfg(target_os = "linux")]
 pub use clipboard_fallback::{
     clipboard_candidates, clipboard_tool_present, copy_to_system_clipboard, read_primary_selection, ClipboardBackend,
@@ -79,24 +95,26 @@ pub mod update_check;
 pub use audio::LinuxCpalRecorder;
 #[cfg(target_os = "linux")]
 pub use audio::{list_loopback_devices, start_reference_capture, MicrophoneMonitor, ReferenceCapture};
-pub use audio_cue::{play_cue_start, play_cue_stop, play_terminal_cue, terminal_start_cue, TerminalCue, CueTone};
+pub use audio_cue::{play_cue_start, play_cue_stop, play_terminal_cue, terminal_start_cue, TerminalCue};
+#[cfg(target_os = "linux")]
+pub use audio_cue::CueTone;
 pub use audio_mute::AudioMuteGuard;
 pub use audio_player::ClipPlayer;
 pub use backend::{
     default_linux_platform_profile, linux_platform_profile, LinuxBackendBuilder, LinuxBackendRuntime,
 };
 pub use capabilities::{
-    LinuxCapabilitySnapshot, LinuxDesktopSession, LinuxPlatformApi, ASK_ANYTHING_AVAILABLE,
+    LinuxCapabilitySnapshot, LinuxDesktopSession, LinuxPlatformApi,
 };
 pub use credentials::LinuxCredentialStore;
 pub use desktop::{
-    atomic_save, notify, open_external, open_local_file, validate_save_path, AutostartManager,
+    atomic_save, notify, notify_replacing, NotificationHandle, open_external, open_local_file, validate_save_path, AutostartManager,
     DesktopError, Notification,
 };
 #[cfg(target_os = "linux")]
 pub use fcitx5::{prepare_fcitx5, plugin_diagnostics, shortcut_capture_lease};
 pub use fcitx5::{
-    available as fcitx5_available, commit_text as fcitx5_commit_text,
+    available as fcitx5_available, owner as fcitx5_owner, commit_text as fcitx5_commit_text,
     copy_to_clipboard as fcitx5_copy_to_clipboard,
     ensure_plugin_installed as ensure_fcitx5_plugin_installed, reload_fcitx5_if_plugin_updated,
     reload_running_fcitx5, selection_text as fcitx5_selection_text,
@@ -105,20 +123,8 @@ pub use fcitx5::{
 };
 pub use host_actions::LinuxHostActions;
 
-/// Apply one QA/selection-voice edit through the same fcitx5 selection target
-/// the `SelectionApi` uses. `session_id` is the selection-voice session the host
-/// registered via `rekey_selection_target`, i.e. the Core's apply ticket
-/// `session_id`. Returns `Cancelled` when the selection changed meanwhile.
-pub fn apply_selection_voice_target(
-    session_id: &str,
-    source: &str,
-    replacement: &str,
-) -> Result<(), openless_core::BackendError> {
-    fcitx5::apply_selection_target(session_id, source, replacement)
-}
 pub use hotkeys::{Fcitx5HotkeyListener, LinuxHotkeyEvent};
 
-/// fcitx5 插件是否已装进系统（设置页「输入法后端」要显示这个状态）。
 pub fn fcitx5_plugin_installed() -> bool {
     fcitx5::plugin_available()
 }
@@ -151,10 +157,6 @@ pub use single_instance::{
 };
 pub use tray::{LinuxTray, TrayCommand, TrayError, TrayMicrophone, TrayStyle};
 
-/// Coordinates Core operations with Linux settings and recording lifecycles.
-///
-/// Capture state binds recorder callbacks to their owning Core session. Window
-/// objects and UI widgets stay in the frontend.
 pub struct LinuxHost {
     backend: std::sync::Arc<OpenLessBackend>,
     settings_runtime: std::sync::Arc<dyn SettingsRuntime>,
@@ -168,10 +170,6 @@ pub enum EventDrainOutcome {
     Closed { processed: usize },
 }
 
-/// Drain every event currently available without blocking an UI frame.
-///
-/// `Lagged` tells the caller to replace its local view model from
-/// `LinuxHost::snapshot`; `Closed` means the backend subscription ended.
 pub fn drain_events(
     subscription: &mut EventSubscription,
     mut apply: impl FnMut(BackendEvent),
@@ -215,29 +213,19 @@ impl LinuxHost {
         &self.backend
     }
 
-    /// Create an independent subscription for the UI view model.
-    ///
-    /// The subscription is intentionally owned by the caller.  A view model
-    /// can keep it beside its local state and call `try_recv` from each frame
-    /// without coupling the Linux host to UI types.
     pub fn subscribe(&self) -> EventSubscription {
         self.backend.subscribe()
     }
 
-    /// Return an owned snapshot suitable for constructing or resynchronising
-    /// a view model after a lagged event subscription.
     pub fn snapshot(&self) -> BackendSnapshot {
         self.backend.snapshot()
     }
 
-    /// Persist a complete settings document using Core validation/reconciliation
-    /// and the Linux platform-effect transaction.
     pub fn save_settings(
         &self,
         mut preferences: UserPreferences,
         expected_preferences_revision: u64,
     ) -> Result<SettingsUpdateOutcome, BackendError> {
-        // The retired Linux binding must not reserve keys in Core's shared validation.
         preferences.coding_agent_voice_hotkey = None;
         self.backend.update_settings(
             preferences,
@@ -246,13 +234,11 @@ impl LinuxHost {
         )
     }
 
-    /// Apply a focused settings mutation with strict shortcut-collision rules.
     pub fn update_settings_strict(
         &self,
         mut preferences: UserPreferences,
         expected_preferences_revision: u64,
     ) -> Result<SettingsUpdateOutcome, BackendError> {
-        // The retired Linux binding must not reserve keys in Core's shared validation.
         preferences.coding_agent_voice_hotkey = None;
         self.backend.update_settings(
             preferences,
@@ -261,8 +247,6 @@ impl LinuxHost {
         )
     }
 
-    /// Route a primary- or secondary-process launcher action without exposing
-    /// Linux socket details to the UI view model.
     pub async fn dispatch_launch_intent(
         &self,
         intent: LinuxLaunchIntent,
@@ -273,16 +257,12 @@ impl LinuxHost {
                 self.backend.request_host_action(HostAction::FocusMain)?;
                 Ok(None)
             }
-            LinuxLaunchIntent::Cli(CliIntent::ToggleQa) if !ASK_ANYTHING_AVAILABLE => Ok(None),
             LinuxLaunchIntent::Cli(intent) => {
                 self.backend.dispatch_cli_intent(intent).await.map(Some)
             }
         }
     }
 
-    /// Route fcitx5 dictation and QA signals through core use-cases. Selection
-    /// and translation signals remain observable because their host capture and
-    /// arming adapters are injected independently from the UI.
     pub async fn dispatch_hotkey_event(
         &self,
         event: LinuxHotkeyEvent,
@@ -314,11 +294,8 @@ impl LinuxHost {
                 .dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Combined { press_id, at })
                 .await
                 .map(Some),
-            LinuxHotkeyEvent::QuickNotePressed => Ok(None), // Host toggles the permanent recording.
-            LinuxHotkeyEvent::QaPressed if !ASK_ANYTHING_AVAILABLE => Ok(None),
+            LinuxHotkeyEvent::QuickNotePressed => Ok(None),
             LinuxHotkeyEvent::QaPressed => {
-                // 用户报「选区助手快捷键打不开」时，这一行 + 宿主的 ShowQa/HideQa
-                // 日志能直接区分「键没到」和「到了但被隐藏」。
                 log::info!("[hotkey] selection-ask hotkey pressed; toggling the QA panel");
                 self.backend
                     .dispatch_cli_intent(CliIntent::ToggleQa)

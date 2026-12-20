@@ -66,21 +66,6 @@ function Test-IsAdministrator {
   return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
-function Test-WebView2Runtime {
-  $paths = @(
-    "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F1E7FBD4-9C4C-41A4-AB01-7C0F7A947F1A}",
-    "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F1E7FBD4-9C4C-41A4-AB01-7C0F7A947F1A}"
-  )
-  foreach ($path in $paths) {
-    if (Test-Path $path) {
-      Write-Host "[ok] WebView2 Runtime registry key found"
-      return $true
-    }
-  }
-  Write-Host "[warn] WebView2 Runtime registry key not found; install Evergreen runtime if the app window is blank."
-  return $false
-}
-
 $failed = $false
 
 Write-Host "== Common prerequisites =="
@@ -89,7 +74,6 @@ foreach ($name in @("node", "npm", "rustc", "cargo", "rustup")) {
     $failed = $true
   }
 }
-Test-WebView2Runtime | Out-Null
 
 if ($Toolchain -eq "all" -or $Toolchain -eq "msvc") {
   Write-Host ""

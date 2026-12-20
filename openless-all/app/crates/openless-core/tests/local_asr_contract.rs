@@ -1,3 +1,6 @@
+#[path = "../../../hosts/profiles/mod.rs"]
+mod host_profiles;
+use host_profiles::HostProfileFactories as _;
 use futures_util::future::BoxFuture;
 use openless_core::{
     normalize_foundry_language_hint, normalize_sherpa_language_hint, AsrRoute, BackendConfig,
@@ -520,7 +523,11 @@ fn local_asr_backend_with_config(
     ));
     std::fs::create_dir_all(&data_dir).unwrap();
     if let Some(active_provider) = active_provider {
-        let preferences = PreferencesStore::open(data_dir.join("preferences.json")).unwrap();
+        let preferences = PreferencesStore::at_data_dir_with_profile(
+            &data_dir,
+            &openless_core::PlatformProfile::portable(),
+        )
+        .unwrap();
         let mut value = preferences.get();
         value.active_asr_provider = active_provider.to_string();
         preferences.set(value).unwrap();
@@ -584,8 +591,8 @@ async fn opening_a_backend_uses_one_profile_for_capabilities_activity_and_asr_st
             .activity
             .bump_app("2025-06-01", Some("Editor"))
             .unwrap();
-        let saved: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(dir.join(filename)).unwrap()).unwrap();
+        let saved =
+            openless_core::store::document_json(&dir, filename).expect("activity apps document");
         assert_eq!(saved["2025-06-01"]["Editor"], 1);
         let reopened =
             BackendRepositories::open_with_profile(&dir, backend.platform_profile()).unwrap();
@@ -1967,7 +1974,11 @@ fn backend_startup_migrates_default_and_current_model_roots() {
         std::fs::write(legacy.join("config.json"), b"{}").unwrap();
         std::fs::write(legacy.join(".ready"), b"ready").unwrap();
     }
-    let preferences = PreferencesStore::open(data_dir.join("preferences.json")).unwrap();
+    let preferences = PreferencesStore::at_data_dir_with_profile(
+        &data_dir,
+        &openless_core::PlatformProfile::portable(),
+    )
+    .unwrap();
     let mut value = preferences.get();
     value.local_asr_models_base_dir = custom_base.to_string_lossy().into_owned();
     preferences.set(value).unwrap();
@@ -2316,6 +2327,48 @@ async fn failed_runtime_mutation_does_not_publish_a_success_status() {
         events.try_recv(),
         Err(openless_core::EventRecvError::Empty)
     ));
+
+    let _ = std::fs::remove_dir_all(data_dir);
+}
+
+#[tokio::test]
+async fn blank_draft_survives_provider_switch_without_credentials() {
+    let (data_dir, _runtime, backend) = local_asr_backend();
+    let id = backend
+        .create_channel(ChannelKind::Asr, "volcengine".into(), String::new())
+        .await
+        .unwrap();
+
+    // Mirrors the desktop draft flow: leaving an untouched blank draft is
+    // cleaned up, so switching provider must give the draft a visible name.
+    backend
+        .set_channel_provider_type(ChannelKind::Asr, id.clone(), "apple-speech".into())
+        .await
+        .unwrap();
+    backend
+        .rename_channel(ChannelKind::Asr, id.clone(), "Apple Speech".into())
+        .await
+        .unwrap();
+    assert!(!backend
+        .delete_channel_if_blank(ChannelKind::Asr, id.clone())
+        .await
+        .unwrap());
+    assert!(backend
+        .list_channels(ChannelKind::Asr)
+        .await
+        .unwrap()
+        .iter()
+        .any(|channel| channel.id == id));
+
+    // A truly blank draft (never renamed, no credentials) is still cleaned up.
+    let blank = backend
+        .create_channel(ChannelKind::Asr, "apple-speech".into(), String::new())
+        .await
+        .unwrap();
+    assert!(backend
+        .delete_channel_if_blank(ChannelKind::Asr, blank)
+        .await
+        .unwrap());
 
     let _ = std::fs::remove_dir_all(data_dir);
 }

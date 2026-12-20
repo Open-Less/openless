@@ -1,5 +1,3 @@
-//! Prefer a focused fcitx5 ticket; otherwise use an explicitly enabled AT-SPI
-//! editable target. No synthetic Ctrl+A/Ctrl+V, IME switching or focus stealing.
 use crate::{
     text_access::{InsertionTarget, TextAccess},
     Fcitx5TextInserter,
@@ -14,6 +12,17 @@ use std::sync::{
     Arc,
 };
 
+fn second_ime<T>(fcitx_ready: bool, capture: impl FnOnce() -> Option<T>) -> Option<T> {
+    if fcitx_ready { None } else { capture() }
+}
+#[cfg(test)]
+mod arbitration_tests {
+    #[test]
+    fn two_input_managers_never_compete_for_one_commit() {
+        assert_eq!(super::second_ime::<()>(true,||panic!("must not capture another IME")),None);
+        assert_eq!(super::second_ime(false,||Some("ibus")),Some("ibus"));
+    }
+}
 pub struct LinuxTextInserter {
     fcitx: Fcitx5TextInserter,
     accessibility: Arc<TextAccess>,
@@ -37,7 +46,8 @@ impl TextInserter for LinuxTextInserter {
         crate::dictation_references::references(session)
     }
     fn capture_target_for_session(&self, session: SessionId) -> Option<CapturedTextTarget> {
-        if crate::fcitx5_available() {
+        let fcitx_ready = crate::fcitx5_available();
+        if fcitx_ready {
             if let Some(target) = self.fcitx.capture_target_for_session(session) {
                 return Some(target);
             }
@@ -49,9 +59,8 @@ impl TextInserter for LinuxTextInserter {
                 host_context: target,
             });
         }
-        // Neither Fcitx5 nor AT-SPI captured a direct target: still capture the
-        // active front-app identity (Hyprland / Sway / X11) so automatic app
-        // style routing continues working alongside clipboard fallback delivery.
+        if let Some(target) = second_ime(fcitx_ready,crate::ibus::capture) { return Some(target); }
+        if let Some(target) = crate::remote_desktop::capture(&self.accessibility) { return Some(target); }
         let app = crate::active_window::active_input_app(&self.accessibility)?;
         Some(CapturedTextTarget {
             inserter: Arc::new(FrozenInserter(None)),
@@ -63,7 +72,6 @@ impl TextInserter for LinuxTextInserter {
         session: SessionId,
         context: Arc<DictationContext>,
     ) -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>> {
-        // Core already attempted capture. Never query current focus a second time.
         let _ = (session, context);
         Box::pin(async {
             Ok(Arc::new(AccessibilitySession::new(None)) as Arc<dyn TextInsertionSession>)
@@ -139,7 +147,6 @@ impl AccessibilitySession {
                 })??;
             return Ok(InsertOutcome::Inserted);
         }
-        // No native write was dispatched: clipboard fallback cannot duplicate it.
         self.copy_text(text).await?;
         Ok(InsertOutcome::CopiedFallback)
     }

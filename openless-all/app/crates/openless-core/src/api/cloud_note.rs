@@ -7,7 +7,7 @@ fn io_error(error: std::io::Error) -> BackendError {
     )
 }
 fn remove_if_present(path: &std::path::Path) -> Result<(), BackendError> {
-    match std::fs::remove_file(path) {
+    match crate::fs_ops::remove_file(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(io_error(error)),
@@ -21,7 +21,7 @@ impl OpenLessBackend {
             .join(id.to_string())
     }
     pub(super) fn is_cloud_note(&self, id: SessionId) -> bool {
-        self.cloud_note_marker(id).is_file()
+        crate::fs_ops::is_file(self.cloud_note_marker(id))
     }
 
     /// Select the destination before finalization; stale UI gestures cannot retarget a new session.
@@ -45,8 +45,8 @@ impl OpenLessBackend {
         }
         let marker = self.cloud_note_marker(id);
         if enabled {
-            std::fs::create_dir_all(marker.parent().unwrap()).map_err(io_error)?;
-            std::fs::File::create(&marker)
+            crate::fs_ops::create_dir_all(marker.parent().unwrap()).map_err(io_error)?;
+            crate::fs_ops::create_file(&marker)
                 .and_then(|file| file.sync_all())
                 .map_err(io_error)?;
         } else {
@@ -88,10 +88,10 @@ impl OpenLessBackend {
 
     pub(super) fn recover_cloud_notes(&self) -> Result<(), BackendError> {
         let directory = self.config.data_dir.join("cloud-note-cleanup");
-        if !directory.exists() {
+        if !crate::fs_ops::exists(&directory).unwrap_or(false) {
             return Ok(());
         }
-        for entry in std::fs::read_dir(directory).map_err(io_error)? {
+        for entry in crate::fs_ops::read_dir(directory).map_err(io_error)? {
             let entry = entry.map_err(io_error)?;
             let name = entry.file_name().to_string_lossy().into_owned();
             let Ok(uuid) = uuid::Uuid::parse_str(&name) else {

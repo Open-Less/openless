@@ -1,6 +1,8 @@
 //! Multimodal (Omni) recognition model clients (OpenAI-compatible, Gemini, Gemini Transcribe).
 
 mod gemini_transcribe;
+pub(crate) mod openai_realtime;
+pub mod realtime_options;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -10,13 +12,15 @@ use serde_json::{json, Value};
 
 use crate::polish::{
     append_utf8_sse_chunk, apply_openai_compatible_thinking_control_with_effort,
-    chat_completions_url, extract_assistant_content, finish_utf8_sse_chunks, http_client_builder,
+    chat_completions_url, extract_assistant_content, finish_utf8_sse_chunks,
     openai_model_omits_custom_temperature, openai_model_uses_max_completion_tokens, safe_str_slice,
     send_with_transient_retry, LLMError,
 };
 
 pub const OMNI_GEMINI_PROVIDER_ID: &str = "gemini";
-const OMNI_DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 90;
+pub(crate) const OMNI_DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 90;
+/// How long the gateway may stay silent after 200 + SSE headers before the first frame.
+const OMNI_FIRST_TOKEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const BODY_PREVIEW_LIMIT: usize = 200;
 
 #[derive(Clone, Debug)]
@@ -30,6 +34,7 @@ pub struct OmniConfig {
     pub thinking_enabled: bool,
     pub max_tokens_override: Option<u32>,
     pub reasoning_effort: Option<String>,
+    pub realtime_options: realtime_options::RealtimeOptions,
 }
 
 impl OmniConfig {
@@ -61,15 +66,7 @@ pub struct OpenAICompatibleOmni {
 
 impl OpenAICompatibleOmni {
     pub fn new(config: OmniConfig) -> Self {
-        let timeout = OMNI_DEFAULT_REQUEST_TIMEOUT_SECS;
-        let no_proxy =
-            crate::net::should_bypass_proxy(&config.base_url, crate::net::use_system_proxy());
-        let base_url = config.base_url.clone();
-        let client = crate::net::cached_client((timeout, no_proxy), || {
-            http_client_builder(&base_url, timeout)
-                .build()
-                .unwrap_or_else(|_| reqwest::Client::new())
-        });
+        let client = crate::net::provider_http(&config.base_url, OMNI_DEFAULT_REQUEST_TIMEOUT_SECS);
         Self { config, client }
     }
 
@@ -175,8 +172,38 @@ impl OpenAICompatibleOmni {
         &self,
         url: &str,
         body: &Value,
-        on_delta: F,
-        should_cancel: C,
+        on_delta: &F,
+        should_cancel: &C,
+    ) -> Result<String, LLMError>
+    where
+        F: Fn(&str) + Send + Sync,
+        C: Fn() -> bool + Send + Sync,
+    {
+        self.send_streaming_with_first_token_window(
+            url,
+            body,
+            on_delta,
+            should_cancel,
+            OMNI_FIRST_TOKEN_TIMEOUT,
+        )
+        .await
+    }
+
+    /// `first_token_window` bounds how long the gateway may stay silent after returning
+    /// 200 + SSE headers before any frame arrives.
+    ///
+    /// Compatible gateways sometimes accept the request and then stall without emitting a
+    /// byte (observed as `200 | 1m30s` in CPA logs). The socket stays healthy, so the
+    /// client's request timeout is the only thing that would end it — at 90 s, and with the
+    /// generic "timeout" message. Failing at the window with a distinct "stalled" message
+    /// lets the UI explain what happened and keeps a retry cheap.
+    async fn send_streaming_with_first_token_window<F, C>(
+        &self,
+        url: &str,
+        body: &Value,
+        on_delta: &F,
+        should_cancel: &C,
+        first_token_window: std::time::Duration,
     ) -> Result<String, LLMError>
     where
         F: Fn(&str) + Send + Sync,
@@ -215,6 +242,11 @@ impl OpenAICompatibleOmni {
         let mut utf8_pending: Vec<u8> = Vec::new();
         let mut full_text = String::new();
         let mut cancelled = false;
+        // Only the wait for the *first* frame is bounded: once the model has started
+        // emitting, a long recording legitimately takes longer, and the request timeout is
+        // the backstop.
+        let mut awaiting_first_frame = true;
+        let first_frame_deadline = tokio::time::Instant::now() + first_token_window;
         let mut finish_reason: Option<String> = None;
         let mut refusal_chars = 0usize;
         let mut event_count = 0usize;
@@ -234,10 +266,23 @@ impl OpenAICompatibleOmni {
                             cancelled = true;
                             break 'stream;
                         }
+                        if awaiting_first_frame && tokio::time::Instant::now() >= first_frame_deadline {
+                            log::warn!(
+                                "[omni] upstream accepted the request but sent no frame within {}s",
+                                first_token_window.as_secs()
+                            );
+                            return Err(LLMError::Network(format!(
+                                "upstream stream stalled: no data within {}s of accepting the request",
+                                first_token_window.as_secs()
+                            )));
+                        }
                     }
                 }
             };
             let Some(chunk) = chunk_opt else { break };
+            // Any bytes prove the upstream is alive; from here on only the request timeout
+            // applies, so a long recording is not cut short.
+            awaiting_first_frame = false;
             append_utf8_sse_chunk(&mut buffer, &mut utf8_pending, &chunk)?;
             while let Some(idx) = buffer.find("\n\n") {
                 let event = buffer[..idx].to_string();
@@ -345,12 +390,26 @@ impl OpenAICompatibleOmni {
             self.config.model,
             wav_bytes.is_some()
         );
-        self.send_streaming(&url, &body, on_delta, should_cancel)
-            .await
+        let result = self
+            .send_streaming(&url, &body, &on_delta, &should_cancel)
+            .await;
+        // A stalled upstream emitted nothing, so retrying cannot duplicate a completion or
+        // double-bill — the same reasoning that excludes timeouts from the transport retry.
+        // Observed through CPA: the identical request that wedges for 90 s succeeds in 5 s
+        // on the next attempt, so one silent retry turns most of these into a normal run.
+        if matches!(result, Err(LLMError::Network(ref message)) if message.contains("stalled"))
+            && !should_cancel()
+        {
+            log::warn!("[omni] retrying once after a stalled upstream");
+            return self
+                .send_streaming(&url, &body, &on_delta, &should_cancel)
+                .await;
+        }
+        result
     }
 }
 
-/// Multimodal provider router across OpenAI-compatible, Gemini, and Gemini Transcribe.
+/// Multimodal provider router for native Realtime, Gemini, and OpenAI-compatible Chat Completions.
 pub enum OmniProvider {
     GeminiTranscribe {
         provider: gemini_transcribe::GeminiTranscribeOmni,
@@ -361,6 +420,53 @@ pub enum OmniProvider {
         label: OmniCallLabel,
     },
     OpenAI(OpenAICompatibleOmni),
+    OpenAIRealtime(openai_realtime::OpenAIRealtime),
+}
+
+/// The narrow lifecycle shared by streaming audio protocols. Gemini yields input
+/// transcription; OpenAI Realtime yields the fully composed text after manual stop.
+pub(crate) enum LiveOmniSession {
+    Gemini(Arc<crate::asr::gemini_live::GeminiLiveASR>),
+    OpenAI(Arc<openai_realtime::OpenAIRealtimeSession>),
+}
+
+pub(crate) enum LiveOmniError {
+    Transcription(anyhow::Error),
+    Composition(LLMError),
+}
+
+impl crate::ports::AudioConsumer for LiveOmniSession {
+    fn consume_pcm_chunk(&self, pcm: &[u8]) {
+        match self {
+            Self::Gemini(provider) => provider.consume_pcm_chunk(pcm),
+            Self::OpenAI(provider) => provider.consume_pcm_chunk(pcm),
+        }
+    }
+}
+
+impl LiveOmniSession {
+    pub(crate) async fn finish(
+        &self,
+        instructions: &str,
+    ) -> Result<crate::asr::RawTranscript, LiveOmniError> {
+        match self {
+            Self::Gemini(provider) => provider
+                .finish()
+                .await
+                .map_err(LiveOmniError::Transcription),
+            Self::OpenAI(provider) => provider
+                .finish(instructions)
+                .await
+                .map_err(LiveOmniError::Composition),
+        }
+    }
+
+    pub(crate) fn cancel(&self) {
+        match self {
+            Self::Gemini(provider) => provider.cancel(),
+            Self::OpenAI(provider) => provider.cancel(),
+        }
+    }
 }
 
 impl OmniProvider {
@@ -372,7 +478,9 @@ impl OmniProvider {
         config: OmniConfig,
         task_spawner: Arc<dyn crate::config::TaskSpawner>,
     ) -> Self {
-        if config.is_gemini() {
+        if crate::provider_rules::is_realtime_omni_provider(&config.provider_id) {
+            Self::OpenAIRealtime(openai_realtime::OpenAIRealtime::new(config, task_spawner))
+        } else if config.is_gemini() {
             let label = OmniCallLabel {
                 provider: config.provider_id.clone(),
                 model: config.model.clone(),
@@ -424,12 +532,35 @@ impl OmniProvider {
         matches!(self, Self::GeminiTranscribe { .. })
     }
 
+    pub(crate) fn is_realtime(&self) -> bool {
+        matches!(self, Self::OpenAIRealtime(_))
+    }
+
+    pub(crate) async fn validate_connection(&self) -> Result<(), LLMError> {
+        match self {
+            Self::OpenAIRealtime(provider) => provider.validate_connection().await,
+            _ => Err(LLMError::ParseError(
+                "Session validation is only available for OpenAI Realtime".into(),
+            )),
+        }
+    }
+
+    /// Open a live audio session. Composition models receive the existing frozen
+    /// prompt; dedicated transcription keeps its structured-hint-only contract.
     pub(crate) async fn start_live_transcription(
         &self,
+        system_prompt: &str,
         partials: std::sync::Arc<dyn crate::ports::TextStreamSink>,
-    ) -> Result<Option<std::sync::Arc<crate::asr::gemini_live::GeminiLiveASR>>, LLMError> {
+    ) -> Result<Option<std::sync::Arc<LiveOmniSession>>, LLMError> {
         match self {
-            Self::GeminiTranscribe { provider, .. } => provider.start_live(partials).await,
+            Self::GeminiTranscribe { provider, .. } => provider
+                .start_live(partials)
+                .await
+                .map(|session| session.map(|session| Arc::new(LiveOmniSession::Gemini(session)))),
+            Self::OpenAIRealtime(provider) => provider
+                .connect(system_prompt, partials)
+                .await
+                .map(|session| Some(Arc::new(LiveOmniSession::OpenAI(session)))),
             _ => Ok(None),
         }
     }
@@ -441,6 +572,7 @@ impl OmniProvider {
                 provider: provider.config.provider_id.clone(),
                 model: provider.config.model.clone(),
             },
+            Self::OpenAIRealtime(provider) => provider.label(),
         }
     }
 
@@ -461,6 +593,11 @@ impl OmniProvider {
                     .await
             }
             Self::OpenAI(provider) => provider.complete(system_prompt, user_text, wav_bytes).await,
+            Self::OpenAIRealtime(provider) => {
+                provider
+                    .complete_streaming(system_prompt, user_text, wav_bytes, |_| {}, || false)
+                    .await
+            }
         }
     }
 
@@ -501,6 +638,17 @@ impl OmniProvider {
                     )
                     .await
             }
+            Self::OpenAIRealtime(provider) => {
+                provider
+                    .complete_streaming(
+                        system_prompt,
+                        user_text,
+                        wav_bytes,
+                        on_delta,
+                        should_cancel,
+                    )
+                    .await
+            }
         }
     }
 }
@@ -520,6 +668,7 @@ mod tests {
             thinking_enabled: false,
             max_tokens_override: None,
             reasoning_effort: None,
+            realtime_options: Default::default(),
         }
     }
 
@@ -604,6 +753,190 @@ mod tests {
             result.expect("empty completion must terminate"),
             Err(LLMError::InvalidResponse { status: 200, .. })
         ));
+    }
+
+    /// A gateway can accept the request, return 200 + SSE headers, then stall without ever
+    /// emitting a frame — CPA shows exactly that (`200 | 1m30s`). The connection stays
+    /// healthy, so the client's 90 s request timeout fires and the user sees
+    /// "Omni provider failed: timeout". Wait only a short window for the first token and
+    /// fail with a distinct message, so the UI can tell a stalled upstream apart from a slow
+    /// long recording.
+    #[tokio::test]
+    async fn silent_stream_fails_after_the_first_token_window() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buffer = [0u8; 4096];
+            let mut request = Vec::new();
+            loop {
+                let read = stream.read(&mut buffer).await.unwrap();
+                assert_ne!(read, 0, "request ended before body");
+                request.extend_from_slice(&buffer[..read]);
+                if let Some(index) = request.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
+                    let header = String::from_utf8_lossy(&request[..index]).to_ascii_lowercase();
+                    let length: usize = header
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:"))
+                        .unwrap()
+                        .trim()
+                        .parse()
+                        .unwrap();
+                    if request.len() >= index + 4 + length {
+                        break;
+                    }
+                }
+            }
+            // Headers say "streaming"; no frame ever follows.
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+                      Transfer-Encoding: chunked\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            stream.flush().await.unwrap();
+            // Hold the socket open so this is a stall, not a disconnect.
+            std::future::pending::<()>().await;
+        });
+        let mut cfg = config();
+        cfg.base_url = format!("http://{address}/v1");
+        let url = chat_completions_url(&cfg.base_url);
+        let provider = OpenAICompatibleOmni {
+            config: cfg,
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+        };
+
+        let messages = provider.build_messages("system", "", Some(&[0u8; 8]));
+        let body = provider.omni_body(true, messages);
+        let started = std::time::Instant::now();
+        let error = provider
+            .send_streaming_with_first_token_window(
+                &url,
+                &body,
+                &|_| {},
+                &|| false,
+                std::time::Duration::from_millis(300),
+            )
+            .await
+            .expect_err("a stream that never starts must not hang");
+        assert!(
+            matches!(error, LLMError::Network(ref message) if message.contains("stalled")),
+            "expected a stalled-upstream error, got {error:?}"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "must give up shortly after the window, not wait for the 90 s request timeout"
+        );
+        server.abort();
+    }
+
+    /// The first attempt stalls silently; the retry succeeds. This is the real CPA pattern:
+    /// the same request wedges for 90 s, then completes in a few seconds. Since a stalled
+    /// attempt produced no text, replaying cannot duplicate a completion.
+    #[tokio::test]
+    async fn stalled_stream_is_retried_once_and_can_succeed() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let attempts = std::sync::Arc::new(AtomicUsize::new(0));
+        let counter = std::sync::Arc::clone(&attempts);
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                counter.fetch_add(1, Ordering::AcqRel);
+                let mut buffer = [0u8; 4096];
+                let mut request = Vec::new();
+                loop {
+                    let read = stream.read(&mut buffer).await.unwrap();
+                    assert_ne!(read, 0, "request ended before body");
+                    request.extend_from_slice(&buffer[..read]);
+                    if let Some(index) =
+                        request.windows(4).position(|bytes| bytes == b"\r\n\r\n")
+                    {
+                        let header = String::from_utf8_lossy(&request[..index]).to_ascii_lowercase();
+                        let length: usize = header
+                            .lines()
+                            .find_map(|line| line.strip_prefix("content-length:"))
+                            .unwrap()
+                            .trim()
+                            .parse()
+                            .unwrap();
+                        if request.len() >= index + 4 + length {
+                            break;
+                        }
+                    }
+                }
+                let second = counter.load(Ordering::Acquire) == 2;
+                if second {
+                    let payload =
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"重试成功\"}}]}\r\n\r\ndata: [DONE]\r\n\r\n";
+                    stream
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+                              Transfer-Encoding: chunked\r\n\r\n",
+                        )
+                        .await
+                        .unwrap();
+                    let chunk = format!("{:x}\r\n{}\r\n", payload.len(), payload);
+                    stream.write_all(chunk.as_bytes()).await.unwrap();
+                    stream.flush().await.unwrap();
+                    return;
+                }
+                stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+                          Transfer-Encoding: chunked\r\n\r\n",
+                    )
+                    .await
+                    .unwrap();
+                stream.flush().await.unwrap();
+                // Wedge this connection; drop it when the client gives up.
+                let _ = stream.read(&mut [0u8; 1]).await;
+            }
+        });
+        let mut cfg = config();
+        cfg.base_url = format!("http://{address}/v1");
+        let provider = OpenAICompatibleOmni {
+            config: cfg,
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+        };
+
+        let result = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            // Drive the real retry loop by shortening the first-token window.
+            let messages = provider.build_messages("system", "", Some(&[0u8; 8]));
+            let body = provider.omni_body(true, messages);
+            let url = chat_completions_url(&provider.config.base_url);
+            let first = provider
+                .send_streaming_with_first_token_window(
+                    &url,
+                    &body,
+                    &|_| {},
+                    &|| false,
+                    std::time::Duration::from_millis(200),
+                )
+                .await;
+            assert!(
+                matches!(first, Err(LLMError::Network(ref message)) if message.contains("stalled")),
+                "first attempt must be reported as stalled"
+            );
+            provider
+                .send_streaming_with_first_token_window(
+                    &url,
+                    &body,
+                    &|_| {},
+                    &|| false,
+                    std::time::Duration::from_millis(200),
+                )
+                .await
+        })
+        .await
+        .expect("retry must complete");
+        assert_eq!(result.expect("second attempt succeeds"), "重试成功");
+        assert_eq!(attempts.load(Ordering::Acquire), 2, "exactly one retry");
+        server.abort();
     }
 
     #[tokio::test]

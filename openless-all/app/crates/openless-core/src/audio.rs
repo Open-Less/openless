@@ -21,7 +21,7 @@ pub struct AudioProcessingConfig {
     pub dsp: crate::audio_dsp::AudioDspConfig,
 }
 
-/// 扬声器回环（far-end）参考音频的交接队列，供 AEC 按帧消费。
+/// Bounded handoff from the playback monitor to the echo canceller.
 #[derive(Clone, Default)]
 pub struct FarEndQueue {
     inner: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<FarEndFrame>>>,
@@ -34,11 +34,10 @@ struct FarEndFrame {
     samples: Vec<f32>,
 }
 
-/// 参考队列最多保留的样本数（约 2 秒 @48 kHz）。超出时丢弃最旧的。
+/// Two seconds at 48 kHz. Evict old frames first.
 const FAR_END_QUEUE_LIMIT: usize = 96_000;
 
 impl FarEndQueue {
-    /// 宿主采集线程调用。非有限值与空帧直接丢弃。
     pub fn push(&self, samples: &[f32], channels: usize, rate: u32) {
         if samples.is_empty() || channels == 0 || rate == 0 {
             return;
@@ -71,7 +70,6 @@ impl FarEndQueue {
         }
     }
 
-    /// DSP 线程调用：取走全部待处理参考帧（保持到达顺序）。
     fn drain(&self) -> Vec<FarEndFrame> {
         let mut queue = self
             .inner
@@ -93,7 +91,7 @@ const ECHO_ADAPTATION_RATE: f32 = 0.12;
 const ECHO_DOUBLE_TALK_RATIO: f32 = 2.5;
 const ECHO_MIN_REFERENCE_POWER: f32 = 0.000_001;
 
-/// 轻量归一化 LMS 回声消除器（双讲时暂停自适应）。
+/// Normalized LMS filter. Freeze adaptation during double talk.
 #[derive(Debug, Clone)]
 struct LightEchoCanceller {
     coefficients: Vec<f32>,
@@ -166,11 +164,9 @@ pub struct AudioProcessor {
     config: AudioProcessingConfig,
     normalizer: PcmNormalizer,
     enhanced: Option<EnhancedStream>,
-    /// AEC 的扬声器参考输入（宿主在独立的回环采集流里喂）。
     far_end: Option<FarEndQueue>,
-    /// 轻量 NLMS 抵消器（`AecMode::Light`）。
     light_aec: Option<LightEchoCanceller>,
-    /// 轻量路径把参考重采样到输出采样率（16 kHz 单声道）。
+    /// Resample the reference to the 16 kHz mono microphone signal.
     light_reference_resampler: Option<crate::audio_dsp::SpeechResampler>,
     light_reference_rate: Option<(u32, u32)>,
     light_reference_pending: Vec<f32>,
@@ -210,7 +206,6 @@ impl AudioProcessor {
         }
     }
 
-    /// 把参考队列中的帧重采样为与麦克风相同采样率的单声道信号。
     fn light_reference_at(
         &mut self,
         queue: &FarEndQueue,
@@ -273,7 +268,6 @@ impl AudioProcessor {
         self.light_reference_pending.clear();
     }
 
-    /// 接入扬声器回环参考队列。
     pub fn attach_far_end(&mut self, queue: FarEndQueue) {
         self.far_end = Some(queue);
     }
@@ -425,7 +419,7 @@ struct EnhancedStream {
     model_delay: usize,
     input_frames: u64,
     emitted_frames: u64,
-    /// 参考音频的重采样器，按输入采样率惰性重建（回环流通常固定，重建仅一次）。
+    /// Rebuild the reference resampler only when its input rate changes.
     far_end_rate: Option<u32>,
     far_end_resampler: Option<crate::audio_dsp::SpeechResampler>,
     far_end_pending: Vec<f32>,
@@ -463,7 +457,7 @@ impl EnhancedStream {
         }
     }
 
-    /// 把宿主采到的回环参考帧转成 48 kHz 单声道后交给 AEC。
+    /// The model consumes 48 kHz mono reference audio.
     fn push_far_end(&mut self, frames: Vec<FarEndFrame>) {
         for frame in frames {
             let mono = downmix_to_mono(&frame.samples, frame.channels);
@@ -699,10 +693,13 @@ pub fn decode_dictation_wav(wav: &[u8]) -> Result<&[u8], crate::BackendError> {
     pcm.ok_or_else(invalid)
 }
 
-/// Inspect only the header and metadata of an app-generated canonical WAV.
-pub fn canonical_archive_pcm_len(file: &mut std::fs::File) -> Result<u64, crate::BackendError> {
-    use std::io::{Read, Seek, SeekFrom};
+/// Inspect a seekable canonical WAV without depending on a filesystem handle.
+pub fn canonical_archive_pcm_len<R: std::io::Read + std::io::Seek>(
+    file: &mut R,
+) -> Result<u64, crate::BackendError> {
+    use std::io::SeekFrom;
     let mut inspect = || -> std::io::Result<u64> {
+        let length = file.seek(SeekFrom::End(0))?;
         file.seek(SeekFrom::Start(0))?;
         let mut header = [0; 44];
         file.read_exact(&mut header)?;
@@ -719,7 +716,7 @@ pub fn canonical_archive_pcm_len(file: &mut std::fs::File) -> Result<u64, crate:
             || &header[36..40] != b"data"
             || !bytes.is_multiple_of(2)
             || bytes.checked_add(36) != Some(riff)
-            || file.metadata()?.len() != 44 + u64::from(bytes)
+            || length != 44 + u64::from(bytes)
         {
             return Err(std::io::Error::other(
                 "recording archive is not a complete canonical PCM WAV",
@@ -733,12 +730,12 @@ pub fn canonical_archive_pcm_len(file: &mut std::fs::File) -> Result<u64, crate:
 }
 
 /// Read one PCM range without allocating or scanning the rest of the archive.
-pub fn read_canonical_archive_pcm_range(
-    file: &mut std::fs::File,
+pub fn read_canonical_archive_pcm_range<R: std::io::Read + std::io::Seek>(
+    file: &mut R,
     offset: u64,
     len: usize,
 ) -> Result<Vec<u8>, crate::BackendError> {
-    use std::io::{Read, Seek, SeekFrom};
+    use std::io::SeekFrom;
     let bytes = canonical_archive_pcm_len(file)?;
     if !offset.is_multiple_of(2)
         || !len.is_multiple_of(2)
@@ -856,7 +853,7 @@ fn downmix_to_mono(interleaved: &[f32], channels: usize) -> Vec<f32> {
         .collect()
 }
 
-/// 将 f32 交织采样量化为小端 i16 字节流。
+/// Quantize interleaved f32 samples to little-endian PCM16.
 pub fn pcm_f32_to_i16_le(samples: &[f32]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(samples.len() * 2);
     for sample in samples {
@@ -905,7 +902,7 @@ mod tests {
         let mut header = encode_dictation_wav(&[]).unwrap();
         header[4..8].copy_from_slice(&(36 + bytes).to_le_bytes());
         header[40..44].copy_from_slice(&bytes.to_le_bytes());
-        let mut file = std::fs::OpenOptions::new()
+        let mut file = crate::fs_ops::OpenOptions::new()
             .create_new(true)
             .read(true)
             .write(true)
@@ -928,7 +925,7 @@ mod tests {
         file.set_len(46).unwrap();
         assert!(canonical_archive_pcm_len(&mut file).is_err());
         drop(file);
-        std::fs::remove_file(path).unwrap();
+        crate::fs_ops::remove_file(path).unwrap();
     }
 
     #[test]

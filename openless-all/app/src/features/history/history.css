@@ -606,6 +606,7 @@
 }
 
 .ol-history-image-label {
+  min-width: 0;
   font-size: 11.5px;
   color: var(--ol-ink-2);
   overflow: hidden;

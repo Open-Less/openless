@@ -6,221 +6,8 @@ import {
   supportsCssLinearEasing,
 } from './motionSpring';
 
-export type MotionPresetKind =
-  | 'menu'
-  | 'submenu'
-  | 'panel'
-  | 'preview'
-  | 'toolbar'
-  | 'tooltip'
-  | 'accordion'
-  | 'list'
-  | 'toast'
-  | 'page';
-
-export interface MotionTokenConfig {
-  menu: {
-    squash: number;
-    crossScale: number;
-    offset: number;
-    bounceY1: number;
-    durationMs: number;
-    opacityMs: number;
-    exitMs: number;
-    speed: number;
-  };
-  submenu: {
-    squash: number;
-    crossScale: number;
-    offset: number;
-    bounceY1: number;
-    durationMs: number;
-    opacityMs: number;
-    exitMs: number;
-    speed: number;
-  };
-  panel: {
-    startScale: number;
-    offsetY: number;
-    dampingRatio: number;
-    durationMs: number;
-    opacityMs: number;
-    exitMs: number;
-    skipAfterMs: number;
-    speed: number;
-  };
-  preview: {
-    startScale: number;
-    stiffness: number;
-    damping: number;
-    opacityMs: number;
-    buttonDelayMs: number;
-    buttonStartScale: number;
-    buttonStiffness: number;
-    buttonDamping: number;
-    exitMs: number;
-    speed: number;
-  };
-  toolbar: {
-    surfaceOpacityMs: number;
-    surfaceTransformMs: number;
-    materialMs: number;
-    lagMs: number;
-    slidePx: number;
-    buttonOpacityFrom: number;
-    buttonDurationMs: number;
-    exitMs: number;
-    speed: number;
-  };
-  tooltip: {
-    durationMs: number;
-    opacityMs: number;
-    offset: number;
-    startScale: number;
-    exitMs: number;
-    speed: number;
-  };
-  accordion: {
-    durationMs: number;
-    collapseMs: number;
-    offset: number;
-    contentDelayMs: number;
-    speed: number;
-  };
-  list: {
-    durationMs: number;
-    offset: number;
-    staggerMs: number;
-    staggerCap: number;
-    exitMs: number;
-    collapseMs: number;
-    speed: number;
-  };
-  toast: {
-    durationMs: number;
-    offset: number;
-    startScale: number;
-    stiffness: number;
-    damping: number;
-    exitMs: number;
-    speed: number;
-  };
-  page: {
-    durationMs: number;
-    opacityMs: number;
-    exitMs: number;
-    offset: number;
-    speed: number;
-  };
-  backdrop: {
-    scale: number;
-    blurPx: number;
-    durationMs: number;
-  };
-  playbackRate: 1 | 0.25;
-}
-
-export const DEFAULT_MOTION_TOKENS: MotionTokenConfig = {
-  menu: {
-    squash: 0.86,
-    crossScale: 0.96,
-    offset: 6,
-    bounceY1: 1.45,
-    durationMs: 360,
-    opacityMs: 170,
-    exitMs: 150,
-    speed: 1,
-  },
-  submenu: {
-    squash: 0.88,
-    crossScale: 0.98,
-    offset: 8,
-    bounceY1: 1.45,
-    durationMs: 360,
-    opacityMs: 170,
-    exitMs: 150,
-    speed: 1,
-  },
-  panel: {
-    startScale: 0.94,
-    offsetY: 8,
-    dampingRatio: 0.64,
-    durationMs: 260,
-    opacityMs: 110,
-    exitMs: 160,
-    skipAfterMs: 280,
-    speed: 1,
-  },
-  preview: {
-    startScale: 0.78,
-    stiffness: 560,
-    damping: 24,
-    opacityMs: 120,
-    buttonDelayMs: 60,
-    buttonStartScale: 0.7,
-    buttonStiffness: 620,
-    buttonDamping: 32,
-    exitMs: 160,
-    speed: 1,
-  },
-  toolbar: {
-    surfaceOpacityMs: 150,
-    surfaceTransformMs: 220,
-    materialMs: 260,
-    lagMs: 30,
-    slidePx: 10,
-    buttonOpacityFrom: 0.72,
-    buttonDurationMs: 280,
-    exitMs: 150,
-    speed: 1,
-  },
-  tooltip: {
-    durationMs: 180,
-    opacityMs: 110,
-    offset: 4,
-    startScale: 0.97,
-    exitMs: 110,
-    speed: 1,
-  },
-  accordion: {
-    durationMs: 300,
-    collapseMs: 210,
-    offset: 6,
-    contentDelayMs: 40,
-    speed: 1,
-  },
-  list: {
-    durationMs: 260,
-    offset: 8,
-    staggerMs: 28,
-    staggerCap: 8,
-    exitMs: 150,
-    collapseMs: 220,
-    speed: 1,
-  },
-  toast: {
-    durationMs: 360,
-    offset: 12,
-    startScale: 0.96,
-    stiffness: 580,
-    damping: 26,
-    exitMs: 160,
-    speed: 1,
-  },
-  page: {
-    durationMs: 35,
-    opacityMs: 35,
-    exitMs: 35,
-    offset: 5,
-    speed: 1,
-  },
-  backdrop: {
-    scale: 0.95,
-    blurPx: 4,
-    durationMs: 360,
-  },
-  playbackRate: 1,
-};
+import { DEFAULT_MOTION_TOKENS, type MotionPresetKind, type MotionTokenConfig } from './motionDefaults';
+export { DEFAULT_MOTION_TOKENS, type MotionPresetKind, type MotionTokenConfig } from './motionDefaults';
 
 function cloneDefaults(): MotionTokenConfig {
   return {
@@ -319,7 +106,7 @@ export function resolvePanelEasing(tokens = currentTokens): {
   }
   const fallbackMs = Math.round(durationMs * (150 / 180));
   return {
-    easing: 'cubic-bezier(0.18, 1.32, 0.32, 1)',
+    easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
     durationMs: scaledDuration(fallbackMs, 'panel', tokens),
   };
 }
@@ -342,7 +129,7 @@ export function resolvePreviewEasing(tokens = currentTokens): {
   });
   const useLinear = supportsCssLinearEasing();
   return {
-    easing: useLinear ? main.linear : 'cubic-bezier(0.2, 1.18, 0.32, 1)',
+    easing: useLinear ? main.linear : 'cubic-bezier(0.22, 1, 0.36, 1)',
     durationMs: scaledDuration(main.durationMs, 'preview', tokens),
     buttonEasing: useLinear ? btn.linear : 'cubic-bezier(0.22, 1, 0.36, 1)',
     buttonDurationMs: scaledDuration(btn.durationMs, 'preview', tokens),
@@ -354,8 +141,6 @@ export function syncMotionCssVars(tokens = currentTokens) {
   if (typeof document === 'undefined') return;
   const root = document.documentElement.style;
   const s = (ms: number, kind: MotionPresetKind) => `${scaledDuration(ms, kind, tokens)}ms`;
-  const panelSpring = sampleSpringByDampingRatio(tokens.panel.dampingRatio, tokens.panel.durationMs, 20);
-  const toastSpring = sampleSpring({ stiffness: tokens.toast.stiffness, damping: tokens.toast.damping, mass: 1 });
   const contentLag = Math.round((tokens.toolbar.lagMs * 2) / 3);
 
   const vars: Record<string, string> = {
@@ -366,22 +151,20 @@ export function syncMotionCssVars(tokens = currentTokens) {
     '--ol-m-menu-duration': s(tokens.menu.durationMs, 'menu'),
     '--ol-m-menu-opacity': s(tokens.menu.opacityMs, 'menu'),
     '--ol-m-menu-exit': s(tokens.menu.exitMs, 'menu'),
-    '--ol-m-menu-curve': `cubic-bezier(0.2, ${tokens.menu.bounceY1}, 0.35, 1)`,
+    '--ol-m-menu-curve': 'var(--ease-out)',
     '--ol-m-submenu-squash': String(tokens.submenu.squash),
     '--ol-m-submenu-cross': String(tokens.submenu.crossScale),
     '--ol-m-submenu-offset': `${tokens.submenu.offset}px`,
     '--ol-m-submenu-duration': s(tokens.submenu.durationMs, 'submenu'),
     '--ol-m-submenu-opacity': s(tokens.submenu.opacityMs, 'submenu'),
     '--ol-m-submenu-exit': s(tokens.submenu.exitMs, 'submenu'),
-    '--ol-m-submenu-curve': `cubic-bezier(0.2, ${tokens.submenu.bounceY1}, 0.35, 1)`,
+    '--ol-m-submenu-curve': 'var(--ease-out)',
     '--ol-m-panel-scale': String(tokens.panel.startScale),
     '--ol-m-panel-offset': `${tokens.panel.offsetY}px`,
     '--ol-m-panel-duration': s(tokens.panel.durationMs, 'panel'),
     '--ol-m-panel-opacity': s(tokens.panel.opacityMs, 'panel'),
     '--ol-m-panel-exit': s(tokens.panel.exitMs, 'panel'),
-    '--ol-m-panel-spring': supportsCssLinearEasing()
-      ? panelSpring.linear
-      : 'cubic-bezier(0.18, 1.32, 0.32, 1)',
+    '--ol-m-panel-spring': 'var(--ease-out)',
     '--ol-m-toolbar-opacity': s(tokens.toolbar.surfaceOpacityMs, 'toolbar'),
     '--ol-m-toolbar-transform': s(tokens.toolbar.surfaceTransformMs, 'toolbar'),
     '--ol-m-toolbar-material': s(tokens.toolbar.materialMs, 'toolbar'),
@@ -405,9 +188,9 @@ export function syncMotionCssVars(tokens = currentTokens) {
     '--ol-m-list-stagger': s(tokens.list.staggerMs, 'list'),
     '--ol-m-toast-offset': `${tokens.toast.offset}px`,
     '--ol-m-toast-scale': String(tokens.toast.startScale),
-    '--ol-m-toast-duration': s(toastSpring.durationMs, 'toast'),
+    '--ol-m-toast-duration': s(tokens.toast.durationMs, 'toast'),
     '--ol-m-toast-exit': s(tokens.toast.exitMs, 'toast'),
-    '--ol-m-toast-spring': supportsCssLinearEasing() ? toastSpring.linear : 'cubic-bezier(0.22, 1, 0.36, 1)',
+    '--ol-m-toast-spring': 'var(--ease-out)',
     '--ol-m-page-duration': s(tokens.page.durationMs, 'page'),
     '--ol-m-page-opacity': s(tokens.page.opacityMs, 'page'),
     '--ol-m-page-exit': s(tokens.page.exitMs, 'page'),
@@ -415,7 +198,7 @@ export function syncMotionCssVars(tokens = currentTokens) {
     '--ol-m-backdrop-scale': String(tokens.backdrop.scale),
     '--ol-m-backdrop-blur': `${tokens.backdrop.blurPx}px`,
     '--ol-m-backdrop-duration': `${Math.round(tokens.backdrop.durationMs / tokens.playbackRate)}ms`,
-    '--ol-m-content-lag': `${Math.round(25 / tokens.playbackRate)}ms`,
+    '--ol-m-content-lag': `${Math.round(100 / tokens.playbackRate)}ms`,
   };
 
   for (const [key, value] of Object.entries(vars)) {

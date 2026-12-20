@@ -252,14 +252,14 @@ async fn v1_release_exchange_current() {
             &key(),
         )
         .unwrap();
-        std::fs::write(
+        crate::fs_ops::write(
             dir.join("new-upload.json"),
             serde_json::to_vec(&upload).unwrap(),
         )
         .unwrap();
     } else {
         let upload: SnapshotUpload =
-            serde_json::from_slice(&std::fs::read(dir.join("download.json")).unwrap()).unwrap();
+            serde_json::from_slice(&crate::fs_ops::read(dir.join("download.json")).unwrap()).unwrap();
         fixture.scope.vault_id = upload.vault_id.as_str().into();
         fixture.scope.key_id = upload.key_id.as_str().into();
         let docs =
@@ -317,15 +317,15 @@ async fn v1_release_exchange_current() {
         assert_eq!(active.id, prefs.active_style_pack_id);
         let mut upgraded = fixture_for_device("old-device");
         upgraded.scope =
-            serde_json::from_slice(&std::fs::read(dir.join("old-scope.json")).unwrap()).unwrap();
+            serde_json::from_slice(&crate::fs_ops::read(dir.join("old-scope.json")).unwrap()).unwrap();
         for (saved, native) in [
             ("old-preferences.json", "preferences.json"),
             ("old-styles.json", "style-packs.json"),
         ] {
-            std::fs::copy(dir.join(saved), upgraded._temp.0.join(native)).unwrap();
+            crate::fs_ops::copy(dir.join(saved), upgraded._temp.0.join(native)).unwrap();
         }
         let old_state: Value =
-            serde_json::from_slice(&std::fs::read(dir.join("old-scope-state.json")).unwrap())
+            serde_json::from_slice(&crate::fs_ops::read(dir.join("old-scope-state.json")).unwrap())
                 .unwrap();
         upgraded
             .extensions

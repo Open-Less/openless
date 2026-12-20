@@ -1,3 +1,6 @@
+#[path = "../../../app/hosts/profiles/mod.rs"]
+pub mod host_profiles;
+use host_profiles::HostProfileFactories as _;
 pub mod asr;
 pub mod audio;
 pub mod capture_host;
@@ -73,6 +76,11 @@ fn capabilities() -> openless_core::PlatformCapabilities {
     caps.supports_in_app_dictation = true;
     caps
 }
+/// Android owns architecture detection and configuration defaults before Core opens files.
+fn platform_profile() -> openless_core::PlatformProfile {
+    openless_core::PlatformProfile::android(cfg!(target_arch = "aarch64"))
+        .with_capabilities(capabilities())
+}
 fn build(data: PathBuf) -> Result<Arc<Host>, String> {
     let credentials = Arc::new(credentials::AndroidCredentials::new(&data));
     build_with_credentials_and_models(data, credentials.clone(), Some(credentials))
@@ -97,10 +105,8 @@ fn build_with_credentials_and_models(
             BackendConfig {
                 data_dir: data.clone(),
                 cache_dir: data.join("cache"),
-                platform_profile: openless_core::PlatformProfile::android(cfg!(target_arch = "aarch64"))
-                    .with_capabilities(capabilities()),
                 locale: "zh-CN".into(),
-                ..BackendConfig::default()
+                ..BackendConfig::for_profile(platform_profile())
             },
             credentials,
             Arc::new(Spawner(runtime.clone())),
@@ -123,7 +129,11 @@ fn build_with_credentials_and_models(
         preferences_command_gate: Mutex::new(()),
     }))
 }
+#[path = "../../../app/hosts/filesystem.rs"]
+mod filesystem;
+
 fn initialize(files: PathBuf) -> Result<Value, String> {
+    filesystem::install();
     let _lock = INITIALIZING
         .lock()
         .map_err(|_| "Core initialization lock poisoned")?;
@@ -227,6 +237,12 @@ const SUPPORTED: &[&str] = &[
     "set_channel_enabled",
     "reorder_channels",
     "record_channel_test",
+];
+#[cfg(test)]
+const INTERNAL_CAPTURE_COMMANDS: &[&str] = &[
+    "capture_finish",
+    "capture_cloud",
+    "capture_previous_style",
 ];
 fn port_status() -> Value {
     let mut status = host_metadata();
@@ -1214,5 +1230,47 @@ mod tests {
             .to_string_lossy()
             .starts_with("android-host-test-"));
         std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn dispatch_commands_match_declared_command_tables() {
+        use std::collections::BTreeSet;
+        let src = include_str!("lib.rs");
+        let dispatch_start = src
+            .find("fn dispatch(")
+            .expect("dispatch function exists");
+        let match_start = src[dispatch_start..]
+            .find("Ok(match command {")
+            .expect("match command exists")
+            + dispatch_start;
+        let match_end = src[match_start..]
+            .find("_ => return Err(unavailable(")
+            .expect("outer dispatch wildcard arm exists")
+            + match_start;
+        let body = &src[match_start..match_end];
+        let mut matched = BTreeSet::new();
+        for line in body.lines() {
+            // Outer `match command` arms are indented by 8 spaces.
+            if let Some(rest) = line.strip_prefix("        \"") {
+                if let Some((lhs, _)) = rest.split_once("=>") {
+                    for part in format!("\"{lhs}").split('|') {
+                        let token = part.trim();
+                        if let Some(name) = token.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
+                        {
+                            matched.insert(name.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        let declared: BTreeSet<String> = SUPPORTED
+            .iter()
+            .chain(INTERNAL_CAPTURE_COMMANDS.iter())
+            .map(|s| (*s).to_owned())
+            .collect();
+        assert_eq!(
+            matched, declared,
+            "dispatch() command arms must stay synchronized with SUPPORTED + INTERNAL_CAPTURE_COMMANDS"
+        );
     }
 }

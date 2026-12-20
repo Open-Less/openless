@@ -69,6 +69,7 @@ fn update_setting_fields(
                 &NoopSettingsRuntime,
             )
         },
+        &openless_core::PlatformProfile::portable(),
     )
 }
 
@@ -93,9 +94,10 @@ fn native_field_updates_persist_first_choice_and_explicit_default_after_reopen()
         &BTreeMap::from([("/showCapsule".into(), json!(false))]),
     )
     .unwrap();
-    let disk: Value =
-        serde_json::from_slice(&std::fs::read(directory.0.join("preferences.json")).unwrap())
-            .unwrap();
+    let disk: Value = serde_json::from_slice(
+        &openless_core::store::debug_document_bytes(&directory.0, "preferences.json").unwrap(),
+    )
+    .unwrap();
     assert!(disk.get("translationShiftTapCount").is_none());
 
     for count in [2, 3, 1] {
@@ -110,9 +112,10 @@ fn native_field_updates_persist_first_choice_and_explicit_default_after_reopen()
                 .get(),
             count
         );
-        let disk: Value =
-            serde_json::from_slice(&std::fs::read(directory.0.join("preferences.json")).unwrap())
-                .unwrap();
+        let disk: Value = serde_json::from_slice(
+            &openless_core::store::debug_document_bytes(&directory.0, "preferences.json").unwrap(),
+        )
+        .unwrap();
         assert_eq!(disk["translationShiftTapCount"], count);
         drop(core);
         core = backend(&directory.0);
@@ -137,7 +140,7 @@ fn invalid_field_updates_leave_preferences_revision_and_disk_unchanged() {
         }
         let before = serde_json::to_value(core.get_preferences()).unwrap();
         let revision = core.snapshot().preferences_revision;
-        let disk = std::fs::read(directory.0.join("preferences.json")).ok();
+        let disk = openless_core::store::debug_document_bytes(&directory.0, "preferences.json");
         for (pointer, value) in [
             ("/translationShiftTapCount", json!(0)),
             ("/translationShiftTapCount", json!(256)),
@@ -162,7 +165,7 @@ fn invalid_field_updates_leave_preferences_revision_and_disk_unchanged() {
             );
             assert_eq!(core.snapshot().preferences_revision, revision);
             assert_eq!(
-                std::fs::read(directory.0.join("preferences.json")).ok(),
+                openless_core::store::debug_document_bytes(&directory.0, "preferences.json"),
                 disk
             );
         }
@@ -195,6 +198,7 @@ fn first_optional_choice_retries_a_real_revision_conflict_without_losing_other_e
                 &NoopSettingsRuntime,
             )
         },
+        &openless_core::PlatformProfile::portable(),
     )
     .unwrap();
     assert_eq!(attempts, 2);

@@ -122,7 +122,9 @@ export function EmptyState({
         style={style}
       >
         <div className="ol-empty-body">
-          <p className="ol-empty-title">{title}</p>
+          <p className="ol-empty-title">
+            <HeadingText>{title}</HeadingText>
+          </p>
         </div>
         {(primaryAction || secondaryAction) && (
           <div className="ol-empty-actions">
@@ -164,7 +166,9 @@ export function EmptyState({
           </div>
         )}
         <div className="ol-empty-body">
-          <p className="ol-empty-title">{title}</p>
+          <p className="ol-empty-title">
+            <HeadingText>{title}</HeadingText>
+          </p>
         </div>
         {(primaryAction || secondaryAction) && (
           <div className="ol-empty-actions">

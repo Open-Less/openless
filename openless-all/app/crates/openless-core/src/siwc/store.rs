@@ -138,9 +138,9 @@ pub fn locked_head<T>(
     action: impl FnOnce() -> Result<T, SiwcError>,
 ) -> Result<T, SiwcError> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|_| error("storage_failed"))?;
+        crate::fs_ops::create_dir_all(parent).map_err(|_| error("storage_failed"))?;
     }
-    let file = std::fs::OpenOptions::new()
+    let file = crate::fs_ops::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)

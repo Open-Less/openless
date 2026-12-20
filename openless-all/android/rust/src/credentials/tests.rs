@@ -721,3 +721,18 @@ fn malformed_known_secret_metadata_is_not_silently_reported_unconfigured_or_over
         assert_eq!(f.bytes(), before);
     }
 }
+
+#[test]
+fn realtime_options_survive_reopen_and_remain_scoped_to_omni() {
+    let f = Fixture::new("realtime-options");
+    let provider = "openai-realtime";
+    f.put(provider, OMNI_REALTIME_OPTIONS_ACCOUNT, r#"{"authMode":"headers"}"#).unwrap();
+    assert!(f.put(provider, OMNI_REALTIME_OPTIONS_ACCOUNT, r#"{"authMode":"invalid"}"#).is_err());
+    let reopened = AndroidCredentials::with_crypto(&f.root, f.crypto.clone());
+    let key = CredentialKey::new(CredentialNamespace::Omni, Some(provider.into()), OMNI_REALTIME_OPTIONS_ACCOUNT).unwrap();
+    let value = f.host.runtime.block_on(reopened.read(key.clone())).unwrap().unwrap();
+    assert_eq!(RealtimeOptions::parse(value.expose_secret()).unwrap().auth_mode, RealtimeAuthMode::Headers);
+    f.call("remove_credential", json!({"account": OMNI_REALTIME_OPTIONS_ACCOUNT,"provider":provider})).unwrap();
+    let after = AndroidCredentials::with_crypto(&f.root, f.crypto.clone());
+    assert!(f.host.runtime.block_on(after.read(key)).unwrap().is_none());
+}

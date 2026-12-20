@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="openless-all/app/src-tauri/icons/128x128@2x.png" alt="OpenLess" width="128" height="128" />
+  <img src="openless-all/desktop/icons/128x128@2x.png" alt="OpenLess" width="128" height="128" />
 </p>
 
 <h1 align="center">OpenLess</h1>
@@ -29,7 +29,7 @@
 
 <p align="center">
   <a href="https://github.com/Open-Less/openless/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/Open-Less/openless?style=flat-square&color=2c5282" /></a>
-  <a href="https://github.com/Open-Less/openless/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/Open-Less/openless/total?style=flat-square&color=c05621" /></a>
+  <a href="https://github.com/Open-Less/openless/releases" title="仅统计 GitHub Releases 下载量，未包含其他渠道"><img alt="GitHub Releases 下载量" src="https://img.shields.io/github/downloads/Open-Less/openless/total?label=GitHub%20Release%20downloads&style=flat-square&color=c05621" /></a>
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/Open-Less/openless?style=flat-square&color=2f855a" /></a>
   <a href="https://github.com/Open-Less/openless"><img alt="Stars" src="https://img.shields.io/github/stars/Open-Less/openless?style=flat-square&color=805ad5" /></a>
 </p>
@@ -41,6 +41,10 @@
   <img alt="Android" src="https://img.shields.io/badge/Android-8%2B-3ddc84?style=flat-square&logo=android&logoColor=white" />
   <img alt="iOS" src="https://img.shields.io/badge/iOS-16%2B-000000?style=flat-square&logo=apple&logoColor=white" />
   <img alt="HarmonyOS" src="https://img.shields.io/badge/HarmonyOS-支持-0a59f7?style=flat-square" />
+</p>
+
+<p align="center">
+  <sub>下载量仅统计 GitHub Releases 附件下载，未包含 Homebrew、自动更新等其他渠道。</sub>
 </p>
 
 <p align="center">
@@ -246,7 +250,6 @@ OpenLess 是一款覆盖 **macOS、Windows、Linux、Android、iOS 与 HarmonyOS
 感谢赞助商、每一位开发者和贡献者，以及 LinuxDo 社区朋友们一路上的建议、测试与支持。
 
 - **Rare UI**（Copyright (c) 2026 Swami Malode，[MIT + Commons Clause + Attribution](openless-all/app/public/licenses/rare-ui-LICENSE.txt)）：年度活动卡片、密码框眼睛动效、轻量通知面板与「随便问」交互参考自 Rare UI。
-- **Open Runde 字体**：界面内置圆体字体依据 [SIL Open Font License 1.1](openless-all/app/public/licenses/open-runde-OFL.txt) 分发与署名。
 
 完整署名清单见 [docs/ATTRIBUTION.md](docs/ATTRIBUTION.md)，也可在应用内「设置 → 关于与更新 → 组件来源」查看。
 

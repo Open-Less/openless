@@ -96,7 +96,8 @@ impl SelectionRuntimeAdapter for RecordingSelectionRuntime {
         let path = self.history_path.lock().unwrap().clone().unwrap();
         let gate = self.protection_gate.clone();
         Box::pin(async move {
-            let history = openless_core::HistoryStore::at_path(path).list()?;
+            let data_dir = path.parent().unwrap_or(std::path::Path::new("")).to_path_buf();
+            let history = openless_core::HistoryStore::at_data_dir(data_dir).list()?;
             assert!(
                 history.iter().any(|row| row.raw_transcript == text),
                 "the full original must already be durable before clipboard protection"
@@ -1056,7 +1057,7 @@ async fn original_persistence_failure_never_copies_calls_the_model_or_writes() {
         Arc::new(UnsupportedCredentialStore),
     );
     backend.start().await.unwrap();
-    std::fs::create_dir(directory.join("history.json")).unwrap();
+    openless_core::store::fail_next_store_write(&directory.join("history.json"), false);
     assert!(backend
         .services()
         .selection
@@ -1154,16 +1155,15 @@ async fn normal_selection_entry_serializes_full_input_and_rejects_incomplete_str
         if !translation {
             let system = request["messages"][0]["content"].as_str().unwrap();
             let pack = backend.get_style_pack(&selected_id).unwrap();
+            assert!(system.starts_with(openless_core::prompts::selection_kernel()));
             assert!(system.contains(&openless_core::prompt_compose::compose_system_prompt(&pack.selection_prompt, &[])));
             assert!(!system.contains("本版排版约定（覆盖旧版五层及空层规则）"));
-            assert!(pack.selection_prompt.ends_with(openless_core::DICTATION_REVISION_RULES));
-            assert_eq!(pack.version, "1.6.0");
+            assert_eq!(pack.version, "2.1.0");
             assert_eq!(pack.prompt, pack.selection_prompt);
             let body = openless_core::prompt_compose::compose_system_prompt(&pack.prompt, &[]);
             assert_eq!(system.matches(body.as_str()).count(), 1);
             assert!(system.contains("内部确认最终意思"));
             assert!(!system.contains("输出会原样替换该选区"));
-            assert_eq!(system.matches(openless_core::DICTATION_REVISION_RULES).count(), 1);
         }
         assert_eq!(request["messages"][1]["content"], openless_core::prompts::selection_user_prompt(&original));
         assert!(request["messages"][1]["content"].as_str().unwrap().contains(

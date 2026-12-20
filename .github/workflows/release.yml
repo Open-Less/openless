@@ -19,9 +19,9 @@ on:
         type: string
         required: true
       platforms:
-        description: Platforms to build/repair (all, macos, macos-aarch64, macos-x86_64, windows, android, harmony, linux)
+        description: Desktop platforms to build or repair
         type: choice
-        options: [all, macos, macos-aarch64, macos-x86_64, windows, android, harmony, linux]
+        options: [all, macos, macos-aarch64, macos-x86_64, windows, linux]
         default: all
       reuse_run_id:
         description: Optional completed Build workflow run ID on the exact tag SHA to promote without rebuilding
@@ -102,6 +102,10 @@ jobs:
             echo "::error::Release tag $TARGET_TAG ($tag_sha) must point to a commit reachable from main or beta."
             exit 1
           fi
+          case "$PLATFORMS" in
+            all|macos|macos-aarch64|macos-x86_64|windows|linux) ;;
+            *) echo "::error::Only desktop releases are enabled"; exit 1 ;;
+          esac
           {
             if [ "$PUBLISH_BETA" = 'true' ]; then
               [[ "$TARGET_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-Beta\.[0-9]+-tauri$ && "$PLATFORMS" = all && -z "$REUSE_RUN" ]]
@@ -131,24 +135,14 @@ jobs:
         if: steps.candidate.outputs.run_id == ''
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           IOS_SIGNING_READY: ${{ secrets.IOS_DISTRIBUTION_P12_BASE64 != '' && secrets.IOS_APP_PROFILE_BASE64 != '' && secrets.IOS_KEYBOARD_PROFILE_BASE64 != '' }}
           FULL_BETA: ${{ steps.meta.outputs.full_beta }}
-          INPUT_PLATFORMS: ${{ inputs.platforms || 'all' }}
         run: |
           set -euo pipefail
           : "${TAURI_SIGNING_PRIVATE_KEY:?Release updater key required}"
           if [ "$FULL_BETA" = true ] && [ "$IOS_SIGNING_READY" != true ]; then
             echo 'Missing iOS distribution identity or app/keyboard provisioning profiles' >&2
             exit 1
-          fi
-          if [ "$INPUT_PLATFORMS" = all ] || [ "$INPUT_PLATFORMS" = android ]; then
-            for k in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
-              [ -n "${!k:-}" ] || { echo "::error::Missing required Android signing secret: $k"; exit 1; }
-            done
           fi
 
       - name: Verify version gate & prepare shared GitHub Release draft
@@ -180,7 +174,7 @@ jobs:
     secrets: inherit
 
   sign-promoted:
-    name: Validate & Sign Promoted Artifacts
+    name: Validate Promoted Desktop Artifacts
     needs: [preflight]
     if: ${{ (inputs.reuse_run_id || '') != '' && needs.preflight.outputs.candidate_run == '' }}
     runs-on: ubuntu-latest
@@ -189,23 +183,11 @@ jobs:
       contents: read
       actions: read
     steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.preflight.outputs.tag_sha }}
-          submodules: false
-          persist-credentials: false
-
-      - uses: ./.github/actions/setup-node-deps
-        with:
-          install: 'true'
-
-      - name: Verify Build workflow provenance & sign promoted APKs
+      - name: Verify Build workflow provenance and collect desktop packages
         env:
           GH_TOKEN: ${{ github.token }}
           REUSE_RUN_ID: ${{ inputs.reuse_run_id }}
           EXPECTED_SHA: ${{ needs.preflight.outputs.tag_sha }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           run_meta="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$REUSE_RUN_ID" --jq '{sha: .head_sha, conclusion: .conclusion, path: .path}')"
@@ -225,15 +207,9 @@ jobs:
             exit 1
           }
           mkdir -p "$RUNNER_TEMP/promoted-raw"
-          gh run download "$REUSE_RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'openless-*' --dir "$RUNNER_TEMP/promoted-raw"
-          node --input-type=module -e '
-            import { readdirSync, statSync } from "node:fs";
-            import { join } from "node:path";
-            import { signAndroidApks } from "./scripts/cicd/lib/platforms/android.mjs";
-            const walk = (d) => readdirSync(d).flatMap((f) => { const p = join(d, f); return statSync(p).isDirectory() ? walk(p) : [p]; });
-            const apks = walk(process.env.RUNNER_TEMP + "/promoted-raw").filter((p) => p.endsWith(".apk"));
-            if (apks.length > 0) signAndroidApks(apks);
-          '
+          gh run download "$REUSE_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --pattern 'openless-macos-*' --pattern 'openless-windows-*' \
+            --pattern 'openless-linux-*' --dir "$RUNNER_TEMP/promoted-raw"
 
       - name: Upload verified promoted artifacts
         uses: actions/upload-artifact@v6

@@ -1,3 +1,4 @@
+use openless_lib::host_profiles::HostProfileFactories as _;
 use futures_util::future::BoxFuture;
 use openless_core::{
     BackendConfig, BackendDependencies, BackendError, BackendErrorCode, DictationContext,

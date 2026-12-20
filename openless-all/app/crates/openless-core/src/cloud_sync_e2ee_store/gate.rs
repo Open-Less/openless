@@ -16,10 +16,9 @@ static GATES: OnceLock<Mutex<BTreeMap<PathBuf, Weak<SyncWriteGate>>>> = OnceLock
 
 /// Host entry point before constructing any repository. Reuses the registered Arc exactly.
 pub fn open_for_data_dir(data_dir: &Path) -> DocumentResult<Arc<SyncWriteGate>> {
-    std::fs::create_dir_all(data_dir.join("encrypted-sync"))
+    crate::fs_ops::create_dir_all(data_dir.join("encrypted-sync"))
         .map_err(|_| DocumentError::JournalUnavailable)?;
-    let root = data_dir
-        .canonicalize()
+    let root = crate::fs_ops::canonicalize(data_dir)
         .map_err(|_| DocumentError::JournalUnavailable)?;
     let mut registry = GATES
         .get_or_init(|| Mutex::new(BTreeMap::new()))
@@ -61,7 +60,7 @@ fn resolved_path(path: &Path) -> DocumentResult<PathBuf> {
     let mut ancestor = path.to_path_buf();
     let mut suffix = Vec::new();
     loop {
-        match ancestor.canonicalize() {
+        match crate::fs_ops::canonicalize(&ancestor) {
             Ok(mut resolved) => {
                 for part in suffix.iter().rev() {
                     resolved.push(part);
@@ -69,7 +68,7 @@ fn resolved_path(path: &Path) -> DocumentResult<PathBuf> {
                 return absolute_normalized(&resolved);
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                if std::fs::symlink_metadata(&ancestor)
+                if crate::fs_ops::symlink_metadata(&ancestor)
                     .is_ok_and(|metadata| metadata.file_type().is_symlink())
                 {
                     return Err(DocumentError::InvalidDocument);
@@ -102,12 +101,12 @@ pub(crate) fn gate_for_path(path: &Path) -> DocumentResult<Option<Arc<SyncWriteG
     };
     let lexical = absolute_normalized(&absolute)?;
     let parent = absolute.parent().map(resolved_path).transpose()?;
-    let final_is_symlink = std::fs::symlink_metadata(&absolute)
+    let final_is_symlink = crate::fs_ops::symlink_metadata(&absolute)
         .is_ok_and(|metadata| metadata.file_type().is_symlink());
     let resolved = resolved_path(&absolute)?;
     let ancestors: Vec<_> = absolute
         .ancestors()
-        .filter_map(|ancestor| ancestor.canonicalize().ok())
+        .filter_map(|ancestor| crate::fs_ops::canonicalize(ancestor).ok())
         .collect();
     let registry = GATES
         .get_or_init(|| Mutex::new(BTreeMap::new()))
@@ -378,7 +377,7 @@ fn contains_existing_sync_state(directory: &Path) -> DocumentResult<bool> {
         directory.to_path_buf(),
         directory.with_file_name(crate::cloud_sync_e2ee::LIMITED_LOCAL_ROOT),
     ] {
-        match std::fs::read_dir(root) {
+        match crate::fs_ops::read_dir(root) {
             Ok(entries) => {
                 for entry in entries {
                     let entry = entry.map_err(|_| DocumentError::JournalUnavailable)?;
@@ -397,13 +396,13 @@ fn contains_existing_sync_state(directory: &Path) -> DocumentResult<bool> {
 impl SyncWriteGate {
     pub fn open(state_path: PathBuf) -> DocumentResult<Arc<Self>> {
         let initialized_path = state_path.with_extension("initialized");
-        let stored = match std::fs::read(&state_path) {
+        let stored = match crate::fs_ops::read(&state_path) {
             Ok(bytes) => decode(&bytes)?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 let directory = state_path
                     .parent()
                     .ok_or(DocumentError::JournalUnavailable)?;
-                if initialized_path.exists()
+                if crate::fs_ops::exists(&initialized_path).unwrap_or(false)
                     || (directory.file_name().and_then(|name| name.to_str())
                         == Some("encrypted-sync")
                         && contains_existing_sync_state(directory)?)
@@ -424,7 +423,7 @@ impl SyncWriteGate {
             }
             Err(_) => return Err(DocumentError::JournalUnavailable),
         };
-        if !initialized_path.exists() {
+        if !crate::fs_ops::exists(&initialized_path).unwrap_or(false) {
             crate::persistence::atomic_write(&initialized_path, b"openless-sync-generation-v1")
                 .map_err(|_| DocumentError::JournalUnavailable)?;
         }
@@ -554,7 +553,7 @@ impl SyncWriteGate {
             return Err(DocumentError::SourceChanged);
         }
         let stored =
-            decode(&std::fs::read(&self.path).map_err(|_| DocumentError::JournalUnavailable)?)?;
+            decode(&crate::fs_ops::read(&self.path).map_err(|_| DocumentError::JournalUnavailable)?)?;
         state.stored = stored;
         state.io_fault = false;
         self.refresh_runtime_flag(&state);
@@ -632,7 +631,7 @@ pub(crate) fn is_owned_sync_entry(name: &str) -> bool {
 
 /// True when the directory holds anything OpenLess could have written; foreign files are ignored.
 pub(crate) fn contains_owned_sync_entry(directory: &Path) -> DocumentResult<bool> {
-    for entry in std::fs::read_dir(directory).map_err(|_| DocumentError::JournalUnavailable)? {
+    for entry in crate::fs_ops::read_dir(directory).map_err(|_| DocumentError::JournalUnavailable)? {
         let entry = entry.map_err(|_| DocumentError::JournalUnavailable)?;
         if entry.file_name().to_str().is_none_or(is_owned_sync_entry) {
             return Ok(true);
@@ -973,13 +972,13 @@ mod tests {
         fn new() -> Self {
             let path =
                 std::env::temp_dir().join(format!("sync-gate-fixture-{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir_all(&path).unwrap();
+            crate::fs_ops::create_dir_all(&path).unwrap();
             Self(path)
         }
     }
     impl Drop for Temp {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            let _ = crate::fs_ops::remove_dir_all(&self.0);
         }
     }
     #[test]
@@ -1023,15 +1022,15 @@ mod tests {
         gate.publish(Revision::new(1), ChangeOrigin::User);
         assert_eq!(gate.subscribe().borrow().generation, Revision::new(2));
     }
-    #[cfg(unix)]
     #[test]
     fn aliases_missing_descendants_and_escaping_symlinks_cannot_bypass_gate() {
+        if !crate::fs_ops::test_adapter::supports_symlinks() { return; }
         let temp = Temp::new();
         let root = temp.0.join("data");
-        std::fs::create_dir(&root).unwrap();
+        crate::fs_ops::create_dir(&root).unwrap();
         let gate = open_for_data_dir(&root).unwrap();
         let alias = temp.0.join("alias");
-        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        crate::fs_ops::test_adapter::symlink(&root, &alias).unwrap();
         let permit = gate.try_exclusive().unwrap();
         for path in [
             alias.join("preferences.json"),
@@ -1043,7 +1042,7 @@ mod tests {
             .is_err());
             assert!(!path.exists());
         }
-        std::os::unix::fs::symlink(temp.0.join("outside"), root.join("escape")).unwrap();
+        crate::fs_ops::test_adapter::symlink(temp.0.join("outside"), root.join("escape")).unwrap();
         assert!(gate_for_path(&root.join("escape/preferences.json")).is_err());
         drop(permit);
         assert_eq!(gate.generation().unwrap(), Revision::new(0));
@@ -1068,11 +1067,11 @@ mod tests {
         let temp = Temp::new();
         let gate = open_for_data_dir(&temp.0).unwrap();
         let path = temp.0.join("encrypted-sync/generation.json");
-        let before = std::fs::read(&path).unwrap();
+        let before = crate::fs_ops::read(&path).unwrap();
         let mut state = gate.lock().unwrap().stored.clone();
         state.incomplete_mutations.insert("x".repeat(1024 * 1024));
         assert!(persist(&path, &state).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(crate::fs_ops::read(&path).unwrap(), before);
         assert!(decode(&before).is_ok());
     }
     #[test]
@@ -1085,14 +1084,14 @@ mod tests {
             .commit(ChangeOrigin::User)
             .unwrap();
         drop(gate);
-        std::fs::remove_file(&path).unwrap();
+        crate::fs_ops::remove_file(&path).unwrap();
         assert!(matches!(
             SyncWriteGate::open(path),
             Err(DocumentError::RecoveryRequired)
         ));
         let other = Temp::new();
-        std::fs::create_dir(other.0.join("encrypted-sync")).unwrap();
-        std::fs::write(other.0.join("encrypted-sync/fixture.enc"), b"ciphertext").unwrap();
+        crate::fs_ops::create_dir(other.0.join("encrypted-sync")).unwrap();
+        crate::fs_ops::write(other.0.join("encrypted-sync/fixture.enc"), b"ciphertext").unwrap();
         assert!(matches!(
             open_for_data_dir(&other.0),
             Err(DocumentError::RecoveryRequired)
@@ -1103,9 +1102,9 @@ mod tests {
     fn foreign_decoy_files_do_not_block_first_initialization() {
         let temp = Temp::new();
         let directory = temp.0.join("encrypted-sync");
-        std::fs::create_dir(&directory).unwrap();
+        crate::fs_ops::create_dir(&directory).unwrap();
         for decoy in ["Ak9AD813Sq.docx", "!antsec baitfile description.txt"] {
-            std::fs::write(directory.join(decoy), b"decoy").unwrap();
+            crate::fs_ops::write(directory.join(decoy), b"decoy").unwrap();
         }
         assert!(open_for_data_dir(&temp.0).is_ok());
         assert!(directory.join("generation.json").is_file());
@@ -1127,16 +1126,16 @@ mod tests {
     fn lost_counter_never_resets_over_a_retained_limited_policy_root() {
         let temp = Temp::new();
         let limited = temp.0.join(crate::cloud_sync_e2ee::LIMITED_LOCAL_ROOT);
-        std::fs::create_dir_all(&limited).unwrap();
+        crate::fs_ops::create_dir_all(&limited).unwrap();
         let ciphertext = limited.join("fixture.enc");
-        std::fs::write(&ciphertext, b"retained-limited-ciphertext").unwrap();
+        crate::fs_ops::write(&ciphertext, b"retained-limited-ciphertext").unwrap();
         assert!(matches!(
             open_for_data_dir(&temp.0),
             Err(DocumentError::RecoveryRequired)
         ));
         assert!(!temp.0.join("encrypted-sync/generation.json").exists());
         assert_eq!(
-            std::fs::read(ciphertext).unwrap(),
+            crate::fs_ops::read(ciphertext).unwrap(),
             b"retained-limited-ciphertext"
         );
     }
@@ -1170,29 +1169,29 @@ mod tests {
             });
         assert!(result.is_err());
         assert!(gate.recovery_required().unwrap());
-        assert_eq!(std::fs::read(path).unwrap(), b"{}");
+        assert_eq!(crate::fs_ops::read(path).unwrap(), b"{}");
         let permit = gate.try_exclusive_recovery().unwrap();
         assert_eq!(permit.generation().unwrap(), Revision::new(1));
         assert!(!gate.lock().unwrap().stored.incomplete_mutations.is_empty());
     }
-    #[cfg(unix)]
     #[test]
     fn aliased_root_with_final_or_intermediate_escape_cannot_bypass_held_exclusive() {
+        if !crate::fs_ops::test_adapter::supports_symlinks() { return; }
         let temp = Temp::new();
         let root = temp.0.join("data");
-        std::fs::create_dir(&root).unwrap();
+        crate::fs_ops::create_dir(&root).unwrap();
         let gate = open_for_data_dir(&root).unwrap();
         let alias = temp.0.join("alias");
-        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        crate::fs_ops::test_adapter::symlink(&root, &alias).unwrap();
         let outside = temp.0.join("outside");
-        std::fs::create_dir(&outside).unwrap();
-        std::fs::write(outside.join("preferences.json"), b"outside").unwrap();
-        std::os::unix::fs::symlink(
+        crate::fs_ops::create_dir(&outside).unwrap();
+        crate::fs_ops::write(outside.join("preferences.json"), b"outside").unwrap();
+        crate::fs_ops::test_adapter::symlink(
             outside.join("preferences.json"),
             root.join("preferences.json"),
         )
         .unwrap();
-        std::os::unix::fs::symlink(&outside, root.join("escape")).unwrap();
+        crate::fs_ops::test_adapter::symlink(&outside, root.join("escape")).unwrap();
         let _permit = gate.try_exclusive().unwrap();
         for path in [
             alias.join("preferences.json"),
@@ -1204,32 +1203,32 @@ mod tests {
             .is_err());
         }
         assert_eq!(
-            std::fs::read(outside.join("preferences.json")).unwrap(),
+            crate::fs_ops::read(outside.join("preferences.json")).unwrap(),
             b"outside"
         );
         assert_eq!(gate.generation().unwrap(), Revision::new(0));
     }
-    #[cfg(unix)]
     #[test]
     fn managed_final_link_into_a_nested_registered_root_never_borrows_its_permit() {
+        if !crate::fs_ops::test_adapter::supports_symlinks() { return; }
         let temp = Temp::new();
         let outer = open_for_data_dir(&temp.0).unwrap();
         let nested = temp.0.join("child");
         let inner = open_for_data_dir(&nested).unwrap();
         let target = nested.join("existing.json");
-        std::fs::write(&target, b"child").unwrap();
+        crate::fs_ops::write(&target, b"child").unwrap();
         let link = temp.0.join("preferences.json");
-        std::os::unix::fs::symlink(&target, &link).unwrap();
+        crate::fs_ops::test_adapter::symlink(&target, &link).unwrap();
         let _permit = outer.try_exclusive().unwrap();
         assert!(with_registered_mutation(&link, ChangeOrigin::User, || {
             crate::persistence::atomic_write(&link, b"outer")
         })
         .is_err());
-        assert!(std::fs::symlink_metadata(&link)
+        assert!(crate::fs_ops::symlink_metadata(&link)
             .unwrap()
             .file_type()
             .is_symlink());
-        assert_eq!(std::fs::read(target).unwrap(), b"child");
+        assert_eq!(crate::fs_ops::read(target).unwrap(), b"child");
         assert_eq!(outer.generation().unwrap(), Revision::new(0));
         assert_eq!(inner.generation().unwrap(), Revision::new(0));
     }

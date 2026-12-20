@@ -1,16 +1,5 @@
-//! Rust 原生侧的本地化。
-//!
-//! 界面文案全部在 React（`src/i18n/*.ts`），Rust 不再复制一份 UI 目录：
-//! 之前那个 13k 行的生成表只为已删除的自绘界面存在，同步脚本
-//! （`scripts/sync-host-i18n.mjs`）也随之删除。
-//!
-//! 这里只保留**原生侧真的会显示**的字符串：托盘菜单，以及 core 以错误码
-//! 形式返回、需要在界面里按语言呈现的几条提示。语言集合与前端一致
-//! （`system` + 8 个具体 locale），`zh-CN` 仍是源文。
-
 use std::fmt::Display;
 
-/// The five concrete languages the Linux UI UI supports.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Lang {
     ZhCn,
@@ -23,9 +12,6 @@ pub enum Lang {
     De,
 }
 
-/// The persisted UI-locale preference. `System` means "follow the host OS
-/// locale"; `Lang(lang)` is an explicit user choice, matching the Tauri
-/// `setLocalePreference` model where only an explicit tag is stored.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LocalePref {
     System,
@@ -43,11 +29,9 @@ pub const LANGS: [Lang; 8] = [
     Lang::De,
 ];
 
-/// JSON/wire tags, matching the Tauri `SUPPORTED_LOCALES`.
 pub const FOLLOW_SYSTEM: &str = "system";
 
 impl Lang {
-    /// Canonical BCP-47-ish tag for a concrete language.
     pub fn tag(self) -> &'static str {
         match self {
             Lang::ZhCn => "zh-CN",
@@ -61,12 +45,9 @@ impl Lang {
         }
     }
 
-    /// Parse a BCP-47 tag / locale identifier into a supported language.
-    /// Handles region and script suffixes (`zh-Hant-TW`, `zh_TW`, `ja_JP`…).
     pub fn parse(tag: &str) -> Option<Lang> {
         let normalized = tag.replace('-', "_").to_ascii_lowercase();
         if normalized.starts_with("zh") {
-            // Traditional markers win regardless of where they appear.
             if normalized.contains("hant")
                 || normalized.contains("_tw")
                 || normalized.contains("_hk")
@@ -116,9 +97,6 @@ impl LocalePref {
         }
     }
 
-    /// Resolve this preference against the running host into a concrete lang.
-    /// `System` falls through to `resolve_system_lang()`, mirroring Tauri's
-    /// `detectSystemLocale()`.
     pub fn resolve(self) -> Lang {
         match self {
             LocalePref::System => resolve_system_lang(),
@@ -127,10 +105,6 @@ impl LocalePref {
     }
 }
 
-/// Resolve the host OS locale into a supported language without touching any
-/// UI. Uses the same precedence as typical Linux tooling: `LC_ALL`, then
-/// `LC_MESSAGES`, then `LANG`; an unparseable or unset value falls back to `en`
-/// rather than guessing.
 pub fn resolve_system_lang() -> Lang {
     for variable in ["LC_ALL", "LC_MESSAGES", "LANG"] {
         if let Ok(value) = std::env::var(variable) {
@@ -142,18 +116,11 @@ pub fn resolve_system_lang() -> Lang {
     Lang::En
 }
 
-/// One catalog row: a stable key plus the text in all five concrete locales.
-/// Index `0` is the `zh-CN` source of truth.
 pub struct Msg {
     pub key: &'static str,
     pub text: [&'static str; 8],
 }
 
-/// Order helper so callers can write rows positionally and stay readable.
-/// `[zh, zh_tw, en, ja, ko, es, fr, de]` is the single canonical order.
-///
-/// 只有 zh/zh-TW/en/ja/ko 是逐条人工翻译的；es/fr/de 未翻译的条目**回落到英文**
-/// （英文本身是完整翻译，比留空导致回落到中文更合理）。
 #[allow(dead_code)]
 const fn row(
     zh: &'static str,
@@ -165,7 +132,6 @@ const fn row(
     [zh, zh_tw, en, ja, ko, en, en, en]
 }
 
-/// 需要西/法/德真实译文时用它（顺序同上，末尾三个为 es/fr/de）。
 #[allow(dead_code, clippy::too_many_arguments)]
 const fn row8(
     zh: &'static str,
@@ -179,15 +145,6 @@ const fn row8(
 ) -> [&'static str; 8] {
     [zh, zh_tw, en, ja, ko, es, fr, de]
 }
-
-// Global catalog of every UI string the Linux Linux host renders.
-//
-// Convention:
-//   * `zh` (zh-CN) is the source of truth and is never empty.
-//   * A `[&str;5]` value that is empty for a non-zh locale means "fall back to
-//     zh-CN for this key" (`tr` handles that); the completeness test asserts
-//     that the zh-CN column is fully populated and that every key actually
-//     referenced resolves.
 
 pub const CATALOG: &[Msg] = &[
     Msg {
@@ -321,7 +278,6 @@ pub const CATALOG: &[Msg] = &[
         ],
     },
 ];
-/// 语言在 [`Msg::text`] 里的槽位；顺序与 [`LANGS`] 一致。
 fn lang_index(lang: Lang) -> usize {
     match lang {
         Lang::ZhCn => 0,
@@ -339,9 +295,6 @@ fn find_entry<'a>(entries: &'a [Msg], key: &str) -> Option<&'a Msg> {
     entries.iter().find(|entry| entry.key == key)
 }
 
-/// Translate a catalog key into the chosen language, falling back to the
-/// `zh-CN` source of truth for any key whose requested locale is untranslated,
-/// and finally to the bare key when the key is not present at all.
 pub fn tr<'a, L: IntoLang>(entries: &'a [Msg], lang: L, key: &'a str) -> &'a str {
     let lang = lang.into_lang();
     match find_entry(entries, key) {
@@ -350,7 +303,6 @@ pub fn tr<'a, L: IntoLang>(entries: &'a [Msg], lang: L, key: &'a str) -> &'a str
             if value.is_empty() && lang != Lang::ZhCn {
                 entry.text[0]
             } else if value.is_empty() {
-                // zh-CN is the source of truth and should never be empty.
                 key
             } else {
                 value
@@ -360,8 +312,6 @@ pub fn tr<'a, L: IntoLang>(entries: &'a [Msg], lang: L, key: &'a str) -> &'a str
     }
 }
 
-/// Translate and substitute `{}` (sequential) and `{n}` (positional)
-/// placeholders. Reuses the same fallback rules as [`tr`].
 pub fn fmt<L: IntoLang>(entries: &[Msg], lang: L, key: &str, args: &[&dyn Display]) -> String {
     let template = tr(entries, lang, key);
     let mut out = String::with_capacity(template.len());
@@ -378,7 +328,6 @@ pub fn fmt<L: IntoLang>(entries: &[Msg], lang: L, key: &str, args: &[&dyn Displa
             } else if let Ok(index) = field.parse::<usize>() {
                 index
             } else {
-                // Not a placeholder we understand (e.g. `{name}`): keep it.
                 out.push_str(&rest[..open]);
                 out.push('{');
                 out.push_str(field);
@@ -393,7 +342,6 @@ pub fn fmt<L: IntoLang>(entries: &[Msg], lang: L, key: &str, args: &[&dyn Displa
             rest = &rest[close + 1..];
             continue;
         }
-        // No closing brace: keep the `{` literally and make progress.
         out.push_str(&rest[..open]);
         out.push('{');
         rest = &rest[open + 1..];
@@ -402,17 +350,14 @@ pub fn fmt<L: IntoLang>(entries: &[Msg], lang: L, key: &str, args: &[&dyn Displa
     out
 }
 
-/// Global lookup against [`CATALOG`].
 pub fn tr_catalog<L: IntoLang>(lang: L, key: &'static str) -> &'static str {
     tr(CATALOG, lang, key)
 }
 
-/// Localize provider guidance at display time; stored validation codes stay unchanged.
 pub fn provider_error_text(lang: Lang, message: &str) -> &str {
     if message == "llmThinkingRequired" || message.ends_with(": llmThinkingRequired") {
         return tr_catalog(lang, "settings.providers.llmThinkingRequired");
     }
-    // 钥匙串相关的两条错误在 core 里以英文常量形式返回，界面上要按语言显示。
     if message == crate::linux_access::VAULT_LOCKED_MESSAGE {
         return tr_catalog(lang, "linuxAccess.keyringLocked");
     }
@@ -422,13 +367,10 @@ pub fn provider_error_text(lang: Lang, message: &str) -> &str {
     message
 }
 
-/// Global formatted lookup against [`CATALOG`].
 pub fn fmt_catalog<L: IntoLang>(lang: L, key: &str, args: &[&dyn Display]) -> String {
     fmt(CATALOG, lang, key, args)
 }
 
-/// Ergonomic conversion for the call sites that already hold a concrete
-/// [`Lang`] or a [`LocalePref`]. Kept tiny so UI code stays readable.
 pub trait IntoLang {
     fn into_lang(self) -> Lang;
 }
@@ -460,7 +402,6 @@ mod tests {
         key: "k.full",
         text: row8("完整", "完整", "Full", "完全", "전체", "Full", "Full", "Full"),
     },
-        // `k.missing_en` deliberately leaves `en` empty to exercise fallback.
             Msg {
         key: "k.missing_en",
         text: row8("来源", "來源", "", "ソース", "출처", "", "", ""),
@@ -471,7 +412,6 @@ mod tests {
     fn fallback_uses_zh_cn_source_of_truth_when_locale_is_empty() {
         assert_eq!(tr(TEST_CATALOG, Lang::En, "k.missing_en"), "来源");
         assert_eq!(tr(TEST_CATALOG, Lang::ZhCn, "k.missing_en"), "来源");
-        // Fully translated keys return their own locale.
         assert_eq!(tr(TEST_CATALOG, Lang::En, "k.full"), "Full");
     }
 
@@ -554,7 +494,6 @@ mod tests {
             ("LC_MESSAGES", "ko_KR.UTF-8", Lang::Ko),
             ("LANG", "ja_JP", Lang::Ja),
         ] {
-            // LocalePref::System must route through env-based detection.
             let prev = std::env::var(variable).ok();
             std::env::set_var(variable, value);
             assert_eq!(LocalePref::System.resolve(), expected);
@@ -572,7 +511,6 @@ mod tests {
             LocalePref::Lang(Lang::ZhTw),
             LocalePref::from_tag(Lang::ZhTw.tag())
         );
-        // Unknown tags degrade to System (follow OS), never to a wrong guess.
         assert_eq!(LocalePref::from_tag("xx_YY"), LocalePref::System);
     }
 

@@ -1,0 +1,380 @@
+/* Loaded only by the embedded live artboard, after the mobile design system. */
+html, body { margin: 0; min-width: 0; width: 100%; height: 100%; overflow: hidden }
+.ws-header, .iphone-hw-left, .iphone-hw-right, .home-ind, .anim-pin-overlay { display: none }
+.ws-main, #view-blank, #blank-interactive-phone, #blank-interactive-phone .iphone-device,
+#blank-interactive-phone .phone {
+  width: 100%; height: 100%; min-width: 0; min-height: 0; max-width: none;
+  padding: 0; margin: 0; border: none; border-radius: 0; transform: none; box-shadow: none;
+}
+.iphone-device::before, .iphone-device::after { display: none }
+.phone.nav2-unified-shell {
+  --nav2-base-bg: var(--canvas);
+  --r-card: 24px;
+  --card-shadow: 0 2px 8px #00000009;
+  --group-gap: 24px;
+  --safe-top: 32px;
+  --safe-bottom: 20px;
+  --rail: 0px;
+  --page: 16px;
+  --edge: max(0px, (100vw - 1128px) / 2);
+  --column: clamp(330px, 36vw, 380px);
+  --dock-motion: 320ms var(--m2-spring-settle);
+  --dock-gap: 8px;
+  --button-size: 60px;
+  --button-right: max(var(--page), calc((100vw - var(--tab-width) - var(--button-size) - var(--dock-gap)) / 2));
+  --button-bottom: 22px;
+  --menu-bottom: calc(var(--button-bottom) + var(--button-size) + 12px);
+  --menu-limit: 60px;
+  --tab-width: min(328px, 100vw - 2 * var(--page) - var(--button-size) - var(--dock-gap));
+  --tab-height: 62px;
+}
+.vertical .phone.nav2-unified-shell {
+  --safe-top: 18px;
+  --rail: 86px;
+  --button-size: 54px;
+  --button-right: calc((var(--rail) - var(--button-size)) / 2);
+  --button-bottom: calc(32px + var(--tab-height) + var(--dock-gap));
+  --menu-limit: 90px;
+  --tab-width: 54px;
+  --tab-height: 216px;
+  --back-top: 94px;
+}
+.minimized .phone.nav2-unified-shell { --tab-width: 48px; --tab-height: 48px; --button-size: 44px }
+body[data-layout=phone] .phone.nav2-unified-shell { --safe-top: 58px; --safe-bottom: 34px; --button-bottom: 42px; --title-step: 56px }
+body[data-layout=phone] .phone.nav2-unified-shell > .ios-status { height: 54px; padding-top: 14px }
+body[data-layout=phone] .ios-island { display: block }
+body[data-layout=cover] .phone.nav2-unified-shell { --menu-limit: 114px; --back-top: 142px }
+body[data-layout=half] .phone.nav2-unified-shell { --column: calc(50vw - 12px); --page: 16px }
+body[data-layout=tablet] .phone.nav2-unified-shell { --page: 24px }
+/* AppDesign.swift: a single accent wash behind solid content surfaces. */
+body:not([data-theme=dark]) .phone.nav2-unified-shell {
+  --nav2-base-bg: #eceef2;
+  --surface: #f8f9fb;
+  --ink-2: rgb(31 41 55 / .76);
+  --ink-3: rgb(31 41 55 / .70);
+  --glass-bg: rgb(255 255 255 / .38);
+  --glass-border: rgb(31 41 55 / .18);
+  --glass-shadow: inset 0 1px 1px #fffe, 0 3px 10px #1f29370a;
+  --glass-filter: blur(16px) saturate(140%);
+}
+body[data-theme=dark] .phone.nav2-unified-shell { --card-shadow: none; --nav2-base-bg: #000; --surface: #1c1c1e }
+.phone .nav2-shared-atmosphere { display: none }
+body:not([data-theme=dark]) .phone:not(.canvas-plain) .nav2-shared-bg {
+  background: radial-gradient(circle 360px at 50% 0, color-mix(in srgb, var(--accent) 8.5%, transparent) 20px, color-mix(in srgb, var(--accent) 3.5%, transparent) 190px, transparent), var(--canvas);
+}
+.phone .nav2-sky-canvas :is(.card,.group-list,.nav2-surface-card,.style-card,.nav2-hist-card,.nav2-hero-card) {
+  background: var(--surface); border: .5px solid var(--card-border); box-shadow: var(--card-shadow);
+  backdrop-filter: none; -webkit-backdrop-filter: none;
+}
+.phone :is(.word-search,.nav2-tb-btn,.nav2-capsule,.nav2-indicator,.nav2-fab,.fixed-action-pill,.nav2-tab,.ios-avatar) { corner-shape: round }
+.phone .nav2-tb-btn, .phone .nav2-capsule, .word-search {
+  background: var(--glass-sheen),var(--glass-bg); border: .5px solid var(--glass-border); box-shadow: var(--glass-shadow);
+  backdrop-filter: var(--glass-filter);
+}
+.nav2-sticky-nav .nav2-tb-group:has([data-select-styles]) {
+  display: flex; align-items: center; gap: 12px; padding-inline: 8px;
+  background: var(--glass-sheen),var(--glass-bg); border-radius: 24px; border: .5px solid var(--glass-border); box-shadow: var(--glass-shadow);
+}
+.nav2-sticky-nav .nav2-tb-group:has([data-select-styles]) .nav2-tb-btn {
+  border: 0; background: transparent; box-shadow: none; backdrop-filter: none;
+}
+.nav2-sticky-nav .nav2-tb-group:has(.link-btn) { border: 0; box-shadow: none; background: transparent }
+.nav2-sticky-nav .nav2-tb-btn[data-nav2-corner] { width: 64px; border-radius: 22px }
+.nav2-sticky-nav .nav2-tb-btn[data-nav2-corner].nav2-morph-hidden { visibility: hidden }
+.nav2-root-body .home-brand-left::before {
+  content: ''; display: block; width: 44px; height: 44px; border: .5px solid var(--glass-border); border-radius: 50%;
+  background: url('../../openless-all/ios/Resources/Brand.xcassets/OpenLessBrand.imageset/OpenLessBrand.png') center / 26px no-repeat, var(--glass-sheen), var(--glass-bg);
+  box-shadow: var(--glass-shadow);
+}
+.nav2-root-body .home-brand-left > svg { display: none !important }
+.nav2-stage > .nav2-bottom-sheet:not(.open) { box-shadow: none }
+.nav2-root-body .home-brand-name { font-size: 30px; letter-spacing: -.04em }
+.nav2-root-body .nav2-hero-stage { height: 204px; align-items: center }
+.nav2-root-body .nav2-hero-stage > div { filter: drop-shadow(0 6px 9px #10182816) }
+body:not([data-theme=dark]) .nav2-hero-stage.sky-0 { background: linear-gradient(#94baf5, #ccd4fc 52%, #eef4fc) }
+.nav2-root-body .hero-footer { padding: 16px 18px; min-height: 112px; align-items: flex-start }
+.nav2-root-body .hero-title { font-size: 20px; font-weight: 700 }
+.nav2-root-body .hero-sub { font-size: 14px; line-height: 1.45; margin-top: 6px }
+.nav2-root-body .hero-dots { align-self: end }
+.nav2-root-body .hero-dot:not(.active) { background: var(--ink); opacity: .3 }
+.nav2-root-body .home-shortcut-card { border-radius: 22px; padding: 18px; gap: 26px; min-height: 104px }
+.nav2-root-body .home-shortcut-ico { width: 24px; height: 24px }
+.nav2-root-body .home-shortcut-foot { font-weight: 600 }
+.phone.nav2-unified-shell > .ios-status { height: 30px; padding: 4px 30px; align-items: center; font-size: 14px }
+.ios-island { display: none }
+.vertical .phone.nav2-unified-shell > .ios-status {
+  left: auto; right: 0; width: var(--rail); height: auto; padding: 26px 0 0;
+  flex-direction: column; justify-content: flex-start; gap: 9px; font-size: 16px;
+}
+body[data-layout=cover] .phone.nav2-unified-shell > .ios-status { padding-top: 18px; gap: 6px }
+body[data-layout=cover] .ios-status::before { content: ''; background: #050506; width: 36px; height: 36px; border-radius: 50% }
+body[data-layout=cover] .phone { clip-path: inset(0 round 0 58px 58px 0) }
+body:not([data-layout=cover]) .phone { clip-path: inset(0 round 34px) }
+body[data-layout=phone] .phone { clip-path: inset(0 round 56px) }
+.vertical .ios-status-icons svg { display: none }
+.vertical .ios-status-icons svg:nth-child(2) { display: block; width: 24px; height: 18px }
+.vertical .ios-status-icons { display: grid; place-items: center; min-width: 0 }
+.guides .ios-status, .guides .nav2-capsule, .guides .nav2-sticky-nav, .guides .nav2-fab { outline: 1px dashed #2777e6 }
+body[data-layout=half] .phone::after {
+  content: ''; position: absolute; inset: 0 calc(50% - 12px); z-index: 78; pointer-events: none;
+  background: linear-gradient(90deg, transparent, #3547651c 45%, #ffffff65, transparent);
+}
+
+/* The scroll view and all of its header controls share one content rectangle. */
+.nav2-layer-root { transform: none; will-change: auto }
+.nav2-root-body, .nav2-stage .nav2-layer-sub { margin-left: var(--edge); margin-right: calc(var(--edge) + var(--rail)); min-width: 0 }
+.nav2-layer-sub { overflow: visible }
+.nav2-stage:not(.has-sub) .nav2-layer-sub { visibility: hidden }
+.nav2-stage.has-sub:not(.has-sheet) .nav2-sub-scrim { background: var(--nav2-base-bg); opacity: 1 }
+.vertical .nav2-layer-sub > :is(.nav2-sticky-nav,.ios-nav):has([data-nav2-back],[data-nav=back]) { justify-content: flex-end }
+.nav2-scroll, .screen-body { overscroll-behavior: contain; scrollbar-width: none; min-height: 0 }
+.nav2-scroll > *, .screen-body > * { flex-shrink: 0; min-width: 0 }
+.nav2-root-body > .nav2-scroll, .nav2-root-body > .nav2-sticky-nav { padding-inline: var(--page) }
+.vertical .nav2-root-body > .nav2-scroll { padding-bottom: 26px }
+.nav2-root-body > .nav2-sticky-nav { height: 56px }
+.nav2-root-body > .nav2-sticky-nav + .nav2-scroll { padding-top: calc(var(--safe-top) + 68px + var(--title-step, 0px)) }
+.nav2-root-body .nav2-sticky-nav > span:first-child,
+.nav2-root-body .nav2-scroll > .nav2-large-title-track { display: none }
+.nav2-root-body .nav2-sticky-nav .ios-nav-title {
+  display: block; position: static; margin: 0; text-align: left; width: auto; max-width: none;
+  opacity: 1 !important; transform: none !important; font-size: 30px; font-weight: 700;
+}
+.nav2-root-body .nav2-sticky-nav .ios-nav-title { transition: font-size .2s ease-out }
+.nav2-root-body .nav2-sticky-nav.scrolled .ios-nav-title { font-size: 22px }
+/* iPhone has a separate top toolbar; short Duo windows keep one shared row. */
+body[data-layout=phone] .nav2-root-body .nav2-sticky-nav :is(.ios-nav-title,.home-brand-name) {
+  position: absolute; top: 56px; left: 16px; font-size: 34px; line-height: 42px; font-weight: 700; color: var(--ink);
+  transform-origin: left center; transform: translateY(calc(-49px * var(--scroll-p, 0))) scale(calc(1 - .39 * var(--scroll-p, 0))) !important;
+}
+body[data-layout=phone] .nav2-root-body .home-brand-name { left: calc(16px + 56px * var(--scroll-p, 0)) }
+body[data-layout=phone] .nav2-root-body .nav2-sticky-nav { justify-content: flex-end }
+body[data-layout=phone] .nav2-root-body .home-brand-bar { justify-content: flex-start }
+body[data-layout=phone] .nav2-root-body:has([data-nav2-settings-body]) > .nav2-scroll { padding-top: calc(var(--safe-top) + 140px) }
+.nav2-root-body .nav2-sticky-nav::before { opacity: 1; height: calc(var(--safe-top) + 68px) }
+.nav2-root-body .nav2-sticky-nav:not(.scrolled)::before { opacity: 0 }
+body[data-layout=phone] .nav2-root-body .nav2-sticky-nav:has(input) + .nav2-scroll { padding-top: calc(var(--safe-top) + 68px) }
+.nav2-root-body .nav2-top-search-wrap { max-width: 420px; margin-left: auto }
+.nav2-root-body .row-left { min-width: 0; flex-shrink: 1 }
+.nav2-root-body .row-right { min-width: 0; overflow-wrap: anywhere; text-align: right }
+.nav2-root-body .row-left > span:last-child { white-space: normal }
+.nav2-scroll :is(.card, .group-list, .inset-group, .style-card, .nav2-vocab-card) { min-width: 0; max-width: 100% }
+.nav2-layer-sub .nav2-scroll:not(.sub-search-pad) > *, .nav2-layer-sub .screen-body > * {
+  width: min(100%,680px); margin-inline: auto;
+}
+.nav2-layer-sub .nav2-scroll.sub-search-pad > * { width: min(100%,760px); margin-inline: auto }
+.nav2-layer-sub .nav2-bottom-search-wrap { max-width: 600px; margin-inline: auto }
+.nav2-layer-sub :is(.list-row,.card) { overflow-wrap: anywhere }
+.nav2-layer-sub .nav2-scroll > .nav2-large-title-track { margin-left: 0 }
+.vertical .nav2-layer-sub > :is(.nav2-sticky-nav,.ios-nav) > :is([data-nav2-back],[data-nav=back]) {
+  position: absolute; left: calc(100% + (var(--rail) - 44px) / 2); top: calc(var(--back-top) - var(--safe-top));
+}
+.nav2-stage :is(.nav2-ios-action-sheet,.nav2-bottom-sheet) { max-width: 540px; margin-inline: auto }
+.vertical .nav2-stage :is(.nav2-ios-action-sheet,.nav2-bottom-sheet) { right: var(--rail) }
+.nav2-stage .nav2-top-toast { max-width: calc(100% - var(--rail) - 32px); left: calc((100% - var(--rail)) / 2) }
+.nav2-stage .nav2-corner-pop { right: calc(var(--rail) + 16px) }
+.vertical .nav2-stage .nav2-layer-root > .nav2-photos-bar { right: calc(var(--rail) + 14px) }
+.vertical.hide-dock .nav2-root-body > .nav2-scroll { padding-bottom: 100px }
+
+/* Keep a real directory on the left and the original interactive layer on the right. */
+.split .nav2-root-body { width: var(--column); margin-right: 0 }
+.split .nav2-stage .nav2-layer-sub { left: var(--column) }
+.split .nav2-stage.has-sub .nav2-layer-root:not(.nav2-sheet-recessed) {
+  transform: none !important; filter: none !important; opacity: 1 !important; pointer-events: auto;
+}
+.split .nav2-stage > .nav2-sub-scrim { display: none }
+.split .current-setting { background: var(--accent-soft); color: var(--accent) }
+.split .nav2-root-body .list-row { padding-inline: 12px; gap: 6px }
+.split .nav2-root-body .row-right { font-size: 13px }
+.split .nav2-root-body .account-hero-row .footnote { font-size: 12px !important }
+body[data-layout=half].split .nav2-stage .nav2-layer-sub { left: calc(50vw + 12px) }
+body[data-layout=half]:not(.split) .nav2-stage .nav2-layer-sub { right: calc(50vw + 12px); margin-right: 0 }
+body[data-layout=half]:not(.split) .nav2-stage .nav2-layer-sub :is([data-nav2-back],[data-nav=back]) { left: 16px; top: 4px }
+body[data-layout=half] .nav2-stage :is(.nav2-bottom-sheet,.nav2-ios-action-sheet) { left: calc(50vw + 12px); max-width: calc(50vw - var(--rail) - 12px) }
+body[data-layout=half] .nav2-stage .nav2-top-toast { left: 25vw; max-width: calc(50vw - 40px) }
+@media (min-width: 640px) {
+  body:not(.split) .nav2-root-body [data-nav2-settings-body],
+  body:not(.split) .nav2-root-body [data-nav2-styles-list],
+  body:not(.split)[data-tab=home] .nav2-root-body .nav2-scroll {
+    display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); align-items: start; align-content: start;
+    gap: 16px !important;
+  }
+  body:not(.split) [data-nav2-settings-body]:has([data-flip-id=set-account]) [data-flip-id=set-grp-input] { grid-column: 1; grid-row: 2 }
+  body:not(.split) [data-nav2-settings-body] > [data-numeric] { grid-column: 2 }
+  body[data-tab=home] .nav2-root-body .home-shortcuts-grid { flex: 1 }
+  body[data-layout=half]:not(.split) .nav2-root-body :is([data-nav2-settings-body],[data-nav2-styles-list],.nav2-scroll:has(.nav2-hero-card)) {
+    grid-template-columns: calc(var(--column) - var(--page)) minmax(0,1fr); column-gap: 24px !important;
+  }
+  body[data-layout=half] .nav2-root-body:has([data-nav2-settings-body]) .nav2-sticky-nav { width: var(--column) }
+}
+@media (min-width: 800px) {
+  body:not([data-layout=half]) .nav2-layer-sub [data-nav2-sub-body]:has([data-market-card]) { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); align-content: start }
+  [data-nav2-sub-body] > .nav2-git-ptr { grid-column: 1 / -1 }
+}
+
+/* VocabularyScreen: the search field stays outside the scrolling cards. */
+.word-search {
+  display: flex; flex: none; gap: 8px; align-items: center; height: 44px; border-radius: 22px;
+  padding: 0 14px; margin: calc(var(--safe-top) + 62px + var(--title-step, 0px)) var(--page) 6px;
+  color: var(--ink-2); transition: margin-top 240ms var(--m2-spring-settle);
+}
+body[data-layout=phone] .nav2-sticky-nav.scrolled + .word-search { margin-top: calc(var(--safe-top) + 62px) }
+.word-search input { color: var(--ink); font: inherit; font-size: 15px; border: none; background: transparent; outline: none; flex: 1; min-width: 0 }
+.word-search:focus-within { outline: 2px solid var(--accent) }
+.word-search + .nav2-scroll { padding-top: 8px }
+.nav2-root-body .nav2-vocab-card { display: grid; gap: 10px; background: none !important; border: none; border-radius: 0; box-shadow: none; overflow: visible }
+.nav2-vocab-card .nav2-vocab-row { background: none !important; padding: 0; gap: 0; min-width: 0 }
+.nav2-vocab-card .nav2-vocab-row[hidden], .empty-words[hidden], .nav2-vocab-row + .nav2-vocab-row::before,
+.nav2-sticky-nav [data-nav2-open-vocab-add], .nav2-sticky-nav [data-nav2-vocab-all], .is-selecting .word-status { display: none }
+.word-card { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex: 1; min-width: 0; padding: 10px 16px; min-height: 60px; background: var(--surface); border-radius: var(--r-card); border: .5px solid var(--card-border) }
+.word-card .nav2-vocab-phrase { font-weight: 500; line-height: 1.2; white-space: normal; overflow-wrap: anywhere }
+.word-card .nav2-hist-style { margin-left: 6px; white-space: nowrap }
+.word-card .tiny { margin-top: 4px; font-size: 11px; line-height: 1.2; color: var(--ink-3); font-variant-numeric: tabular-nums }
+.word-card .word-status { font-size: 12px; color: var(--ink-2); flex-shrink: 0 }
+.word-card .word-status::before { content: ''; display: inline-block; vertical-align: 2px; width: 6px; height: 6px; margin-right: 6px; background: var(--success); border-radius: 50% }
+.disabled-word .word-status::before { background: var(--ink-3) }
+.disabled-word .nav2-vocab-phrase { text-decoration: line-through; color: var(--ink-2) }
+.disabled-word .word-status { color: var(--ink-2) }
+.ios-empty { display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; padding: 56px 16px 24px; color: var(--ink-2) }
+.ios-empty strong { color: var(--ink); font-size: 17px; font-weight: 600; margin-top: 4px }
+.ios-empty p { margin: 0; font-size: 14px; line-height: 1.45; text-wrap: balance }
+.ios-empty button { margin-top: 8px; border: 0; border-radius: 24px; padding: 0 21px; min-height: 44px; background: var(--accent); color: white; font-size: 15px; font-weight: 600; cursor: pointer }
+.ios-empty button:active { transform: scale(.96) }
+.empty-words { width: 100%; align-self: center }
+body[data-layout=half] .empty-words { width: calc(var(--column) - 2 * var(--page)); align-self: flex-start }
+.ios-remove-word { background: transparent; color: var(--ink-2); border: 0; min-width: 40px; min-height: 40px }
+.dictionary-editor { margin: auto; width: min(380px, calc(100% - 36px)); color: var(--ink); background: var(--canvas); padding: 20px; border-radius: 24px; border: none }
+.dictionary-editor::backdrop { background: #1117 }
+.dictionary-editor form, .dictionary-editor label { display: grid; gap: 12px }
+.dictionary-editor input, .dictionary-editor textarea { background: var(--surface); color: var(--ink); font: inherit; padding: 12px; width: 100%; border-radius: 14px; border: 0; resize: none }
+.dictionary-editor [role=alert] { color: var(--danger) }
+.ios-picker { display: flex; align-items: center; justify-content: space-between; gap: 8px }
+.ios-picker select { color: var(--ink-2); font: inherit; font-size: 15px; text-align: right; background: transparent; border: none; max-width: 56%; min-height: 44px }
+.nav2-layer-sub button.list-row { background: transparent; border: 0; color: var(--ink); font: inherit; width: 100% }
+.trial-text { resize: none; min-height: 150px; color: var(--ink); font: inherit }
+[data-trial-keys] .real-kb-key { cursor: pointer }
+@media (min-width: 640px) {
+  .nav2-root-body .nav2-vocab-card { grid-template-columns: repeat(2, minmax(0,1fr)) }
+  body[data-layout=half] .nav2-root-body .nav2-vocab-card { grid-template-columns: calc(var(--column) - var(--page)) minmax(0,1fr); column-gap: 24px }
+  body[data-layout=half] .word-search { width: calc(var(--column) - var(--page) * 2) }
+}
+.nav2-root-body [data-nav2-styles-list] { gap: 10px }
+.phone .nav2-root-body .style-card { padding: 11px 14px; gap: 12px; min-height: 68px; box-shadow: none }
+.phone .nav2-root-body .style-card.active { border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent) }
+.style-card:not(.active) .icon-tile { background: var(--surface-2); color: var(--ink-2) }
+.style-card.active .icon-tile { color: var(--accent); background: var(--accent-soft) }
+.style-card .icon-tile.lg { border-radius: 8px }
+.nav2-root-body .style-card .tiny { font-size: 11px; color: var(--ink-3); margin-top: 2px }
+.nav2-root-body [data-nav2-open-style] { min-width: 0; flex: 1; cursor: pointer }
+.nav2-root-body .style-card-title { font-size: 17px }
+.nav2-root-body .style-card .fixed-action-pill {
+  position: relative; min-height: 44px; width: auto; min-width: 48px; padding: 0 12px;
+  background: none; border: 0; font-size: 12px; color: var(--ink);
+}
+.style-card .fixed-action-pill:not(.selected)::before {
+  content: ''; position: absolute; inset: 8px 0; border: .5px solid var(--glass-border);
+  border-radius: 15px; box-shadow: var(--glass-shadow);
+}
+.nav2-root-body .style-card .fixed-action-pill.selected { color: var(--accent); padding: 0; gap: 4px }
+.style-check { display: grid; place-items: center; width: 24px; height: 24px; flex: none; border-radius: 50%; border: 1.5px solid var(--ink-2); background: transparent; color: transparent }
+.style-check[aria-pressed=true] { color: white; background: var(--accent); border-color: var(--accent) }
+.style-check:disabled { visibility: hidden }
+.nav2-root-body [data-nav2-settings-body] { gap: var(--group-gap) !important }
+.phone .inset-group { gap: 6px }
+.phone .group-header, .phone .home-section-label { padding-left: 6px; font-size: 13px; font-weight: 600; color: var(--ink-2) }
+.nav2-root-body [data-nav2-settings-body] .list-row { min-height: 52px; gap: 8px; padding-block: 10px; font-size: 17px }
+.nav2-root-body [data-nav2-settings-body] .row-right { font-size: 17px; gap: 10px }
+.phone .chev-ios { color: var(--ink-3) }
+.phone .chev-ios svg { width: 13px; height: 13px }
+.ios-avatar, .ios-row-icon { display: grid; place-items: center; flex: none; width: 28px; height: 28px }
+.ios-avatar { width: 60px; height: 60px; border-radius: 50%; background: var(--surface-2) }
+.account-hero-row .footnote { margin-top: 3px; font-size: 15px; color: var(--ink-2) }
+.nav2-root-body [data-nav2-settings-body] .account-hero-row .row-left { gap: 14px }
+.split .nav2-root-body [data-nav2-settings-body] .row-right { font-size: 13px; gap: 4px }
+.split .nav2-root-body [data-nav2-settings-body] .row-left { gap: 8px }
+.nav2-root-body [data-nav2-settings-body] .account-hero-row { min-height: 88px }
+.nav2-root-body [data-nav2-settings-body] > [data-numeric] { text-align: center; padding: 8px 0 }
+.nav2-layer-sub [data-market-card] .style-card-desc { display: none }
+.phone [data-nav2-kb-preview-host] { margin-inline: -16px }
+.phone [data-nav2-kb-preview-host] .real-kb-shell { border-radius: 0; border: none }
+.phone .real-kb-row .real-kb-key:not(.aux) { text-transform: uppercase }
+.phone [data-nav2-kb-preview-host] .real-kb-key { height: calc(var(--rkb-h) * 1.23) }
+.phone [data-nav2-kb-preview-host] .real-kb-bar { min-height: 48px }
+.phone .ios-picker select { color: var(--accent); font-size: 16px }
+.phone .nav2-layer-sub .nav2-scroll:has([data-nav2-kb-preview-host], .engine-list) { gap: 24px !important }
+.phone .nav2-slider { accent-color: var(--accent); min-height: 34px; margin: 8px 0 }
+.phone .nav2-layer-sub .nav2-scroll .group-list .list-row { font-size: 17px }
+.phone .nav2-layer-sub .ios-picker { padding-block: 4px }
+.phone .nav2-layer-sub .ios-picker::before { left: 16px }
+.engine { text-align: left; cursor: pointer; gap: 10px }
+.engine[aria-pressed=true] > svg, .engine small { color: var(--accent) }
+.engine[aria-pressed=false] .icon-tile { background: var(--surface-2); color: var(--ink-2) }
+.engine-copy { min-width: 0; flex: 1; font-weight: 500; white-space: normal; text-wrap: pretty; line-height: 1.35 }
+.engine-copy small { white-space: nowrap; background: var(--accent-soft); font-size: 11px; border-radius: 12px; padding: 2px 6px }
+.engine[data-engine=sensevoice]:has(.voice-action) small { background: #ff950016; color: #b35100 }
+.engine-copy > span { display: block; margin-top: 3px; font-size: 12px; font-weight: 400; color: var(--ink-2); line-height: 1.45 }
+.voice-action { display: inline-flex; align-items: center; flex: none; background: var(--accent); color: #fff; padding: 0 14px; height: 32px; border-radius: 20px; border: 0; font-size: 15px; font-weight: 600; cursor: pointer }
+body[data-theme=dark] .voice-action, body[data-theme=dark] .ios-empty button { color: #101624 }
+body[data-theme=dark] .engine[data-engine=sensevoice]:has(.voice-action) small { color: #ffb252 }
+@media (prefers-contrast: more), (prefers-reduced-transparency: reduce) {
+  .phone.nav2-unified-shell { --glass-bg: var(--surface); --glass-filter: none; --glass-border: var(--ink-2) }
+  .phone .nav2-stage .nav2-capsule, .phone .word-search, .phone .nav2-tb-btn { border: 1px solid var(--ink-2) }
+}
+
+/* DOCK-01: the same active indicator, including spring stretch along the current axis. */
+.nav2-stage > .nav2-dock-pair {
+  inset: 0; height: auto; pointer-events: none; z-index: 46;
+}
+.nav2-dock-pair > * { pointer-events: auto }
+.nav2-dock-pair .nav2-capsule {
+  position: absolute; right: calc(var(--button-right) + var(--button-size) + var(--dock-gap)); bottom: calc(var(--button-bottom) + (var(--button-size) - var(--tab-height)) / 2);
+  width: var(--tab-width); height: var(--tab-height); touch-action: none; overflow: hidden;
+  transition: width var(--dock-motion), height var(--dock-motion), right var(--dock-motion), bottom var(--dock-motion);
+}
+.nav2-capsule .nav2-tab { min-width: 0; min-height: 0; height: 100%; transition: opacity 140ms, color 160ms, transform 240ms var(--m2-spring-settle) }
+.nav2-tab svg { width: 22px; height: 22px }
+.nav2-tab span { font-size: 10.5px }
+.vertical .nav2-capsule { bottom: 32px; right: calc((var(--rail) - var(--tab-width)) / 2); grid-template-columns: 1fr; grid-template-rows: repeat(4, minmax(0,1fr)) }
+.vertical .nav2-tab span { display: none }
+.vertical .nav2-indicator {
+  width: auto; right: 4px; bottom: auto; height: calc((100% - 8px) / 4);
+  transform: translateY(calc(var(--active-idx) * 100%)) scaleY(var(--stretch-x,1)) scaleX(var(--squash-y,1));
+}
+.nav2-capsule.dragging .nav2-indicator { transition: none; background: var(--accent-soft) }
+.minimized .nav2-capsule .nav2-tab:not(.active), .minimized .nav2-indicator { opacity: 0; pointer-events: none }
+.minimized .nav2-tab.active { position: absolute; inset: 0; width: 100%; height: 100% }
+.minimized .nav2-tab span { display: none }
+.hide-dock .nav2-stage > :is(.nav2-dock-pair,.nav2-menu,.lg-fab-field,.nav2-fab-backdrop) { display: none }
+.nav2-stage.has-sub > :is(.nav2-menu,.lg-fab-field,.nav2-fab-backdrop), .nav2-stage.has-sub .nav2-fab { display: none }
+body:not(.vertical):not(.hide-dock) .nav2-stage.has-sub .nav2-scroll { padding-bottom: 104px }
+body:not(.vertical):not(.hide-dock) .nav2-stage.has-sub .sub-search-pad { padding-bottom: 174px }
+body:not(.vertical):not(.hide-dock) .nav2-bottom-search-wrap { bottom: 94px }
+
+/* FAB-01: one physical anchor for the button, both liquid bodies and the menu.
+   Native artwork, filter and open/close timings come from mobile-ui-wireframe. */
+.nav2-stage .nav2-fab, .nav2-stage .lg-fab-goo {
+  position: absolute; right: var(--button-right); bottom: var(--button-bottom);
+  width: var(--button-size); height: var(--button-size); min-width: 0; min-height: 0;
+  transition: width var(--dock-motion), height var(--dock-motion), right var(--dock-motion), bottom var(--dock-motion), transform 160ms var(--ease-out);
+}
+.nav2-stage .nav2-fab-glyph svg { transition: scale var(--dock-motion) }
+.nav2-stage:not(.has-fab-menu) .nav2-fab { background: var(--glass-sheen),var(--glass-bg); box-shadow: var(--glass-shadow); border: .5px solid var(--glass-border) }
+.nav2-stage:not(.has-fab-menu) .lg-fab-field { opacity: 0; transition: opacity .17s ease-out .2s }
+.minimized .nav2-fab-glyph svg { scale: .82 }
+.nav2-stage > .lg-fab-field { z-index: 45 }
+.nav2-stage .lg-fab-goo { width: 270px; height: 380px }
+.lg-fab-goo :is(.lg-fab-anchor,.lg-fab-flyer) { right: 0; bottom: 0; width: var(--button-size); height: var(--button-size); border-radius: 50% }
+.lg-fab-anchor { transition: width var(--dock-motion), height var(--dock-motion) }
+.lg-fab-field.open .lg-fab-goo .lg-fab-flyer { bottom: calc(var(--button-size) + 12px) }
+.nav2-stage > .nav2-menu {
+  z-index: 47; right: var(--button-right); bottom: var(--menu-bottom);
+  max-height: calc(100vh - var(--menu-bottom) - var(--menu-limit)); scrollbar-width: none; overscroll-behavior: contain;
+  transform-origin: calc(100% - var(--button-size) / 2) 100%;
+}
+.nav2-menu .nav2-menu-item { flex-shrink: 0 }
+.vertical .nav2-menu .nav2-menu-item { height: 44px; min-height: 44px }
+.nav2-stage > .nav2-fab-backdrop { z-index: 44 }
+.nav2-stage.has-fab-menu .nav2-capsule { pointer-events: none }
+.nav2-stage.has-fab-menu .nav2-tab { pointer-events: none }
+@media (prefers-reduced-motion: reduce) {
+  .nav2-stage *, .nav2-stage *::before, .nav2-stage *::after { transition-duration: 0s !important; transition-delay: 0s !important; animation: none !important }
+}

@@ -21,11 +21,11 @@ use openless_core::{
 };
 use serde::{Deserialize, Serialize};
 
+fn backend_error(message: &str) -> BackendError { BackendError::new(BackendErrorCode::InvalidArgument,message) }
 const METADATA_VERSION: u32 = 1;
 #[cfg(target_os = "linux")]
-const KEYRING_SERVICE: &str = "top.openless.linux";
+pub(crate) const KEYRING_SERVICE: &str = env!("OPENLESS_BUILD_BUNDLE_ID");
 
-/// 一个 Omni 渠道的非敏感记录（与云端 `ChannelRecord` 的字段对齐）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StoredOmniChannel {
@@ -40,14 +40,8 @@ struct StoredOmniChannel {
 #[serde(rename_all = "camelCase")]
 struct PersistedCredentialMetadata {
     version: u32,
-    /// 渠道的非敏感配置（云端文档 `ChannelRecord.configuration`）。
-    /// 恢复时会原样写回；导出时带上，保证 replace → capture 完全一致
-    /// —— `replace_and_verify` 是逐字段比对的，丢了它就会回滚。
     #[serde(default)]
     channel_configuration: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
-    /// Omni（多模态）渠道。core 的 `CredentialMetadata` 只有 Asr/Llm 两类渠道，
-    /// 而云端文档里有 Omni；不单独存就会在「替换 → 重新捕获」时少一半渠道，
-    /// 恢复因此回滚。这里自己维护一份。
     #[serde(default)]
     omni_channels: Vec<StoredOmniChannel>,
     #[serde(default)]
@@ -58,13 +52,11 @@ struct PersistedCredentialMetadata {
     legacy_migrated: bool,
 }
 
-/// Linux credential adapter: secrets live in Secret Service/keyring, while
-/// non-secret channel ordering and the list of configured keys live in the app
-/// data directory.  Secret values are never serialized to the metadata file.
 #[derive(Clone)]
 pub struct LinuxCredentialStore {
     siwc: Arc<openless_core::siwc::SiwcService>,
     metadata_path: PathBuf,
+    secrets: crate::secret_backend::SecretBackend,
     state: Arc<Mutex<PersistedCredentialMetadata>>,
 }
 
@@ -81,6 +73,7 @@ impl LinuxCredentialStore {
         Ok(Self {
             siwc: crate::siwc::service(data_dir.to_path_buf()),
             metadata_path,
+            secrets: crate::secret_backend::SecretBackend::open(data_dir),
             state: Arc::new(Mutex::new(state)),
         })
     }
@@ -100,11 +93,6 @@ impl LinuxCredentialStore {
         Ok(result)
     }
 
-
-    /// Omni 的账号（`omni.api_key` 等）在前端读写时**不带 provider**，
-    /// 而库里是按活跃 omni provider 存的。这里把 provider 为空的 Omni key
-    /// 解析到当前活跃 provider，否则读写会落到一个不存在的 key 上
-    /// （表现就是「多模态的密钥不显示」）。
     fn resolve_omni_key(&self, mut key: CredentialKey) -> CredentialKey {
         if key.namespace == CredentialNamespace::Omni && key.provider_id.is_none() {
             let active = self
@@ -163,10 +151,6 @@ impl LinuxCredentialStore {
                         key.namespace == namespace
                             && key.provider_id.as_deref() == Some(id.as_str())
                     };
-                    // Delete vault entries before publishing the new directory. A
-                    // failed deletion keeps the original channel and key list so
-                    // retry can finish; already-missing entries are idempotent.
-                    // Namespace is part of identity: ASR and LLM may share an ID.
                     for key in state.keys.iter().filter(|key| belongs_to_channel(key)) {
                         remove(key)?;
                     }
@@ -177,17 +161,15 @@ impl LinuxCredentialStore {
         })
     }
 
-    /// Copy 1.x sources once at production startup. Reading and parsing are
-    /// separate from committing, so locked/missing chunks never look like an
-    /// empty successful migration. Old sources remain available for rollback.
     pub(crate) fn migrate_legacy(&self, home_dir: &Path) -> Result<(), BackendError> {
+        if env!("OPENLESS_BUILD_LEGACY_DIR") != ".openless" { return Ok(()); }
         #[cfg(target_os = "linux")]
         self.migrate_legacy_with(
             Some(home_dir),
             read_legacy_secret,
             read_legacy_file,
-            read_secret,
-            write_secret,
+            |key| self.secrets.read_key(key),
+            |key, value| self.secrets.write_key(key, Some(value)),
         )?;
         #[cfg(not(target_os = "linux"))]
         let _ = home_dir;
@@ -206,9 +188,6 @@ impl LinuxCredentialStore {
         use openless_core::credentials_legacy::{
             decode_legacy_credentials, read_legacy_accounts, read_legacy_vault_payload,
         };
-        // Resolve identity from the host's explicit configuration, never from
-        // ambient HOME. In particular, an integration test's temporary data_dir
-        // does not grant access to the signed-in user's old credential sources.
         let Some(home_dir) = home_dir else {
             return Ok(());
         };
@@ -269,10 +248,6 @@ impl LinuxCredentialStore {
                 .into_iter()
                 .filter(|(key, _)| !occupied(key))
                 .collect();
-            // Hold the metadata lock through vault writes. Settings mutations
-            // cannot race the import and replace a newer user choice. On partial
-            // failure the marker/key index stay uncommitted; a retry reads any
-            // already-written destination entry instead of overwriting it.
             for (key, value) in imported_keys {
                 if read(&key)?.is_none() {
                     write(&key, &value)?;
@@ -299,8 +274,6 @@ impl LinuxCredentialStore {
                 active(ProviderSlot::Omni),
                 state.metadata.revision().saturating_add(1),
             );
-            // persist_metadata is the commit point for channels, keys AND this
-            // marker. A failed rename leaves no false success marker on disk.
             state.legacy_migrated = true;
             Ok(())
         })
@@ -312,14 +285,14 @@ impl CredentialStore for LinuxCredentialStore {
         Some(self.siwc.clone())
     }
 
-    // ── 端到端加密云同步的密钥存储 ───────────────────────────────────
-    // core 的默认实现是「fail closed」（没有适配器就报错），所以 Linux 必须在
-    // 自己的凭据库里实现，否则云同步永远返回 secure_storage_denied。
     fn read_sync_secret(
         &self,
         account: openless_core::credentials::SyncSecretAccount,
     ) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
-        Box::pin(async move { read_sync_secret_value(&account) })
+        let secrets = self.secrets.clone();
+        Box::pin(async move { tokio::task::spawn_blocking(move || {
+            secrets.read(KEYRING_SERVICE, account.as_str())
+        }).await.map_err(join_error)? })
     }
 
     fn write_sync_secret(
@@ -327,20 +300,22 @@ impl CredentialStore for LinuxCredentialStore {
         account: openless_core::credentials::SyncSecretAccount,
         value: SecretValue,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
-        Box::pin(async move { write_sync_secret_value(&account, &value) })
+        let secrets = self.secrets.clone();
+        Box::pin(async move { tokio::task::spawn_blocking(move || {
+            secrets.write(KEYRING_SERVICE, account.as_str(), Some(&value))
+        }).await.map_err(join_error)? })
     }
 
     fn remove_sync_secret(
         &self,
         account: openless_core::credentials::SyncSecretAccount,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
-        Box::pin(async move { remove_sync_secret_value(&account) })
+        let secrets = self.secrets.clone();
+        Box::pin(async move { tokio::task::spawn_blocking(move || {
+            secrets.write(KEYRING_SERVICE, account.as_str(), None)
+        }).await.map_err(join_error)? })
     }
 
-
-    // ── 云同步：导出/替换整套凭据 ────────────────────────────────────
-    // 账号命名与其它平台完全一致（asr.api_key / ark.api_key / …），所以在
-    // Linux 上创建的快照可以被 macOS/Windows 还原，反之亦然。
     fn export_sync_credentials_readonly(
         &self,
     ) -> BoxFuture<'static, Result<openless_core::credentials::SyncCredentials, BackendError>> {
@@ -349,6 +324,7 @@ impl CredentialStore for LinuxCredentialStore {
             .lock()
             .expect("credential metadata lock poisoned")
             .clone();
+        let secrets = self.secrets.clone();
         Box::pin(async move {
             use openless_core::credentials::{
                 SyncChannel, SyncCredentialRecord, SyncCredentials, SyncNamespace,
@@ -383,7 +359,7 @@ impl CredentialStore for LinuxCredentialStore {
                         key.namespace == credential_namespace(namespace)
                             && key.provider_id.as_deref() == Some(channel.id.as_str())
                     }) {
-                        if let Some(secret) = read_secret(key)? {
+                        if let Some(secret) = secrets.read_key(key)? {
                             accounts.insert(key.account.clone(), secret.expose_secret().to_string());
                         }
                     }
@@ -394,7 +370,6 @@ impl CredentialStore for LinuxCredentialStore {
                     });
                 }
             }
-            // Omni 渠道：优先用元数据里保存的记录；没有就从 key 里推导。
             let active_omni = state.metadata.active_provider(ProviderSlot::Omni);
             let mut omni_channels = state.omni_channels.clone();
             if omni_channels.is_empty() {
@@ -439,7 +414,7 @@ impl CredentialStore for LinuxCredentialStore {
                     key.namespace == CredentialNamespace::Omni
                         && key.provider_id.as_deref() == Some(channel.id.as_str())
                 }) {
-                    if let Some(secret) = read_secret(key)? {
+                    if let Some(secret) = secrets.read_key(key)? {
                         accounts.insert(key.account.clone(), secret.expose_secret().to_string());
                     }
                 }
@@ -472,10 +447,9 @@ impl CredentialStore for LinuxCredentialStore {
         snapshot: openless_core::credentials::SyncCredentials,
         _permit: &openless_core::credentials::ExclusivePermit,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
+        let secrets = self.secrets.clone();
         let state_handle = Arc::clone(&self.state);
         let metadata_path = self.metadata_path.clone();
-        // 同步范围之外的 key（Marketplace / Application）必须保留：
-        // `read()` 用这份索引判断可见性，整份覆盖会让 GitHub token 立刻消失。
         let preserved_keys: Vec<CredentialKey> = state_handle
             .lock()
             .expect("credential metadata lock poisoned")
@@ -552,7 +526,7 @@ impl CredentialStore for LinuxCredentialStore {
                             record.namespace, record.channel_id, account, error.code
                         );
                     })?;
-                    write_secret(&key, &SecretValue::new(value.clone())).inspect_err(|error| {
+                    secrets.write_key(&key, Some(&SecretValue::new(value.clone()))).inspect_err(|error| {
                         eprintln!(
                             "[linux-creds] restore failed writing secret: channel={} account={} err={:?} {}",
                             record.channel_id, account, error.code, error.message
@@ -561,8 +535,6 @@ impl CredentialStore for LinuxCredentialStore {
                     keys.push(key);
                 }
             }
-            // No active Omni channel is a valid snapshot state. Selecting a fallback
-            // changes the recaptured document and makes restore verification roll back.
             let active_omni = active.get("omni").cloned().unwrap_or_default();
             let metadata = CredentialMetadata::from_parts(
                 asr,
@@ -594,6 +566,7 @@ impl CredentialStore for LinuxCredentialStore {
             .lock()
             .expect("credential metadata lock poisoned")
             .clone();
+        let secrets = self.secrets.clone();
         Box::pin(async move {
             let active_channel = |kind, slot, fallback: String| {
                 let active = state.metadata.selected_provider(slot);
@@ -650,7 +623,8 @@ impl CredentialStore for LinuxCredentialStore {
                 &active_llm_provider,
                 LLM_ENDPOINT_ACCOUNT,
             ) {
-                tokio::task::spawn_blocking(move || read_secret(&endpoint_key))
+                let secrets = secrets.clone();
+                tokio::task::spawn_blocking(move || secrets.read_key(&endpoint_key))
                     .await
                     .map_err(join_error)??
                     .map(SecretValue::into_exposed)
@@ -673,7 +647,8 @@ impl CredentialStore for LinuxCredentialStore {
                 volcengine_provider,
                 VOLCENGINE_AUTH_MODE_ACCOUNT,
             ) {
-                tokio::task::spawn_blocking(move || read_secret(&auth_mode_key))
+                let secrets = secrets.clone();
+                tokio::task::spawn_blocking(move || secrets.read_key(&auth_mode_key))
                     .await
                     .map_err(join_error)??
                     .map(SecretValue::into_exposed)
@@ -696,7 +671,8 @@ impl CredentialStore for LinuxCredentialStore {
                 volcengine_provider,
                 openless_core::credentials::VOLCENGINE_SERVICE_ACCOUNT,
             ) {
-                tokio::task::spawn_blocking(move || read_secret(&service_key))
+                let secrets = secrets.clone();
+                tokio::task::spawn_blocking(move || secrets.read_key(&service_key))
                     .await
                     .map_err(join_error)??
                     .map(SecretValue::into_exposed)
@@ -708,6 +684,17 @@ impl CredentialStore for LinuxCredentialStore {
                 let _ = service_key;
                 None
             };
+            #[cfg(target_os = "linux")]
+            let headers_auth = if openless_core::provider_rules::is_realtime_omni_provider(&active_omni_provider)
+                && has(CredentialNamespace::Omni, &active_omni_provider, openless_core::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT) {
+                let key = CredentialKey::new(CredentialNamespace::Omni, Some(active_omni_provider.clone()), openless_core::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT)?;
+                let store = secrets.clone();
+                tokio::task::spawn_blocking(move || store.read_key(&key)).await.map_err(join_error)??
+                    .is_some_and(|raw| openless_core::omni::realtime_options::RealtimeOptions::parse(raw.expose_secret())
+                        .is_ok_and(|options| options.auth_mode == openless_core::omni::realtime_options::RealtimeAuthMode::Headers))
+            } else { false };
+            #[cfg(not(target_os = "linux"))]
+            let headers_auth = false;
             let configuration = openless_core::provider_rules::CredentialConfiguration {
                 asr_api_key: has(
                     CredentialNamespace::Asr,
@@ -790,7 +777,7 @@ impl CredentialStore for LinuxCredentialStore {
                     LLM_MODEL_ACCOUNT,
                 ),
                 codex_oauth: false,
-                omni_api_key: has(
+                omni_api_key: headers_auth || has(
                     CredentialNamespace::Omni,
                     &active_omni_provider,
                     OMNI_API_KEY_ACCOUNT,
@@ -806,9 +793,6 @@ impl CredentialStore for LinuxCredentialStore {
                     OMNI_MODEL_ACCOUNT,
                 ),
             };
-            // Linux ships no local inference engine, so every native/local ASR
-            // provider id is reported unconfigured rather than gated on a Qwen
-            // runtime that is never present.
             let local_asr_configured = match asr_provider_type.as_str() {
                 "local-qwen3"
                 | "local-qwen3-c"
@@ -851,11 +835,8 @@ impl CredentialStore for LinuxCredentialStore {
         &self,
         key: CredentialKey,
     ) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
-        // The committed key index controls visibility. A vault write may have
-        // succeeded before its metadata rename failed; such an uncommitted entry
-        // must not become usable through a freshly recreated channel with the
-        // same ID. Migration retries read the destination directly to recover it.
         let key = self.resolve_omni_key(key);
+        let secrets = self.secrets.clone();
         let committed = self
             .state
             .lock()
@@ -868,7 +849,7 @@ impl CredentialStore for LinuxCredentialStore {
             }
             #[cfg(target_os = "linux")]
             {
-                tokio::task::spawn_blocking(move || require_committed_value(read_secret(&key)?))
+                tokio::task::spawn_blocking(move || require_committed_value(secrets.read_key(&key)?))
                     .await
                     .map_err(join_error)?
             }
@@ -894,9 +875,9 @@ impl CredentialStore for LinuxCredentialStore {
                 tokio::task::spawn_blocking(move || {
                     store.update_metadata(|state| {
                         if remove {
-                            remove_secret(&key)?;
+                            store.secrets.write_key(&key, None)?;
                         } else {
-                            write_secret(&key, &value)?;
+                            store.secrets.write_key(&key, Some(&value))?;
                         }
                         if remove {
                             state.keys.retain(|candidate| candidate != &key);
@@ -925,7 +906,7 @@ impl CredentialStore for LinuxCredentialStore {
             {
                 tokio::task::spawn_blocking(move || {
                     store.update_metadata(|state| {
-                        remove_secret(&key)?;
+                        store.secrets.write_key(&key, None)?;
                         state.keys.retain(|candidate| candidate != &key);
                         Ok(())
                     })
@@ -960,7 +941,7 @@ impl CredentialStore for LinuxCredentialStore {
     ) -> BoxFuture<'static, Result<ChannelMutationResult, BackendError>> {
         let store = self.clone();
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || store.mutate_channel_with(mutation, remove_secret))
+            tokio::task::spawn_blocking(move || store.mutate_channel_with(mutation, |key| store.secrets.write_key(key, None)))
                 .await
                 .map_err(join_error)?
         })
@@ -1080,8 +1061,6 @@ fn persist_metadata(path: &Path, state: &PersistedCredentialMetadata) -> Result<
 mod vault_timeout_tests {
     use super::*;
 
-    /// 钥匙串在等用户输密码时不会返回：调用方必须先拿到一句「已锁定」而不是
-    /// 一起挂住。这里用一个永不返回的闭包验证超时会被翻译成 retryable 错误。
     #[test]
     fn a_hung_secret_service_operation_times_out_into_a_locked_error() {
         let started = std::time::Instant::now();
@@ -1121,15 +1100,6 @@ fn require_committed_value(
     ))
 }
 
-/// 单次 Secret Service 操作的硬上限。
-///
-/// zbus / `secret_service` 在「钥匙串在等用户输密码」时**不会**返回：`Unlock` 会
-/// 一直等 prompt 的 `Completed` 信号。以前这个等待没有任何上限，于是开机后钥匙串
-/// 没解锁时，凭据相关的调用会挂在那里，用户看到的却是「什么都没发生」——没有报错、
-/// 也没有解锁窗口。
-///
-/// 这里把操作丢进独立线程并限时等待：到点就报「钥匙串已锁定」（retryable），
-/// 让上层把这句话显示出来，用户去设置页点「解锁钥匙串」。
 #[cfg(target_os = "linux")]
 const VAULT_OPERATION_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -1152,11 +1122,14 @@ where
     F: FnOnce() -> Result<T, BackendError> + Send + 'static,
     T: Send + 'static,
 {
+    let mutation = label.contains("write") || label.contains("remove");
     let (tx, rx) = std::sync::mpsc::channel();
+    let cancelled=Arc::new(std::sync::atomic::AtomicBool::new(false));let worker_cancelled=cancelled.clone();
     let spawned = std::thread::Builder::new()
         .name(format!("openless-vault-{label}"))
         .spawn(move || {
-            let _ = tx.send(work());
+            let result=if mutation { mutation_barrier().execute(&worker_cancelled,work) } else { work() };
+            if !worker_cancelled.load(std::sync::atomic::Ordering::Acquire){let _=tx.send(result);}
         });
     if spawned.is_err() {
         return Err(BackendError::new(
@@ -1167,28 +1140,27 @@ where
     match rx.recv_timeout(timeout) {
         Ok(result) => result,
         Err(_) => {
-            log::warn!(
-                "Secret Service did not answer within {timeout:?} (likely locked); surfacing a locked-vault error"
-            );
-            Err(crate::linux_access::vault_locked_error())
+            cancelled.store(true,std::sync::atomic::Ordering::Release);
+            if mutation { Err(BackendError::new(BackendErrorCode::OutcomeUnknown,"Credential mutation timed out; its physical worker is fenced ahead of newer writes. Do not automatically retry")) }
+            else { Err(crate::linux_access::vault_locked_error()) }
         }
     }
 }
 
-#[cfg(target_os = "linux")]
-fn keyring_entry(key: &CredentialKey) -> Result<keyring::Entry, BackendError> {
-    crate::linux_access::ensure_persistent_vault()?;
-    let account = serde_json::to_string(key).map_err(|error| {
-        BackendError::new(
-            BackendErrorCode::Internal,
-            format!("failed to encode credential key: {error}"),
-        )
-    })?;
-    keyring::Entry::new(KEYRING_SERVICE, &account).map_err(keyring_error)
+#[derive(Default)]
+struct MutationBarrier(std::sync::Mutex<()>);
+impl MutationBarrier {
+    fn execute<T>(&self,cancelled:&std::sync::atomic::AtomicBool,work:impl FnOnce()->Result<T,BackendError>)->Result<T,BackendError>{
+        let _guard=self.0.lock().unwrap();
+        if cancelled.load(std::sync::atomic::Ordering::Acquire){return Err(BackendError::new(BackendErrorCode::Cancelled,"Queued vault mutation expired before dispatch"));}
+        work()
+    }
 }
+fn mutation_barrier()->&'static MutationBarrier{static BARRIER:std::sync::OnceLock<MutationBarrier>=std::sync::OnceLock::new();BARRIER.get_or_init(Default::default)}
 
 #[cfg(target_os = "linux")]
 fn read_legacy_secret(account: &str) -> Result<Option<SecretValue>, BackendError> {
+    if crate::sandbox_secret::sandboxed() { return Ok(None); }
     let account = account.to_owned();
     run_with_vault_timeout("legacy-read", move || crate::passive_secret::read(
         openless_core::credentials_legacy::LEGACY_CREDENTIAL_SERVICE, &account))
@@ -1196,7 +1168,7 @@ fn read_legacy_secret(account: &str) -> Result<Option<SecretValue>, BackendError
 
 #[cfg(any(target_os = "linux", test))]
 fn read_legacy_file(home_dir: &Path) -> Result<Option<SecretValue>, BackendError> {
-    let path = home_dir.join(".openless").join("credentials.json");
+    let path = home_dir.join(env!("OPENLESS_BUILD_LEGACY_DIR")).join("credentials.json");
     match std::fs::read_to_string(path) {
         Ok(payload) => Ok(Some(SecretValue::new(payload))),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -1207,31 +1179,40 @@ fn read_legacy_file(home_dir: &Path) -> Result<Option<SecretValue>, BackendError
     }
 }
 
+const REMOTE_GRANT_ACCOUNT:&str="linux.remote-desktop.restore-token.v1";
+pub(crate) fn read_remote_grant()->Result<Option<SecretValue>,BackendError>{
+    if crate::sandbox_secret::sandboxed(){return crate::sandbox_secret::read(KEYRING_SERVICE,REMOTE_GRANT_ACCOUNT);}
+    crate::passive_secret::read(KEYRING_SERVICE,REMOTE_GRANT_ACCOUNT)
+}
+pub(crate) fn remove_remote_grant()->Result<(),BackendError>{
+    if crate::sandbox_secret::sandboxed(){return crate::sandbox_secret::remove(KEYRING_SERVICE,REMOTE_GRANT_ACCOUNT);}
+    crate::linux_access::ensure_persistent_vault()?;
+    match keyring::Entry::new(KEYRING_SERVICE,REMOTE_GRANT_ACCOUNT).map_err(keyring_error)?.delete_credential(){Ok(())|Err(keyring::Error::NoEntry)=>Ok(()),Err(error)=>Err(keyring_error(error))}
+}
+pub(crate) fn write_remote_grant(value:SecretValue)->Result<(),BackendError>{
+    if crate::sandbox_secret::sandboxed(){return crate::sandbox_secret::write(KEYRING_SERVICE,REMOTE_GRANT_ACCOUNT,&value);}
+    crate::linux_access::ensure_persistent_vault()?;
+    keyring::Entry::new(KEYRING_SERVICE,REMOTE_GRANT_ACCOUNT).map_err(keyring_error)?.set_password(value.expose_secret()).map_err(keyring_error)
+}
+
 #[cfg(target_os = "linux")]
-fn read_secret(key: &CredentialKey) -> Result<Option<SecretValue>, BackendError> {
+pub(crate) fn read_secret(key: &CredentialKey) -> Result<Option<SecretValue>, BackendError> {
     let account = serde_json::to_string(key).map_err(|_| BackendError::new(BackendErrorCode::Internal, "failed to encode credential key"))?;
-    run_with_vault_timeout("read", move || crate::passive_secret::read(KEYRING_SERVICE, &account))
+    read_account(KEYRING_SERVICE, &account)
 }
 
 #[cfg(target_os = "linux")]
-fn write_secret(key: &CredentialKey, value: &SecretValue) -> Result<(), BackendError> {
-    let entry = keyring_entry(key)?;
-    let secret = value.expose_secret().to_string();
-    run_with_vault_timeout("write", move || {
-        entry.set_password(&secret).map_err(keyring_error)
-    })
+pub(crate) fn write_secret(key: &CredentialKey, value: &SecretValue) -> Result<(), BackendError> {
+    let account = serde_json::to_string(key).map_err(|_| backend_error("Invalid credential identity"))?;
+    write_account(KEYRING_SERVICE, &account, Some(value))
 }
 
 #[cfg(target_os = "linux")]
-fn remove_secret(key: &CredentialKey) -> Result<(), BackendError> {
-    let entry = keyring_entry(key)?;
-    run_with_vault_timeout("remove", move || match entry.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(error) => Err(keyring_error(error)),
-    })
+pub(crate) fn remove_secret(key: &CredentialKey) -> Result<(), BackendError> {
+    let account = serde_json::to_string(key).map_err(|_| backend_error("Invalid credential identity"))?;
+    write_account(KEYRING_SERVICE, &account, None)
 }
 
-/// `SyncNamespace` ↔ `CredentialNamespace`（枚举名一致，只是分属两个模块）。
 #[cfg(any(target_os = "linux", test))]
 fn credential_namespace(
     namespace: openless_core::credentials::SyncNamespace,
@@ -1244,68 +1225,36 @@ fn credential_namespace(
     }
 }
 
-/// 同步（E2EE）密钥单独走一条 keyring 账号空间：账号名由 core 生成
-/// （`cloud-sync.e2ee.local.<digest>` / `cloud-sync.e2ee.key.<digest>`），
-/// 与 provider 凭据的 key 形状完全不同，所以不会互相覆盖。
 #[cfg(target_os = "linux")]
-fn sync_secret_entry(
-    account: &openless_core::credentials::SyncSecretAccount,
-) -> Result<keyring::Entry, BackendError> {
-    crate::linux_access::ensure_persistent_vault()?;
-    keyring::Entry::new(KEYRING_SERVICE, account.as_str()).map_err(keyring_error)
-}
-
-#[cfg(target_os = "linux")]
-fn read_sync_secret_value(
-    account: &openless_core::credentials::SyncSecretAccount,
-) -> Result<Option<SecretValue>, BackendError> {
-    let account = account.as_str().to_owned();
-    run_with_vault_timeout("sync-read", move || crate::passive_secret::read(KEYRING_SERVICE, &account))
-}
-
-#[cfg(target_os = "linux")]
-fn write_sync_secret_value(
-    account: &openless_core::credentials::SyncSecretAccount,
-    value: &SecretValue,
-) -> Result<(), BackendError> {
-    let entry = sync_secret_entry(account)?;
-    let secret = value.expose_secret().to_string();
-    run_with_vault_timeout("sync-write", move || {
-        entry.set_password(&secret).map_err(keyring_error)
+pub(crate) fn read_account(service: &str, account: &str) -> Result<Option<SecretValue>, BackendError> {
+    let (service, account) = (service.to_owned(), account.to_owned());
+    run_with_vault_timeout("account-read", move || {
+        if crate::sandbox_secret::sandboxed() { crate::sandbox_secret::read(&service, &account) }
+        else { crate::passive_secret::read(&service, &account) }
     })
 }
 
 #[cfg(target_os = "linux")]
-fn remove_sync_secret_value(
-    account: &openless_core::credentials::SyncSecretAccount,
-) -> Result<(), BackendError> {
-    let entry = sync_secret_entry(account)?;
-    run_with_vault_timeout("sync-remove", move || match entry.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(error) => Err(keyring_error(error)),
+pub(crate) fn write_account(service: &str, account: &str, value: Option<&SecretValue>) -> Result<(), BackendError> {
+    let (service, account) = (service.to_owned(), account.to_owned());
+    let value = value.map(|value| SecretValue::new(value.expose_secret()));
+    run_with_vault_timeout("account-write", move || {
+        if crate::sandbox_secret::sandboxed() {
+            return match value {
+                Some(value) => crate::sandbox_secret::write(&service, &account, &value),
+                None => crate::sandbox_secret::remove(&service, &account),
+            };
+        }
+        crate::linux_access::ensure_persistent_vault()?;
+        let entry = keyring::Entry::new(&service, &account).map_err(keyring_error)?;
+        match value {
+            Some(value) => entry.set_password(value.expose_secret()).map_err(keyring_error),
+            None => match entry.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                Err(error) => Err(keyring_error(error)),
+            },
+        }
     })
-}
-
-#[cfg(not(target_os = "linux"))]
-fn read_sync_secret_value(
-    _: &openless_core::credentials::SyncSecretAccount,
-) -> Result<Option<SecretValue>, BackendError> {
-    unsupported_keyring()
-}
-
-#[cfg(not(target_os = "linux"))]
-fn write_sync_secret_value(
-    _: &openless_core::credentials::SyncSecretAccount,
-    _: &SecretValue,
-) -> Result<(), BackendError> {
-    unsupported_keyring()
-}
-
-#[cfg(not(target_os = "linux"))]
-fn remove_sync_secret_value(
-    _: &openless_core::credentials::SyncSecretAccount,
-) -> Result<(), BackendError> {
-    unsupported_keyring()
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -1338,6 +1287,20 @@ fn unsupported_keyring<T>() -> Result<T, BackendError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn timed_out_mutations_cannot_overtake_newer_values_and_queued_expiry_skips_io(){
+        use std::{sync::{Arc,Mutex,mpsc,atomic::{AtomicBool,Ordering}},time::Duration};
+        let barrier=Arc::new(super::MutationBarrier::default());let value=Arc::new(Mutex::new(0));
+        let (entered,ready)=mpsc::channel();let (resume,paused)=mpsc::channel();let (finished,done)=mpsc::channel();
+        let b=barrier.clone();let v=value.clone();let old=std::thread::spawn(move||b.execute(&AtomicBool::new(false),||{entered.send(()).unwrap();paused.recv().unwrap();*v.lock().unwrap()=1;Ok(())}));
+        ready.recv_timeout(Duration::from_secs(1)).unwrap();
+        let b=barrier.clone();let v=value.clone();let new=std::thread::spawn(move||b.execute(&AtomicBool::new(false),||{*v.lock().unwrap()=2;finished.send(()).unwrap();Ok(())}));
+        assert!(done.recv_timeout(Duration::from_millis(30)).is_err());resume.send(()).unwrap();old.join().unwrap().unwrap();new.join().unwrap().unwrap();assert_eq!(*value.lock().unwrap(),2);
+        let expired=AtomicBool::new(true);assert!(barrier.execute::<()>(&expired,||panic!("expired queue must not mutate")).is_err());
+        expired.store(false,Ordering::Release);
+        let result=super::run_with_vault_timeout_for::<(),_>("test-write",Duration::from_millis(20),||{std::thread::sleep(Duration::from_millis(60));Ok(())});
+        assert_eq!(result.unwrap_err().code,openless_core::BackendErrorCode::OutcomeUnknown);
+    }
     use super::*;
 
     #[test]
@@ -1604,8 +1567,6 @@ mod tests {
             ASR_API_KEY_ACCOUNT,
         )
         .unwrap();
-        // This must return from the committed index before touching the platform
-        // keyring, including on Windows where the Linux keyring is unavailable.
         assert!(store.read(key).await.unwrap().is_none());
     }
 
@@ -1663,8 +1624,6 @@ mod tests {
                 },
             )
             .unwrap();
-        // The existing LLM card is authoritative, even where the user explicitly
-        // cleared a secret. ASR with the same ID is an independent namespace.
         assert!(vault
             .borrow()
             .keys()
@@ -1827,8 +1786,6 @@ mod sync_credentials_roundtrip {
     use super::*;
     use openless_core::credentials::ExclusivePermit;
 
-    /// 没有 Secret Service 的环境（CI runner、纯 ssh 会话）跳过：
-    /// `LinuxCredentialStore` 默认 fail-closed，写凭据会返回 Persistence 错误。
     fn require_secret_service() -> bool {
         match crate::linux_access::probe_session().0 {
             crate::linux_access::KeyringState::Ready => true,
@@ -1842,8 +1799,6 @@ mod sync_credentials_roundtrip {
     #[test]
     fn restore_omni_channels_without_an_active_item_roundtrips_after_reload() {
         use openless_core::credentials::{SyncChannel, SyncCredentials, SyncCredentialRecord, SyncNamespace};
-        // No secret-service dependency: empty credential records exercise the real
-        // persistence/recapture path on CI as well as desktop machines.
         let root = std::env::temp_dir().join(format!("openless-omni-restore-{}", uuid::Uuid::new_v4()));
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let store = LinuxCredentialStore::open(&root).unwrap();
@@ -1860,7 +1815,6 @@ mod sync_credentials_roundtrip {
                 channel_id: id.into(), namespace: SyncNamespace::Omni, accounts: Default::default(),
             });
         }
-        // Check both explicit selection and clearing a previous selection.
         for selected in [true, false] {
             snapshot.channels[0].active = selected;
             runtime.block_on(store.replace_sync_credentials(snapshot.clone(), &permit)).unwrap();
@@ -1872,8 +1826,6 @@ mod sync_credentials_roundtrip {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// 云同步恢复失败（`sync_restore_rolled_back`）时用它定位：先把 store 的
-    /// 凭据导出，再用同一份快照做一次 replace，最后重新导出比对。
     #[test]
     fn export_replace_roundtrip_keeps_channels_and_secrets() {
         if !require_secret_service() {
@@ -1955,7 +1907,6 @@ mod sync_credentials_preserve {
     use super::*;
     use openless_core::credentials::ExclusivePermit;
 
-    /// 没有 Secret Service 的环境（CI runner、纯 ssh 会话）跳过。
     fn require_secret_service() -> bool {
         match crate::linux_access::probe_session().0 {
             crate::linux_access::KeyringState::Ready => true,
@@ -1966,8 +1917,6 @@ mod sync_credentials_preserve {
         }
     }
 
-    /// 恢复（replace）不能把同步范围之外的 key 弄丢 —— Marketplace 的 GitHub
-    /// token 就在那里。丢了之后的症状是「恢复完成却要求重新登录」。
     #[test]
     fn replace_keeps_marketplace_token_visible() {
         if !require_secret_service() {

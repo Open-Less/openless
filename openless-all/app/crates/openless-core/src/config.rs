@@ -41,10 +41,7 @@ pub struct BackendConfig {
 
 impl Default for BackendConfig {
     fn default() -> Self {
-        Self::for_profile(
-            PlatformProfile::current_host_transitional()
-                .with_capabilities(PlatformCapabilities::default()),
-        )
+        Self::for_profile(PlatformProfile::portable())
     }
 }
 

@@ -1,0 +1,9 @@
+{
+  "crate": "cpal",
+  "version": "0.18.2",
+  "source": "https://crates.io/api/v1/crates/cpal/0.18.2/download",
+  "crate_sha256": "6f02e8d0327b42d3e2e4ab2119af397344eb9fc54a34bf0ddeaa1277af8681f1",
+  "license": "Apache-2.0",
+  "patched_files": ["src/host/pipewire/device.rs"],
+  "patch_notes": "OPENLESS_PATCH.md"
+}

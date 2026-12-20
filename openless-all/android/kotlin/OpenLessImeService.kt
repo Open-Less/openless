@@ -1049,13 +1049,16 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             is ViewGroup -> keyboard
             else -> null
         } ?: return
+        if (!OpenLessMotion.animatorsEnabled()) {
+            return
+        }
         for (index in 1 until container.childCount) {
             val child = container.getChildAt(index)
             child.translationX = offset
             child.animate()
                 .translationX(0f)
-                .setDuration(180L)
-                .setInterpolator(android.view.animation.DecelerateInterpolator())
+                .setDuration(OpenLessMotion.DURATION_MD_MS)
+                .setInterpolator(OpenLessMotion.EASE_IN_OUT)
                 .start()
         }
     }

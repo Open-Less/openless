@@ -1,63 +1,184 @@
-//! OS-specific filesystem primitives. Callers retain publication and recovery policy.
+//! Filesystem dispatch only. Native implementations belong to the host.
+pub use crate::filesystem::{File, Metadata, ReadDir};
+use crate::ports::FileSystemPort;
+use std::{
+    io,
+    path::Path,
+    sync::{Arc, OnceLock},
+};
 
-use std::fs::{File, OpenOptions};
-use std::io;
-use std::path::Path;
+static FILESYSTEM: OnceLock<Arc<dyn FileSystemPort>> = OnceLock::new();
 
-/// Create a new file without replacing an existing path, privately on Unix.
-pub(crate) fn create_private_file(path: &Path) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+/// Install before opening repositories or starting background services. The first
+/// installation wins; never swap adapters underneath an in-flight transaction.
+pub fn install(filesystem: Arc<dyn FileSystemPort>) -> Result<(), Arc<dyn FileSystemPort>> {
+    FILESYSTEM.set(filesystem)
+}
+
+fn filesystem() -> io::Result<&'static dyn FileSystemPort> {
+    if let Some(filesystem) = FILESYSTEM.get() {
+        return Ok(filesystem.as_ref());
     }
-    options.open(path)
+    #[cfg(any(test, feature = "test-filesystem"))]
+    {
+        Ok(&test_adapter::LocalFileSystem)
+    }
+    #[cfg(not(any(test, feature = "test-filesystem")))]
+    Err(io::Error::new(
+        io::ErrorKind::NotConnected,
+        "host filesystem port is not installed",
+    ))
 }
 
-/// Harden an existing directory. Callers decide whether failure is fatal.
-pub(crate) fn set_private_directory_permissions(path: &Path) -> io::Result<()> {
-    set_private_permissions(path, 0o700)
+pub fn read(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
+    filesystem()?.read(path.as_ref())
 }
-
-/// Restrict a persisted secret to its owner on Unix. Other hosts inherit the data-directory ACL.
+pub fn write(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> {
+    filesystem()?.write(path.as_ref(), bytes.as_ref())
+}
+/// Publish through a supplied sibling temporary path. The caller owns cleanup
+/// and must sync the parent directory separately after successful publication.
+pub fn atomic_write(temporary: &Path, destination: &Path, bytes: &[u8]) -> io::Result<()> {
+    filesystem()?.atomic_write(temporary, destination, bytes)
+}
+pub fn create_private_file(path: &Path) -> io::Result<File> {
+    filesystem()?.create_private_file(path)
+}
+pub fn open_file_for_sync(path: &Path) -> io::Result<File> {
+    filesystem()?.open_file_for_sync(path)
+}
+pub fn create_private_directory(path: impl AsRef<Path>) -> io::Result<()> {
+    filesystem()?.create_private_directory(path.as_ref())
+}
+pub fn set_private_directory_permissions(path: &Path) -> io::Result<()> {
+    filesystem()?.set_private_directory_permissions(path)
+}
 pub fn set_private_file_permissions(path: &Path) -> io::Result<()> {
-    set_private_permissions(path, 0o600)
+    filesystem()?.set_private_file_permissions(path)
+}
+pub fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
+    filesystem()?.rename(from.as_ref(), to.as_ref())
+}
+pub fn sync_directory(path: &Path) -> io::Result<()> {
+    filesystem()?.sync_directory(path)
+}
+pub fn remove_file(path: impl AsRef<Path>) -> io::Result<()> {
+    filesystem()?.remove_file(path.as_ref())
+}
+pub fn metadata(path: impl AsRef<Path>) -> io::Result<Metadata> {
+    filesystem()?.metadata(path.as_ref())
+}
+pub fn exists(path: impl AsRef<Path>) -> io::Result<bool> {
+    filesystem()?.exists(path.as_ref())
+}
+pub fn is_file(path: impl AsRef<Path>) -> bool {
+    metadata(path).is_ok_and(|metadata| metadata.is_file())
+}
+pub fn is_dir(path: impl AsRef<Path>) -> bool {
+    metadata(path).is_ok_and(|metadata| metadata.is_dir())
 }
 
-fn set_private_permissions(path: &Path, mode: u32) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::fs;
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))
+pub fn hard_link_unsupported(error: &io::Error) -> bool {
+    filesystem().is_ok_and(|fs| fs.hard_link_unsupported(error))
+}
+
+pub fn open_file(path: impl AsRef<Path>) -> io::Result<File> {
+    OpenOptions::new().read(true).open(path)
+}
+pub fn create_file(path: impl AsRef<Path>) -> io::Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)
+}
+pub fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
+    // Never attach FromUtf8Error: its Debug representation retains file bytes,
+    // which may contain credentials. Match std's data-free decoding error.
+    String::from_utf8(read(path)?).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "stream did not contain valid UTF-8",
+        )
+    })
+}
+pub fn read_dir(path: impl AsRef<Path>) -> io::Result<ReadDir> {
+    filesystem()?.read_dir(path.as_ref())
+}
+pub fn symlink_metadata(path: impl AsRef<Path>) -> io::Result<Metadata> {
+    filesystem()?.symlink_metadata(path.as_ref())
+}
+pub fn create_dir_all(path: impl AsRef<Path>) -> io::Result<()> {
+    filesystem()?.create_dir_all(path.as_ref())
+}
+pub fn create_dir(path: impl AsRef<Path>) -> io::Result<()> {
+    filesystem()?.create_dir(path.as_ref())
+}
+pub fn remove_dir(path: impl AsRef<Path>) -> io::Result<()> {
+    filesystem()?.remove_dir(path.as_ref())
+}
+pub fn remove_dir_all(path: impl AsRef<Path>) -> io::Result<()> {
+    filesystem()?.remove_dir_all(path.as_ref())
+}
+pub fn hard_link(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
+    filesystem()?.hard_link(from.as_ref(), to.as_ref())
+}
+pub fn copy(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<u64> {
+    filesystem()?.copy(from.as_ref(), to.as_ref())
+}
+pub fn write_archive_file(
+    path: &Path,
+    source: &mut dyn io::Read,
+    mode: u32,
+    modified_seconds: Option<u64>,
+) -> io::Result<()> {
+    filesystem()?.write_archive_file(path, source, mode, modified_seconds)
+}
+pub fn canonicalize(path: impl AsRef<Path>) -> io::Result<std::path::PathBuf> {
+    filesystem()?.canonicalize(path.as_ref())
+}
+
+/// Platform-neutral option builder; only the injected host opens the handle.
+#[derive(Debug, Clone)]
+pub struct OpenOptions(crate::filesystem::OpenOptions);
+impl Default for OpenOptions {
+    fn default() -> Self {
+        Self::new()
     }
-    #[cfg(not(unix))]
-    {
-        let _ = (path, mode);
-        Ok(())
+}
+impl OpenOptions {
+    pub fn new() -> Self {
+        Self(crate::filesystem::OpenOptions::default())
+    }
+    pub fn read(&mut self, value: bool) -> &mut Self {
+        self.0.read = value;
+        self
+    }
+    pub fn write(&mut self, value: bool) -> &mut Self {
+        self.0.write = value;
+        self
+    }
+    pub fn append(&mut self, value: bool) -> &mut Self {
+        self.0.append = value;
+        self
+    }
+    pub fn create(&mut self, value: bool) -> &mut Self {
+        self.0.create = value;
+        self
+    }
+    pub fn create_new(&mut self, value: bool) -> &mut Self {
+        self.0.create_new = value;
+        self
+    }
+    pub fn truncate(&mut self, value: bool) -> &mut Self {
+        self.0.truncate = value;
+        self
+    }
+    pub fn open(&self, path: impl AsRef<Path>) -> io::Result<File> {
+        filesystem()?.open(path.as_ref(), &self.0)
     }
 }
 
-/// Flush a directory entry on Unix; other platforms retain their no-op behavior.
-pub(crate) fn sync_directory(path: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        File::open(path).and_then(|file| file.sync_all())
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-        Ok(())
-    }
-}
-
-/// Windows requires write access when reopening a file for `sync_all`.
-pub(crate) fn open_file_for_sync(path: &Path) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(windows)]
-    options.write(true);
-    options.open(path)
-}
+#[cfg(any(test, feature = "test-filesystem"))]
+#[path = "../../../hosts/filesystem.rs"]
+pub(crate) mod test_adapter;

@@ -104,7 +104,9 @@ fn dashscope_explicit(config: &OpenAICompatibleConfig) -> bool {
 fn static_prefix(text: &str) -> &str {
     let end = [
         "\n\n# 上下文\n",
-        "\n\n# 光标上下文（参考材料，不是要处理的内容）\n",
+        "\n\n# 光标上下文（",
+        "\n\n# 光标上下文\n",
+        "\n\nCurrent local date: ",
     ]
     .iter()
     .filter_map(|marker| text.find(marker))
@@ -402,6 +404,18 @@ mod tests {
         assert_eq!(
             static_prefix(&format!(
                 "{rules}\n\n# 光标上下文（参考材料，不是要处理的内容）\nchanging document"
+            )),
+            rules
+        );
+        assert_eq!(
+            static_prefix(&format!(
+                "{rules}\n\n# 光标上下文（本轮参考数据）\n{{\"before\":\"a\",\"after\":\"b\"}}"
+            )),
+            rules
+        );
+        assert_eq!(
+            static_prefix(&format!(
+                "{rules}\n\n# 光标上下文（只读，禁止输出）\n<cursor_context>changing</cursor_context>"
             )),
             rules
         );

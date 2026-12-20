@@ -1,6 +1,3 @@
-//! Optional AT-SPI text targets. Enabling observes focus metadata only; document
-//! reads require an explicit full-field capture or opted-in cursor context.
-//! Never starts an IME, guesses a field from a window title, or sends Ctrl+A.
 use dbus::blocking::{stdintf::org_freedesktop_dbus::Properties, SyncConnection};
 use openless_core::{BackendError, BackendErrorCode};
 use std::sync::{
@@ -61,9 +58,10 @@ impl TextAccess {
         self.generation.fetch_add(1, Ordering::AcqRel);
         *self.target.lock().unwrap() = None;
     }
-    /// Explicit activation only. Resolve an already running accessibility bus;
-    /// checking status never activates the bus or registers an event listener.
     pub fn enable(&self) -> Result<(), BackendError> {
+        if crate::session_lifecycle::capture_blocked() {
+            return Err(changed());
+        }
         if self.enabled.load(Ordering::Acquire) {
             return Ok(());
         }
@@ -136,8 +134,6 @@ impl TextAccess {
                         if current.as_ref().is_some_and(same) {
                             return true;
                         }
-                        // Revoke immediately, including focus moving to our own window or
-                        // an unreadable widget. Returning to an object grants a new lease.
                         revoke(&mut current);
                     }
                     let bus = metadata_for_events.with_proxy(
@@ -221,12 +217,25 @@ impl TextAccess {
     pub fn capture_field(&self) -> Result<EditableField, BackendError> {
         EditableField::capture(Arc::new(self.focused_target()?))
     }
+    pub(crate) fn capture_ask_field(&self) -> Result<AskField, BackendError> {
+        let mut target = self.focused_target()?;
+        let before = target.snapshot()?;
+        target.alive = Arc::new(AtomicBool::new(true));
+        Ok(AskField {
+            target: Arc::new(DetachedAskTarget(target)),
+            before,
+            used: AtomicBool::new(false),
+        })
+    }
     pub fn capture_selection(&self) -> Result<EditableSelection, BackendError> {
         EditableSelection::capture(Arc::new(self.focused_target()?))
     }
+    pub(crate) fn capture_keyboard(&self) -> Result<KeyboardTarget,BackendError> {
+        let target=self.focused_target()?;let before=target.keyboard_snapshot()?;
+        if before.position.selection.is_some(){return Err(unavailable());}
+        Ok(KeyboardTarget{target,before})
+    }
     pub(crate) fn capture_insertion(&self) -> Result<InsertionTarget, BackendError> {
-        // Capture offsets only. Ordinary dictation must not read the full field
-        // without opt-in; explicit edits below do freeze the entire document.
         let target = self.focused_target()?;
         target.validate()?;
         let position = target.position()?;
@@ -294,6 +303,9 @@ impl NativeTarget {
             .with_proxy(self.owner.as_str(), self.path.clone(), TIMEOUT)
     }
     fn ensure_live(&self) -> Result<(), BackendError> {
+        if crate::session_lifecycle::capture_blocked() {
+            return Err(changed());
+        }
         if !self.alive.load(Ordering::Acquire)
             || !self.enabled.load(Ordering::Acquire)
             || self.generation.load(Ordering::Acquire) != self.epoch
@@ -322,8 +334,6 @@ impl NativeTarget {
         let proxy = self.proxy();
         type Address = (String, dbus::Path<'static>);
         let metadata_timeout = Duration::from_millis(125);
-        // Only an Application or top-level Frame/Window/Dialog may supply a
-        // label. Never request an accessible field's Name or text here.
         let application: Option<(Address,)> =
             proxy.method_call(ACCESSIBLE, "GetApplication", ()).ok();
         let name: Option<String> = application.and_then(|((bus, path),)| {
@@ -380,6 +390,10 @@ impl NativeTarget {
         })
     }
     fn validate(&self) -> Result<(), BackendError> {
+        self.validate_mode(true)
+    }
+    fn validate_mode(&self, require_focus: bool) -> Result<(), BackendError> { self.validate_interfaces(require_focus,true) }
+    fn validate_interfaces(&self, require_focus: bool, require_editable: bool) -> Result<(), BackendError> {
         self.ensure_live()?;
         if crate::host_context::is_sensitive_program(&self.program) {
             return Err(unavailable());
@@ -397,16 +411,27 @@ impl NativeTarget {
         if std::env::var_os("OPENLESS_TEXT_TRACE").is_some() {
             eprintln!("[text-access] role={role} state={states:?} interfaces={interfaces:?}");
         }
-        if !states.first().is_some_and(|word| word & (1 << 12) != 0) {
+        if require_focus && !states.first().is_some_and(|word| word & (1 << 12) != 0) {
             return Err(changed());
         }
-        if !permitted(role, &states)
+        let mut permitted_states = states.clone();
+        if !require_focus {
+            if let Some(word) = permitted_states.first_mut() {
+                *word |= 1 << 12;
+            }
+        }
+        if !permitted(role, &permitted_states)
             || !interfaces.iter().any(|value| value == TEXT)
-            || !interfaces.iter().any(|value| value == EDITABLE)
+            || (require_editable && !interfaces.iter().any(|value| value == EDITABLE))
         {
             return Err(unavailable());
         }
         self.ensure_live()
+    }
+    fn keyboard_snapshot(&self)->Result<Document,BackendError>{
+        self.validate_interfaces(true,false)?;let position=self.position()?;let text=self.read_text(position.count)?;
+        if self.position()?!=position||self.read_text(position.count)?!=text{return Err(changed());}
+        self.validate_focus()?;Ok(Document{text,position})
     }
     fn position(&self) -> Result<Position, BackendError> {
         let proxy = self.proxy();
@@ -432,7 +457,7 @@ impl NativeTarget {
                 }
                 (start != end).then_some((start, end))
             }
-            _ => return Err(unavailable()), // No atomic edit for non-contiguous selections.
+            _ => return Err(unavailable()),
         };
         Ok(Position {
             count,
@@ -458,7 +483,7 @@ struct Position {
     caret: i32,
     selection: Option<(i32, i32)>,
 }
-#[derive(PartialEq, Eq)] // Never Debug/Serialize document contents.
+#[derive(PartialEq, Eq)]
 struct Document {
     text: String,
     position: Position,
@@ -477,16 +502,7 @@ impl EditableTarget for NativeTarget {
         &self.program
     }
     fn snapshot(&self) -> Result<Document, BackendError> {
-        self.validate()?;
-        let position = self.position()?;
-        let text = self.read_text(position.count)?;
-        // AT-SPI has no document revision or atomic compare-and-swap. Bracket
-        // the content and selection reads and fail closed on inconsistent data.
-        if self.read_text(position.count)? != text || self.position()? != position {
-            return Err(changed());
-        }
-        self.validate_focus()?;
-        Ok(Document { text, position })
+        self.snapshot_mode(true)
     }
     fn check_focus(&self) -> Result<(), BackendError> {
         self.validate()
@@ -511,6 +527,111 @@ impl EditableTarget for NativeTarget {
             .method_call(EDITABLE, "InsertText", (at, text, bytes))
             .map_err(|_| write_unknown())?;
         Ok(accepted)
+    }
+}
+impl NativeTarget {
+    fn snapshot_mode(&self, require_focus: bool) -> Result<Document, BackendError> {
+        self.validate_mode(require_focus)?;
+        let position = self.position()?;
+        let text = self.read_text(position.count)?;
+        if self.read_text(position.count)? != text || self.position()? != position {
+            return Err(changed());
+        }
+        if require_focus {
+            self.validate_focus()?;
+        } else {
+            self.validate_mode(false)?;
+        }
+        Ok(Document { text, position })
+    }
+}
+
+struct DetachedAskTarget(NativeTarget);
+impl EditableTarget for DetachedAskTarget {
+    fn program(&self) -> &str {
+        &self.0.program
+    }
+    fn snapshot(&self) -> Result<Document, BackendError> {
+        self.0.snapshot_mode(false)
+    }
+    fn check_focus(&self) -> Result<(), BackendError> {
+        self.0.validate_mode(false)
+    }
+    fn set_text(&self, text: &str) -> Result<bool, BackendError> {
+        self.0.set_text(text)
+    }
+    fn delete(&self, start: i32, end: i32) -> Result<bool, BackendError> {
+        self.0.delete(start, end)
+    }
+    fn insert(&self, at: i32, text: &str, bytes: i32) -> Result<bool, BackendError> {
+        self.0.insert(at, text, bytes)
+    }
+}
+pub(crate) struct AskField {
+    target: Arc<dyn EditableTarget>,
+    before: Document,
+    used: AtomicBool,
+}
+impl AskField {
+    pub(crate) fn available(&self) -> bool {
+        !self.used.load(Ordering::Acquire)
+    }
+    pub(crate) fn selection(&self) -> Option<String> {
+        self.before
+            .position
+            .selection
+            .and_then(|(start, end)| byte_range(&self.before.text, start, end).ok())
+            .map(|range| self.before.text[range].to_owned())
+    }
+    pub(crate) fn write(
+        &self,
+        replace: bool,
+        text: &str,
+        claim: Box<dyn FnOnce() -> bool + Send>,
+    ) -> Result<(), BackendError> {
+        if self.used.swap(true, Ordering::AcqRel) {
+            return Err(changed());
+        }
+        let (start, end) = ask_range(self.before.position, replace)?;
+        let mut expected = self.before.text.clone();
+        expected.replace_range(byte_range(&expected, start, end)?, text);
+        if expected.chars().count() > MAX_CHARS as usize || text.contains('\0') {
+            return Err(unavailable());
+        }
+        if self.target.snapshot()? != self.before {
+            return Err(changed());
+        }
+        self.target.check_focus()?;
+        if !claim() {
+            return Err(changed());
+        }
+        if !self.target.set_text(&expected)? {
+            return Err(unavailable());
+        }
+        match self.target.snapshot() {
+            Ok(after) if after.text == expected => Ok(()),
+            _ => Err(write_unknown()),
+        }
+    }
+}
+fn ask_range(position: Position, replace: bool) -> Result<(i32, i32), BackendError> {
+    if replace {
+        position.selection.ok_or_else(changed)
+    } else {
+        Ok((position.caret, position.caret))
+    }
+}
+
+pub(crate) struct KeyboardTarget { target:NativeTarget,before:Document }
+impl KeyboardTarget {
+    pub(crate) fn validate(&self,text:&str)->Result<(),BackendError>{
+        if self.before.text.chars().count().saturating_add(text.chars().count())>MAX_CHARS as usize || self.target.keyboard_snapshot()?!=self.before{return Err(changed());}Ok(())
+    }
+    pub(crate) fn focused(&self)->bool{self.target.validate_interfaces(true,false).is_ok()}
+    pub(crate) fn verifies(&self,text:&str)->bool{
+        let Some(offset)=byte_offset(&self.before.text,self.before.position.caret) else{return false;};
+        let mut expected=self.before.text.clone();expected.insert_str(offset,text);
+        self.target.keyboard_snapshot().is_ok_and(|after|after.text==expected&&after.position.selection.is_none()&&after.position.caret==self.before.position.caret+text.chars().count() as i32)
     }
 }
 
@@ -565,8 +686,6 @@ fn replace_span(
         if !target.delete(start, end)? {
             return Err(unavailable());
         }
-        // Deletion is a committed mutation. A failed check or rejected insert
-        // from here on is terminal, not permission to retry/revert automatically.
         verify_write(target, &deleted)?;
     }
     if !replacement.is_empty() {
@@ -585,11 +704,11 @@ fn replace_span(
     }
     verify_write(target, &expected)
 }
-/// Sensitive field contents deliberately have no Debug/Serialize implementation.
 pub struct EditableField {
     target: Arc<dyn EditableTarget>,
     original: Document,
     completion: Mutex<Option<Result<(), BackendError>>>,
+    postimage: Mutex<Option<Document>>,
 }
 impl EditableField {
     fn capture(target: Arc<dyn EditableTarget>) -> Result<Self, BackendError> {
@@ -598,12 +717,16 @@ impl EditableField {
             target,
             original,
             completion: Mutex::new(None),
+            postimage: Mutex::new(None),
         })
     }
     pub fn original(&self) -> &str {
         &self.original.text
     }
     pub fn replace(&self, expected: &str, replacement: &str) -> Result<(), BackendError> {
+        self.replace_guarded(expected,replacement,Arc::new(||true))
+    }
+    pub fn replace_guarded(&self, expected:&str,replacement:&str,claim:Arc<dyn Fn()->bool+Send+Sync>)->Result<(),BackendError>{
         let mut completion = self.completion.lock().unwrap();
         if let Some(result) = completion.as_ref() {
             return result
@@ -619,8 +742,11 @@ impl EditableField {
             return Err(unavailable());
         }
         self.target.check_focus()?;
+        if !claim(){return Err(changed());}
         let result = match self.target.set_text(replacement) {
-            Ok(true) => verify_write(self.target.as_ref(), replacement).map(|_| ()),
+            Ok(true) => verify_write(self.target.as_ref(), replacement).map(|after| {
+                *self.postimage.lock().unwrap() = Some(after);
+            }),
             Ok(false) => Err(unavailable()),
             Err(error) => Err(error),
         };
@@ -633,10 +759,40 @@ impl EditableField {
         }
         result
     }
+    pub fn revert(&self, expected_replacement: &str) -> Result<(), BackendError> {
+        self.revert_guarded(expected_replacement,Arc::new(||true))
+    }
+    pub fn revert_guarded(&self,expected_replacement:&str,claim:Arc<dyn Fn()->bool+Send+Sync>)->Result<(),BackendError>{
+        let mut completion = self.completion.lock().unwrap();
+        match completion.as_ref() {
+            Some(Ok(())) => {}
+            Some(Err(error)) => return Err(error.clone()),
+            None => return Err(changed()),
+        }
+        let mut postimage = self.postimage.lock().unwrap();
+        let after = postimage.as_ref().ok_or_else(changed)?;
+        if after.text != expected_replacement || self.target.snapshot()? != *after {
+            return Err(changed());
+        }
+        self.target.check_focus()?;
+        if !claim(){return Err(changed());}
+        let result = match self.target.set_text(&self.original.text) {
+            Ok(true) => verify_write(self.target.as_ref(), &self.original.text).map(|_| ()),
+            Ok(false) => Err(unavailable()),
+            Err(error) => Err(error),
+        };
+        if result.is_ok()
+            || result
+                .as_ref()
+                .is_err_and(|error| error.code == BackendErrorCode::OutcomeUnknown)
+        {
+            *completion = Some(Err(result.as_ref().err().cloned().unwrap_or_else(changed)));
+            *postimage = None;
+        }
+        result
+    }
 }
 
-/// Compare both the selected range and the complete surrounding field before
-/// applying; retain the verified postimage to constrain a later explicit revert.
 pub struct EditableSelection {
     target: Arc<dyn EditableTarget>,
     before: Document,
@@ -813,7 +969,6 @@ impl InsertionTarget {
         if !EditableTarget::insert(&self.target, self.position.caret, text, bytes)? {
             return Err(unavailable());
         }
-        // Verify only the newly inserted span; no read of the surrounding field.
         let proxy = self.target.proxy();
         let count: i32 = proxy
             .get(TEXT, "CharacterCount")
@@ -937,6 +1092,103 @@ mod tests {
     }
 
     #[test]
+    fn revoked_commit_claim_is_checked_after_validation_before_native_dispatch(){
+        let target=Fixture::new();let field=EditableField::capture(target.clone()).unwrap();
+        assert!(field.replace_guarded("aね🙂z","changed",Arc::new(||false)).is_err());
+        assert!(target.0.lock().unwrap().writes.is_empty());
+        field.replace("aね🙂z","changed").unwrap();
+        assert!(field.revert_guarded("changed",Arc::new(||false)).is_err());
+        assert_eq!(target.0.lock().unwrap().writes.len(),1);
+        field.revert("changed").unwrap();assert_eq!(target.0.lock().unwrap().writes.len(),2);
+    }
+    #[test]
+    fn full_field_undo_is_unicode_safe_single_use_and_compares_postimage() {
+        let target = Fixture::new();
+        let field = EditableField::capture(target.clone()).unwrap();
+        field.replace("aね🙂z", "ね🙂").unwrap();
+        assert!(field.revert("wrong").is_err());
+        assert_eq!(target.0.lock().unwrap().text, "ね🙂");
+        field.revert("ね🙂").unwrap();
+        assert_eq!(target.0.lock().unwrap().text, "aね🙂z");
+        assert!(field.revert("ね🙂").is_err());
+        assert_eq!(target.0.lock().unwrap().writes.len(), 2);
+        let field = EditableField::capture(target.clone()).unwrap();
+        field.replace("aね🙂z", "new").unwrap();
+        target.0.lock().unwrap().text = "user changed it".into();
+        assert!(field.revert("new").is_err());
+        assert_eq!(target.0.lock().unwrap().writes.len(), 3);
+    }
+
+    #[test]
+    fn unknown_full_field_write_cannot_be_undone_automatically() {
+        let target = Fixture::new();
+        let field = EditableField::capture(target.clone()).unwrap();
+        target.0.lock().unwrap().lose_reply = Some("set");
+        assert_eq!(
+            field.replace("aね🙂z", "new").unwrap_err().code,
+            BackendErrorCode::OutcomeUnknown
+        );
+        assert_eq!(
+            field.revert("new").unwrap_err().code,
+            BackendErrorCode::OutcomeUnknown
+        );
+        assert_eq!(target.0.lock().unwrap().writes.len(), 1);
+    }
+
+    fn ask_field(target: &Arc<Fixture>) -> AskField {
+        AskField {
+            target: target.clone(),
+            before: target.snapshot().unwrap(),
+            used: AtomicBool::new(false),
+        }
+    }
+    #[test]
+    fn ask_write_inserts_without_deleting_an_incidental_selection_and_is_single_use() {
+        let target = Fixture::new();
+        let ask = ask_field(&target);
+        assert_eq!(ask.selection().as_deref(), Some("ね🙂"));
+        ask.write(false, "X", Box::new(|| true)).unwrap();
+        assert_eq!(target.0.lock().unwrap().text, "aね🙂Xz");
+        assert!(ask.write(false, "X", Box::new(|| true)).is_err());
+        assert_eq!(target.0.lock().unwrap().writes.len(), 1);
+        let target = Fixture::new();
+        let ask = ask_field(&target);
+        ask.write(true, "edited", Box::new(|| true)).unwrap();
+        assert_eq!(target.0.lock().unwrap().text, "aeditedz");
+    }
+    #[test]
+    fn ask_claim_and_snapshot_rejection_dispatch_no_write() {
+        for change in 0..4 {
+            let target = Fixture::new();
+            let ask = ask_field(&target);
+            match change {
+                0 => target.0.lock().unwrap().text = "bね🙂z".into(),
+                1 => target.0.lock().unwrap().selection = Some((0, 2)),
+                2 => target.0.lock().unwrap().focused = false,
+                _ => {}
+            }
+            assert!(ask
+                .write(true, "unsafe", Box::new(move || change != 3))
+                .is_err());
+            assert!(target.0.lock().unwrap().writes.is_empty());
+        }
+    }
+    #[test]
+    fn ask_lost_ack_is_terminal_even_if_the_text_was_changed() {
+        let target = Fixture::new();
+        let ask = ask_field(&target);
+        target.0.lock().unwrap().lose_reply = Some("set");
+        assert_eq!(
+            ask.write(true, "edited", Box::new(|| true))
+                .unwrap_err()
+                .code,
+            BackendErrorCode::OutcomeUnknown
+        );
+        assert!(ask.write(true, "duplicate", Box::new(|| true)).is_err());
+        assert_eq!(target.0.lock().unwrap().writes.len(), 1);
+    }
+
+    #[test]
     fn changed_selection_same_length_context_and_revoked_focus_cannot_write() {
         for edit in 0..3 {
             let target = Fixture::new();
@@ -946,7 +1198,7 @@ mod tests {
                 let mut state = target.0.lock().unwrap();
                 match edit {
                     0 => state.selection = Some((0, 2)),
-                    1 => state.text = "bね🙂z".into(), // Same count, selected span unchanged.
+                    1 => state.text = "bね🙂z".into(),
                     _ => state.focused = false,
                 }
             }

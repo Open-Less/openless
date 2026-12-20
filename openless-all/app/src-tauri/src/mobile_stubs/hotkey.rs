@@ -65,6 +65,6 @@ impl HotkeyMonitor {
     pub fn reset_held_state(&self) {}
 
     pub fn capability() -> HotkeyCapability {
-        HotkeyCapability::current()
+        HotkeyCapability::for_profile(&crate::build_identity::platform_profile())
     }
 }

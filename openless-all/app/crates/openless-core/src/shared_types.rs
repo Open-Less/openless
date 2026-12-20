@@ -170,9 +170,7 @@ pub use crate::types::HistoryInsertStatus as InsertStatus;
 #[serde(rename_all = "camelCase")]
 pub enum SelectionPolishOutputMode {
     #[default]
-    #[serde(alias = "previewConfirm")]
     DirectReplace,
-    #[serde(skip_deserializing)]
     PreviewConfirm,
 }
 
@@ -235,8 +233,8 @@ pub fn split_front_app_label(label: &str, is_macos: bool) -> FrontApp {
 /// platform switch in one place: only macOS display strings are
 /// `"name (bundle.id)"`; other platforms (Windows, Linux)
 /// keep the whole string as the name and leave the bundle id empty.
-pub fn split_front_app_opt(label: Option<&str>) -> FrontApp {
-    split_front_app_opt_with_profile(label, &PlatformProfile::current_host_transitional())
+pub fn split_front_app_opt(label: Option<&str>, profile: &PlatformProfile) -> FrontApp {
+    split_front_app_opt_with_profile(label, profile)
 }
 
 pub fn split_front_app_opt_with_profile(
@@ -398,6 +396,14 @@ pub(crate) fn default_voice_activation_timeout_seconds() -> u32 {
     crate::voice_activation::DEFAULT_TIMEOUT_SECONDS
 }
 
+/// A backup is approved for a specific channel and protocol, never an entire vendor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BackupChannel {
+    pub id: String,
+    pub provider_type: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UserPreferences {
@@ -449,11 +455,7 @@ pub struct UserPreferences {
     /// This is opt-in because the OS microphone indicator remains active while enabled.
     #[serde(default)]
     pub low_latency_dictation_enabled: bool,
-    /// Play an instantly synthesized cue when the recording hotkey enters the
-    /// recording state ("recording started"). Default on; can be disabled in
-    /// the "Recording & Input" settings. The cue is synthesized by the capsule
-    /// window via the Web Audio API and does not depend on show_capsule — it
-    /// still plays while the capsule is hidden.
+    /// Native cue playback is independent of capsule visibility.
     #[serde(default = "default_true")]
     pub audio_cue_on_record: bool,
     /// Toggle-mode "auto-stop after speech" (issue #860): once speech is
@@ -570,6 +572,9 @@ pub struct UserPreferences {
     /// native name into the prompt. See issue #4.
     #[serde(default)]
     pub translation_target_language: String,
+    /// Ordered user-configured translation target language choices (native names).
+    #[serde(default)]
+    pub translation_target_languages: Vec<String>,
     /// Chinese output script preference (not exposed as a UI switch):
     /// - Simplified: prefer simplified for Chinese output
     /// - Traditional: prefer traditional for Chinese output
@@ -761,6 +766,10 @@ pub struct UserPreferences {
     /// only takes effect where local ASR is supported and a model is installed.
     #[serde(default)]
     pub local_asr_fallback_enabled: bool,
+    #[serde(default)]
+    pub asr_failover_channels: Vec<BackupChannel>,
+    #[serde(default)]
+    pub llm_failover_channels: Vec<BackupChannel>,
     /// Auto-update channel. stable = background auto-update checks the
     /// stable manifest; beta = the beta manifest. Manual check buttons pass
     /// the channel explicitly, decoupled from this pref.
@@ -898,23 +907,17 @@ pub struct UserPreferences {
     /// `Some(n)` = a user-defined cap from Settings (5..=200).
     #[serde(default)]
     pub history_max_entries: Option<u32>,
-    /// Whether to keep each session's raw microphone audio (wav) under
-    /// `recordings/` for diagnosing ASR misrecognition / mic sensitivity.
-    /// Default false. When on it consumes disk and follows the same cleanup
-    /// policy as `history_retention_days`.
+    /// Retain debug recordings according to the configured history policy.
     #[serde(default = "default_true")]
     pub record_audio_for_debug: bool,
-    /// 调试录音里保留「处理后」的音频（降噪/增益/AGC 之后）。占用现有档案名
-    /// `<session>.wav`，quick note 播放与本地 ASR 回退都用它。
+    /// The processed WAV is used for quick-note playback and local ASR fallback.
     #[serde(default = "default_true")]
     pub debug_archive_processed: bool,
-    /// 调试录音里额外保留「处理前」的原始音频，写成同目录的
-    /// `<session>.raw.wav`，用于和 `debug_archive_processed` 的那份做 A/B 对照。
-    /// 只选它、不选处理后时，主档案直接存原始 PCM（功能不受影响）。
+    /// When both streams are saved, raw samples go to `<session>.raw.wav`.
+    /// With only raw enabled, they occupy the main archive.
     #[serde(default)]
     pub debug_archive_raw: bool,
-    /// AEC 的扬声器参考源（回环/监听设备名）。空字符串 = 自动选默认扬声器的
-    /// 监听源；`"off"` = 不采集参考（AEC 退化为无参考）。
+    /// An empty name selects the default playback monitor. `off` disables capture.
     #[serde(default)]
     pub aec_reference_device_name: String,
     /// How many recent wav files `recordings/` keeps (newest first by mtime).
@@ -1092,9 +1095,7 @@ pub(crate) fn default_translation_hotkey() -> ShortcutBinding {
 }
 
 pub(crate) fn default_skip_auto_style_hotkey() -> ShortcutBinding {
-    PlatformProfile::current_host_transitional()
-        .hotkeys
-        .default_skip_auto_style_hotkey
+    ShortcutBinding::unassigned()
 }
 
 pub(crate) fn default_working_languages() -> Vec<String> {
@@ -1103,7 +1104,8 @@ pub(crate) fn default_working_languages() -> Vec<String> {
 
 impl Default for UserPreferences {
     fn default() -> Self {
-        Self::default_for_profile(&PlatformProfile::current_host_transitional())
+        // Context-free DTO default, never a substitute for host configuration defaults.
+        Self::default_for_profile(&PlatformProfile::portable())
     }
 }
 
@@ -1177,6 +1179,7 @@ impl UserPreferences {
             windows_show_openless_in_keyboard_list: true,
             working_languages: default_working_languages(),
             translation_target_language: String::new(),
+            translation_target_languages: Vec::new(),
             chinese_script_preference: ChineseScriptPreference::Auto,
             output_language_preference: OutputLanguagePreference::Auto,
             qa_hotkey: profile
@@ -1232,6 +1235,8 @@ impl UserPreferences {
             sherpa_onnx_language_hint: String::new(),
             sherpa_onnx_keep_loaded_secs: default_local_asr_keep_loaded_secs(),
             local_asr_fallback_enabled: false,
+            asr_failover_channels: Vec::new(),
+            llm_failover_channels: Vec::new(),
             update_channel: UpdateChannel::default(),
             update_channel_explicit: false,
             history_retention_days: default_history_retention_days(),
@@ -1307,12 +1312,8 @@ impl ShortcutBinding {
         self.primary.is_empty() && self.modifiers.is_empty()
     }
 
-    pub fn default_qa() -> Self {
-        Self::default_qa_with_rules(
-            PlatformProfile::current_host_transitional()
-                .shortcut_rules
-                .as_ref(),
-        )
+    pub fn default_qa(profile: &PlatformProfile) -> Self {
+        Self::default_qa_with_rules(profile.shortcut_rules.as_ref())
     }
 
     pub fn default_qa_with_rules(rules: &dyn ShortcutPlatformRules) -> Self {
@@ -1322,12 +1323,8 @@ impl ShortcutBinding {
         }
     }
 
-    pub fn display_label(&self) -> String {
-        self.display_label_with_rules(
-            PlatformProfile::current_host_transitional()
-                .shortcut_rules
-                .as_ref(),
-        )
+    pub fn display_label(&self, profile: &PlatformProfile) -> String {
+        self.display_label_with_rules(profile.shortcut_rules.as_ref())
     }
 
     pub fn display_label_with_rules(&self, rules: &dyn ShortcutPlatformRules) -> String {
@@ -1351,7 +1348,7 @@ pub struct QaHotkeyBinding {
 
 impl Default for QaHotkeyBinding {
     fn default() -> Self {
-        let binding = ShortcutBinding::default_qa();
+        let binding = ShortcutBinding::unassigned();
         Self {
             primary: binding.primary,
             modifiers: binding.modifiers,
@@ -1360,14 +1357,18 @@ impl Default for QaHotkeyBinding {
 }
 
 impl QaHotkeyBinding {
+    pub fn default_for_profile(profile: &PlatformProfile) -> Self {
+        let binding = ShortcutBinding::default_qa(profile);
+        Self {
+            primary: binding.primary,
+            modifiers: binding.modifiers,
+        }
+    }
+
     /// Renders a readable label for the frontend.
     /// Order matches human reading habits: `Cmd+Shift+;`, `Ctrl+Alt+Shift+.`.
-    pub fn display_label(&self) -> String {
-        self.display_label_with_rules(
-            PlatformProfile::current_host_transitional()
-                .shortcut_rules
-                .as_ref(),
-        )
+    pub fn display_label(&self, profile: &PlatformProfile) -> String {
+        self.display_label_with_rules(profile.shortcut_rules.as_ref())
     }
 
     pub fn display_label_with_rules(&self, rules: &dyn ShortcutPlatformRules) -> String {
@@ -1392,12 +1393,8 @@ pub struct ComboBinding {
 
 impl ComboBinding {
     /// Renders a readable label for the frontend; reuses QaHotkeyBinding's formatting.
-    pub fn display_label(&self) -> String {
-        self.display_label_with_rules(
-            PlatformProfile::current_host_transitional()
-                .shortcut_rules
-                .as_ref(),
-        )
+    pub fn display_label(&self, profile: &PlatformProfile) -> String {
+        self.display_label_with_rules(profile.shortcut_rules.as_ref())
     }
 
     pub fn display_label_with_rules(&self, rules: &dyn ShortcutPlatformRules) -> String {
@@ -1537,12 +1534,16 @@ pub struct HotkeyBinding {
 }
 
 impl HotkeyBinding {
-    pub fn effective_codes(&self) -> Vec<String> {
-        self.effective_codes_with_rules(
-            PlatformProfile::current_host_transitional()
-                .shortcut_rules
-                .as_ref(),
-        )
+    pub fn default_for_profile(profile: &PlatformProfile) -> Self {
+        Self {
+            trigger: profile.hotkeys.default_legacy_trigger,
+            mode: HotkeyMode::Toggle,
+            keys: None,
+        }
+    }
+
+    pub fn effective_codes(&self, profile: &PlatformProfile) -> Vec<String> {
+        self.effective_codes_with_rules(profile.shortcut_rules.as_ref())
     }
 
     pub fn effective_codes_with_rules(&self, rules: &dyn ShortcutPlatformRules) -> Vec<String> {
@@ -1560,12 +1561,8 @@ impl HotkeyBinding {
             .collect()
     }
 
-    pub fn display_label(&self) -> String {
-        self.display_label_with_rules(
-            PlatformProfile::current_host_transitional()
-                .shortcut_rules
-                .as_ref(),
-        )
+    pub fn display_label(&self, profile: &PlatformProfile) -> String {
+        self.display_label_with_rules(profile.shortcut_rules.as_ref())
     }
 
     pub fn display_label_with_rules(&self, rules: &dyn ShortcutPlatformRules) -> String {
@@ -1682,10 +1679,8 @@ pub struct HotkeyCapability {
 }
 
 impl HotkeyCapability {
-    pub fn current() -> Self {
-        PlatformProfile::current_host_transitional()
-            .hotkeys
-            .capability
+    pub fn for_profile(profile: &PlatformProfile) -> Self {
+        profile.hotkeys.capability.clone()
     }
 }
 
@@ -1746,8 +1741,8 @@ pub struct PlatformCapabilities {
 }
 
 impl PlatformCapabilities {
-    pub fn current() -> Self {
-        PlatformProfile::current_host_transitional().capabilities
+    pub fn for_profile(profile: &PlatformProfile) -> Self {
+        profile.capabilities.clone()
     }
 }
 
@@ -1776,10 +1771,19 @@ pub enum HotkeyStatusState {
     Failed,
 }
 
+impl HotkeyStatus {
+    pub fn for_profile(profile: &PlatformProfile) -> Self {
+        Self {
+            adapter: profile.hotkeys.capability.adapter,
+            ..Self::default()
+        }
+    }
+}
+
 impl Default for HotkeyStatus {
     fn default() -> Self {
         Self {
-            adapter: HotkeyCapability::current().adapter,
+            adapter: HotkeyAdapterKind::Unavailable,
             state: HotkeyStatusState::Starting,
             message: Some("正在安装全局快捷键监听".into()),
             last_error: None,
@@ -1801,9 +1805,7 @@ impl Default for HotkeyBinding {
         // user chose. With keys=None, effective_codes() takes the
         // legacy_trigger_code(trigger) path and stays in sync with trigger.
         Self {
-            trigger: PlatformProfile::current_host_transitional()
-                .hotkeys
-                .default_legacy_trigger,
+            trigger: HotkeyTrigger::RightOption,
             mode: HotkeyMode::Toggle,
             keys: None,
         }
@@ -1910,7 +1912,7 @@ pub struct CapsulePayload {
     pub warming: bool,
     /// User's chosen capsule style (siri / classic). Sent with every state
     /// event, so a Settings switch takes effect on the next recording
-    /// without an extra request from the capsule webview.
+    /// without a second request from the capsule.
     #[serde(default)]
     pub capsule_style: CapsuleStyle,
     /// Lightweight feedback flag for selection polish. Shares the same
@@ -2051,7 +2053,7 @@ mod split_front_app_label_tests {
             }
         );
         assert_eq!(
-            split_front_app_opt(None),
+            split_front_app_opt(None, &crate::PlatformProfile::portable()),
             FrontApp {
                 name: None,
                 bundle_id: None
@@ -2131,6 +2133,7 @@ mod translation_effective_tests {
 
 #[cfg(test)]
 mod tests {
+    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
 
     #[test]
@@ -2140,8 +2143,21 @@ mod tests {
         value["qaHotkey"] = serde_json::json!({"primary":";", "modifiers":["cmd","shift"]});
         let migrated: UserPreferences = serde_json::from_value(value).unwrap();
         assert_eq!(migrated.qa_companion_key, "Space");
-        if !cfg!(target_os = "linux") {
-            assert!(migrated.qa_hotkey.is_none());
+        assert!(migrated.qa_hotkey.is_none());
+        for profile in [
+            PlatformProfile::linux(),
+            PlatformProfile::windows(),
+            PlatformProfile::macos(false),
+        ] {
+            let resolved = UserPreferences::decode_value_with_profile(
+                serde_json::json!({"qaHotkey": {"primary":";", "modifiers":["cmd","shift"]}}),
+                &profile,
+            )
+            .unwrap();
+            assert_eq!(
+                resolved.qa_hotkey.is_some(),
+                profile.hotkeys.supports_qa_hotkey
+            );
         }
         for key in ["F9", ""] {
             let mut prefs = migrated.clone();
@@ -2271,7 +2287,8 @@ mod tests {
         // Strict parsing must fail (otherwise this test is meaningless).
         assert!(serde_json::from_slice::<UserPreferences>(json).is_err());
 
-        let salvaged = UserPreferences::salvage_from_json_bytes(json);
+        let salvaged =
+            UserPreferences::salvage_from_json_bytes(json, &crate::PlatformProfile::portable());
         assert_eq!(salvaged.dictation_hotkey.primary, "LeftOption");
         assert_eq!(salvaged.active_asr_provider, "bailian-qwen3-realtime");
         // The invalid field falls back to its default instead of failing the whole parse.
@@ -2293,7 +2310,8 @@ mod tests {
 
         assert!(serde_json::from_slice::<UserPreferences>(json).is_err());
 
-        let salvaged = UserPreferences::salvage_from_json_bytes(json);
+        let salvaged =
+            UserPreferences::salvage_from_json_bytes(json, &crate::PlatformProfile::portable());
         assert!(!salvaged.windows_sendinput_insertion_only);
         assert_eq!(
             salvaged.windows_sendinput_newline_mode,
@@ -2327,36 +2345,35 @@ mod tests {
         assert_eq!(prefs.windows_insertion_mode, WindowsInsertionMode::Tsf);
     }
 
-    #[cfg(target_os = "windows")]
     #[test]
     fn missing_selection_polish_hotkey_preserves_legacy_right_control_dictation() {
-        let prefs: UserPreferences = serde_json::from_str(
-            r#"{"dictationHotkey":{"primary":"RightControl","modifiers":[]}}"#,
+        let prefs = UserPreferences::decode_with_profile(
+            br#"{"dictationHotkey":{"primary":"RightControl","modifiers":[]}}"#,
+            &PlatformProfile::windows(),
         )
         .unwrap();
         assert!(prefs.selection_polish_hotkey.is_none());
         assert_eq!(prefs.dictation_hotkey.primary, "RightControl");
     }
 
-    #[cfg(target_os = "windows")]
     #[test]
     fn legacy_right_alt_dictation_upgrade_disables_selection_polish_instead_of_colliding() {
         // #904: when an old config with the recording key customized to right
         // Alt upgrades, the injected selection-polish default (right Alt)
         // collides persistently and blocks all later settings saves. The
         // migration must disable the new feature instead.
-        let prefs: UserPreferences = serde_json::from_str(
-            r#"{
+        let prefs = UserPreferences::decode_with_profile(
+            br#"{
                 "hotkey": { "trigger": "rightAlt", "mode": "hold", "keys": null },
                 "dictationHotkey": { "primary": "RightAlt", "modifiers": [] }
             }"#,
+            &PlatformProfile::windows(),
         )
         .unwrap();
         assert!(prefs.selection_polish_hotkey.is_none());
         assert_eq!(prefs.dictation_hotkey.primary, "RightAlt");
     }
 
-    #[cfg(target_os = "windows")]
     #[test]
     fn legacy_right_alt_trigger_upgrade_disables_selection_polish_by_overlap() {
         // #904 variant: the old file has no dictationHotkey, only legacy
@@ -2364,21 +2381,21 @@ mod tests {
         // "RightOption" — unequal as a string to the injected "RightAlt" but
         // the same physical key (bindings_overlap=true). The migration must
         // judge by overlap, not by == string comparison.
-        let prefs: UserPreferences = serde_json::from_str(
-            r#"{
+        let prefs = UserPreferences::decode_with_profile(
+            br#"{
                 "hotkey": { "trigger": "rightAlt", "mode": "hold", "keys": null }
             }"#,
+            &PlatformProfile::windows(),
         )
         .unwrap();
         assert!(prefs.selection_polish_hotkey.is_none());
         assert_eq!(prefs.dictation_hotkey.primary, "RightOption");
     }
 
-    #[cfg(target_os = "windows")]
     #[test]
     fn new_preferences_keep_the_existing_dictation_default_and_use_right_alt_for_selection_polish()
     {
-        let prefs = UserPreferences::default();
+        let prefs = UserPreferences::default_for_profile(&PlatformProfile::windows());
         assert_eq!(prefs.dictation_hotkey.primary, "RightControl");
         assert_eq!(
             prefs.selection_polish_hotkey,
@@ -2389,11 +2406,11 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "windows")]
     #[test]
     fn explicit_selection_polish_setting_does_not_rewrite_dictation_binding() {
-        let prefs: UserPreferences = serde_json::from_str(
-            r#"{"dictationHotkey":{"primary":"RightControl","modifiers":[]},"selectionPolishHotkey":null}"#,
+        let prefs = UserPreferences::decode_with_profile(
+            br#"{"dictationHotkey":{"primary":"RightControl","modifiers":[]},"selectionPolishHotkey":null}"#,
+            &PlatformProfile::windows(),
         )
         .unwrap();
         assert!(prefs.selection_polish_hotkey.is_none());
@@ -2952,7 +2969,8 @@ mod tests {
 
         assert!(serde_json::from_slice::<UserPreferences>(json).is_err());
 
-        let salvaged = UserPreferences::salvage_from_json_bytes(json);
+        let salvaged =
+            UserPreferences::salvage_from_json_bytes(json, &crate::PlatformProfile::portable());
         assert_eq!(salvaged.active_asr_provider, "preserved-provider");
         assert_eq!(salvaged.hotkey, UserPreferences::default().hotkey);
     }
@@ -2990,17 +3008,25 @@ mod tests {
         let binding: HotkeyBinding =
             serde_json::from_str(r#"{"trigger":"rightControl","mode":"toggle"}"#).unwrap();
 
-        assert_eq!(binding.effective_codes(), vec!["ControlRight".to_string()]);
-        assert_eq!(binding.display_label(), "右 Control");
+        assert_eq!(
+            binding.effective_codes(&crate::PlatformProfile::portable()),
+            vec!["ControlRight".to_string()]
+        );
+        assert_eq!(
+            binding.display_label(&crate::PlatformProfile::portable()),
+            "右 Control"
+        );
     }
 
-    #[cfg(target_os = "windows")]
     #[test]
     fn legacy_fn_trigger_uses_windows_control_right_alias() {
         let binding: HotkeyBinding =
             serde_json::from_str(r#"{"trigger":"fn","mode":"toggle"}"#).unwrap();
 
-        assert_eq!(binding.effective_codes(), vec!["ControlRight".to_string()]);
+        assert_eq!(
+            binding.effective_codes(&PlatformProfile::windows()),
+            vec!["ControlRight".to_string()]
+        );
     }
 
     #[test]
@@ -3016,14 +3042,17 @@ mod tests {
         };
 
         assert_eq!(
-            binding.effective_codes(),
+            binding.effective_codes(&crate::PlatformProfile::portable()),
             vec![
                 "ControlLeft".to_string(),
                 "AltLeft".to_string(),
                 "Mouse4".to_string()
             ]
         );
-        assert_eq!(binding.display_label(), "左Ctrl+左Alt+Mouse4");
+        assert_eq!(
+            binding.display_label(&crate::PlatformProfile::portable()),
+            "左Ctrl+左Alt+Mouse4"
+        );
 
         let json = serde_json::to_value(&binding).unwrap();
         assert_eq!(json["mode"], "doubleClick");
@@ -3035,7 +3064,9 @@ mod tests {
             serde_json::from_str(r#"{"trigger":"rightControl","mode":"toggle","keys":[]}"#)
                 .unwrap();
 
-        assert!(binding.effective_codes().is_empty());
+        assert!(binding
+            .effective_codes(&crate::PlatformProfile::portable())
+            .is_empty());
     }
 
     /// PR #826: the new model/latency fields must be backward compatible — old history.json has none of these keys.
@@ -3111,6 +3142,7 @@ pub(crate) fn default_capsule_transcript_font_size() -> u8 {
 
 #[cfg(test)]
 mod capsule_transcript_preferences_tests {
+    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
     #[test]
     fn capsule_transcript_defaults_and_roundtrip() {

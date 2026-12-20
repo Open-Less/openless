@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
-import tailwindcss from '@tailwindcss/vite';
 
 const appRoot = fileURLToPath(new URL('.', import.meta.url));
 
@@ -35,18 +34,14 @@ const isMobileDev =
   process.env.TAURI_ENV_PLATFORM === 'android' || process.env.TAURI_ENV_PLATFORM === 'ios';
 
 export default defineConfig(async () => ({
-  plugins: [react(), tailwindcss(), micyouNotices()],
+  plugins: [react(), micyouNotices()],
   resolve: {
     dedupe: ['react', 'react-dom', 'react-i18next', 'i18next'],
     alias: {
       '@android': path.resolve(appRoot, '../android/frontend'),
-      '@': path.resolve(appRoot, 'third_party/rare-ui'),
     },
   },
   clearScreen: false,
-  ...(!isHarmony && !isMobileDev
-    ? { optimizeDeps: { entries: ['index.html', 'ask-window/index.html'] } }
-    : {}),
   server: {
     fs: { allow: [appRoot, path.resolve(appRoot, '../android/frontend')] },
     port: 1420,
@@ -74,17 +69,8 @@ export default defineConfig(async () => ({
           cssCodeSplit: false,
           rollupOptions: { output: { format: 'iife' as const, inlineDynamicImports: true } },
         }
-      : !isMobileDev
-        ? {
-            rollupOptions: {
-              input: {
-                main: path.join(appRoot, 'index.html'),
-                askWindow: path.join(appRoot, 'ask-window/index.html'),
-              },
-            },
-          }
-        : {}),
-    target: process.env.TAURI_PLATFORM === 'windows' ? 'chrome105' : 'safari13',
+      : {}),
+    target: 'safari13',
     minify: !process.env.TAURI_DEBUG ? 'esbuild' : false,
     sourcemap: !!process.env.TAURI_DEBUG,
   },

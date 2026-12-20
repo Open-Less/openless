@@ -172,7 +172,7 @@
   display: grid;
   place-items: center;
   white-space: nowrap;
-  transition: opacity var(--duration-exit-sm) var(--ease-out);
+  transition: opacity var(--duration-sm) var(--ease-out);
 }
 
 .ol-vocab-select-slot:not([data-selecting]) .ol-vocab-select-close,
@@ -275,7 +275,7 @@
   min-inline-size: 0;
   -webkit-touch-callout: none;
   user-select: none;
-  transition: z-index 0s 170ms;
+  transition: z-index 0s linear 170ms;
 }
 
 .ol-word-card-halo {
@@ -750,7 +750,7 @@
 .ol-vocab-preset-chev {
   flex: none;
   color: var(--ol-ink-3);
-  transition: transform var(--duration-sm) var(--ease-out);
+  transition: transform var(--duration-sm) var(--ease-out-strong);
 }
 
 .ol-vocab-preset-chev.is-open {
@@ -815,6 +815,7 @@
 }
 
 .ol-vocab-preset-item-name {
+  min-width: 0;
   font-size: 13px;
   font-weight: var(--ol-font-weight-semibold);
   color: var(--ol-ink);

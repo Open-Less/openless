@@ -1,15 +1,10 @@
-//! 凭据账号 → 命名空间的映射（两个宿主共用）。
-//!
-//! 这套表原来只住在 Tauri 命令层（`src-tauri/src/commands/credentials.rs`），
-//! 于是 Linux 的 Web 宿主想读/写凭据就得抄一份 —— 抄两份必然漂移，而"凭据读错
-//! key"是静默错误。这里把它下沉到 core，宿主只调用不复制。
+//! Shared credential namespaces and persistent Keychain account names.
 use crate::credentials::{CredentialKey, CredentialNamespace};
 use crate::{BackendError, BackendErrorCode};
 
-/// GitHub OAuth token 的账号名（Marketplace 用它读写）。
 pub const MARKETPLACE_GITHUB_TOKEN_ACCOUNT: &str = "github.oauth_token";
 
-/// 稳定的账号标识。名字与 Swift / Tauri 侧一致，老 Keychain 条目仍可读。
+/// Persisted account identifiers must remain stable across upgrades.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CredentialAccount {
     VolcengineAppKey,
@@ -92,7 +87,6 @@ impl CredentialAccount {
         })
     }
 
-    /// 该账号属于哪个 provider 家族 —— 决定显式 provider id 路由到哪个命名空间。
     fn namespace(self) -> CredentialNamespace {
         match self {
             Self::ArkApiKey | Self::ArkModelId | Self::ArkEndpoint => CredentialNamespace::Llm,
@@ -102,18 +96,11 @@ impl CredentialAccount {
     }
 }
 
-/// 账号名 → 凭据 key（含命名空间与可选 provider）。
-///
-/// 映射规则（与 Tauri 侧完全一致）：
-/// 1. LLM 协议的配置账号（`llm_protocol::CONFIG_ACCOUNTS`）→ `Llm`；
-/// 2. LLM 的额外 header / temperature 账号 → `Llm`；Omni 的同名账号 → `Omni`；
-/// 3. Marketplace 的 GitHub token → `Marketplace`；云同步自建 token → `Application`；
-/// 4. 其余按 `CredentialAccount::namespace()`。
+/// Resolve a stored account name within its provider namespace.
 pub fn credential_key(
     account: &str,
     provider: Option<String>,
 ) -> Result<CredentialKey, BackendError> {
-    // 1+2 都是 `Llm`，合成一个条件：clippy 会把两个相同分支报成 identical blocks。
     let namespace = if crate::llm_protocol::CONFIG_ACCOUNTS.contains(&account)
         || account == crate::credentials::LLM_EXTRA_HEADERS_ACCOUNT
         || account == crate::credentials::LLM_TEMPERATURE_ACCOUNT
@@ -121,6 +108,7 @@ pub fn credential_key(
         CredentialNamespace::Llm
     } else if account == crate::credentials::OMNI_EXTRA_HEADERS_ACCOUNT
         || account == crate::credentials::OMNI_TEMPERATURE_ACCOUNT
+        || account == crate::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT
     {
         CredentialNamespace::Omni
     } else if account == MARKETPLACE_GITHUB_TOKEN_ACCOUNT {
@@ -170,6 +158,9 @@ mod tests {
         assert_eq!(llm.namespace, CredentialNamespace::Llm);
         assert_eq!(asr.namespace, CredentialNamespace::Asr);
         assert_eq!(omni.namespace, CredentialNamespace::Omni);
+        let realtime = credential_key(crate::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT, Some("openai-realtime".into())).unwrap();
+        assert_eq!(realtime.namespace, CredentialNamespace::Omni);
+        assert_eq!(realtime.provider_id.as_deref(), Some("openai-realtime"));
     }
 
     #[test]

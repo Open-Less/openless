@@ -1,192 +1,131 @@
 #!/usr/bin/env bash
-# One-shot build of the macOS release .app / .dmg.
-#
-# macOS NSXxxUsageDescription entries live in Info.plist and are merged by Tauri
-# before generating the .app and .dmg, so an uploaded DMG never carries a stale Info.plist.
-#
-# Usage: run from the macos/ directory
-#     ./scripts/build-mac.sh           # build + sign + install to /Applications
-#     INSTALL=0 ./scripts/build-mac.sh # build only, no install
-
+# Build the GPUI application. Use the existing installer toolchain only for
+# bundle metadata, Apple signing/notarization and the Finder disk image.
 set -euo pipefail
-
 cd "$(dirname "$0")/.."
-
-TARGET_DIR=src-tauri/target
-CROSS_TARGET="${OPENLESS_MACOS_CROSS_TARGET:-}"
-if [ -n "$CROSS_TARGET" ]; then
-  case "$CROSS_TARGET" in
-    x86_64-apple-darwin|aarch64-apple-darwin) ;;
-    *) echo "Unsupported macOS target: $CROSS_TARGET" >&2; exit 1 ;;
-  esac
-  TARGET_DIR="$TARGET_DIR/$CROSS_TARGET"
-fi
-APP="$TARGET_DIR/release/bundle/macos/OpenLess.app"
-INFO="$APP/Contents/Info.plist"
-DMG_DIR="$TARGET_DIR/release/bundle/dmg"
-INSTALL="${INSTALL:-1}"
-
-if [ -z "${APPLE_CERTIFICATE:-}" ] && [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
-  export APPLE_SIGNING_IDENTITY="-"
-  echo "▶ 未检测到 Apple 签名证书，使用 ad-hoc 签名（下载分发仍会触发 Gatekeeper）"
-else
-  echo "▶ 检测到 Apple 签名环境，交给 Tauri 做 Developer ID 签名 / 公证"
-fi
-
 source ./scripts/macos-build-env.sh
-echo "▶ Cargo release codegen units: ${CARGO_PROFILE_RELEASE_CODEGEN_UNITS} (macOS only)"
-echo "▶ Cargo release strip: ${CARGO_PROFILE_RELEASE_STRIP} (macOS only)"
-echo "▶ Rust proc-macro host wrapper: ${RUSTC_WRAPPER}"
-
-# Downloadable model assets are installed separately from the app bundle.
-echo "▶ tauri build"
-TAURI_BUILD_ARGS=(build --ci)
-if [ -n "$CROSS_TARGET" ]; then
-  TAURI_BUILD_ARGS+=(--target "$CROSS_TARGET")
+export MACOSX_DEPLOYMENT_TARGET=14.0
+export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$PWD/../desktop/target}
+mkdir -p "$CARGO_TARGET_DIR"
+CARGO_TARGET_DIR=$(cd "$CARGO_TARGET_DIR" && pwd)
+export CARGO_TARGET_DIR
+export OPENLESS_BUNDLE_ID=${OPENLESS_BUNDLE_ID:-com.openless.app}
+export OPENLESS_APP_DIR_NAME=${OPENLESS_APP_DIR_NAME:-OpenLess}
+if [[ -z ${APPLE_CERTIFICATE:-} && -z ${APPLE_SIGNING_IDENTITY:-} ]]; then
+  export APPLE_SIGNING_IDENTITY=-
 fi
-case "${CROSS_TARGET:-$(uname -m)}" in
-  arm64|aarch64-apple-darwin)
-    MAC_BUNDLE_ARCH="aarch64"
-    ;;
-  x86_64|x86_64-apple-darwin)
-    MAC_BUNDLE_ARCH="x64"
-    ;;
-  *)
-    echo "✗ 不支持的 macOS 构建架构：$(uname -m)"
-    exit 1
-    ;;
+case "$(uname -m)" in
+  arm64) arch=aarch64; dmg_arch=aarch64 ;;
+  x86_64) arch=x86_64; dmg_arch=x64 ;;
+  *) echo "Unsupported macOS architecture" >&2; exit 1 ;;
 esac
-if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] || [ -n "${TAURI_SIGNING_PRIVATE_KEY_PATH:-}" ]; then
-  TAURI_BUILD_ARGS+=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
+if [[ ${OPENLESS_TARGET_ARCH:-$arch} != "$arch" ]]; then
+  echo "Use a matching macOS runner for $OPENLESS_TARGET_ARCH" >&2
+  exit 1
 fi
-if [ "${OPENLESS_SKIP_BEFORE_BUILD:-0}" = "1" ] && [ -f "../app/dist/index.html" ]; then
-  TAURI_BUILD_ARGS+=(--config '{"build":{"beforeBuildCommand":{"script":"bash ../scripts/bundle-native-capsule.sh","cwd":"."}}}')
+profile=release
+cargo_args=(--release)
+bundle_args=(bundle --ci --no-binary-patching --bundles app,dmg)
+if [[ ${OPENLESS_BUILD_MODE:-release} == debug ]]; then
+  profile=debug
+  cargo_args=()
+  bundle_args=(bundle --ci --no-binary-patching --debug --bundles app)
 fi
-APP_VERSION="$(node -p "require('../app/package.json').version")"
-DMG_PATH="$DMG_DIR/OpenLess_${APP_VERSION}_${MAC_BUNDLE_ARCH}.dmg"
-
-# Remove deliverables, keep Cargo caches. Hot builds reuse binaries with old timestamps, so
-# bundle freshness can't be judged from compiled-file mtimes; a failed Tauri run must not leave
-# the previous round's installer in place either.
-rm -rf "$APP"
-rm -f "$DMG_PATH" "${APP}.tar.gz" "${APP}.tar.gz.sig"
-TAURI_BUILD_ARGS+=(-- --locked --timings)
-if [ "$MAC_BUNDLE_ARCH" = "aarch64" ]; then
-  # Tauri skips Finder AppleScript in CI. Write deterministic Finder metadata
-  # into its temporary image before Tauri compresses and signs the final DMG.
-  DMG_LAYOUT_ENV_DIR="$(mktemp -d "${TMPDIR:-/tmp}/openless-dmg-python.XXXXXX")"
-  cleanup_dmg_environment() { rm -rf "$DMG_LAYOUT_ENV_DIR"; }
-  trap cleanup_dmg_environment EXIT
-  python3 -m venv "$DMG_LAYOUT_ENV_DIR"
-  DMG_LAYOUT_PYTHON="$DMG_LAYOUT_ENV_DIR/bin/python3"
-  "$DMG_LAYOUT_PYTHON" -m pip install --quiet --disable-pip-version-check \
-    --only-binary=:all: --no-deps --require-hashes -r ./scripts/macos-dmg-requirements.txt
-  "$DMG_LAYOUT_PYTHON" ./scripts/macos-dmg-layout.test.py
+version=$(cat ../../VERSION)
+bundle="$CARGO_TARGET_DIR/$profile/bundle"
+app="$bundle/macos/$OPENLESS_APP_DIR_NAME.app"
+info="$app/Contents/Info.plist"
+dmg="$bundle/dmg/${OPENLESS_APP_DIR_NAME}_${version}_${dmg_arch}.dmg"
+archive="$bundle/macos/OpenLess_$arch.app.tar.gz"
+if [[ ${INSTALL:-0} == 1 && $OPENLESS_BUNDLE_ID != com.openless.app ]]; then
+  echo "Personal builds are left in the bundle directory." >&2
+  exit 1
+fi
+# The build script validates both installation namespace components before
+# they are used to construct output paths.
+env -u TAURI_SIGNING_PRIVATE_KEY -u TAURI_SIGNING_PRIVATE_KEY_PASSWORD -u TAURI_SIGNING_PRIVATE_KEY_PATH \
+  cargo build --locked --timings --manifest-path ../desktop/Cargo.toml --bin openless ${cargo_args[@]+"${cargo_args[@]}"}
+node ../desktop/scripts/notices.mjs "$CARGO_TARGET_DIR/native-licenses" "$arch-apple-darwin"
+overlay=$(node - <<'JS'
+const { CARGO_TARGET_DIR, OPENLESS_APP_DIR_NAME: productName, OPENLESS_BUNDLE_ID: identifier } = process.env;
+const resources = {};
+for(const name of ['LICENSE','THIRD-PARTY.txt']) {
+  resources[CARGO_TARGET_DIR + '/native-licenses/' + name] = 'licenses/' + name;
+}
+console.log(JSON.stringify({
+  identifier, productName,
+  bundle: { resources },
+}));
+JS
+)
+bundle_args+=(--config "$overlay")
+node - "$app" "$dmg" "$archive" <<'JS'
+const fs = require('node:fs');
+const [, , app, dmg, archive] = process.argv;
+fs.rmSync(app, { recursive: true, force: true });
+for (const file of [dmg, archive, archive + '.sig']) fs.rmSync(file, { force: true });
+JS
+cli="$PWD/../desktop/packaging/node_modules/.bin/tauri"
+bundle_desktop() {
+  (cd ../desktop && "$cli" "$@")
+}
+if [[ "$arch" == aarch64 && "$profile" == release && "$OPENLESS_APP_DIR_NAME" == OpenLess ]]; then
+  layout=$(mktemp -d "${TMPDIR:-/tmp}/openless-dmg-python.XXXXXX")
+  trap 'python3 -c "import shutil, sys; shutil.rmtree(sys.argv[1])" "$layout"' EXIT
+  python3 -m venv "$layout"
+  python="$layout/bin/python3"
+  "$python" -m pip install --quiet --disable-pip-version-check --only-binary=:all: --no-deps \
+    --require-hashes -r ./scripts/macos-dmg-requirements.txt
   CI=true TAURI_BUNDLER_DMG_IGNORE_CI=false \
-    OPENLESS_DMG_LAYOUT_PYTHON="$DMG_LAYOUT_PYTHON" \
-    OPENLESS_DMG_LAYOUT_STAMP="$DMG_LAYOUT_ENV_DIR/layout-applied" \
-    PATH="$PWD/scripts/macos-dmg-bin:$PATH" "$PWD/../app/node_modules/.bin/tauri" "${TAURI_BUILD_ARGS[@]}"
-  if [ ! -s "$DMG_LAYOUT_ENV_DIR/layout-applied" ]; then
-    echo "✗ Tauri 未调用 DMG 布局步骤，中止交付"
-    exit 1
-  fi
-  "$DMG_LAYOUT_PYTHON" ./scripts/macos-dmg-layout.py verify "$DMG_PATH"
-  cleanup_dmg_environment
-  trap - EXIT
+    OPENLESS_DMG_LAYOUT_PYTHON="$python" OPENLESS_DMG_LAYOUT_STAMP="$layout/layout-applied" \
+    PATH="$PWD/scripts/macos-dmg-bin:$PATH" bundle_desktop "${bundle_args[@]}"
+  test -s "$layout/layout-applied"
+  "$python" ./scripts/macos-dmg-layout.py verify "$dmg"
 else
-  "$PWD/../app/node_modules/.bin/tauri" "${TAURI_BUILD_ARGS[@]}"
+  bundle_desktop "${bundle_args[@]}"
 fi
-
-if [ ! -f "$APP/Contents/MacOS/openless" ]; then
-  echo "✗ $APP 缺失或不是本次构建的产物（打包未完成），中止"
+test -x "$app/Contents/MacOS/openless"
+test ! -e "$app/Contents/MacOS/openless-native-capsule"
+test -s "$app/Contents/Resources/licenses/THIRD-PARTY.txt"
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$info")" = "$OPENLESS_BUNDLE_ID"
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$info")" = "$version"
+bash ./scripts/check-macos-audio-usage-description.sh "$info"
+codesign -d --entitlements :- "$app" 2>/dev/null | grep -q 'com.apple.security.device.audio-input'
+codesign --verify --deep --strict --verbose=2 "$app"
+if otool -L "$app/Contents/MacOS/openless" | grep -q 'WebKit.framework'; then
+  echo 'Unexpected WebKit linkage in the native desktop' >&2
   exit 1
 fi
-if [ ! -x "$APP/Contents/MacOS/openless-native-capsule" ]; then
-  echo "✗ $APP 缺少可执行的原生胶囊 helper，中止"
-  exit 1
+if [[ $profile == release ]]; then
+  test -s "$dmg"
+  if [[ -n ${APPLE_CERTIFICATE:-} || ${APPLE_SIGNING_IDENTITY:--} != - ]] &&
+    { [[ -n ${APPLE_ID:-} && -n ${APPLE_PASSWORD:-} && -n ${APPLE_TEAM_ID:-} ]] ||
+      [[ -n ${APPLE_API_KEY:-} && -n ${APPLE_API_ISSUER:-} ]]; }; then
+    spctl --assess --type execute --verbose=2 "$app"
+    xcrun stapler validate "$app"
+    xcrun stapler validate "$dmg"
+  fi
+  if [[ $OPENLESS_BUNDLE_ID == com.openless.app ]]; then
+    COPYFILE_DISABLE=1 /usr/bin/tar --no-xattrs -czf "$archive" -C "$bundle/macos" OpenLess.app
+    if [[ -n ${TAURI_SIGNING_PRIVATE_KEY:-} || -n ${TAURI_SIGNING_PRIVATE_KEY_PATH:-} ]]; then
+      node ../desktop/scripts/sign-update.mjs darwin "$arch" "$archive"
+    fi
+  fi
 fi
-# The DMG is always generated by Tauri (with the signing/notarization chain); a hand-rolled
-# hdiutil DMG bypasses those steps and the bundle contract tests explicitly forbid it. Missing
-# DMG = fail, no fallback.
-if [ ! -f "$DMG_PATH" ]; then
-  echo "✗ 未找到本次构建的 DMG：$DMG_PATH（tauri build 未完成打包）"
-  exit 1
-fi
-
-echo "▶ 校验 Info.plist / 签名"
-/usr/libexec/PlistBuddy -c "Print :NSMicrophoneUsageDescription" "$INFO" > /dev/null
-bash ./scripts/check-macos-audio-usage-description.sh "$INFO"
-codesign -d --entitlements :- "$APP" 2> /dev/null | grep -q "com.apple.security.device.audio-input"
-codesign --verify --deep --strict --verbose=2 "$APP" 2>&1 | tail -2
-
-# A stale legacy resource must never leak into the new application bundle.
-if [ -e "$APP/Contents/MacOS/mlx.metallib" ] || [ -e "$APP/Contents/Resources/mlx.metallib" ]; then
-  echo "✗ app 包含已下架的 MLX 运行资源"
-  exit 1
-fi
-if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] || [ -n "${TAURI_SIGNING_PRIVATE_KEY_PATH:-}" ]; then
-  test -f "${APP}.tar.gz" || {
-    echo "✗ 未找到 Tauri updater archive"
-    exit 1
-  }
-fi
-
-HAS_DEVELOPER_ID=0
-if [ -n "${APPLE_CERTIFICATE:-}" ] \
-  || { [ -n "${APPLE_SIGNING_IDENTITY:-}" ] && [ "${APPLE_SIGNING_IDENTITY}" != "-" ]; }; then
-  HAS_DEVELOPER_ID=1
-fi
-HAS_NOTARIZATION_CREDENTIALS=0
-if { [ -n "${APPLE_ID:-}" ] \
-  && [ -n "${APPLE_PASSWORD:-}" ] \
-  && [ -n "${APPLE_TEAM_ID:-}" ]; } \
-  || { [ -n "${APPLE_API_KEY:-}" ] && [ -n "${APPLE_API_ISSUER:-}" ]; }; then
-  HAS_NOTARIZATION_CREDENTIALS=1
-fi
-if [ "$HAS_DEVELOPER_ID" = "1" ] && [ "$HAS_NOTARIZATION_CREDENTIALS" = "1" ]; then
-  echo "▶ 校验 Gatekeeper 与公证票据"
-  spctl --assess --type execute --verbose=2 "$APP"
-  xcrun stapler validate "$APP"
-  xcrun stapler validate "$DMG_PATH"
-fi
-
-echo "▶ 清理发布产物扩展属性"
-# This only guarantees the CI/local build artifacts themselves are clean; browser downloads may
-# still re-add quarantine. The real fix sparing users manual xattr is Developer ID signing +
-# Apple notarization.
-xattr -cr "$APP" 2> /dev/null || true
-find "$DMG_DIR" -maxdepth 1 -name '*.dmg' -exec xattr -c {} \; 2> /dev/null || true
-
-echo "▶ 校验 quarantine 属性"
-if xattr -pr com.apple.quarantine "$APP" > /dev/null 2>&1; then
-  echo "✗ $APP 仍包含 com.apple.quarantine"
-  exit 1
-fi
-while IFS= read -r dmg; do
-  if xattr -p com.apple.quarantine "$dmg" > /dev/null 2>&1; then
-    echo "✗ $dmg 仍包含 com.apple.quarantine"
+if [[ ${INSTALL:-0} == 1 ]]; then
+  dest=/Applications/OpenLess.app
+  if pgrep -f "^$dest/Contents/MacOS/openless([[:space:]]|$)" >/dev/null; then
+    echo "Quit the installed OpenLess application before replacing it." >&2
     exit 1
   fi
-done < <(find "$DMG_DIR" -maxdepth 1 -name '*.dmg' -print)
-
-if [ "$INSTALL" = "1" ]; then
-  echo "▶ 装到 /Applications"
-  pkill -f "OpenLess.app/Contents/MacOS/openless" 2> /dev/null || true
-  sleep 1
-  # TCC grants are bound to the designated requirement. An ad-hoc signature pins the cdhash,
-  # which changes on each build, so old authorizations break immediately; without a reset,
-  # "checked in System Settings" silently stops working. A stable signing identity keeps the
-  # same requirement, so its grants survive the reinstall and are left alone.
-  OLD_REQUIREMENT="$(codesign -d -r- /Applications/OpenLess.app 2> /dev/null || true)"
-  NEW_REQUIREMENT="$(codesign -d -r- "$APP" 2> /dev/null || true)"
-  if [ -z "$NEW_REQUIREMENT" ] || [ "$OLD_REQUIREMENT" != "$NEW_REQUIREMENT" ]; then
-    echo "▶ 签名要求已变化，重置辅助功能 / 麦克风授权"
-    tccutil reset Accessibility com.openless.app 2> /dev/null || true
-    tccutil reset Microphone com.openless.app 2> /dev/null || true
+  staging=$(mktemp -d /Applications/.openless-install.XXXXXX)
+  ditto "$app" "$staging/OpenLess.app"
+  codesign --verify --deep --strict "$staging/OpenLess.app"
+  if [[ -e "$dest" ]]; then mv "$dest" "$staging/previous.app"; fi
+  if ! mv "$staging/OpenLess.app" "$dest"; then
+    [[ ! -d "$staging/previous.app" ]] || mv "$staging/previous.app" "$dest"
+    exit 1
   fi
-  rm -rf /Applications/OpenLess.app
-  cp -R "$APP" /Applications/
-  xattr -dr com.apple.quarantine /Applications/OpenLess.app 2> /dev/null || true
-  echo "✓ 装好了：/Applications/OpenLess.app"
-  echo "  打开方式：open /Applications/OpenLess.app"
+  python3 -c 'import shutil, sys; shutil.rmtree(sys.argv[1])' "$staging"
 fi
+printf '%s\n' "$app"

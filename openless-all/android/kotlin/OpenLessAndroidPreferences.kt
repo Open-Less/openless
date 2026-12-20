@@ -1,6 +1,8 @@
 package com.openless.app
 
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteException
 import android.util.Log
 import java.io.File
 import org.json.JSONObject
@@ -63,20 +65,9 @@ object OpenLessAndroidPreferences {
     }
 
     fun overlayGestureAction(context: Context, direction: String): String {
-        for (file in preferenceFiles(context).distinctBy { it.absolutePath }) {
-            if (!file.isFile) continue
-            try {
-                val actions = JSONObject(file.readText()).optJSONObject(KEY_OVERLAY_GESTURE_ACTIONS)
-                val stored = actions?.optString(direction, "")
-                if (stored == "qa") return "none"
-                val value = stored?.takeIf {
-                    it in VALID_OVERLAY_GESTURE_ACTIONS
-                }
-                if (value != null) return value
-            } catch (error: Throwable) {
-                Log.w(TAG, "read gesture actions ${file.absolutePath} failed", error)
-            }
-        }
+        val stored = readPreferences(context)?.optJSONObject(KEY_OVERLAY_GESTURE_ACTIONS)?.optString(direction, "")
+        if (stored == "qa") return "none"
+        if (stored != null && stored in VALID_OVERLAY_GESTURE_ACTIONS) return stored
         val legacyLeft = overlayLeftSwipeAction(context)
         val legacyCancel = overlayCancelSwipeDirection(context)
         return when (direction) {
@@ -108,54 +99,41 @@ object OpenLessAndroidPreferences {
     fun cursorContextEnabled(context: Context): Boolean =
         readPreferenceBoolean(context, "cursorContextEnabled") ?: true
 
-    private fun readPreferenceString(context: Context, key: String): String? {
-        for (file in preferenceFiles(context).distinctBy { it.absolutePath }) {
-            if (!file.isFile) {
-                continue
-            }
-            val value =
-                try {
-                    JSONObject(file.readText()).optString(key, "")
-                } catch (error: Throwable) {
-                    Log.w(TAG, "read ${file.absolutePath} failed", error)
-                    ""
-                }
-            if (value.isNotBlank()) {
-                return value
-            }
-        }
-        return null
-    }
+    private fun readPreferenceString(context: Context, key: String): String? =
+        readPreferences(context)?.optString(key, "")?.takeIf { it.isNotBlank() }
 
-    private fun readPreferenceInt(context: Context, key: String): Int? {
-        for (file in preferenceFiles(context).distinctBy { it.absolutePath }) {
-            if (!file.isFile) {
-                continue
-            }
-            val value =
-                try {
-                    val json = JSONObject(file.readText())
-                    if (json.has(key)) json.optInt(key) else null
-                } catch (error: Throwable) {
-                    Log.w(TAG, "read ${file.absolutePath} failed", error)
-                    null
-                }
-            if (value != null) {
-                return value
-            }
-        }
-        return null
-    }
+    private fun readPreferenceInt(context: Context, key: String): Int? =
+        readPreferences(context)?.takeIf { it.has(key) }?.optInt(key)
 
-    private fun readPreferenceBoolean(context: Context, key: String): Boolean? {
-        for (file in preferenceFiles(context).distinctBy { it.absolutePath }) {
-            if (!file.isFile) continue
+    private fun readPreferenceBoolean(context: Context, key: String): Boolean? =
+        readPreferences(context)?.takeIf { it.has(key) }?.optBoolean(key)
+
+    // These readers also run before the native host is ready. Use a read-only
+    // connection to the WAL database; never bootstrap Core on the IME thread.
+    private fun readPreferences(context: Context): JSONObject? {
+        val files = preferenceFiles(context).distinctBy { it.absolutePath }
+        val db = File(files.first().parentFile, "openless.sqlite3")
+        val escape = System.getenv("OPENLESS_STORE_BACKEND") == "json"
+        if (!escape && db.isFile) {
             try {
-                val json = JSONObject(file.readText())
-                if (json.has(key)) return json.optBoolean(key)
-            } catch (error: Throwable) {
-                Log.w(TAG, "read ${file.absolutePath} failed", error)
+                SQLiteDatabase.openDatabase(db.path, null, SQLiteDatabase.OPEN_READONLY).use { connection ->
+                    connection.rawQuery("SELECT payload FROM store_document WHERE name=?", arrayOf(PREFERENCES_FILE)).use { cursor ->
+                        if (cursor.moveToFirst()) return JSONObject(cursor.getString(0))
+                    }
+                }
+            } catch (error: SQLiteException) {
+                // During initial migration the table may not exist yet.
+                Log.w(TAG, "Could not read native settings database", error)
+            } catch (error: org.json.JSONException) {
+                Log.w(TAG, "Invalid native settings payload", error)
+                return null
             }
+        }
+        for (file in files) {
+            val source = if (escape && !file.isFile) File(file.path + ".migrated.bak") else file
+            if (!source.isFile) continue
+            try { return JSONObject(source.readText()) }
+            catch (error: Exception) { Log.w(TAG, "Could not read legacy native settings", error) }
         }
         return null
     }

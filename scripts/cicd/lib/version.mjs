@@ -6,17 +6,39 @@ import { REPO_ROOT } from './context.mjs';
 const SEMVER_RE =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 
-const TAURI_HOST_SPECS = [
+const MOBILE_HOST_SPECS = [
   { id: 'app', relDir: ['openless-all', 'app', 'src-tauri'], crateName: 'openless' },
-  { id: 'macos', relDir: ['openless-all', 'macos', 'src-tauri'], crateName: 'openless-macos' },
-  { id: 'windows', relDir: ['openless-all', 'windows', 'src-tauri'], crateName: 'openless-windows' },
 ];
+
+const DESKTOP_PACKAGES = [
+  ['','openless-desktop'],
+  ['linux/','openless-linux-desktop'],
+  ['ui/','openless-ui'],
+];
+
+function desktopVersions(repoRoot, version) {
+  const files = new Map();
+  const root = join(repoRoot, 'openless-all/desktop');
+  // Some release tools work with a mobile-only checkout.
+  if (!existsSync(root)) return files;
+  for (const [subdirectory, crate] of DESKTOP_PACKAGES) {
+    const manifest = join(root, subdirectory, 'Cargo.toml');
+    const toml = readFileSync(manifest, 'utf8');
+    files.set(manifest, { source: toml, expected: replaceCargoTomlPackageVersion(toml, version) });
+    if (subdirectory === 'ui/') continue;
+    const lockfile = join(root, subdirectory, 'Cargo.lock');
+    const source = readFileSync(lockfile, 'utf8');
+    const host = replaceCargoLockPackageVersion(source, crate, version);
+    files.set(lockfile, { source, expected: replaceCargoLockPackageVersion(host, 'openless-ui', version) });
+  }
+  return files;
+}
 
 export function versionPaths(repoRoot = REPO_ROOT) {
   const allRoot = join(repoRoot, 'openless-all');
   const appRoot = join(allRoot, 'app');
   const hosts = Object.fromEntries(
-    TAURI_HOST_SPECS.map((spec) => {
+    MOBILE_HOST_SPECS.map((spec) => {
       const dir = join(repoRoot, ...spec.relDir);
       return [
         spec.id,
@@ -39,12 +61,6 @@ export function versionPaths(repoRoot = REPO_ROOT) {
     tauriConf: hosts.app.tauriConf,
     cargoToml: hosts.app.cargoToml,
     cargoLock: hosts.app.cargoLock,
-    macosTauriConf: hosts.macos.tauriConf,
-    macosCargoToml: hosts.macos.cargoToml,
-    macosCargoLock: hosts.macos.cargoLock,
-    windowsTauriConf: hosts.windows.tauriConf,
-    windowsCargoToml: hosts.windows.cargoToml,
-    windowsCargoLock: hosts.windows.cargoLock,
     hosts,
     packageRevision: join(allRoot, 'linux', 'host', 'package-revision'),
     iosVersionXcconfig: join(allRoot, 'ios', 'Config', 'Version.xcconfig'),
@@ -155,8 +171,6 @@ export function readAllVersions(repoRoot = REPO_ROOT) {
   const lock = JSON.parse(readFileSync(paths.packageLock, 'utf8'));
   const hosts = {
     app: readHostVersions(paths.hosts.app),
-    macos: readHostVersions(paths.hosts.macos),
-    windows: readHostVersions(paths.hosts.windows),
   };
 
   const versionFileValue = existsSync(paths.versionFile)
@@ -179,12 +193,6 @@ export function readAllVersions(repoRoot = REPO_ROOT) {
     tauriConf: hosts.app.tauriConf,
     cargoToml: hosts.app.cargoToml,
     cargoLock: hosts.app.cargoLock,
-    macosTauriConf: hosts.macos.tauriConf,
-    macosCargoToml: hosts.macos.cargoToml,
-    macosCargoLock: hosts.macos.cargoLock,
-    windowsTauriConf: hosts.windows.tauriConf,
-    windowsCargoToml: hosts.windows.cargoToml,
-    windowsCargoLock: hosts.windows.cargoLock,
     hosts,
     packageRevision: readPackageRevision(repoRoot),
     iosMarketing,
@@ -217,7 +225,7 @@ export function checkVersionConsistency({
     'openless-all/app/package-lock.json (root)': state.packageLockRoot,
     'openless-all/app/package-lock.json (packages[""])': state.packageLockNested,
   };
-  for (const spec of TAURI_HOST_SPECS) {
+  for (const spec of MOBILE_HOST_SPECS) {
     const host = paths.hosts[spec.id];
     const hostState = state.hosts[spec.id];
     targets[`${host.labelPrefix}/tauri.conf.json`] = hostState.tauriConf;
@@ -226,6 +234,9 @@ export function checkVersionConsistency({
   }
 
   const mismatches = [];
+  for (const [path, file] of desktopVersions(repoRoot, parsed.version)) {
+    if (file.source !== file.expected) mismatches.push(`${path}: expected desktop version ${parsed.version}`);
+  }
   for (const [label, actual] of Object.entries(targets)) {
     if (actual !== parsed.version) {
       mismatches.push(`${label}: expected "${parsed.version}", got "${actual}"`);
@@ -359,7 +370,8 @@ export function syncVersion({
     readFileSync(paths.packageLock, 'utf8'),
     parsed.version,
   );
-  const hostUpdates = TAURI_HOST_SPECS.map((spec) => {
+  const desktopUpdates = desktopVersions(repoRoot, parsed.version);
+  const hostUpdates = MOBILE_HOST_SPECS.map((spec) => {
     const host = paths.hosts[spec.id];
     return {
       host,
@@ -382,6 +394,9 @@ export function syncVersion({
   writeFileSync(paths.versionFile, `${parsed.version}\n`, 'utf8');
   writeFileSync(paths.packageJson, nextPackageJson, 'utf8');
   writeFileSync(paths.packageLock, nextPackageLock, 'utf8');
+  for (const [path, file] of desktopUpdates) {
+    if (file.source !== file.expected) writeFileSync(path, file.expected, 'utf8');
+  }
   for (const update of hostUpdates) {
     writeFileSync(update.host.tauriConf, update.nextTauriConf, 'utf8');
     writeFileSync(update.host.cargoToml, update.nextCargoToml, 'utf8');
@@ -407,8 +422,7 @@ export function syncVersion({
 }
 
 /** Compute a deterministic SHA-256 of npm dependencies in package-lock.json, ignoring the root app version. */
-export function computeNpmDependencyHash(repoRoot = REPO_ROOT) {
-  const { packageLock } = versionPaths(repoRoot);
+export function computeNpmDependencyHash(repoRoot = REPO_ROOT, packageLock = versionPaths(repoRoot).packageLock) {
   const lock = JSON.parse(readFileSync(packageLock, 'utf8'));
   const normalized = {
     lockfileVersion: lock.lockfileVersion,

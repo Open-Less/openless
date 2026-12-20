@@ -1,12 +1,10 @@
 import { resolveRepository, runCommand } from '../context.mjs';
 import { parseReleaseTag } from '../version.mjs';
-import { ANDROID_ABI_TO_ARCH } from './manifest.mjs';
 
 const MARKER = 'release-candidate-v1';
 export const CANDIDATE_PACKAGES = [
   'openless-macos-aarch64', 'openless-macos-x86_64', 'openless-windows-x64',
-  ...Object.keys(ANDROID_ABI_TO_ARCH).map(abi => `openless-android-${abi}`),
-  'openless-harmony-arm64', 'openless-linux-x86_64',
+  'openless-linux-x86_64',
 ];
 
 export function candidatePackages(tag) {

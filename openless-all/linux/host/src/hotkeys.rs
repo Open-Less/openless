@@ -5,11 +5,6 @@ use openless_core::{BackendError, BackendErrorCode};
 #[cfg(any(target_os = "linux", test))]
 static NEXT_PRESS_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-/// Pairs every fcitx5 down/combined/up signal with one stable Core generation.
-///
-/// fcitx5 sends these as independent DBus signals, so arrival order is not a
-/// safe substitute for identity. Zero means no matching physical press exists;
-/// Core treats such a late release/combined edge as a harmless no-op.
 #[cfg(any(target_os = "linux", test))]
 #[derive(Default)]
 struct HotkeyPressIds {
@@ -18,7 +13,6 @@ struct HotkeyPressIds {
 
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn next_press_id() -> u64 {
-    // Relaxed is sufficient: uniqueness, not memory ordering, is the contract.
     NEXT_PRESS_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -48,8 +42,6 @@ pub enum LinuxHotkeyEvent {
     TranslationPressed {
         symbol: u32,
         states: u32,
-        /// A modifier binding emits both edges. Only press arms translation;
-        /// treating key-up as another press armed it after the dictation ended.
         pressed: bool,
     },
     SwitchStylePressed,
@@ -203,7 +195,7 @@ fn run_listener(
                     .dictation
                     .swap(0, std::sync::atomic::Ordering::AcqRel);
                 if press_id != 0 {
-                    // Match the held generation, never invent a new toggle press.
+                    let _=owner_events.send(LinuxHotkeyEvent::DictationCombined{symbol:0,states:0,press_id,at:std::time::Instant::now()});
                     let _ = owner_events.send(LinuxHotkeyEvent::DictationReleased {
                         symbol: 0,
                         states: 0,
@@ -211,6 +203,7 @@ fn run_listener(
                         at: std::time::Instant::now(),
                     });
                 }
+                let _=owner_events.send(LinuxHotkeyEvent::TranslationPressed{symbol:0,states:0,pressed:false});
                 if let Some(thread) = owner_waker
                     .lock()
                     .expect("hotkey waker lock poisoned")
@@ -309,8 +302,6 @@ fn event_from_signal(
 ) -> Option<LinuxHotkeyEvent> {
     match (member, is_press) {
         ("DictationKeyEvent", true) => {
-            // Repeated down signals reuse the active id. This lets Core suppress
-            // native key-repeat without mistaking it for a Toggle stop press.
             let press_id = match press_ids
                 .dictation
                 .load(std::sync::atomic::Ordering::Acquire)
@@ -339,8 +330,6 @@ fn event_from_signal(
                 .swap(0, std::sync::atomic::Ordering::AcqRel),
             at,
         }),
-        // Combined intentionally reads without clearing: the later key-up still
-        // carries the same id and can be rejected as belonging to that gesture.
         ("DictationKeyCombined", true) => Some(LinuxHotkeyEvent::DictationCombined {
             symbol,
             states,
@@ -349,9 +338,6 @@ fn event_from_signal(
                 .load(std::sync::atomic::Ordering::Acquire),
             at,
         }),
-        // Like the Tauri Linux bridge, action shortcuts are press notifications,
-        // not held-key generations. Focus changes and modifier-first release can
-        // omit key-up; latching here would disable the shortcut indefinitely.
         ("QaShortcutEvent", true) => Some(LinuxHotkeyEvent::QaPressed),
         ("QuickNoteEvent", true) => Some(LinuxHotkeyEvent::QuickNotePressed),
         ("SelectionPolishEvent", true) => Some(LinuxHotkeyEvent::SelectionPolishPressed),
@@ -427,19 +413,21 @@ mod tests {
             listener.drain(|_| panic!("untrusted signal was delivered")),
             0
         );
+        let pending = std::cell::RefCell::new(std::collections::VecDeque::new());
         let next = || {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
             loop {
-                let mut events = Vec::new();
-                listener.drain(|event| events.push(event));
-                if let Some(event) = events.into_iter().next() {
+                if let Some(event) = pending.borrow_mut().pop_front() {
                     return event;
                 }
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "missing private-bus event"
-                );
-                std::thread::park_timeout(std::time::Duration::from_millis(20));
+                listener.drain(|event| pending.borrow_mut().push_back(event));
+                if pending.borrow().is_empty() {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "missing private-bus event"
+                    );
+                    std::thread::park_timeout(std::time::Duration::from_millis(20));
+                }
             }
         };
         emit(&owner, crate::fcitx5::OBJECT_PATH, true);
@@ -450,12 +438,15 @@ mod tests {
             panic!("expected trusted press")
         };
         owner.release_name(crate::fcitx5::DESTINATION).unwrap();
+        assert!(matches!(next(),LinuxHotkeyEvent::DictationCombined{press_id,..} if press_id==first));
         assert!(
             matches!(next(), LinuxHotkeyEvent::DictationReleased { press_id, .. } if press_id==first)
         );
+        assert!(matches!(next(),LinuxHotkeyEvent::TranslationPressed{pressed:false,..}));
         other
             .request_name(crate::fcitx5::DESTINATION, false, true, false)
             .unwrap();
+        assert!(matches!(next(),LinuxHotkeyEvent::TranslationPressed{pressed:false,..}));
         emit(&other, crate::fcitx5::OBJECT_PATH, true);
         assert!(
             matches!(next(), LinuxHotkeyEvent::DictationPressed { press_id, .. } if press_id!=0 && press_id!=first)
@@ -525,8 +516,6 @@ mod tests {
             event_from_signal("QaShortcutEvent", 0, 0, false, at, &press_ids),
             None
         );
-        // Translation modifier forwards both edges but must label them: a
-        // key-up treated as a press armed translation after dictation ended.
         assert!(matches!(
             event_from_signal("TranslationModifierEvent", 0xffe1, 1, true, at, &press_ids),
             Some(LinuxHotkeyEvent::TranslationPressed { pressed: true, .. })

@@ -1,0 +1,68 @@
+[package]
+name = "openless-ui"
+version = "2.0.5-Beta.2"
+edition = "2024"
+rust-version = "1.99"
+license = "AGPL-3.0-only"
+publish = false
+
+[features]
+perf-bench = []
+
+[[test]]
+name = "overlay_reentrancy"
+harness = false
+
+[dependencies]
+accesskit = "=0.25.2"
+hound = "3.5"
+openless-core = { path = "../../app/crates/openless-core" }
+openless-capsule = { path = "../../app/crates/openless-capsule", features = ["picker"] }
+gpui = { version = "=0.2.2", features = ["runtime_shaders"] }
+gpui-component = "=0.5.1"
+anyhow = "1"
+base64 = "0.23"
+resvg = { version = "=0.45.1", default-features = false }
+roxmltree = "0.21"
+csv = "1.4"
+encoding_rs = "0.8"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+unicode-normalization = "0.1"
+tempfile = "3"
+async-channel = "2"
+chrono = "0.4"
+futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sys-locale = "0.3"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+uuid = { version = "1", features = ["v4"] }
+raw-window-handle = "0.6"
+url = "2"
+unicode-segmentation = "1"
+semver = "1"
+mp4 = "0.14.0"
+openh264 = "0.9.3"
+flate2 = "1"
+image = { version = "=0.25.10", default-features = false, features = ["png"] }
+log = "0.4"
+
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+tray-icon = "0.21"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+accesskit_macos = "=0.27.3"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+accesskit_windows = "=0.35.3"
+windows-access = { package = "windows", version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.58", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_HiDpi", "Win32_UI_Shell"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+accesskit_unix = "=0.24.2"
+x11rb = { version = "0.13",features = ["shape"] }
+
+[build-dependencies]
+cc = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+unicode-normalization = "0.1"

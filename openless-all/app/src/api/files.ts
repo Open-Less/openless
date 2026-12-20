@@ -12,6 +12,8 @@ export {
   exportErrorLog,
   logClientError,
   debugReadCursorContext,
+  debugAsrHotwords,
+  type HotwordRequest,
 } from '../lib/ipc/utils';
 export { importStylePackFromZip, exportStylePackToZip } from '../lib/ipc/style-packs';
 export { openAndroidLocalMigration } from '../lib/ipc/local-migration';

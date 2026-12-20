@@ -610,7 +610,7 @@ pub fn verify_package(model: ExperimentalAsrModel, directory: &Path) -> Result<(
     use std::io::Read;
     for file in model.files() {
         let mut input =
-            std::fs::File::open(directory.join(&file.path)).map_err(|e| error(e.to_string()))?;
+            crate::fs_ops::open_file(directory.join(&file.path)).map_err(|e| error(e.to_string()))?;
         if input.metadata().map_err(|e| error(e.to_string()))?.len() != file.size_bytes {
             return Err(error(format!("Invalid size: {}", file.path)));
         }

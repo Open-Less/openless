@@ -130,6 +130,13 @@ impl CoreSyncStore {
         state: &ScopeState,
         generation: Revision,
     ) -> DocumentResult<ExportSnapshot> {
+        crate::store::require_sync_ready(&self.inner.data_dir).map_err(|error| {
+            log::warn!(
+                "[e2ee-capture] SQLite recovery/consolidation blocks publication: {}",
+                error.message
+            );
+            DocumentError::RecoveryRequired
+        })?;
         let repositories = &self.inner.repositories;
         let preferences = SecretJson::new(
             match permit {

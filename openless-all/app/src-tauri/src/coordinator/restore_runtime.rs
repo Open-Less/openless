@@ -22,8 +22,11 @@ impl openless_core::config::RestoreRuntimeEffects for RestoreHost {
             let inner = weak
                 .upgrade()
                 .ok_or_else(|| failure("restore_host_unavailable"))?;
-            openless_core::reject_hotkey_collisions(&target)
-                .map_err(|_| failure("restore_hotkey_conflict"))?;
+            openless_core::reject_hotkey_collisions(
+                &target,
+                &crate::build_identity::platform_profile(),
+            )
+            .map_err(|_| failure("restore_hotkey_conflict"))?;
             if crate::shortcut_binding::binding_requires_mouse_hook(&target.dictation_hotkey) {
                 crate::shortcut_binding::validate_binding(&target.dictation_hotkey)
                     .map_err(|_| failure("restore_mouse_hotkey_unsupported"))?;
@@ -38,26 +41,7 @@ impl openless_core::config::RestoreRuntimeEffects for RestoreHost {
                 .spawn_blocking(move || {
                     let coord = Coordinator { inner: work_inner };
                     let _host_guard = coord.lock_settings_host();
-                    #[cfg(target_os = "windows")]
-                    crate::windows_ime_profile::apply_windows_openless_keyboard_list(
-                        openless_core::WindowsKeyboardRuntimeTarget::from(&work_target)
-                            .openless_language_profile_enabled,
-                    )
-                    .map_err(|_| failure("restore_windows_keyboard_failed"))?;
-                    #[cfg(any(target_os = "macos", target_os = "windows"))]
-                    reconcile_hotkeys(&coord, (&work_target).into())?;
-                    #[cfg(not(any(
-                        target_os = "macos",
-                        target_os = "windows",
-                        target_os = "android",
-                        target_os = "ios"
-                    )))]
-                    return Err(failure("restore_host_platform_unsupported"));
                     crate::net::set_use_system_proxy(work_target.use_system_proxy);
-                    coord
-                        .inner
-                        .host
-                        .cache_capsule_display_mode(work_target.capsule_display_mode);
                     coord
                         .inner
                         .host
@@ -67,7 +51,6 @@ impl openless_core::config::RestoreRuntimeEffects for RestoreHost {
                 .await
                 .map_err(|_| failure("restore_host_task_interrupted"))??;
 
-            #[cfg(target_os = "android")]
             match target.android_overlay_trigger.normalized() {
                 crate::types::AndroidOverlayTrigger::Always => {
                     crate::android::replace_android_overlay()
@@ -130,7 +113,6 @@ impl Coordinator {
         if !self.inner.host.is_bound() {
             return Err(failure("restore_host_not_bound"));
         }
-        #[cfg(target_os = "android")]
         {
             let host = crate::android::local_migration::AndroidMigrationHost::new(
                 self.inner.backend.ensure_runtime_ready().is_err(),
@@ -148,144 +130,6 @@ impl Coordinator {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-fn reconcile_hotkeys(
-    coord: &Coordinator,
-    target: openless_core::HotkeyRuntimeTarget,
-) -> Result<(), BackendError> {
-    *coord.inner.hotkey_runtime_target.lock() = target.clone();
-    let trigger = crate::shortcut_binding::legacy_modifier_trigger(&target.dictation);
-    let binding = crate::types::HotkeyBinding {
-        trigger: trigger.unwrap_or(crate::types::HotkeyTrigger::Custom),
-        mode: target.dictation_mode,
-        keys: None,
-    };
-    coord
-        .try_ensure_modifier_hotkey_monitor(binding)
-        .map_err(|_| failure("restore_dictation_monitor_failed"))?;
-    let (send, receive) = mpsc::sync_channel(1);
-    let inner = Arc::clone(&coord.inner);
-    coord
-        .inner
-        .host
-        .run_on_main_thread(move || {
-            let result = reconcile_hotkeys_on_main(&inner, &target);
-            let _ = send.send(result);
-        })
-        .map_err(|_| failure("restore_main_thread_unavailable"))?;
-    receive
-        .recv()
-        .map_err(|_| failure("restore_main_thread_interrupted"))?
-        .map_err(|_| failure("restore_hotkeys_failed"))?;
-    coord
-        .try_update_selection_polish_hotkey_binding()
-        .map_err(|_| failure("restore_selection_hotkey_failed"))?;
-    coord
-        .update_coding_agent_hotkey_binding()
-        .map_err(|_| failure("restore_agent_hotkey_failed"))?;
-    let target = hotkey_runtime_target(&coord.inner);
-    crate::ask_window::hotkey::set_binding(&target.dictation, target.dictation_mode);
-    Ok(())
-}
-
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-fn reconcile_hotkeys_on_main(
-    inner: &Arc<Inner>,
-    target: &openless_core::HotkeyRuntimeTarget,
-) -> Result<(), String> {
-    inner.combo_hotkey.lock().take();
-    inner.translation_hotkey.lock().take();
-    inner.skip_auto_style_hotkey.lock().take();
-    inner.switch_style_hotkey.lock().take();
-    inner.open_app_hotkey.lock().take();
-    inner.quick_note_hotkey.lock().take();
-    inner.style_pack_hotkeys.lock().clear();
-    inner.selection_polish_hotkey.lock().take();
-    inner.coding_agent_combo_hotkey.lock().take();
-    let trigger = crate::shortcut_binding::legacy_modifier_trigger(&target.dictation);
-    if trigger.is_some() || is_unconfigured_shortcut(&target.dictation) {
-        inner.side_aware_combo.lock().take();
-        inner.mouse_dictation.lock().take();
-    } else if crate::shortcut_binding::binding_requires_mouse_hook(&target.dictation) {
-        inner.side_aware_combo.lock().take();
-        try_install_mouse_dictation(inner, target.dictation.clone())?;
-    } else if crate::shortcut_binding::binding_requires_side_aware_hook(&target.dictation) {
-        inner.mouse_dictation.lock().take();
-        let mut side_slot = inner.side_aware_combo.lock();
-        if let Some(monitor) = side_slot.as_ref() {
-            monitor
-                .update_binding(target.dictation.clone())
-                .map_err(|error| error.to_string())?;
-        } else {
-            let (send, receive) = mpsc::channel();
-            let combined = spawn_combo_abort_bridge(inner, handle_trigger_combined);
-            let monitor = crate::side_aware_combo::SideAwareComboMonitor::start(
-                target.dictation.clone(),
-                send,
-                combined,
-            )
-            .map_err(|error| error.to_string())?;
-            let owned = Arc::clone(inner);
-            std::thread::Builder::new()
-                .name("openless-side-combo-bridge".into())
-                .spawn(move || hotkey_bridge_loop(owned, receive))
-                .map_err(|error| error.to_string())?;
-            *side_slot = Some(monitor);
-        }
-    } else {
-        inner.side_aware_combo.lock().take();
-        inner.mouse_dictation.lock().take();
-        let (send, receive) = mpsc::channel();
-        let monitor = ComboHotkeyMonitor::start(target.dictation.clone(), send)
-            .map_err(|error| error.to_string())?;
-        let owned = Arc::clone(inner);
-        std::thread::Builder::new()
-            .name("openless-combo-hotkey-bridge".into())
-            .spawn(move || combo_hotkey_bridge_loop(owned, receive))
-            .map_err(|error| error.to_string())?;
-        *inner.combo_hotkey.lock() = Some(monitor);
-    }
-    if !is_builtin_translation_shift(&target.translation)
-        && crate::shortcut_binding::legacy_modifier_trigger(&target.translation).is_none()
-        && !is_unconfigured_shortcut(&target.translation)
-    {
-        update_translation_hotkey_on_main_thread(Arc::clone(inner), target.translation.clone())
-            .map_err(|error| error.to_string())?;
-    }
-    for kind in [
-        ActionHotkeyKind::SwitchStyle,
-        ActionHotkeyKind::OpenApp,
-        ActionHotkeyKind::QuickNote,
-    ] {
-        let Some(binding) = action_hotkey_binding(inner, kind) else {
-            continue;
-        };
-        if is_unconfigured_shortcut(&binding) {
-            continue;
-        }
-        if is_modifier_only_shortcut(&binding) {
-            return Err("unsupported action hotkey".into());
-        }
-        let (send, receive) = mpsc::channel();
-        let monitor =
-            ComboHotkeyMonitor::start(binding, send).map_err(|error| error.to_string())?;
-        let owned = Arc::clone(inner);
-        std::thread::Builder::new()
-            .name(action_hotkey_bridge_thread_name(kind).into())
-            .spawn(move || action_hotkey_bridge_loop(owned, receive, kind))
-            .map_err(|error| error.to_string())?;
-        *action_hotkey_slot(inner, kind).lock() = Some(monitor);
-    }
-    sync_style_pack_hotkeys(inner)?;
-    if let Some(monitor) = inner.hotkey.lock().as_ref() {
-        configure_shift_translation(inner, monitor);
-        let (qa, selection, translation) = modifier_shortcut_triggers(inner);
-        monitor.update_modifier_shortcuts(qa, selection, translation);
-    }
-    update_skip_auto_style_hotkey_on_main(inner, target.skip_auto_style.clone())?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,7 +142,9 @@ mod tests {
         let runtime = Arc::new(openless_core::testing::RecordingRemoteInputRuntime::default());
         let service = openless_core::RemoteInputService::new(runtime.clone(), 8443, "en").unwrap();
         let publisher_owner = openless_core::OpenLessBackend::blocked_startup(
-            openless_core::BackendConfig::default(),
+            openless_core::BackendConfig::for_profile(
+                crate::build_identity::platform_profile().with_capabilities(Default::default()),
+            ),
             failure("fixture has no external adapters"),
         );
         service.bind_event_publisher(publisher_owner.event_publisher());

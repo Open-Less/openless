@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { planCachePruning } from '../../../scripts/cicd/lib/cache/prune.mjs';
@@ -8,6 +8,7 @@ import { REPO_ROOT, resolvePythonCommand } from '../../../scripts/cicd/lib/conte
 import { findReleaseCandidate } from '../../../scripts/cicd/lib/release/candidate.mjs';
 import { publishReleaseAssets } from '../../../scripts/cicd/lib/release/github-release.mjs';
 import {
+  openCaskPullRequest,
   renderUpdatedCask,
   resolveCaskVersionFromDmgs,
 } from '../../../scripts/cicd/lib/release/homebrew.mjs';
@@ -44,8 +45,7 @@ try {
     id: 42, head_sha: sha, head_branch: 'beta', repository_id: 1, head_repository_id: 1,
   } };
   const packages = [
-    'macos-aarch64', 'macos-x86_64', 'windows-x64', 'android-arm64-v8a', 'android-armeabi-v7a',
-    'android-x86', 'android-x86_64', 'harmony-arm64', 'linux-x86_64', 'ios-arm64',
+    'macos-aarch64', 'macos-x86_64', 'windows-x64', 'linux-x86_64', 'ios-arm64',
   ].map((name, i) => ({ name: `openless-${name}`, id: i + 1, size_in_bytes: 100, digest: `sha256:${'1'.repeat(64)}` }));
   const candidateTag = 'v2.0.3-Beta.6-tauri';
   function lookup({ markers = [marker], metadata = run, artifacts = packages, requestedRun = '' } = {}) {
@@ -99,6 +99,27 @@ try {
   writeFileSync(join(stageDir, 'OpenLess_2.0.3-Beta.6_arm64-v8a.apk'), 'android-arm64');
   writeFileSync(join(stageDir, 'OpenLess_2.0.3-Beta.6_arm64-v8a.apk.sig'), fakeSig);
   writeFileSync(join(stageDir, 'OpenLess_harmony_arm64.hap'), 'harmony-hap');
+
+  const desktopStage = join(sandbox, 'desktop-stage');
+  const stageRelease = () => publishReleaseAssets({
+    tag: 'v2.0.3-Beta.6-tauri',
+    artifactsDir: stageDir,
+    stageDir: desktopStage,
+    updaterDir,
+    expectedPlatforms: 'all',
+    dryRun: true,
+    env: {},
+  });
+  stageRelease();
+  assert.deepEqual(readdirSync(desktopStage).sort(), [
+    'OpenLess_2.0.3-Beta.6_aarch64.dmg',
+    'OpenLess_2.0.3-Beta.6_x64-setup.exe',
+    'OpenLess_2.0.3-Beta.6_x64-setup.exe.sig',
+    'OpenLess_aarch64.app.tar.gz',
+    'OpenLess_aarch64.app.tar.gz.sig',
+  ]);
+  writeFileSync(join(desktopStage, 'stale.apk'), 'previous-stage');
+  assert.throws(stageRelease, /paused mobile package/);
 
   const manifestRes = writeUpdaterManifest({
     target: 'darwin',
@@ -161,6 +182,23 @@ try {
   assert.match(updatedCask, /arch arm: "aarch64", intel: "x64"/);
   assert.match(updatedCask, /version "2\.0\.3\+build\.20261201"/);
 
+  const compare = 'https://example.invalid/cask/compare';
+  const prEnv = { GITHUB_STEP_SUMMARY: join(sandbox, 'cask-summary') };
+  const proposal = { head: 'automation/homebrew-cask', base: 'beta' };
+  assert.equal(openCaskPullRequest((path, method, data) => {
+    assert.equal(path, '/pulls');
+    assert.equal(method, 'POST');
+    assert.deepEqual(data, proposal);
+    return { html_url: 'created-pr' };
+  }, proposal, compare, prEnv), 'created-pr');
+  assert.equal(openCaskPullRequest(() => {
+    throw new Error('gh: GitHub Actions is not permitted to create or approve pull requests (HTTP 403)');
+  }, proposal, compare, prEnv), null);
+  assert.ok(readFileSync(prEnv.GITHUB_STEP_SUMMARY, 'utf8').includes(compare));
+  assert.throws(() => openCaskPullRequest(() => {
+    throw new Error('GitHub unavailable (HTTP 503)');
+  }, proposal, compare, prEnv), /HTTP 503/);
+
   const GB = 1024 * 1024 * 1024;
   const plan = planCachePruning(
     [
@@ -188,6 +226,23 @@ try {
   const isolatedCache = { ...sharedCache, id: 11, ref: 'refs/tags/v2.0.4-tauri', created_at: '2026-12-02T01:00:00Z' };
   const limitedPlan = planCachePruning([sharedCache, isolatedCache], { limitBytes: GB });
   assert.deepEqual(limitedPlan.retained.map(({ id }) => id), [sharedCache.id]);
+
+  const gradleSnapshot = (id, profile, hash, created_at) => ({
+    ...sharedCache, id, created_at,
+    key: `gradle-android-v1-Linux-X64-${profile}-${hash.repeat(64)}`,
+  });
+  const check = gradleSnapshot(12, 'check', 'a', '2026-12-01T01:00:00Z');
+  const release = gradleSnapshot(13, 'release', 'a', '2026-12-01T02:00:00Z');
+  const olderCheck = gradleSnapshot(14, 'check', 'b', '2025-12-31T00:00:00Z');
+  const newerRust = { ...sharedCache, size_in_bytes: 6 * GB, created_at: '2026-12-02T01:00:00Z' };
+  const snapshots = [olderCheck, check, release, newerRust];
+  const budget = planCachePruning(snapshots);
+  assert.equal(budget.retainedBytes, 8 * GB);
+  assert.deepEqual(budget.retained.map(({ id }) => id), [newerRust.id, release.id, check.id]);
+  const retainedIds = (limitBytes) => planCachePruning(snapshots, { limitBytes }).retained.map(({ id }) => id);
+  assert.deepEqual(retainedIds(2 * GB), [release.id, check.id]);
+  assert.deepEqual(retainedIds(GB), [release.id]);
+  assert.deepEqual(retainedIds(GB / 2), []);
 
   // 4. Python syntax & behavioral verification of mirror-oss.py and windows-symbol-pair.py
   const py = resolvePythonCommand();
@@ -221,6 +276,7 @@ import importlib.util, sys
 spec = importlib.util.spec_from_file_location("mirror_oss", sys.argv[1])
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
+assert set(mod.UPDATER_TARGETS) == {"darwin-aarch64", "darwin-x86_64", "windows-x86_64"}
 releases = [
     {"tag_name": "v2.0.3-tauri", "draft": False, "prerelease": False, "published_at": "2026-12-02T10:00:00Z"},
     {"tag_name": "v2.0.4-tauri", "draft": False, "prerelease": False, "published_at": "2026-12-01T10:00:00Z"},

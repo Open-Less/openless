@@ -26,29 +26,31 @@ assert.equal(
 
 // 2. Cargo workspace closure verification (pure JS, zero cargo invocation)
 const graph = buildRustWorkspaceGraph();
-assert.ok(graph.closures.get('macos').has('openless-core'));
-assert.ok(graph.closures.get('windows').has('openless-core'));
-assert.ok(graph.closures.get('android').has('openless-core'));
-assert.ok(graph.closures.get('linux').has('openless-core'));
-assert.ok(graph.closures.get('harmony').has('openless-core'));
+for (const platform of ['macos', 'windows', 'linux', 'android', 'harmony']) {
+  const deps = graph.closures.get(platform);
+  assert.ok(deps.has('openless-core'));
+  assert.equal(deps.has('openless-ui'), ['macos', 'windows', 'linux'].includes(platform));
+}
 assert.equal(graph.closures.has('ios'), false);
 assert.equal(
   graph.closures.get('android').has('openless-capsule'),
   false,
-  'Android excludes desktop-only openless-capsule via cfg(not(any(android, ios)))',
+  'Android excludes desktop-only openless-capsule',
 );
 assert.equal(
-  graph.closures.get('android').has('openless-tauri-shared'),
+  graph.closures.get('android').has('openless-desktop-host'),
   false,
-  'Android excludes desktop-only openless-tauri-shared',
+  'Android excludes desktop-only openless-desktop-host',
 );
-assert.ok(graph.closures.get('macos').has('openless-macos'));
-assert.ok(graph.closures.get('macos').has('openless-tauri-shared'));
-assert.ok(graph.closures.get('windows').has('openless-windows'));
-assert.ok(graph.closures.get('windows').has('openless-tauri-shared'));
+assert.ok(graph.closures.get('macos').has('openless-desktop'));
+assert.ok(graph.closures.get('macos').has('openless-desktop-host'));
+assert.ok(graph.closures.get('windows').has('openless-desktop'));
+assert.ok(graph.closures.get('windows').has('openless-desktop-host'));
 
 // 3. Incremental impact isolation
-const docsOnly = computeImpact({ changedFiles: ['README.md', 'docs/architecture.md', 'Casks/openless.rb'] });
+const docsOnly = computeImpact({
+  changedFiles: ['README.md', 'docs/architecture.md', 'Casks/openless.rb'],
+});
 assert.equal(docsOnly.frontend, false);
 assert.equal(docsOnly.macos, false);
 assert.equal(docsOnly.windows, false);
@@ -58,9 +60,35 @@ assert.equal(docsOnly.harmony, false);
 const iosOnly = computeImpact({ changedFiles: ['openless-all/ios/App/HomeView.swift'] });
 assert.equal(iosOnly.mode, 'incremental');
 assert.equal(Object.hasOwn(iosOnly, 'ios'), false);
-assert.equal(Object.values(iosOnly).includes(true), false, 'iOS-only changes skip every platform check');
+assert.equal(
+  Object.values(iosOnly).includes(true),
+  false,
+  'iOS-only changes skip every platform check',
+);
 
-const macosOnly = computeImpact({ changedFiles: ['openless-all/macos/src-tauri/src/lib.rs'] });
+// Host source inclusion is outside Cargo's dependency graph. Every policy or
+// catalog change must rerun all consumers and the cross-host contract fixtures.
+for (const file of [
+  'openless-all/app/hosts/profiles/mod.rs',
+  'openless-all/app/hosts/profiles/ios.rs',
+  'openless-all/app/hosts/platform_policy.rs',
+  'openless-all/app/hosts/filesystem.rs',
+  'openless-all/macos/host/src/newline_policy.rs',
+  'openless-all/windows/host/src/keyboard_policy.rs',
+  ...['macos/host', 'windows/host', 'linux/host', 'android/rust', 'harmony/rust'].map(
+    (host) => `openless-all/${host}/src/platform_profile.rs`,
+  ),
+  'openless-all/linux/host/src/app_catalog.rs',
+  'openless-all/linux/host/src/app_catalog_tests.rs',
+]) {
+  const impact = computeImpact({ changedFiles: [file] });
+  assert.equal(impact.android_emulator, true, `${file} must check Android runtime contracts`);
+  for (const platform of ['macos', 'windows', 'linux', 'android', 'harmony']) {
+    assert.equal(impact[platform], true, `${file} must check ${platform}`);
+  }
+}
+
+const macosOnly = computeImpact({ changedFiles: ['openless-all/macos/host/src/core_adapters.rs'] });
 assert.equal(macosOnly.macos, true);
 assert.equal(macosOnly.windows, false);
 assert.equal(macosOnly.android, false);
@@ -68,7 +96,9 @@ assert.equal(Object.hasOwn(macosOnly, 'ios'), false);
 assert.equal(macosOnly.linux, false);
 assert.equal(macosOnly.harmony, false);
 
-const windowsOnly = computeImpact({ changedFiles: ['openless-all/windows/src-tauri/src/core_adapters.rs'] });
+const windowsOnly = computeImpact({
+  changedFiles: ['openless-all/windows/host/src/core_adapters.rs'],
+});
 assert.equal(windowsOnly.windows, true);
 assert.equal(windowsOnly.macos, false);
 assert.equal(windowsOnly.android, false);
@@ -76,14 +106,14 @@ assert.equal(Object.hasOwn(windowsOnly, 'ios'), false);
 assert.equal(windowsOnly.linux, false);
 assert.equal(windowsOnly.harmony, false);
 
-const tauriSharedChange = computeImpact({
-  changedFiles: ['openless-all/app/crates/openless-tauri-shared/src/lib.rs'],
+const sharedHostChange = computeImpact({
+  changedFiles: ['openless-all/app/crates/openless-desktop-host/src/lib.rs'],
 });
-assert.equal(tauriSharedChange.macos, true);
-assert.equal(tauriSharedChange.windows, true);
-assert.equal(tauriSharedChange.android, false);
-assert.equal(Object.hasOwn(tauriSharedChange, 'ios'), false);
-assert.equal(tauriSharedChange.linux, false);
+assert.equal(sharedHostChange.macos, true);
+assert.equal(sharedHostChange.windows, true);
+assert.equal(sharedHostChange.android, false);
+assert.equal(Object.hasOwn(sharedHostChange, 'ios'), false);
+assert.equal(sharedHostChange.linux, false);
 
 const androidShellOnly = computeImpact({ changedFiles: ['openless-all/app/src-tauri/Cargo.toml'] });
 assert.equal(androidShellOnly.android, true);
@@ -91,27 +121,36 @@ assert.equal(androidShellOnly.macos, false);
 assert.equal(androidShellOnly.windows, false);
 assert.equal(Object.hasOwn(androidShellOnly, 'ios'), false);
 
-const coreChange = computeImpact({ changedFiles: ['openless-all/app/crates/openless-core/src/api.rs'] });
+const coreChange = computeImpact({
+  changedFiles: ['openless-all/app/crates/openless-core/src/api.rs'],
+});
 assert.equal(coreChange.macos, true);
 assert.equal(coreChange.windows, true);
 assert.equal(coreChange.android, true);
-assert.equal(coreChange.android_emulator, false, 'Pure core change skips 1.9GB emulator boot on PRs');
+assert.equal(
+  coreChange.android_emulator,
+  false,
+  'Pure core change skips 1.9GB emulator boot on PRs',
+);
 assert.equal(Object.hasOwn(coreChange, 'ios'), false);
 assert.equal(coreChange.harmony, true);
 assert.equal(coreChange.linux, true);
 assert.equal(coreChange.capsule, false);
 
-const capsuleChange = computeImpact({ changedFiles: ['openless-all/app/crates/openless-capsule/src/lib.rs'] });
+const capsuleChange = computeImpact({
+  changedFiles: ['openless-all/app/crates/openless-capsule/src/lib.rs'],
+});
 assert.equal(capsuleChange.capsule, true);
 assert.equal(capsuleChange.macos, true);
 assert.equal(capsuleChange.windows, true);
 
 const nativeCapsuleChange = computeImpact({
-  changedFiles: ['openless-all/macos/native-capsule/src/main.rs'],
+  changedFiles: ['openless-all/desktop/ui/src/capsule/panel.rs'],
 });
-assert.equal(nativeCapsuleChange.capsule, true);
-assert.equal(nativeCapsuleChange.macos, true);
-assert.equal(nativeCapsuleChange.windows, false);
+assert.deepEqual(
+  Object.keys(nativeCapsuleChange).filter((key) => nativeCapsuleChange[key] === true),
+  ['macos', 'windows', 'linux', 'capsule'],
+);
 
 // 4. Distinguish a known empty diff from an unavailable base.
 const noChange = computeImpact({ baseRef: 'HEAD', compareTrees: true });
@@ -135,6 +174,9 @@ for (const platformFilter of ['auto', 'all']) {
 
 const linuxClipboardRun = computeImpact({ platformFilter: 'linux-x11' });
 assert.equal(linuxClipboardRun.mode, 'explicit');
-assert.deepEqual(Object.keys(linuxClipboardRun).filter((key) => linuxClipboardRun[key] === true), ['linux']);
+assert.deepEqual(
+  Object.keys(linuxClipboardRun).filter((key) => linuxClipboardRun[key] === true),
+  ['linux'],
+);
 
 console.log('build-impact-graph.test.mjs passed');

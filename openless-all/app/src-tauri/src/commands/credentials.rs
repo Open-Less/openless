@@ -4,6 +4,8 @@ const LLM_EXTRA_HEADERS_ACCOUNT: &str = openless_core::credentials::LLM_EXTRA_HE
 const LLM_TEMPERATURE_ACCOUNT: &str = openless_core::credentials::LLM_TEMPERATURE_ACCOUNT;
 const OMNI_EXTRA_HEADERS_ACCOUNT: &str = openless_core::credentials::OMNI_EXTRA_HEADERS_ACCOUNT;
 const OMNI_TEMPERATURE_ACCOUNT: &str = openless_core::credentials::OMNI_TEMPERATURE_ACCOUNT;
+const OMNI_REALTIME_OPTIONS_ACCOUNT: &str =
+    openless_core::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT;
 const MARKETPLACE_GITHUB_TOKEN_ACCOUNT: &str = "github.oauth_token";
 const CLOUD_SYNC_CUSTOM_TOKEN_ACCOUNT: &str =
     openless_core::credentials::CLOUD_SYNC_CUSTOM_TOKEN_ACCOUNT;
@@ -61,12 +63,6 @@ impl openless_core::credentials::CredentialMetadataStore for SystemCredentialMet
 }
 
 pub(crate) fn sync_active_asr_provider_to_vault(provider: &str) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    if openless_core::credentials::is_retired_macos_asr_provider(provider) {
-        return Err(
-            "Legacy macOS local ASR is retired; use Experimental local speech models".into(),
-        );
-    }
     if CredentialsVault::get_active_asr() == provider {
         return Ok(());
     }
@@ -74,11 +70,6 @@ pub(crate) fn sync_active_asr_provider_to_vault(provider: &str) -> Result<(), St
 }
 
 pub(crate) fn active_foundry_asr_is_supported(provider: &str) -> bool {
-    #[cfg(all(not(mobile), target_os = "windows"))]
-    {
-        provider == FOUNDRY_LOCAL_PROVIDER_ID
-    }
-    #[cfg(not(all(not(mobile), target_os = "windows")))]
     {
         let _ = provider;
         false
@@ -232,45 +223,6 @@ impl openless_core::CredentialStore for SystemCredentialStore {
     > {
         let directory = self.directory.clone();
         Box::pin(async move {
-            #[cfg(target_os = "macos")]
-            {
-                use openless_core::{ChannelKind, ChannelMutation};
-                let provider = match &mutation {
-                    ChannelMutation::Create {
-                        kind: ChannelKind::Asr,
-                        provider_type,
-                        ..
-                    }
-                    | ChannelMutation::SetProviderType {
-                        kind: ChannelKind::Asr,
-                        provider_type,
-                        ..
-                    }
-                    | ChannelMutation::ActivateLocalAsr { provider_type, .. } => {
-                        Some(provider_type.clone())
-                    }
-                    ChannelMutation::SetEnabled {
-                        kind: ChannelKind::Asr,
-                        id,
-                        enabled: true,
-                    } => directory
-                        .list_channels(ChannelKind::Asr)
-                        .await?
-                        .into_iter()
-                        .find(|c| &c.id == id)
-                        .map(|c| c.provider_type),
-                    _ => None,
-                };
-                if provider
-                    .as_deref()
-                    .is_some_and(openless_core::credentials::is_retired_macos_asr_provider)
-                {
-                    return Err(openless_core::BackendError::new(
-                        openless_core::BackendErrorCode::Unsupported,
-                        "Legacy macOS local ASR is retired; use Experimental local speech models",
-                    ));
-                }
-            }
             directory.mutate_channel(mutation).await
         })
     }
@@ -290,22 +242,6 @@ impl openless_core::CredentialStore for SystemCredentialStore {
     ) -> futures_util::future::BoxFuture<'static, Result<(), openless_core::BackendError>> {
         let directory = self.directory.clone();
         Box::pin(async move {
-            #[cfg(target_os = "macos")]
-            if slot == openless_core::ProviderSlot::Asr {
-                let provider = directory
-                    .list_channels(openless_core::ChannelKind::Asr)
-                    .await?
-                    .into_iter()
-                    .find(|c| c.id == provider_id)
-                    .map(|c| c.provider_type)
-                    .unwrap_or_else(|| provider_id.clone());
-                if openless_core::credentials::is_retired_macos_asr_provider(&provider) {
-                    return Err(openless_core::BackendError::new(
-                        openless_core::BackendErrorCode::Unsupported,
-                        "Legacy macOS local ASR is retired; use Experimental local speech models",
-                    ));
-                }
-            }
             directory.set_active_provider(slot, provider_id).await
         })
     }
@@ -361,10 +297,7 @@ fn credentials_status(
     let llm_configured =
         openless_core::provider_rules::llm_configured(&active_llm_provider, &configuration);
     let omni_configured = pipeline_mode == openless_core::shared_types::PipelineMode::Multimodal
-        && openless_core::provider_rules::omni_configured(
-            &snap.active_omni_provider,
-            &configuration,
-        );
+        && omni_configured_for_active_provider(&snap);
     Ok(CredentialsStatus {
         active_asr_provider,
         active_llm_provider,
@@ -402,6 +335,14 @@ fn read_vault_credential(
                     .map(|value| value.to_string()),
                 None => CredentialsVault::get_active_llm_temperature_string(),
             })
+        }
+        (openless_core::CredentialNamespace::Omni, OMNI_REALTIME_OPTIONS_ACCOUNT) => {
+            match key.provider_id.as_deref() {
+                Some(provider) => {
+                    CredentialsVault::get_omni_realtime_options_json_for_provider(provider)
+                }
+                None => CredentialsVault::get_active_omni_realtime_options_json(),
+            }
         }
         (openless_core::CredentialNamespace::Omni, OMNI_EXTRA_HEADERS_ACCOUNT) => {
             match key.provider_id.as_deref() {
@@ -480,6 +421,20 @@ fn write_vault_credential(
                     CredentialsVault::set_llm_temperature_for_provider(provider, value)
                 }
                 None => CredentialsVault::set_active_llm_temperature(value),
+            }
+        }
+        (openless_core::CredentialNamespace::Omni, OMNI_REALTIME_OPTIONS_ACCOUNT) => {
+            match key.provider_id.as_deref() {
+                Some(provider) if value.trim().is_empty() => {
+                    CredentialsVault::clear_omni_realtime_options_for_provider(provider)
+                }
+                None if value.trim().is_empty() => {
+                    CredentialsVault::clear_active_omni_realtime_options()
+                }
+                Some(provider) => {
+                    CredentialsVault::set_omni_realtime_options_for_provider(provider, value)
+                }
+                None => CredentialsVault::set_active_omni_realtime_options(value),
             }
         }
         (openless_core::CredentialNamespace::Omni, OMNI_EXTRA_HEADERS_ACCOUNT) => {
@@ -642,7 +597,7 @@ fn local_asr_configured(
     if provider == "apple-speech" {
         return Some(cfg!(target_os = "macos"));
     }
-    if openless_core::credentials::is_retired_macos_asr_provider(provider) {
+    if crate::build_identity::is_retired_asr_provider(provider) {
         return Some(false);
     }
     if let Some(model) =
@@ -691,10 +646,23 @@ fn configured(field: &Option<String>) -> bool {
 }
 
 pub(crate) fn omni_configured_for_active_provider(snap: &CredentialsSnapshot) -> bool {
-    openless_core::provider_rules::omni_configured(
-        &snap.active_omni_provider,
-        &credential_configuration(snap, "", false),
-    )
+    let realtime =
+        openless_core::provider_rules::is_realtime_omni_provider(&snap.active_omni_provider);
+    let explicit_headers = realtime
+        && snap.omni_realtime_auth_mode.unwrap_or_default()
+            == openless_core::omni::realtime_options::RealtimeAuthMode::Headers;
+    let mut configuration = credential_configuration(snap, "", false);
+    if explicit_headers {
+        // Readiness only: Core keeps Bearer/key-required defaults for hosts that
+        // do not read typed options. This boolean never becomes a sent API key.
+        configuration.omni_api_key = true;
+    }
+    let descriptor_configured =
+        openless_core::provider_rules::omni_configured(&snap.active_omni_provider, &configuration);
+    if !descriptor_configured || !realtime {
+        return descriptor_configured;
+    }
+    explicit_headers || configured(&snap.omni_api_key)
 }
 
 fn credential_configuration(
@@ -736,51 +704,6 @@ fn credential_configuration(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg(not(mobile))]
-pub(crate) struct LocalAsrReleasePlan {
-    pub(crate) qwen: bool,
-    pub(crate) whisper: bool,
-    pub(crate) foundry: bool,
-    pub(crate) sherpa: bool,
-}
-
-#[cfg(not(mobile))]
-pub(crate) fn local_asr_release_plan_for_provider(provider: &str) -> LocalAsrReleasePlan {
-    LocalAsrReleasePlan {
-        qwen: !crate::asr::local::is_local_qwen3(provider),
-        whisper: !crate::asr::local::is_local_whisper(provider),
-        foundry: provider != FOUNDRY_LOCAL_PROVIDER_ID,
-        sherpa: provider != crate::asr::local::sherpa::PROVIDER_ID,
-    }
-}
-
-#[cfg(not(mobile))]
-pub(crate) async fn release_foundry_runtime_if_inactive(
-    runtime: &Arc<FoundryLocalRuntime>,
-    release_foundry: bool,
-) {
-    if release_foundry {
-        runtime.request_cancel_prepare();
-        if let Err(error) = runtime.release_now().await {
-            log::warn!("[foundry-asr] release inactive runtime failed: {error:#}");
-        }
-    }
-}
-
-#[cfg(not(mobile))]
-pub(crate) async fn release_sherpa_runtime_if_inactive(
-    runtime: &Arc<SherpaOnnxRuntime>,
-    release_sherpa: bool,
-) {
-    if release_sherpa {
-        runtime.request_cancel_prepare();
-        if let Err(error) = runtime.release_now().await {
-            log::warn!("[sherpa-asr] release inactive runtime failed: {error:#}");
-        }
-    }
-}
-
 #[tauri::command]
 pub async fn set_credential(
     core: CoreState<'_>,
@@ -806,7 +729,6 @@ pub async fn set_credential(
     Ok(())
 }
 
-#[cfg(mobile)]
 #[tauri::command]
 pub async fn set_active_asr_provider(core: CoreState<'_>, provider: String) -> Result<(), String> {
     if crate::asr::local::is_local_qwen3(&provider)
@@ -829,56 +751,6 @@ pub async fn set_active_asr_provider(core: CoreState<'_>, provider: String) -> R
         .await
         .map(|_| ())
         .map_err(|error| error.to_string())
-}
-
-#[cfg(not(mobile))]
-#[tauri::command]
-pub async fn set_active_asr_provider(core: CoreState<'_>, provider: String) -> Result<(), String> {
-    if openless_core::credentials::is_retired_macos_asr_provider(&provider) {
-        return Err("该功能已下架，请去实验性与扩展里面".into());
-    }
-    if provider == FOUNDRY_LOCAL_PROVIDER_ID && !active_foundry_asr_is_supported(&provider) {
-        return Err("Foundry Local Whisper is only available on Windows".to_string());
-    }
-    if provider == crate::asr::local::sherpa::PROVIDER_ID
-        && !active_sherpa_asr_is_supported(&provider)
-    {
-        return Err("sherpa-onnx local ASR is only available on Windows".to_string());
-    }
-    if core
-        .active_provider(openless_core::ProviderSlot::Asr)
-        .await
-        .map_err(|error| error.to_string())?
-        == provider
-    {
-        return Ok(());
-    }
-    core.set_active_provider(openless_core::ProviderSlot::Asr, provider.clone())
-        .await
-        .map_err(|error| error.to_string())?;
-    let release_plan = local_asr_release_plan_for_provider(&provider);
-    if release_plan.qwen || release_plan.whisper {
-        core.services()
-            .local_asr
-            .release(openless_core::LocalAsrRuntime::Generic)
-            .await
-            .map_err(|error| error.to_string())?;
-    }
-    if release_plan.foundry {
-        core.services()
-            .local_asr
-            .release(openless_core::LocalAsrRuntime::Foundry)
-            .await
-            .map_err(|error| error.to_string())?;
-    }
-    if release_plan.sherpa {
-        core.services()
-            .local_asr
-            .release(openless_core::LocalAsrRuntime::SherpaOnnx)
-            .await
-            .map_err(|error| error.to_string())?;
-    }
-    Ok(())
 }
 
 #[tauri::command]
@@ -923,7 +795,7 @@ fn credential_key(
         LLM_EXTRA_HEADERS_ACCOUNT | LLM_TEMPERATURE_ACCOUNT => {
             openless_core::CredentialNamespace::Llm
         }
-        OMNI_EXTRA_HEADERS_ACCOUNT | OMNI_TEMPERATURE_ACCOUNT => {
+        OMNI_EXTRA_HEADERS_ACCOUNT | OMNI_TEMPERATURE_ACCOUNT | OMNI_REALTIME_OPTIONS_ACCOUNT => {
             openless_core::CredentialNamespace::Omni
         }
         MARKETPLACE_GITHUB_TOKEN_ACCOUNT => openless_core::CredentialNamespace::Marketplace,
@@ -1021,6 +893,37 @@ fn parse_account(s: &str) -> Result<CredentialAccount, String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn realtime_readiness_distinguishes_explicit_headers_from_missing_main_key() {
+        use openless_core::omni::realtime_options::RealtimeAuthMode;
+        for provider in [
+            "openai-realtime",
+            "dashscope-realtime",
+            "dashscope-realtime-legacy",
+        ] {
+            let mut snapshot = CredentialsSnapshot {
+                active_omni_provider: provider.into(),
+                omni_endpoint: Some("https://gateway.example/v1".into()),
+                omni_model: Some("fixture-model".into()),
+                ..Default::default()
+            };
+            assert!(!omni_configured_for_active_provider(&snapshot));
+            for mode in [RealtimeAuthMode::Bearer, RealtimeAuthMode::ApiKey] {
+                snapshot.omni_realtime_auth_mode = Some(mode);
+                assert!(!omni_configured_for_active_provider(&snapshot));
+                snapshot.omni_api_key = Some("fixture-main-key".into());
+                assert!(omni_configured_for_active_provider(&snapshot));
+                snapshot.omni_api_key = Some("  ".into());
+                assert!(!omni_configured_for_active_provider(&snapshot));
+            }
+            snapshot.omni_api_key = None;
+            snapshot.omni_realtime_auth_mode = Some(RealtimeAuthMode::Headers);
+            assert!(omni_configured_for_active_provider(&snapshot));
+            snapshot.active_omni_provider = "openai".into();
+            assert!(!omni_configured_for_active_provider(&snapshot));
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancelled_credential_worker_holds_restore_lease_until_it_finishes() {
         let dir = std::env::temp_dir().join(format!(
@@ -1066,6 +969,7 @@ mod tests {
             "omni.model",
             OMNI_EXTRA_HEADERS_ACCOUNT,
             OMNI_TEMPERATURE_ACCOUNT,
+            OMNI_REALTIME_OPTIONS_ACCOUNT,
         ] {
             let key = credential_key(account, Some("frozen-provider".to_string())).unwrap();
             assert_eq!(key.namespace, openless_core::CredentialNamespace::Omni);

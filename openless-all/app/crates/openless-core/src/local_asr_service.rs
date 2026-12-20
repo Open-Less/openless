@@ -55,6 +55,10 @@ fn unsupported<T>(operation: &'static str) -> BoxFuture<'static, Result<T, Backe
 
 /// Host seam for native Local ASR engines.
 pub trait ModelRuntimeAdapter: Send + Sync {
+    fn sherpa_library(&self) -> Option<Arc<dyn crate::SherpaLibrary>> {
+        None
+    }
+
     fn engine_available(&self, _runtime: LocalAsrRuntime) -> bool {
         false
     }
@@ -219,13 +223,16 @@ impl LocalAsrService {
         preferences_revision: Arc<AtomicU64>,
         credentials: Arc<dyn CredentialStore>,
     ) -> Self {
+        let storage_namespace = preferences
+            .platform_profile()
+            .local_asr_storage_namespace
+            .clone();
         Self {
             preferences,
             runtime,
             model_store,
             default_models_root,
-            storage_namespace: crate::PlatformProfile::current_host_transitional()
-                .local_asr_storage_namespace,
+            storage_namespace,
             events,
             preferences_revision,
             credentials,
@@ -583,6 +590,10 @@ fn restore_activation_preferences(
 }
 
 impl LocalAsrApi for LocalAsrService {
+    fn sherpa_library(&self) -> Option<Arc<dyn crate::SherpaLibrary>> {
+        self.runtime.sherpa_library()
+    }
+
     fn engine_available(&self, runtime: LocalAsrRuntime) -> bool {
         self.runtime.engine_available(runtime)
     }
@@ -1353,13 +1364,18 @@ mod tests {
             ));
             let default_root = directory.join("models");
             let requested = directory.join("external");
-            std::fs::create_dir_all(&requested).unwrap();
+            crate::fs_ops::create_dir_all(&requested).unwrap();
             let model_store = Arc::new(
                 crate::ModelStore::new(crate::ModelStoreConfig::new(default_root.clone()).unwrap())
                     .unwrap(),
             );
-            let preferences =
-                Arc::new(PreferencesStore::open(directory.join("preferences.json")).unwrap());
+            let preferences = Arc::new(
+                PreferencesStore::open(
+                    directory.join("preferences.json"),
+                    &crate::PlatformProfile::portable(),
+                )
+                .unwrap(),
+            );
             let service = LocalAsrService::new(
                 preferences.clone(),
                 Arc::new(StorageRuntime),
@@ -1388,7 +1404,7 @@ mod tests {
             assert!(reset.is_default);
             assert_eq!(reset.models_root_dir, default_root);
             drop(service);
-            std::fs::remove_dir_all(directory).unwrap();
+            crate::fs_ops::remove_dir_all(directory).unwrap();
         }
     }
 
@@ -1398,7 +1414,7 @@ mod tests {
             "openless-invalid-storage-namespace-{}",
             uuid::Uuid::new_v4()
         ));
-        std::fs::create_dir_all(&directory).unwrap();
+        crate::fs_ops::create_dir_all(&directory).unwrap();
         let default_root = directory.join("models");
         for invalid in [
             "",
@@ -1413,7 +1429,9 @@ mod tests {
                     .unwrap(),
             );
             let error = LocalAsrService::new(
-                Arc::new(PreferencesStore::in_memory()),
+                Arc::new(PreferencesStore::in_memory(
+                    &crate::PlatformProfile::portable(),
+                )),
                 Arc::new(StorageRuntime),
                 model_store,
                 default_root.clone(),
@@ -1426,6 +1444,6 @@ mod tests {
             .unwrap_or_else(|| panic!("expected invalid namespace {invalid:?} to fail"));
             assert_eq!(error.code, BackendErrorCode::InvalidArgument);
         }
-        std::fs::remove_dir_all(directory).unwrap();
+        crate::fs_ops::remove_dir_all(directory).unwrap();
     }
 }

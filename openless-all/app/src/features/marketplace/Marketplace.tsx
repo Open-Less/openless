@@ -319,9 +319,9 @@ export function Marketplace() {
                       transition: { duration: exitDuration, ease: motionCurve.in },
                     }}
                     transition={{
-                      opacity: { duration: Math.min(enterDuration, enterDuration * 0.65), delay, ease: 'easeOut' },
-                      y: { duration: enterDuration, delay, ease: motionCurve.strong },
-                      layout: { duration: scaledDuration(motionTokens.list.collapseMs, 'list', motionTokens) / 1000, ease: motionCurve.strong },
+                      opacity: { duration: Math.min(enterDuration, enterDuration * 0.65), delay, ease: motionCurve.out },
+                      y: { duration: enterDuration, delay, ease: motionCurve.out },
+                      layout: { duration: scaledDuration(motionTokens.list.collapseMs, 'list', motionTokens) / 1000, ease: motionCurve.move },
                     }}
                     key={p.id}
                     className="ol-marketplace-card"
@@ -534,7 +534,7 @@ export function Marketplace() {
                       v{detail.version}
                     </span>
                   </div>
-                  <div style={{ fontSize: 11, color: 'var(--ol-ink-4)', marginBottom: 12 }}>
+                  <div className="ol-text-numeric" style={{ fontSize: 11, color: 'var(--ol-ink-4)', marginBottom: 12 }}>
                     <span
                       style={{
                         fontWeight: 'var(--ol-font-weight-medium)',
@@ -548,6 +548,7 @@ export function Marketplace() {
                   </div>
                   {detail.description && (
                     <div
+                      className="ol-text-description"
                       style={{
                         fontSize: 13,
                         color: 'var(--ol-ink-2)',
@@ -824,7 +825,7 @@ export function Marketplace() {
                   marginBottom: 12,
                 }}
               >
-                <div style={{ fontSize: 11.5, color: 'var(--ol-ink-3)' }}>
+                <div className="ol-text-numeric" style={{ fontSize: 11.5, color: 'var(--ol-ink-3)' }}>
                   {(() => {
                     if (!marketplaceSignedIn) return t('marketplace.myPacks.notLoggedIn');
                     const activeCount = visibleMyPacks.length;
@@ -980,7 +981,7 @@ export function Marketplace() {
                           >
                             {pack.name}
                           </div>
-                          <div style={{ fontSize: 11, color: 'var(--ol-ink-4)', marginTop: 3 }}>
+                          <div className="ol-text-numeric" style={{ fontSize: 11, color: 'var(--ol-ink-4)', marginTop: 3 }}>
                             v{pack.version} · {new Date(pack.updatedAt).toLocaleDateString()}
                           </div>
                         </div>
@@ -1015,7 +1016,7 @@ export function Marketplace() {
                           marginTop: 2,
                         }}
                       >
-                        <span style={{ fontSize: 11, color: 'var(--ol-ink-4)' }}>
+                        <span className="ol-text-numeric" style={{ fontSize: 11, color: 'var(--ol-ink-4)' }}>
                           ★ {pack.likeCount} · ↓ {pack.downloadCount}
                         </span>
                         <div style={{ display: 'flex', gap: 6 }}>

@@ -397,6 +397,13 @@ pub const PREFERENCE_FIELDS: &[PreferenceField] = &[
         reason: "portable_setting",
     },
     PreferenceField {
+        rust_name: "translation_target_languages",
+        key: "translationTargetLanguages",
+        class: PreferenceClass::Portable,
+        shape: PreferenceShape::TextList,
+        reason: "portable_setting",
+    },
+    PreferenceField {
         rust_name: "chinese_script_preference",
         key: "chineseScriptPreference",
         class: PreferenceClass::Portable,
@@ -759,6 +766,20 @@ pub const PREFERENCE_FIELDS: &[PreferenceField] = &[
         class: PreferenceClass::DeviceProfile,
         shape: PreferenceShape::Boolean,
         reason: "device_bound",
+    },
+    PreferenceField {
+        rust_name: "asr_failover_channels",
+        key: "asrFailoverChannels",
+        class: PreferenceClass::Excluded,
+        shape: PreferenceShape::ObjectList,
+        reason: "local_consent",
+    },
+    PreferenceField {
+        rust_name: "llm_failover_channels",
+        key: "llmFailoverChannels",
+        class: PreferenceClass::Excluded,
+        shape: PreferenceShape::ObjectList,
+        reason: "local_consent",
     },
     PreferenceField {
         rust_name: "update_channel",
@@ -1167,6 +1188,7 @@ pub const OMNI_ACCOUNTS: &[&str] = &[
     "omni.model",
     "omni.extra_headers",
     "omni.temperature",
+    "omni.realtime_options",
 ];
 pub fn credential_accounts(namespace: SyncNamespace) -> &'static [&'static str] {
     match namespace {
@@ -1194,7 +1216,7 @@ pub fn public_credential_account(namespace: SyncNamespace, account: &str) -> boo
                 | "ark.service_tier"
         ) | (
             SyncNamespace::Omni,
-            "omni.endpoint" | "omni.model" | "omni.temperature"
+            "omni.endpoint" | "omni.model" | "omni.temperature" | "omni.realtime_options"
         )
     )
 }
@@ -1278,11 +1300,14 @@ pub fn is_device_channel(namespace: SyncNamespace, provider: &str) -> bool {
         && matches!(
             provider,
             "apple-speech"
+                | "apple-whisper"
                 | "local-whisper"
                 | "local-qwen3"
                 | "local-qwen3-mlx"
                 | "local-qwen3-c"
                 | "foundry-local-whisper"
                 | "sherpa-onnx-local"
+                | "experimental-sensevoice"
+                | "ios-sensevoice"
         )
 }

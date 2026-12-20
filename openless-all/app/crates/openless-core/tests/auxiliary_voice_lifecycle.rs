@@ -685,9 +685,11 @@ async fn cancelled_auxiliary_capture_keeps_gate_until_native_stop_finishes() {
             tokio::spawn(async move { backend.services().qa.cancel(Some(id)).await })
         };
         stopped.acquire().await.unwrap().forget();
+        assert!(!backend.voice_sessions_idle_for_test());
         let next = backend.begin_less_computer_capture(SessionId::new());
         stop_gate.add_permits(1);
         cancel.await.unwrap().unwrap();
+        assert!(backend.voice_sessions_idle_for_test());
         assert_eq!(
             next.unwrap_err().code,
             BackendErrorCode::Busy,

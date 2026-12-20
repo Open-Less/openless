@@ -1866,7 +1866,9 @@ mod tests {
         let backend = OpenLessBackend::new(
             BackendConfig {
                 data_dir: data_dir.clone(),
-                ..BackendConfig::default()
+                ..BackendConfig::for_profile(
+                    crate::build_identity::platform_profile().with_capabilities(Default::default()),
+                )
             },
             BackendDependencies {
                 host_actions: Arc::new(RecordingHostActions::default()),

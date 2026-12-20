@@ -39,7 +39,7 @@ function PhaseText({ text }: { text: string }) {
         className="ol-download-phase-text"
         initial={{ opacity: 0, filter: reduced ? 'none' : 'blur(1.2px)' }}
         animate={{ opacity: 1, filter: 'none', transition: { duration: (reduced ? motionDuration.reduced : motionDuration.sm) / 1000, ease: motionCurve.strong } }}
-        exit={{ opacity: 0, filter: reduced ? 'none' : 'blur(1.2px)', transition: { duration: motionDuration.exitSm / 1000, ease: motionCurve.in } }}
+        exit={{ opacity: 0, filter: reduced ? 'none' : 'blur(1.2px)', transition: { duration: (reduced ? motionDuration.reduced : motionDuration.exitSm) / 1000, ease: motionCurve.in } }}
       >
         {text}
       </motion.span>

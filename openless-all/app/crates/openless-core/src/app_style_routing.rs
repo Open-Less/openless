@@ -1,7 +1,7 @@
 //! Device-local style assignments and the applications seen in successful dictation.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use crate::app_catalog::{AppCatalog, AppCatalogStore};
@@ -9,7 +9,7 @@ use crate::app_catalog::{AppCatalog, AppCatalogStore};
 use serde::{Deserialize, Serialize};
 
 use crate::errors::{BackendError, BackendErrorCode};
-use crate::persistence::{atomic_write, persistence_error, read_or_default};
+use crate::store::{DocHandle, Scope};
 
 pub type AppCategory = String;
 
@@ -137,38 +137,57 @@ pub(crate) fn input_scene_prefix(
     location: Option<&str>,
 ) -> String {
     let recognized = app.and_then(crate::input_scene::recognize);
-    let known = |value: Option<&str>| {
+    let clean = |value: Option<&str>, max_chars: usize| -> Option<String> {
         value
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(|text| {
+                text.chars()
+                    .filter(|c| *c != '\n' && *c != '\r' && *c != '<' && *c != '>' && *c != '#')
+                    .take(max_chars)
+                    .collect::<String>()
+            })
             .filter(|text| !text.trim().is_empty())
-            .unwrap_or("未知")
-            .to_owned()
     };
-    let name = known(app.map(|app| app.name.as_str()));
-    let id = known(app.map(|app| app.id.as_str()));
-    let category = known(category.or_else(|| recognized.map(|rule| rule.category.label())));
-    let purpose = known(purpose.filter(|value| !value.trim().is_empty()).or_else(|| recognized.map(|rule| rule.purpose)));
-    let location = location
-        .filter(|text| !text.trim().is_empty())
-        .unwrap_or("应用内输入，无法正确确定");
-    let reference = guidance
-        .filter(|text| !text.trim().is_empty())
-        .map(|text| format!("分类用途参考：{text}。"))
-        .unwrap_or_default();
-    let policy = recognized.and_then(|rule| rule.output_policy.guidance())
-        .map(|guidance| format!("\n{guidance}")).unwrap_or_default();
-    format!("当前应用：{name}\n应用标识：{id}\n应用分类：{category}\n应用主要用途：{purpose}\n当前输入位置：{location}\n本次输入场景：在上述目标应用内输入。{reference}具体输入用途以本次语音为准，仅按已知信息理解术语与对象，按用户所选风格组织内容；不据此增加开发任务、技术方案或回答问题。\n请结合上述信息理解用户的输入场景，再按照后续提供的用户风格要求处理本次语音内容。保持用户的原意，不自行增加需求或推断无法确定的信息。{policy}")
+    let mut parts = Vec::new();
+    if let Some(name) = clean(app.map(|a| a.name.as_str()), 60) {
+        parts.push(format!("应用：{name}"));
+    }
+    if let Some(cat) = clean(category.or_else(|| recognized.map(|r| r.category.label())), 30) {
+        parts.push(format!("分类：{cat}"));
+    }
+    if let Some(purp) = clean(
+        purpose
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| recognized.map(|r| r.purpose)),
+        140,
+    ) {
+        parts.push(format!("用途：{purp}"));
+    }
+    if let Some(loc) = clean(location, 80) {
+        parts.push(format!("位置：{loc}"));
+    }
+    if let Some(ref_text) = clean(guidance, 140) {
+        parts.push(format!("参考：{ref_text}"));
+    }
+    if let Some(policy) = clean(recognized.and_then(|r| r.output_policy.guidance()), 140) {
+        parts.push(format!("策略：{policy}"));
+    } else if let Some(notice) = clean(recognized.map(|r| r.category.guidance()), 120) {
+        parts.push(format!("注意：{notice}"));
+    }
+    parts.join("｜")
 }
 
 pub(crate) struct AppStyleStore {
     pub(crate) catalog: Arc<AppCatalogStore>,
-    path: PathBuf,
+    doc: DocHandle,
     state: Mutex<Result<RoutingState, BackendError>>,
 }
 
 impl AppStyleStore {
     #[cfg(test)]
     pub(crate) fn open(data_dir: &Path, base_url: Option<reqwest::Url>) -> Self {
-        Self::open_with_linux_enrichment(data_dir, base_url, false)
+        Self::open_with_enricher(data_dir, base_url, None)
     }
 
     pub(crate) fn open_with_profile(
@@ -176,39 +195,43 @@ impl AppStyleStore {
         base_url: Option<reqwest::Url>,
         profile: &crate::PlatformProfile,
     ) -> Self {
-        Self::open_with_linux_enrichment(data_dir, base_url, profile.enrich_linux_app_catalog)
+        Self::open_with_enricher(data_dir, base_url, profile.app_catalog_enricher.clone())
     }
 
-    fn open_with_linux_enrichment(
+    fn open_with_enricher(
         data_dir: &Path,
         base_url: Option<reqwest::Url>,
-        enrich_linux: bool,
+        enricher: Option<Arc<dyn crate::app_catalog::AppCatalogEnricher>>,
     ) -> Self {
-        let path = data_dir.join("app-style-routing.json");
+        let doc = DocHandle::open(
+            &Scope::data_dir(data_dir.to_path_buf()),
+            "app-style-routing.json",
+        );
+        let state = doc.load_object::<RoutingState>();
         Self {
-            catalog: Arc::new(AppCatalogStore::open_with_linux_enrichment(
+            catalog: Arc::new(AppCatalogStore::open_with_enricher(
                 data_dir,
                 base_url,
-                enrich_linux,
+                enricher,
             )),
-            state: Mutex::new(read_or_default(&path)),
-            path,
+            state: Mutex::new(state),
+            doc,
         }
     }
 
     pub(crate) fn in_memory() -> Self {
-        Self::in_memory_with_linux_enrichment(false)
+        Self::in_memory_with_enricher(None)
     }
 
     #[cfg(test)]
     pub(crate) fn in_memory_with_profile(profile: &crate::PlatformProfile) -> Self {
-        Self::in_memory_with_linux_enrichment(profile.enrich_linux_app_catalog)
+        Self::in_memory_with_enricher(profile.app_catalog_enricher.clone())
     }
 
-    fn in_memory_with_linux_enrichment(enrich_linux: bool) -> Self {
+    fn in_memory_with_enricher(enricher: Option<Arc<dyn crate::app_catalog::AppCatalogEnricher>>) -> Self {
         Self {
-            catalog: Arc::new(AppCatalogStore::in_memory_with_linux_enrichment(enrich_linux)),
-            path: PathBuf::new(),
+            catalog: Arc::new(AppCatalogStore::in_memory_with_enricher(enricher)),
+            doc: DocHandle::memory("app-style-routing.json"),
             state: Mutex::new(Ok(RoutingState::default())),
         }
     }
@@ -375,19 +398,58 @@ impl AppStyleStore {
         change: impl FnOnce(&mut RoutingState) -> Result<bool, BackendError>,
     ) -> Result<(), BackendError> {
         let mut state = self.state.lock().unwrap();
-        let mut next = state.as_ref().map_err(Clone::clone)?.clone();
-        if change(&mut next)? {
-            if !self.path.as_os_str().is_empty() {
-                let bytes = serde_json::to_vec(&next)
-                    .map_err(|_| persistence_error("encode app style routing"))?;
-                if let Err(error) = atomic_write(&self.path, &bytes) {
+        let current = state.as_ref().map_err(Clone::clone)?;
+        if self.doc.is_persistent() {
+            let result = crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
+                self.doc.path(),
+                crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+                || {
+                    self.doc.update_document(|text| {
+                        let mut next: RoutingState = match text.filter(|text| !text.is_empty()) {
+                            Some(text) => {
+                                let raw: serde_json::Value =
+                                    serde_json::from_str(text).map_err(|_| {
+                                        crate::persistence::persistence_error("decode app routing")
+                                    })?;
+                                let parsed = serde_json::from_value(raw.clone()).map_err(|_| {
+                                    crate::persistence::persistence_error("decode app routing")
+                                })?;
+                                crate::persistence::ensure_lossless_value(
+                                    &raw,
+                                    &serde_json::to_value(&parsed).map_err(|_| {
+                                        crate::persistence::persistence_error("encode app routing")
+                                    })?,
+                                    &[],
+                                )?;
+                                parsed
+                            }
+                            None => current.clone(),
+                        };
+                        let changed = change(&mut next)?;
+                        let payload = match text {
+                            Some(text) if !changed => text.to_string(),
+                            _ => serde_json::to_string_pretty(&next).map_err(|_| {
+                                crate::persistence::persistence_error("encode app routing")
+                            })?,
+                        };
+                        Ok((payload, next))
+                    })
+                },
+            );
+            match result {
+                Ok(next) => *state = Ok(next),
+                Err(error) => {
                     if error.code == BackendErrorCode::OutcomeUnknown {
-                        *state = read_or_default(&self.path);
+                        *state = self.doc.load_object::<RoutingState>();
                     }
                     return Err(error);
                 }
             }
-            *state = Ok(next);
+        } else {
+            let mut next = current.clone();
+            if change(&mut next)? {
+                *state = Ok(next);
+            }
         }
         Ok(())
     }
@@ -463,6 +525,7 @@ impl RoutingState {
 
 #[cfg(test)]
 mod tests {
+    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
 
     #[test]
@@ -496,44 +559,48 @@ mod tests {
             let (assigned, prefix) = store.selection(&app, None);
             assert!(assigned.is_empty());
             assert!(prefix.contains("本次输入将交给编程 Agent"));
-            assert!(prefix.contains("用户所选风格"));
-            assert!(prefix.starts_with(&format!(
-                "当前应用：untrusted display name\n应用标识：macos:{bundle}\n"
-            )));
+            assert!(prefix.contains("应用：untrusted display name"));
+            assert!(prefix.contains("分类：编程 Agent"));
         }
         let unknown = InputApp::macos("example.unknown", Some("Cursor")).unwrap();
-        assert!(!store.selection(&unknown, None).1.contains("本次输入将交给编程 Agent"));
+        assert!(!store
+            .selection(&unknown, None)
+            .1
+            .contains("本次输入将交给编程 Agent"));
     }
 
     #[test]
-    fn routing_preserves_frozen_editor_names_and_empty_name_fallback() {
+    fn routing_preserves_frozen_editor_names_and_omits_blank_names() {
         let store = AppStyleStore::in_memory();
-        for (name, expected) in [
-            ("VS Code", "VS Code"),
-            ("Renamed Editor", "Renamed Editor"),
-            ("", "未知"),
-            (" \t", "未知"),
+        for (name, has_name) in [
+            ("VS Code", true),
+            ("Renamed Editor", true),
+            ("", false),
+            (" \t", false),
         ] {
-            let app = InputApp { id: "macos:com.microsoft.VSCode".into(), name: name.into() };
+            let app = InputApp {
+                id: "macos:com.microsoft.VSCode".into(),
+                name: name.into(),
+            };
             let (assigned, prefix) = store.selection(&app, None);
             assert!(assigned.is_empty());
-            assert!(prefix.starts_with(&format!(
-                "当前应用：{expected}\n应用标识：macos:com.microsoft.VSCode\n应用分类：编程\n"
-            )));
-            assert_eq!(prefix.matches("当前应用：").count(), 1);
+            assert_eq!(prefix.contains(&format!("应用：{}", name.trim())), has_name);
+            assert!(prefix.contains("分类：编程"));
+            assert!(!prefix.contains("未知"));
+            assert!(!prefix.contains("无法正确确定"));
         }
     }
 
     #[test]
-    fn scene_unknowns_do_not_infer_purpose_or_location() {
+    fn scene_unknowns_emit_empty_metadata_without_noise() {
         let unknown = input_scene_prefix(None, None, None, None, None);
-        assert!(unknown
-            .starts_with("当前应用：未知\n应用标识：未知\n应用分类：未知\n应用主要用途：未知"));
-        assert!(unknown.contains("当前输入位置：应用内输入，无法正确确定"));
+        assert!(unknown.is_empty(), "unknown app must emit zero noise, got: {unknown}");
         let app = InputApp::macos("org.example.unknown", Some("Search Chat IDE")).unwrap();
         let prefix = input_scene_prefix(Some(&app), Some("编程"), Some(""), None, Some(""));
-        assert!(prefix.contains("应用主要用途：未知"));
-        assert!(prefix.contains("当前输入位置：应用内输入，无法正确确定"));
+        assert!(prefix.contains("应用：Search Chat IDE"));
+        assert!(prefix.contains("分类：编程"));
+        assert!(!prefix.contains("未知"));
+        assert!(!prefix.contains("无法正确确定"));
         assert!(!prefix.contains("搜索框"));
     }
 
@@ -541,8 +608,8 @@ mod tests {
     fn membership_moves_replace_the_category_and_preserve_specific_styles() {
         let dir =
             std::env::temp_dir().join(format!("openless-membership-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
+        crate::fs_ops::create_dir_all(&dir).unwrap();
+        crate::fs_ops::write(
             dir.join("input-app-catalog-cache.json"),
             include_str!("../tests/fixtures/app-catalog.json"),
         )
@@ -593,19 +660,37 @@ mod tests {
         let reopened = AppStyleStore::open(&dir, None);
         assert_eq!(reopened.snapshot().unwrap().apps[0].category, None);
         assert_eq!(reopened.candidates(&editor), ["specific-style"]);
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn offline_linux_categories_select_styles_and_preserve_manual_overrides() {
         let store = AppStyleStore::in_memory_with_profile(&crate::PlatformProfile::linux());
-        let app = InputApp { id: "linux:code".into(), name: "code".into() };
-        store.set(AppStyleAssignment::Category { category: "coding".into(), style_pack_id: Some("code-style".into()) }).unwrap();
+        let app = InputApp {
+            id: "linux:code".into(),
+            name: "code".into(),
+        };
+        store
+            .set(AppStyleAssignment::Category {
+                category: "coding".into(),
+                style_pack_id: Some("code-style".into()),
+            })
+            .unwrap();
         assert_eq!(store.candidates(&app), ["code-style"]);
         store.observe(&app).unwrap();
-        store.set(AppStyleAssignment::App { app_id: app.id.clone(), style_pack_id: Some("explicit-style".into()) }).unwrap();
+        store
+            .set(AppStyleAssignment::App {
+                app_id: app.id.clone(),
+                style_pack_id: Some("explicit-style".into()),
+            })
+            .unwrap();
         assert_eq!(store.candidates(&app), ["explicit-style", "code-style"]);
-        store.set(AppStyleAssignment::Membership { member_id: "catalog:vscode".into(), category: None }).unwrap();
+        store
+            .set(AppStyleAssignment::Membership {
+                member_id: "catalog:vscode".into(),
+                category: None,
+            })
+            .unwrap();
         assert_eq!(store.candidates(&app), ["explicit-style"]);
     }
 
@@ -613,8 +698,8 @@ mod tests {
     fn shared_packs_keep_one_assignment_per_target() {
         let dir =
             std::env::temp_dir().join(format!("openless-app-styles-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
+        crate::fs_ops::create_dir_all(&dir).unwrap();
+        crate::fs_ops::write(
             dir.join("input-app-catalog-cache.json"),
             include_str!("../tests/fixtures/app-catalog.json"),
         )
@@ -682,7 +767,7 @@ mod tests {
         );
         reopened.set(override_with(&chat, None)).unwrap();
         assert!(reopened.snapshot().unwrap().apps.is_empty());
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -691,20 +776,38 @@ mod tests {
             "openless-app-style-defaults-{}",
             uuid::Uuid::new_v4()
         ));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
+        crate::fs_ops::create_dir_all(&dir).unwrap();
+        crate::fs_ops::write(
             dir.join("input-app-catalog-cache.json"),
             include_str!("../tests/fixtures/app-catalog.json"),
         )
         .unwrap();
         let store = AppStyleStore::open(&dir, None);
         let snapshot = store.snapshot().unwrap();
-        assert_eq!(snapshot.categories["coding"], crate::style_packs::BUILTIN_INTENT_ID);
-        assert_eq!(snapshot.categories["chat"], crate::style_packs::BUILTIN_STYLE_PACK_LIGHT_ID);
-        assert_eq!(snapshot.categories["email"], crate::style_packs::BUILTIN_STYLE_PACK_FORMAL_ID);
-        assert_eq!(snapshot.categories["writing"], crate::style_packs::BUILTIN_STYLE_PACK_FORMAL_ID);
-        assert_eq!(snapshot.categories["office"], crate::style_packs::BUILTIN_STYLE_PACK_FORMAL_ID);
-        assert_eq!(snapshot.categories["browser"], crate::style_packs::BUILTIN_STYLE_PACK_LIGHT_ID);
+        assert_eq!(
+            snapshot.categories["coding"],
+            crate::style_packs::BUILTIN_INTENT_ID
+        );
+        assert_eq!(
+            snapshot.categories["chat"],
+            crate::style_packs::BUILTIN_STYLE_PACK_LIGHT_ID
+        );
+        assert_eq!(
+            snapshot.categories["email"],
+            crate::style_packs::BUILTIN_STYLE_PACK_FORMAL_ID
+        );
+        assert_eq!(
+            snapshot.categories["writing"],
+            crate::style_packs::BUILTIN_STYLE_PACK_FORMAL_ID
+        );
+        assert_eq!(
+            snapshot.categories["office"],
+            crate::style_packs::BUILTIN_STYLE_PACK_FORMAL_ID
+        );
+        assert_eq!(
+            snapshot.categories["browser"],
+            crate::style_packs::BUILTIN_STYLE_PACK_LIGHT_ID
+        );
 
         store
             .set(AppStyleAssignment::Category {
@@ -724,7 +827,10 @@ mod tests {
         let restored = reopened.snapshot().unwrap();
         assert_eq!(restored.categories["coding"], "builtin.structured");
         assert!(!restored.categories.contains_key("browser"));
-        assert_eq!(restored.categories["chat"], crate::style_packs::BUILTIN_STYLE_PACK_LIGHT_ID);
-        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(
+            restored.categories["chat"],
+            crate::style_packs::BUILTIN_STYLE_PACK_LIGHT_ID
+        );
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 }

@@ -11,6 +11,7 @@ import * as React from 'react';
 import { AppWindow } from 'lucide-react';
 import { Tooltip as BaseTooltip } from '@base-ui/react/tooltip';
 import { usePopupViewport } from '../layout/AppViewport';
+import { HeadingText } from '../layout/HeadingText';
 import { HoverLabelController } from '../../lib/hoverIntent';
 import { motionCurve, motionDuration, motionEasing } from '../../lib/motionTiming';
 import { motion, useReducedMotion, type Transition } from 'framer-motion';
@@ -42,10 +43,10 @@ const CARD_PADDING = 32;
 const gapFor = (cellSize: number) => Math.max(2, Math.round(cellSize / 4));
 const weeksFor = (months: number) => Math.max(1, Math.ceil(months * WEEKS_PER_MONTH));
 
-const PANEL_DURATION_MS = motionDuration.lg;
-const PANEL_TRANSITION: Transition = {
-  duration: PANEL_DURATION_MS / 1000,
-  ease: motionCurve.move,
+const PANEL_DURATION_MS = motionDuration.md;
+const CHEVRON_TRANSITION: Transition = {
+  duration: motionDuration.sm / 1000,
+  ease: motionCurve.strong,
 };
 const TOOLTIP_EDGE = 8;
 
@@ -556,7 +557,7 @@ const GitHubActivity = ({
   const apps = appsProp;
   const hasPanel = reservePanel || apps.length > 0;
   const scale = React.useMemo(() => toScale(accent), [accent]);
-  const transition = reduceMotion ? { duration: 0 } : PANEL_TRANSITION;
+  const chevronTransition = reduceMotion ? { duration: 0 } : CHEVRON_TRANSITION;
 
   const total = React.useMemo(
     () => contributions.reduce((sum, day) => sum + day.count, 0),
@@ -584,7 +585,9 @@ const GitHubActivity = ({
       style={{ width, ...style }}
     >
       <div ref={headingRef} className="ol-gha-heading-row">
-        <p className="ol-gha-heading">{headingText}</p>
+        <p className="ol-gha-heading ol-text-numeric">
+          <HeadingText>{headingText}</HeadingText>
+        </p>
         {summary}
       </div>
 
@@ -634,7 +637,7 @@ const GitHubActivity = ({
                   aria-label={open ? hideLabel : showLabel}
                   className="ol-gha-toggle"
                 >
-                  <Chevron open={open} transition={transition} />
+                  <Chevron open={open} transition={chevronTransition} />
                 </button>
               </div>
             )}

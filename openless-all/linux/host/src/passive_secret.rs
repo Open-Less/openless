@@ -1,5 +1,3 @@
-//! Secret Service reads that never call Unlock, Prompt or CreateCollection.
-//! Keep keyring-compatible attributes, but avoid keyring's implicit unlock path.
 use dbus::arg::Variant;
 use dbus::blocking::Connection;
 use dbus::Path;
@@ -52,8 +50,6 @@ pub(crate) fn read(service: &str, account: &str) -> Result<Option<SecretValue>, 
             "Multiple matching credentials exist; refusing to choose or unlock another wallet",
         ));
     }
-    // 'plain' is the standard local Secret Service session algorithm, not a
-    // plaintext disk fallback. The user's authenticated session bus carries it.
     let (_, session): (Variant<Box<dyn dbus::arg::RefArg>>, Path<'static>) = proxy
         .method_call(
             "org.freedesktop.Secret.Service",

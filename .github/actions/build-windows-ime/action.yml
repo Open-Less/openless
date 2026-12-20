@@ -22,8 +22,8 @@ runs:
       with:
         key: ${{ steps.identity.outputs.key }}
         path: |
-          openless-all/windows/src-tauri/target/windows-ime-msvc/x64/Release/OpenLessIme.dll
-          openless-all/windows/src-tauri/target/windows-ime-msvc/x86/Release/OpenLessIme.dll
+          openless-all/desktop/target/windows-ime-msvc/x64/Release/OpenLessIme.dll
+          openless-all/desktop/target/windows-ime-msvc/x86/Release/OpenLessIme.dll
 
     - if: steps.cache.outputs.cache-hit != 'true'
       shell: bash
@@ -34,7 +34,7 @@ runs:
       run: |
         $ErrorActionPreference = 'Stop'
         foreach ($entry in @{ x64 = 0x8664; x86 = 0x014c }.GetEnumerator()) {
-          $file = "openless-all/windows/src-tauri/target/windows-ime-msvc/$($entry.Key)/Release/OpenLessIme.dll"
+          $file = "openless-all/desktop/target/windows-ime-msvc/$($entry.Key)/Release/OpenLessIme.dll"
           $bytes = [IO.File]::ReadAllBytes((Resolve-Path $file))
           $pe = [BitConverter]::ToInt32($bytes, 60)
           if ([BitConverter]::ToUInt32($bytes, $pe) -ne 0x4550 -or [BitConverter]::ToUInt16($bytes, $pe + 4) -ne $entry.Value) {
@@ -48,5 +48,5 @@ runs:
       with:
         key: ${{ steps.identity.outputs.key }}
         path: |
-          openless-all/windows/src-tauri/target/windows-ime-msvc/x64/Release/OpenLessIme.dll
-          openless-all/windows/src-tauri/target/windows-ime-msvc/x86/Release/OpenLessIme.dll
+          openless-all/desktop/target/windows-ime-msvc/x64/Release/OpenLessIme.dll
+          openless-all/desktop/target/windows-ime-msvc/x86/Release/OpenLessIme.dll

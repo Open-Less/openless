@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 
 macro_rules! symbols {
     ($($name:ident ($($arg:ty),*) -> $ret:ty,)+) => {
-        #[allow(non_snake_case)]
+        #[allow(non_snake_case, dead_code)]
         pub(super) struct Api {
             $(pub(super) $name: unsafe extern "C" fn($($arg),*) -> $ret,)+
             _sherpa: libloading::Library,
@@ -33,7 +33,14 @@ mod ffi;
 
 static API: OnceLock<ffi::Api> = OnceLock::new();
 
+pub(super) fn loaded() -> bool {
+    API.get().is_some()
+}
+
 pub(super) fn load(dir: &Path) -> Result<()> {
+    if loaded() {
+        return Ok(());
+    }
     fn open(path: &Path) -> Result<Library> {
         #[cfg(target_os = "windows")]
         let library = unsafe {
@@ -148,7 +155,8 @@ impl OfflineRecognizer {
             SherpaModelFamily::Whisper => {
                 model.whisper.encoder = paths.file("encoder.int8.onnx")?;
                 model.whisper.decoder = paths.file("decoder.int8.onnx")?;
-                model.whisper.language = c"auto".as_ptr();
+                // Sherpa Whisper expects an empty language for detection. "auto" is not a language token.
+                model.whisper.language = c"".as_ptr();
                 model.whisper.task = c"transcribe".as_ptr();
             }
             SherpaModelFamily::Qwen3Asr => {

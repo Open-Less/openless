@@ -1,5 +1,12 @@
 //! Framework-independent OpenLess application core.
 
+#[cfg(any(test, feature = "test-filesystem"))]
+extern crate self as openless_core;
+
+#[cfg(test)]
+#[path = "../../../hosts/profiles/mod.rs"]
+mod host_profiles;
+
 pub mod activity;
 pub mod app_catalog;
 pub mod app_style_routing;
@@ -7,7 +14,7 @@ pub mod input_scene;
 pub mod browser_scene;
 pub mod android_types;
 pub mod api;
-pub mod main_dictation_trace;
+mod main_dictation_trace;
 #[cfg(feature = "ask-attachments")]
 pub mod ask_attachment;
 pub mod ask_context;
@@ -17,6 +24,7 @@ pub mod audio;
 pub mod audio_dsp;
 pub use audio_dsp::{AecMode, AudioDspConfig, AudioDspStage, NoiseReduction};
 pub mod auxiliary;
+mod channel_failover;
 pub mod cli;
 mod cloud_providers;
 pub use cloud_providers::parse_temperature;
@@ -50,6 +58,7 @@ pub mod expression_observation;
 pub mod experimental_asr;
 pub mod external_audio;
 pub mod fs_ops;
+pub mod filesystem;
 pub mod history;
 pub mod history_retranscription;
 pub mod host_document;
@@ -66,8 +75,9 @@ pub mod omni;
 pub mod output_cleaning;
 mod persistence;
 pub mod platform_profile;
+pub mod platform_policy;
 pub use platform_profile::{
-    BuiltinShortcutPlatformRules, HotkeyPlatformProfile, PlatformProfile, PreferenceExtensionSpec,
+    HotkeyPlatformProfile, PlatformProfile, PreferenceExtensionSpec,
     ShortcutPlatformRules,
 };
 pub mod polish;
@@ -85,7 +95,8 @@ pub mod deepseek_tts;
 mod provider_service;
 pub mod provider_transport;
 pub mod providers;
-mod qa_service;
+pub mod qa_service;
+pub mod recording_retention;
 pub mod assistant_api;
 pub mod assistant;
 mod remote_input_service;
@@ -98,6 +109,7 @@ pub mod silence_auto_stop;
 pub mod siwc;
 pub mod streaming_insert;
 mod style_pack_archive;
+pub mod store;
 pub mod style_pack_store;
 pub mod style_packs;
 pub mod testing;
@@ -132,14 +144,15 @@ pub fn require_backend_contract_version(version: &str) -> Result<(), errors::Bac
     }
 }
 
-/// Versioned host-facing contract used by non-Tauri UI hosts.
+/// Versioned host contract.
 pub mod contract {
     pub use crate::android_types::{
         AndroidInsertStrategy, AndroidOverlayActivationMode, AndroidOverlayCancelSwipeDirection,
         AndroidOverlayLeftSwipeAction, AndroidOverlayTrigger,
     };
     pub use crate::auxiliary::{
-        AsrCallLabel, AuxiliaryApi, RepolishRequest, RetranscriptionFailure, RetranscriptionResult,
+        AsrCallLabel, AuxiliaryApi, RepolishRequest, RetranscriptionChannel,
+        RetranscriptionFailure, RetranscriptionRequest, RetranscriptionResult,
     };
     pub use crate::coding_agent::{
         CodingAgentAvailability, CodingAgentDetectRequest, CodingAgentModelsRequest,
@@ -161,7 +174,7 @@ pub mod contract {
         SelectionVoiceDisposition, SelectionVoiceEditAction, SelectionVoiceEditPreviewResult,
         SelectionVoiceEditRequest, SelectionVoiceInstructionRequest, SelectionVoiceIntentPrompt,
         SelectionVoicePhase, SelectionVoicePreview, SelectionVoicePreviewUpdate,
-        SelectionVoiceSnapshot, VoiceEditPlanRequest, VoiceEditPlanResult,
+        SelectionVoiceSnapshot, VerifiedGithubIdentity, VoiceEditPlanRequest, VoiceEditPlanResult,
     };
     pub use crate::host_document::{
         edit_is_within_typed_text, is_vocab_worthy, learned_rule, minimal_edit, plan_window,
@@ -240,7 +253,8 @@ pub mod contract {
 pub use activity::{ActivityDay, ActivityStore, DayStats};
 pub use api::{
     AsrRoute, AsrUsage, BackendRepositories, BackendSnapshot, CliDispatchOutcome,
-    DictationHotkeyDispatchOptions, DictationHotkeyEdge, DictationTranslationTarget, DictationStyleTarget,
+    DictationHotkeyDispatchOptions, DictationHotkeyEdge, DictationPickerState, DictationStyleTarget,
+    DictationTranslationTarget,
     LessComputerHotkeyAction, LessComputerVoiceFinish, LessComputerVoiceOptions,
     LessComputerVoiceSession, OpenLessBackend, QaVoiceCaptureResult, QaVoiceCaptureSession,
     StartupSnapshot, VoiceTranscriptionSession,
@@ -250,7 +264,8 @@ pub use audio::{
     NormalizedPcmChunk, PcmNormalizer, ReferenceAudioBuffer, DICTATION_SAMPLE_RATE,
 };
 pub use auxiliary::{
-    AsrCallLabel, AuxiliaryApi, RepolishRequest, RetranscriptionFailure, RetranscriptionResult,
+    AsrCallLabel, AuxiliaryApi, RepolishRequest, RetranscriptionChannel, RetranscriptionFailure,
+    RetranscriptionRequest, RetranscriptionResult,
 };
 pub use cli::{
     decode_launch_intent, encode_launch_intent, parse_cli_intent, CliIntent, LaunchIntent,
@@ -339,10 +354,11 @@ pub use ports::{
 pub use preferences::PreferencesStore;
 pub use prompt_compose::{
     assemble_polish_system_prompt, build_hotword_block, build_polish_translate_system_prompt,
-    compose_hotword_block_preview, compose_polish_prompts, compose_qa_system_prompt,
-    compose_system_prompt, compose_translate_prompts, context_premise,
-    split_polish_translate_output, PolishSystemPromptAssembly, POLISH_TRANSLATE_SRC_MARKER,
-    POLISH_TRANSLATE_TGT_MARKER,
+    compile_dictation_prompt, compose_hotword_block_preview, compose_polish_prompts,
+    compose_qa_system_prompt, compose_system_prompt, compose_translate_prompts, context_premise,
+    select_relevant_hotwords, split_polish_translate_output, CompiledPrompt,
+    PolishSystemPromptAssembly, PromptCompileRequest, PromptInputKind,
+    POLISH_TRANSLATE_SRC_MARKER, POLISH_TRANSLATE_TGT_MARKER,
 };
 pub use provider_registry::{DictationEngineRouter, TextPolisherRouter, TranscriptionRouter};
 pub use provider_rules::{AuthRequirement, ProviderDescriptor, ValidationProbe};

@@ -592,16 +592,54 @@ async fn materialized_preference_receipt_invalidates_ui_once() {
     fixture.service.shutdown().await;
 }
 
+#[tokio::test]
+async fn reset_forgets_unlock_key_and_live_session_without_signing_out() {
+    let server = Server::start().await;
+    let fixture = Fixture::new(&server).await;
+    fixture.prepare().await;
+    fixture.create(true).await.unwrap();
+    let has_unlock_key = || {
+        fixture
+            .vault
+            .secrets
+            .lock()
+            .unwrap()
+            .keys()
+            .any(|id| id.starts_with("cloud-sync.e2ee.key."))
+    };
+    assert!(has_unlock_key());
+    fixture.vault.deny_remove.store(true, Ordering::Release);
+    assert!(fixture.service.reset_local_state().await.is_err());
+    assert!(fixture.local(&server).initialized().unwrap());
+    fixture.vault.deny_remove.store(false, Ordering::Release);
+    let status = fixture.service.reset_local_state().await.unwrap();
+    assert!(!status.enabled && !status.key_remembered);
+    assert!(status.vault_id.is_none() && status.remote_revision.is_none());
+    assert!(!has_unlock_key());
+    assert!(!fixture.local(&server).initialized().unwrap());
+    assert_eq!(
+        fixture
+            .service
+            .prepare_enable(CONSENT_VERSION.into())
+            .await
+            .unwrap()
+            .next_step,
+        EnableStep::Unlock
+    );
+    fixture.service.shutdown().await;
+}
+
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
+        let _ = crate::fs_ops::remove_dir_all(&self.root);
     }
 }
 impl Fixture {
     async fn new(server: &Server) -> Self {
         let root =
             std::env::temp_dir().join(format!("openless-e2ee-service-{}", uuid::Uuid::new_v4()));
-        let repos = crate::BackendRepositories::open(&root).unwrap();
+        let repos =
+            crate::BackendRepositories::open(&root, &crate::PlatformProfile::portable()).unwrap();
         let vault = Arc::new(Vault::default());
         vault
             .write(
@@ -637,6 +675,7 @@ impl Fixture {
             SyncServiceConfig {
                 origin: server.origin.clone(),
                 github_client_id: CLIENT.into(),
+                mobile_product_whitelist: false,
             },
             Arc::clone(&marketplace),
             local,
@@ -668,6 +707,7 @@ impl Fixture {
             SyncServiceConfig {
                 origin: server.origin.clone(),
                 github_client_id: CLIENT.into(),
+                mobile_product_whitelist: false,
             },
             self.marketplace.clone(),
             self.local(server),
@@ -1444,30 +1484,30 @@ async fn cancelled_local_write_cannot_overwrite_a_later_lock_record() {
     );
     let value: Value = store.read("device", "client").await.unwrap().unwrap();
     assert_eq!(value, json!({"enabled":false,"rememberKey":false}));
-    std::fs::remove_dir_all(root).unwrap();
+    crate::fs_ops::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn device_identity_is_create_only_and_never_replaced_over_existing_ciphertext() {
     let root =
         std::env::temp_dir().join(format!("openless-e2ee-device-id-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
+    crate::fs_ops::create_dir_all(&root).unwrap();
     let first = super::adapter::load_device_id(&root).unwrap();
     assert_eq!(first, super::adapter::load_device_id(&root).unwrap());
     assert!(!super::local::durable_create(&root.join("device-id"), b"replacement").unwrap());
     assert_eq!(
         first,
-        std::fs::read_to_string(root.join("device-id")).unwrap()
+        crate::fs_ops::read_to_string(root.join("device-id")).unwrap()
     );
-    std::fs::create_dir_all(root.join("protected")).unwrap();
-    std::fs::write(root.join("protected/state.enc"), b"existing ciphertext").unwrap();
-    std::fs::remove_file(root.join("device-id")).unwrap();
+    crate::fs_ops::create_dir_all(root.join("protected")).unwrap();
+    crate::fs_ops::write(root.join("protected/state.enc"), b"existing ciphertext").unwrap();
+    crate::fs_ops::remove_file(root.join("device-id")).unwrap();
     assert_eq!(
         super::adapter::load_device_id(&root).unwrap_err().message,
         "recovery_required"
     );
     assert!(!root.join("device-id").exists());
-    std::fs::remove_dir_all(root).unwrap();
+    crate::fs_ops::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]

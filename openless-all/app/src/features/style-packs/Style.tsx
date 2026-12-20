@@ -15,6 +15,7 @@ import { getStylePackPresentation } from '../../lib/stylePackPresentation';
 import { Button as Btn } from '../../ui/controls/Button';
 import { EmptyState } from '../../ui/feedback/EmptyState';
 import { Card } from '../../ui/layout/Card';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import { PageHeader } from '../../ui/layout/PageHeader';
 import { Pill } from '../../ui/controls/Pill';
 import { Segmented } from '../../ui/controls/Segmented';
@@ -432,13 +433,14 @@ export function Style() {
                       >
                         <div
                           id={editorTitleId}
+                          className="ol-modal-title"
                           style={{
                             fontSize: 15,
                             fontWeight: 'var(--ol-font-weight-semibold)',
                             color: 'var(--ol-ink)',
                           }}
                         >
-                          {t('style.pack.editorTitle')}
+                          <HeadingText>{t('style.pack.editorTitle')}</HeadingText>
                         </div>
                         {draft && (
                           <>
@@ -464,6 +466,7 @@ export function Style() {
                         )}
                       </div>
                       <div
+                        className="ol-text-description"
                         style={{
                           fontSize: 12,
                           color: 'var(--ol-ink-3)',
@@ -1147,12 +1150,12 @@ const StylePackGrid = memo(function StylePackGrid({
                     opacity: {
                       duration: Math.min(enterDuration, enterDuration * 0.65),
                       delay,
-                      ease: 'easeOut',
+                      ease: motionCurve.out,
                     },
-                    y: { duration: enterDuration, delay, ease: motionCurve.strong },
+                    y: { duration: enterDuration, delay, ease: motionCurve.out },
                     layout: {
                       duration: scaledDuration(motionTokens.list.collapseMs, 'list', motionTokens) / 1000,
-                      ease: motionCurve.strong,
+                      ease: motionCurve.move,
                     },
                   }}
                 style={{
@@ -1188,13 +1191,14 @@ const StylePackGrid = memo(function StylePackGrid({
                       }}
                     >
                       <div
+                        className="ol-card-title"
                         style={{
                           fontSize: 15,
                           fontWeight: 'var(--ol-font-weight-semibold)',
                           color: 'var(--ol-style-card-ink)',
                         }}
                       >
-                        {presentation.name}
+                        <HeadingText>{presentation.name}</HeadingText>
                       </div>
                       <Pill tone="outline" size="sm">
                         {isBuiltin ? t('style.pack.builtin') : t('style.pack.imported')}

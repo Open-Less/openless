@@ -167,14 +167,12 @@ pub fn legacy_modifier_trigger(binding: &ShortcutBinding) -> Option<HotkeyTrigge
     }
 }
 
-pub fn bindings_overlap(left: &ShortcutBinding, right: &ShortcutBinding) -> bool {
-    bindings_overlap_with_rules(
-        left,
-        right,
-        PlatformProfile::current_host_transitional()
-            .shortcut_rules
-            .as_ref(),
-    )
+pub fn bindings_overlap(
+    left: &ShortcutBinding,
+    right: &ShortcutBinding,
+    profile: &PlatformProfile,
+) -> bool {
+    bindings_overlap_with_rules(left, right, profile.shortcut_rules.as_ref())
 }
 
 pub fn bindings_overlap_with_rules(
@@ -240,21 +238,18 @@ pub fn binding_from_legacy_trigger(trigger: HotkeyTrigger) -> ShortcutBinding {
     }
 }
 
-pub fn validate_shortcut_binding(binding: &ShortcutBinding) -> Result<(), ShortcutBindingError> {
-    validate_shortcut_binding_with_rules(
-        binding,
-        PlatformProfile::current_host_transitional()
-            .shortcut_rules
-            .as_ref(),
-    )
+pub fn validate_shortcut_binding(
+    binding: &ShortcutBinding,
+    profile: &PlatformProfile,
+) -> Result<(), ShortcutBindingError> {
+    validate_shortcut_binding_with_rules(binding, profile.shortcut_rules.as_ref())
 }
 
 pub fn validate_shortcut_binding_with_rules(
     binding: &ShortcutBinding,
     rules: &dyn ShortcutPlatformRules,
 ) -> Result<(), ShortcutBindingError> {
-    if rules.supports_mac_dictation_key()
-        && binding.primary == "MacDictationKey"
+    if rules.supports_trigger(&binding.primary)
         && binding.modifiers.is_empty()
     {
         return Ok(());
@@ -474,14 +469,9 @@ fn reject_overlap_with_rules(
 pub fn reject_dictation_qa_hotkey_overlap(
     dictation: &ShortcutBinding,
     qa: &ShortcutBinding,
+    profile: &PlatformProfile,
 ) -> Result<(), String> {
-    reject_dictation_qa_hotkey_overlap_with_rules(
-        dictation,
-        qa,
-        PlatformProfile::current_host_transitional()
-            .shortcut_rules
-            .as_ref(),
-    )
+    reject_dictation_qa_hotkey_overlap_with_rules(dictation, qa, profile.shortcut_rules.as_ref())
 }
 
 pub fn reject_dictation_qa_hotkey_overlap_with_rules(
@@ -495,13 +485,12 @@ pub fn reject_dictation_qa_hotkey_overlap_with_rules(
 pub fn reject_dictation_translation_hotkey_overlap(
     dictation: &ShortcutBinding,
     translation: &ShortcutBinding,
+    profile: &PlatformProfile,
 ) -> Result<(), String> {
     reject_dictation_translation_hotkey_overlap_with_rules(
         dictation,
         translation,
-        PlatformProfile::current_host_transitional()
-            .shortcut_rules
-            .as_ref(),
+        profile.shortcut_rules.as_ref(),
     )
 }
 
@@ -521,13 +510,12 @@ pub fn reject_dictation_translation_hotkey_overlap_with_rules(
 pub fn reject_qa_translation_hotkey_overlap(
     qa: &ShortcutBinding,
     translation: &ShortcutBinding,
+    profile: &PlatformProfile,
 ) -> Result<(), String> {
     reject_qa_translation_hotkey_overlap_with_rules(
         qa,
         translation,
-        PlatformProfile::current_host_transitional()
-            .shortcut_rules
-            .as_ref(),
+        profile.shortcut_rules.as_ref(),
     )
 }
 
@@ -542,13 +530,12 @@ pub fn reject_qa_translation_hotkey_overlap_with_rules(
 pub fn reject_qa_switch_style_hotkey_overlap(
     qa: &ShortcutBinding,
     switch_style: &ShortcutBinding,
+    profile: &PlatformProfile,
 ) -> Result<(), String> {
     reject_qa_switch_style_hotkey_overlap_with_rules(
         qa,
         switch_style,
-        PlatformProfile::current_host_transitional()
-            .shortcut_rules
-            .as_ref(),
+        profile.shortcut_rules.as_ref(),
     )
 }
 
@@ -568,14 +555,9 @@ pub fn reject_qa_switch_style_hotkey_overlap_with_rules(
 pub fn reject_qa_open_app_hotkey_overlap(
     qa: &ShortcutBinding,
     open_app: &ShortcutBinding,
+    profile: &PlatformProfile,
 ) -> Result<(), String> {
-    reject_qa_open_app_hotkey_overlap_with_rules(
-        qa,
-        open_app,
-        PlatformProfile::current_host_transitional()
-            .shortcut_rules
-            .as_ref(),
-    )
+    reject_qa_open_app_hotkey_overlap_with_rules(qa, open_app, profile.shortcut_rules.as_ref())
 }
 
 pub fn reject_qa_open_app_hotkey_overlap_with_rules(
@@ -589,13 +571,12 @@ pub fn reject_qa_open_app_hotkey_overlap_with_rules(
 pub fn reject_qa_less_computer_hotkey_overlap(
     qa: &ShortcutBinding,
     less_computer: &ShortcutBinding,
+    profile: &PlatformProfile,
 ) -> Result<(), String> {
     reject_qa_less_computer_hotkey_overlap_with_rules(
         qa,
         less_computer,
-        PlatformProfile::current_host_transitional()
-            .shortcut_rules
-            .as_ref(),
+        profile.shortcut_rules.as_ref(),
     )
 }
 
@@ -614,13 +595,23 @@ pub fn reject_qa_less_computer_hotkey_overlap_with_rules(
 
 pub fn reject_non_dictation_side_specific_shortcuts(
     preferences: &UserPreferences,
+    profile: &PlatformProfile,
 ) -> Result<(), String> {
     reject_non_dictation_side_specific_shortcuts_with_rules(
         preferences,
-        PlatformProfile::current_host_transitional()
-            .shortcut_rules
-            .as_ref(),
+        profile.shortcut_rules.as_ref(),
     )
+}
+
+fn less_computer_binding_with_rules<'a>(
+    binding: &'a Option<ShortcutBinding>,
+    rules: &dyn ShortcutPlatformRules,
+) -> Option<&'a ShortcutBinding> {
+    if rules.supports_less_computer_hotkeys() {
+        binding.as_ref()
+    } else {
+        None
+    }
 }
 
 pub fn reject_non_dictation_side_specific_shortcuts_with_rules(
@@ -632,7 +623,7 @@ pub fn reject_non_dictation_side_specific_shortcuts_with_rules(
         preferences.qa_hotkey.as_ref(),
         preferences.switch_style_hotkey.as_ref(),
         preferences.open_app_hotkey.as_ref(),
-        preferences.coding_agent_voice_hotkey.as_ref(),
+        less_computer_binding_with_rules(&preferences.coding_agent_voice_hotkey, rules),
         preferences.quick_note_hotkey.as_ref(),
     ]
     .into_iter()
@@ -651,13 +642,12 @@ pub fn reject_non_dictation_side_specific_shortcuts_with_rules(
 pub fn reject_selection_polish_hotkey_collisions(
     selection_polish: &ShortcutBinding,
     preferences: &UserPreferences,
+    profile: &PlatformProfile,
 ) -> Result<(), String> {
     reject_selection_polish_hotkey_collisions_with_rules(
         selection_polish,
         preferences,
-        PlatformProfile::current_host_transitional()
-            .shortcut_rules
-            .as_ref(),
+        profile.shortcut_rules.as_ref(),
     )
 }
 
@@ -702,7 +692,7 @@ pub fn reject_selection_polish_hotkey_collisions_with_rules(
             rules,
         )?;
     }
-    if let Some(binding) = preferences.coding_agent_voice_hotkey.as_ref() {
+    if let Some(binding) = less_computer_binding_with_rules(&preferences.coding_agent_voice_hotkey, rules) {
         reject_overlap_with_rules(
             selection_polish,
             binding,
@@ -758,7 +748,7 @@ fn reject_style_pack_hotkey_overlap_with_others_with_rules(
             "风格快捷键不能和打开应用快捷键相同",
         ),
         (
-            preferences.coding_agent_voice_hotkey.as_ref(),
+            less_computer_binding_with_rules(&preferences.coding_agent_voice_hotkey, rules),
             "风格快捷键不能和 Less Computer 快捷键相同",
         ),
         (
@@ -781,13 +771,12 @@ fn reject_style_pack_hotkey_overlap_with_others_with_rules(
 pub fn reject_style_pack_hotkey_conflicts(
     hotkeys: &[StylePackHotkey],
     preferences: &UserPreferences,
+    profile: &PlatformProfile,
 ) -> Result<(), String> {
     reject_style_pack_hotkey_conflicts_with_rules(
         hotkeys,
         preferences,
-        PlatformProfile::current_host_transitional()
-            .shortcut_rules
-            .as_ref(),
+        profile.shortcut_rules.as_ref(),
     )
 }
 
@@ -828,14 +817,9 @@ pub fn reject_style_pack_hotkey_conflicts_with_rules(
 pub fn reconcile_hotkey_collisions(
     preferences: &mut UserPreferences,
     previous: &UserPreferences,
+    profile: &PlatformProfile,
 ) -> usize {
-    reconcile_hotkey_collisions_with_rules(
-        preferences,
-        previous,
-        PlatformProfile::current_host_transitional()
-            .shortcut_rules
-            .as_ref(),
-    )
+    reconcile_hotkey_collisions_with_rules(preferences, previous, profile.shortcut_rules.as_ref())
 }
 
 pub fn reconcile_hotkey_collisions_with_rules(
@@ -921,13 +905,16 @@ pub fn reconcile_hotkey_collisions_with_rules(
     let mut higher = vec![preferences.dictation_hotkey.clone()];
     let mut adjusted = 0;
     for key in ORDER {
+        if key == NonCoreHotkey::LessComputer && !rules.supports_less_computer_hotkeys() {
+            continue;
+        }
         let Some(current) = key.get(preferences) else {
             continue;
         };
         let reserved = if key == NonCoreHotkey::SkipAutoStyle {
             vec![
-                preferences.coding_agent_panel_hotkey.as_ref(),
-                preferences.coding_agent_quick_hotkey.as_ref(),
+                less_computer_binding_with_rules(&preferences.coding_agent_panel_hotkey, rules),
+                less_computer_binding_with_rules(&preferences.coding_agent_quick_hotkey, rules),
             ]
         } else {
             Vec::new()
@@ -993,13 +980,11 @@ pub fn reconcile_hotkey_collisions_with_rules(
     adjusted
 }
 
-pub fn reject_hotkey_collisions(preferences: &UserPreferences) -> Result<(), String> {
-    reject_hotkey_collisions_with_rules(
-        preferences,
-        PlatformProfile::current_host_transitional()
-            .shortcut_rules
-            .as_ref(),
-    )
+pub fn reject_hotkey_collisions(
+    preferences: &UserPreferences,
+    profile: &PlatformProfile,
+) -> Result<(), String> {
+    reject_hotkey_collisions_with_rules(preferences, profile.shortcut_rules.as_ref())
 }
 
 pub fn reject_hotkey_collisions_with_rules(
@@ -1014,9 +999,9 @@ pub fn reject_hotkey_collisions_with_rules(
         preferences.qa_hotkey.as_ref(),
         preferences.switch_style_hotkey.as_ref(),
         preferences.open_app_hotkey.as_ref(),
-        preferences.coding_agent_voice_hotkey.as_ref(),
-        preferences.coding_agent_panel_hotkey.as_ref(),
-        preferences.coding_agent_quick_hotkey.as_ref(),
+        less_computer_binding_with_rules(&preferences.coding_agent_voice_hotkey, rules),
+        less_computer_binding_with_rules(&preferences.coding_agent_panel_hotkey, rules),
+        less_computer_binding_with_rules(&preferences.coding_agent_quick_hotkey, rules),
         preferences.quick_note_hotkey.as_ref(),
         preferences.selection_polish_hotkey.as_ref(),
     ].into_iter().flatten() {
@@ -1025,7 +1010,7 @@ pub fn reject_hotkey_collisions_with_rules(
     reject_non_dictation_side_specific_shortcuts_with_rules(preferences, rules)?;
     let switch_style = preferences.switch_style_hotkey.as_ref();
     let open_app = preferences.open_app_hotkey.as_ref();
-    let less_computer = preferences.coding_agent_voice_hotkey.as_ref();
+    let less_computer = less_computer_binding_with_rules(&preferences.coding_agent_voice_hotkey, rules);
     let quick_note = preferences.quick_note_hotkey.as_ref();
     if let Some(binding) = quick_note {
         reject_overlap_with_rules(
@@ -1159,13 +1144,11 @@ pub fn reject_hotkey_collisions_with_rules(
     )
 }
 
-pub fn validate_skip_auto_style_hotkey(binding: &ShortcutBinding) -> Result<(), String> {
-    validate_skip_auto_style_hotkey_with_rules(
-        binding,
-        PlatformProfile::current_host_transitional()
-            .shortcut_rules
-            .as_ref(),
-    )
+pub fn validate_skip_auto_style_hotkey(
+    binding: &ShortcutBinding,
+    profile: &PlatformProfile,
+) -> Result<(), String> {
+    validate_skip_auto_style_hotkey_with_rules(binding, profile.shortcut_rules.as_ref())
 }
 
 pub fn validate_skip_auto_style_hotkey_with_rules(
@@ -1192,6 +1175,7 @@ pub fn validate_skip_auto_style_hotkey_with_rules(
 
 #[cfg(test)]
 mod tests {
+    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
 
     #[test]
@@ -1260,20 +1244,75 @@ mod tests {
     }
 
     #[test]
-    fn validates_shared_shortcut_grammar_without_a_native_hotkey_crate() {
-        assert!(validate_shortcut_binding(&combo("D", &["cmd", "shift"])).is_ok());
-        assert!(validate_shortcut_binding(&combo("?", &["shift"])).is_ok());
-        for number in 1..=20 {
-            assert!(validate_shortcut_binding(&combo(&format!("F{number}"), &[])).is_ok());
-        }
-        assert!(validate_shortcut_binding(&combo(" f20 ", &[])).is_ok());
-        assert!(validate_shortcut_binding(&combo("F21", &[])).is_err());
+    fn retired_less_computer_does_not_reserve_keys_or_discard_saved_bindings() {
+        let profile = PlatformProfile::linux();
+        let retired = PlatformProfile::macos(false);
+        let left_control = binding_from_legacy_trigger(HotkeyTrigger::LeftControl);
+        let fresh = UserPreferences {
+            dictation_hotkey: left_control.clone(),
+            ..UserPreferences::default()
+        };
+        assert_eq!(fresh.coding_agent_voice_hotkey, Some(left_control.clone()));
         assert_eq!(
-            validate_shortcut_binding(&combo("D", &["hyper"])),
+            reject_hotkey_collisions_with_rules(&fresh, retired.shortcut_rules.as_ref()),
+            Ok(())
+        );
+        let mut prefs = UserPreferences {
+            dictation_hotkey: left_control.clone(),
+            coding_agent_enabled: true,
+            testing_features_enabled: true,
+            coding_agent_voice_hotkey: Some(left_control.clone()),
+            ..UserPreferences::default()
+        };
+        assert_eq!(
+            reject_hotkey_collisions_with_rules(&prefs, profile.shortcut_rules.as_ref()),
+            Err("Less Computer 快捷键不能和听写快捷键相同".into())
+        );
+        let rules = retired.shortcut_rules.as_ref();
+        assert_eq!(reject_hotkey_collisions_with_rules(&prefs, rules), Ok(()));
+        let previous = prefs.clone();
+        assert_eq!(reconcile_hotkey_collisions_with_rules(&mut prefs, &previous, rules), 0);
+        assert_eq!(prefs.coding_agent_voice_hotkey, Some(left_control));
+
+        prefs.dictation_hotkey = combo("F8", &[]);
+        prefs.open_app_hotkey = Some(prefs.dictation_hotkey.clone());
+        assert!(reject_hotkey_collisions_with_rules(&prefs, rules).is_err());
+    }
+
+    #[test]
+    fn validates_shared_shortcut_grammar_without_a_native_hotkey_crate() {
+        assert!(validate_shortcut_binding(
+            &combo("D", &["cmd", "shift"]),
+            &crate::PlatformProfile::portable()
+        )
+        .is_ok());
+        assert!(validate_shortcut_binding(
+            &combo("?", &["shift"]),
+            &crate::PlatformProfile::portable()
+        )
+        .is_ok());
+        for number in 1..=20 {
+            assert!(validate_shortcut_binding(
+                &combo(&format!("F{number}"), &[]),
+                &crate::PlatformProfile::portable()
+            )
+            .is_ok());
+        }
+        assert!(validate_shortcut_binding(
+            &combo(" f20 ", &[]),
+            &crate::PlatformProfile::portable()
+        )
+        .is_ok());
+        assert!(
+            validate_shortcut_binding(&combo("F21", &[]), &crate::PlatformProfile::portable())
+                .is_err()
+        );
+        assert_eq!(
+            validate_shortcut_binding(&combo("D", &["hyper"]), &crate::PlatformProfile::portable()),
             Err(ShortcutBindingError::UnsupportedModifier("hyper".into()))
         );
         assert_eq!(
-            validate_shortcut_binding(&combo("VolumeUp", &[])),
+            validate_shortcut_binding(&combo("VolumeUp", &[]), &crate::PlatformProfile::portable()),
             Err(ShortcutBindingError::UnsupportedKey("VolumeUp".into()))
         );
     }
@@ -1282,58 +1321,82 @@ mod tests {
     fn mouse_bindings_are_dictation_only_and_reject_side_modifiers() {
         for primary in ["Mouse4", "Mouse5"] {
             let binding = combo(primary, &["ctrl"]);
-            assert!(validate_shortcut_binding(&binding).is_ok());
+            assert!(
+                validate_shortcut_binding(&binding, &crate::PlatformProfile::portable()).is_ok()
+            );
             assert_eq!(
                 reject_side_specific_non_dictation(&binding).unwrap_err(),
                 MOUSE_NON_DICTATION_MSG
             );
-            assert!(validate_shortcut_binding(&combo(primary, &["ctrl-left"])).is_err());
+            assert!(validate_shortcut_binding(
+                &combo(primary, &["ctrl-left"]),
+                &crate::PlatformProfile::portable()
+            )
+            .is_err());
             let preferences = UserPreferences {
                 qa_hotkey: Some(binding),
                 ..UserPreferences::default()
             };
-            assert!(reject_hotkey_collisions(&preferences).is_err());
+            assert!(
+                reject_hotkey_collisions(&preferences, &crate::PlatformProfile::portable())
+                    .is_err()
+            );
         }
     }
 
     #[test]
     fn side_specific_rules_are_shared_by_all_hosts() {
         let side_specific = combo("D", &["cmd-left", "shift-right"]);
-        assert!(validate_shortcut_binding(&side_specific).is_ok());
+        assert!(
+            validate_shortcut_binding(&side_specific, &crate::PlatformProfile::portable()).is_ok()
+        );
         assert!(binding_requires_side_aware_hook(&side_specific));
         assert_eq!(
             reject_side_specific_non_dictation(&side_specific).unwrap_err(),
             SIDE_SPECIFIC_NON_DICTATION_MSG
         );
-        assert!(validate_shortcut_binding(&combo("D", &["cmd-left", "shift"])).is_err());
+        assert!(validate_shortcut_binding(
+            &combo("D", &["cmd-left", "shift"]),
+            &crate::PlatformProfile::portable()
+        )
+        .is_err());
     }
 
     #[test]
     fn modifier_chords_require_multiple_unique_side_specific_modifiers() {
         let chord = combo("ModifierChord", &["ctrl-left", "super-left"]);
-        assert!(validate_shortcut_binding(&chord).is_ok());
+        assert!(validate_shortcut_binding(&chord, &crate::PlatformProfile::portable()).is_ok());
         assert!(binding_requires_side_aware_hook(&chord));
         assert!(is_modifier_chord_binding(&chord));
 
-        assert!(validate_shortcut_binding(&combo("ModifierChord", &["ctrl-left"])).is_err());
-        assert!(
-            validate_shortcut_binding(&combo("ModifierChord", &["ctrl", "super-left"])).is_err()
-        );
-        assert!(
-            validate_shortcut_binding(&combo("ModifierChord", &["cmd-left", "super-left"]))
-                .is_err()
-        );
+        assert!(validate_shortcut_binding(
+            &combo("ModifierChord", &["ctrl-left"]),
+            &crate::PlatformProfile::portable()
+        )
+        .is_err());
+        assert!(validate_shortcut_binding(
+            &combo("ModifierChord", &["ctrl", "super-left"]),
+            &crate::PlatformProfile::portable()
+        )
+        .is_err());
+        assert!(validate_shortcut_binding(
+            &combo("ModifierChord", &["cmd-left", "super-left"]),
+            &crate::PlatformProfile::portable()
+        )
+        .is_err());
     }
 
     #[test]
     fn overlap_and_legacy_conversion_have_one_shared_implementation() {
         assert!(bindings_overlap(
             &combo("D", &["ctrl-left"]),
-            &combo("D", &["ctrl"])
+            &combo("D", &["ctrl"]),
+            &crate::PlatformProfile::portable(),
         ));
         assert!(!bindings_overlap(
             &combo("D", &["ctrl-left"]),
-            &combo("D", &["ctrl", "shift"])
+            &combo("D", &["ctrl", "shift"]),
+            &crate::PlatformProfile::portable(),
         ));
         let binding = binding_from_legacy_trigger(HotkeyTrigger::RightControl);
         assert_eq!(
@@ -1357,11 +1420,12 @@ mod tests {
         };
         let mut next = previous.clone();
 
-        let adjusted = reconcile_hotkey_collisions(&mut next, &previous);
+        let adjusted =
+            reconcile_hotkey_collisions(&mut next, &previous, &crate::PlatformProfile::portable());
 
         assert_eq!(adjusted, 1);
         assert!(next.selection_polish_hotkey.is_none());
-        assert!(reject_hotkey_collisions(&next).is_ok());
+        assert!(reject_hotkey_collisions(&next, &crate::PlatformProfile::portable()).is_ok());
     }
 
     #[test]
@@ -1374,12 +1438,13 @@ mod tests {
         next.qa_hotkey = Some(combo("Shift", &[]));
         next.translation_hotkey = combo("D", &["cmd-left"]);
 
-        let adjusted = reconcile_hotkey_collisions(&mut next, &previous);
+        let adjusted =
+            reconcile_hotkey_collisions(&mut next, &previous, &crate::PlatformProfile::portable());
 
         assert_eq!(adjusted, 2);
         assert_eq!(next.qa_hotkey, previous.qa_hotkey);
         assert_eq!(next.translation_hotkey, previous.translation_hotkey);
-        assert!(reject_hotkey_collisions(&next).is_ok());
+        assert!(reject_hotkey_collisions(&next, &crate::PlatformProfile::portable()).is_ok());
     }
 
     #[test]
@@ -1391,11 +1456,12 @@ mod tests {
         let mut next = previous.clone();
         next.quick_note_hotkey = Some(next.dictation_hotkey.clone());
 
-        let adjusted = reconcile_hotkey_collisions(&mut next, &previous);
+        let adjusted =
+            reconcile_hotkey_collisions(&mut next, &previous, &crate::PlatformProfile::portable());
 
         assert_eq!(adjusted, 1);
         assert_eq!(next.quick_note_hotkey, previous.quick_note_hotkey);
-        assert!(reject_hotkey_collisions(&next).is_ok());
+        assert!(reject_hotkey_collisions(&next, &crate::PlatformProfile::portable()).is_ok());
     }
 
     #[test]
@@ -1417,11 +1483,12 @@ mod tests {
             },
         ];
 
-        let adjusted = reconcile_hotkey_collisions(&mut next, &previous);
+        let adjusted =
+            reconcile_hotkey_collisions(&mut next, &previous, &crate::PlatformProfile::portable());
 
         assert_eq!(adjusted, 2);
         assert_eq!(next.style_pack_hotkeys.len(), 1);
         assert_eq!(next.style_pack_hotkeys[0].pack_id, "custom.two");
-        assert!(reject_hotkey_collisions(&next).is_ok());
+        assert!(reject_hotkey_collisions(&next, &crate::PlatformProfile::portable()).is_ok());
     }
 }

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="openless-all/app/src-tauri/icons/128x128@2x.png" alt="OpenLess" width="128" height="128" />
+  <img src="openless-all/desktop/icons/128x128@2x.png" alt="OpenLess" width="128" height="128" />
 </p>
 
 <h1 align="center">OpenLess</h1>
@@ -29,7 +29,7 @@
 
 <p align="center">
   <a href="https://github.com/Open-Less/openless/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/Open-Less/openless?style=flat-square&color=2c5282" /></a>
-  <a href="https://github.com/Open-Less/openless/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/Open-Less/openless/total?style=flat-square&color=c05621" /></a>
+  <a href="https://github.com/Open-Less/openless/releases" title="GitHub Releases downloads only; excludes other channels"><img alt="GitHub Releases Downloads" src="https://img.shields.io/github/downloads/Open-Less/openless/total?label=GitHub%20Release%20downloads&style=flat-square&color=c05621" /></a>
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/Open-Less/openless?style=flat-square&color=2f855a" /></a>
   <a href="https://github.com/Open-Less/openless"><img alt="Stars" src="https://img.shields.io/github/stars/Open-Less/openless?style=flat-square&color=805ad5" /></a>
 </p>
@@ -41,6 +41,10 @@
   <img alt="Android" src="https://img.shields.io/badge/Android-8%2B-3ddc84?style=flat-square&logo=android&logoColor=white" />
   <img alt="iOS" src="https://img.shields.io/badge/iOS-16%2B-000000?style=flat-square&logo=apple&logoColor=white" />
   <img alt="HarmonyOS" src="https://img.shields.io/badge/HarmonyOS-supported-0a59f7?style=flat-square" />
+</p>
+
+<p align="center">
+  <sub>Download stats count GitHub Releases assets only; other channels such as Homebrew and auto-updates are not included.</sub>
 </p>
 
 <p align="center">
@@ -239,14 +243,13 @@ Get running in three steps:
 
 ## Contributing
 
-Pull requests are welcome — please target the `beta` branch (`main` tracks stable releases). Shared sources and build roots live in `openless-all/app`; platform sources and packaging live alongside it in `android`, `harmony`, `linux`, `windows`, `macos`, and `ios`. Before diving into the codebase, check [docs/architecture.md](docs/architecture.md) for the platform layout and module links, and [openless-all/README.md](openless-all/README.md) to build locally.
+Pull requests are welcome — please target the `beta` branch (`main` tracks stable releases). The three GPUI clients share [the desktop workspace](openless-all/desktop/) and [OpenLess Core](openless-all/app/crates/openless-core/). Platform adapters and packaging live in sibling directories. Before diving into the codebase, check [docs/architecture.md](docs/architecture.md) for the platform layout and module links, and [openless-all/README.md](openless-all/README.md) to build locally.
 
 ## Acknowledgements & Credits
 
 Thanks to our sponsors, contributors, and everyone in the LinuxDo community for the ideas, testing, and support.
 
 - **Rare UI** (Copyright (c) 2026 Swami Malode, [MIT + Commons Clause + Attribution](openless-all/app/public/licenses/rare-ui-LICENSE.txt)): adapted components for the activity card, password input eye animation, toast notifications, and Ask Anything prompt box.
-- **Open Runde Fonts**: bundled UI typography under the [SIL Open Font License 1.1](openless-all/app/public/licenses/open-runde-OFL.txt).
 
 Full credits: [docs/ATTRIBUTION.md](docs/ATTRIBUTION.md) (and in-app under **Settings → About and updates → Component credits**).
 

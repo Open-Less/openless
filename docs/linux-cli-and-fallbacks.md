@@ -1,4 +1,4 @@
-# Linux CLI Mode, Multi-API Fallbacks & Dual Frontends
+# Linux CLI, desktop and platform fallbacks
 
 ## 1. Multi-API Fallback Chains
 
@@ -6,81 +6,57 @@ OpenLess on Linux no longer depends on a single input method or compositor proto
 
 ### Text Insertion (`LinuxTextInserter`)
 1. **Fcitx5 focused ticket** (`CaptureFocusedDictationTarget` -> `CommitDictationTarget`) — zero clipboard interference, full Unicode, password-field safe.
-2. **AT-SPI2 `EditableText`** (opt-in via Permissions -> Accessibility text targets) — verified editable text controls with stale-content rejection and full-field voice edit support.
-3. **Session Clipboard Fallback** (`wl-copy` on Wayland -> `xclip` / `xsel` on X11/XWayland -> running Fcitx5) — returns `CopiedFallback` instead of dropping dictated text in terminals, GNOME/IBus, or non-AT-SPI apps.
-4. **Terminal Direct Output** (`openless ctl dictate`) — prints recognized text straight to `stdout` for Zsh/Bash/Fish/tmux/Neovim cursor insertion.
+2. **AT-SPI2 `EditableText`** (auto-enabled in graphical desktop sessions; optional in headless) — verified editable text controls with stale-content rejection and full-field voice edit support.
+3. **IBus dynamic engine** (when Fcitx5 is not ready and `enable_linux_ibus` is enabled) — verified non-password surrounding-text commit.
+4. **RemoteDesktop Portal v2 keyboard** (when authorized and backed by live AT-SPI text/caret proof) — printable Unicode keysyms with postimage verification.
+5. **Session Clipboard Fallback** (`wl-copy` on Wayland -> `xclip` / `xsel` on X11/XWayland -> running Fcitx5) — returns `CopiedFallback` instead of dropping dictated text in terminals or non-AT-SPI apps.
+6. **Terminal Direct Output** (`openless ctl dictate`) — prints recognized text straight to `stdout` for Zsh/Bash/Fish/tmux/Neovim cursor insertion.
 
 ### Global Hotkeys
-1. **XDG GlobalShortcuts Portal** (Wayland/KDE/GNOME/wlroots, explicitly authorized; uses Freedesktop Shortcuts Spec XKB keysym triggers).
+1. **XDG GlobalShortcuts Portal** (Wayland/KDE/GNOME/wlroots, auto-requested on Wayland graphical sessions when Fcitx5 is absent; uses Freedesktop Shortcuts Spec XKB keysym triggers).
 2. **Pure X11 `XGrabKey`** (automatically enabled on pure X11 sessions when Fcitx5 is unavailable; runtime `dlopen("libX11.so.6")` with zero compile-time X11 dependency).
 3. **Fcitx5 Plugin** (within connected Fcitx5 input contexts).
-4. **CLI / Unix Control Socket** (`openless ctl toggle|dictate`) — works in any window manager (Sway, Hyprland, i3, KDE, GNOME) and over TTY/SSH.
+4. **CLI / Unix Control Socket** (`openless ctl toggle|dictate`) — works in any window manager (Sway, Hyprland, Niri, i3, KDE, GNOME) and over TTY/SSH.
 
 ### Active Window Identity, Selection, Picker & Audio Fallbacks
-- **Front App Detection (`active_window.rs`)**: use `printf '{}' | openless ctl config call get_active_app` for `appId`, `appName`, and nullable `windowTitle`. Resolution prefers Hyprland/Sway, native X11, or authorized GNOME Shell Introspect metadata, then an opted-in AT-SPI focus lease and the running Fcitx5 addon's focused program. KDE Wayland and GNOME sessions that deny Introspect use the latter sources; no compositor scripts or extensions are installed. XWayland's stale root focus is not used on Wayland. Window titles are read only by the explicit metadata command, not by dictation or app-style routing. If no source can verify the active app, the command returns `null`.
+- **Front App Detection (`active_window.rs`)**: use `printf '{}' | openless ctl config call get_active_app` for `appId`, `appName`, and nullable `windowTitle`. Resolution prefers Hyprland, Niri (`NIRI_SOCKET`), Sway, native X11, or authorized GNOME Shell Introspect metadata, then AT-SPI focus and the running Fcitx5 addon's focused program. KDE Wayland and GNOME sessions that deny Introspect use the latter sources; no compositor scripts or extensions are installed. Wayland's `ext-foreign-toplevel-list-v1` has no activated/focused state and is used only for window inventory (`get_linux_window_inventory`), never focus inference. XWayland's stale root focus is not used on Wayland. Window titles are read only by the explicit metadata command, not by dictation or app-style routing. If no source can verify the active app, the command returns `null`.
 - **Selection Capture & Replacement (`selection.rs`, `qa.rs`, `text_access.rs`)**: `Fcitx5` -> `AT-SPI2` -> `PRIMARY selection (wl-paste --primary / xclip / xsel)`. AT-SPI compares the frozen field contents and selection, checks focus, and verifies the postimage after a direct replacement or revert. A lost reply or partial write returns non-retryable `outcome_unknown`; OpenLess does not automatically copy, recommit, or undo. Inspect the original field before capturing it again.
 - **File & Directory Picker (`portal_picker.rs`, `system.rs`)**: `org.freedesktop.portal.FileChooser` D-Bus Portal first (native KDE/GNOME/wlroots dialogs) -> `kdialog` -> `zenity`.
 - **Microphone Default Detection (`capabilities.rs`)**: `pactl` -> `wpctl inspect @DEFAULT_AUDIO_SOURCE@` (for minimal PipeWire systems without `pulseaudio-utils`).
 
 ---
 
-## 2. Linux release editions and GUI frontends
+## 2. Linux release editions
 
-Linux has two mutually exclusive package editions (they share the `openless`
-command and the same user data):
+The UI and CLI editions share the `openless` command, local data and backend. Install one edition at a time.
 
-| Edition | Package name | Contents |
+| Edition | Package | Contents |
 | --- | --- | --- |
-| **CLI-only** | `openless-cli` | Rust backend/CLI, launcher, version and edition metadata. No Qt, GTK, WebEngine, React assets, Fcitx5 addon, desktop entry or icons. No mandatory GUI/Fcitx5 package dependencies. |
-| **UI** | `openless` | The same backend/CLI plus Qt6 and GTK4 shells, React assets, Fcitx5 addon and desktop integration. Qt is the default; GTK is the optional alternative. |
+| UI | `openless` | GPUI application, backend, CLI, Fcitx5 addon and desktop integration |
+| CLI | `openless-cli` | Backend, headless daemon, launcher and CLI |
 
-The CLI edition still needs native audio and D-Bus **libraries** (ALSA, PipeWire,
-libdbus), not a running desktop, session bus, Secret Service, Fcitx5, or AT-SPI.
-Missing session services are nonfatal; their capabilities are unavailable, not
-silently emulated. Cloud credentials still require an available credential vault;
-headless operation does not bypass that requirement. Headless startup disables
-tray registration and GUI presentation even if a desktop session bus is inherited.
-`ctl status --json` reports `headless`, presentation, adapter and credential state.
+The UI launcher accepts `--frontend=gpui` and `--frontend=auto`. Older `--frontend=qt` and `--frontend=gtk` shortcuts resolve to the same GPUI executable. Both editions support `--headless` and `ctl`. A plain CLI-edition launch runs the daemon in the foreground.
 
-With neither UI shell installed, `openless` (including `--frontend=auto`) starts
-headless in the **foreground**, rather than failing on a missing Qt/GTK executable.
-Use `openless ctl daemon start` for detached operation, `openless ctl --help` for
-CLI commands, or `openless --help` for launcher help. Both editions support
-`openless --headless` and every `openless ctl ...` command. Installing a UI shell
-restores the normal graphical default.
+```sh
+openless
+openless --minimized
+openless ctl status --json
+openless ctl --help
+```
+
+Headless startup disables tray and GUI presentation. The CLI package still requires native audio and D-Bus libraries. Capabilities such as Secret Service, AT-SPI and Fcitx5 depend on services available in the current session. Cloud credentials require a working credential vault.
 
 ### Building packages
 
-```sh
-# Set OPENLESS_LINUX_VERSION to the release version with the current
-# openless-all/linux/host/package-revision suffix first.
-bash openless-all/linux/scripts/package-linux-qt.sh --edition cli
-bash openless-all/linux/scripts/package-linux-qt.sh --edition ui   # default, backward compatible
-bash openless-all/linux/scripts/package-linux-qt.sh --edition all  # both in one output directory
-bash openless-all/linux/scripts/verify-linux-host-packages.sh     # detects one or both editions
-```
-
-Existing `OPENLESS_*` binary/build overrides and `OPENLESS_PACKAGE_OUTPUT` remain
-supported. CLI packaging never builds or requires the GUI shells, React dist or
-Fcitx5 addon. UI artifact names retain `OpenLess-Linux-...`; CLI artifacts use
-`OpenLess-CLI-Linux-...`, in deb/rpm format. `all` writes both pairs with a shared
-`SHA256SUMS`; the verifier checks metadata, payloads and dependencies, including a
-strict CLI payload allowlist. RPM creation requires `rpmbuild`; full verification
-requires both deb and rpm artifacts. The editions conflict rather than overwrite
-each other's shared files.
-
-### Dual GUI frontends (UI edition)
+Run `./build linux` from the repository root for normal distribution packages. For individual editions on a host with DEB and RPM tools, use the underlying package scripts.
 
 ```sh
-openless                  # Default: Qt6 WebEngine (auto-falls back to GTK if Qt binary is absent)
-openless --frontend=qt    # Explicit Qt6 WebEngine
-openless --frontend=gtk   # Explicit GTK4 + WebKitGTK
-openless --frontend=auto  # Automatic Qt -> GTK selection
+export OPENLESS_LINUX_VERSION="$(cut -d+ -f1 VERSION)-$(cat openless-all/linux/host/package-revision)"
+bash openless-all/linux/scripts/package-linux.sh --edition all
+bash openless-all/linux/scripts/verify-linux-host-packages.sh
 ```
 
-Both shells share one singleton lock (`openless.lock`), one window handoff socket (`openless-host.sock`), one Rust backend (`openless-linux-web`), SSE auto-reconnect, render-process crash recovery, orphan-backend cleanup, and non-layer-shell fallback windows on GNOME Wayland and X11.
-
----
+Choose `--edition cli` or `--edition ui` for one package set. The UI edition uses `OPENLESS_DESKTOP_BINARY` for a prebuilt executable. The CLI edition uses `OPENLESS_HOST_BINARY` and skips GUI and Fcitx5 builds. `OPENLESS_PACKAGE_OUTPUT` selects the artifact output directory (staging uses a temporary `.stage.*` subdirectory inside it). The package verifier checks metadata, payloads and dependencies for both editions.
 
 ## 3. Headless & Command-Line Mode (`openless --headless` / `openless ctl`)
 
@@ -111,7 +87,7 @@ recording does not start unless `--no-cues` was explicitly selected. The existin
 native CPAL audio path is reused. `--manual` selects the old interactive path;
 TTY detection defaults to quiet mode when stdin is a terminal and neither DISPLAY
 nor WAYLAND_DISPLAY is set. Generated shell/editor bindings explicitly use
-`--tty`. The management dashboard below is a separate, explicitly opened view.
+`--tty`. Recording presentation is supplied only by an external event consumer.
 
 Client disconnect cancels its owned session. Five seconds without capture
 progress cancels as an audio fault, not silence; a thirty-minute session deadline
@@ -125,8 +101,8 @@ paste. Fully verified automatic tmux delivery remains follow-up work.
 
 **OpenLess does not ship built-in terminal recording-indicator UI.** Quiet terminal
 capture remains quiet; users may build an indicator in their own shell, tmux status
-line, bar or notification service using this opt-in stream. The separately opened
-management TUI is not an automatic terminal recording indicator.
+line, bar or notification service using this opt-in stream. There is no built-in
+recording dashboard or transient recording/transcribing redraw.
 
 ```sh
 openless ctl events --json
@@ -196,9 +172,10 @@ add your own supervised reconnect policy if desired. Never `eval` event data.
 Bash 5+ reports Readline cursor positions in characters; older Bash reports byte
 offsets. Generated bindings use the matching slicing/counting behavior, preserve
 the caller's locale, and append text literally, never `eval` it. A nonzero
-dictation exit leaves the original command buffer unchanged. Real interactive
-Bash 5 and private-tmux tests cover Chinese, emoji and multiline results; legacy
-Bash, Fish and Zsh still need their own installed-version acceptance tests.
+dictation exit leaves the original command buffer unchanged. Automated tests in
+`linux/runtime/src/ctl.rs` exercise Bash 5 helper scripts and validate generated
+tmux/Fish/Zsh/Neovim snippets; real installed-version shell acceptance should
+still be checked manually.
 Custom binding notation is validated before generating shell/Lua configuration:
 quoting, command substitutions, control characters and tmux/Fish command or
 redirection injection are rejected. This is not support for arbitrary shell code
@@ -220,27 +197,19 @@ already completed. A signal cannot retract a write or remote request completed
 before shutdown. SIGKILL cannot perform graceful cleanup; the next start still
 uses the existing safe stale-socket checks. These paths do not require systemd.
 
-### Low-memory interactive TTY dashboard
+### Recording state events and external hooks (no built-in indicator UI)
 
 ```sh
-openless ctl tui
+openless ctl events --json
 ```
 
-Connects to an already-running backend (`openless --headless` is sufficient),
-without starting another recorder, GUI, model runtime, or background polling loop.
-Type a letter and press Enter: `r` records, `h` shows the ten most recent history
-entries, `s` refreshes status, `p` selects a style, `m` selects a microphone, and
-`q` exits **only the client**, leaving the backend running. Lists display at most
-32 entries and recording-result previews at most 4096 characters; full results
-remain in backend history. This bounds the client view, not the backend history
-store's total memory. Ask/chat is not part of this first dashboard.
-
-Recording uses a session owned by this client, with direct application insertion
-disabled. Enter/Space finishes, Esc/Ctrl+C/q cancels; cancellation and terminal EOF
-never commit a recording. Terminal control characters in displayed backend text
-are filtered. There is no automatic permission request or daemon startup just
-from opening this dashboard. Scripted callers should use the existing CLI/JSON
-commands instead of `tui`.
+The CLI exposes flushed NDJSON state events to external consumers. It does not
+render a recording indicator, meter or terminal dashboard. The previous `ctl tui`
+entry has been retired; it returns a usage error pointing to the event stream.
+Existing explicit/scripted recording and configuration commands remain available.
+A status consumer does not start capture or launch a daemon, and disconnecting a
+hook does not finalize or replay audio. Presentation belongs to the user's
+external hook, not the backend process.
 
 ### Local control transport safeguards
 
@@ -278,18 +247,18 @@ Data defaults to `$XDG_DATA_HOME/OpenLess` (`~/.local/share/OpenLess`).
 
 Before Core opens data, the backend rejects a foreign, symlink, relative or
 non-private data root and acquires `.backend.lock` there. New directories are
-created `0700`; existing directories must be reviewed and made private explicitly.
+created `0700`; the default user-owned data directory is hardened to `0700` on
+startup, while custom `OPENLESS_DATA_DIR` roots must already be private.
 The lock is `0600`, no-follow, user-owned, and held for the backend lifetime.
 Different profiles can run concurrently; even with different runtime directories,
 two login sessions cannot write the same data directory concurrently. The second
 fails clearly rather than corrupting history or credentials. This is not yet
 support for two independent desktop sessions sharing one profile live.
 
-CLI-only `--headless` startup does not create an HTTP listener: all CLI management
-uses the same-UID Unix socket. Graphical mode still has its HTTP surface; the UID
-checks on the control socket must **not** be described as authenticating that
-separate surface. Full cross-user graphical HTTP isolation remains follow-up work.
-No claim is made that audio devices support concurrent capture by multiple users.
+Both `--headless` and GPUI desktop modes use the same-UID Unix control socket
+rather than a local graphical HTTP server (only the explicit LAN remote-input
+feature opens an HTTPS server). No claim is made that audio devices support
+concurrent capture by multiple users.
 
 ### Configuration and Wallet management without a GUI
 
@@ -316,17 +285,68 @@ read-only status interface, and their output must not be logged casually.
 Credential reads now use bounded Secret Service `SearchItems`/`OpenSession`/
 `GetSecrets` calls without `Unlock`, `Prompt`, collection creation or implicit
 keyring-library unlock. Locked collections/items, including an item locking
-between search and read, return an error. `plain` is the standard authenticated
-local-bus session algorithm, not a plaintext-disk fallback. Explicit unlock
-remains a separate user action; writes/removals retain their existing keyring
-adapter and passive persistent-vault guard.
+between search and read, return retryable `VaultLocked` immediately after the
+passive lock check. `plain` is the standard authenticated local-bus session
+algorithm, not a plaintext-disk fallback. Startup and initial credential reads
+never initialize the keyring adapter or show a dialog. Explicit `wallet unlock`
+(or `desktop_ready` if invoked over the control socket) requests the standard
+`Secret.Service.Unlock(ao)` on a background worker with bounded D-Bus calls,
+a 120-second dialog deadline and prompt dismissal on cancellation/error/timeout;
+no UI thread waits for a user. Writes/removals retain their
+keyring adapter, mutation barrier and passive persistent-vault guard.
 
-Cloud-password fallback is **not implemented yet**. The current sync service also
-needs authentication and a Wallet-protected local key; a sync password alone does
-not bypass those dependencies. No plaintext fallback, silent cloud restore,
-automatic migration, or false successful cloud save has been added. An opt-in
-memory-only credential mode, encrypted cloud write/receipt handling and explicit
-Wallet-return migration remain required before enabling that feature.
+CLI and GUI share the **standard local configuration and credential store**.
+Cloud backup settings are not a CLI configuration source or credential fallback.
+The configuration directory's `credential-backend` file durably binds all
+provider, E2EE and SIWC secret operations to one backend. This identity survives
+restart and deletion of the last secret. A temporarily unreachable bound backend
+returns an error; a different startup environment never silently selects another
+store. Backend changes require an explicit offline credential migration, not
+removal of the binding as a troubleshooting step. Legacy profiles that already
+contain `credentials.encrypted/`, `credential-metadata.json`, `siwc-transaction.lock`,
+or `encrypted-sync{,-limited-v1}/*.enc` without a `credential-backend` file are
+detected automatically and fail closed rather than re-binding to another store.
+The only local credential routes are:
+
+- **Secret Service / system Keyring** when present, including a locked wallet.
+  A locked, temporary, missing-default or malfunctioning wallet does not switch
+  to a different store. Unlock/repair the existing wallet instead.
+- **systemd machine-key credentials** for an already bound machine store, or
+  an unbound new store only when successful Session Bus queries confirm neither
+  an owner nor an activatable Secret Service, and user-scoped host-key encryption
+  and decryption pass a pipe-only preflight. Availability is rechecked after the
+  preflight before binding. An idle activatable or delayed-starting wallet stays
+  on Keyring. Failed Session Bus connections/queries or failed machine encryption
+  are errors, not permission to pin an unusable fallback.
+  `systemd-creds encrypt --user --with-key=host` and `decrypt --user`
+  exchange secrets only through stdin/stdout pipes. Ciphertext is atomically
+  stored under the profile's `credentials.encrypted/` directory. The installed
+  systemd version must support user-scoped host-key credentials; the machine key
+  must be provisioned by the administrator (see `systemd-creds setup` and the
+  local systemd manual). Missing tools, unsupported versions, inaccessible
+  machine keys, corrupt ciphertext and five-second helper timeouts are explicit
+  storage errors, never a plaintext downgrade. This route requires no memorized
+  password and ciphertext is bound to its account name and local machine/user.
+
+For systemd services, `LoadCredentialEncrypted=NAME:/path/to/ciphertext` can
+provision credentials instead. Provision a new service profile's
+`credential-backend` with the single line `systemd-creds` (and a final newline)
+before its first launch if there is no Session Bus. Do not overwrite an existing
+Keyring binding: migrate its secrets explicitly while hosts are stopped. `NAME` is the `openless-<sha256>` filename created
+by the local machine-key store (service and account identities are length-prefixed
+before hashing). Use the same name when encrypting/provisioning it, and a
+matching `User=`/user-scoped encryption policy. OpenLess reads the resulting
+systemd-managed `$CREDENTIALS_DIRECTORY/NAME` runtime mount without copying it
+to an application file. Loaded credentials are read-only for that invocation:
+change the encrypted service credential and restart to replace/remove one.
+The environment variable identifies only systemd's protected directory; it never
+contains a key or password. The encrypted profile files are machine-bound, not a
+portable backup; retain access to the original machine key when recovering them.
+
+No master-password vault, environment-variable secrets, application-owned
+plaintext credential files (including mode 0600), or cloud-password fallback are
+supported. No automatic migration between Keyring and machine credentials is
+performed; provider credentials and sync/SIWC secrets use the same routing policy.
 
 Fcitx hotkey configuration does not auto-activate an absent IME. When the addon is
 unavailable, desired settings can still be persisted; this does not mean those
@@ -345,8 +365,7 @@ Raw compositor output, including unrelated tree metadata, is never logged.
 
 ### Shared desktop adapter reliability (independent of GUI toolkit)
 
-The same Rust adapters are used by the current graphical host, CLI and future
-iced integration; these changes do not require maintaining Qt/GTK UI code.
+The GPUI desktop and CLI use the same Rust host adapters.
 
 - Clipboard helper writes and PRIMARY reads have a two-second budget per tool
   and a 4 MiB text/output cap. A stalled writer is terminated and reaped instead
@@ -361,10 +380,9 @@ iced integration; these changes do not require maintaining Qt/GTK UI code.
   permission, a working compositor connection, or successful clipboard delivery.
   Human CLI status labels this `clipboardTools` rather than claiming readiness.
   Missing optional `xclip`/`xsel` is reported honestly; nothing is auto-installed.
-- HTTP invoke command `get_linux_runtime_status` returns the same runtime status
-  as `openless ctl status --json`. It grants no permissions, reads no document
-  text and contains no credential values. It is available for new native UI
-  integration without modifying the old graphical frontends.
+- Control-socket command `get_linux_runtime_status` (via `openless ctl config call get_linux_runtime_status`)
+  returns the same runtime status as `openless ctl status --json`. It grants no
+  permissions, reads no document text and contains no credential values.
 - Fcitx hotkey signals must originate from the owner of `org.fcitx.Fcitx5` at
   `/openless`. A private-bus regression verifies that other senders, wrong paths
   and former owners are ignored. Owner replacement releases the held generation

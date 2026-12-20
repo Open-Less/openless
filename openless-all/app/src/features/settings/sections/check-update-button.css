@@ -19,7 +19,7 @@
   height: 14px;
 }
 .ol-check-update-label {
-  animation: ol-select-value-in var(--duration-page-enter) var(--ease-out-strong);
+  animation: ol-select-value-in var(--duration-sm) var(--ease-out-strong);
 }
 .ol-check-update-button[data-compact] .ol-check-update-label {
   display: none;

@@ -120,7 +120,7 @@ public:
           savedIc_(nullptr),
           selectionIc_(nullptr),
           primarySelectionReader_(openless_selection::readPrimarySelection),
-          selectionCacheReader_([this]() { return cachedPrimarySelection(); }) {
+          selectionCacheReader_([this]() { return readPrimaryWithProbeFallback(); }) {
 
         // 1. 读取配置
         reloadConfig();
@@ -169,6 +169,15 @@ public:
                     auto states = static_cast<uint32_t>(keyEvent.key().states()) &
                                   openless_hotkeys::kModifierMask;
                     bool isPress = !keyEvent.isRelease();
+                    if (!isPress && physicalDictation_.release(keyId)) {
+                        dictationTriggerHeld_ = dictationTriggerCombined_ = false;
+                        dictationKeyEvent(physicalDictation_.sym, physicalDictation_.states, false);
+                        consumeReleasedKey(keyEvent, physicalDictation_.sym);
+                        return;
+                    }
+                    if (!isPress && physicalTranslation_.release(keyId)) {
+                        translationModifierEvent(physicalTranslation_.sym, physicalTranslation_.states, false);
+                    }
                     if (isPress) {
                         if (switchStyleHeld_ && sym != switchStyleRawSym_) switchStyleCombined_ = true;
                         if (skipAutoStyleHeld_ && sym != skipAutoStyleRawSym_) skipAutoStyleCombined_ = true;
@@ -212,6 +221,7 @@ public:
                                 dictationTriggerCombined_ = false;
                             }
                         }
+                        if (isPress) physicalDictation_.down(keyId, static_cast<uint32_t>(customDictationKey_.sym()), static_cast<uint32_t>(customDictationKey_.states()));
                         dictationKeyEvent(
                             static_cast<uint32_t>(customDictationKey_.sym()),
                             static_cast<uint32_t>(customDictationKey_.states()),
@@ -251,6 +261,7 @@ public:
                         }
                         FCITX_LOGC(openless, Debug)
                             << "Dictation hotkey sym=" << dsym;
+                        if (isPress) physicalDictation_.down(keyId, dsym, dstates);
                         dictationKeyEvent(dsym, dstates, isPress);
                         consume(dsym);
                         return;
@@ -289,7 +300,7 @@ public:
                             << "Selection polish shortcut";
                         if (openless_hotkeys::shouldNotifyAction(isPress,
                                 static_cast<uint32_t>(keyEvent.origKey().states()))) {
-                            selectionPolishEvent(selectionPolishRawSym_, selectionPolishRawStates_, true);
+                            selectionPolishEvent(selectionPolishRawSym_, selectionPolishRawStates_, isPress);
                         }
                         consume(selectionPolishRawSym_);
                         return;
@@ -304,6 +315,7 @@ public:
                     if (translationMatched) {
                         FCITX_LOGC(openless, Debug)
                             << "Translation modifier: sym=" << sym;
+                        if (isPress) physicalTranslation_.down(keyId,sym,states);
                         translationModifierEvent(sym, states, isPress);
                     }
                     if (switchStyleRawSym_ != 0 &&
@@ -346,6 +358,17 @@ public:
                     }
                 }));
 
+        eventHandlers_.push_back(instance_->watchEvent(EventType::InputContextFocusOut,
+            EventWatcherPhase::PreInputMethod, [this](Event &) {
+                if (physicalDictation_.held) {
+                    dictationKeyCombined(physicalDictation_.sym,physicalDictation_.states,true);
+                    dictationKeyEvent(physicalDictation_.sym,physicalDictation_.states,false);
+                }
+                if (physicalTranslation_.held) translationModifierEvent(physicalTranslation_.sym,physicalTranslation_.states,false);
+                resetDictationTriggerState();
+                switchStyleHeld_ = skipAutoStyleHeld_ = false;
+                ++focusEpoch_;
+            }));
         // 4. 监听 InputContext 销毁事件，自动清空 savedIc_ 避免野指针
         eventHandlers_.push_back(
             instance_->watchEvent(
@@ -369,6 +392,7 @@ public:
                     }
                     for (auto it = dictationTargets_.begin(); it != dictationTargets_.end();) {
                         if (it->second == icEvent.inputContext()) {
+                            dictationEpoch_.erase(it->first);
                             dictationInitial_.erase(it->first);
                             materialTargets_.erase(it->first);
                             it = dictationTargets_.erase(it);
@@ -435,9 +459,25 @@ public:
         return true;
     }
 
+    fcitx::InputContext *activeSelectionIc() const {
+        if (selectionIc_ && selectionIc_->hasFocus()) {
+            return selectionIc_;
+        }
+        fcitx::InputContext *focused = nullptr;
+        instance_->inputContextManager().foreachFocused([&](InputContext *ic) {
+            focused = ic;
+            return false;
+        });
+        if (focused && focused->hasFocus()) {
+            return focused;
+        }
+        return selectionIc_;
+    }
+
     std::string captureSelectionTarget(const std::string &ticket) {
+        auto *ic = activeSelectionIc();
         if (ticket.empty() ||
-            (selectionIc_ && selectionIc_->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive))) {
+            (ic && ic->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive))) {
             return std::string();
         }
         // 只走输入法：直接问 fcitx5 的 clipboard addon 要 PRIMARY —— 和“读剪贴板”
@@ -450,8 +490,8 @@ public:
         // 契约用例通过 `setSelectionCacheReader` 注入固定值，替代 clipboard addon；
         // 运行时没有注入，就走 addon 的 PRIMARY 读取。
         const fcitx::SurroundingText emptySurrounding;
-        const auto &surrounding = selectionIc_ ? selectionIc_->surroundingText() : emptySurrounding;
-        std::string text = readSelectionText(surrounding);
+        const auto &surrounding = ic ? ic->surroundingText() : emptySurrounding;
+        std::string text = readSelectionText(surrounding, ic);
         if (text.empty()) {
             FCITX_LOGC(openless, Debug)
                 << "CaptureSelectionTarget: no selection (surrounding invalid or empty, "
@@ -462,21 +502,22 @@ public:
             << "CaptureSelectionTarget: captured " << text.size()
             << " chars (surrounding valid=" << surrounding.isValid() << ")";
         selectionTargets_[ticket] = {
-            selectionIc_, text, std::string(), surrounding.text(),
+            ic, text, std::string(), surrounding.text(),
             surrounding.cursor(), surrounding.anchor(), surrounding.isValid()};
         return text;
     }
 
     std::string captureFocusedSelectionTarget(const std::string &ticket) {
-        if (ticket.empty() || !selectionIc_ || !selectionIc_->hasFocus() ||
-            selectionIc_->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) {
+        auto *ic = activeSelectionIc();
+        if (ticket.empty() || !ic || !ic->hasFocus() ||
+            ic->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) {
             return {};
         }
-        const auto &surrounding = selectionIc_->surroundingText();
+        const auto &surrounding = ic->surroundingText();
         if (!surrounding.isValid()) return {};
         const auto text = surrounding.selectedText();
         if (text.empty()) return {};
-        selectionTargets_[ticket] = {selectionIc_, text, {}, surrounding.text(),
+        selectionTargets_[ticket] = {ic, text, {}, surrounding.text(),
                                      surrounding.cursor(), surrounding.anchor(), true};
         return text;
     }
@@ -496,6 +537,7 @@ public:
         // redirecting the remaining transcript to a different application.
         if (!dictationTargets_.emplace(ticket, ic).second) return false;
         dictationInitial_[ticket] = materialPosition(ic);
+        dictationEpoch_[ticket] = focusEpoch_;
         return true;
     }
 
@@ -535,9 +577,67 @@ public:
 
     bool commitDictationTarget(const std::string &ticket, const std::string &text) {
         auto found = dictationTargets_.find(ticket);
-        if (found == dictationTargets_.end()) return false;
+        if (found == dictationTargets_.end() || !found->second->hasFocus() ||
+            found->second->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive) ||
+            dictationEpoch_[ticket] != focusEpoch_ || text.size() > 256*1024 ||
+            text.find('\0') != std::string::npos || utf8::lengthValidated(text) == utf8::INVALID_LENGTH) return false;
         found->second->commitString(text);
         return true;
+    }
+
+    // Standalone Ask keeps an invocation-bound target while its own composer
+    // has focus. Unlike ordinary dictation, every write compares the complete
+    // original surrounding range and consumes the ticket before dispatch.
+    bool captureAskTarget(const std::string &ticket) {
+        if (!captureFocusedDictationTarget(ticket)) return false;
+        const auto &position = dictationInitial_.at(ticket);
+        MaterialPosition checked;
+        if (!replaceMaterialPosition(position, "", checked)) {
+            cancelDictationTarget(ticket);
+            return false;
+        }
+        return true;
+    }
+
+    std::string askTargetSelection(const std::string &ticket) {
+        const auto found = dictationInitial_.find(ticket);
+        if (found == dictationInitial_.end()) return {};
+        const auto &p = found->second;
+        const auto first = utf8::nextNChar(p.text.begin(), std::min(p.cursor, p.anchor));
+        const auto last = utf8::nextNChar(p.text.begin(), std::max(p.cursor, p.anchor));
+        return std::string(first, last);
+    }
+
+    bool commitAskTarget(const std::string &ticket, const std::string &text, bool replace) {
+        const auto target = dictationTargets_.find(ticket);
+        const auto before = dictationInitial_.find(ticket);
+        if (target == dictationTargets_.end() || before == dictationInitial_.end() || materialTargets_.count(ticket) ||
+            target->second->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive) ||
+            !sameMaterialPosition(before->second, materialPosition(target->second)) ||
+            text.size() > 256 * 1024 || text.find('\0') != std::string::npos ||
+            utf8::lengthValidated(text) == utf8::INVALID_LENGTH) return false;
+        const bool selected = before->second.cursor != before->second.anchor;
+        // CommitString replaces a native selection. Never turn an Insert into
+        // an accidental destructive replacement of an incidental selection.
+        if (replace != selected) return false;
+        MaterialPosition expected;
+        if (!replaceMaterialPosition(before->second, text, expected)) return false;
+        auto *ic = target->second;
+        // Keep only a receipt, never another write permit. A true method reply
+        // acknowledges dispatch; the host must also observe the postimage.
+        materialTargets_[ticket] = {expected, before->second, 1};
+        ic->commitString(text);
+        return true;
+    }
+
+    int32_t askTargetStatus(const std::string &ticket) {
+        const auto target = dictationTargets_.find(ticket);
+        const auto receipt = materialTargets_.find(ticket);
+        if (target == dictationTargets_.end() || receipt == materialTargets_.end() ||
+            target->second->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) return -1;
+        const auto current = materialPosition(target->second);
+        if (sameMaterialPosition(current, receipt->second.expected)) return 1;
+        return sameMaterialPosition(current, receipt->second.before) ? 0 : -1;
     }
 
     bool cancelDictationTarget(const std::string &ticket) {
@@ -545,6 +645,7 @@ public:
             retiredDictationOrder_.push_back(ticket);
             while (retiredDictationOrder_.size() > 1024) { retiredDictationTickets_.erase(retiredDictationOrder_.front()); retiredDictationOrder_.pop_front(); }
         }
+        dictationEpoch_.erase(ticket);
         dictationInitial_.erase(ticket);
         materialTargets_.erase(ticket);
         return dictationTargets_.erase(ticket) > 0;
@@ -869,8 +970,10 @@ public:
     void setStylePackHotkeys(
         const std::vector<dbus::DBusStruct<std::string, uint32_t, uint32_t>> &bindings) {
         stylePackHotkeys_.clear();
-        stylePackHotkeys_.reserve(bindings.size());
+        stylePackHotkeys_.reserve(std::min<size_t>(bindings.size(),128));
         for (const auto &binding : bindings) {
+            if (stylePackHotkeys_.size() >= 128) break;
+            if (std::get<0>(binding.data()).size() > 256) continue;
             stylePackHotkeys_.push_back(binding.data());
         }
         RawConfig raw;
@@ -894,9 +997,10 @@ public:
     /// 缓存——那是本机唯一还能用的来源。
     std::string getSelectionText() {
         // 与 `captureSelectionTarget` 走同一条读取路径。
+        auto *ic = activeSelectionIc();
         const fcitx::SurroundingText emptySurrounding;
-        const auto &surrounding = selectionIc_ ? selectionIc_->surroundingText() : emptySurrounding;
-        const std::string text = readSelectionText(surrounding);
+        const auto &surrounding = ic ? ic->surroundingText() : emptySurrounding;
+        const std::string text = readSelectionText(surrounding, ic);
         FCITX_LOGC(openless, Debug)
             << "GetSelectionText: " << text.size() << " chars";
         return text;
@@ -909,7 +1013,8 @@ public:
     ///    Chrome / Electron / VS Code / LibreOffice / GTK-Qt 应用都属这一类。
     /// 2. 无 surrounding 时，合成复制快捷键默认禁用；必须显式 opt-in，
     ///    且绝不向终端或敏感输入框发送快捷键。
-    std::string readSelectionText(const fcitx::SurroundingText &surrounding) {
+    std::string readSelectionText(const fcitx::SurroundingText &surrounding,
+                                  fcitx::InputContext *ic) {
         if (surrounding.isValid()) {
             const std::string selected = surrounding.selectedText();
             if (!selected.empty()) {
@@ -919,7 +1024,7 @@ public:
         if (selectionCacheReader_) {
             return selectionCacheReader_();
         }
-        return copySelectionFromClient(selectionIc_ ? selectionIc_->program() : std::string());
+        return copySelectionFromClient(ic ? ic->program() : std::string());
     }
 
     /// 让焦点应用执行一次「复制」，从剪贴板读回选区内容。
@@ -948,45 +1053,11 @@ public:
         });
     }
 
-    std::string copySelectionFromClient(const std::string &program) {
-        if (copyInFlight_ || !selectionIc_ ||
-            selectionIc_->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive) ||
-            !syntheticCopyAllowed(program, std::getenv("OPENLESS_ALLOW_SYNTHETIC_COPY"))) {
-            return std::string();
-        }
-        auto *clipboard = instance_->addonManager().addon("clipboard");
-        if (!clipboard) {
-            return std::string();
-        }
-        const fcitx::Key key(FcitxKey_c, fcitx::KeyState::Ctrl);
-
-        const std::string before = clipboard->call<IClipboard::clipboard>(selectionIc_);
-        copyInFlight_ = true;
-        selectionIc_->forwardKey(key, false);
-        selectionIc_->forwardKey(key, true);
-        std::string copied;
-        for (int attempt = 0; attempt < 30; ++attempt) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(15));
-            const std::string now = clipboard->call<IClipboard::clipboard>(selectionIc_);
-            if (!now.empty() && now != before) {
-                copied = now;
-                break;
-            }
-        }
-        if (!copied.empty() && !before.empty()) {
-            // best-effort 还原，避免把用户的剪贴板换掉。
-#if OPENLESS_FCITX_CLIPBOARD_V2
-            clipboard->call<IClipboard::setClipboardV2>("openless", before, false);
-#else
-            clipboard->call<IClipboard::setClipboard>("openless", before);
-#endif
-        }
-        copyInFlight_ = false;
-        FCITX_LOGC(openless, Debug)
-            << "CopySelection: program=" << program << " bytes=" << copied.size();
-        return copied;
+    std::string copySelectionFromClient(const std::string &) {
+        // Never wait for a client clipboard reply on Fcitx's dispatch thread:
+        // that same thread must process the event delivering the reply.
+        return {};
     }
-
     /// 焦点输入上下文的 surrounding text。应用不支持时 `valid=false`。
     ///
     /// 为什么走 IME 而不是 AT-SPI：我们本来就在输入链路里（提交文字用的就是这个
@@ -1064,6 +1135,10 @@ public:
     FCITX_OBJECT_VTABLE_METHOD(dictationTargetSurrounding, "DictationTargetSurrounding", "s", "s");
     FCITX_OBJECT_VTABLE_METHOD(commitDictationTarget, "CommitDictationTarget", "ss", "b");
     FCITX_OBJECT_VTABLE_METHOD(cancelDictationTarget, "CancelDictationTarget", "s", "b");
+    FCITX_OBJECT_VTABLE_METHOD(captureAskTarget, "CaptureAskTarget", "s", "b");
+    FCITX_OBJECT_VTABLE_METHOD(askTargetSelection, "AskTargetSelection", "s", "s");
+    FCITX_OBJECT_VTABLE_METHOD(commitAskTarget, "CommitAskTarget", "ssb", "b");
+    FCITX_OBJECT_VTABLE_METHOD(askTargetStatus, "AskTargetStatus", "s", "i");
     FCITX_OBJECT_VTABLE_METHOD(pasteDictationTarget, "PasteDictationTarget", "s", "b");
     FCITX_OBJECT_VTABLE_METHOD(beginMaterialDelivery, "BeginMaterialDelivery", "s", "b");
     FCITX_OBJECT_VTABLE_METHOD(materialTargetStatus, "MaterialTargetStatus", "s", "i");
@@ -1112,43 +1187,43 @@ public:
         readAsIni(raw, configFile());
         {
             auto *v = raw.valueByPath("TriggerRawSym");
-            triggerRawSym_ = v ? std::stoul(*v, nullptr, 0) : 0;
+            triggerRawSym_ = v ? openless_hotkeys::parseRaw(*v) : 0;
         }
         {
             auto *v = raw.valueByPath("TriggerRawStates");
-            triggerRawStates_ = v ? std::stoul(*v, nullptr, 0) : 0;
+            triggerRawStates_ = v ? openless_hotkeys::parseRaw(*v) : 0;
         }
         {
             auto *v = raw.valueByPath("QaRawSym");
-            qaRawSym_ = v ? std::stoul(*v, nullptr, 0) : 0;
+            qaRawSym_ = v ? openless_hotkeys::parseRaw(*v) : 0;
         }
         {
             auto *v = raw.valueByPath("QaRawStates");
-            qaRawStates_ = v ? std::stoul(*v, nullptr, 0) : 0;
+            qaRawStates_ = v ? openless_hotkeys::parseRaw(*v) : 0;
         }
         {
             auto *v = raw.valueByPath("QuickNoteRawSym");
-            quickNoteRawSym_ = v ? std::stoul(*v, nullptr, 0) : 0;
+            quickNoteRawSym_ = v ? openless_hotkeys::parseRaw(*v) : 0;
         }
         {
             auto *v = raw.valueByPath("QuickNoteRawStates");
-            quickNoteRawStates_ = v ? std::stoul(*v, nullptr, 0) : 0;
+            quickNoteRawStates_ = v ? openless_hotkeys::parseRaw(*v) : 0;
         }
         {
             auto *v = raw.valueByPath("SelectionPolishRawSym");
-            selectionPolishRawSym_ = v ? std::stoul(*v, nullptr, 0) : 0;
+            selectionPolishRawSym_ = v ? openless_hotkeys::parseRaw(*v) : 0;
         }
         {
             auto *v = raw.valueByPath("SelectionPolishRawStates");
-            selectionPolishRawStates_ = v ? std::stoul(*v, nullptr, 0) : 0;
+            selectionPolishRawStates_ = v ? openless_hotkeys::parseRaw(*v) : 0;
         }
         {
             auto *v = raw.valueByPath("TranslationRawSym");
-            translationRawSym_ = v ? std::stoul(*v, nullptr, 0) : 0;
+            translationRawSym_ = v ? openless_hotkeys::parseRaw(*v) : 0;
         }
         {
             auto *v = raw.valueByPath("TranslationRawStates");
-            translationRawStates_ = v ? std::stoul(*v, nullptr, 0) : 0;
+            translationRawStates_ = v ? openless_hotkeys::parseRaw(*v) : 0;
         }
         loadRawHotkey(raw, "SwitchStyle", switchStyleRawSym_, switchStyleRawStates_);
         loadRawHotkey(raw, "SkipAutoStyle", skipAutoStyleRawSym_, skipAutoStyleRawStates_);
@@ -1156,16 +1231,16 @@ public:
         stylePackHotkeys_.clear();
         if (auto *countValue = raw.valueByPath("StylePackHotkeyCount")) {
             const auto count = std::min<size_t>(
-                std::stoul(*countValue, nullptr, 0), 128);
+                openless_hotkeys::parseRaw(*countValue), 128);
             for (size_t index = 0; index < count; ++index) {
                 const auto prefix = "StylePackHotkey" + std::to_string(index);
                 auto *id = raw.valueByPath(prefix + "Id");
                 auto *sym = raw.valueByPath(prefix + "Sym");
                 auto *states = raw.valueByPath(prefix + "States");
-                if (id && sym && states && !id->empty()) {
+                if (id && sym && states && !id->empty() && id->size() <= 256) {
                     stylePackHotkeys_.emplace_back(
-                        *id, std::stoul(*sym, nullptr, 0),
-                        std::stoul(*states, nullptr, 0));
+                        *id, openless_hotkeys::parseRaw(*sym),
+                        openless_hotkeys::parseRaw(*states));
                 }
             }
         }
@@ -1196,6 +1271,26 @@ private:
     // The native-boundary contract fixture supplies real in-process IC handles
     // without synthesizing DBus signals or touching the user's input devices.
     friend struct OpenLessInputTargetContract;
+
+    /// 优先用合成器探针读取 PRIMARY 新鲜值；仅在探针不可用或读超时时
+    /// 回退到 fcitx5 clipboard addon 缓存，避免选中非文本后复用过期缓存。
+    std::string readPrimaryWithProbeFallback() {
+        if (primarySelectionReader_) {
+            const auto snapshot = primarySelectionReader_();
+            using Status = openless_selection::PrimarySelectionStatus;
+            switch (snapshot.status) {
+            case Status::Text:
+                return snapshot.text;
+            case Status::NoSelection:
+            case Status::NoText:
+                return std::string();
+            case Status::Unsupported:
+            case Status::ReadFailed:
+                break;
+            }
+        }
+        return cachedPrimarySelection();
+    }
 
     /// clipboard addon 的 PRIMARY 缓存。**可能过期**，只作为探针不可用时的兜底。
     std::string cachedPrimarySelection() {
@@ -1396,7 +1491,9 @@ private:
         return enabled;
     }
 
+    static void consumeReleasedKey(KeyEvent &event,uint32_t sym) { if (openless_hotkeys::shouldConsume(sym)) event.filterAndAccept(); }
     void resetDictationTriggerState() {
+        physicalDictation_.held = physicalTranslation_.held = false;
         dictationTriggerHeld_ = false;
         dictationTriggerCombined_ = false;
     }
@@ -1418,8 +1515,8 @@ private:
                               uint32_t &sym, uint32_t &states) {
         auto *symValue = raw.valueByPath(name + "RawSym");
         auto *statesValue = raw.valueByPath(name + "RawStates");
-        sym = symValue ? std::stoul(*symValue, nullptr, 0) : 0;
-        states = statesValue ? std::stoul(*statesValue, nullptr, 0) : 0;
+        sym = symValue ? openless_hotkeys::parseRaw(*symValue) : 0;
+        states = statesValue ? openless_hotkeys::parseRaw(*statesValue) : 0;
     }
 
     Instance *instance_;
@@ -1452,6 +1549,9 @@ private:
     std::unique_ptr<dbus::ServiceWatcherEntry> captureWatch_;
     std::string captureOwner_;
     openless_hotkeys::CaptureKeys captureKeys_;
+    openless_hotkeys::PressLatch physicalDictation_, physicalTranslation_;
+    uint64_t focusEpoch_ = 0;
+    std::unordered_map<std::string,uint64_t> dictationEpoch_;
     bool dictationTriggerHeld_;
     bool dictationTriggerCombined_;
     /// 近似未命中诊断日志的限速时间戳（见 logHotkeyNearMiss）。

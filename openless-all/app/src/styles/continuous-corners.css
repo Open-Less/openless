@@ -89,24 +89,16 @@
 
 :where(
   [data-ol-round], .ol-pill, .ol-beta-tag, .ol-chip, .ol-switch, .ol-switch-thumb,
-  .ol-default-capsule, .ol-typeless-capsule, .ol-classic-capsule-preview,
-  .ol-default-processing-cancel, .ol-default-action, .ol-typeless-action, .ol-typeless-stop,
-  .ol-live-transcript-control, .ol-seg-dot, .ol-slider-thumb, .ol-slider-track, .ol-slider-indicator,
-  .ol-word-card-badge, .ol-gha-app-avatar, .ol-gha-toggle, .ol-capsule-pill,
-  .ol-siri-translation-badge, .ol-siri-translation-badge > span, .ol-capsule-wave-bubble,
-  .ol-capsule-waveform > span, .ol-default-waveform > span, .ol-live-transcript-pill,
-  .ol-live-transcript-track, .ol-service-status-dot, .ol-overview-service-badge,
+  .ol-seg-dot, .ol-slider-thumb, .ol-slider-track, .ol-slider-indicator,
+  .ol-word-card-badge, .ol-gha-app-avatar, .ol-gha-toggle,
+  .ol-service-status-dot, .ol-overview-service-badge,
   .ol-percent-loader-track, .ol-percent-loader-fill, .ol-usage-meter, .ol-usage-meter-fill,
   .ol-notification-progress, .ol-confirm-dialog-icon, .ask-jump-latest, #close-window,
-  .ol-classic-capsule-preview > span:not(.ol-capsule-waveform),
   [class~='rounded-full'], [style*='border-radius: 50%'], [style*='border-radius: 999px']
 ) {
   corner-shape: round;
 }
 
-:is(.ol-switch, .ol-switch-thumb, .ol-default-capsule, .ol-typeless-capsule, .ol-classic-capsule-preview, .ol-beta-tag, .ol-chip) {
+:is(.ol-switch, .ol-switch-thumb, .ol-beta-tag, .ol-chip) {
   border-radius: var(--ol-pill-radius);
-}
-:is(.ol-default-action, .ol-typeless-action, .ol-typeless-stop, .ol-live-transcript-control, .ol-classic-capsule-preview > span:not(.ol-capsule-waveform)) {
-  border-radius: 50%;
 }

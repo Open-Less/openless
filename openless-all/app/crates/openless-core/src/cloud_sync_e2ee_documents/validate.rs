@@ -47,6 +47,7 @@ pub fn validate_sync_documents(
     }
     timestamp(&set.exported_at)?;
     source_device(&set.source_device)?;
+    super::strip_legacy_leaked_device_channels(&mut set);
     let mut seen = BTreeSet::new();
     for doc in &set.documents {
         identifier(&doc.id)?;
@@ -453,6 +454,10 @@ fn validate_credentials(credentials: &ProviderCredentialRecord) -> DocumentResul
     for (account, value) in &credentials.accounts {
         if !credential_accounts(credentials.namespace).contains(&account.as_str()) {
             return Err(DocumentError::ExcludedField);
+        }
+        if account == crate::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT {
+            crate::omni::realtime_options::RealtimeOptions::parse(value)
+                .map_err(|_| DocumentError::InvalidDocument)?;
         }
         if account.ends_with(".extra_headers") && !value.trim().is_empty() {
             let headers: BTreeMap<String, String> =

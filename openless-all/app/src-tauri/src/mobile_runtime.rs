@@ -10,12 +10,10 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init());
-    #[cfg(any(target_os = "android", target_os = "ios"))]
     let builder = builder.plugin(tauri_plugin_fs::init());
 
     builder
         .setup(|app| {
-            #[cfg(target_os = "android")]
             {
                 if let Err(error) = crate::persistence::init_android_storage_roots() {
                     eprintln!("[android-storage] ERROR init failed: {error:#}");
@@ -44,7 +42,6 @@ pub fn run() {
                 return Err("OpenLess Core did not reach the running state".into());
             }
             crate::tauri_events::start(app.handle().clone(), Arc::clone(&core_backend));
-            #[cfg(target_os = "android")]
             {
                 crate::android::register_android_backend(core_backend);
                 crate::android::register_android_coordinator(coordinator.clone());
@@ -61,7 +58,6 @@ pub fn run() {
                 api.prevent_exit();
             }
             RunEvent::Exit => {
-                #[cfg(target_os = "android")]
                 {
                     let _ = crate::android::jni::android::with_android_env(|env, context| {
                         crate::android::jni::android::start_service_action(
@@ -92,7 +88,6 @@ pub(crate) fn show_main_window(app: &AppHandle) {
     }
 }
 
-#[cfg(target_os = "android")]
 fn initialize_android_ndk_context_for_audio() {
     static INIT: std::sync::Once = std::sync::Once::new();
 
@@ -113,6 +108,3 @@ fn initialize_android_ndk_context_for_audio() {
         }
     });
 }
-
-#[cfg(not(target_os = "android"))]
-fn initialize_android_ndk_context_for_audio() {}

@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, Mic, RotateCcw, Square, X } from 'lucide-react';
+import { Check, Mic, Square, X } from 'lucide-react';
 import {
-  captureVoiceEditField,
   cancelVoiceEditSession,
   cancelAndCloseVoiceEditSession,
   commitVoiceEditSession,
@@ -10,14 +9,10 @@ import {
   finalizeVoiceEditInstruction,
   getVoiceEditState,
   startVoiceEditInstruction,
-  startVoiceEditSession,
   type VoiceEditSnapshot,
 } from '../../api/voice-edit';
 import { ToolWindowHeader } from '../../components/ui/ToolWindowHeader';
 import { useModalActive } from '../../ui/layout/AppViewport';
-import { isLinuxHost } from '../../runtime/environment';
-import { listenHostEvent } from '../../lib/hostEventBus';
-import { getLinuxTextAccessStatus } from '../../api/permissions';
 import { Button } from '../../ui/controls/Button';
 import { EmptyState } from '../../ui/feedback/EmptyState';
 import './voice-edit-panel.css';
@@ -42,11 +37,8 @@ export function VoiceEditPanel({
   onRequestClose,
   onRequestDismiss,
 }: VoiceEditPanelProps) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const modalActive = useModalActive();
-  const linux = isLinuxHost();
-  const [fullField, setFullField] = useState(false);
-  const selectionOnly = linux && !fullField;
   const [snapshot, setSnapshot] = useState<VoiceEditSnapshot | null>(null);
   const [busy, setBusy] = useState(false);
   const [closing, setClosing] = useState(false);
@@ -75,21 +67,15 @@ export function VoiceEditPanel({
     setBusy(false);
     if (!active) return;
     setSnapshot(null);
-    const refreshCapabilities = () => {
-      if (linux) void getLinuxTextAccessStatus().then((status) => setFullField(status.enabled)).catch(() => setFullField(false));
-    };
-    const unlisten = linux ? listenHostEvent('voice-edit:show', () => { refreshCapabilities(); void refresh(); }) : undefined;
-    refreshCapabilities();
     void refresh();
-    const timer = linux ? undefined : window.setInterval(() => void refresh(), 500);
+    const timer = window.setInterval(() => void refresh(), 500);
     return () => {
       generation.current += 1;
       runningAction.current = undefined;
       closingRef.current = false;
-      if (timer !== undefined) window.clearInterval(timer);
-      unlisten?.();
+      window.clearInterval(timer);
     };
-  }, [active, refresh, linux]);
+  }, [active, refresh]);
 
   useEffect(() => {
     if (closeError) setError(closeError);
@@ -184,29 +170,20 @@ export function VoiceEditPanel({
               kind="first-use"
               wireframe="voice-edit"
               title={t('emptyStates.firstUse.voiceEditTitle')}
-              description={t(embedded ? 'voiceEdit.androidTargetHint' : 'emptyStates.firstUse.voiceEditDesc')}
-              primaryAction={
-                !embedded && !selectionOnly
-                  ? {
-                      label: t('emptyStates.firstUse.voiceEditStart'),
-                      icon: 'mic',
-                      disabled: busy || closing,
-                      onClick: () => void run(() => startVoiceEditSession()),
-                    }
-                  : undefined
-              }
+              description={t(
+                embedded ? 'voiceEdit.androidTargetHint' : 'emptyStates.firstUse.voiceEditDesc',
+              )}
             />
-            {linux && fullField && (
-              <Button variant="secondary" disabled={busy || closing} onClick={() => void run(captureVoiceEditField)}>
-                {i18n.language.startsWith('zh') ? '读取并编辑当前字段' : 'Capture and edit the current field'}
-              </Button>
-            )}
           </div>
         ) : (
           <>
             <div className="ol-voice-edit-status">
               <span aria-live="polite">
-                {t('voiceEdit.status', { phase: t(`voiceEdit.phase.${snapshot.phase}`, { defaultValue: 'Write outcome unknown' }) })}
+                {t('voiceEdit.status', {
+                  phase: t(`voiceEdit.phase.${snapshot.phase}`, {
+                    defaultValue: 'Write outcome unknown',
+                  }),
+                })}
               </span>
               <span>{t('voiceEdit.turns', { count: context?.turns.length ?? 0 })}</span>
             </div>
@@ -305,17 +282,6 @@ export function VoiceEditPanel({
           <div className="ol-tool-error" role="alert">
             {t(`voiceEdit.errors.${error.split(':')[0]}`, { defaultValue: error })}
           </div>
-        ) : null}
-        {!embedded && !selectionOnly && snapshot && isTerminal(snapshot.phase) ? (
-          <Button
-            variant="secondary"
-            className="ol-tool-button"
-            disabled={busy || closing}
-            onClick={() => void run(() => startVoiceEditSession())}
-          >
-            <RotateCcw size={16} />
-            {t('voiceEdit.restart')}
-          </Button>
         ) : null}
       </section>
     </main>

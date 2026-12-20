@@ -1,7 +1,7 @@
 //! Public Ice IME dictionary snapshot updater.
+use crate::fs_ops as fs;
 use serde::{Deserialize, Serialize};
 use std::{
-    fs,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -90,7 +90,7 @@ fn snapshot(base: &Path, sha: &str) -> Option<PathBuf> {
         ])
     {
         let meta = fs::symlink_metadata(path.join(name)).ok()?;
-        if !meta.is_file() || meta.len() == 0 {
+        if !meta.is_file() || meta.is_empty() {
             return None;
         }
     }
@@ -287,7 +287,7 @@ pub async fn update(base: &Path, force: bool) -> Result<DictionaryStatus, String
         fs::write(stage.join("rime-ice-LICENSE"), license).map_err(|_| "write dictionary license")?;
         fs::write(stage.join("openless-public-revision.txt"), sha).map_err(|_| "write dictionary revision")?;
         let destination = root(base).join(sha);
-        if destination.exists() {
+        if crate::fs_ops::exists(&destination).unwrap_or(false) {
             if snapshot(base, sha).is_none() { return Err("dictionary snapshot already exists but is incomplete".into()); }
         } else { fs::rename(&stage, &destination).map_err(|_| "publish dictionary snapshot")?; }
         let _guard = META.lock();

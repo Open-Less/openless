@@ -47,7 +47,6 @@ fn decode_launch_intent(message: &[u8]) -> Option<LinuxLaunchIntent> {
     }
 }
 
-/// Process-lifetime file lock used before the windowing runtime starts.
 pub struct SingleInstanceGuard {
     file: File,
 }
@@ -102,7 +101,6 @@ pub enum SingleInstanceRole {
     Forwarded,
 }
 
-/// Linux single-instance adapter with a Unix socket for launcher intent forwarding.
 pub struct SingleInstanceBroker {
     _guard: SingleInstanceGuard,
     intents: Arc<Mutex<VecDeque<LinuxLaunchIntent>>>,

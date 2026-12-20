@@ -5,12 +5,11 @@ import {
 } from '@android/lib/androidMicrophonePermission';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { PermissionStatus, PlatformCapabilities } from '../../api/contracts';
+import type { PermissionStatus } from '../../api/contracts';
 import { openSystemSettings } from '../../api/permissions';
 import { ProvidersSection } from '../providers/ChannelList';
-import { getPlatformCapabilities } from '../../runtime/platform';
-import { DesktopOnboarding } from './DesktopOnboarding';
 import { Button } from '../../ui/controls/Button';
+import { HeadingText } from '../../ui/layout/HeadingText';
 
 interface OnboardingProps {
   onComplete: () => void | Promise<void>;
@@ -20,53 +19,6 @@ type AndroidStepId =
   'microphone' | 'accessibility' | 'overlayPermission' | 'overlayConfig' | 'asr' | 'llm';
 
 export function Onboarding({ onComplete }: OnboardingProps) {
-  const { t } = useTranslation();
-  const [platformCaps, setPlatformCaps] = useState<PlatformCapabilities | null>(null);
-
-  const [readError, setReadError] = useState(false);
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    let active = true;
-    void getPlatformCapabilities().then(
-      (capabilities) => {
-        if (active) setPlatformCaps(capabilities);
-      },
-      () => {
-        if (active) setReadError(true);
-      },
-    );
-    return () => {
-      active = false;
-    };
-  }, [attempt]);
-
-  if (!platformCaps) {
-    return readError ? (
-      <OnboardingSurface>
-        <p role="alert">{t('desktopGuide.saveError')}</p>
-        <Button
-          variant="secondary"
-          onClick={() => {
-            setReadError(false);
-            setAttempt((value) => value + 1);
-          }}
-        >
-          {t('common.refresh')}
-        </Button>
-      </OnboardingSurface>
-    ) : (
-      <OnboardingLoading label={t('common.loading')} />
-    );
-  }
-
-  if (platformCaps.platform === 'android') {
-    return <AndroidOnboarding onComplete={onComplete} />;
-  }
-
-  return <DesktopOnboarding onComplete={onComplete} />;
-}
-
-function AndroidOnboarding({ onComplete }: OnboardingProps) {
   const { t } = useTranslation();
   const [stepIndex, setStepIndex] = useState(0);
 
@@ -171,13 +123,14 @@ function AndroidOnboarding({ onComplete }: OnboardingProps) {
           }}
         >
           <div>
-            <div style={{ fontSize: 12, color: 'var(--ol-ink-4)', marginBottom: 4 }}>
+            <div className="ol-text-numeric" style={{ fontSize: 12, color: 'var(--ol-ink-4)', marginBottom: 4 }}>
               {t('onboarding.androidStepCounter', { current: stepIndex + 1, total: steps.length })}
             </div>
-            <div style={{ fontSize: 17, fontWeight: 'var(--ol-font-weight-demibold)' }}>
-              {current.title}
+            <div className="ol-card-title" style={{ fontSize: 17, fontWeight: 'var(--ol-font-weight-demibold)' }}>
+              <HeadingText>{current.title}</HeadingText>
             </div>
             <div
+              className="ol-text-description"
               style={{ fontSize: 12.5, color: 'var(--ol-ink-3)', lineHeight: 1.55, marginTop: 5 }}
             >
               {current.desc}
@@ -285,11 +238,14 @@ function AndroidMicrophoneStep() {
       <div
         style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}
       >
-        <div>
-          <div style={{ fontSize: 13, fontWeight: 'var(--ol-font-weight-semibold)' }}>
-            {t('onboarding.micTitle')}
+        <div style={{ minWidth: 0 }}>
+          <div className="ol-card-title" style={{ fontSize: 13, fontWeight: 'var(--ol-font-weight-semibold)' }}>
+            <HeadingText>{t('onboarding.micTitle')}</HeadingText>
           </div>
-          <div style={{ fontSize: 12, color: 'var(--ol-ink-3)', lineHeight: 1.5, marginTop: 4 }}>
+          <div
+            className="ol-text-description"
+            style={{ fontSize: 12, color: 'var(--ol-ink-3)', lineHeight: 1.5, marginTop: 4 }}
+          >
             {t('onboarding.micDesc')}
           </div>
         </div>
@@ -307,24 +263,6 @@ function AndroidMicrophoneStep() {
         {granted ? t('onboarding.actionGranted') : t('onboarding.actionRequestMic')}
       </Button>
     </AndroidStepCard>
-  );
-}
-
-function OnboardingLoading({ label }: { label: string }) {
-  return (
-    <div
-      style={{
-        flex: 1,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        fontFamily: 'var(--ol-font-sans)',
-        color: 'var(--ol-ink-3)',
-        fontSize: 13,
-      }}
-    >
-      {label}
-    </div>
   );
 }
 
@@ -379,10 +317,16 @@ function BrandHeader({
         }}
       />
       <div style={{ minWidth: 0 }}>
-        <div style={{ fontSize: compact ? 17 : 18, fontWeight: 'var(--ol-font-weight-demibold)' }}>
-          {title}
+        <div
+          className="ol-card-title"
+          style={{ fontSize: compact ? 17 : 18, fontWeight: 'var(--ol-font-weight-demibold)' }}
+        >
+          <HeadingText>{title}</HeadingText>
         </div>
-        <div style={{ fontSize: 12.5, color: 'var(--ol-ink-3)', marginTop: 2, lineHeight: 1.45 }}>
+        <div
+          className="ol-text-description"
+          style={{ fontSize: 12.5, color: 'var(--ol-ink-3)', marginTop: 2, lineHeight: 1.45 }}
+        >
           {desc}
         </div>
       </div>

@@ -50,7 +50,7 @@ export function buildIos({
     throw new Error('iOS builds require a macOS host with Xcode.');
   }
 
-  const cargoEnv = buildCargoEnv({ baseEnv: env, platform: 'ios', mode: 'test' });
+  const cargoEnv = buildCargoEnv({ baseEnv: env, platform: 'ios', mode });
   const py = dryRun ? { command: 'python3', prefixArgs: [] } : resolvePythonCommand(cargoEnv);
 
   if (!dryRun && !commandExists('cmake', cargoEnv)) {
@@ -87,7 +87,7 @@ export function buildIos({
     cwd: IOS_ROOT,
     env: cargoEnv,
     dryRun,
-    title: 'Prepare & verify local speech models and xcframeworks',
+    title: 'Prepare local speech xcframeworks',
   });
 
   runCommand(py.command, [...py.prefixArgs, 'scripts/build-predictions.py'], {
@@ -163,7 +163,10 @@ export function buildIos({
     const finalOutDir = resolve(outputDir || join(IOS_ROOT, '.build', 'artifacts'));
 
     if (packageIpa && target === 'device' && signing === 'unsigned') {
-      const version = readAllVersions().packageJson;
+      const version = readAllVersions().iosMarketing;
+      if (!version || !/^\d+\.\d+\.\d+$/.test(version)) {
+        throw new Error('Invalid MARKETING_VERSION in the iOS Version.xcconfig.');
+      }
       const shortSha = gitSha().slice(0, 8) || 'local';
       const ipaName = `OpenLess_${version}_ios_arm64-${shortSha}-unsigned.ipa`;
       const ipaPath = join(finalOutDir, ipaName);
@@ -204,7 +207,7 @@ export function checkIos({ dryRun = false, env = process.env } = {}) {
     throw new Error('iOS checks require a macOS host with Xcode.');
   }
 
-  const cargoEnv = buildCargoEnv({ baseEnv: env, platform: 'ios', mode: 'test' });
+  const cargoEnv = buildCargoEnv({ baseEnv: env, platform: 'ios', mode });
   const py = dryRun ? { command: 'python3', prefixArgs: [] } : resolvePythonCommand(cargoEnv);
 
   runCommand(py.command, [...py.prefixArgs, 'scripts/test-interface-resources.py'], {
@@ -234,7 +237,6 @@ export function checkIos({ dryRun = false, env = process.env } = {}) {
       'test',
       '--manifest-path',
       'openless-all/ios/CoreHost/Cargo.toml',
-      '--workspace',
       '--lib',
       '--locked',
       '--timings',
@@ -243,7 +245,7 @@ export function checkIos({ dryRun = false, env = process.env } = {}) {
       cwd: REPO_ROOT,
       env: cargoEnv,
       dryRun,
-      title: 'Run iOS CoreHost & mobile Core Rust unit tests',
+      title: 'Run iOS CoreHost Rust unit tests',
     },
   );
 
@@ -254,20 +256,59 @@ export function checkIos({ dryRun = false, env = process.env } = {}) {
       '--manifest-path',
       'openless-all/ios/CoreHost/Cargo.toml',
       '-p',
+      'openless-ios-host',
+      '--all-targets',
+      '--locked',
+      '--',
+      '-D',
+      'warnings',
+    ],
+    {
+      cwd: REPO_ROOT,
+      env: cargoEnv,
+      dryRun,
+      title: 'Lint iOS CoreHost with clippy',
+    },
+  );
+
+  runCommand(
+    'cargo',
+    [
+      'test',
+      '--manifest-path',
+      'openless-all/app/Cargo.toml',
+      '-p',
+      'openless-core',
+      '--lib',
+      '--locked',
+    ],
+    {
+      cwd: REPO_ROOT,
+      env: cargoEnv,
+      dryRun,
+      title: 'Run shared openless-core Rust unit tests',
+    },
+  );
+
+  runCommand(
+    'cargo',
+    [
+      'clippy',
+      '--manifest-path',
+      'openless-all/app/Cargo.toml',
+      '-p',
       'openless-core',
       '--all-targets',
       '--locked',
       '--',
       '-D',
       'warnings',
-      '-A',
-      'clippy::collapsible_if',
     ],
     {
       cwd: REPO_ROOT,
       env: cargoEnv,
       dryRun,
-      title: 'Lint iOS mobile Core with clippy',
+      title: 'Lint shared openless-core with clippy',
     },
   );
 

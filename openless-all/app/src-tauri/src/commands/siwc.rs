@@ -66,7 +66,6 @@ pub async fn siwc_action(
                 )
                 .await
                 .map_err(|e| e.to_string())?;
-            #[cfg(target_os = "android")]
             {
                 if crate::android::siwc_authorization_lease(true).is_err() {
                     let _ = service.cancel_sign_in(&channel_id).await;
@@ -82,14 +81,6 @@ pub async fn siwc_action(
                     let _ = crate::android::siwc_authorization_lease(false);
                 });
             }
-            #[cfg(not(target_os = "android"))]
-            let opened = {
-                use tauri_plugin_shell::ShellExt;
-                app.shell()
-                    .open(launch.authorization_url(), None)
-                    .map_err(|_| ())
-            };
-            #[cfg(target_os = "android")]
             let opened = {
                 let _ = app;
                 crate::external_url::open_external_url(launch.authorization_url()).map_err(|_| ())

@@ -4,22 +4,19 @@ import { REPO_ROOT, runCommand } from './context.mjs';
 
 const WORKSPACE_MANIFESTS = [
   'openless-all/app/Cargo.toml',
+  'openless-all/desktop/Cargo.toml',
+  'openless-all/desktop/ui/Cargo.toml',
+  'openless-all/desktop/linux/Cargo.toml',
   'openless-all/app/src-tauri/Cargo.toml',
-  'openless-all/app/crates/openless-tauri-shared/Cargo.toml',
+  'openless-all/app/crates/openless-desktop-host/Cargo.toml',
   'openless-all/app/vendor/cpal/Cargo.toml',
-  'openless-all/macos/src-tauri/Cargo.toml',
-  'openless-all/macos/native-capsule/Cargo.toml',
-  'openless-all/windows/src-tauri/Cargo.toml',
-  'openless-all/windows/native-capsule/Cargo.toml',
 ];
 
-// Root crate directories per platform (using directory keys avoids collisions
-// when split crates share a package name such as openless-native-capsule).
 const PLATFORM_ROOT_DIRS = {
-  macos: ['openless-all/macos/src-tauri', 'openless-all/macos/native-capsule'],
-  windows: ['openless-all/windows/src-tauri', 'openless-all/windows/native-capsule'],
+  macos: ['openless-all/desktop'],
+  windows: ['openless-all/desktop'],
   android: ['openless-all/app/src-tauri'],
-  linux: ['openless-all/linux/host', 'openless-all/linux/web'],
+  linux: ['openless-all/desktop/linux', 'openless-all/linux/host', 'openless-all/linux/runtime'],
   harmony: ['openless-all/harmony/rust'],
 };
 
@@ -31,7 +28,7 @@ const PLATFORM_TARGET_OS = {
   harmony: 'ohos',
 };
 
-const CAPSULE_PACKAGES = new Set(['openless-capsule', 'openless-native-capsule']);
+const CAPSULE_PACKAGES = new Set(['openless-capsule']);
 
 function toPosixPath(p) {
   return p.replace(/\\/g, '/');
@@ -255,7 +252,6 @@ function isGlobalBuildOrWorkflow(file) {
 function isFrontendSurface(file) {
   return (
     file.startsWith('openless-all/android/frontend/') ||
-    file.startsWith('openless-all/app/ask-window/') ||
     /^openless-all\/app\/(src\/|public\/|e2e\/|assets\/)/.test(file) ||
     /^openless-all\/app\/(index\.html|package\.json|package-lock\.json|vite\.config\.[^/]+|tsconfig[^/]*\.json|playwright[^/]*)$/.test(
       file,
@@ -270,8 +266,7 @@ function isAndroidInstrumentationSurface(file) {
     file.startsWith('openless-all/app/mobile-ime/') ||
     file === 'openless-all/app/scripts/build-mobile-rime.py' ||
     file.startsWith('openless-all/app/src-tauri/src/android/') ||
-    file === 'openless-all/app/src-tauri/src/mobile_runtime.rs' ||
-    file === 'openless-all/app/src-tauri/src/credential_store.rs'
+    file === 'openless-all/app/src-tauri/src/mobile_runtime.rs'
   );
 }
 
@@ -305,11 +300,25 @@ function classifyWithLazyGraph(rawFile, getGraph) {
   const file = toPosixPath(rawFile.trim());
   if (!file || isProseOrMeta(file)) return new Set();
   if (file === 'Casks/openless.rb') return new Set();
-  if (file.startsWith('experiments/iced-windows/')) return new Set(['iced_windows']);
   if (isGlobalBuildOrWorkflow(file)) {
     return new Set([...ALL_CORE_AREAS, 'android_emulator']);
   }
+  // These source modules are shared through Host assembly (including Core's
+  // cross-platform compatibility tests), not represented by Cargo path deps.
+  if (file.startsWith('openless-all/app/hosts/') ||
+      /^openless-all\/(macos\/host|windows\/host|linux\/host|android\/rust|harmony\/rust)\/src\/platform_profile\.rs$/.test(file) ||
+      /^openless-all\/linux\/host\/src\/app_catalog(?:_tests)?\.rs$/.test(file) ||
+      file === 'openless-all/macos/host/src/newline_policy.rs' ||
+      file === 'openless-all/windows/host/src/keyboard_policy.rs') {
+    return new Set([...ALL_CORE_AREAS, 'android_emulator']);
+  }
   // Keep iOS-only changes out of the general CI plan.
+  if (file.startsWith('openless-all/desktop/linux/')) return new Set(['linux']);
+  if (file.startsWith('openless-all/desktop/')) {
+    const targets = new Set(['macos', 'windows', 'linux']);
+    if (file.startsWith('openless-all/desktop/ui/src/capsule/')) targets.add('capsule');
+    return targets;
+  }
   if (file.startsWith('openless-all/ios/')) {
     return new Set();
   }
@@ -319,36 +328,28 @@ function classifyWithLazyGraph(rawFile, getGraph) {
     }
     return new Set(['linux']);
   }
-  if (file.startsWith('openless-all/macos/')) {
-    const out = new Set(['frontend', 'macos']);
-    if (file.startsWith('openless-all/macos/native-capsule/')) {
-      out.add('capsule');
-    }
-    return out;
-  }
-  if (file.startsWith('openless-all/windows/')) {
-    const out = new Set(['frontend', 'windows']);
-    if (file.startsWith('openless-all/windows/native-capsule/')) {
-      out.add('capsule');
-    }
-    return out;
-  }
+  if (file.startsWith('openless-all/macos/')) return new Set(['macos']);
+  if (file.startsWith('openless-all/windows/')) return new Set(['windows']);
   if (file.startsWith('openless-all/harmony/')) {
-    return new Set(['frontend', 'harmony']);
+    return new Set(['harmony']);
   }
   if (file.startsWith('openless-all/app/mobile-ime/') || file === 'openless-all/app/scripts/build-mobile-rime.py') {
     return new Set(['android', 'android_emulator', 'harmony']);
   }
   if (file.startsWith('openless-all/android/') && !isFrontendSurface(file)) {
-    return new Set(['frontend', 'android', 'android_emulator']);
+    return new Set(['android', 'android_emulator']);
   }
-  if (file.startsWith('openless-all/app/vendor/tauri-runtime-wry/')) {
-    return new Set(['frontend', 'macos', 'windows', 'android']);
+  if (file.startsWith('openless-all/app/shared/')) return new Set(ALL_CORE_AREAS);
+  if (file.startsWith('openless-all/app/assets/remote-input/')) {
+    return new Set(['frontend', 'macos', 'windows', 'linux']);
+  }
+  if (file.startsWith('openless-all/app/crates/openless-ask-host/')) {
+    return new Set(['macos', 'windows', 'linux']);
   }
 
   const reached = new Set();
   if (isFrontendSurface(file)) {
-    for (const area of ['frontend', 'macos', 'windows', 'harmony', 'android', 'linux']) {
+    for (const area of ['frontend', 'harmony', 'android']) {
       reached.add(area);
     }
   }
@@ -364,9 +365,6 @@ function classifyWithLazyGraph(rawFile, getGraph) {
     for (const [platform, dirSet] of graph.closureDirs) {
       if (dirSet.has(owner.dir)) {
         reached.add(platform);
-        if (['macos', 'windows', 'android', 'harmony'].includes(platform)) {
-          reached.add('frontend');
-        }
       }
     }
   }
@@ -413,10 +411,13 @@ export function computeImpact({
   changedFiles = null,
   platformFilter = 'auto',
   labels = [],
+  pausedPlatforms = new Set(),
 } = {}) {
   const labelSet = new Set(labels.map((l) => l.toLowerCase()));
   const desktopOnly = labelSet.has('ci:desktop-only');
   const validateLinux = labelSet.has('ci:validate-linux');
+  const android = !desktopOnly && !pausedPlatforms.has('android');
+  const harmony = !desktopOnly && !pausedPlatforms.has('harmony');
 
   if (platformFilter && platformFilter !== 'auto' && platformFilter !== 'all') {
     const selected = new Set(
@@ -425,24 +426,24 @@ export function computeImpact({
         .map((s) => s.trim().toLowerCase())
         .filter(Boolean),
     );
+    if (selected.has('desktop') || selected.has('capsule')) {
+      for (const target of ['macos', 'windows', 'linux', 'capsule']) selected.add(target);
+    }
     const needsFrontend =
       selected.has('frontend') ||
-      selected.has('macos') ||
-      selected.has('windows') ||
-      selected.has('android') ||
-      selected.has('harmony');
+      (android && selected.has('android')) ||
+      (harmony && selected.has('harmony'));
     return {
       mode: 'explicit',
       files: [],
       frontend: needsFrontend,
       macos: selected.has('macos'),
       windows: selected.has('windows'),
-      android: selected.has('android'),
-      android_emulator: selected.has('android'),
-      harmony: selected.has('harmony'),
+      android: android && selected.has('android'),
+      android_emulator: android && selected.has('android'),
+      harmony: harmony && selected.has('harmony'),
       linux: selected.has('linux') || selected.has('linux-x11'),
       capsule: selected.has('capsule'),
-      iced_windows: selected.has('iced-windows') || selected.has('iced_windows'),
     };
   }
 
@@ -456,12 +457,11 @@ export function computeImpact({
       frontend: true,
       macos: true,
       windows: true,
-      android: !desktopOnly,
-      android_emulator: !desktopOnly,
-      harmony: !desktopOnly,
-      linux: !desktopOnly || validateLinux,
+      android,
+      android_emulator: android,
+      harmony,
+      linux: true,
       capsule: true,
-      iced_windows: false,
     };
   }
 
@@ -474,24 +474,21 @@ export function computeImpact({
     }
   }
 
-  const needDesktopOrMobileWeb =
+  const needsFrontend =
     reached.has('frontend') ||
-    reached.has('macos') ||
-    reached.has('windows') ||
-    reached.has('android') ||
-    reached.has('harmony');
+    (android && reached.has('android')) ||
+    (harmony && reached.has('harmony'));
 
   return {
     mode: 'incremental',
     files,
-    frontend: needDesktopOrMobileWeb,
+    frontend: needsFrontend,
     macos: reached.has('macos'),
     windows: reached.has('windows'),
-    android: !desktopOnly && reached.has('android'),
-    android_emulator: !desktopOnly && reached.has('android_emulator'),
-    harmony: !desktopOnly && reached.has('harmony'),
-    linux: (!desktopOnly && reached.has('linux')) || validateLinux,
+    android: android && reached.has('android'),
+    android_emulator: android && reached.has('android_emulator'),
+    harmony: harmony && reached.has('harmony'),
+    linux: reached.has('linux') || validateLinux,
     capsule: reached.has('capsule'),
-    iced_windows: reached.has('iced_windows'),
   };
 }

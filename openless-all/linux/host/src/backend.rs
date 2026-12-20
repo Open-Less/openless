@@ -1,3 +1,6 @@
+#[path = "../../../app/hosts/profiles/mod.rs"]
+mod host_profiles;
+use host_profiles::HostProfileFactories as _;
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
@@ -16,20 +19,18 @@ use openless_core::{
 use crate::qa::LinuxQaRuntime;
 use crate::{
     Fcitx5TextInserter, LinuxCapabilitySnapshot, LinuxCpalRecorder, LinuxCredentialStore,
-    LinuxHostActions, LinuxPlatformApi, LinuxSelectionRuntime, LinuxSettingsRuntime,
+    LinuxHostActions, LinuxPlatformApi, LinuxSettingsRuntime,
 };
 
-/// Keep Linux preference, shortcut, ASR and activity rules independent of the
-/// build target and of temporary desktop/Fcitx5 availability. Only capabilities
-/// describe the current session; disabling QA's profile rule would discard its
-/// saved binding during preference decoding, sync restore and settings rebases.
+#[path = "../../../app/hosts/filesystem.rs"]
+mod filesystem;
+
 pub fn linux_platform_profile(capabilities: PlatformCapabilities) -> PlatformProfile {
-    PlatformProfile::linux().with_capabilities(capabilities)
+    let mut profile = PlatformProfile::linux().with_capabilities(capabilities);
+    profile.local_asr_storage_namespace = crate::INSTALL_DIRECTORY.into();
+    profile
 }
 
-/// Conservative, deterministic profile for headless hosts and fixtures. Live
-/// hosts pass their detected capabilities to [`linux_platform_profile`] after
-/// desktop integrations have started.
 pub fn default_linux_platform_profile() -> PlatformProfile {
     linux_platform_profile(
         LinuxCapabilitySnapshot::from_environment(None, None, false, false).capabilities,
@@ -42,9 +43,6 @@ pub struct LinuxBackendRuntime {
     pub settings_runtime: Arc<dyn SettingsRuntime>,
 }
 
-/// Own the executor handle, not the executor. cpal and native teardown may call
-/// Core from plain OS threads; they must enqueue on the already-running host
-/// runtime even though those threads have no Tokio thread-local context.
 struct LinuxTaskSpawner(tokio::runtime::Handle);
 
 impl LinuxTaskSpawner {
@@ -64,11 +62,6 @@ impl openless_core::TaskSpawner for LinuxTaskSpawner {
     }
 }
 
-/// Assemble the non-UI Linux runtime from shared provider Interfaces.
-///
-/// The UI team only supplies a repaint callback and consumes the returned
-/// backend/actions. Recorder, insertion, credentials and core pipeline
-/// ownership remain outside the UI.
 pub struct LinuxBackendBuilder {
     config: BackendConfig,
     transcription: Arc<dyn TranscriptionEngine>,
@@ -84,16 +77,11 @@ pub struct LinuxBackendBuilder {
     polish_failure_policy: PolishFailurePolicy,
     task_spawner: Option<Arc<dyn openless_core::TaskSpawner>>,
     local_asr_runtime: Option<Arc<crate::local_asr::LinuxLocalAsrRuntime>>,
+    #[cfg(target_os = "linux")]
+    text_access: Option<Arc<crate::TextAccess>>,
 }
 
 impl LinuxBackendBuilder {
-    /// Assemble the production Linux host with the cloud provider
-    /// implementations and credential routing owned by shared core.
-    ///
-    /// The Linux host layer supplies only [`BackendConfig`]. It does not select
-    /// protocol implementations or read credential accounts. Call inside the
-    /// host's Tokio runtime (or a scoped `Handle::enter`) so native callbacks can
-    /// retain that executor; this factory never creates a second runtime.
     pub fn from_shared_providers(config: BackendConfig) -> Result<Self, BackendError> {
         Self::from_shared_providers_with_usage_listener(config, || {})
     }
@@ -104,11 +92,10 @@ impl LinuxBackendBuilder {
     ) -> Result<Self, BackendError> {
         let task_spawner: Arc<dyn openless_core::TaskSpawner> =
             Arc::new(LinuxTaskSpawner::capture_current()?);
+        filesystem::install();
         config.platform_profile.capabilities.supports_local_asr = crate::local_asr::AVAILABLE;
         config.platform_profile.capabilities.supports_local_qwen3_mlx = false;
-        let usage_recorder = match openless_core::usage_ledger::UsageLedger::open(
-            config.data_dir.join("service-usage.json"),
-        ).and_then(|ledger| openless_core::usage_ledger::UsageRecorder::start_with_change_listener(
+        let usage_recorder = match openless_core::usage_ledger::UsageLedger::at_data_dir(&config.data_dir).and_then(|ledger| openless_core::usage_ledger::UsageRecorder::start_with_change_listener(
             Arc::new(ledger), on_usage_changed,
         )) {
             Ok(recorder) => Some(Arc::new(recorder)),
@@ -117,24 +104,17 @@ impl LinuxBackendBuilder {
                 None
             }
         };
-        // Resolve before touching stores: missing executor is a construction
-        // error, not a reason to create credentials/directories then lose work.
         let store = LinuxCredentialStore::open(&config.data_dir)?;
-        // Only a host that supplies a home directory opts into reading legacy
-        // credentials. Data-only builders and integration tests leave it unset;
-        // their isolation must also hold when linked against a production lib.
-        if let Some(home_dir) = config.home_dir.as_deref() {
-            if let Err(error) = store.migrate_legacy(home_dir) {
-                // A locked/unavailable Secret Service is not a reason to block
-                // construction: the migration marker remains unset, so unlocking
-                // and restarting retries the original sources. Log only the
-                // classification, never a provider/keyring message that might
-                // contain secret values.
+        if let Some(home_dir) = config.home_dir.clone() {
+            let migration_store = store.clone();
+            std::thread::Builder::new().name("openless-legacy-migration".into()).spawn(move || {
+            if let Err(error) = migration_store.migrate_legacy(&home_dir) {
                 log::warn!(
                     "Legacy credential migration is incomplete ({:?}); unlock the credential vault and restart to retry. Original credentials were retained.",
                     error.code
                 );
             }
+            }).map_err(|_| BackendError::new(openless_core::BackendErrorCode::Internal, "Cannot start credential migration worker"))?;
         }
         let credential_store: Arc<dyn CredentialStore> = Arc::new(store.clone());
 
@@ -177,8 +157,6 @@ impl LinuxBackendBuilder {
             Arc::clone(&task_spawner),
         ));
 
-        // 光标上下文与自动学词共用 fcitx5 的 surrounding text；这两条 adapter
-        // 不注入的话 Core 用的是 Noop（等于两个功能都不存在）。
         services.host_context = Arc::new(crate::host_context::LinuxHostContextAdapter::default());
         services.edit_observation =
             Arc::new(crate::host_context::LinuxEditObservationAdapter::default());
@@ -189,14 +167,8 @@ impl LinuxBackendBuilder {
             .with_auxiliary_polisher(auxiliary_polisher)
             .with_credential_store(credential_store)
             .with_services(services)
-            // 加密云同步是 Marketplace 的可选扩展：不装这个配置，Core 里
-            // `encrypted_sync` 永远是 None，界面上任何同步动作都会得到
-            // `service_unavailable`（用户看到「同步暂不可用」）。
-            // Tauri 在 coordinator.rs 里也是这么接的，两边保持一致。
             .with_marketplace_config(MarketplaceConfig::production().with_encrypted_sync(
                 openless_core::cloud_sync_e2ee::EncryptedSyncConfig {
-                    // 自建源是运行时偏好；这里固定本地加密存储的身份，
-                    // 换服务器不会改变本地保险库标识。
                     service_origin:
                         openless_core::cloud_sync_e2ee::DEFAULT_SYNC_SERVICE_ORIGIN.into(),
                     app_version: env!("CARGO_PKG_VERSION").into(),
@@ -205,8 +177,6 @@ impl LinuxBackendBuilder {
             .with_settings_runtime(Arc::new(LinuxSettingsRuntime::new(store))))
     }
 
-    /// Assemble a custom/test host with explicitly supplied provider engines.
-    /// Production Linux host code should use [`Self::from_shared_providers`].
     pub fn new(
         config: BackendConfig,
         transcription: Arc<dyn TranscriptionEngine>,
@@ -227,7 +197,15 @@ impl LinuxBackendBuilder {
             polish_failure_policy: PolishFailurePolicy::UseRawText,
             task_spawner: None,
             local_asr_runtime: None,
+            #[cfg(target_os = "linux")]
+            text_access: None,
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn with_text_access(mut self, text_access: Arc<crate::TextAccess>) -> Self {
+        self.text_access = Some(text_access);
+        self
     }
 
     fn with_local_asr_runtime(mut self, runtime: Arc<crate::local_asr::LinuxLocalAsrRuntime>) -> Self {
@@ -235,8 +213,6 @@ impl LinuxBackendBuilder {
         self
     }
 
-    /// Custom hosts built outside Tokio must supply an executor that accepts
-    /// calls from arbitrary native threads and remains alive through shutdown.
     pub fn with_task_spawner(mut self, task_spawner: Arc<dyn openless_core::TaskSpawner>) -> Self {
         self.task_spawner = Some(task_spawner);
         self
@@ -288,6 +264,7 @@ impl LinuxBackendBuilder {
     }
 
     pub fn build(self) -> Result<LinuxBackendRuntime, BackendError> {
+        filesystem::install();
         let task_spawner = match self.task_spawner {
             Some(spawner) => spawner,
             None => Arc::new(LinuxTaskSpawner::capture_current()?),
@@ -345,6 +322,13 @@ impl LinuxBackendBuilder {
             dictation_engine.register_omni(*provider_type, Arc::clone(&omni))?;
         }
         let backend_slot = crate::qa::backend_slot();
+        #[cfg(target_os = "linux")]
+        let qa_runtime = Arc::new(LinuxQaRuntime::with_text_access(
+            Arc::clone(&backend_slot),
+            Arc::clone(&credential_store),
+            self.text_access,
+        ));
+        #[cfg(not(target_os = "linux"))]
         let qa_runtime = Arc::new(LinuxQaRuntime::new(
             Arc::clone(&backend_slot),
             Arc::clone(&credential_store),
@@ -367,7 +351,7 @@ impl LinuxBackendBuilder {
         let base = repositories.preferences.get().local_asr_models_base_dir;
         let root = std::path::Path::new(&base);
         let models_root = if root.is_absolute() {
-            root.join("OpenLess").join("models")
+            root.join(crate::INSTALL_DIRECTORY).join("models")
         } else {
             self.config.data_dir.join("models")
         };
@@ -387,7 +371,7 @@ impl LinuxBackendBuilder {
                 services,
                 local_asr_runtime: Some(local_asr_runtime),
                 marketplace_config: self.marketplace_config,
-                selection_runtime: Some(Arc::new(LinuxSelectionRuntime::new())),
+                selection_runtime: Some(qa_runtime.selection.clone()),
                 selection_polisher: Some(selection_polisher),
                 qa_runtime: Some(qa_runtime),
             },
@@ -462,7 +446,7 @@ mod tests {
                     );
                     assert!(!profile.capabilities.supports_local_qwen3_mlx);
                     assert!(!profile.capabilities.supports_auto_update);
-                    assert!(!profile.capabilities.supports_voice_edit);
+                    assert_eq!(profile.capabilities.supports_voice_edit, desktop);
                     assert_eq!(profile.hotkeys, baseline.hotkeys);
                     assert!(profile.hotkeys.supports_qa_hotkey);
                     assert_eq!(profile.default_asr_provider, baseline.default_asr_provider);
@@ -491,8 +475,8 @@ mod tests {
                     let expected = baseline.shortcut_rules.as_ref();
                     assert_eq!(rules.cmd_maps_to_ctrl(), expected.cmd_maps_to_ctrl());
                     assert_eq!(
-                        rules.supports_mac_dictation_key(),
-                        expected.supports_mac_dictation_key()
+                        rules.supports_trigger("MacDictationKey"),
+                        expected.supports_trigger("MacDictationKey")
                     );
                     assert_eq!(
                         rules.rejects_single_modifier_skip_auto_style(),
@@ -552,11 +536,8 @@ mod tests {
                 );
                 saved.qa_hotkey = Some(binding.clone());
                 preferences.set(saved).unwrap();
-                let reopened = PreferencesStore::open_with_profile(
-                    data_dir.join("preferences.json"),
-                    &profile,
-                )
-                .unwrap();
+                let reopened =
+                    PreferencesStore::at_data_dir_with_profile(&data_dir, &profile).unwrap();
                 let loaded = reopened.get();
                 assert_eq!(loaded.qa_hotkey, Some(binding.clone()));
                 let backend = OpenLessBackend::new_with_repositories(
@@ -587,8 +568,6 @@ mod tests {
                     loaded.qa_hotkey
                 );
 
-                // Exercise the device-profile sync wire with the loaded binding,
-                // then decode it using the same profile as local persistence.
                 let mut sync_preferences = serde_json::json!({});
                 sync_preferences[concat!("qa", "Hotkey")] =
                     serde_json::to_value(&loaded).unwrap()[concat!("qa", "Hotkey")].clone();
@@ -671,9 +650,6 @@ mod tests {
             "executor errors precede persistence effects"
         );
 
-        // A host may construct synchronously if it explicitly supplies its own
-        // existing runtime handle. Keeping the Runtime here models host lifetime;
-        // the adapter itself never creates or owns an executor.
         let executor = tokio::runtime::Runtime::new().unwrap();
         let backend = custom()
             .with_task_spawner(Arc::new(LinuxTaskSpawner(executor.handle().clone())))
@@ -695,7 +671,7 @@ mod tests {
         assert!(recorder.snapshot().unwrap().0.is_empty());
         recorder.clear().unwrap();
         receive.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
-        assert!(data_dir.join("service-usage.json").is_file());
+        assert!(openless_core::store::database_path(&data_dir).is_file());
         drop(builder);
         drop(recorder);
         std::fs::remove_dir_all(data_dir).unwrap();
@@ -796,9 +772,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(data_dir);
     }
 
-    /// 加密云同步必须由宿主显式装配。漏掉 `with_encrypted_sync` 时 Core 的
-    /// `encrypted_sync` 是 `None`，界面每个同步动作都返回 `service_unavailable`，
-    /// 用户只能看到「暂不可用」——这正是之前那块卡片「用不了」的原因。
     #[tokio::test]
     async fn shared_provider_builder_wires_encrypted_cloud_sync() {
         let data_dir = std::env::temp_dir().join(format!(
@@ -857,14 +830,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn builder_runs_the_shared_pipeline_without_ui_or_tauri() {
+    async fn builder_runs_the_shared_pipeline_headlessly() {
         let data_dir = std::env::temp_dir().join(format!(
             "openless-linux-builder-{}-{}",
             std::process::id(),
             uuid::Uuid::new_v4().simple()
         ));
-        // The shared engine now rejects captures below 100ms. Keep this
-        // pipeline fixture valid while preserving the exact PCM assertion.
         let fixture_pcm = [1, 0, 2, 0].repeat(1600);
         let recorder = FixtureAudioRecorder::new(vec![fixture_pcm.clone()], vec![(200, 0.5)]);
         let transcription = FixtureTranscriptionEngine::successful("fixture raw", 200);
@@ -938,23 +909,6 @@ mod tests {
         runtime.backend.start().await?;
 
         let qa = &runtime.backend.services().qa;
-        if !crate::ASK_ANYTHING_AVAILABLE {
-            for result in [
-                qa.show().await,
-                qa.toggle_recording().await,
-                qa.start_question().await,
-                qa.submit_text("question".into()).await,
-                qa.submit_text_in_context("question".into(), None).await,
-            ] {
-                assert_eq!(result.unwrap_err().code, BackendErrorCode::Unsupported);
-            }
-            assert_eq!(qa.snapshot().await?.phase, openless_core::QaPhase::Idle);
-            qa.set_edit_instruction_mode(true).await?;
-            assert_eq!(
-                qa.set_edit_instruction_mode(false).await.unwrap_err().code,
-                BackendErrorCode::Unsupported,
-            );
-        }
         qa.show().await?;
         qa.toggle_recording().await?;
         assert_eq!(

@@ -19,6 +19,7 @@ use super::{document_error, local::LocalStorage, service::SyncServiceData, SyncR
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build(
     config: super::EncryptedSyncConfig,
+    mobile_product_whitelist: bool,
     data_dir: &Path,
     repositories: crate::BackendRepositories,
     credentials: Arc<dyn crate::CredentialStore>,
@@ -40,6 +41,7 @@ pub(crate) fn build(
         super::SyncServiceConfig {
             origin,
             github_client_id,
+            mobile_product_whitelist,
         },
         marketplace,
         local,
@@ -77,7 +79,7 @@ pub(super) fn build_store(
         data_dir.display(),
         root.display()
     );
-    std::fs::create_dir_all(&root).map_err(|error| {
+    crate::fs_ops::create_dir_all(&root).map_err(|error| {
         log::error!(
             "[e2ee-adapter] create encrypted-sync root failed path={} err={error}",
             root.display()
@@ -138,7 +140,7 @@ pub(crate) fn build_local_store(
     tasks: Arc<dyn crate::TaskSpawner>,
 ) -> SyncResult<Arc<CoreSyncStore>> {
     let root = data_dir.join("encrypted-sync");
-    std::fs::create_dir_all(&root).map_err(|error| {
+    crate::fs_ops::create_dir_all(&root).map_err(|error| {
         log::error!(
             "[e2ee-adapter] create local migration root failed path={} err={error}",
             root.display()
@@ -175,10 +177,10 @@ pub(crate) fn build_local_store(
 
 pub(crate) fn load_device_id(root: &Path) -> SyncResult<String> {
     let device_path = root.join("device-id");
-    let device_id = match std::fs::read_to_string(&device_path) {
+    let device_id = match crate::fs_ops::read_to_string(&device_path) {
         Ok(value) => value,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            for entry in std::fs::read_dir(root).map_err(|error| {
+            for entry in crate::fs_ops::read_dir(root).map_err(|error| {
                 log::error!(
                     "[e2ee-adapter] read encrypted-sync root failed path={} err={error}",
                     root.display()
@@ -198,7 +200,7 @@ pub(crate) fn load_device_id(root: &Path) -> SyncResult<String> {
                     .to_str()
                     .is_none_or(crate::cloud_sync_e2ee_store::gate::is_owned_sync_entry);
                 if owned
-                    && path.is_dir()
+                    && crate::fs_ops::is_dir(&path)
                     && crate::cloud_sync_e2ee_store::gate::contains_owned_sync_entry(&path)
                         .map_err(|error| {
                             log::error!(
@@ -216,10 +218,7 @@ pub(crate) fn load_device_id(root: &Path) -> SyncResult<String> {
                 }
             }
             let id = uuid::Uuid::new_v4().to_string();
-            log::error!(
-                "[e2ee-adapter] device-id missing; durable_create path={}",
-                device_path.display()
-            );
+            log::debug!("[e2ee-adapter] initializing device ID");
             if super::local::durable_create(&device_path, id.as_bytes()).map_err(|error| {
                 log::error!(
                     "[e2ee-adapter] durable_create device-id failed path={} err={error:#}",
@@ -229,7 +228,7 @@ pub(crate) fn load_device_id(root: &Path) -> SyncResult<String> {
             })? {
                 id
             } else {
-                std::fs::read_to_string(&device_path).map_err(|error| {
+                crate::fs_ops::read_to_string(&device_path).map_err(|error| {
                     log::error!(
                         "[e2ee-adapter] reread raced device-id failed path={} err={error}",
                         device_path.display()
@@ -292,6 +291,15 @@ impl ProtectedExtensionStore for LocalStorage {
                     .await
                     .map_err(|_| DocumentError::JournalUnavailable)
             }
+        })
+    }
+
+    fn prepare_device_write(&self) -> BoxFuture<'_, DocumentResult<()>> {
+        Box::pin(async move {
+            self.key()
+                .await
+                .map(|_| ())
+                .map_err(|_| DocumentError::Locked)
         })
     }
 

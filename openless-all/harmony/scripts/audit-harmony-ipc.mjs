@@ -9,7 +9,6 @@ const directories = fs
   .map((file) => `${ipc}/${file}`);
 const staticSources = [
   ...directories,
-  'src/api/dictationReferences.ts',
   'src/api/in-app-dictation.ts',
   'src/runtime/files.ts',
   'src/runtime/platform.ts',

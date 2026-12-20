@@ -1,9 +1,9 @@
 cask "openless" do
   arch arm: "aarch64", intel: "x64"
 
-  version "2.0.2+build.20261115"
-  sha256 arm:   "98fb622de90d2c197e9376f8e89e603d6be3ceaafcbb430de99befead550d4e8",
-         intel: "27304197aec7c2fc391f92fb417749a837aba90419e569e44e416fbaf8cfc072"
+  version "2.0.4"
+  sha256 arm:   "90589cd0bff3aac420d2e203cc8391755574130cbc485efe97f45502ce6f5c11",
+         intel: "693517951b9195f5c78805760f67ef4de59a318646dd916d35ca295887977f85"
 
   url "https://github.com/Open-Less/openless/releases/download/v#{version.to_s.split("+", 2).first}-tauri/OpenLess_#{version}_#{arch}.dmg"
   name "OpenLess"

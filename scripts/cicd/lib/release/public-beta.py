@@ -40,10 +40,9 @@ def source_release(sha):
     tag = f'v{release_version}-tauri'
     required = {f'OpenLess_{version}_{arch}.dmg' for arch in ('aarch64', 'x64')}
     required.update(f'OpenLess_{arch}.app.tar.gz' for arch in ('aarch64', 'x86_64'))
-    required.update(f'OpenLess_{version}_{abi}.apk' for abi in ('arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64'))
     required.update(f'OpenLess-Linux-{release_version}-{revision}-x86_64.{ext}' for ext in ('deb', 'rpm'))
     required.update([f'OpenLess_{version}_x64-setup.exe', f'OpenLess_{version}_ios_arm64-{sha[:8]}-signed.ipa',
-                     'OpenLess_harmony_arm64.hap', mirror.SIGNATURE_INDEX])
+                     mirror.SIGNATURE_INDEX])
     return tag, required
 
 
@@ -70,8 +69,8 @@ def verify_public_tag(tag, sha):
 
 
 def public_key(sha, path):
-    config = json.loads(git('show', f'{sha}:openless-all/macos/src-tauri/tauri.conf.json'))
-    path.write_bytes(base64.b64decode(config['plugins']['updater']['pubkey'], validate=True))
+    encoded = git('show', f'{sha}:openless-all/desktop/updater.pub')
+    path.write_bytes(base64.b64decode(encoded, validate=True))
 
 
 def updater_manifests(directory, tag, date, output, key, digests):
@@ -297,7 +296,7 @@ if __name__ == '__main__':
         if not cmd:
             parser.error('Provide the command that delivers HEAD to the release branch and pushes its Beta tag')
         before = git('rev-parse', 'HEAD')
-        edits = git('diff', '--cached', '--name-only', before, '--', 'openless-all', 'scripts/cicd/ios-source.rev').splitlines()
+        edits = git('diff', '--cached', '--name-only', before, '--', 'openless-all').splitlines()
         if not any(not name.endswith('.md') for name in edits):
             parser.error('Stage a product source change before starting the measurement')
         start = time.monotonic()

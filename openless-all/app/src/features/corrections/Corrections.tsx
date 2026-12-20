@@ -3,7 +3,6 @@ import { TextField } from '../../ui/controls/TextField';
 import { useTranslation } from 'react-i18next';
 import type { CorrectionRule } from '../../api/contracts';
 import { Icon } from '../../components/Icon';
-import { useMobileLayout } from '../../lib/useMobileLayout';
 import { toUserFacingError } from '../../lib/userFacingError';
 import { Button as Btn } from '../../ui/controls/Button';
 import { EmptyState } from '../../ui/feedback/EmptyState';
@@ -13,7 +12,6 @@ import { useCorrectionRules } from './useCorrectionRules';
 
 export function Corrections() {
   const { t } = useTranslation();
-  const mobile = useMobileLayout();
   const patternInputRef = useRef<HTMLInputElement>(null);
   const {
     loading,
@@ -40,11 +38,7 @@ export function Corrections() {
 
       <Card>
         <div style={{ display: 'grid', gap: 10 }}>
-          <div
-            className="ol-grid-12"
-            data-columns={mobile ? '1' : undefined}
-            style={{ alignItems: 'center' }}
-          >
+          <div className="ol-grid-12" data-columns={'1'} style={{ alignItems: 'center' }}>
             <TextField
               ref={patternInputRef}
               className="ol-col-5"
@@ -52,15 +46,7 @@ export function Corrections() {
               onChange={(e) => setRulePatternDraft(e.target.value)}
               placeholder={t('vocab.corrections.patternPlaceholder')}
             />
-            {!mobile && (
-              <span
-                className="ol-col-1"
-                aria-hidden
-                style={{ color: 'var(--ol-ink-4)', fontSize: 12, textAlign: 'center' }}
-              >
-                →
-              </span>
-            )}
+
             <TextField
               className="ol-col-4"
               value={ruleReplacementDraft}
@@ -73,7 +59,12 @@ export function Corrections() {
               className="ol-correction-add ol-col-2"
               onClick={() => void onAddCorrectionRule()}
               disabled={busy}
-              style={{ justifySelf: mobile ? 'start' : 'end', width: 'max-content', maxWidth: '100%', justifyContent: 'center' }}
+              style={{
+                justifySelf: 'start',
+                width: 'max-content',
+                maxWidth: '100%',
+                justifyContent: 'center',
+              }}
             >
               {t('common.add')}
             </Btn>
@@ -101,24 +92,25 @@ export function Corrections() {
               </Btn>
             </div>
           )}
-          {error && (() => {
-            const friendly = toUserFacingError(error, 'corrections');
-            return (
-              <EmptyState
-                size="card"
-                kind="failed"
-                icon="circle-alert"
-                title={friendly.title}
-                details={friendly.details}
-                primaryAction={{
-                  label: t('emptyStates.tryAgain'),
-                  onClick: () => void refresh(true),
-                  retry: true,
-                  loading,
-                }}
-              />
-            );
-          })()}
+          {error &&
+            (() => {
+              const friendly = toUserFacingError(error, 'corrections');
+              return (
+                <EmptyState
+                  size="card"
+                  kind="failed"
+                  icon="circle-alert"
+                  title={friendly.title}
+                  details={friendly.details}
+                  primaryAction={{
+                    label: t('emptyStates.tryAgain'),
+                    onClick: () => void refresh(true),
+                    retry: true,
+                    loading,
+                  }}
+                />
+              );
+            })()}
           <div
             style={{
               display: 'flex',
@@ -134,8 +126,16 @@ export function Corrections() {
                 aria-label={t('common.loading')}
                 style={{ display: 'flex', gap: 8, width: '100%' }}
               >
-                <div className="ol-skeleton" aria-hidden="true" style={{ width: 120, height: 32, borderRadius: 'var(--ol-radius)' }} />
-                <div className="ol-skeleton" aria-hidden="true" style={{ width: 148, height: 32, borderRadius: 'var(--ol-radius)' }} />
+                <div
+                  className="ol-skeleton"
+                  aria-hidden="true"
+                  style={{ width: 120, height: 32, borderRadius: 'var(--ol-radius)' }}
+                />
+                <div
+                  className="ol-skeleton"
+                  aria-hidden="true"
+                  style={{ width: 148, height: 32, borderRadius: 'var(--ol-radius)' }}
+                />
               </div>
             )}
             {!loading && !error && visibleRules.length === 0 && (

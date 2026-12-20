@@ -1,10 +1,6 @@
 name: Setup Deterministic Rust Toolchain & Cache
 description: Install pinned Rust 1.99.0 toolchain, configure platform compiler flags, and restore/save branch-isolated Cargo cache.
 inputs:
-  toolchain:
-    description: Rust toolchain version
-    required: false
-    default: '1.99.0'
   targets:
     description: Comma-separated Rust target triples
     required: false
@@ -23,7 +19,7 @@ inputs:
   workspaces:
     description: Swatinem/rust-cache workspaces specification
     required: false
-    default: 'openless-all/app/src-tauri -> target'
+    default: 'openless-all/desktop -> target'
   profile:
     description: Build profile hint ('check', 'fast', 'beta', or 'release')
     required: false

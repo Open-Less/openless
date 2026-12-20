@@ -73,41 +73,11 @@ impl DictationInsertionContext {
     }
 }
 
-const TERMINAL_BUNDLE_PREFIXES: &[&str] = &[
-    "com.apple.terminal",
-    "com.googlecode.iterm2",
-    "dev.warp.warp",
-    "com.github.wez.wezterm",
-    "io.alacritty",
-    "org.alacritty",
-    "net.kovidgoyal.kitty",
-    "co.zeit.hyper",
-    "org.tabby",
-    "com.tabby",
-    "com.mitchellh.ghostty",
-];
-
 pub fn resolve_macos_newline_mode(
     configured: MacosNewlineMode,
     front_app: Option<&str>,
 ) -> MacosNewlineMode {
-    if configured != MacosNewlineMode::Auto {
-        return configured;
-    }
-    let front = front_app.map(|label| crate::shared_types::split_front_app_label(label, true));
-    let identity = front
-        .as_ref()
-        .and_then(|front| front.bundle_id.as_deref().or(front.name.as_deref()));
-    if identity.is_some_and(|value| {
-        let value = value.to_ascii_lowercase();
-        TERMINAL_BUNDLE_PREFIXES
-            .iter()
-            .any(|prefix| value.starts_with(prefix))
-    }) {
-        MacosNewlineMode::LineFeed
-    } else {
-        MacosNewlineMode::ShiftReturn
-    }
+    crate::platform_policy::policy().insertion_newline(configured, front_app)
 }
 
 pub(crate) fn ensure_testing_features_enabled(
@@ -183,12 +153,6 @@ pub struct HotkeyRuntimeTarget {
     pub style_packs: Vec<StylePackHotkey>,
 }
 
-impl From<&UserPreferences> for HotkeyRuntimeTarget {
-    fn from(preferences: &UserPreferences) -> Self {
-        Self::from_preferences(preferences, &PlatformProfile::current_host_transitional())
-    }
-}
-
 impl HotkeyRuntimeTarget {
     pub fn from_preferences(preferences: &UserPreferences, profile: &PlatformProfile) -> Self {
         Self {
@@ -223,13 +187,7 @@ pub struct WindowsKeyboardRuntimeTarget {
 
 impl From<&UserPreferences> for WindowsKeyboardRuntimeTarget {
     fn from(preferences: &UserPreferences) -> Self {
-        Self {
-            openless_language_profile_enabled: !matches!(
-                preferences.windows_insertion_mode,
-                WindowsInsertionMode::SendInput | WindowsInsertionMode::Paste
-            ) || preferences
-                .windows_show_openless_in_keyboard_list,
-        }
+        crate::platform_policy::policy().keyboard_target(preferences)
     }
 }
 
@@ -254,12 +212,12 @@ pub struct SettingsEffectPlan {
 }
 
 impl SettingsEffectPlan {
-    pub fn between(previous: &UserPreferences, next: &UserPreferences) -> Self {
-        Self::between_with_profile(
-            previous,
-            next,
-            &PlatformProfile::current_host_transitional(),
-        )
+    pub fn between(
+        previous: &UserPreferences,
+        next: &UserPreferences,
+        profile: &PlatformProfile,
+    ) -> Self {
+        Self::between_with_profile(previous, next, profile)
     }
 
     pub fn between_with_profile(
@@ -372,8 +330,59 @@ pub struct StylePackRemovalOutcome {
     pub effects: SettingsEffectPlan,
 }
 
+/// Canonicalizes a translation target name or language code using the shared
+/// language catalog, falling back to the trimmed input for historical custom names.
+pub fn canonical_translation_target(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    crate::language_catalog::native_language_name(trimmed).unwrap_or_else(|| trimmed.to_owned())
+}
+
+/// Validates a newly added translation target against the built-in language catalog.
+pub fn validate_new_translation_target(raw: &str) -> Result<String, BackendError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(BackendError::new(
+            crate::BackendErrorCode::InvalidArgument,
+            "translation target language must not be blank",
+        ));
+    }
+    crate::language_catalog::native_language_name(trimmed).ok_or_else(|| {
+        BackendError::new(
+            crate::BackendErrorCode::InvalidArgument,
+            "unsupported translation language",
+        )
+    })
+}
+
+/// Canonicalizes and deduplicates an ordered list of translation target languages.
+pub fn ordered_translation_targets(targets: Vec<String>) -> Vec<String> {
+    let mut ordered = Vec::new();
+    for raw in targets {
+        let canonical = canonical_translation_target(&raw);
+        if !canonical.is_empty() && !ordered.contains(&canonical) {
+            ordered.push(canonical);
+        }
+    }
+    ordered
+}
+
+/// Returns the effective ordered list of configured translation targets,
+/// migrating legacy single-value `translation_target_language` when the list is empty.
+pub fn effective_translation_targets(preferences: &UserPreferences) -> Vec<String> {
+    let mut targets = ordered_translation_targets(preferences.translation_target_languages.clone());
+    let selected = canonical_translation_target(&preferences.translation_target_language);
+    if !selected.is_empty() && !targets.contains(&selected) {
+        targets.push(selected);
+    }
+    targets
+}
+
 #[cfg(test)]
 mod tests {
+    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
 
     fn preferences(mode: WindowsInsertionMode, show: bool) -> UserPreferences {
@@ -424,13 +433,17 @@ mod tests {
             ..UserPreferences::default()
         };
         let next = UserPreferences {
-            qa_hotkey: Some(ShortcutBinding::default_qa()),
+            qa_hotkey: Some(ShortcutBinding::default_qa(
+                &crate::PlatformProfile::portable(),
+            )),
             ..previous.clone()
         };
         for (profile, registers) in [
             (PlatformProfile::linux(), true),
-            (PlatformProfile::macos(false), false),
-            (PlatformProfile::windows(), false),
+            (PlatformProfile::macos(false), true),
+            (PlatformProfile::windows(), true),
+            (PlatformProfile::android(true), false),
+            (PlatformProfile::harmony(), false),
         ] {
             let target = HotkeyRuntimeTarget::from_preferences(&next, &profile);
             assert_eq!(

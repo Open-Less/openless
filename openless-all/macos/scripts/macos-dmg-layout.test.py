@@ -33,7 +33,6 @@ class FinderPictureSchemaTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.app_root = self.root / "macos"
-        (self.app_root / "src-tauri").mkdir(parents=True)
         self.volume = self.root / "volume"
         contents = self.volume / "OpenLess.app/Contents"
         contents.mkdir(parents=True)
@@ -53,7 +52,7 @@ class FinderPictureSchemaTests(unittest.TestCase):
         self.style = {
             "iconSize": 128,
             "textSize": 14,
-            "retinaBackground": "../dmg/background.tiff",
+            "retinaBackground": "dmg/background.tiff",
         }
         mocks = contextlib.ExitStack()
         self.addCleanup(mocks.close)
