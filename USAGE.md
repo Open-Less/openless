@@ -104,7 +104,7 @@ Desktop hosts provide a standalone **Ask** window and selected-text rewrite work
 
 - **History**: Inspect every recording's raw transcript and polished result in **History**.
 - **Mobile Remote Input**: Turn on Remote Input on desktop, verify the local HTTPS certificate SHA-256 fingerprint on your phone, enter the pairing code, and dictate from your phone straight to your computer's cursor. See [docs/guides/remote-input.md](docs/guides/remote-input.md).
-- **Encrypted Cloud Sync**: Sign in with GitHub under **Settings → Cloud Services**, review the scope disclosure, and set a sync passphrase. Settings, registered service keys, and history text are end-to-end encrypted locally before upload; keep your sync passphrase safe.
+- **Encrypted Cloud Sync**: Sign in with GitHub under **Settings → Cloud Services**, review the scope disclosure, and set a sync passphrase. Settings, registered service keys, and history text are end-to-end encrypted locally before upload. The service cannot read the synchronized content. Raw audio recordings remain local and are never uploaded. Keep your sync passphrase safe.
 
 ### Changing Hotkeys
 
