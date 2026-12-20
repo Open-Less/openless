@@ -202,7 +202,7 @@ For more before/after examples and live 1× speed demos, visit **[openless.top](
   Pop open a standalone Q&A window or highlight text anywhere on screen to rewrite, polish, or translate by voice. Speak in your native language and output clean English (or another target language) directly into emails, PRs, or docs.
 - **Phone-to-PC Remote Input, Encrypted Sync & Six-Platform Coverage**
   - **Phone Remote Input**: Pair your phone browser over LAN and dictate straight into your computer's cursor ([Remote Input Guide](docs/guides/remote-input.md)).
-  - **End-to-End Encrypted Cloud Sync**: Encrypt preferences, dictionary, style packs, and history locally before syncing ciphertext snapshots across devices.
+  - **End-to-End Encrypted Cloud Sync**: Encrypt settings, registered service keys, dictionaries, style packs, and history text locally before syncing ciphertext snapshots across devices. Raw recordings stay local.
 
 ---
 
