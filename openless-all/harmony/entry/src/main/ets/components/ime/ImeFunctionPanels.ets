@@ -417,6 +417,9 @@ export struct AssistantPanel {
   @Link panel: string
   @Prop polish: boolean = false
   @State private style: string = '标准'
+  // 小艺参考图：翻译输入框空态先显示「点击开始翻译」，点按进入输入态后显示
+  // 「输入要翻译的内容」；纯本地视觉状态，不改动输入会话。
+  @State private inputting: boolean = false
   private styles: string[] = ['原文', '轻度润色', '标准', '清晰结构', '正式表达']
   private langCodes: string[] = ['zh', 'en', 'ja', 'ko']
   @LocalStorageProp('actorStudio') studio: LiveStudio = { raw: '', source: 'zh', target: 'en', preview: '', status: '', ink: [] }
@@ -449,9 +452,39 @@ export struct AssistantPanel {
   private langLabel(code: string): string {
     return code === 'en' ? '英语' : code === 'ja' ? '日语' : code === 'ko' ? '韩语' : '中文'
   }
+  private shortLang(code: string): string {
+    return code === 'en' ? '英' : code === 'ja' ? '日' : code === 'ko' ? '韩' : '中'
+  }
+  /** 小艺参考图 photo_3：左上语言切换胶囊显示「中 ⇌ 英」（源 ⇌ 目标）。 */
+  private langPairLabel(): string {
+    return this.shortLang(this.studio.source || 'zh') + ' ⇌ ' + this.shortLang(this.studio.target || 'en')
+  }
   private selectorLabel(): string {
     // HM-P1-G: 翻译语言选择器直接显示语言名（英语/日语/韩语/中文），去掉「译为」二字。
-    return this.polish ? this.style : this.langLabel(this.studio.target || 'en')
+    // 小艺参考图：翻译态胶囊改为语言对缩写（中 ⇌ 英），润色态仍显示风格名。
+    return this.polish ? this.style : this.langPairLabel()
+  }
+  /** 翻译输入框占位/正文：有预览/草稿/状态时显示其文本，空态显示小艺参考
+   *  图的「点击开始翻译」（未点按）/「输入要翻译的内容」（点按后）。 */
+  private boxText(): string {
+    const text: string = this.displayText()
+    if (text !== '') return text
+    return this.inputting ? '输入要翻译的内容' : '点击开始翻译'
+  }
+  private boxPlaceholder(): boolean {
+    return this.displayText() === ''
+  }
+  private translationBoxTap(): void {
+    if (!this.engineReady()) return
+    this.inputting = true
+    if (!this.studio.preview) session.actorTranslationSource()
+  }
+  /** 右侧发送箭头：有译文预览则上屏；否则对当前选区/草稿发起翻译。 */
+  private translationArrowAction(): void {
+    if (!this.engineReady()) { this.enableFeature(); return }
+    if (this.studio.preview) { session.actorTranslationCommit(); return }
+    this.inputting = true
+    session.actorTranslationSource()
   }
   /** HM-R3: 幻影文案过滤——取消语义的残留 status 永不显示（无输入未操作
    * 时绝不莫名出现「已取消，原文保留」）；其余真实状态原样透出。 */
@@ -468,8 +501,10 @@ export struct AssistantPanel {
     session.setTranslationLanguage(code)
   }
   @Builder closeButton() {
-    Text('✕').fontSize('18vp').fontColor(ImeTheme.label).width(36).height(36)
-      .textAlign(TextAlign.Center).accessibilityText('关闭并收起')
+    // 小艺参考图 photo_3：右上角浅底圆形 ✕ 关闭。
+    Text('✕').fontSize('16vp').fontColor(ImeTheme.label).width(34).height(34)
+      .textAlign(TextAlign.Center).borderRadius(17).backgroundColor(ImeTheme.key)
+      .accessibilityText('关闭并收起')
       .onClick(() => { this.panel = '' })
   }
   /** HM-S4: 翻译目标语言 / 润色风格选择改用鸿蒙原生 bindMenu——系统
@@ -493,10 +528,48 @@ export struct AssistantPanel {
     }
   }
   @Builder topSelector() {
-    Text(this.selectorLabel() + ' ▾').fontSize('12vp').fontColor(ImeTheme.label)
-      .padding({ left: 10, right: 10, top: 6, bottom: 6 }).backgroundColor(ImeTheme.key).borderRadius(8)
-      .accessibilityText(this.polish ? '润色风格选择器' : '翻译目标语言选择器')
-      .bindMenu(this.selectorMenu())
+    if (this.polish) {
+      Text(this.selectorLabel() + ' ▾').fontSize('12vp').fontColor(ImeTheme.label)
+        .padding({ left: 10, right: 10, top: 6, bottom: 6 }).backgroundColor(ImeTheme.key).borderRadius(8)
+        .accessibilityText('润色风格选择器')
+        .bindMenu(this.selectorMenu())
+    } else {
+      // 小艺参考图 photo_3：左上语言切换胶囊「中 ⇌ 英 ▾」（点按选目标语言）。
+      Text(this.selectorLabel() + ' ▾').fontSize('13vp').fontColor(ImeTheme.label)
+        .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+        .backgroundColor(ImeTheme.key).borderRadius(18)
+        .accessibilityText('翻译语言切换：' + this.langLabel(this.studio.source || 'zh') + '到' + this.langLabel(this.studio.target || 'en'))
+        .bindMenu(this.selectorMenu())
+    }
+  }
+  /** 小艺参考图 photo_3/photo_5：白底圆角输入框（占位「点击开始翻译/输入要
+   *  翻译的内容」+ 右侧发送箭头）；固定 44vp 槽高，展开工具面板时随
+   *  raisedPanel 常驻本卡片，不增减高度、不重排，避免上下抖动。 */
+  @Builder translationInputBox() {
+    Row({ space: 6 }) {
+      if (!this.engineReady()) {
+        Text(!this.access ? '未开启完全访问' : '功能未开启').fontSize('12vp').fontColor(ImeTheme.secondary)
+          .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        Button(this.live ? '启用' : '启用增强模式').height(28).fontSize('11vp')
+          .onClick(() => this.enableFeature())
+        Button('设置').height(28).fontSize('11vp').backgroundColor(ImeTheme.key).fontColor(ImeTheme.label)
+          .onClick(() => session.settings())
+      } else {
+        Text(this.boxText()).fontSize('14vp')
+          .fontColor(this.boxPlaceholder() ? (this.inputting ? ImeTheme.secondary : ImeTheme.accent) : ImeTheme.label)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+          .accessibilityText('翻译输入框')
+          .onClick(() => this.translationBoxTap())
+        Stack({ alignContent: Alignment.Center }) {
+          ImeToolIcon({ glyph: 'send', iconSize: 22, accent: true })
+        }.width(36).height(36)
+          .accessibilityText(this.sendHelpText())
+          .onClick(() => this.translationArrowAction())
+      }
+    }
+    .width('100%').height(44).padding({ left: 14, right: 6 })
+    .alignItems(VerticalAlign.Center)
+    .backgroundColor(ImeTheme.elevated).borderRadius(16)
   }
   /** HM-R3 右侧动作为发送箭头图标（不显示「上屏」两字）：翻译 = 把译文
    * 发送上屏；润色有预览时发送替换/插入，每步沿用既有链路。 */
@@ -516,7 +589,7 @@ export struct AssistantPanel {
     if (this.polish) {
       return this.studio.aiPreview ? (!!this.studio.aiSelection ? '替换选中文字' : '插入润色结果') : '生成润色预览'
     }
-    return '把译文上屏'
+    return this.studio.preview ? '把译文上屏' : '开始翻译'
   }
   private sendAction(): void {
     if (this.polish) {
@@ -542,23 +615,29 @@ export struct AssistantPanel {
         this.closeButton()
       }.width('100%').height(36).alignItems(VerticalAlign.Center)
       // 固定 44vp 内容槽：引擎未就绪/已就绪两态切换也不改变槽高。
-      Row({ space: 8 }) {
-        if (!this.engineReady()) {
-          Text(!this.access ? '未开启完全访问' : '功能未开启').fontSize('12vp').fontColor(ImeTheme.secondary)
-            .layoutWeight(1).maxLines(1)
-          Button(this.live ? '启用' : '启用增强模式').height(34).fontSize('12vp')
-            .onClick(() => this.enableFeature())
-          Button('设置').height(34).fontSize('12vp').backgroundColor(ImeTheme.key).fontColor(ImeTheme.label)
-            .onClick(() => session.settings())
-        } else {
-          Scroll() {
-            Text(this.displayText()).fontSize('13vp').maxLines(3).width('100%')
-          }.layoutWeight(1).height(44).scrollBar(BarState.Off)
-            .backgroundColor(ImeTheme.key).borderRadius(8).padding({ left: 8, right: 8, top: 4, bottom: 4 })
-            .accessibilityText(this.polish ? '润色预览' : '译文预览')
-          this.sendArrowButton()
-        }
-      }.width('100%').height(44).alignItems(VerticalAlign.Center)
+      if (this.polish) {
+        Row({ space: 8 }) {
+          if (!this.engineReady()) {
+            Text(!this.access ? '未开启完全访问' : '功能未开启').fontSize('12vp').fontColor(ImeTheme.secondary)
+              .layoutWeight(1).maxLines(1)
+            Button(this.live ? '启用' : '启用增强模式').height(34).fontSize('12vp')
+              .onClick(() => this.enableFeature())
+            Button('设置').height(34).fontSize('12vp').backgroundColor(ImeTheme.key).fontColor(ImeTheme.label)
+              .onClick(() => session.settings())
+          } else {
+            Scroll() {
+              Text(this.displayText()).fontSize('13vp').maxLines(3).width('100%')
+            }.layoutWeight(1).height(44).scrollBar(BarState.Off)
+              .backgroundColor(ImeTheme.key).borderRadius(8).padding({ left: 8, right: 8, top: 4, bottom: 4 })
+              .accessibilityText('润色预览')
+            this.sendArrowButton()
+          }
+        }.width('100%').height(44).alignItems(VerticalAlign.Center)
+      } else {
+        // 小艺参考图：翻译条第二行固定为白底圆角输入框（44vp 槽高不变）；
+        // 展开工具面板时 raisedPanel 常驻，同一槽位不增不减，故无上下抖动。
+        this.translationInputBox()
+      }
     }
     .width('100%').height(RAISED_ASSISTANT_HEIGHT).padding({ left: 10, right: 10, top: 6, bottom: 6 })
     .justifyContent(FlexAlign.Center)

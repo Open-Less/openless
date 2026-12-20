@@ -1,8 +1,10 @@
 import { imeStorage, inputSession as session } from '../../inputmethod/InputSession'
 import type { LivePoint } from '../../imeactor/ImeLiveController'
-import { ImeBottomRow } from './ImeKey'
+import { ImeKey } from './ImeKey'
 import { ImeTouchArbiter } from './ImeTouchArbiter'
 import { ImeTheme } from '../../inputmethod/ImeTheme'
+import { ImeMetrics } from './ImeMetrics'
+import { switchKeyboardMode, reportModeNotice } from '../../inputmethod/ImeKeyboardMode'
 
 /** Overlay ink activation slop in vp; same role as Android touchSlop for ImeOverlayInkGate. */
 const INK_SLOP = 10
@@ -35,9 +37,14 @@ export struct ImeInk {
   @LocalStorageProp('inkWidth') thickness: number = 3
   @LocalStorageProp('inkColor') color: number = 0
   @LocalStorageProp('inkFade') inkFade: boolean = true
-  // Android showHandwritingKeyboard side rail: full-width marks by default,
-  // 半/全 toggles them to ASCII (marks/ascii lists there).
-  @State fullWidthMarks: boolean = true
+  // 小艺参考图 photo_8: 手写区左上角白底胶囊标签，多字叠写 / 单字切换。
+  // Harmony 的 InkRequest 没有 pause 分组字段，这里只切换标签状态，识别管线不变。
+  @State stackInk: boolean = true
+  @LocalStorageProp('chinese') zh: boolean = true
+  @LocalStorageProp('enterLabel') enter: string = '换行'
+  @LocalStorageProp('voiceHolding') holding: boolean = false
+  @LocalStorageProp('actorActive') live: boolean = false
+  @LocalStorageProp('actorEnabled') actorEnabled: boolean = false
   private fadeTimer: number = -1
   private pointer: number = -1
   private revision: number = 0
@@ -323,46 +330,74 @@ export struct ImeInk {
       this.pad()
     }
   }
+  private keyScale(): number { return ImeMetrics.scaleFor(this.h) }
+  private applyMode(id: string): void {
+    const outcome = switchKeyboardMode(id, this.live, this.actorEnabled, this.zh)
+    if (outcome.notice) {
+      reportModeNotice(outcome.notice)
+      this.panel = '键盘'
+      return
+    }
+    this.keyboard = outcome.keyboard
+    this.panel = ''
+  }
   @Builder pad() {
     Column({ space: 6 }) {
       // HM-U3: candidates now replace the top toolbar (InputMethodPanel.inkHeader),
       // not a strip inside the handwriting body.
       Row() {
-        Canvas(this.ctx).layoutWeight(1).height('100%').onTouch((e: TouchEvent) => this.draw(e))
+        Stack({ alignContent: Alignment.TopStart }) {
+          Canvas(this.ctx).width('100%').height('100%').onTouch((e: TouchEvent) => this.draw(e))
+          // 小艺 photo_8: 手写区左上角白底胶囊标签，多字叠写 / 单字切换。
+          Text(this.stackInk ? '多字叠写' : '单字')
+            .fontSize('12vp').fontFamily('HarmonyOS Sans').fontColor('#545962').maxLines(1)
+            .padding({ left: 9, right: 9, top: 3, bottom: 3 })
+            .backgroundColor(Color.White).borderRadius(7)
+            .position({ x: 12, y: 8 })
+            .accessibilityText(this.stackInk ? '多字叠写，点击切换单字' : '单字，点击切换多字叠写')
+            .onClick(() => { this.stackInk = !this.stackInk })
+        }.layoutWeight(1).height('100%')
         Column({ space: 2 }) {
-          // HM-R5: strict H+V centring inside the key box — a full-size
-          // centre-aligned Stack (the bare Text with one height could sit
-          // a font-metric step off vertical centre).
-          // Android side rail parity (showHandwritingKeyboard): ⌫ (退笔,空时退格)
-          // + four fixed punctuation marks toggleable 半/全, each filling the
-          // rail cell. 识别管线不动: marks only insert literal text.
+          // 小艺 photo_8 右侧竖排固定列：⌫ / ， / 。 / ？ / ！
+          // （Android side rail 同款顺序，去掉 半/全 键；识别管线不动）。
           Stack({ alignContent: Alignment.Center }) {
-            Text('⌫').fontSize('19vp').textAlign(TextAlign.Center).maxLines(1).fontColor(ImeTheme.label)
-          }.width('100%').layoutWeight(1).borderRadius(6)
-            .backgroundColor($r('app.color.ime_key_background'))
+            Text('⌫').fontSize('21vp').textAlign(TextAlign.Center).maxLines(1).fontColor(ImeTheme.label)
+          }.width('100%').layoutWeight(1)
             .accessibilityText('删除')
             .onClick(() => {
               if (!this.backstroke()) session.backspace(false, true)
             })
-          ForEach(this.fullWidthMarks ? ['，', '。', '？', '！'] : [',', '.', '?', '!'], (mark: string) => {
+          ForEach(['，', '。', '？', '！'], (mark: string) => {
             Stack({ alignContent: Alignment.Center }) {
-              Text(mark).fontSize('17vp').textAlign(TextAlign.Center).maxLines(1).fontColor(ImeTheme.label)
-            }.width('100%').layoutWeight(1).borderRadius(6)
-              .backgroundColor($r('app.color.ime_key_background'))
+              Text(mark).fontSize('20vp').textAlign(TextAlign.Center).maxLines(1).fontColor(ImeTheme.label)
+            }.width('100%').layoutWeight(1)
               .accessibilityText('标点 ' + mark)
               .onClick(() => session.insertSymbol(mark))
           })
-          Stack({ alignContent: Alignment.Center }) {
-            Text('半/全').fontSize('13vp').textAlign(TextAlign.Center).maxLines(1).fontColor(ImeTheme.label)
-          }.width('100%').height(32).borderRadius(6)
-            .backgroundColor($r('app.color.ime_key_background'))
-            .accessibilityText('半角全角切换')
-            .onClick(() => { this.fullWidthMarks = !this.fullWidthMarks })
         }.width(56).height('100%')
       }.width('100%').layoutWeight(1).backgroundColor($r('app.color.ime_panel_background'))
-      // HM-R5: handwriting enter key is green (enterAccent -> ImeTheme.accent).
-      ImeBottomRow({ panel: $panel, keyboard: $keyboard, h: this.h, enterAccent: true,
-        onResizeKeyboard: () => { this.panel = '键盘大小' } })
+      // 小艺 photo_8 底部功能行：符号 / 中英 / 地球 / 空格(麦克风图标) / 全屏 / 表情 / 123 / 换行。
+      // 全屏走现有键盘大小编辑面板；表情打开现有表情页。
+      Row({ space: ImeMetrics.GAP }) {
+        ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.9, glyphScale: this.keyScale(),
+          tap: () => { this.panel = '符号' } })
+        ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: 1.9, glyphScale: this.keyScale(),
+          modeChoice: true, currentKeyboard: this.keyboard, chooseMode: (id: string) => this.applyMode(id),
+          tap: () => session.toggleLanguage() })
+        ImeKey({ label: '键盘', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 0.95, glyphScale: this.keyScale(),
+          modeTap: true, currentKeyboard: this.keyboard, chooseMode: (id: string) => this.applyMode(id),
+          onResizeKeyboard: () => { this.panel = '键盘大小' }, tap: () => {} })
+        ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: 2.8,
+          glyphScale: this.keyScale(), hold: 'voice', tap: () => session.space() })
+        ImeKey({ label: '全屏', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 0.95, glyphScale: this.keyScale(),
+          tap: () => { this.panel = '键盘大小' } })
+        ImeKey({ label: '表情', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 0.95, glyphScale: this.keyScale(),
+          tap: () => { this.panel = '表情' } })
+        ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 0.9, glyphScale: this.keyScale(),
+          tap: () => { this.panel = '数字' } })
+        ImeKey({ label: this.enter, labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.85,
+          glyphScale: this.keyScale(), tap: () => session.enter() })
+      }.width('100%').height(this.h)
     }.width('100%').height('100%')
   }
 }
