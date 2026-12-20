@@ -534,6 +534,8 @@ jobs:
         with:
           node-version: '24'
 
+      - uses: ./.github/actions/setup-linux-deps
+
       - uses: ./.github/actions/setup-rust
         with:
           components: clippy
