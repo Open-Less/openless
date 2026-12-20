@@ -1,0 +1,172 @@
+const ALPHA = 'QWERTYUIOPASDFGHJKLZXCVBNM'
+const ALT = "1234567890~@#!%&*()'/-_:;?"
+
+@Component
+export struct ImeQwertyV2 {
+  @Prop english: boolean = false
+  @Prop composing: boolean = false
+  @Prop numberRow: boolean = false
+  @Prop split: boolean = false
+  @Prop enterLabel: string = '回车'
+  @State private shiftLevel: number = 0
+
+  onKey: (value: string, literal: boolean) => void = () => {}
+  onBackspace: () => void = () => {}
+  onEnter: () => void = () => {}
+  onSpace: () => void = () => {}
+  onSwitchMode: () => void = () => {}
+  onOpenPanel: (panel: string) => void = () => {}
+  onVoice: (phase: string) => void = () => {}
+
+  private speaking: boolean = false
+
+  private voicePhase(phase: string): void {
+    if (this.speaking === (phase === 'start')) return
+    this.speaking = phase === 'start'
+    this.onVoice(phase)
+  }
+
+  private secondary(code: string): string {
+    const index = ALPHA.indexOf(code)
+    return index < 0 || (index < 10 && this.numberRow) ? '' : ALT.charAt(index)
+  }
+
+  private caption(code: string): string {
+    if (code === 'shift') {
+      if (!this.english && this.composing) return '分词'
+      return this.english && this.shiftLevel === 2 ? '⇪' : '⇧'
+    }
+    if (code === 'lang') return this.english ? 'EN' : '中'
+    if (code === 'enter') return this.enterLabel
+    if (code === ',') return this.english ? ',' : '，'
+    if (code === '.') return this.english ? '.' : '。'
+    return this.english && !this.shiftLevel ? code.toLowerCase() : code
+  }
+
+  private tapCode(code: string): void {
+    switch (code) {
+      case 'shift':
+        if (this.english) this.shiftLevel = (this.shiftLevel + 1) % 3
+        else if (this.composing) this.onKey("'", false)
+        else this.onSwitchMode()
+        return
+      case 'lang':
+        this.shiftLevel = 0
+        this.onSwitchMode()
+        return
+      case '⌫': this.onBackspace(); return
+      case 'enter': this.onEnter(); return
+      case '空格': this.onSpace(); return
+      case '符': this.onOpenPanel('symbols'); return
+      case '123': this.onOpenPanel('numbers'); return
+    }
+    if (ALPHA.includes(code)) {
+      this.onKey(this.english ? this.caption(code) : code.toLowerCase(), this.english)
+      if (this.shiftLevel === 1) this.shiftLevel = 0
+    } else {
+      this.onKey(this.caption(code), true)
+    }
+  }
+
+  private alternate(code: string): void {
+    if (code === 'lang') this.onOpenPanel('modes')
+    else if (this.secondary(code)) this.onKey(this.secondary(code), true)
+  }
+
+  @Builder
+  private cap(code: string, units: number = 1) {
+    Stack() {
+      Stack() {
+        Text(this.caption(code))
+          .fontSize(ALPHA.includes(code) ? 21 : 15)
+          .fontColor(code === 'enter' ? '#FFFFFF' : '#202631')
+          .maxLines(1)
+        if (this.secondary(code)) {
+          Text(this.secondary(code))
+            .fontSize(10).fontColor('#687380')
+            .position({ x: '68%', y: '2%' })
+        }
+      }
+      .width('100%').height('100%').borderRadius(6)
+      .backgroundColor(code === 'enter' ? '#16865F' :
+        (code === 'shift' && this.english && this.shiftLevel ? '#A4E6C9' :
+          (code.length === 1 && code !== '⌫' && code !== '符') || code === '空格' ? '#FFFFFF' : '#D1D7DF'))
+    }
+    .layoutWeight((code === 'shift' || code === '⌫') && !this.split ? 1.5 : units).height('100%').padding(2)
+    .gesture(GestureGroup(GestureMode.Exclusive,
+      PanGesture({ direction: PanDirection.Up, distance: 9 })
+        .onActionStart(() => this.alternate(code)),
+      LongPressGesture({ repeat: false, duration: 350 })
+        .onAction(() => {
+          if (code === '空格') this.voicePhase('start')
+          else this.alternate(code)
+        })
+        .onActionEnd(() => {
+          if (code === '空格') this.voicePhase('end')
+        })
+        .onActionCancel(() => {
+          if (code === '空格') this.voicePhase('cancel')
+        }),
+      TapGesture().onAction(() => this.tapCode(code))
+    ))
+  }
+
+  @Builder
+  private sequence(chars: string) {
+    ForEach(chars.split(''), (code: string) => {
+      this.cap(code)
+    }, (code: string) => code)
+  }
+
+  @Builder
+  private pairRow(leftKeys: string, rightKeys: string) {
+    Row() {
+      this.sequence(leftKeys)
+      if (this.split) {
+        Blank().layoutWeight(1)
+      }
+      this.sequence(rightKeys)
+    }.width('100%').layoutWeight(1)
+  }
+
+  build() {
+    Column() {
+      if (this.numberRow) {
+        this.pairRow('12345', '67890')
+      }
+      this.pairRow('QWERT', 'YUIOP')
+      if (this.split) {
+        this.pairRow('ASDFG', 'GHJKL')
+      } else {
+        Row() {
+          this.sequence('ASDFGHJKL')
+        }.width('90%').layoutWeight(1)
+      }
+      Row() {
+        this.cap('shift')
+        this.sequence('ZXCV')
+        if (this.split) {
+          Blank().layoutWeight(1)
+          this.cap('V')
+        }
+        this.sequence('BNM')
+        this.cap('⌫')
+      }.width('100%').layoutWeight(1)
+      Row() {
+        this.cap('符')
+        this.cap('lang', 1.1)
+        this.cap(',')
+        if (this.split) {
+          this.cap('空格', 1.9)
+          Blank().layoutWeight(1)
+          this.cap('空格', 1.4)
+        } else {
+          this.cap('空格', 3)
+        }
+        this.cap('.')
+        this.cap('123')
+        this.cap('enter', 1.6)
+      }.width('100%').layoutWeight(1)
+    }.width('100%').height('100%')
+  }
+}

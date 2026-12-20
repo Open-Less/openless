@@ -1,0 +1,256 @@
+import { ImeThemeV2 as T } from './ImeThemeV2'
+import { ImeToolIcon } from '../components/ime/ImeToolIcon'
+import { IME_TOOLBAR_DEFAULT, IME_TOOLBAR_SLOTS, IME_TOOL_ORDER, imeToolLabel } from '../inputmethod/ImeTools'
+
+export enum ImeMenuTab { Tools, Input, Form }
+
+export interface ImeMenuChoice {
+  id: string
+  label: string
+}
+
+interface CandidateCell {
+  index: number
+  spanPx: number
+}
+
+export class CandidateLine {
+  cells: CandidateCell[] = []
+  edges: number[] = [0]
+  used: number = 0
+}
+
+/** Pixel-domain packing: nominal columns are guides, not integer spans. */
+export function packCandidates(measured: number[], available: number, padding: number): CandidateLine[] {
+  const unit = Math.floor(available / 4)
+  const frame = unit * 4
+  const lines: CandidateLine[] = []
+  if (unit < 1) return lines
+  let line = new CandidateLine()
+  for (let i = 0; i < measured.length; i++) {
+    const span = T.clamp(Math.ceil(measured[i]) + padding, unit, frame)
+    if (line.used > 0 && line.used + span > frame) line = new CandidateLine()
+    if (!line.used) lines.push(line)
+    line.cells.push({ index: i, spanPx: span })
+    line.used += span
+    line.edges.push(line.used)
+  }
+  for (const row of lines) {
+    for (let x = unit; x < frame; x += unit) {
+      if (x > row.used) row.edges.push(x)
+    }
+    if (row.used < available) row.edges.push(available)
+  }
+  return lines
+}
+
+@Component
+export struct ImeCandidateBar {
+  @Prop @Watch('refresh') candidates: string[] = []
+  @Prop @Watch('reflow') fontFactor: number = 1
+  @Prop @Watch('reflow') candidateLevel: number = 1
+  @Prop bodyHeight: number = T.referenceHeight - T.headerHeight
+  @Prop slots: string[] = IME_TOOLBAR_DEFAULT
+  @Prop tools: string[] = IME_TOOL_ORDER
+  @Prop inputs: ImeMenuChoice[] = [
+    { id: 'full', label: '拼音全键' }, { id: 't9', label: '拼音九键' },
+    { id: 'handwriting', label: '手写' }, { id: 'wubi', label: '五笔' },
+    { id: 'stroke', label: '笔画' }, { id: 'double', label: '双拼' }
+  ]
+  @Prop forms: ImeMenuChoice[] = [
+    { id: 'standard', label: '普通模式' }, { id: 'onehand', label: '单手模式' },
+    { id: 'floating', label: '悬浮模式' }, { id: 'split', label: '拇指模式' }
+  ]
+  @Prop activeInput: string = ''
+  @Prop activeForm: string = ''
+  onChoose: (index: number) => void = (_index: number) => {}
+  onAction: (tab: ImeMenuTab, id: string) => void = (_tab: ImeMenuTab, _id: string) => {}
+  onHide: () => void = () => {}
+  onPanelChange?: (opened: boolean) => void
+  @State private panelWidth: number = T.referenceWidth
+  @State private expanded: boolean = false
+  @State private menuOpen: boolean = false
+  @State private tab: ImeMenuTab = ImeMenuTab.Tools
+  @State private lines: CandidateLine[] = []
+  private readonly tabs: string[] = ['常用功能', '输入方式', '键盘模式']
+  private readonly positions: number[] = this.slotIndices()
+
+  private slotIndices(): number[] {
+    const indices: number[] = []
+    for (let i = 0; i < IME_TOOLBAR_SLOTS; i++) indices.push(i)
+    return indices
+  }
+
+  private refresh(): void {
+    if (this.menuOpen || (this.expanded && !this.candidates.length)) this.showPanel(false)
+    else this.reflow()
+  }
+
+  private showPanel(open: boolean): void {
+    this.menuOpen = open && !this.candidates.length
+    this.expanded = open && this.candidates.length > 0
+    this.tab = ImeMenuTab.Tools
+    this.reflow()
+    this.onPanelChange?.(open)
+  }
+
+  private reflow(): void {
+    if (!this.expanded) {
+      this.lines = []
+      return
+    }
+    const ui = this.getUIContext()
+    const size = T.candidateSize(this.candidateLevel, this.fontFactor)
+    const widths = this.candidates.map((value: string) =>
+      ui.getMeasureUtils().measureText({ textContent: value, fontSize: size }))
+    this.lines = packCandidates(widths, Math.floor(ui.vp2px(this.panelWidth)), 2 * ui.vp2px(2))
+  }
+
+  private dispatch(tab: ImeMenuTab, id: string): void {
+    if (this.menuOpen) this.showPanel(false)
+    this.onAction(tab, id)
+  }
+
+  private choose(index: number): void {
+    if (this.expanded) this.showPanel(false)
+    this.onChoose(index)
+  }
+
+  private pages(): number[] {
+    const pages: number[] = []
+    for (let i = 0; i < this.tools.length; i += 2 * T.toolColumns(this.panelWidth)) pages.push(i)
+    return pages
+  }
+
+  @Builder
+  private toolbar() {
+    Row() {
+      Image($r('app.media.openless_icon')).width(32 * T.toolbarRatio(this.panelWidth)).aspectRatio(1)
+        .borderRadius(8).accessibilityText('OpenLess').onClick(() => this.showPanel(!this.menuOpen))
+        .margin({ right: 12 * T.toolbarRatio(this.panelWidth) })
+      ForEach(this.positions, (i: number) => {
+        Row() {
+          if (this.slots[i] !== undefined && this.slots[i].length > 0) {
+            ImeToolIcon({ glyph: this.slots[i], iconSize: 30 * T.toolbarRatio(this.panelWidth) })
+          }
+        }.layoutWeight(1).height('100%').justifyContent(FlexAlign.Center)
+          .enabled(!!this.slots[i]).accessibilityText(this.slots[i] ? imeToolLabel(this.slots[i]) : '')
+          .onClick(() => this.dispatch(ImeMenuTab.Tools, this.slots[i]))
+      })
+      Image($r('app.media.ime_chevron_down')).width(30 * T.toolbarRatio(this.panelWidth)).aspectRatio(1)
+        .accessibilityText('收起键盘').onClick(() => { this.showPanel(false); this.onHide() })
+    }.width('100%').height(T.headerHeight).padding({ left: 8, right: 8 })
+  }
+
+  @Builder
+  private strip() {
+    Row() {
+      List({ space: 2 }) {
+        ForEach(this.candidates, (value: string, i: number) => {
+          ListItem() {
+            Text(value).fontSize(T.candidateSize(this.candidateLevel, this.fontFactor))
+              .fontColor(T.label).maxLines(1).constraintSize({ minWidth: 42 })
+              .padding({ left: 12, right: 12 }).height(T.headerHeight).textAlign(TextAlign.Center)
+              .onClick(() => this.choose(i))
+          }
+        }, (value: string, i: number) => `${i}:${value}`)
+      }.listDirection(Axis.Horizontal).layoutWeight(1).scrollBar(BarState.Off)
+      Image(this.expanded ? $r('app.media.ime_chevron_up') : $r('app.media.ime_chevron_down'))
+        .width(T.headerHeight).height(T.headerHeight).padding(9)
+        .accessibilityText(this.expanded ? '收起候选' : '展开候选').onClick(() => this.showPanel(!this.expanded))
+    }.width('100%').height(T.headerHeight)
+  }
+
+  @Builder
+  private gridLines() {
+    List() {
+      ForEach(this.lines, (line: CandidateLine) => {
+        ListItem() {
+          Stack({ alignContent: Alignment.BottomStart }) {
+            Row() {
+              ForEach(line.cells, (cell: CandidateCell) => {
+                Text(this.candidates[cell.index]).fontSize(T.candidateSize(this.candidateLevel, this.fontFactor))
+                  .fontColor(T.label).textAlign(TextAlign.Center).maxLines(1)
+                  .width(`${cell.spanPx}px`).height(T.rowHeight).onClick(() => this.choose(cell.index))
+              })
+            }.width('100%')
+            ForEach(line.edges, (edge: number) => {
+              Row().width(1).height(T.rowHeight).backgroundColor(T.separator).hitTestBehavior(HitTestMode.None)
+                .position({ x: T.clamp(this.getUIContext().px2vp(edge) - 0.5, 0, this.panelWidth - 1), y: 0 })
+            })
+            Row().width('100%').height(1).backgroundColor(T.separator).hitTestBehavior(HitTestMode.None)
+          }.width('100%').height(T.rowHeight)
+        }
+      })
+    }.width('100%').height(this.bodyHeight)
+  }
+
+  @Builder
+  private toolPages(columns: number) {
+    Swiper() {
+      ForEach(this.pages(), (start: number) => {
+        Grid() {
+          ForEach(this.tools.slice(start, start + columns * 2), (id: string) => {
+            GridItem() {
+              Column({ space: 3 }) {
+                ImeToolIcon({ glyph: id, iconSize: T.toolSide(this.panelWidth, columns) / 2 })
+                Text(imeToolLabel(id)).fontSize(T.font(T.hintFont)).fontColor(T.label).maxLines(1)
+              }.onClick(() => this.dispatch(ImeMenuTab.Tools, id))
+            }
+          })
+        }.columnsTemplate('1fr '.repeat(columns).trim()).rowsTemplate('1fr 1fr').columnsGap(12)
+          .padding({ left: 10, right: 10, bottom: 18 })
+      })
+    }.loop(false).indicator(this.pages().length > 1).layoutWeight(1).width('100%')
+  }
+
+  @Builder
+  private menu() {
+    Column() {
+      Row() {
+        ForEach(this.tabs, (title: string, i: number) => {
+          Text(title).layoutWeight(1).height(32).textAlign(TextAlign.Center).fontSize(T.font(T.menuFont))
+            .borderRadius(13).backgroundColor(this.tab === i ? T.key : Color.Transparent).fontColor(T.label)
+            .accessibilityText(title + (this.tab === i ? '，已选中' : '')).onClick(() => { this.tab = i })
+        })
+      }.height(36).width('100%').borderRadius(16).backgroundColor(T.functionKey).padding({ left: 3, right: 3 })
+      if (this.tab === ImeMenuTab.Tools) {
+        this.toolPages(T.toolColumns(this.panelWidth))
+      } else {
+        Grid() {
+          ForEach(this.tab === ImeMenuTab.Input ? this.inputs : this.forms, (item: ImeMenuChoice) => {
+            GridItem() {
+              Text(item.label).width('100%').height(48).textAlign(TextAlign.Center).fontColor(T.label)
+                .fontSize(T.font(T.menuFont)).borderRadius(14)
+                .backgroundColor(item.id === (this.tab === ImeMenuTab.Input ? this.activeInput : this.activeForm) ?
+                  T.selected : T.key).onClick(() => this.dispatch(this.tab, item.id))
+            }
+          })
+        }.columnsTemplate('1fr 1fr 1fr').columnsGap(8).rowsGap(8).layoutWeight(1)
+          .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+      }
+    }.width('100%').height(this.bodyHeight)
+  }
+
+  build() {
+    Column() {
+      if (this.candidates.length > 0) {
+        this.strip()
+        if (this.expanded) {
+          this.gridLines()
+        }
+      } else {
+        this.toolbar()
+        if (this.menuOpen) {
+          this.menu()
+        }
+      }
+    }.width('100%').backgroundColor(T.keyboard)
+      .onAreaChange((_old: Area, area: Area) => {
+        if (this.panelWidth !== Number(area.width)) {
+          this.panelWidth = Number(area.width)
+          this.reflow()
+        }
+      })
+  }
+}
