@@ -288,6 +288,59 @@ class OpenLessDesignSystemSemanticsTest {
         composeTestRule.runOnIdle { assertEquals(1, intents.count { it == ComposeHostIntent.ReturnToViews }) }
     }
 
+    @Test fun backButtonRejectsCanceledOutsideAndMultiTouchThenAcceptsOneRelease() {
+        var backs = 0
+        composeTestRule.setContent {
+            OpenLessTheme { OpenLessBackButton { backs++ } }
+        }
+        val back = composeTestRule.onNodeWithTag(NAVIGATION_BACK).assertHasClickAction()
+        back.performTouchInput {
+            down(center)
+            moveTo(center + Offset(1f, 0f))
+            cancel()
+        }
+        composeTestRule.runOnIdle { assertEquals(0, backs) }
+        back.performTouchInput { click() }
+        composeTestRule.runOnIdle { assertEquals(1, backs) }
+        back.performTouchInput {
+            down(center)
+            moveTo(center + Offset(0f, height * 3f))
+            up()
+        }
+        composeTestRule.runOnIdle { assertEquals(1, backs) }
+        back.performTouchInput {
+            down(0, center)
+            down(1, center + Offset(2f, 0f))
+            up(1)
+            up(0)
+        }
+        composeTestRule.runOnIdle { assertEquals(1, backs) }
+        back.performTouchInput {
+            down(center)
+            moveTo(center + Offset(1f, 0f))
+            up()
+        }
+        composeTestRule.runOnIdle { assertEquals(2, backs) }
+        back.performSemanticsAction(SemanticsActions.OnClick)
+        composeTestRule.runOnIdle { assertEquals(3, backs) }
+    }
+
+    @Test fun slightMovementOnBackPopsOnlyTheNestedRenderer() {
+        val host = ComposeHostState(Issue14UiState(route = "settings"), PrimaryNavigationState(PrimaryNavigationRoute.Settings))
+        composeTestRule.setContent { ComposeMochiShell(host, {}) }
+        composeTestRule.onNodeWithText("Developer").performSemanticsAction(SemanticsActions.OnClick)
+        composeTestRule.onNodeWithText("Debug renderer").performSemanticsAction(SemanticsActions.OnClick)
+        composeTestRule.onNodeWithText("Return to Views").assertExists()
+        composeTestRule.onNodeWithTag(NAVIGATION_BACK).performTouchInput {
+            down(center)
+            moveTo(center + Offset(1f, 0f))
+            up()
+        }
+        composeTestRule.onNodeWithText("Return to Views").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Debug renderer").assertHasClickAction()
+        composeTestRule.onNodeWithTag(NAVIGATION_BACK).assertHasClickAction()
+    }
+
     @Test fun canceledEdgeAndCanceledKeyKeepNestedRendererThenBackPopsOnlyOneLevel() {
         lateinit var view: View
         val host = ComposeHostState(Issue14UiState(route = "settings"), PrimaryNavigationState(PrimaryNavigationRoute.Settings))

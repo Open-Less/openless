@@ -60,7 +60,7 @@ private fun ActionPalette.colors() = MochiButtonColors(
 
 // ButtonCore calls the same callback for semantics and touch. Its Main pass
 // consumes even a normal up, so only inspect release eligibility in Initial.
-private class ReleaseGate {
+private class ReleaseGate(val yieldToScroll: Boolean = true) {
     var allowed = true // No pointer: leave the fork's accessibility action available.
 }
 
@@ -81,10 +81,13 @@ private class ReleaseObserver(var gate: ReleaseGate) : Modifier.Node(), PointerI
         }
         val change = pointerEvent.changes.firstOrNull { it.id == owner } ?: return
         if (pass == PointerEventPass.Initial) {
+            // Back consumes every move in Main, even below touch slop. Only consumption
+            // already visible here is external; a second pointer also disarms this tap.
+            if (!gate.yieldToScroll && (change.isConsumed || pointerEvent.changes.size != 1)) yielded = true
             gate.allowed = !yielded && change.changedToUp()
         } else if (pass == PointerEventPass.Final) {
             if (!change.pressed) reset()
-            else if (change.previousPressed && change.isConsumed) yielded = true
+            else if (gate.yieldToScroll && change.previousPressed && change.isConsumed) yielded = true
         }
     }
 
@@ -168,7 +171,7 @@ fun MochiIconAction(
 /** The fork supplies the localized label, icon and click semantics. The host owns navigation. */
 @Composable
 fun NavigationBackAction(modifier: Modifier, onClick: () -> Unit) {
-    val gate = remember { ReleaseGate() }
+    val gate = remember { ReleaseGate(yieldToScroll = false) }
     MochiBackButton(
         modifier = modifier.then(ObserveRelease(gate)),
         onClick = { if (gate.allowed) onClick() },
