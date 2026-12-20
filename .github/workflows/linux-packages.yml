@@ -41,7 +41,7 @@ jobs:
       - if: matrix.format == 'deb'
         uses: ./.github/actions/setup-rust
         with:
-          cache-key: linux-host-packages
+          cache-key: linux-host-packages-${{ inputs.mode }}
           remote-objects: ${{ inputs.remote_objects }}
           profile: check
           cache-on-failure: 'false'
