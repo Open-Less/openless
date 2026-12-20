@@ -39,7 +39,7 @@ struct Candidates {
   scroller?: Scroller
   @LocalStorageProp('actorActive') live: boolean = false
   @LocalStorageLink('actorRows') rows: LiveRow[] = []
-  @LocalStorageProp('candidateSize') candidateSize: number = 1
+  @LocalStorageProp('candidateSize') @Watch('candidateSizeChanged') candidateSize: number = 1
   @LocalStorageProp('candidates') words: string[] = []
   @LocalStorageProp('englishCandidates') english: string[] = []
   @LocalStorageProp('chinese') chinese: boolean = true
@@ -47,6 +47,10 @@ struct Candidates {
   @LocalStorageProp('expandedFilterCandidates') lockedRows: string[] = []
   @LocalStorageProp('expandedSingleOnly') singleOnly: boolean = false
   @State private trackWidth: number = 0
+  // [cfix] candidateSize changes fontVp -> measured widths change, so spans
+  // cached at the old size would ellipsize/overflow at the new size. Clear
+  // the span cache on the size watch (track-width clears already exist).
+  private candidateSizeChanged(): void { this.spanCache.clear() }
   // [jfreeze] Bounded expanded window: render at most this many cells at
   // once (Android reconcileExpanded binds only the visible window + margin).
   // onReachEnd grows the window by one page; the full list stays in storage

@@ -2111,6 +2111,15 @@ class InputSession {
     this.photoEditorBundle = '';
     this.photoEditorWindow = -1;
     this.photoEditorPattern = -1;
+    // [cfix] Invalidate any in-flight capture watch / refresh sequence and
+    // clear the busy latch on detach. Without the bump, the old watcher and
+    // an in-flight refresh keep running under the same sequence into the
+    // NEXT editor (photoBusy stays latched, refreshPhotoResult then no-ops
+    // forever via its photoBusy guard). The durable ticket above survives;
+    // only the transient watcher/busy are dropped. Capturing phase is kept
+    // so the camera return path can still ingest; busy must not.
+    this.photoSequence++;
+    imeStorage.setOrCreate('photoBusy', false);
     this.releaseKeySound();
     this.stopLive();
     this.stopClipboardWatch();

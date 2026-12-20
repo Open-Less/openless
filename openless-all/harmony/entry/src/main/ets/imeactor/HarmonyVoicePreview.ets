@@ -122,23 +122,26 @@ export class HarmonyVoicePreview {
   clearPreview(): boolean {
     if (!this.touched) return true;
     if (this.lost || this.consumed) return false;
-    let end = this.afterEnd;
+    // [cfix] The host preview region is always [ownedStart, afterEnd) once
+    // touched, regardless of which plain-text readback shape matches. Using
+    // beforeEnd here (== ownedStart on the first write) would clear an empty
+    // range and leave the preview text behind / insert on the next apply.
+    const end = this.afterEnd;
     try {
       const snap = this.snapshot();
       if (snap) {
         // 清空只取决于普通文本是否仍等于期望文档形态（区间内容即我们的预览）；
         // 光标已移走时仍可按精确区间安全清空，文档已变才放弃。
-        if (snap.document === this.afterDoc) end = this.afterEnd;
-        else if (snap.document === this.beforeDoc) end = this.beforeEnd;
-        else { this.markLost(); return false; }
+        if (snap.document !== this.afterDoc && snap.document !== this.beforeDoc) { this.markLost(); return false; }
       }
       this.client.setPreviewTextSync('', { start: this.ownedStart, end: end });
     } catch (_) {
       this.markLost();
       return false;
     }
-    const baseDoc = end === this.afterEnd ? this.afterDoc : this.beforeDoc;
-    const clearedDoc = baseDoc.slice(0, this.ownedStart) + baseDoc.slice(end);
+    // [cfix] Cleared plain text is the before-shape document (preview removed);
+    // computing it from afterDoc with the API end is identical, kept explicit.
+    const clearedDoc = this.beforeDoc.slice(0, this.ownedStart) + this.beforeDoc.slice(this.beforeEnd);
     this.touched = false;
     this.beforeDoc = clearedDoc;
     this.beforeEnd = this.ownedStart;
@@ -242,6 +245,12 @@ export class HarmonyVoicePreview {
       }
       baseDoc = snap.document;
       replaceStart = this.ownedStart;
+      // [cfix] Two ends: matchedEnd slices the plain readback shape, while
+      // the API range must cover the whole host preview region
+      // [ownedStart, afterEnd). Using beforeEnd (== ownedStart on first
+      // write) as the API end inserted instead of replaced, duplicating
+      // preview text on lagging readbacks; using afterEnd to slice the
+      // before-shape doc would cut real text. Keep docEnd for the target.
       replaceEnd = matchedEnd;
     }
     const target = baseDoc.slice(0, replaceStart) + text + baseDoc.slice(replaceEnd);
@@ -251,7 +260,10 @@ export class HarmonyVoicePreview {
     }
     try {
       // 精确区间写入，禁止 {-1,-1} 宽范围（超预览区会 401）。
-      this.client.setPreviewTextSync(text, { start: replaceStart, end: replaceEnd });
+      // [cfix] API end is the preview-region end (afterEnd once touched),
+      // not the readback-shape end replaceEnd.
+      const apiEnd: number = this.touched ? this.afterEnd : replaceEnd;
+      this.client.setPreviewTextSync(text, { start: replaceStart, end: apiEnd });
     } catch (error) {
       const code = this.errorCode(error as Object | null);
       console.info('[OpenLess VoicePreview] setPreviewTextSync failed code=' + code);
