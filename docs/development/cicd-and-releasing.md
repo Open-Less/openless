@@ -14,6 +14,7 @@ See [the build guide](../../openless-all/README.md) for dependencies, isolated p
 ./build check macos
 ./build check windows
 ./build check linux --no-package
+./build check ios
 ./build check capsule
 ```
 
@@ -30,7 +31,7 @@ Use `--dry-run` to inspect the commands. The fast profile skips ThinLTO. Use rel
 
 ## Branch verification and packages
 
-The [CI workflow](../../.github/workflows/ci.yml) computes affected platforms from the changed paths, Cargo dependencies and directly included host files. Android and HarmonyOS jobs are paused by default. Select `desktop` to check macOS, Windows, Linux and shared capsule behavior.
+The [CI workflow](../../.github/workflows/ci.yml) computes affected platforms from the changed paths, Cargo dependencies and directly included host files. Android and HarmonyOS jobs are paused by default. Select `desktop` to check macOS, Windows, Linux and shared capsule behavior. Shared Core tests and lints, Linux host contracts, and iOS checks run as separate parallel jobs when their inputs are affected; the frontend bundle and its contract suite share one job.
 
 ```sh
 gh workflow run ci.yml --ref "$(git branch --show-current)" -f platform=desktop
@@ -58,9 +59,9 @@ Use `./scripts/bump-version.sh <version>` to change the version. Add `--bump-rev
 
 | Workflow | Responsibility |
 | --- | --- |
-| [CI](../../.github/workflows/ci.yml) | Verify versions, select affected desktop/frontend jobs and enforce the final gate (Android and HarmonyOS paused). |
+| [CI](../../.github/workflows/ci.yml) | Verify versions, select affected desktop/frontend/iOS jobs, validate Linux host and shared Core contracts, and enforce the final gate (Android and HarmonyOS paused). |
 | [Build](../../.github/workflows/build.yml) | Build selected desktop or iOS branch packages, warm desktop caches and supply artifacts to release jobs. |
-| [Linux packages](../../.github/workflows/linux-packages.yml) | Produce and verify Ubuntu DEB and Fedora RPM payloads and checksums. |
+| [Linux packages](../../.github/workflows/linux-packages.yml) | Produce and verify Ubuntu DEB and Fedora RPM payloads and checksums. CI validation packages compile unoptimized while published builds keep the full release profile. |
 | [Release](../../.github/workflows/release.yml) | Validate the immutable tag and source ancestry, prepare the draft, verify desktop signatures and assemble release assets. |
 | [Distribute](../../.github/workflows/distribute.yml) | Mirror published desktop releases, update the Homebrew cask and maintain caches. |
 | [iOS development](../../.github/workflows/ios-dev-ipa.yml) | Run iOS tests and package the unsigned device IPA. |
