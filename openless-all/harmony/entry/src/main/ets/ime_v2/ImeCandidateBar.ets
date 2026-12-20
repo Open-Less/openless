@@ -150,8 +150,7 @@ export struct ImeCandidateBar {
 
   @Builder
   private buildToolbar() {
-    Column() {
-      Row() {
+    Row() {
         Image(this.menuOpen ? $r('app.media.ime_chevron_down') : $r('app.media.openless_icon')).width(32 * T.toolbarRatio(this.panelWidth))
           .height(32 * T.toolbarRatio(this.panelWidth)).objectFit(ImageFit.Contain)
           .borderRadius(8).accessibilityText(this.menuOpen ? '返回键盘' : 'OpenLess').onClick(() => {
@@ -186,8 +185,7 @@ export struct ImeCandidateBar {
           }.width(44).height('100%').justifyContent(FlexAlign.Center)
             .accessibilityText('收起键盘').onClick(() => { this.showPanel(false); this.onHide() })
         }
-      }
-    }.width('100%').height(T.headerHeight).padding({ left: 8, right: 8 })
+      }.width('100%').height(T.headerHeight).padding({ left: 8, right: 8 })
   }
 
   @Builder

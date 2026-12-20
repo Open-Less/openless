@@ -1686,12 +1686,38 @@ export struct ImeToolbarEditor {
       }
     }.width('100%')
   }
+  @Builder draftSlotPreview() {
+    Row({ space: 8 }) {
+      ForEach(this.draftSlots, (id: string) => {
+        Stack({ alignContent: Alignment.Center }) {
+          ImeToolIcon({ glyph: id, iconSize: 22 })
+          Text('−').fontSize('12vp').fontColor(Color.White).width(18).height(18)
+            .textAlign(TextAlign.Center).backgroundColor('#B84A4A').borderRadius(9)
+            .position({ right: -4, top: -4 }).onClick(() => this.removeSlot(id))
+        }.width(42).height(42).borderRadius(21).backgroundColor(ImeTheme.key)
+      }, (id: string) => 'draft-' + id)
+      if (this.draftSlots.length < 4) {
+        Text('+').fontSize('22vp').fontColor(ImeTheme.secondary).width(42).height(42)
+          .textAlign(TextAlign.Center).borderRadius(21).backgroundColor(ImeTheme.key)
+      }
+    }.width('100%').height(52)
+  }
+  @Builder editorActions() {
+    Row({ space: 10 }) {
+      Button('取消').layoutWeight(1).onClick(() => this.cancel())
+      Button('确认').layoutWeight(1).backgroundColor(ImeTheme.accent).fontColor(Color.White)
+        .onClick(() => this.confirm())
+    }.width('100%').height(40)
+  }
+
   build() {
     // HM-Fix-6 / HM-Q5 下方可选区：每行 4 个的网格、圆角边框卡片；已经在
     // 顶部工具栏的项直接隐藏（catalogueVisible 过滤），点任意项平滑加入
     // 顶部（addToToolbar 带 animateTo + .transition，满 4 提示）。顶部
     // 预览条（InputMethodPanel.toolbarPreviewBar）承担删除（「−」角标）。
     Column({ space: 6 }) {
+      this.draftSlotPreview()
+      this.editorActions()
       Text(this.draftSlots.length >= 4 ? '工具栏已满（4/4），点顶部图标的「−」移除一项后可再添加' :
         `可选工具 · 已添加 ${this.draftSlots.length}/4，点按加入顶部工具栏`)
         .fontSize('12vp').fontColor(ImeTheme.secondary).maxLines(1).width('100%')
