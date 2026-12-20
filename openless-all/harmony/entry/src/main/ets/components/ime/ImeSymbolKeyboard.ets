@@ -60,7 +60,8 @@ export struct ImeSymbolBar {
   // in the header slot it only reserves the toolbar height (photo_6 symbol
   // page has no quick strip).
   @Prop inline: boolean = false
-  @State raisedPanelLocal: string = ''
+  @Link raisedPanel: string
+  onStep: (direction: number) => void = (direction: number) => {}
   @LocalStorageProp('actorActive') @Watch('refresh') active: boolean = false
   @LocalStorageProp('symbolResetRevision') @Watch('refresh') revision: number = 0
   @State quick: string[] = QUICK
@@ -107,7 +108,8 @@ export struct ImeSymbolBar {
         // photo_6: the symbol page keeps the toolbar above the grid instead
         // of the old quick strip; the host still slots this component into
         // the header row for panel === '符号'.
-        ImeHeaderBar({ panel: $panel, raisedPanel: $raisedPanelLocal })
+        ImeHeaderBar({ panel: $panel, raisedPanel: $raisedPanel,
+          onStep: (direction: number) => this.onStep(direction) })
       }
     }.width('100%').height(this.inline ? '100%' : '50vp').alignItems(VerticalAlign.Center)
       .padding({ left: this.inline ? 4 : 0, right: this.inline ? 4 : 0 })
@@ -117,6 +119,8 @@ export struct ImeSymbolBar {
 @Component
 export struct ImeSymbolKeyboard {
   @Link panel: string
+  @Link raisedPanel: string
+  onStep: (direction: number) => void = (direction: number) => {}
   @Prop h: number = 44
   @State category: number = 0
   @State locked: boolean = false
@@ -171,8 +175,9 @@ export struct ImeSymbolKeyboard {
       : 'M8 11 V7 Q8 3 12 3 Q16 3 16 7 V8'
     return body + ' ' + shackle
   }
-  // ↑ / ↓ 翻页：每个分类一屏，上下切到相邻分类页。
+  // ↑ / ↓ 翻页：每个分类一屏，上下切到相邻分类页；锁定后禁止翻页。
   private flipPage(direction: number): void {
+    if (this.locked) return
     const count: number = TITLES.length
     this.category = (this.category + direction + count) % count
   }
@@ -192,14 +197,14 @@ export struct ImeSymbolKeyboard {
             .commands(scaleSymbolCommands(this.arrowPath(true), this.getUIContext().vp2px(1)))
             .stroke(ImeTheme.label).strokeWidth(1.8).strokeLineCap(LineCapStyle.Round)
             .strokeLineJoin(LineJoinStyle.Round).fill(Color.Transparent)
-        }.width('100%').layoutWeight(1).accessibilityText('上一页')
+        }.width('100%').layoutWeight(1).accessibilityText(this.locked ? '上一页（已锁定）' : '上一页')
           .onClick(() => { this.flipPage(-1) })
         Stack({ alignContent: Alignment.Center }) {
           Path().width(24).height(24)
             .commands(scaleSymbolCommands(this.arrowPath(false), this.getUIContext().vp2px(1)))
             .stroke(ImeTheme.label).strokeWidth(1.8).strokeLineCap(LineCapStyle.Round)
             .strokeLineJoin(LineJoinStyle.Round).fill(Color.Transparent)
-        }.width('100%').layoutWeight(1).accessibilityText('下一页')
+        }.width('100%').layoutWeight(1).accessibilityText(this.locked ? '下一页（已锁定）' : '下一页')
           .onClick(() => { this.flipPage(1) })
       }.width('100%').layoutWeight(2).borderRadius(8).backgroundColor(ImeTheme.functionKey)
 
@@ -232,8 +237,8 @@ export struct ImeSymbolKeyboard {
               .lineHeight(26).textAlign(TextAlign.Center)
               .fontColor(this.category === i ? ImeTheme.label : ImeTheme.secondary)
           }
-        }.layoutWeight(1).height('100%').accessibilityText('符号分类：' + TITLES[i])
-          .onClick(() => { this.category = i })
+        }.layoutWeight(1).height('100%').accessibilityText('符号分类：' + TITLES[i] + (this.locked ? '（已锁定）' : ''))
+          .onClick(() => { if (!this.locked) this.category = i })
       }, (icon: string, i: number) => `cat:${i}:${icon}`)
     }.width('100%').height(SYMBOL_BAR_HEIGHT).alignItems(VerticalAlign.Center)
   }
@@ -269,7 +274,8 @@ export struct ImeSymbolKeyboard {
   @Builder numbers() {
     Column({ space: ImeMetrics.ROW_GAP }) {
       Row() {
-        ImeSymbolBar({ panel: $panel, inline: true })
+        ImeSymbolBar({ panel: $panel, raisedPanel: $raisedPanel,
+          onStep: (direction: number) => this.onStep(direction), inline: true })
       }.width('100%').layoutWeight(1).height(0).alignItems(VerticalAlign.Center)
 
       Row({ space: ImeMetrics.GAP }) {

@@ -658,7 +658,8 @@ struct InputMethodPanel {
           // HM-Fix-6：编辑态顶部条 = 实时预览（✕ / 已固定图标点按删除 / ✓）
           this.toolbarPreviewBar()
         } else if (this.panel === '符号') {
-          ImeSymbolBar({ panel: $panel })
+          ImeSymbolBar({ panel: $panel, raisedPanel: $raisedPanel,
+            onStep: (direction: number) => this.stepMode(direction) })
         } else if (this.keyboard === '手写' && this.zh && !this.panel && this.inkWords.length > 0) {
           // HM-U3: handwriting candidates replace the toolbar at the top,
           // matching the pinyin candidate strip instead of appearing inside
@@ -680,9 +681,10 @@ struct InputMethodPanel {
             // (see ImeEmojiPanel / emojiExtend below).
             ImeEmojiPanel({ panel: $panel, outerLeft: 5 + this.leftInset + this.sidePad(), outerRight: 5 + this.rightInset + this.sidePad() })
           } else if (['数字', '符号'].includes(this.panel)) {
-            // Android keeps the symbol page open until × closes it; the page never
-            // carries a lock toggle, so it is always sticky.
-            ImeSymbolKeyboard({ panel: $panel, h: this.keyHeight() })
+            // Android keeps the symbol page open until × closes it; the rail lock
+            // pins the current category against flip/category switching.
+            ImeSymbolKeyboard({ panel: $panel, raisedPanel: $raisedPanel,
+              onStep: (direction: number) => this.stepMode(direction), h: this.keyHeight() })
           } else if (this.panel !== '键盘大小' && (this.panel || (this.keyboard === '手写' && this.zh))) {
             ImeFunctionPanels({ panel: $panel, raisedPanel: $raisedPanel, keyboard: $keyboard, h: this.keyHeight(), draftSlots: $toolbarDraftSlots, draftTools: $toolbarDraftTools })
           } else if (this.keyboard === '笔画键盘' && this.zh) {
