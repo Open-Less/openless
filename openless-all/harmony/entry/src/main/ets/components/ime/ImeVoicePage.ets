@@ -1090,7 +1090,7 @@ export struct ImeVoicePage {
         quickNoteActive: this.quickNoteActive,
         cloudNoteActive: this.cloudNoteActive,
         reducedMotion: this.reducedMotion,
-        size: this.voiceButtonSize,
+        buttonSize: this.voiceButtonSize,
         isEnabled: this.voiceEnabled
       })
     }

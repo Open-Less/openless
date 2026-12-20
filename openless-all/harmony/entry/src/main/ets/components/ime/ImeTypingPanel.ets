@@ -2150,7 +2150,7 @@ export struct ImeTypingPanel {
         expanded: this.preeditExpanded,
         cursor: this.preeditCursor,
         visible: this.preeditVisible(),
-        enabled: !this.blocked,
+        isEnabled: !this.blocked,
         showClear: true,
         maxWidthVp: 0,
         onExpand: (): void => {

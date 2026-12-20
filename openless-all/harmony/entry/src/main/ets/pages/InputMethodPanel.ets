@@ -1088,7 +1088,7 @@ struct InputMethodPanel {
       freeWriting: false,
       recognitionDelayMs: 0,
       reducedMotion: this.reducedMotion,
-      overlay: false,
+      canvasOverlay: false,
       isEnabled: !this.isBlocked(),
       multiCharStacked: this.multiCharStacked,
       enterLabel: this.enterLabel,
