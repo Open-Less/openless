@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -122,19 +123,25 @@ fun ComposeMochiShell(
         floating = { if (primary) FloatingChrome(state, onIntent) },
     ) {
         OpenLessPageLayer(transparent = !wordPage) {
-            DockRootPage(state.primaryNavigation.selectedDockItem.takeIf { primary }) {
-                ShellStage {
-                    key(state.bridge.route, state.bridge.section, state.historySecondary != null) {
-                        val safe = Modifier.fillMaxSize().safeDrawingPadding()
-                        val source = if (route.id == PrimaryRouteId.SETTINGS) {
-                            Modifier.fillMaxSize().windowInsetsPadding(
-                                WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
-                            )
-                        } else safe
-                        ComposeMochiShellContent(state, onIntent, safe, source, words, preferences, primary, detail)
-                    }
-                }
+            ShellStage {
+                ComposeMochiShellContent(state, onIntent, words, preferences, primary, detail)
             }
+        }
+    }
+}
+
+// The root's saveable slot and bottom clearance belong to the source, never to
+// the full-screen destination. Covering a root does not change its identity.
+@Composable
+private fun DockSource(state: ComposeHostState, primary: Boolean, content: @Composable (Modifier) -> Unit) {
+    DockRootPage(state.primaryNavigation.selectedDockItem.takeIf { primary }) {
+        key(state.bridge.route, state.bridge.section) {
+            val source = if (state.primaryNavigation.route.id == PrimaryRouteId.SETTINGS) {
+                Modifier.fillMaxSize().windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
+                )
+            } else Modifier.fillMaxSize().safeDrawingPadding()
+            content(source)
         }
     }
 }
@@ -176,13 +183,12 @@ private fun ComposeHostFallbackNotice(
 private fun ComposeMochiShellContent(
     state: ComposeHostState,
     onIntent: (ComposeHostIntent) -> Unit,
-    modifier: Modifier,
-    sourceModifier: Modifier,
     wordState: MutableState<WordEntry?>,
     preferencesState: MutableState<SettingsEntry?>,
     primary: Boolean,
     detail: Boolean,
 ) {
+    val modifier = Modifier.fillMaxSize().safeDrawingPadding()
     // A terminal host only accepts ReturnToViews. A restored sheet or FAB must not trap focus.
     if (state.recoveryClosed) {
         Box(modifier.padding(vertical = OpenLessTheme.tokens.spacing.section)) {
@@ -195,7 +201,6 @@ private fun ComposeMochiShellContent(
     val section = preferences
     val entry = words
     val route = state.primaryNavigation.route
-    val wordList = rememberSaveableStateHolder()
     val history = state.historySecondary != null
     val settings = route.id == PrimaryRouteId.SETTINGS
     // A statistic card, dictionary overlay or detail sheet owns its own transform.
@@ -203,16 +208,25 @@ private fun ComposeMochiShellContent(
     val fromFab = state.historySecondary?.route?.entry == HistorySecondaryEntry.GLOBAL_FAB
     val stylePage = route.toFabRouteOrNull() == FabRoute.MARKET || route.toFabRouteOrNull() == FabRoute.TRANSLATION
     val hierarchy = !detail && (settings || fromFab || stylePage || (route.id == PrimaryRouteId.HOME && section != null))
-    ShellLevel(open = !primary, push = hierarchy, source = {
-        // Keep the exact settings scroll/focus subtree, not a second copy of its business state.
-        // Other host destinations own their own saveable list/route restoration.
-        if (primary || settings || (route.id == PrimaryRouteId.HOME && (section != null || fromFab))) {
-            Box(sourceModifier) {
-                if (primary) PrimaryBack(state, onIntent)
-                PrimaryContent(state, onIntent, primary, detail, { words = it }, { preferences = it }, wordList)
+    ShellLevel(
+        open = !primary, push = hierarchy,
+        sourceKey = state.bridge.route to state.bridge.section,
+        sourceMenuOpen = state.primaryNavigation.fabMenuOpen, fromFab = fromFab,
+        source = {
+            // Market/translation replace the primary route. FAB History leaves it intact.
+            DockSource(state, primary = !stylePage) { sourceModifier ->
+                val wordList = rememberSaveableStateHolder()
+                if (primary || settings || fromFab || (route.id == PrimaryRouteId.HOME && section != null)) {
+                    Box(sourceModifier) {
+                        if (primary) PrimaryBack(state, onIntent)
+                        val interactive = primary && !state.primaryNavigation.fabMenuOpen
+                        PrimaryContent(state, { if (interactive) onIntent(it) }, primary, detail,
+                            { if (interactive) words = it }, { if (interactive) preferences = it }, wordList)
+                    }
+                }
             }
-        }
-    }) {
+        },
+    ) {
         key(state.bridge.route, state.bridge.section, history, section, entry) {
             Box(modifier = modifier) {
                 if (state.historySecondary != null) {
@@ -271,7 +285,10 @@ private fun ComposeMochiShellContent(
                 when {
                     route.id == PrimaryRouteId.VOCABULARY && entry != null -> {
                         val refresh = { onIntent(ComposeHostIntent.Vocabulary(VocabularyRouteIntent.Refresh)) }
-                        VocabularyPage(state, entry, refresh) { words = null; refresh() }
+                        val close = { words = null; refresh() }
+                        CompositionLocalProvider(LocalPageExit provides close) {
+                            VocabularyPage(state, entry, refresh, close)
+                        }
                     }
                     section != null && (route.id == PrimaryRouteId.SETTINGS || route.id == PrimaryRouteId.HOME) ->
                         SecondarySettings(section, { onIntent(ComposeHostIntent.ReturnToViews) }) { preferences = null }
@@ -354,7 +371,8 @@ private fun PrimaryContent(
                     }
                     PrimaryRouteId.HISTORY -> key(state.bridge.route, state.bridge.section) {
                         HistoryScreen(
-                            state = state.history,
+                            // Only the foreground history owns the detail sheet.
+                            state = if (primary || !detail) state.history else state.history.copy(detail = HistoryDetailPhase.Closed),
                             onIntent = { value -> onIntent(ComposeHostIntent.History(value)) },
                             modifier = Modifier.weight(1f).fillMaxWidth(),
                         )

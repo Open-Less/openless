@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
@@ -252,15 +253,19 @@ private fun Modifier.edgeReturn(owner: ShellBackOwner) = pointerInput(owner) {
 internal fun ShellLevel(
     open: Boolean,
     push: Boolean,
+    sourceKey: Any? = null,
+    sourceMenuOpen: Boolean = false,
+    fromFab: Boolean = false,
     source: @Composable () -> Unit,
     destination: @Composable () -> Unit,
 ) {
     val reduced = OpenLessTheme.tokens.motion.reduced
     val front = LocalFront.current
-    val focus = remember { FocusRequester() }
-    var hadFocus by remember { mutableStateOf(false) }
-    val prior = remember { mutableStateOf(open) }
-    val slide = remember(open, push) { if (open && push) Slide(!prior.value && !reduced) else null }
+    // A replacement route is not a pop to the previous route's focused child.
+    val focus = remember(sourceKey) { FocusRequester() }
+    var hadFocus by remember(sourceKey) { mutableStateOf(false) }
+    val prior = remember(sourceKey) { mutableStateOf(open) }
+    val slide = remember(sourceKey, open, push) { if (open && push) Slide(!prior.value && !reduced) else null }
     val returning = !open && prior.value
     SideEffect { prior.value = open }
     LaunchedEffect(slide, reduced) {
@@ -270,17 +275,22 @@ internal fun ShellLevel(
         }
     }
     val childFocus = remember { FocusRequester() }
-    LaunchedEffect(open) {
-        if (front && hadFocus) {
+    val focusChild = open && !prior.value && (hadFocus || fromFab)
+    val restoreSource = returning && hadFocus
+    LaunchedEffect(sourceKey, open) {
+        if (front && (focusChild || restoreSource)) {
             // Request after placement, not while the source is still excluded from layout.
             withFrameNanos { }
-            if (open) childFocus.requestFocus() else if (returning) focus.requestFocus()
+            if (focusChild) childFocus.requestFocus() else focus.requestFocus()
         }
     }
     Box(Modifier.fillMaxSize()) {
         CompositionLocalProvider(LocalFront provides (front && !open)) {
-            Box(primaryLayer(open).focusRequester(focus).onFocusChanged {
-                if (!open && front) hadFocus = it.hasFocus
+            Box(primaryLayer(open).focusRequester(focus).focusProperties {
+                if (open) onEnter = { cancelFocusChange() }
+            }.onFocusChanged {
+                // The FAB portal borrows focus before its destination opens.
+                if (!open && front && !sourceMenuOpen) hadFocus = it.hasFocus
             }.focusRestorer().focusGroup().layout { measurable, constraints ->
                 val child = measurable.measure(constraints)
                 layout(child.width, child.height) {

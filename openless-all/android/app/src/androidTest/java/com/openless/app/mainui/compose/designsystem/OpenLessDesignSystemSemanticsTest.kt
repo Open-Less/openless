@@ -2,13 +2,20 @@ package com.openless.app.mainui.compose.designsystem
 
 import android.view.KeyEvent
 import android.view.View
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsActions
@@ -17,9 +24,13 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onRoot
@@ -27,6 +38,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.requestFocus
@@ -34,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import com.openless.app.mainui.compose.bridge.ConnectionState
 import com.openless.app.mainui.compose.bridge.Issue14UiState
 import com.openless.app.mainui.compose.bridge.LifecycleState
+import com.openless.app.mainui.compose.components.fab.GlobalFabSemantics
 import com.openless.app.mainui.compose.history.HistoryDetailPhase
 import com.openless.app.mainui.compose.history.HistoryIntent
 import com.openless.app.mainui.compose.history.HistorySemantics
@@ -41,11 +54,24 @@ import com.openless.app.mainui.compose.history.HistoryUiState
 import com.openless.app.mainui.compose.host.ComposeHostIntent
 import com.openless.app.mainui.compose.host.ComposeHostState
 import com.openless.app.mainui.compose.host.ComposeMochiShell
+import com.openless.app.mainui.compose.host.secondaryBackIntent
+import com.openless.app.mainui.compose.navigation.FabRoute
+import com.openless.app.mainui.compose.navigation.PrimaryNavigationIntent
 import com.openless.app.mainui.compose.navigation.PrimaryNavigationRoute
 import com.openless.app.mainui.compose.navigation.PrimaryNavigationState
+import com.openless.app.mainui.compose.navigation.reducePrimaryNavigation
+import com.openless.app.mainui.compose.overview.OverviewShortcutDestination
+import com.openless.app.mainui.compose.routes.home.HomeRouteSemantics
+import com.openless.app.mainui.compose.routes.styles.StyleRouteSemantics
+import com.openless.app.mainui.compose.routes.vocab.VocabularyRouteIntent
+import com.openless.app.mainui.compose.routes.vocab.VocabularyRouteSemantics
+import com.openless.app.mainui.compose.secondary.history.HistorySecondarySemantics
 import com.openless.app.mainui.compose.secondary.history.HistorySecondaryUiState
+import com.openless.app.mainui.compose.secondary.history.reduceHistorySecondary
 import com.openless.app.mainui.screens.MainUiCopy
+import com.openless.app.mainui.screens.NativeVocabulary
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -189,15 +215,218 @@ class OpenLessDesignSystemSemanticsTest {
             .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.ContentDescription))
         composeTestRule.runOnIdle { host = ComposeHostState() }
         tester.emulateSavedInstanceStateRestore()
-        composeTestRule.onNodeWithText("Voice settings").assertExists()
-        composeTestRule.onNodeWithTag(NAVIGATION_BACK).assertDoesNotExist()
+        assertRestoredHome()
     }
 
     @Test fun homeRestorationKeepsRequiredRootSemantics() {
-        composeTestRule.onNodeWithTag("home.route").assertExists()
-        composeTestRule.onNodeWithTag("home.brand").assertExists()
-        composeTestRule.onNodeWithTag("home.hero").assertExists()
-        composeTestRule.onNodeWithText("Back").assertDoesNotExist()
+        val tester = StateRestorationTester(composeTestRule)
+        tester.setContent { ComposeMochiShell(ComposeHostState(), {}) }
+        tester.emulateSavedInstanceStateRestore()
+        assertRestoredHome()
+    }
+
+    private fun assertRestoredHome() {
+        composeTestRule.onNodeWithTag(HomeRouteSemantics.ROOT).assertExists()
+        composeTestRule.onNodeWithTag(HomeRouteSemantics.BRAND).assertExists()
+        composeTestRule.onNodeWithTag(HomeRouteSemantics.HERO).assertExists()
+        composeTestRule.onNodeWithTag(HomeRouteSemantics.shortcut(OverviewShortcutDestination.SpeechMethod))
+            .assertHasClickAction()
+        composeTestRule.onNodeWithTag(NAVIGATION_BACK, useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    private fun startEdgeReturn() {
+        composeTestRule.onRoot().performTouchInput {
+            down(Offset(1f, height * .6f))
+            moveTo(Offset(width * .55f, height * .6f), delayMillis = 350L)
+        }
+    }
+
+    @Test fun unavailableVocabularyCancelThenEdgeButtonAndSystemEachCloseOnce() {
+        val host = ComposeHostState(Issue14UiState(route = "vocabulary"), PrimaryNavigationState(PrimaryNavigationRoute.Vocabulary))
+        lateinit var dispatcher: OnBackPressedDispatcher
+        val intents = mutableListOf<ComposeHostIntent>()
+        composeTestRule.setContent {
+            dispatcher = checkNotNull(LocalView.current.findViewTreeOnBackPressedDispatcherOwner()).onBackPressedDispatcher
+            ComposeMochiShell(host, { intents.add(it) })
+        }
+        val refresh = ComposeHostIntent.Vocabulary(VocabularyRouteIntent.Refresh)
+        for (attempt in 1..3) {
+            composeTestRule.onNodeWithTag(VocabularyRouteSemantics.ADD).performSemanticsAction(SemanticsActions.OnClick)
+            composeTestRule.onNodeWithText("Return to list").assertHasClickAction()
+            startEdgeReturn()
+            composeTestRule.onRoot().performTouchInput { cancel() }
+            composeTestRule.onNodeWithText("Return to list").assertExists()
+            composeTestRule.runOnIdle { assertEquals(attempt - 1, intents.count { it == refresh }) }
+            when (attempt) {
+                1 -> {
+                    startEdgeReturn()
+                    composeTestRule.onRoot().performTouchInput { up() }
+                }
+                2 -> composeTestRule.onNodeWithTag(NAVIGATION_BACK).performClick()
+                else -> composeTestRule.runOnIdle { dispatcher.onBackPressed() }
+            }
+            composeTestRule.onNodeWithTag(NAVIGATION_BACK).assertDoesNotExist()
+            composeTestRule.onNodeWithTag(VocabularyRouteSemantics.ADD).assertHasClickAction()
+            composeTestRule.runOnIdle { assertEquals(attempt, intents.count { it == refresh }) }
+        }
+    }
+
+    @Test fun fabHistoryKeepsVocabularyInstanceOffsetAndFocus() {
+        val rows = List(60) { NativeVocabulary(it.toString(), "Word $it", "", true) }
+        exerciseFabHistory(
+            Issue14UiState(route = "vocabulary", connection = ConnectionState.READY, vocabulary = rows, vocabularyTotal = rows.size),
+            PrimaryNavigationRoute.Vocabulary, VocabularyRouteSemantics.ROOT,
+        )
+    }
+
+    @Test fun fabHistoryKeepsStylesInstanceAndReturnsToFab() {
+        exerciseFabHistory(Issue14UiState(route = "style", connection = ConnectionState.READY),
+            PrimaryNavigationRoute.Styles(), StyleRouteSemantics.ROOT)
+    }
+
+    private fun exerciseFabHistory(bridge: Issue14UiState, route: PrimaryNavigationRoute, rootTag: String) {
+        val navigation = PrimaryNavigationState(route, backStack = listOf(PrimaryNavigationRoute.Home))
+        val host = mutableStateOf(ComposeHostState(bridge, navigation))
+        val opens = mutableListOf<FabRoute>()
+        val unexpected = mutableListOf<ComposeHostIntent>()
+        var pops = 0
+        var localBacks = 0
+        lateinit var dispatcher: OnBackPressedDispatcher
+        lateinit var inputMode: InputModeManager
+        composeTestRule.setContent {
+            val owner = checkNotNull(LocalView.current.findViewTreeOnBackPressedDispatcherOwner())
+            dispatcher = owner.onBackPressedDispatcher
+            inputMode = LocalInputModeManager.current
+            // Stand in for the Activity below ShellStage, not a callback above its decision.
+            DisposableEffect(owner) {
+                val callback = object : OnBackPressedCallback(true) {
+                    override fun handleOnBackPressed() {
+                        val current = host.value
+                        val secondary = checkNotNull(current.historySecondary)
+                        secondaryBackIntent(secondary)?.let { action ->
+                            localBacks++
+                            host.value = current.copy(historySecondary = reduceHistorySecondary(secondary, action, current.history.items).state)
+                            return
+                        }
+                        pops++
+                        host.value = current.copy(historySecondary = null)
+                    }
+                }
+                dispatcher.addCallback(owner, callback)
+                onDispose { callback.remove() }
+            }
+            ComposeMochiShell(host.value, { intent ->
+                val current = host.value
+                if (intent is ComposeHostIntent.PrimaryNavigation) {
+                    val action = intent.value
+                    if (action is PrimaryNavigationIntent.OpenFabRoute && action.route == FabRoute.HISTORY) {
+                        opens.add(action.route)
+                        host.value = current.copy(primaryNavigation = current.primaryNavigation.copy(fabMenuOpen = false),
+                            historySecondary = HistorySecondaryUiState())
+                    } else {
+                        host.value = current.copy(primaryNavigation = reducePrimaryNavigation(current.primaryNavigation, action).state)
+                    }
+                } else if (intent is ComposeHostIntent.HistorySecondary) {
+                    val secondary = checkNotNull(current.historySecondary)
+                    host.value = current.copy(historySecondary = reduceHistorySecondary(secondary, intent.value, current.history.items).state)
+                } else if (intent == ComposeHostIntent.HistoryQueryChanged("")) {
+                    host.value = current.copy(historySecondary = checkNotNull(current.historySecondary).copy(query = ""))
+                } else unexpected.add(intent)
+            })
+        }
+        val source = composeTestRule.onNodeWithTag(rootTag, useUnmergedTree = true)
+        val sourceId = source.fetchSemanticsNode().id
+        val fab = composeTestRule.onNode(hasAnyAncestor(hasTestTag(GlobalFabSemantics.ROOT)) and hasClickAction())
+        val history = composeTestRule.onNodeWithTag(HistorySecondarySemantics.ROOT)
+        val vocabulary = route == PrimaryNavigationRoute.Vocabulary
+        val focus = if (vocabulary) composeTestRule.onNodeWithTag(VocabularyRouteSemantics.ADD) else fab
+        val anchor = composeTestRule.onNodeWithTag(VocabularyRouteSemantics.row("9"))
+        val offset = if (vocabulary) {
+            composeTestRule.onNodeWithTag(VocabularyRouteSemantics.LIST).performScrollToIndex(10)
+                .performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 13f) }
+            composeTestRule.onNodeWithTag(VocabularyRouteSemantics.COMPACT_TITLE).assertExists()
+            anchor.fetchSemanticsNode().positionInRoot.y
+        } else null
+        composeTestRule.runOnIdle {
+            inputMode.requestInputMode(InputMode.Keyboard)
+            unexpected.clear()
+        }
+        focus.requestFocus()
+        focus.assertIsFocused()
+        fun openHistory() {
+            fab.performSemanticsAction(SemanticsActions.OnClick)
+            composeTestRule.onNodeWithTag(GlobalFabSemantics.route(FabRoute.HISTORY)).performSemanticsAction(SemanticsActions.OnClick)
+            history.assertExists()
+            composeTestRule.onNodeWithTag(rootTag).assertDoesNotExist()
+            composeTestRule.onNodeWithTag(GlobalFabSemantics.ROOT).assertDoesNotExist()
+        }
+        openHistory()
+        val origin = history.fetchSemanticsNode().positionInRoot.x
+        startEdgeReturn()
+        if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            assertTrue(history.fetchSemanticsNode().positionInRoot.x > origin)
+            assertEquals(sourceId, source.fetchSemanticsNode().id)
+            composeTestRule.onNodeWithTag(rootTag).assertDoesNotExist()
+            if (vocabulary) {
+                // Even a direct action on the retained, masked node cannot open an editor.
+                composeTestRule.onNodeWithTag(VocabularyRouteSemantics.ADD, useUnmergedTree = true)
+                    .performSemanticsAction(SemanticsActions.OnClick)
+                history.assertExists()
+            }
+        }
+        composeTestRule.onRoot().performTouchInput { cancel() }
+        assertEquals(origin, history.fetchSemanticsNode().positionInRoot.x, .5f)
+        composeTestRule.runOnIdle { assertEquals(0, pops) }
+        if (vocabulary) {
+            startEdgeReturn()
+            composeTestRule.onRoot().performTouchInput { up() }
+        } else composeTestRule.runOnIdle {
+            inputMode.requestInputMode(InputMode.Keyboard)
+            dispatcher.onBackPressed()
+        }
+        history.assertDoesNotExist()
+        assertEquals(sourceId, source.fetchSemanticsNode().id)
+        if (offset != null) assertEquals(offset, anchor.fetchSemanticsNode().positionInRoot.y, .5f)
+        focus.assertIsFocused()
+        composeTestRule.runOnIdle {
+            assertEquals(1, pops)
+            assertEquals(navigation, host.value.primaryNavigation)
+        }
+        openHistory()
+        composeTestRule.onNodeWithTag(HistorySecondarySemantics.MENU).performSemanticsAction(SemanticsActions.OnClick)
+        composeTestRule.onNodeWithTag(HistorySecondarySemantics.MENU_PANEL).assertExists()
+        startEdgeReturn()
+        composeTestRule.onRoot().performTouchInput { up() }
+        composeTestRule.runOnIdle {
+            assertEquals(0, localBacks)
+            dispatcher.onBackPressed()
+        }
+        composeTestRule.onNodeWithTag(HistorySecondarySemantics.MENU_PANEL).assertDoesNotExist()
+        history.assertExists()
+        composeTestRule.runOnIdle {
+            assertEquals(1, localBacks)
+            assertEquals(1, pops)
+            host.value = host.value.copy(historySecondary = HistorySecondaryUiState(query = "filter"))
+        }
+        startEdgeReturn()
+        composeTestRule.onRoot().performTouchInput { up() }
+        composeTestRule.runOnIdle {
+            assertEquals("filter", host.value.historySecondary?.query)
+            dispatcher.onBackPressed()
+        }
+        history.assertExists()
+        composeTestRule.runOnIdle {
+            assertEquals("", host.value.historySecondary?.query)
+            assertEquals(1, pops)
+        }
+        composeTestRule.onNodeWithTag(NAVIGATION_BACK).performClick()
+        history.assertDoesNotExist()
+        composeTestRule.runOnIdle {
+            assertEquals(2, pops)
+            assertEquals(listOf(FabRoute.HISTORY, FabRoute.HISTORY), opens)
+            assertEquals(navigation, host.value.primaryNavigation)
+            assertTrue(unexpected.isEmpty())
+        }
     }
 
     private val copy = MainUiCopy()
