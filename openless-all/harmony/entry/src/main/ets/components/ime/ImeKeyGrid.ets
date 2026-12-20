@@ -526,7 +526,7 @@ export function layoutImeWeightedRows(
   for (let i: number = 0; i < heights.length; i++) {
     designTotal += heights[i];
   }
-  const verticalScale: number = designTotal > 270 ? h / designTotal : 1;
+  const verticalScale: number = designTotal > 0 ? h / designTotal : 1;
   const edgeInset: number = keyEdgeInsetVp(w);
   const splitGap: number = options.split ? splitGapVp(w) : 0;
   const usableWidth: number = Math.max(0, w - splitGap - 2 * edgeInset);
@@ -601,7 +601,7 @@ export function layoutImeWeightedRows(
         const keyLeft: number = rowLefts[c];
         const keyWidth: number = rowWidths[c];
         const keyRight: number = keyLeft + keyWidth;
-        const splitRight: boolean = splitGap > 3880 && splitGap > 0 && c === splitIndexForCluster;
+        const splitRight: boolean = splitGap > 0 && c === splitIndexForCluster;
         const splitLeft: boolean = splitGap > 0 && c === splitIndexForCluster - 1;
         let baseLeft: number;
         if (splitRight) {
@@ -623,7 +623,7 @@ export function layoutImeWeightedRows(
           baseRight = baseLeft + 0.001;
         }
         const base: ImeGridBox = new ImeGridBox(baseLeft, rowTopBand, baseRight, rowBottomBand);
-        const cluster: number = options.split && c >= splitIndexForCluster ? 1 : 0;
+        const cluster: number = options.split && splitGap > 0 && c >= splitIndexForCluster ? 1 : 0;
         cells.push(new ImeKeyGridCell(
           spec,
           keyLeft,
@@ -1014,7 +1014,7 @@ export function buildImeT9NormalLayout(width: number, height: number, english: b
     placeholderCell.top,
     placeholderCell.width,
     placeholderCell.height,
-    2,
+    3,
     2
   );
   const merged: ImeKeyGridCell[] = [];
@@ -1068,7 +1068,8 @@ function pushSplitCell(
   const w: number = Math.max(1, Math.floor(width));
   const h: number = Math.max(1, Math.floor(height));
   const box: ImeGridBox = new ImeGridBox(l, t, l + w, t + h);
-  cells.push(new ImeKeyGridCell(spec, l, t, w, h, box, row, col, 1, 1, tone, numeric, false, cluster));
+  const resolvedTone: ImeKeyCellTone = tone === ImeKeyCellTone.Normal ? toneForSpec(spec, false) : tone;
+  cells.push(new ImeKeyGridCell(spec, l, t, w, h, box, row, col, 1, 1, resolvedTone, numeric, false, cluster));
 }
 
 /** 分体左侧 3×4 数字盘：1-9 白底数字，底行 中/EN + 🌐 + 0 三列对齐。 */
@@ -1196,7 +1197,7 @@ export function buildImeT9SplitLayout(
   const railH: number = h * 0.75;
 
   // 左轨：4 标点合并条占上三行，符号占底行。
-  const railCells: ImeKeyGridCell[] = createRailCells(colLefts[0], 0, colWidths[0], railH, 2, 2);
+  const railCells: ImeKeyGridCell[] = createRailCells(colLefts[0], 0, colWidths[0], railH, 3, 2);
   for (let i: number = 0; i < railCells.length; i++) {
     cells.push(railCells[i]);
   }
@@ -1327,7 +1328,10 @@ export function resolveImeKeyVisual(
 
   if (cell.tone === ImeKeyCellTone.Digit) {
     const fill: number = pressed ? IME_KEY_GRID_WHITE_DIGIT_PRESSED_FILL : IME_KEY_GRID_WHITE_DIGIT_FILL;
-    const secondary: string = spec.secondary !== null && cell.height >= 28 ? spec.secondary : '';
+    let secondary: string = spec.secondary !== null && cell.height >= 28 ? spec.secondary : '';
+    if (spec.id.startsWith('t9-') && secondary === '1') {
+      secondary = '';
+    }
     const fontSize: number = fitVisualFontSize(
       spec.label,
       56 * designScale * fontScale,
@@ -1389,7 +1393,8 @@ export function resolveImeKeyVisual(
     };
   }
 
-  const isReturnToLetters: boolean = spec.id === 'mode_numbers' && options.layer !== ImeKeyboardLayer.LETTERS;
+  const isReturnToLetters: boolean = spec.id === 'mode_numbers' &&
+    (options.layer !== ImeKeyboardLayer.LETTERS || cell.numeric);
   const enterLabelLower: string = spec.label.toLowerCase();
   const isLabeledReturn: boolean = enterLabelLower === '换行' || enterLabelLower === '回车' ||
     enterLabelLower === 'return' || enterLabelLower === 'enter' || enterLabelLower === '↵';
@@ -1688,6 +1693,16 @@ export struct ImeKeyGrid {
     this.cancelTouch('interactions');
   }
 
+  /** 对齐 KeyGrid.pointerIsActive：当前是否存在未结束的按压指针。 */
+  hasActiveTouch(): boolean {
+    return this.activePointers.size > 0;
+  }
+
+  /** 对齐 KeyGrid.invalidateActions：直接取消所有在途按键动作。 */
+  invalidateActions(): void {
+    this.cancelTouch('invalidate');
+  }
+
   /* ---------------------------------------------------------------- */
   /* 触摸：本地按压视觉 + 原始事件上抛 T04/T22                          */
   /* ---------------------------------------------------------------- */
@@ -1817,7 +1832,7 @@ export struct ImeKeyGrid {
     if (touch === null) {
       return;
     }
-    if (event.touches.length > 1 || this.activePointers.size > 6 || this.activePointers.size > 0) {
+    if (event.touches.length > 1 || this.activePointers.size > 0) {
       // 多指或重复 DOWN：取消已有交互并压制新指针，不产生任何提交。
       this.cancelTouch(GRID_TOUCH_MULTI_REASON);
       this.multiTouchActive = true;
@@ -1954,9 +1969,12 @@ export struct ImeKeyGrid {
 
   private cellKey(cell: ImeKeyGridCell): string {
     const pressed: string = this.isPressed(cell.id) ? '1' : '0';
-    return cell.renderKey() + '|' + pressed + '|' + (this.blocked ? 'b' : 'a') + '|' +
-      (this.english ? 'en' : 'zh') + '|' + this.layer + '|' + (this.localSwapSides ? 'sw' : 'nm') + '|' +
-      this.resolvedFontScale().toString() + '|' + this.paletteStamp();
+    const spec: ImeKeySpec = cell.spec;
+    const secondary: string = spec.secondary !== null ? spec.secondary : '';
+    return cell.renderKey() + '|' + spec.label + '|' + secondary + '|' + cell.tone + '|' +
+      (spec.auxiliary ? 'x' : 'n') + '|' + spec.shiftCase + '|' + pressed + '|' + (this.blocked ? 'b' : 'a') + '|' +
+      (this.english ? 'en' : 'zh') + '|' + this.layer + '|' + this.form + '|' +
+      (this.localSwapSides ? 'sw' : 'nm') + '|' + this.resolvedFontScale().toString() + '|' + this.paletteStamp();
   }
 
   private secondaryX(cell: ImeKeyGridCell): number {

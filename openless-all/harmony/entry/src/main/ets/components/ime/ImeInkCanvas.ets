@@ -475,20 +475,26 @@ export class ImeOverlayInkGate {
 /* 命令控制器（等价安卓 ImeHandwritingView 的公开方法入口）              */
 /* ------------------------------------------------------------------ */
 
-/** 画布对控制器暴露的命令绑定（由组件在 aboutToAppear 注入）。 */
-export interface ImeInkCanvasBinding {
-  reset: () => void;
-  clear: () => void;
-  backstroke: () => boolean;
-  setInk: (ink: ImeInkPoint[][], breaks: number[]) => void;
-  flushRecognition: () => void;
-  acceptsCandidatesFor: (ink: ImeInkPoint[][]) => boolean;
-  cancelStroke: () => void;
-  feedDown: (x: number, y: number, timeMs: number) => boolean;
-  feedMove: (x: number, y: number, timeMs: number) => void;
-  feedUp: (x: number, y: number, timeMs: number) => void;
-  feedCancel: () => void;
-  scheduleCommit: (action: () => void) => void;
+/** 画布对控制器暴露的命令绑定（由组件在 aboutToAppear 填充）。 */
+export class ImeInkCanvasBinding {
+  reset: () => void = (): void => {};
+  clear: () => void = (): void => {};
+  backstroke: () => boolean = (): boolean => false;
+  setInk: (ink: ImeInkPoint[][], breaks: number[]) => void =
+    (_ink: ImeInkPoint[][], _breaks: number[]): void => {};
+  flushRecognition: () => void = (): void => {};
+  acceptsCandidatesFor: (ink: ImeInkPoint[][]) => boolean =
+    (_ink: ImeInkPoint[][]): boolean => false;
+  cancelStroke: () => void = (): void => {};
+  feedDown: (x: number, y: number, timeMs: number) => boolean =
+    (_x: number, _y: number, _timeMs: number): boolean => false;
+  feedMove: (x: number, y: number, timeMs: number) => void =
+    (_x: number, _y: number, _timeMs: number): void => {};
+  feedUp: (x: number, y: number, timeMs: number) => void =
+    (_x: number, _y: number, _timeMs: number): void => {};
+  feedCancel: () => void = (): void => {};
+  scheduleCommit: (action: () => void) => void =
+    (_action: () => void): void => {};
 }
 
 /** 宿主命令控制器：未挂载时各方法安全降级。 */
@@ -659,43 +665,42 @@ export struct ImeInkCanvas {
     this.stackedLocal = this.multiCharStacked;
     const controller: ImeInkCanvasController | null = this.controller;
     if (controller !== null) {
-      const binding: ImeInkCanvasBinding = {
-        reset: (): void => {
-          this.reset();
-        },
-        clear: (): void => {
-          this.clear();
-        },
-        backstroke: (): boolean => {
-          return this.backstroke();
-        },
-        setInk: (ink: ImeInkPoint[][], breaks: number[]): void => {
-          this.setInk(ink, breaks);
-        },
-        flushRecognition: (): void => {
-          this.flushRecognition();
-        },
-        acceptsCandidatesFor: (ink: ImeInkPoint[][]): boolean => {
-          return this.acceptsCandidatesFor(ink);
-        },
-        cancelStroke: (): void => {
-          this.cancelStroke();
-        },
-        feedDown: (x: number, y: number, timeMs: number): boolean => {
-          return this.feedDown(x, y, timeMs);
-        },
-        feedMove: (x: number, y: number, timeMs: number): void => {
-          this.feedMove(x, y, timeMs);
-        },
-        feedUp: (x: number, y: number, timeMs: number): void => {
-          this.feedUp(x, y, timeMs);
-        },
-        feedCancel: (): void => {
-          this.feedCancel();
-        },
-        scheduleCommit: (action: () => void): void => {
-          this.scheduleCommit(action);
-        }
+      const binding: ImeInkCanvasBinding = new ImeInkCanvasBinding();
+      binding.reset = (): void => {
+        this.reset();
+      };
+      binding.clear = (): void => {
+        this.clear();
+      };
+      binding.backstroke = (): boolean => {
+        return this.backstroke();
+      };
+      binding.setInk = (ink: ImeInkPoint[][], breaks: number[]): void => {
+        this.setInk(ink, breaks);
+      };
+      binding.flushRecognition = (): void => {
+        this.flushRecognition();
+      };
+      binding.acceptsCandidatesFor = (ink: ImeInkPoint[][]): boolean => {
+        return this.acceptsCandidatesFor(ink);
+      };
+      binding.cancelStroke = (): void => {
+        this.cancelStroke();
+      };
+      binding.feedDown = (x: number, y: number, timeMs: number): boolean => {
+        return this.feedDown(x, y, timeMs);
+      };
+      binding.feedMove = (x: number, y: number, timeMs: number): void => {
+        this.feedMove(x, y, timeMs);
+      };
+      binding.feedUp = (x: number, y: number, timeMs: number): void => {
+        this.feedUp(x, y, timeMs);
+      };
+      binding.feedCancel = (): void => {
+        this.feedCancel();
+      };
+      binding.scheduleCommit = (action: () => void): void => {
+        this.scheduleCommit(action);
       };
       controller.attach(binding);
     }
@@ -707,10 +712,10 @@ export struct ImeInkCanvas {
       controller.detach();
     }
     // 对齐 Android onDetachedFromWindow：绘制中取消笔画，随后清空全部定时器。
+    this.canvasReady = false;
     this.cancelStroke();
     this.stopTimer();
     this.clearFadeTimer();
-    this.canvasReady = false;
   }
 
   /* ---------------------------------------------------------------- */
@@ -729,6 +734,7 @@ export struct ImeInkCanvas {
   private handleEnabledChanged(): void {
     if (!this.isEnabled) {
       this.cancelStroke();
+      this.stopTimer();
     }
     this.redraw();
   }
@@ -762,11 +768,6 @@ export struct ImeInkCanvas {
   /** 是否启用淡化（减少动效时禁用，保持墨迹不透明）。 */
   private fadeEnabled(): boolean {
     return this.inkFade && !this.reducedMotion;
-  }
-
-  /** 当前是否等待延迟识别结果。 */
-  private isWaiting(): boolean {
-    return this.waiting;
   }
 
   /* ---------------------------------------------------------------- */
@@ -831,12 +832,6 @@ export struct ImeInkCanvas {
     const lastStroke: ImeInkSample[] = this.display[this.display.length - 1];
     if (lastStroke.length === 0) return null;
     return lastStroke[lastStroke.length - 1];
-  }
-
-  /** 取最后一个显示样本的时间（用于停顿边界判定）。 */
-  private lastSampleTime(): number {
-    const last: ImeInkSample | null = this.latestDisplaySample();
-    return last !== null ? last.time : 0;
   }
 
   /** 当前快照（深拷贝；停顿边界过滤到当前笔画数以内，对齐 Android `snapshot`）。 */
@@ -1010,7 +1005,9 @@ export struct ImeInkCanvas {
   /** 清空：复位后回传空识别负载（对齐 Android `clear()`）。 */
   clear(): void {
     this.reset();
-    this.onInkChange([], []);
+    const emptyStrokes: ImeInkPoint[][] = [];
+    const emptyBreaks: number[] = [];
+    this.onInkChange(emptyStrokes, emptyBreaks);
   }
 
   /**
@@ -1372,7 +1369,7 @@ export struct ImeInkCanvas {
    * - 单点笔画画实心圆（半径 = width/2）；多点逐段圆头连线（线宽 = 两样本均值）；
    * - 返回是否仍需渐隐重绘。
    */
-  private drawStrokes(ctx: CanvasRenderingContext2D, width: number, height: number): boolean {
+  private drawStrokes(ctx: CanvasRenderingContext2D): boolean {
     const scale: number = this.inkScale();
     const now: number = Date.now();
     const fade: boolean = this.fadeEnabled();
@@ -1430,7 +1427,7 @@ export struct ImeInkCanvas {
     ctx.clearRect(0, 0, width, height);
     this.drawBackground(ctx, width, height);
     this.drawGuides(ctx, width, height);
-    const animate: boolean = this.drawStrokes(ctx, width, height);
+    const animate: boolean = this.drawStrokes(ctx);
     this.syncFadeTimer(animate);
   }
 
