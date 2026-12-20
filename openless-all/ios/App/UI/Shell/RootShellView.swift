@@ -497,7 +497,6 @@ struct RootShellView: View {
   @StateObject private var keyboardVisibility = KeyboardVisibilityStore()
   @StateObject private var adaptiveModel = AdaptiveWindowModel()
 
-  @State private var rootSafeAreaTop: CGFloat = 0
   @State private var wordSheetRecessionProgress: CGFloat = 0
   @State private var wordSheetRecessionInteractive = false
   @State private var centerLiftRecessionProgress: CGFloat = 0
@@ -509,13 +508,6 @@ struct RootShellView: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.appAccentColor) private var appAccentColor
-
-  private static func initialSafeAreaTop() -> CGFloat {
-    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-    let window = scenes.flatMap(\.windows).first(where: \.isKeyWindow) ?? scenes.flatMap(\.windows).first
-    let top = window?.safeAreaInsets.top ?? 0
-    return top > 0 ? top : 54
-  }
 
   private var isRootVisible: Bool {
     router.path.isEmpty
@@ -546,7 +538,7 @@ struct RootShellView: View {
 
       // L2 + L3: 4 Independent Per-Tab NavigationStacks (native iOS 26 large-title collapse + preserved scroll)
       rootPagesContainer
-        .environment(\.rootSafeAreaTop, rootSafeAreaTop)
+        .environment(\.rootSafeAreaTop, adaptiveModel.geometry.safeAreaInsets.top)
         .backgroundRecession(
           progress: max(wordSheetRecessionProgress, centerLiftRecessionProgress),
           interactive: wordSheetRecessionInteractive || centerLiftRecessionInteractive
@@ -646,7 +638,7 @@ struct RootShellView: View {
         .zIndex(65)
       }
     }
-    .environment(\.rootSafeAreaTop, rootSafeAreaTop)
+    .environment(\.rootSafeAreaTop, adaptiveModel.geometry.safeAreaInsets.top)
     .environment(\.adaptiveWindow, adaptiveModel.geometry)
     .dialogAPIHost(dialogAPI)
     .onReceive(dialogAPI.$wordSheetRecessionProgress.removeDuplicates()) { progress in
@@ -663,11 +655,9 @@ struct RootShellView: View {
         Color.clear
           .onAppear {
             adaptiveModel.updateSnapshot(snapshot)
-            rootSafeAreaTop = snapshot.safeAreaInsets.top
           }
           .onChange(of: snapshot) { next in
             adaptiveModel.updateSnapshot(next)
-            rootSafeAreaTop = next.safeAreaInsets.top
           }
       }
       .ignoresSafeArea()

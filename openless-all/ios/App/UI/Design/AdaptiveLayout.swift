@@ -330,6 +330,9 @@ final class AdaptiveWindowModel: ObservableObject {
   }
 
   func updateSnapshot(_ snapshot: AdaptiveGeometrySnapshot) {
+    if snapshot.safeAreaInsets != safeAreaInsets {
+      safeAreaInsets = snapshot.safeAreaInsets
+    }
     var next = geometry
     next.windowSize = snapshot.size
     next.safeAreaInsets = safeAreaInsets
