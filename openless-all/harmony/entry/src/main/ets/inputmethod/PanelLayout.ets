@@ -904,6 +904,10 @@ class PanelLayout {
     const roomPx = Math.max(1, screenH - basePx);
     const bottomPx = Math.round(this.dragY * densityPx);
     this.nextY = this.clamp(bottomPx - dy * densityPx, 0, Math.max(0, roomPx - 12 * densityPx));
+    // 轻量去重：钳制后目标没变就不再发 moveTo（拖动过程仅直移窗口，不走
+    // apply/resize；松手由 endMove 落盘）。
+    if (!this.moving && this.nextX === this.x &&
+      this.nextY === Math.round(this.bottomOffset * densityPx)) return;
     if (this.moving) return;
     this.moving = true;
     const panel = this.panel;
@@ -938,6 +942,10 @@ class PanelLayout {
     // 否则松手保存的是上一帧位置（慢半拍）。px->vp 除法与 drag 内口径一致。
     if (this.moveDensityPx > 0) {
       this.x = this.nextX; this.bottomOffset = this.nextY / this.moveDensityPx;
+      if (this.moveHeightPx > 0) {
+        this.y = this.clamp(1 - this.bottomOffset /
+          Math.max(1, this.moveHeightPx / this.moveDensityPx - this.floatingBaseHeightVp()), 0, 1);
+      }
       this.dirty = true;
     }
     this.queue = this.queue.then(() => {

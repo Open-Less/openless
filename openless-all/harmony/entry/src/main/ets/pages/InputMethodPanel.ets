@@ -411,31 +411,80 @@ struct InputMethodPanel {
   }
   private clearPreview(): void {
     this.previewRevision++
+    this.previewEpoch++
     this.previewBody = -1
     this.previewBottom = -1
     this.previewStartBody = -1
+    this.previewStartBottom = -1
+    this.previewRoom = 0
+    this.previewVisibleCap = 0
+    this.previewAvoidTarget = 0
+    this.previewAvoidApplied = 0
+    this.previewAvoidPumping = false
   }
   // r8-height: body height before the current drag (previewBody=-1 时由
   // 发布几何推出)，供 spare 扣除已增长的预览体，避免双计把工具栏顶出窗口。
   private previewStartBody: number = -1
+  private previewStartBottom: number = -1
+  // r9-height: 拖动期系统避让申请状态。room/可见上限在按下时锁定，不读回
+  // 拖动中发布的 heightVp/extensionVp，避免回写反馈造成无限跳动。
+  private previewRoom: number = 0
+  private previewVisibleCap: number = 0
+  private previewAvoidApplied: number = 0
+  private previewAvoidTarget: number = 0
+  private previewAvoidPumping: boolean = false
+  private previewEpoch: number = 0
+  // 拖动过程节流：同一时刻只挂一笔 setExtensionHeight，期间目标只记最新值，
+  // 落地后再补发最新目标（按帧合流，不堆积原生 resize）。
+  private pumpPreviewAvoid(): void {
+    if (this.previewAvoidPumping) return
+    const epoch = this.previewEpoch
+    const target = Math.max(0, Math.round(this.previewAvoidTarget))
+    if (target === this.previewAvoidApplied) return
+    this.previewAvoidApplied = target
+    this.previewAvoidPumping = true
+    void panelLayout.setExtensionHeight(target).then(() => {
+      if (epoch !== this.previewEpoch) return
+      this.previewAvoidPumping = false
+      if (Math.round(this.previewAvoidTarget) !== this.previewAvoidApplied) this.pumpPreviewAvoid()
+    }).catch(() => {
+      if (epoch !== this.previewEpoch) return
+      this.previewAvoidPumping = false
+    })
+  }
   private previewResize(body: number, bottom: number, headroom: number): void {
     const revision = ++this.previewRevision
     if (body >= 0) {
-      if (this.previewBody < 0) this.previewStartBody = this.body()
+      if (this.previewBody < 0) {
+        this.previewStartBody = this.body()
+        this.previewStartBottom = this.bottomBand()
+        this.previewRoom = 0
+        const screen = panelLayout.screenSizeVp()
+        const baseWindow = Math.max(0, Math.round(this.heightVp - this.extensionVp))
+        this.previewVisibleCap = Math.max(0, Math.floor(screen[1] * 0.7) - baseWindow)
+        this.previewAvoidApplied = Math.round(this.extensionVp)
+        this.previewEpoch++
+        this.previewAvoidPumping = false
+      }
       this.previewBody = body
       this.previewBottom = bottom
-      // Reserve upward travel once, never resize the native window per move.
-      // r8-height: headroom 是相对原几何的总余量，但 body() 预览已包含
-      // (body - previewStartBody) 的增长量；原生窗口只需补余量减已增长
-      // 部分，否则 extension 与预览体双计，调到最高时工具栏被顶出可视区。
-      // 数字行经 numbers() 恒显（digits），此收口不触数字行。
-      const spare = this.previewStartBody >= 0
-        ? Math.max(0, Math.round(headroom - (body - this.previewStartBody)))
-        : Math.max(0, Math.round(headroom))
-      if (spare > 0) void panelLayout.setExtensionHeight(spare)
+      const room = Math.max(0, Math.round(headroom))
+      if (room > this.previewRoom) this.previewRoom = room
+      const startBottom = this.previewStartBottom >= 0 ? this.previewStartBottom : this.bottomBand()
+      // r9-height: 动态同步申请系统避让高度 = 当前预览相对按下基线的增长量
+      // （上边调高加 body；下边抬起加 bottomBand），并钳在拖动余量与当前
+      // 面板可见区上限内（固定形态 70% 屏高硬限），确保调高时窗口/避让线
+      // 同步上移且不超出可见区被裁切。
+      const growth = Math.max(0, body - this.previewStartBody) + Math.max(0, bottom - startBottom)
+      const limit = Math.min(this.previewRoom, this.previewVisibleCap)
+      this.previewAvoidTarget = Math.max(0, Math.min(limit, Math.round(growth)))
+      this.pumpPreviewAvoid()
       return
     }
     // Keep the last absolute preview until the queued height/offset writes land.
+    this.previewEpoch++
+    this.previewAvoidPumping = false
+    this.previewAvoidTarget = 0
     void panelLayout.setExtensionHeight(0).then(() => panelLayout.refresh()).then(() => {
       if (revision === this.previewRevision) this.clearPreview()
     })

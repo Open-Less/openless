@@ -14,6 +14,10 @@ import { IME_TOOLS, IME_TOOLBAR_ACTIONS, ImeToolSpec, imeTool, imeToolLabel } fr
 /** HM-S4: 长按录音态的醒目绿色（不再用红色 error 色，红色留给取消按钮）。 */
 const VOICE_RECORD_GREEN: string = '#22C55E';
 
+/** 悬浮/固定手柄拖动的轻量节流间隔 (ms)：Move 最多约 60Hz 更新预览或
+ *  平移，Up 时再按最终坐标补一次；避免高刷屏每帧重建/系统调用。 */
+const RESIZE_MOVE_THROTTLE_MS: number = 16;
+
 /**
  * Voice input page — Android Mochi V2 parity (OpenLessVoiceControls, the
  * Compose control slot installed in ImeVoicePanel): a TRANSPARENT surface
@@ -923,6 +927,13 @@ export struct ImeKeyboardResizeOverlay {
   }
   private dragEdge: string = ''
   private dragPointer: number = -1
+  // 手势期间缓存屏幕几何，Move 不再逐帧调 display.getDefaultDisplaySync。
+  private cachedScreenW: number = 0
+  private cachedScreenH: number = 0
+  private lastMoveAt: number = 0
+  private lastTx: number = 0
+  private lastTy: number = 0
+  private movedSinceDown: boolean = false
   private startTx: number = 0
   private startTy: number = 0
   private startMidY: number = 0
@@ -934,16 +945,21 @@ export struct ImeKeyboardResizeOverlay {
   aboutToAppear(): void { this.initFromLayout() }
   private floating(): boolean { return this.layout === 'floating' }
   private voice(): boolean { return this.layout === 'voice' }
+  /** 手势期间复用按下时缓存的屏幕尺寸，空闲时回退实时查询。 */
+  private screenSize(): number[] {
+    if (this.cachedScreenW > 0 && this.cachedScreenH > 0) return [this.cachedScreenW, this.cachedScreenH]
+    return panelLayout.screenSizeVp()
+  }
   /** HM-V2: 悬浮窗口宽度上限，与 PanelLayout.apply 的屏幕钳制同源。 */
   private floatingMaxWidth(): number {
-    const screen: number[] = panelLayout.screenSizeVp()
+    const screen: number[] = this.screenSize()
     return Math.max(240, Math.min(720, screen[0] - 16))
   }
   /** HM-V2: 悬浮键盘在给定宽度下实际可达到的最大高度。PanelLayout 按方键
    *  keyHeight=min(keyWidth, available) 计算行高，因此宽度不足时把
    *  float_height 调大也不会变高；预览与落盘必须按同一上限钳制。 */
   private floatingMaxHeightFor(widthVp: number): number {
-    const screen: number[] = panelLayout.screenSizeVp()
+    const screen: number[] = this.screenSize()
     const keyWidth: number = (widthVp - 12 - 9 * KEY_GAP) / 10
     const fittedMax: number = 4 * Math.max(12, keyWidth) + 3 * ROW_GAP + PILL_RAISE_VP + KEYBOARD_CHROME + 30
     const minPanel: number = KEYBOARD_CHROME + 3 * ROW_GAP + 4 * 12 + 30
@@ -956,7 +972,7 @@ export struct ImeKeyboardResizeOverlay {
    *  屏幕导致左/右拖拽有大量死区且锚点错位）。 */
   private syncFloatingActual(): void {
     if (!this.floating()) return
-    const screen: number[] = panelLayout.screenSizeVp()
+    const screen: number[] = this.screenSize()
     const maxW: number = this.floatingMaxWidth()
     const kw: number = Number(imeStorage.get<number>('keyboardWidth') || 0)
     const storedW: number = kw > 0 ? kw + 12 : 0
@@ -976,7 +992,7 @@ export struct ImeKeyboardResizeOverlay {
       this.syncFloatingActual()
       return
     }
-    const screen: number[] = panelLayout.screenSizeVp()
+    const screen: number[] = this.screenSize()
     this.boxW = screen[0]
     this.boxH = this.voice() ? 180 : Math.round(panelLayout.panelHeightVp())
     this.offX = 0
@@ -989,7 +1005,7 @@ export struct ImeKeyboardResizeOverlay {
    *  与 PanelLayout.maxFixedHeightVp 同口径。下限由数字行状态决定
    *  （moveEdge 内 minFixedHeight 口径），屏幕极矮时钳制区间退化为上限。 */
   private maxFixedHeight(): number {
-    const screen: number[] = panelLayout.screenSizeVp()
+    const screen: number[] = this.screenSize()
     const inset = imeStorage.get<number>('keyboardBottomSafeInset') || 0
     // hqa1: 与 PanelLayout.maxFixedHeightVp() 同口径——窗口总高含距底留白带，
     // 65% 首选界须扣按下时的距底 startBottom，否则距底抬升后覆盖层按旧上限
@@ -999,7 +1015,7 @@ export struct ImeKeyboardResizeOverlay {
   }
   /** 距底上限：键盘底边抬升的同时上边线仍须留在画面内。 */
   private maxBottomOffset(heightVp: number): number {
-    const screen: number[] = panelLayout.screenSizeVp()
+    const screen: number[] = this.screenSize()
     return Math.max(0, Math.min(MAX_BOTTOM_OFFSET_VP, screen[1] - heightVp - 96))
   }
   private persist(edge: string): void {
@@ -1008,7 +1024,7 @@ export struct ImeKeyboardResizeOverlay {
       // 避免松手后原生窗口回弹/读数与真实键盘不符。
       const w: number = this.clamp(this.boxW, 240, this.floatingMaxWidth())
       const h: number = this.clamp(this.boxH, 220, this.floatingMaxHeightFor(w))
-      const screen: number[] = panelLayout.screenSizeVp()
+      const screen: number[] = this.screenSize()
       const maxB: number = Math.max(0, Math.min(MAX_BOTTOM_OFFSET_VP, screen[1] - h - 12))
       const b: number = this.clamp(this.boxBottom, 0, maxB)
       this.boxW = w; this.boxH = h; this.boxBottom = b
@@ -1029,7 +1045,7 @@ export struct ImeKeyboardResizeOverlay {
   private reset(): void {
     if (this.floating()) {
       panelLayout.resetFloatingScale()
-      const screen: number[] = panelLayout.screenSizeVp()
+      const screen: number[] = this.screenSize()
       const w: number = this.clamp(Math.min(screen[0] * 0.9, 400), 240, this.floatingMaxWidth())
       this.boxW = w
       this.boxH = Math.min(304, this.floatingMaxHeightFor(w))
@@ -1066,6 +1082,7 @@ export struct ImeKeyboardResizeOverlay {
       if (this.dragEdge !== edge) return
       // Up may have the only displacement, or no coordinates at all.
       if (e.type === TouchType.Up && point) this.moveEdge(edge, point.displayX, point.displayY)
+      else if (e.type === TouchType.Up && this.movedSinceDown) this.moveEdge(edge, this.lastTx, this.lastTy)
       if (e.type === TouchType.Cancel) {
         this.boxW = this.startW; this.boxH = this.startH; this.boxBottom = this.startBottom
         this.offX = this.startOffX; this.sideInset = this.startInset
@@ -1080,8 +1097,10 @@ export struct ImeKeyboardResizeOverlay {
       if (this.floating() && edge === 'bottom') {
         if (e.type === TouchType.Cancel) panelLayout.drag(0, 0)
         panelLayout.endMove()
-      } else if (e.type === TouchType.Up || (vertical && this.floating())) this.persist(edge)
+      } else if (e.type === TouchType.Up) this.persist(edge)
       if (vertical && !this.floating()) this.onPreview(-1, -1, 0)
+      this.cachedScreenW = 0; this.cachedScreenH = 0
+      this.movedSinceDown = false
       return
     }
     if (!point) return
@@ -1090,6 +1109,10 @@ export struct ImeKeyboardResizeOverlay {
     if (e.type === TouchType.Down) {
       if (this.dragging) return
       this.dragPointer = point.id
+      // 手势期间缓存屏幕几何，Move 不逐帧调 display.getDefaultDisplaySync。
+      const cached: number[] = panelLayout.screenSizeVp()
+      this.cachedScreenW = cached[0]; this.cachedScreenH = cached[1]
+      this.lastMoveAt = 0; this.movedSinceDown = false
       // 每次按下先把悬浮窗口几何同步到 PanelLayout 实际值，保证基准/锚点准确。
       if (this.floating()) this.syncFloatingActual()
       this.startBody = this.areaH
@@ -1126,7 +1149,13 @@ export struct ImeKeyboardResizeOverlay {
       if (this.floating() && edge === 'bottom') panelLayout.beginMove()
       return
     }
-    if (e.type === TouchType.Move && this.dragEdge === edge) this.moveEdge(edge, tx, ty)
+    if (e.type === TouchType.Move && this.dragEdge === edge) {
+      this.lastTx = tx; this.lastTy = ty; this.movedSinceDown = true
+      const now: number = Date.now()
+      if (now - this.lastMoveAt < RESIZE_MOVE_THROTTLE_MS) return
+      this.lastMoveAt = now
+      this.moveEdge(edge, tx, ty)
+    }
   }
   private moveEdge(edge: string, tx: number, ty: number): void {
     const dx: number = tx - this.startTx
@@ -1150,7 +1179,7 @@ export struct ImeKeyboardResizeOverlay {
     }
     // Floating: 四边均可调整宽高/距底；左/右改宽（对边锚定），上边改高
     // （保持底距并把窗口顶边滚进屏幕），下边调距底（保持高度、整窗平移）。
-    const screen: number[] = panelLayout.screenSizeVp()
+    const screen: number[] = this.screenSize()
     const maxW: number = this.floatingMaxWidth()
     const left0: number = this.startOffX * Math.max(0, screen[0] - this.startW)
     // HM-Fix 四角缩放：角柄同时调宽高，交给 moveCorner 处理。
@@ -1213,7 +1242,7 @@ export struct ImeKeyboardResizeOverlay {
    *  floatingMaxWidth/对边上限钳制，高按 floatingMaxHeightFor（与宽度同源）
    *  钳制；与四边手柄同走 setFloatingBounds 合并链，松手 persist 落盘。 */
   private moveCorner(corner: string, dx: number, dy: number): void {
-    const screen: number[] = panelLayout.screenSizeVp()
+    const screen: number[] = this.screenSize()
     const maxW: number = this.floatingMaxWidth()
     const left0: number = this.startOffX * Math.max(0, screen[0] - this.startW)
     const right0: number = left0 + this.startW
