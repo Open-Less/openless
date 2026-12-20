@@ -257,17 +257,6 @@ export struct ImeCandidateBar {
     }.loop(false).indicator(this.pages().length > 1).layoutWeight(1).width('100%')
   }
 
-  private choiceIcon(id: string): ResourceStr {
-    if (id === 't9') return $r('app.media.ime_keyboard')
-    if (id === 'handwriting') return $r('app.media.ime_handwriting')
-    if (id === 'wubi') return $r('app.media.ime_wubi')
-    if (id === 'double') return $r('app.media.ime_switch')
-    if (id === 'stroke') return $r('app.media.ime_stroke')
-    if (id === 'onehand') return $r('app.media.ime_onehand')
-    if (id === 'floating') return $r('app.media.ime_floating')
-    return $r('app.media.ime_standard')
-  }
-
   private menuChoices(): ImeMenuChoice[] {
     if (this.tab === ImeMenuTab.Input) return this.inputs
     return this.forms
@@ -316,7 +305,7 @@ export struct ImeCandidateBar {
         if (this.expanded) {
           this.gridLines()
         }
-      } else {
+      Column() {
         this.buildToolbar()
         if (this.menuOpen) {
           this.menu()

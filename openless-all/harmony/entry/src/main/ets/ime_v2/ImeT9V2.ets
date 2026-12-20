@@ -10,7 +10,7 @@ export struct ImeT9V2 {
   @Prop enterLabel: string = '回车'
   @State private swapped: boolean = false
   @State private recording: boolean = false
-  @State private inset: number = 2
+  @State private inset: number = 3
   @State private uiScale: number = 1
   @LocalStorageProp('keyFontSize') keyFont: number = 22
   @LocalStorageProp('holdDelay') hold: number = 350
@@ -39,7 +39,7 @@ export struct ImeT9V2 {
   }
 
   private cellSize(numeric: boolean): string {
-    return ImeThemeV2.font(this.keyFont * (numeric ? 0.9 : this.split ? 0.59 : 0.8), this.uiScale)
+    return ImeThemeV2.font(this.keyFont * (numeric ? 0.86 : this.split ? 0.56 : 0.74), this.uiScale)
   }
 
   @Builder
@@ -47,7 +47,7 @@ export struct ImeT9V2 {
     Stack() {
       Stack() {
         Text(numeric ? n.toString() : GROUPS[n])
-          .minFontSize('7vp').maxFontSize(this.cellSize(numeric))
+          .fontSize(this.cellSize(numeric)).minFontSize('7vp').maxFontSize(this.cellSize(numeric))
           .fontColor(ImeThemeV2.label).maxLines(1)
           .offset({ y: !numeric && n !== 1 ? 2 * this.uiScale : 0 })
         if (!numeric && n !== 1) {
@@ -98,27 +98,45 @@ export struct ImeT9V2 {
     }
   }
 
+  private actionSize(code: string): string {
+    return ImeThemeV2.font(code === '123' ? 13 : code.length === 1 || code === '🌐' ? 20 :
+      this.split ? 12 : 15, this.uiScale)
+  }
+
+  @Builder
+  private actionLabel(code: string) {
+    Text(code === 'enter' ? this.enterLabel : code)
+      .fontSize(this.actionSize(code)).minFontSize('7vp').maxFontSize(this.actionSize(code)).maxLines(1)
+      .fontColor(code === 'enter' ? ImeThemeV2.onAccent : ImeThemeV2.label)
+      .width('100%').height('100%').textAlign(TextAlign.Center)
+      .backgroundColor(code === 'enter' ? ImeThemeV2.accent :
+        code === '。' ? ImeThemeV2.key : ImeThemeV2.functionKey).borderRadius(ImeThemeV2.keyRadius)
+      .hitTestBehavior(HitTestMode.None)
+  }
+
   @Builder
   private actionKey(code: string, units: number = 1) {
-    Stack() {
-      Text(code === 'enter' ? this.enterLabel : code)
-        .minFontSize('7vp').maxFontSize(ImeThemeV2.font(code.length === 1 || code === '🌐' ? 21 :
-          this.split ? 13 : 16, this.uiScale)).maxLines(1)
-        .fontColor(code === 'enter' ? ImeThemeV2.onAccent : ImeThemeV2.label)
-        .width('100%').height('100%').textAlign(TextAlign.Center)
-        .backgroundColor(code === 'enter' ? ImeThemeV2.accent :
-          code === '。' ? ImeThemeV2.key : ImeThemeV2.functionKey).borderRadius(ImeThemeV2.keyRadius)
+    if (code === '中/英') {
+      Stack() {
+        this.actionLabel(code)
+      }
+      .layoutWeight(units).width('100%').height('100%').padding(this.inset)
+      .hitTestBehavior(HitTestMode.Block)
+      .gesture(GestureGroup(GestureMode.Exclusive,
+        LongPressGesture({ duration: this.hold, repeat: false })
+          .onAction(() => this.dispatch('modes')),
+        PanGesture({ direction: PanDirection.Up, distance: this.distance })
+          .onActionStart(() => this.dispatch('modes')),
+        TapGesture().onAction(() => this.dispatch(code))
+      ))
+    } else {
+      Stack() {
+        this.actionLabel(code)
+      }
+      .layoutWeight(units).width('100%').height('100%').padding(this.inset)
+      .hitTestBehavior(HitTestMode.Block)
+      .onClick(() => this.dispatch(code))
     }
-    .layoutWeight(units).width('100%').height('100%').padding(this.inset)
-    .gesture(GestureGroup(GestureMode.Exclusive,
-      LongPressGesture({ duration: this.hold, repeat: false })
-        .onAction(() => this.dispatch(code === '中/英' ? 'modes' : code)),
-      PanGesture({ direction: PanDirection.Up, distance: this.distance })
-        .onActionStart(() => {
-          if (code === '中/英') this.dispatch('modes')
-        }),
-      TapGesture().onAction(() => this.dispatch(code))
-    ))
   }
 
   @Builder
@@ -207,7 +225,7 @@ export struct ImeT9V2 {
     .width('100%').height('100%').backgroundColor(ImeThemeV2.surface)
     .onAreaChange((_old: Area, area: Area) => {
       this.uiScale = ImeThemeV2.bodyScale(Number(area.width), Number(area.height))
-      this.inset = Math.max(2, Number(area.width) / 260)
+      this.inset = 3
     })
   }
 }

@@ -75,7 +75,7 @@ export struct ImeNumSymV2 {
         .borderRadius(ImeThemeV2.keyRadius).backgroundColor(this.fillFor(code))
         .hitTestBehavior(HitTestMode.None)
     }
-    .height('100%').layoutWeight(units).padding(3)
+    .width('100%').height('100%').layoutWeight(units).padding(3)
     .hitTestBehavior(HitTestMode.Block)
     .onClick(() => this.activate(code))
   }

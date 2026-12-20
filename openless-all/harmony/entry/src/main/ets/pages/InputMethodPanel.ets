@@ -301,7 +301,7 @@ struct InputMethodPanel {
         if (this.pill() > 0) {
           Text(this.draft).height(this.pill()).maxLines(1).fontSize('14vp').fontColor(ImeThemeV2.label)
             .padding({ left: 8, right: 8 }).borderRadius(8)
-            .backgroundColor(ImeThemeV2.surface).alignSelf(ItemAlign.Start)
+            .backgroundColor(Color.Transparent).alignSelf(ItemAlign.Start)
             .onAreaChange((_old: Area, area: Area) => {
               this.preeditViewportLeft = Number(area.globalPosition.x)
               this.preeditViewportWidth = Number(area.width)
@@ -341,7 +341,6 @@ struct InputMethodPanel {
             .onAreaChange((_old: Area, area: Area) => { this.widthVp = Number(area.width) })
         }
       }.width('100%').height('100%').padding({ left: this.left, right: this.right, bottom: this.bottom })
-        .backgroundColor(ImeThemeV2.surface)
       if (this.panel === '键盘大小') {
         ImeKeyboardResizeOverlay({ panel: $panel,
           onPreview: (_body: number, _bottom: number, room: number) => { void panelLayout.setResizeAvoidHeight(room) } })
