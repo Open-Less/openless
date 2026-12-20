@@ -31,7 +31,7 @@ Use `--dry-run` to inspect the commands. The fast profile skips ThinLTO. Use rel
 
 ## Branch verification and packages
 
-The [CI workflow](../../.github/workflows/ci.yml) computes affected platforms from the changed paths, Cargo dependencies and directly included host files. Android and HarmonyOS jobs are paused by default. Select `desktop` to check macOS, Windows, Linux and shared capsule behavior. Shared Core tests and lints, Linux host contracts, and iOS checks run as separate parallel jobs when their inputs are affected; the frontend bundle and its contract suite share one job.
+The [CI workflow](../../.github/workflows/ci.yml) computes affected platforms from the changed paths, Cargo dependencies and directly included host files. Android and HarmonyOS are isolated from routine CI and packaging. Select `desktop` to check macOS, Windows, Linux and shared capsule behavior. Shared Core tests and lints, Linux host contracts, and iOS checks run as separate parallel jobs when their inputs are affected; the frontend bundle and its contract suite share one job.
 
 ```sh
 gh workflow run ci.yml --ref "$(git branch --show-current)" -f platform=desktop

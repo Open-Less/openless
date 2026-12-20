@@ -80,6 +80,8 @@ for (const wfName of workflowFiles) {
     for (const platform of ['android', 'harmony']) {
       const plan = impact('--files', `openless-all/${platform}/rust/src/lib.rs`);
       assert.ok(!Object.values(plan).includes(true), platform);
+      assert.ok(!Object.hasOwn(jobs, platform), `${platform} routine CI job must stay removed`);
+      assert.ok(!jobs['ci-gate'].needs.includes(platform), platform);
     }
     const iosPlan = impact('--files', 'openless-all/ios/App/HomeView.swift');
     assert.deepEqual(Object.keys(iosPlan).filter((key) => iosPlan[key] === true), ['ios']);
@@ -109,8 +111,8 @@ for (const wfName of workflowFiles) {
     assert.ok(!Object.hasOwn(doc.jobs, 'frontend'), 'GPUI builds do not consume the legacy web bundle');
     const plan = doc.jobs.plan.steps.find((step) => step.id === 'resolve').run;
     for (const platform of ['android', 'harmony']) {
-      assert.ok(plan.includes(`echo "build_${platform}=false"`));
-      assert.equal(doc.jobs[platform].if, `needs.plan.outputs.build_${platform} == 'true'`);
+      assert.ok(!Object.hasOwn(doc.jobs, platform), `${platform} packaging job must stay removed`);
+      assert.ok(!plan.includes(`build_${platform}`), platform);
     }
     assert.match(plan, /ios\) ios=true/);
   }
