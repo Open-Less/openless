@@ -351,7 +351,7 @@ export struct ImeClipboardPanel {
   @State private phraseRows: ImeClipboardEntry[] = [];
   @State private showingPhrases: boolean = false;
   @State private category: ImeClipboardCategory = ImeClipboardCategory.All;
-  @State private overlay: ImeClipboardOverlay = ImeClipboardOverlay.None;
+  @State private overlayState: ImeClipboardOverlay = ImeClipboardOverlay.None;
   @State private previewContent: string = '';
   @State private polishTarget: string = '';
   /** 标签指示条进度：0 = 剪贴板，1 = 常用语。 */
@@ -485,7 +485,7 @@ export struct ImeClipboardPanel {
     this.previewHasConfirm = true;
     this.previewContent = text;
     this.polishTarget = '';
-    this.overlay = ImeClipboardOverlay.Preview;
+    this.overlayState = ImeClipboardOverlay.Preview;
   }
 
   /** 关闭预览/润色覆盖层并取消润色（安卓 `dismissPreview()`）。 */
@@ -510,7 +510,7 @@ export struct ImeClipboardPanel {
     this.polishTarget = text;
     this.previewHasConfirm = false;
     this.previewContent = '';
-    this.overlay = ImeClipboardOverlay.Polish;
+    this.overlayState = ImeClipboardOverlay.Polish;
   }
 
   /* --------------------------- 基础辅助 --------------------------- */
@@ -530,7 +530,7 @@ export struct ImeClipboardPanel {
   /** Android `rowCurrent(rendered)`：代际一致 + 已挂载 + 未阻断 + 无覆盖层。 */
   private rowCurrent(rendered: number): boolean {
     return rendered === this.generation && this.attached && !this.isBlocked() &&
-      this.overlay === ImeClipboardOverlay.None;
+      this.overlayState === ImeClipboardOverlay.None;
   }
 
   private currentScrollOffset(): number {
@@ -934,7 +934,7 @@ export struct ImeClipboardPanel {
   }
 
   private choosePolish(useStylePicker: boolean): void {
-    if (this.overlay !== ImeClipboardOverlay.Polish || this.isBlocked()) {
+    if (this.overlayState !== ImeClipboardOverlay.Polish || this.isBlocked()) {
       return;
     }
     if (this.polishAction !== this.actionGeneration) {
@@ -950,11 +950,11 @@ export struct ImeClipboardPanel {
 
   private polishStillValid(rendered: number, action: number): boolean {
     return rendered === this.generation && action === this.actionGeneration &&
-      this.attached && !this.isBlocked() && this.overlay === ImeClipboardOverlay.None;
+      this.attached && !this.isBlocked() && this.overlayState === ImeClipboardOverlay.None;
   }
 
   private confirmPreview(): void {
-    if (this.overlay !== ImeClipboardOverlay.Preview || !this.attached || this.isBlocked()) {
+    if (this.overlayState !== ImeClipboardOverlay.Preview || !this.attached || this.isBlocked()) {
       return;
     }
     if (this.previewRendered !== this.generation) {
@@ -971,10 +971,10 @@ export struct ImeClipboardPanel {
   }
 
   private dismissOverlay(): boolean {
-    if (this.overlay === ImeClipboardOverlay.None) {
+    if (this.overlayState === ImeClipboardOverlay.None) {
       return false;
     }
-    this.overlay = ImeClipboardOverlay.None;
+    this.overlayState = ImeClipboardOverlay.None;
     this.previewHasConfirm = false;
     this.previewContent = '';
     this.polishTarget = '';
@@ -1474,9 +1474,9 @@ export struct ImeClipboardPanel {
       .height('100%')
       .backgroundColor(this.palette.surface)
 
-      if (this.overlay === ImeClipboardOverlay.Preview) {
+      if (this.overlayState === ImeClipboardOverlay.Preview) {
         this.previewOverlay()
-      } else if (this.overlay === ImeClipboardOverlay.Polish) {
+      } else if (this.overlayState === ImeClipboardOverlay.Polish) {
         this.polishOverlay()
       }
     }

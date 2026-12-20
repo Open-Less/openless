@@ -267,7 +267,7 @@ export struct ImePreeditPill {
   /** 是否允许展示（false 时隐藏，不占用触摸/布局）。 */
   @Prop visible: boolean = true;
   /** 是否允许交互；false 时胶囊半透明且不派发任何回调。 */
-  @Prop enabled: boolean = true;
+  @Prop isEnabled: boolean = true;
   /** 是否显示清除按钮；默认显示，宿主可关闭以对齐 Android GONE 行为。 */
   @Prop showClear: boolean = true;
   /** 外部可显式覆盖宿主可用宽度（vp）；<=0 时使用 onAreaChange 实测宽。 */
@@ -333,7 +333,7 @@ export struct ImePreeditPill {
 
   /** 展开胶囊（已展开/禁用/空文本时去重）。 */
   expand(): void {
-    if (!this.enabled || this.shown() === false || this.localExpanded) {
+    if (!this.isEnabled || this.shown() === false || this.localExpanded) {
       return;
     }
     this.localExpanded = true;
@@ -370,7 +370,7 @@ export struct ImePreeditPill {
 
   /** 仅在可见、启用且文本非空时渲染。 */
   private shown(): boolean {
-    return this.visible && this.enabled && this.text.length > 0;
+    return this.visible && this.isEnabled && this.text.length > 0;
   }
 
   private hostWidthNow(): number {
@@ -427,7 +427,7 @@ export struct ImePreeditPill {
     return Math.max(0, (m.height - this.caretHeight(m)) / 2);
   }
 
-  private accessibilityDescription(): string {
+  private a11yDescription(): string {
     const cursor: number = this.cursorIndex();
     if (this.english) {
       return 'Edit pinyin, cursor ' + cursor.toString() + ': ' + this.text;
@@ -654,11 +654,11 @@ export struct ImePreeditPill {
       offsetY: 2
     })
     .clip(true)
-    .opacity(this.enabled ? 1 : 0.4)
+    .opacity(this.isEnabled ? 1 : 0.4)
     .focusable(true)
     .id(IME_PREEDIT_PILL_ID)
     .accessibilityGroup(true)
-    .accessibilityText(this.accessibilityDescription())
+    .accessibilityText(this.a11yDescription())
     .position({
       x: IME_PREEDIT_PILL_MARGIN_START_VP,
       y: -m.height

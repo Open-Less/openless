@@ -157,7 +157,7 @@ export struct ImeMicButton {
   /** 减少动效门禁：为 true 时冻结处理态旋转，圆点统一半透明。 */
   @Prop @Watch('onReducedMotionChanged') reducedMotion: boolean = false;
   /** 按钮直径（vp，默认 150；对应安卓 voiceButton 150dp）。 */
-  @Prop @Watch('onSizeChanged') size: number = IME_MIC_DEFAULT_SIZE_VP;
+  @Prop @Watch('onSizeChanged') buttonSize: number = IME_MIC_DEFAULT_SIZE_VP;
   /** 可用性门禁：false 时不响应点击/长按/按下态。 */
   @Prop @Watch('onEnabledChanged') isEnabled: boolean = true;
 
@@ -327,7 +327,7 @@ export struct ImeMicButton {
   /* ---------------------------------------------------------------- */
 
   private resolvedSize(): number {
-    return resolveMicSize(this.size);
+    return resolveMicSize(this.buttonSize);
   }
 
   private ringColor(): number {

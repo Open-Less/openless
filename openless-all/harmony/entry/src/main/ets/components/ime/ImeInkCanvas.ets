@@ -610,7 +610,7 @@ export struct ImeInkCanvas {
   /** 减少动效门禁：真时冻结淡化动画并保持墨迹不透明。 */
   @Prop @Watch('handleInkOptionChanged') reducedMotion: boolean = false;
   /** 叠加模式：仅透明画布，不吃触摸，事件由控制器注入。 */
-  @Prop @Watch('handleOverlayChanged') overlay: boolean = false;
+  @Prop @Watch('handleOverlayChanged') canvasOverlay: boolean = false;
   /** 交互/视觉可用门禁（blocked / listening / processing 时 false）。 */
   @Prop @Watch('handleEnabledChanged') isEnabled: boolean = true;
   /** 多字叠写开关（受控同步，对应 `ime_ink_stack` 默认 false = 单字）。 */
@@ -1333,7 +1333,7 @@ export struct ImeInkCanvas {
 
   /** 背景：叠加模式不绘制；自由手写纯色 `0xFFE6E8EC`；否则顶到底浅灰渐变。 */
   private drawBackground(ctx: CanvasRenderingContext2D, width: number, height: number): void {
-    if (this.overlay) return;
+    if (this.canvasOverlay) return;
     if (this.freeWriting) {
       ctx.fillStyle = imeInkColorCss(IME_INK_FREE_WRITING_BG);
       ctx.fillRect(0, 0, width, height);
@@ -1348,7 +1348,7 @@ export struct ImeInkCanvas {
 
   /** 十字虚线参考线（仅面板模式且非自由手写，Android `!overlay && !freeWriting`）。 */
   private drawGuides(ctx: CanvasRenderingContext2D, width: number, height: number): void {
-    if (this.overlay || this.freeWriting) return;
+    if (this.canvasOverlay || this.freeWriting) return;
     ctx.strokeStyle = imeInkColorCss(IME_INK_GUIDE_COLOR);
     ctx.lineWidth = 1;
     ctx.setLineDash(INK_GUIDE_DASH);
@@ -1494,8 +1494,8 @@ export struct ImeInkCanvas {
     Canvas(this.context)
       .width('100%')
       .height('100%')
-      .focusable(!this.overlay)
-      .hitTestBehavior(this.overlay ? HitTestMode.None : HitTestMode.Default)
+      .focusable(!this.canvasOverlay)
+      .hitTestBehavior(this.canvasOverlay ? HitTestMode.None : HitTestMode.Default)
       .accessibilityText('手写画板，支持多笔画')
       .onReady(() => {
         this.canvasReady = true;
@@ -1505,13 +1505,13 @@ export struct ImeInkCanvas {
         this.updateCanvasSize(newValue);
       })
       .onTouch((event: TouchEvent) => {
-        if (!this.overlay) this.handleCanvasTouch(event);
+        if (!this.canvasOverlay) this.handleCanvasTouch(event);
       })
   }
 
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
-      if (this.overlay) {
+      if (this.canvasOverlay) {
         this.inkCanvasSurface()
       } else {
         Column() {

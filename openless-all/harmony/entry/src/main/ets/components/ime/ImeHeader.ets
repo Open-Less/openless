@@ -163,7 +163,7 @@ export struct ImeHeader {
   @State private headerWidth: number = 360;
   @State private loadedTools: string[] = [];
 
-  private readonly gesture: GestureSession = new GestureSession(HEADER_TOUCH_SLOP_VP);
+  private readonly gestureSession: GestureSession = new GestureSession(HEADER_TOUCH_SLOP_VP);
   private swipeGuard: boolean = false;
   private longPressTriggered: boolean = false;
   private alive: boolean = true;
@@ -234,7 +234,7 @@ export struct ImeHeader {
   /** Full cancel: closes the menu and cancels any in-flight header gesture. */
   cancelInteractions(): void {
     this.menuOpen = false;
-    this.gesture.cancel();
+    this.gestureSession.cancel();
   }
 
   private onExpandedChanged(): void {
@@ -457,7 +457,7 @@ export struct ImeHeader {
       return;
     }
     this.longPressTriggered = true;
-    this.gesture.cancel();
+    this.gestureSession.cancel();
     this.menuOpen = !this.menuOpen;
   }
 
@@ -539,7 +539,7 @@ export struct ImeHeader {
         return;
       }
       const point: TouchObject = event.touches[0];
-      this.gesture.begin(point.x, point.y, true, false, true);
+      this.gestureSession.begin(point.x, point.y, true, false, true);
       return;
     }
     if (event.type === TouchType.Move) {
@@ -548,8 +548,8 @@ export struct ImeHeader {
         return;
       }
       const point: TouchObject = event.touches[0];
-      this.gesture.move(point.x, point.y);
-      if (this.gesture.axis !== GestureAxis.NONE) {
+      this.gestureSession.move(point.x, point.y);
+      if (this.gestureSession.axis !== GestureAxis.NONE) {
         this.swipeGuard = true;
       }
       return;
@@ -558,10 +558,10 @@ export struct ImeHeader {
       const lifted: TouchObject | undefined =
         event.changedTouches.length > 0 ? event.changedTouches[0] : undefined;
       if (lifted === undefined) {
-        this.gesture.cancel();
+        this.gestureSession.cancel();
         return;
       }
-      const direction: GestureDirection | null = this.gesture.release(
+      const direction: GestureDirection | null = this.gestureSession.release(
         lifted.x,
         lifted.y,
         Math.max(this.headerWidth / 3, HEADER_TOUCH_SLOP_VP),
