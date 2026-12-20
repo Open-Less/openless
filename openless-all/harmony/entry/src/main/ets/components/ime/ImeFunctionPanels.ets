@@ -537,7 +537,9 @@ export struct AssistantPanel {
     ++this.polishStyleVersion
     this.polishPreviewVersion = -1
     if (this.studio.aiBusy) session.actorAiCancel()
-    this.studio = Object.assign({}, this.studio, { aiPreview: '', aiStatus: '', aiBusy: false }) as LiveStudio
+    this.studio.aiPreview = ''
+    this.studio.aiStatus = ''
+    this.studio.aiBusy = false
     const epoch: number = this.styleReadEpoch
     try {
       const snapshot = await Api.activateStylePack(pack.id)
