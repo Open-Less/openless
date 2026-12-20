@@ -14,29 +14,37 @@ class ImePhotoCommitTicketTest {
     private fun editor(pkg: String = "com.example.host", field: Int = 7, type: Int = 1, opts: Int = 0) =
         ImePhotoEditorIdentity(pkg, field, type, opts)
 
-    private fun ticket(editor: ImePhotoEditorIdentity? = editor(), token: Int = 42) =
+    private data class Connection(val id: Int)
+    private val launch = Connection(42)
+    private fun ticket(editor: ImePhotoEditorIdentity? = editor(), token: Any? = launch) =
         ImePhotoCommitTicket(sequence = 1, editor = editor, connectionToken = token, composingAtLaunch = false)
 
     private fun decide(
         t: ImePhotoCommitTicket = ticket(),
         live: ImePhotoEditorIdentity? = editor(),
-        token: Int? = 42,
+        token: Any? = launch,
         sensitive: Boolean = false,
         composing: Boolean = false,
         unknown: Boolean = false,
-    ) = t.decide(live, token, sensitive, composing, unknown)
+        sequence: Long = 1,
+    ) = t.decide(live, token, sensitive, composing, unknown, sequence)
 
     // --- session still gone right after the card closes: WAIT, never drop ---
     @Test fun noLiveSessionWaitsInsteadOfAbandoning() {
         assertEquals(ImePhotoCommitDecision.WAIT, decide(live = null, token = null))
         assertEquals(ImePhotoCommitDecision.WAIT, decide(live = editor(), token = null))
-        assertEquals(ImePhotoCommitDecision.WAIT, decide(live = null, token = 42))
+        assertEquals(ImePhotoCommitDecision.WAIT, decide(live = null, token = launch))
     }
 
-    // --- same editor, framework rebound a fresh connection: COMMIT ---
-    @Test fun sameEditorWithReboundConnectionCommits() {
-        assertEquals(ImePhotoCommitDecision.COMMIT, decide(token = 42))
-        assertEquals(ImePhotoCommitDecision.COMMIT, decide(token = 999))
+    @Test fun samePackageAndFieldRequireOriginalConnection() {
+        assertEquals(ImePhotoCommitDecision.COMMIT, decide())
+        assertEquals(ImePhotoCommitDecision.ABANDON_TO_CLIPBOARD, decide(token = launch.copy()))
+        assertEquals(ImePhotoCommitDecision.ABANDON_TO_CLIPBOARD, decide(token = Connection(999)))
+    }
+
+    @Test fun missingLaunchConnectionOrStaleSequenceAbandons() {
+        assertEquals(ImePhotoCommitDecision.ABANDON_TO_CLIPBOARD, decide(ticket(token = null)))
+        assertEquals(ImePhotoCommitDecision.ABANDON_TO_CLIPBOARD, decide(sequence = 2))
     }
 
     // --- cross-field guard: any other editor abandons to clipboard ---
@@ -72,12 +80,11 @@ class ImePhotoCommitTicketTest {
     }
 
     // --- ticket without launch editor (session was already gone): ---
-    // --- identity unknown -> only non-sensitive, non-composing commits ---
-    @Test fun unknownLaunchEditorStillGatesOnSensitiveAndComposing() {
+    @Test fun unknownLaunchEditorAlwaysAbandons() {
         val t = ticket(editor = null)
-        assertEquals(ImePhotoCommitDecision.COMMIT, decide(t = t, live = editor(field = 99)))
+        assertEquals(ImePhotoCommitDecision.ABANDON_TO_CLIPBOARD, decide(t = t, live = editor(field = 99)))
         assertEquals(ImePhotoCommitDecision.ABANDON_TO_CLIPBOARD, decide(t = t, sensitive = true))
-        assertEquals(ImePhotoCommitDecision.WAIT, decide(t = t, composing = true))
+        assertEquals(ImePhotoCommitDecision.ABANDON_TO_CLIPBOARD, decide(t = t, composing = true))
     }
 
     // --- EditorInfo mapping used by the service at both ends ---

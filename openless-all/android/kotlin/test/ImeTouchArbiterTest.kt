@@ -56,7 +56,31 @@ class ImeTouchArbiterTest {
     @Test fun repeatCannotTurnIntoClearOrDragDelete(){down(kind=ImeTouchArbiter.Kind.DELETE);arbiter.tick(501);arbiter.move(7,20f,0f,520);arbiter.tick(2000);arbiter.up(7);assertEquals(1,actions(ImeTouchArbiter.Action.DELETE_ONE).size);assertTrue(actions(ImeTouchArbiter.Action.CLEAR).isEmpty());assertTrue(actions(ImeTouchArbiter.Action.DELETE_FINISH).isEmpty())}
     @Test fun slowRepeatDoesNotAccumulateBurst(){down(kind=ImeTouchArbiter.Kind.DELETE);arbiter.tick(501);arbiter.tick(5000);assertEquals(2,actions(ImeTouchArbiter.Action.DELETE_ONE).size)}
     @Test fun clearOnlyOnRelease(){down(kind=ImeTouchArbiter.Kind.DELETE);arbiter.move(7,100f,0f,10);assertTrue(actions(ImeTouchArbiter.Action.CLEAR).isEmpty());arbiter.up(7);assertEquals(1,actions(ImeTouchArbiter.Action.CLEAR).size)}
-    @Test fun cancelArmedClearIsZeroWrite(){down(kind=ImeTouchArbiter.Kind.DELETE);arbiter.move(7,100f,0f,10);arbiter.cancel();arbiter.up(7);assertTrue(actions(ImeTouchArbiter.Action.CLEAR).isEmpty())}
+    private fun armClear() {
+        down(kind = ImeTouchArbiter.Kind.DELETE)
+        arbiter.move(7, 100f, 0f, 10)
+        assertEquals(ImeTouchArbiter.State.DELETE_CLEAR, arbiter.session(7)?.state)
+    }
+    private fun assertNoDelete() {
+        assertTrue(effects.none { it.action in setOf(ImeTouchArbiter.Action.CLEAR, ImeTouchArbiter.Action.TAP,
+            ImeTouchArbiter.Action.DELETE_ONE, ImeTouchArbiter.Action.DELETE_FINISH) })
+    }
+    @Test fun clearReturnsToKey() {
+        armClear(); arbiter.move(7, 100f, 100f, 20)
+        assertEquals(ImeTouchArbiter.State.SUPPRESSED, arbiter.session(7)?.state)
+        arbiter.up(7); assertNoDelete()
+    }
+    @Test fun clearTurnsLeftWhileStillAboveThreshold() {
+        armClear(); arbiter.move(7, 0f, 40f, 20)
+        assertEquals(ImeTouchArbiter.State.SUPPRESSED, arbiter.session(7)?.state)
+        arbiter.up(7); assertNoDelete()
+    }
+    @Test fun clearChecksFinalCoordinatesEvenWithoutMove() {
+        armClear(); arbiter.up(7, true, 100f, 52f); assertNoDelete()
+    }
+    @Test fun cancelArmedClearIsZeroWrite() {
+        armClear(); arbiter.cancel(); arbiter.up(7); assertNoDelete()
+    }
     @Test fun twoThumbsTerminateInEventOrderNotPointerOrder(){down(17);down(3);assertTrue(actions(ImeTouchArbiter.Action.TAP).isEmpty());arbiter.tick(900);arbiter.up(3);arbiter.up(17);assertEquals(listOf(3,17),actions(ImeTouchArbiter.Action.TAP).map{it.pointer});assertTrue(actions(ImeTouchArbiter.Action.POPUP).isEmpty())}
     @Test fun multiCycleCannotStartSpecialAfterOtherFingerLifts(){down(17);down(3);arbiter.up(3);arbiter.move(17,100f,0f,600);arbiter.tick(900);arbiter.up(17);assertEquals(2,actions(ImeTouchArbiter.Action.TAP).size);assertTrue(actions(ImeTouchArbiter.Action.SECONDARY).isEmpty())}
     @Test fun popupExcludesLateFingerAndNoPromotion(){down(17);arbiter.tick(501);down(3);arbiter.up(17);arbiter.move(3,200f,100f,700);arbiter.up(3);assertTrue(actions(ImeTouchArbiter.Action.TAP).isEmpty());assertEquals(1,actions(ImeTouchArbiter.Action.CHOICE).size)}

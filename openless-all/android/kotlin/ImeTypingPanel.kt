@@ -1454,7 +1454,11 @@ internal class ImeTypingPanel(
                     for (h in 0 until event.historySize) arbiter.move(activePointerId,event.getHistoricalX(index,h),
                         event.getHistoricalY(index,h),event.getHistoricalEventTime(h),inside(event.getHistoricalX(index,h),event.getHistoricalY(index,h)))
                     arbiter.move(activePointerId,event.getX(index),event.getY(index),event.eventTime,inside(event.getX(index),event.getY(index)))
-                    if(event.actionMasked==MotionEvent.ACTION_UP){arbiter.up(activePointerId,inside(event.getX(index),event.getY(index)));finish()}
+                    if (event.actionMasked == MotionEvent.ACTION_UP) {
+                        val x = event.getX(index); val y = event.getY(index)
+                        arbiter.up(activePointerId, inside(x, y), x, y)
+                        finish()
+                    }
                 }
             };true
         }
@@ -3382,7 +3386,7 @@ internal class ImeTypingPanel(
                         arbiter.up(id, inside && if (glide) y >= 0 else (
                             state == ImeTouchArbiter.State.DELETE_CLEAR || state == ImeTouchArbiter.State.DELETE_PREVIEW ||
                                 capture.spec.action is ImeKeyAction.Text || capture.spec.action == ImeKeyAction.Language ||
-                                hit(x,y) === capture.key))
+                                hit(x,y) === capture.key), releaseX = x, releaseY = y)
                     } else arbiter.up(id, false)
                 }
             }

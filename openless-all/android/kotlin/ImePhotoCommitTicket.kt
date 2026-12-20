@@ -15,9 +15,7 @@ package com.openless.app
  *   connection), or an in-progress composition/draft must be kept. Hold
  *   the text and retry; never drop it to the clipboard on a mere wait.
  * - [Decision.COMMIT] — the live editor is still the ticket editor, the
- *   live connection is the ticket connection (or the framework rebound
- *   the *same* editor after the card, see [sameEditorButConnectionReplaced]
- *   handling in the service), and nothing is composing. Insert now.
+ *   live connection is the launch connection, and nothing is composing.
  * - [Decision.ABANDON_TO_CLIPBOARD] — the live editor is provably a
  *   different field, or the ticket text was already dispatched once with
  *   an unknown outcome (resending could duplicate it). Never insert;
@@ -50,22 +48,22 @@ internal data class ImePhotoEditorIdentity(
 /** Why a held photo commit is not landing yet (or never will). */
 internal enum class ImePhotoCommitDecision { WAIT, COMMIT, ABANDON_TO_CLIPBOARD }
 
-internal data class ImePhotoCommitTicket(
+internal class ImePhotoCommitTicket(
     val sequence: Long,
     val editor: ImePhotoEditorIdentity?,
     /** Identity token of the InputConnection captured at launch (referential). */
-    val connectionToken: Int,
+    connectionToken: Any?,
     /** True when a composition (pinyin / english word / live draft) was up. */
     val composingAtLaunch: Boolean,
 ) {
+    // Do not retain a detached host or rely on collision-prone identity hashes.
+    private val launchConnection = java.lang.ref.WeakReference(connectionToken)
+
     /**
      * @param liveEditor identity of the currently bound editor (null = no
      *   session re-established yet).
      * @param liveConnectionToken token of the live host connection, or null
-     *   when there is none. A *different* token with the *same* editor
-     *   identity is the normal post-card rebind and is allowed; the same
-     *   token guarantees we write into the very connection we launched
-     *   from. A different editor is never allowed regardless of token.
+     *   when there is none. Matching editor metadata cannot prove a rebind.
      * @param liveSensitive true when the live field currently refuses text
      *   input (password / non-text): wait-and-retry would never succeed,
      *   but the editor identity may still match a reused fieldId; treat
@@ -81,19 +79,20 @@ internal data class ImePhotoCommitTicket(
      */
     fun decide(
         liveEditor: ImePhotoEditorIdentity?,
-        liveConnectionToken: Int?,
+        liveConnectionToken: Any?,
         liveSensitive: Boolean,
         liveComposing: Boolean,
         alreadyDispatchedUnknown: Boolean,
+        liveSequence: Long,
     ): ImePhotoCommitDecision {
-        if (alreadyDispatchedUnknown) return ImePhotoCommitDecision.ABANDON_TO_CLIPBOARD
+        if (alreadyDispatchedUnknown || sequence != liveSequence || editor == null)
+            return ImePhotoCommitDecision.ABANDON_TO_CLIPBOARD
+        val launch = launchConnection.get() ?: return ImePhotoCommitDecision.ABANDON_TO_CLIPBOARD
+        if (liveEditor != null && editor != liveEditor || liveConnectionToken != null && launch !== liveConnectionToken)
+            return ImePhotoCommitDecision.ABANDON_TO_CLIPBOARD
         // No live session yet: the usual wait state right after the card
         // closes. Never treat "no editor" as "moved elsewhere".
         if (liveEditor == null || liveConnectionToken == null) return ImePhotoCommitDecision.WAIT
-        val target = editor
-        // A known different editor means the user moved fields while the
-        // card was up (or after it closed). Never cross-write.
-        if (target != null && target != liveEditor) return ImePhotoCommitDecision.ABANDON_TO_CLIPBOARD
         if (liveSensitive) return ImePhotoCommitDecision.ABANDON_TO_CLIPBOARD
         if (liveComposing) return ImePhotoCommitDecision.WAIT
         return ImePhotoCommitDecision.COMMIT

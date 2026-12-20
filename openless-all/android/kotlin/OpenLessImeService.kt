@@ -3002,17 +3002,21 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // the full editor identity plus a token of the launch connection:
         // a recycled field id in the same package must never receive text
         // selected for the old field (task 282 cross-field guard).
-        photoCaptureEpoch++
-        photoCaptureEditor = currentInputEditorInfo?.let { it.packageName to it.fieldId }
+        // Never let a previous selection retry under the new ticket.
+        pendingOcrCommit?.let { text ->
+            clearPendingOcrCommit()
+            fallbackOcrCommitToClipboard(text)
+        }
+        val sequence = ++photoCaptureEpoch
         photoCaptureTicket = ImePhotoCommitTicket(
-            sequence = photoCaptureEpoch,
+            sequence = sequence,
             editor = ImePhotoEditorIdentity.of(currentInputEditorInfo),
-            connectionToken = System.identityHashCode(hostInputConnection()),
+            connectionToken = hostInputConnection(),
             composingAtLaunch = draftEdit != null || liveIme?.hasDraft() == true ||
                 rimePinyinController.hasCompositionWork() || englishComposingWord.isNotEmpty(),
         )
         ImePhotoCaptureBus.setListener { outcome ->
-            handler.post { handlePhotoCaptureOutcome(outcome) }
+            handler.post { handlePhotoCaptureOutcome(outcome, sequence) }
         }
         OpenLessPermissionBridge.setCameraPermissionListener(null)
         if (!ImePhotoCapture.launch(this)) {
@@ -3031,17 +3035,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         OpenLessNativeNotice.makeText(this, ui(zh, en), Toast.LENGTH_SHORT).show()
     }
 
-    /** Editor identity (packageName, fieldId) captured when photo input launched. */
-    private var photoCaptureEditor: Pair<String, Int>? = null
     /** Monotonic launch counter + full ticket for the in-flight capture (282). */
     private var photoCaptureEpoch: Long = 0
     private var photoCaptureTicket: ImePhotoCommitTicket? = null
     /** True once this ticket's text was dispatched with an unknown outcome. */
     private var pendingOcrDispatchedUnknown: Boolean = false
-
-    /** Token of the live host connection; bypasses a draft override. */
-    private fun hostConnectionToken(): Int? =
-        hostInputConnection()?.let { System.identityHashCode(it) }
 
     /** Live composition/draft activity that must not be interleaved with OCR text. */
     private fun photoLiveComposing(): Boolean =
@@ -3123,7 +3121,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         val connection = hostInputConnection() ?: return false
         val decision = ticket.decide(
             liveEditor = ImePhotoEditorIdentity.of(liveEditorInfo),
-            liveConnectionToken = System.identityHashCode(connection),
+            liveConnectionToken = connection,
+            liveSequence = photoCaptureEpoch,
             liveSensitive = isSensitiveField(liveEditorInfo),
             liveComposing = photoLiveComposing(),
             alreadyDispatchedUnknown = false,
@@ -3159,21 +3158,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // only a fallback for direct invocations that did not pass one through.
         val editor = info ?: currentInputEditorInfo
         val ticket = photoCaptureTicket
-        // No ticket (legacy path / ticket already consumed): keep the old
-        // package+fieldId guard so a held commit still cannot cross fields.
         if (ticket == null) {
-            val target = photoCaptureEditor
-            if (target != null && editor != null &&
-                    target != (editor.packageName to editor.fieldId)) {
-                clearPendingOcrCommit()
-                fallbackOcrCommitToClipboard(text)
-                return true
-            }
-            if (insertOcrText(text)) {
-                clearPendingOcrCommit()
-                return true
-            }
-            return false
+            clearPendingOcrCommit()
+            fallbackOcrCommitToClipboard(text)
+            return true
         }
         // A null editor/connection means the input session is STILL GONE
         // right after the capture card closed — the expected wait state,
@@ -3183,7 +3171,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // the session (the original 282 data-loss path).
         val decision = ticket.decide(
             liveEditor = editor?.let { ImePhotoEditorIdentity.of(it) },
-            liveConnectionToken = hostConnectionToken(),
+            liveConnectionToken = hostInputConnection(),
+            liveSequence = photoCaptureEpoch,
             liveSensitive = editor != null && isSensitiveField(editor),
             liveComposing = photoLiveComposing(),
             alreadyDispatchedUnknown = pendingOcrDispatchedUnknown,
@@ -3243,26 +3232,28 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
      * restarts input for the same editor (see [insertOcrOrCopy]).
      * "润色后上屏" reuses the existing local polish pipeline.
      */
-    private fun handlePhotoCaptureOutcome(outcome: ImePhotoCaptureBus.Outcome) {
-        clearPhotoCaptureState()
+    private fun handlePhotoCaptureOutcome(outcome: ImePhotoCaptureBus.Outcome, sequence: Long) {
+        if (sequence == photoCaptureEpoch) clearPhotoCaptureState()
+        fun deliver(text: String) {
+            if (sequence == photoCaptureEpoch && sequence == photoCaptureTicket?.sequence) insertOcrOrCopy(text)
+            else fallbackOcrCommitToClipboard(text)
+        }
         when (outcome) {
             is ImePhotoCaptureBus.Outcome.Commit -> {
                 val text = outcome.text.trim()
                 if (text.isEmpty()) return
-                if (!outcome.polished) {
-                    insertOcrOrCopy(text)
+                if (!outcome.polished || sequence != photoCaptureEpoch) {
+                    deliver(text)
                     return
                 }
                 photoNotice("正在润色…", "Polishing…")
                 polishOcrText(text) { result ->
                     handler.post {
                         val polished = result?.trim().orEmpty()
-                        if (polished.isEmpty()) {
-                            insertOcrOrCopy(text)
-                            photoNotice("润色失败，已原样上屏", "Polish failed; inserted recognised text")
-                        } else {
-                            insertOcrOrCopy(polished)
+                        if (polished.isEmpty() && sequence == photoCaptureEpoch) {
+                            photoNotice("润色失败，使用原文", "Polish failed; using recognised text")
                         }
+                        deliver(polished.ifEmpty { text })
                     }
                 }
             }
@@ -3270,7 +3261,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 // Legacy fallback: a host that still delivers a block list
                 // inserts the recognised text directly instead of losing it.
                 val text = ImeOcrSelection(outcome.blocks).text()
-                if (text.isNotBlank()) insertOcrOrCopy(text)
+                if (text.isNotBlank()) deliver(text)
             }
             ImePhotoCaptureBus.Outcome.Cancelled -> Unit
             is ImePhotoCaptureBus.Outcome.Failed -> Unit
@@ -3284,13 +3275,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // otherwise the user's selection would land nowhere.
         if (ImePhotoCapture.isLaunchInFlight()) return
         clearPhotoCaptureState()
-    }
-
-    /** Only inserts what the user selected; failures keep the text recoverable. */
-    private fun insertOcrText(text: String): Boolean {
-        if (!liveHandoff()) return false
-        val connection = currentInputConnection ?: return false
-        return runCatching { connection.commitText(text, 1) == true }.getOrDefault(false)
     }
 
     /** "润色后上屏" reuses the local polish pipeline; no new network surface. */

@@ -52,6 +52,10 @@ internal class ImeTouchArbiter(private val autoAckRepeat: Boolean = true, privat
         sessions[pointer] = s
         if (s.state != State.SUPPRESSED) { effect(s, Action.PRESS); feedback(s, "down") }
     }
+    private fun Session.inClearZone(x: Float, y: Float): Boolean {
+        val rise = this.y - y
+        return rise > policy.clearEnter && rise > abs(x - this.x) * 1.3f
+    }
     fun move(pointer: Int, x: Float, y: Float, at: Long, inside: Boolean = true, choice: Int = 0, sameKey: Boolean = true) {
         val s = sessions[pointer] ?: return
         if (s.state == State.SUPPRESSED) return
@@ -60,9 +64,10 @@ internal class ImeTouchArbiter(private val autoAckRepeat: Boolean = true, privat
         if(!s.behavior.lenientHold && (abs(dx) > p.slop || abs(dy) > p.slop)) s.exceededHoldBudget = true
         if (!inside && s.state != State.POPUP && s.state != State.VOICE) { suppress(s); return }
         when (s.state) {
+            State.DELETE_CLEAR -> if (!s.inClearZone(x, y)) { suppress(s); return }
             State.PRESSED -> if (!s.multi) {
                 when {
-                    s.behavior.kind == Kind.DELETE && -dy > p.clearEnter && -dy > abs(dx) * 1.3f -> {
+                    s.behavior.kind == Kind.DELETE && s.inClearZone(x, y) -> {
                         s.state = State.DELETE_CLEAR; effect(s, Action.CLEAR_PREVIEW); feedback(s, "clear")
                     }
                     s.behavior.kind == Kind.DELETE && -dx >= p.deleteEnter && -dx > abs(dy) * 1.3f -> {
@@ -126,7 +131,7 @@ internal class ImeTouchArbiter(private val autoAckRepeat: Boolean = true, privat
     fun acknowledgeRepeat(pointer: Int,token: Long,ordinal: Int) {
         sessions[pointer]?.takeIf { it.token==token && it.repeatOrdinal==ordinal }?.repeatPending=false
     }
-    fun up(pointer: Int, validRelease: Boolean = true) {
+    fun up(pointer: Int, validRelease: Boolean = true, releaseX: Float? = null, releaseY: Float? = null) {
         val s = sessions.remove(pointer) ?: return
         if (sessions.isEmpty()) multiCycle = false
         // Remove BEFORE callbacks: page changes and cancellation cannot re-enter this terminal action.
@@ -135,7 +140,7 @@ internal class ImeTouchArbiter(private val autoAckRepeat: Boolean = true, privat
             State.SWIPE -> if (validRelease && s.swipeActive) effect(s, Action.SECONDARY)
             State.POPUP -> if (s.choice >= 0) effect(s, Action.CHOICE, s.choice + 1_000)
             State.DELETE_PREVIEW -> if(!validRelease || s.deleteRecalled) effect(s, Action.DELETE_CANCEL) else effect(s, Action.DELETE_FINISH, s.steps)
-            State.DELETE_CLEAR -> if (validRelease) effect(s, Action.CLEAR)
+            State.DELETE_CLEAR -> if (validRelease && s.inClearZone(releaseX ?: s.lastX, releaseY ?: s.lastY)) effect(s, Action.CLEAR)
             State.VOICE -> effect(s, Action.VOICE_END)
             else -> Unit
         }
