@@ -12,6 +12,7 @@ let clipboardPermissionRequested: boolean = false
 @Component
 export struct ImeClipboard {
   @Prop phrases: boolean = false
+  onBack: () => void = () => {}
   @State phraseEditing: boolean = false
   @State editingPhrase: string = ''
   @State phraseTrigger: string = ''
@@ -93,6 +94,11 @@ export struct ImeClipboard {
       // Android centres the 34 dp tab capsule between the header controls and
       // reserves the trailing edge for the phrase add button.
       Row() {
+        Row() {
+          Image($r('app.media.ime_chevron_down')).width(22).height(22).rotate({ angle: 90 })
+            .objectFit(ImageFit.Contain)
+        }.width(38).height(38).justifyContent(FlexAlign.Center).accessibilityText('返回键盘')
+          .onClick(() => this.onBack())
         // 已获批长期 READ_PASTEBOARD 且自动读取开启时靠 watchClipboard 静默监听；
         // 否则保留系统安全控件：点按即拿本次前台会话临时读权限
         // （PasteButtonOnClickResult SUCCESS=0），回调里立刻 getData。

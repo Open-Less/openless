@@ -43,7 +43,7 @@
     },
     {
       "name": "ime_panel_background",
-      "value": "#D5D8DE"
+      "value": "#E6E8EC"
     },
     {
       "name": "ime_key_background",
@@ -55,7 +55,7 @@
     },
     {
       "name": "ime_function_background",
-      "value": "#D1D9E3"
+      "value": "#D2D6DC"
     },
     {
       "name": "ime_foreground",

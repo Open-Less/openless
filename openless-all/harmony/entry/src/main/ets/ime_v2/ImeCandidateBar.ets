@@ -266,6 +266,8 @@ export struct ImeCandidateBar {
     return this.forms
   }
 
+  private menuSwiper: SwiperController = new SwiperController()
+
   @Builder
   private menu() {
     Column() {
@@ -274,12 +276,13 @@ export struct ImeCandidateBar {
           Text(title).layoutWeight(1).height(28).textAlign(TextAlign.Center).fontSize(T.font(Math.round(T.menuFont * 0.88)))
             .maxLines(1).minFontSize('9vp').textOverflow({ overflow: TextOverflow.Ellipsis })
             .borderRadius(13).backgroundColor(this.tab === i ? T.key : Color.Transparent).fontColor(T.label)
-            .accessibilityText(title + (this.tab === i ? '，已选中' : '')).onClick(() => { this.tab = i })
+            .accessibilityText(title + (this.tab === i ? '，已选中' : '')).onClick(() => {
+              this.tab = i
+              this.menuSwiper.changeIndex(i, true)
+            })
         })
       }.height(30).width('72%').alignSelf(ItemAlign.Center).borderRadius(16).backgroundColor(T.functionKey).padding({ left: 3, right: 3 })
-      if (this.tab === ImeMenuTab.Tools) {
-        this.toolPages(T.toolColumns(this.panelWidth))
-      } else if (this.tab === ImeMenuTab.Input) {
+      Swiper(this.menuSwiper) {
         Grid() {
           ForEach(this.inputs.slice(0, 8), (item: ImeMenuChoice) => {
             GridItem() {
@@ -295,8 +298,7 @@ export struct ImeCandidateBar {
             }
           }, (item: ImeMenuChoice) => item.id)
         }.columnsTemplate('1fr 1fr 1fr 1fr').rowsTemplate('1fr 1fr').columnsGap(10).rowsGap(10)
-          .width('100%').layoutWeight(1).padding({ left: 12, right: 12, top: 8, bottom: 12 })
-      } else {
+          .width('100%').height('100%').padding({ left: 12, right: 12, top: 8, bottom: 12 })
         Grid() {
           ForEach(this.forms, (item: ImeMenuChoice) => {
             GridItem() {
@@ -312,8 +314,10 @@ export struct ImeCandidateBar {
             }
           })
         }.columnsTemplate('1fr 1fr 1fr 1fr').rowsTemplate('1fr 1fr').columnsGap(10).rowsGap(10)
-          .width('100%').layoutWeight(1).padding({ left: 12, right: 12, top: 8, bottom: 12 })
-      }
+          .width('100%').height('100%').padding({ left: 12, right: 12, top: 8, bottom: 12 })
+        this.toolPages(4)
+      }.index(this.tab).loop(false).indicator(false).layoutWeight(1).width('100%')
+        .onChange((idx: number) => { this.tab = idx })
     }.width('100%').height(this.bodyHeight)
   }
 
