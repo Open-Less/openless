@@ -1,7 +1,6 @@
 //! Stable C ABI boundary for mobile adapters. Decoding is intentionally kept behind
 //! the transaction host until each platform supplies a verified editor snapshot.
 use std::ffi::{c_char, CStr, CString};
-use std::ptr;
 
 #[repr(C)]
 pub struct OpenlessImeHandle { _private: u8 }

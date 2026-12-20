@@ -10,7 +10,7 @@ use std::time::Duration;
 mod daily;
 mod updates;
 
-const FULL: Mode = Mode::Keys(Scheme::Full);
+pub(super) const FULL: Mode = Mode::Keys(Scheme::Full);
 
 /// External three-column TSV: case id, raw input, expected full output.
 #[test]
@@ -70,7 +70,7 @@ fn external_replay() {
         );
     }
 }
-fn fixture(kind: Kind, rows: &[(&str, &str, u32)]) -> Pack {
+pub(super) fn fixture(kind: Kind, rows: &[(&str, &str, u32)]) -> Pack {
     let mut rows = rows.to_vec();
     rows.sort();
     let mut b = b"OLX1".to_vec();
@@ -139,7 +139,7 @@ fn request(raw: &str, stamp: Stamp) -> Request<'_> {
         personal: &|_, _| 0,
     }
 }
-fn query(d: &Dictionary, raw: &str, mode: Mode) -> Reply {
+pub(super) fn query(d: &Dictionary, raw: &str, mode: Mode) -> Reply {
     let (_, stamp) = reserve(&mut session(raw), d, mode);
     decode(&request(raw, stamp), d, &mut Default::default()).unwrap()
 }
