@@ -2,11 +2,10 @@ import { ImeThemeV2 } from './ImeThemeV2'
 
 const COMMON_SYMBOLS: string = '，。？！、：；“”‘’（）【】《》…—～,.?!@#%&*'
 const CATEGORIES: string[] = ['常用', '中', '英', '括号', '货币', '数学', '拼音', '日文']
-const TABS: string[] = ['◷', '中', '英', '{}', '$¥', '+−', 'ǎ', 'あ']
 const PAGES: string[] = [
-  '_—;|%+-×÷=【】{}《》#$&·「」<>^*',
+  COMMON_SYMBOLS,
   '，。、；：？！…—·“”‘’（）【】《》「」『』﹏～',
-  ",./;:?!'\"`~@#$%&*_-\\|()[]{",
+  ",./;:?!'\"`~@#$%&*_-\\|()[]{}",
   '（）【】《》「」『』﹙﹚﹛﹜〔〕〈〉〖〗[]{}<>',
   '¥$€£¢₩₽₹₫฿₱₺₴₦₲₡₵₭₮₸¤￥＄￡￠₿',
   '+−×÷=≠≈≤≥±∞√∑∏∫∂∆π°‰½¼¾²³%',
@@ -77,7 +76,7 @@ export struct ImeNumSymV2 {
         .borderRadius(ImeThemeV2.keyRadius).backgroundColor(this.fillFor(code))
         .hitTestBehavior(HitTestMode.None)
     }
-    .width('100%').height('100%').layoutWeight(units).padding(3)
+    .width('100%').height('100%').layoutWeight(units).padding(this.symbols ? 0 : 3)
     .hitTestBehavior(HitTestMode.Block)
     .onClick(() => this.activate(code))
   }
@@ -138,16 +137,16 @@ export struct ImeNumSymV2 {
   }
 
   @Builder
-  private categoryTab(icon: string, slot: number) {
+  private categoryTab(label: string, slot: number) {
     Stack() {
-      Text(icon).fontSize(ImeThemeV2.font(15, this.uiScale))
+      Text(label).fontSize(ImeThemeV2.font(15, this.uiScale))
         .minFontSize('8vp').maxFontSize(ImeThemeV2.font(15, this.uiScale)).maxLines(1)
         .accessibilityText('符号分类：' + CATEGORIES[slot]).fontColor(ImeThemeV2.label)
         .textAlign(TextAlign.Center).width('100%').height('100%')
         .backgroundColor(this.categoryIndex === slot ? ImeThemeV2.selected : ImeThemeV2.functionKey)
         .borderRadius(6)
     }
-    .height('100%').layoutWeight(1).padding(3)
+    .height('100%').width(48)
     .onClick(() => {
       this.categoryIndex = slot
     })
@@ -155,39 +154,49 @@ export struct ImeNumSymV2 {
 
   @Builder
   private symbolRow(chars: string, startAt: number) {
-    Row() {
-      ForEach(chars.slice(startAt, startAt + 10).split(''), (value: string) => {
-        this.tile(value)
-      }, (value: string) => value)
+    Row({ space: 3 }) {
+      ForEach([0, 1, 2, 3, 4, 5, 6, 7, 8, 9], (slot: number) => {
+        if (startAt + slot < chars.length) {
+          this.tile(chars.charAt(startAt + slot))
+        } else {
+          Blank().height('100%').layoutWeight(1)
+        }
+      }, (slot: number) => slot.toString())
     }.width('100%').layoutWeight(1)
   }
 
   @Builder
   private symbolPad() {
-    if (this.fullSymbols) {
-      Row() {
-        ForEach(TABS, (icon: string, slot: number) => {
-          this.categoryTab(icon, slot)
-        }, (icon: string) => icon)
-      }.width('100%').layoutWeight(0.7)
-      this.symbolRow(PAGES[this.categoryIndex], 0)
-      this.symbolRow(PAGES[this.categoryIndex], 10)
-      this.symbolRow(PAGES[this.categoryIndex], 20)
-      Row() {
-        this.tile('返回一级', 2)
-        this.tile('⌫')
-        this.tile('返回键盘', 2)
-      }.width('100%').layoutWeight(1)
-    } else {
-      this.symbolRow(COMMON_SYMBOLS, 0)
-      this.symbolRow(COMMON_SYMBOLS, 10)
-      this.symbolRow(COMMON_SYMBOLS, 20)
-      Row() {
-        this.tile('返回', 2)
-        this.tile('⌫')
-        this.tile('更多', 2)
-      }.width('100%').layoutWeight(1)
-    }
+    Column({ space: 3 }) {
+      if (this.fullSymbols) {
+        Scroll() {
+          Row({ space: 3 }) {
+            ForEach(CATEGORIES, (label: string, slot: number) => {
+              this.categoryTab(label, slot)
+            }, (label: string) => label)
+          }.height('100%')
+        }
+        .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
+        .width('100%').layoutWeight(0.7).clip(true)
+        this.symbolRow(PAGES[this.categoryIndex], 0)
+        this.symbolRow(PAGES[this.categoryIndex], 10)
+        this.symbolRow(PAGES[this.categoryIndex], 20)
+        Row({ space: 3 }) {
+          this.tile('返回一级')
+          this.tile('返回键盘')
+          this.tile('⌫')
+        }.width('100%').layoutWeight(1)
+      } else {
+        this.symbolRow(COMMON_SYMBOLS, 0)
+        this.symbolRow(COMMON_SYMBOLS, 10)
+        this.symbolRow(COMMON_SYMBOLS, 20)
+        Row({ space: 3 }) {
+          this.tile('返回')
+          this.tile('更多')
+          this.tile('⌫')
+        }.width('100%').layoutWeight(1)
+      }
+    }.width('100%').height('100%').padding(3)
   }
 
   build() {
