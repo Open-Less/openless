@@ -16,10 +16,11 @@ pub enum Scheme {
     Ziguang,
     Wubi86,
     Wubi98,
+    WubiNewCentury,
 }
 impl Scheme {
     pub fn is_wubi(self) -> bool {
-        matches!(self, Self::Wubi86 | Self::Wubi98)
+        matches!(self, Self::Wubi86 | Self::Wubi98 | Self::WubiNewCentury)
     }
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -40,6 +41,23 @@ fn penalty() -> u16 {
 pub struct Config {
     pub scheme: Scheme,
     pub t9: bool,
+    /// Selects the 14-key compact route. `false` with a letter scheme is the 26-key route.
+    #[serde(default)]
+    pub fourteen_key: bool,
+    #[serde(default)]
+    pub wubi_pinyin_mixed: bool,
+    #[serde(default)]
+    pub wubi_code_hint: bool,
+    #[serde(default)]
+    pub wubi_fifth_key_top: bool,
+    #[serde(default)]
+    pub wubi_four_key_unique_commit: bool,
+    #[serde(default)]
+    pub english_auto_capitalization: bool,
+    #[serde(default)]
+    pub english_double_space_period: bool,
+    #[serde(default)]
+    pub english_space_punctuation_correction: bool,
     pub traditional: bool,
     pub clipboard: bool,
     pub ai_panel: bool,
@@ -55,12 +73,24 @@ pub struct Config {
     pub snippets: Vec<Snippet>,
     /// Explicit opt-in: body-prefix recall never silently changes existing exact triggers.
     pub snippet_prefix: bool,
+    /// Opt-in stroke input using u + h/s/p/n/z (or 1..5).
+    pub u_mode: bool,
+    /// Opt-in Chinese number conversion and exact arithmetic after v.
+    pub v_mode: bool,
 }
 impl Default for Config {
     fn default() -> Self {
         Self {
             scheme: Scheme::Full,
             t9: false,
+            fourteen_key: false,
+            wubi_pinyin_mixed: false,
+            wubi_code_hint: false,
+            wubi_fifth_key_top: false,
+            wubi_four_key_unique_commit: false,
+            english_auto_capitalization: false,
+            english_double_space_period: false,
+            english_space_punctuation_correction: false,
             traditional: false,
             clipboard: false,
             ai_panel: false,
@@ -74,6 +104,8 @@ impl Default for Config {
             templates: false,
             snippets: vec![],
             snippet_prefix: false,
+            u_mode: false,
+            v_mode: false,
         }
     }
 }
@@ -929,7 +961,7 @@ mod tests {
     }
     #[test]
     fn ime_wubi_continuous_runs_stay_one_opaque_query_past_four_keys() {
-        for scheme in [Scheme::Wubi86, Scheme::Wubi98] {
+        for scheme in [Scheme::Wubi86, Scheme::Wubi98, Scheme::WubiNewCentury] {
             let c = Config {
                 scheme,
                 fuzzy: 1023,

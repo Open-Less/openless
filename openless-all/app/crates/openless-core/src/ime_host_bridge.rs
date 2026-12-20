@@ -3454,6 +3454,7 @@ fn short_text(s: &str, limit: usize) -> bool {
 }
 
 mod calculator;
+mod input_modes;
 mod context;
 mod daily;
 mod delete_gesture;

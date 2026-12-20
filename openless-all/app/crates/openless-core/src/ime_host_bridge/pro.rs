@@ -223,6 +223,7 @@ impl Controller {
             features::Scheme::Ziguang => 8,
             features::Scheme::Wubi86 => 9,
             features::Scheme::Wubi98 => 10,
+            features::Scheme::WubiNewCentury => 11,
         };
         self.rank32_mode = u8::from(config.t9);
         self.pro.config = config;
