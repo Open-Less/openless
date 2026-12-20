@@ -43,11 +43,11 @@
     },
     {
       "name": "ime_panel_background",
-      "value": "#D9DBDE"
+      "value": "#D5D8DE"
     },
     {
       "name": "ime_key_background",
-      "value": "#FCFDFD"
+      "value": "#FFFFFF"
     },
     {
       "name": "ime_candidate_chip",
@@ -55,19 +55,19 @@
     },
     {
       "name": "ime_function_background",
-      "value": "#B4B9C0"
+      "value": "#D1D9E3"
     },
     {
       "name": "ime_foreground",
-      "value": "#E6000000"
+      "value": "#FF000000"
     },
     {
       "name": "ime_secondary",
-      "value": "#80000000"
+      "value": "#FF6B7280"
     },
     {
       "name": "ime_hint_secondary",
-      "value": "#4D000000"
+      "value": "#FF6B7280"
     },
     {
       "name": "ime_accent",
