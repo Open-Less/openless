@@ -94,9 +94,6 @@ export struct ImeStrokeKeyboard {
     // take the key colour; every other cell takes the auxiliary colour.
     return MARKS.includes(label) || label === '通配' || PUNCTUATION.includes(label) ? '#FCFDFD' : '#BEC1C6'
   }
-  // Merged Enter is GridItem index 14 (after ！ at 13): [rowStart,columnStart,
-  // rowSpan,columnSpan] per SDK grid.d.ts onGetIrregularSizeByIndex. Items
-  // 15-18 then flow to row 4 cols 1-4 under the regular formula.
   private irregularSize(index: number): [number, number, number, number] {
     return index === 14 ? [2, 4, 2, 1] : [Math.floor(index / 5), index % 5, 1, 1]
   }

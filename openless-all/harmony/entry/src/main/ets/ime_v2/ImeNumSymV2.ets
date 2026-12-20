@@ -1,5 +1,6 @@
 import { ImeThemeV2 } from './ImeThemeV2'
 
+const COMMON_SYMBOLS: string = '，。？！、：；“”‘’（）【】《》…—～,.?!@#%&*'
 const CATEGORIES: string[] = ['常用', '中', '英', '括号', '货币', '数学', '拼音', '日文']
 const TABS: string[] = ['◷', '中', '英', '{}', '$¥', '+−', 'ǎ', 'あ']
 const PAGES: string[] = [
@@ -40,12 +41,13 @@ export struct ImeNumSymV2 {
 
   private activate(code: string): void {
     switch (code) {
-      case '更多': this.fullSymbols = true; break
-      case '收起': this.fullSymbols = false; this.categoryIndex = 0; break
-      case '符号': this.onOpenPanel('symbols'); break
+      case '更多': this.categoryIndex = 0; this.fullSymbols = true; break
+      case '返回一级': this.fullSymbols = false; this.categoryIndex = 0; break
+      case '符号': this.fullSymbols = false; this.categoryIndex = 0; this.onOpenPanel('symbols'); break
       case '123': this.onOpenPanel('numbers'); break
       case '返回':
-      case '←': this.onOpenPanel('back'); break
+      case '返回键盘':
+      case '←': this.fullSymbols = false; this.categoryIndex = 0; this.onOpenPanel('back'); break
       case 'enter': this.onEnter(); break
       case '⌫': this.onBackspace(); break
       default: this.onKey(code, true)
@@ -53,9 +55,9 @@ export struct ImeNumSymV2 {
   }
 
   private fillFor(code: string): Resource {
-    if (code === '返回' || code === '←') return ImeThemeV2.accent
+    if (code === '返回' || code === '返回键盘' || code === '←') return ImeThemeV2.accent
     if (code === '⌫' || code === '123' || code === '符号' || code === 'enter' ||
-      code === '更多' || code === '收起') return ImeThemeV2.functionKey
+      code === '更多' || code === '返回一级') return ImeThemeV2.functionKey
     if (!this.symbols && '+-*/@.'.includes(code)) return ImeThemeV2.functionKey
     return ImeThemeV2.key
   }
@@ -69,7 +71,7 @@ export struct ImeNumSymV2 {
     Stack() {
       Text(code === 'enter' ? this.enterLabel : code)
         .fontSize(this.tileSize(code)).minFontSize('8vp').maxFontSize(this.tileSize(code))
-        .fontColor(code === '返回' || code === '←' ? ImeThemeV2.onAccent : ImeThemeV2.label)
+        .fontColor(code === '返回' || code === '返回键盘' || code === '←' ? ImeThemeV2.onAccent : ImeThemeV2.label)
         .textAlign(TextAlign.Center).maxLines(1)
         .width('100%').height('100%')
         .borderRadius(ImeThemeV2.keyRadius).backgroundColor(this.fillFor(code))
@@ -152,40 +154,40 @@ export struct ImeNumSymV2 {
   }
 
   @Builder
-  private symbolRow(startAt: number) {
+  private symbolRow(chars: string, startAt: number) {
     Row() {
-      if (startAt === 20) {
-        this.tile('123', 1.5)
-      }
-      Row() {
-        ForEach(PAGES[this.categoryIndex].slice(startAt, startAt + 10).split(''), (value: string) => {
-          this.tile(value)
-        }, (value: string) => value)
-      }.height('100%').layoutWeight(startAt === 20 ? 6 : 10)
-      if (startAt === 20) {
-        this.tile('⌫', 1.5)
-      }
+      ForEach(chars.slice(startAt, startAt + 10).split(''), (value: string) => {
+        this.tile(value)
+      }, (value: string) => value)
     }.width('100%').layoutWeight(1)
   }
 
   @Builder
   private symbolPad() {
-    this.symbolRow(0)
-    this.symbolRow(10)
-    this.symbolRow(20)
-    Row() {
-      this.tile('←', 1.35)
-      if (this.fullSymbols) {
+    if (this.fullSymbols) {
+      Row() {
         ForEach(TABS, (icon: string, slot: number) => {
           this.categoryTab(icon, slot)
         }, (icon: string) => icon)
-        this.tile('收起', 1.35)
-      } else {
-        this.tile('123', 1.5)
-        this.tile('更多', 3)
-        this.tile('enter', 1.5)
-      }
-    }.width('100%').layoutWeight(1)
+      }.width('100%').layoutWeight(0.7)
+      this.symbolRow(PAGES[this.categoryIndex], 0)
+      this.symbolRow(PAGES[this.categoryIndex], 10)
+      this.symbolRow(PAGES[this.categoryIndex], 20)
+      Row() {
+        this.tile('返回一级', 2)
+        this.tile('⌫')
+        this.tile('返回键盘', 2)
+      }.width('100%').layoutWeight(1)
+    } else {
+      this.symbolRow(COMMON_SYMBOLS, 0)
+      this.symbolRow(COMMON_SYMBOLS, 10)
+      this.symbolRow(COMMON_SYMBOLS, 20)
+      Row() {
+        this.tile('返回', 2)
+        this.tile('⌫')
+        this.tile('更多', 2)
+      }.width('100%').layoutWeight(1)
+    }
   }
 
   build() {

@@ -53,13 +53,14 @@ export struct ImeCandidateBar {
   @Prop slots: string[] = IME_TOOLBAR_DEFAULT
   @Prop tools: string[] = IME_TOOL_ORDER
   @Prop inputs: ImeMenuChoice[] = [
-    { id: 't9', label: '拼音九键' }, { id: 'full', label: '拼音二十六键' },
-    { id: 'handwriting', label: '手写' }, { id: 'wubi', label: '五笔键盘' },
-    { id: 'double', label: '双拼键盘' }, { id: 'stroke', label: '笔画键盘' }
+    { id: 't9', label: '中文九键' }, { id: 'full', label: '中文26键' },
+    { id: 'handwriting', label: '中文手写' }, { id: 'wubi', label: '五笔' },
+    { id: 'double', label: '双拼' }, { id: 'stroke', label: '笔画' },
+    { id: 'system', label: '切换其他输入法' }
   ]
   @Prop forms: ImeMenuChoice[] = [
-    { id: 'standard', label: '普通模式' }, { id: 'onehand', label: '单手模式' },
-    { id: 'floating', label: '悬浮模式' }, { id: 'split', label: '拇指模式' }
+    { id: 'standard', label: '普通' }, { id: 'split', label: '拇指' },
+    { id: 'onehand', label: '单手' }, { id: 'floating', label: '悬浮' }
   ]
   @Prop activeInput: string = ''
   @Prop activeForm: string = ''
@@ -130,6 +131,11 @@ export struct ImeCandidateBar {
   private dispatch(tab: ImeMenuTab, id: string): void {
     if (id === 'modes') {
       this.openMenu(ImeMenuTab.Input)
+      return
+    }
+    if (id === 'system') {
+      if (this.menuOpen) this.showPanel(false)
+      this.onAction(ImeMenuTab.Input, id)
       return
     }
     if (this.menuOpen) this.showPanel(false)
@@ -285,25 +291,37 @@ export struct ImeCandidateBar {
       }.height(32).width('88%').alignSelf(ItemAlign.Center).borderRadius(16).backgroundColor(T.functionKey).padding({ left: 3, right: 3 })
       if (this.tab === ImeMenuTab.Tools) {
         this.toolPages(T.toolColumns(this.panelWidth))
+      } else if (this.tab === ImeMenuTab.Input) {
+        List() {
+          ForEach(this.inputs, (item: ImeMenuChoice) => {
+            ListItem() {
+              Row() {
+                Text(item.label).layoutWeight(1).fontSize(T.font(T.menuFont)).fontColor(T.label)
+                if (item.id === this.activeInput) Text('✓').fontSize(T.font(T.menuFont)).fontColor(T.accent)
+              }.width('100%').height(44).padding({ left: 16, right: 16 })
+                .backgroundColor(item.id === this.activeInput ? T.selected : T.key)
+                .accessibilityText(item.label + (item.id === this.activeInput ? '，已选中' : '，点击切换'))
+                .onClick(() => this.dispatch(ImeMenuTab.Input, item.id))
+            }.width('100%').padding({ bottom: 6 })
+          }, (item: ImeMenuChoice) => item.id)
+        }.width('100%').layoutWeight(1).scrollBar(BarState.Auto)
       } else {
         Grid() {
-          ForEach(this.menuChoices(), (item: ImeMenuChoice) => {
+          ForEach(this.forms, (item: ImeMenuChoice) => {
             GridItem() {
               Column({ space: 5 }) {
                 Image(this.choiceIcon(item.id)).width(30).height(30).objectFit(ImageFit.Contain)
                 Text(item.label).width('100%').textAlign(TextAlign.Center).fontColor(T.label)
                   .fontSize(T.font(T.menuFont)).maxLines(2)
-              }.width(T.toolSide(this.panelWidth, 3)).height(70).justifyContent(FlexAlign.Center)
+              }.width('100%').height(56).justifyContent(FlexAlign.Center)
                 .borderRadius(14)
-                .backgroundColor(item.id === (this.tab === ImeMenuTab.Input ? this.activeInput : this.activeForm) ? T.selected : T.key)
-                .accessibilityText(item.label + (item.id ===
-                  (this.tab === ImeMenuTab.Input ? this.activeInput : this.activeForm) ? '，已选中' : '，点击切换'))
-                .onClick(() => this.dispatch(this.tab, item.id))
+                .backgroundColor(item.id === this.activeForm ? T.selected : T.key)
+                .accessibilityText(item.label + (item.id === this.activeForm ? '，已选中' : '，点击切换'))
+                .onClick(() => this.dispatch(ImeMenuTab.Form, item.id))
             }
           })
-        }.columnsTemplate('1fr 1fr 1fr').rowsTemplate('1fr 1fr').columnsGap(8).rowsGap(8)
-          .layoutWeight(1).width('100%')
-          .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+        }.columnsTemplate('1fr 1fr 1fr 1fr').rowsTemplate('1fr').columnsGap(8)
+          .width('100%').height(64).padding({ left: 10, right: 10, top: 4, bottom: 4 })
       }
     }.width('100%').height(this.bodyHeight)
   }
