@@ -56,6 +56,7 @@ import {
   ImeCandidateStrip,
   ImeCandidateStripController
 } from './ImeCandidateStrip';
+import { ImeCandidateIdentity } from './ImeRenderGate';
 import {
   ImeExpandedCandidate,
   ImeExpandedOverlay
@@ -1025,7 +1026,13 @@ export struct ImeStrokePanel {
         }
         candidate.select();
       };
-      items.push(new ImeCandidateItem(candidate.label, select, null, null, null, true));
+      const identity: ImeCandidateIdentity = new ImeCandidateIdentity(
+        candidate.label + '\u0000' + i.toString(),
+        'stroke',
+        'stroke-' + i.toString(),
+        this.selectionEpoch.toString() + ':' + candidate.label
+      );
+      items.push(new ImeCandidateItem(candidate.label, select, null, identity, null, true));
     }
     this.stripController.submit(items, this.preeditText, null, this.preeditText, false);
     if (this.expanded) {

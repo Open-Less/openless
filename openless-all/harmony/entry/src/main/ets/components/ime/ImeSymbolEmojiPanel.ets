@@ -393,7 +393,10 @@ export function imeSymbolFullValues(category: string): string[] {
   return values.slice(0, limit);
 }
 
-/** 构建全屏符号页 8 列网格行（ImeKeyGrid 数据源；最多 4 行）。 */
+/**
+ * 构建全屏符号页 8 列网格行（ImeKeyGrid 数据源；最多 4 行）。
+ * 行内不足 8 键时用空白普通键补齐，保持 8 列对齐不拉伸（空白键提交空串被忽略）。
+ */
 export function buildImeSymbolFullRows(category: string): ImeKeySpec[][] {
   const values: string[] = imeSymbolFullValues(category);
   const rows: ImeKeySpec[][] = [];
@@ -412,6 +415,14 @@ export function buildImeSymbolFullRows(category: string): ImeKeySpec[][] {
       ));
     }
     if (row.length > 0) {
+      while (row.length < IME_SYMBOL_FULL_COLUMNS) {
+        const column: number = row.length;
+        row.push(new ImeKeySpec(
+          'symbol_full_blank_' + r.toString() + '_' + column.toString(),
+          '',
+          ImeKeyAction.text('')
+        ));
+      }
       rows.push(row);
     }
   }
@@ -753,6 +764,8 @@ export struct ImeSymbolEmojiPanel {
   @State private notice: string = '';
   /** 根容器实测高（vp）。 */
   @State private panelHeight: number = 0;
+  /** 根容器实测宽（vp）。 */
+  @State private panelWidth: number = 0;
 
   /* ---------------- 非渲染状态 ---------------- */
 
@@ -983,8 +996,8 @@ export struct ImeSymbolEmojiPanel {
   }
 
   private primaryKeyRadius(): number {
-    const width: number = 360;
-    const height: number = 240;
+    const width: number = this.panelWidth > 0 ? this.panelWidth : 360;
+    const height: number = this.panelHeight > 0 ? this.panelHeight : 240;
     const radius: number = imeKeyRadius(width, height);
     return radius > 4 ? radius : 4;
   }
@@ -1121,9 +1134,12 @@ export struct ImeSymbolEmojiPanel {
     }
     const contentHeight: number = this.fullContentHeight();
     const viewport: number = this.fullViewportHeight > 0 ? this.fullViewportHeight : contentHeight;
-    const rawNext: number = this.symbolScrollOffset + direction * IME_SYMBOL_FULL_ROW_HEIGHT_VP;
+    const offsetResult: OffsetResult | undefined = this.symbolScroller.currentOffset();
+    const current: number = offsetResult !== undefined && Number.isFinite(offsetResult.yOffset)
+      ? offsetResult.yOffset : this.symbolScrollOffset;
+    const rawNext: number = current + direction * IME_SYMBOL_FULL_ROW_HEIGHT_VP;
     const next: number = imeClampScrollOffset(rawNext, contentHeight, viewport);
-    if (next === this.symbolScrollOffset) {
+    if (next === current) {
       return;
     }
     this.symbolScrollOffset = next;
@@ -1140,10 +1156,7 @@ export struct ImeSymbolEmojiPanel {
   }
 
   private emojiPanelHeight(): number {
-    let rows: string[][] = this.emojiRows();
-    if (rows.length === 185) {
-      rows = [];
-    }
+    const rows: string[][] = this.emojiRows();
     const rowCount: number = rows.length > 0 ? rows.length : 1;
     const contentHeight: number = imeEmojiContentHeight(rowCount);
     return resolveImeEmojiPanelHeight(contentHeight, this.availableHeight());
@@ -1361,9 +1374,13 @@ export struct ImeSymbolEmojiPanel {
       ctx.lineTo(15.2, 11.2);
       ctx.stroke();
     }
-    // 锁体
+    // 锁体（用线段闭合绘制，避免依赖 rect 实现）
     ctx.beginPath();
-    ctx.rect(5, 11.6, 12, 8.0);
+    ctx.moveTo(5, 11.6);
+    ctx.lineTo(17, 11.6);
+    ctx.lineTo(17, 19.6);
+    ctx.lineTo(5, 19.6);
+    ctx.closePath();
     ctx.stroke();
     // 锁孔
     ctx.beginPath();
@@ -1985,7 +2002,11 @@ export struct ImeSymbolEmojiPanel {
     .clip(true)
     .id('ime-symbol-emoji-panel')
     .onAreaChange((_oldValue: Area, newValue: Area) => {
+      const width: number = Number(newValue.width) || 0;
       const height: number = Number(newValue.height) || 0;
+      if (width > 0 && Math.abs(width - this.panelWidth) > 0.01) {
+        this.panelWidth = width;
+      }
       if (height > 0 && Math.abs(height - this.panelHeight) > 0.01) {
         this.panelHeight = height;
       }
