@@ -163,15 +163,19 @@ export struct ImeCandidateBar {
             if (this.menuOpen) this.showPanel(false)
             else this.openMenu(ImeMenuTab.Tools)
           })
-        ForEach(this.positions, (i: number) => {
-          Row() {
-            if (this.slots[i] !== undefined && this.slots[i].length > 0) {
-              ImeToolIcon({ glyph: this.slots[i], iconSize: 30 * T.toolbarRatio(this.panelWidth) })
-            }
-          }.layoutWeight(1).height('100%').justifyContent(FlexAlign.Center)
-            .enabled(!!this.slots[i]).accessibilityText(this.slots[i] ? imeToolLabel(this.slots[i]) : '')
-            .onClick(() => this.dispatch(ImeMenuTab.Tools, this.slots[i]))
-        })
+        if (!this.menuOpen) {
+          ForEach(this.positions, (i: number) => {
+            Row() {
+              if (this.slots[i] !== undefined && this.slots[i].length > 0) {
+                ImeToolIcon({ glyph: this.slots[i], iconSize: 30 * T.toolbarRatio(this.panelWidth) })
+              }
+            }.layoutWeight(1).height('100%').justifyContent(FlexAlign.Center)
+              .enabled(!!this.slots[i]).accessibilityText(this.slots[i] ? imeToolLabel(this.slots[i]) : '')
+              .onClick(() => this.dispatch(ImeMenuTab.Tools, this.slots[i]))
+          })
+        } else {
+          Blank().layoutWeight(1)
+        }
         Row() {
           Image($r('app.media.ime_chevron_down')).width(30 * T.toolbarRatio(this.panelWidth)).aspectRatio(1)
         }.width(44).height('100%').justifyContent(FlexAlign.Center)
@@ -276,36 +280,40 @@ export struct ImeCandidateBar {
       }.height(30).width('72%').alignSelf(ItemAlign.Center).borderRadius(16).backgroundColor(T.functionKey).padding({ left: 3, right: 3 })
       if (this.tab === ImeMenuTab.Tools) {
         this.toolPages(T.toolColumns(this.panelWidth))
-      } else {
-        List() {
+      } else if (this.tab === ImeMenuTab.Input) {
+        Grid() {
           ForEach(this.inputs, (item: ImeMenuChoice) => {
-            ListItem() {
-              Row() {
-                Text(item.label).layoutWeight(1).fontSize(T.font(T.menuFont)).fontColor(T.label)
-                if (item.id === this.activeInput) Text('✓').fontSize(T.font(T.menuFont)).fontColor(T.accent)
-              }.width('100%').height(38).padding({ left: 16, right: 16 })
+            GridItem() {
+              Column({ space: 4 }) {
+                Image(this.choiceIcon(item.id)).width(26).height(26).objectFit(ImageFit.Contain)
+                Text(item.label).width('100%').textAlign(TextAlign.Center).fontColor(T.label)
+                  .fontSize(T.font(12)).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              }.width('100%').height(58).justifyContent(FlexAlign.Center)
+                .borderRadius(12)
                 .backgroundColor(item.id === this.activeInput ? T.selected : T.key)
                 .accessibilityText(item.label + (item.id === this.activeInput ? '，已选中' : '，点击切换'))
                 .onClick(() => this.dispatch(ImeMenuTab.Input, item.id))
-            }.width('100%').padding({ bottom: 4 })
+            }
           }, (item: ImeMenuChoice) => item.id)
-        }.width('100%').layoutWeight(1).scrollBar(BarState.Off)
+        }.columnsTemplate('1fr 1fr 1fr').columnsGap(10).rowsGap(10)
+          .width('100%').layoutWeight(1).padding({ left: 12, right: 12, top: 8, bottom: 8 })
+      } else {
         Grid() {
           ForEach(this.forms, (item: ImeMenuChoice) => {
             GridItem() {
               Column({ space: 5 }) {
                 Image(this.choiceIcon(item.id)).width(30).height(30).objectFit(ImageFit.Contain)
                 Text(item.label).width('100%').textAlign(TextAlign.Center).fontColor(T.label)
-                  .fontSize(T.font(T.menuFont)).maxLines(2)
-              }.width('100%').height(56).justifyContent(FlexAlign.Center)
+                  .fontSize(T.font(T.menuFont)).maxLines(1)
+              }.width('100%').height(64).justifyContent(FlexAlign.Center)
                 .borderRadius(14)
                 .backgroundColor(item.id === this.activeForm ? T.selected : T.key)
                 .accessibilityText(item.label + (item.id === this.activeForm ? '，已选中' : '，点击切换'))
                 .onClick(() => this.dispatch(ImeMenuTab.Form, item.id))
             }
           })
-        }.columnsTemplate('1fr 1fr 1fr 1fr').rowsTemplate('1fr').columnsGap(8)
-          .width('100%').height(64).padding({ left: 10, right: 10, top: 4, bottom: 4 })
+        }.columnsTemplate('1fr 1fr').columnsGap(10).rowsGap(10)
+          .width('100%').layoutWeight(1).padding({ left: 12, right: 12, top: 8, bottom: 8 })
       }
     }.width('100%').height(this.bodyHeight)
   }

@@ -267,21 +267,25 @@ struct InputMethodPanel {
         Row().width('100%').height('100%').backgroundColor(ImeThemeV2.surface)
           .hitTestBehavior(HitTestMode.None)
         if (this.left > 24 || this.right > 24) {
-          Column({ space: 14 }) {
-            Text(this.left > 24 ? '←' : '→')
-              .fontSize('20vp').fontColor(ImeThemeV2.label).fontWeight(FontWeight.Medium)
-              .width(40).height(40).textAlign(TextAlign.Center).borderRadius(20)
-              .backgroundColor(ImeThemeV2.functionKey).accessibilityText('切换单手方向')
-              .onClick(() => { panelLayout.setLeftHand(this.left > 24) })
-            Text('⤢')
-              .fontSize('18vp').fontColor(ImeThemeV2.label)
-              .width(40).height(40).textAlign(TextAlign.Center).borderRadius(20)
-              .backgroundColor(ImeThemeV2.functionKey).accessibilityText('恢复标准键盘')
-              .onClick(() => { this.action(ImeMenuTab.Form, 'standard') })
+          Row() {
+            Column({ space: 14 }) {
+              Text(this.left > 24 ? '←' : '→')
+                .fontSize('20vp').fontColor(ImeThemeV2.label).fontWeight(FontWeight.Medium)
+                .width(40).height(40).textAlign(TextAlign.Center).borderRadius(20)
+                .backgroundColor(ImeThemeV2.functionKey).accessibilityText('切换单手方向')
+                .onClick(() => { panelLayout.setLeftHand(this.left > 24) })
+              Text('⤢')
+                .fontSize('18vp').fontColor(ImeThemeV2.label)
+                .width(40).height(40).textAlign(TextAlign.Center).borderRadius(20)
+                .backgroundColor(ImeThemeV2.functionKey).accessibilityText('恢复标准键盘')
+                .onClick(() => { this.action(ImeMenuTab.Form, 'standard') })
+            }
+            .width(this.left > 24 ? this.left : this.right).height('100%')
+            .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
           }
-          .width(this.left > 24 ? this.left : this.right).height('100%')
-          .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
-          .position({ x: this.left > 24 ? 0 : this.widthVp - this.right, y: 0 })
+          .width('100%').height('100%')
+          .justifyContent(this.left > 24 ? FlexAlign.Start : FlexAlign.End)
+          .hitTestBehavior(HitTestMode.Transparent)
           .zIndex(2)
         }
       }
@@ -317,17 +321,27 @@ struct InputMethodPanel {
             }
           }.width('100%').height(this.extension).backgroundColor(ImeThemeV2.surface)
         }
-        ImeCandidateBar({ candidates: this.labels(), candidateLevel: this.level, bodyHeight: this.body(),
-          slots: this.slots, tools: this.tools, activeForm: this.mode, activeInput: this.activeInput(),
-          sessionEpoch: this.epoch, menuRequest: this.panel,
-          onChoose: (i: number, label: string) => this.choose(i, label), onHide: () => session.hide(),
-          onMore: () => { if (this.zh && !this.live && this.keyboard !== '手写') session.loadMoreCandidates() },
-          onAction: (tab: ImeMenuTab, id: string) => this.action(tab, id),
-          onPanelChange: (open: boolean) => {
-            this.expanded = open
-            if (!open && (this.panel === '键盘' || this.panel === '工具')) this.panel = ''
-          } }).backgroundColor(ImeThemeV2.surface)
-          .onTouch((event: TouchEvent) => this.moveFloatingToolbar(event))
+        if (this.panel === '剪贴板') {
+          Row() {
+            Text('←').fontSize('20vp').fontColor(ImeThemeV2.label).width(44).height('100%')
+              .textAlign(TextAlign.Center).accessibilityText('返回键盘').onClick(() => { this.panel = '' })
+            Text('剪贴板').layoutWeight(1).fontSize('15vp').fontWeight(FontWeight.Medium)
+              .fontColor(ImeThemeV2.label).textAlign(TextAlign.Center)
+            Row().width(44).height('100%')
+          }.width('100%').height(ImeThemeV2.headerHeight).backgroundColor(ImeThemeV2.surface)
+        } else {
+          ImeCandidateBar({ candidates: this.labels(), candidateLevel: this.level, bodyHeight: this.body(),
+            slots: this.slots, tools: this.tools, activeForm: this.mode, activeInput: this.activeInput(),
+            sessionEpoch: this.epoch, menuRequest: this.panel,
+            onChoose: (i: number, label: string) => this.choose(i, label), onHide: () => session.hide(),
+            onMore: () => { if (this.zh && !this.live && this.keyboard !== '手写') session.loadMoreCandidates() },
+            onAction: (tab: ImeMenuTab, id: string) => this.action(tab, id),
+            onPanelChange: (open: boolean) => {
+              this.expanded = open
+              if (!open && (this.panel === '键盘' || this.panel === '工具')) this.panel = ''
+            } }).backgroundColor(ImeThemeV2.surface)
+            .onTouch((event: TouchEvent) => this.moveFloatingToolbar(event))
+        }
         if (this.expanded) {
           Stack({ alignContent: Alignment.TopStart }) {
             Column() { this.bodyView() }.width('100%').height('100%').justifyContent(FlexAlign.Center)
