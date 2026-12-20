@@ -1,5 +1,6 @@
 import { inputSession as session } from '../../inputmethod/InputSession'
 import { ImeTheme } from '../../inputmethod/ImeTheme'
+import { ImeHeaderBar } from './ImeHeaderBar'
 import { ImeKey } from './ImeKey'
 import { ImeMetrics } from './ImeMetrics'
 
@@ -38,7 +39,7 @@ const SYMBOL_RAIL_WIDTH: string = '15%'
 
 /** Path.commands 用 px，而这里按 24 网格 vp 书写的图标需乘 density。 */
 function scaleSymbolCommands(commands: string, scale: number): string {
-  const tokens: string[] | null = commands.match(/[A-Za-z]|-?\d*\.?\d+/g)
+  const tokens = commands.match(/[A-Za-z]|-?\d*\.?\d+/g)
   if (!tokens) return commands
   const out: string[] = []
   for (const token of tokens) {
@@ -59,6 +60,7 @@ export struct ImeSymbolBar {
   // in the header slot it only reserves the toolbar height (photo_6 symbol
   // page has no quick strip).
   @Prop inline: boolean = false
+  @State raisedPanelLocal: string = ''
   @LocalStorageProp('actorActive') @Watch('refresh') active: boolean = false
   @LocalStorageProp('symbolResetRevision') @Watch('refresh') revision: number = 0
   @State quick: string[] = QUICK
@@ -101,6 +103,11 @@ export struct ImeSymbolBar {
         }.width(26).height(26).borderRadius(13).border({ width: 1.5, color: ImeTheme.secondary })
           .margin({ left: 4 })
           .accessibilityText('清空候选').onClick(() => this.clearCandidates())
+      } else {
+        // photo_6: the symbol page keeps the toolbar above the grid instead
+        // of the old quick strip; the host still slots this component into
+        // the header row for panel === '符号'.
+        ImeHeaderBar({ panel: $panel, raisedPanel: $raisedPanelLocal })
       }
     }.width('100%').height(this.inline ? '100%' : '50vp').alignItems(VerticalAlign.Center)
       .padding({ left: this.inline ? 4 : 0, right: this.inline ? 4 : 0 })
@@ -181,14 +188,14 @@ export struct ImeSymbolKeyboard {
 
       Column() {
         Stack({ alignContent: Alignment.Center }) {
-          Path().width(26).height(26)
+          Path().width(24).height(24)
             .commands(scaleSymbolCommands(this.arrowPath(true), this.getUIContext().vp2px(1)))
             .stroke(ImeTheme.label).strokeWidth(1.8).strokeLineCap(LineCapStyle.Round)
             .strokeLineJoin(LineJoinStyle.Round).fill(Color.Transparent)
         }.width('100%').layoutWeight(1).accessibilityText('上一页')
           .onClick(() => { this.flipPage(-1) })
         Stack({ alignContent: Alignment.Center }) {
-          Path().width(26).height(26)
+          Path().width(24).height(24)
             .commands(scaleSymbolCommands(this.arrowPath(false), this.getUIContext().vp2px(1)))
             .stroke(ImeTheme.label).strokeWidth(1.8).strokeLineCap(LineCapStyle.Round)
             .strokeLineJoin(LineJoinStyle.Round).fill(Color.Transparent)
@@ -197,7 +204,7 @@ export struct ImeSymbolKeyboard {
       }.width('100%').layoutWeight(2).borderRadius(8).backgroundColor(ImeTheme.functionKey)
 
       Stack({ alignContent: Alignment.Center }) {
-        Path().width(26).height(26)
+        Path().width(24).height(24)
           .commands(scaleSymbolCommands(this.lockCommands(), this.getUIContext().vp2px(1)))
           .stroke(this.locked ? ImeTheme.accent : ImeTheme.label).strokeWidth(1.8)
           .strokeLineCap(LineCapStyle.Round).strokeLineJoin(LineJoinStyle.Round)
@@ -271,13 +278,14 @@ export struct ImeSymbolKeyboard {
         }, (d: string) => `digit:${d}`)
       }.width('100%').layoutWeight(1).height(0).alignItems(VerticalAlign.Center)
 
-      // 第二行 9 键居中：左右各留 5%，键宽与上方 10 列数字行一致。
+      // 第二行 9 键居中：两端占位 0.45 键宽，使键宽与上方 10 列数字行一致。
       Row({ space: ImeMetrics.GAP }) {
+        Row().layoutWeight(0.45).height(0)
         ForEach(['-', '/', ':', ';', '(', ')', '—', '“', '”'], (v: string) => {
           this.numericCap(v, ImeMetrics.RAIL, false, 1, () => this.tapPunctuation(v))
         }, (v: string, i: number) => `punctA:${i}:${v}`)
-      }.width('100%').layoutWeight(1).height(0).padding({ left: '5%', right: '5%' })
-        .alignItems(VerticalAlign.Center)
+        Row().layoutWeight(0.45).height(0)
+      }.width('100%').layoutWeight(1).height(0).alignItems(VerticalAlign.Center)
 
       Row({ space: ImeMetrics.GAP }) {
         this.numericCap('更多', ImeMetrics.RAIL, true, 1.35, () => { this.panel = '符号' })
@@ -301,10 +309,12 @@ export struct ImeSymbolKeyboard {
   }
 
   build() {
-    if (this.panel === '数字') {
-      this.numbers()
-    } else {
-      this.symbolPage()
-    }
+    Column() {
+      if (this.panel === '数字') {
+        this.numbers()
+      } else {
+        this.symbolPage()
+      }
+    }.width('100%').height('100%')
   }
 }

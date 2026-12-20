@@ -1,3 +1,4 @@
+import { display, ComponentContent } from '@kit.ArkUI'
 import { imeStorage, inputSession as session } from '../../inputmethod/InputSession'
 import { ImeTheme } from '../../inputmethod/ImeTheme'
 import { ImeInk } from './ImeInk'
@@ -10,18 +11,58 @@ import { switchKeyboardMode, reportModeNotice } from '../../inputmethod/ImeKeybo
 const ROOTS = '工戈 子耳 又巴 大石 月用 土寸 王五 目止 水小 日虫 口川 田车 山贝 已心 火米 之宀 金儿 白手 木丁 禾竹 立辛 女刀 人八 纟弓 言文 万能'.split(' ')
 const FLYPY = 'a in ao ai e en eng ang ch·i an ing·uai iang·uang ian iao o·uo ie iu uan ong·iong ue·ve sh·u zh·ui ei ua·ia un ou'.split(' ')
 
+/** photo_7 单手留白带的操作按钮参数（窗口级浮层，盖住宿主的旧留白带）。 */
+class OneHandRailOverlayArgs {
+  x: number = 0
+  w: number = 0
+  bg: string = '#E3E4E6'
+  onEdit: () => void = () => {}
+  onFlip: () => void = () => {}
+  onFull: () => void = () => {}
+}
+
+@Builder
+function oneHandOverlayButton(icon: ResourceStr, label: string, action: () => void) {
+  Column({ space: 3 }) {
+    Image(icon).width(22).height(22).objectFit(ImageFit.Contain)
+    Text(label).fontSize(11).fontColor(ImeTheme.label).textAlign(TextAlign.Center).maxLines(1)
+  }.width(46).constraintSize({ minHeight: 58 }).padding({ top: 9, bottom: 9 })
+    .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
+    .backgroundColor(Color.Transparent).borderRadius(23)
+    .accessibilityText(label)
+    .onClick(() => action())
+}
+
+@Builder
+function oneHandRailOverlay(args: OneHandRailOverlayArgs) {
+  Stack({ alignContent: Alignment.TopStart }) {
+    Column({ space: 12 }) {
+      oneHandOverlayButton($r('app.media.ime_keyboard'), '编辑键盘', () => args.onEdit())
+      oneHandOverlayButton($r('app.media.ime_switch'), '切换方向', () => args.onFlip())
+      oneHandOverlayButton($r('app.media.ime_standard'), '全键盘', () => args.onFull())
+    }.width(args.w).height('100%')
+      .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
+      .backgroundColor(args.bg).position({ x: args.x, y: 0 })
+  }.width('100%').height('100%').hitTestBehavior(HitTestMode.None)
+}
+
 @Component
 export struct ImeQwertyKeyboard {
   @Link panel: string
   @Link keyboard: string
   @Prop h: number = 44
   @Prop digits: boolean = true
-  @LocalStorageProp('keyboardLayout') layout: string = 'standard'
-  // photo_7 单手：留白侧由 Insets/键盘宽度决定；auto 判定宿主是否已收窄，
-  // 避免与宿主自带的留白带重复绘制。
-  @LocalStorageProp('actorLeftHand') leftHand: boolean = false
+  @LocalStorageProp('keyboardLayout') @Watch('refreshOverlay') layout: string = 'standard'
+  // photo_7 单手：留白侧由 Insets/键盘宽度决定；auto 判定宿主是否已收窄：
+  // 宿主已收窄时用窗口浮层接管留白带三键（盖住宿主旧的两键），未收窄时自行贴边
+  // 收窄并在组件内画留白带。
+  @LocalStorageProp('actorLeftHand') @Watch('refreshOverlay') leftHand: boolean = false
+  @LocalStorageProp('onehandLeftInset') @Watch('refreshOverlay') leftInset: number = 0
+  @LocalStorageProp('onehandRightInset') @Watch('refreshOverlay') rightInset: number = 0
   @LocalStorageProp('keyboardWidth') keyboardWidth: number = 0
   @State private compW: number = 0
+  private railOverlay: ComponentContent<OneHandRailOverlayArgs> | undefined = undefined
+  private overlayReady: boolean = false
   @LocalStorageProp('actorEnabled') actorEnabled: boolean = false
   @LocalStorageProp('chinese') @Watch('resetCase') zh: boolean = true
   @LocalStorageProp('voiceHolding') holding: boolean = false
@@ -43,7 +84,15 @@ export struct ImeQwertyKeyboard {
     this.consumed = false
     this.arbiter.cancel()
   }
-  aboutToDisappear(): void { this.cancelGesture() }
+  aboutToAppear(): void {
+    this.overlayReady = true
+    this.refreshOverlay()
+  }
+  aboutToDisappear(): void {
+    this.cancelGesture()
+    this.overlayReady = false
+    this.removeRailOverlay()
+  }
   private touch(e: TouchEvent): void {
     if (e.type === TouchType.Cancel) {
       if (this.pointer >= 0 || this.consumed) this.cancelGesture()
@@ -211,9 +260,38 @@ export struct ImeQwertyKeyboard {
   }
   private measureArea(area: Area): void {
     const w: number = Number(area.width)
-    if (!(w > 0)) return
-    if (this.oneHandSelf() && w <= this.keyboardWidth + 36) return
-    if (Math.abs(w - this.compW) > 0.5) this.compW = w
+    if (w > 0 && Math.abs(w - this.compW) > 0.5) { this.compW = w; this.refreshOverlay() }
+  }
+  private removeRailOverlay(): void {
+    const content = this.railOverlay
+    this.railOverlay = undefined
+    if (!content) return
+    try { this.getUIContext().getOverlayManager().removeComponentContent(content) } catch (_) {}
+  }
+  private refreshOverlay(): void {
+    const hostNarrowed: boolean = this.layout === 'onehand' && !this.oneHandSelf() && this.compW > 0
+      && (this.leftInset > 0 || this.rightInset > 0)
+    if (!this.overlayReady || !hostNarrowed) { this.removeRailOverlay(); return }
+    let screenW: number = 360
+    try { const s = display.getDefaultDisplaySync(); screenW = s.width / s.densityPixels } catch (_) {}
+    const pad: number = 5 + Math.max(Number(this.leftInset || 0), Number(this.rightInset || 0))
+    const args = new OneHandRailOverlayArgs()
+    args.w = pad
+    args.x = this.leftHand ? Math.max(0, screenW - pad) : 0
+    args.bg = ImeTheme.keyboard
+    args.onEdit = () => { this.panel = '定制工具栏' }
+    args.onFlip = () => { session.setActorLeftHand(!this.leftHand) }
+    args.onFull = () => { session.exitOneHand() }
+    try {
+      if (!this.railOverlay) {
+        const content = new ComponentContent<OneHandRailOverlayArgs>(
+          this.getUIContext(), wrapBuilder(oneHandRailOverlay), args)
+        this.getUIContext().getOverlayManager().addComponentContent(content)
+        this.railOverlay = content
+      } else {
+        this.railOverlay.update(args)
+      }
+    } catch (_) { this.railOverlay = undefined }
   }
   private applyMode(id: string): void {
     const outcome = switchKeyboardMode(id, this.live, this.actorEnabled, this.zh)
@@ -357,7 +435,6 @@ export struct ImeQwertyKeyboard {
       ImeBottomRow({ panel: $panel, keyboard: $keyboard, h: this.rowHeight(),
         onResizeKeyboard: () => { this.panel = '键盘大小' } })
     }.width('100%')
-      .onAreaChange((_old: Area, area: Area) => this.measureArea(area))
   }
   build() {
     if (this.isSplit()) {
@@ -402,7 +479,8 @@ export struct ImeQwertyKeyboard {
       }.width('100%').height('100%').padding({ left: 5, right: 5 })
         .onAreaChange((_old: Area, area: Area) => this.measureArea(area))
     } else {
-      this.qwertyBody()
+      Column() { this.qwertyBody() }.width('100%')
+        .onAreaChange((_old: Area, area: Area) => this.measureArea(area))
     }
   }
   @Builder letterGrid() {
