@@ -99,8 +99,10 @@ export const IME_STROKE_LANGUAGE_HOLD_MS_MAX: number = 1000;
 export const IME_STROKE_VOICE_HOLD_MS_DEFAULT: number = 500;
 /** 数字/符号页退格连发前长按延迟（Android 命令键默认 holdDelayMs）。 */
 export const IME_STROKE_BACKSPACE_HOLD_MS: number = 500;
-/** 上滑手势触发阈值（vp；`-dy > threshold && -dy > |dx|`）。 */
-export const IME_STROKE_SWIPE_UP_VP: number = 12;
+/** 上滑手势触发阈值（vp；对齐 Android `max(touchSlop, dp(10))`）。 */
+export const IME_STROKE_SWIPE_UP_VP: number = 10;
+/** 上滑方向比（对齐 Android `abs(dy) > abs(dx) * 0.55`）。 */
+export const IME_STROKE_SWIPE_RATIO: number = 0.55;
 /** 阻断态透明度（Android `alpha = 0.45f`）。 */
 export const IME_STROKE_BLOCKED_ALPHA: number = 0.45;
 /** 符号页指示字号（Android `textSize = 13f`）。 */
@@ -1319,7 +1321,7 @@ export struct ImeStrokePanel {
     }
     const dy: number = sample.y - this.downY;
     const dx: number = sample.x - this.downX;
-    if (dy <= -IME_STROKE_SWIPE_UP_VP && -dy > Math.abs(dx)) {
+    if (dy < -IME_STROKE_SWIPE_UP_VP && Math.abs(dy) > Math.abs(dx) * IME_STROKE_SWIPE_RATIO) {
       this.triggerSwipeUp();
     }
   }

@@ -955,6 +955,7 @@ export struct ImeTypingPanel {
   private candidateMailbox: ImeFrameMailbox<ImeTypingCandidateOffer> | null = null;
   private alive: boolean = true;
   private lastSnapshotSymbolCategory: string = '';
+  private gridLayoutSignature: string = '';
 
   /* ---------------------------------------------------------------- */
   /* 生命周期                                                          */
@@ -962,7 +963,7 @@ export struct ImeTypingPanel {
 
   aboutToAppear(): void {
     this.alive = true;
-    this.gridRows = this.buildGridRows();
+    this.refreshGridRows();
     this.candidateMailbox = new ImeFrameMailbox<ImeTypingCandidateOffer>(
       (task: () => void): void => {
         setTimeout(task, 16);
@@ -979,17 +980,17 @@ export struct ImeTypingPanel {
   }
 
   aboutToDisappear(): void {
+    this.alive = false;
     const mailbox: ImeFrameMailbox<ImeTypingCandidateOffer> | null = this.candidateMailbox;
     if (mailbox !== null) {
       mailbox.cancel();
     }
     this.candidateMailbox = null;
+    this.candidateStripController.cancelInteractions(ImeUiCancelReason.DETACHED);
     const controller: ImeTypingPanelController | null = this.controller;
     if (controller !== null) {
       controller.detach();
     }
-    this.cancelInteractionsInternal(ImeUiCancelReason.DETACHED);
-    this.alive = false;
   }
 
   private createHandler(): ImeTypingPanelHandler {
@@ -1113,8 +1114,31 @@ export struct ImeTypingPanel {
     return resolveImeTypingLayout(snapshot);
   }
 
+  private rowsSignature(rows: ImeKeySpec[][]): string {
+    let signature: string = '';
+    for (let r: number = 0; r < rows.length; r++) {
+      const row: ImeKeySpec[] = rows[r];
+      signature += row.length.toString() + ':';
+      for (let c: number = 0; c < row.length; c++) {
+        const spec: ImeKeySpec = row[c];
+        signature += spec.id + '|' + spec.label + '|' + spec.action.kind + '|' +
+          spec.action.value + '|' + spec.weight.toString() + '|' +
+          (spec.secondary !== null ? spec.secondary : '') + '|' +
+          (spec.auxiliary ? '1' : '0') + '|' + spec.shiftCase + ';';
+      }
+    }
+    return signature;
+  }
+
+  /** 仅在布局实际变化时更新 gridRows，避免候选合帧/重复投影误取消按键。 */
   private refreshGridRows(): void {
-    this.gridRows = this.buildGridRows();
+    const next: ImeKeySpec[][] = this.buildGridRows();
+    const signature: string = this.rowsSignature(next);
+    if (signature === this.gridLayoutSignature) {
+      return;
+    }
+    this.gridLayoutSignature = signature;
+    this.gridRows = next;
   }
 
   /** 对齐安卓 renderKeyboard：单一快照投影，不直改宿主数据。 */
@@ -1167,7 +1191,7 @@ export struct ImeTypingPanel {
     this.expandedItems = snapshot.expandedItems.slice();
     this.expandedSingleOnly = snapshot.expandedSingleOnly;
     this.symbolQuickValues = snapshot.symbolQuickValues.slice();
-    this.gridRows = this.buildGridRows();
+    this.refreshGridRows();
     this.candidateStripController.setBlocked(snapshot.blocked);
 
     if (previousLayer !== snapshot.layer || previousLanguage !== language) {
@@ -1473,10 +1497,12 @@ export struct ImeTypingPanel {
       return;
     }
     const action: ImeKeyAction = spec.action;
-    if (action.kind === ImeKeyActionKind.Text &&
-      this.isDirectLiteralKey(spec, action.value) && this.onDirectKey !== undefined) {
-      this.onDirectKey(action.value);
-      return;
+    if (action.kind === ImeKeyActionKind.Text && this.isDirectLiteralKey(spec, action.value)) {
+      const direct: ((value: string) => void) | undefined = this.onDirectKey;
+      if (direct !== undefined) {
+        direct(action.value);
+        return;
+      }
     }
     this.onKeyAction(action);
   }
@@ -1626,12 +1652,12 @@ export struct ImeTypingPanel {
 
   /** 对齐安卓 closePanels：收起全部子面板与展开候选，退出特性会话。 */
   private closePanelsInternal(): void {
-    this.cancelInteractionsInternal(ImeUiCancelReason.EXPLICIT);
+    this.uiTrace.cancel(ImeUiCancelReason.EXPLICIT);
+    this.cancelGridTouch();
     if (this.featureOpen) {
       this.featureOpen = false;
       this.onExitFeature();
     }
-    this.cancelGridTouch();
     this.toolsVisible = false;
     this.candidateStripController.closeExpanded();
     this.positionVisible = false;
@@ -1653,7 +1679,9 @@ export struct ImeTypingPanel {
   private cancelGridTouch(): void {
     // 重新投影键位行触发 ImeKeyGrid @Watch(handleLayoutInputChange)：
     // 取消在途指针并重建布局（对齐安卓 grid.cancelTouch）。
-    this.gridRows = this.buildGridRows();
+    const next: ImeKeySpec[][] = this.buildGridRows();
+    this.gridLayoutSignature = this.rowsSignature(next);
+    this.gridRows = next;
   }
 
   private cancelInteractionsInternal(reason: ImeUiCancelReason): void {
@@ -1831,30 +1859,30 @@ export struct ImeTypingPanel {
       .visibility(this.headerHidden() ? Visibility.Hidden : Visibility.Visible)
 
       // 候选条（T15）：与头部同槽叠加，非字母层/子面板时左内缩 contentWidth/6。
-      if (this.candidateStripVisible()) {
-        Row() {
-          ImeCandidateStrip({
-            palette: this.palette,
-            english: this.english,
-            candidateGear: this.candidateGear,
-            composing: this.composing,
-            blocked: this.blocked,
-            expanded: this.candidateExpanded,
-            fontFamily: this.fontFamily,
-            onPreeditCursor: (position: number): void => {
-              this.handlePreeditCursorFromStrip(position);
-            },
-            onExpansionChanged: (expanded: boolean): void => {
-              this.handleStripExpansionChanged(expanded);
-            },
-            controller: this.candidateStripController
-          })
-        }
-        .width('100%')
-        .height(36)
-        .padding({ left: this.candidateLeftInsetVp() })
-        .alignItems(VerticalAlign.Center)
+      // 始终挂载（visibility 切换而非销毁），保留候选租约/展开态与控制器。
+      Row() {
+        ImeCandidateStrip({
+          palette: this.palette,
+          english: this.english,
+          candidateGear: this.candidateGear,
+          composing: this.composing,
+          blocked: this.blocked,
+          expanded: this.candidateExpanded,
+          fontFamily: this.fontFamily,
+          onPreeditCursor: (position: number): void => {
+            this.handlePreeditCursorFromStrip(position);
+          },
+          onExpansionChanged: (expanded: boolean): void => {
+            this.handleStripExpansionChanged(expanded);
+          },
+          controller: this.candidateStripController
+        })
       }
+      .width('100%')
+      .height(36)
+      .padding({ left: this.candidateLeftInsetVp() })
+      .alignItems(VerticalAlign.Center)
+      .visibility(this.candidateStripVisible() ? Visibility.Visible : Visibility.None)
 
       // 符号快捷行（symbolQuickRow）：符号页独占顶部条。
       if (this.symbolQuickVisible()) {
