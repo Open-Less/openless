@@ -64,6 +64,7 @@ export struct ImeDeleteBar {
   private generation: number = 0
   private timerId: number = -1
   private clearCodes: boolean = false
+  private clearReleaseAllowed: boolean = false
   private pressedPreedit: string = ''
   private readonly stripWidth: number = 96
   private readonly stripHeight: number = 26
@@ -78,6 +79,7 @@ export struct ImeDeleteBar {
     this.timerId = -1
     if (this.pointerId >= 0 && this.owner === session.bindingVersion()) session.endDeletePress()
     this.pointerId = -1
+    this.clearReleaseAllowed = false
     this.gestureState = new DeleteGesture()
     this.phase = DeletePhase.Idle
     this.count = 0
@@ -109,6 +111,7 @@ export struct ImeDeleteBar {
     this.originX = point.windowX
     this.originY = point.windowY
     this.clearCodes = this.composing
+    this.clearReleaseAllowed = false
     this.pressedPreedit = this.preedit
     this.gestureState.phase = DeletePhase.Pressed
     this.phase = DeletePhase.Pressed
@@ -120,10 +123,11 @@ export struct ImeDeleteBar {
     const ending = this.phase
     const steps = ending === DeletePhase.Preview ? this.count : 0
     const codes = this.clearCodes
+    const clearReleaseAllowed = this.clearReleaseAllowed
     const shortPress = ending === DeletePhase.Pressed
     this.abortPress()
     if (this.owner !== session.bindingVersion()) return
-    if (ending === DeletePhase.ClearArmed && codes === this.composing) {
+    if (ending === DeletePhase.ClearArmed && clearReleaseAllowed && codes === this.composing) {
       this.onClear(codes, this.pressedPreedit)
     } else if (steps > 0) {
       this.onDelete(steps, true, false)
@@ -155,6 +159,7 @@ export struct ImeDeleteBar {
     }
     const dx = point.windowX - this.originX
     const dy = point.windowY - this.originY
+    this.clearReleaseAllowed = -dy > 30 && -dy > 1.3 * Math.abs(dx)
     if (this.phase === DeletePhase.Pressed && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) {
       clearTimeout(this.timerId)
       this.timerId = -1

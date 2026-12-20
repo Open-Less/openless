@@ -426,6 +426,8 @@ export struct AssistantPanel {
   @State private polishStyleId: string = ''
   @State private polishPacks: StylePack[] = []
   private styleReadEpoch: number = 0
+  private polishStyleVersion: number = 0
+  private polishPreviewVersion: number = -1
   // 小艺参考图：翻译输入框空态先显示「点击开始翻译」，点按进入输入态后显示
   // 「输入要翻译的内容」；纯本地视觉状态，不改动输入会话。
   @State private inputting: boolean = false
@@ -532,6 +534,8 @@ export struct AssistantPanel {
   private async selectPolishPack(pack: StylePack): Promise<void> {
     // 风格切换立即使当前生成失效，旧结果不得继续显示或提交。
     ++this.styleReadEpoch
+    ++this.polishStyleVersion
+    this.polishPreviewVersion = -1
     if (this.studio.aiBusy) session.actorAiCancel()
     this.studio = Object.assign({}, this.studio, { aiPreview: '', aiStatus: '', aiBusy: false }) as LiveStudio
     const epoch: number = this.styleReadEpoch
@@ -642,9 +646,11 @@ export struct AssistantPanel {
     if (this.polish) {
       if (this.studio.aiBusy) return
       if (this.studio.aiPreview) {
+        if (this.polishPreviewVersion !== this.polishStyleVersion) return
         session.actorAiApply(!!this.studio.aiSelection)
         this.panel = ''
       } else {
+        this.polishPreviewVersion = this.polishStyleVersion
         session.actorAiGenerate('polish')
       }
       return
