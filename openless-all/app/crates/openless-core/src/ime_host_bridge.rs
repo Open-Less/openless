@@ -2622,15 +2622,7 @@ impl Controller {
                 };
                 // Undo has no renderable snapshot: publish its freshly minted authorization
                 // to the native final guard BEFORE dispatching the sole write action.
-                host.bind_scope(Some(write.scope.into()));
-                let token = write.token;
-                self.active_write = Some((write.scope, write.candidate_id, write.kind));
-                events.push(Event::WriteDispatched {
-                    token: token.into(),
-                });
-                if let HostOutcome::Immediate(outcome) = host.write_once(current, write) {
-                    self.ack(token, outcome, host, events)?;
-                }
+                self.dispatch_write(current, write, host, events)?;
             }
             Command::PlanAi { scope, operation } => self.plan_ai(scope, operation, host, events)?,
             Command::ConfigureModelLayers { layers } => {
@@ -2798,15 +2790,7 @@ impl Controller {
                 else {
                     return Err(Error::InvalidState);
                 };
-                let token = write.token;
-                self.active_write = Some((write.scope, write.candidate_id, write.kind));
-                host.bind_scope(Some(write.scope.into()));
-                events.push(Event::WriteDispatched {
-                    token: token.into(),
-                });
-                if let HostOutcome::Immediate(outcome) = host.write_once(current, write) {
-                    self.ack(token, outcome, host, events)?;
-                }
+                self.dispatch_write(current, write, host, events)?;
             }
             Command::RestoreUndoEditing {
                 document_revision,
@@ -3263,18 +3247,38 @@ impl Controller {
                 } else {
                     None
                 };
-                let token = write.token;
-                self.active_write = Some((write.scope, write.candidate_id, write.kind));
-                events.push(Event::WriteDispatched {
-                    token: token.into(),
-                });
-                if let HostOutcome::Immediate(outcome) = host.write_once(state, write) {
-                    self.ack(token, outcome, host, events)?;
-                }
+                self.send_write(state, write, host, events)?;
             }
         }
         Ok(())
     }
+    fn dispatch_write(
+        &mut self,
+        state: HostState,
+        write: tx::HostWrite,
+        host: &mut impl HostExecutor,
+        events: &mut Vec<Event>,
+    ) -> Result<(), Error> {
+        host.bind_scope(Some(write.scope.into()));
+        self.send_write(state, write, host, events)
+    }
+
+    fn send_write(
+        &mut self,
+        state: HostState,
+        write: tx::HostWrite,
+        host: &mut impl HostExecutor,
+        events: &mut Vec<Event>,
+    ) -> Result<(), Error> {
+        let token = write.token;
+        self.active_write = Some((write.scope, write.candidate_id, write.kind));
+        events.push(Event::WriteDispatched { token: token.into() });
+        if let HostOutcome::Immediate(outcome) = host.write_once(state, write) {
+            self.ack(token, outcome, host, events)?;
+        }
+        Ok(())
+    }
+
     fn ack(
         &mut self,
         token: tx::WriteToken,

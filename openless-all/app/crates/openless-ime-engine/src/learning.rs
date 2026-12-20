@@ -470,13 +470,9 @@ struct LearningEvent {
 
 #[derive(Clone, PartialEq, Eq)]
 struct RejectionEntry {
-    #[allow(dead_code)]
-    id: RecordId,
     text: String,
     context: Option<String>,
     class: Option<LearningClass>,
-    #[allow(dead_code)]
-    kind: RejectionKind,
     at: u64,
 }
 
@@ -624,11 +620,9 @@ impl LearningStore {
         }
         let id = self.next_id()?;
         self.rejections.push(RejectionEntry {
-            id,
             text: request.text.to_owned(),
             context: request.context.map(str::to_owned),
             class: request.class,
-            kind: request.kind,
             at: request.at,
         });
         Ok(id)
@@ -651,11 +645,9 @@ impl LearningStore {
         self.events.retain(|event| &event.key != key);
         self.deletions.push((key.clone(), id));
         self.rejections.push(RejectionEntry {
-            id,
             text: key.word().to_owned(),
             context: key.context().map(str::to_owned),
             class: Some(key.class()),
-            kind: RejectionKind::Deleted,
             at,
         });
         Ok(id)

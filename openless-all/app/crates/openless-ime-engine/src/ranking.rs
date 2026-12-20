@@ -23,6 +23,7 @@ use crate::correction::{
     evaluate_correction_safety, text_looks_like_code, text_looks_like_email, text_looks_like_url,
     CorrectionBlockReason, CorrectionSafety,
 };
+use crate::recall::source_index;
 use crate::protocol::{Candidate, CandidateId, CandidateSource, FieldKind};
 
 /// Initial model feature dimensionality (plan §8.1: retains 32 dimensions).
@@ -90,21 +91,6 @@ pub const fn source_weight(source: CandidateSource) -> f32 {
         CandidateSource::MixedScript => 0.96,
         CandidateSource::NumericSymbol => 0.94,
         CandidateSource::Cloud => 0.72,
-    }
-}
-
-fn source_index(source: CandidateSource) -> usize {
-    match source {
-        CandidateSource::RawPinyin => 0,
-        CandidateSource::PinyinWordGraph => 1,
-        CandidateSource::UserLexicon => 2,
-        CandidateSource::HistoryPhrase => 3,
-        CandidateSource::ContextAssociation => 4,
-        CandidateSource::PinyinCorrection => 5,
-        CandidateSource::TouchCorrection => 6,
-        CandidateSource::MixedScript => 7,
-        CandidateSource::NumericSymbol => 8,
-        CandidateSource::Cloud => 9,
     }
 }
 

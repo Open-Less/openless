@@ -148,6 +148,16 @@ impl CompactLm {
         }
         out
     }
+    pub(crate) fn word_history<'a>(&self, mut text: &'a str) -> [&'a str; 2] {
+        let mut words = ["", ""];
+        while !text.is_empty() {
+            let (token, tail) = self.split_token(text);
+            words = [words[1], token];
+            text = tail;
+        }
+        words
+    }
+
     fn split_token<'a>(&self, rest: &'a str) -> (&'a str, &'a str) {
         let one = rest.chars().next().expect("nonempty").len_utf8();
         let two = one + rest[one..].chars().next().map_or(0, char::len_utf8);

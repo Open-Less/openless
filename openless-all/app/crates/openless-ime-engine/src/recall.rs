@@ -84,7 +84,7 @@ pub const fn budget_for(source: CandidateSource) -> usize {
     }
 }
 
-fn source_index(source: CandidateSource) -> usize {
+pub(crate) fn source_index(source: CandidateSource) -> usize {
     match source {
         CandidateSource::RawPinyin => 0,
         CandidateSource::PinyinWordGraph => 1,

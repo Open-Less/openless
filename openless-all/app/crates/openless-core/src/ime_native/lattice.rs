@@ -185,6 +185,7 @@ struct Path<'a> {
     text: String,
     last: Option<(&'a str, Kind)>,
     history: [&'a str; 2],
+    words: [&'a str; 2],
     score: i64,
     first_end: usize,
     edited: bool,
@@ -265,7 +266,7 @@ fn prune(paths: &mut Vec<Path>, cap: usize) {
         ))
     });
     paths.dedup_by(|a, b| {
-        a.text == b.text && a.last == b.last && a.edited == b.edited && a.completion == b.completion
+        a.text == b.text && a.last == b.last && a.words == b.words && a.edited == b.edited && a.completion == b.completion
     });
     let mut classes = 0u32;
     let mut kept = Vec::new();
@@ -283,11 +284,11 @@ fn prune(paths: &mut Vec<Path>, cap: usize) {
     // can sit far below a frequent homophone. Keep one survivor per distinct
     // last-two-token context so the syntax layer still gets to see it; the cap
     // keeps the widened beam bounded.
-    let mut contexts: HashSet<(&str, &str)> = HashSet::new();
+    let mut contexts = HashSet::new();
     let mut diverse = Vec::new();
     let mut fill = Vec::new();
     for p in rest {
-        let key = (p.history[0], p.history[1]);
+        let key = (p.history, p.words);
         if kept.len() + diverse.len() < cap && contexts.insert(key) {
             diverse.push(p);
         } else if kept.len() + diverse.len() + fill.len() < cap {
@@ -360,6 +361,10 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
     }
     graph[0].push(Path {
         history: rank::history(req),
+        words: match (lex.models().words.as_ref(), rank::prefix(req)) {
+            (Some(model), before) if before != "<s>" => model.word_history(before),
+            (_, before) => ["", before],
+        },
         ..Default::default()
     });
     for (end, edges) in incoming.iter_mut().enumerate().skip(1) {
@@ -445,7 +450,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                 // edge delta. Personal and switch costs remain path-specific.
                 let bit = 1u64 << path.state;
                 if valid & bit == 0 {
-                    memo[path.state] = lex.models().advance(req, last, path.history, &edge.word);
+                    memo[path.state] = lex.models().advance_from(path.words, path.history, &edge.word);
                     valid |= bit;
                 }
                 let (delta, history) = memo[path.state];
@@ -460,6 +465,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                 target.push(Path {
                     state: 0,
                     history,
+                    words: [path.words[1], &edge.word],
                     text,
                     last: Some((&edge.word, edge.source)),
                     score,
@@ -492,7 +498,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                 let p = &target[i];
                 target[i].state = target[..i]
                     .iter()
-                    .position(|q| q.last == p.last && q.history == p.history)
+                    .position(|q| q.last == p.last && q.history == p.history && q.words == p.words)
                     .unwrap_or(i);
             }
         }

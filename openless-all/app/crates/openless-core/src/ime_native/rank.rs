@@ -23,7 +23,7 @@ fn evidence(model: &CompactLm, token: &str, len: usize, conditional: f32, skippe
     }
     ((conditional - prior).clamp(-4., 8.) * WEIGHT as f32) as i64
 }
-fn prefix<'a>(req: &Request<'a>) -> &'a str {
+pub(super) fn prefix<'a>(req: &Request<'a>) -> &'a str {
     if req.stamp.policy.permits(DataUse::Context) && !req.previous.is_empty() {
         req.previous
     } else {
@@ -86,33 +86,24 @@ impl Models {
                     0
                 })
     }
-    pub(super) fn advance<'a>(
+    pub(super) fn advance_from<'a>(
         &self,
-        req: &Request<'_>,
-        last: Option<(&str, Kind)>,
-        context: [&'a str; 2],
-        text: &'a str,
-    ) -> (i64, [&'a str; 2]) {
-        self.advance_from(last.map_or_else(|| prefix(req), |p| p.0), context, text)
-    }
-    fn advance_from<'a>(
-        &self,
-        previous: &str,
+        words: [&str; 2],
         mut context: [&'a str; 2],
         text: &'a str,
     ) -> (i64, [&'a str; 2]) {
+        let previous = words[1];
         let mut score = particle_cost(previous, text);
         if let Some(m) = &self.words {
-            // A shared OLZHNG1 table backs off one bit per missing order.
-            // On single-character boundaries its fallback is the word bigram.
+            // Share the lookup only when both tokenizations actually agree.
             if self.chars.as_ref().is_some_and(|c| Arc::ptr_eq(c, m))
-                && previous == context[1]
+                && words == context
                 && text.chars().count() == 1
             {
                 let hist = &context[usize::from(context[0].is_empty())..];
                 let (value, skipped) = m.score_token(hist, text);
                 let chars = evidence(m, text, hist.len(), value, skipped);
-                let words = if hist.len() == 1 || (hist[0] != "<s>" && skipped == 0) {
+                let words = if hist.len() == 1 || skipped == 0 {
                     chars
                 } else {
                     gain(m, &[previous], text)
@@ -123,23 +114,17 @@ impl Models {
             // Use the widest available order: a word trigram when both history
             // slots are filled, otherwise the bigram. Summing both would count
             // the same observation twice.
-            let trigram = !context[0].is_empty() && context[0] != "<s>" && context[1] == previous;
-            let (value, skipped) = if trigram {
-                m.score_token(&[context[0], context[1]], text)
-            } else {
-                m.score_token(&[], text)
-            };
-            let gain = if trigram && skipped == 0 {
-                evidence(m, text, 2, value, skipped)
-            } else {
+            let word_gain = if words[0].is_empty() {
                 gain(m, &[previous], text)
+            } else {
+                let (value, skipped) = m.score_token(&words, text);
+                if skipped == 0 {
+                    evidence(m, text, 2, value, skipped)
+                } else {
+                    gain(m, &[previous], text)
+                }
             };
-            score += weighted(previous, text, gain);
-            // The chars pass below advances the same walk one character at a
-            // time, so only a words-only table may store a word here.
-            if self.chars.is_none() {
-                context = [context[1], text];
-            }
+            score += weighted(previous, text, word_gain);
         }
         if let Some(m) = &self.chars {
             let mut n = if context[0].is_empty() { 1 } else { 2 };
@@ -184,10 +169,20 @@ mod particle_tests {
         let split = Models { chars: Some(m), words: Some(model()) };
         for history in [["", "<s>"], ["", "我"], ["我", "的"], ["的", "我"], ["<s>", "的"]] {
             for text in ["的", "地", "得", "我"] {
-                assert_eq!(shared.advance_from(history[1], history, text),
-                    split.advance_from(history[1], history, text), "{history:?} {text}");
+                assert_eq!(shared.advance_from(history, history, text),
+                    split.advance_from(history, history, text), "{history:?} {text}");
             }
         }
+    }
+
+    #[test]
+    fn word_trigram_is_independent_of_character_history() {
+        let m = model();
+        let models = Models { chars: Some(m.clone()), words: Some(m) };
+        let chars = ["别", "的"];
+        let trigram = models.advance_from(["我", "的"], chars, "我").0;
+        let bigram = models.advance_from(["", "的"], chars, "我").0;
+        assert_eq!(bigram - trigram, 6 * WEIGHT * PARTICLE_WEIGHT);
     }
 
     #[test]
@@ -198,7 +193,7 @@ mod particle_tests {
                 let models = Models { chars: chars.clone(), words };
                 for history in [["", "我"], ["", "的"], ["我", "的"], ["的", "我"]] {
                     for text in ["的", "我", "我的", "的我", "地", "得"] {
-                        let delta = models.advance_from(history[1], history, text).0;
+                        let delta = models.advance_from(history, history, text).0;
                         assert!(delta <= models.upper(text), "{history:?} {text} {delta}");
                     }
                 }

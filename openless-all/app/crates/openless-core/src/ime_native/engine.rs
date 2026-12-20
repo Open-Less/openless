@@ -19,8 +19,15 @@ impl NativeImeEngine {
         {
             return Err(Reject::Resource);
         }
+        // The host installs validated OLZHNG1 off the key path. A shared table
+        // can serve both orders; set_models still accepts independent tables.
+        let model = crate::ime_compact_lm::snapshot();
+        let mut dictionary = lexicon::Dictionary::new(base);
+        if model.is_some() {
+            dictionary.set_models(Models { chars: model.clone(), words: model });
+        }
         Ok(Self {
-            dictionary: lexicon::Dictionary::new(base),
+            dictionary,
             cache: Default::default(),
             fallback: Default::default(),
             mode,
@@ -81,6 +88,41 @@ impl NativeImeEngine {
         personal: &dyn Fn(&str, &str) -> i32,
     ) -> Result<(CandidateRequest, Reply), Reject> {
         self.query_with_syllable_prefix(tx, touches, personal, &[])
+    }
+
+    /// New pipeline: score the native lattice, then apply engine safety and ranking.
+    /// Keep the original choices (including transaction IDs and byte ranges) for publish.
+    pub fn query_ranked(
+        &mut self,
+        tx: &mut ImeTransaction,
+        touches: &[TouchEvidence],
+        personal: &dyn Fn(&str, &str) -> i32,
+        field: openless_ime_engine::protocol::FieldKind,
+    ) -> Result<(CandidateRequest, Reply), Reject> {
+        use openless_ime_engine::{
+            protocol::{Candidate, CandidateId, CandidateSource, InputRange},
+            ranking::{rank_candidates, RankingContext},
+        };
+        let (ticket, mut reply) = self.query(tx, touches, personal)?;
+        let offset = |i| reply.raw[..i].chars().count() as u32;
+        let context = RankingContext::new(offset(reply.raw.len())).with_field_kind(field);
+        let pool = reply.choices.iter().map(|choice| {
+            let source = match choice.source {
+                Kind::Literal => CandidateSource::RawPinyin,
+                Kind::English => CandidateSource::MixedScript,
+                _ => CandidateSource::PinyinWordGraph,
+            };
+            let mut candidate = Candidate::new(
+                CandidateId(choice.id.0), &choice.text, source,
+                InputRange::new(offset(choice.bytes.start), offset(choice.bytes.end)),
+            );
+            candidate.raw_score = choice.score as f32;
+            candidate
+        }).collect();
+        let mut choices: BTreeMap<_, _> = reply.choices.into_iter().map(|c| (c.id.0, c)).collect();
+        reply.choices = rank_candidates(pool, &context).candidates()
+            .filter_map(|c| choices.remove(&c.id.0)).collect();
+        Ok((ticket, reply))
     }
 
     /// Decode with a user-confirmed syllable prefix (for example `xi`, `an`).

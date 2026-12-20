@@ -171,16 +171,7 @@ impl Controller {
         else {
             return Err(Error::InvalidState);
         };
-        let token = write.token;
-        self.active_write = Some((write.scope, write.candidate_id, write.kind));
-        host.bind_scope(Some(write.scope.into()));
-        events.push(Event::WriteDispatched {
-            token: token.into(),
-        });
-        if let HostOutcome::Immediate(outcome) = host.write_once(current, write) {
-            self.ack(token, outcome, host, events)?;
-        }
-        Ok(())
+        self.dispatch_write(current, write, host, events)
     }
     pub(super) fn arm_clear_field(&mut self, host: &mut impl HostExecutor) -> Result<(), Error> {
         let current = host.inspect()?;
@@ -341,20 +332,11 @@ impl Controller {
         else {
             return Err(Error::InvalidState);
         };
-        let token = write.token;
-        self.active_write = Some((write.scope, write.candidate_id, write.kind));
-        host.bind_scope(Some(write.scope.into()));
         let j = self.delete_journal.as_mut().ok_or(Error::InvalidState)?;
         j.current_start = start;
         j.expected_document = expected_document;
         j.pending = true;
-        events.push(Event::WriteDispatched {
-            token: token.into(),
-        });
-        if let HostOutcome::Immediate(outcome) = host.write_once(current, write) {
-            self.ack(token, outcome, host, events)?;
-        }
-        Ok(())
+        self.dispatch_write(current, write, host, events)
     }
     pub(super) fn arm_delete_gesture(&mut self, host: &mut impl HostExecutor) -> Result<(), Error> {
         let current = host.inspect()?;
