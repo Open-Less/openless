@@ -128,7 +128,7 @@ export struct ImeNumSymV2 {
         }, (digits: string) => digits)
       }.height('100%').layoutWeight(3)
       Column() {
-        this.tiles('⌫@.')
+        this.tiles('⌫.')
       }.height('100%').layoutWeight(1)
     }.width('100%').layoutWeight(3)
     Row() {

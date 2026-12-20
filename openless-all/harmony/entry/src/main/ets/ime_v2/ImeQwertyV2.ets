@@ -152,20 +152,20 @@ export struct ImeQwertyV2 {
   }
 
   @Builder
-  private sequence(chars: string) {
+  private sequence(chars: string, keyPrefix: string = '') {
     ForEach(chars.split(''), (code: string) => {
       this.cap(code)
-    }, (code: string) => code)
+    }, (code: string) => `${keyPrefix}${code}`)
   }
 
   @Builder
   private pairRow(leftKeys: string, rightKeys: string) {
     Row() {
-      this.sequence(leftKeys)
+      this.sequence(leftKeys, 'left-')
       if (this.split) {
         Blank().width('14.2857%')
       }
-      this.sequence(rightKeys)
+      this.sequence(rightKeys, 'right-')
     }.width('100%').layoutWeight(1)
   }
 
