@@ -62,7 +62,10 @@ internal class ImeTypingPanel(
     private val voiceMessage = label("", 16f)
     private val voiceWaveform = LevelView(context)
     private val voiceHint = label("", 13f)
-    private val voiceCancel = label("取消 / Cancel", 15f)
+    private val voiceCancelControls = ImeSurfaceHost.controls(context, palette)
+    private val voiceCancel = if (voiceCancelControls == null) label("取消 / Cancel", 15f) else null
+    private var voiceCancelModel: ImeControlContent.VoiceCancel? = null
+    private var voiceCancelSent = false
     private var candidates = emptyList<Candidate>()
     private var candidatePreedit: String? = null
     private var english = interfaceEnglish
@@ -148,14 +151,15 @@ internal class ImeTypingPanel(
             addView(voiceMessage, LayoutParams(LayoutParams.MATCH_PARENT, dp(36)))
             addView(voiceWaveform, LayoutParams(dp(200), 0, 1f))
             addView(voiceHint, LayoutParams(LayoutParams.MATCH_PARENT, dp(30)))
-            addView(voiceCancel.apply {
+            val cancel = voiceCancelControls ?: checkNotNull(voiceCancel).apply {
                 setTextColor(palette.error)
                 background = GradientDrawable().apply {
                     cornerRadius = dp(18).toFloat()
                     setColor(palette.auxiliary)
                 }
                 setOnClickListener { grid.cancelTouch(); onVoiceEnd(true) }
-            }, LayoutParams(dp(132), dp(38)).apply { topMargin = dp(4) })
+            }
+            addView(cancel, LayoutParams(dp(132), dp(38)).apply { topMargin = dp(4) })
         }
         body.addView(voiceSheet, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         body.clipChildren = false
@@ -234,35 +238,82 @@ internal class ImeTypingPanel(
 
     fun renderVoice(message: String, recording: Boolean, busy: Boolean, level: Float? = null, cancellable: Boolean = recording || busy) {
         val wasBlocked = listening || processing
+        if (listening != recording || processing != busy) revokeVoiceCancel()
         listening = recording
         processing = busy
         if (wasBlocked != (recording || busy)) {
             preeditControls?.cancelInteractions()
             renderPreedit()
         }
-        voiceCancel.isEnabled = cancellable
-        voiceCancel.alpha = if (cancellable) 1f else 0.4f
-        voiceCancel.text = if (english) "Cancel" else "取消"
+        if (!recording && !busy) voiceCancelSent = false
+        renderVoiceCancel(cancellable)
         voiceMessage.text = message
         if (!recording && !busy && !holdingVoice && message.isNotBlank() && candidates.isEmpty() && candidatePreedit.isNullOrEmpty()) {
             candidateStrip.setEmptyHint(message)
         }
         voiceSheet.visibility = if (holdingVoice || recording || busy) VISIBLE else GONE
-        voiceHint.text = when {
-            holdingVoice && voiceCancelled -> if (english) "Release to cancel" else "松开取消"
-            holdingVoice -> if (english) "Release to insert · Slide up to cancel" else "松开输入 · 上滑取消"
-            busy -> if (english) "Processing…" else "正在处理…"
-            else -> ""
-        }
-        voiceHint.setTextColor(if (voiceCancelled) palette.error else palette.secondaryText)
+        renderVoiceHint()
         if (level != null) voiceWaveform.push(if (recording && level.isFinite()) level.coerceIn(0f, 1f) else 0f)
         if (!recording) voiceWaveform.clear()
         candidateStrip.setBlocked(recording || busy)
         updateGridAccessibility()
     }
 
+    private fun renderVoiceHint() {
+        voiceHint.text = when {
+            holdingVoice && voiceCancelled -> if (english) "Release to cancel" else "松开取消"
+            holdingVoice -> if (english) "Release to insert · Slide up to cancel" else "松开输入 · 上滑取消"
+            processing -> if (english) "Processing…" else "正在处理…"
+            else -> ""
+        }
+        voiceHint.setTextColor(if (voiceCancelled) palette.error else palette.secondaryText)
+    }
+
+    private fun renderVoiceCancel(cancellable: Boolean) {
+        val title = if (english) "Cancel" else "取消"
+        voiceCancel?.apply {
+            isEnabled = cancellable
+            alpha = if (cancellable) 1f else 0.4f
+            text = title
+        }
+        val slot = voiceCancelControls ?: return
+        val enabled = (listening || processing) && cancellable && !voiceCancelSent
+        // Audio frames must not interrupt an in-progress press. A replacement,
+        // however, must disarm both the pending gesture and the old callback.
+        val current = voiceCancelModel
+        if (current != null && current.label == title && current.enabled == enabled) return
+        revokeVoiceCancel()
+        val model = ImeControlContent.VoiceCancel(title, enabled, ::cancelTypingVoice)
+        voiceCancelModel = model
+        slot.render(model)
+    }
+
+    private fun revokeVoiceCancel() {
+        if (voiceCancelModel == null) return
+        voiceCancelModel = null
+        voiceCancelControls?.cancelInteractions()
+    }
+
+    private fun cancelTypingVoice(model: ImeControlContent.VoiceCancel) {
+        if (model !== voiceCancelModel || voiceSheet.visibility != VISIBLE) return
+        voiceCancelSent = true
+        renderVoiceCancel(false)
+        // cancelTouch already notifies the host for a held space. After
+        // release the processing request still belongs to that same host.
+        val held = holdingVoice
+        grid.cancelTouch()
+        if (!held) onVoiceEnd(true)
+    }
+
+    private fun refreshHeldVoice() {
+        // A local hint refresh is not a new grant from the service.
+        val allowed = if (voiceCancelControls == null) listening || processing else voiceCancelModel?.enabled == true
+        renderVoice(voiceMessage.text.toString(), listening, processing, cancellable = allowed)
+    }
+
     fun closeTransientUi() {
         grid.cancelTouch()
+        revokeVoiceCancel()
         grid.invalidateActions()
         preeditControls?.cancelInteractions()
         candidateStrip.cancelInteractions()
@@ -683,7 +734,7 @@ internal class ImeTypingPanel(
                     holdingVoice = false
                     android.widget.Toast.makeText(context, voiceMessage.text, android.widget.Toast.LENGTH_SHORT).show()
                 }
-                renderVoice(voiceMessage.text.toString(), listening, processing)
+                refreshHeldVoice()
             } else if (pointerActive && spec?.secondary != null && !swipeUpSecondary && isAttachedToWindow) {
                 longPressed = true
                 pressed?.activeOverride = spec.secondary
@@ -816,7 +867,7 @@ internal class ImeTypingPanel(
 
                     if (holdingVoice) {
                         voiceCancelled = downY - y > dp(48)
-                        renderVoice(voiceMessage.text.toString(), listening, processing)
+                        refreshHeldVoice()
                     } else if (spec?.action == ImeKeyAction.Space) {
                         val dx = x - downX
                         val dy = y - downY
@@ -931,7 +982,14 @@ internal class ImeTypingPanel(
             val rejected = voiceRejected
             val terminal = hit(x, y)
             val hadTarget = terminal == pressed && pressed != null
+            // Processing can precede UP. The host need not render again on release.
+            // Carry only the current grant, never the callback from the held gesture.
+            val busyCancel = if (wasVoice && !cancelled && processing && !listening) voiceCancelModel?.enabled else null
             finishTouch()
+            if (busyCancel != null) {
+                renderVoiceCancel(busyCancel)
+                renderVoiceHint()
+            }
             when {
                 wasVoice -> onVoiceEnd(cancelled)
                 wasCursorSlide -> Unit
@@ -984,6 +1042,7 @@ internal class ImeTypingPanel(
             cursorSliding = false
             backspaceSwiping = false
             repeating = false
+            if (holdingVoice) revokeVoiceCancel()
             holdingVoice = false
             voiceCancelled = false
             voiceRejected = false

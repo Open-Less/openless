@@ -24,6 +24,10 @@ internal sealed interface ImeControlContent {
     class Modes(val labels: List<String>, val selected: Int, val select: (Int) -> Unit) : ImeControlContent
     class Preedit(val text: String, val clearLabel: String, val enabled: Boolean,
         val commit: () -> Unit, val clear: () -> Unit) : ImeControlContent
+    class VoiceCancel(val label: String, val enabled: Boolean,
+        private val onCancel: (VoiceCancel) -> Unit) : ImeControlContent {
+        fun cancel() { if (enabled) onCancel(this) }
+    }
     class Keys(val faces: List<Face>, val enabled: Boolean, val activate: (ImeKeySpec) -> Unit) : ImeControlContent
     data class Face(val spec: ImeKeySpec, val label: String, val description: String,
         val hint: String?, val selected: Boolean, val pressed: Boolean,

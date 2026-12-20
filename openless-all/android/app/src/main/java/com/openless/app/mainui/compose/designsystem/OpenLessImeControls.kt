@@ -60,6 +60,10 @@ internal fun OpenLessImeControls(model: ImeControlContent, active: () -> Boolean
         is ImeControlContent.Keys -> KeyFaces(model, active)
         is ImeControlContent.Candidates -> CandidateRow(model, active)
         is ImeControlContent.Expanded -> ExpandedChoices(model, active)
+        is ImeControlContent.VoiceCancel -> ImeButton(
+            "ime-typing-voice-cancel", model.label, active, model::cancel, Modifier.fillMaxSize(),
+            enabled = model.enabled, kind = Kind.VoiceCancel,
+        )
         is ImeControlContent.Preedit -> key(model.text) {
             Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
                 val scroll = rememberScrollState()
@@ -199,7 +203,7 @@ private fun Choice(cell: ImeControlContent.Cell, enabled: Boolean, active: () ->
     }
 }
 
-private enum class Kind { Letter, Auxiliary, Return, Mode, Choice, First, Brand }
+private enum class Kind { Letter, Auxiliary, Return, Mode, Choice, First, Brand, VoiceCancel }
 
 @Composable
 private fun ImeButton(
@@ -223,7 +227,7 @@ private fun ImeButton(
     val colors = tokens.colors
     val cap = kind == Kind.Letter || kind == Kind.Auxiliary || kind == Kind.Return
     val fill = when {
-        pressed -> colors.surfaceMuted
+        pressed || kind == Kind.VoiceCancel -> colors.surfaceMuted
         kind == Kind.Return -> Color(0xFF007AFF)
         selected || kind == Kind.First -> colors.accentContainer
         cap -> if (colors.isDark) Color(0xFF3D3D3D) else Color.White
@@ -231,6 +235,7 @@ private fun ImeButton(
     }
     val ink = when {
         !enabled -> colors.disabledContent
+        kind == Kind.VoiceCancel -> colors.error
         pressed -> colors.contentPrimary
         kind == Kind.Return -> Color.White
         selected || kind == Kind.First -> colors.onAccentContainer
@@ -238,7 +243,11 @@ private fun ImeButton(
     }
     val palette = ActionPalette(fill, ink, colors.disabledContainer, colors.disabledContent,
         colors.contentPrimary.copy(alpha = 0.14f), colors.isFlat || tokens.motion.reduced)
-    val radius = if (kind == Kind.Mode) 15.dp else 9.dp
+    val radius = when (kind) {
+        Kind.Mode -> 15.dp
+        Kind.VoiceCancel -> 18.dp
+        else -> 9.dp
+    }
     val fire: () -> Unit = { if (enabled && active()) click() }
     val target = modifier.testTag(tag)
         .actionTarget(OpenLessComponentState(enabled = enabled, selected = selected), description,
@@ -271,6 +280,7 @@ private fun ImeLabel(label: String, ink: Color, kind: Kind, modifier: Modifier =
         Kind.Letter -> 16.5.sp
         Kind.Auxiliary, Kind.Return, Kind.Mode -> 12.5.sp
         Kind.Brand -> 16.sp
+        Kind.VoiceCancel -> 15.sp
         else -> 17.sp
     }
     val bold = kind == Kind.First || kind == Kind.Brand

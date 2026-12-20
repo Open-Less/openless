@@ -1146,6 +1146,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     if (recording) {
                         viewVoiceOwner = ImeRequestOwner(sessionEpoch, imeRequestId)
                         typingVoiceOwner = viewVoiceOwner
+                        // toggleDictation rendered STARTING before this panel owned the request.
+                        // Recompute Cancel now; the first session frame may be delayed.
+                        renderVoiceUi()
                     }
                     recording
                 }

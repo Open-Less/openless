@@ -4,9 +4,12 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.graphics.drawable.ColorDrawable
+import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.TextView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
@@ -133,6 +136,286 @@ class ImeSurfaceHostInstrumentedTest {
         OpenLessImeService::class.java.getDeclaredField(name).apply { isAccessible = true }.get(service)
     private fun setField(service: OpenLessImeService, name: String, value: Any?) {
         OpenLessImeService::class.java.getDeclaredField(name).apply { isAccessible = true }.set(service, value)
+    }
+
+    private class ControlProbe(context: Context) : ImeControlSlot(context) {
+        var model: ImeControlContent? = null
+        var revocations = 0
+        override fun render(content: ImeControlContent) { model = content }
+        override fun cancelInteractions() { revocations++ }
+        fun cancelButton() = model as ImeControlContent.VoiceCancel
+    }
+
+    private fun withTypingPanel(
+        candidate: Boolean,
+        checkPanel: (ImeTypingPanel, List<ControlProbe>, List<Boolean>) -> Unit,
+    ) = onMain {
+        val previous = ImeSurfaceHost.candidate
+        val slots = mutableListOf<ControlProbe>()
+        val ends = mutableListOf<Boolean>()
+        try {
+            ImeSurfaceHost.candidate = if (candidate) ImeControlFactory { ctx, _ ->
+                ControlProbe(ctx).also { slots.add(it) }
+            } else null
+            val service = newService()
+            val panel = ImeTypingPanel(service, ImePalette.resolve(false), View(service),
+                onAction = { error("Unexpected key: $it") }, onFeedback = {},
+                onVoiceStart = { false }, onVoiceEnd = { ends.add(it) })
+            panel.renderKeyboard(ImeKeyboardLayer.LETTERS, ImeTypingLanguage.ENGLISH,
+                ImeLetterCase.LOWER, "Enter", englishUi = false)
+            measure(panel, dp(300), View.MeasureSpec.EXACTLY)
+            try {
+                checkPanel(panel, slots, ends)
+            } finally {
+                panel.closeTransientUi()
+            }
+        } finally {
+            ImeSurfaceHost.candidate = previous
+        }
+    }
+
+    private fun cancelLabel(view: View): TextView? {
+        if (view is TextView && view.isClickable && view.text.toString() in listOf("取消", "Cancel")) return view
+        if (view is ViewGroup) for (i in 0 until view.childCount) {
+            cancelLabel(view.getChildAt(i))?.let { return it }
+        }
+        return null
+    }
+
+    @Test fun typingVoiceWithoutFactoryKeepsTheViewsButton() = withTypingPanel(false) { panel, slots, ends ->
+        panel.renderVoice("Busy", recording = false, busy = true, cancellable = false)
+        assertTrue(slots.isEmpty())
+        val button = checkNotNull(cancelLabel(panel))
+        assertFalse(button.isEnabled)
+        panel.renderVoice("Processing", recording = false, busy = true, cancellable = true)
+        assertSame(button, cancelLabel(panel))
+        assertTrue(button.isEnabled)
+        assertTrue(button.performClick())
+        assertEquals(listOf(true), ends)
+    }
+
+    @Test fun typingVoiceRevokesDisabledClosedAndHiddenCallbacks() = withTypingPanel(true) { panel, slots, ends ->
+        panel.renderVoice("Processing", false, true)
+        val slot = slots.single { it.model is ImeControlContent.VoiceCancel }
+        val first = slot.cancelButton()
+        assertEquals("取消", first.label)
+        assertTrue(first.enabled)
+        assertTrue(cancelLabel(panel) == null)
+        assertFalse(slot.isClickable)
+        assertFalse(panel.hasFocus())
+        val before = slot.revocations
+        panel.renderVoice("Busy", false, true, cancellable = false)
+        assertTrue(slot.revocations > before)
+        val disabled = slot.cancelButton()
+        assertFalse(disabled.enabled)
+        disabled.cancel()
+        first.cancel()
+        panel.renderVoice("Processing", false, true)
+        val closed = slot.cancelButton()
+        panel.closeTransientUi()
+        closed.cancel()
+        panel.renderVoice("Processing", false, true)
+        val hidden = slot.cancelButton()
+        panel.renderVoice("", false, false)
+        assertEquals(View.GONE, (slot.parent as View).visibility)
+        panel.renderVoice("Processing", false, true)
+        assertEquals(View.VISIBLE, (slot.parent as View).visibility)
+        listOf(first, disabled, closed, hidden).forEach { it.cancel() }
+        assertTrue(ends.isEmpty())
+        slot.cancelButton().cancel()
+        assertEquals(listOf(true), ends)
+    }
+
+    @Test fun typingVoiceReleaseTransfersCancelToProcessingOnlyOnce() = withTypingPanel(true) { panel, slots, ends ->
+        panel.renderKeyboard(ImeKeyboardLayer.LETTERS, ImeTypingLanguage.ENGLISH,
+            ImeLetterCase.LOWER, "Enter", englishUi = true)
+        panel.renderVoice("Recording", true, false)
+        val slot = slots.single { it.model is ImeControlContent.VoiceCancel }
+        val recording = slot.cancelButton()
+        val before = slot.revocations
+        panel.renderVoice("Recording", true, false, level = 0.5f)
+        assertSame(recording, slot.cancelButton())
+        assertEquals(before, slot.revocations)
+        panel.renderVoice("Processing", false, true)
+        val processing = slot.cancelButton()
+        assertEquals("Cancel", processing.label)
+        recording.cancel()
+        assertTrue(ends.isEmpty())
+        processing.cancel()
+        processing.cancel()
+        panel.renderVoice("Processing", false, true)
+        assertFalse(slot.cancelButton().enabled)
+        slot.cancelButton().cancel()
+        assertEquals(listOf(true), ends)
+        panel.renderVoice("", false, false)
+        panel.renderVoice("Recording", true, false)
+        processing.cancel()
+        assertEquals(listOf(true), ends)
+        slot.cancelButton().cancel()
+        assertEquals(listOf(true, true), ends)
+    }
+
+    private class HeldSpace(private val panel: ImeTypingPanel, slots: List<ControlProbe>) {
+        private val keys = slots.single { it.model is ImeControlContent.Keys }
+        private val space = (keys.model as ImeControlContent.Keys).faces.single { it.spec.action == ImeKeyAction.Space }
+        private val grid = keys.parent as View
+        private val down = SystemClock.uptimeMillis()
+        private val held = ImeTypingPanel::class.java.getDeclaredField("holdingVoice").apply { isAccessible = true }
+        val holding get() = held.getBoolean(panel)
+
+        init {
+            send(MotionEvent.ACTION_DOWN)
+            assertTrue((keys.model as ImeControlContent.Keys).faces.single { it.pressed }.spec.action == ImeKeyAction.Space)
+            // Only bypass the detached fixture's long-press timer and microphone admission.
+            held.setBoolean(panel, true)
+        }
+
+        fun send(action: Int, rise: Int = 0) {
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                space.left + space.width / 2f, space.top + space.height / 2f - rise, 0)
+            try { grid.dispatchTouchEvent(event) } finally { event.recycle() }
+        }
+    }
+
+    @Test fun heldSpaceCanCancelStartingBeforeFirstSessionFrame() = withTypingPanel(true) { panel, slots, ends ->
+        val space = HeldSpace(panel, slots)
+        val service = panel.context as OpenLessImeService
+        val owner = ImeRequestOwner(field(service, "sessionEpoch") as Long, 41L)
+        // Seed the admitted request without a microphone or JNI. The source contract
+        // checks that onVoiceStart performs the second render before returning.
+        setField(service, "typingPanel", panel)
+        setField(service, "imeRequestId", owner.requestId)
+        setField(service, "activeImeOwner", owner)
+        service.recording = true
+        val render = OpenLessImeService::class.java.getDeclaredMethod("renderVoiceUi", java.lang.Boolean.TYPE)
+            .apply { isAccessible = true }
+        render.invoke(service, false)
+        val slot = slots.single { it.model is ImeControlContent.VoiceCancel }
+        val unowned = slot.cancelButton()
+        assertFalse(unowned.enabled)
+
+        setField(service, "typingVoiceOwner", owner)
+        render.invoke(service, false)
+        val snapshot = OpenLessImeService::class.java.getDeclaredMethod("voiceUiState")
+            .apply { isAccessible = true }.invoke(service) as ImeVoiceUiSnapshot
+        assertEquals(ImeVoicePhase.STARTING, snapshot.phase)
+        val starting = slot.cancelButton()
+        assertTrue(starting.enabled)
+        space.send(MotionEvent.ACTION_MOVE) // refreshHeldVoice only; no capsule or session event
+        assertSame(starting, slot.cancelButton())
+        unowned.cancel()
+        assertTrue(ends.isEmpty())
+        starting.cancel()
+        assertFalse(space.holding)
+        space.send(MotionEvent.ACTION_UP)
+        starting.cancel()
+        assertEquals(listOf(true), ends)
+    }
+
+    @Test fun typingVoiceHeldSpaceCancelClearsPointerBeforeUp() = withTypingPanel(true) { panel, slots, ends ->
+        val space = HeldSpace(panel, slots)
+        panel.renderVoice("Starting", false, true, cancellable = false)
+        val slot = slots.single { it.model is ImeControlContent.VoiceCancel }
+        space.send(MotionEvent.ACTION_MOVE)
+        assertFalse(slot.cancelButton().enabled)
+        panel.renderVoice("Recording", true, false, cancellable = true)
+        val cancel = slot.cancelButton()
+        cancel.cancel()
+        assertFalse(space.holding)
+        space.send(MotionEvent.ACTION_UP)
+        cancel.cancel()
+        assertEquals(listOf(true), ends)
+    }
+
+    @Test fun processingBeforeSpaceUpKeepsCancelWithoutAnotherHostFrame() = withTypingPanel(true) { panel, slots, ends ->
+        val space = HeldSpace(panel, slots)
+        panel.renderVoice("Recording", true, false, cancellable = true)
+        val slot = slots.single { it.model is ImeControlContent.VoiceCancel }
+        val recording = slot.cancelButton()
+        panel.renderVoice("Processing", false, true, cancellable = true)
+        val held = slot.cancelButton()
+        assertTrue(held.enabled)
+        val before = slot.revocations
+        space.send(MotionEvent.ACTION_UP)
+        assertFalse(space.holding)
+        assertTrue(slot.revocations > before)
+        val sheet = slot.parent as ViewGroup
+        assertEquals(View.VISIBLE, sheet.visibility)
+        assertTrue((0 until sheet.childCount).any { (sheet.getChildAt(it) as? TextView)?.text == "正在处理…" })
+        val released = slot.cancelButton()
+        assertTrue(released.enabled)
+        recording.cancel()
+        held.cancel()
+        assertEquals(listOf(false), ends)
+        released.cancel()
+        assertEquals(listOf(false, true), ends)
+        assertFalse(slot.cancelButton().enabled)
+        released.cancel()
+        slot.cancelButton().cancel()
+        assertEquals(listOf(false, true), ends)
+    }
+
+    @Test fun spaceUpCannotRestoreLostCancelGrant() = withTypingPanel(true) { panel, slots, ends ->
+        val space = HeldSpace(panel, slots)
+        panel.renderVoice("Processing", false, true, cancellable = true)
+        val slot = slots.single { it.model is ImeControlContent.VoiceCancel }
+        val owned = slot.cancelButton()
+        panel.renderVoice("Busy", false, true, cancellable = false)
+        space.send(MotionEvent.ACTION_UP)
+        assertFalse(slot.cancelButton().enabled)
+        owned.cancel()
+        slot.cancelButton().cancel()
+        assertEquals(listOf(false), ends)
+    }
+
+    @Test fun processingCancelAfterSpaceUpExpiresOnHide() = withTypingPanel(true) { panel, slots, ends ->
+        val space = HeldSpace(panel, slots)
+        panel.renderVoice("Processing", false, true, cancellable = true)
+        val slot = slots.single { it.model is ImeControlContent.VoiceCancel }
+        space.send(MotionEvent.ACTION_UP)
+        val released = slot.cancelButton()
+        panel.closeTransientUi()
+        released.cancel()
+        panel.renderVoice("", false, false)
+        panel.renderVoice("Processing", false, true, cancellable = true)
+        released.cancel()
+        assertEquals(listOf(false), ends)
+        slot.cancelButton().cancel()
+        assertEquals(listOf(false, true), ends)
+    }
+
+    @Test fun spaceReleaseWhileRecordingWaitsForProcessingGrant() = withTypingPanel(true) { panel, slots, ends ->
+        val space = HeldSpace(panel, slots)
+        panel.renderVoice("Recording", true, false, cancellable = true)
+        val slot = slots.single { it.model is ImeControlContent.VoiceCancel }
+        val recording = slot.cancelButton()
+        space.send(MotionEvent.ACTION_UP)
+        recording.cancel()
+        slot.cancelButton().cancel()
+        assertEquals(listOf(false), ends)
+        panel.renderVoice("Processing", false, true, cancellable = true)
+        recording.cancel()
+        assertEquals(listOf(false), ends)
+        slot.cancelButton().cancel()
+        assertEquals(listOf(false, true), ends)
+    }
+
+    @Test fun cancelledSpaceNeverTransfersProcessingCancel() {
+        for (swipe in listOf(true, false)) withTypingPanel(true) { panel, slots, ends ->
+            val space = HeldSpace(panel, slots)
+            panel.renderVoice("Processing", false, true, cancellable = true)
+            val slot = slots.single { it.model is ImeControlContent.VoiceCancel }
+            val held = slot.cancelButton()
+            if (swipe) {
+                space.send(MotionEvent.ACTION_MOVE, dp(64))
+                space.send(MotionEvent.ACTION_UP, dp(64))
+            } else space.send(MotionEvent.ACTION_CANCEL)
+            assertFalse(space.holding)
+            assertEquals(listOf(true), ends)
+            held.cancel()
+            slot.cancelButton().cancel()
+            assertEquals(listOf(true), ends)
+        }
     }
 
     @Test fun serviceThemeRefreshDoesNotReplaceTheFrameworkRoot() {
