@@ -41,6 +41,7 @@ openless-core = { path = "../app/crates/openless-core" }
 openless-host-filesystem = { path = "../app/crates/openless-host-filesystem" }
 openless-platform-profile = { path = "../app/crates/openless-platform-profile" }
 openless-desktop-host = { path = "../app/crates/openless-desktop-host" }
+openless-side-aware-keys = { path = "../app/crates/openless-side-aware-keys" }
 cpal = { path = "../app/vendor/cpal" }
 anyhow = "1"
 auto-launch = "=0.6.0"

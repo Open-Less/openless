@@ -13,6 +13,7 @@ members = [
 ]
 exclude = [
     "crates/openless-desktop-host",
+    "crates/openless-side-aware-keys",
     "crates/openless-desktop-audio-cue",
     "vendor/cpal",
     "vendor/cpal-linux",

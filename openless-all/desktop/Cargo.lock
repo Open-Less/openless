@@ -6042,6 +6042,7 @@ dependencies = [
  "openless-desktop-host",
  "openless-host-filesystem",
  "openless-platform-profile",
+ "openless-side-aware-keys",
  "openless-ui",
  "parking_lot",
  "reqwest",
@@ -6118,6 +6119,13 @@ version = "0.1.0"
 dependencies = [
  "openless-core",
  "serde_json",
+]
+
+[[package]]
+name = "openless-side-aware-keys"
+version = "0.1.0"
+dependencies = [
+ "windows 0.58.0",
 ]
 
 [[package]]

@@ -8,6 +8,7 @@ use crate::hotkey::{HotkeyCombinedEdge, HotkeyEvent};
 use crate::shortcut_binding::{is_side_specific_modifier_tag, normalize_side_modifier_tag};
 use crate::types::ShortcutBinding;
 use openless_core::is_modifier_chord_binding;
+pub use openless_side_aware_keys::SideModifier;
 
 #[cfg(test)]
 pub(crate) static TEST_MONITOR_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -179,18 +180,6 @@ impl SideAwareComboState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SideModifier {
-    CmdLeft,
-    CmdRight,
-    CtrlLeft,
-    CtrlRight,
-    AltLeft,
-    AltRight,
-    ShiftLeft,
-    ShiftRight,
-}
-
 pub struct SideAwareComboMonitor;
 
 impl SideAwareComboMonitor {
@@ -335,11 +324,57 @@ fn primary_eq(expected: &str, actual: &str) -> bool {
     expected.trim().eq_ignore_ascii_case(actual.trim())
 }
 
-#[cfg_attr(target_os = "macos", path = "../../macos/host/src/side_aware_combo.rs")]
-#[cfg_attr(windows, path = "../../windows/host/src/side_aware_combo.rs")]
-pub mod platform;
+#[cfg(target_os = "macos")]
+pub mod platform {
+    use super::{handle_primary_key, handle_side_modifier};
+    use std::os::raw::c_int;
+
+    const COMBINED_SESSION: c_int = 1;
+
+    pub(crate) fn keycode_is_down(keycode: i64) -> bool {
+        unsafe { crate::event_tap::CGEventSourceKeyState(COMBINED_SESSION, keycode as u16) }
+    }
+
+    pub fn dispatch_keycode(keycode: i64, flags_changed: bool, flags: u64, pressed: bool) -> bool {
+        if flags_changed {
+            if let Some(side) = side_from_keycode(keycode) {
+                let down = resolve_side_pressed_from_flags(keycode, flags)
+                    .unwrap_or_else(|| keycode_is_down(keycode));
+                handle_side_modifier(side, down);
+            }
+            return false;
+        }
+        if let Some(primary) = macos_keycode_to_primary(keycode) {
+            handle_primary_key(primary, pressed);
+        }
+        false
+    }
+
+    pub(crate) use openless_side_aware_keys::macos_keycode_to_primary;
+    pub(crate) use openless_side_aware_keys::resolve_side_pressed_from_flags;
+    pub(crate) use openless_side_aware_keys::side_from_keycode;
+}
+
+#[cfg(windows)]
+pub mod platform {
+    use super::{handle_primary_key, handle_side_modifier};
+    pub(crate) use openless_side_aware_keys::normalize_windows_vk;
+    use openless_side_aware_keys::{primary_from_vk, side_from_vk};
+
+    pub fn dispatch_vk(vk_code: u32, pressed: bool) -> bool {
+        if let Some(side) = side_from_vk(vk_code) {
+            handle_side_modifier(side, pressed);
+            return false;
+        }
+        if let Some(primary) = primary_from_vk(vk_code) {
+            handle_primary_key(&primary, pressed);
+        }
+        false
+    }
+}
 
 #[cfg(target_os = "macos")]
+#[allow(unused_imports)]
 pub(crate) use platform::macos_keycode_to_primary;
 #[cfg(windows)]
 pub(crate) use platform::normalize_windows_vk;
