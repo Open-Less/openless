@@ -65,12 +65,12 @@ fn trim_merge_pool(texts: &mut Vec<(String, u16)>, exact: &[String]) {
             three += 1;
         }
     }
-    for i in 0..texts.len() {
+    for (keep_slot, _) in keep.iter_mut().zip(texts.iter()).skip(0) {
         if kept == MERGE_POOL_CAP {
             break;
         }
-        if !keep[i] {
-            keep[i] = true;
+        if !*keep_slot {
+            *keep_slot = true;
             kept += 1;
         }
     }
