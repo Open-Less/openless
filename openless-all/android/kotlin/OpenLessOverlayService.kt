@@ -150,6 +150,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
     private var dragging = false
     private var longPressRecording = false
     private var pendingSwipe: SwipeDirection? = null
+    private var showingSwipePreview = false
     private var swipeConsumed = false
     private val sessionOwnership = OverlaySessionOwnership()
     private var currentFrameSessionId: String? = null
@@ -213,9 +214,12 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
         else -> OverlayVisualState.Idle
     }
 
-    private fun renderNativeBall(ball: OverlayBallWindow, state: OverlayVisualState) {
+    private fun renderNativeBall(ball: OverlayBallWindow, state: OverlayVisualState, swipePreview: Boolean = false) {
         val binding = nativeBinding
         val live = binding != null && nativeListenerLive(ball, binding)
+        // A producer frame supersedes the preview even if both display Error.
+        // The pending direction still belongs to the gesture, not the display.
+        showingSwipePreview = swipePreview
         ball.render(state, available = live && nativeMirrorSession == null && binding?.ending == false,
             activeRequestId = binding?.takeIf { live && it.active }?.requestId)
     }
@@ -245,7 +249,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
             if (root is OverlayBallWindow) {
                 root.discardNativeGesture = {
                     if (nativeListenerLive(root, binding)) {
-                        val preview = pendingSwipe != null
+                        val preview = pendingSwipe != null && showingSwipePreview
                         resetTouchState()
                         if (preview) renderNativeBall(root, currentOverlayVisual())
                     }
@@ -314,6 +318,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
         dragging = false
         swipeConsumed = false
         pendingSwipe = null
+        showingSwipePreview = false
         longPressRecording = false
     }
 
@@ -1171,10 +1176,10 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
         }
     }
 
-    private fun applyVisualState(state: OverlayVisualState) {
+    private fun applyVisualState(state: OverlayVisualState, swipePreview: Boolean = false) {
         if (!::iconContainer.isInitialized || !::iconButton.isInitialized) return
         (iconContainer as? OverlayBallWindow)?.let { ball ->
-            renderNativeBall(ball, state)
+            renderNativeBall(ball, state, swipePreview)
             return
         }
         val (alpha, fill, stroke, strokeWidth, enabled) =
@@ -1253,9 +1258,9 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
         when (gestureAction(direction)) {
             "quick_note",
             "translation",
-            "style_pack" -> applyVisualState(OverlayVisualState.Processing)
-            "voice_edit" -> applyVisualState(OverlayVisualState.Processing)
-            "cancel" -> applyVisualState(OverlayVisualState.Error)
+            "style_pack",
+            "voice_edit" -> applyVisualState(OverlayVisualState.Processing, swipePreview = true)
+            "cancel" -> applyVisualState(OverlayVisualState.Error, swipePreview = true)
             else -> Unit
         }
     }

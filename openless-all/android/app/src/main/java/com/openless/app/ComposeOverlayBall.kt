@@ -40,6 +40,14 @@ internal data class BallFrame(
         (visual == OverlayVisualState.Idle || visual == OverlayVisualState.Error)
     val mayClick get() = available && (active || tapMode)
 
+    fun visualFeedback(zh: Boolean): Pair<String, String> = when (visual) {
+        OverlayVisualState.Idle -> "mic" to if (zh) "待机" else "Idle"
+        OverlayVisualState.Armed -> "clock" to if (zh) "准备中" else "Starting"
+        OverlayVisualState.Recording -> "audio-lines" to if (zh) "录音中" else "Recording"
+        OverlayVisualState.Processing -> "hourglass" to if (zh) "处理中" else "Processing"
+        OverlayVisualState.Error -> "circle-x" to if (zh) "出错或取消" else "Error or cancellation"
+    }
+
     fun release(approved: Boolean, held: Boolean): Release = when {
         expanded -> Release.Close
         !approved || !tapMode || !available -> Release.Ignore
@@ -128,13 +136,7 @@ internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context)
             val snapshot = binding.snapshot
             val zh = LocalConfiguration.current.locales[0].language == "zh"
             fun t(c: String, e: String) = if (zh) c else e
-            val (glyph, status) = when (snapshot.visual) {
-                OverlayVisualState.Idle -> "mic" to t("待机", "Idle")
-                OverlayVisualState.Armed -> "clock" to t("准备中", "Starting")
-                OverlayVisualState.Recording -> "audio-lines" to t("录音中", "Recording")
-                OverlayVisualState.Processing -> "hourglass" to t("处理中", "Processing")
-                OverlayVisualState.Error -> "circle-x" to t("出错或取消", "Error or cancellation")
-            }
+            val (glyph, status) = snapshot.visualFeedback(zh)
             val swipeGuide = guide
             val label = when {
                 snapshot.expanded -> t("收起录音滑动手势配置", "Close configured swipe guide")

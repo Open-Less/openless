@@ -601,6 +601,51 @@ class OverlayBallDispatchTest {
         assertEquals(listOf("start"), actions)
     }
 
+    private fun terminalErrorDuringPreview(cancelPreview: Boolean, tail: () -> Unit) = withBall {
+        assertTrue(ball.performClick())
+        confirmRecording()
+        val request = checkNotNull(ball.frame.activeRequestId)
+        touch(MotionEvent.ACTION_DOWN)
+        if (cancelPreview) {
+            touch(MotionEvent.ACTION_MOVE, y = -1000f)
+            assertEquals(OverlayVisualState.Error, ball.frame.visual)
+        } else {
+            touch(MotionEvent.ACTION_MOVE, x = -1000f)
+            assertEquals(OverlayVisualState.Processing, ball.frame.visual)
+        }
+        assertEquals(request, ball.frame.activeRequestId)
+        app.fake.event("error", request, "00000000-0000-0000-0000-000000000001")
+        val failure = ball.buttonBinding
+        assertEquals(OverlayVisualState.Error, failure.snapshot.visual)
+        assertFalse(failure.snapshot.active)
+
+        tail()
+        assertTrue(failure === ball.buttonBinding)
+        assertFalse(ball.frame.expanded)
+        assertEquals("circle-x" to "出错或取消", ball.frame.visualFeedback(zh = true))
+        assertEquals("circle-x" to "Error or cancellation", ball.frame.visualFeedback(zh = false))
+        assertEquals(listOf("start"), actions)
+
+        ball.layout(0, 0, 100, 100)
+        touch(MotionEvent.ACTION_DOWN)
+        touch(MotionEvent.ACTION_UP)
+        assertEquals(listOf("start", "start"), actions)
+        assertEquals(OverlayVisualState.Armed, ball.frame.visual)
+        assertTrue(checkNotNull(ball.frame.activeRequestId) != request)
+    }
+
+    @Test fun staleSwipeUpKeepsTerminalError() = terminalErrorDuringPreview(false) {
+        touch(MotionEvent.ACTION_UP)
+    }
+
+    @Test fun staleSwipeCancelKeepsTerminalError() = terminalErrorDuringPreview(false) {
+        touch(MotionEvent.ACTION_CANCEL)
+    }
+
+    @Test fun secondPointerCannotDismissErrorAfterCancelPreview() = terminalErrorDuringPreview(true) {
+        interrupt(1)
+    }
+
     @Test fun secondPointerDropsPreviewAndTailButNextSingleSwipeCommits() = withBall {
         assertTrue(ball.performClick())
         confirmRecording()
