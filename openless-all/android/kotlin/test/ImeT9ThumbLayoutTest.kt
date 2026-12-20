@@ -78,9 +78,12 @@ class ImeT9ThumbLayoutTest {
         assertEquals(listOf("ime-t9-punctuation", "ime-t9-digits", "ime-t9-swap-gap", "ime-t9-pinyin", "ime-t9-actions"), order)
         assertTrue((0 until split.childCount - 1).all { split.getChildAt(it).left < split.getChildAt(it + 1).left })
 
-        // Left: punctuation rail ，。？！ plus numeric keypad 1-9 / 0.
+        // Left: punctuation rail ，。？！ with 符号 below, plus numeric keypad 1-9 / 0.
         val punctuation = panel.findViewWithTag<View>("ime-t9-punctuation")!!
-        assertEquals(listOf("，", "。", "？", "！"), texts(punctuation))
+        assertEquals(listOf("，", "。", "？", "！", "符号"), texts(punctuation))
+        val symbols = panel.findViewWithTag<View>("ime-t9-symbols")!!
+        val marksRail = (punctuation as ViewGroup).getChildAt(0)
+        assertTrue("符号 must sit below the punctuation rail", symbols.top >= marksRail.bottom)
         for (n in 0..9) assertNotNull("numeric key $n", panel.findViewWithTag<View>("ime-key-t9-digit-$n"))
 
         // Right: nine-key pinyin pad plus 0空格 / . / 表情.
@@ -105,6 +108,56 @@ class ImeT9ThumbLayoutTest {
         assertEquals(listOf("⌫", "清空", "换行"), (0 until actions.childCount).map { (actions.getChildAt(it) as TextView).text.toString() })
         assertTrue("换行 must span two rows: delete=${actions.getChildAt(0).height} enter=${actions.getChildAt(2).height}",
             actions.getChildAt(2).height > actions.getChildAt(0).height * 1.5f)
+    }
+
+    @Test fun thumbSplitRightBottomRowAlignsWithNineKeyColumns() {
+        val panel = ImeTypingPanel(context, ImePalette.resolve(false), View(context), {}, {}, { false }, {})
+        panel.setKeyboardForm(ImeKeyboardForm.Split)
+        panel.showLocalChinese("pinyin9", emptyList()) {}
+        measureLayout(panel, 1080)
+        val pinyin = panel.findViewWithTag<ViewGroup>("ime-t9-pinyin")!!
+        val rows = (0 until pinyin.childCount).map { pinyin.getChildAt(it) as ViewGroup }
+        assertEquals(4, rows.size)
+        val columns = rows.map { row -> (0 until row.childCount).map { row.getChildAt(it) } }
+        for (c in 0..2) {
+            val reference = columns[0][c]
+            for (r in 1..3) {
+                val key = columns[r][c]
+                assertEquals("col $c row $r left", reference.left, key.left)
+                assertEquals("col $c row $r right", reference.right, key.right)
+                assertEquals("col $c row $r width", reference.width, key.width)
+            }
+        }
+        assertEquals("空格", (columns[3][0] as TextView).text.toString())
+        assertEquals("。", (columns[3][1] as TextView).text.toString())
+        assertEquals("表情", (columns[3][2] as TextView).text.toString())
+    }
+
+    @Test fun thumbSplitLeftBottomRowHasLanguageSystemAndZero() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val c = owner.get()
+            val actions = mutableListOf<ImeKeyAction>()
+            var system = 0
+            val panel = ImeTypingPanel(c, ImePalette.resolve(false), View(c),
+                { actions += it }, {}, { false }, {}, onSystemInputMethod = { system++ })
+            c.setContentView(panel)
+            panel.setKeyboardForm(ImeKeyboardForm.Split)
+            panel.showLocalChinese("pinyin9", emptyList()) {}
+            measureLayout(panel, 1080)
+            val lang = panel.findViewWithTag<View>("ime-t9-language")!!
+            val systemKey = panel.findViewWithTag<View>("ime-t9-system")!!
+            val zero = panel.findViewWithTag<View>("ime-key-t9-digit-0")!!
+            val nine = panel.findViewWithTag<View>("ime-key-t9-digit-9")!!
+            val seven = panel.findViewWithTag<View>("ime-key-t9-digit-7")!!
+            assertTrue("language left of system left of 0", lang.left < systemKey.left && systemKey.left < zero.left)
+            assertEquals("0 aligns under 9", nine.left, zero.left)
+            assertEquals(nine.right, zero.right)
+            assertEquals("language aligns under 7", seven.left, lang.left)
+            lang.performClick()
+            systemKey.performClick()
+            assertEquals(listOf<ImeKeyAction>(ImeKeyAction.Language), actions)
+            assertEquals(1, system)
+        }
     }
 
     @Test fun thumbSplitSwapFlipsWholeSidesAndActionsStayClickable() {
