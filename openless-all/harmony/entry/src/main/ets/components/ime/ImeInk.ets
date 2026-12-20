@@ -342,6 +342,7 @@ export struct ImeInk {
     this.panel = ''
   }
   @Builder pad() {
+    // Stay within the body allocation when the toolbar menu expands above us.
     Column({ space: 6 }) {
       // HM-U3: candidates now replace the top toolbar (InputMethodPanel.inkHeader),
       // not a strip inside the handwriting body.
@@ -384,10 +385,9 @@ export struct ImeInk {
         ImeKey({ label: this.zh ? '中' : 'EN', language: true, color: '#BEC1C6', weight: 1.9, glyphScale: this.keyScale(),
           modeChoice: true, currentKeyboard: this.keyboard, chooseMode: (id: string) => this.applyMode(id),
           tap: () => session.toggleLanguage() })
-        ImeKey({ label: '键盘', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 0.95, glyphScale: this.keyScale(),
-          modeTap: true, currentKeyboard: this.keyboard, chooseMode: (id: string) => this.applyMode(id),
-          onResizeKeyboard: () => { this.panel = '键盘大小' }, tap: () => {} })
-        ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: 2.8,
+        ImeKey({ label: '🌐', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 0.95, glyphScale: this.keyScale(),
+          tap: () => { this.panel = '键盘' } })
+        ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, color: '#BEC1C6', weight: 2.8,
           glyphScale: this.keyScale(), hold: 'voice', tap: () => session.space() })
         ImeKey({ label: '全屏', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 0.95, glyphScale: this.keyScale(),
           tap: () => { this.panel = '键盘大小' } })
@@ -398,6 +398,6 @@ export struct ImeInk {
         ImeKey({ label: this.enter, labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.85,
           glyphScale: this.keyScale(), tap: () => session.enter() })
       }.width('100%').height(this.h)
-    }.width('100%').height('100%')
+    }.width('100%').layoutWeight(1).clip(true)
   }
 }

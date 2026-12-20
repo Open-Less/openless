@@ -83,6 +83,10 @@ class PanelLayout {
     else if (this.mode === 'voice') this.voiceBottomOffset = value;
     else this.fixedBottomOffset = value;
   }
+  private refreshQueued: boolean = false;
+  private geometrySaveTimer: number = -1;
+  private moveLastSentAt: number = 0;
+  private moveCompletion: Promise<void> = Promise.resolve();
   private boundsMoving: boolean = false;
   private nextFloatWidth: number = 0;
   private nextFloatHeight: number = 0;
@@ -392,12 +396,8 @@ class PanelLayout {
     // reset bottomOffset to the default. Queue apply + save like the other
     // mutators, bound to the owner panel captured at key time.
     const panel = this.panel;
-    this.queue = this.queue.then(async (): Promise<void> => {
-      if (!panel || this.panel !== panel) return;
-      await this.apply();
-      if (this.panel !== panel) return;
-      await this.save();
-    }).catch(() => {
+    this.deferGeometrySave();
+    void this.refresh().catch(() => {
       if (this.panel === panel) imeStorage.setOrCreate('status', '键盘位置调整失败，请重新选择布局');
     });
   }
@@ -436,7 +436,7 @@ class PanelLayout {
             await this.apply();
             throw new Error('panel height failed');
           }
-          if (this.panel === panel) await this.save();
+          if (this.panel === panel) this.deferGeometrySave();
           if (this.queuedPanelHeight === target) break;
         }
       } finally {
@@ -525,8 +525,21 @@ class PanelLayout {
    * Persist floating bounds from the four-edge editor, coalescing a drag
    * stream into one queued apply/save chain (Android ImeFlexShell parity).
    */
+  /** Debounce persistence outside the native geometry queue. */
+  private deferGeometrySave(): void {
+    if (this.geometrySaveTimer >= 0) clearTimeout(this.geometrySaveTimer);
+    const panel = this.panel;
+    this.geometrySaveTimer = setTimeout((): void => {
+      this.geometrySaveTimer = -1;
+      this.queue = this.queue.then(async (): Promise<void> => {
+        if (panel && this.panel === panel) await this.save();
+      }).catch(() => {});
+    }, 180);
+  }
+
   setFloatingBounds(widthVp: number, heightVp: number, x: number, bottomOffsetVp: number): void {
-    if (!Number.isFinite(widthVp) || !Number.isFinite(heightVp)) return;
+    if (this.mode !== 'floating' || !this.panel || !Number.isFinite(widthVp) ||
+      !Number.isFinite(heightVp) || !Number.isFinite(x) || !Number.isFinite(bottomOffsetVp)) return;
     this.nextFloatWidth = this.clamp(widthVp, 240, 720);
     this.nextFloatHeight = this.clamp(heightVp, 220, 720);
     this.nextFloatX = this.clamp(x, 0, 1);
@@ -534,6 +547,9 @@ class PanelLayout {
     // 上边线不被拖出画面顶部（顶边可见钳制），与覆盖层口径一致。
     const screen = display.getDefaultDisplaySync();
     const screenH = screen.height / screen.densityPixels;
+    this.nextFloatWidth = this.clamp(this.nextFloatWidth, Math.min(240, screen.width / screen.densityPixels - 16),
+      Math.min(720, screen.width / screen.densityPixels - 16));
+    this.nextFloatHeight = this.clamp(this.nextFloatHeight, Math.min(220, screenH - 12), Math.min(720, screenH - 12));
     const maxBottom = Math.max(0, Math.min(MAX_BOTTOM_OFFSET_VP, screenH - this.nextFloatHeight - 12));
     this.nextFloatY = this.clamp(bottomOffsetVp, 0, maxBottom);
     if (this.boundsMoving) return;
@@ -548,9 +564,10 @@ class PanelLayout {
           this.bottomOffset = this.nextFloatY;
           this.geometry = '';
           this.dirty = true;
+          await this.moveCompletion;
           await this.apply();
           if (this.panel !== panel) break;
-          await this.save();
+          this.deferGeometrySave();
           if (this.panel !== panel || (this.floatWidth === this.nextFloatWidth &&
             this.floatHeight === this.nextFloatHeight && this.x === this.nextFloatX &&
             this.bottomOffset === this.nextFloatY)) break;
@@ -607,10 +624,20 @@ class PanelLayout {
     const bottomSnapshot = this.bottomOffset;
     const modeSnapshot = this.mode;
     const leftHandSnapshot = this.leftHand;
+    const screenHeightVp = screen.height / density;
+    const baseHeightVp = floating ? Math.min(this.floatingBaseHeightVp(), screenHeightVp - 12) :
+      Math.min(this.panelHeight + BOTTOM_SAFE_INSET_VP + PILL_RAISE_VP, this.fixedWindowCapVp(screenHeightVp));
+    const stableBottomVp = floating ? bottomSnapshot : Math.min(Math.max(0, bottomSnapshot),
+      this.maxFixedBottomVp(this.panelHeight, screenHeightVp));
+    const windowCapVp = floating ? screenHeightVp - Math.max(12, stableBottomVp) : this.fixedWindowCapVp(screenHeightVp);
+    // Keep the same card slot while closed. The keyboard and its bottom band
+    // then have identical geometry before, during and after a translation toggle.
+    const extensionSlotVp = Math.max(0, Math.min(Math.max(RAISED_ASSISTANT_HEIGHT, RAISED_COMPUTER_HEIGHT),
+      windowCapVp - baseHeightVp - (floating ? 0 : stableBottomVp) - resizeSnapshot));
     // HM-Q4: leftHand is part of the geometry key — flipping the single-hand
     // edge swaps the published insets, which the cached-geometry early
     // return above would otherwise swallow until an unrelated resize.
-    const geometry = screen.width + ':' + screen.height + ':' + density + ':' + modeSnapshot + ':' + this.scale + ':' + this.panelHeight + ':' + digits + ':' + this.floatWidth + ':' + this.floatHeight + ':' + this.x + ':' + bottomSnapshot + ':' + extensionSnapshot + ':' + resizeSnapshot + ':' + String(leftHandSnapshot);
+    const geometry = screen.width + ':' + screen.height + ':' + density + ':' + modeSnapshot + ':' + this.scale + ':' + this.panelHeight + ':' + digits + ':' + this.floatWidth + ':' + this.floatHeight + ':' + this.x + ':' + bottomSnapshot + ':' + extensionSlotVp + ':' + resizeSnapshot + ':' + String(leftHandSnapshot);
     // A resize can itself emit display/keyboard notifications. Do not resize
     // again unless the screen or requested layout actually changed.
     if (this.geometry === geometry) return;
@@ -618,8 +645,8 @@ class PanelLayout {
     // The safe area belongs to the native window, never to the typing rows.
     const inset = floating ? 0 : BOTTOM_SAFE_INSET_VP;
     const pill = floating ? 0 : PILL_RAISE_VP;
-    const requestedHeight = (floating ? this.floatingBaseHeightVp() : this.panelHeight + inset + pill) + extensionSnapshot;
-    const minimumPanelVp = ImeThemeV2.headerHeight + inset + pill + 4 * 12 + extensionSnapshot;
+    const requestedHeight = baseHeightVp + extensionSlotVp;
+    const minimumPanelVp = ImeThemeV2.headerHeight + inset + pill + 4 * 12 + extensionSlotVp;
     // The 65%-of-screen cap applies to the keyboard proper; a raised card
     // may protrude past it (Android RaisedKeyboardHost grows the window by
     // the extension height on top of the keyboard) but never past the
@@ -643,15 +670,14 @@ class PanelLayout {
     // maxPanelVp 的 70% 封顶再兜底，键区与卡片仍完整可见（同 HM-N1-GUARD）。
     // minimumPanelVp 地板保留为下限护栏，不再是唯一让位标准。不回写存盘值。
     const baseBottom = floating ? 0 : Math.min(bottomBandRaw, this.maxFixedBottomVp(this.panelHeight, screen.height / density));
-    const bottomBand = Math.min(baseBottom, Math.max(0, fixedCapVp - requestedHeight));
+    const bottomBand = baseBottom;
     // HM-N1-GUARD: FLG_FIXED 窗口高为 SDK 硬上限 70% 屏高（@ohos.inputMethodEngine.d.ts
     // adjustPanelRect 注释）。65% 首选上限按设计放卡片外凸，但总高超过 70% 时末段钳制会把
     // 顶部卡片区截出窗外——翻译/润色/输入到电脑表现为「完全打不开」。故固定态先把总高
     // 封顶在 70% 内，键行由 availableKeyHeight 自然压缩（12vp 地板兜底），卡片永远完整可见；
     // 浮动态上限为全屏高不受此限。minimumPanelVp 地板同样不得越 70%（极矮屏优先保卡）。
-    const maxPanelVp = Math.min(fixedCapVp, screen.height / density, requestedHeight + bottomBand,
-      Math.max(Math.min(minimumPanelVp + bottomBand, fixedCapVp), Math.floor(screen.height * 0.65 / density) + extensionSnapshot + bottomBand));
-    const surfaceVp = maxPanelVp - bottomBand - inset - pill - extensionSnapshot;
+    const maxPanelVp = Math.min(fixedCapVp, screen.height / density, requestedHeight + bottomBand);
+    const surfaceVp = maxPanelVp - bottomBand - inset - pill - extensionSlotVp;
     const showNumberRow = digits && surfaceVp >= 220;
     const rows = showNumberRow ? 5 : 4;
     const width = floating ? Math.round(Math.min(screen.width - 16 * density, Math.max(240 * density, (this.floatWidth > 0 ? this.floatWidth : Math.min(screen.width / density * 0.9, 400 * this.scale)) * density))) : screen.width;
@@ -705,7 +731,7 @@ class PanelLayout {
       height = screen.width > screen.height ? landscapeHeight : portraitHeight;
       // Anchor avoidance to the card-free keyboard even when the cap consumes
       // some bottom space. Round the avoided height once, not each band.
-      const avoidVp = Math.min(fixedCapVp, Math.min(requestedHeight - extensionSnapshot,
+      const avoidVp = Math.min(fixedCapVp, Math.min(requestedHeight - extensionSlotVp,
         Math.floor(screen.height * 0.65 / density)) + baseBottom + resizeVp) - PILL_RAISE_VP;
       // Nonnegative avoidY bounds each avoided height by its capped rect.
       const avoidPx = Math.max(1, Math.round(avoidVp * density));
@@ -733,7 +759,7 @@ class PanelLayout {
           await panel.resize(width, height);
         }
       }
-    } else {
+    } else if (width !== this.width || height !== this.height) {
       await panel.resize(width, height);
     }
     if (this.panel !== panel) return;
@@ -767,18 +793,20 @@ class PanelLayout {
     imeStorage.setOrCreate('keyboardPanelDefaultHeight', this.resolveDefaultHeight(screen.width / density, screen.height / density));
     imeStorage.setOrCreate('keyboardPanelHeight', this.panelHeight);
     imeStorage.setOrCreate('keyboardPanelActualHeight', height / density);
-    imeStorage.setOrCreate('keyboardExtensionHeight', extensionSnapshot);
+    imeStorage.setOrCreate('keyboardExtensionHeight', extensionSlotVp);
     console.info('[OpenLess IME] layout=' + layout + ' requested=' + this.mode + ' width=' + width + ' height=' + height);
   }
 
   refresh(): Promise<void> {
+    if (this.refreshQueued) return this.queue;
+    this.refreshQueued = true;
     const panel = this.panel;
-    this.queue = this.queue.then(() => {
-      // The owner can change while this request waits in the queue; an old
-      // request must not resize a newer panel.
+    this.queue = this.queue.then(async (): Promise<void> => {
+      this.refreshQueued = false;
       if (this.panel !== panel) return;
-      return this.apply();
+      await this.apply();
     }).catch(() => {
+      this.refreshQueued = false;
       if (this.panel === panel) imeStorage.setOrCreate('status', '键盘尺寸调整失败，请重新选择布局');
     });
     return this.queue;
@@ -914,7 +942,7 @@ class PanelLayout {
   }
 
   drag(dx: number, dy: number): void {
-    if (this.mode !== 'floating' || !this.panel) return;
+    if (this.mode !== 'floating' || !this.panel || !Number.isFinite(dx) || !Number.isFinite(dy)) return;
     // HM-Fix: 优先用 beginMove 缓存的屏幕几何，未缓存才回退查询。
     let screenW: number = this.moveWidthPx;
     let screenH: number = this.moveHeightPx;
@@ -927,7 +955,7 @@ class PanelLayout {
     // y is defined over the BASE height (see floatingTopPx), so drag room
     // must exclude the extension too — otherwise grabbing the toolbar
     // with a card open re-bases y and the keyboard jumps sideways.
-    const basePx = Math.round(this.floatingBaseHeightVp() * densityPx);
+    const basePx = this.height;
     this.nextX = this.clamp(this.dragX + dx * densityPx / Math.max(1, screenW - this.width), 0, 1);
     // HM-P1-F 悬浮移位：dx/dy 是相对按下点的累计 vp 位移，基准必须是
     // beginMove 拍下的 dragY 快照（而不是每帧被队列写回的实时 bottomOffset）。
@@ -936,7 +964,7 @@ class PanelLayout {
     // density 只在此处乘一次（vp -> px），队列里再除回 vp。
     const roomPx = Math.max(1, screenH - basePx);
     const bottomPx = Math.round(this.dragY * densityPx);
-    this.nextY = this.clamp(bottomPx - dy * densityPx, 0, Math.max(0, roomPx - 12 * densityPx));
+    this.nextY = Math.round(this.clamp(bottomPx - dy * densityPx, 0, Math.max(0, roomPx - 12 * densityPx)));
     // 轻量去重：钳制后目标没变就不再发 moveTo（拖动过程仅直移窗口，不走
     // apply/resize；松手由 endMove 落盘）。
     if (!this.moving && this.nextX === this.x &&
@@ -959,7 +987,14 @@ class PanelLayout {
       this.dirty = true;
       const px: number = Math.round(tx * (screenW - this.width));
       const py: number = this.floatingTopPx(screenH, densityPx, this.height);
-      panel.moveTo(px, py).then((): void => {
+      const waitMs = Math.max(0, 16 - (Date.now() - this.moveLastSentAt));
+      this.moveCompletion = new Promise<void>((resolve) => {
+        setTimeout((): void => resolve(), waitMs);
+      }).then(async (): Promise<void> => {
+        if (this.panel !== panel || this.mode !== 'floating') return;
+        this.moveLastSentAt = Date.now();
+        await panel.moveTo(px, py);
+      }).then((): void => {
         if (this.panel !== panel || this.mode !== 'floating') { this.moving = false; return }
         if (this.x === tx && Math.round(this.bottomOffset * densityPx) === tyPx &&
           this.nextX === tx && this.nextY === tyPx) { this.moving = false; return }
