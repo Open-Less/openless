@@ -20,8 +20,10 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.LayoutDirection
@@ -31,6 +33,9 @@ import com.openless.app.mainui.compose.designsystem.mochi.PosterGlyph
 
 private const val WaveStepMillis = 40
 private val microphoneBlue = Color(0xFF3D7EFF)
+private val returnBlue = Color(0xFF007AFF)
+private val minutesTeal = Color(0xFF30B0C7)
+private val minutesTealDark = Color(0xFF40CBE0)
 private val skies = listOf(
     listOf(Color(0xFF7AB8FF), Color(0xFFACD4FF), Color(0xFFE3F0FF)),
     listOf(Color(0xFF86A8FF), Color(0xFFB8CAFF), Color(0xFFEAEFFF)),
@@ -98,7 +103,9 @@ private fun KeyboardArt(wave: Int?) {
     ) {
         FlowRow(Modifier.fillMaxWidth().padding(horizontal = 3.dp),
             horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Row(Modifier.heightIn(min = 20.dp).background(colors.surfaceElevated, CircleShape).padding(horizontal = 7.dp),
+            Row(Modifier.testTag("poster.keyboard.style").heightIn(min = 20.dp)
+                .background(tokens.glass.container, tokens.shapes.pill)
+                .border(0.5.dp, tokens.glass.border, tokens.shapes.pill).padding(horizontal = 7.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Box(Modifier.wave(wave, 0)) { PosterGlyph("sparkles", 9.dp, colors.contentPrimary) }
                 BasicText("口语精简", style = tokens.typography.captionSmall.copy(fontSize = 9.sp, lineHeight = 12.sp))
@@ -122,7 +129,7 @@ private fun KeyboardArt(wave: Int?) {
             KeyCap("", 1.05f, "globe", wave, 5)
             KeyCap("中", 1.10f)
             KeyCap("空格", 4.45f)
-            KeyCap("换行", 2.2f)
+            KeyCap("换行", 2.2f, returnKey = true)
         }
     }
 }
@@ -133,15 +140,29 @@ private fun KeyStrip(modifier: Modifier = Modifier, content: @Composable RowScop
 }
 
 @Composable
-private fun RowScope.KeyCap(text: String, span: Float = 1f, glyph: String? = null, wave: Int? = null, step: Int = 0) {
+private fun RowScope.KeyCap(
+    text: String, span: Float = 1f, glyph: String? = null, wave: Int? = null, step: Int = 0,
+    returnKey: Boolean = false,
+) {
     val tokens = OpenLessTheme.tokens
     val colors = tokens.colors
+    val forced = tokens.appearance.accessibility.forcedColors
+    val fill = when {
+        returnKey -> if (forced) colors.accent else returnBlue
+        colors.isDark -> colors.surfaceMuted
+        else -> colors.surfaceElevated
+    }
     Box(Modifier.weight(span).heightIn(min = 20.dp).fillMaxHeight()
-        .background(if (colors.isDark) colors.surfaceMuted else colors.surfaceElevated, RoundedCornerShape(5.5.dp)),
+        .background(fill, RoundedCornerShape(5.5.dp)),
         contentAlignment = Alignment.Center) {
         if (glyph == null) {
             val size = if (span == 1f) 10.5.sp else 9.sp
-            BasicText(text, style = tokens.typography.caption.copy(fontSize = size, lineHeight = size))
+            val ink = when {
+                !returnKey -> colors.contentPrimary
+                forced -> colors.onAccent
+                else -> Color.White
+            }
+            BasicText(text, style = tokens.typography.caption.copy(fontSize = size, lineHeight = size, color = ink))
         } else {
             Box(Modifier.wave(wave, step)) { PosterGlyph(glyph, 10.dp, colors.contentPrimary) }
         }
@@ -163,7 +184,8 @@ private fun DeviceArt(style: Boolean, wave: Int?) {
                 PosterMark(Modifier.size(16.dp).wave(wave, 0))
                 BasicText(if (style) "润色 · 翻译" else "个人词典", style = tokens.typography.captionSmall.copy(fontWeight = FontWeight.Bold))
             }
-            Chip(if (style) "口语精简" else "E2EE 同步", Modifier.wave(wave, 1), sync = !style)
+            if (style) Chip("口语精简", Modifier.wave(wave, 1))
+            else Chip("E2EE 同步", Modifier.wave(wave, 1), ChipRole.Sync)
         }
         Column(Modifier.fillMaxWidth().background(colors.surfaceElevated, RoundedCornerShape(16.dp)).padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -173,20 +195,42 @@ private fun DeviceArt(style: Boolean, wave: Int?) {
                     fontSize = 11.5.sp, lineHeight = 16.7.sp, fontWeight = FontWeight.SemiBold))
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                val chips = if (style) listOf("EN 实时翻译", "邮件纪要") else listOf("OpenLess", "SenseVoice", "SwiftUI", "液态玻璃")
-                chips.forEachIndexed { i, label -> Chip(label, Modifier.wave(wave, i + 2)) }
+                if (style) {
+                    Chip("EN 实时翻译", Modifier.wave(wave, 2))
+                    Chip("邮件纪要", Modifier.wave(wave, 3), ChipRole.Minutes)
+                } else {
+                    listOf("OpenLess", "SenseVoice", "SwiftUI", "液态玻璃").forEachIndexed { i, label ->
+                        Chip(label, Modifier.wave(wave, i + 2))
+                    }
+                }
             }
             if (!style) BasicText("跨端加密同步 · 识别更精准", style = body)
         }
     }
 }
 
+private enum class ChipRole { Standard, Minutes, Sync }
+
 @Composable
-private fun Chip(label: String, modifier: Modifier, sync: Boolean = false) {
+private fun Chip(label: String, modifier: Modifier, role: ChipRole = ChipRole.Standard) {
     val tokens = OpenLessTheme.tokens
     val colors = tokens.colors
-    val fill = if (sync) colors.success else colors.accentContainer
-    val ink = if (sync) colors.onSuccess else colors.onAccentContainer
+    val forced = tokens.appearance.accessibility.forcedColors
+    val fill = when (role) {
+        ChipRole.Standard -> colors.accentContainer
+        ChipRole.Sync -> colors.success
+        // The pad underneath is solid, so bake in the wireframe tint even without sampling.
+        ChipRole.Minutes -> if (forced) colors.accent else minutesTeal.copy(alpha = 0.14f).compositeOver(colors.surfaceElevated)
+    }
+    val ink = when (role) {
+        ChipRole.Standard -> colors.onAccentContainer
+        ChipRole.Sync -> colors.onSuccess
+        ChipRole.Minutes -> when {
+            forced -> colors.onAccent
+            colors.isDark -> minutesTealDark
+            else -> minutesTeal
+        }
+    }
     BasicText(label, modifier.background(fill, CircleShape).padding(horizontal = 9.dp, vertical = 3.dp),
         style = tokens.typography.captionSmall.copy(fontSize = 10.5.sp, lineHeight = 14.sp, color = ink, fontWeight = FontWeight.SemiBold))
 }

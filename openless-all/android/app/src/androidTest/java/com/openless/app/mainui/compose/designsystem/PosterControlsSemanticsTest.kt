@@ -2,23 +2,93 @@ package com.openless.app.mainui.compose.designsystem
 
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.LayoutDirection
 import com.openless.app.mainui.compose.designsystem.mochi.PosterPageControl
+import kotlin.math.abs
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
 class PosterControlsSemanticsTest {
     @get:Rule
     val composeTestRule = createComposeRule()
+
+    @Test
+    fun illustrationRolesFollowTheVisibleKeyPillAndChipsAcrossAppearances() {
+        val page = mutableIntStateOf(0)
+        val theme = mutableStateOf(OpenLessMochiAdapter.tokens())
+        // Mount the production scene directly: the carousel deliberately clears art semantics.
+        composeTestRule.setContent {
+            OpenLessTheme(theme.value) { PosterIllustration(page.intValue, wave = null) }
+        }
+        for (dark in listOf(false, true)) {
+            for (preferences in listOf(
+                OpenLessAccessibilityPreferences(),
+                OpenLessAccessibilityPreferences(reduceTransparency = true, reduceMotion = true),
+                OpenLessAccessibilityPreferences(forcedColors = true),
+            )) {
+                val tokens = OpenLessMochiAdapter.tokens(OpenLessAppearance(dark, preferences))
+                val colors = tokens.colors
+                val forced = preferences.forcedColors
+                composeTestRule.runOnIdle { theme.value = tokens; page.intValue = 0 }
+                assertPaint("换行", if (forced) colors.accent else Color(0xFF007AFF),
+                    if (forced) colors.onAccent else Color.White)
+                assertPaint("空格", if (dark) colors.surfaceMuted else colors.surfaceElevated, colors.contentPrimary)
+                val pill = composeTestRule.onNodeWithTag("poster.keyboard.style", useUnmergedTree = true)
+                    .captureToImage().toPixelMap()
+                val edge = tokens.glass.border.compositeOver(tokens.glass.container)
+                assertTrue("style pill edge", pill[pill.width / 2, 0].near(edge))
+                assertPaint("口语精简", tokens.glass.container, colors.contentPrimary)
+
+                composeTestRule.runOnIdle { page.intValue = 1 }
+                assertPaint("EN 实时翻译", colors.accentContainer.compositeOver(colors.surfaceElevated), colors.onAccentContainer)
+                val teal = Color(0xFF30B0C7)
+                assertPaint("邮件纪要",
+                    if (forced) colors.accent else teal.copy(alpha = 0.14f).compositeOver(colors.surfaceElevated),
+                    if (forced) colors.onAccent else if (dark) Color(0xFF40CBE0) else teal)
+
+                composeTestRule.runOnIdle { page.intValue = 2 }
+                assertPaint("E2EE 同步", colors.success, colors.onSuccess)
+                assertPaint("OpenLess", colors.accentContainer.compositeOver(colors.surfaceElevated), colors.onAccentContainer)
+            }
+        }
+    }
+
+    private fun assertPaint(label: String, fill: Color, ink: Color) {
+        val node = composeTestRule.onNodeWithText(label, useUnmergedTree = true)
+        val layouts = mutableListOf<TextLayoutResult>()
+        node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        assertEquals(label, ink, layouts.single().layoutInput.style.color)
+        // Check the background between glyphs, not a particular font's rasterized outlines.
+        val pixels = node.captureToImage().toPixelMap()
+        var matching = 0
+        for (y in 0 until pixels.height) for (x in 0 until pixels.width) {
+            if (pixels[x, y].near(fill)) matching++
+        }
+        assertTrue("$label fill", matching > pixels.width * pixels.height / 5)
+    }
+
+    private fun Color.near(expected: Color): Boolean =
+        abs(red - expected.red) < 0.012f && abs(green - expected.green) < 0.012f && abs(blue - expected.blue) < 0.012f
 
     private fun mountControl(
         direction: LayoutDirection,
