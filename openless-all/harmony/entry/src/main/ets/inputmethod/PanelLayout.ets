@@ -343,7 +343,7 @@ class PanelLayout {
    *  留白带（见 apply() 的 bottomBand），故上限须再扣当前 bottomOffset，
    *  否则距底抬升后调高到上限会把窗口顶边（含工具栏）推出可视区。
    *  仅固定形态（非 floating/voice）扣距底；悬浮/语音不走此上限。 */
-  fixedWindowCapVp(screenH: number): number { return Math.floor(screenH * 7 / 10); }
+  fixedWindowCapVp(screenH: number): number { return Math.floor(screenH * 0.68); }
 
   maxFixedHeightVp(lift: number = this.fixedBottomOffset, screenH: number = 0): number {
     if (screenH <= 0) {
@@ -680,33 +680,37 @@ class PanelLayout {
     // avoid line"; portraitInputRegion — "Region where the panel receives
     // input events ... relative to the left vertex of the panel window".
     if (!floating) {
-      // 固定态 SDK 硬上限 70% 屏高：超限时钳制（此前 resize() 同样受限）。
-      height = Math.min(height, Math.floor(screen.height * 7 / 10));
-      const topPx = Math.max(0, screen.height - height);
+      // ImsaKit validates both orientations, even the inactive one.
+      const shortSide = Math.min(screen.width, screen.height);
+      const longSide = Math.max(screen.width, screen.height);
+      const portraitHeight = Math.min(height, Math.floor(longSide * 0.68));
+      const landscapeHeight = Math.min(height, Math.floor(shortSide * 0.68));
+      height = screen.width > screen.height ? landscapeHeight : portraitHeight;
       // Anchor avoidance to the card-free keyboard even when the cap consumes
       // some bottom space. Round the avoided height once, not each band.
       const avoidVp = Math.min(fixedCapVp, Math.min(requestedHeight - extensionSnapshot,
         Math.floor(screen.height * 0.65 / density)) + baseBottom + resizeVp) - PILL_RAISE_VP;
-      const avoidY = Math.max(0, height - Math.max(1, Math.round(avoidVp * density)));
-      // The native input gate must include the entire raised card.
-      const inputTop = Math.min(Math.floor(PILL_RAISE_VP * density), Math.max(0, height - 1));
-      const inputHeight = Math.max(1, height - inputTop);
+      // Nonnegative avoidY bounds each avoided height by its capped rect.
+      const avoidPx = Math.max(1, Math.round(avoidVp * density));
+      const pillPx = Math.floor(PILL_RAISE_VP * density);
+      const portraitTop = Math.min(pillPx, portraitHeight - 1);
+      const landscapeTop = Math.min(pillPx, landscapeHeight - 1);
+      const rect: inputMethodEngine.PanelRect = {
+        landscapeRect: { left: 0, top: shortSide - landscapeHeight, width: longSide, height: landscapeHeight },
+        portraitRect: { left: 0, top: longSide - portraitHeight, width: shortSide, height: portraitHeight }
+      };
       const enhanced: inputMethodEngine.EnhancedPanelRect = {
-        landscapeRect: { left: 0, top: topPx, width, height },
-        portraitRect: { left: 0, top: topPx, width, height },
-        landscapeAvoidY: avoidY,
-        portraitAvoidY: avoidY,
-        landscapeInputRegion: [{ left: 0, top: inputTop, width, height: inputHeight }],
-        portraitInputRegion: [{ left: 0, top: inputTop, width, height: inputHeight }]
+        landscapeRect: rect.landscapeRect,
+        portraitRect: rect.portraitRect,
+        landscapeAvoidY: Math.max(0, landscapeHeight - avoidPx),
+        portraitAvoidY: Math.max(0, portraitHeight - avoidPx),
+        landscapeInputRegion: [{ left: 0, top: landscapeTop, width: longSide, height: landscapeHeight - landscapeTop }],
+        portraitInputRegion: [{ left: 0, top: portraitTop, width: shortSide, height: portraitHeight - portraitTop }]
       };
       try {
         panel.adjustPanelRect(inputMethodEngine.PanelFlag.FLG_FIXED, enhanced);
       } catch (_) {
         try {
-          const rect: inputMethodEngine.PanelRect = {
-            landscapeRect: { left: 0, top: topPx, width, height },
-            portraitRect: { left: 0, top: topPx, width, height }
-          };
           panel.adjustPanelRect(inputMethodEngine.PanelFlag.FLG_FIXED, rect);
         } catch (_) {
           await panel.resize(width, height);
