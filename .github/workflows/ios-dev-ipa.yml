@@ -26,10 +26,9 @@ jobs:
           persist-credentials: false
       - name: Verify shared sources untouched
         run: git diff --exit-code HEAD -- openless-all/app
-      - name: Test interface localization resources
-        run: python3 openless-all/ios/scripts/test-interface-resources.py
-      - name: Prepare isolated mobile Core
-        run: python3 openless-all/ios/scripts/prepare-core.py
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
       - name: Resolve Xcode cache identity
         id: xcode
         run: echo "version=$(xcodebuild -version | tr '\n' '-')" >> "$GITHUB_OUTPUT"
@@ -38,28 +37,20 @@ jobs:
           components: clippy
           cache-key: ios-host-${{ steps.xcode.outputs.version }}
           profile: check
-          workspaces: openless-all/ios/CoreHost -> target
-      - name: Test OpenLessShared SwiftPM contracts
+          workspaces: |
+            openless-all/app -> target
+            openless-all/ios/CoreHost -> target
+      - uses: ./.github/actions/cache-ios-native
+        with:
+          xcode-version: ${{ steps.xcode.outputs.version }}
+      - name: Prepare LocalSpeech xcframeworks
+        run: bash openless-all/ios/scripts/bootstrap-local-speech.sh
+      - name: Test LocalSpeech SwiftPM package
         timeout-minutes: 5
-        run: swift test --package-path openless-all/ios/Packages/OpenLessShared
-      - name: Test iOS Host
-        timeout-minutes: 10
-        run: cargo test --manifest-path openless-all/ios/CoreHost/Cargo.toml --lib --locked
-      - name: Test shared openless-core
-        timeout-minutes: 15
-        run: cargo test --manifest-path openless-all/app/Cargo.toml -p openless-core --lib --locked
-      - name: Clippy iOS Host and shared openless-core
-        timeout-minutes: 10
-        run: |
-          cargo clippy --manifest-path openless-all/ios/CoreHost/Cargo.toml -p openless-ios-host --all-targets --locked -- -D warnings
-          cargo clippy --manifest-path openless-all/app/Cargo.toml -p openless-core --all-targets --locked -- -D warnings
-      - name: Test predictions and native audio
-        timeout-minutes: 5
-        working-directory: openless-all/ios
-        run: |
-          python3 scripts/build-predictions.py
-          bash scripts/test-predictions.sh
-          bash scripts/test-audio.sh
+        run: swift test --package-path openless-all/ios/Packages/LocalSpeech
+      - name: Run iOS host, Core, SwiftPM, prediction and audio checks
+        timeout-minutes: 25
+        run: node scripts/cicd/cli.mjs check ios
       - name: Verify shared sources remained untouched
         run: git diff --exit-code -- openless-all/app
 
@@ -86,8 +77,11 @@ jobs:
           cache-key: ios-device-${{ steps.xcode.outputs.version }}
           profile: release
           workspaces: openless-all/ios/CoreHost -> ../.build/core-ios16
+      - uses: ./.github/actions/cache-ios-core
+        id: ios_core
       - name: Build, validate and package unsigned IPA
         env:
+          OPENLESS_IOS_CACHED_DEVICE_CORE: ${{ steps.ios_core.outputs.cache-hit }}
           IPA_OUT_DIR: ${{ runner.temp }}/openless-ios-ipa
         run: |
           set -euo pipefail

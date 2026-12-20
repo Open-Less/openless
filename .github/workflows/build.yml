@@ -111,7 +111,6 @@ jobs:
       channel: ${{ steps.resolve.outputs.channel }}
       mode: ${{ steps.resolve.outputs.mode }}
       cache_only: ${{ steps.resolve.outputs.cache_only }}
-      need_frontend: ${{ steps.resolve.outputs.need_frontend }}
       build_macos: ${{ steps.resolve.outputs.build_macos }}
       macos_matrix: ${{ steps.resolve.outputs.macos_matrix }}
       build_windows: ${{ steps.resolve.outputs.build_windows }}
@@ -130,7 +129,7 @@ jobs:
 
       - uses: actions/setup-node@v6
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Validate version & compute target plan
         id: resolve
@@ -224,11 +223,9 @@ jobs:
             process.stdout.write(JSON.stringify(items));
           ')"
 
-          need_frontend=false
           {
             echo "mode=$INPUT_MODE"
             echo "cache_only=$CACHE_ONLY"
-            echo "need_frontend=$need_frontend"
             echo "build_macos=$build_macos"
             echo "macos_matrix=$macos_matrix"
             echo "build_windows=$windows"
@@ -248,24 +245,6 @@ jobs:
           path: VERSION
           retention-days: 14
           if-no-files-found: error
-
-  frontend:
-    name: Build Shared Frontend Bundle
-    needs: [plan]
-    if: needs.plan.outputs.need_frontend == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.plan.outputs.source_sha }}
-          submodules: false
-          persist-credentials: false
-
-      - uses: ./.github/actions/build-frontend
-        with:
-          source-sha: ${{ needs.plan.outputs.source_sha }}
-          artifact-name: build-frontend-dist
 
   macos:
     name: Build macOS (${{ matrix.arch }})

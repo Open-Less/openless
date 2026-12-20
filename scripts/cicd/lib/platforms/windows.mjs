@@ -429,6 +429,17 @@ export function checkWindows({
     [...py.prefixArgs, join(APP_ROOT, 'scripts', 'test-recorder-module.py')],
     { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Run Windows native recorder module tests' },
   );
+  runCommand(
+    'pwsh',
+    [
+      '-NoProfile',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      join(WINDOWS_ROOT, 'scripts', 'windows-ime-install-smoke.test.ps1'),
+    ],
+    { cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Run Windows installer smoke helper tests' },
+  );
 
   runCommand(
     'cargo',

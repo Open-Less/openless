@@ -1,10 +1,10 @@
 name: Setup Node & Cached npm Dependencies
-description: Setup Node.js 22 and restore/maintain version-independent npm cache without PR cache bloat.
+description: Setup Node.js 24 and restore/maintain version-independent npm cache without PR cache bloat.
 inputs:
   node-version:
     description: Node.js major version
     required: false
-    default: '22'
+    default: '24'
   install:
     description: Run npm ci in openless-all/app after restoring cache
     required: false

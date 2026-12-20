@@ -65,6 +65,7 @@ export function buildLinux({
       ...cargoEnv,
       OPENLESS_LINUX_VERSION: linuxVersion,
     };
+    if (mode === 'fast') pkgEnv.OPENLESS_LINUX_FAST = '1';
     if (format !== 'rpm') pkgEnv.OPENLESS_SKIP_FCITX5_PLUGIN = '1';
     runCommand('bash', [join(LINUX_ROOT, 'scripts', 'build-linux-packages.sh'), format], {
       cwd: APP_ROOT,
@@ -75,46 +76,59 @@ export function buildLinux({
   }
 }
 
-export function checkLinux({ dryRun = false, packageArtifacts = true, env = process.env } = {}) {
+export function checkLinux({
+  dryRun = false,
+  packageArtifacts = true,
+  env = process.env,
+  contractsOnly = false,
+  buildOnly = false,
+} = {}) {
   if (process.platform !== 'linux' && !dryRun) {
     throw new Error('Linux checks require a Linux host runner.');
+  }
+  if (contractsOnly && buildOnly) {
+    throw new Error('--contracts-only and --build-only are mutually exclusive.');
   }
 
   const cargoEnv = buildCargoEnv({ baseEnv: env, platform: 'linux', mode: 'test' });
 
-  runCommand(
-    'cargo',
-    ['metadata', '--no-deps', '--locked', '--offline', '--format-version', '1', '--manifest-path', 'Cargo.toml'],
-    { cwd: APP_ROOT, env: cargoEnv, dryRun, capture: true, title: 'Validate app workspace metadata' },
-  );
-  runCommand(
-    'cargo',
-    ['test', '--locked', '-p', 'openless-linux-host', '-p', 'openless-linux-runtime', '--all-targets'],
-    { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Test Linux host and runtime' },
-  );
-  runCommand(
-    'cargo',
-    ['clippy', '--locked', '-p', 'openless-linux-host', '--all-targets', '--', '-D', 'warnings'],
-    { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Lint Linux host with clippy' },
-  );
-  runCommand(
-    'cargo',
-    ['check', '--locked', '-p', 'openless-linux-runtime', '--no-default-features', '--features', 'portal-tokio'],
-    { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Check Linux runtime without optional features' },
-  );
-  runCommand(
-    'cargo',
-    [
-      'check',
-      '--locked',
-      '-p',
-      'openless-linux-runtime',
-      '--no-default-features',
-      '--features',
-      'portal-tokio,x11-clipboard',
-    ],
-    { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Check Linux runtime with x11-clipboard only' },
-  );
+  if (!buildOnly) {
+    runCommand(
+      'cargo',
+      ['metadata', '--no-deps', '--locked', '--offline', '--format-version', '1', '--manifest-path', 'Cargo.toml'],
+      { cwd: APP_ROOT, env: cargoEnv, dryRun, capture: true, title: 'Validate app workspace metadata' },
+    );
+    runCommand(
+      'cargo',
+      ['test', '--locked', '-p', 'openless-linux-host', '-p', 'openless-linux-runtime', '--all-targets'],
+      { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Test Linux host and runtime' },
+    );
+    runCommand(
+      'cargo',
+      ['clippy', '--locked', '-p', 'openless-linux-host', '--all-targets', '--', '-D', 'warnings'],
+      { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Lint Linux host with clippy' },
+    );
+    runCommand(
+      'cargo',
+      ['check', '--locked', '-p', 'openless-linux-runtime', '--no-default-features', '--features', 'portal-tokio'],
+      { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Check Linux runtime without optional features' },
+    );
+    runCommand(
+      'cargo',
+      [
+        'check',
+        '--locked',
+        '-p',
+        'openless-linux-runtime',
+        '--no-default-features',
+        '--features',
+        'portal-tokio,x11-clipboard',
+      ],
+      { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Check Linux runtime with x11-clipboard only' },
+    );
+  }
 
-  buildLinux({ mode: packageArtifacts ? 'release' : 'debug', packageArtifacts, dryRun, env: cargoEnv });
+  if (!contractsOnly) {
+    buildLinux({ mode: packageArtifacts ? 'release' : 'debug', packageArtifacts, dryRun, env: cargoEnv });
+  }
 }

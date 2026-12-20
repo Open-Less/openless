@@ -140,8 +140,8 @@ assert.equal(
 // ---------------------------------------------------------------------------
 const ciYml = readFileSync(join(REPO_ROOT, '.github/workflows/ci.yml'), 'utf8');
 assert.ok(
-  ciYml.includes('cargo test --locked -p openless-ask-host'),
-  'ci.yml must run openless-ask-host unit tests',
+  ciYml.includes('cargo test --locked -p openless-core -p openless-ask-host'),
+  'ci.yml must run openless-ask-host unit tests with the shared Core suite',
 );
 assert.ok(
   ciYml.includes('node scripts/filesystem-native-crosscheck.mjs --host-only'),

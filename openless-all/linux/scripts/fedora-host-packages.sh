@@ -13,12 +13,16 @@ case "$MODE" in
     # Fedora 43's distro Rust predates the workspace MSRV. Use the same stable
     # toolchain as CI, but install and execute it inside Fedora (not on Ubuntu).
     curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh
-    sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain stable
+    sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain "${OPENLESS_RUST_TOOLCHAIN:-1.99.0}"
     export PATH="$HOME/.cargo/bin:$PATH"
     rustc --version
     # Never reuse Ubuntu native objects or binaries: even Rust can acquire a newer
     # glibc/libstdc++ symbol requirement through native dependencies and build.rs.
     export CARGO_TARGET_DIR=/build/target
+    if [ "${OPENLESS_LINUX_FAST:-0}" = 1 ]; then
+      export CARGO_PROFILE_RELEASE_LTO=false
+      export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+    fi
     export OPENLESS_FCITX5_PLUGIN_ROOT=/build/fcitx5-plugin
     export OPENLESS_PACKAGE_OUTPUT=/build/packages
     unset OPENLESS_HOST_BINARY OPENLESS_DESKTOP_BINARY OPENLESS_NOTICES_DIR

@@ -26,12 +26,13 @@ assert.equal(
 
 // 2. Cargo workspace closure verification (pure JS, zero cargo invocation)
 const graph = buildRustWorkspaceGraph();
-for (const platform of ['macos', 'windows', 'linux', 'android', 'harmony']) {
+for (const platform of ['macos', 'windows', 'linux', 'android', 'harmony', 'ios']) {
   const deps = graph.closures.get(platform);
   assert.ok(deps.has('openless-core'));
   assert.equal(deps.has('openless-ui'), ['macos', 'windows', 'linux'].includes(platform));
 }
-assert.equal(graph.closures.has('ios'), false);
+assert.ok(graph.closures.get('ios').has('openless-core'));
+assert.equal(graph.closures.get('ios').has('openless-ui'), false);
 assert.equal(
   graph.closures.get('android').has('openless-capsule'),
   false,
@@ -56,15 +57,23 @@ assert.equal(docsOnly.macos, false);
 assert.equal(docsOnly.windows, false);
 assert.equal(docsOnly.android, false);
 assert.equal(docsOnly.harmony, false);
+assert.equal(docsOnly.ios, false);
 
 const iosOnly = computeImpact({ changedFiles: ['openless-all/ios/App/HomeView.swift'] });
 assert.equal(iosOnly.mode, 'incremental');
-assert.equal(Object.hasOwn(iosOnly, 'ios'), false);
-assert.equal(
-  Object.values(iosOnly).includes(true),
-  false,
-  'iOS-only changes skip every platform check',
+assert.equal(iosOnly.ios, true, 'iOS-only changes must run the iOS checks');
+assert.deepEqual(
+  Object.keys(iosOnly).filter((key) => iosOnly[key] === true),
+  ['ios'],
+  'iOS-only changes must not wake desktop or mobile platform checks',
 );
+const iosCoreHost = computeImpact({ changedFiles: ['openless-all/ios/CoreHost/src/lib.rs'] });
+assert.equal(iosCoreHost.ios, true);
+assert.equal(iosCoreHost.macos, false);
+const iosExplicit = computeImpact({ platformFilter: 'ios' });
+assert.equal(iosExplicit.ios, true);
+assert.equal(iosExplicit.macos, false);
+assert.equal(iosExplicit.frontend, false);
 
 // Host source inclusion is outside Cargo's dependency graph. Every policy or
 // catalog change must rerun all consumers and the cross-host contract fixtures.
@@ -83,7 +92,7 @@ for (const file of [
 ]) {
   const impact = computeImpact({ changedFiles: [file] });
   assert.equal(impact.android_emulator, true, `${file} must check Android runtime contracts`);
-  for (const platform of ['macos', 'windows', 'linux', 'android', 'harmony']) {
+  for (const platform of ['macos', 'windows', 'linux', 'android', 'harmony', 'ios']) {
     assert.equal(impact[platform], true, `${file} must check ${platform}`);
   }
 }
@@ -92,7 +101,7 @@ const macosOnly = computeImpact({ changedFiles: ['openless-all/macos/host/src/co
 assert.equal(macosOnly.macos, true);
 assert.equal(macosOnly.windows, false);
 assert.equal(macosOnly.android, false);
-assert.equal(Object.hasOwn(macosOnly, 'ios'), false);
+assert.equal(macosOnly.ios, false);
 assert.equal(macosOnly.linux, false);
 assert.equal(macosOnly.harmony, false);
 
@@ -102,7 +111,7 @@ const windowsOnly = computeImpact({
 assert.equal(windowsOnly.windows, true);
 assert.equal(windowsOnly.macos, false);
 assert.equal(windowsOnly.android, false);
-assert.equal(Object.hasOwn(windowsOnly, 'ios'), false);
+assert.equal(windowsOnly.ios, false);
 assert.equal(windowsOnly.linux, false);
 assert.equal(windowsOnly.harmony, false);
 
@@ -112,14 +121,14 @@ const sharedHostChange = computeImpact({
 assert.equal(sharedHostChange.macos, true);
 assert.equal(sharedHostChange.windows, true);
 assert.equal(sharedHostChange.android, false);
-assert.equal(Object.hasOwn(sharedHostChange, 'ios'), false);
+assert.equal(sharedHostChange.ios, false);
 assert.equal(sharedHostChange.linux, false);
 
 const androidShellOnly = computeImpact({ changedFiles: ['openless-all/app/src-tauri/Cargo.toml'] });
 assert.equal(androidShellOnly.android, true);
 assert.equal(androidShellOnly.macos, false);
 assert.equal(androidShellOnly.windows, false);
-assert.equal(Object.hasOwn(androidShellOnly, 'ios'), false);
+assert.equal(androidShellOnly.ios, false);
 
 const coreChange = computeImpact({
   changedFiles: ['openless-all/app/crates/openless-core/src/api.rs'],
@@ -132,7 +141,7 @@ assert.equal(
   false,
   'Pure core change skips 1.9GB emulator boot on PRs',
 );
-assert.equal(Object.hasOwn(coreChange, 'ios'), false);
+assert.equal(coreChange.ios, true);
 assert.equal(coreChange.harmony, true);
 assert.equal(coreChange.linux, true);
 assert.equal(coreChange.capsule, false);
@@ -143,6 +152,7 @@ const capsuleChange = computeImpact({
 assert.equal(capsuleChange.capsule, true);
 assert.equal(capsuleChange.macos, true);
 assert.equal(capsuleChange.windows, true);
+assert.equal(capsuleChange.ios, false);
 
 const nativeCapsuleChange = computeImpact({
   changedFiles: ['openless-all/desktop/ui/src/capsule/panel.rs'],
@@ -157,6 +167,7 @@ const noChange = computeImpact({ baseRef: 'HEAD', compareTrees: true });
 assert.equal(noChange.mode, 'incremental');
 assert.equal(noChange.macos, false);
 assert.equal(noChange.android, false);
+assert.equal(noChange.ios, false);
 
 assert.equal(computeImpact({ changedFiles: [], platformFilter: 'all' }).mode, 'full');
 
@@ -167,7 +178,7 @@ for (const platformFilter of ['auto', 'all']) {
   assert.equal(fullRun.windows, true);
   assert.equal(fullRun.android, true);
   assert.equal(fullRun.android_emulator, true);
-  assert.equal(Object.hasOwn(fullRun, 'ios'), false);
+  assert.equal(fullRun.ios, true);
   assert.equal(fullRun.harmony, true);
   assert.equal(fullRun.linux, true);
 }

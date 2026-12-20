@@ -77,7 +77,9 @@ export function ensureFrontendDist({
 
   ensureNodeModules({ appRoot, dryRun, env });
   const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  runCommand(npmCmd, ['run', 'build'], {
+  // The full contract suite runs the prebuild contracts once; the bundle step
+  // must not run those same ten checks a second time.
+  runCommand(npmCmd, ['run', 'build:app'], {
     cwd: appRoot,
     env: buildNpmEnv(env),
     dryRun,

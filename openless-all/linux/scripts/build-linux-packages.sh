@@ -20,7 +20,7 @@ if [[ $format == all || $format == rpm ]]; then
   # Share signed RPM downloads, while keeping the install smoke test on a fresh rootfs.
   dnf_cache=$(docker volume create)
   trap 'docker volume rm "$dnf_cache" >/dev/null; rm -rf -- "$artifacts"' EXIT
-  common=(--rm -v "$repo:/src:ro" -v "$dnf_cache:/var/cache/libdnf5")
+  common=(--rm -v "$repo:/src:ro" -v "$dnf_cache:/var/cache/libdnf5" -e OPENLESS_LINUX_FAST="${OPENLESS_LINUX_FAST:-0}")
   docker run "${common[@]}" -v "$artifacts:/artifacts" -e OPENLESS_LINUX_VERSION \
     fedora:43 bash /src/openless-all/linux/scripts/fedora-host-packages.sh build
   docker run "${common[@]}" -v "$artifacts:/artifacts:ro" \

@@ -78,7 +78,7 @@ jobs:
 
       - uses: actions/setup-node@v6
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Resolve immutable tag SHA
         id: meta
@@ -238,7 +238,7 @@ jobs:
 
       - uses: actions/setup-node@v6
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Download built or promoted artifacts
         if: needs.preflight.outputs.candidate_run == ''

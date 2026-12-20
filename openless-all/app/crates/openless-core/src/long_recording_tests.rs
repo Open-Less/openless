@@ -20,6 +20,18 @@ impl RecordingArchive for Archive {
         let pcm = Arc::clone(&self.pcm);
         Box::pin(async move { Ok((*pcm).clone()) })
     }
+    fn read_pcm_range(
+        &self,
+        offset: u64,
+        len: usize,
+    ) -> BoxFuture<'static, Result<Vec<u8>, BackendError>> {
+        let pcm = Arc::clone(&self.pcm);
+        Box::pin(async move {
+            let start = usize::try_from(offset).unwrap_or(usize::MAX).min(pcm.len());
+            let end = start.saturating_add(len).min(pcm.len());
+            Ok(pcm[start..end].to_vec())
+        })
+    }
     fn discard(&self) -> BoxFuture<'static, Result<(), BackendError>> {
         self.discarded.store(true, Ordering::Release);
         Box::pin(async { Ok(()) })

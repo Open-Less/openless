@@ -5,8 +5,9 @@ inputs:
     description: SHA of the checked-out source commit
     required: true
   artifact-name:
-    description: Artifact name for downstream jobs in this workflow
-    required: true
+    description: Artifact name for downstream jobs in this workflow (empty skips upload)
+    required: false
+    default: ''
 outputs:
   cache-hit:
     description: Whether this exact web compilation was reused
@@ -16,7 +17,7 @@ runs:
   steps:
     - uses: actions/setup-node@v6
       with:
-        node-version: '22'
+        node-version: '24'
 
     - name: Select and fingerprint the web build inputs
       id: inputs
@@ -59,6 +60,7 @@ runs:
         key: ${{ steps.dist.outputs.cache-primary-key }}
 
     - name: Upload shared frontend bundle for downstream jobs
+      if: inputs.artifact-name != ''
       uses: actions/upload-artifact@v6
       with:
         name: ${{ inputs.artifact-name }}

@@ -70,7 +70,7 @@ for (const wfName of workflowFiles) {
       impact('--platform', 'all'),
       impact('--files', 'openless-all/android/rust/src/platform_profile.rs'),
     ]) {
-      for (const platform of ['frontend', 'macos', 'windows', 'linux', 'capsule']) {
+      for (const platform of ['frontend', 'macos', 'windows', 'linux', 'ios', 'capsule']) {
         assert.equal(plan[platform], true, platform);
       }
       for (const platform of ['android', 'android_emulator', 'harmony']) {
@@ -81,15 +81,23 @@ for (const wfName of workflowFiles) {
       const plan = impact('--files', `openless-all/${platform}/rust/src/lib.rs`);
       assert.ok(!Object.values(plan).includes(true), platform);
     }
+    const iosPlan = impact('--files', 'openless-all/ios/App/HomeView.swift');
+    assert.deepEqual(Object.keys(iosPlan).filter((key) => iosPlan[key] === true), ['ios']);
+    const iosCorePlan = impact('--files', 'openless-all/ios/CoreHost/src/lib.rs');
+    assert.equal(iosCorePlan.ios, true);
+    assert.equal(iosCorePlan.macos, false);
     assert.ok(jobs['ci-gate'].needs.includes('linux-packages'));
     assert.equal(jobs['linux-packages'].uses, './.github/workflows/linux-packages.yml');
-    assert.ok(!doc.on.workflow_dispatch.inputs.platform.options.includes('ios'));
-    assert.ok(!Object.hasOwn(jobs.plan.outputs, 'ios'));
-    for (const iosJob of ['ios', 'ios-build']) {
-      assert.ok(!Object.hasOwn(jobs, iosJob));
-      assert.ok(!jobs['ci-gate'].needs.includes(iosJob));
+    assert.ok(Object.hasOwn(jobs.plan.outputs, 'ios'));
+    assert.ok(Object.hasOwn(jobs, 'ios'));
+    assert.equal(jobs.ios['runs-on'], 'xcode-27');
+    assert.ok(jobs['ci-gate'].needs.includes('ios'));
+    assert.ok(!Object.hasOwn(jobs, 'frontend-contracts'));
+    for (const job of ['linux-contracts', 'core-tests', 'core-lints']) {
+      assert.ok(Object.hasOwn(jobs, job), job);
+      assert.ok(jobs['ci-gate'].needs.includes(job), job);
     }
-    assert.doesNotMatch(raw, /\bneeds\.ios(?:-build)?\./);
+    assert.match(jobs['core-tests'].steps.find((step) => step.run?.includes('cargo test'))?.run ?? '', /-p openless-core -p openless-ask-host/);
     assert.doesNotMatch(raw, /cargo test .*openless-harmony-host/);
   }
 
@@ -98,6 +106,7 @@ for (const wfName of workflowFiles) {
     assert.deepEqual(doc.on.schedule, [{ cron: '0 20 * * *' }]);
     assert.ok(doc.on.workflow_dispatch.inputs.platform.options.includes('ios'));
     assert.ok(Object.hasOwn(doc.jobs, 'ios'));
+    assert.ok(!Object.hasOwn(doc.jobs, 'frontend'), 'GPUI builds do not consume the legacy web bundle');
     const plan = doc.jobs.plan.steps.find((step) => step.id === 'resolve').run;
     for (const platform of ['android', 'harmony']) {
       assert.ok(plan.includes(`echo "build_${platform}=false"`));

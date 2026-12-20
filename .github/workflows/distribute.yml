@@ -106,7 +106,7 @@ jobs:
 
       - uses: actions/setup-node@v6
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Open or update the Homebrew cask PR
         env:
@@ -138,7 +138,7 @@ jobs:
 
       - uses: actions/setup-node@v6
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Report & prune superseded / closed-PR caches (8 GiB budget)
         env:

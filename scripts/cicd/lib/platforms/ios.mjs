@@ -202,7 +202,7 @@ export function buildIos({
   }
 }
 
-export function checkIos({ dryRun = false, env = process.env } = {}) {
+export function checkIos({ dryRun = false, env = process.env, mode = 'test' } = {}) {
   if (process.platform !== 'darwin' && !dryRun) {
     throw new Error('iOS checks require a macOS host with Xcode.');
   }

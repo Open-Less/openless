@@ -227,7 +227,12 @@ async function handleCheck(areaArg, flags) {
         dryRun,
       });
     case 'linux':
-      return checkLinux({ dryRun, packageArtifacts: !asBool(flags['no-package']) });
+      return checkLinux({
+        dryRun,
+        packageArtifacts: !asBool(flags['no-package']),
+        contractsOnly: asBool(flags['contracts-only']),
+        buildOnly: asBool(flags['build-only']),
+      });
     case 'android':
       return checkAndroid({
         runEmulator: asBool(flags.emulator),
