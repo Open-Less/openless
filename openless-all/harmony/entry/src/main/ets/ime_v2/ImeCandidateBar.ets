@@ -151,7 +151,8 @@ export struct ImeCandidateBar {
   @Builder
   private buildToolbar() {
     Row() {
-      Image($r('app.media.openless_icon')).width(32 * T.toolbarRatio(this.panelWidth)).aspectRatio(1)
+      Image($r('app.media.openless_icon')).width(32 * T.toolbarRatio(this.panelWidth))
+        .height(32 * T.toolbarRatio(this.panelWidth)).objectFit(ImageFit.Contain)
         .borderRadius(8).accessibilityText('OpenLess').onClick(() => {
           if (this.menuOpen) this.showPanel(false)
           else this.openMenu(ImeMenuTab.Tools)
@@ -265,7 +266,8 @@ export struct ImeCandidateBar {
                   T.selected : T.key).onClick(() => this.dispatch(this.tab, item.id))
             }
           })
-        }.columnsTemplate('1fr 1fr 1fr').columnsGap(8).rowsGap(8).layoutWeight(1)
+        }.columnsTemplate('1fr 1fr 1fr').rowsTemplate('1fr 1fr').columnsGap(8).rowsGap(8)
+          .layoutWeight(1).width('100%')
           .padding({ left: 10, right: 10, top: 6, bottom: 6 })
       }
     }.width('100%').height(this.bodyHeight)

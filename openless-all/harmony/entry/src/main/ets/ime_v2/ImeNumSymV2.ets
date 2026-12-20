@@ -18,7 +18,7 @@ export struct ImeNumSymV2 {
   @Prop symbols: boolean = false
   @Prop enterLabel: string = '回车'
   @State private categoryIndex: number = 0
-  @State private scale: number = 1
+  @State private uiScale: number = 1
   @LocalStorageProp('keyFontSize') keyFont: number = 22
   @LocalStorageProp('holdDelay') hold: number = 350
 
@@ -57,13 +57,13 @@ export struct ImeNumSymV2 {
   }
 
   private tileSize(code: string): string {
-    return ImeThemeV2.font(code.length > 1 ? 16 : this.keyFont * (this.symbols ? 0.85 : 1), this.scale)
+    return ImeThemeV2.font(code.length > 1 ? 16 : this.keyFont * (this.symbols ? 0.85 : 1), this.uiScale)
   }
 
   @Builder
   private tile(code: string, units: number = 1) {
     Stack() {
-      Text(code === 'enter' ? this.enterLabel : code)
+      Text(code === 'enter' ? this.enterLabel : (this.symbols && code === '123' ? '更多' : code))
         .minFontSize('8vp').maxFontSize(this.tileSize(code))
         .fontColor(code === '返回' || code === '←' ? ImeThemeV2.onAccent : ImeThemeV2.label)
         .textAlign(TextAlign.Center).maxLines(1)
@@ -77,7 +77,7 @@ export struct ImeNumSymV2 {
   @Builder
   private voiceSpace() {
     Stack() {
-      Text('空格').fontSize(ImeThemeV2.font(16, this.scale)).fontColor(ImeThemeV2.label)
+      Text('空格').fontSize(ImeThemeV2.font(16, this.uiScale)).fontColor(ImeThemeV2.label)
         .accessibilityText('空格，按住说话')
         .width('100%').height('100%').textAlign(TextAlign.Center)
         .borderRadius(6).backgroundColor(ImeThemeV2.functionKey)
@@ -134,7 +134,7 @@ export struct ImeNumSymV2 {
   @Builder
   private categoryTab(icon: string, slot: number) {
     Stack() {
-      Text(icon).minFontSize('8vp').maxFontSize(ImeThemeV2.font(16, this.scale)).maxLines(1)
+      Text(icon).minFontSize('8vp').maxFontSize(ImeThemeV2.font(16, this.uiScale)).maxLines(1)
         .accessibilityText('符号分类：' + CATEGORIES[slot]).fontColor(ImeThemeV2.label)
         .textAlign(TextAlign.Center).width('100%').height('100%')
         .backgroundColor(this.categoryIndex === slot ? ImeThemeV2.selected : ImeThemeV2.functionKey)
@@ -183,7 +183,7 @@ export struct ImeNumSymV2 {
       }
     }.width('100%').height('100%').clip(true)
     .onAreaChange((_old: Area, area: Area) => {
-      this.scale = ImeThemeV2.bodyScale(Number(area.width), Number(area.height))
+      this.uiScale = ImeThemeV2.bodyScale(Number(area.width), Number(area.height))
     })
   }
 }

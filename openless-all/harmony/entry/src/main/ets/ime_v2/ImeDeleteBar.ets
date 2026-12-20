@@ -113,12 +113,16 @@ export struct ImeDeleteBar {
     this.gestureState.phase = DeletePhase.Pressed
     this.phase = DeletePhase.Pressed
     const token = this.generation
+    if (!this.onDelete(1, false, false)) {
+      this.abortPress()
+      return
+    }
     this.timerId = setTimeout(() => { this.repeatDelete(token) }, T.holdMs(this.holdDelay))
   }
 
   private release(): void {
     const ending = this.phase
-    const steps = ending === DeletePhase.Pressed ? 1 : ending === DeletePhase.Preview ? this.count : 0
+    const steps = ending === DeletePhase.Preview ? this.count : 0
     const codes = this.clearCodes
     this.abortPress()
     if (this.owner !== session.bindingVersion()) return

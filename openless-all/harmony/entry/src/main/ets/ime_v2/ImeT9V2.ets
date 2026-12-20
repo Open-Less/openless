@@ -11,7 +11,7 @@ export struct ImeT9V2 {
   @State private swapped: boolean = false
   @State private recording: boolean = false
   @State private inset: number = 1.5
-  @State private scale: number = 1
+  @State private uiScale: number = 1
   @LocalStorageProp('keyFontSize') keyFont: number = 22
   @LocalStorageProp('holdDelay') hold: number = 350
   @LocalStorageProp('swipeDistance') distance: number = 26
@@ -39,7 +39,7 @@ export struct ImeT9V2 {
   }
 
   private cellSize(numeric: boolean): string {
-    return ImeThemeV2.font(this.keyFont * (numeric ? 0.9 : this.split ? 0.59 : 0.8), this.scale)
+    return ImeThemeV2.font(this.keyFont * (numeric ? 0.9 : this.split ? 0.59 : 0.8), this.uiScale)
   }
 
   @Builder
@@ -49,13 +49,13 @@ export struct ImeT9V2 {
         Text(numeric ? n.toString() : GROUPS[n])
           .minFontSize('7vp').maxFontSize(this.cellSize(numeric))
           .fontColor(ImeThemeV2.label).maxLines(1)
-          .offset({ y: !numeric && n !== 1 ? 2 * this.scale : 0 })
+          .offset({ y: !numeric && n !== 1 ? 2 * this.uiScale : 0 })
         if (!numeric && n !== 1) {
-          Text(n.toString()).fontSize(ImeThemeV2.font(9.3, this.scale)).fontColor(ImeThemeV2.hintSecondary)
+          Text(n.toString()).fontSize(ImeThemeV2.font(9.3, this.uiScale)).fontColor(ImeThemeV2.hintSecondary)
             .width('100%').textAlign(TextAlign.End).padding({ right: 3 }).position({ x: 0, y: 1 })
         }
       }
-      .borderRadius(6).width('100%').height('100%').backgroundColor(ImeThemeV2.key)
+      .borderRadius(ImeThemeV2.keyRadius).width('100%').height('100%').backgroundColor(ImeThemeV2.key)
     }
     .height('100%').layoutWeight(1).padding(this.split ? 1 : this.inset)
     .gesture(GestureGroup(GestureMode.Exclusive,
@@ -89,6 +89,7 @@ export struct ImeT9V2 {
       case '🌐': this.onOpenPanel('systemIme'); break
       case '表情': this.onOpenPanel('emoji'); break
       case '中/英': this.onSwitchMode(); break
+      case '模式': this.onOpenPanel('modes'); break
       case '⌫': this.onBackspace(); break
       case '重输':
       case '清空': this.onClearComposition(); break
@@ -102,11 +103,11 @@ export struct ImeT9V2 {
     Stack() {
       Text(code === 'enter' ? this.enterLabel : code)
         .minFontSize('7vp').maxFontSize(ImeThemeV2.font(code.length === 1 || code === '🌐' ? 21 :
-          this.split ? 13 : 16, this.scale)).maxLines(1)
+          this.split ? 13 : 16, this.uiScale)).maxLines(1)
         .fontColor(code === 'enter' ? ImeThemeV2.onAccent : ImeThemeV2.label)
         .width('100%').height('100%').textAlign(TextAlign.Center)
         .backgroundColor(code === 'enter' ? ImeThemeV2.accent :
-          code === '。' ? ImeThemeV2.key : ImeThemeV2.functionKey).borderRadius(6)
+          code === '。' ? ImeThemeV2.key : ImeThemeV2.functionKey).borderRadius(ImeThemeV2.keyRadius)
     }
     .layoutWeight(units).width('100%').height('100%').padding(this.split ? 1 : this.inset)
     .gesture(GestureGroup(GestureMode.Exclusive,
@@ -126,7 +127,7 @@ export struct ImeT9V2 {
       Stack() {
         Column() {
           ForEach(['，', '。', '？', '！'], (mark: string) => {
-            Text(mark).fontSize(ImeThemeV2.font(18, this.scale)).fontColor(ImeThemeV2.label)
+            Text(mark).fontSize(ImeThemeV2.font(18, this.uiScale)).fontColor(ImeThemeV2.label)
               .width('100%').layoutWeight(1).textAlign(TextAlign.Center)
               .onClick(() => this.dispatch(mark))
           }, (mark: string) => mark)
@@ -158,6 +159,7 @@ export struct ImeT9V2 {
       Row() {
         if (leftSide) {
           this.actionKey('中/英')
+          this.actionKey('模式')
           this.actionKey('🌐')
         }
         if (leftSide !== this.swapped) {
@@ -179,7 +181,7 @@ export struct ImeT9V2 {
       if (this.split) {
         this.thumb(true)
         Stack() {
-          Text('⇄\n互换').fontSize(ImeThemeV2.font(13, this.scale)).textAlign(TextAlign.Center)
+          Text('⇄\n互换').fontSize(ImeThemeV2.font(13, this.uiScale)).textAlign(TextAlign.Center)
             .width('100%').maxLines(2).fontColor(ImeThemeV2.secondary)
         }
         .layoutWeight(0.95).height('100%').padding({ left: 2, right: 2, top: 1, bottom: 1 })
@@ -192,6 +194,7 @@ export struct ImeT9V2 {
           this.gridRows(false)
           Row() {
             this.actionKey('中/英')
+            this.actionKey('模式')
             this.cell(0, false)
             this.actionKey('123')
           }.width('100%').layoutWeight(1)
@@ -205,8 +208,8 @@ export struct ImeT9V2 {
     }
     .width('100%').height('100%')
     .onAreaChange((_old: Area, area: Area) => {
-      this.scale = ImeThemeV2.bodyScale(Number(area.width), Number(area.height))
-      this.inset = Math.max(1.5, Number(area.width) / 300)
+      this.uiScale = ImeThemeV2.bodyScale(Number(area.width), Number(area.height))
+      this.inset = Math.max(2, Number(area.width) / 260)
     })
   }
 }

@@ -298,6 +298,8 @@ export default class ImePhotoCaptureAbility extends UIAbility {
   public retryPicker(): void {
     if (this.picking) return;
     this.requested = true;
+    // The error page can be retried without another lifecycle callback. Re-arm
+    // immediately when its window is already visible and foregrounded.
     this.startPicker();
   }
 

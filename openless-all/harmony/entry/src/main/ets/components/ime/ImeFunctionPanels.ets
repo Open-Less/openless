@@ -1147,9 +1147,8 @@ export struct ImeKeyboardResizeOverlay {
     }
     if (e.type === TouchType.Move && this.dragEdge === edge) {
       this.lastTx = tx; this.lastTy = ty; this.movedSinceDown = true
-      const now: number = Date.now()
-      if (now - this.lastMoveAt < RESIZE_MOVE_THROTTLE_MS) return
-      this.lastMoveAt = now
+      // 预览几何直接跟随每个触摸事件；仅原生窗口更新由 PanelLayout 合并。
+      this.lastMoveAt = Date.now()
       this.moveEdge(edge, tx, ty)
     }
   }

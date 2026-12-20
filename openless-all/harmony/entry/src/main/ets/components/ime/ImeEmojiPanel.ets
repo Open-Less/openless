@@ -34,8 +34,7 @@ const RECENT_DEFAULT: string[] = [
     "🔥", "🎉", "👏", "🙌", "🌹", "☀️",
     "⭐", "🍰", "☕", "💯", "✅", "💡",
     "👀", "😭", "😅", "🥹", "🤓", "🫶",
-    "🐶", "🐱", "[微笑]", "[捂脸]", "[破涕为笑]", "[旺柴]",
-    "[666]", "(≧▽≦)", "(＾▽＾)", "(*^▽^*)",
+    "🐶", "🐱", "(≧▽≦)", "(＾▽＾)", "(*^▽^*)",
 ]
 
 const GROUPS: [string, string[]][] = [
@@ -134,26 +133,6 @@ const GROUPS: [string, string[]][] = [
     "(´з`)", "(´▽`ʃ)", "(・ε・)", "(・ω・)ノ", "(๑•̀ω•́ฅ)", "(=^･ω･^=)ฅ",
     "(ฅ•ω•ฅ)", "(ฅ^•ﻌ•^ฅ)", "(ฅ՞•ﻌ•՞ฅ)", "(๑˃̶͈◡˂̶͈๑)",
   ]],
-  ['微信表情', [
-    "[微笑]", "[撇嘴]", "[色]", "[发呆]", "[得意]", "[流泪]",
-    "[害羞]", "[闭嘴]", "[睡]", "[大哭]", "[尴尬]", "[发怒]",
-    "[调皮]", "[呲牙]", "[惊讶]", "[难过]", "[酷]", "[冷汗]",
-    "[抓狂]", "[吐]", "[偷笑]", "[愉快]", "[白眼]", "[傲慢]",
-    "[饥饿]", "[困]", "[惊恐]", "[流汗]", "[憨笑]", "[悠闲]",
-    "[奋斗]", "[咒骂]", "[疑问]", "[嘘]", "[晕]", "[折磨]",
-    "[衰]", "[骷髅]", "[敲打]", "[再见]", "[擦汗]", "[抠鼻]",
-    "[鼓掌]", "[糗大了]", "[坏笑]", "[左哼哼]", "[右哼哼]", "[哈欠]",
-    "[鄙视]", "[委屈]", "[快哭了]", "[阴险]", "[亲亲]", "[吓]",
-    "[可怜]", "[菜刀]", "[西瓜]", "[啤酒]", "[篮球]", "[乒乓]",
-    "[咖啡]", "[饭]", "[猪头]", "[玫瑰]", "[凋谢]", "[爱心]",
-    "[心碎]", "[蛋糕]", "[闪电]", "[炸弹]", "[刀]", "[足球]",
-    "[瓢虫]", "[便便]", "[月亮]", "[太阳]", "[礼物]", "[拥抱]",
-    "[强]", "[弱]", "[握手]", "[胜利]", "[抱拳]", "[勾引]",
-    "[拳头]", "[差劲]", "[爱你]", "[OK]", "[耶]", "[Good]",
-    "[赞]", "[666]", "[好的]", "[加油]", "[裂开]", "[苦涩]",
-    "[叹气]", "[让我看看]", "[吃瓜]", "[奸笑]", "[机智]", "[旺柴]",
-    "[破涕为笑]", "[捂脸]",
-  ]],
 ]
 
 const KNOWN: Set<string> = new Set<string>(GROUPS.flatMap((entry: [string, string[]]) => entry[1]))
@@ -202,10 +181,6 @@ export struct ImeEmojiPanel {
     return this.category === '颜文字'
   }
 
-  private isWechatCategory(): boolean {
-    return this.category === '微信表情'
-  }
-
   private heading(): string {
     if (this.category === '常用' || this.category === '最近') return this.category
     return this.chinese ? `表情 · ${this.category}` : `Emoji · ${this.category}`
@@ -221,7 +196,7 @@ export struct ImeEmojiPanel {
       }
     }
     for (const value of RECENT_DEFAULT) {
-      if (!seen.has(value)) {
+      if (!seen.has(value) && KNOWN.has(value)) {
         seen.add(value)
         out.push(value)
       }
@@ -239,7 +214,6 @@ export struct ImeEmojiPanel {
 
   private columns(): number {
     if (this.isKaomojiCategory()) return 3
-    if (this.isWechatCategory()) return 4
     return 8
   }
 
@@ -251,8 +225,7 @@ export struct ImeEmojiPanel {
 
   private glyphSizeFor(value: string): number {
     if (this.isKaomojiCategory()) return 14 * this.emojiScale()
-    if (this.isWechatCategory()) return 13 * this.emojiScale()
-    // Recent mixes single emoji with long kaomoji / wechat codes: shrink
+    // Recent mixes single emoji with long kaomoji: shrink
     // long picks so a whole string stays readable in an 8-column cell.
     if (this.category === '最近' && value.length > 4) return 13 * this.emojiScale()
     return 25 * this.emojiScale()
@@ -291,7 +264,7 @@ export struct ImeEmojiPanel {
         }, (value: string) => `${this.gridKey()}:${value}`)
       }
       .columnsTemplate(this.columns() === 8 ?
-        '1fr 1fr 1fr 1fr 1fr 1fr 1fr 1fr' : (this.columns() === 4 ? '1fr 1fr 1fr 1fr' : '1fr 1fr 1fr'))
+        '1fr 1fr 1fr 1fr 1fr 1fr 1fr 1fr' : '1fr 1fr 1fr')
       .rowsGap(2).columnsGap(2).width('100%').layoutWeight(1)
       .padding({ left: 16, right: 16 })
       .scrollBar(BarState.Off).edgeEffect(EdgeEffect.None)

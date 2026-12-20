@@ -13,8 +13,8 @@ export class ImeThemeV2 extends ImeTheme {
   static readonly onAccent: Resource = $r('app.color.ime_accent_foreground')
   static readonly headerHeight: number = 44
   static readonly rowHeight: number = 46
-  static readonly keyRadius: number = 7
-  static readonly keyFont: number = 22
+  static readonly keyRadius: number = 6
+  static readonly keyFont: number = 20
   static readonly candidateFont: number = 18
   static readonly hintFont: number = 11
   static readonly menuFont: number = 14
@@ -45,7 +45,7 @@ export class ImeThemeV2 extends ImeTheme {
   }
 
   static gap(panelWidth: number): number {
-    return Math.max(3, panelWidth / 150)
+    return Math.max(3.5, panelWidth / 125)
   }
 
   static ratio(panelWidth: number, panelHeight: number): number {
@@ -56,7 +56,7 @@ export class ImeThemeV2 extends ImeTheme {
 
   // Measured keyboard body excludes the candidate bar and bottom inset.
   static bodyScale(width: number, height: number): number {
-    return ImeThemeV2.clamp(Math.min(width / 360, height / 210), 0.62, 1.25)
+    return ImeThemeV2.clamp(Math.min(width / 380, height / 220), 0.58, 1.15)
   }
 
   static font(base: number, factor: number = 1): string {
