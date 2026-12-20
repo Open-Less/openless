@@ -1,5 +1,9 @@
 package com.openless.app
 
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import com.openless.app.mainui.compose.designsystem.overlayLegendAnchors
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
@@ -31,6 +35,25 @@ class OverlayBallFrameTest {
         assertEquals(listOf("ban", "languages", "pencil-off", "minus"), guide.legend)
         assertEquals("上: 取消, 左: 翻译, 右: 语音编辑不可用, 下: 无", guide.status(zh = true))
         assertEquals("Up: Cancel, Left: Translate, Right: Voice edit unavailable, Down: None", guide.status(zh = false))
+    }
+
+    @Test fun guideIconsStayOnTheirPhysicalSwipeEdgesInLtrAndRtl() {
+        val actions = mapOf("up" to "cancel", "left" to "translation", "right" to "voice_edit", "down" to "none")
+        val guide = OverlaySwipeGuide { actions.getValue(it) }
+        val glyph = IntSize(20, 20)
+        val panel = IntSize(100, 100)
+        val expected = listOf(
+            "ban" to IntOffset(40, 0),
+            "languages" to IntOffset(0, 40),
+            "pencil-off" to IntOffset(80, 40),
+            "minus" to IntOffset(40, 80),
+        )
+        for (direction in listOf(LayoutDirection.Ltr, LayoutDirection.Rtl)) {
+            val positions = guide.legend.mapIndexed { index, icon ->
+                icon to overlayLegendAnchors[index].align(glyph, panel, direction)
+            }
+            assertEquals(direction.name, expected, positions)
+        }
     }
 
     @Test fun supportedDirectionsKeepTheirOwnIconsAndLabels() {
