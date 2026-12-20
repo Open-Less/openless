@@ -3,6 +3,8 @@ import { common, ConfigurationConstant } from '@kit.AbilityKit'
 import { preferences } from '@kit.ArkData'
 import { inputMethodEngine } from '@kit.IMEKit'
 import { imeStorage, inputSession } from '../inputmethod/InputSession'
+import { loadSystemImes, switchToSystemIme, SystemImeEntry } from '../inputmethod/ImeKeyboardMode'
+import { IME_TOOLS, ImeToolSpec } from '../inputmethod/ImeTools'
 import { ClipboardEntry } from '../inputmethod/ClipboardHistory'
 import { panelLayout } from '../inputmethod/PanelLayout'
 import { LivePoint } from '../imeactor/ImeLiveController'
@@ -37,18 +39,24 @@ import {
   ImeKeyActionKind,
   ImeKeyboardForm,
   ImeKeyboardLayer,
+  ImeKeyboardMode,
+  ImeKeyboardModeOption,
   ImeLetterCase,
-  ImeTypingLanguage
+  ImeTypingLanguage,
+  IME_KEYBOARD_MODE_OPTIONS,
+  keyboardModeForForm
 } from '../components/ime/ImeKeyboardModel'
 import { ImeKeyGridMode } from '../components/ime/ImeKeyGrid'
 import {
   ImeTypingPanel,
   ImeTypingPanelController,
   ImeTypingSnapshot,
+  ImeTypingLatinMode,
   consumeImeTypingShift,
   resolveImeTypingShiftTap,
   resolveImeTypingToggleNumbers,
-  resolveImeTypingToggleSymbols
+  resolveImeTypingToggleSymbols,
+  saveImeTypingLatinMode
 } from '../components/ime/ImeTypingPanel'
 import { ImeCandidateItem } from '../components/ime/ImeCandidateStrip'
 import { ImeExpandedCandidate } from '../components/ime/ImeExpandedOverlay'
@@ -147,6 +155,13 @@ struct InputMethodPanel {
   @State private strokeSymbolPage: number = 0
   @State private strokeSymbols: string[] = []
   @State private strokePunctuation: string[] = []
+  @State private keyboardModesVisible: boolean = false
+  @State private systemImePickerVisible: boolean = false
+  @State private systemImeLabels: string[] = []
+  @State private toolbarCustomizeVisible: boolean = false
+  @State private toolbarCustomizeTools: string[] = []
+  @State private toolbarCustomizeSlots: string[] = []
+  private systemImeEntries: SystemImeEntry[] = []
 
   private readonly typingController: ImeTypingPanelController = new ImeTypingPanelController()
   private readonly strokeController: ImeStrokePanelController = new ImeStrokePanelController()
@@ -296,6 +311,9 @@ struct InputMethodPanel {
 
   private resetForFreshShow(): void {
     this.cancelInteractions()
+    this.keyboardModesVisible = false
+    this.systemImePickerVisible = false
+    this.toolbarCustomizeVisible = false
     inputSession.setClipboardPanelVisible(false)
     this.activeKind = ImePanelKind.Typing
     this.activeMode = ImeInputMode.English
@@ -549,9 +567,20 @@ struct InputMethodPanel {
       case ImeKeyActionKind.Space:
         inputSession.space()
         break
-      case ImeKeyActionKind.Language:
+      case ImeKeyActionKind.Language: {
+        const wasChinese: boolean = this.zh
         inputSession.toggleLanguage()
+        const nowChinese: boolean = imeStorage.get<boolean>('chinese') === true
+        if (nowChinese !== wasChinese) {
+          const context: common.Context | undefined =
+            this.getUIContext().getHostContext() as common.Context | undefined
+          if (context !== undefined) {
+            saveImeTypingLatinMode(context,
+              nowChinese ? ImeTypingLatinMode.PINYIN : ImeTypingLatinMode.ENGLISH).catch((): void => {})
+          }
+        }
         break
+      }
       case ImeKeyActionKind.ToggleNumbers:
         this.layer = resolveImeTypingToggleNumbers(this.layer)
         this.syncTyping()
@@ -561,6 +590,7 @@ struct InputMethodPanel {
         this.syncTyping()
         break
       case ImeKeyActionKind.ShowKeyboardModes:
+        this.showKeyboardModesPage()
         break
       case ImeKeyActionKind.Enter:
         inputSession.enter()
@@ -611,9 +641,146 @@ struct InputMethodPanel {
       case 'resize':
         this.openPanel(ImePanelKind.Resize)
         break
+      case 'customize':
+        this.openToolbarCustomizer()
+        break
+      case 'translation':
+        inputSession.actorTranslationSource()
+        break
+      case 'polish':
+        inputSession.actorAiGenerate('polish')
+        break
+      case 'camera':
+      case 'photo':
+        void inputSession.openPhotoCapture()
+        break
+      case 'settings':
+        inputSession.settings()
+        break
+      case 'system':
+        this.openSystemInputMethodPicker()
+        break
+      case 'modes':
+        this.showKeyboardModesPage()
+        break
+      case 'language':
+        this.toggleLanguageWithPersistence()
+        break
+      case 'floating':
+        this.applyKeyboardForm(this.form === ImeKeyboardForm.Floating
+          ? ImeKeyboardForm.Normal : ImeKeyboardForm.Floating)
+        break
+      case 'onehand':
+        this.applyKeyboardForm(ImeKeyboardForm.Right)
+        break
       default:
         break
     }
+  }
+
+  private persistTypingLatinMode(mode: ImeTypingLatinMode): void {
+    const context: common.Context | undefined =
+      this.getUIContext().getHostContext() as common.Context | undefined
+    if (context === undefined) return
+    saveImeTypingLatinMode(context, mode).catch((): void => {})
+  }
+
+  private toggleLanguageWithPersistence(): void {
+    const wasChinese: boolean = this.zh
+    inputSession.toggleLanguage()
+    const nowChinese: boolean = imeStorage.get<boolean>('chinese') === true
+    if (nowChinese !== wasChinese) {
+      this.persistTypingLatinMode(nowChinese ? ImeTypingLatinMode.PINYIN : ImeTypingLatinMode.ENGLISH)
+    }
+  }
+
+  private showKeyboardModesPage(): void {
+    this.typingController.setToolsPanel(true)
+    this.keyboardModesVisible = true
+  }
+
+  private closeKeyboardModesPage(): void {
+    this.keyboardModesVisible = false
+    this.typingController.setToolsPanel(false)
+  }
+
+  private currentKeyboardMode(): ImeKeyboardMode {
+    return keyboardModeForForm(this.form)
+  }
+
+  private selectKeyboardFormMode(option: ImeKeyboardModeOption): void {
+    this.applyKeyboardForm(option.form)
+    this.closeKeyboardModesPage()
+  }
+
+  private openSystemInputMethodPicker(): void {
+    loadSystemImes().then((entries: SystemImeEntry[]): void => {
+      if (!this.alive) return
+      this.systemImeEntries = entries
+      const labels: string[] = []
+      for (let i: number = 0; i < entries.length; i++) {
+        labels.push(entries[i].label)
+      }
+      this.systemImeLabels = labels
+      if (entries.length === 0) {
+        inputSession.setKeyboardNotice('未找到可用的系统输入法')
+        return
+      }
+      this.systemImePickerVisible = true
+    }).catch((): void => {
+      inputSession.setKeyboardNotice('无法读取系统输入法列表')
+    })
+  }
+
+  private closeSystemInputMethodPicker(): void {
+    this.systemImePickerVisible = false
+  }
+
+  private switchSystemInputMethod(index: number): void {
+    this.systemImePickerVisible = false
+    const entry: SystemImeEntry | undefined = this.systemImeEntries[index]
+    if (entry === undefined || entry.current) return
+    switchToSystemIme(entry).then((ok: boolean): void => {
+      if (!ok) inputSession.setKeyboardNotice('切换系统输入法失败')
+    }).catch((): void => {
+      inputSession.setKeyboardNotice('切换系统输入法失败')
+    })
+  }
+
+  private openToolbarCustomizer(): void {
+    this.toolbarCustomizeTools = inputSession.imeToolOrder()
+    const stored: string[] = imeStorage.get<string[]>('toolbarActions') || []
+    this.toolbarCustomizeSlots = stored.slice()
+    this.toolbarCustomizeVisible = true
+    this.typingController.setToolsPanel(false)
+  }
+
+  private toggleToolbarCustomizeTool(id: string): void {
+    if (id === 'customize') return
+    const next: string[] = this.toolbarCustomizeTools.slice()
+    const index: number = next.indexOf(id)
+    if (index >= 0) {
+      if (next.length <= 1) return
+      next.splice(index, 1)
+    } else {
+      next.push(id)
+    }
+    this.toolbarCustomizeTools = next
+  }
+
+  private confirmToolbarCustomizer(): void {
+    inputSession.confirmToolbarEditor(this.toolbarCustomizeSlots.slice(), this.toolbarCustomizeTools.slice())
+    this.toolbarCustomizeVisible = false
+  }
+
+  private cancelToolbarCustomizer(): void {
+    this.toolbarCustomizeVisible = false
+  }
+
+  private exitFeature(): void {
+    inputSession.actorTranslationCancel()
+    inputSession.actorAiCancel()
+    inputSession.setVoiceSlideTarget('')
   }
 
   private selectKeyboardChoice(choiceId: string): void {
@@ -628,16 +795,43 @@ struct InputMethodPanel {
     }
     if (choiceId === 'english') {
       if (this.zh) inputSession.toggleLanguage()
+      this.persistTypingLatinMode(ImeTypingLatinMode.ENGLISH)
+      this.layer = ImeKeyboardLayer.LETTERS
+      this.routeTo(ImePanelKind.Typing, ImeInputMode.English)
+      this.syncTyping()
+      return
+    }
+    if (choiceId === 'wubi') {
+      inputSession.selectActorScheme(true)
+      inputSession.setKeyboardSurface('pinyin26')
+      if (!this.zh) inputSession.toggleLanguage()
+      this.persistTypingLatinMode(ImeTypingLatinMode.PINYIN)
+      this.layer = ImeKeyboardLayer.LETTERS
+      this.routeTo(ImePanelKind.Typing, ImeInputMode.English)
+      this.syncTyping()
+      return
+    }
+    if (choiceId === 'double') {
+      inputSession.selectActorScheme(false)
+      inputSession.setKeyboardSurface('pinyin26')
+      if (!this.zh) inputSession.toggleLanguage()
+      this.persistTypingLatinMode(ImeTypingLatinMode.PINYIN)
       this.layer = ImeKeyboardLayer.LETTERS
       this.routeTo(ImePanelKind.Typing, ImeInputMode.English)
       this.syncTyping()
       return
     }
     if (choiceId === 'pinyin9') {
+      inputSession.selectNinePinyin()
       inputSession.setKeyboardSurface('pinyin9')
-    } else {
+    } else if (choiceId === 'pinyin26') {
+      inputSession.selectFullPinyin()
       inputSession.setKeyboardSurface('pinyin26')
+    } else {
+      return
     }
+    if (!this.zh) inputSession.toggleLanguage()
+    this.persistTypingLatinMode(ImeTypingLatinMode.PINYIN)
     this.layer = ImeKeyboardLayer.LETTERS
     this.routeTo(ImePanelKind.Typing, ImeInputMode.English)
     this.syncTyping()
@@ -973,7 +1167,7 @@ struct InputMethodPanel {
       controller: this.typingController,
       onKeyAction: (action: ImeKeyAction): void => { this.handleKeyAction(action) },
       onT9Clear: (): void => { inputSession.clearPreedit(this.preedit) },
-      onSystemInputMethod: (): void => {},
+      onSystemInputMethod: (): void => { this.openSystemInputMethodPicker() },
       onPreeditCursor: (position: number): boolean => {
         inputSession.movePreeditCursor(position)
         return true
@@ -989,19 +1183,19 @@ struct InputMethodPanel {
         this.candidateExpanded = expanded
         this.syncTyping()
       },
-      onShowKeyboardModes: (): void => {},
+      onShowKeyboardModes: (): void => { this.showKeyboardModesPage() },
       onToolRequest: (toolId: string): void => { this.handleToolRequest(toolId) },
       onTranslation: (): void => { this.handleToolRequest('translation') },
       onPolish: (): void => { this.handleToolRequest('polish') },
-      onCamera: (): void => {},
+      onCamera: (): void => { this.handleToolRequest('camera') },
       onVoice: (): void => { this.openVoiceFromHost() },
-      onKeyboardSettings: (): void => {},
+      onKeyboardSettings: (): void => { this.handleToolRequest('settings') },
       onModeStep: (direction: number): void => { this.stepInputMode(direction) },
       onHide: (): void => { inputSession.hide() },
       onClipboardPaste: (): void => { inputSession.pasteClipboard() },
       onOpenClipboard: (): void => { this.openPanel(ImePanelKind.Clipboard) },
       onCloseTransient: (): void => { this.closeToTyping() },
-      onExitFeature: (): void => {},
+      onExitFeature: (): void => { this.exitFeature() },
       onSelectKeyboardChoice: (choiceId: string): void => { this.selectKeyboardChoice(choiceId) },
       onSelectKeyboardForm: (selected: ImeKeyboardForm): void => { this.applyKeyboardForm(selected) },
       onToolPageChanged: (_page: number): void => {},
@@ -1282,6 +1476,142 @@ struct InputMethodPanel {
     })
   }
 
+  @Builder
+  systemImePickerOverlay() {
+    Column({ space: 8 }) {
+      Row() {
+        Text('切换输入法')
+          .fontSize(15)
+          .fontColor(this.paletteState.text)
+          .layoutWeight(1)
+        Text('返回')
+          .fontSize(14)
+          .fontColor(this.paletteState.accent)
+          .padding({ left: 12, right: 12 })
+          .onClick((): void => { this.closeSystemInputMethodPicker() })
+      }
+      .width('100%')
+      .height(40)
+      .alignItems(VerticalAlign.Center)
+      .padding({ left: 12, right: 4 })
+      Scroll() {
+        Column({ space: 6 }) {
+          ForEach(this.systemImeLabels, (label: string, index: number) => {
+            Button(label)
+              .width('100%')
+              .height(40)
+              .fontSize(14)
+              .fontColor(index < this.systemImeEntries.length && this.systemImeEntries[index].current
+                ? this.paletteState.accent : this.paletteState.text)
+              .backgroundColor(this.paletteState.key)
+              .borderRadius(10)
+              .onClick((): void => { this.switchSystemInputMethod(index) })
+          }, (label: string, index: number): string => index.toString() + ':' + label)
+        }
+        .width('100%')
+        .padding({ left: 12, right: 12, bottom: 8 })
+      }
+      .layoutWeight(1)
+      .width('100%')
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.paletteState.surface)
+    .zIndex(10)
+  }
+
+  @Builder
+  keyboardModesOverlay() {
+    Column({ space: 8 }) {
+      Row() {
+        Text('键盘模式')
+          .fontSize(15)
+          .fontColor(this.paletteState.text)
+          .layoutWeight(1)
+        Text('返回')
+          .fontSize(14)
+          .fontColor(this.paletteState.accent)
+          .padding({ left: 12, right: 12 })
+          .onClick((): void => { this.closeKeyboardModesPage() })
+      }
+      .width('100%')
+      .height(40)
+      .alignItems(VerticalAlign.Center)
+      .padding({ left: 12, right: 4 })
+      Column({ space: 8 }) {
+        ForEach(IME_KEYBOARD_MODE_OPTIONS, (option: ImeKeyboardModeOption) => {
+          Button(option.label)
+            .width('100%')
+            .height(42)
+            .fontSize(14)
+            .fontColor(this.currentKeyboardMode() === option.mode
+              ? this.paletteState.accent : this.paletteState.text)
+            .backgroundColor(this.paletteState.key)
+            .borderRadius(10)
+            .onClick((): void => { this.selectKeyboardFormMode(option) })
+        }, (option: ImeKeyboardModeOption): string => option.mode)
+      }
+      .width('100%')
+      .padding({ left: 12, right: 12, bottom: 8 })
+      .layoutWeight(1)
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.paletteState.surface)
+    .zIndex(10)
+  }
+
+  @Builder
+  toolbarCustomizeOverlay() {
+    Column({ space: 8 }) {
+      Row() {
+        Text('定制工具栏')
+          .fontSize(15)
+          .fontColor(this.paletteState.text)
+          .layoutWeight(1)
+        Text('取消')
+          .fontSize(14)
+          .fontColor(this.paletteState.secondaryText)
+          .padding({ left: 10, right: 10 })
+          .onClick((): void => { this.cancelToolbarCustomizer() })
+        Text('完成')
+          .fontSize(14)
+          .fontColor(this.paletteState.accent)
+          .padding({ left: 10, right: 12 })
+          .onClick((): void => { this.confirmToolbarCustomizer() })
+      }
+      .width('100%')
+      .height(40)
+      .alignItems(VerticalAlign.Center)
+      .padding({ left: 12, right: 4 })
+
+      Scroll() {
+        Column({ space: 6 }) {
+          ForEach(IME_TOOLS, (tool: ImeToolSpec) => {
+            Button((this.toolbarCustomizeTools.indexOf(tool.id) >= 0 ? '✓ ' : '＋ ') + tool.label)
+              .width('100%')
+              .height(38)
+              .fontSize(13)
+              .fontColor(tool.id === 'customize'
+                ? this.paletteState.secondaryText : this.paletteState.text)
+              .backgroundColor(this.paletteState.key)
+              .borderRadius(10)
+              .enabled(tool.id !== 'customize')
+              .onClick((): void => { this.toggleToolbarCustomizeTool(tool.id) })
+          }, (tool: ImeToolSpec): string => tool.id)
+        }
+        .width('100%')
+        .padding({ left: 12, right: 12, bottom: 8 })
+      }
+      .layoutWeight(1)
+      .width('100%')
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.paletteState.surface)
+    .zIndex(10)
+  }
+
   build() {
     Stack() {
       ImeStableRoot({
@@ -1302,6 +1632,15 @@ struct InputMethodPanel {
         keyboard: (): void => { this.keyboardSurfaceBuilder() },
         draft: (): void => { this.draftSlotBuilder() }
       })
+      if (this.systemImePickerVisible) {
+        this.systemImePickerOverlay()
+      }
+      if (this.keyboardModesVisible) {
+        this.keyboardModesOverlay()
+      }
+      if (this.toolbarCustomizeVisible) {
+        this.toolbarCustomizeOverlay()
+      }
     }
     .width('100%')
     .height('100%')
