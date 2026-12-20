@@ -1,6 +1,7 @@
 //! Native-only encrypted sync v1 wire protocol.
 
 pub(crate) mod crypto;
+pub(crate) mod key_envelopes;
 pub(crate) mod transport;
 pub mod types;
 
