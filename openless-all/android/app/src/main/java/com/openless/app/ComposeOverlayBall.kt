@@ -86,8 +86,22 @@ internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context)
     override val savedStateRegistry get() = registry.savedStateRegistry
     private val scope = MainScope()
     private var disposed = false
-    internal var frame by mutableStateOf(BallFrame())
+    // Bind outside composition: an equal frame after revocation must not reuse
+    // callbacks memoized against the previous BallFrame's structural equality.
+    internal inner class ButtonBinding(val snapshot: BallFrame) {
+        val onClick: () -> Unit = { onButtonClick(snapshot) }
+        val onExpand: (() -> Boolean)? = if (snapshot.mayExpand) ({ expandGuide(snapshot) }) else null
+    }
+
+    internal var buttonBinding by mutableStateOf(ButtonBinding(BallFrame()))
         private set
+    internal var frame: BallFrame
+        get() = buttonBinding.snapshot
+        private set(value) {
+            // A duplicate projection is not a transition: keep the DOWN identity.
+            if (value != buttonBinding.snapshot) buttonBinding = ButtonBinding(value)
+        }
+
     private var guide by mutableStateOf<OverlaySwipeGuide?>(null)
     private var down: BallFrame? = null
     private var readyFrame: BallFrame? = null
@@ -110,7 +124,8 @@ internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context)
         life.currentState = Lifecycle.State.CREATED
         face.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
         face.setContent {
-            val snapshot = frame
+            val binding = buttonBinding
+            val snapshot = binding.snapshot
             val zh = LocalConfiguration.current.locales[0].language == "zh"
             fun t(c: String, e: String) = if (zh) c else e
             val (glyph, status) = when (snapshot.visual) {
@@ -137,8 +152,8 @@ internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context)
                     alert = snapshot.visual == OverlayVisualState.Error || snapshot.visual == OverlayVisualState.Recording,
                     enabled = snapshot.expanded || snapshot.mayClick || snapshot.mayExpand,
                     legend = swipeGuide?.legend.orEmpty(),
-                    onExpand = if (snapshot.mayExpand) ({ expandGuide(snapshot) }) else null,
-                    onClick = { onButtonClick(snapshot) },
+                    onExpand = binding.onExpand,
+                    onClick = binding.onClick,
                 )
             }
         }

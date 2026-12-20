@@ -299,6 +299,49 @@ class OverlayBallDispatchTest {
         assertEquals(listOf("start"), actions)
     }
 
+    // Save the exact actions passed to OpenLessOverlayControl, not a fresh
+    // lookup of ball.frame at invocation time. This fixture does not compose.
+    private fun reboundButton(expand: Boolean) = withBall {
+        val old = ball.buttonBinding
+        val oldOwner = app.fake.owner!!
+        service.javaClass.getDeclaredMethod("revokeNativeRoot").apply { isAccessible = true }.invoke(service)
+        assertFalse(ball.frame.available)
+        refresh()
+        val current = ball.buttonBinding
+        assertTrue(ball.isAttachedToWindow && oldOwner != app.fake.owner)
+        assertEquals(old.snapshot, current.snapshot)
+        assertTrue(old.snapshot !== current.snapshot)
+        assertTrue(old.onClick != current.onClick && old.onExpand != current.onExpand)
+
+        old.onClick()
+        assertFalse(checkNotNull(old.onExpand).invoke())
+        assertTrue(actions.isEmpty() && !ball.frame.expanded)
+        if (expand) {
+            assertTrue(checkNotNull(current.onExpand).invoke())
+            assertTrue(ball.frame.expanded)
+            assertTrue(actions.isEmpty())
+        } else {
+            current.onClick()
+            assertEquals(listOf("start"), actions)
+            assertEquals(app.fake.owner, app.fake.commandOwners.single())
+        }
+    }
+
+    @Test fun equalIdleRebindOnlyAcceptsNewClick() = reboundButton(expand = false)
+
+    @Test fun equalIdleRebindOnlyAcceptsNewExpand() = reboundButton(expand = true)
+
+    @Test fun duplicateIdleProjectionDuringPressKeepsButtonAuthority() = withBall {
+        ball.layout(0, 0, 100, 100)
+        val binding = ball.buttonBinding
+        observeFace { binding.onClick() }
+        touch(MotionEvent.ACTION_DOWN, 99f)
+        ball.render(OverlayVisualState.Idle, true, null)
+        assertTrue(binding === ball.buttonBinding)
+        touch(MotionEvent.ACTION_UP, 100f)
+        assertEquals(listOf("start"), actions)
+    }
+
     @Test fun idleReleaseCannotStopRequestStartedDuringFeedback() = withBall {
         ball.layout(0, 0, 100, 100)
         val idle = ball.frame
