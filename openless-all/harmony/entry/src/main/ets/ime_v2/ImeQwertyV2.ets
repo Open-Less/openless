@@ -114,7 +114,8 @@ export struct ImeQwertyV2 {
         } else {
           Text(this.caption(code))
             .fontSize(this.fontSizeFor(code)).minFontSize('8vp').maxFontSize(this.fontSizeFor(code))
-            .fontColor(code === 'enter' ? ImeThemeV2.onAccent : ImeThemeV2.label)
+            .fontColor(code === 'enter' ? ImeThemeV2.onAccent :
+              (code === 'shift' || code === '⌫' || code === '123' ? ImeThemeV2.secondary : ImeThemeV2.label))
             .maxLines(1).offset({ y: this.showHint(code) ? 2 * this.uiScale : 0 })
         }
         if (this.showHint(code)) {
@@ -186,7 +187,6 @@ export struct ImeQwertyV2 {
         this.sequence('ZXCV')
         if (this.split) {
           Blank().width('14.2857%')
-          this.cap('V')
         }
         this.sequence('BNM')
         this.cap('⌫')

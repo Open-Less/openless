@@ -214,7 +214,13 @@ struct InputMethodPanel {
     session.movePreeditCursor(position)
   }
   private remove(n: number, swipe: boolean, repeat: boolean): boolean {
-    if (!this.connected || this.phase !== 'idle') return false
+    if (!this.connected) return false
+    // A normal tap must always reach the editor, even while another input phase is active.
+    if (!swipe && !repeat) {
+      session.backspace(false)
+      return true
+    }
+    if (this.phase !== 'idle') return false
     if (swipe && this.live && !this.draft) return session.actorDeleteGesture(n, true, false)
     // Never let a swipe through a short draft spill into committed text.
     const count = swipe && this.draft ? Math.min(n, this.draft.length) : n
@@ -300,6 +306,7 @@ struct InputMethodPanel {
           Text(this.draft).height(this.pill()).maxLines(1).fontSize('14vp').fontColor(ImeThemeV2.label)
             .padding({ left: 8, right: 8 })
             .backgroundColor(Color.Transparent).alignSelf(ItemAlign.Start)
+            .hitTestBehavior(HitTestMode.Block)
             .onAreaChange((_old: Area, area: Area) => {
               this.preeditViewportLeft = Number(area.globalPosition.x)
               this.preeditViewportWidth = Number(area.width)
