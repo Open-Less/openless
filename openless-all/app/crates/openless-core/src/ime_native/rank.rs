@@ -80,7 +80,8 @@ impl Models {
         self.words.as_ref().map_or(0, |m| gain(m, &[word], "</s>"))
     }
     pub(super) fn upper(&self, text: &str) -> i64 {
-        8 * WEIGHT * PARTICLE_WEIGHT
+        8 * WEIGHT
+            * PARTICLE_WEIGHT
             * (i64::from(self.words.is_some())
                 + if self.chars.is_some() {
                     text.chars().count() as i64
@@ -150,29 +151,54 @@ mod particle_tests {
     fn model() -> Arc<CompactLm> {
         let header = serde_json::json!({"format":"OLZHNG1","version":1,"order":3,
             "vocabulary":["<unk>","我","的"],"counts":[2,2,1],
-            "quantization_bits":8,"backoff_penalty_log2":1.0}).to_string();
+            "quantization_bits":8,"backoff_penalty_log2":1.0})
+        .to_string();
         let mut bytes = b"OLZHNG1\0".to_vec();
         bytes.extend((header.len() as u32).to_le_bytes());
         bytes.extend(header.as_bytes());
-        for (key, q) in [(1u64, 96), (2, 96), (1 << 21 | 2, 0), (2 << 21 | 1, 0),
-            (1 << 42 | 2 << 21 | 1, 80)] {
+        for (key, q) in [
+            (1u64, 96),
+            (2, 96),
+            (1 << 21 | 2, 0),
+            (2 << 21 | 1, 0),
+            (1 << 42 | 2 << 21 | 1, 80),
+        ] {
             bytes.extend(key.to_le_bytes());
             bytes.push(q);
         }
-        let key = ResourceKey { kind: "lm".into(), locale: "zh".into(),
-            content_hash: "fixture".into(), format_version: 1 };
+        let key = ResourceKey {
+            kind: "lm".into(),
+            locale: "zh".into(),
+            content_hash: "fixture".into(),
+            format_version: 1,
+        };
         Arc::new(CompactLm::parse(Arc::new(ResourceOwner::owned(key, bytes))).unwrap())
     }
 
     #[test]
     fn shared_matches_independent_particle_scores() {
         let m = model();
-        let shared = Models { chars: Some(m.clone()), words: Some(m.clone()) };
-        let split = Models { chars: Some(m), words: Some(model()) };
-        for history in [["", "<s>"], ["", "我"], ["我", "的"], ["的", "我"], ["<s>", "的"]] {
+        let shared = Models {
+            chars: Some(m.clone()),
+            words: Some(m.clone()),
+        };
+        let split = Models {
+            chars: Some(m),
+            words: Some(model()),
+        };
+        for history in [
+            ["", "<s>"],
+            ["", "我"],
+            ["我", "的"],
+            ["的", "我"],
+            ["<s>", "的"],
+        ] {
             for text in ["的", "地", "得", "我"] {
-                assert_eq!(shared.advance_from(history, history, text),
-                    split.advance_from(history, history, text), "{history:?} {text}");
+                assert_eq!(
+                    shared.advance_from(history, history, text),
+                    split.advance_from(history, history, text),
+                    "{history:?} {text}"
+                );
             }
         }
     }
@@ -180,7 +206,10 @@ mod particle_tests {
     #[test]
     fn word_trigram_is_independent_of_character_history() {
         let m = model();
-        let models = Models { chars: Some(m.clone()), words: Some(m) };
+        let models = Models {
+            chars: Some(m.clone()),
+            words: Some(m),
+        };
         let chars = ["别", "的"];
         let trigram = models.advance_from(["我", "的"], chars, "我").0;
         let bigram = models.advance_from(["", "的"], chars, "我").0;
@@ -192,7 +221,10 @@ mod particle_tests {
         let m = model();
         for chars in [None, Some(m.clone())] {
             for words in [None, Some(m.clone()), Some(model())] {
-                let models = Models { chars: chars.clone(), words };
+                let models = Models {
+                    chars: chars.clone(),
+                    words,
+                };
                 for history in [["", "我"], ["", "的"], ["我", "的"], ["的", "我"]] {
                     for text in ["的", "我", "我的", "的我", "地", "得"] {
                         let delta = models.advance_from(history, history, text).0;
@@ -263,7 +295,10 @@ mod scale_tests {
     fn natural_short_combination_beats_rare_long_word() {
         let combination = prior(&edge("西", 100_000)) + prior(&edge("安", 80_000));
         let rare_long = prior(&edge("西安地名", 1));
-        assert!(combination > rare_long, "combination={combination}, rare={rare_long}");
+        assert!(
+            combination > rare_long,
+            "combination={combination}, rare={rare_long}"
+        );
     }
 
     #[test]

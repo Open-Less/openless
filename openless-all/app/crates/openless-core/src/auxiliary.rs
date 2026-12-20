@@ -241,9 +241,7 @@ impl AuxiliaryService {
         )
     }
 
-    async fn capture_retranscription_context(
-        &self,
-    ) -> Result<Arc<DictationContext>, BackendError> {
+    async fn capture_retranscription_context(&self) -> Result<Arc<DictationContext>, BackendError> {
         self.capture_retranscription_context_with(None, None).await
     }
 
@@ -287,31 +285,32 @@ impl AuxiliaryService {
         front_app: Option<String>,
     ) -> Result<Arc<DictationContext>, BackendError> {
         let preferences = self.preferences.get();
-        let build_context = |omni: ProviderInvocation| -> Result<Arc<DictationContext>, BackendError> {
-            let captured = self.capture_context(
-                preferences.clone(),
-                style_pack_id,
-                true,
-                translation_active,
-                front_app.clone(),
-                DictationProviderInvocations::new(
-                    ProviderInvocation::for_provider("auxiliary-unused-asr"),
-                    ProviderInvocation::for_provider("auxiliary-unused-llm"),
-                    omni,
-                ),
-            )?;
-            // History stores the mode, not the original target language. Never
-            // overwrite a translation with plain dictation after settings change.
-            if translation_active && !captured.polish.translation_active {
-                return Err(BackendError::new(
-                    BackendErrorCode::InvalidArgument,
-                    "Omni translation replay requires an effective translation target",
-                ));
-            }
-            let mut context = (*captured).clone();
-            context.pipeline_mode = crate::shared_types::PipelineMode::Multimodal;
-            Ok(Arc::new(context))
-        };
+        let build_context =
+            |omni: ProviderInvocation| -> Result<Arc<DictationContext>, BackendError> {
+                let captured = self.capture_context(
+                    preferences.clone(),
+                    style_pack_id,
+                    true,
+                    translation_active,
+                    front_app.clone(),
+                    DictationProviderInvocations::new(
+                        ProviderInvocation::for_provider("auxiliary-unused-asr"),
+                        ProviderInvocation::for_provider("auxiliary-unused-llm"),
+                        omni,
+                    ),
+                )?;
+                // History stores the mode, not the original target language. Never
+                // overwrite a translation with plain dictation after settings change.
+                if translation_active && !captured.polish.translation_active {
+                    return Err(BackendError::new(
+                        BackendErrorCode::InvalidArgument,
+                        "Omni translation replay requires an effective translation target",
+                    ));
+                }
+                let mut context = (*captured).clone();
+                context.pipeline_mode = crate::shared_types::PipelineMode::Multimodal;
+                Ok(Arc::new(context))
+            };
         let active_context = || async {
             let active = crate::provider_resolution::resolve_active_omni_provider_invocation(
                 &self.credential_store,
@@ -326,11 +325,8 @@ impl AuxiliaryService {
         let Some(provider_id) = recorded else {
             return active_context().await;
         };
-        if crate::provider_rules::provider_descriptor(
-            crate::ProviderKind::Omni,
-            provider_id,
-        )
-        .is_none()
+        if crate::provider_rules::provider_descriptor(crate::ProviderKind::Omni, provider_id)
+            .is_none()
         {
             log::warn!(
                 "retranscription: recorded omni channel {provider_id:?} is \
@@ -797,7 +793,6 @@ impl AuxiliaryApi for AuxiliaryService {
             }
         })
     }
-
 }
 
 impl AuxiliaryService {
@@ -825,10 +820,13 @@ impl AuxiliaryService {
             channel: RetranscriptionChannel::Asr,
             asr: fallback_label.clone(),
         };
-        let total_bytes = archive.pcm_byte_len().await.map_err(|error| RetranscriptionFailure {
-            error,
-            attempted_asr: None,
-        })?;
+        let total_bytes = archive
+            .pcm_byte_len()
+            .await
+            .map_err(|error| RetranscriptionFailure {
+                error,
+                attempted_asr: None,
+            })?;
         let mut offset = 0u64;
         while offset < total_bytes {
             let seg_len = chunk_bytes.min(total_bytes - offset) as usize;
@@ -1561,7 +1559,8 @@ mod tests {
             .await
             .unwrap();
 
-        let (without_sys, without_user) = crate::cloud_providers::omni_prompts_for_context(&without);
+        let (without_sys, without_user) =
+            crate::cloud_providers::omni_prompts_for_context(&without);
         let (with_sys, with_user) = crate::cloud_providers::omni_prompts_for_context(&with);
         assert!(
             !without_sys.contains("Safari") && !without_user.contains("Safari"),
@@ -1852,7 +1851,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn omni_retranscription_prefers_recorded_channel_over_switched_active_and_falls_back_when_unconfigured() {
+    async fn omni_retranscription_prefers_recorded_channel_over_switched_active_and_falls_back_when_unconfigured(
+    ) {
         let credentials = Arc::new(InMemoryCredentialStore::default());
         write_omni_secret(
             &credentials,
@@ -1914,7 +1914,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(recorded.omni.provider_id, "openai");
-        assert_eq!(recorded.omni.model.as_deref(), Some("recorded-openai-model"));
+        assert_eq!(
+            recorded.omni.model.as_deref(),
+            Some("recorded-openai-model")
+        );
         assert_eq!(
             recorded.pipeline_mode,
             crate::shared_types::PipelineMode::Multimodal
@@ -1989,7 +1992,11 @@ mod tests {
             Arc::new(FixtureTextPolisher::successful("unused")),
             Arc::new(FixtureTranscriptionEngine::successful("unused", 0)),
         );
-        assert!(service.preferences.get().translation_target_language.is_empty());
+        assert!(service
+            .preferences
+            .get()
+            .translation_target_language
+            .is_empty());
         let error = service
             .capture_omni_retranscription_context(None, None, true, None)
             .await

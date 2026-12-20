@@ -91,15 +91,12 @@ fn decode(
         || req.raw.len() > 128
         || req.raw.chars().any(char::is_control)
         || req.touches.len() > 128
-        || req
-            .touches
-            .iter()
-            .any(|sample| {
-                !req.raw.is_char_boundary(sample.position)
-                    || sample.position >= req.raw.len()
-                    || !sample.quality.is_finite()
-                    || !(0.0..=1.0).contains(&sample.quality)
-            })
+        || req.touches.iter().any(|sample| {
+            !req.raw.is_char_boundary(sample.position)
+                || sample.position >= req.raw.len()
+                || !sample.quality.is_finite()
+                || !(0.0..=1.0).contains(&sample.quality)
+        })
     {
         return Err(Reject::Input);
     }

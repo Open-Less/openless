@@ -21,10 +21,7 @@ const POOL_TWO_RESERVE: usize = 12;
 const POOL_THREE_RESERVE: usize = 4;
 const POOL_EXACT_RESERVE: usize = MERGE_POOL_CAP - POOL_TWO_RESERVE - POOL_THREE_RESERVE;
 fn is_pure_han_text(text: &str) -> bool {
-    !text.is_empty()
-        && text
-            .chars()
-            .all(|c| ('\u{3400}'..='\u{9fff}').contains(&c))
+    !text.is_empty() && text.chars().all(|c| ('\u{3400}'..='\u{9fff}').contains(&c))
 }
 fn han_tier(text: &str) -> usize {
     text.chars().count().min(4)
@@ -65,7 +62,7 @@ fn trim_merge_pool(texts: &mut Vec<(String, u16)>, exact: &[String]) {
             three += 1;
         }
     }
-    for (keep_slot, _) in keep.iter_mut().zip(texts.iter()).skip(0) {
+    for (keep_slot, _) in keep.iter_mut().zip(texts.iter()) {
         if kept == MERGE_POOL_CAP {
             break;
         }
@@ -1169,12 +1166,22 @@ mod merge_budget_tests {
 
     #[test]
     fn final_page_caps_whole_sentences_before_common_words() {
-        let long: Vec<String> = ["长句子候选甲", "长句子候选乙", "长句子候选丙", "长句子候选丁", "长句子候选戊"]
-            .into_iter()
-            .map(String::from)
-            .chain(["三字词甲", "三字词乙", "三字词丙", "三字词丁"].into_iter().map(String::from))
-            .chain(["常用".to_string(), "词表".to_string()])
-            .collect();
+        let long: Vec<String> = [
+            "长句子候选甲",
+            "长句子候选乙",
+            "长句子候选丙",
+            "长句子候选丁",
+            "长句子候选戊",
+        ]
+        .into_iter()
+        .map(String::from)
+        .chain(
+            ["三字词甲", "三字词乙", "三字词丙", "三字词丁"]
+                .into_iter()
+                .map(String::from),
+        )
+        .chain(["常用".to_string(), "词表".to_string()])
+        .collect();
         let out = trim_final_output(long);
         let sentences = out
             .iter()

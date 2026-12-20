@@ -22,10 +22,7 @@ const LONG_INPUT: usize = 14;
 // two-character words plentiful, and single characters only fill the tail.
 pub(super) const MAX_CHOICES: usize = 20;
 fn is_pure_han_choice(text: &str) -> bool {
-    !text.is_empty()
-        && text
-            .chars()
-            .all(|c| ('\u{3400}'..='\u{9fff}').contains(&c))
+    !text.is_empty() && text.chars().all(|c| ('\u{3400}'..='\u{9fff}').contains(&c))
 }
 fn limit_choices(choices: &mut Vec<Choice>) {
     // Quotas are by semantic display class, not merely text length. This keeps
@@ -33,7 +30,8 @@ fn limit_choices(choices: &mut Vec<Choice>) {
     // are abundant.
     let mut counts = [0usize; 7];
     choices.retain(|c| {
-        let class = if c.source == Kind::English || c.text.chars().any(|x| x.is_ascii_alphabetic()) {
+        let class = if c.source == Kind::English || c.text.chars().any(|x| x.is_ascii_alphabetic())
+        {
             4
         } else if c.source == Kind::Literal || c.text.chars().any(|x| x.is_ascii_digit()) {
             5
@@ -52,7 +50,9 @@ fn limit_choices(choices: &mut Vec<Choice>) {
         // Keep the adaptive whole-sentence window (3/4/5) reachable while the
         // other classes stay bounded; long sentences still use only the top slots.
         let quota = [5, 4, 10, 6, 4, 3, 2][class];
-        if counts[class] >= quota { return false; }
+        if counts[class] >= quota {
+            return false;
+        }
         counts[class] += 1;
         true
     });
@@ -67,29 +67,46 @@ fn rank_span(mut rows: Vec<(u8, Choice)>, at: usize, n: usize, nine: bool) -> Ve
     rows.sort_by_key(rank);
     if at == n && n >= LONG_INPUT {
         let mut sentences = 0;
-        rows.retain(|(_, c)| c.completion || {
-            sentences += 1;
-            sentences <= long_sentences(n)
+        rows.retain(|(_, c)| {
+            c.completion || {
+                sentences += 1;
+                sentences <= long_sentences(n)
+            }
         });
     }
     if nine && n <= 8 {
         // A single syllable can predict a word, but a completed word
         // must not be displaced by its longer dictionary completions.
-        rows.sort_by_key(|(tier, c)| (*tier, c.completion && !c.text.is_empty() && n > 3, Reverse(c.text.chars().count())));
+        rows.sort_by_key(|(tier, c)| {
+            (
+                *tier,
+                c.completion && !c.text.is_empty() && n > 3,
+                Reverse(c.text.chars().count()),
+            )
+        });
     }
     rows.into_iter().map(|(_, c)| c).collect()
 }
 
 #[cfg(test)]
 mod span_tests {
-    use super::*;
     use super::super::{
         lexicon::Dictionary,
         tests::{fixture, query, FULL},
     };
+    use super::*;
     fn row(end: usize, text: &str, tier: u8, score: i64) -> (u8, Choice) {
-        (tier, Choice { id: CandidateId(0), text: text.into(), bytes: 0..end,
-            source: Kind::Pinyin, score, completion: false })
+        (
+            tier,
+            Choice {
+                id: CandidateId(0),
+                text: text.into(),
+                bytes: 0..end,
+                source: Kind::Pinyin,
+                score,
+                completion: false,
+            },
+        )
     }
 
     #[test]
@@ -100,13 +117,22 @@ mod span_tests {
             row(8, "全拼", phonetic::EXACT, 1),
         ];
         let out = rank_span(rows, 8, 8, false);
-        assert_eq!(out.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["全拼", "简拼", "纠错"]);
+        assert_eq!(
+            out.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(),
+            ["全拼", "简拼", "纠错"]
+        );
     }
 
     #[test]
     fn sentence_quota_counts_unique_best_readings() {
-        let rows = vec![row(14, "甲", 1, 100), row(14, "甲", 0, 1), row(14, "甲", 0, 4),
-            row(14, "乙", 1, 90), row(14, "丙", 0, 3), row(14, "丁", 0, 2)];
+        let rows = vec![
+            row(14, "甲", 1, 100),
+            row(14, "甲", 0, 1),
+            row(14, "甲", 0, 4),
+            row(14, "乙", 1, 90),
+            row(14, "丙", 0, 3),
+            row(14, "丁", 0, 2),
+        ];
         let out = rank_span(rows, 14, 14, false);
         assert_eq!(out.iter().map(|c| c.score).collect::<Vec<_>>(), [4, 3, 2]);
     }
@@ -116,43 +142,91 @@ mod span_tests {
         let d = Dictionary::new(vec![fixture(
             Kind::Pinyin,
             &[
-                ("ni hao", "你好", 900_000), ("ni", "你", 10), ("hao", "好", 10),
-                ("wo de", "我的", 800_000), ("wo", "我", 10), ("de", "的", 10),
-                ("xi an", "西安", 700_000), ("xian", "先", 600_000), ("xian", "县", 20),
-                ("chang an", "长安", 700_000), ("chang an", "常安", 10),
-                ("fang an", "方案", 700_000), ("fan gan", "反感", 400_000),
-                ("yin hang", "银行", 700_000), ("xing", "行", 500_000),
-                ("chong qing", "重庆", 700_000), ("zhong yao", "重要", 700_000),
-                ("yin yue", "音乐", 700_000), ("kuai le", "快乐", 700_000),
-                ("xie xie", "谢谢", 700_000), ("zai jian", "再见", 700_000),
-                ("jin tian", "今天", 700_000), ("tian qi", "天气", 700_000),
-                ("zhen hao", "真好", 700_000), ("jin tian tian qi", "今天天气", 800_000),
+                ("ni hao", "你好", 900_000),
+                ("ni", "你", 10),
+                ("hao", "好", 10),
+                ("wo de", "我的", 800_000),
+                ("wo", "我", 10),
+                ("de", "的", 10),
+                ("xi an", "西安", 700_000),
+                ("xian", "先", 600_000),
+                ("xian", "县", 20),
+                ("chang an", "长安", 700_000),
+                ("chang an", "常安", 10),
+                ("fang an", "方案", 700_000),
+                ("fan gan", "反感", 400_000),
+                ("yin hang", "银行", 700_000),
+                ("xing", "行", 500_000),
+                ("chong qing", "重庆", 700_000),
+                ("zhong yao", "重要", 700_000),
+                ("yin yue", "音乐", 700_000),
+                ("kuai le", "快乐", 700_000),
+                ("xie xie", "谢谢", 700_000),
+                ("zai jian", "再见", 700_000),
+                ("jin tian", "今天", 700_000),
+                ("tian qi", "天气", 700_000),
+                ("zhen hao", "真好", 700_000),
+                ("jin tian tian qi", "今天天气", 800_000),
                 ("jin tian tian qi zhen hao", "今天天气真好", 900_000),
-                ("ming tian", "明天", 700_000), ("jian", "见", 500_000),
-                ("bei jing", "北京", 700_000), ("da xue", "大学", 700_000),
+                ("ming tian", "明天", 700_000),
+                ("jian", "见", 500_000),
+                ("bei jing", "北京", 700_000),
+                ("da xue", "大学", 700_000),
                 ("bei jing da xue", "北京大学", 800_000),
             ],
         )]);
         let cases = [
-            ("nihao", "你好"), ("wode", "我的"), ("xian", "先"), ("xi'an", "西安"),
-            ("changan", "长安"), ("fangan", "方案"), ("fangan", "方案"),
-            ("yinhang", "银行"), ("xing", "行"), ("chongqing", "重庆"),
-            ("zhongyao", "重要"), ("yinyue", "音乐"), ("kuaile", "快乐"),
-            ("xiexie", "谢谢"), ("zaijian", "再见"), ("jintian", "今天"),
-            ("jintiantianqizhenhao", "今天天气真好"), ("mingtianjian", "明天见"),
-            ("beijingdaxue", "北京大学"), ("nh", "你好"), ("wd", "我的"),
-            ("bj", "北京"), ("64426", "你好"), ("9633", "我的"),
+            ("nihao", "你好"),
+            ("wode", "我的"),
+            ("xian", "先"),
+            ("xi'an", "西安"),
+            ("changan", "长安"),
+            ("fangan", "方案"),
+            ("fangan", "方案"),
+            ("yinhang", "银行"),
+            ("xing", "行"),
+            ("chongqing", "重庆"),
+            ("zhongyao", "重要"),
+            ("yinyue", "音乐"),
+            ("kuaile", "快乐"),
+            ("xiexie", "谢谢"),
+            ("zaijian", "再见"),
+            ("jintian", "今天"),
+            ("jintiantianqizhenhao", "今天天气真好"),
+            ("mingtianjian", "明天见"),
+            ("beijingdaxue", "北京大学"),
+            ("nh", "你好"),
+            ("wd", "我的"),
+            ("bj", "北京"),
+            ("64426", "你好"),
+            ("9633", "我的"),
         ];
         let mut top1 = 0;
         let mut top5 = 0;
         for (raw, expected) in cases {
-            let mode = if raw.as_bytes()[0].is_ascii_digit() { Mode::Nine } else { FULL };
+            let mode = if raw.as_bytes()[0].is_ascii_digit() {
+                Mode::Nine
+            } else {
+                FULL
+            };
             let choices = query(&d, raw, mode).choices;
-            let hit = choices.iter().position(|c| c.bytes.end == raw.len() && c.text == expected);
+            let hit = choices
+                .iter()
+                .position(|c| c.bytes.end == raw.len() && c.text == expected);
             top1 += usize::from(hit == Some(0));
             top5 += usize::from(hit.is_some_and(|i| i < 5));
             if ["jintiantianqizhenhao", "beijingdaxue", "nihao"].contains(&raw) {
-                assert!(choices.iter().take(5).any(|c| c.bytes.end == raw.len() && c.text == expected), "{raw}: {:?}", choices.iter().map(|c| (&c.text, c.bytes.end)).collect::<Vec<_>>());
+                assert!(
+                    choices
+                        .iter()
+                        .take(5)
+                        .any(|c| c.bytes.end == raw.len() && c.text == expected),
+                    "{raw}: {:?}",
+                    choices
+                        .iter()
+                        .map(|c| (&c.text, c.bytes.end))
+                        .collect::<Vec<_>>()
+                );
             }
         }
         assert_eq!((top1, top5), (cases.len(), cases.len()));
@@ -160,7 +234,11 @@ mod span_tests {
 
     #[test]
     fn long_nine_keeps_tier_then_score() {
-        let rows = vec![row(9, "甲乙丙", 1, 99), row(9, "甲乙", 0, 1), row(9, "甲", 0, 2)];
+        let rows = vec![
+            row(9, "甲乙丙", 1, 99),
+            row(9, "甲乙", 0, 1),
+            row(9, "甲", 0, 2),
+        ];
         let out = rank_span(rows, 9, 9, true);
         assert_eq!(out.iter().map(|c| c.score).collect::<Vec<_>>(), [2, 1, 99]);
     }
@@ -332,13 +410,19 @@ fn prune(paths: &mut Vec<Path>, cap: usize) {
         ))
     });
     paths.dedup_by(|a, b| {
-        a.text == b.text && a.last == b.last && a.words == b.words && a.edited == b.edited && a.completion == b.completion
+        a.text == b.text
+            && a.last == b.last
+            && a.words == b.words
+            && a.edited == b.edited
+            && a.completion == b.completion
     });
     let mut classes = 0u128;
     let mut kept = Vec::new();
     let mut rest = Vec::new();
     for p in paths.drain(..) {
-        let mask = 1u128 << (22 * usize::from(p.tier) + channel(p.languages, p.edited, p.completion, p.first_end));
+        let mask = 1u128
+            << (22 * usize::from(p.tier)
+                + channel(p.languages, p.edited, p.completion, p.first_end));
         if classes & mask == 0 {
             classes |= mask;
             kept.push(p)
@@ -472,7 +556,11 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                 && !lock.boundaries.iter().any(|&b| *at < b && b < edge.end)
         });
         edges.sort_unstable_by_key(|&(at, e, prior)| {
-            (e.tier.max(prefixes[at][0].tier), e.completion, Reverse(prefixes[at][0].score + prior))
+            (
+                e.tier.max(prefixes[at][0].tier),
+                e.completion,
+                Reverse(prefixes[at][0].score + prior),
+            )
         });
         let mut memo = [(0, [""; 2]); MAX_BEAM];
         for &(at, edge, prior) in edges.iter() {
@@ -523,11 +611,14 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                 // edge delta. Personal and switch costs remain path-specific.
                 let bit = 1u64 << path.state;
                 if valid & bit == 0 {
-                    memo[path.state] = lex.models().advance_from(path.words, path.history, &edge.word);
+                    memo[path.state] =
+                        lex.models()
+                            .advance_from(path.words, path.history, &edge.word);
                     valid |= bit;
                 }
                 let (delta, history) = memo[path.state];
-                let score = base + delta + i64::try_from(first_end.saturating_sub(2)).unwrap_or(0) * 10;
+                let score =
+                    base + delta + i64::try_from(first_end.saturating_sub(2)).unwrap_or(0) * 10;
                 if score < cutoff {
                     continue;
                 }
@@ -560,12 +651,15 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
         if end < n {
             target.retain(|p| {
                 p.score
-                    >= best[usize::from(p.tier)][channel(p.languages, p.edited, p.completion, p.first_end)]
-                        .saturating_sub(relative)
+                    >= best[usize::from(p.tier)]
+                        [channel(p.languages, p.edited, p.completion, p.first_end)]
+                    .saturating_sub(relative)
             });
         }
         prune(target, cap);
-        target.sort_unstable_by_key(|p| (p.tier, p.completion, Reverse(p.first_end), Reverse(p.score)));
+        target.sort_unstable_by_key(|p| {
+            (p.tier, p.completion, Reverse(p.first_end), Reverse(p.score))
+        });
         if end < n {
             for i in 0..target.len() {
                 let p = &target[i];
@@ -577,9 +671,9 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
         }
     }
     // Reserve the third slot for the best alternative exact syllable boundary.
-    let mut exact = graph[n]
-        .iter()
-        .filter(|p| p.tier == phonetic::EXACT && p.first_end > 0 && p.languages == 2 && !p.completion);
+    let mut exact = graph[n].iter().filter(|p| {
+        p.tier == phonetic::EXACT && p.first_end > 0 && p.languages == 2 && !p.completion
+    });
     let alternate = exact
         .next()
         .and_then(|top| exact.find(|p| p.first_end != top.first_end && p.text != top.text))

@@ -263,7 +263,9 @@ pub enum Command {
     RecommendClipboard {
         persistent: Vec<crate::ime_twenty::ClipboardRecommendation>,
     },
-    ExtractSmsCode { text: String },
+    ExtractSmsCode {
+        text: String,
+    },
     PlanTranslation {
         scope: Scope,
         source: crate::ime_fifteen::Language,
@@ -715,7 +717,9 @@ pub struct Snapshot {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
-    SmsCodeCandidate { code: String },
+    SmsCodeCandidate {
+        code: String,
+    },
     LexiconMatches {
         revision: Id,
         matches: Vec<context_lexicon::LexiconHit>,
@@ -3403,7 +3407,9 @@ impl Controller {
     ) -> Result<(), Error> {
         let token = write.token;
         self.active_write = Some((write.scope, write.candidate_id, write.kind));
-        events.push(Event::WriteDispatched { token: token.into() });
+        events.push(Event::WriteDispatched {
+            token: token.into(),
+        });
         if let HostOutcome::Immediate(outcome) = host.write_once(state, write) {
             self.ack(token, outcome, host, events)?;
         }
@@ -3585,13 +3591,13 @@ fn short_text(s: &str, limit: usize) -> bool {
 }
 
 mod calculator;
-mod otp;
-mod input_modes;
 mod context;
 mod daily;
 mod delete_gesture;
 mod fifteen;
+mod input_modes;
 mod lexicon;
+mod otp;
 mod pro;
 mod symbols;
 #[cfg(test)]

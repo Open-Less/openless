@@ -878,7 +878,10 @@ impl MarketplaceService {
             if let Err(err) = self.preferences.update(|preferences| {
                 preferences.marketplace_dev_login = login.clone();
             }) {
-                log::warn!("[marketplace] failed to persist developer login: {}", err.message);
+                log::warn!(
+                    "[marketplace] failed to persist developer login: {}",
+                    err.message
+                );
             }
             flows.consume(&lease);
             return Ok(OAuthPollResult::Authorized { login });
@@ -1150,7 +1153,10 @@ async fn read_bounded_json<T: serde::de::DeserializeOwned>(
 ) -> Result<T, BackendError> {
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| {
-        BackendError::new(BackendErrorCode::Provider, "Marketplace response read failed")
+        BackendError::new(
+            BackendErrorCode::Provider,
+            "Marketplace response read failed",
+        )
     })? {
         if body.len().saturating_add(chunk.len()) > max_bytes {
             return Err(BackendError::new(

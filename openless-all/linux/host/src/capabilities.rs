@@ -279,16 +279,27 @@ impl PulseSources {
 
 #[cfg(target_os = "linux")]
 fn pulse_sources() -> PulseSources {
-    let list = audio_probe(std::process::Command::new("pactl").args(["list", "sources"]),1024*1024);
+    let list = audio_probe(
+        std::process::Command::new("pactl").args(["list", "sources"]),
+        1024 * 1024,
+    );
     if let Some(list) = list {
-        let default = audio_probe(std::process::Command::new("pactl").arg("get-default-source"),4096)
-            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
-            .filter(|name| !name.is_empty());
+        let default = audio_probe(
+            std::process::Command::new("pactl").arg("get-default-source"),
+            4096,
+        )
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .filter(|name| !name.is_empty());
         return parse_pulse_sources(&String::from_utf8_lossy(&list.stdout), default.as_deref());
     }
-    let wpctl = audio_probe(std::process::Command::new("wpctl").args(["inspect", "@DEFAULT_AUDIO_SOURCE@"]),64*1024);
+    let wpctl = audio_probe(
+        std::process::Command::new("wpctl").args(["inspect", "@DEFAULT_AUDIO_SOURCE@"]),
+        64 * 1024,
+    );
     if let Some(output) = wpctl {
-        if let Some(default_node) = parse_wpctl_default_source(&String::from_utf8_lossy(&output.stdout)) {
+        if let Some(default_node) =
+            parse_wpctl_default_source(&String::from_utf8_lossy(&output.stdout))
+        {
             return PulseSources {
                 sources: vec![PulseSource {
                     name: default_node.clone(),
@@ -303,20 +314,40 @@ fn pulse_sources() -> PulseSources {
 }
 
 #[cfg(target_os = "linux")]
-fn audio_probe(command:&mut std::process::Command,limit:usize)->Option<std::process::Output>{
-    crate::active_window::bounded_probe_output(command,std::time::Duration::from_millis(250),limit).filter(|output|output.status.success())
+fn audio_probe(command: &mut std::process::Command, limit: usize) -> Option<std::process::Output> {
+    crate::active_window::bounded_probe_output(
+        command,
+        std::time::Duration::from_millis(250),
+        limit,
+    )
+    .filter(|output| output.status.success())
 }
 #[cfg(test)]
 mod discovery_bound_tests {
     use super::*;
-    #[test] fn hung_noisy_and_descendant_held_pipes_are_bounded(){
-        for script in ["sleep 3","(sleep 3) & exit 0","yes x","yes error >&2"] {
-            let start=std::time::Instant::now();
-            assert!(audio_probe(std::process::Command::new("sh").args(["-c",script]),1024).is_none());
-            assert!(start.elapsed()<std::time::Duration::from_secs(2));
+    #[test]
+    fn hung_noisy_and_descendant_held_pipes_are_bounded() {
+        for script in ["sleep 3", "(sleep 3) & exit 0", "yes x", "yes error >&2"] {
+            let start = std::time::Instant::now();
+            assert!(
+                audio_probe(std::process::Command::new("sh").args(["-c", script]), 1024).is_none()
+            );
+            assert!(start.elapsed() < std::time::Duration::from_secs(2));
         }
-        assert!(audio_probe(std::process::Command::new("sh").args(["-c","exit 7"]),1024).is_none());
-        assert_eq!(audio_probe(std::process::Command::new("sh").args(["-c","printf source"]),1024).unwrap().stdout,b"source");
+        assert!(audio_probe(
+            std::process::Command::new("sh").args(["-c", "exit 7"]),
+            1024
+        )
+        .is_none());
+        assert_eq!(
+            audio_probe(
+                std::process::Command::new("sh").args(["-c", "printf source"]),
+                1024
+            )
+            .unwrap()
+            .stdout,
+            b"source"
+        );
     }
 }
 #[cfg(target_os = "linux")]
@@ -527,7 +558,10 @@ Source #2\n\
             super::parse_wpctl_default_source(sample).as_deref(),
             Some("alsa_input.usb-Blue_Microphones-00.mono-fallback")
         );
-        assert!(super::parse_wpctl_default_source("id 58\n  media.class = \"Audio/Source\"\n").is_none());
+        assert!(
+            super::parse_wpctl_default_source("id 58\n  media.class = \"Audio/Source\"\n")
+                .is_none()
+        );
     }
 
     #[test]
@@ -580,7 +614,10 @@ mod tests {
         assert_eq!(x11.session, LinuxDesktopSession::X11);
         assert!(x11.capabilities.supports_overlay);
         assert!(x11.capabilities.supports_voice_edit);
-        assert_eq!(x11.capabilities.supports_local_asr, crate::local_asr::AVAILABLE);
+        assert_eq!(
+            x11.capabilities.supports_local_asr,
+            crate::local_asr::AVAILABLE
+        );
         assert!(!x11.capabilities.supports_auto_update);
 
         let wayland =
@@ -597,7 +634,10 @@ mod tests {
         let snapshot = LinuxCapabilitySnapshot::from_environment(None, None, false, false);
         assert_eq!(snapshot.session, LinuxDesktopSession::Headless);
         assert!(!snapshot.capabilities.supports_voice_edit);
-        assert_eq!(snapshot.capabilities.supports_local_asr, crate::local_asr::AVAILABLE);
+        assert_eq!(
+            snapshot.capabilities.supports_local_asr,
+            crate::local_asr::AVAILABLE
+        );
         assert_eq!(
             snapshot.permissions.microphone,
             PermissionState::Unsupported

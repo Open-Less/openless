@@ -482,7 +482,10 @@ pub(crate) fn write_vocab_group(
 }
 
 /// A delete must not overwrite a newer edit or replace unrelated groups.
-pub(crate) fn remove_vocab_group(data_dir: &Path, expected: VocabPreset) -> Result<(), BackendError> {
+pub(crate) fn remove_vocab_group(
+    data_dir: &Path,
+    expected: VocabPreset,
+) -> Result<(), BackendError> {
     mutate_vocab_presets(data_dir, |store| {
         let Some(index) = store.custom.iter().position(|item| item.id == expected.id) else {
             return Err(group_missing());
@@ -502,7 +505,11 @@ pub(crate) fn remove_vocab_group(data_dir: &Path, expected: VocabPreset) -> Resu
         let value = raw.unwrap_or("null");
         let id: Option<String> = serde_json::from_str(value)
             .map_err(|_| persistence_error("read active vocabulary group"))?;
-        let next = if id.as_deref() == Some(expected.id.as_str()) { "null" } else { value };
+        let next = if id.as_deref() == Some(expected.id.as_str()) {
+            "null"
+        } else {
+            value
+        };
         Ok((next.to_string(), ()))
     })
 }

@@ -132,7 +132,8 @@ impl AudioRecorder for ExternalAudioRecorder {
                 ))
             });
         }
-        let archive_processed = context.recording.archive_processed || !context.recording.archive_raw;
+        let archive_processed =
+            context.recording.archive_processed || !context.recording.archive_raw;
         let archive_raw = context.recording.archive_raw;
         let wants_archive = context.recording.archive_enabled;
         let (archive, raw_archive) = self
@@ -145,12 +146,7 @@ impl AudioRecorder for ExternalAudioRecorder {
                 // again would delete a session the cap should have kept.
                 let will_split = archive_processed && archive_raw;
                 let primary = if archive_processed {
-                    ExternalRecordingArchive::create(
-                        directory,
-                        session_id,
-                        &context.recording,
-                        1,
-                    )
+                    ExternalRecordingArchive::create(directory, session_id, &context.recording, 1)
                 } else {
                     ExternalRecordingArchive::create_raw(
                         directory,
@@ -175,7 +171,9 @@ impl AudioRecorder for ExternalAudioRecorder {
                     .and_then(|result| {
                         result
                             .map(Arc::new)
-                            .map_err(|error| log::warn!("[remote-input] 原始录音归档不可用：{error}"))
+                            .map_err(|error| {
+                                log::warn!("[remote-input] 原始录音归档不可用：{error}")
+                            })
                             .ok()
                     });
                 (archive, raw_archive)
@@ -452,11 +450,7 @@ mod tests {
         for id in sessions {
             for suffix in [".wav", ".raw.wav"] {
                 let path = directory.join(format!("{id}{suffix}"));
-                assert!(
-                    crate::fs_ops::is_file(&path),
-                    "missing {}",
-                    path.display()
-                );
+                assert!(crate::fs_ops::is_file(&path), "missing {}", path.display());
             }
         }
         let _ = crate::fs_ops::remove_dir_all(directory);
@@ -668,7 +662,10 @@ mod tests {
             recording.stop().await.unwrap();
         }
         assert_eq!(crate::fs_ops::read_dir(&directory).unwrap().count(), 3);
-        assert_eq!(crate::fs_ops::read(directory.join("user.wav")).unwrap(), b"keep");
+        assert_eq!(
+            crate::fs_ops::read(directory.join("user.wav")).unwrap(),
+            b"keep"
+        );
         let _ = crate::fs_ops::remove_dir_all(directory);
     }
 

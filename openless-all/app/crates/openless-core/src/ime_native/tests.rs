@@ -186,11 +186,7 @@ fn nine_key_same_span_longer_candidate_first_and_stable_ties() {
     let r = query(&d, "64426", Mode::Nine);
     assert_eq!(r.choices[0].text, "你好");
     assert_eq!(r.choices[0].bytes, (0..5));
-    let full: Vec<_> = r
-        .choices
-        .iter()
-        .filter(|c| c.bytes.end == 5)
-        .collect();
+    let full: Vec<_> = r.choices.iter().filter(|c| c.bytes.end == 5).collect();
     // Within the full span, character counts are non-increasing.
     let mut prev = usize::MAX;
     for c in &full {
@@ -329,8 +325,22 @@ fn spatial_budget_and_beam_reserve_exact_path() {
     let mut req = request("ni", s);
     let p = crate::ime_spatial::center(b'm').unwrap();
     let taps = [
-        TouchEvidence { position: 0, raw_key: b'm', point: p, layout_id: 1, quality: 1.0, timestamp_ms: 0 },
-        TouchEvidence { position: 2, raw_key: b'm', point: p, layout_id: 1, quality: 1.0, timestamp_ms: 1 },
+        TouchEvidence {
+            position: 0,
+            raw_key: b'm',
+            point: p,
+            layout_id: 1,
+            quality: 1.0,
+            timestamp_ms: 0,
+        },
+        TouchEvidence {
+            position: 2,
+            raw_key: b'm',
+            point: p,
+            layout_id: 1,
+            quality: 1.0,
+            timestamp_ms: 1,
+        },
     ];
     req.touches = &taps[..1];
     let r = decode(&req, &d, &mut Default::default()).unwrap();
@@ -371,7 +381,11 @@ fn wubi_isolated_exact_before_completion_and_personal_tie_break() {
 fn wubi_phrases_and_continuous_word_runs_decode_end_to_end() {
     let d = Dictionary::new(vec![fixture(
         Kind::Wubi86,
-        &[("khlg", "中国", 1000), ("trwu", "我们", 800), ("k", "口", 10)],
+        &[
+            ("khlg", "中国", 1000),
+            ("trwu", "我们", 800),
+            ("k", "口", 10),
+        ],
     )]);
     let m = Mode::Keys(Scheme::Wubi86);
     // A four-code phrase surfaces directly as an exact whole-span word.

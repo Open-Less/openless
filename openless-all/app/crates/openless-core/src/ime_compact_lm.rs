@@ -4,6 +4,7 @@ use std::{
     collections::HashMap,
     sync::{Arc, Mutex, OnceLock},
 };
+use sha2::{Digest, Sha256};
 
 #[derive(serde::Deserialize)]
 struct Header {
@@ -297,6 +298,9 @@ pub fn install(
     path: &std::path::Path,
     content_hash: String,
 ) -> Result<bool, String> {
+    if content_hash.len() != 64 || !content_hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("compact LM content hash must be a SHA-256 hex digest".into());
+    }
     let ticket = registry
         .optional_ticket(true, 200, false, true)
         .ok_or_else(|| "compact LM disabled under memory pressure".to_string())?;
@@ -305,10 +309,14 @@ pub fn install(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e.to_string()),
     };
+    let actual_hash = hex::encode(Sha256::digest(&bytes));
+    if !actual_hash.eq_ignore_ascii_case(&content_hash) {
+        return Err("compact LM content hash mismatch".into());
+    }
     let key = ResourceKey {
         kind: "compact_lm".into(),
         locale: "zh".into(),
-        content_hash,
+        content_hash: actual_hash,
         format_version: 1,
     };
     // Validate before publication, including every sorted packed record.

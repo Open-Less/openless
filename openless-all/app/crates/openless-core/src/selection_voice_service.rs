@@ -18,7 +18,9 @@ use crate::domains::{
     SelectionVoicePhase, SelectionVoicePreview, SelectionVoicePreviewUpdate, SelectionVoiceRoute,
     SelectionVoiceSnapshot, VoiceEditPlanRequest, VoiceEditPlanResult,
 };
-use crate::edit_plan::{apply_selection_edit_plan, parse_edit_plan_with_priority, EditOperation, EditPlan};
+use crate::edit_plan::{
+    apply_selection_edit_plan, parse_edit_plan_with_priority, EditOperation, EditPlan,
+};
 use crate::errors::{BackendError, BackendErrorCode};
 use crate::events::{BackendEventKind, BackendEventPublisher};
 use crate::ports::{TextPolisher, TextStreamChunk, TextStreamSink};
@@ -320,7 +322,9 @@ impl SelectionVoiceService {
         };
         let snapshot = state.snapshot();
         drop(state);
-        if original_saved { self.persistence.publish_history_changed(); }
+        if original_saved {
+            self.persistence.publish_history_changed();
+        }
         self.events.publish(
             Some(session_id),
             BackendEventKind::SelectionVoiceStateChanged(snapshot),
@@ -735,7 +739,10 @@ impl SelectionVoiceWorkflow {
 impl SelectionVoicePersistence {
     fn publish_history_changed(&self) {
         let revision = self.history_revision.fetch_add(1, Ordering::AcqRel) + 1;
-        self.events.publish(None, BackendEventKind::HistoryChanged(HistoryChange { revision }));
+        self.events.publish(
+            None,
+            BackendEventKind::HistoryChanged(HistoryChange { revision }),
+        );
     }
 
     fn corrected_text(&self, text: String) -> String {
@@ -838,7 +845,10 @@ impl SelectionVoicePersistence {
         } else {
             changed = true;
         }
-        if let Err(error) = self.activity.bump_app(&self.clock.today_local().format("%Y-%m-%d").to_string(), activity_app.as_deref()) {
+        if let Err(error) = self.activity.bump_app(
+            &self.clock.today_local().format("%Y-%m-%d").to_string(),
+            activity_app.as_deref(),
+        ) {
             log::warn!("failed to persist application activity: {error}");
         }
         if changed {

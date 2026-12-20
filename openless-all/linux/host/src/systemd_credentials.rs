@@ -24,7 +24,10 @@ pub(crate) struct MachineCredentials {
 impl MachineCredentials {
     #[cfg(test)]
     pub(crate) fn with_executable(data: &Path, executable: &Path) -> Self {
-        Self { executable: executable.as_os_str().to_owned(), ..Self::new(data) }
+        Self {
+            executable: executable.as_os_str().to_owned(),
+            ..Self::new(data)
+        }
     }
     pub(crate) fn new(data: &Path) -> Self {
         Self {
@@ -36,9 +39,33 @@ impl MachineCredentials {
     pub(crate) fn ensure_available(&self) -> Result<(), BackendError> {
         let name = "--name=openless-backend-probe";
         let probe = b"OpenLess backend availability probe";
-        let encrypted = self.run(&["encrypt", "--user", "--with-key=host", "--no-ask-password", name, "-", "-"], probe.to_vec())?;
-        let plain = self.run(&["decrypt", "--user", "--refuse-null", "--no-ask-password", name, "-", "-"], encrypted)?;
-        if plain != probe { return Err(failed()); }
+        let encrypted = self.run(
+            &[
+                "encrypt",
+                "--user",
+                "--with-key=host",
+                "--no-ask-password",
+                name,
+                "-",
+                "-",
+            ],
+            probe.to_vec(),
+        )?;
+        let plain = self.run(
+            &[
+                "decrypt",
+                "--user",
+                "--refuse-null",
+                "--no-ask-password",
+                name,
+                "-",
+                "-",
+            ],
+            encrypted,
+        )?;
+        if plain != probe {
+            return Err(failed());
+        }
         Ok(())
     }
     fn name(service: &str, account: &str) -> String {

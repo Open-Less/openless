@@ -398,14 +398,16 @@ mod tests {
     use super::*;
 
     const TEST_CATALOG: &[Msg] = &[
-            Msg {
-        key: "k.full",
-        text: row8("完整", "完整", "Full", "完全", "전체", "Full", "Full", "Full"),
-    },
-            Msg {
-        key: "k.missing_en",
-        text: row8("来源", "來源", "", "ソース", "출처", "", "", ""),
-    },
+        Msg {
+            key: "k.full",
+            text: row8(
+                "完整", "完整", "Full", "完全", "전체", "Full", "Full", "Full",
+            ),
+        },
+        Msg {
+            key: "k.missing_en",
+            text: row8("来源", "來源", "", "ソース", "출처", "", "", ""),
+        },
     ];
 
     #[test]
@@ -513,6 +515,4 @@ mod tests {
         );
         assert_eq!(LocalePref::from_tag("xx_YY"), LocalePref::System);
     }
-
 }
-

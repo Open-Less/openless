@@ -2581,40 +2581,62 @@ pub mod ime_lexicon_catalog {
         ]
     }
 
-    pub fn find(id: &str) -> Option<CatalogEntry> { catalog().into_iter().find(|e| e.id == id) }
+    pub fn find(id: &str) -> Option<CatalogEntry> {
+        catalog().into_iter().find(|e| e.id == id)
+    }
 
     /// Whole-library cache: downloads one catalog file to `root` via a
     /// caller-supplied fetcher (no network in core tests), then imports it
     /// as a domain pack so it can be mounted/unmounted as a whole.
-    pub struct CatalogStore { root: PathBuf }
+    pub struct CatalogStore {
+        root: PathBuf,
+    }
     impl CatalogStore {
-        pub fn new(root: &Path) -> Self { Self { root: root.to_path_buf() } }
+        pub fn new(root: &Path) -> Self {
+            Self {
+                root: root.to_path_buf(),
+            }
+        }
         pub fn cache_path(&self, id: &str) -> PathBuf {
             ensure_id(id);
             let ext = "dat";
             self.root.join(format!("catalog-{id}.{ext}"))
         }
         pub async fn download<F, Fut>(&self, id: &str, fetcher: F) -> Result<PathBuf>
-        where F: FnOnce(String) -> Fut, Fut: std::future::Future<Output = Result<Vec<u8>>>,
+        where
+            F: FnOnce(String) -> Fut,
+            Fut: std::future::Future<Output = Result<Vec<u8>>>,
         {
             let entry = find(id).ok_or_else(|| anyhow::anyhow!("unknown catalog id"))?;
             std::fs::create_dir_all(&self.root)?;
             let path = self.cache_path(id);
             let bytes = fetcher(entry.download_url.clone()).await?;
-            ensure!(!bytes.is_empty() && bytes.len() <= 8 << 20, "catalog download size");
+            ensure!(
+                !bytes.is_empty() && bytes.len() <= 8 << 20,
+                "catalog download size"
+            );
             crate::persistence::atomic_write(&path, &bytes)
                 .map_err(|e| anyhow::anyhow!("catalog cache write: {e:?}"))?;
             Ok(path)
         }
         pub fn remove(&self, id: &str) -> Result<()> {
             let p = self.cache_path(id);
-            if p.try_exists()? { std::fs::remove_file(p)?; }
+            if p.try_exists()? {
+                std::fs::remove_file(p)?;
+            }
             Ok(())
         }
-        pub fn is_cached(&self, id: &str) -> bool { self.cache_path(id).try_exists().unwrap_or(false) }
+        pub fn is_cached(&self, id: &str) -> bool {
+            self.cache_path(id).try_exists().unwrap_or(false)
+        }
     }
     fn ensure_id(id: &str) {
-        assert!(!id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+        assert!(
+            !id.is_empty()
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        );
     }
 
     #[cfg(test)]
@@ -2630,10 +2652,12 @@ pub mod ime_lexicon_catalog {
             let dir = std::env::temp_dir().join(format!("ol-cat-{}", uuid::Uuid::new_v4()));
             let store = CatalogStore::new(&dir);
             let rt = tokio::runtime::Runtime::new().unwrap();
-            let p = rt.block_on(store.download("thuocl-it", |url| async move {
-                assert!(url.contains("THUOCL"));
-                Ok(b"word ci 10".to_vec())
-            })).unwrap();
+            let p = rt
+                .block_on(store.download("thuocl-it", |url| async move {
+                    assert!(url.contains("THUOCL"));
+                    Ok(b"word ci 10".to_vec())
+                }))
+                .unwrap();
             assert!(store.is_cached("thuocl-it"));
             assert_eq!(std::fs::read(&p).unwrap(), b"word ci 10");
             store.remove("thuocl-it").unwrap();

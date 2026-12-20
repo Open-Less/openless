@@ -567,8 +567,7 @@ fn init_host(headless: bool, host_events: mpsc::Sender<DesktopEvent>) -> Host {
                     }
                 });
             }
-            let ask =
-                std::sync::Arc::new(ask::AskHost::new(runtime_parts.backend.clone()));
+            let ask = std::sync::Arc::new(ask::AskHost::new(runtime_parts.backend.clone()));
             let ask_policy = ask.clone();
             let backend_policy = runtime_parts.backend.clone();
             let mut policy_events = backend_policy.subscribe();

@@ -17,6 +17,12 @@ pub extern "C" fn openless_ime_create() -> *mut OpenlessImeHandle {
     Box::into_raw(Box::new(OpenlessImeHandle { _private: 0 }))
 }
 
+/// Destroys a handle returned by [`openless_ime_create`].
+///
+/// # Safety
+///
+/// `handle` must be null or a live pointer returned by this library that has not
+/// already been destroyed.
 #[cfg_attr(not(test), no_mangle)]
 pub unsafe extern "C" fn openless_ime_destroy(handle: *mut OpenlessImeHandle) {
     if !handle.is_null() {
@@ -26,6 +32,12 @@ pub unsafe extern "C" fn openless_ime_destroy(handle: *mut OpenlessImeHandle) {
 
 /// Validates the versioned JSON envelope. Returns a newly allocated UTF-8 JSON string.
 /// The caller releases it with `openless_ime_free_string`.
+/// Validates a versioned JSON request envelope.
+///
+/// # Safety
+///
+/// `handle` and `request` must be null or valid pointers. When non-null,
+/// `request` must point to a NUL-terminated C string.
 #[cfg_attr(not(test), no_mangle)]
 pub unsafe extern "C" fn openless_ime_validate_json(
     handle: *const OpenlessImeHandle,
@@ -55,6 +67,12 @@ pub unsafe extern "C" fn openless_ime_validate_json(
     CString::new(result).unwrap().into_raw()
 }
 
+/// Releases a string returned by this ABI.
+///
+/// # Safety
+///
+/// `value` must be null or a pointer previously returned by an OpenLess IME
+/// function that returns an allocated string, and it must be released once.
 #[cfg_attr(not(test), no_mangle)]
 pub unsafe extern "C" fn openless_ime_free_string(value: *mut c_char) {
     if !value.is_null() {

@@ -7,8 +7,12 @@ pub fn dispatch<T>(
     style: bool,
     operation: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
-    if open && !style && !core.dictation_translation_target()
-        .is_some_and(|active| active.mutable && active.session_id == session_id) {
+    if open
+        && !style
+        && !core
+            .dictation_translation_target()
+            .is_some_and(|active| active.mutable && active.session_id == session_id)
+    {
         return Err("recording_translation_required".into());
     }
     operation()

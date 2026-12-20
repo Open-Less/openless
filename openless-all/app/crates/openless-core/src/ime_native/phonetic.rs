@@ -58,12 +58,18 @@ fn adjacent(req: &Request<'_>, at: usize, key: u8) -> Vec<(u8, i64)> {
             probability: 1.0,
         })
         .collect();
-    decode_touch(req.stamp.policy, &Default::default(), sample.point, &priors, 3)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|p| p.posterior > 0.01 && p.key.as_bytes()[0] != key)
-        .map(|p| (p.key.as_bytes()[0], (p.posterior.ln() * 100.0) as i64 - 150))
-        .collect()
+    decode_touch(
+        req.stamp.policy,
+        &Default::default(),
+        sample.point,
+        &priors,
+        3,
+    )
+    .unwrap_or_default()
+    .into_iter()
+    .filter(|p| p.posterior > 0.01 && p.key.as_bytes()[0] != key)
+    .map(|p| (p.key.as_bytes()[0], (p.posterior.ln() * 100.0) as i64 - 150))
+    .collect()
 }
 
 // Only traverse live trie prefixes. Spaces in the pack are syllable boundaries;
@@ -715,13 +721,6 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
     for edge in result.iter_mut() {
         classify(edge);
     }
-    result.sort_unstable_by_key(|e| {
-        (
-            e.end,
-            e.completion,
-            e.tier,
-            std::cmp::Reverse(e.frequency),
-        )
-    });
+    result.sort_unstable_by_key(|e| (e.end, e.completion, e.tier, std::cmp::Reverse(e.frequency)));
     (result, read)
 }

@@ -146,8 +146,13 @@ impl TextPolisher for Polisher {
 struct Progress(Mutex<Vec<EngineProgress>>, bool);
 impl EngineProgressSink for Progress {
     fn publish(&self, _: SessionId, progress: EngineProgress) -> Result<(), BackendError> {
-        if self.1 && matches!(progress, EngineProgress::TranscriptDelta(ref delta) if delta.is_final) {
-            return Err(BackendError::new(BackendErrorCode::Persistence, "checkpoint unavailable"));
+        if self.1
+            && matches!(progress, EngineProgress::TranscriptDelta(ref delta) if delta.is_final)
+        {
+            return Err(BackendError::new(
+                BackendErrorCode::Persistence,
+                "checkpoint unavailable",
+            ));
         }
         self.0.lock().unwrap().push(progress);
         Ok(())
@@ -177,9 +182,17 @@ async fn run(
 }
 
 async fn run_with_progress(
-    pcm: Arc<Vec<u8>>, first: Result<String, BackendError>, polisher: Arc<dyn TextPolisher>,
-    raw: bool, progress: Arc<Progress>,
-) -> (Result<EngineResult, EngineFailure>, Arc<Archive>, Arc<Asr>, Arc<Progress>) {
+    pcm: Arc<Vec<u8>>,
+    first: Result<String, BackendError>,
+    polisher: Arc<dyn TextPolisher>,
+    raw: bool,
+    progress: Arc<Progress>,
+) -> (
+    Result<EngineResult, EngineFailure>,
+    Arc<Archive>,
+    Arc<Asr>,
+    Arc<Progress>,
+) {
     let archive = Arc::new(Archive {
         pcm,
         discarded: Arc::new(AtomicBool::new(false)),
@@ -221,8 +234,13 @@ async fn failed_final_checkpoint_skips_polish_and_keeps_recovery_material() {
     let polisher = Arc::new(Polisher::default());
     let progress = Arc::new(Progress(Mutex::default(), true));
     let (result, archive, _, _) = run_with_progress(
-        audio(301), Ok("recoverable".into()), polisher.clone(), false, progress,
-    ).await;
+        audio(301),
+        Ok("recoverable".into()),
+        polisher.clone(),
+        false,
+        progress,
+    )
+    .await;
     let failure = result.unwrap_err();
     assert_eq!(failure.error.code, BackendErrorCode::Persistence);
     assert_eq!(failure.raw_text.as_deref(), Some("recoverable"));

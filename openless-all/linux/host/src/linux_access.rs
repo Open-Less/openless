@@ -77,22 +77,57 @@ pub async fn probe_network() -> (CheckState, Option<u64>) {
 }
 
 #[derive(Default)]
-struct SessionCache { value:Option<(Instant,(KeyringState,CheckState))> }
+struct SessionCache {
+    value: Option<(Instant, (KeyringState, CheckState))>,
+}
 impl SessionCache {
-    fn get(&mut self,now:Instant,probe:impl FnOnce()->(KeyringState,CheckState))->(KeyringState,CheckState){
-        if let Some((at,value))=self.value { if now.saturating_duration_since(at)<Duration::from_secs(5){return value;} }
-        let value=probe();self.value=Some((now,value));value
+    fn get(
+        &mut self,
+        now: Instant,
+        probe: impl FnOnce() -> (KeyringState, CheckState),
+    ) -> (KeyringState, CheckState) {
+        if let Some((at, value)) = self.value {
+            if now.saturating_duration_since(at) < Duration::from_secs(5) {
+                return value;
+            }
+        }
+        let value = probe();
+        self.value = Some((now, value));
+        value
     }
 }
-fn session_cache()->&'static std::sync::Mutex<SessionCache>{static CACHE:std::sync::OnceLock<std::sync::Mutex<SessionCache>>=std::sync::OnceLock::new();CACHE.get_or_init(Default::default)}
-pub fn invalidate_status(){session_cache().lock().unwrap().value=None;}
+fn session_cache() -> &'static std::sync::Mutex<SessionCache> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<SessionCache>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+pub fn invalidate_status() {
+    session_cache().lock().unwrap().value = None;
+}
 struct ResetStatus;
-impl Drop for ResetStatus{fn drop(&mut self){invalidate_status();}}
+impl Drop for ResetStatus {
+    fn drop(&mut self) {
+        invalidate_status();
+    }
+}
 #[cfg(target_os = "linux")]
-pub fn probe_session()->(KeyringState,CheckState){session_cache().lock().unwrap().get(Instant::now(),inspect_session)}
+pub fn probe_session() -> (KeyringState, CheckState) {
+    session_cache()
+        .lock()
+        .unwrap()
+        .get(Instant::now(), inspect_session)
+}
 #[cfg(target_os = "linux")]
 fn inspect_session() -> (KeyringState, CheckState) {
-    if crate::sandbox_secret::sandboxed() { return (if crate::sandbox_secret::ready() { KeyringState::Ready } else { KeyringState::Locked }, CheckState::Unknown); }
+    if crate::sandbox_secret::sandboxed() {
+        return (
+            if crate::sandbox_secret::ready() {
+                KeyringState::Ready
+            } else {
+                KeyringState::Locked
+            },
+            CheckState::Unknown,
+        );
+    }
     use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
     use dbus::blocking::Connection;
 
@@ -165,24 +200,45 @@ fn inspect_session() -> (KeyringState, CheckState) {
 
 #[cfg(target_os = "linux")]
 pub(crate) fn secret_service_absent() -> Result<bool, openless_core::BackendError> {
-    let connection = dbus::blocking::Connection::new_session()
-        .map_err(|_| vault_probe_error("Cannot reach the session bus; credential backend was not changed"))?;
-    let bus = connection.with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", Duration::from_secs(1));
-    let result: Result<(String,), _> = bus.method_call("org.freedesktop.DBus", "GetNameOwner", ("org.freedesktop.secrets",));
+    let connection = dbus::blocking::Connection::new_session().map_err(|_| {
+        vault_probe_error("Cannot reach the session bus; credential backend was not changed")
+    })?;
+    let bus = connection.with_proxy(
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        Duration::from_secs(1),
+    );
+    let result: Result<(String,), _> = bus.method_call(
+        "org.freedesktop.DBus",
+        "GetNameOwner",
+        ("org.freedesktop.secrets",),
+    );
     match result {
         Ok(_) => Ok(false),
         Err(error) if error.name() == Some("org.freedesktop.DBus.Error.NameHasNoOwner") => {
             let (names,): (Vec<String>,) = bus.method_call("org.freedesktop.DBus", "ListActivatableNames", ())
                 .map_err(|_| vault_probe_error("Cannot determine Secret Service activation; credential backend was not changed"))?;
-            if names.iter().any(|name| name == "org.freedesktop.secrets") { return Ok(false); }
-            let again: Result<(String,), _> = bus.method_call("org.freedesktop.DBus", "GetNameOwner", ("org.freedesktop.secrets",));
+            if names.iter().any(|name| name == "org.freedesktop.secrets") {
+                return Ok(false);
+            }
+            let again: Result<(String,), _> = bus.method_call(
+                "org.freedesktop.DBus",
+                "GetNameOwner",
+                ("org.freedesktop.secrets",),
+            );
             match again {
                 Ok(_) => Ok(false),
-                Err(error) if error.name() == Some("org.freedesktop.DBus.Error.NameHasNoOwner") => Ok(true),
-                Err(_) => Err(vault_probe_error("Secret Service availability changed; credential backend was not changed")),
+                Err(error) if error.name() == Some("org.freedesktop.DBus.Error.NameHasNoOwner") => {
+                    Ok(true)
+                }
+                Err(_) => Err(vault_probe_error(
+                    "Secret Service availability changed; credential backend was not changed",
+                )),
             }
-        },
-        Err(_) => Err(vault_probe_error("Cannot determine Secret Service availability; credential backend was not changed")),
+        }
+        Err(_) => Err(vault_probe_error(
+            "Cannot determine Secret Service availability; credential backend was not changed",
+        )),
     }
 }
 
@@ -198,19 +254,29 @@ impl Drop for UnlockCancel {
     }
 }
 #[cfg(target_os = "linux")]
-pub async fn unlock_default_vault_async(timeout: Duration) -> Result<(), openless_core::BackendError> {
-    let cancelled = UnlockCancel(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+pub async fn unlock_default_vault_async(
+    timeout: Duration,
+) -> Result<(), openless_core::BackendError> {
+    let cancelled = UnlockCancel(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+        false,
+    )));
     let flag = cancelled.0.clone();
-    tokio::task::spawn_blocking(move || unlock_cancellable(timeout, &flag)).await
+    tokio::task::spawn_blocking(move || unlock_cancellable(timeout, &flag))
+        .await
         .map_err(|_| vault_probe_error("Keyring unlock worker failed"))?
 }
 
 pub fn request_desktop_unlock() -> bool {
     static REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if REQUESTED.swap(true, std::sync::atomic::Ordering::AcqRel) { return false; }
-    std::thread::Builder::new().name("openless-desktop-unlock".into()).spawn(|| {
-        let _ = unlock_default_vault(VAULT_UNLOCK_TIMEOUT);
-    }).is_ok()
+    if REQUESTED.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return false;
+    }
+    std::thread::Builder::new()
+        .name("openless-desktop-unlock".into())
+        .spawn(|| {
+            let _ = unlock_default_vault(VAULT_UNLOCK_TIMEOUT);
+        })
+        .is_ok()
 }
 
 #[cfg(target_os = "linux")]
@@ -219,19 +285,31 @@ pub fn unlock_default_vault(timeout: Duration) -> Result<(), openless_core::Back
 }
 
 #[cfg(target_os = "linux")]
-fn unlock_cancellable(timeout: Duration, cancelled: &std::sync::atomic::AtomicBool) -> Result<(), openless_core::BackendError> {
+fn unlock_cancellable(
+    timeout: Duration,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<(), openless_core::BackendError> {
     static ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if ACTIVE.swap(true, std::sync::atomic::Ordering::AcqRel) {
-        return Err(openless_core::BackendError::new(openless_core::BackendErrorCode::Busy, "A system keyring unlock is already pending"));
+        return Err(openless_core::BackendError::new(
+            openless_core::BackendErrorCode::Busy,
+            "A system keyring unlock is already pending",
+        ));
     }
     struct Active;
     impl Drop for Active {
-        fn drop(&mut self) { ACTIVE.store(false, std::sync::atomic::Ordering::Release); }
+        fn drop(&mut self) {
+            ACTIVE.store(false, std::sync::atomic::Ordering::Release);
+        }
     }
     let _active = Active;
-    let _reset=ResetStatus;
-    if cancelled.load(std::sync::atomic::Ordering::Acquire) || timeout.is_zero() { return Err(vault_unlock_cancelled_error()); }
-    if crate::sandbox_secret::sandboxed() { return crate::sandbox_secret::unlock(timeout, cancelled); }
+    let _reset = ResetStatus;
+    if cancelled.load(std::sync::atomic::Ordering::Acquire) || timeout.is_zero() {
+        return Err(vault_unlock_cancelled_error());
+    }
+    if crate::sandbox_secret::sandboxed() {
+        return crate::sandbox_secret::unlock(timeout, cancelled);
+    }
     use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
     use dbus::blocking::Connection;
 
@@ -262,9 +340,17 @@ fn unlock_cancellable(timeout: Duration, cancelled: &std::sync::atomic::AtomicBo
             })?;
         owner
     };
-    let service = connection.with_proxy(owner.as_str(), "/org/freedesktop/secrets", Duration::from_secs(2));
-    let (path,): (dbus::Path<'static>,) = service.method_call("org.freedesktop.Secret.Service","ReadAlias",("default",)).map_err(|_|vault_probe_error("Cannot resolve the pinned default vault"))?;
-    if path == "/" || temporary_collection(&path.to_string()) { return Err(vault_probe_error("A persistent default vault is required")); }
+    let service = connection.with_proxy(
+        owner.as_str(),
+        "/org/freedesktop/secrets",
+        Duration::from_secs(2),
+    );
+    let (path,): (dbus::Path<'static>,) = service
+        .method_call("org.freedesktop.Secret.Service", "ReadAlias", ("default",))
+        .map_err(|_| vault_probe_error("Cannot resolve the pinned default vault"))?;
+    if path == "/" || temporary_collection(&path.to_string()) {
+        return Err(vault_probe_error("A persistent default vault is required"));
+    }
     let collection = connection.with_proxy(owner.as_str(), path.clone(), Duration::from_secs(2));
     let locked: bool = collection
         .get("org.freedesktop.Secret.Collection", "Locked")
@@ -284,7 +370,11 @@ fn unlock_cancellable(timeout: Duration, cancelled: &std::sync::atomic::AtomicBo
     let outcome: std::sync::Arc<std::sync::Mutex<Option<bool>>> =
         std::sync::Arc::new(std::sync::Mutex::new(None));
     let (_unlocked, prompt): (Vec<dbus::Path<'static>>, dbus::Path<'static>) = service
-        .method_call("org.freedesktop.Secret.Service", "Unlock", (vec![path.clone()],))
+        .method_call(
+            "org.freedesktop.Secret.Service",
+            "Unlock",
+            (vec![path.clone()],),
+        )
         .map_err(|error| {
             vault_probe_error(&format!(
                 "the unlock request failed: {}",
@@ -310,18 +400,25 @@ fn unlock_cancellable(timeout: Duration, cancelled: &std::sync::atomic::AtomicBo
     impl Drop for PromptGuard<'_> {
         fn drop(&mut self) {
             if self.armed {
-                let _: Result<(), _> = self.connection
+                let _: Result<(), _> = self
+                    .connection
                     .with_proxy(self.owner, self.path.clone(), Duration::from_secs(2))
                     .method_call("org.freedesktop.Secret.Prompt", "Dismiss", ());
             }
         }
     }
-    let mut prompt_guard = PromptGuard { connection: &connection, owner: &owner, path: prompt.clone(), armed: true };
+    let mut prompt_guard = PromptGuard {
+        connection: &connection,
+        owner: &owner,
+        path: prompt.clone(),
+        armed: true,
+    };
     {
         let flag = std::sync::Arc::clone(&outcome);
         let rule =
             dbus::message::MatchRule::new_signal("org.freedesktop.Secret.Prompt", "Completed")
-                .with_sender(owner.clone()).with_path(prompt.clone());
+                .with_sender(owner.clone())
+                .with_path(prompt.clone());
         connection
             .add_match::<std::collections::VecDeque<Box<dyn dbus::arg::RefArg>>, _>(
                 rule,
@@ -386,7 +483,13 @@ fn temporary_collection(path: &str) -> bool {
 
 #[cfg(target_os = "linux")]
 pub(crate) fn ensure_persistent_vault() -> Result<(), openless_core::BackendError> {
-    if crate::sandbox_secret::sandboxed() { return if crate::sandbox_secret::ready() { Ok(()) } else { Err(vault_locked_error()) }; }
+    if crate::sandbox_secret::sandboxed() {
+        return if crate::sandbox_secret::ready() {
+            Ok(())
+        } else {
+            Err(vault_locked_error())
+        };
+    }
     use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
     use dbus::blocking::Connection;
     let inspect = || -> Result<KeyringState, dbus::Error> {
@@ -439,12 +542,36 @@ mod unlock_tests;
 #[cfg(test)]
 mod cache_tests {
     use super::*;
-    #[test] fn cached_status_has_bounded_negative_entries_and_explicit_invalidation(){
-        let mut cache=SessionCache::default();let now=Instant::now();
-        assert_eq!(cache.get(now,||(KeyringState::MissingService,CheckState::Unknown)).0,KeyringState::MissingService);
-        assert_eq!(cache.get(now,||panic!("must not poll the vault")).0,KeyringState::MissingService);
-        assert_eq!(cache.get(now+Duration::from_secs(5),||(KeyringState::Ready,CheckState::Ready)).0,KeyringState::Ready);
-        cache.value=None;assert_eq!(cache.get(now,||(KeyringState::Locked,CheckState::Unknown)).0,KeyringState::Locked);
+    #[test]
+    fn cached_status_has_bounded_negative_entries_and_explicit_invalidation() {
+        let mut cache = SessionCache::default();
+        let now = Instant::now();
+        assert_eq!(
+            cache
+                .get(now, || (KeyringState::MissingService, CheckState::Unknown))
+                .0,
+            KeyringState::MissingService
+        );
+        assert_eq!(
+            cache.get(now, || panic!("must not poll the vault")).0,
+            KeyringState::MissingService
+        );
+        assert_eq!(
+            cache
+                .get(now + Duration::from_secs(5), || (
+                    KeyringState::Ready,
+                    CheckState::Ready
+                ))
+                .0,
+            KeyringState::Ready
+        );
+        cache.value = None;
+        assert_eq!(
+            cache
+                .get(now, || (KeyringState::Locked, CheckState::Unknown))
+                .0,
+            KeyringState::Locked
+        );
     }
 }
 #[cfg(not(target_os = "linux"))]
@@ -530,7 +657,15 @@ mod tests {
 
     #[test]
     fn the_locked_vault_messages_are_localized() {
-        for lang in [Lang::ZhCn, Lang::ZhTw, Lang::Ja, Lang::Ko, Lang::Es, Lang::Fr, Lang::De] {
+        for lang in [
+            Lang::ZhCn,
+            Lang::ZhTw,
+            Lang::Ja,
+            Lang::Ko,
+            Lang::Es,
+            Lang::Fr,
+            Lang::De,
+        ] {
             let locked = crate::provider_error_text(lang, super::VAULT_LOCKED_MESSAGE);
             let cancelled = crate::provider_error_text(lang, super::VAULT_UNLOCK_CANCELLED_MESSAGE);
             assert_ne!(locked, super::VAULT_LOCKED_MESSAGE, "{lang:?}");

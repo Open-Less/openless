@@ -259,11 +259,7 @@ fn group_lines(blocks: &[OcrTextBlock]) -> Vec<Vec<&OcrTextBlock>> {
 
 /// Flat reading order: lines top-to-bottom, blocks left-to-right inside a line.
 pub fn reading_order(blocks: &[OcrTextBlock]) -> Vec<OcrTextBlock> {
-    group_lines(blocks)
-        .into_iter()
-        .flatten()
-        .cloned()
-        .collect()
+    group_lines(blocks).into_iter().flatten().cloned().collect()
 }
 
 /// Joins blocks in reading order into the string the IME commits. Latin runs
@@ -370,10 +366,9 @@ impl PaddleOcrModelFiles {
     /// Text-line count of the dictionary, useful as a sanity check against the
     /// recognition head's output width before the host allocates buffers.
     pub fn dictionary_len(&self, limit: usize) -> Result<usize, OcrError> {
-        let bytes = std::fs::read(&self.dictionary)
-            .map_err(|_| OcrError::MissingModel {
-                dir: self.dictionary.clone(),
-            })?;
+        let bytes = std::fs::read(&self.dictionary).map_err(|_| OcrError::MissingModel {
+            dir: self.dictionary.clone(),
+        })?;
         let mut count = 0usize;
         for line in bytes.split(|b| *b == b'\n') {
             if line.iter().any(|b| !b.is_ascii_whitespace()) {
@@ -404,12 +399,7 @@ const CLASSIFICATION_NAMES: &[&str] = &[
     "cls_infer.onnx",
     "ch_ppocr_mobile_v2.0_cls_infer.onnx",
 ];
-const DICTIONARY_NAMES: &[&str] = &[
-    "ppocr_keys_v1.txt",
-    "dict.txt",
-    "keys.txt",
-    "rec_dict.txt",
-];
+const DICTIONARY_NAMES: &[&str] = &["ppocr_keys_v1.txt", "dict.txt", "keys.txt", "rec_dict.txt"];
 
 fn find_first(dir: &Path, names: &[&str]) -> Option<PathBuf> {
     names.iter().find_map(|name| {
@@ -443,12 +433,14 @@ impl PaddleOcrOnnxAdapter {
         let files = find_first(&dir, DETECTION_NAMES)
             .zip(find_first(&dir, RECOGNITION_NAMES))
             .zip(find_first(&dir, DICTIONARY_NAMES))
-            .map(|((detection, recognition), dictionary)| PaddleOcrModelFiles {
-                detection,
-                recognition,
-                classification: find_first(&dir, CLASSIFICATION_NAMES),
-                dictionary,
-            });
+            .map(
+                |((detection, recognition), dictionary)| PaddleOcrModelFiles {
+                    detection,
+                    recognition,
+                    classification: find_first(&dir, CLASSIFICATION_NAMES),
+                    dictionary,
+                },
+            );
         Self { dir, files }
     }
 
@@ -596,10 +588,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "openless-ocr-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("openless-ocr-{tag}-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }

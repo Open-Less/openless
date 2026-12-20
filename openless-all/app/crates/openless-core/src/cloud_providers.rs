@@ -5013,7 +5013,8 @@ mod tests {
 
     #[tokio::test]
     async fn approved_lmstudio_backup_can_receive_polish_after_cloud_failure() {
-        let events = "data: {\"choices\":[{\"delta\":{\"content\":\"local result\"}}]}\n\ndata: [DONE]\n\n";
+        let events =
+            "data: {\"choices\":[{\"delta\":{\"content\":\"local result\"}}]}\n\ndata: [DONE]\n\n";
         let (endpoint, bodies, server) = serve_omni_responses(vec![("200 OK", events)]).await;
         let store = Arc::new(InMemoryCredentialStore::default());
         write_channel_secret(

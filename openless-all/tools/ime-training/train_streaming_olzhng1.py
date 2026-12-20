@@ -1,19 +1,10 @@
 #!/usr/bin/env python3
-"""Stream public/local corpus shards into bounded-memory OLZHNG1 n-gram models.
-
-Examples:
-  python train_streaming_olzhng1.py --source local:corpus.jsonl --out-dir OUT
-  python train_streaming_olzhng1.py --source hf:org/dataset:train:text --out-dir OUT
-
-HF sources use the public datasets-server parquet export API. Each downloaded
-parquet shard is consumed and removed before the next shard is fetched. Local
-JSONL and text files are read incrementally. No ML framework or GPU is used.
-"""
+"""Stream licensed/local text sources into bounded-memory OLZHNG1 resources."""
 import argparse
 import collections
+import hashlib
 import json
 import math
-import os
 import re
 import struct
 import tempfile
@@ -41,20 +32,25 @@ def fetch(url, target):
 
 
 def source_rows(spec, temp_dir, limit_shards):
-    """Yield records from local JSONL/text or HF parquet shards, deleting shards."""
     if spec.startswith('local:'):
         path = Path(spec[6:])
         paths = sorted(path.glob('*.jsonl')) if path.is_dir() else [path]
         for item in paths:
-            with item.open(encoding='utf8') as f:
-                for line in f:
+            with item.open(encoding='utf8') as records:
+                for number, line in enumerate(records, 1):
+                    if not line.strip():
+                        continue
                     try:
                         row = json.loads(line)
-                        text = row.get('text', '') if isinstance(row, dict) else ''
+                        if not isinstance(row, dict):
+                            raise ValueError('JSONL record must be an object')
+                        if row.get('split', 'train') != 'train':
+                            continue
+                        text = row.get('text', '')
                     except json.JSONDecodeError:
-                        text = line
-                    if text:
-                        yield str(text)
+                        raise ValueError(f'{item}:{number}: invalid JSONL record')
+                    if isinstance(text, str) and text:
+                        yield text
         return
     if not spec.startswith('hf:'):
         raise ValueError('source must be local:PATH or hf:DATASET[:CONFIG[:SPLIT[:FIELD]]]')
@@ -73,8 +69,6 @@ def source_rows(spec, temp_dir, limit_shards):
     try:
         import pyarrow.parquet as pq
     except ImportError:
-        # The datasets-server rows endpoint is a bounded page stream and avoids
-        # requiring a parquet runtime on CPU-only bootstrap machines.
         offset = 0
         while True:
             query = urllib.parse.urlencode({'dataset': dataset, 'config': config,
@@ -104,8 +98,6 @@ def source_rows(spec, temp_dir, limit_shards):
 
 
 def mixed_texts(sources, temp_dir, shard_limit, sample_mod):
-    # Deterministic source interleave by document hash, keeping every source's
-    # declared mixture weight while avoiding corpus-sized materialization.
     iterators = [iter(source_rows(s, temp_dir, shard_limit)) for s in sources]
     alive = list(range(len(iterators)))
     while alive:
@@ -115,24 +107,22 @@ def mixed_texts(sources, temp_dir, shard_limit, sample_mod):
                 text = clean(next(iterators[i]))
             except StopIteration:
                 continue
-            if text and (sample_mod <= 1 or hash(text) % sample_mod == 0):
+            digest = int.from_bytes(hashlib.sha256(text.encode('utf8')).digest()[:8], 'big')
+            if text and (sample_mod <= 1 or digest % sample_mod == 0):
                 yield text
             next_alive.append(i)
         alive = next_alive
 
 
 def count_model(rows, order, unit, vocab_min):
-    """Incrementally count n-grams; retain counters only, never source rows."""
-    pair_counts = collections.Counter()
     if unit == 'word':
-        # Bigram Han tokens are the runtime-compatible Chinese word units.
+        pair_counts = collections.Counter()
         for text in rows:
             for i in range(len(text) - 1):
                 pair = text[i:i + 2]
                 if all('\u3400' <= c <= '\u9fff' for c in pair):
                     pair_counts[pair] += 1
         pairs = {p for p, n in pair_counts.items() if n >= vocab_min}
-        rows = mixed_texts_from_cache  # Replaced by caller's replayable source.
         return pairs, None
     counts = [collections.Counter() for _ in range(order)]
     for text in rows:
@@ -174,26 +164,25 @@ def to_ollm(path, counts):
             current[gram] = probability
             scores.append((gram, math.log(probability)))
         lower = current
-    with open(path, 'wb') as f:
-        f.write(b'OLLM1' + struct.pack('<BBI', len(counts), 1, len(scores)))
+    with open(path, 'wb') as output:
+        output.write(b'OLLM1' + struct.pack('<BBI', len(counts), 1, len(scores)))
         for gram, score in scores:
             history = json.dumps(gram[:-1], ensure_ascii=False).encode()
             token = gram[-1].encode()
             if len(history) > 255 or len(token) > 255:
                 continue
-            f.write(bytes([len(history)]) + history + bytes([len(token)]) + token + struct.pack('<f', score))
+            output.write(bytes([len(history)]) + history + bytes([len(token)]) + token + struct.pack('<f', score))
 
 
 def train(sources, out_dir, temp_dir, order, shard_limit, vocab_min):
-    # The source iterable is replayed for the optional Chinese pair vocabulary.
     def rows():
         return mixed_texts(sources, temp_dir, shard_limit, 1)
     pairs = collections.Counter()
     for text in rows():
         for i in range(len(text) - 1):
-            p = text[i:i + 2]
-            if len(p) == 2 and all('\u3400' <= c <= '\u9fff' for c in p):
-                pairs[p] += 1
+            pair = text[i:i + 2]
+            if len(pair) == 2 and all('\u3400' <= c <= '\u9fff' for c in pair):
+                pairs[pair] += 1
     pair_vocab = {p for p, n in pairs.items() if n >= vocab_min}
     for name, vocab in [('char', set()), ('word', pair_vocab)]:
         counts = count_pass(rows(), order, vocab)
@@ -212,7 +201,6 @@ def train_english(lines, out_dir, temp_dir, order=3, min_count=1):
     tokenizer = re.compile(r"[A-Za-z]+(?:'[A-Za-z]+)?|[0-9]+|[^\W\d_]", re.UNICODE)
     for line in lines:
         tokens = tokenizer.findall(clean(line))
-        # Preserve entity casing while also supplying lowercase recall.
         expanded = []
         for token in tokens:
             expanded.append(token)
@@ -232,43 +220,61 @@ def train_english(lines, out_dir, temp_dir, order=3, min_count=1):
     export(str(raw), str(target))
     raw.unlink(missing_ok=True)
     vocab_path = Path(out_dir) / 'english-high-frequency.txt'
-    with vocab_path.open('w', encoding='utf8') as f:
+    with vocab_path.open('w', encoding='utf8') as output:
         for word, count in word_counts.most_common():
             if count >= min_count:
-                f.write(f'{word}\t{count}\n')
+                output.write(f'{word}\t{count}\n')
     return target, vocab_path
+
+
+def write_manifest(sources, out_dir, evaluation):
+    out_dir = Path(out_dir)
+    artifacts = {}
+    for artifact in sorted(out_dir.iterdir()):
+        if artifact.is_file() and artifact.suffix == '.olzhng1':
+            digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+            artifacts[artifact.name] = {
+                'sha256': digest, 'runtime_content_hash': digest,
+                'size_bytes': artifact.stat().st_size,
+                'locale': 'zh', 'resource_key_kind': 'compact_lm',
+            }
+    manifest = {
+        'format': 'OLZHNG1', 'version': 1, 'order': 3,
+        'sources': sources, 'evaluation': evaluation,
+        'artifacts': artifacts,
+        'license_policy': 'per-record source/license fields required for release audit',
+    }
+    path = out_dir / 'model-manifest.json'
+    path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf8')
+    return path
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--source', action='append', required=True, help='local:PATH or hf:DATASET[:CONFIG[:SPLIT[:FIELD]]], repeat for mixture')
+    parser.add_argument('--source', action='append', required=True)
     parser.add_argument('--out-dir', required=True)
-    parser.add_argument('--scratch', help='temporary shard directory, defaults to out-dir/.tmp')
-    parser.add_argument('--shard-limit', type=int, default=0, help='0 means all available HF shards')
+    parser.add_argument('--scratch')
+    parser.add_argument('--shard-limit', type=int, default=0)
     parser.add_argument('--vocab-min', type=int, default=3)
-    parser.add_argument('--english', action='append', default=[], help='local UTF-8 word-list/text file, repeatable')
-    parser.add_argument('--eval-corpus', help='fixed JSONL/text corpus used for evaluation')
-    parser.add_argument('--old-model', help='optional old model for fixed-denominator comparison')
+    parser.add_argument('--english', action='append', default=[])
+    parser.add_argument('--eval-corpus')
+    parser.add_argument('--old-model')
     args = parser.parse_args()
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     scratch = Path(args.scratch) if args.scratch else out / '.tmp'
     scratch.mkdir(parents=True, exist_ok=True)
     train(args.source, out, scratch, 3, args.shard_limit, args.vocab_min)
-    if args.english:
-        def english_lines():
-            for path in args.english:
-                with open(path, encoding='utf8') as f:
-                    yield from f
-        target, vocab = train_english(english_lines(), out, scratch)
-        print(f'{target} bytes={target.stat().st_size}')
-        print(f'{vocab} bytes={vocab.stat().st_size}')
+    for source in args.english:
+        with open(source, encoding='utf8') as lines:
+            train_english(lines, out, scratch)
+    report = None
     if args.eval_corpus:
         def eval_rows():
             yield from __import__('train_char_ngram').texts(args.eval_corpus)
-        # Count the denominator in a separate streaming pass, then replay the
-        # same immutable file for each model so every metric uses identical rows.
         denominator = sum(len(row) for row in eval_rows())
+        if denominator == 0:
+            raise ValueError('evaluation corpus is empty; no quality claim can be produced')
         report = {'corpus': args.eval_corpus, 'fixed_denominator_characters': denominator}
         model = load_model(str(out / 'char-3gram.olzhng1'))
         report['new'] = evaluate(model, eval_rows())
@@ -276,10 +282,10 @@ def main():
             old = load_model(args.old_model)
             report['old'] = evaluate(old, eval_rows())
             report['delta'] = {k: report['new'][k] - report['old'][k] for k in ('top1', 'top5', 'top10', 'mrr')}
-        target = out / 'evaluation.json'
-        target.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf8')
-        print(target.read_text(encoding='utf8'))
-    # Shards are individually removed. Remove only our empty scratch directory.
+        (out / 'evaluation.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf8')
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    manifest = write_manifest(args.source, out, report)
+    print(f'model manifest: {manifest}')
     try:
         scratch.rmdir()
     except OSError:

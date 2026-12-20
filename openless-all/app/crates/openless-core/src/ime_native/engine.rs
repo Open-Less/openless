@@ -24,7 +24,10 @@ impl NativeImeEngine {
         let model = crate::ime_compact_lm::snapshot();
         let mut dictionary = lexicon::Dictionary::new(base);
         if model.is_some() {
-            dictionary.set_models(Models { chars: model.clone(), words: model });
+            dictionary.set_models(Models {
+                chars: model.clone(),
+                words: model,
+            });
         }
         Ok(Self {
             dictionary,
@@ -109,22 +112,30 @@ impl NativeImeEngine {
         let (ticket, mut reply) = self.query(tx, touches, personal)?;
         let offset = |i| reply.raw[..i].chars().count() as u32;
         let context = RankingContext::new(offset(reply.raw.len())).with_field_kind(field);
-        let pool = reply.choices.iter().map(|choice| {
-            let source = match choice.source {
-                Kind::Literal => CandidateSource::RawPinyin,
-                Kind::English => CandidateSource::MixedScript,
-                _ => CandidateSource::PinyinWordGraph,
-            };
-            let mut candidate = Candidate::new(
-                CandidateId(choice.id.0), &choice.text, source,
-                InputRange::new(offset(choice.bytes.start), offset(choice.bytes.end)),
-            );
-            candidate.raw_score = choice.score as f32;
-            candidate
-        }).collect();
+        let pool = reply
+            .choices
+            .iter()
+            .map(|choice| {
+                let source = match choice.source {
+                    Kind::Literal => CandidateSource::RawPinyin,
+                    Kind::English => CandidateSource::MixedScript,
+                    _ => CandidateSource::PinyinWordGraph,
+                };
+                let mut candidate = Candidate::new(
+                    CandidateId(choice.id.0),
+                    &choice.text,
+                    source,
+                    InputRange::new(offset(choice.bytes.start), offset(choice.bytes.end)),
+                );
+                candidate.raw_score = choice.score as f32;
+                candidate
+            })
+            .collect();
         let mut choices: BTreeMap<_, _> = reply.choices.into_iter().map(|c| (c.id.0, c)).collect();
-        reply.choices = rank_candidates(pool, &context).candidates()
-            .filter_map(|c| choices.remove(&c.id.0)).collect();
+        reply.choices = rank_candidates(pool, &context)
+            .candidates()
+            .filter_map(|c| choices.remove(&c.id.0))
+            .collect();
         Ok((ticket, reply))
     }
 

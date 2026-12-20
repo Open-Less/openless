@@ -1172,8 +1172,14 @@ impl EncryptedSyncService {
                 return Err(error("sign_in_required"));
             }
             let policy = ProxyPolicy::for_origin(&origin, crate::net::use_system_proxy());
-            self.connect_with_proxy_policy(&mut runtime, policy, origin, custom_token, Some(&owner))
-                .await?;
+            self.connect_with_proxy_policy(
+                &mut runtime,
+                policy,
+                origin,
+                custom_token,
+                Some(&owner),
+            )
+            .await?;
             self.refresh_metadata(&mut runtime).await
         }
         .await;
@@ -1520,7 +1526,8 @@ impl EncryptedSyncService {
 
     async fn reconcile(&self, runtime: &mut Runtime) -> SyncResult<()> {
         self.require_consent(runtime).await?;
-        self.reconcile_pending(runtime, ReconcilePolicy::Sync).await?;
+        self.reconcile_pending(runtime, ReconcilePolicy::Sync)
+            .await?;
         Ok(())
     }
 
@@ -1826,9 +1833,7 @@ impl EncryptedSyncService {
                         .as_ref()
                         .and_then(|m| m.value().vault_id.as_ref())
             })
-            .map(|b| {
-                strip_history_documents(b.documents.clone(), b.revision)
-            })
+            .map(|b| strip_history_documents(b.documents.clone(), b.revision))
             .transpose()
     }
 
@@ -1839,10 +1844,8 @@ impl EncryptedSyncService {
     ) -> SyncResult<RestorePreview> {
         let scope = self.active_scope(runtime)?;
         let local = self.export_local(scope.clone()).await?;
-        let remote = strip_history_documents(
-            remote.documents().clone(),
-            remote.observed_revision(),
-        )?;
+        let remote =
+            strip_history_documents(remote.documents().clone(), remote.observed_revision())?;
         let local_sync = strip_history_documents(
             local.documents.documents().clone(),
             local.documents.observed_revision(),
@@ -1853,8 +1856,11 @@ impl EncryptedSyncService {
         // Only style names are displayable metadata. Do not forward document
         // values (credentials, prompts, history or icon contents) to the review UI.
         let style_label = |docs: &ValidatedSyncDocuments, id: &str| -> Option<String> {
-            let doc = docs.documents().documents.iter().find(|doc|
-                doc.kind == DocumentKind::StylePacks && doc.id == id)?;
+            let doc = docs
+                .documents()
+                .documents
+                .iter()
+                .find(|doc| doc.kind == DocumentKind::StylePacks && doc.id == id)?;
             style_review_label(doc.kind, &doc.value)
         };
         let conflicts = merged
@@ -1996,8 +2002,7 @@ impl EncryptedSyncService {
             let local_raw_docs = preview.local.documents.documents().clone();
             if mode == RestoreMode::KeepLocal {
                 let target_device = self.0.data.device();
-                let upload_docs =
-                    build_keep_local_upload(&local_sync, &remote, &target_device.id)?;
+                let upload_docs = build_keep_local_upload(&local_sync, &remote, &target_device.id)?;
                 let snapshot_meta = runtime
                     .snapshot
                     .as_ref()
@@ -2069,14 +2074,10 @@ impl EncryptedSyncService {
                             },
                         })
                         .collect();
-                    documents::diff_sync_documents(
-                        preview.baseline.as_ref(),
-                        &local_sync,
-                        &remote,
-                    )
-                    .map_err(document_error)?
-                    .resolve(&choices)
-                    .map_err(document_error)?
+                    documents::diff_sync_documents(preview.baseline.as_ref(), &local_sync, &remote)
+                        .map_err(document_error)?
+                        .resolve(&choices)
+                        .map_err(document_error)?
                 }
                 RestoreMode::KeepLocal => unreachable!("handled above"),
             };
@@ -2113,12 +2114,12 @@ impl EncryptedSyncService {
                 .await?;
             runtime.baseline = Some(baseline);
             runtime.preview = None;
-            runtime.settings.last_generation =
-                if same_documents(&applied_sync, remote.documents()) {
-                    Some(applied.generation.as_str().into())
-                } else {
-                    None
-                };
+            runtime.settings.last_generation = if same_documents(&applied_sync, remote.documents())
+            {
+                Some(applied.generation.as_str().into())
+            } else {
+                None
+            };
             if !self.0.cancelled.load(Ordering::Acquire) {
                 runtime.settings.enabled = true;
             }
@@ -2200,10 +2201,8 @@ impl EncryptedSyncService {
                 (snapshot, remote)
             }
         };
-        let remote = strip_history_documents(
-            remote.documents().clone(),
-            remote.observed_revision(),
-        )?;
+        let remote =
+            strip_history_documents(remote.documents().clone(), remote.observed_revision())?;
         self.check_cancelled()?;
         runtime.snapshot = Some(snapshot.clone());
         let baseline = self.baseline_documents(runtime)?;
@@ -2944,7 +2943,8 @@ fn wire_name(value: &impl Serialize) -> String {
 }
 
 fn strip_history_set(mut set: DocumentSet) -> DocumentSet {
-    set.documents.retain(|doc| doc.kind != DocumentKind::History);
+    set.documents
+        .retain(|doc| doc.kind != DocumentKind::History);
     set.tombstones
         .retain(|mark| mark.kind != DocumentKind::History);
     set
@@ -2996,10 +2996,9 @@ fn build_keep_local_upload(
     for doc in &remote_sync.documents().documents {
         if doc.kind == DocumentKind::DeviceProfile
             && doc.id != local_device_id
-            && !set
-                .documents
-                .iter()
-                .any(|existing| existing.kind == DocumentKind::DeviceProfile && existing.id == doc.id)
+            && !set.documents.iter().any(|existing| {
+                existing.kind == DocumentKind::DeviceProfile && existing.id == doc.id
+            })
         {
             set.documents.push(doc.clone());
         }
@@ -3028,7 +3027,9 @@ fn same_documents(left: &DocumentSet, right: &DocumentSet) -> bool {
 }
 
 fn style_review_label(kind: DocumentKind, value: &serde_json::Value) -> Option<String> {
-    if kind != DocumentKind::StylePacks { return None; }
+    if kind != DocumentKind::StylePacks {
+        return None;
+    }
     let name = value.pointer("/pack/name")?.as_str()?;
     let name: String = name.chars().filter(|c| !c.is_control()).take(100).collect();
     let name = name.trim();
@@ -3041,11 +3042,20 @@ mod conflict_labels_tests {
     #[test]
     fn review_only_exposes_bounded_style_names_not_document_contents() {
         let value = serde_json::json!({ "pack": { "name": "My Style", "prompt": "PRIVATE PROMPT" }, "apiKey": "PRIVATE KEY", "icon": "PRIVATE ICON" });
-        assert_eq!(style_review_label(DocumentKind::StylePacks, &value).as_deref(), Some("My Style"));
+        assert_eq!(
+            style_review_label(DocumentKind::StylePacks, &value).as_deref(),
+            Some("My Style")
+        );
         assert!(style_review_label(DocumentKind::Channels, &value).is_none());
         assert!(style_review_label(DocumentKind::History, &value).is_none());
         let long = serde_json::json!({"pack": {"name": format!("\\n{}", "中".repeat(200))}});
-        assert_eq!(style_review_label(DocumentKind::StylePacks, &long).unwrap().chars().count(), 100);
+        assert_eq!(
+            style_review_label(DocumentKind::StylePacks, &long)
+                .unwrap()
+                .chars()
+                .count(),
+            100
+        );
     }
 }
 
@@ -3094,17 +3104,11 @@ mod sync_policy_tests {
     #[test]
     fn recommended_mode_prefers_latest_modified_side() {
         assert_eq!(
-            recommended_restore_mode(
-                Some("2026-11-30T16:45:00Z"),
-                Some("2026-11-30T16:30:00Z"),
-            ),
+            recommended_restore_mode(Some("2026-11-30T16:45:00Z"), Some("2026-11-30T16:30:00Z"),),
             RestoreMode::KeepLocal
         );
         assert_eq!(
-            recommended_restore_mode(
-                Some("2026-11-30T16:20:00Z"),
-                Some("2026-11-30T16:30:00Z"),
-            ),
+            recommended_restore_mode(Some("2026-11-30T16:20:00Z"), Some("2026-11-30T16:30:00Z"),),
             RestoreMode::Replace
         );
         assert_eq!(
@@ -3175,9 +3179,9 @@ mod sync_policy_tests {
 
         let upload = build_keep_local_upload(&local_sync, &remote_sync, &mac.id).unwrap();
         let docs = &upload.documents().documents;
-        assert!(docs
-            .iter()
-            .any(|d| d.kind == DocumentKind::Preferences && d.id == "defaultMode" && d.value == json!("formal")));
+        assert!(docs.iter().any(|d| d.kind == DocumentKind::Preferences
+            && d.id == "defaultMode"
+            && d.value == json!("formal")));
         assert!(docs
             .iter()
             .any(|d| d.kind == DocumentKind::DeviceProfile && d.id == mac.id));
@@ -3186,7 +3190,8 @@ mod sync_policy_tests {
             .any(|d| d.kind == DocumentKind::DeviceProfile && d.id == win.id));
         assert!(!docs.iter().any(|d| d.kind == DocumentKind::History));
 
-        let restored = attach_local_history(remote_sync.documents().clone(), &local_raw, rev).unwrap();
+        let restored =
+            attach_local_history(remote_sync.documents().clone(), &local_raw, rev).unwrap();
         assert_eq!(
             restored
                 .documents()

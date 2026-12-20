@@ -13,14 +13,21 @@ use std::sync::{
 };
 
 fn second_ime<T>(fcitx_ready: bool, capture: impl FnOnce() -> Option<T>) -> Option<T> {
-    if fcitx_ready { None } else { capture() }
+    if fcitx_ready {
+        None
+    } else {
+        capture()
+    }
 }
 #[cfg(test)]
 mod arbitration_tests {
     #[test]
     fn two_input_managers_never_compete_for_one_commit() {
-        assert_eq!(super::second_ime::<()>(true,||panic!("must not capture another IME")),None);
-        assert_eq!(super::second_ime(false,||Some("ibus")),Some("ibus"));
+        assert_eq!(
+            super::second_ime::<()>(true, || panic!("must not capture another IME")),
+            None
+        );
+        assert_eq!(super::second_ime(false, || Some("ibus")), Some("ibus"));
     }
 }
 pub struct LinuxTextInserter {
@@ -59,8 +66,12 @@ impl TextInserter for LinuxTextInserter {
                 host_context: target,
             });
         }
-        if let Some(target) = second_ime(fcitx_ready,crate::ibus::capture) { return Some(target); }
-        if let Some(target) = crate::remote_desktop::capture(&self.accessibility) { return Some(target); }
+        if let Some(target) = second_ime(fcitx_ready, crate::ibus::capture) {
+            return Some(target);
+        }
+        if let Some(target) = crate::remote_desktop::capture(&self.accessibility) {
+            return Some(target);
+        }
         let app = crate::active_window::active_input_app(&self.accessibility)?;
         Some(CapturedTextTarget {
             inserter: Arc::new(FrozenInserter(None)),

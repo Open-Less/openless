@@ -27,9 +27,15 @@ mod tests {
 
     #[test]
     fn extracts_standalone_4_to_8_digit_codes() {
-        assert_eq!(extract_sms_code("您的验证码是 482910，5分钟内有效"), Some("482910".into()));
+        assert_eq!(
+            extract_sms_code("您的验证码是 482910，5分钟内有效"),
+            Some("482910".into())
+        );
         assert_eq!(extract_sms_code("Code: 1234."), Some("1234".into()));
-        assert_eq!(extract_sms_code("ID abc123456def 98765432"), Some("98765432".into()));
+        assert_eq!(
+            extract_sms_code("ID abc123456def 98765432"),
+            Some("98765432".into())
+        );
         assert_eq!(extract_sms_code("short 123 or long 123456789"), None);
     }
 }

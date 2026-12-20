@@ -40,7 +40,11 @@ fn insert(rows: &mut Rows, entry: Entry, readings: Option<&Readings>) -> Result<
         (1..=256).contains(&word.len()) && !word.chars().any(char::is_control) && entry.weight > 0,
         "invalid word or weight"
     );
-    let code = if entry.pinyin.trim().is_empty() && readings.is_none() && !word.is_empty() && word.bytes().all(|b| b.is_ascii_alphabetic() || b == b' ') {
+    let code = if entry.pinyin.trim().is_empty()
+        && readings.is_none()
+        && !word.is_empty()
+        && word.bytes().all(|b| b.is_ascii_alphabetic() || b == b' ')
+    {
         word.to_ascii_lowercase()
     } else if entry.pinyin.trim().is_empty() {
         let table = readings.context("missing pinyin")?;
@@ -178,7 +182,11 @@ fn compile(rows: &[Entry], kind: Kind) -> Result<Pack> {
     let digest = Sha256::digest(&bytes).into();
     Pack::load(bytes, digest).map_err(|_| anyhow::anyhow!("invalid OLX1 dictionary"))
 }
-pub(crate) fn parse_entries(text: &str, txt: bool, readings: Option<&Readings>) -> Result<Vec<Entry>> {
+pub(crate) fn parse_entries(
+    text: &str,
+    txt: bool,
+    readings: Option<&Readings>,
+) -> Result<Vec<Entry>> {
     Ok(entries(parse(text, txt, readings)?))
 }
 pub(crate) fn compile_pack(rows: &[Entry], kind: Kind) -> Result<Pack> {

@@ -20,3 +20,21 @@ Training must be performed outside the Rust runtime. A release is rejected if th
 ## Additional public corpora
 
 The pipeline accepts JSONL from any licensed source with `text`, `source`, `license`, and `split` fields. Recommended sources for commercial review are `open-chinese/chinese-corpus` under Apache-2.0 and `brightmart/nlp_chinese_corpus` under MIT. Research-only corpora must stay in evaluation splits. Keep source and license fields on every derived row so a model release can be audited.
+
+## Deterministic corpus preparation and OLZHNG1
+
+Run `prepare_corpus.py` first to normalize text, remove exact document duplicates, and create deterministic document-level train/validation/test splits:
+
+```sh
+python3 prepare_corpus.py --input raw.jsonl --out-dir prepared
+python3 train_streaming_olzhng1.py \
+  --source local:prepared/train.jsonl \
+  --out-dir models/release-1 \
+  --eval-corpus prepared/validation.jsonl \
+  --vocab-min 3
+```
+
+The trainer reads only `split=train` rows, samples using SHA-256 rather than Python's process-randomized hash, refuses an empty evaluation corpus, and writes `model-manifest.json` with model artifact SHA-256 and byte sizes. `validation.jsonl` and `test.jsonl` must never be passed as training sources. Use validation for model iteration and reserve test for the final report.
+
+The generated `char-3gram.olzhng1` and `word-3gram.olzhng1` are bootstrap models. Their metrics are pipeline evidence only until the sources, licenses, independent document split, representative task-specific test set, and mobile-device measurements are reviewed.
+

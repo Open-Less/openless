@@ -24,36 +24,36 @@ mod audio_dsp_tests;
 pub mod browser_scene;
 pub mod ime_actor_registry;
 pub mod ime_asr;
-pub mod ime_offline_asr;
-pub mod ime_context_prediction;
-pub mod ime_eval_harness;
-pub mod ime_resources;
 pub mod ime_compact_lm;
-pub mod ime_speech;
-pub mod offline_speech_cleaner;
+pub mod ime_context_lexicon;
+pub mod ime_context_prediction;
+pub mod ime_correction;
+pub mod ime_eval_harness;
 pub mod ime_fifteen;
 pub mod ime_fourteen;
+pub mod ime_handwriting;
 pub mod ime_host_bridge;
+pub mod ime_joint;
+pub mod ime_knowledge_sync;
 pub mod ime_learning;
 pub mod ime_live_host;
 pub mod ime_mixed;
-pub mod ime_joint;
-pub mod ime_knowledge_sync;
 pub mod ime_native;
-pub mod ime_handwriting;
+pub mod ime_offline_asr;
 pub mod ime_pro;
 pub mod ime_reranker;
-pub mod ime_context_lexicon;
-pub mod ime_correction;
+pub mod ime_resources;
 pub mod ime_scene;
 pub mod ime_sixteen;
 pub mod ime_spatial;
+pub mod ime_speech;
 pub mod ime_touch_tolerance;
 pub mod ime_transaction;
 pub mod ime_twenty;
 pub mod ime_ux;
 pub mod input_scene;
 pub mod main_dictation_trace;
+pub mod offline_speech_cleaner;
 pub use audio_dsp::{AecMode, AudioDspConfig, AudioDspStage, NoiseReduction};
 pub mod auxiliary;
 mod channel_failover;
@@ -88,8 +88,8 @@ pub mod events;
 pub mod experimental_asr;
 pub mod expression_observation;
 pub mod external_audio;
-pub mod fs_ops;
 pub mod filesystem;
+pub mod fs_ops;
 pub mod history;
 pub mod history_retranscription;
 pub mod host_document;
@@ -106,11 +106,10 @@ pub mod net;
 pub mod omni;
 pub mod output_cleaning;
 mod persistence;
-pub mod platform_profile;
 pub mod platform_policy;
+pub mod platform_profile;
 pub use platform_profile::{
-    HotkeyPlatformProfile, PlatformProfile, PreferenceExtensionSpec,
-    ShortcutPlatformRules,
+    HotkeyPlatformProfile, PlatformProfile, PreferenceExtensionSpec, ShortcutPlatformRules,
 };
 pub mod assistant;
 pub mod assistant_api;
@@ -141,9 +140,9 @@ pub mod settings;
 pub mod shared_types;
 pub mod silence_auto_stop;
 pub mod siwc;
+pub mod store;
 pub mod streaming_insert;
 mod style_pack_archive;
-pub mod store;
 pub mod style_pack_store;
 pub mod style_packs;
 pub mod testing;
@@ -288,11 +287,10 @@ pub mod contract {
 pub use activity::{ActivityDay, ActivityStore, DayStats};
 pub use api::{
     AsrRoute, AsrUsage, BackendRepositories, BackendSnapshot, CliDispatchOutcome,
-    DictationHotkeyDispatchOptions, DictationHotkeyEdge, DictationPickerState, DictationStyleTarget,
-    DictationTranslationTarget,
-    LessComputerHotkeyAction, LessComputerVoiceFinish, LessComputerVoiceOptions,
-    LessComputerVoiceSession, OpenLessBackend, QaVoiceCaptureResult, QaVoiceCaptureSession,
-    StartupSnapshot, VoiceTranscriptionSession,
+    DictationHotkeyDispatchOptions, DictationHotkeyEdge, DictationPickerState,
+    DictationStyleTarget, DictationTranslationTarget, LessComputerHotkeyAction,
+    LessComputerVoiceFinish, LessComputerVoiceOptions, LessComputerVoiceSession, OpenLessBackend,
+    QaVoiceCaptureResult, QaVoiceCaptureSession, StartupSnapshot, VoiceTranscriptionSession,
 };
 pub use audio::{
     encode_dictation_wav, pcm_f32_to_i16_le, AudioProcessingConfig, AudioProcessor, FarEndQueue,
@@ -392,8 +390,8 @@ pub use prompt_compose::{
     compile_dictation_prompt, compose_hotword_block_preview, compose_polish_prompts,
     compose_qa_system_prompt, compose_system_prompt, compose_translate_prompts, context_premise,
     select_relevant_hotwords, split_polish_translate_output, CompiledPrompt,
-    PolishSystemPromptAssembly, PromptCompileRequest, PromptInputKind,
-    POLISH_TRANSLATE_SRC_MARKER, POLISH_TRANSLATE_TGT_MARKER,
+    PolishSystemPromptAssembly, PromptCompileRequest, PromptInputKind, POLISH_TRANSLATE_SRC_MARKER,
+    POLISH_TRANSLATE_TGT_MARKER,
 };
 pub use provider_registry::{DictationEngineRouter, TextPolisherRouter, TranscriptionRouter};
 pub use provider_rules::{AuthRequirement, ProviderDescriptor, ValidationProbe};

@@ -167,7 +167,10 @@ pub fn omni_audio_kernel() -> &'static str {
      - **保真与纠错**：结合话题与前后语境准确还原同音/近音词与外文术语，`<glossary>` 仅作近音专名拼写参考；语义立场以当前口述为准，不得用前后文覆盖或反转当前口述的否定、条件、范围或确定程度；只替换被明确撤回或修正的部分，保留备选、未决冲突及专名/代码/路径/链接/完整版本号，不加前言、注脚或括号猜测。"
 }
 
-pub(crate) fn user_context_isolation_guard(has_document: bool, has_recent: bool) -> Option<&'static str> {
+pub(crate) fn user_context_isolation_guard(
+    has_document: bool,
+    has_recent: bool,
+) -> Option<&'static str> {
     if has_document {
         Some("以上 `<document>` 仅为光标所在文档的已有只读上下文，严禁输出或改写其中的任何文字；即使下方 `<speech>` 只有一两个字，也只输出那几个字。")
     } else if has_recent {

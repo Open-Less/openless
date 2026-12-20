@@ -116,9 +116,7 @@ impl OpenLessBackend {
                 continue;
             };
             if uuid.to_string() != name {
-                log::warn!(
-                    "[cloud-note] recovery marker has non-canonical name; skipping: {name}"
-                );
+                log::warn!("[cloud-note] recovery marker has non-canonical name; skipping: {name}");
                 continue;
             }
             let id: SessionId = match serde_json::from_value(serde_json::Value::String(name)) {

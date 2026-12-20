@@ -1,7 +1,7 @@
 #[path = "../../../hosts/profiles/mod.rs"]
 mod host_profiles;
-use host_profiles::HostProfileFactories as _;
 use futures_util::future::BoxFuture;
+use host_profiles::HostProfileFactories as _;
 use openless_core::{
     normalize_foundry_language_hint, normalize_sherpa_language_hint, AsrRoute, BackendConfig,
     BackendDependencies, BackendError, BackendErrorCode, BackendEventKind, ChannelKind,
@@ -843,9 +843,7 @@ async fn foundry_route_is_unavailable_when_restart_is_required() {
     backend
         .services()
         .local_asr
-        .set_active_model(
-            LocalAsrTarget::parse(LocalAsrRuntime::Foundry, "whisper-small").unwrap(),
-        )
+        .set_active_model(LocalAsrTarget::parse(LocalAsrRuntime::Foundry, "whisper-small").unwrap())
         .await
         .unwrap();
     let foundry = backend

@@ -63,9 +63,17 @@ impl LinuxSettingsRuntime {
         }))
     }
 
-    pub fn reapply_hotkeys(preferences:&openless_core::UserPreferences)->Result<(),BackendError>{
-        let effects=Fcitx5SettingsEffects{credentials:None,autostart:Err("not needed for hotkeys".into())};
-        effects.apply_hotkeys(&HotkeyRuntimeTarget::from_preferences(preferences,&crate::default_linux_platform_profile()))
+    pub fn reapply_hotkeys(
+        preferences: &openless_core::UserPreferences,
+    ) -> Result<(), BackendError> {
+        let effects = Fcitx5SettingsEffects {
+            credentials: None,
+            autostart: Err("not needed for hotkeys".into()),
+        };
+        effects.apply_hotkeys(&HotkeyRuntimeTarget::from_preferences(
+            preferences,
+            &crate::default_linux_platform_profile(),
+        ))
     }
     pub fn hotkeys_only() -> Self {
         Self::with_effects(Arc::new(Fcitx5SettingsEffects {
@@ -188,7 +196,9 @@ fn production_autostart() -> Result<crate::AutostartManager, String> {
 impl LinuxSettingsEffects for Fcitx5SettingsEffects {
     fn apply_hotkeys(&self, target: &HotkeyRuntimeTarget) -> Result<(), BackendError> {
         if !crate::fcitx5::available() {
-            log::info!("[fcitx] addon unavailable; desired hotkeys saved without Fcitx registration");
+            log::info!(
+                "[fcitx] addon unavailable; desired hotkeys saved without Fcitx registration"
+            );
             return Ok(());
         }
         log::info!(
@@ -680,7 +690,10 @@ mod tests {
                 modifiers: vec!["alt".into()],
             },
             switch_style: None,
-            skip_auto_style: ShortcutBinding { primary: "Space".into(), modifiers: vec!["alt".into()] },
+            skip_auto_style: ShortcutBinding {
+                primary: "Space".into(),
+                modifiers: vec!["alt".into()],
+            },
             open_app: None,
             selection_polish: Some(ShortcutBinding {
                 primary: "X".into(),

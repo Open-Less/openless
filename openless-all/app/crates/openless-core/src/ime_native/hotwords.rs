@@ -165,7 +165,10 @@ impl LearnedLexicon {
 
     pub fn count_for(&self, committed: &str) -> Option<u32> {
         let key = learned_key(committed)?;
-        self.rows.get(&key).filter(|r| r.word == committed).map(|r| r.count)
+        self.rows
+            .get(&key)
+            .filter(|r| r.word == committed)
+            .map(|r| r.count)
     }
 
     pub fn contains_case_insensitive(&self, key_lower: &str) -> bool {
@@ -220,16 +223,22 @@ impl LearnedLexicon {
     /// engine.  Returns `false` when there is nothing to mount.
     pub fn mount(&self, engine: &mut NativeImeEngine) -> Result<bool> {
         if self.rows.is_empty() {
-            engine.mount("user", None).map_err(|_| anyhow::anyhow!("invalid user slot"))?;
+            engine
+                .mount("user", None)
+                .map_err(|_| anyhow::anyhow!("invalid user slot"))?;
             return Ok(false);
         }
         let pack = compile_hot(&self.entries())?;
-        engine.mount("user", Some(pack)).map_err(|_| anyhow::anyhow!("invalid user slot"))?;
+        engine
+            .mount("user", Some(pack))
+            .map_err(|_| anyhow::anyhow!("invalid user slot"))?;
         Ok(true)
     }
 
     pub fn save(&self) -> Result<()> {
-        let Some(path) = &self.path else { return Ok(()) };
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -280,10 +289,9 @@ mod tests {
 
     #[test]
     fn case_insensitive_key_preserves_surface() {
-        let rows = parse_hotwords(
-            "ChatGPT\tchatgpt\t100\nOpenAI\tOPENAI\t90\n深度学习\tshendu\t50",
-        )
-        .unwrap();
+        let rows =
+            parse_hotwords("ChatGPT\tchatgpt\t100\nOpenAI\tOPENAI\t90\n深度学习\tshendu\t50")
+                .unwrap();
         assert_eq!(rows.len(), 3);
         let chat = rows.iter().find(|r| r.word == "ChatGPT").unwrap();
         assert_eq!(chat.pinyin, "chatgpt");
@@ -295,8 +303,12 @@ mod tests {
     #[test]
     fn bare_mixed_case_words_derive_literal_keys() {
         let rows = parse_hotwords("[{\"word\":\"DeepSeek\"},{\"word\":\"iPhone\"}]").unwrap();
-        assert!(rows.iter().any(|r| r.pinyin == "deepseek" && r.word == "DeepSeek"));
-        assert!(rows.iter().any(|r| r.pinyin == "iphone" && r.word == "iPhone"));
+        assert!(rows
+            .iter()
+            .any(|r| r.pinyin == "deepseek" && r.word == "DeepSeek"));
+        assert!(rows
+            .iter()
+            .any(|r| r.pinyin == "iphone" && r.word == "iPhone"));
     }
 
     #[test]
@@ -321,14 +333,12 @@ mod tests {
     #[test]
     fn learned_lexicon_mounts_as_hot_pack() {
         use crate::ime_native::{Mode, Scheme};
-        let mut engine =
-            NativeImeEngine::new(Mode::Keys(Scheme::Full), vec![]).unwrap();
+        let mut engine = NativeImeEngine::new(Mode::Keys(Scheme::Full), vec![]).unwrap();
         let mut lex = LearnedLexicon::memory();
         assert!(lex.observe_commit("MyNewTool", |_| false));
         assert!(lex.mount(&mut engine).unwrap());
-        let mut tx = crate::ime_transaction::ImeTransaction::new(
-            crate::ime_transaction::SessionId(7),
-        );
+        let mut tx =
+            crate::ime_transaction::ImeTransaction::new(crate::ime_transaction::SessionId(7));
         tx.enter_editor(
             crate::ime_transaction::PrivacyPolicy {
                 field: crate::ime_transaction::FieldKind::Normal,

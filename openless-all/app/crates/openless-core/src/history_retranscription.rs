@@ -347,8 +347,7 @@ impl crate::RecordingArchive for HistoryWavArchive {
     }
     fn read_pcm(
         &self,
-    ) -> futures_util::future::BoxFuture<'static, Result<Vec<u8>, crate::BackendError>>
-    {
+    ) -> futures_util::future::BoxFuture<'static, Result<Vec<u8>, crate::BackendError>> {
         let Ok(len) = usize::try_from(self.len) else {
             return Box::pin(async {
                 Err(crate::BackendError::new(
@@ -363,8 +362,7 @@ impl crate::RecordingArchive for HistoryWavArchive {
         &self,
         offset: u64,
         len: usize,
-    ) -> futures_util::future::BoxFuture<'static, Result<Vec<u8>, crate::BackendError>>
-    {
+    ) -> futures_util::future::BoxFuture<'static, Result<Vec<u8>, crate::BackendError>> {
         let file = self.file.clone();
         let pcm_gain = self.pcm_gain;
         let start = (offset.is_multiple_of(2)
@@ -398,22 +396,14 @@ impl crate::RecordingArchive for HistoryWavArchive {
             })
             .await;
             read.map_err(|error| {
-                crate::BackendError::new(
-                    crate::BackendErrorCode::Persistence,
-                    error.to_string(),
-                )
+                crate::BackendError::new(crate::BackendErrorCode::Persistence, error.to_string())
             })?
             .map_err(|error| {
-                crate::BackendError::new(
-                    crate::BackendErrorCode::Persistence,
-                    error.to_string(),
-                )
+                crate::BackendError::new(crate::BackendErrorCode::Persistence, error.to_string())
             })
         })
     }
-    fn discard(
-        &self,
-    ) -> futures_util::future::BoxFuture<'static, Result<(), crate::BackendError>> {
+    fn discard(&self) -> futures_util::future::BoxFuture<'static, Result<(), crate::BackendError>> {
         Box::pin(async { Ok(()) })
     }
 }
@@ -498,12 +488,8 @@ mod archive_tests {
         ] {
             credentials
                 .write(
-                    CredentialKey::new(
-                        CredentialNamespace::Omni,
-                        Some(provider.into()),
-                        account,
-                    )
-                    .unwrap(),
+                    CredentialKey::new(CredentialNamespace::Omni, Some(provider.into()), account)
+                        .unwrap(),
                     SecretValue::new(value),
                 )
                 .await
@@ -532,9 +518,11 @@ mod archive_tests {
             },
             crate::BackendDependencies {
                 host_actions: std::sync::Arc::new(TestHostActions),
-                text_inserter: std::sync::Arc::new(crate::testing::FixtureTextInserter::with_outcome(
-                    crate::ports::InsertOutcome::Inserted,
-                )),
+                text_inserter: std::sync::Arc::new(
+                    crate::testing::FixtureTextInserter::with_outcome(
+                        crate::ports::InsertOutcome::Inserted,
+                    ),
+                ),
                 dictation_engine: std::sync::Arc::new(
                     crate::testing::FixtureDictationEngine::successful("unused", "unused"),
                 ),
@@ -592,7 +580,9 @@ mod archive_tests {
         };
         backend.append_history(entry, 30, Some(20)).unwrap();
 
-        let wav_path = data_dir.join("recordings").join(format!("{session_id}.wav"));
+        let wav_path = data_dir
+            .join("recordings")
+            .join(format!("{session_id}.wav"));
         crate::fs_ops::create_dir_all(wav_path.parent().unwrap()).unwrap();
         let mut pcm = Vec::new();
         for _ in 0..8000 {
@@ -601,11 +591,14 @@ mod archive_tests {
         let wav = crate::audio::encode_dictation_wav(&pcm).unwrap();
         crate::fs_ops::write(&wav_path, &wav).unwrap();
 
-        let result = retranscribe_recording_with_path(&backend, session_id.clone(), |_| {
-            Ok(wav_path.clone())
-        })
-        .await
-        .unwrap();
+        let result =
+            retranscribe_recording_with_path(
+                &backend,
+                session_id.clone(),
+                |_| Ok(wav_path.clone()),
+            )
+            .await
+            .unwrap();
 
         let request_body = server.await.unwrap().pop().unwrap();
         assert_eq!(result.text, "Hello, world.");

@@ -96,12 +96,14 @@ impl LocalStorage {
     pub(crate) fn account_namespace(origin: &str, owner: &str) -> SyncResult<String> {
         let binding =
             serde_json::to_vec(&[origin, owner]).map_err(|_| error("local_storage_unavailable"))?;
-        Ok(format!("remote-v2:{}", hex::encode(Sha256::digest(binding))))
+        Ok(format!(
+            "remote-v2:{}",
+            hex::encode(Sha256::digest(binding))
+        ))
     }
 
     pub(crate) fn initialized(&self) -> SyncResult<bool> {
-        fs::exists(self.path("device", "client"))
-            .map_err(|_| error("local_storage_unavailable"))
+        fs::exists(self.path("device", "client")).map_err(|_| error("local_storage_unavailable"))
     }
 
     pub(crate) async fn read_ui(&self) -> SyncResult<Option<UiEnvelope>> {
@@ -237,9 +239,7 @@ impl LocalStorage {
     ) -> SyncResult<Option<T>> {
         let io = self.io.clone().lock_owned().await;
         let path = self.path(owner, name);
-        if !fs::exists(&path)
-            .map_err(|_| error("local_storage_unavailable"))?
-        {
+        if !fs::exists(&path).map_err(|_| error("local_storage_unavailable"))? {
             return Ok(None);
         }
         let key = self.key().await?;
@@ -385,8 +385,7 @@ impl LocalStorage {
         let path = self.root.join("unlock-disabled");
         tokio::task::spawn_blocking(move || {
             let _io = io;
-            fs::exists(&path)
-                .map_err(|_| error("local_storage_unavailable"))
+            fs::exists(&path).map_err(|_| error("local_storage_unavailable"))
         })
         .await
         .map_err(|_| error("local_storage_unavailable"))?

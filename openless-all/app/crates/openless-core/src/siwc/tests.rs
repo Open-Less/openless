@@ -302,7 +302,9 @@ impl Fixture {
                     let mut delay = 0;
                     let mut refresh_gate = None;
                     if route.starts_with("/v1/") {
-                        assert!(headers.to_ascii_lowercase().contains("authorization: bearer access-"));
+                        assert!(headers
+                            .to_ascii_lowercase()
+                            .contains("authorization: bearer access-"));
                     }
                     let body = match route {
                         "/discovery" => json!({"issuer":base,"authorization_endpoint":format!("{base}/authorize"),"token_endpoint":format!("{base}/token"),"jwks_uri":format!("{base}/jwks"),"revocation_endpoint":format!("{base}/revoke")}).to_string(),

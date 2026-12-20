@@ -391,13 +391,11 @@ impl DictationContext {
         }
         let prior_turns =
             eligible_polish_context_turns(recent_history, &style_pack.id, translation_active);
-        let asr_fallback =
-            local_asr_fallback(preferences, &asr, profile.supports_sherpa_fallback);
+        let asr_fallback = local_asr_fallback(preferences, &asr, profile.supports_sherpa_fallback);
         // Before separate archive options existed, the master switch saved processed audio.
-        let debug_both_off =
-            !preferences.debug_archive_processed && !preferences.debug_archive_raw;
-        let debug_keep_processed =
-            preferences.record_audio_for_debug && (preferences.debug_archive_processed || debug_both_off);
+        let debug_both_off = !preferences.debug_archive_processed && !preferences.debug_archive_raw;
+        let debug_keep_processed = preferences.record_audio_for_debug
+            && (preferences.debug_archive_processed || debug_both_off);
         let debug_keep_raw = preferences.record_audio_for_debug && preferences.debug_archive_raw;
         let automatic_prior_turns = prior_turns.clone();
         Self {
@@ -526,10 +524,17 @@ impl DictationContext {
         let pack = match &selection {
             DictationStyleSelection::Automatic => &self.style_choices.automatic,
             DictationStyleSelection::SkipAuto => &self.style_choices.polish,
-            DictationStyleSelection::StylePack { style_pack_id } => self.style_choices.available
-                .iter().find(|pack| pack.id == *style_pack_id && pack.enabled)
-                .ok_or_else(|| crate::BackendError::new(crate::BackendErrorCode::InvalidArgument,
-                    "style is not available in this recording"))?,
+            DictationStyleSelection::StylePack { style_pack_id } => self
+                .style_choices
+                .available
+                .iter()
+                .find(|pack| pack.id == *style_pack_id && pack.enabled)
+                .ok_or_else(|| {
+                    crate::BackendError::new(
+                        crate::BackendErrorCode::InvalidArgument,
+                        "style is not available in this recording",
+                    )
+                })?,
         };
         let mut updated = self.clone();
         updated.style_choices.selection = selection;
@@ -541,9 +546,14 @@ impl DictationContext {
         // a newly selected style or re-read mutable history mid-recording.
         updated.polish.prior_turns = if pack.id == self.style_choices.automatic.id {
             self.style_choices.automatic_prior_turns.clone()
-        } else { Vec::new() };
+        } else {
+            Vec::new()
+        };
         if updated.unconfigured_llm_raw.is_some() {
-            updated.unconfigured_llm_raw = Some((updated.polish.mode, updated.polish.style_system_prompt.clone()));
+            updated.unconfigured_llm_raw = Some((
+                updated.polish.mode,
+                updated.polish.style_system_prompt.clone(),
+            ));
         }
         updated.restore_or_apply_unconfigured_llm_raw();
         Ok(updated)
@@ -635,7 +645,8 @@ impl DictationContext {
 
     fn restore_or_apply_unconfigured_llm_raw(&mut self) {
         let unconfigured_raw = self.unconfigured_llm_raw.is_some()
-            && self.is_plain_dictation_output() && !self.polish.translation_active;
+            && self.is_plain_dictation_output()
+            && !self.polish.translation_active;
         if let Some((mode, prompt)) = self.unconfigured_llm_raw.clone() {
             if unconfigured_raw {
                 self.polish.mode = PolishMode::Raw;
@@ -754,10 +765,16 @@ impl DictationContext {
     }
 
     pub(crate) fn request_cursor_context(&self) -> Option<String> {
-        if self.document_permission.as_ref().is_some_and(|permit| !permit.is_valid()) {
+        if self
+            .document_permission
+            .as_ref()
+            .is_some_and(|permit| !permit.is_valid())
+        {
             return None;
         }
-        self.polish.document_context.as_ref()
+        self.polish
+            .document_context
+            .as_ref()
             .filter(|context| !context.is_empty())
             .map(crate::host_document::CursorContext::request_input)
             .or_else(|| self.polish.cursor_context.clone())
@@ -788,7 +805,11 @@ impl DictationContext {
     }
 
     pub(crate) fn discard_invalid_document_context(&mut self) {
-        if self.document_permission.as_ref().is_some_and(|permit| !permit.is_valid()) {
+        if self
+            .document_permission
+            .as_ref()
+            .is_some_and(|permit| !permit.is_valid())
+        {
             self.polish.document_context = None;
             self.polish.cursor_context = None;
         }
@@ -797,10 +818,20 @@ impl DictationContext {
     pub(crate) fn document_request_permit(
         &self,
     ) -> Option<crate::host_document::permission::DocumentPermit> {
-        let has_data = self.polish.document_context.as_ref().is_some_and(|context| !context.is_empty())
-            || self.polish.cursor_context.as_ref().is_some_and(|text| !text.trim().is_empty());
-        self.document_permission.as_ref()
-            .filter(|permit| has_data && permit.is_valid()).cloned()
+        let has_data = self
+            .polish
+            .document_context
+            .as_ref()
+            .is_some_and(|context| !context.is_empty())
+            || self
+                .polish
+                .cursor_context
+                .as_ref()
+                .is_some_and(|text| !text.trim().is_empty());
+        self.document_permission
+            .as_ref()
+            .filter(|permit| has_data && permit.is_valid())
+            .cloned()
     }
 
     /// Build the exact static system prompt captured for this session.
@@ -818,7 +849,8 @@ impl DictationContext {
                 || self.polish.mode != PolishMode::Raw
                 || (self.polish.style_system_prompt
                     != crate::style_packs::default_style_system_prompt_for_mode(PolishMode::Raw)
-                    && self.raw_passthrough_prompt.as_ref() != Some(&self.polish.style_system_prompt)))
+                    && self.raw_passthrough_prompt.as_ref()
+                        != Some(&self.polish.style_system_prompt)))
     }
 
     /// Plain dictation whose polished text is simply inserted or saved. Voice Edit
@@ -1080,8 +1112,8 @@ fn non_blank_owned(value: String) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
+    use crate::host_profiles::HostProfileFactories as _;
     use crate::style_packs::builtin_style_pack_for_mode;
 
     fn fallback_preferences() -> UserPreferences {
@@ -1105,15 +1137,23 @@ mod tests {
     fn frozen_scene_does_not_change_raw_identity_or_internal_note_prompts() {
         let mut context = DictationContext::default();
         context.polish.mode = PolishMode::Raw;
-        context.polish.style_system_prompt = crate::style_packs::default_style_system_prompt_for_mode(PolishMode::Raw);
+        context.polish.style_system_prompt =
+            crate::style_packs::default_style_system_prompt_for_mode(PolishMode::Raw);
         let canonical = context.polish.style_system_prompt.clone();
         context.polish.input_scene_prefix = Some("应用：Frozen target".into());
         assert!(!context.uses_llm_polisher());
         assert_eq!(context.polish.style_system_prompt, canonical);
         let (fg_sys, fg_user) = context.effective_polish_prompts("hello");
-        assert!(!fg_sys.contains("Frozen target"), "volatile scene must stay out of static system prompt");
+        assert!(
+            !fg_sys.contains("Frozen target"),
+            "volatile scene must stay out of static system prompt"
+        );
         assert!(fg_user.contains("<scene>应用：Frozen target</scene>"));
-        for target in [DictationOutputTarget::QuickNote, DictationOutputTarget::CloudNote, DictationOutputTarget::VoiceEdit] {
+        for target in [
+            DictationOutputTarget::QuickNote,
+            DictationOutputTarget::CloudNote,
+            DictationOutputTarget::VoiceEdit,
+        ] {
             let internal = context.with_output_target(target);
             let (int_sys, int_user) = internal.effective_polish_prompts("hello");
             assert_eq!(int_sys, fg_sys);
@@ -1143,8 +1183,16 @@ mod tests {
         };
         let prefs = fallback_preferences();
         for (profile, advertised_local, sherpa) in [
-            (PlatformProfile::android(true).with_capabilities(standalone.clone()), false, true),
-            (PlatformProfile::android(false).with_capabilities(standalone), false, false),
+            (
+                PlatformProfile::android(true).with_capabilities(standalone.clone()),
+                false,
+                true,
+            ),
+            (
+                PlatformProfile::android(false).with_capabilities(standalone),
+                false,
+                false,
+            ),
             (PlatformProfile::ios(), true, false),
         ] {
             assert_eq!(profile.capabilities.supports_local_asr, advertised_local);
@@ -1162,7 +1210,10 @@ mod tests {
                 DictationCapturePolicy::without_inserter(&profile, &prefs),
             );
             assert_eq!(
-                context.asr_fallback.as_ref().map(|asr| asr.provider_type.as_str()),
+                context
+                    .asr_fallback
+                    .as_ref()
+                    .map(|asr| asr.provider_type.as_str()),
                 sherpa.then_some("sherpa-onnx-local"),
             );
         }

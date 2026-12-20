@@ -1329,12 +1329,11 @@ impl LocalAsrApi for LocalAsrService {
 
 fn validate_storage_namespace(namespace: &str) -> Result<(), BackendError> {
     let mut components = Path::new(namespace).components();
-    let single_normal =
-        matches!((components.next(), components.next()), (Some(Component::Normal(_)), None));
-    if namespace.is_empty()
-        || !single_normal
-        || namespace.contains('/')
-        || namespace.contains('\\')
+    let single_normal = matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(_)), None)
+    );
+    if namespace.is_empty() || !single_normal || namespace.contains('/') || namespace.contains('\\')
     {
         return Err(BackendError::new(
             BackendErrorCode::InvalidArgument,
@@ -1395,7 +1394,10 @@ mod tests {
                 settings.models_root_dir,
                 requested.join(namespace).join("models")
             );
-            assert_eq!(settings.models_base_dir.as_deref(), Some(requested.as_path()));
+            assert_eq!(
+                settings.models_base_dir.as_deref(),
+                Some(requested.as_path())
+            );
             assert_eq!(
                 preferences.get().local_asr_models_base_dir,
                 requested.to_string_lossy().into_owned()

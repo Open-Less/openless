@@ -668,7 +668,8 @@ pub(crate) fn unwrap_xml_text_envelope(content: &str, lenient: bool) -> Option<S
     } else {
         STRICT_XML_TEXT_TAGS
     };
-    let mut changed = without_reasoning.as_ref().trim() != original || current != without_reasoning.as_ref().trim();
+    let mut changed = without_reasoning.as_ref().trim() != original
+        || current != without_reasoning.as_ref().trim();
 
     for _ in 0..3 {
         if let Some((_, inner)) = match_whole_xml_tag(current, allowed) {
@@ -1114,7 +1115,10 @@ mod tests {
             unwrap(r#"{"translated_from": "zh", "translation": "Hello"}"#),
             pair("Hello", None)
         );
-        assert_eq!(unwrap(r#"{"raw_transcript": "你好"}"#), pair("", Some("你好")));
+        assert_eq!(
+            unwrap(r#"{"raw_transcript": "你好"}"#),
+            pair("", Some("你好"))
+        );
         assert_eq!(unwrap(r#"{"final_text": "你好"}"#), pair("", Some("你好")));
         assert_eq!(
             unwrap_json_translation_envelope(r#"{"translation": "Hello"}"#, false),
@@ -1139,11 +1143,8 @@ mod tests {
             Some("明天十点开会。")
         );
         assert_eq!(
-            unwrap_xml_text_envelope(
-                "<|zh|><|NEUTRAL|><|Speech|><|withitn|>你好，世界。",
-                true
-            )
-            .as_deref(),
+            unwrap_xml_text_envelope("<|zh|><|NEUTRAL|><|Speech|><|withitn|>你好，世界。", true)
+                .as_deref(),
             Some("你好，世界。")
         );
         assert_eq!(
@@ -1162,10 +1163,7 @@ mod tests {
         ] {
             assert_eq!(unwrap_xml_text_envelope(kept, true), None, "{kept}");
         }
-        assert_eq!(
-            unwrap_xml_text_envelope("<text>hello</text>", false),
-            None
-        );
+        assert_eq!(unwrap_xml_text_envelope("<text>hello</text>", false), None);
         assert_eq!(
             unwrap_xml_text_envelope("<text>hello</text>", true).as_deref(),
             Some("hello")

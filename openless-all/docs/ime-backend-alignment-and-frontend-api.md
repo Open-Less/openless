@@ -1,8 +1,27 @@
 # 输入法后端能力对齐清单与前端 API
 
+> 当前状态说明
+>
+> 本文同时记录产品目标和当前事实。API 章节中的 JSON 是协议草案示例，不能直接作为当前 Android/Harmony 客户端的线缆协议。当前生产输入入口仍主要使用 Rime 请求。Core 的真实候选命令是 `HostBridge` 的 `Envelope` / `QueryNativeCandidates`，并受 `ime_transaction` 的 Unicode scalar 范围和宿主 ack 流程约束。下表使用三态标记，只有实现、生产接入、真实测量全部为“是”才能标记为已对齐。
+
 本文描述当前 OpenLess 输入法后端已经具备的能力、对齐证据、前端可调用边界和仍需外部验收的项目。能力名称采用产品功能语言，代码接口采用稳定协议名称。
 
-## 一、能力对齐清单
+| 能力 | 实现 | 生产接入 | 真实测量 | 当前结论 |
+|---|---:|---:|---:|---|
+| 全拼候选 | 是 | 否 | 否 | Core 已有，移动端仍未接主链路 |
+| 九键/T9 | 是 | 否 | 否 | Core 已有，移动端仍未接主链路 |
+| 双拼/形码 | 是 | 否 | 否 | 有 scheme 和测试，缺移动端接线 |
+| 简拼/混拼 | 是 | 否 | 否 | 有 Core 回放，缺真实端侧指标 |
+| 拼音/触点纠错 | 是 | 否 | 否 | 有界 shadow 能力，未作为生产自动替换 |
+| 候选事务稳定性 | 是 | 部分 | 否 | Core 有 ticket，平台链路未统一 |
+| 候选重排 | 是 | 部分 | 否 | 有规则和可插模型，生产模型未证明 |
+| OLZHNG1 语言模型 | 是 | 否 | 否 | 有解析器，未发现生产安装入口 |
+| 个人词频/热词 | 是 | 部分 | 否 | Core 有能力，平台资源链路未闭环 |
+| 敏感字段保护 | 是 | 部分 | 否 | Core 有测试，需平台端验证 |
+| 语音草稿与润色 | 是 | 否 | 否 | Core 状态机存在，平台仍有旧直写路径 |
+| OCR/手写 | 是 | 否 | 否 | 有适配器，缺移动端生产资源和测量 |
+| 资源生命周期 | 是 | 部分 | 否 | Core 有校验/代际，缺移动端 staging |
+| Android/Harmony NativeImeEngine | 否 | 否 | 否 | 当前普通输入仍走 Rime |
 
 | 能力 | 当前后端状态 | 对齐范围 | 验收方式 |
 |---|---|---|---|
@@ -40,7 +59,15 @@
 - 云候选服务质量和在线/离线文本质量
 - 竞品同口径的 Recall、MRR、错误替换率
 
-## 二、前端接入原则
+## 三、当前真实 Core 协议边界
+
+当前 Core 候选请求不是本文后面的 `operation:"query"` JSON。实际接入必须以 Rust 的 `Envelope`、`Command::QueryNativeCandidates`、`CandidateRequest`、`Reply` 和 `ime_transaction` 序列化定义为准。候选范围在 Core 内以 Unicode scalar 位置参与事务校验。平台层若需要 UTF-16 位置，必须在边界层显式转换，并保留原始 Core range，禁止客户端自行猜测。
+
+现有 C ABI `openless_ime_validate_json` 只做版本化 JSON 校验，不执行解码、候选发布或候选选择。它是占位 ABI，当前不能作为 Android/Harmony 输入法主链路。移动端主链路尚未调用 `NativeImeEngine`，所以不能把本文件后续 API 示例当成已交付协议。
+
+前端接线完成前，推荐先使用 Core `HostBridge` 的真实 Envelope 做契约测试，再实现 JNI/N-API 适配层。适配层必须暴露查询、候选选择、撤销、语音草稿和 ack，并把 request revision、editor generation、resource generation 和 candidate identity 原样带回 Core。
+
+## 四、前端接入原则
 
 前端只负责采集编辑器快照、触摸证据、字段策略和显示结果。前端不能自行按到达顺序提交候选或语音结果。所有异步结果都必须携带后端返回的 ticket、revision 和 generation。
 

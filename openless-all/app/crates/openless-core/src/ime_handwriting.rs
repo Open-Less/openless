@@ -47,7 +47,9 @@ impl Readings {
         self.0.get(&c).map(|(s, w)| (s.as_str(), *w))
     }
     pub fn iter(&self) -> impl Iterator<Item = (char, (&str, u32))> + '_ {
-        self.0.iter().map(|(&c, (codes, weight))| (c, (codes.as_str(), *weight)))
+        self.0
+            .iter()
+            .map(|(&c, (codes, weight))| (c, (codes.as_str(), *weight)))
     }
 }
 

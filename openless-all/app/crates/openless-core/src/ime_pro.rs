@@ -1094,9 +1094,7 @@ mod tests {
         assert!(with_slip.len() > 24);
         let fixed = neighbor_queries(p(), with_slip);
         assert!(
-            fixed
-                .iter()
-                .any(|q| q == "wohenmingyuebuzhaowohenming"),
+            fixed.iter().any(|q| q == "wohenmingyuebuzhaowohenming"),
             "long-sentence repair lost: {fixed:?}"
         );
         assert!(fixed.len() <= 8, "budget exploded: {}", fixed.len());

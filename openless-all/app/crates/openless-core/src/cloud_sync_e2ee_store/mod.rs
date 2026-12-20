@@ -378,7 +378,11 @@ impl CoreSyncStore {
                 Some(field) => field.class == PreferenceClass::Portable,
                 None => {
                     !excluded_extension_key(id)
-                        && self.inner.repositories.preferences.platform_profile()
+                        && self
+                            .inner
+                            .repositories
+                            .preferences
+                            .platform_profile()
                             .preference_extension(id)
                             .is_none_or(crate::PreferenceExtensionSpec::permits_sync)
                 }

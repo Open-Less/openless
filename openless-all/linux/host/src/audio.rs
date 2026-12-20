@@ -114,7 +114,9 @@ impl AudioProcessingWorker {
                         }
                     };
                 while let Ok(frame) = receiver.recv() {
-                    if crate::session_lifecycle::capture_blocked() { break; }
+                    if crate::session_lifecycle::capture_blocked() {
+                        break;
+                    }
                     if raw_writer.is_some() {
                         write_raw(&frame, &raw_writer);
                     }
@@ -205,7 +207,11 @@ impl AudioRecorder for LinuxCpalRecorder {
                 "early Linux capture is disabled",
             ));
         }
-        Ok(Box::new(LinuxPendingCapture::arm(self.clone(), request, false)?))
+        Ok(Box::new(LinuxPendingCapture::arm(
+            self.clone(),
+            request,
+            false,
+        )?))
     }
 
     fn start(
@@ -232,9 +238,13 @@ impl AudioRecorder for LinuxCpalRecorder {
             #[cfg(target_os = "linux")]
             {
                 tokio::task::spawn_blocking(move || {
-                    let references = crate::dictation_references::Lease::start(session_id,
-                        context.dictation_references_enabled && context.insertion.enabled
-                            && context.output_target == openless_core::DictationOutputTarget::ForegroundApp);
+                    let references = crate::dictation_references::Lease::start(
+                        session_id,
+                        context.dictation_references_enabled
+                            && context.insertion.enabled
+                            && context.output_target
+                                == openless_core::DictationOutputTarget::ForegroundApp,
+                    );
                     let recording = start_linux_recording(
                         session_id,
                         LinuxRecordingOptions {
@@ -251,7 +261,10 @@ impl AudioRecorder for LinuxCpalRecorder {
                         progress,
                         None,
                     )?;
-                    Ok(Box::new(ReferenceRecording { recording: Some(recording), references }) as Box<dyn ActiveRecording>)
+                    Ok(Box::new(ReferenceRecording {
+                        recording: Some(recording),
+                        references,
+                    }) as Box<dyn ActiveRecording>)
                 })
                 .await
                 .map_err(|error| {
@@ -298,7 +311,7 @@ impl LinuxPendingCapture {
             .or_else(|| recorder.preferred_device_name.clone());
         let system_echo = request.audio_processing.echo_cancellation_enabled;
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let capture_guard=crate::session_lifecycle::admit_capture(&stop)?;
+        let capture_guard = crate::session_lifecycle::admit_capture(&stop)?;
         let runtime_error = Arc::new(std::sync::Mutex::new(None));
         let reference_slot = EchoSlot::default();
         let (frame_tx, frames) = sync_channel(AUDIO_PROCESSING_QUEUE_CAPACITY);
@@ -312,7 +325,7 @@ impl LinuxPendingCapture {
         let thread = std::thread::Builder::new()
             .name("openless-linux-armed-mic".into())
             .spawn(move || {
-                let _capture=capture_guard;
+                let _capture = capture_guard;
                 if thread_stop.load(std::sync::atomic::Ordering::Acquire) {
                     return;
                 }
@@ -366,10 +379,11 @@ impl LinuxPendingCapture {
 mod meter_lease_tests {
     #[test]
     fn idle_or_expired_meters_cannot_hold_or_reopen_capture() {
-        let now=std::time::Instant::now();let deadline=now+super::METER_LEASE;
-        assert!(super::meter_live(deadline,now,false));
-        assert!(!super::meter_live(deadline,deadline,false));
-        assert!(!super::meter_live(deadline,now,true));
+        let now = std::time::Instant::now();
+        let deadline = now + super::METER_LEASE;
+        assert!(super::meter_live(deadline, now, false));
+        assert!(!super::meter_live(deadline, deadline, false));
+        assert!(!super::meter_live(deadline, now, true));
     }
 }
 #[cfg(target_os = "linux")]
@@ -379,14 +393,24 @@ pub struct MicrophoneMonitor {
     lease: Arc<std::sync::Mutex<std::time::Instant>>,
 }
 const METER_LEASE: std::time::Duration = std::time::Duration::from_secs(5);
-fn meter_live(deadline: std::time::Instant, now: std::time::Instant, stopped: bool) -> bool { !stopped && now < deadline }
+fn meter_live(deadline: std::time::Instant, now: std::time::Instant, stopped: bool) -> bool {
+    !stopped && now < deadline
+}
 
 #[cfg(target_os = "linux")]
 impl MicrophoneMonitor {
     pub fn renew(&self) -> bool {
-        let mut deadline=self.lease.lock().unwrap();let now=std::time::Instant::now();
-        if !meter_live(*deadline,now,self.capture.stop.load(std::sync::atomic::Ordering::Acquire)) { return false; }
-        *deadline=now+METER_LEASE;true
+        let mut deadline = self.lease.lock().unwrap();
+        let now = std::time::Instant::now();
+        if !meter_live(
+            *deadline,
+            now,
+            self.capture.stop.load(std::sync::atomic::Ordering::Acquire),
+        ) {
+            return false;
+        }
+        *deadline = now + METER_LEASE;
+        true
     }
     pub fn start(
         device: Option<String>,
@@ -423,17 +447,32 @@ impl MicrophoneMonitor {
             .expect("monitor capture thread")
             .thread()
             .clone();
-        let lease=Arc::new(std::sync::Mutex::new(std::time::Instant::now()+METER_LEASE));
-        let worker_lease=lease.clone();
+        let lease = Arc::new(std::sync::Mutex::new(
+            std::time::Instant::now() + METER_LEASE,
+        ));
+        let worker_lease = lease.clone();
         let meter = std::thread::Builder::new()
             .name("openless-mic-meter".into())
             .spawn(move || {
                 let mut last = None::<std::time::Instant>;
                 loop {
-                    let now=std::time::Instant::now();let deadline=*worker_lease.lock().unwrap();
-                    if !meter_live(deadline,now,stop.load(std::sync::atomic::Ordering::Acquire)) { break; }
-                    let frame=match frames.recv_timeout(deadline.saturating_duration_since(now).min(std::time::Duration::from_millis(100))) {
-                        Ok(frame)=>frame,Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>continue,Err(_)=>break,
+                    let now = std::time::Instant::now();
+                    let deadline = *worker_lease.lock().unwrap();
+                    if !meter_live(
+                        deadline,
+                        now,
+                        stop.load(std::sync::atomic::Ordering::Acquire),
+                    ) {
+                        break;
+                    }
+                    let frame = match frames.recv_timeout(
+                        deadline
+                            .saturating_duration_since(now)
+                            .min(std::time::Duration::from_millis(100)),
+                    ) {
+                        Ok(frame) => frame,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(_) => break,
                     };
                     if frame.samples.is_empty()
                         || last.is_some_and(|at| {
@@ -531,11 +570,19 @@ impl openless_core::PendingAudioCapture for LinuxPendingCapture {
                 aec_reference_device_name: context.recording.aec_reference_device_name.clone(),
             };
             tokio::task::spawn_blocking(move || {
-                let references = crate::dictation_references::Lease::start(session_id,
-                    context.dictation_references_enabled && context.insertion.enabled
-                        && context.output_target == openless_core::DictationOutputTarget::ForegroundApp);
-                let recording = start_linux_recording(session_id, options, consumer, progress, Some(*self))?;
-                Ok(Box::new(ReferenceRecording { recording: Some(recording), references }) as Box<dyn ActiveRecording>)
+                let references = crate::dictation_references::Lease::start(
+                    session_id,
+                    context.dictation_references_enabled
+                        && context.insertion.enabled
+                        && context.output_target
+                            == openless_core::DictationOutputTarget::ForegroundApp,
+                );
+                let recording =
+                    start_linux_recording(session_id, options, consumer, progress, Some(*self))?;
+                Ok(Box::new(ReferenceRecording {
+                    recording: Some(recording),
+                    references,
+                }) as Box<dyn ActiveRecording>)
             })
             .await
             .map_err(|error| {
@@ -578,17 +625,26 @@ struct ReferenceRecording {
 }
 #[cfg(target_os = "linux")]
 impl Drop for ReferenceRecording {
-    fn drop(&mut self) { self.references.take(); }
+    fn drop(&mut self) {
+        self.references.take();
+    }
 }
 #[cfg(target_os = "linux")]
 impl ActiveRecording for ReferenceRecording {
-    fn archive(&self) -> Option<Arc<dyn openless_core::RecordingArchive>> { self.recording.as_ref()?.archive() }
+    fn archive(&self) -> Option<Arc<dyn openless_core::RecordingArchive>> {
+        self.recording.as_ref()?.archive()
+    }
     fn stop(mut self: Box<Self>) -> BoxFuture<'static, Result<(), BackendError>> {
         let recording = self.recording.take().expect("recording owned until stop");
         let references = self.references.take();
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || { if let Some(references) = references { references.stop(); } })
-                .await.map_err(|e| BackendError::new(BackendErrorCode::Internal, e.to_string()))?;
+            tokio::task::spawn_blocking(move || {
+                if let Some(references) = references {
+                    references.stop();
+                }
+            })
+            .await
+            .map_err(|e| BackendError::new(BackendErrorCode::Internal, e.to_string()))?;
             recording.stop().await
         })
     }
@@ -700,8 +756,16 @@ fn start_linux_recording(
     };
     let reference_queue = far_end.clone();
     let stop = Arc::new(AtomicBool::new(false));
-    let capture_guard=if pending.is_none(){Some(crate::session_lifecycle::admit_capture(&stop)?)}else{
-        if crate::session_lifecycle::capture_blocked(){return Err(BackendError::new(BackendErrorCode::Cancelled,"Capture promotion was suspended"));}None
+    let capture_guard = if pending.is_none() {
+        Some(crate::session_lifecycle::admit_capture(&stop)?)
+    } else {
+        if crate::session_lifecycle::capture_blocked() {
+            return Err(BackendError::new(
+                BackendErrorCode::Cancelled,
+                "Capture promotion was suspended",
+            ));
+        }
+        None
     };
     let runtime_error = Arc::new(std::sync::Mutex::new(None));
     let (startup_tx, startup_rx) = std::sync::mpsc::sync_channel(1);
@@ -776,8 +840,10 @@ fn start_linux_recording(
         let thread = std::thread::Builder::new()
             .name("openless-linux-recorder".to_string())
             .spawn(move || {
-                let _capture=capture_guard;
-                if stop_for_thread.load(std::sync::atomic::Ordering::Acquire){return;}
+                let _capture = capture_guard;
+                if stop_for_thread.load(std::sync::atomic::Ordering::Acquire) {
+                    return;
+                }
                 run_audio_thread(LinuxAudioThreadArgs {
                     preferred_device_name,
                     consumer,
@@ -844,7 +910,11 @@ fn start_linux_recording(
         }
         Ok(Err(error)) => {
             let _ = thread.join();
-            crate::notifications::publish(if error.code == BackendErrorCode::PermissionDenied { crate::notifications::Notice::AuthorizationFailed } else { crate::notifications::Notice::DeviceLost });
+            crate::notifications::publish(if error.code == BackendErrorCode::PermissionDenied {
+                crate::notifications::Notice::AuthorizationFailed
+            } else {
+                crate::notifications::Notice::DeviceLost
+            });
             Err(error)
         }
         Err(error) => {
@@ -1049,7 +1119,7 @@ pub fn start_reference_capture(
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let capture_guard=crate::session_lifecycle::admit_capture(&stop)?;
+    let capture_guard = crate::session_lifecycle::admit_capture(&stop)?;
     let stop_for_thread = Arc::clone(&stop);
     let (startup_tx, startup_rx) = std::sync::mpsc::sync_channel(1);
     let thread = std::thread::Builder::new()
@@ -1638,11 +1708,19 @@ fn build_input_stream(
                         }
                     },
                     move |error| {
-                        if !accepting_error.load(std::sync::atomic::Ordering::Acquire) || stop_for_error.load(std::sync::atomic::Ordering::Acquire) {
+                        if !accepting_error.load(std::sync::atomic::Ordering::Acquire)
+                            || stop_for_error.load(std::sync::atomic::Ordering::Acquire)
+                        {
                             return;
                         }
                         let error = classify_audio_error("input stream", error.to_string());
-                        crate::notifications::publish(if error.code == BackendErrorCode::PermissionDenied { crate::notifications::Notice::AuthorizationFailed } else { crate::notifications::Notice::DeviceLost });
+                        crate::notifications::publish(
+                            if error.code == BackendErrorCode::PermissionDenied {
+                                crate::notifications::Notice::AuthorizationFailed
+                            } else {
+                                crate::notifications::Notice::DeviceLost
+                            },
+                        );
                         let mut slot = runtime_error_for_error
                             .lock()
                             .expect("Linux recorder error lock poisoned");

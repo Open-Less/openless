@@ -10,8 +10,8 @@ use crate::dictation_context::{
     DictationContext, DictationProviderInvocations, DictationStartOptions, ProviderInvocation,
 };
 use crate::domains::{
-    SelectionApi, SelectionCapture, SelectionCaptureAuthorization, SelectionPhase, SelectionPolishRequest,
-    SelectionRuntimeAdapter, SelectionSnapshot,
+    SelectionApi, SelectionCapture, SelectionCaptureAuthorization, SelectionPhase,
+    SelectionPolishRequest, SelectionRuntimeAdapter, SelectionSnapshot,
 };
 use crate::errors::{BackendError, BackendErrorCode};
 use crate::events::{BackendEventKind, BackendEventPublisher};
@@ -139,7 +139,8 @@ impl SelectionServiceInner {
             .runtime_work
             .cleanup(Box::pin(async move {
                 let runtime_cancel = runtime.cancel(session_id);
-                let _ = futures_util::future::join(runtime_cancel, polisher.cancel(session_id)).await;
+                let _ =
+                    futures_util::future::join(runtime_cancel, polisher.cancel(session_id)).await;
                 Ok(())
             }))
             .await;
@@ -151,9 +152,10 @@ impl SelectionServiceInner {
         }
     }
 
-    fn begin(&self, request: &SelectionPolishRequest)
-        -> Result<(SessionId, SelectionCaptureAuthorization), BackendError>
-    {
+    fn begin(
+        &self,
+        request: &SelectionPolishRequest,
+    ) -> Result<(SessionId, SelectionCaptureAuthorization), BackendError> {
         let mut state = self.state.write().expect("selection state lock poisoned");
         if matches!(
             state.snapshot.phase,
@@ -210,7 +212,10 @@ impl SelectionServiceInner {
 
     fn publish_history_changed(&self) {
         let revision = self.history_revision.fetch_add(1, Ordering::AcqRel) + 1;
-        self.events.publish(None, BackendEventKind::HistoryChanged(HistoryChange { revision }));
+        self.events.publish(
+            None,
+            BackendEventKind::HistoryChanged(HistoryChange { revision }),
+        );
     }
 
     fn persist_original(
@@ -269,9 +274,13 @@ impl SelectionServiceInner {
         log::info!(
             "[selection-polish] style pack={} slot={} chars={}",
             style_pack.id,
-            if !style_pack.selection_prompt.trim().is_empty() { "selectionPrompt" }
-            else if !style_pack.prompt.trim().is_empty() { "prompt (legacy fallback)" }
-            else { "builtin selection default" },
+            if !style_pack.selection_prompt.trim().is_empty() {
+                "selectionPrompt"
+            } else if !style_pack.prompt.trim().is_empty() {
+                "prompt (legacy fallback)"
+            } else {
+                "builtin selection default"
+            },
             selection_prompt.chars().count(),
         );
         let instruction = request
@@ -612,7 +621,10 @@ impl SelectionServiceInner {
         } else {
             changed = true;
         }
-        if let Err(error) = self.activity.bump_app(&self.clock.today_local().format("%Y-%m-%d").to_string(), activity_app.as_deref()) {
+        if let Err(error) = self.activity.bump_app(
+            &self.clock.today_local().format("%Y-%m-%d").to_string(),
+            activity_app.as_deref(),
+        ) {
             log::warn!("failed to persist application activity: {error}");
         }
         if changed {
@@ -637,7 +649,10 @@ impl SelectionServiceInner {
                     &self.history,
                     session_id,
                     state.snapshot.preview_text.as_deref(),
-                    if matches!(cause.message.as_str(), "selectionInputTooLarge" | "selectionPolishWriteUnconfirmed") {
+                    if matches!(
+                        cause.message.as_str(),
+                        "selectionInputTooLarge" | "selectionPolishWriteUnconfirmed"
+                    ) {
                         cause.message.as_str()
                     } else {
                         "selectionFailed"
@@ -797,7 +812,8 @@ impl SelectionApi for SelectionService {
             let (session_id, authorization) = inner.begin(&request)?;
             let result = async {
                 let preferences = inner.preferences.get();
-                let style_pack = inner.style_packs
+                let style_pack = inner
+                    .style_packs
                     .get_or_default_active(&preferences.selection_polish_style_pack_id)?;
                 let capture = inner
                     .runtime
@@ -986,9 +1002,9 @@ impl SelectionApi for SelectionService {
             inner.hide_preview();
             let active_session = active_session.0;
             let runtime_cancel = inner.runtime.cancel(active_session);
-            let (runtime_result, polish_result) = futures_util::future::join(
-                runtime_cancel, inner.polisher.cancel(active_session),
-            ).await;
+            let (runtime_result, polish_result) =
+                futures_util::future::join(runtime_cancel, inner.polisher.cancel(active_session))
+                    .await;
             polish_result?;
             runtime_result
         }))
