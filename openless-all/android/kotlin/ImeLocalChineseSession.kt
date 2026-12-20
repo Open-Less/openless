@@ -70,8 +70,12 @@ internal class ImeLocalChineseSession(
     }
     private fun query(mode: String, decode: () -> ImeChineseIndex.Result) {
         val ticket = ++generation
-        spelling = null; words = emptyList(); pending = true
-        render()
+        // Keep the previous candidate rows on screen until the worker returns
+        // the new menu; the old synchronous render() here cleared words to an
+        // empty list on every key, blanking the candidate strip before the
+        // decode arrived (flicker). Stale rows stay inert: their callbacks
+        // captured the previous ticket and generation != ticket now.
+        spelling = null; pending = true
         worker.execute {
             if (ticket != generation) return@execute
             val result = runCatching(decode)

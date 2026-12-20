@@ -1298,13 +1298,13 @@ internal class ImeTypingPanel(
             fun digitKey(n: Int): KeyCapView {
                 val spec = ImeKeySpec("t9-digit-$n", n.toString(), ImeKeyAction.Text(n.toString(), literalDecimal = true), secondary = n.toString(), auxiliary = true)
                 return KeyCapView(context, spec).apply {
-                    setOnClickListener { if (isAttachedToWindow && !listening && !processing) onAction(ImeKeyAction.Text(n.toString(), literalDecimal = true)) }
+                    setOnClickListener { if (!listening && !processing) onAction(ImeKeyAction.Text(n.toString(), literalDecimal = true)) }
                 }
             }
             fun punctKey(mark: String): KeyCapView {
                 val spec = ImeKeySpec("t9-split-punct-$mark", mark, ImeKeyAction.Text(mark))
                 return KeyCapView(context, spec).apply {
-                    setOnClickListener { if (isAttachedToWindow && !listening && !processing) onAction(ImeKeyAction.Text(mark)) }
+                    setOnClickListener { if (!listening && !processing) onAction(ImeKeyAction.Text(mark)) }
                 }
             }
             fun weightedRow(pairs: List<Pair<View, Float>>): LinearLayout {
@@ -1344,7 +1344,7 @@ internal class ImeTypingPanel(
             val swapKey = label("⇄\n互换", 13f).apply {
                 tag = "ime-t9-swap"; gravity = Gravity.CENTER; maxLines = 2
                 setTextColor(palette.secondaryText)
-                setOnClickListener { if (isAttachedToWindow && !listening && !processing) { t9SwapSides = !t9SwapSides; setExperimentalT9(true, t9Syllables) } }
+                setOnClickListener { if (!listening && !processing) { t9SwapSides = !t9SwapSides; setExperimentalT9(true, t9Syllables) } }
             }
             val swapGap = FrameLayout(context).apply { tag = "ime-t9-swap-gap" }
             swapGap.addView(swapKey, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER).apply { setMargins(dp(2), 0, dp(2), 0) })

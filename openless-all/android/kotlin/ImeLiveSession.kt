@@ -890,13 +890,17 @@ class ImeLiveSession(
                 val result=command(JSONObject().put("command","double_space").put("language",if(english)"english" else "chinese"),tolerate=true)
                 if(events(result).none{it.optString("event")=="rejected"}) { drain(focus.get());return@enqueue }
             }
+            if (t9DigitDraft()) {
+                // Ordinary nine-key Space commits the first Han candidate,
+                // never a bare digit string standing in for Chinese.
+                val han = t9HanRow() ?: return@enqueue
+                commitT9HanRow(han, focus.get())
+                if (!blocked && raw.isEmpty()) lastSpaceAt = now
+                return@enqueue
+            }
             val needsConversion = supportsBoundaries && !literalDraft && ImePinyinSpace.spelling(raw)
             val preferred = if (needsConversion) lastRows.firstOrNull {
                 it.id != "0" && it.revision == revision && !it.text.equals(raw, ignoreCase = true)
-            } else if (t9DigitDraft()) {
-                // Ordinary nine-key Space commits the first Han candidate,
-                // never a bare digit string standing in for Chinese.
-                t9HanRow()
             } else lastRows.firstOrNull()
             if (needsConversion && (preferred == null || preferred.id.startsWith("segment:"))) {
                 if (knownDocumentRevision != snapshotBefore.state.getString("document_revision")) return@enqueue

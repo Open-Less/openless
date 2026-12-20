@@ -1,11 +1,14 @@
 package com.openless.app
 
+import android.app.Activity
 import android.content.Context
 import android.view.View
 import android.view.ViewGroup
+import android.widget.TextView
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
@@ -26,6 +29,9 @@ class ImeT9ThumbLayoutTest {
             View.MeasureSpec.makeMeasureSpec(840, View.MeasureSpec.EXACTLY))
         panel.layout(0, 0, widthPx, 840)
     }
+
+    private fun texts(view: View): List<String> =
+        descendants(view).filterIsInstance<TextView>().map { it.text.toString() }
 
     @Test fun normalNineKeyRailsNarrowedToTwentyOnePercent() {
         val panel = ImeTypingPanel(context, ImePalette.resolve(false), View(context), {}, {}, { false }, {})
@@ -60,6 +66,108 @@ class ImeT9ThumbLayoutTest {
         swap.performClick()
         measureLayout(panel, 1080)
         assertNotNull(panel.findViewWithTag<View>("ime-t9-split"))
+    }
+
+    @Test fun thumbSplitMatchesXiaoyiReferenceLayout() {
+        val panel = ImeTypingPanel(context, ImePalette.resolve(false), View(context), {}, {}, { false }, {})
+        panel.setKeyboardForm(ImeKeyboardForm.Split)
+        panel.showLocalChinese("pinyin9", emptyList()) {}
+        measureLayout(panel, 1080)
+        val split = panel.findViewWithTag<ViewGroup>("ime-t9-split")!!
+        val order = (0 until split.childCount).map { split.getChildAt(it).tag.toString() }
+        assertEquals(listOf("ime-t9-punctuation", "ime-t9-digits", "ime-t9-swap-gap", "ime-t9-pinyin", "ime-t9-actions"), order)
+        assertTrue((0 until split.childCount - 1).all { split.getChildAt(it).left < split.getChildAt(it + 1).left })
+
+        // Left: punctuation rail ，。？！ plus numeric keypad 1-9 / 0.
+        val punctuation = panel.findViewWithTag<View>("ime-t9-punctuation")!!
+        assertEquals(listOf("，", "。", "？", "！"), texts(punctuation))
+        for (n in 0..9) assertNotNull("numeric key $n", panel.findViewWithTag<View>("ime-key-t9-digit-$n"))
+
+        // Right: nine-key pinyin pad plus 0空格 / . / 表情.
+        val pinyin = panel.findViewWithTag<View>("ime-t9-pinyin")!!
+        val pinyinLabels = texts(pinyin)
+        for (label in listOf("分词", "ABC", "DEF", "GHI", "JKL", "MNO", "PQRS", "TUV", "WXYZ", "空格", "。", "表情")) {
+            assertTrue("missing $label in $pinyinLabels", pinyinLabels.contains(label))
+        }
+        assertNotNull(panel.findViewWithTag<View>("ime-t9-space"))
+        assertNotNull(panel.findViewWithTag<View>("ime-t9-emoji"))
+        for (digit in 2..9) {
+            val group = ImeChineseCodes.groups[digit - 2].lowercase()
+            assertNotNull("missing pinyin key $digit $group", panel.findViewWithTag<View>("ime-key-t9-$digit $group"))
+        }
+
+        // Far right: 退格 / 清空 / 换行, with 换行 spanning two rows.
+        val actions = panel.findViewWithTag<ViewGroup>("ime-t9-actions")!!
+        assertEquals(3, actions.childCount)
+        assertEquals("ime-t9-delete", actions.getChildAt(0).tag.toString())
+        assertEquals("ime-t9-clear", actions.getChildAt(1).tag.toString())
+        assertEquals("ime-t9-enter", actions.getChildAt(2).tag.toString())
+        assertEquals(listOf("⌫", "清空", "换行"), (0 until actions.childCount).map { (actions.getChildAt(it) as TextView).text.toString() })
+        assertTrue("换行 must span two rows: delete=${actions.getChildAt(0).height} enter=${actions.getChildAt(2).height}",
+            actions.getChildAt(2).height > actions.getChildAt(0).height * 1.5f)
+    }
+
+    @Test fun thumbSplitSwapFlipsWholeSidesAndActionsStayClickable() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val c = owner.get()
+            val actions = mutableListOf<ImeKeyAction>()
+            var cleared = 0
+            val panel = ImeTypingPanel(c, ImePalette.resolve(false), View(c),
+                { actions += it }, {}, { false }, {}, onClearPreedit = { cleared++ })
+            c.setContentView(panel)
+            panel.setKeyboardForm(ImeKeyboardForm.Split)
+            panel.showLocalChinese("pinyin9", emptyList()) {}
+            measureLayout(panel, 1080)
+            val split = panel.findViewWithTag<ViewGroup>("ime-t9-split")!!
+            assertEquals("ime-t9-punctuation", split.getChildAt(0).tag.toString())
+            assertEquals("ime-t9-actions", split.getChildAt(4).tag.toString())
+
+            panel.findViewWithTag<View>("ime-t9-swap")!!.performClick()
+            measureLayout(panel, 1080)
+            val swapped = panel.findViewWithTag<ViewGroup>("ime-t9-split")!!
+            assertEquals(listOf("ime-t9-actions", "ime-t9-pinyin", "ime-t9-swap-gap", "ime-t9-digits", "ime-t9-punctuation"),
+                (0 until swapped.childCount).map { swapped.getChildAt(it).tag.toString() })
+
+            panel.findViewWithTag<View>("ime-key-t9-digit-1")!!.performClick()
+            panel.findViewWithTag<View>("ime-key-t9-2 abc")!!.performClick()
+            panel.findViewWithTag<View>("ime-t9-clear")!!.performClick()
+            panel.findViewWithTag<View>("ime-t9-enter")!!.performClick()
+            assertEquals(listOf<ImeKeyAction>(
+                ImeKeyAction.Text("1", literalDecimal = true),
+                ImeKeyAction.Text("2"),
+                ImeKeyAction.Enter,
+            ), actions)
+            assertEquals(1, cleared)
+            panel.findViewWithTag<View>("ime-t9-emoji")!!.performClick()
+            assertNotNull("emoji key opens the local emoji panel", panel.findViewWithTag<View>("ime-kaomoji-panel"))
+        }
+    }
+
+    @Test fun thumbSplitCandidatesStayVisibleAndClickable() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val c = owner.get()
+            val clicked = mutableListOf<String>()
+            val panel = ImeTypingPanel(c, ImePalette.resolve(false), View(c), {}, {}, { false }, {})
+            c.setContentView(panel)
+            panel.setKeyboardForm(ImeKeyboardForm.Split)
+            panel.showLocalChinese("pinyin9", emptyList()) {}
+            panel.submitCandidates(listOf(
+                ImeTypingPanel.Candidate("你好", { clicked += "你好" }),
+                ImeTypingPanel.Candidate("拟好", { clicked += "拟好" }),
+            ), "64", displayFrame = true)
+            measureLayout(panel, 1080)
+            val strip = panel.findViewWithTag<View>("ime-candidate-strip")
+            assertEquals(View.VISIBLE, strip.visibility)
+            val first = panel.findViewWithTag<TextView>("ime-cand-0")
+            val second = panel.findViewWithTag<TextView>("ime-cand-1")
+            assertEquals("你好", first.text.toString())
+            assertEquals("拟好", second.text.toString())
+            first.performClick()
+            second.performClick()
+            assertEquals(listOf("你好", "拟好"), clicked)
+            assertNotNull("thumb T9 board remains rendered under the candidate strip",
+                panel.findViewWithTag<View>("ime-t9-split"))
+        }
     }
 
     @Test fun narrowScreenThumbSplitFits() {
