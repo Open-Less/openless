@@ -626,13 +626,13 @@ class PanelLayout {
     const leftHandSnapshot = this.leftHand;
     const screenHeightVp = screen.height / density;
     const baseHeightVp = floating ? Math.min(this.floatingBaseHeightVp(), screenHeightVp - 12) :
-      Math.min(this.panelHeight + BOTTOM_SAFE_INSET_VP + PILL_RAISE_VP, this.fixedWindowCapVp(screenHeightVp));
+      Math.min(this.panelHeight + BOTTOM_SAFE_INSET_VP, this.fixedWindowCapVp(screenHeightVp));
     const stableBottomVp = floating ? bottomSnapshot : Math.min(Math.max(0, bottomSnapshot),
       this.maxFixedBottomVp(this.panelHeight, screenHeightVp));
     const windowCapVp = floating ? screenHeightVp - Math.max(12, stableBottomVp) : this.fixedWindowCapVp(screenHeightVp);
-    // Keep the same card slot while closed. The keyboard and its bottom band
-    // then have identical geometry before, during and after a translation toggle.
-    const extensionSlotVp = Math.max(0, Math.min(Math.max(RAISED_ASSISTANT_HEIGHT, RAISED_COMPUTER_HEIGHT),
+    // Only allocate extension height when a raised card is actually open so
+    // declared avoidance height matches the visible keyboard 1:1.
+    const extensionSlotVp = Math.max(0, Math.min(extensionSnapshot,
       windowCapVp - baseHeightVp - (floating ? 0 : stableBottomVp) - resizeSnapshot));
     // HM-Q4: leftHand is part of the geometry key — flipping the single-hand
     // edge swaps the published insets, which the cached-geometry early
@@ -644,7 +644,7 @@ class PanelLayout {
     this.geometry = '';
     // The safe area belongs to the native window, never to the typing rows.
     const inset = floating ? 0 : BOTTOM_SAFE_INSET_VP;
-    const pill = floating ? 0 : PILL_RAISE_VP;
+    const pill = 0;
     const requestedHeight = baseHeightVp + extensionSlotVp;
     const minimumPanelVp = ImeThemeV2.headerHeight + inset + pill + 4 * 12 + extensionSlotVp;
     // The 65%-of-screen cap applies to the keyboard proper; a raised card
@@ -729,15 +729,9 @@ class PanelLayout {
       const portraitHeight = Math.min(height, Math.floor(longSide * 0.68));
       const landscapeHeight = Math.min(height, Math.floor(shortSide * 0.68));
       height = screen.width > screen.height ? landscapeHeight : portraitHeight;
-      // Anchor avoidance to the card-free keyboard even when the cap consumes
-      // some bottom space. Round the avoided height once, not each band.
-      const avoidVp = Math.min(fixedCapVp, Math.min(requestedHeight - extensionSlotVp,
-        Math.floor(screen.height * 0.65 / density)) + baseBottom + resizeVp) - PILL_RAISE_VP;
-      // Nonnegative avoidY bounds each avoided height by its capped rect.
-      const avoidPx = Math.max(1, Math.round(avoidVp * density));
-      const pillPx = Math.floor(PILL_RAISE_VP * density);
-      const portraitTop = Math.min(pillPx, portraitHeight - 1);
-      const landscapeTop = Math.min(pillPx, landscapeHeight - 1);
+      // Declared avoidance height and touch inputRegion match the full visible
+      // panel rect 1:1 (top: 0 .. height), eliminating both avoidance mismatch
+      // and top-band touch passthrough.
       const rect: inputMethodEngine.PanelRect = {
         landscapeRect: { left: 0, top: shortSide - landscapeHeight, width: longSide, height: landscapeHeight },
         portraitRect: { left: 0, top: longSide - portraitHeight, width: shortSide, height: portraitHeight }
@@ -745,10 +739,10 @@ class PanelLayout {
       const enhanced: inputMethodEngine.EnhancedPanelRect = {
         landscapeRect: rect.landscapeRect,
         portraitRect: rect.portraitRect,
-        landscapeAvoidY: Math.max(0, landscapeHeight - avoidPx),
-        portraitAvoidY: Math.max(0, portraitHeight - avoidPx),
-        landscapeInputRegion: [{ left: 0, top: landscapeTop, width: longSide, height: landscapeHeight - landscapeTop }],
-        portraitInputRegion: [{ left: 0, top: portraitTop, width: shortSide, height: portraitHeight - portraitTop }]
+        landscapeAvoidY: 0,
+        portraitAvoidY: 0,
+        landscapeInputRegion: [{ left: 0, top: 0, width: longSide, height: landscapeHeight }],
+        portraitInputRegion: [{ left: 0, top: 0, width: shortSide, height: portraitHeight }]
       };
       try {
         panel.adjustPanelRect(inputMethodEngine.PanelFlag.FLG_FIXED, enhanced);
