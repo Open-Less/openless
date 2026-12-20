@@ -1296,7 +1296,7 @@ internal class ImeTypingPanel(
             // right nine-key pinyin pad (分词/ABC..WXYZ + 0空格 / . / 表情),
             // and the far-right action rail (退格 / 清空 / 换行 spanning two rows).
             fun digitKey(n: Int): KeyCapView {
-                val spec = ImeKeySpec("t9-digit-$n", n.toString(), ImeKeyAction.Text(n.toString(), literalDecimal = true), secondary = n.toString(), auxiliary = true)
+                val spec = ImeKeySpec("t9-digit-$n", n.toString(), ImeKeyAction.Text(n.toString(), literalDecimal = true), secondary = n.toString())
                 return KeyCapView(context, spec).apply {
                     setOnClickListener { if (!listening && !processing) onAction(ImeKeyAction.Text(n.toString(), literalDecimal = true)) }
                 }
@@ -1374,11 +1374,11 @@ internal class ImeTypingPanel(
                 addSplit(pinyin, 2.4f)
                 addSplit(actions, 1.0f)
             } else {
-                addSplit(actions, 1.0f)
+                addSplit(punctuationColumn, 0.85f)
                 addSplit(pinyin, 2.4f)
                 addSplit(swapGap, 0.95f)
                 addSplit(digits, 2.4f)
-                addSplit(punctuationColumn, 0.85f)
+                addSplit(actions, 1.0f)
             }
             t9Panel.addView(splitRow, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         }

@@ -209,53 +209,50 @@ internal class ImeToolPager(
         requestLayout()
     }
 
-    /** 输入方式页：复用服务既有的笔画 / 剪贴板 / 键盘切换入口。 */
+    /** 输入方式页：仅六种输入方式（拼音九键 / 拼音二十六键 / 手写 / 五笔键盘 / 双拼键盘 / 笔画键盘）。 */
     private fun buildInputModes(): View {
-        val current = (context as? OpenLessImeService)?.inputMode
-        val modes = listOf(
-            Triple("stroke", "笔画", OpenLessImeService.InputMode.STROKE),
-            Triple("clipboard", "剪贴板", OpenLessImeService.InputMode.CLIPBOARD),
-            Triple("english", "键盘", OpenLessImeService.InputMode.ENGLISH),
-        )
-        val options: List<Triple<String, String, () -> Unit>> = modes.map { (id, label, mode) ->
-            Triple(id, label, { selectInputMode(mode) })
-        }
-        return optionGrid("ime-tools-input", options) { id ->
-            modes.any { it.first == id && it.third == current }
-        }
-    }
-
-    /** 键盘模式页：上方切换键盘方案，下方切换键盘形态。 */
-    private fun buildKeyboardModes(): View {
         val selectedChoice = (context as? OpenLessImeService)?.selectedKeyboardChoice()
-        val selectedForm = context.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE)
-            .getString("ime_keyboard_form", null)
-            ?.let { name -> ImeKeyboardForm.entries.firstOrNull { it.name == name } }
-            ?: ImeKeyboardForm.Normal
-        val choices: List<Triple<String, String, () -> Unit>> = ImeKeyboardChoices.all.map { choice ->
+        val options: List<Triple<String, String, () -> Unit>> = ImeKeyboardChoices.all.map { choice ->
             Triple(choice.id, choice.label, { selectKeyboardChoice(choice.id) })
         }
-        val forms: List<Triple<String, String, () -> Unit>> = ImeKeyboardForm.entries.map { form ->
-            Triple(form.name, form.title, { selectKeyboardForm(form) })
-        }
-        val column = LinearLayout(context).apply {
-            orientation = VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-        }
-        column.addView(
-            optionGrid("ime-tools-keyboard-mode", choices) { it == selectedChoice },
-            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
-        )
-        column.addView(
-            optionGrid("ime-tools-keyboard-form", forms) { it == selectedForm.name },
-            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
-        )
         return ScrollView(context).apply {
             isFillViewport = true
             isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
-            addView(column, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            addView(
+                optionGrid("ime-tools-input", options) { it == selectedChoice },
+                FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
+            )
+        }
+    }
+
+    /** 键盘模式页：仅普通 / 单手 / 悬浮 / 拇指四种形态。 */
+    private fun buildKeyboardModes(): View {
+        val selectedForm = context.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE)
+            .getString("ime_keyboard_form", null)
+            ?.let { name -> ImeKeyboardForm.entries.firstOrNull { it.name == name } }
+            ?: ImeKeyboardForm.Normal
+        val modes = listOf(
+            Triple("normal", "普通模式", ImeKeyboardForm.Normal),
+            Triple("onehand", "单手模式", ImeKeyboardForm.Right),
+            Triple("floating", "悬浮模式", ImeKeyboardForm.Floating),
+            Triple("thumb", "拇指模式", ImeKeyboardForm.Split),
+        )
+        val options: List<Triple<String, String, () -> Unit>> = modes.map { (id, label, form) ->
+            Triple(id, label, { selectKeyboardForm(form) })
+        }
+        val activeId = when (selectedForm) {
+            ImeKeyboardForm.Left, ImeKeyboardForm.Right -> "onehand"
+            else -> modes.firstOrNull { it.third == selectedForm }?.first
+        }
+        return ScrollView(context).apply {
+            isFillViewport = true
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(
+                optionGrid("ime-tools-keyboard-form", options) { it == activeId },
+                FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
+            )
         }
     }
 
@@ -303,24 +300,6 @@ internal class ImeToolPager(
             grid.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
         return grid
-    }
-
-    private fun selectInputMode(target: OpenLessImeService.InputMode) {
-        val service = context as? OpenLessImeService ?: return
-        closeToolsAndResetTab()
-        val order = listOf(
-            OpenLessImeService.InputMode.STROKE,
-            OpenLessImeService.InputMode.CLIPBOARD,
-            OpenLessImeService.InputMode.ENGLISH,
-        )
-        val goal = order.indexOf(target)
-        if (goal < 0) return
-        var steps = order.size
-        while (steps-- > 0) {
-            val current = order.indexOf(service.inputMode)
-            if (current < 0 || current == goal) break
-            service.swipeInputMode(if (goal > current) 1 else -1)
-        }
     }
 
     private fun selectKeyboardChoice(choice: String) {
