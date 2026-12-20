@@ -2,7 +2,7 @@
 //! Only HostExecutor can execute writes; wire events never contain executable write actions.
 use crate::{
     ime_asr as asr, ime_context_lexicon as context_lexicon, ime_context_prediction as prediction,
-    ime_learning as learning, ime_mixed::MixedInput, ime_reranker as rerank,
+    ime_learning as learning, ime_mixed::MixedInput, ime_native, ime_reranker as rerank,
     ime_spatial as spatial, ime_touch_tolerance as touch, ime_transaction as tx,
 };
 use context::{lexicon_error, lexicon_now};
@@ -381,6 +381,10 @@ pub enum Command {
     InputText {
         text: String,
     },
+    QueryNativeCandidates {
+        scope: Scope,
+        revision: Id,
+    },
     /// Scalar-indexed edit of the uncommitted draft; never edits the host document.
     EditComposition {
         position: u32,
@@ -688,6 +692,16 @@ impl From<rerank::Error> for Error {
             rerank::Error::Limit => Self::Limit,
             rerank::Error::CounterExhausted => Self::CounterExhausted,
             _ => Self::InvalidInput,
+        }
+    }
+}
+impl From<crate::ime_native::Reject> for Error {
+    fn from(error: crate::ime_native::Reject) -> Self {
+        match error {
+            crate::ime_native::Reject::Stale => Self::StaleRevision,
+            crate::ime_native::Reject::Privacy => Self::PrivacyDenied,
+            crate::ime_native::Reject::Input => Self::InvalidInput,
+            crate::ime_native::Reject::Resource => Self::InvalidState,
         }
     }
 }
@@ -1022,6 +1036,7 @@ struct Controller {
     delete_journal: Option<delete_gesture::Journal>,
     clear_journal: Option<delete_gesture::ClearJournal>,
     pro: pro::ProState,
+    native_engine: crate::ime_native::NativeImeEngine,
     fifteen: fifteen::FifteenState,
     twenty: twenty::TwentyState,
     rerank_tickets: BTreeMap<Id, RerankTicket>,
@@ -1069,6 +1084,72 @@ impl<E: HostExecutor> HostBridge<E> {
     /// Load build-generated local assets once, before exposing this actor to dispatch.
     pub fn load_lexicon_assets(&mut self, dir: &std::path::Path) -> std::io::Result<()> {
         self.controller.lexicon = lexicon::Lexicon::load(dir)?;
+        self.load_native_ime_assets(dir)
+    }
+    /// Load optional OLX1 decoder resources during actor creation, never on the key path.
+    fn load_native_ime_assets(&mut self, dir: &std::path::Path) -> std::io::Result<()> {
+        use sha2::Digest;
+        let mut packs = Vec::new();
+        for name in [
+            "base.olx",
+            "characters.olx",
+            "english.olx",
+            "wubi86.olx",
+            "wubi98.olx",
+        ] {
+            let path = dir.join(name);
+            let size = match crate::fs_ops::metadata(&path) {
+                Ok(metadata) => metadata.len(),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            if size > 128 << 20 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "native IME pack exceeds size limit",
+                ));
+            }
+            let bytes = crate::fs_ops::read(&path)?;
+            let digest = sha2::Sha256::digest(&bytes).into();
+            let pack = ime_native::Pack::load(bytes, digest).map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid native IME pack")
+            })?;
+            packs.push(pack);
+        }
+        if !packs.is_empty() {
+            self.controller.native_engine =
+                ime_native::NativeImeEngine::new(self.controller.native_engine.mode, packs)
+                    .map_err(|_| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "invalid native IME packs",
+                        )
+                    })?;
+        }
+        let readings_path = dir.join("pinyin_lookup.tsv");
+        match crate::fs_ops::metadata(&readings_path) {
+            Ok(metadata) if metadata.len() > 4 << 20 => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "native IME readings exceed size limit",
+                ));
+            }
+            Ok(_) => {
+                let tsv = crate::fs_ops::read_to_string(&readings_path)?;
+                let readings = crate::ime_handwriting::Readings::parse(&tsv)?;
+                self.controller
+                    .native_engine
+                    .set_cjk(&readings)
+                    .map_err(|_| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "invalid native IME readings",
+                        )
+                    })?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
         Ok(())
     }
     /// Configuration only: disk access is deferred behind the learning privacy gate.
@@ -1172,6 +1253,11 @@ impl Controller {
             delete_journal: None,
             clear_journal: None,
             pro: pro::ProState::default(),
+            native_engine: crate::ime_native::NativeImeEngine::new(
+                crate::ime_native::Mode::Keys(crate::ime_pro::Scheme::Full),
+                Vec::new(),
+            )
+            .expect("empty native IME engine"),
             fifteen: fifteen::FifteenState::default(),
             twenty: twenty::TwentyState::default(),
             rerank_tickets: BTreeMap::new(),
@@ -1347,6 +1433,26 @@ impl Controller {
                 preferred: Id(s.preferred().id().0),
             }),
         }
+    }
+    fn query_native_candidates(&mut self) -> Result<(), Error> {
+        self.native_engine.mode = if self.pro.config.t9 {
+            crate::ime_native::Mode::Nine
+        } else {
+            crate::ime_native::Mode::Keys(self.pro.config.scheme)
+        };
+        let field = match self.editor_field {
+            tx::FieldKind::Normal => openless_ime_engine::protocol::FieldKind::Normal,
+            tx::FieldKind::Password => openless_ime_engine::protocol::FieldKind::Password,
+            tx::FieldKind::Unknown => openless_ime_engine::protocol::FieldKind::Unknown,
+        };
+        let personal = |_: &str, _: &str| 0;
+        let (ticket, reply) = self
+            .native_engine
+            .query_ranked(&mut self.transaction, &[], &personal, field)
+            .map_err(Error::from)?;
+        self.native_engine
+            .publish(&mut self.transaction, ticket, reply)
+            .map_err(Error::from)
     }
     fn handle_id(&mut self) -> Result<Id, Error> {
         self.next_handle = self
@@ -1720,6 +1826,19 @@ impl Controller {
                     &before,
                     &after,
                 )?;
+            }
+            Command::QueryNativeCandidates { scope, revision } => {
+                if scope != self.transaction.scope().into() {
+                    return Err(Error::StaleScope);
+                }
+                if self
+                    .transaction
+                    .snapshot()
+                    .is_none_or(|snapshot| snapshot.candidate_revision() != revision.0)
+                {
+                    return Err(Error::StaleRevision);
+                }
+                self.query_native_candidates()?;
             }
             Command::Cancel => {
                 self.correction_touches.clear();

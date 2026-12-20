@@ -400,6 +400,86 @@ fn access() -> asr::Access {
         sensitive_local_opt_in: false,
     }
 }
+fn native_fixture_pack(kind: crate::ime_native::Kind, word: &str) -> crate::ime_native::Pack {
+    use sha2::Digest;
+    let mut bytes = b"OLX1".to_vec();
+    bytes.push(kind as u8);
+    bytes.extend(1u32.to_le_bytes());
+    bytes.extend(0u32.to_le_bytes());
+    let mut row = b"ni\0".to_vec();
+    row.extend(100u32.to_le_bytes());
+    row.extend(word.as_bytes());
+    bytes.extend((row.len() as u32).to_le_bytes());
+    bytes.extend(row);
+    let digest = sha2::Sha256::digest(&bytes).into();
+    crate::ime_native::Pack::load(bytes, digest).unwrap()
+}
+fn native_rank_fixture() -> crate::ime_native::NativeImeEngine {
+    crate::ime_native::NativeImeEngine::new(
+        crate::ime_native::Mode::Keys(crate::ime_pro::Scheme::Full),
+        vec![
+            native_fixture_pack(crate::ime_native::Kind::English, "ni"),
+            native_fixture_pack(crate::ime_native::Kind::Pinyin, "你"),
+        ],
+    )
+    .unwrap()
+}
+#[test]
+fn native_query_protocol_uses_ranked_engine_and_rejects_stale_revision() {
+    let mut direct = native_rank_fixture();
+    let mut direct_tx = tx::ImeTransaction::new(tx::SessionId(90));
+    direct_tx
+        .enter_editor(
+            tx::PrivacyPolicy {
+                field: tx::FieldKind::Normal,
+                allow_personalization: false,
+            },
+            tx::Target::Verified,
+        )
+        .unwrap();
+    direct_tx.refresh(0..0, "ni", "", "").unwrap();
+    let (ticket, reply) = direct.query(&mut direct_tx, &[], &|_, _| 0).unwrap();
+    direct.publish(&mut direct_tx, ticket, reply).unwrap();
+    assert_eq!(
+        direct_tx
+            .snapshot()
+            .unwrap()
+            .candidates()
+            .iter()
+            .map(tx::Candidate::text)
+            .collect::<Vec<_>>(),
+        ["ni", "你"]
+    );
+
+    for platform in [Platform::Android, Platform::Harmony] {
+        let mut d = Driver::new(platform);
+        d.refresh("ni");
+        d.bridge.controller.native_engine = native_rank_fixture();
+        let scope = d.bridge.controller.transaction.scope().into();
+        let revision = d.revision();
+        ok(&d.send(Command::QueryNativeCandidates { scope, revision }));
+        let snapshot = d.bridge.controller.transaction.snapshot().unwrap();
+        assert_eq!(
+            snapshot
+                .candidates()
+                .iter()
+                .map(tx::Candidate::text)
+                .collect::<Vec<_>>(),
+            ["你", "ni"]
+        );
+
+        d.refresh("ni");
+        let current_scope = d.bridge.controller.transaction.scope().into();
+        rejected(
+            &d.send(Command::QueryNativeCandidates {
+                scope: current_scope,
+                revision,
+            }),
+            Error::StaleRevision,
+        );
+        d.bridge.executor.assert_zero_violations();
+    }
+}
 fn ok(response: &Response) {
     assert!(
         !response
