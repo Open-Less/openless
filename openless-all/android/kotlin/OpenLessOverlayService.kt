@@ -103,8 +103,10 @@ internal enum class OverlayVisualState { Idle, Armed, Recording, Processing, Err
  * the standalone candidate supplies a renderer, never an Activity or a token. */
 internal abstract class OverlayBallWindow(context: android.content.Context) : FrameLayout(context) {
     abstract val face: View
+    // One callback per binding. Discarding a touch must not terminate its recording.
+    var discardNativeGesture: (() -> Unit)? = null
     abstract fun configure(tapMode: Boolean)
-    abstract fun render(state: OverlayVisualState, available: Boolean, active: Boolean)
+    abstract fun render(state: OverlayVisualState, available: Boolean, activeRequestId: Long?)
     abstract fun approveTap()
     abstract fun disposeFace()
 
@@ -148,6 +150,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
     private var dragging = false
     private var longPressRecording = false
     private var pendingSwipe: SwipeDirection? = null
+    private var showingSwipePreview = false
     private var swipeConsumed = false
     private val sessionOwnership = OverlaySessionOwnership()
     private var currentFrameSessionId: String? = null
@@ -204,6 +207,23 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
             nativeBinding === binding && binding.owner.generation == nativeGeneration &&
             binding.owner.targetEpoch == nativeTargetEpoch && root.isAttachedToWindow
 
+    private fun currentOverlayVisual() = when {
+        recording -> OverlayVisualState.Recording
+        processing -> OverlayVisualState.Processing
+        armed -> OverlayVisualState.Armed
+        else -> OverlayVisualState.Idle
+    }
+
+    private fun renderNativeBall(ball: OverlayBallWindow, state: OverlayVisualState, swipePreview: Boolean = false) {
+        val binding = nativeBinding
+        val live = binding != null && nativeListenerLive(ball, binding)
+        // A producer frame supersedes the preview even if both display Error.
+        // The pending direction still belongs to the gesture, not the display.
+        showingSwipePreview = swipePreview
+        ball.render(state, available = live && nativeMirrorSession == null && binding?.ending == false,
+            activeRequestId = binding?.takeIf { live && it.active }?.requestId)
+    }
+
     private fun bindNativeRoot(root: View) {
         val bridge = nativeCapture ?: return
         if (nativeRoot === root && nativeBinding != null) return
@@ -226,10 +246,25 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
                     if (nativeAlive && nativeRoot === root && nativeBinding === binding) nativeProducerEvent(binding, json)
                 }
             }
+            if (root is OverlayBallWindow) {
+                root.discardNativeGesture = {
+                    if (nativeListenerLive(root, binding)) {
+                        val preview = pendingSwipe != null && showingSwipePreview
+                        resetTouchState()
+                        if (preview) renderNativeBall(root, currentOverlayVisual())
+                    }
+                }
+            }
+            fun publishIfAttached() {
+                if (root is OverlayBallWindow && nativeListenerLive(root, binding)) {
+                    renderNativeBall(root, currentOverlayVisual())
+                }
+            }
             root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
                 override fun onViewAttachedToWindow(view: View) {
                     if (nativeAlive && nativeRoot === view && nativeBinding === binding) {
                         runCatching { bridge.updateOwner(owner, active = true, attached = view.isAttachedToWindow, sensitive = false) }
+                            .onSuccess { publishIfAttached() }
                             .onFailure { revokeNativeRoot() }
                     }
                 }
@@ -238,6 +273,8 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
                     view.removeOnAttachStateChangeListener(this)
                 }
             })
+            // A retained window will not receive another attach or necessarily a producer frame.
+            publishIfAttached()
         } catch (_: RuntimeException) {
             revokeNativeRoot()
             showToast("语音控制未就绪，请返回 OpenLess 重试")
@@ -260,7 +297,10 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
             // may be retrying the same WindowManager root after a bridge failure;
             // disposal is terminal and would leave that root blank/unresponsive.
             // removeOverlayRoot()/onDetachedFromWindow owns final face teardown.
-            (it as? OverlayBallWindow)?.render(OverlayVisualState.Idle, available = false, active = false)
+            if (it is OverlayBallWindow) {
+                it.discardNativeGesture = null
+                it.render(OverlayVisualState.Idle, available = false, activeRequestId = null)
+            }
         }
         nativeMirrorSession = null
         nativeObserver?.let { runCatching { it.close() } }
@@ -270,8 +310,15 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
             runCatching { nativeCapture?.revokeOwner(binding.owner) }
         }
         // Display state is not a microphone resource/foreground-service lease.
-        if (nativeCapture != null) { recording = false; processing = false }
+        if (nativeCapture != null) { recording = false; processing = false; armed = false }
+        resetTouchState()
+    }
+
+    private fun resetTouchState() {
+        dragging = false
+        swipeConsumed = false
         pendingSwipe = null
+        showingSwipePreview = false
         longPressRecording = false
     }
 
@@ -822,14 +869,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
                 overlayRoots.add(root)
             }
             Log.i(TAG, "overlay shown x=${params.x} y=${params.y} roots=${overlayRoots.size}")
-            applyVisualState(
-                when {
-                    recording -> OverlayVisualState.Recording
-                    processing -> OverlayVisualState.Processing
-                    armed -> OverlayVisualState.Armed
-                    else -> OverlayVisualState.Idle
-                }
-            )
+            applyVisualState(currentOverlayVisual())
             true
         } catch (error: Throwable) {
             Log.w(TAG, "show overlay failed", error)
@@ -1035,10 +1075,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
             }
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    dragging = false
-                    swipeConsumed = false
-                    longPressRecording = false
-                    pendingSwipe = null
+                    resetTouchState()
                     if (processing && !(nativeCapture != null && nativeBinding?.active == true)) {
                         return@setOnTouchListener true
                     }
@@ -1048,7 +1085,11 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
                     paramStartY = params.y
                     val tapMode = isTapActivationMode()
                     (touchedView as? OverlayBallWindow)?.configure(tapMode)
-                    if (!tapMode && !recording && !processing) {
+                    if (!tapMode && touchedView is OverlayBallWindow && capturedBinding?.active == true) {
+                        // A discarded hold leaves capture running. Reacquire release on a fresh
+                        // DOWN, not the old tail. The ball fences UP by binding and request.
+                        longPressRecording = !capturedBinding.ending && nativeMirrorSession == null && !processing
+                    } else if (!tapMode && !recording && !processing) {
                         longPressRecording = true
                         startRecordingFromOverlay()
                     }
@@ -1101,6 +1142,13 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
                         val swipe = pendingSwipe
                         if (swipe != null) {
                             commitSwipe(swipe)
+                            // Auxiliary actions need not publish a frame (notably before started).
+                            // Retire only the preview: any producer render, even an equal
+                            // Processing projection, has already taken display ownership.
+                            if (touchedView is OverlayBallWindow && showingSwipePreview &&
+                                capturedBinding != null && nativeListenerLive(touchedView, capturedBinding)) {
+                                renderNativeBall(touchedView, currentOverlayVisual())
+                            }
                         } else if (longPressRecording || (!isTapActivationMode() && recording && overlayControlsOwned())) {
                             stopRecordingFromOverlay()
                         } else if (!isTapActivationMode()) {
@@ -1139,12 +1187,10 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
         }
     }
 
-    private fun applyVisualState(state: OverlayVisualState) {
+    private fun applyVisualState(state: OverlayVisualState, swipePreview: Boolean = false) {
         if (!::iconContainer.isInitialized || !::iconButton.isInitialized) return
         (iconContainer as? OverlayBallWindow)?.let { ball ->
-            val binding = nativeBinding
-            ball.render(state, available = nativeRoot === ball && binding != null &&
-                nativeMirrorSession == null && !binding.ending, active = binding?.active == true)
+            renderNativeBall(ball, state, swipePreview)
             return
         }
         val (alpha, fill, stroke, strokeWidth, enabled) =
@@ -1223,9 +1269,9 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
         when (gestureAction(direction)) {
             "quick_note",
             "translation",
-            "style_pack" -> applyVisualState(OverlayVisualState.Processing)
-            "voice_edit" -> applyVisualState(OverlayVisualState.Processing)
-            "cancel" -> applyVisualState(OverlayVisualState.Error)
+            "style_pack",
+            "voice_edit" -> applyVisualState(OverlayVisualState.Processing, swipePreview = true)
+            "cancel" -> applyVisualState(OverlayVisualState.Error, swipePreview = true)
             else -> Unit
         }
     }
