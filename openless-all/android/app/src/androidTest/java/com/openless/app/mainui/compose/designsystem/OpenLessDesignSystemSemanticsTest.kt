@@ -21,8 +21,10 @@ import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -44,6 +46,8 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.unit.dp
+import com.openless.app.mainui.compose.assembly.ChildPage
+import com.openless.app.mainui.compose.assembly.ShellStage
 import com.openless.app.mainui.compose.bridge.ConnectionState
 import com.openless.app.mainui.compose.bridge.Issue14UiIntent
 import com.openless.app.mainui.compose.bridge.Issue14UiState
@@ -255,20 +259,70 @@ class OpenLessDesignSystemSemanticsTest {
         }
     }
 
+    private fun checkReturnTracking(page: SemanticsNodeInteraction, sourceTag: String, sourceId: Int) {
+        val origin = page.fetchSemanticsNode().positionInRoot.x
+        val root = composeTestRule.onRoot()
+        val width = root.fetchSemanticsNode().size.width
+        val animated = android.animation.ValueAnimator.areAnimatorsEnabled()
+        fun checkPosition(fraction: Float) {
+            val dx = if (animated) width * fraction - 1f else 0f
+            assertEquals(origin + dx, page.fetchSemanticsNode().positionInRoot.x, 1f)
+            composeTestRule.onNodeWithTag(sourceTag).assertDoesNotExist()
+            if (animated) {
+                val source = composeTestRule.onNodeWithTag(sourceTag, useUnmergedTree = true)
+                assertEquals(sourceId, source.assertIsDisplayed().fetchSemanticsNode().id)
+            }
+        }
+        startEdgeReturn()
+        checkPosition(.55f)
+        root.performTouchInput { moveTo(Offset(width * .32f, height * .6f), delayMillis = 200L) }
+        checkPosition(.32f)
+        root.performTouchInput { cancel() }
+        assertEquals(origin, page.fetchSemanticsNode().positionInRoot.x, .5f)
+        composeTestRule.onNodeWithTag(sourceTag).assertDoesNotExist()
+    }
+
+    @Test fun popTargetWithoutASlideRejectsBlindDragButKeepsButtonBack() {
+        var pops = 0
+        composeTestRule.setContent {
+            ShellStage { ChildPage(onBack = { pops++ }, popsPage = true) {} }
+        }
+        startEdgeReturn()
+        composeTestRule.onRoot().performTouchInput { up() }
+        composeTestRule.runOnIdle { assertEquals(0, pops) }
+        composeTestRule.onNodeWithTag(NAVIGATION_BACK).performClick()
+        composeTestRule.runOnIdle { assertEquals(1, pops) }
+    }
+
     @Test fun unavailableVocabularyCancelThenEdgeButtonAndSystemEachCloseOnce() {
-        val host = ComposeHostState(Issue14UiState(route = "vocabulary"), PrimaryNavigationState(PrimaryNavigationRoute.Vocabulary))
+        // The list is populated but has no admitted list_vocab command for the editor.
+        val rows = List(60) { NativeVocabulary(it.toString(), "Word $it", "", true) }
+        val host = ComposeHostState(
+            Issue14UiState(route = "vocabulary", connection = ConnectionState.READY, vocabulary = rows, vocabularyTotal = rows.size),
+            PrimaryNavigationState(PrimaryNavigationRoute.Vocabulary),
+        )
         lateinit var dispatcher: OnBackPressedDispatcher
+        lateinit var inputMode: InputModeManager
         val intents = mutableListOf<ComposeHostIntent>()
         composeTestRule.setContent {
             dispatcher = checkNotNull(LocalView.current.findViewTreeOnBackPressedDispatcherOwner()).onBackPressedDispatcher
+            inputMode = LocalInputModeManager.current
             ComposeMochiShell(host, { intents.add(it) })
         }
         val refresh = ComposeHostIntent.Vocabulary(VocabularyRouteIntent.Refresh)
+        val source = composeTestRule.onNodeWithTag(VocabularyRouteSemantics.ROOT)
+        val sourceId = source.fetchSemanticsNode().id
+        val add = composeTestRule.onNodeWithTag(VocabularyRouteSemantics.ADD)
+        composeTestRule.onNodeWithTag(VocabularyRouteSemantics.LIST).performScrollToIndex(10)
+            .performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 13f) }
+        val anchor = composeTestRule.onNodeWithTag(VocabularyRouteSemantics.row("9"))
+        val y = anchor.fetchSemanticsNode().positionInRoot.y
         for (attempt in 1..3) {
-            composeTestRule.onNodeWithTag(VocabularyRouteSemantics.ADD).performSemanticsAction(SemanticsActions.OnClick)
+            composeTestRule.runOnIdle { inputMode.requestInputMode(InputMode.Keyboard) }
+            add.requestFocus()
+            add.assertIsFocused().performSemanticsAction(SemanticsActions.OnClick)
             composeTestRule.onNodeWithText("Return to list").assertHasClickAction()
-            startEdgeReturn()
-            composeTestRule.onRoot().performTouchInput { cancel() }
+            checkReturnTracking(composeTestRule.onNodeWithTag(NAVIGATION_BACK), VocabularyRouteSemantics.ROOT, sourceId)
             composeTestRule.onNodeWithText("Return to list").assertExists()
             composeTestRule.runOnIdle { assertEquals(attempt - 1, intents.count { it == refresh }) }
             when (attempt) {
@@ -277,10 +331,16 @@ class OpenLessDesignSystemSemanticsTest {
                     composeTestRule.onRoot().performTouchInput { up() }
                 }
                 2 -> composeTestRule.onNodeWithTag(NAVIGATION_BACK).performClick()
-                else -> composeTestRule.runOnIdle { dispatcher.onBackPressed() }
+                else -> composeTestRule.runOnIdle {
+                    inputMode.requestInputMode(InputMode.Keyboard)
+                    dispatcher.onBackPressed()
+                }
             }
             composeTestRule.onNodeWithTag(NAVIGATION_BACK).assertDoesNotExist()
-            composeTestRule.onNodeWithTag(VocabularyRouteSemantics.ADD).assertHasClickAction()
+            assertEquals(sourceId, source.fetchSemanticsNode().id)
+            assertEquals(y, anchor.fetchSemanticsNode().positionInRoot.y, .5f)
+            add.assertHasClickAction()
+            if (attempt == 3) add.assertIsFocused()
             composeTestRule.runOnIdle { assertEquals(attempt, intents.count { it == refresh }) }
         }
     }
@@ -391,11 +451,16 @@ class OpenLessDesignSystemSemanticsTest {
         }
     }
 
-    @Test fun homeStatisticHistoryDoesNotPopOnBlindDragButStillHandlesBack() {
+    @Test fun homeStatisticHistoryTracksCancelAndReturnsOnceByEdgeButtonOrSystem() {
         val host = mutableStateOf(ComposeHostState())
         var pops = 0
+        var opens = 0
+        lateinit var dispatcher: OnBackPressedDispatcher
+        lateinit var inputMode: InputModeManager
         composeTestRule.setContent {
             val owner = checkNotNull(LocalView.current.findViewTreeOnBackPressedDispatcherOwner())
+            dispatcher = owner.onBackPressedDispatcher
+            inputMode = LocalInputModeManager.current
             DisposableEffect(owner) {
                 val callback = object : OnBackPressedCallback(true) {
                     override fun handleOnBackPressed() {
@@ -408,6 +473,7 @@ class OpenLessDesignSystemSemanticsTest {
             }
             ComposeMochiShell(host.value, {
                 if (it == ComposeHostIntent.Overview(OverviewIntent.OpenHistory)) {
+                    opens++
                     host.value = host.value.copy(historySecondary = HistorySecondaryUiState(
                         route = HistorySecondaryRouteContract.fromStatisticCard(),
                     ))
@@ -416,17 +482,36 @@ class OpenLessDesignSystemSemanticsTest {
         }
         val home = composeTestRule.onNodeWithTag(HomeRouteSemantics.ROOT)
         val sourceId = home.fetchSemanticsNode().id
-        composeTestRule.onNodeWithTag(HomeRouteSemantics.STATISTICS_CARD).performSemanticsAction(SemanticsActions.OnClick)
+        val card = composeTestRule.onNodeWithTag(HomeRouteSemantics.STATISTICS_CARD)
         val history = composeTestRule.onNodeWithTag(HistorySecondarySemantics.ROOT)
-        history.assertExists()
-        startEdgeReturn()
-        composeTestRule.onRoot().performTouchInput { up() }
-        history.assertExists()
-        composeTestRule.runOnIdle { assertEquals(0, pops) }
-        composeTestRule.onNodeWithTag(NAVIGATION_BACK).performClick()
-        history.assertDoesNotExist()
-        assertEquals(sourceId, home.fetchSemanticsNode().id)
-        composeTestRule.runOnIdle { assertEquals(1, pops) }
+        for (attempt in 1..3) {
+            composeTestRule.runOnIdle { inputMode.requestInputMode(InputMode.Keyboard) }
+            card.performScrollTo().requestFocus()
+            card.assertIsFocused()
+            val y = card.fetchSemanticsNode().positionInRoot.y
+            card.performSemanticsAction(SemanticsActions.OnClick)
+            checkReturnTracking(history, HomeRouteSemantics.ROOT, sourceId)
+            composeTestRule.runOnIdle { assertEquals(attempt - 1, pops) }
+            when (attempt) {
+                1 -> {
+                    startEdgeReturn()
+                    composeTestRule.onRoot().performTouchInput { up() }
+                }
+                2 -> composeTestRule.onNodeWithTag(NAVIGATION_BACK).performClick()
+                else -> composeTestRule.runOnIdle {
+                    inputMode.requestInputMode(InputMode.Keyboard)
+                    dispatcher.onBackPressed()
+                }
+            }
+            history.assertDoesNotExist()
+            assertEquals(sourceId, home.fetchSemanticsNode().id)
+            assertEquals(y, card.fetchSemanticsNode().positionInRoot.y, .5f)
+            if (attempt == 3) card.assertIsFocused()
+            composeTestRule.runOnIdle {
+                assertEquals(attempt, opens)
+                assertEquals(attempt, pops)
+            }
+        }
     }
 
     @Test fun retainedNavigationRowUsesCurrentCallbackAfterUncovering() {
@@ -441,6 +526,26 @@ class OpenLessDesignSystemSemanticsTest {
         composeTestRule.runOnIdle { covered.value = false }
         composeTestRule.onNodeWithContentDescription("Voice settings").performTouchInput { click() }
         composeTestRule.runOnIdle { assertEquals(listOf(false), activations) }
+    }
+
+    @Test fun shortSettingsViewportScrollsToVersionAndOpensLastRowByTouch() {
+        val snapshot = SettingsRouteSnapshot(SettingsRouteTheme.SYSTEM, 30, false, 1L)
+        val host = ComposeHostState(Issue14UiState(route = "settings", connection = ConnectionState.READY),
+            PrimaryNavigationState(PrimaryNavigationRoute.Settings),
+            settings = SettingsRouteState(load = SettingsRouteLoad.Ready(snapshot)))
+        composeTestRule.setContent {
+            Box(Modifier.height(520.dp)) { ComposeMochiShell(host, {}) }
+        }
+        val version = composeTestRule.onNodeWithTag(SettingsRouteSemantics.VERSION)
+        val last = composeTestRule.onNodeWithTag(SettingsRouteSemantics.row("license"))
+        val initial = last.fetchSemanticsNode().positionInRoot.y
+        version.performScrollTo().assertIsDisplayed()
+        val y = last.assertIsDisplayed().fetchSemanticsNode().positionInRoot.y
+        assertTrue(y < initial)
+        last.performTouchInput { click() }
+        composeTestRule.onNodeWithText("Not available in this version.", useUnmergedTree = true).assertExists()
+        composeTestRule.onNodeWithTag(NAVIGATION_BACK).performClick()
+        assertEquals(y, last.assertIsDisplayed().fetchSemanticsNode().positionInRoot.y, .5f)
     }
 
     @Test fun readySettingsRowsNavigateIndependentlyOfShortcutLinksAndPreserveSearch() {

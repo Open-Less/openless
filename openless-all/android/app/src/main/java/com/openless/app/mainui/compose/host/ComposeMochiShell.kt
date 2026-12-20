@@ -230,27 +230,28 @@ private fun ComposeMochiShellContent(
     val route = state.primaryNavigation.route
     val history = state.historySecondary != null
     val settings = route.id == PrimaryRouteId.SETTINGS
-    // A statistic card, dictionary overlay or detail sheet owns its own transform.
-    // Only an actual hierarchy is allowed to translate both layers.
     val fromFab = state.historySecondary?.route?.entry == HistorySecondaryEntry.GLOBAL_FAB
     val stylePage = route.toFabRouteOrNull() == FabRoute.MARKET || route.toFabRouteOrNull() == FabRoute.TRANSLATION
     val source = if (stylePage) state.stylePageSource() else state
     val hierarchy = !detail && (settings || fromFab || stylePage || (route.id == PrimaryRouteId.HOME && section != null))
+    // The statistics card opens a plain list, not a container transform. VocabularyPage
+    // advertises the exact LocalPageExit only for its unavailable page, never its portal.
+    val statisticHistory = route.id == PrimaryRouteId.HOME &&
+        state.historySecondary?.route?.entry == HistorySecondaryEntry.STATISTIC_CARD
+    val returnOnly = !detail && (statisticHistory || (route.id == PrimaryRouteId.VOCABULARY && entry != null))
     ShellLevel(
-        open = !primary, push = hierarchy,
+        open = !primary, push = hierarchy, returnOnly = returnOnly,
         sourceKey = source.primaryNavigation.route,
         sourceMenuOpen = state.primaryNavigation.fabMenuOpen, fromFab = fromFab || stylePage,
         source = {
             DockSource(source, primary = source.primaryNavigation.selectedDockItem != null) { sourceModifier ->
                 val wordList = rememberSaveableStateHolder()
-                if (primary || settings || history || stylePage || (route.id == PrimaryRouteId.HOME && section != null)) {
-                    Box(sourceModifier) {
-                        if (primary) PrimaryBack(state, onIntent)
-                        val interactive = primary && !state.primaryNavigation.fabMenuOpen
-                        PrimaryContent(source, { if (interactive) onIntent(it) }, primary, detail,
-                            { if (interactive) aboutState.value = it },
-                            { if (interactive) words = it }, { if (interactive) preferences = it }, wordList)
-                    }
+                Box(sourceModifier) {
+                    if (primary) PrimaryBack(state, onIntent)
+                    val interactive = primary && !state.primaryNavigation.fabMenuOpen
+                    PrimaryContent(source, { if (interactive) onIntent(it) }, primary, detail,
+                        { if (interactive) aboutState.value = it },
+                        { if (interactive) words = it }, { if (interactive) preferences = it }, wordList)
                 }
             }
         },
@@ -261,9 +262,7 @@ private fun ComposeMochiShellContent(
                     ComposeHostFallbackNotice(state, onIntent, Modifier.fillMaxSize()) {
                         val tokens = OpenLessTheme.tokens
                         HistoryFrame(
-                            // Home statistics has no card transform receiver. Only claim
-                            // an edge drag when this level can actually render progress.
-                            allowPageDrag = hierarchy,
+                            allowPageDrag = hierarchy || returnOnly,
                             state = state.historySecondary,
                             items = state.history.items,
                             detailMounted = detail,

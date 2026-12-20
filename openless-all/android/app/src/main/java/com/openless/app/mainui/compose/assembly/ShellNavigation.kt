@@ -204,6 +204,7 @@ private fun Modifier.edgeReturn(owner: ShellBackOwner) = pointerInput(owner) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
         val page = owner.target ?: return@awaitEachGesture
+        val slide = page.slide ?: return@awaitEachGesture
         if (!owner.canBegin(page) || size.width < MotionTokens.EdgeBackEdgeZoneDp * density) return@awaitEachGesture
         val controller = OpenLessEdgeBackController(EdgeBackConfig.fromDensity(
             size.width.toFloat(), density, commitDisplacementFraction = .28f, commitVelocityPxPerSecond = 450f * density,
@@ -237,7 +238,7 @@ private fun Modifier.edgeReturn(owner: ShellBackOwner) = pointerInput(owner) {
                 val elapsed = (change.uptimeMillis - change.previousUptimeMillis).coerceAtLeast(1L)
                 val speed = (change.position.x - change.previousPosition.x) * 1000f / elapsed
                 pose = controller.update(pose, id, change.position.x, speed)
-                if (!owner.reduced) page.slide?.fraction = pose.progress
+                if (!owner.reduced) slide.fraction = pose.progress
             }
         } finally {
             if (claimed && pose.isTracking) {
@@ -253,6 +254,7 @@ private fun Modifier.edgeReturn(owner: ShellBackOwner) = pointerInput(owner) {
 internal fun ShellLevel(
     open: Boolean,
     push: Boolean,
+    returnOnly: Boolean = false,
     sourceKey: Any? = null,
     sourceMenuOpen: Boolean = false,
     fromFab: Boolean = false,
@@ -265,7 +267,10 @@ internal fun ShellLevel(
     val focus = remember(sourceKey) { FocusRequester() }
     var hadFocus by remember(sourceKey) { mutableStateOf(false) }
     val prior = remember(sourceKey) { mutableStateOf(open) }
-    val slide = remember(sourceKey, open, push) { if (open && push) Slide(!prior.value && !reduced) else null }
+    // A page may have an interactive exit without a push. Only a pop target can move it.
+    val slide = remember(sourceKey, open, push, returnOnly) {
+        if (open && (push || returnOnly)) Slide(enter = push && !prior.value && !reduced) else null
+    }
     val returning = !open && prior.value
     SideEffect { prior.value = open }
     LaunchedEffect(slide, reduced) {

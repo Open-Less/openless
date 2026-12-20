@@ -66,7 +66,8 @@ fun SettingsRoute(
             contentDescription = "Search settings",
             modifier = Modifier.testTag(SettingsRouteSemantics.SEARCH),
         )
-        SettingsRouteContent(state, onIntent, onDestination, Modifier.weight(1f))
+        // Measure the full body inside the scaffold's scroll column, not the viewport remainder.
+        SettingsRouteContent(state, onIntent, onDestination, Modifier)
         if (reserveDockClearance) Spacer(
             modifier = Modifier
                 .height(tokens.spacing.dockClearance)
