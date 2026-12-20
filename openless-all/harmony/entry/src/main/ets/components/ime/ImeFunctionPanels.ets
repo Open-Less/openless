@@ -1005,17 +1005,10 @@ export struct ImeKeyboardResizeOverlay {
     const screen: number[] = this.screenSize()
     return Math.max(240, Math.min(720, screen[0] - 16))
   }
-  /** HM-V2: 悬浮键盘在给定宽度下实际可达到的最大高度。PanelLayout 按方键
-   *  keyHeight=min(keyWidth, available) 计算行高，因此宽度不足时把
-   *  float_height 调大也不会变高；预览与落盘必须按同一上限钳制。 */
-  private floatingMaxHeightFor(widthVp: number): number {
+  /** Floating rows stretch with the window. Match PanelLayout's screen cap. */
+  private floatingMaxHeightFor(_widthVp: number): number {
     const screen: number[] = this.screenSize()
-    const keyWidth: number = (widthVp - 12 - 9 * KEY_GAP) / 10
-    const fittedMax: number = 4 * Math.max(12, keyWidth) + 3 * ROW_GAP + PILL_RAISE_VP + KEYBOARD_CHROME + 30
-    const minPanel: number = KEYBOARD_CHROME + 3 * ROW_GAP + 4 * 12 + 30
-    const panelCap: number = Math.max(minPanel, Math.floor(screen[1] * 0.65))
-    const screenCap: number = Math.max(220, screen[1] - 12)
-    return Math.max(220, Math.min(720, Math.min(screenCap, Math.min(panelCap, fittedMax))))
+    return Math.max(220, Math.min(720, screen[1] - 12))
   }
   /** HM-V2: 悬浮形态下以 PanelLayout 实际发布的窗口几何为 N 基线（旧实现
    *  直接用 400×304，参照手机 360vp 宽时实际只有约 344/248，宽度起点大于
@@ -1028,7 +1021,8 @@ export struct ImeKeyboardResizeOverlay {
     const storedW: number = kw > 0 ? kw + 12 : 0
     const fallbackW: number = Math.min(screen[0] * 0.9, panelLayout.floatingWidthVp())
     this.boxW = this.clamp(storedW > 0 ? storedW : fallbackW, 240, maxW)
-    const ah: number = Number(imeStorage.get<number>('keyboardPanelActualHeight') || 0)
+    const ah: number = Number(imeStorage.get<number>('keyboardPanelActualHeight') || 0) -
+      Number(imeStorage.get<number>('keyboardExtensionHeight') || 0)
     const fallbackH: number = panelLayout.floatingHeightVp()
     this.boxH = this.clamp(ah > 0 ? ah : fallbackH, 220, this.floatingMaxHeightFor(this.boxW))
     this.boxBottom = panelLayout.panelBottomOffsetVp()
@@ -1129,9 +1123,9 @@ export struct ImeKeyboardResizeOverlay {
       if (e.type === TouchType.Cancel) {
         this.boxW = this.startW; this.boxH = this.startH; this.boxBottom = this.startBottom
         this.offX = this.startOffX; this.sideInset = this.startInset
-        if (this.floating()) {
+        if (this.floating() && edge !== 'bottom') {
           panelLayout.setFloatingBounds(this.startW, this.startH, this.startOffX, this.startBottom)
-        } else {
+        } else if (!this.floating()) {
           panelLayout.setPanelHeight(this.startH)
           panelLayout.setPanelBottomOffset(this.startBottom)
         }
@@ -1325,7 +1319,7 @@ export struct ImeKeyboardResizeOverlay {
       h = this.clamp(this.startH - dy, 220, maxH)
       bottom = this.startBottom
     } else {
-      const maxH: number = Math.max(220, Math.min(fitH, screen[1] - 12))
+      const maxH: number = Math.max(220, Math.min(fitH, this.startH + this.startBottom, screen[1] - 12))
       h = this.clamp(this.startH + dy, 220, maxH)
       const maxB: number = Math.max(0, Math.min(MAX_BOTTOM_OFFSET_VP, screen[1] - h - 12))
       bottom = this.clamp(this.startBottom + this.startH - h, 0, maxB)
@@ -1347,16 +1341,16 @@ export struct ImeKeyboardResizeOverlay {
   /** preview frame geometry in overlay-local vp. During a drag the frame spans
    *  the target keyboard rect; when idle it matches the current geometry. */
   private previewRectX(): number {
-    return this.dragging ? this.dragDx : 0
+    return !this.floating() && this.dragging ? this.dragDx : 0
   }
   private previewRectY(): number {
-    return this.dragging ? this.dragDy : 0
+    return !this.floating() && this.dragging ? this.dragDy : 0
   }
   private previewRectW(): number {
-    return Math.max(1, this.areaW + (this.dragging ? this.dragW : 0))
+    return Math.max(1, this.areaW + (!this.floating() && this.dragging ? this.dragW : 0))
   }
   private previewRectH(): number {
-    return Math.max(1, this.areaH + (this.dragging ? this.dragH : 0))
+    return Math.max(1, this.areaH + (!this.floating() && this.dragging ? this.dragH : 0))
   }
   /** HM-V2: four handle bars are pinned to the preview rect edges, so the
    *  active bar follows the finger and the other bars stay in sync with the
@@ -1418,7 +1412,7 @@ export struct ImeKeyboardResizeOverlay {
         .backgroundColor(this.activeEdge === corner ? Color.White : ImeTheme.secondary)
         .rotate({ angle: 45 }).hitTestBehavior(HitTestMode.None)
     }
-    .width(24).height(24)
+    .width(48).height(48)
     .borderRadius({ topLeft: corner === 'tl' ? 8 : 3, topRight: corner === 'tr' ? 8 : 3,
       bottomLeft: corner === 'bl' ? 8 : 3, bottomRight: corner === 'br' ? 8 : 3 })
     .backgroundColor(ImeTheme.key)
@@ -1467,17 +1461,17 @@ export struct ImeKeyboardResizeOverlay {
       // HM-Fix 四角缩放：角柄贴在预览框四角内侧（不越出面板裁剪区）。
       if (this.floating()) {
         Stack() { this.cornerBar('tl') }
-          .width(24).height(24)
+          .width(48).height(48)
           .position({ x: this.previewRectX() + 2, y: this.previewRectY() + 2 })
         Stack() { this.cornerBar('tr') }
-          .width(24).height(24)
-          .position({ x: this.previewRectX() + this.previewRectW() - 26, y: this.previewRectY() + 2 })
+          .width(48).height(48)
+          .position({ x: this.previewRectX() + this.previewRectW() - 50, y: this.previewRectY() + 2 })
         Stack() { this.cornerBar('bl') }
-          .width(24).height(24)
-          .position({ x: this.previewRectX() + 2, y: this.previewRectY() + this.previewRectH() - 26 })
+          .width(48).height(48)
+          .position({ x: this.previewRectX() + 2, y: this.previewRectY() + this.previewRectH() - 50 })
         Stack() { this.cornerBar('br') }
-          .width(24).height(24)
-          .position({ x: this.previewRectX() + this.previewRectW() - 26, y: this.previewRectY() + this.previewRectH() - 26 })
+          .width(48).height(48)
+          .position({ x: this.previewRectX() + this.previewRectW() - 50, y: this.previewRectY() + this.previewRectH() - 50 })
       }
       Row({ space: 8 }) {
         Text(this.label()).fontSize('11vp').fontColor(ImeTheme.label).maxLines(2).layoutWeight(1)
