@@ -155,7 +155,6 @@ fn request_microphone_from_foreground(
 }
 
 fn main() -> anyhow::Result<()> {
-    openless_desktop_host::build_identity::initialize(option_env!("OPENLESS_BUILD_ID"));
     openless_ui::startup::begin();
     diagnostics::init()?;
     filesystem::install();

@@ -201,7 +201,11 @@ pub(crate) fn initialize() {
     sink::initialize();
 }
 
-pub(crate) use openless_desktop_host::build_identity::build_id;
+pub(crate) fn build_id() -> &'static str {
+    let value = option_env!("OPENLESS_BUILD_ID").unwrap_or("unbound");
+    if value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) { value }
+    else { "unbound" }
+}
 
 fn legacy_is_mapped(event: &str, outcome: &str) -> bool {
     matches!((event, outcome), ("cancel", "entered") | ("cancel", "returned"))
