@@ -29,7 +29,7 @@ on:
         required: false
         default: ''
       publish_beta:
-        description: Build every platform from the tagged sources and publish the verified Beta to GitHub and OSS
+        description: Build desktop and iOS from the tagged sources and publish the verified Beta to GitHub and OSS
         type: boolean
         default: false
       macos_arm_runner:
@@ -58,7 +58,6 @@ jobs:
       tag_sha: ${{ steps.meta.outputs.tag_sha }}
       channel: ${{ steps.prep.outputs.channel }}
       full_beta: ${{ steps.meta.outputs.full_beta }}
-      harmony_channel: ${{ steps.meta.outputs.harmony_channel }}
       candidate_run: ${{ steps.candidate.outputs.run_id }}
       candidate_artifacts: ${{ steps.candidate.outputs.artifact_ids }}
     steps:
@@ -85,7 +84,6 @@ jobs:
         id: meta
         env:
           TARGET_TAG: ${{ inputs.tag || github.ref_name }}
-          AUTO_HARMONY: ${{ vars.HARMONY_AUTO_CHANNEL || 'none' }}
           PUBLISH_BETA: ${{ inputs.publish_beta || (github.event_name == 'push' && contains(github.ref_name, '-Beta.') && vars.OPENLESS_AUTO_PUBLISH_BETA == 'true') }}
           PLATFORMS: ${{ inputs.platforms || 'all' }}
           REUSE_RUN: ${{ inputs.reuse_run_id }}
@@ -109,18 +107,16 @@ jobs:
           {
             if [ "$PUBLISH_BETA" = 'true' ]; then
               [[ "$TARGET_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-Beta\.[0-9]+-tauri$ && "$PLATFORMS" = all && -z "$REUSE_RUN" ]]
-              AUTO_HARMONY=release
             fi
             echo "full_beta=$PUBLISH_BETA"
             echo "tag=$TARGET_TAG"
             echo "tag_sha=$tag_sha"
-            echo "harmony_channel=$AUTO_HARMONY"
           } >> "$GITHUB_OUTPUT"
 
       - name: Find signed release candidate for this commit
         id: candidate
         if: >-
-          (inputs.platforms || 'all') == 'all' && steps.meta.outputs.harmony_channel == 'none' &&
+          (inputs.platforms || 'all') == 'all' &&
           hashFiles('scripts/cicd/lib/release/candidate.mjs') != ''
         env:
           GH_TOKEN: ${{ github.token }}
@@ -163,9 +159,6 @@ jobs:
     with:
       platform: ${{ inputs.platforms || 'all' }}
       mode: release
-      android_abis: all
-      harmony_channel: ${{ needs.preflight.outputs.harmony_channel }}
-      upload_appgallery: ${{ needs.preflight.outputs.full_beta != 'true' }}
       full_beta: ${{ needs.preflight.outputs.full_beta == 'true' }}
       smoke: true
       source_ref: ${{ needs.preflight.outputs.tag_sha }}

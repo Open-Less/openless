@@ -15,15 +15,13 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        mobile=.
-        if [ -d mobile-source/.git ]; then mobile=mobile-source; fi
         {
           git ls-tree -z HEAD -- .cargo .gitattributes openless-all/app/.cargo openless-all/app/Cargo.toml \
             openless-all/app/Cargo.lock openless-all/app/crates openless-all/app/contract openless-all/app/assets \
             openless-all/app/vendor openless-all/macos/scripts/rustc-macos-proc-macro-wrapper.sh \
             .github/actions/cache-ios-core .github/actions/setup-rust scripts/cicd/lib/toolchain.mjs \
             scripts/cicd/lib/platforms/ios.mjs
-          git -C "$mobile" ls-tree -z HEAD -- openless-all/ios/CoreHost openless-all/ios/scripts/build-core.sh \
+          git ls-tree -z HEAD -- openless-all/ios/CoreHost openless-all/ios/scripts/build-core.sh \
             openless-all/ios/scripts/prepare-core.py openless-all/ios/scripts/collect-rust-licenses.py \
             openless-all/ios/scripts/validate-deployment.py openless-all/ios/Resources/Licenses
           rustc -vV

@@ -190,8 +190,12 @@ function verifyCandidateSignatures(directory, names, tagInfo, env) {
   if (!tagInfo.isPrerelease) installers.push(`OpenLess_${version}_x64_en-US.msi`);
   if (tagInfo.channel === 'beta') {
     const prefix = `OpenLess_${version}_ios_arm64-`;
-    const ipas = names.filter(name => name.startsWith(prefix) && /^[0-9a-f]{8}-(?:unsigned|signed)\.ipa$/.test(name.slice(prefix.length)));
-    if (ipas.length !== 1) throw new Error(`Expected one versioned iOS device IPA for Beta ${version}`);
+    const fullBeta = env.OPENLESS_FULL_BETA === 'true';
+    const ipas = names.filter(name => name.startsWith(prefix) &&
+      (fullBeta ? /^[0-9a-f]{8}-signed\.ipa$/ : /^[0-9a-f]{8}-(?:unsigned|signed)\.ipa$/).test(name.slice(prefix.length)));
+    if (ipas.length !== 1) {
+      throw new Error(`Expected one versioned ${fullBeta ? 'signed ' : ''}iOS device IPA for Beta ${version}`);
+    }
   }
   for (const name of [...installers, ...payloads]) {
     if (!names.includes(name)) throw new Error(`Release candidate is missing ${name}`);

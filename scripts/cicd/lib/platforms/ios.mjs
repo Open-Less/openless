@@ -112,7 +112,7 @@ export function buildIos({
     });
     runCommand('bash', ['scripts/build-rime.sh', target], {
       cwd: IOS_ROOT,
-      env: { ...cargoEnv, OPENLESS_RIME_TABLES_READY: '1' },
+      env: { ...cargoEnv, OPENLESS_PREDICTIONS_READY: '1', OPENLESS_RIME_TABLES_READY: '1' },
       dryRun,
       title: `Build libOpenLessRime.a (${target})`,
     });

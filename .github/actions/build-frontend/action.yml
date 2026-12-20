@@ -7,9 +7,6 @@ inputs:
   artifact-name:
     description: Artifact name for downstream jobs in this workflow
     required: true
-  flavor:
-    description: Web bundle to build (shared or gtk)
-    default: shared
 outputs:
   cache-hit:
     description: Whether this exact web compilation was reused
@@ -25,16 +22,11 @@ runs:
       id: inputs
       shell: bash
       env:
-        BUNDLE_FLAVOR: ${{ inputs.flavor }}
         SOURCE_SHA: ${{ inputs.source-sha }}
       run: |
         set -euo pipefail
         test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-        case "$BUNDLE_FLAVOR" in
-          shared) path=openless-all/app/dist ;;
-          gtk) path=openless-all/linux/web/dist ;;
-          *) exit 1 ;;
-        esac
+        path=openless-all/app/dist
         git sparse-checkout set --no-cone --stdin < .github/actions/build-frontend/inputs
         echo "path=$path" >> "$GITHUB_OUTPUT"
         node .github/actions/build-frontend/key.mjs
@@ -44,7 +36,7 @@ runs:
       id: dist
       with:
         path: ${{ steps.inputs.outputs.path }}
-        key: ${{ format('{0}-v2-{1}-{2}', 'frontend-dist', inputs.flavor, steps.inputs.outputs.digest) }}
+        key: ${{ format('{0}-v2-{1}', 'frontend-dist', steps.inputs.outputs.digest) }}
 
     - uses: ./.github/actions/setup-node-deps
       if: steps.dist.outputs.cache-hit != 'true'
@@ -52,14 +44,9 @@ runs:
         node-version: ''
 
     - name: Compile frontend bundle
-      if: steps.dist.outputs.cache-hit != 'true' && inputs.flavor == 'shared'
+      if: steps.dist.outputs.cache-hit != 'true'
       shell: bash
       run: node --input-type=module -e 'import { ensureFrontendDist } from "./scripts/cicd/lib/platforms/frontend.mjs"; ensureFrontendDist()'
-
-    - name: Compile GTK frontend bundle
-      if: steps.dist.outputs.cache-hit != 'true' && inputs.flavor == 'gtk'
-      shell: bash
-      run: node --input-type=module -e 'import { buildLinuxFrontend } from "./scripts/cicd/lib/platforms/linux.mjs"; buildLinuxFrontend()'
 
     - name: Save frontend bundle by input digest
       if: >-
