@@ -243,19 +243,19 @@ export struct ImeEmojiPanel {
     return 8
   }
 
-  private scale(): number {
+  private emojiScale(): number {
     return Math.max(0.7, Math.min(1.25, this.bodyHeight / 176, ImeMetrics.scaleFor(this.keyHeight)))
   }
 
-  private cellHeight(): number { return Math.max(22, Math.round(38 * this.scale())) }
+  private cellHeight(): number { return Math.max(22, Math.round(38 * this.emojiScale())) }
 
   private glyphSizeFor(value: string): number {
-    if (this.isKaomojiCategory()) return 14 * this.scale()
-    if (this.isWechatCategory()) return 13 * this.scale()
+    if (this.isKaomojiCategory()) return 14 * this.emojiScale()
+    if (this.isWechatCategory()) return 13 * this.emojiScale()
     // Recent mixes single emoji with long kaomoji / wechat codes: shrink
     // long picks so a whole string stays readable in an 8-column cell.
-    if (this.category === '最近' && value.length > 4) return 13 * this.scale()
-    return 25 * this.scale()
+    if (this.category === '最近' && value.length > 4) return 13 * this.emojiScale()
+    return 25 * this.emojiScale()
   }
 
   private gridKey(): string {
@@ -273,8 +273,8 @@ export struct ImeEmojiPanel {
     // 弹性高度外壳：严格跟随外层键盘高度缩放，裁掉溢出并以键盘底色铺满。
     Column() {
       Column() {
-        Text(this.heading()).fontSize(`${13 * this.scale()}vp`).fontColor(ImeTheme.secondary)
-        .width('100%').height(Math.max(20, 30 * this.scale())).textAlign(TextAlign.Start).padding({ left: 16 * this.scale(), right: 16 * this.scale() })
+        Text(this.heading()).fontSize(`${13 * this.emojiScale()}vp`).fontColor(ImeTheme.secondary)
+        .width('100%').height(Math.max(20, 30 * this.emojiScale())).textAlign(TextAlign.Start).padding({ left: 16 * this.emojiScale(), right: 16 * this.emojiScale() })
       // HM-X2: ONE scroll container. The old Scroll { Grid() } nested a
       // vertically scrollable Grid inside a vertical Scroll, so every drag had
       // two competing scrollables and the surface shook while moving. Grid
@@ -298,23 +298,23 @@ export struct ImeEmojiPanel {
       // Bottom bar: fixed return cell | scrolling categories | fixed ⌫.
       // Same colour as the keyboard surface (ImeTheme.keyboard) above it.
       Row({ space: 4 }) {
-        EmojiTab({ tabScale: this.scale(), label: '返回', glyph: '←', back: true, onTap: () => { this.panel = '' } })
+        EmojiTab({ tabScale: this.emojiScale(), label: '返回', glyph: '←', back: true, onTap: () => { this.panel = '' } })
         Scroll() {
           Row({ space: 4 }) {
-            EmojiTab({ tabScale: this.scale(), label: '最近', glyph: '◷', selected: this.category === '最近',
+            EmojiTab({ tabScale: this.emojiScale(), label: '最近', glyph: '◷', selected: this.category === '最近',
               onTap: () => this.show('最近') })
             ForEach(GROUPS, (entry: [string, string[]]) => {
-              EmojiTab({ tabScale: this.scale(), label: entry[0], glyph: entry[0], selected: this.category === entry[0],
+              EmojiTab({ tabScale: this.emojiScale(), label: entry[0], glyph: entry[0], selected: this.category === entry[0],
                 onTap: () => this.show(entry[0]) })
             }, (entry: [string, string[]]) => `${entry[0]}:${this.category === entry[0] ? '1' : '0'}`)
-          }.height(32 * this.scale())
-        }.layoutWeight(1).height(32 * this.scale())
+          }.height(32 * this.emojiScale())
+        }.layoutWeight(1).height(32 * this.emojiScale())
         .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
-        Text('⌫').fontSize(`${20 * this.scale()}vp`).fontColor(ImeTheme.label)
-          .textAlign(TextAlign.Center).width(44).height(32 * this.scale()).borderRadius(7)
+        Text('⌫').fontSize(`${20 * this.emojiScale()}vp`).fontColor(ImeTheme.label)
+          .textAlign(TextAlign.Center).width(44).height(32 * this.emojiScale()).borderRadius(7)
           .backgroundColor(ImeTheme.key).accessibilityText('退格')
           .onClick(() => session.backspace())
-      }.width('100%').height(Math.max(32, 46 * this.scale())).padding({ top: 7 * this.scale(), bottom: 7 * this.scale(), left: 4, right: 4 })
+      }.width('100%').height(Math.max(32, 46 * this.emojiScale())).padding({ top: 7 * this.emojiScale(), bottom: 7 * this.emojiScale(), left: 4, right: 4 })
       .backgroundColor(ImeTheme.keyboard)
       }.width('100%').height('100%').padding({ bottom: 6 })
       .backgroundColor(ImeTheme.keyboard)

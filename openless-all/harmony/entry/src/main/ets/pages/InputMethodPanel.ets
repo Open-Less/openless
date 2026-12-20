@@ -694,7 +694,8 @@ struct InputMethodPanel {
     // Bottom anchoring keeps the typing surface stationary even when native
     // resize and ArkUI state publication arrive in different frames.
     Stack({ alignContent: this.rightInset > 0 ? Alignment.BottomEnd : Alignment.BottomStart }) {
-    if (this.mode === 'onehand') {
+    // 固定键盘只铺工具栏和键区，保留顶部透明带与底部距底留白。
+    if (this.fixed()) {
       Column().width('100%').height(this.body() + HEADER_HEIGHT)
         .margin({ bottom: this.bottomBand() }).backgroundColor(ImeTheme.keyboard).hitTestBehavior(HitTestMode.None)
     }
