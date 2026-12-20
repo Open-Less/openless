@@ -198,14 +198,35 @@ fn piece_score(query: &str, frequency: u64, vocabulary: &T9Vocabulary) -> i64 {
     syllable_path_score(query, vocabulary).max(log_frequency(frequency)) + T9_WORD_BONUS
 }
 
-fn prune_paths(paths: &mut Vec<(i64, String)>, cap: usize) {
+// Short partial input may rely on bare syllables while the user is still
+// typing an unknown word; longer runs must stay word-backed so unbacked
+// syllable unions cannot fabricate an arbitrarily long meaningless query.
+const T9_SHORT_INPUT: usize = 8;
+const T9_SHORT_FREE_SYLLABLES: usize = 4;
+const T9_LONG_FREE_SYLLABLES: usize = 2;
+
+#[derive(Clone)]
+struct RankedPath {
+    score: i64,
+    text: String,
+    free: usize,
+    pieces: usize,
+}
+
+fn prune_paths(paths: &mut Vec<RankedPath>, cap: usize) {
     paths.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then(a.1.matches('\'').count().cmp(&b.1.matches('\'').count()))
-            .then(a.1.cmp(&b.1))
+        b.score
+            .cmp(&a.score)
+            .then(
+                a.text
+                    .matches('\'')
+                    .count()
+                    .cmp(&b.text.matches('\'').count()),
+            )
+            .then(a.text.cmp(&b.text))
     });
     let mut seen = std::collections::BTreeSet::new();
-    paths.retain(|(_, text)| seen.insert(text.clone()));
+    paths.retain(|path| seen.insert(path.text.clone()));
     paths.truncate(cap);
 }
 
@@ -216,9 +237,20 @@ fn ranked_paths(raw: &str, lock: &str, vocabulary: &T9Vocabulary) -> Vec<(i64, S
     const KEEP: usize = 16;
     let trie = digit_trie();
     let n = raw.len();
+    let short_input = n <= T9_SHORT_INPUT;
+    let max_free = if short_input {
+        T9_SHORT_FREE_SYLLABLES
+    } else {
+        T9_LONG_FREE_SYLLABLES
+    };
     let lock_prefix = (!lock.is_empty()).then(|| format!("{lock}'"));
-    let mut states: Vec<Vec<(i64, String)>> = vec![Vec::new(); n + 1];
-    states[0].push((0, String::new()));
+    let mut states: Vec<Vec<RankedPath>> = vec![Vec::new(); n + 1];
+    states[0].push(RankedPath {
+        score: 0,
+        text: String::new(),
+        free: 0,
+        pieces: 0,
+    });
     let syllable_score = |s: &str| log_frequency(vocabulary.syllables.get(s).copied().unwrap_or(0));
     for pos in 0..n {
         prune_paths(&mut states[pos], KEEP);
@@ -243,17 +275,25 @@ fn ranked_paths(raw: &str, lock: &str, vocabulary: &T9Vocabulary) -> Vec<(i64, S
             }
             let end = pos + len;
             let add = syllable_score(syllable);
-            for (score, text) in &source {
-                let candidate = if text.is_empty() {
+            for path in &source {
+                if path.free >= max_free {
+                    continue;
+                }
+                let candidate = if path.text.is_empty() {
                     syllable.to_owned()
                 } else {
-                    let mut next = String::with_capacity(text.len() + 1 + syllable.len());
-                    next.push_str(text);
+                    let mut next = String::with_capacity(path.text.len() + 1 + syllable.len());
+                    next.push_str(&path.text);
                     next.push('\'');
                     next.push_str(syllable);
                     next
                 };
-                states[end].push((score + add, candidate));
+                states[end].push(RankedPath {
+                    score: path.score + add,
+                    text: candidate,
+                    free: path.free + 1,
+                    pieces: path.pieces,
+                });
             }
         }
         for end in pos + 1..=n {
@@ -270,23 +310,32 @@ fn ranked_paths(raw: &str, lock: &str, vocabulary: &T9Vocabulary) -> Vec<(i64, S
                     }
                 }
                 let add = piece_score(query, *frequency, vocabulary);
-                for (score, text) in &source {
-                    let candidate = if text.is_empty() {
+                for path in &source {
+                    let candidate = if path.text.is_empty() {
                         query.clone()
                     } else {
-                        let mut next = String::with_capacity(text.len() + 1 + query.len());
-                        next.push_str(text);
+                        let mut next = String::with_capacity(path.text.len() + 1 + query.len());
+                        next.push_str(&path.text);
                         next.push('\'');
                         next.push_str(query);
                         next
                     };
-                    states[end].push((score + add, candidate));
+                    states[end].push(RankedPath {
+                        score: path.score + add,
+                        text: candidate,
+                        free: path.free,
+                        pieces: path.pieces + 1,
+                    });
                 }
             }
         }
     }
     prune_paths(&mut states[n], 8);
-    states[n].iter().cloned().collect()
+    states[n]
+        .iter()
+        .filter(|path| short_input || path.pieces > 0)
+        .map(|path| (path.score, path.text.clone()))
+        .collect()
 }
 
 pub fn t9(raw: &str, lock: &str) -> Result<T9Plan, Error> {
@@ -354,7 +403,9 @@ pub fn t9_with_vocabulary(
     if !lock.is_empty() && !syllables.iter().any(|s| s == lock) {
         return Err(Error::Invalid);
     }
-    let fallback = if lock.is_empty() {
+    let fallback = if raw.len() > T9_SHORT_INPUT {
+        Vec::new()
+    } else if lock.is_empty() {
         suffix[0].clone()
     } else {
         let code = digits(lock);
@@ -627,6 +678,32 @@ mod tests {
         assert!(t9("10", "").is_err());
         assert!(t9(&"9".repeat(33), "").is_err());
         assert!(t9(&"2".repeat(32), "").unwrap().queries.len() <= 8);
+    }
+    #[test]
+    fn t9_long_unbacked_digits_do_not_fabricate_overlong_garbage() {
+        let vocab = T9Vocabulary::new([("nihao", 500), ("zhongguo", 400)]);
+        // Long unbacked digit runs must not concatenate arbitrary syllables
+        // into a meaningless full-length pinyin query.
+        let unbacked = "2".repeat(32);
+        let plan = t9_with_vocabulary(&unbacked, "", &vocab).unwrap();
+        assert!(
+            plan.queries.is_empty(),
+            "unbacked long digits fabricated queries: {:?}",
+            plan.queries
+        );
+        // Word-backed long digit strings still decode as bounded word paths.
+        let segmented = t9_with_vocabulary("6442664426", "", &vocab).unwrap();
+        assert_eq!(segmented.queries[0], "ni'hao'ni'hao");
+        for query in &segmented.queries {
+            assert!(query.matches('\'').count() <= 4, "runaway query: {query}");
+        }
+        let mixed = "94269249426924942692";
+        let plan = t9_with_vocabulary(mixed, "", &vocab).unwrap();
+        assert!(
+            plan.queries.is_empty(),
+            "unbacked mixed long digits fabricated queries: {:?}",
+            plan.queries
+        );
     }
     #[test]
     fn t9_reachable_frequency_before_lexical_pruning_and_lock() {

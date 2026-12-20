@@ -239,6 +239,38 @@ fn nine_key_long_input_keeps_full_span_top() {
     assert!(r.choices.len() <= 128);
 }
 #[test]
+fn nine_key_long_input_never_returns_digit_literals_or_short_span_first() {
+    let d = data();
+    for raw in [
+        "6442664426644266442664426",
+        "644261111111111111111",
+        "644260000000000000000",
+    ] {
+        let r = query(&d, raw, Mode::Nine);
+        assert!(!r.choices.is_empty(), "{raw}");
+        assert!(
+            r.choices
+                .iter()
+                .all(|c| !c.text.chars().any(|ch| ch.is_ascii_digit())),
+            "digit literal leaked for {raw}: {:?}",
+            r.choices
+                .iter()
+                .map(|c| &c.text)
+                .take(8)
+                .collect::<Vec<_>>()
+        );
+        // Consumed span stays primary: a shorter prefix never outranks a
+        // longer consumed draft just because it has more characters.
+        let longest_end = r.choices.iter().map(|c| c.bytes.end).max().unwrap();
+        assert_eq!(r.choices[0].bytes.end, longest_end, "{raw}");
+        let mut prev_end = usize::MAX;
+        for c in &r.choices {
+            assert!(c.bytes.end <= prev_end, "span order broke for {raw}: {c:?}");
+            prev_end = c.bytes.end;
+        }
+    }
+}
+#[test]
 fn nine_key_prefix_keeps_word_completions_after_exact_posting() {
     let d = data();
     // "64" already has the exact single-character posting 你; it must still

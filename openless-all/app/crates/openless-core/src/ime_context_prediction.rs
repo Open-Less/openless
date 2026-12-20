@@ -87,7 +87,7 @@ pub fn predict(
         return Err(Error::Limit);
     }
     let lm = crate::ime_compact_lm::snapshot();
-    let mut found = std::collections::BTreeMap::<String, Prediction>::new();
+    let mut found = std::collections::BTreeMap::<String, (Prediction, u32)>::new();
     let context = MixedInput::new(before).map_err(|_| Error::InvalidInput)?;
     for entry in dictionary {
         if entry.left.is_empty()
@@ -127,10 +127,8 @@ pub fn predict(
             let mean = score / entry.next.chars().count().max(1) as f32;
             ((mean / std::f32::consts::LN_2 + 35.).clamp(0., 35.) * 2.) as u32
         });
-        let score = u32::from(entry.weight)
-            + entry.left.chars().count() as u32 * 8
-            + personal as u32 * 16
-            + lm_weight;
+        let evidence = u32::from(entry.weight) + personal as u32 * 16 + lm_weight;
+        let score = evidence + entry.left.chars().count() as u32 * 8;
         let prediction = Prediction {
             text: entry.next.clone(),
             score,
@@ -138,16 +136,35 @@ pub fn predict(
             personal_count: personal,
         };
         match found.get(&entry.next) {
-            Some(old) if old.score >= score => {}
+            Some((old, old_evidence)) if old.score >= score && *old_evidence >= evidence => {}
             _ => {
-                found.insert(entry.next.clone(), prediction);
+                found.insert(entry.next.clone(), (prediction, evidence));
             }
         }
     }
+    // Discard obvious low-score filler before ordering: a candidate needs both
+    // a minimal absolute prediction score and minimal lexical/context evidence.
+    const MIN_SCORE: u32 = 12;
+    const MIN_EVIDENCE: u32 = 3;
+    const RELATIVE_EVIDENCE_KEEP: u32 = 16;
     let mut out: Vec<_> = found.into_values().collect();
-    out.sort_by(|a, b| b.score.cmp(&a.score).then(a.text.cmp(&b.text)));
+    let best_evidence = out.iter().map(|(_, evidence)| *evidence).max().unwrap_or(0);
+    out.retain(|(prediction, evidence)| {
+        prediction.score >= MIN_SCORE
+            && *evidence >= MIN_EVIDENCE
+            && evidence.saturating_mul(RELATIVE_EVIDENCE_KEEP) >= best_evidence
+    });
+    // Longer predictions lead, same length ordered by semantic/frequency score.
+    out.sort_by(|(a, _), (b, _)| {
+        b.text
+            .chars()
+            .count()
+            .cmp(&a.text.chars().count())
+            .then_with(|| b.score.cmp(&a.score))
+            .then_with(|| a.text.cmp(&b.text))
+    });
     out.truncate(limit);
-    Ok(out)
+    Ok(out.into_iter().map(|(prediction, _)| prediction).collect())
 }
 fn edge(s: &str, first: bool) -> Option<Kind> {
     let input = MixedInput::new(s).ok()?;
@@ -370,6 +387,42 @@ mod tests {
             predict(private, "", &[], &store, 0),
             Err(Error::PrivacyDenied)
         ));
+    }
+    #[test]
+    fn predictions_order_longest_first_then_score_and_drop_low_fill() {
+        let store = LearningStore::new(1, 1).unwrap();
+        let d = vec![
+            NextWord {
+                left: "用".into(),
+                next: "科技".into(),
+                weight: 10,
+            },
+            NextWord {
+                left: "用".into(),
+                next: "发展".into(),
+                weight: 50,
+            },
+            NextWord {
+                left: "用".into(),
+                next: "技术产业".into(),
+                weight: 10,
+            },
+            NextWord {
+                left: "用".into(),
+                next: "好".into(),
+                weight: 10,
+            },
+            NextWord {
+                left: "用".into(),
+                next: "的".into(),
+                weight: 1,
+            },
+        ];
+        let r = predict(p(), "用", &d, &store, 8).unwrap();
+        let texts: Vec<_> = r.iter().map(|x| x.text.as_str()).collect();
+        assert_eq!(texts, ["技术产业", "发展", "科技", "好"]);
+        // Same-length predictions remain ordered by semantic/frequency score.
+        assert!(r[1].score > r[2].score);
     }
     #[test]
     fn prediction_personal_weight_requires_confirmed_sample_and_current_permission() {

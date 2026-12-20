@@ -213,7 +213,7 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
     if !matches!(mode, Mode::Keys(k) if k.is_wubi())
         && !literal.is_ascii_alphabetic()
         && literal != '\''
-        && !(mode == Mode::Nine && matches!(literal, '2'..='9'))
+        && !(mode == Mode::Nine && literal.is_ascii_digit())
     {
         result.push(Edge {
             first_end: 0,

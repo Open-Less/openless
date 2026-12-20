@@ -756,15 +756,25 @@ impl Controller {
         }
         let mut seen = std::collections::HashSet::new();
         output.retain(|s| s != &p.input && seen.insert(s.clone()));
-        // Final display order (all Chinese lanes, incl. T9): among rows that
-        // contain Chinese, more characters first. Non-Chinese rows (raw
-        // English, emoji appendages) keep their reranker positions — Chinese
-        // length must never promote an emoji above its word, so such rows
-        // are anchored in place and only the Chinese slots are re-ordered
-        // among themselves. Stable within equal lengths: paging (fixed
-        // 6/page, by id) and commit indices never jump; consumption ends
-        // travel with each candidate unchanged.
-        {
+        // T9 never returns raw digits as a candidate; the digit composition
+        // stays in the host raw text and any digit-bearing row is a literal
+        // fallback, not a Chinese reading.
+        if self.pro.config.t9 {
+            output.retain(|s| !s.chars().any(|c| c.is_ascii_digit()));
+        }
+        // Final display order (all Chinese lanes, incl. short T9 drafts): among
+        // rows that contain Chinese, more characters first within the same
+        // consumed span. Non-Chinese rows (raw English, emoji appendages) keep
+        // their reranker positions — Chinese length must never promote an emoji
+        // above its word, so such rows are anchored in place and only the
+        // Chinese slots are re-ordered among themselves. Stable within equal
+        // lengths: paging (fixed 6/page, by id) and commit indices never jump;
+        // consumption ends travel with each candidate unchanged. A long T9
+        // draft keeps the reranker score order: blindly promoting the longest
+        // row there surfaces an overlong garbage concatenation from an
+        // ambiguous digit run above the best-scored reading.
+        let promote_han_length = !self.pro.config.t9 || p.input.chars().count() <= 8;
+        if promote_han_length {
             // Pure-Han rows only are re-ordered among their own slots: a
             // word+emoji appendage (我很开心😄) contains Han but is not a
             // pure-Han candidate, so it stays anchored (it must never be

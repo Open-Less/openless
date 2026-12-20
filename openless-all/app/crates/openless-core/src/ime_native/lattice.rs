@@ -160,6 +160,16 @@ fn locked(mode: Mode, raw: &str, prefix: &[String]) -> Option<Lock> {
         starts,
     })
 }
+// A separator consumes its byte without emitting a candidate character.
+// Apostrophes are explicit pinyin boundaries; in nine-key mode 0/1 digits
+// are non-letter separators and must never surface as literal digits.
+fn silent_boundary(mode: Mode, raw: &[u8], at: usize) -> bool {
+    match raw[at] {
+        b'\'' => at > 0 && raw[at - 1] != b'\'',
+        b'0' | b'1' if mode == Mode::Nine => true,
+        _ => false,
+    }
+}
 fn prune(paths: &mut Vec<Path>, cap: usize) {
     paths.sort_by(|a, b| {
         (a.completion, Reverse(a.score), &a.text, a.edited).cmp(&(
@@ -221,7 +231,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
         if reachable[i] > 1 {
             continue;
         }
-        if i > 0 && req.raw.as_bytes()[i] == b'\'' && req.raw.as_bytes()[i - 1] != b'\'' {
+        if silent_boundary(req.stamp.mode, req.raw.as_bytes(), i) {
             reachable[i + 1] = reachable[i + 1].min(reachable[i]);
         }
         for edge in edges {
@@ -270,7 +280,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
     for (end, edges) in incoming.iter_mut().enumerate().skip(1) {
         let (prefixes, rest) = graph.split_at_mut(end);
         let target = &mut rest[0];
-        if end > 1 && req.raw.as_bytes()[end - 1] == b'\'' && req.raw.as_bytes()[end - 2] != b'\'' {
+        if end > 0 && silent_boundary(req.stamp.mode, req.raw.as_bytes(), end - 1) {
             target.extend(prefixes[end - 1].iter().filter(|p| !p.completion).cloned());
         }
         // A path may not stop halfway through a syllable the user confirmed:
@@ -479,14 +489,17 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
     let mut choices: Vec<Choice> = choices.into_iter().map(|(_, c)| c).collect();
     seen.clear();
     choices.retain(|c| seen.insert((c.bytes.end, c.text.clone())));
-    // Final display order for nine-key drafts: more Chinese characters first,
-    // ties keep the score order above (stable sort). The primary key stays
-    // consumed input length (bytes.end), so partial-prefix candidates never
-    // jump ahead of a longer consumed span and commit indices stay intact;
-    // character count only breaks ties within the same consumed span, where
-    // a two-char reading of the same digits must precede a one-char one.
+    // Final display order for nine-key drafts: the consumed span stays the
+    // primary key so partial-prefix candidates never jump ahead of a longer
+    // consumed span. Within the same span more Chinese characters first,
+    // preserving the score/tier order above for equal-length ties (stable
+    // sort), so a two-char reading precedes a one-char one on the same digits.
     if req.stamp.mode == Mode::Nine {
-        choices.sort_by(|a, b| b.text.chars().count().cmp(&a.text.chars().count()));
+        choices.sort_by(|a, b| {
+            Reverse(a.bytes.end)
+                .cmp(&Reverse(b.bytes.end))
+                .then_with(|| b.text.chars().count().cmp(&a.text.chars().count()))
+        });
     }
     if let Some(i) = alternate
         .and_then(|text| {
