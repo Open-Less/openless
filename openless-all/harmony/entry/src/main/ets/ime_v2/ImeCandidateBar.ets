@@ -242,6 +242,11 @@ export struct ImeCandidateBar {
     }.loop(false).indicator(this.pages().length > 1).layoutWeight(1).width('100%')
   }
 
+  private menuChoices(): ImeMenuChoice[] {
+    if (this.tab === ImeMenuTab.Input) return this.inputs
+    return this.forms
+  }
+
   @Builder
   private menu() {
     Column() {
@@ -256,7 +261,7 @@ export struct ImeCandidateBar {
         this.toolPages(T.toolColumns(this.panelWidth))
       } else {
         Grid() {
-          ForEach(this.tab === ImeMenuTab.Input ? this.inputs : this.forms, (item: ImeMenuChoice) => {
+          ForEach(this.menuChoices(), (item: ImeMenuChoice) => {
             GridItem() {
               Text(item.label).width('100%').height(48).textAlign(TextAlign.Center).fontColor(T.label)
                 .fontSize(T.font(T.menuFont)).borderRadius(14)
