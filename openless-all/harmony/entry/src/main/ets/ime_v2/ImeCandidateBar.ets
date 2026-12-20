@@ -151,14 +151,23 @@ export struct ImeCandidateBar {
   @Builder
   private buildToolbar() {
     Row() {
-      Image($r('app.media.openless_icon')).width(32 * T.toolbarRatio(this.panelWidth))
+      Image(this.menuOpen ? $r('app.media.ime_chevron_down') : $r('app.media.openless_icon')).width(32 * T.toolbarRatio(this.panelWidth))
         .height(32 * T.toolbarRatio(this.panelWidth)).objectFit(ImageFit.Contain)
-        .borderRadius(8).accessibilityText('OpenLess').onClick(() => {
+        .borderRadius(8).accessibilityText(this.menuOpen ? '返回键盘' : 'OpenLess').onClick(() => {
           if (this.menuOpen) this.showPanel(false)
           else this.openMenu(ImeMenuTab.Tools)
         })
         .margin({ right: 12 * T.toolbarRatio(this.panelWidth) })
       ForEach(this.positions, (i: number) => {
+        if (i === Math.floor(IME_TOOLBAR_SLOTS / 2)) {
+          Image(this.menuOpen ? $r('app.media.ime_chevron_up') : $r('app.media.ime_chevron_down'))
+            .width(32 * T.toolbarRatio(this.panelWidth)).height(T.headerHeight).objectFit(ImageFit.Contain)
+            .accessibilityText(this.menuOpen ? '收起工具栏' : '展开工具栏')
+            .onClick(() => {
+              if (this.menuOpen) this.showPanel(false)
+              else this.openMenu(ImeMenuTab.Tools)
+            })
+        }
         Row() {
           if (this.slots[i] !== undefined && this.slots[i].length > 0) {
             ImeToolIcon({ glyph: this.slots[i], iconSize: 30 * T.toolbarRatio(this.panelWidth) })
@@ -167,6 +176,10 @@ export struct ImeCandidateBar {
           .enabled(!!this.slots[i]).accessibilityText(this.slots[i] ? imeToolLabel(this.slots[i]) : '')
           .onClick(() => this.dispatch(ImeMenuTab.Tools, this.slots[i]))
       })
+      Row() {
+        ImeToolIcon({ glyph: 'resize', iconSize: 24 * T.toolbarRatio(this.panelWidth) })
+      }.width(36).height('100%').justifyContent(FlexAlign.Center)
+        .accessibilityText('大小与位置').onClick(() => this.dispatch(ImeMenuTab.Tools, 'resize'))
       Row() {
         Image($r('app.media.ime_chevron_down')).width(30 * T.toolbarRatio(this.panelWidth)).aspectRatio(1)
       }.width(44).height('100%').justifyContent(FlexAlign.Center)
@@ -252,11 +265,12 @@ export struct ImeCandidateBar {
     Column() {
       Row() {
         ForEach(this.tabs, (title: string, i: number) => {
-          Text(title).layoutWeight(1).height(32).textAlign(TextAlign.Center).fontSize(T.font(T.menuFont))
+          Text(title).layoutWeight(1).height(28).textAlign(TextAlign.Center).fontSize(T.font(T.menuFont) * 0.88)
+            .maxLines(1).minFontSize('9vp').textOverflow({ overflow: TextOverflow.Ellipsis })
             .borderRadius(13).backgroundColor(this.tab === i ? T.key : Color.Transparent).fontColor(T.label)
             .accessibilityText(title + (this.tab === i ? '，已选中' : '')).onClick(() => { this.tab = i })
         })
-      }.height(36).width('100%').borderRadius(16).backgroundColor(T.functionKey).padding({ left: 3, right: 3 })
+      }.height(32).width('88%').alignSelf(ItemAlign.Center).borderRadius(16).backgroundColor(T.functionKey).padding({ left: 3, right: 3 })
       if (this.tab === ImeMenuTab.Tools) {
         this.toolPages(T.toolColumns(this.panelWidth))
       } else {

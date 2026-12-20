@@ -64,6 +64,30 @@ struct InputMethodPanel {
   @LocalStorageProp('actorRows') rows: LiveRow[] = []
   @LocalStorageProp('voicePhase') phase: string = 'idle'
   private holding: boolean = false
+  private toolbarMoving: boolean = false
+  private toolbarStartX: number = 0
+  private toolbarStartY: number = 0
+
+  private moveFloatingToolbar(event: TouchEvent): void {
+    if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+      if (this.toolbarMoving) panelLayout.endMove()
+      this.toolbarMoving = false
+      return
+    }
+    if (this.mode !== 'floating' || this.panel === '键盘大小') return
+    const touch = event.touches[0]
+    if (!touch) return
+    if (event.type === TouchType.Down) {
+      // The candidate component also contains expanded pages. Only its header moves the window.
+      if (touch.y > ImeThemeV2.headerHeight) return
+      this.toolbarStartX = touch.screenX
+      this.toolbarStartY = touch.screenY
+      this.toolbarMoving = true
+      panelLayout.beginMove()
+    } else if (event.type === TouchType.Move && this.toolbarMoving) {
+      panelLayout.drag(touch.screenX - this.toolbarStartX, touch.screenY - this.toolbarStartY)
+    }
+  }
   private resizeCard(): void { void panelLayout.setExtensionHeight(raisedExtensionHeight(this.raised)) }
 
   aboutToAppear(): void {
@@ -72,6 +96,8 @@ struct InputMethodPanel {
     this.reset()
   }
   aboutToDisappear(): void {
+    if (this.toolbarMoving) panelLayout.endMove()
+    this.toolbarMoving = false
     if (this.holding) this.voice('cancel')
     session.unbindPresentationFrame()
   }
@@ -267,6 +293,10 @@ struct InputMethodPanel {
 
   build() {
     Stack({ alignContent: Alignment.BottomStart }) {
+      if (this.mode === 'onehand') {
+        Row().width('100%').height('100%').backgroundColor(ImeThemeV2.surface)
+          .hitTestBehavior(HitTestMode.None)
+      }
       Column() {
         if (this.pill() > 0) {
           Text(this.draft).height(this.pill()).maxLines(1).fontSize('14vp').fontColor(ImeThemeV2.label)
@@ -296,6 +326,7 @@ struct InputMethodPanel {
             this.expanded = open
             if (!open && (this.panel === '键盘' || this.panel === '工具')) this.panel = ''
           } }).backgroundColor(ImeThemeV2.surface)
+          .onTouch((event: TouchEvent) => this.moveFloatingToolbar(event))
         if (!this.expanded) {
           Stack({ alignContent: Alignment.TopStart }) {
             Column() { this.bodyView() }.width('100%').height('100%').justifyContent(FlexAlign.Center)
@@ -316,6 +347,7 @@ struct InputMethodPanel {
           onPreview: (_body: number, _bottom: number, room: number) => { void panelLayout.setResizeAvoidHeight(room) } })
       }
     }.width('100%').height('100%').backgroundColor(ImeThemeV2.surface)
+      .borderRadius(this.mode === 'floating' ? 14 : 0).clip(this.mode === 'floating')
       .onAreaChange((_old: Area, area: Area) => { this.heightVp = Number(area.height) })
   }
 }

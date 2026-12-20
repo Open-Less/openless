@@ -1,3 +1,5 @@
+import { Api } from '../../data/Api'
+import { StylePack } from '../../data/Types'
 import { inputSession as session, imeStorage } from '../../inputmethod/InputSession'
 import { panelLayout, MAX_BOTTOM_OFFSET_VP, raisedExtensionHeight } from '../../inputmethod/PanelLayout'
 import { DEFAULT_HEIGHT, HEADER_HEIGHT, KEYBOARD_CHROME, PILL_RAISE_VP, ROW_GAP, KEY_GAP, RAISED_ASSISTANT_HEIGHT, RAISED_COMPUTER_HEIGHT } from '../../inputmethod/KeyboardMetrics'
@@ -419,18 +421,46 @@ export struct ImeVoice {
 @Component
 export struct AssistantPanel {
   @Link panel: string
-  @Prop polish: boolean = false
-  @State private style: string = '标准'
+  @Prop @Watch('refreshPolishSelection') polish: boolean = false
+  @State private polishStyleLabel: string = ''
+  @State private polishStyleId: string = ''
+  @State private polishPacks: StylePack[] = []
+  private styleReadEpoch: number = 0
   // 小艺参考图：翻译输入框空态先显示「点击开始翻译」，点按进入输入态后显示
   // 「输入要翻译的内容」；纯本地视觉状态，不改动输入会话。
   @State private inputting: boolean = false
-  private styles: string[] = ['原文', '轻度润色', '标准', '清晰结构', '正式表达']
+  private polishPackLabel(pack: StylePack): string {
+    return pack.id === 'builtin.raw' ? '原文' : pack.name
+  }
+
+  aboutToAppear(): void { this.refreshPolishSelection() }
+
+  private refreshPolishSelection(): void {
+    if (this.polish) void this.loadPolishSelection()
+  }
+
+  private async loadPolishSelection(): Promise<void> {
+    const epoch: number = ++this.styleReadEpoch
+    try {
+      const snapshot = await Api.settings()
+      const packs = await Api.stylePacks()
+      if (epoch !== this.styleReadEpoch) return
+      this.polishPacks = packs
+      this.polishStyleId = snapshot.preferences.activeStylePackId || ''
+      const selected = packs.find((pack: StylePack) => pack.id === this.polishStyleId)
+      this.polishStyleLabel = selected ? this.polishPackLabel(selected) :
+        (this.polishStyleId ? '当前风格' : '原文')
+    } catch (_) {
+      if (epoch === this.styleReadEpoch) this.polishStyleLabel = '读取风格失败'
+    }
+  }
   private langCodes: string[] = ['zh', 'en', 'ja', 'ko']
   @LocalStorageProp('actorStudio') studio: LiveStudio = { raw: '', source: 'zh', target: 'en', preview: '', status: '', ink: [] }
   @LocalStorageProp('actorActive') live: boolean = false
   @LocalStorageProp('fullAccess') access: boolean = false
   @LocalStorageProp('actorPro') config: string = '{}'
   aboutToDisappear(): void {
+    this.styleReadEpoch++
     // HM-R3: 仅当确实有进行中的生成/已生成的预览时才取消并清状态；
     // 无输入未操作时面板卸载绝不写「已取消，原文保留」之类文案——那正是
     // 旧版取消翻译面板就莫名冒出该提示、且下次打开仍残留的根源。
@@ -466,7 +496,7 @@ export struct AssistantPanel {
   private selectorLabel(): string {
     // HM-P1-G: 翻译语言选择器直接显示语言名（英语/日语/韩语/中文），去掉「译为」二字。
     // 小艺参考图：翻译态胶囊改为语言对缩写（中 ⇌ 英），润色态仍显示风格名。
-    return this.polish ? this.style : this.langPairLabel()
+    return this.polish ? (this.polishStyleLabel || '读取风格中') : this.langPairLabel()
   }
   /** 翻译输入框占位/正文：有预览/草稿/状态时显示其文本，空态显示小艺参考
    *  图的「点击开始翻译」（未点按）/「输入要翻译的内容」（点按后）。 */
@@ -499,8 +529,16 @@ export struct AssistantPanel {
     if (text.indexOf('已取消') >= 0) return this.studio.raw || ''
     return text
   }
-  private selectStyle(item: string): void {
-    this.style = item
+  private async selectPolishPack(pack: StylePack): Promise<void> {
+    const epoch: number = ++this.styleReadEpoch
+    try {
+      const snapshot = await Api.activateStylePack(pack.id)
+      if (epoch !== this.styleReadEpoch) return
+      this.polishStyleId = snapshot.preferences.activeStylePackId || ''
+      this.polishStyleLabel = this.polishPackLabel(pack)
+    } catch (_) {
+      if (epoch === this.styleReadEpoch) void this.loadPolishSelection()
+    }
   }
   private selectLanguage(code: string): void {
     session.setTranslationLanguage(code)
@@ -518,11 +556,11 @@ export struct AssistantPanel {
   @Builder selectorMenu() {
     Menu() {
       if (this.polish) {
-        ForEach(this.styles, (item: string) => {
-          MenuItem({ content: item })
-            .selected(item === this.style)
-            .onChange(() => this.selectStyle(item))
-        }, (item: string) => 'polish-' + item)
+        ForEach(this.polishPacks, (pack: StylePack) => {
+          MenuItem({ content: this.polishPackLabel(pack) })
+            .selected(pack.id === this.polishStyleId)
+            .onChange((selected: boolean) => { if (selected) void this.selectPolishPack(pack) })
+        }, (pack: StylePack) => 'polish-' + pack.id)
       } else {
         ForEach(this.langCodes, (code: string) => {
           MenuItem({ content: this.langLabel(code) })
