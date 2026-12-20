@@ -99,6 +99,7 @@ export struct CredentialsPage {
   @State private loading: boolean = false;
   @State private pageBusy: boolean = false;
   @State private pendingPipeline: string = '';
+  @State private previewOmni: boolean = false;
 
   @StorageLink('overlayOpen') overlayFlag: boolean = false;
   @StorageLink('overlayBackRequest') @Watch('onOverlayBack') overlayBackRequest: number = 0;
@@ -188,11 +189,17 @@ export struct CredentialsPage {
     }
   }
 
-  private async loadCredentialStatus(): Promise<CredentialStatus> {
+  private platformDisabled(error: Object): boolean {
+    return /HarmonyOS\s+[\d.]+\s*\([^)]*\)\s+is disabled\b/i.test((error as Error).message ?? '');
+  }
+
+  private async loadCredentialStatus(preferences: UserPreferences): Promise<CredentialStatus> {
     try {
       return await Api.credentialStatus();
     } catch (error) {
-      if (this.unsupportedKind(error as Object)) return { pipelineMode: 'traditional' };
+      if (this.unsupportedKind(error as Object) || this.platformDisabled(error as Object)) {
+        return { pipelineMode: preferences.pipelineMode ?? (preferences.multimodalPipelineEnabled ? 'multimodal' : 'traditional') };
+      }
       throw error as Error;
     }
   }
@@ -202,7 +209,7 @@ export struct CredentialsPage {
     this.loading = true;
     try {
       const snapshot: SettingsSnapshot = await this.loadSnapshot();
-      const status: CredentialStatus = await this.loadCredentialStatus();
+      const status: CredentialStatus = await this.loadCredentialStatus(snapshot.preferences);
       const asr: Channel[] = await this.loadChannels('asr');
       const llm: Channel[] = await this.loadChannels('llm');
       const omni: Channel[] = await this.loadChannels('omni');
@@ -250,6 +257,7 @@ export struct CredentialsPage {
       if (!this.pageActive || generation !== this.loadGeneration) return;
       this.prefs = snapshot.preferences;
       this.status = status;
+      if (status.pipelineMode === 'multimodal') this.previewOmni = false;
       this.asrChannels = asr;
       this.llmChannels = llm;
       this.omniChannels = omni;
@@ -266,19 +274,21 @@ export struct CredentialsPage {
   }
 
   private isMultimodal(): boolean {
-    return this.status.pipelineMode === 'multimodal';
+    return this.previewOmni || this.status.pipelineMode === 'multimodal';
   }
 
   private async switchPipeline(multimodal: boolean): Promise<void> {
     const mode: string = multimodal ? 'multimodal' : 'traditional';
-    if (this.pageBusy || this.loading || this.editorOpen || this.status.pipelineMode === mode) return;
+    if (this.pageBusy || this.loading || this.editorOpen) return;
+    this.previewOmni = false;
+    if (this.status.pipelineMode === mode) return;
     this.pageBusy = true;
     try {
       this.pendingPipeline = mode;
       const snapshot: SettingsSnapshot = await Api.writePipelineMode(mode);
       this.onPreferencesChanged();
       this.prefs = snapshot.preferences;
-      const updated = await Api.credentialStatus();
+      const updated = await this.loadCredentialStatus(snapshot.preferences);
       if (this.reduceMotion) {
         this.status = updated;
       } else {
@@ -288,7 +298,9 @@ export struct CredentialsPage {
       }
       this.error = '';
     } catch (error) {
-      this.error = (error as Error).message;
+      // A rejected activation must not prevent configuring the first omni channel.
+      this.previewOmni = multimodal && this.platformDisabled(error as Object);
+      this.error = this.previewOmni ? '' : (error as Error).message;
     } finally {
       this.pendingPipeline = '';
       this.pageBusy = false;
@@ -453,6 +465,17 @@ export struct CredentialsPage {
     this.editorOpen = true;
     Nav.acquireOverlay('credentials-editor');
     return true;
+  }
+
+  private openLocalProvider(): void {
+    const existing = this.llmChannels.find((channel: Channel) => channel.providerType === 'lmstudio');
+    if (existing) {
+      this.openEdit('llm', existing);
+    } else if (!this.llmDescriptors.some((item: ProviderDescriptor) => item.providerType === 'lmstudio')) {
+      notify(this.t('当前服务未提供 LM Studio'));
+    } else if (this.beginEditor('llm')) {
+      this.chooseProvider('lmstudio');
+    }
   }
 
   private openCreate(kind: string): void {
@@ -1018,6 +1041,11 @@ export struct CredentialsPage {
             ErrorNote({ message: this.error, onRetry: () => { this.reload(); } })
           }
           this.statusCard()
+          SettingsSection({ title: this.t('本地模型供应商') }) {
+            RowItem({ title: 'LM Studio', subtitle: this.t('接口地址（Base URL）') + ' · ' + this.t('模型名称'),
+              showDivider: false, onTap: () => this.openLocalProvider() })
+              .enabled(!this.loading && !this.pageBusy)
+          }
           if (this.isMultimodal()) {
             Column({ space: Space.md }) {
               this.audioSummary()
@@ -1054,7 +1082,7 @@ export struct CredentialsPage {
   }
 
   private pipelineSelected(multimodal: boolean): boolean {
-    return ((this.pendingPipeline || this.status.pipelineMode) === 'multimodal') === multimodal;
+    return (this.pendingPipeline ? this.pendingPipeline === 'multimodal' : this.isMultimodal()) === multimodal;
   }
 
   @Builder
@@ -1094,7 +1122,10 @@ export struct CredentialsPage {
             Button(this.t('多模态模型')).onClick(() => this.switchPipeline(true))
           }.enabled(!this.pageBusy)
         }
-        if (this.status.pipelineMode === 'traditional') {
+        if (this.previewOmni && this.status.pipelineMode !== 'multimodal') {
+          Button(this.t('多模态尚未启用，配置后重试')).onClick(() => this.switchPipeline(true))
+        }
+        if (!this.previewOmni && this.status.pipelineMode === 'traditional') {
           Divider().color(Palette.line()).strokeWidth(0.5).opacity(0.55)
           Row({ space: 12 }) {
             Column({ space: 3 }) {

@@ -82,6 +82,7 @@ export struct DockIcon {
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
       Image(this.texture()).width(20).height(1280).objectFit(ImageFit.Fill)
+        .position({ x: 0, y: 0 })
         .colorFilter(this.tint())
         .translate({ y: -20 * this.frame })
     }

@@ -55,7 +55,7 @@ export struct AppShell {
   // Dual-page drag preview: outgoing page snapshot (captured once at lock)
   // plus the live adjacent page, both positioned from dragX in the same frame.
   private dragSnapshot: image.PixelMap | undefined = undefined;
-  private dragNeighborRoute: string = '';
+  @State private dragNeighborRoute: string = '';
   private dragAnimToken: number = 0;
   private dockSwipeEnabled(): boolean {
     return Nav.DOCK_MAIN.indexOf(this.route) >= 0 && !this.dockHidden() && !this.overlayOpen &&
@@ -100,7 +100,9 @@ export struct AppShell {
   }
   private neighborX(): number {
     const width = this.dragWidth();
-    return this.dragX < 0 ? this.dragX + width : this.dragX - width;
+    // During snap-back dragX reaches zero before the animation finishes.
+    const next = Nav.DOCK_MAIN.indexOf(this.dragNeighborRoute) > Nav.DOCK_MAIN.indexOf(this.route);
+    return this.dragX + (next ? width : -width);
   }
   private onPanStart(event: GestureEvent): void {
     this.dragStartX = event.offsetX;
@@ -135,7 +137,7 @@ export struct AppShell {
       }
       this.dragNeighborRoute = this.neighborRouteFor(dx);
     }
-    this.dragX = Math.round(this.dragOffset(event));
+    this.dragX = this.dragOffset(event);
     if (this.dragMoved) {
       const neighbor = this.neighborRouteFor(this.dragX);
       if (neighbor !== this.dragNeighborRoute) this.dragNeighborRoute = neighbor;
@@ -160,7 +162,6 @@ export struct AppShell {
       // Hand the live offset to changePage so the committed page continues
       // from the finger position instead of replaying a full-width slide.
       this.dragCommitted = true;
-      this.pageX = this.dragX;
       Nav.openPrimary(Nav.DOCK_MAIN[next]);
     } else {
       this.snapBack();
@@ -232,8 +233,7 @@ export struct AppShell {
     const ui = this.getUIContext();
     this.previousPage = undefined;
     this.snapping = false;
-    // Keep a committed drag's live offset (see onDragEnd); otherwise rest at 0.
-    if (!this.dragCommitted) this.pageX = 0;
+    this.pageX = 0;
     this.pageLight = 1;
     if (this.reduceMotion || this.usesRail()) {
       this.dragCommitted = false;
@@ -245,8 +245,8 @@ export struct AppShell {
     const dockSlide = from >= 0 && to >= 0;
     // Capture the outgoing viewport before ArkUI reconciles the new route. Never
     // mount a second settings page or run its subscriptions during a transition.
-    const dragCommit = dockSlide && this.dragCommitted && this.dragSnapshot !== undefined;
-    if (dragCommit) {
+    const dragCommit = dockSlide && this.dragCommitted;
+    if (dragCommit && this.dragSnapshot !== undefined) {
       // Reuse the drag snapshot: it is the outgoing page at the finger
       // offset, so the settle below continues from there with no jump.
       this.previousPage = this.dragSnapshot;
@@ -268,12 +268,10 @@ export struct AppShell {
     // no opaque remnant of the old page lingers at the left edge.
     this.previousOpacity = 1;
     this.previousLight = 1;
-    if (dockSlide && this.dragCommitted) {
-      // A live drag already positioned the page under the finger; settle the
-      // remaining distance instead of restarting from the screen edge.
-      const live = Number(this.pageX);
-      this.pageX = Number.isFinite(live) ? live : 0;
-      if (dragCommit) this.previousX = this.pageX * 100 / this.dragWidth();
+    if (dragCommit) {
+      // Outgoing and incoming pages stay exactly one viewport apart.
+      this.previousX = this.dragX * 100 / this.dragWidth();
+      this.pageX = this.dragX + direction * this.dragWidth();
     } else {
       this.pageX = dockSlide ? `${direction * 100}%` : (back ? '-22%' : '100%');
     }
@@ -287,7 +285,7 @@ export struct AppShell {
       curve: back ? curves.cubicBezierCurve(0.28, 0.08, 0.22, 1) : curves.cubicBezierCurve(0.22, 1, 0.36, 1),
       onFinish: () => { if (this.generation === token) { this.previousPage = undefined; if (!this.dragging) this.dragNeighborRoute = ''; } }
     }, () => {
-      this.pageX = '0%';
+      this.pageX = dragCommit ? 0 : '0%';
       this.dragCommitted = false;
       this.dragX = 0;
       this.pageLight = 1;
@@ -397,19 +395,13 @@ export struct AppShell {
             .opacity(this.dragging && this.dragMoved ? 1 : this.previousOpacity)
             .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
         }
-        if (this.previewActive() && this.dragSnapshot !== undefined && this.dragNeighborRoute !== this.route &&
-          this.dragNeighborRoute.length > 0) {
-          // Same-frame preview: the captured outgoing page rides beside the
-          // live neighbour under one translation, so old and new pages are
-          // composited together while the finger is down.
-          Image(this.dragSnapshot).width('100%').height('100%').objectFit(ImageFit.Fill)
-            .backgroundColor(Color.Transparent)
-            .translate({ x: this.dragX }).zIndex(-1)
-            .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
+        if (this.previewActive() && this.dragNeighborRoute !== this.route && this.dragNeighborRoute.length > 0) {
+          // The live viewport already draws the outgoing page. Reserve its snapshot for release.
           Column() {
             this.contentAt(this.dragNeighborRoute)
           }
           .width('100%').height('100%')
+          .padding({ top: this.topInset() })
           .backgroundColor(Color.Transparent)
           .translate({ x: this.neighborX() }).zIndex(-1)
           .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')

@@ -5,7 +5,9 @@ export function symbolOf(id: string): Resource {
   if (id === 'history') return $r('sys.symbol.clock');
   if (id === 'vocab') return $r('sys.symbol.character_book');
   if (id === 'style') return $r('sys.symbol.wand_and_stars');
-  if (id === 'marketplace') return $r('sys.symbol.square_grid_2x2');
+  if (id === 'market' || id === 'marketplace') return $r('sys.symbol.square_grid_2x2');
+  if (id === 'selection') return $r('sys.symbol.checkmark_square');
+  if (id === 'credentials') return $r('sys.symbol.key');
   if (id === 'translation') return $r('sys.symbol.translate');
   if (id === 'qa') return $r('sys.symbol.message');
   if (id === 'quicknote') return $r('sys.symbol.doc_plaintext');

@@ -42,7 +42,7 @@ export struct ProductDock {
    * attributes instead of capturing a computed Boolean when the item is created.
    */
   private primaryActive(id: string): boolean {
-    return Nav.rootOf(this.route) === id;
+    return Nav.DOCK_MAIN[this.activeIndex()] === id;
   }
 
   @Styles
@@ -61,7 +61,7 @@ export struct ProductDock {
     Row({ space: DOCK_GAP }) {
       Stack({ alignContent: Alignment.Start }) {
         SlidingSelection({ count: Nav.DOCK_MAIN.length, selected: this.activeIndex(),
-          heightVp: 48, accent: true, selectionKey: this.route,
+          heightVp: 48, accent: true, selectionKey: Nav.DOCK_MAIN[this.activeIndex()] ?? this.route,
           followIndex: this.dockFollowIndex, following: this.dockFollowing })
         Row() {
           ForEach(Nav.DOCK_MAIN, (id: string) => {
@@ -87,6 +87,7 @@ export struct ProductDock {
       .id('dock-more')
       .width(DOCK_HEIGHT)
       .height(DOCK_HEIGHT)
+      .padding(0)
       .accessibilityText(this.moreOpen ? '收起更多操作' : '展开更多操作')
       .stateEffect(false)
       .hoverEffect(HoverEffect.Highlight)
@@ -118,9 +119,11 @@ export struct ProductDock {
           .animation({ duration: this.reduceMotion ? 0 : 160, curve: Curve.EaseOut })
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       }
-      .width('100%')
+      .width('100%').height('100%')
+      .alignItems(HorizontalAlign.Center).justifyContent(FlexAlign.Center)
     }
     .id('dock-' + key)
+    .padding(0)
     .layoutWeight(1)
     .height(48)
     .borderRadius(Radius.pill)
