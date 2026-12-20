@@ -21,6 +21,7 @@ struct StylesScreen: View {
   @AccessibilityFocusState private var focusedStyleID: String?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.appAccentColor) private var appAccentColor
+  @Environment(\.adaptiveWindow) private var adaptiveWindow
 
   private var packs: [InstalledStyle] {
     content.installedStylesState.value?.packs ?? [
@@ -36,6 +37,73 @@ struct StylesScreen: View {
     packs.filter(\.canRemove)
   }
 
+  private var inlineHeader: Bool {
+    adaptiveWindow.prefersInlineTitleHeader
+  }
+
+  private var navigationTitleText: String {
+    router.stylesSelectionMode ? "选择风格" : "风格"
+  }
+
+
+  @ViewBuilder
+  private var trailingControls: some View {
+    if router.stylesSelectionMode {
+      Button("完成") {
+        AppHaptics.selection()
+        exitSelectionMode()
+      }
+      .font(.subheadline.weight(.semibold))
+    } else {
+      Button {
+        selectButtonPulse += 1
+        AppHaptics.selection()
+        enterSelectionMode()
+      } label: {
+        KubaiLineIcon(.checkCircle, size: 19, strokeWidth: 2.0, pulseTrigger: selectButtonPulse)
+          .foregroundStyle(AppDesign.ink)
+          .opacity(removablePacks.isEmpty ? 0.35 : 1.0)
+          .frame(width: 44, height: 44)
+          .contentShape(Rectangle())
+      }
+      .disabled(removablePacks.isEmpty)
+      .accessibilityLabel("选择风格")
+      .accessibilityIdentifier("stylesSelectButton")
+
+      Button {
+        marketButtonPulse += 1
+        AppHaptics.selection()
+        router.push(.styleMarket)
+      } label: {
+        KubaiLineIcon(.grid, size: 18, strokeWidth: 2.0, pulseTrigger: marketButtonPulse)
+          .foregroundStyle(AppDesign.ink)
+          .frame(width: 44, height: 44)
+          .contentShape(Rectangle())
+      }
+      .accessibilityLabel("风格市场")
+      .accessibilityIdentifier("stylesMarketButton")
+    }
+  }
+
+  private var inlineHeaderRow: some View {
+    HStack(spacing: 8) {
+      Text(navigationTitleText)
+        .font(.system(size: 30, weight: .bold))
+        .foregroundStyle(AppDesign.ink)
+        .lineLimit(1)
+        .accessibilityAddTraits(.isHeader)
+      Spacer(minLength: 8)
+      HStack(spacing: 0) {
+        trailingControls
+      }
+      .padding(.horizontal, 4)
+      .liquidGlassCapsule(interactive: false)
+    }
+    .frame(minHeight: adaptiveWindow.usesCompactHeight ? 44 : 56)
+    .padding(.top, adaptiveWindow.usesCompactHeight ? 4 : 8)
+    .padding(.bottom, adaptiveWindow.usesCompactHeight ? 4 : 8)
+  }
+
   var body: some View {
     let _ = appAccentColor
     ScrollViewReader { scrollProxy in
@@ -49,7 +117,8 @@ struct StylesScreen: View {
             SkeletonCardListView(style: .styles)
           } content: {
             if packs.isEmpty {
-              VStack(spacing: 0) {
+              AdaptivePaneContainer {
+                VStack(spacing: 0) {
                 FlatEmptyStateView(
                   icon: .sparkles,
                   title: "尚无已安装风格",
@@ -70,20 +139,18 @@ struct StylesScreen: View {
                 .buttonStyle(LiquidGlassPressButtonStyle())
                 .padding(.top, -24)
               }
+              }
             } else {
-              LazyVStack(spacing: 10) {
-                ForEach(Array(packs.enumerated()), id: \.element.id) { idx, style in
-                  styleRow(style)
-                    .staggeredEntrance(index: idx)
-                    .transition(.asymmetric(insertion: .opacity, removal: .identity))
-                }
+              AdaptiveCardColumns(items: packs, minItemWidth: 288, itemSpacing: 16) { idx, style in
+                styleRow(style)
+                  .staggeredEntrance(index: idx)
+                  .transition(.asymmetric(insertion: .opacity, removal: .identity))
               }
             }
           }
       }
-      .padding(.horizontal, AppDesign.Space.page)
       .padding(.top, 8)
-      .padding(.bottom, AppDesign.Space.dockClearance)
+      .padding(.bottom, adaptiveWindow.rootScrollBottomClearance)
       }
       .onChange(of: router.scrollToTopTick[.styles] ?? 0) { _ in
         withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
@@ -94,48 +161,37 @@ struct StylesScreen: View {
     .scrollContentBackground(.hidden)
     .background { PersistentAppBackground() }
     .softScrollEdges([.top, .bottom])
-    .navigationTitle(router.stylesSelectionMode ? "选择风格" : "风格")
-    .navigationBarTitleDisplayMode(.large)
-    .toolbarBackground(.automatic, for: .navigationBar)
-    .toolbar {
-      ToolbarItemGroup(placement: .topBarTrailing) {
-        if router.stylesSelectionMode {
-          Button("完成") {
-            AppHaptics.selection()
-            exitSelectionMode()
+    .safeAreaInset(edge: .top, spacing: 0) {
+      if inlineHeader {
+        if let panes = adaptiveWindow.verticalPanes {
+          let margin = adaptiveWindow.pageMargin
+          let paneWidth = max(0, panes.left.width - 2 * margin)
+          HStack(spacing: 0) {
+            inlineHeaderRow
+              .frame(width: paneWidth, alignment: .leading)
+              .padding(.horizontal, margin)
+            Color.clear.frame(height: 0)
           }
-          .font(.subheadline.weight(.semibold))
+          .frame(maxWidth: .infinity, alignment: .leading)
         } else {
-          Button {
-            selectButtonPulse += 1
-            AppHaptics.selection()
-            enterSelectionMode()
-          } label: {
-            KubaiLineIcon(.checkCircle, size: 19, strokeWidth: 2.0, pulseTrigger: selectButtonPulse)
-              .foregroundStyle(AppDesign.ink)
-              .opacity(removablePacks.isEmpty ? 0.35 : 1.0)
-              .frame(width: 44, height: 44)
-              .contentShape(Rectangle())
-          }
-          .disabled(removablePacks.isEmpty)
-          .accessibilityLabel("选择风格")
-          .accessibilityIdentifier("stylesSelectButton")
-
-          Button {
-            marketButtonPulse += 1
-            AppHaptics.selection()
-            router.push(.styleMarket)
-          } label: {
-            KubaiLineIcon(.grid, size: 18, strokeWidth: 2.0, pulseTrigger: marketButtonPulse)
-              .foregroundStyle(AppDesign.ink)
-              .frame(width: 44, height: 44)
-              .contentShape(Rectangle())
-          }
-          .accessibilityLabel("风格市场")
-          .accessibilityIdentifier("stylesMarketButton")
+          inlineHeaderRow
+            .frame(maxWidth: adaptiveWindow.contentWidth)
+            .frame(maxWidth: .infinity)
         }
       }
     }
+    .navigationTitle(adaptiveWindow.usesSideRail ? "" : navigationTitleText)
+    .navigationBarTitleDisplayMode(inlineHeader ? .inline : .large)
+    .toolbarBackground(adaptiveWindow.usesSideRail ? .hidden : .automatic, for: .navigationBar)
+    .toolbar((inlineHeader && !adaptiveWindow.usesSideRail) ? .hidden : .visible, for: .navigationBar)
+    .toolbar {
+      if !inlineHeader {
+        ToolbarItemGroup(placement: .topBarTrailing) {
+          trailingControls
+        }
+      }
+    }
+    .ignoresSafeArea(.container, edges: adaptiveWindow.usesSideRail ? .top : [])
     .refreshable {
       await content.loadInstalledStyles()
     }

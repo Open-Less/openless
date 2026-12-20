@@ -225,8 +225,8 @@ final class KeyboardViewController: UIInputViewController {
 
   override func viewWillTransition(to size: CGSize, with coordinator: any UIViewControllerTransitionCoordinator) {
     super.viewWillTransition(to: size, with: coordinator)
-    let screenMin = min(UIScreen.main.bounds.width, UIScreen.main.bounds.height)
-    let targetIsLandscape = size.width > screenMin + 40
+    let targetIsLandscape = view.window?.windowScene?.interfaceOrientation.isLandscape
+      ?? (traitCollection.verticalSizeClass == .compact)
     coordinator.animate(alongsideTransition: { [weak self] _ in
       guard let self else { return }
       self.updateKeyboardHeight(overrideIsLandscape: targetIsLandscape)
@@ -1110,9 +1110,16 @@ final class KeyboardViewController: UIInputViewController {
     spaceVoiceOverlay.backgroundColor = .clear
   }
 
+  private var hostDeviceContext: DictusDeviceContext {
+    let screen = view.window?.windowScene?.screen.bounds.size ?? UIScreen.main.bounds.size
+    let isPad = UIDevice.current.userInterfaceIdiom == .pad
+    let isLandscape = traitCollection.verticalSizeClass == .compact || screen.width > screen.height
+    return DictusDeviceContext(screenSize: screen, isPad: isPad, isLandscape: isLandscape)
+  }
+
   private func updateKeyboardHeight(overrideIsLandscape: Bool? = nil) {
     let geometry = KeyPlaneGeometry.current(
-      for: .current,
+      for: hostDeviceContext,
       traitCollection: traitCollection,
       overrideIsLandscape: overrideIsLandscape
     )
