@@ -140,6 +140,10 @@ struct InputMethodPanel {
     this.panel = ''
   }
   private open(id: string): void {
+    if (id === 'back') {
+      this.panel = ''
+      return
+    }
     const target = imeTool(id).panel
     if (raisedExtensionHeight(target)) {
       this.raised = this.raised === target ? '' : target
@@ -178,9 +182,9 @@ struct InputMethodPanel {
     return true
   }
 
-  private clear(codes: boolean): void {
-    if (!this.connected || this.phase !== 'idle') return
-    if (codes) session.clearPreedit(this.draft)
+  private clear(codes: boolean, expectedPreedit: string): void {
+    if (!this.connected || this.phase !== 'idle' || this.draft !== expectedPreedit) return
+    if (codes) session.clearPreedit(expectedPreedit)
     else if (this.live) session.actorClearField()
     else session.selectAll()
   }
@@ -202,11 +206,11 @@ struct InputMethodPanel {
   }
   @Builder
   private deleteKey(overlay: boolean, width: number, top: number) {
-    ImeDeleteBar({ composing: !!this.draft, wordMode: this.live, overlayKey: overlay,
+    ImeDeleteBar({ composing: !!this.draft, preedit: this.draft, wordMode: this.live, overlayKey: overlay,
       sessionEpoch: this.epoch, holdDelay: this.delay, panelWidth: this.widthVp, bodyHeight: this.body(),
       keyLeft: this.widthVp - width, keyTop: top,
       onDelete: (n: number, swipe: boolean, repeat: boolean) => this.remove(n, swipe, repeat),
-      onClear: (codes: boolean) => this.clear(codes) })
+      onClear: (codes: boolean, expectedPreedit: string) => this.clear(codes, expectedPreedit) })
   }
 
   @Builder
@@ -228,7 +232,7 @@ struct InputMethodPanel {
       ImeEmojiPanel({ panel: $panel, bodyHeight: this.body(), keyHeight: this.body() / 5 })
     } else if (this.panel === '数字' || this.panel === '符号') {
       ImeNumSymV2({ symbols: this.panel === '符号', enterLabel: this.enterLabel,
-        onKey: (v: string, literal: boolean) => this.sendKey(v, literal), onBackspace: () => session.backspace(),
+        onKey: (v: string, literal: boolean) => this.sendKey(v, literal), onBackspace: () => { this.remove(1, false, false) },
         onSpace: () => session.space(), onEnter: () => session.enter(),
         onOpenPanel: (id: string) => this.open(id), onVoice: (event: string) => this.voice(event) })
     } else if (this.zh && this.keyboard === '手写') {
@@ -237,14 +241,14 @@ struct InputMethodPanel {
       ImeStrokeKeyboard({ panel: $panel, keyboard: $keyboard, h: this.body() / 5 })
     } else if (this.zh && this.keyboard === '九键') {
       ImeT9V2({ split: this.mode === 'split', enterLabel: this.enterLabel, busy: this.phase !== 'idle',
-        onKey: (v: string, literal: boolean) => this.sendKey(v, literal), onBackspace: () => session.backspace(),
+        onKey: (v: string, literal: boolean) => this.sendKey(v, literal), onBackspace: () => { this.remove(1, false, false) },
         onSpace: () => session.space(), onEnter: () => session.enter(), onSwitchMode: () => session.toggleLanguage(),
         onClearComposition: () => session.clearPreedit(this.draft),
         onOpenPanel: (id: string) => this.open(id), onVoice: (event: string) => this.voice(event) })
     } else {
       ImeQwertyV2({ english: !this.zh, composing: !!this.draft, numberRow: this.digits && this.fits,
         split: this.mode === 'split', enterLabel: this.enterLabel,
-        onKey: (v: string, literal: boolean) => this.sendKey(v, literal), onBackspace: () => session.backspace(),
+        onKey: (v: string, literal: boolean) => this.sendKey(v, literal), onBackspace: () => { this.remove(1, false, false) },
         onSpace: () => session.space(), onEnter: () => session.enter(), onSwitchMode: () => session.toggleLanguage(),
         onOpenPanel: (id: string) => this.open(id), onVoice: (event: string) => this.voice(event) })
     }

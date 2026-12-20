@@ -84,14 +84,21 @@ export struct ImeCandidateBar {
     return indices
   }
 
+  aboutToAppear(): void { this.openRequested() }
+
   private resetPanel(): void { this.showPanel(false) }
+
+  private openMenu(tab: ImeMenuTab): void {
+    this.menuOpen = true
+    this.expanded = false
+    this.tab = tab
+    this.lines = []
+    this.onPanelChange?.(true)
+  }
 
   private openRequested(): void {
     if (this.menuRequest === '键盘' || this.menuRequest === '工具') {
-      this.menuOpen = true
-      this.expanded = false
-      this.tab = this.menuRequest === '键盘' ? ImeMenuTab.Input : ImeMenuTab.Tools
-      this.onPanelChange?.(true)
+      this.openMenu(this.menuRequest === '键盘' ? ImeMenuTab.Input : ImeMenuTab.Tools)
     }
   }
 
@@ -122,8 +129,7 @@ export struct ImeCandidateBar {
 
   private dispatch(tab: ImeMenuTab, id: string): void {
     if (id === 'modes') {
-      this.showPanel(true)
-      this.tab = ImeMenuTab.Input
+      this.openMenu(ImeMenuTab.Input)
       return
     }
     if (this.menuOpen) this.showPanel(false)
@@ -146,7 +152,10 @@ export struct ImeCandidateBar {
   private buildToolbar() {
     Row() {
       Image($r('app.media.openless_icon')).width(32 * T.toolbarRatio(this.panelWidth)).aspectRatio(1)
-        .borderRadius(8).accessibilityText('OpenLess').onClick(() => this.showPanel(!this.menuOpen))
+        .borderRadius(8).accessibilityText('OpenLess').onClick(() => {
+          if (this.menuOpen) this.showPanel(false)
+          else this.openMenu(ImeMenuTab.Tools)
+        })
         .margin({ right: 12 * T.toolbarRatio(this.panelWidth) })
       ForEach(this.positions, (i: number) => {
         Row() {
@@ -171,7 +180,7 @@ export struct ImeCandidateBar {
         ForEach(this.candidates, (value: string, i: number) => {
           ListItem() {
             Text(value).fontSize(T.candidateSize(this.candidateLevel, this.fontFactor))
-              .fontColor(T.label).maxLines(1).constraintSize({ minWidth: 42 })
+              .fontColor(i === 0 ? T.accent : T.label).maxLines(1).constraintSize({ minWidth: 42 })
               .padding({ left: 12, right: 12 }).height(T.headerHeight).textAlign(TextAlign.Center)
               .onClick(() => this.choose(i, value))
           }
@@ -194,7 +203,7 @@ export struct ImeCandidateBar {
             Row() {
               ForEach(line.cells, (cell: CandidateCell) => {
                 Text(this.candidates[cell.index]).fontSize(T.candidateSize(this.candidateLevel, this.fontFactor))
-                  .fontColor(T.label).textAlign(TextAlign.Center).maxLines(1)
+                  .fontColor(T.label).textAlign(TextAlign.Center).maxLines(1).padding({ left: 2, right: 2 })
                   .width(`${cell.spanPx}px`).height(T.rowHeight).onClick(() => this.choose(cell.index, this.candidates[cell.index]))
               })
             }.width('100%')
@@ -250,6 +259,8 @@ export struct ImeCandidateBar {
             GridItem() {
               Text(item.label).width('100%').height(48).textAlign(TextAlign.Center).fontColor(T.label)
                 .fontSize(T.font(T.menuFont)).borderRadius(14)
+                .accessibilityText(item.label + (item.id ===
+                  (this.tab === ImeMenuTab.Input ? this.activeInput : this.activeForm) ? '，已选中' : '，点击切换'))
                 .backgroundColor(item.id === (this.tab === ImeMenuTab.Input ? this.activeInput : this.activeForm) ?
                   T.selected : T.key).onClick(() => this.dispatch(this.tab, item.id))
             }

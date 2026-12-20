@@ -15,23 +15,21 @@ export class DeleteGesture {
     const clear = -dy > 30 && -dy > 1.3 * Math.abs(dx)
     const left = -dx >= 20 && -dx > 1.3 * Math.abs(dy)
     if (this.phase === DeletePhase.Repeat) {
-      if (Math.abs(dx) >= 20 || Math.abs(dy) > 30) this.phase = DeletePhase.Idle
+      if (-dx > 20 || -dy > 30) this.phase = DeletePhase.Suppressed
+      this.steps = 0
       return
     }
     if (this.phase === DeletePhase.ClearArmed) {
       if (!clear) this.phase = DeletePhase.Suppressed
       return
     }
-    if (dy > 30) {
-      this.phase = DeletePhase.Idle
-      this.steps = 0
-    } else if (left || this.phase === DeletePhase.Preview) {
-      this.phase = DeletePhase.Preview
-      this.steps = dx <= -20 ? Math.min(128, Math.floor(-dx / 20)) : 0
+    if (this.phase === DeletePhase.Preview) {
+      this.steps = dy > 30 || dx > -20 ? 0 : Math.min(128, 1 + Math.floor((-dx - 20) / 20))
     } else if (clear && this.phase === DeletePhase.Pressed) {
       this.phase = DeletePhase.ClearArmed
-    } else if (dx >= 20 && this.phase === DeletePhase.Pressed) {
-      this.phase = DeletePhase.Suppressed
+    } else if (left) {
+      this.phase = DeletePhase.Preview
+      this.steps = Math.min(128, 1 + Math.floor((-dx - 20) / 20))
     }
   }
 }
@@ -45,6 +43,7 @@ export struct ImeDeleteBar {
   @Prop bodyHeight: number = T.referenceHeight
   @Prop bodyTop: number = T.headerHeight
   @Prop composing: boolean = false
+  @Prop preedit: string = ''
   @Prop wordMode: boolean = false
   @Prop overlayKey: boolean = false
   private owner: number = -1
@@ -52,7 +51,7 @@ export struct ImeDeleteBar {
   @Prop holdDelay: number = T.holdDelay
   @Prop repeatMs: number = 80
   onDelete: (count: number, swipe: boolean, repeat: boolean) => boolean = () => false
-  onClear: (codes: boolean) => void = (_codes: boolean) => {}
+  onClear: (codes: boolean, expectedPreedit: string) => void = (_codes: boolean, _expectedPreedit: string) => {}
   onArm?: () => void
 
   @State private phase: DeletePhase = DeletePhase.Idle
@@ -65,6 +64,7 @@ export struct ImeDeleteBar {
   private generation: number = 0
   private timerId: number = -1
   private clearCodes: boolean = false
+  private pressedPreedit: string = ''
   private readonly stripWidth: number = 96
   private readonly stripHeight: number = 26
 
@@ -109,6 +109,7 @@ export struct ImeDeleteBar {
     this.originX = point.windowX
     this.originY = point.windowY
     this.clearCodes = this.composing
+    this.pressedPreedit = this.preedit
     this.gestureState.phase = DeletePhase.Pressed
     this.phase = DeletePhase.Pressed
     const token = this.generation
@@ -117,12 +118,12 @@ export struct ImeDeleteBar {
 
   private release(): void {
     const ending = this.phase
-    const steps = ending === DeletePhase.Pressed ? 1 : this.count
+    const steps = ending === DeletePhase.Pressed ? 1 : ending === DeletePhase.Preview ? this.count : 0
     const codes = this.clearCodes
     this.abortPress()
     if (this.owner !== session.bindingVersion()) return
     if (ending === DeletePhase.ClearArmed && codes === this.composing) {
-      this.onClear(codes)
+      this.onClear(codes, this.pressedPreedit)
     } else if (steps > 0) {
       this.onDelete(steps, ending === DeletePhase.Preview, false)
     }
@@ -133,12 +134,17 @@ export struct ImeDeleteBar {
       this.abortPress()
       return
     }
-    const point = event.changedTouches[0]
     if (event.type === TouchType.Down) {
-      this.beginPress(point)
+      if (this.pointerId >= 0) this.abortPress()
+      else this.beginPress(event.changedTouches[0])
       return
     }
-    if (point.id !== this.pointerId) return
+    if (this.owner !== session.bindingVersion()) {
+      this.abortPress()
+      return
+    }
+    const point = event.changedTouches.find((touch: TouchObject) => touch.id === this.pointerId)
+    if (!point) return
     const dx = point.windowX - this.originX
     const dy = point.windowY - this.originY
     if (this.phase === DeletePhase.Pressed && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) {
