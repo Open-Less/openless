@@ -546,6 +546,9 @@ export struct ImeHeaderBar {
   // trusts the pair when t9(hint) provably matches, else shows raw digits.
   @LocalStorageProp('t9Hint') t9Hint: string = ''
   @LocalStorageProp('t9HintFor') t9HintFor: string = ''
+  // True only while InputSession successfully mirrored this pinyin draft into
+  // the target editor through setPreviewTextSync (host draws native caret).
+  @LocalStorageProp('pinyinHostPreview') hostPreview: boolean = false
   // Android ImeKeyboardHeader.onModeStep: left/right swipe steps the input mode,
   // a downward drag dismisses the keyboard.
   onStep: (direction: number) => void = (direction: number) => {}
@@ -877,6 +880,15 @@ export struct ImeHeaderBar {
     const viewport = this.pillViewport > 0 ? this.pillViewport : this.pillWidth()
     return x >= 0 && x <= viewport
   }
+  private hostCaretActive(): boolean {
+    // Mirroring the draft into the target editor gives the system a native
+    // cursor at the composing text's end, so skip our measured caret there
+    // (the source of glyph-width mismatch). Mid-draft taps keep the local
+    // caret because the preview API cannot move the host caret inside text.
+    if (!this.hostPreview) return false
+    const count = Array.from(this.draft).length
+    return this.cursor < 0 || this.cursor >= count
+  }
   private pinyinScroller: Scroller = new Scroller()
   @Builder pinyinBar() {
     Row({ space: 4 }) {
@@ -924,7 +936,7 @@ export struct ImeHeaderBar {
           // the caret one scroll-step away from the glyphs). The mirror
           // still drives tap mapping fallback; currentOffset() is exact.
           .position({ x: this.caretX() - this.pinyinScroller.currentOffset().xOffset - 0.8, y: 2 })
-          .opacity(this.caretOnScreen() ? 1 : 0)
+          .opacity(this.caretOnScreen() && !this.hostCaretActive() ? 1 : 0)
           .hitTestBehavior(HitTestMode.None)
           .accessibilityText('拼音光标')
       }.width(this.pillWidth()).height(PREEDIT_HEIGHT)

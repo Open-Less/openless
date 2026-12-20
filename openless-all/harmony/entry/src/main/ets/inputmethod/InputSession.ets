@@ -72,6 +72,240 @@ interface AssistantReply { ok: boolean; text?: string; value?: string; }
 class AssistantFrameCommand { command: string = ''; ticket: string = ''; }
 class AssistantFrame { version: number = 1; request: string = ''; command: AssistantFrameCommand = new AssistantFrameCommand(); }
 
+interface PinyinPreviewSnapshot {
+  document: string;
+  cursor: number;
+}
+
+// Pinyin preedit mirrored into the target editor through setPreviewTextSync so
+// the host draws its own composing text and native cursor (reducing the caret
+// misalignment of the keyboard's self-drawn pinyin bar).
+// API contract (SDK @ohos.inputMethodEngine.d.ts):
+// - setPreviewTextSync(text, range): start==end inserts at the cursor; while a
+//   preview exists the range must stay within the exact owned preview range;
+//   never use {-1,-1} or widened bounds.
+// - finishTextPreviewSync() COMMITS the preview text to the editor. It is not a
+//   clear/cancel, so pinyin cancellation/commit clears with
+//   setPreviewTextSync('', exactRange) and never calls finish (which would
+//   double-write raw pinyin before insertText).
+// - There is no preview readback/clear API; ownership is proven with plain
+//   document readback (getForwardSync/getBackwardSync + cursor), keeping the
+//   before/after shapes like HarmonyVoicePreview. Unsupported/lost hosts fail
+//   closed and the keyboard keeps its local caret.
+class PinyinHostPreview {
+  private client: inputMethodEngine.InputClient;
+  private alive: () => boolean;
+  private touched: boolean = false;
+  private supported: boolean | undefined = undefined;
+  private lost: boolean = false;
+  private ownedStart: number = -1;
+  private afterEnd: number = -1;
+  private beforeDoc: string = '';
+  private afterDoc: string = '';
+  private beforeCursor: number = -1;
+  private afterCursor: number = -1;
+  private text: string = '';
+  // Recent preview echo shapes; host text/selectionChange can lag behind rapid
+  // preview writes, so stale echoes must not be mistaken for external edits.
+  private recentDocs: string[] = [];
+  private recentCursors: number[] = [];
+
+  constructor(client: inputMethodEngine.InputClient, alive: () => boolean) {
+    this.client = client;
+    this.alive = alive;
+  }
+  isTouched(): boolean { return this.touched; }
+  isLost(): boolean { return this.lost; }
+  anchor(): number { return this.ownedStart; }
+  beforeText(): string { return this.beforeDoc; }
+
+  private safe(text: string): boolean {
+    for (const c of Array.from(text)) {
+      const code = c.codePointAt(0);
+      if (code === undefined || (code >= 0xD800 && code <= 0xDFFF) ||
+        (code < 32 && code !== 9 && code !== 10) || (code >= 127 && code <= 159)) return false;
+    }
+    return true;
+  }
+
+  private lowAt(doc: string, index: number): boolean {
+    return index > 0 && index < doc.length &&
+      doc.charCodeAt(index) >= 0xDC00 && doc.charCodeAt(index) <= 0xDFFF;
+  }
+
+  private probe(): boolean {
+    if (this.supported !== undefined) return this.supported;
+    let ok = false;
+    try { ok = this.client.getEditorAttributeSync().isTextPreviewSupported === true; } catch (_) { ok = false; }
+    this.supported = ok;
+    if (!ok) this.lost = true;
+    return ok;
+  }
+
+  private snapshot(): PinyinPreviewSnapshot | undefined {
+    if (!this.alive()) return undefined;
+    try {
+      const cursor = this.client.getTextIndexAtCursorSync();
+      if (cursor < 0 || cursor > 4096) return undefined;
+      const before = this.client.getForwardSync(Math.min(cursor, 4096));
+      if (before === undefined || before.length !== cursor) return undefined;
+      const after = this.client.getBackwardSync(Math.min(4096 - before.length, 4096));
+      if (after === undefined) return undefined;
+      const document = before + after;
+      if (document.length > 4096) return undefined;
+      return { document: document, cursor: cursor };
+    } catch (_) { return undefined; }
+  }
+
+  private matchEnd(snap: PinyinPreviewSnapshot): number {
+    if (snap.document === this.afterDoc && snap.cursor === this.afterCursor) return this.afterEnd;
+    if (snap.document === this.beforeDoc && snap.cursor === this.beforeCursor) return this.ownedStart;
+    return -1;
+  }
+
+  private rememberEcho(doc: string, cursor: number): void {
+    if (doc && doc !== this.beforeDoc) {
+      const at = this.recentDocs.indexOf(doc);
+      if (at >= 0) this.recentDocs.splice(at, 1);
+      this.recentDocs.push(doc);
+      if (this.recentDocs.length > 12) this.recentDocs.shift();
+    }
+    if (cursor >= 0 && cursor !== this.beforeCursor) {
+      const at = this.recentCursors.indexOf(cursor);
+      if (at >= 0) this.recentCursors.splice(at, 1);
+      this.recentCursors.push(cursor);
+      if (this.recentCursors.length > 12) this.recentCursors.shift();
+    }
+  }
+
+  hasOwnedShape(): boolean {
+    const snap = this.snapshot();
+    return snap !== undefined && this.matchEnd(snap) >= 0;
+  }
+
+  apply(text: string): boolean {
+    if (!text || text.length > 4096 || !this.safe(text) || !this.alive() || this.lost) return false;
+    if (this.touched && text === this.text) return true;
+    if (!this.probe()) return false;
+    const snap = this.snapshot();
+    if (!snap) return false;
+    let start = -1;
+    let end = -1;
+    let docEnd = -1;
+    const baseDoc = snap.document;
+    if (!this.touched) {
+      if (snap.cursor > snap.document.length || this.lowAt(snap.document, snap.cursor)) return false;
+      start = snap.cursor;
+      end = snap.cursor;
+      docEnd = snap.cursor;
+    } else {
+      const matched = this.matchEnd(snap);
+      if (matched < 0) { this.clear(); return false; }
+      start = this.ownedStart;
+      end = this.afterEnd;
+      docEnd = matched;
+    }
+    const target = baseDoc.slice(0, start) + text + baseDoc.slice(docEnd);
+    if (target.length > 4096) return false;
+    try {
+      // Exact range only: first insert is collapsed at the caret; updates
+      // replace exactly the preview region [ownedStart, oldAfterEnd).
+      this.client.setPreviewTextSync(text, { start: start, end: end });
+    } catch (_) {
+      this.lost = true;
+      return false;
+    }
+    if (this.touched) this.rememberEcho(this.afterDoc, this.afterCursor);
+    else this.beforeDoc = baseDoc;
+    this.ownedStart = start;
+    this.afterEnd = start + text.length;
+    this.afterDoc = target;
+    this.afterCursor = start + text.length;
+    this.beforeCursor = start;
+    this.text = text;
+    this.touched = true;
+    return true;
+  }
+
+  clear(): boolean {
+    if (!this.touched) return true;
+    const oldAfterDoc = this.afterDoc;
+    const oldAfterCursor = this.afterCursor;
+    const oldEnd = this.afterEnd;
+    const start = this.ownedStart;
+    this.rememberEcho(oldAfterDoc, oldAfterCursor);
+    const snap = this.snapshot();
+    if (snap && snap.document !== this.afterDoc && snap.document !== this.beforeDoc) {
+      this.touched = false;
+      this.lost = true;
+      return false;
+    }
+    if (!this.lost) {
+      try {
+        // Clear, never finishTextPreviewSync: finish would commit raw pinyin.
+        this.client.setPreviewTextSync('', { start: start, end: oldEnd });
+      } catch (_) {
+        this.lost = true;
+      }
+    }
+    this.touched = false;
+    this.afterEnd = start;
+    this.afterCursor = start;
+    this.afterDoc = this.beforeDoc;
+    this.text = '';
+    return !this.lost;
+  }
+
+  echoText(text: string): string | undefined {
+    if (this.touched && (text === this.afterDoc || text === this.beforeDoc)) return this.beforeDoc;
+    return undefined;
+  }
+
+  isStaleText(text: string): boolean {
+    if (this.touched && (text === this.afterDoc || text === this.beforeDoc)) return false;
+    if (text === this.beforeDoc) return false;
+    return this.recentDocs.indexOf(text) >= 0;
+  }
+
+  isStaleCursor(begin: number, end: number): boolean {
+    if (begin !== end) return false;
+    if (this.touched && (begin === this.afterCursor || begin === this.beforeCursor)) return false;
+    if (begin === this.beforeCursor) return false;
+    return this.recentCursors.indexOf(begin) >= 0;
+  }
+
+  echoSelection(begin: number, end: number): boolean {
+    if (!this.touched) return false;
+    if (begin > end) { const t = begin; begin = end; end = t; }
+    return begin === end && (begin === this.afterCursor || begin === this.beforeCursor);
+  }
+
+  // External selection while a preview is shown: clear the preview when the
+  // document still matches our expected shape, then map host indices
+  // (which include the preview text) back to the plain document.
+  externalSelection(begin: number, end: number): number[] | undefined {
+    if (!this.touched) return [begin, end];
+    if (this.hasOwnedShape()) return undefined; // lagging echo, preview still current
+    const oldStart = this.ownedStart;
+    const oldEnd = this.afterEnd;
+    const len = oldEnd - oldStart;
+    const snap = this.snapshot();
+    if (snap && snap.document !== this.afterDoc && snap.document !== this.beforeDoc) {
+      this.touched = false;
+      this.lost = true;
+    } else {
+      this.clear();
+    }
+    const map = (p: number): number => p <= oldStart ? p : (p < oldEnd ? oldStart : p - len);
+    return [map(begin), map(end)];
+  }
+
+  abandon(): void {
+    this.touched = false;
+    this.lost = true;
+  }
+}
+
 class InputPanelState {
   actorEnabled: boolean = false;
   speechDraftEnabled: boolean = false;
@@ -95,6 +329,7 @@ class InputPanelState {
   enterLabel: string = '换行';
   chinese: boolean = true;
   preedit: string = '';
+  pinyinHostPreview: boolean = false;
   candidates: string[] = [];
   candidatesLoading: boolean = false;
   toolbarActions: string[] = IME_TOOLBAR_DEFAULT;
@@ -206,6 +441,10 @@ class InputSession {
   // jpreview: 宿主编辑区实时预编辑所有者（开关默认关；未写入时 confirm/cancel 完全走原路径）。
   private voiceHostPreview: HarmonyVoicePreview | undefined = undefined;
   private voiceHostPreviewRevision: number = 0;
+  // 拼音预编辑同步到目标输入框（setPreviewTextSync 精确区间；clear 用空串，
+  // 绝不用 finishTextPreviewSync 提交）。失败/不支持时回退键盘自绘光标。
+  private pinyinHostPreview: PinyinHostPreview | undefined = undefined;
+  private pinyinHostPreviewClient: inputMethodEngine.InputClient | undefined = undefined;
   private plainBundle: string = '';
   private client?: inputMethodEngine.InputClient;
   private live?: ImeLiveController;
@@ -229,13 +468,14 @@ class InputSession {
         this.maybeStartLive();
       });
     }else decoder?.close();
-    imeStorage.setOrCreate('actorActive',false);imeStorage.setOrCreate('actorRows',[] as LiveRow[]);imeStorage.setOrCreate('actorStudio',{raw:'',source:'zh',target:'en',preview:'',status:'',ink:[]} as LiveStudio);if(wasLive){imeStorage.setOrCreate('preedit','');imeStorage.setOrCreate('candidates',[] as string[]);}
+    imeStorage.setOrCreate('actorActive',false);imeStorage.setOrCreate('actorRows',[] as LiveRow[]);imeStorage.setOrCreate('actorStudio',{raw:'',source:'zh',target:'en',preview:'',status:'',ink:[]} as LiveStudio);if(wasLive){imeStorage.setOrCreate('preedit','');imeStorage.setOrCreate('candidates',[] as string[]);this.syncPinyinHostPreview('');}
     imeStorage.setOrCreate('actorBlocked',this.liveQuarantined);
   }
   suspendActor():void{
     // [hfix] 收键盘/宿主失焦（onHide）：先取消语音并按精确区间清宿主预览，
     // 再清候选前端，避免预览留字或旧所有者污染下个编辑器（detach 同口径）。
     this.cancelVoice();
+    this.clearPinyinHostPreview();
     this.cancelFrontend();this.actorSuspended=true;if(this.live)this.stopLive();
     // Keyboard hidden / app backgrounded: stop clipboard polling and drop the
     // security-component temporary grant (the system revokes it on background).
@@ -657,6 +897,7 @@ class InputSession {
     this.liveRaw = '';
     this.clearEnglishWord();
     imeStorage.setOrCreate('preedit', '');
+    this.syncPinyinHostPreview('');
     imeStorage.setOrCreate('candidates', [] as string[]);
     imeStorage.setOrCreate('draftCursor', -1);
     imeStorage.setOrCreate('expandedFilterPrefix', '');
@@ -875,6 +1116,7 @@ class InputSession {
       // draftCursor is the raw-preedit index; convert from the encoding
       // index against the freshly published preedit (HM-R1).
       imeStorage.setOrCreate('preedit', state.preedit || state.input);
+      this.syncPinyinHostPreview(state.preedit || state.input);
       imeStorage.setOrCreate('draftCursor', this.rawFromEncodingCursor(this.rimeCursorFor));
       const rebuiltPrefetch: boolean = !!state.input && !state.commit;
       const rebuilt = rebuiltPrefetch ? await this.prefetchCandidates(state) : state.candidates;
@@ -2101,6 +2343,7 @@ class InputSession {
     // 此后新编辑器必然新建所有者，绝不复用旧区间（防跨编辑器误写）。
     if (this.voiceHostPreview?.isTouched()) this.voiceHostPreview.clearPreview();
     this.voiceHostPreview = undefined;
+    this.clearPinyinHostPreview();
     // Drop only the legacy same-object pin. 282: the durable ticket
     // (fingerprint) deliberately SURVIVES detach — a camera round-trip
     // detaches/re-attaches the same editor, and the fingerprint is what
@@ -2244,12 +2487,36 @@ class InputSession {
     if (!this.client || (imeStorage.get<boolean>('editorVerified') && imeStorage.get<boolean>('password'))) return;
     // Position metadata may arrive before attributes; retain it but never read text or admit
     // a live actor until the Normal-field verification below has completed.
+    let lo = Math.min(begin, end);
+    let hi = Math.max(begin, end);
+    const pinyinOwner = this.pinyinHostPreview;
+    if (pinyinOwner !== undefined) {
+      if (pinyinOwner.isTouched()) {
+        if (pinyinOwner.echoSelection(lo, hi)) {
+          // Host selection echo of the preview (cursor at preview end) is not a
+          // user caret move: keep the logical session caret at the insert anchor.
+          const anchor = pinyinOwner.anchor();
+          if (this.selectionBegin !== anchor || this.selectionEnd !== anchor) {
+            this.selectionBegin = anchor;
+            this.selectionEnd = anchor;
+          }
+          return;
+        }
+        const mapped = pinyinOwner.externalSelection(lo, hi);
+        if (mapped === undefined) return;
+        lo = Math.min(mapped[0], mapped[1]);
+        hi = Math.max(mapped[0], mapped[1]);
+        this.setPinyinHostPreviewFlag(false);
+      } else if (pinyinOwner.isStaleCursor(lo, hi)) {
+        return;
+      }
+    }
     // jpreview: 宿主选区回声（与自维护光标一致）不触发语音目标失效。
     const hostEcho = this.voiceHostPreview?.isTouched() === true &&
-      this.voiceHostPreview?.matchesCursor(Math.min(begin, end), Math.max(begin, end)) === true;
-    if (!hostEcho && (this.selectionBegin !== Math.min(begin,end) || this.selectionEnd !== Math.max(begin,end))) this.invalidateVoiceTarget();
-    this.selectionBegin = Math.min(begin, end);
-    this.selectionEnd = Math.max(begin, end);
+      this.voiceHostPreview?.matchesCursor(lo, hi) === true;
+    if (!hostEcho && (this.selectionBegin !== lo || this.selectionEnd !== hi)) this.invalidateVoiceTarget();
+    this.selectionBegin = lo;
+    this.selectionEnd = hi;
     if (!imeStorage.get<boolean>('editorVerified') || imeStorage.get<boolean>('password')) return;
     if(this.livePort?.observeMetadata(this.selectionBegin,this.selectionEnd))this.live?.observe();
     this.observeLive();this.maybeStartLive();
@@ -2259,6 +2526,28 @@ class InputSession {
   observeText(text: string): void {
     if (!this.client || !imeStorage.get<boolean>('editorVerified') || imeStorage.get<boolean>('password')) return;
     if (this.expectedText !== undefined && text === this.expectedText) this.confirmWrite?.();
+    const pinyinOwner = this.pinyinHostPreview;
+    if (pinyinOwner !== undefined) {
+      const expected = this.expectedText !== undefined && text === this.expectedText;
+      // A late echo of the cleared preview shape must not overwrite the real
+      // document (unless it is also the expected commit result).
+      if (pinyinOwner.isStaleText(text) && !expected) return;
+      const logical = pinyinOwner.echoText(text);
+      if (logical !== undefined) {
+        // Preview composing text is visible in host readback: keep our logical
+        // document free of the raw pinyin so commit baselines/voice stay right.
+        if (this.observedText !== logical) this.observedText = logical.length <= 4096 ? logical : undefined;
+        return;
+      }
+      if (pinyinOwner.isTouched()) {
+        // Host readback still matches the current preview -> a lagging echo
+        // from an earlier preview shape, not an external edit.
+        if (pinyinOwner.hasOwnedShape()) return;
+        // External document edit while preview shown: drop ownership, keep text.
+        pinyinOwner.abandon();
+        this.setPinyinHostPreviewFlag(false);
+      }
+    }
     // jpreview: 文本回声（与自维护文档形态一致）不触发语音目标失效；
     // 真正的外部编辑仍走 invalidateVoiceTarget 的路径①清空/丢失标记。
     const hostEcho = this.voiceHostPreview?.isTouched() === true &&
@@ -2677,6 +2966,7 @@ class InputSession {
     const base = old && current.endsWith(old) ? current.slice(0, current.length - old.length) : current;
     this.compositionDigits = old + digit;
     imeStorage.setOrCreate('preedit', base + this.compositionDigits);
+    this.syncPinyinHostPreview(base + this.compositionDigits);
     imeStorage.setOrCreate('draftCursor', -1);
     imeStorage.setOrCreate('status', '已保留数字「' + this.compositionDigits + '」，请选择候选');
   }
@@ -2712,7 +3002,9 @@ class InputSession {
       this.playKeySound('function');
       this.compositionDigits = this.compositionDigits.slice(0, -1);
       const shown = imeStorage.get<string>('preedit') || '';
-      imeStorage.setOrCreate('preedit', shown.length > 0 ? shown.slice(0, -1) : shown);
+      const nextShown = shown.length > 0 ? shown.slice(0, -1) : shown;
+      imeStorage.setOrCreate('preedit', nextShown);
+      this.syncPinyinHostPreview(nextShown);
       imeStorage.setOrCreate('draftCursor', -1);
       return;
     }
@@ -2769,6 +3061,7 @@ class InputSession {
     imeStorage.setOrCreate('draftCursor', -1);
     this.resetT9();
     imeStorage.setOrCreate('preedit', '');
+    this.syncPinyinHostPreview('');
     imeStorage.setOrCreate('candidates', [] as string[]);
     imeStorage.setOrCreate('pendingCommit', false);
     imeStorage.setOrCreate('commitNeedsConfirmation', false);
@@ -2821,6 +3114,7 @@ class InputSession {
     // chevron on frames whose values had not changed at all.
     const nextPreedit = preeditBase + (state.input ? this.compositionDigits : '');
     if (imeStorage.get<string>('preedit') !== nextPreedit) imeStorage.setOrCreate('preedit', nextPreedit);
+    this.syncPinyinHostPreview(nextPreedit);
     this.presentCandidates(candidates);
     this.prefetchedRevision = hasNext ? -1 : state.revision;
     if (imeStorage.get<number>('page') !== page) imeStorage.setOrCreate('page', page);
@@ -3796,6 +4090,9 @@ class InputSession {
         const composedDigits = this.compositionDigits;
         this.compositionDigits = '';
         this.publish(state);
+        // Clear the host pinyin preview before inserting the committed
+        // candidate: preview must never be finished/committed as raw pinyin.
+        this.syncPinyinHostPreview('');
         const wrote = await this.writeText(client, state.commit + composedDigits, grant);
         // A revoked grant only prevents a not-yet-dispatched write. Once the
         // host write was issued, its result is authoritative: a late true must
@@ -3998,6 +4295,7 @@ class InputSession {
         if (state.commit) this.compositionDigits = '';
         this.publish(state);
         if (state.commit) {
+          this.syncPinyinHostPreview('');
           if (!await this.writeText(client, state.commit + composedDigits)) return false;
           this.recordCommittedAssociation(state.commit);
           if (generation !== this.generation || client !== this.client || epoch !== this.queueEpoch) return false;
@@ -4296,6 +4594,78 @@ class InputSession {
       if (document.length > 4096) return undefined;
       return { document: document, cursor: cursor, begin: this.selectionBegin, end: this.selectionEnd };
     } catch (_) { return undefined; }
+  }
+
+  private setPinyinHostPreviewFlag(on: boolean): void {
+    if (imeStorage.get<boolean>('pinyinHostPreview') !== on) imeStorage.setOrCreate('pinyinHostPreview', on);
+  }
+
+  private clearPinyinHostPreview(): void {
+    const owner = this.pinyinHostPreview;
+    if (owner?.isTouched()) owner.clear();
+    this.pinyinHostPreview = undefined;
+    this.pinyinHostPreviewClient = undefined;
+    this.setPinyinHostPreviewFlag(false);
+  }
+
+  private pinyinPreviewAllowed(): boolean {
+    if (!this.client || this.live || this.liveQuarantined) return false;
+    if (imeStorage.get<boolean>('editorVerified') !== true || imeStorage.get<boolean>('password')) return false;
+    if ((imeStorage.get<string>('voicePhase') || 'idle') !== 'idle') return false;
+    if (this.voiceHostPreview?.isTouched()) return false;
+    return true;
+  }
+
+  // Sync the current pinyin preedit into the target editor through the preview
+  // API; empty preedit clears the exact owned preview range (never finish).
+  private syncPinyinHostPreview(preedit: string): void {
+    if (!this.pinyinPreviewAllowed()) {
+      this.clearPinyinHostPreview();
+      return;
+    }
+    const client = this.client as inputMethodEngine.InputClient;
+    if (this.pinyinHostPreviewClient !== client) {
+      if (this.pinyinHostPreview?.isTouched()) this.pinyinHostPreview.clear();
+      this.pinyinHostPreviewClient = client;
+      this.pinyinHostPreview = undefined;
+      this.setPinyinHostPreviewFlag(false);
+    }
+    if (!preedit) {
+      const owner = this.pinyinHostPreview;
+      if (owner?.isTouched() && owner.clear()) {
+        const before = owner.beforeText();
+        this.observedText = before.length <= 4096 ? before : undefined;
+      }
+      this.setPinyinHostPreviewFlag(false);
+      return;
+    }
+    let owner = this.pinyinHostPreview;
+    if (owner === undefined) {
+      owner = new PinyinHostPreview(client, (): boolean =>
+        this.client === client && this.pinyinPreviewAllowed());
+      this.pinyinHostPreview = owner;
+    }
+    if (owner.isLost()) {
+      this.setPinyinHostPreviewFlag(false);
+      return;
+    }
+    const first = !owner.isTouched();
+    if (first && (this.selectionBegin < 0 || this.selectionBegin !== this.selectionEnd)) {
+      this.setPinyinHostPreviewFlag(false);
+      return;
+    }
+    if (!owner.apply(preedit)) {
+      this.setPinyinHostPreviewFlag(false);
+      return;
+    }
+    if (first) {
+      const anchor = owner.anchor();
+      this.selectionBegin = anchor;
+      this.selectionEnd = anchor;
+      const before = owner.beforeText();
+      this.observedText = before.length <= 4096 ? before : undefined;
+    }
+    this.setPinyinHostPreviewFlag(true);
   }
 
   // jpreview: 录音中把最新 partial 同步写入宿主预览区（仅开关开且支持时）。
@@ -5009,6 +5379,7 @@ class InputSession {
   }
 
   hide(): void {
+    this.clearPinyinHostPreview();
     this.cancelFrontend();
     this.cancelVoice();
     this.keyboard?.hide().catch(() => {});
