@@ -106,7 +106,7 @@ internal abstract class OverlayBallWindow(context: android.content.Context) : Fr
     // One callback per binding. Discarding a touch must not terminate its recording.
     var discardNativeGesture: (() -> Unit)? = null
     abstract fun configure(tapMode: Boolean)
-    abstract fun render(state: OverlayVisualState, available: Boolean, active: Boolean)
+    abstract fun render(state: OverlayVisualState, available: Boolean, activeRequestId: Long?)
     abstract fun approveTap()
     abstract fun disposeFace()
 
@@ -217,7 +217,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
         val binding = nativeBinding
         val live = binding != null && nativeListenerLive(ball, binding)
         ball.render(state, available = live && nativeMirrorSession == null && binding?.ending == false,
-            active = live && binding?.active == true)
+            activeRequestId = binding?.takeIf { live && it.active }?.requestId)
     }
 
     private fun bindNativeRoot(root: View) {
@@ -295,7 +295,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
             // removeOverlayRoot()/onDetachedFromWindow owns final face teardown.
             if (it is OverlayBallWindow) {
                 it.discardNativeGesture = null
-                it.render(OverlayVisualState.Idle, available = false, active = false)
+                it.render(OverlayVisualState.Idle, available = false, activeRequestId = null)
             }
         }
         nativeMirrorSession = null

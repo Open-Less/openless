@@ -31,10 +31,11 @@ import kotlinx.coroutines.withContext
 internal data class BallFrame(
     val visual: OverlayVisualState = OverlayVisualState.Idle,
     val available: Boolean = false,
-    val active: Boolean = false,
+    val activeRequestId: Long? = null,
     val tapMode: Boolean = true,
     val expanded: Boolean = false,
 ) {
+    val active get() = activeRequestId != null
     val mayExpand get() = available && !active && !expanded &&
         (visual == OverlayVisualState.Idle || visual == OverlayVisualState.Error)
     val mayClick get() = available && (active || tapMode)
@@ -89,6 +90,9 @@ internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context)
         private set
     private var guide by mutableStateOf<OverlaySwipeGuide?>(null)
     private var down: BallFrame? = null
+    private var readyFrame: BallFrame? = null
+    private var gestureRequest: Long? = null
+    private var pointerId = MotionEvent.INVALID_POINTER_ID
     private var approved = false
     private var gestureOwner: (() -> Unit)? = null
     private var forwarding = false
@@ -132,19 +136,33 @@ internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context)
                     enabled = snapshot.expanded || snapshot.mayClick || snapshot.mayExpand,
                     legend = swipeGuide?.legend.orEmpty(),
                     onExpand = if (snapshot.mayExpand) ({ expandGuide(snapshot) }) else null,
-                    onClick = {
-                        if (live(snapshot)) when {
-                            snapshot.expanded -> frame = snapshot.copy(expanded = false)
-                            !snapshot.tapMode && snapshot.mayExpand -> expandGuide(snapshot)
-                            snapshot.mayClick && (down == null || approved) -> performClick()
-                        }
-                    },
+                    onClick = { onButtonClick(snapshot) },
                 )
             }
         }
     }
 
     private fun live(snapshot: BallFrame) = !disposed && isAttachedToWindow && isEnabled && frame === snapshot
+
+    private fun livePress(start: BallFrame) = gestureOwner != null && gestureOwner === discardNativeGesture &&
+        (live(start) || readyFrame?.let(::live) == true)
+
+    internal fun onButtonClick(snapshot: BallFrame) {
+        val start = down
+        // ButtonCore reads its latest callback on UP. Recomposition may or may not
+        // have installed the Recording closure yet. Neither closure gets a second use.
+        if (start != null && approved) {
+            if (!livePress(start) || (snapshot !== start && snapshot !== readyFrame)) return
+        } else if (!live(snapshot)) return
+        when {
+            snapshot.expanded -> frame = snapshot.copy(expanded = false)
+            !snapshot.tapMode && snapshot.mayExpand -> expandGuide(snapshot)
+            snapshot.mayClick && (start == null || approved) -> {
+                approved = false
+                performClick()
+            }
+        }
+    }
 
     private fun expandGuide(snapshot: BallFrame): Boolean {
         if (!live(snapshot) || !snapshot.mayExpand) return false
@@ -165,10 +183,19 @@ internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context)
         if (!disposed && tapMode != frame.tapMode) frame = frame.copy(tapMode = tapMode, expanded = false)
     }
 
-    override fun render(state: OverlayVisualState, available: Boolean, active: Boolean) {
+    override fun render(state: OverlayVisualState, available: Boolean, activeRequestId: Long?) {
         if (disposed) return
-        val next = BallFrame(state, available, active, frame.tapMode)
-        frame = next.copy(expanded = frame.expanded && next.mayExpand)
+        val previous = frame
+        val next = BallFrame(state, available, activeRequestId, previous.tapMode)
+        frame = next.copy(expanded = previous.expanded && next.mayExpand)
+        // Allow exactly the direct ready edge. Any intervening frame (including
+        // temporary unavailability) breaks reference continuity for this press.
+        if (previous === down && previous.visual == OverlayVisualState.Armed &&
+            state == OverlayVisualState.Recording && previous.available && available &&
+            previous.tapMode && !previous.expanded && activeRequestId != null &&
+            previous.activeRequestId == activeRequestId) {
+            readyFrame = frame
+        }
     }
 
     override fun onAttachedToWindow() {
@@ -185,8 +212,7 @@ internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context)
         if (disposed) return
         disposed = true
         frame = BallFrame()
-        down = null
-        gestureOwner = null
+        resetGesture()
         scope.cancel()
         face.disposeComposition()
         life.currentState = Lifecycle.State.DESTROYED
@@ -199,12 +225,23 @@ internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context)
     override fun onInterceptTouchEvent(ev: MotionEvent) = true
     override fun approveTap() { approved = true }
 
+    private fun resetGesture() {
+        down = null
+        readyFrame = null
+        gestureRequest = null
+        pointerId = MotionEvent.INVALID_POINTER_ID
+        gestureOwner = null
+        approved = false
+        forwarding = false
+    }
+
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (disposed || !isAttachedToWindow) return true
         val action = event.actionMasked
         if (action == MotionEvent.ACTION_DOWN) {
+            resetGesture()
             down = frame
-            approved = false
+            pointerId = event.getPointerId(0)
             gestureOwner = discardNativeGesture
             forwarding = frame.expanded || (frame.tapMode && frame.mayClick)
         }
@@ -212,14 +249,18 @@ internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context)
         // A preview can change the frame during a valid swipe. Only the original
         // binding may finish it; never send a synthetic session CANCEL to the service.
         val interrupted = gestureOwner == null || gestureOwner !== discardNativeGesture ||
+            (action != MotionEvent.ACTION_DOWN && gestureRequest != frame.activeRequestId) ||
+            (action != MotionEvent.ACTION_CANCEL && event.getPointerId(0) != pointerId) ||
             event.pointerCount > 1 || action == MotionEvent.ACTION_POINTER_DOWN ||
             action == MotionEvent.ACTION_POINTER_UP
         if (!start.expanded) {
             if (interrupted) gestureOwner?.invoke() else super.dispatchTouchEvent(event)
         }
+        // Press-to-talk may create its request synchronously inside native DOWN.
+        if (action == MotionEvent.ACTION_DOWN) gestureRequest = frame.activeRequestId
         val up = action == MotionEvent.ACTION_UP
         val cancel = action == MotionEvent.ACTION_CANCEL
-        val valid = live(start) && !interrupted && !cancel
+        val valid = !interrupted && !cancel && livePress(start)
         val release = if (up && valid) start.release(approved,
             event.eventTime - event.downTime >= ViewConfiguration.getLongPressTimeout().toLong())
             else BallFrame.Release.Ignore
@@ -235,10 +276,7 @@ internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context)
             } else face.dispatchTouchEvent(event)
         }
         if (interrupted || up || cancel) {
-            down = null
-            gestureOwner = null
-            approved = false
-            forwarding = false
+            resetGesture()
             if (release == BallFrame.Release.Expand) expandGuide(start)
         }
         return true

@@ -92,7 +92,7 @@ class OverlayBallFrameTest {
             assertEquals(BallFrame.Release.Ignore, idle.copy(tapMode = false).release(true, held))
             assertEquals(BallFrame.Release.Ignore, idle.copy(available = false).release(true, held))
         }
-        val live = idle.copy(active = true, visual = OverlayVisualState.Recording)
+        val live = idle.copy(activeRequestId = 1L, visual = OverlayVisualState.Recording)
         assertFalse(live.mayExpand)
         assertEquals(BallFrame.Release.Voice, live.release(true, true))
         assertFalse(idle.copy(visual = OverlayVisualState.Processing).mayExpand)
@@ -175,6 +175,145 @@ class OverlayBallDispatchTest {
         app.fake.event("started", app.fake.commands.single().getLong("requestId"), sid)
         service.onCapsuleStateChangedWithSession("recording", null, 0.5f, sid)
         assertEquals(OverlayVisualState.Recording, ball.frame.visual)
+    }
+
+    // The fixture has no composition. Observe the actual events forwarded to the
+    // face and invoke the production click gate synchronously only on a real UP.
+    private fun observeFace(onUp: () -> Unit = {}): List<Int> {
+        val events = mutableListOf<Int>()
+        ball.face.setOnTouchListener { _, event ->
+            events += event.actionMasked
+            if (event.actionMasked == MotionEvent.ACTION_UP) onUp()
+            true
+        }
+        return events
+    }
+
+    private fun readyDuringTap(recomposed: Boolean) = withBall {
+        assertTrue(ball.performClick())
+        val armed = ball.frame
+        val request = app.fake.commands.single().getLong("requestId")
+        assertEquals(OverlayVisualState.Armed, armed.visual)
+        assertEquals(request, armed.activeRequestId)
+        val events = observeFace {
+            val callback = if (recomposed) ball.frame else armed
+            ball.onButtonClick(callback)
+            ball.onButtonClick(callback)
+        }
+        touch(MotionEvent.ACTION_DOWN)
+        confirmRecording()
+        val recording = ball.frame
+        assertEquals(request, recording.activeRequestId)
+        if (recomposed) touch(MotionEvent.ACTION_MOVE, x = 1f)
+        touch(MotionEvent.ACTION_UP)
+        touch(MotionEvent.ACTION_UP)
+        ball.onButtonClick(armed)
+        ball.onButtonClick(recording)
+        val expected = mutableListOf(MotionEvent.ACTION_DOWN)
+        if (recomposed) expected += MotionEvent.ACTION_MOVE
+        expected += MotionEvent.ACTION_UP
+        assertEquals(expected, events)
+        assertEquals(listOf("start", "stop"), actions)
+        assertEquals(request, app.fake.commands.last().getLong("requestId"))
+        assertEquals("00000000-0000-0000-0000-000000000001", app.fake.commands.last().getString("sessionId"))
+        assertFalse(ball.frame.available)
+    }
+
+    @Test fun readyBeforeUpAcceptsArmedCallbackOnce() = readyDuringTap(recomposed = false)
+
+    @Test fun readyBeforeMoveAcceptsRecordingCallbackOnce() = readyDuringTap(recomposed = true)
+
+    private fun replaceDuringTap(rebind: Boolean, tail: Int) = withBall {
+        assertTrue(ball.performClick())
+        val armed = ball.frame
+        val owner = app.fake.owner
+        val events = observeFace { ball.onButtonClick(ball.frame) }
+        touch(MotionEvent.ACTION_DOWN)
+        if (rebind) {
+            service.javaClass.getDeclaredMethod("revokeNativeRoot").apply { isAccessible = true }.invoke(service)
+            refresh()
+        } else {
+            app.fake.event("cancelled", armed.activeRequestId!!, null)
+        }
+        assertEquals(rebind, owner != app.fake.owner)
+        assertTrue(ball.performClick())
+        val request = app.fake.commands.last().getLong("requestId")
+        assertTrue(request != armed.activeRequestId)
+        val sid = "00000000-0000-0000-0000-000000000002"
+        app.fake.event("started", request, sid)
+        service.onCapsuleStateChangedWithSession("recording", null, 0.5f, sid)
+        touch(tail)
+        ball.onButtonClick(armed)
+        assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL), events)
+        assertEquals(listOf("start", "start"), actions)
+        assertTrue(ball.frame.available && ball.frame.activeRequestId == request)
+        touch(MotionEvent.ACTION_DOWN)
+        touch(MotionEvent.ACTION_UP)
+        assertEquals(listOf("start", "start", "stop"), actions)
+        assertEquals(request, app.fake.commands.last().getLong("requestId"))
+    }
+
+    @Test fun sameBindingReplacementRejectsOldUp() = replaceDuringTap(false, MotionEvent.ACTION_UP)
+
+    @Test fun sameBindingReplacementRejectsOldCancel() = replaceDuringTap(false, MotionEvent.ACTION_CANCEL)
+
+    @Test fun sameRootRebindRejectsOldUp() = replaceDuringTap(true, MotionEvent.ACTION_UP)
+
+    @Test fun stopAndRestartCannotInheritSwipeFromReadyPress() = withBall {
+        assertTrue(ball.performClick())
+        val armed = ball.frame
+        val events = observeFace { ball.onButtonClick(ball.frame) }
+        touch(MotionEvent.ACTION_DOWN)
+        confirmRecording()
+        val recording = ball.frame
+        touch(MotionEvent.ACTION_MOVE, x = -1000f)
+        assertEquals(OverlayVisualState.Processing, ball.frame.visual)
+        assertTrue(ball.performClick())
+        assertFalse(ball.frame.available)
+        app.fake.event("completed", armed.activeRequestId!!, app.fake.commands.last().getString("sessionId"))
+        assertTrue(ball.performClick())
+        val request = app.fake.commands.last().getLong("requestId")
+        val sid = "00000000-0000-0000-0000-000000000002"
+        app.fake.event("started", request, sid)
+        service.onCapsuleStateChangedWithSession("recording", null, 0.5f, sid)
+        touch(MotionEvent.ACTION_UP)
+        ball.onButtonClick(recording)
+        assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL), events)
+        assertEquals(listOf("start", "stop", "start"), actions)
+        assertTrue(ball.frame.available && ball.frame.activeRequestId == request)
+    }
+
+    @Test fun readyDoesNotConvertCancellationIntoStop() = withBall {
+        assertTrue(ball.performClick())
+        val events = observeFace { ball.onButtonClick(ball.frame) }
+        touch(MotionEvent.ACTION_DOWN)
+        confirmRecording()
+        touch(MotionEvent.ACTION_CANCEL)
+        touch(MotionEvent.ACTION_UP)
+        assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL), events)
+        assertEquals(listOf("start", "cancel"), actions)
+    }
+
+    @Test fun readyDoesNotTransferApprovalToAnotherPointer() = withBall {
+        assertTrue(ball.performClick())
+        val events = observeFace { ball.onButtonClick(ball.frame) }
+        touch(MotionEvent.ACTION_DOWN)
+        confirmRecording()
+        touch(MotionEvent.ACTION_UP, firstId = 1)
+        assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL), events)
+        assertEquals(listOf("start"), actions)
+    }
+
+    @Test fun interveningUnavailableFrameBreaksContinuityEvenWithSameRequestId() = withBall {
+        assertTrue(ball.performClick())
+        val armed = ball.frame
+        val events = observeFace { ball.onButtonClick(armed) }
+        touch(MotionEvent.ACTION_DOWN)
+        ball.render(OverlayVisualState.Armed, false, armed.activeRequestId)
+        confirmRecording()
+        touch(MotionEvent.ACTION_UP)
+        assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL), events)
+        assertEquals(listOf("start"), actions)
     }
 
     @Test fun secondPointerDropsPreviewAndTailButNextSingleSwipeCommits() = withBall {
