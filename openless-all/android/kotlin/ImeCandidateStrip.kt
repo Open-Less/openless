@@ -744,24 +744,12 @@ internal class ImeCandidateStrip(
         }
         val inset = if (expanded) dp(2) else dp(12)
         if (view.paddingLeft != inset || view.paddingTop != 0) view.setPadding(inset, 0, inset, 0)
-        // Span-picked cells (1-3 cells) fit on one line by measurement and
-        // stay single-line; a full-row label wraps onto its measured line
-        // count with no ellipsis, so long text is never silently lost.
-        val expandedLineCount = if (expanded) {
-            val rows = expandedRows
-            val pos = filteredExpandedItems().indexOf(slot.index)
-            // Any span whose measured layout needs more than one line
-            // wraps with no ellipsis (full-row or a grapheme-guarded cell
-            // at a larger font). True one-line cells keep the END guard.
-            if (rows != null && pos in 0 until rows.count) rows.lines[pos].coerceAtLeast(1) else 1
-        } else 1
-        if (expandedLineCount > 1) {
-            if (view.maxLines != expandedLineCount) view.maxLines = expandedLineCount
-            if (view.ellipsize != null) view.ellipsize = null
-        } else {
-            if (view.maxLines != 1) view.maxLines = 1
-            if (view.ellipsize != TextUtils.TruncateAt.END) view.ellipsize = TextUtils.TruncateAt.END
-        }
+        // Expanded cells stay on a single line at a fixed row height; the
+        // measured width gives the cell a horizontal size that fits its
+        // label (see ImeExpandedRows), so no cell wraps or grows vertically.
+        // END remains only as a guard for a label wider than a whole row.
+        if (view.maxLines != 1) view.maxLines = 1
+        if (view.ellipsize != TextUtils.TruncateAt.END) view.ellipsize = TextUtils.TruncateAt.END
         applyCandidateInteractive(view, slot, expanded)
     }
 
@@ -869,36 +857,22 @@ internal class ImeCandidateStrip(
             semanticTokens.typography.candidateSp(gear), resources.displayMetrics)
         rowMeasurePaint.textLocales = resources.configuration.locales
         // The expanded cell holds dp(2) text padding per side (see
-        // updateCandidateView). Span choice must compare the padded
-        // natural width against span * outer column width — the width
-        // CandidateGrid actually measures (EXACTLY colW*span, minus the
-        // view's own padding inside). Passing a pre-shrunken columnWidth
-        // double-counted the padding and pushed borderline labels into a
-        // wider span (or a full row) than the view needed. The measured
-        // paint uses the candidate font size (SP, so system font scale
-        // and the candidate-size gear are both honoured) and the display
-        // typeface — the same paint the cells render with.
+        // updateCandidateView). The measured horizontal width (glyphs +
+        // padding) drives the cell width: a short label keeps one narrow
+        // base column, a longer label gets a proportionally wider cell, and
+        // a label wider than the whole row owns the row. No cell wraps and
+        // every row stays exactly one fixed line tall (no dynamic height).
+        // The measured paint uses the candidate font size (SP, so system
+        // font scale and the candidate-size gear are both honoured) and the
+        // display typeface — the same paint the cells render with.
         val cellPadding = dp(2) * 2
         val columnWidth = available / columns
-        val fullWidth = (columnWidth * columns - cellPadding).coerceAtLeast(1)
+        val fullWidth = (columnWidth * columns).coerceAtLeast(1)
         val rows = ImeExpandedRows.build(all.size, columns, columnWidth, fullWidth, dp(46), measurePadding = cellPadding,
             width = { position ->
                 val label = items[all[position]].label
                 kotlin.math.ceil(android.text.Layout.getDesiredWidth(label, rowMeasurePaint).toDouble()).toInt()
-            },
-            wrappedLines = { position, spanCells ->
-                val label = items[all[position]].label
-                val spanWidth = (columnWidth * spanCells - cellPadding).coerceAtLeast(1)
-                // Real wrapping measurement at this span: word-break aware
-                // (a long unbroken word breaks mid-word instead of being
-                // ellipsized), so lines[] is the height the cell needs.
-                val layout = android.text.StaticLayout.Builder
-                    .obtain(label, 0, label.length, rowMeasurePaint, spanWidth)
-                    .setIncludePad(false)
-                    .build()
-                layout.lineCount
-            },
-            graphemes = { position -> ImeGraphemeText.graphemeCount(items[all[position]].label) })
+            })
         expandedRowsKey = key
         return rows
     }
@@ -1184,14 +1158,14 @@ internal class ImeCandidateStrip(
         }
     }
 
-    /** Four-column virtual rows: fixed cell geometry bounds shaping to the viewport.
-     *  Spans follow the measured width: a medium label takes two cells (half a
-     *  row), a phrase wider than half a row takes three, and only a label too
-     *  wide for the whole row owns one. An item that cannot fit the remaining
-     *  cells of its row wraps to the next row instead of straddling; trailing
-     *  empty cells stay unbound blank placeholders that never respond to
-     *  clicks. Soft hairlines between cells/rows are drawn from the bound row
-     *  geometry in [onDraw]. */
+    /** Virtual rows on a fixed single-line height with measured horizontal cell
+     *  widths. A short label occupies one narrow base column; a longer label
+     *  takes a proportionally wider cell (its measured text width plus
+     *  padding), and a label wider than the whole row owns the row. An item
+     *  that cannot fit the remaining width of its row wraps to the next row
+     *  instead of straddling; trailing space stays unbound blank. Soft
+     *  hairlines between measured cells/rows are drawn from the bound row
+     *  geometry in [onDraw]; no row ever grows vertically. */
     private inner class CandidateGrid(context: Context) : ViewGroup(context) {
         private val columns = 4
         var totalItems = 0
@@ -1217,7 +1191,9 @@ internal class ImeCandidateStrip(
             val stroke = maxOf(1f, resources.displayMetrics.density)
             dividerPaint.strokeWidth = stroke
             val half = stroke / 2f
-            // Vertical rules: one per occupied column boundary of every row.
+            // Vertical rules: every measured cell boundary (cells have
+            // variable widths) plus any base grid column boundary that no
+            // cell covers.
             val lastRow = (layout.rowCount - 1).coerceAtLeast(0)
             for (r in 0..lastRow) {
                 val top = layout.rowTop[r].toFloat()
@@ -1225,20 +1201,28 @@ internal class ImeCandidateStrip(
                 if (bottom <= 0 || top >= height) continue
                 val first = layout.rowFirst[r]
                 val last = layout.rowLast[r]
+                val marks = sortedSetOf<Int>()
+                for (i in first until last) {
+                    val start = layout.left[i]
+                    val end = start + layout.width[i]
+                    if (start > 0 && start < width) marks.add(start)
+                    if (end > 0 && end < width) marks.add(end)
+                }
                 var c = 1
                 while (c < columns) {
-                    val x = c * colW.toFloat()
+                    val x = c * colW
                     if (x >= width) break
-                    // A widened candidate owns its cells: do not cut a rule
-                    // through the interior of a 2/3/4-cell span.
+                    // A widened candidate owns its width: do not cut a rule
+                    // through the interior of a cell.
                     var interior = false
                     for (i in first until last) {
-                        val start = layout.column[i]
-                        if (c > start && c < start + layout.span[i]) { interior = true; break }
+                        val start = layout.left[i]
+                        if (x > start && x < start + layout.width[i]) { interior = true; break }
                     }
-                    if (!interior) canvas.drawLine(x, top, x, bottom.toFloat(), dividerPaint)
+                    if (!interior) marks.add(x)
                     c++
                 }
+                for (x in marks) canvas.drawLine(x.toFloat(), top, x.toFloat(), bottom.toFloat(), dividerPaint)
                 // Horizontal rule under the row (the last row keeps its bottom
                 // rule so the grid reads as a closed sheet).
                 val y = bottom.toFloat() - half
@@ -1258,7 +1242,7 @@ internal class ImeCandidateStrip(
                 val position = if (window.size > 0) window.position(index) else -1
                 val row = layout?.let { if (position in 0 until it.count) it.row[position] else -1 } ?: -1
                 if (layout != null && row >= 0) child.measure(
-                    MeasureSpec.makeMeasureSpec(colWidth * layout.span[position], MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(layout.width[position], MeasureSpec.EXACTLY),
                     MeasureSpec.makeMeasureSpec(layout.rowHeight[row], MeasureSpec.EXACTLY))
                 else child.measure(
                     MeasureSpec.makeMeasureSpec(colWidth, MeasureSpec.EXACTLY),
@@ -1289,12 +1273,12 @@ internal class ImeCandidateStrip(
                     child.layout(x, 0, x + child.measuredWidth, fallbackRow)
                     continue
                 }
-                val w = colWidth * layout.span[position]
+                val w = layout.width[position]
                 val h = layout.rowHeight[row]
                 if (child.isLayoutRequested || child.measuredWidth != w || child.measuredHeight != h) child.measure(
                     MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
                     MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
-                val x = layout.column[position] * colWidth
+                val x = layout.left[position]
                 val y = layout.rowTop[row]
                 child.layout(x, y, x + w, y + h)
             }

@@ -6,155 +6,139 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ImeExpandedRowsTest {
-    private fun rows(count: Int, wide: Set<Int> = emptySet(), wideWidth: Int = 260, lines: Int = 1) =
+    private fun rows(count: Int, widths: IntArray = IntArray(count) { 40 }) =
         ImeExpandedRows.build(count, columns = 4, columnWidth = 100, fullWidth = 400, lineHeight = 46,
-            width = { if (it in wide) wideWidth else 40 }, wrappedLines = { _, _ -> lines },
-            graphemes = { if (it in wide) 24 else 2 })
+            width = { widths[it] }, wrappedLines = { _, _ -> 1 }, graphemes = { 2 })
 
-    @Test fun shortLabelsKeepTheFourColumnGrid() {
+    @Test fun shortLabelsKeepTheFourColumnGridAtFixedHeight() {
         val grid = rows(10)
         assertEquals(3, grid.rowCount)
         assertEquals(46 * 3, grid.height)
         for (index in 0 until 8) {
             assertEquals(index / 4, grid.row[index])
-            assertEquals(index % 4, grid.column[index])
+            assertEquals((index % 4) * 100, grid.left[index])
+            assertEquals(100, grid.width[index])
             assertEquals(1, grid.span[index])
         }
         assertEquals(0, grid.rowTop[0]); assertEquals(46, grid.rowTop[1]); assertEquals(92, grid.rowTop[2])
+        for (r in 0 until grid.rowCount) assertEquals(46, grid.rowHeight[r])
+        for (i in 0 until grid.count) assertEquals(1, grid.lines[i])
     }
 
-    @Test fun aLabelTooWideForTheWholeRowOwnsAWholeRow() {
-        val grid = rows(6, wide = setOf(1), wideWidth = 360)
-        assertEquals(listOf(0, 1, 2), listOf(grid.row[0], grid.row[1], grid.row[2]))
-        assertEquals(4, grid.span[1])
-        assertEquals(0, grid.column[1])
-        // The short label cannot share the wide label's row; it starts the next one.
-        assertEquals(2, grid.row[2])
-        assertEquals(0, grid.column[2])
+    @Test fun longLabelGetsAProportionallyWiderCellNotATallerRow() {
+        // 250px: wider than one 100px base column, so the cell itself widens
+        // to the measured width instead of staying one column and wrapping.
+        val grid = rows(3, intArrayOf(40, 250, 40))
+        assertEquals(0, grid.row[0]); assertEquals(0, grid.left[0]); assertEquals(100, grid.width[0])
+        assertEquals(0, grid.row[1]); assertEquals(100, grid.left[1]); assertEquals(250, grid.width[1])
+        assertEquals(3, grid.span[1])
+        // The short label cannot fit the remaining 50px, so it wraps.
+        assertEquals(1, grid.row[2]); assertEquals(0, grid.left[2]); assertEquals(100, grid.width[2])
+        assertEquals(2, grid.rowCount)
+        assertEquals(92, grid.height)
+        assertEquals(46, grid.rowTop[1])
+        for (r in 0 until grid.rowCount) assertEquals(46, grid.rowHeight[r])
+    }
+
+    @Test fun measuredWidthsPackDynamicallyAcrossTheRow() {
+        // 100 + 120 + 160 = 380 fits one row; widths follow measurement
+        // instead of snapping the longer labels to fixed multi-column spans.
+        val grid = rows(3, intArrayOf(40, 120, 160))
+        assertEquals(1, grid.rowCount)
+        assertEquals(0, grid.left[0]); assertEquals(100, grid.width[0])
+        assertEquals(100, grid.left[1]); assertEquals(120, grid.width[1])
+        assertEquals(220, grid.left[2]); assertEquals(160, grid.width[2])
+        assertEquals(46, grid.height)
+        assertTrue(grid.span[2] > grid.span[0])
+    }
+
+    @Test fun anItemThatCannotFitTheRestOfTheRowWrapsInsteadOfStraddling() {
+        // Two short labels fill columns 0-1; the 250px label needs 250 of the
+        // remaining 200px, so it starts a new row at left 0 and the next
+        // short label shares that row (250 + 100 <= 400).
+        val grid = rows(4, intArrayOf(40, 40, 250, 40))
+        assertEquals(0, grid.row[0]); assertEquals(0, grid.left[0])
+        assertEquals(0, grid.row[1]); assertEquals(100, grid.left[1])
+        assertEquals(1, grid.row[2]); assertEquals(0, grid.left[2]); assertEquals(250, grid.width[2])
+        assertEquals(1, grid.row[3]); assertEquals(250, grid.left[3]); assertEquals(100, grid.width[3])
+        assertEquals(2, grid.rowCount)
+        assertEquals(3, grid.span[2])
+    }
+
+    @Test fun aLabelWiderThanTheWholeRowOwnsTheWholeRowOnOneLine() {
+        val grid = rows(3, intArrayOf(40, 460, 40))
+        assertEquals(0, grid.row[0]); assertEquals(0, grid.left[0])
+        assertEquals(1, grid.row[1]); assertEquals(0, grid.left[1]); assertEquals(400, grid.width[1])
+        assertEquals(2, grid.row[2]); assertEquals(0, grid.left[2])
+        assertEquals(3, grid.rowCount)
+        assertEquals(46 * 3, grid.height)
+        // The full-row label stays on the single fixed line height.
         assertEquals(1, grid.lines[1])
         assertEquals(46, grid.rowHeight[1])
-        assertEquals(46, grid.rowTop[1])
-        assertEquals(92, grid.rowTop[2])
+        assertEquals(4, grid.span[1])
     }
 
-    @Test fun aPhraseWiderThanHalfARowButWithinThreeCellsTakesThreeCells() {
-        // 250px: wider than two 100px cells, narrower than three (300px).
-        // It reads in full across three cells instead of owning a whole row.
-        val grid = ImeExpandedRows.build(4, columns = 4, columnWidth = 100, fullWidth = 400, lineHeight = 46,
-            width = { if (it == 1) 250 else 40 }, wrappedLines = { _, _ -> 1 }, graphemes = { if (it == 1) 9 else 2 })
-        // The first short label keeps column 0; the phrase fills columns 1-3
-        // of the same row, so the next label starts a fresh row.
-        assertEquals(3, grid.span[1])
-        assertEquals(1, grid.column[1])
-        assertEquals(0, grid.row[1])
-        assertEquals(1, grid.row[2])
-        assertEquals(0, grid.column[2])
-        assertEquals(2, grid.rowCount)
+    @Test fun anOverlongSentenceIsCappedAtTheFullRowWidthWithoutGrowingTheRow() {
+        val grid = rows(3, intArrayOf(40, 1200, 40))
+        assertEquals(400, grid.width[1])
+        assertEquals(0, grid.left[1])
+        assertEquals(1, grid.row[1])
+        assertEquals(46, grid.rowHeight[1])
+        assertEquals(1, grid.lines[1])
+        assertEquals(3, grid.rowCount)
+        assertEquals(46 * 3, grid.height)
     }
 
-    @Test fun aThreeCellSpanThatCannotFitTheRestOfTheRowWraps() {
-        // Two short labels occupy columns 0-1; a three-cell label needs
-        // columns 0-2, so it wraps instead of straddling the boundary.
-        val grid = ImeExpandedRows.build(3, columns = 4, columnWidth = 100, fullWidth = 400, lineHeight = 46,
-            width = { if (it == 2) 250 else 40 }, wrappedLines = { _, _ -> 1 }, graphemes = { if (it == 2) 9 else 2 })
-        assertEquals(0, grid.row[0]); assertEquals(0, grid.column[0])
-        assertEquals(0, grid.row[1]); assertEquals(1, grid.column[1])
-        assertEquals(1, grid.row[2]); assertEquals(0, grid.column[2]); assertEquals(3, grid.span[2])
-        assertEquals(2, grid.rowCount)
+    @Test fun wrappedLinesAndGraphemeInputsNeverCreateDynamicHeight() {
+        // Regression for "dynamic length done as dynamic height": even when
+        // the old wrapped-lines measurement reported multiple lines, the row
+        // stays exactly one line tall and lines[] is always 1.
+        val grid = ImeExpandedRows.build(3, columns = 4, columnWidth = 60, fullWidth = 240, lineHeight = 46,
+            width = { 180 }, wrappedLines = { _, _ -> 5 }, graphemes = { 3 })
+        for (i in 0 until grid.count) {
+            assertEquals(1, grid.lines[i])
+            assertEquals(3, grid.span[i])
+        }
+        for (r in 0 until grid.rowCount) assertEquals(46, grid.rowHeight[r])
+        assertEquals(46 * grid.rowCount, grid.height)
+        assertTrue(grid.height == grid.rowCount * 46)
     }
 
-    @Test fun aSentenceWiderThanTheWholeRowWrapsInsteadOfEllipsizing() {
-        val grid = ImeExpandedRows.build(3, columns = 4, columnWidth = 100, fullWidth = 400, lineHeight = 46,
-            width = { if (it == 1) 1200 else 40 }, wrappedLines = { _, s -> if (s == 4) 4 else 2 }, graphemes = { if (it == 1) 160 else 2 })
-        // A full-row sentence wraps onto its measured line count so no
-        // text is lost behind an ellipsis.
-        assertEquals(4, grid.lines[1])
-        assertEquals(46 * 4, grid.rowHeight[1])
-        // short neighbours carry their measured 2 lines (jgrid measured-lines), so row 0 is 92px
-        assertEquals(46 * 2, grid.rowTop[1])
-        assertEquals(46 * 2 + 46 * 4, grid.rowTop[2])
-        assertEquals(46 * 2 + 46 * 4 + 46 * 2, grid.height)
+    @Test fun aThreeCharacterLabelWiderThanANarrowCellGetsAWiderCellNotATallerRow() {
+        // Regression: a 3-grapheme label wider than one narrow cell used to be
+        // forced into one cell by the grapheme guard, which then grew the row
+        // height. It now spans/widens horizontally and stays one line tall.
+        val grid = ImeExpandedRows.build(2, columns = 4, columnWidth = 60, fullWidth = 240, lineHeight = 46,
+            width = { 180 }, wrappedLines = { _, _ -> 3 }, graphemes = { 3 })
+        assertEquals(180, grid.width[0])
+        assertEquals(3, grid.span[0])
+        assertEquals(1, grid.lines[0])
+        assertEquals(46, grid.rowHeight[0])
+        assertEquals(1, grid.row[1])
+        assertEquals(92, grid.height)
     }
 
-    @Test fun paddedNaturalWidthDecidesSpanAgainstOuterCellWidth() {
-        // desired 96 + padding 4 = 100 fits one 100px cell exactly;
-        // desired 97 + padding 4 = 101 needs two cells. The caller passes
-        // the outer column width and the raw glyph width, matching the
-        // EXACTLY colW*span the grid measures.
+    @Test fun paddedNaturalWidthDecidesTheMeasuredCellWidth() {
+        // desired 96 + padding 4 = 100 fits one 100px base cell exactly;
+        // desired 97 + padding 4 = 101 widens the cell to 101px.
         val grid = ImeExpandedRows.build(2, columns = 4, columnWidth = 100, fullWidth = 400, lineHeight = 46,
             width = { intArrayOf(96, 97)[it] }, wrappedLines = { _, _ -> 1 },
             graphemes = { intArrayOf(6, 7)[it] }, measurePadding = 4)
-        assertEquals(1, grid.span[0])
-        assertEquals(2, grid.span[1])
-        assertEquals(1, grid.column[1])
+        assertEquals(100, grid.width[0])
+        assertEquals(101, grid.width[1])
+        assertEquals(100, grid.left[1])
+        assertEquals(1, grid.rowCount)
     }
 
-    @Test fun visibleRangeFollowsRowHeights() {
-        val grid = ImeExpandedRows.build(6, columns = 4, columnWidth = 100, fullWidth = 400, lineHeight = 46,
-            width = { if (it == 4) 900 else 40 }, wrappedLines = { _, s -> if (s == 4) 3 else 1 }, graphemes = { if (it == 4) 120 else 2 })
-        // Row 1 is the wrapped full-row label (3 lines); row 2 starts after it.
+    @Test fun visibleRangeFollowsFixedRowHeights() {
+        val grid = rows(6, intArrayOf(40, 40, 40, 40, 900, 40))
+        // Row 0 holds the four short labels; row 1 is the full-row label.
         assertEquals(0..3, grid.visible(0, 46))
         assertEquals(4..4, grid.visible(46, 92))
-        assertEquals(4..4, grid.visible(46 + 46 * 3 - 1, 46 + 46 * 3))
-        assertEquals(5..5, grid.visible(46 + 46 * 3, 46 + 46 * 3 + 46))
+        assertEquals(4..4, grid.visible(46 + 46 - 1, 46 + 46))
+        assertEquals(5..5, grid.visible(46 + 46, 46 + 46 + 46))
         assertFalse(grid.visible(0, 46).contains(4))
         assertTrue(grid.visible(0, grid.height).contains(5))
-    }
-
-
-    @Test fun threeCharactersNeverTakeTheWholeRowEvenWhenOneCellIsNarrow() {
-        // Regression: a 3-grapheme label wider than one narrow cell must stay
-        // in a single cell (span 1), never own the full row.
-        val grid = ImeExpandedRows.build(6, columns = 4, columnWidth = 60, fullWidth = 240, lineHeight = 46,
-            width = { 180 }, wrappedLines = { _, _ -> 1 }, graphemes = { 3 })
-        assertEquals(2, grid.rowCount)
-        for (i in 0 until 6) { assertEquals(1, grid.span[i]); assertEquals(i % 4, grid.column[i]) }
-    }
-
-    @Test fun fourCharactersFitOneCellAndFiveTakeTwoCells() {
-        val grid = ImeExpandedRows.build(4, columns = 4, columnWidth = 60, fullWidth = 240, lineHeight = 46,
-            width = { if (it == 1) 100 else 180 }, wrappedLines = { _, s -> if (s == 2) 1 else 2 },
-            graphemes = { intArrayOf(4, 5, 1, 3)[it] })
-        assertEquals(1, grid.span[0])
-        assertEquals(2, grid.span[1])
-        assertEquals(1, grid.column[1])
-        assertEquals(1, grid.span[2])
-        assertEquals(3, grid.column[2])
-        assertEquals(1, grid.span[3])
-    }
-
-    @Test fun aMediumPhraseTakesTwoCellsHalfARow() {
-        // 150px: wider than one 100px cell, narrower than two (200px).
-        val grid = ImeExpandedRows.build(4, columns = 4, columnWidth = 100, fullWidth = 400, lineHeight = 46,
-            width = { if (it == 1) 150 else 40 }, wrappedLines = { _, _ -> 1 }, graphemes = { if (it == 1) 6 else 2 })
-        assertEquals(2, grid.span[1])
-        assertEquals(1, grid.column[1])
-        // One short label fills the rest of the row; the next starts a new row.
-        assertEquals(0, grid.row[1]); assertEquals(0, grid.row[2]); assertEquals(3, grid.column[2])
-        assertEquals(1, grid.row[3]); assertEquals(0, grid.column[3])
-    }
-
-    @Test fun aHalfRowCandidateStaysOneLine() {
-        val grid = ImeExpandedRows.build(3, columns = 4, columnWidth = 100, fullWidth = 400, lineHeight = 46,
-            width = { if (it == 0) 150 else 40 }, wrappedLines = { _, s -> if (s == 2) 2 else 1 },
-            graphemes = { if (it == 0) 9 else 2 })
-        assertEquals(2, grid.span[0]); assertEquals(2, grid.lines[0])
-        assertEquals(46 * 2, grid.rowHeight[0])
-        // Items 1-2 share the half row beside item 0 in the same single-line row.
-        assertEquals(0, grid.row[2]); assertEquals(3, grid.column[2])
-        assertEquals(46 * 2, grid.height)
-    }
-
-    @Test fun aHalfRowSpanThatCannotFitStartsANewRow() {
-        // Two short labels occupy columns 0-1; a half-row label cannot fit in
-        // the remaining two columns? It fits exactly columns 2-3.
-        val fits = ImeExpandedRows.build(3, columns = 4, columnWidth = 100, fullWidth = 400, lineHeight = 46,
-            width = { if (it == 2) 150 else 40 }, wrappedLines = { _, _ -> 1 }, graphemes = { if (it == 2) 6 else 2 })
-        assertEquals(0, fits.row[2]); assertEquals(2, fits.column[2]); assertEquals(2, fits.span[2])
-        // One short label in column 3 pushes the half-row label to the next row.
-        val pushed = ImeExpandedRows.build(4, columns = 4, columnWidth = 100, fullWidth = 400, lineHeight = 46,
-            width = { if (it == 3) 150 else 40 }, wrappedLines = { _, _ -> 1 }, graphemes = { if (it == 3) 6 else 2 })
-        assertEquals(1, pushed.row[3]); assertEquals(0, pushed.column[3]); assertEquals(2, pushed.span[3])
     }
 
     @Test fun anEmptyGridNeverPlacesAnything() {
