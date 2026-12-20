@@ -441,3 +441,90 @@ internal class ImeKeyboardModePopup(
         }
     }
 }
+
+/**
+ * White rounded bubble dropdown (Xiaoyi reference photo_4): 快捷翻译 / 润色帮写 /
+ * 拍摄输入 / 语音键盘 / 语音设置, each row separated by a thin inset hairline.
+ * Only routes this IME's own existing actions; never touches translation logic.
+ */
+internal class ImeToolDropdownMenu(
+    context: Context,
+    private val palette: ImePalette,
+    onTranslation: () -> Unit,
+    onPolish: () -> Unit,
+    onCamera: () -> Unit,
+    onVoice: () -> Unit,
+    onVoiceSettings: () -> Unit,
+) : LinearLayout(context) {
+    init {
+        tag = "ime-tool-dropdown"
+        orientation = VERTICAL
+        val density = resources.displayMetrics.density
+        fun dp(value: Int) = (value * density).toInt()
+        background = GradientDrawable().apply {
+            cornerRadius = dp(18).toFloat()
+            setColor(if (palette.dark) palette.auxiliary else Color.WHITE)
+            if (!palette.dark) setStroke(dp(1).coerceAtLeast(1), 0x14000000)
+        }
+        elevation = dp(8).toFloat()
+        setPadding(0, dp(6), 0, dp(6))
+
+        fun row(tag: String, iconId: String, label: String, action: () -> Unit) {
+            val row = LinearLayout(context).apply {
+                this.tag = tag
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(16), 0, dp(16), 0)
+                isClickable = true
+                isFocusable = true
+                contentDescription = label
+                setOnClickListener { action() }
+            }
+            val icon = object : View(context) {
+                private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+                override fun onDraw(canvas: Canvas) {
+                    paint.color = palette.text
+                    val size = minOf(width, height) * .82f
+                    ImeIcons.tool(canvas, paint, iconId, width / 2f, height / 2f, size)
+                }
+            }
+            row.addView(icon, LayoutParams(dp(20), dp(20)))
+            row.addView(TextView(context).apply {
+                text = label
+                textSize = 15f
+                setTextColor(palette.text)
+                includeFontPadding = false
+                isSingleLine = true
+                gravity = Gravity.CENTER_VERTICAL
+            }, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply { marginStart = dp(12) })
+            addView(row, LayoutParams(LayoutParams.MATCH_PARENT, dp(46)))
+        }
+        fun divider() {
+            addView(View(context).apply { setBackgroundColor(palette.separator) },
+                LayoutParams(LayoutParams.MATCH_PARENT, 1).apply { setMargins(dp(46), 0, dp(16), 0) })
+        }
+
+        row("ime-tool-menu-translation", "translation", "快捷翻译", onTranslation)
+        divider()
+        row("ime-tool-menu-polish", "polish", "润色帮写", onPolish)
+        divider()
+        row("ime-tool-menu-camera", "camera", "拍摄输入", onCamera)
+        divider()
+        row("ime-tool-menu-voice", "voice", "语音键盘", onVoice)
+        divider()
+        row("ime-tool-menu-voice-settings", "settings", "语音设置", onVoiceSettings)
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val maxWidth = (MAX_WIDTH_DP * resources.displayMetrics.density).toInt()
+        val width = when {
+            MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED -> maxWidth
+            else -> minOf(MeasureSpec.getSize(widthMeasureSpec), maxWidth)
+        }.coerceAtLeast(1)
+        super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), heightMeasureSpec)
+    }
+
+    private companion object {
+        const val MAX_WIDTH_DP = 224
+    }
+}

@@ -1,18 +1,29 @@
 package com.openless.app
 
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.TextView
 import kotlin.math.abs
 
-/** IME-only, viewport-sized pages. Empty slots preserve the final page's 4 × 2 grid. */
+/** IME-only, viewport-sized pages. Wide surfaces prefer 2 x 8; phones fall back to 2 x 4. */
 internal const val IME_TILE_DP = 62
+private const val IME_PAGE_PADDING_DP = 10
+private const val IME_TOOLBAR_ROW_DP = 44
+private const val IME_MIN_WIDE_TILE_DP = 44
 
 internal class ImeToolPager(
     context: Context,
@@ -27,13 +38,19 @@ internal class ImeToolPager(
     }
     private val created = mutableSetOf<Int>()
     internal val createdPageCount get() = created.size
-    internal val createdTileCount get() = created.sumOf { minOf(8, itemCount - it * 8) }
+    internal val createdTileCount get() = created.sumOf { minOf(capacity, itemCount - it * capacity) }
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
     private val pages = LinearLayout(context)
     private val indicators = LinearLayout(context)
-    internal val pageCount = (itemCount + 7) / 8
+    // Unmeasured pages keep the compact 2 x 4 contract; wide measurement promotes to 2 x 8.
+    private var columns = 4
+    private val capacity get() = columns * 2
+    internal val pageCount get() = if (itemCount <= 0) 0 else (itemCount + capacity - 1) / capacity
     internal var selectedPage = 0
         private set
+    private val tabLabels = listOf("常用功能", "输入方式", "键盘模式")
+    private val tabViews = mutableListOf<TextView>()
+    private var selectedTab = 0
     private var downX = 0f
     private var startPage = 0
     private var tracker: VelocityTracker? = null
@@ -82,79 +99,239 @@ internal class ImeToolPager(
     init {
         orientation = VERTICAL
         tag = "ime-tool-pager"
-        repeat(pageCount) { pageIndex ->
-            // Cheap viewport placeholders only: rows and tiles are created on entry.
-            pages.addView(android.widget.FrameLayout(context), LayoutParams(0, LayoutParams.MATCH_PARENT))
-        }
+        addView(buildHeaderRow(), LayoutParams(LayoutParams.MATCH_PARENT, dp(IME_TOOLBAR_ROW_DP)))
         scroll.apply {
             tag = "ime-tool-page-scroll"
             isHorizontalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
             isFillViewport = true
-            addView(pages, android.widget.FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
+            addView(pages, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
         }
         addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         indicators.apply {
             tag = "ime-tool-page-indicators"
             gravity = Gravity.CENTER
-            repeat(pageCount) { index ->
-                addView(android.widget.FrameLayout(context).apply {
-                    tag = "ime-tool-page-dot-$index"
-                    isFocusable = true
-                    contentDescription = "第 ${index + 1} 页，共 $pageCount 页"
-                    addView(View(context).apply {
-                        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(palette.accent) }
-                    }, android.widget.FrameLayout.LayoutParams(dp(5), dp(5), Gravity.CENTER))
-                    setOnClickListener { showPage(index) }
-                }, LayoutParams(dp(24), dp(24)))
-            }
         }
         addView(indicators, LayoutParams(LayoutParams.MATCH_PARENT, dp(24)))
+        rebuildPages()
         showPage(0, false)
+    }
+
+    private fun buildHeaderRow(): View = FrameLayout(context).apply {
+        tag = "ime-tools-header"
+        val circleColor = if (palette.dark) palette.auxiliary else 0xFFE2E4E8.toInt()
+        val collapse = object : View(context) {
+            private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            override fun onDraw(canvas: Canvas) {
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = dp(2).coerceAtLeast(1).toFloat()
+                paint.strokeCap = Paint.Cap.ROUND
+                paint.strokeJoin = Paint.Join.ROUND
+                paint.color = palette.text
+                val cx = width / 2f
+                val cy = height / 2f
+                val reach = width * .26f
+                val lift = reach * .62f
+                canvas.drawLine(cx - reach, cy + lift * .45f, cx, cy - lift * .55f, paint)
+                canvas.drawLine(cx, cy - lift * .55f, cx + reach, cy + lift * .45f, paint)
+            }
+        }.apply {
+            tag = "ime-tools-collapse"
+            contentDescription = "收起面板"
+            isClickable = true
+            isFocusable = true
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(circleColor)
+            }
+            setOnClickListener { collapsePanel() }
+        }
+        addView(collapse, FrameLayout.LayoutParams(dp(32), dp(32), Gravity.START or Gravity.CENTER_VERTICAL).apply {
+            marginStart = dp(12)
+        })
+        val tabs = buildTabs()
+        addView(tabs, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(32), Gravity.CENTER))
+    }
+
+    private fun buildTabs(): LinearLayout {
+        val trackColor = if (palette.dark) palette.auxiliary else 0xFFE6E8EC.toInt()
+        val selectedBg = if (palette.dark) palette.key else Color.WHITE
+        val track = LinearLayout(context).apply {
+            tag = "ime-tools-tabs"
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(16).toFloat()
+                setColor(trackColor)
+            }
+            setOnClickListener { }
+        }
+        tabLabels.forEachIndexed { index, label ->
+            val tab = TextView(context).apply {
+                tag = "ime-tools-tab-$index"
+                text = label
+                textSize = 12f
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+                isSingleLine = true
+                setAutoSizeTextTypeUniformWithConfiguration(9, 12, 1, TypedValue.COMPLEX_UNIT_SP)
+                setPadding(dp(8), 0, dp(8), 0)
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(13).toFloat()
+                    setColor(Color.TRANSPARENT)
+                }
+                isFocusable = true
+                isClickable = true
+                setOnClickListener { selectTab(index) }
+            }
+            tabViews += tab
+            track.addView(tab, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
+        }
+        paintTabs(selectedBg)
+        return track
+    }
+
+    private fun paintTabs(selectedBg: Int) {
+        tabViews.forEachIndexed { index, tab ->
+            val active = index == selectedTab
+            tab.isSelected = active
+            tab.setTextColor(if (active) palette.text else palette.secondaryText)
+            tab.setTypeface(Typeface.DEFAULT, if (active) Typeface.BOLD else Typeface.NORMAL)
+            (tab.background as? GradientDrawable)?.setColor(if (active) selectedBg else Color.TRANSPARENT)
+            tab.contentDescription = if (active) "${
+                tabLabels[index]
+            }，已选中" else tabLabels[index]
+        }
+    }
+
+    private fun selectTab(index: Int) {
+        if (index !in tabLabels.indices || index == selectedTab) return
+        selectedTab = index
+        paintTabs(if (palette.dark) palette.key else Color.WHITE)
+    }
+
+    private fun collapsePanel() {
+        val root = rootView
+        root?.findViewWithTag<View>("ime-toolbar-more")?.let { if (it !== this) { it.performClick(); return } }
+        var parent: android.view.ViewParent? = this.parent
+        while (parent is View) {
+            parent.findViewWithTag<View>("ime-toolbar-more")?.let { if (it !== this) { it.performClick(); return } }
+            parent = parent.parent
+        }
+    }
+
+    /** Rebuild page placeholders and carousel dots after a column breakpoint change. */
+    private fun rebuildPages() {
+        pageAnimator?.cancel(); pageAnimator = null
+        pages.removeAllViews()
+        indicators.removeAllViews()
+        created.clear()
+        val count = pageCount
+        repeat(count) {
+            // Cheap viewport placeholders only: rows and tiles are created on entry.
+            pages.addView(FrameLayout(context), LayoutParams(0, LayoutParams.MATCH_PARENT))
+        }
+        repeat(count) { index ->
+            val active = index == selectedPage
+            val dot = FrameLayout(context).apply {
+                tag = "ime-tool-page-dot-$index"
+                isFocusable = true
+                isSelected = active
+                contentDescription = "第 ${index + 1} 页，共 $count 页"
+                setOnClickListener { showPage(index) }
+                addView(View(context).apply {
+                    alpha = if (active) 1f else .25f
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(3).toFloat()
+                        setColor(if (active) palette.accent else palette.secondaryText)
+                    }
+                }, FrameLayout.LayoutParams(if (active) dp(16) else dp(5), dp(5), Gravity.CENTER))
+            }
+            indicators.addView(dot, LayoutParams(dp(24), dp(24)))
+        }
     }
 
     private fun ensurePage(index: Int) {
         if (index !in 0 until pageCount || !created.add(index)) return
-        val viewport = pages.getChildAt(index) as android.widget.FrameLayout
+        val cols = columns
+        val cap = capacity
+        val viewport = pages.getChildAt(index) as FrameLayout
         val page = LinearLayout(context).apply {
             orientation = VERTICAL
             gravity = Gravity.CENTER
             tag = "ime-tool-page-$index"
-            setPadding(dp(10), dp(4), dp(10), dp(4))
+            setPadding(dp(IME_PAGE_PADDING_DP), dp(4), dp(IME_PAGE_PADDING_DP), dp(4))
         }
-        viewport.addView(page, android.widget.FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        viewport.addView(page, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         repeat(2) { rowIndex ->
             page.addView(LinearLayout(context).apply {
                 gravity = Gravity.CENTER
-                repeat(4) { column ->
-                    addView(android.widget.FrameLayout(context).apply {
-                        val item = index * 8 + rowIndex * 4 + column
-                        if (item < itemCount) addView(createItem(item),
-                            android.widget.FrameLayout.LayoutParams(dp(IME_TILE_DP), dp(IME_TILE_DP), Gravity.CENTER))
+                repeat(cols) { column ->
+                    addView(FrameLayout(context).apply {
+                        val item = index * cap + rowIndex * cols + column
+                        if (item < itemCount) addView(styleTile(createItem(item)),
+                            FrameLayout.LayoutParams(dp(IME_TILE_DP), dp(IME_TILE_DP), Gravity.CENTER))
                     }, LayoutParams(dp(IME_TILE_DP + ImeKeyGeometry.TILE_GAP_DP), LayoutParams.MATCH_PARENT))
                 }
             }, LayoutParams(LayoutParams.MATCH_PARENT, dp(IME_TILE_DP + ImeKeyGeometry.TILE_GAP_DP)))
         }
-        fun viewCount(view: View): Long = 1L + if (view is android.view.ViewGroup)
+        fun viewCount(view: View): Long = 1L + if (view is ViewGroup)
             (0 until view.childCount).sumOf { viewCount(view.getChildAt(it)) } else 0L
         trace?.record(ImeUiTrace.Event.VIEW_CREATE, viewCount(page))
     }
 
+    private fun styleTile(item: View): View {
+        // Round white card on the grey panel surface; keep the caller's icon + label children.
+        item.background = GradientDrawable().apply {
+            cornerRadius = dp(16).toFloat()
+            setColor(if (palette.dark) palette.key else Color.WHITE)
+        }
+        item.elevation = dp(1).toFloat()
+        (item as? ViewGroup)?.let { group ->
+            for (childIndex in 0 until group.childCount) {
+                val child = group.getChildAt(childIndex)
+                if (child is TextView) {
+                    child.setTextColor(palette.secondaryText)
+                    child.includeFontPadding = false
+                    child.gravity = Gravity.CENTER
+                }
+            }
+        }
+        return item
+    }
+
+    private fun fitsWideGrid(width: Int): Boolean {
+        val gap = dp(ImeKeyGeometry.TILE_GAP_DP)
+        val available = width - 2 * dp(IME_PAGE_PADDING_DP)
+        return available >= 8 * dp(IME_MIN_WIDE_TILE_DP) + 7 * gap
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val pageWidth = View.MeasureSpec.getSize(widthMeasureSpec)
+        val desiredColumns = if (fitsWideGrid(pageWidth)) 8 else 4
+        if (desiredColumns != columns) {
+            columns = desiredColumns
+            rebuildPages()
+            val maxPage = (pageCount - 1).coerceAtLeast(0)
+            selectedPage = selectedPage.coerceIn(0, maxPage)
+            ensurePage(selectedPage)
+        }
         val gap = dp(ImeKeyGeometry.TILE_GAP_DP)
-        val pitch = ImeKeyGeometry.tilePitch(pageWidth - 2 * dp(10),
-            View.MeasureSpec.getSize(heightMeasureSpec) - dp(24) - 2 * dp(4), dp(IME_TILE_DP), gap)
+        val chromeHeight = dp(IME_TOOLBAR_ROW_DP) + dp(24)
+        val availableWidth = (pageWidth - 2 * dp(IME_PAGE_PADDING_DP)).coerceAtLeast(1)
+        val availableHeight = (View.MeasureSpec.getSize(heightMeasureSpec) - chromeHeight - 2 * dp(4)).coerceAtLeast(1)
+        val pitch = minOf(dp(IME_TILE_DP) + gap, availableWidth / columns, availableHeight / 2).coerceAtLeast(1)
         val side = (pitch - gap).coerceAtLeast(1)
         for (index in 0 until pages.childCount) {
-            val viewport = pages.getChildAt(index) as android.widget.FrameLayout
+            val viewport = pages.getChildAt(index) as FrameLayout
             viewport.layoutParams.width = pageWidth
             val page = viewport.getChildAt(0) as? LinearLayout ?: continue
             repeat(page.childCount) { rowIndex ->
                 val row = page.getChildAt(rowIndex) as LinearLayout
                 row.layoutParams.height = pitch
-                repeat(4) { column ->
-                    val slot = row.getChildAt(column) as android.widget.FrameLayout
+                repeat(row.childCount) { column ->
+                    val slot = row.getChildAt(column) as FrameLayout
                     slot.layoutParams.width = pitch
                     slot.getChildAt(0)?.layoutParams?.apply { width = side; height = side }
                 }
@@ -201,10 +378,21 @@ internal class ImeToolPager(
             }
         } else scroll.scrollTo(target, 0)
         for (i in 0 until indicators.childCount) {
-            indicators.getChildAt(i).apply {
-                isSelected = i == selectedPage
-                (this as android.view.ViewGroup).getChildAt(0).alpha = if (isSelected) 1f else .25f
+            val dot = indicators.getChildAt(i)
+            dot.isSelected = i == selectedPage
+            val marker = (dot as ViewGroup).getChildAt(0)
+            marker.alpha = if (i == selectedPage) 1f else .25f
+            val markerParams = marker.layoutParams
+            val width = dp(if (i == selectedPage) 16 else 5)
+            val height = dp(5)
+            if (markerParams.width != width || markerParams.height != height) {
+                markerParams.width = width
+                markerParams.height = height
+                marker.layoutParams = markerParams
             }
+            (marker.background as? GradientDrawable)?.setColor(
+                if (i == selectedPage) palette.accent else palette.secondaryText,
+            )
         }
     }
 

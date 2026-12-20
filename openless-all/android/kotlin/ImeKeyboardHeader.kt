@@ -176,30 +176,21 @@ internal class ImeKeyboardHeader(
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(22), dp(8), dp(22), dp(8))
         tag = "ime-compact-toolbar"
-        // Modes remain available on demand, never as a permanent second header row.
-        val menu = LinearLayout(context).apply {
-            orientation = VERTICAL
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-            background = GradientDrawable().apply { cornerRadius = dp(16).toFloat(); setColor(palette.surface) }
-            brandControls?.let { slot ->
-                slot.render(ImeControlContent.Brand(null, { toolsPopup?.dismiss(); onSettings() },
-                    { toolsPopup?.dismiss(); onKeyboardSettings() }))
-                addView(slot, LayoutParams(LayoutParams.MATCH_PARENT, dp(44)))
-            }
-            addView(modeBar, LayoutParams(LayoutParams.MATCH_PARENT, dp(48)))
-            addView(TextView(context).apply {
-                text = "输入法设置"; textSize = 16f; gravity = Gravity.CENTER; setTextColor(palette.text)
-                setOnClickListener { toolsPopup?.dismiss(); onKeyboardSettings() }
-                setOnLongClickListener { toolsPopup?.dismiss(); onSettings(); true }
-            }, LayoutParams(LayoutParams.MATCH_PARENT, dp(48)))
-        }
+        // White bubble dropdown (photo_4): quick tools + voice settings, grouped hairlines.
+        val menu = ImeToolDropdownMenu(context, palette,
+            onTranslation = { runDropdownAction("translation") },
+            onPolish = { runDropdownAction("polish") },
+            onCamera = { runDropdownAction("camera") },
+            onVoice = { runDropdownAction("voice") },
+            onVoiceSettings = { toolsPopup?.dismiss(); onKeyboardSettings() },
+        )
         val menuButton = roundButton("⌘", "键盘工具 / Keyboard tools") {
             if (onTools != null) onTools?.invoke() else showModeMenu()
         }.apply {
             tag = "ime-toolbar-more"; setTextColor(palette.accent)
             background = GradientDrawable().apply { cornerRadius=dp(7).toFloat(); setColor(palette.key) }
         }
-        toolsPopup = android.widget.PopupWindow(menu, dp(310), LayoutParams.WRAP_CONTENT, true).apply {
+        toolsPopup = android.widget.PopupWindow(menu, dp(DROPDOWN_WIDTH_DP), LayoutParams.WRAP_CONTENT, true).apply {
             setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
             elevation = dp(8).toFloat()
             isOutsideTouchable = true
@@ -240,7 +231,18 @@ internal class ImeKeyboardHeader(
     }
 
     fun showModeMenu() {
-        if (isAttachedToWindow) toolsPopup?.showAsDropDown(this)
+        if (isAttachedToWindow) toolsPopup?.showAsDropDown(this, (width - dp(DROPDOWN_WIDTH_DP)).coerceAtLeast(0), dp(2))
+    }
+
+    private fun runDropdownAction(id: String) {
+        toolsPopup?.dismiss()
+        val route = onToolbarAction
+        if (route != null) { route(id); return }
+        when (id) {
+            "translation" -> onTranslation?.invoke()
+            "polish" -> onAi?.invoke()
+            else -> Unit
+        }
     }
 
     fun renderLink(color: Int, healthy: Boolean) {
@@ -353,6 +355,10 @@ internal class ImeKeyboardHeader(
     }
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+
+    private companion object {
+        const val DROPDOWN_WIDTH_DP = 224
+    }
 }
 
 // Keep live and editor slots aligned, capping the 90-unit boxes at 36dp.
