@@ -339,6 +339,91 @@ function parseVpLength(value: Length): number {
   return 0;
 }
 
+function sameNumberArray(a: number[], b: number[]): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i: number = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameStringArray(a: string[], b: string[]): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i: number = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameBooleanArray(a: boolean[], b: boolean[]): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i: number = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameFiveColumnSlots(a: ImeFiveColumnSlot[], b: ImeFiveColumnSlot[]): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i: number = 0; i < a.length; i++) {
+    const x: ImeFiveColumnSlot = a[i];
+    const y: ImeFiveColumnSlot = b[i];
+    if (x.col !== y.col || x.row !== y.row || x.rowSpan !== y.rowSpan) {
+      return false;
+    }
+    if (x.spec.id !== y.spec.id || x.spec.label !== y.spec.label ||
+      x.spec.action.kind !== y.spec.action.kind || x.spec.action.value !== y.spec.action.value) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameExpandedItems(a: ImeExpandedCandidate[], b: ImeExpandedCandidate[]): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i: number = 0; i < a.length; i++) {
+    const x: ImeExpandedCandidate = a[i];
+    const y: ImeExpandedCandidate = b[i];
+    if (x.label !== y.label || x.singleChar !== y.singleChar ||
+      x.authorized !== y.authorized || x.forgettable !== y.forgettable ||
+      x.contentKey !== y.contentKey) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * 编辑器 action → enter 标签（对齐安卓 OpenLessImeService.editorActionLabel）。
  * 多行/无 enter action → 换行/Return；search/send/go/next/done 对应中英文案。
@@ -349,22 +434,22 @@ export function resolveImeTypingEnterLabel(
   multiline: boolean = false
 ): string {
   const action: string = editorAction.toLowerCase();
-  if (multiline || action === 'newline' || action === ImeTypingEnterAction.RETURN ||
+  if (multiline || action === 'newline' || action === 'return' ||
     action === 'enter' || action === '') {
     return english ? IME_TYPING_DEFAULT_ENTER_LABEL_EN : IME_TYPING_DEFAULT_ENTER_LABEL_ZH;
   }
   switch (action) {
-    case ImeTypingEnterAction.SEARCH:
+    case 'search':
       return english ? 'Search' : '搜索';
-    case ImeTypingEnterAction.SEND:
+    case 'send':
       return english ? 'Send' : '发送';
-    case ImeTypingEnterAction.GO:
+    case 'go':
       return english ? 'Go' : '前往';
-    case ImeTypingEnterAction.NEXT:
+    case 'next':
       return english ? 'Next' : '下一项';
-    case ImeTypingEnterAction.DONE:
+    case 'done':
       return english ? 'Done' : '完成';
-    case ImeTypingEnterAction.PREVIOUS:
+    case 'previous':
       return english ? 'Previous' : '上一项';
     default:
       return english ? IME_TYPING_DEFAULT_ENTER_LABEL_EN : IME_TYPING_DEFAULT_ENTER_LABEL_ZH;
@@ -966,7 +1051,9 @@ export struct ImeTypingPanel {
     this.refreshGridRows();
     this.candidateMailbox = new ImeFrameMailbox<ImeTypingCandidateOffer>(
       (task: () => void): void => {
-        setTimeout(task, 16);
+        setTimeout((): void => {
+          task();
+        }, 16);
       },
       (offer: ImeTypingCandidateOffer): void => {
         this.applyCandidates(offer);
@@ -1176,9 +1263,15 @@ export struct ImeTypingPanel {
     this.symbolCategory = category;
     this.keyboardChoice = snapshot.keyboardChoice;
     this.gridMode = snapshot.gridMode;
-    this.fiveColumnSlots = snapshot.fiveColumnSlots.slice();
-    this.columnWeights = snapshot.columnWeights.slice();
-    this.splitInsetRows = snapshot.splitInsetRows.slice();
+    if (!sameFiveColumnSlots(this.fiveColumnSlots, snapshot.fiveColumnSlots)) {
+      this.fiveColumnSlots = snapshot.fiveColumnSlots.slice();
+    }
+    if (!sameNumberArray(this.columnWeights, snapshot.columnWeights)) {
+      this.columnWeights = snapshot.columnWeights.slice();
+    }
+    if (!sameBooleanArray(this.splitInsetRows, snapshot.splitInsetRows)) {
+      this.splitInsetRows = snapshot.splitInsetRows.slice();
+    }
     this.t9SwapSides = snapshot.t9SwapSides;
     this.allowTopNumberRow = snapshot.allowTopNumberRow;
     this.capsLockOnShiftTap = snapshot.capsLockOnShiftTap;
@@ -1188,9 +1281,13 @@ export struct ImeTypingPanel {
     this.fontFamily = snapshot.fontFamily;
     this.candidateExpanded = snapshot.candidateExpanded;
     this.expandedDraft = snapshot.expandedDraft;
-    this.expandedItems = snapshot.expandedItems.slice();
+    if (!sameExpandedItems(this.expandedItems, snapshot.expandedItems)) {
+      this.expandedItems = snapshot.expandedItems.slice();
+    }
     this.expandedSingleOnly = snapshot.expandedSingleOnly;
-    this.symbolQuickValues = snapshot.symbolQuickValues.slice();
+    if (!sameStringArray(this.symbolQuickValues, snapshot.symbolQuickValues)) {
+      this.symbolQuickValues = snapshot.symbolQuickValues.slice();
+    }
     this.refreshGridRows();
     this.candidateStripController.setBlocked(snapshot.blocked);
 
