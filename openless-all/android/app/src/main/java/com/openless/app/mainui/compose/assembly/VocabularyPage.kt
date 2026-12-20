@@ -61,10 +61,34 @@ internal class VocabularyWriteNotice(restored: Boolean = false) {
     }
 }
 
-internal fun vocabularyBack(state: VocabularySecondaryState?, close: () -> Unit): (() -> Unit)? = when {
-    state?.pending != null -> ({ Unit }) // null delegates to the Activity; consume until settlement.
-    state != null && !state.locked && (state.panel != VocabularyPanel.None || state.selecting) -> null
-    else -> close
+private enum class VocabularyBackTarget { Page, Pending, Layer }
+
+private fun vocabularyBackTarget(state: VocabularySecondaryState?) = when {
+    state?.pending != null -> VocabularyBackTarget.Pending
+    state != null && !state.locked && (state.panel != VocabularyPanel.None || state.selecting) ->
+        VocabularyBackTarget.Layer
+    // Loading, failed reads and unknown results have no active editor to dismiss.
+    else -> VocabularyBackTarget.Page
+}
+
+internal fun vocabularyBack(state: VocabularySecondaryState?, close: () -> Unit): (() -> Unit)? =
+    when (vocabularyBackTarget(state)) {
+        VocabularyBackTarget.Page -> close
+        VocabularyBackTarget.Pending -> ({ Unit }) // Consume until settlement.
+        VocabularyBackTarget.Layer -> null // The gallery or portal owns Cancel.
+    }
+
+internal class VocabularyPageBack(
+    state: VocabularySecondaryState?,
+    live: () -> VocabularySecondaryState?,
+    close: () -> Unit,
+) {
+    val popsPage = vocabularyBackTarget(state) == VocabularyBackTarget.Page
+    val onBack = vocabularyBack(state) {
+        // A reducer transition can precede recomposition and invalidate an already armed exit.
+        val latest = live()
+        if (latest?.scope === state?.scope && vocabularyBackTarget(latest) == VocabularyBackTarget.Page) close()
+    }
 }
 
 internal fun VocabularySecondaryState.enter(entry: WordEntry): VocabularySecondaryState {
@@ -178,9 +202,11 @@ internal fun VocabularyPage(host: ComposeHostState, entry: WordEntry, refresh: (
             }
         }
         // The portal is a canvas sibling, not a descendant of this disabled page (including its Back button).
-        val modal = current != null && current.panel != VocabularyPanel.None
+        // An unknown result replaces the gallery; its retained panel no longer covers Back.
+        val modal = current != null && !current.uncertain && current.panel != VocabularyPanel.None
+        val back = VocabularyPageBack(current, { page }) { if (port === active) close() }
         Box(primaryLayer(masked = modal)) {
-            ChildPage(onBack = vocabularyBack(current) { if (page?.pending == null) close() }) {
+            ChildPage(onBack = back.onBack, popsPage = back.popsPage) {
                 if (current == null && notice.interrupted) Feedback("Write interrupted. Some changes may have been applied.")
                 val problem = loadFailure
                 if (current?.uncertain == true || (current == null && problem != null)) {
