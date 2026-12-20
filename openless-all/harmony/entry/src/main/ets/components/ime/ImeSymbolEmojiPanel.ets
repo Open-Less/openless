@@ -19,12 +19,12 @@
  *
  * 交互契约（对照 T23）：
  * - 符号/数字面板两层页（photo_1 → photo_6）：
- *   1) 初始层 photo_1：顶部快捷符号行（默认 20 键 + 圆形关闭键），四行主键
+ *   1) 初始层 photo_1：顶部快捷符号行（默认 8 个常用符号 + 38vp 无描边关闭键），四行主键
  *      —— 1..0 数字行 / `- / : ; ( ) — “ ”` 符号行 / 更多 + `@ … ~ 、 ? ! .`
  *      + 退格 / 返回 + `，` + 空格（麦克风图标）+ `。` + 换行；点击「更多」进入
  *      全屏符号页；
  *   2) 全屏符号页 photo_6：8 列 × 4 行符号网格（复用 T19 `ImeKeyGrid`，数据源
- *      `symbolPage(category)`），右侧竖轨「返回 / ↑↓ / 锁定」，底部 8 分类行
+ *      `symbolPage(category)`），右侧竖轨「返回 / ↑↓ / 锁定」，底部「退格 + 8 分类行」
  *      （水平滚动 + clip 防越界）；↑/↓ 按行滚动并钳制滚动偏移；
  *   3) 锁定守卫：全屏页锁定后，返回/关闭请求被 `resolveImeSymbolBack` 拦截，
  *      仅提示「已锁定，请先解锁」，必须再次点击锁定键解锁；所有返回路径统一走
@@ -37,7 +37,7 @@
  *   经 preferences 持久化（`openless_ime_ui`：`ime_symbol_freq_page`、
  *   `ime_symbol_freq_sidebar`），排序/清除为纯函数可单测。
  * - clip 防越界：根 Stack、主面板、全屏网格 Scroll、表情内容 Scroll 全部
- *   `.clip(true)`；表情面板高度按内容高与可用高取小（贴合高度不越界）；
+ *   `.clip(true)`；表情面板高度 100% 填满可用键盘容器；
  *   全屏符号网格内容高按行高累加，滚动偏移由 `imeClampScrollOffset` 钳制。
  *
  * 依赖：T01（ImeThemeTokens）、T03（ImeKeyboardModel）、T19（ImeKeyGrid）。
@@ -107,8 +107,10 @@ export const IME_KAOMOJI_CATEGORY_COMMON: string = '常用';
 export const IME_SYMBOL_QUICK_ROW_HEIGHT_VP: number = 34;
 export const IME_SYMBOL_PRIMARY_GAP_VP: number = 4;
 export const IME_SYMBOL_PRIMARY_PADDING_H_VP: number = 6;
-export const IME_SYMBOL_QUICK_FONT_VP: number = 15;
-export const IME_SYMBOL_QUICK_MAX: number = 20;
+export const IME_SYMBOL_QUICK_FONT_VP: number = 19;
+export const IME_SYMBOL_QUICK_MAX: number = 8;
+export const IME_SYMBOL_QUICK_CLOSE_WIDTH_VP: number = 38;
+export const IME_SYMBOL_QUICK_CLOSE_FONT_VP: number = 25;
 
 /** 全屏符号页（photo_6）尺寸。 */
 export const IME_SYMBOL_FULL_COLUMNS: number = 8;
@@ -129,8 +131,7 @@ export const IME_SYMBOL_PRIMARY_ROW3: string[] = ['@', '…', '~', '、', '?', '
 
 /** 快捷符号行默认顺序（photo_1 顶部；实际顺序可被 page 频率重排或宿主覆盖）。 */
 export const IME_SYMBOL_QUICK_DEFAULTS: string[] = [
-  ',', '。', '.', '°', '”', '“', '+', '\\', '!', '*',
-  '×', '÷', '@', '…', 'π', '[', ']', '，', '/', '《'
+  '，', '。', '？', '！', '、', '；', '：', '…'
 ];
 
 /** photo_6 全屏「常用」4×8 符号（32 键，按图逐行）。 */
@@ -1155,13 +1156,6 @@ export struct ImeSymbolEmojiPanel {
     return imeKaomojiRows(this.emojiCategory, this.recent);
   }
 
-  private emojiPanelHeight(): number {
-    const rows: string[][] = this.emojiRows();
-    const rowCount: number = rows.length > 0 ? rows.length : 1;
-    const contentHeight: number = imeEmojiContentHeight(rowCount);
-    return resolveImeEmojiPanelHeight(contentHeight, this.availableHeight());
-  }
-
   private emojiHeadingText(): string {
     if (this.emojiCategory === IME_KAOMOJI_CATEGORY_COMMON ||
       this.emojiCategory === IME_KAOMOJI_CATEGORY_RECENT) {
@@ -1422,16 +1416,14 @@ export struct ImeSymbolEmojiPanel {
       }, (symbol: string, index: number) => 'quick:' + index.toString() + ':' + symbol)
       Stack({ alignContent: Alignment.Center }) {
         Text('×')
-          .width(20)
-          .height(20)
-          .fontSize(15)
+          .width('100%')
+          .height('100%')
+          .fontSize(IME_SYMBOL_QUICK_CLOSE_FONT_VP)
           .fontColor(this.palette.secondaryText)
           .textAlign(TextAlign.Center)
           .align(Alignment.Center)
-          .borderRadius(10)
-          .border({ width: 1.2, color: this.palette.secondaryText })
       }
-      .width(32)
+      .width(IME_SYMBOL_QUICK_CLOSE_WIDTH_VP)
       .height('100%')
       .opacity(this.blocked ? 0.4 : 1)
       .focusable(true)
@@ -1707,23 +1699,53 @@ export struct ImeSymbolEmojiPanel {
 
   @Builder
   symbolCategoryRow() {
-    Scroll() {
-      Row() {
-        ForEach(IME_SYMBOL_CATEGORIES, (title: string) => {
-          this.symbolCategoryChip(title)
-        }, (title: string) =>
-          'symbol-cat:' + title + ':' + (this.symbolCategory === title ? '1' : '0'))
+    Row() {
+      Text('⌫')
+        .width(IME_SYMBOL_CATEGORY_ITEM_WIDTH_VP)
+        .height(IME_SYMBOL_CATEGORY_ITEM_HEIGHT_VP)
+        .fontSize(18)
+        .fontColor(this.palette.text)
+        .textAlign(TextAlign.Center)
+        .align(Alignment.Center)
+        .maxLines(1)
+        .backgroundColor(this.palette.auxiliary)
+        .borderRadius(8)
+        .margin({ left: 8, right: 4 })
+        .clip(true)
+        .opacity(this.blocked ? 0.4 : 1)
+        .focusable(true)
+        .id('ime-symbol-full-backspace')
+        .accessibilityText(this.english ? 'Backspace' : '退格')
+        .onClick(() => {
+          if (this.blocked) {
+            return;
+          }
+          this.onFeedback();
+          this.onBackspace();
+        })
+
+      Scroll() {
+        Row() {
+          ForEach(IME_SYMBOL_CATEGORIES, (title: string) => {
+            this.symbolCategoryChip(title)
+          }, (title: string) =>
+            'symbol-cat:' + title + ':' + (this.symbolCategory === title ? '1' : '0'))
+        }
+        .height(IME_SYMBOL_CATEGORY_ROW_HEIGHT_VP)
+        .padding({ left: 4, right: 8 })
+        .alignItems(VerticalAlign.Center)
       }
+      .layoutWeight(1)
       .height(IME_SYMBOL_CATEGORY_ROW_HEIGHT_VP)
-      .padding({ left: 8, right: 8 })
-      .alignItems(VerticalAlign.Center)
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
+      .clip(true)
+      .id('ime-symbol-category-row')
     }
     .width('100%')
     .height(IME_SYMBOL_CATEGORY_ROW_HEIGHT_VP)
-    .scrollable(ScrollDirection.Horizontal)
-    .scrollBar(BarState.Off)
+    .alignItems(VerticalAlign.Center)
     .clip(true)
-    .id('ime-symbol-category-row')
   }
 
   @Builder
@@ -1916,13 +1938,12 @@ export struct ImeSymbolEmojiPanel {
         .accessibilityText(this.emojiHeadingText())
 
       if (this.emojiRows().length === 0) {
-        Text(this.english ? 'No recent items' : '暂无最近使用')
+        Text('暂无最近使用')
           .width('100%')
-          .layoutWeight(1)
+          .height(IME_KAOMOJI_ROW_HEIGHT_VP)
           .fontSize(IME_KAOMOJI_EMPTY_FONT_VP)
           .fontColor(this.palette.secondaryText)
           .textAlign(TextAlign.Center)
-          .align(Alignment.Center)
           .clip(true)
           .id('ime-kaomoji-empty')
       } else {
@@ -1947,7 +1968,7 @@ export struct ImeSymbolEmojiPanel {
       this.emojiTabsRow()
     }
     .width('100%')
-    .height(this.emojiPanelHeight())
+    .height('100%')
     .backgroundColor(this.palette.surface)
     .padding({ bottom: IME_KAOMOJI_PADDING_BOTTOM_VP })
     .clip(true)
