@@ -72,7 +72,8 @@ fn main() -> anyhow::Result<()> {
     diagnostics::init()?;
     openless_host_filesystem::install();
     openless_desktop_host::remote_server::tls_crypto::install_tls_crypto_provider();
-    let root = persistence::data_dir()?;
+    let paths = persistence::resolve_paths()?;
+    let root = paths.data_dir.clone();
     std::fs::create_dir_all(&root)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .thread_name("openless-worker")
@@ -89,7 +90,7 @@ fn main() -> anyhow::Result<()> {
     let sender = messages.clone();
     let result = openless_ui::bootstrap(messages, move || {
         let _entered = desktop_host::runtime::handle().enter();
-        connect(root, main_thread, sender, inbox)
+        connect(paths, main_thread, sender, inbox)
     });
     drop(_enter);
     runtime.shutdown_timeout(std::time::Duration::from_secs(3));
@@ -130,29 +131,28 @@ pub(crate) fn reset_tcc_service(service: &str, reason: &str) {
 }
 
 fn connect(
-    root: std::path::PathBuf,
+    paths: persistence::HostPaths,
     main_thread: std::thread::ThreadId,
     messages: async_channel::Sender<HostMessage>,
     inbox: async_channel::Receiver<HostMessage>,
 ) -> anyhow::Result<Desktop> {
     let profile = build_identity::platform_profile();
     let config = BackendConfig {
-        data_dir: root.clone(),
-        cache_dir: root.join("cache"),
-        home_dir: std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-            .map(Into::into),
+        data_dir: paths.data_dir.clone(),
+        cache_dir: paths.cache_dir.clone(),
+        home_dir: paths.home_dir.clone(),
         platform_profile: profile.clone(),
         locale: openless_ui::system_language(),
         resource_dir: None,
     };
-    let gate = openless_core::cloud_sync_e2ee_store::gate::open_for_data_dir(&root)?;
-    let repositories = BackendRepositories::open_persistent(&root, &profile)?;
+    let gate = openless_core::cloud_sync_e2ee_store::gate::open_for_data_dir(&paths.data_dir)?;
+    let repositories = BackendRepositories::open_persistent(&paths.data_dir, &profile)?;
     if !gate.recovery_required()? {
         net::set_use_system_proxy(repositories.preferences.get().use_system_proxy);
     }
     let notify = messages.clone();
     use openless_core::usage_ledger::{UsageLedger, UsageRecorder};
-    let usage = UsageLedger::at_data_dir(&root)
+    let usage = UsageLedger::at_data_dir(&paths.data_dir)
         .and_then(|ledger| {
             UsageRecorder::start_with_change_listener(Arc::new(ledger), move || {
                 let _ = notify.try_send(HostMessage::UsageChanged);
@@ -173,6 +173,7 @@ fn connect(
         usage,
         status.clone(),
         Arc::default(),
+        paths.recordings_dir.clone(),
     );
     deps.marketplace_config = Some(
         openless_core::MarketplaceConfig::production().with_encrypted_sync(

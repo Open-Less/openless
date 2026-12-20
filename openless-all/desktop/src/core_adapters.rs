@@ -61,6 +61,7 @@ pub(crate) fn backend_dependencies(
     usage_recorder: Option<Arc<openless_core::usage_ledger::UsageRecorder>>,
     hotkey_status: Arc<Mutex<openless_core::HotkeyStatus>>,
     qa_host_context: Arc<crate::qa_adapter::QaHostContext>,
+    recordings_dir: PathBuf,
 ) -> openless_core::BackendDependencies {
     let task_spawner: Arc<dyn openless_core::TaskSpawner> = Arc::new(NativeTaskSpawner);
     let model_store = crate::persistence::models_root_for_base_dir(Some(
@@ -125,15 +126,7 @@ pub(crate) fn backend_dependencies(
         backend: Arc::clone(&backend),
         warm_hub: warm_capture_hub(),
     });
-    let external = match crate::persistence::data_dir() {
-        Ok(directory) => {
-            ExternalAudioRecorder::with_recordings_directory(directory.join("recordings"))
-        }
-        Err(error) => {
-            log::warn!("[remote-input] Recording directory unavailable: {error}");
-            ExternalAudioRecorder::default()
-        }
-    };
+    let external = ExternalAudioRecorder::with_recordings_directory(recordings_dir);
     let recorder: Arc<dyn AudioRecorder> = Arc::new(AudioRecorderRouter::new(
         Arc::clone(&host_recorder),
         external,
