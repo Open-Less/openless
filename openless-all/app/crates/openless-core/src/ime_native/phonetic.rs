@@ -34,6 +34,8 @@ pub(super) const CORRECTED: u8 = 2;
 // tier so a full spelling always outranks an abbreviation of the same span.
 fn classify(edge: &mut Edge) {
     if edge.tier == EXACT {
+        // An intentional initial is classified independently from corrections;
+        // touch-backed substitutions remain corrected even on a mixed walk.
         edge.tier = if edge.touch.is_some() {
             CORRECTED
         } else if edge.initials > 0 {

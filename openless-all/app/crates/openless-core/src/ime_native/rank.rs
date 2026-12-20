@@ -204,11 +204,12 @@ mod particle_tests {
     }
 }
 
-// Keep count differences below a million intact. Compress the saturated
-// head (often single characters) rather than charging every word for it.
-// Two maximal counts score at most -1494, below a 100k word (-1149),
-// while two million-count words (-1838) beat a singleton phrase (-2300).
-const TOKEN_PARTITION: i64 = 2300;
+// Keep the per-token partition cost below the useful LM range while making
+// two highly frequent single-character edges lose to a common multi-character
+// token. The logarithmic lexical scale is 100 * ln(count), with saturation
+// compression above 1e6. A 1800-unit split cost leaves ordinary frequency
+// differences visible and keeps low-frequency phrase evidence competitive.
+const TOKEN_PARTITION: i64 = 1800;
 pub(super) fn prior(edge: &Edge) -> i64 {
     let count = edge.frequency.clamp(1, 1_000_000_000);
     let log = (100.0 * f64::from(count).ln()) as i64;
@@ -230,6 +231,52 @@ pub(super) fn l1(req: &Request<'_>, last: Option<(&str, Kind)>, edge: &Edge) -> 
     let switch = last.is_some_and(|(_, k)| (k == Kind::English) != (edge.source == Kind::English));
     let fragment = edge.source == Kind::English && last.is_some_and(|(_, k)| k == Kind::English);
     i64::from(personal) - 600 * i64::from(fragment) - 80 * i64::from(switch)
+}
+
+#[cfg(test)]
+mod scale_tests {
+    use super::*;
+
+    fn edge(word: &str, frequency: u32) -> Edge {
+        Edge {
+            end: 0,
+            word: word.into(),
+            source: Kind::Pinyin,
+            frequency,
+            touch: None,
+            completion: false,
+            first_end: 0,
+            initials: 0,
+            tier: super::super::phonetic::EXACT,
+            spatial: false,
+        }
+    }
+
+    #[test]
+    fn frequent_multi_character_word_beats_two_saturated_singletons() {
+        let split = prior(&edge("是", 200_000_000)) + prior(&edge("件", 200_000_000));
+        let phrase = prior(&edge("时间", 100_000));
+        assert!(phrase > split, "phrase={phrase}, split={split}");
+    }
+
+    #[test]
+    fn natural_short_combination_beats_rare_long_word() {
+        let combination = prior(&edge("西", 100_000)) + prior(&edge("安", 80_000));
+        let rare_long = prior(&edge("西安地名", 1));
+        assert!(combination > rare_long, "combination={combination}, rare={rare_long}");
+    }
+
+    #[test]
+    fn personal_and_lm_gains_remain_bounded_and_comparable() {
+        // A single LM observation is clamped to +8 log2 bits, weighted at
+        // 34 score units per bit. Personal +600 is therefore about two
+        // strongest LM observations, while its -2000 floor cannot silently
+        // erase a high-frequency lexical advantage across many tokens.
+        let maximum_lm_gain = (8.0 * WEIGHT as f32) as i64;
+        assert_eq!(maximum_lm_gain, 272);
+        assert!(600i64 <= maximum_lm_gain * 3);
+        assert!(-2000i64 >= -TOKEN_PARTITION - maximum_lm_gain * 2);
+    }
 }
 
 // Host worker interface only. A proposal never mutates a published snapshot.

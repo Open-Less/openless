@@ -58,9 +58,10 @@ fn limit_choices(choices: &mut Vec<Choice>) {
     });
     choices.truncate(MAX_CHOICES);
 }
-// Each beam has one bytes.end, so text alone identifies duplicates here.
+// Tier is the primary quality key everywhere: exact spellings, intentional
+// initials, then guessed corrections. Completion only orders rows within a tier.
 fn rank_span(mut rows: Vec<(u8, Choice)>, at: usize, n: usize, nine: bool) -> Vec<Choice> {
-    let rank = |(tier, c): &(u8, Choice)| (c.completion, *tier, Reverse(c.score));
+    let rank = |(tier, c): &(u8, Choice)| (*tier, c.completion, Reverse(c.score));
     rows.sort_by(|a, b| a.1.text.cmp(&b.1.text).then_with(|| rank(a).cmp(&rank(b))));
     rows.dedup_by(|a, b| a.1.text == b.1.text);
     rows.sort_by_key(rank);
@@ -74,7 +75,7 @@ fn rank_span(mut rows: Vec<(u8, Choice)>, at: usize, n: usize, nine: bool) -> Ve
     if nine && n <= 8 {
         // A single syllable can predict a word, but a completed word
         // must not be displaced by its longer dictionary completions.
-        rows.sort_by_key(|(tier, c)| (c.completion && !c.text.is_empty() && n > 3, *tier, Reverse(c.text.chars().count())));
+        rows.sort_by_key(|(tier, c)| (*tier, c.completion && !c.text.is_empty() && n > 3, Reverse(c.text.chars().count())));
     }
     rows.into_iter().map(|(_, c)| c).collect()
 }
@@ -88,11 +89,69 @@ mod span_tests {
     }
 
     #[test]
+    fn exact_tier_precedes_initial_and_correction_even_with_lower_score() {
+        let rows = vec![
+            row(8, "纠错", phonetic::CORRECTED, 900),
+            row(8, "简拼", phonetic::INITIAL, 800),
+            row(8, "全拼", phonetic::EXACT, 1),
+        ];
+        let out = rank_span(rows, 8, 8, false);
+        assert_eq!(out.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["全拼", "简拼", "纠错"]);
+    }
+
+    #[test]
     fn sentence_quota_counts_unique_best_readings() {
         let rows = vec![row(14, "甲", 1, 100), row(14, "甲", 0, 1), row(14, "甲", 0, 4),
             row(14, "乙", 1, 90), row(14, "丙", 0, 3), row(14, "丁", 0, 2)];
         let out = rank_span(rows, 14, 14, false);
         assert_eq!(out.iter().map(|c| c.score).collect::<Vec<_>>(), [4, 3, 2]);
+    }
+
+    #[test]
+    fn daily_full_pinyin_top1_top5_and_no_single_character_splitting() {
+        let d = Dictionary::new(vec![fixture(
+            Kind::Pinyin,
+            &[
+                ("ni hao", "你好", 900_000), ("ni", "你", 10), ("hao", "好", 10),
+                ("wo de", "我的", 800_000), ("wo", "我", 10), ("de", "的", 10),
+                ("xi an", "西安", 700_000), ("xian", "先", 600_000), ("xian", "县", 20),
+                ("chang an", "长安", 700_000), ("chang an", "常安", 10),
+                ("fang an", "方案", 700_000), ("fan gan", "反感", 400_000),
+                ("yin hang", "银行", 700_000), ("xing", "行", 500_000),
+                ("chong qing", "重庆", 700_000), ("zhong yao", "重要", 700_000),
+                ("yin yue", "音乐", 700_000), ("kuai le", "快乐", 700_000),
+                ("xie xie", "谢谢", 700_000), ("zai jian", "再见", 700_000),
+                ("jin tian", "今天", 700_000), ("tian qi", "天气", 700_000),
+                ("zhen hao", "真好", 700_000), ("jin tian tian qi", "今天天气", 800_000),
+                ("jin tian tian qi zhen hao", "今天天气真好", 900_000),
+                ("ming tian", "明天", 700_000), ("jian", "见", 500_000),
+                ("bei jing", "北京", 700_000), ("da xue", "大学", 700_000),
+                ("bei jing da xue", "北京大学", 800_000),
+            ],
+        )]);
+        let cases = [
+            ("nihao", "你好"), ("wode", "我的"), ("xian", "先"), ("xi'an", "西安"),
+            ("changan", "长安"), ("fangan", "方案"), ("fangan", "方案"),
+            ("yinhang", "银行"), ("xing", "行"), ("chongqing", "重庆"),
+            ("zhongyao", "重要"), ("yinyue", "音乐"), ("kuaile", "快乐"),
+            ("xiexie", "谢谢"), ("zaijian", "再见"), ("jintian", "今天"),
+            ("jintiantianqizhenhao", "今天天气真好"), ("mingtianjian", "明天见"),
+            ("beijingdaxue", "北京大学"), ("nh", "你好"), ("wd", "我的"),
+            ("bj", "北京"), ("64426", "你好"), ("9633", "我的"),
+        ];
+        let mut top1 = 0;
+        let mut top5 = 0;
+        for (raw, expected) in cases {
+            let mode = if raw.as_bytes()[0].is_ascii_digit() { Mode::Nine } else { FULL };
+            let choices = query(&d, raw, mode).choices;
+            let hit = choices.iter().position(|c| c.bytes.end == raw.len() && c.text == expected);
+            top1 += usize::from(hit == Some(0));
+            top5 += usize::from(hit.is_some_and(|i| i < 5));
+            if ["jintiantianqizhenhao", "beijingdaxue", "nihao"].contains(&raw) {
+                assert!(choices.iter().take(5).any(|c| c.bytes.end == raw.len() && c.text == expected), "{raw}: {:?}", choices.iter().map(|c| (&c.text, c.bytes.end)).collect::<Vec<_>>());
+            }
+        }
+        assert_eq!((top1, top5), (cases.len(), cases.len()));
     }
 
     #[test]
@@ -260,9 +319,9 @@ fn silent_boundary(mode: Mode, raw: &[u8], at: usize) -> bool {
 }
 fn prune(paths: &mut Vec<Path>, cap: usize) {
     paths.sort_by(|a, b| {
-        (a.completion, a.tier, Reverse(a.score), &a.text, a.edited).cmp(&(
-            b.completion,
+        (a.tier, a.completion, Reverse(a.score), &a.text, a.edited).cmp(&(
             b.tier,
+            b.completion,
             Reverse(b.score),
             &b.text,
             b.edited,
@@ -300,8 +359,9 @@ fn prune(paths: &mut Vec<Path>, cap: usize) {
     }
     kept.extend(diverse);
     kept.extend(fill);
-    // Channel reservations and diversity only break ties within a tier.
-    kept.sort_by_key(|p| (p.completion, p.tier));
+    // Tier is a hard boundary: a high-scoring abbreviation or correction
+    // cannot establish a pruning floor for a cleaner spelling path.
+    kept.sort_by_key(|p| (p.tier, p.completion, Reverse(p.score)));
     kept.truncate(cap);
     paths.extend(kept);
 }
@@ -408,7 +468,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                 && !lock.boundaries.iter().any(|&b| *at < b && b < edge.end)
         });
         edges.sort_unstable_by_key(|&(at, e, prior)| {
-            (e.completion, e.tier.max(prefixes[at][0].tier), Reverse(prefixes[at][0].score + prior))
+            (e.tier.max(prefixes[at][0].tier), e.completion, Reverse(prefixes[at][0].score + prior))
         });
         let mut memo = [(0, [""; 2]); MAX_BEAM];
         for &(at, edge, prior) in edges.iter() {
@@ -502,7 +562,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
             });
         }
         prune(target, cap);
-        target.sort_unstable_by_key(|p| (p.completion, p.tier, Reverse(p.score)));
+        target.sort_unstable_by_key(|p| (p.tier, p.completion, Reverse(p.score)));
         if end < n {
             for i in 0..target.len() {
                 let p = &target[i];
