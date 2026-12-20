@@ -290,12 +290,12 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
             for (word, frequency) in pack.abbreviated(code) {
                 result.push(Edge {
                     first_end: 0,
-                    initials: 0,
+                    initials: raw.len() as u8,
                     end: raw.len(),
                     word: word.into(),
                     frequency,
                     source,
-                    touch: Some(-450 * raw.len() as i64),
+                    touch: None,
                     completion: false,
                     // Short-code expansion: an abbreviation, never a typo.
                     tier: INITIAL,
@@ -568,11 +568,7 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                                     touch: None,
                                     completion: false,
                                     spatial: false,
-                                    // A shortened syllable is an abbreviation, but a
-                                    // bare final initial cannot be told apart from
-                                    // an unfinished syllable, so it must not outrank
-                                    // a plausible single-edit repair of that tail.
-                                    tier: if end == raw.len() { CORRECTED } else { INITIAL },
+                                    tier: INITIAL,
                                 },
                             );
                         }
@@ -721,7 +717,7 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
         (
             e.end,
             e.completion,
-            e.touch.is_some(),
+            e.tier,
             std::cmp::Reverse(e.frequency),
         )
     });

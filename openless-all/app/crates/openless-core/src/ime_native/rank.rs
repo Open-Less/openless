@@ -40,7 +40,9 @@ pub(super) fn history<'a>(req: &Request<'a>) -> [&'a str; 2] {
     }
     ctx
 }
-const WEIGHT: i64 = 14;
+// OLZHNG1 is in bits; count priors are 100 * ln(count). Give each
+// (potentially correlated) model about half a log unit per bit.
+const WEIGHT: i64 = 34;
 // 的/地/得 carry structure, not content: the conditional window is exactly
 // what disambiguates them, so their evidence (and the evidence of the token
 // next to them) is weighted above ordinary content tokens.
@@ -202,16 +204,16 @@ mod particle_tests {
     }
 }
 
-// OLX counts are not probabilities. Charge a log partition per token so
-// splitting one full-pinyin word into several single-character tokens cannot
-// buy extra lexical evidence from high-frequency characters. The maximum
-// single-token frequency prior is 100*ln(1e9) ~= 2072; a larger partition
-// keeps a multi-syllable word edge ahead of a two-character split even when
-// both characters are saturated at the frequency cap, and also prevents long
-// all-single-character sentences from outscoring a real multi-character word.
-const TOKEN_PARTITION: i64 = 3600;
+// Keep count differences below a million intact. Compress the saturated
+// head (often single characters) rather than charging every word for it.
+// Two maximal counts score at most -1494, below a 100k word (-1149),
+// while two million-count words (-1838) beat a singleton phrase (-2300).
+const TOKEN_PARTITION: i64 = 2300;
 pub(super) fn prior(edge: &Edge) -> i64 {
-    (100.0 * f64::from(edge.frequency.min(1_000_000_000)).ln()) as i64 - TOKEN_PARTITION
+    let count = edge.frequency.clamp(1, 1_000_000_000);
+    let log = (100.0 * f64::from(count).ln()) as i64;
+    let lexical = log - (log - 1381).max(0) * 3 / 4;
+    lexical - TOKEN_PARTITION
         + i64::from(edge.initials) * super::phonetic::INITIAL_COST
         + edge.touch.unwrap_or(0)
         - 500 * i64::from(edge.completion)
@@ -220,7 +222,8 @@ pub(super) fn l1(req: &Request<'_>, last: Option<(&str, Kind)>, edge: &Edge) -> 
     let policy = req.stamp.policy;
     let previous = last.map_or(req.previous, |(word, _)| word);
     let personal = if policy.permits(DataUse::Learning) && policy.permits(DataUse::Context) {
-        (req.personal)(previous, &edge.word).clamp(-2000, 2000)
+        // A learned token must not pay for an extra split by itself.
+        (req.personal)(previous, &edge.word).clamp(-2000, 600)
     } else {
         0
     };

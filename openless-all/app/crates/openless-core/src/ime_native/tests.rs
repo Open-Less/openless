@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::time::Duration;
 
+mod daily;
 mod updates;
 
 const FULL: Mode = Mode::Keys(Scheme::Full);

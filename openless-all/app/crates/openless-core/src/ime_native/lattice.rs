@@ -72,7 +72,9 @@ fn rank_span(mut rows: Vec<(u8, Choice)>, at: usize, n: usize, nine: bool) -> Ve
         });
     }
     if nine && n <= 8 {
-        rows.sort_by_key(|(_, c)| Reverse(c.text.chars().count()));
+        // A single syllable can predict a word, but a completed word
+        // must not be displaced by its longer dictionary completions.
+        rows.sort_by_key(|(tier, c)| (c.completion && !c.text.is_empty() && n > 3, *tier, Reverse(c.text.chars().count())));
     }
     rows.into_iter().map(|(_, c)| c).collect()
 }
@@ -258,8 +260,9 @@ fn silent_boundary(mode: Mode, raw: &[u8], at: usize) -> bool {
 }
 fn prune(paths: &mut Vec<Path>, cap: usize) {
     paths.sort_by(|a, b| {
-        (a.completion, Reverse(a.score), &a.text, a.edited).cmp(&(
+        (a.completion, a.tier, Reverse(a.score), &a.text, a.edited).cmp(&(
             b.completion,
+            b.tier,
             Reverse(b.score),
             &b.text,
             b.edited,
@@ -268,11 +271,11 @@ fn prune(paths: &mut Vec<Path>, cap: usize) {
     paths.dedup_by(|a, b| {
         a.text == b.text && a.last == b.last && a.words == b.words && a.edited == b.edited && a.completion == b.completion
     });
-    let mut classes = 0u32;
+    let mut classes = 0u128;
     let mut kept = Vec::new();
     let mut rest = Vec::new();
     for p in paths.drain(..) {
-        let mask = 1u32 << channel(p.languages, p.edited, p.completion, p.first_end);
+        let mask = 1u128 << (22 * usize::from(p.tier) + channel(p.languages, p.edited, p.completion, p.first_end));
         if classes & mask == 0 {
             classes |= mask;
             kept.push(p)
@@ -289,14 +292,16 @@ fn prune(paths: &mut Vec<Path>, cap: usize) {
     let mut fill = Vec::new();
     for p in rest {
         let key = (p.history, p.words);
-        if kept.len() + diverse.len() < cap && contexts.insert(key) {
+        if diverse.len() < cap && contexts.insert(key) {
             diverse.push(p);
-        } else if kept.len() + diverse.len() + fill.len() < cap {
+        } else if fill.len() < cap {
             fill.push(p);
         }
     }
     kept.extend(diverse);
     kept.extend(fill);
+    // Channel reservations and diversity only break ties within a tier.
+    kept.sort_by_key(|p| (p.completion, p.tier));
     kept.truncate(cap);
     paths.extend(kept);
 }
@@ -383,7 +388,8 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
             }
         }
         let mut floor = i64::MIN;
-        let mut best = [i64::MIN; 22];
+        let mut floor_tier = phonetic::CORRECTED;
+        let mut best = [[i64::MIN; 22]; 3];
         edges.retain(|(at, edge, _)| {
             if prefixes[*at].is_empty() {
                 return false;
@@ -402,7 +408,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                 && !lock.boundaries.iter().any(|&b| *at < b && b < edge.end)
         });
         edges.sort_unstable_by_key(|&(at, e, prior)| {
-            (e.completion, Reverse(prefixes[at][0].score + prior))
+            (e.completion, e.tier.max(prefixes[at][0].tier), Reverse(prefixes[at][0].score + prior))
         });
         let mut memo = [(0, [""; 2]); MAX_BEAM];
         for &(at, edge, prior) in edges.iter() {
@@ -434,14 +440,17 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                     path.first_end
                 };
                 let class = channel(languages, edited, edge.completion, first_end);
-                let winner = &mut best[class];
+                let tier = path.tier.max(edge.tier);
+                let winner = &mut best[usize::from(tier)][class];
+                // Never compare a clean prefix against an abbreviation's floor.
+                let threshold = if tier < floor_tier { i64::MIN } else { floor };
                 // A relative beam on intermediate states limits very unlikely
                 // segmentations while retaining a winner per channel. The last
                 // beam has no relative cutoff so rare direct hits stay pageable.
                 let cutoff = if end < n {
-                    floor.min(*winner).max(winner.saturating_sub(relative))
+                    threshold.min(*winner).max(winner.saturating_sub(relative))
                 } else {
-                    floor.min(*winner)
+                    threshold.min(*winner)
                 };
                 if base + upper < cutoff {
                     continue;
@@ -473,12 +482,13 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                     edited,
                     languages,
                     completion: edge.completion,
-                    tier: path.tier.max(edge.tier),
+                    tier,
                     spatial: path.spatial || edge.spatial,
                 });
                 if target.len() >= cap + 12 || (target.len() == cap && floor == i64::MIN) {
                     prune(target, cap);
                     if target.len() == cap && target.iter().all(|p| !p.completion) {
+                        floor_tier = target.last().unwrap().tier;
                         floor = target.iter().map(|p| p.score).min().unwrap();
                     }
                 }
@@ -487,12 +497,12 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
         if end < n {
             target.retain(|p| {
                 p.score
-                    >= best[channel(p.languages, p.edited, p.completion, p.first_end)]
+                    >= best[usize::from(p.tier)][channel(p.languages, p.edited, p.completion, p.first_end)]
                         .saturating_sub(relative)
             });
         }
         prune(target, cap);
-        target.sort_unstable_by_key(|p| Reverse(p.score));
+        target.sort_unstable_by_key(|p| (p.completion, p.tier, Reverse(p.score)));
         if end < n {
             for i in 0..target.len() {
                 let p = &target[i];
@@ -506,7 +516,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
     // Reserve the third slot for the best alternative exact syllable boundary.
     let mut exact = graph[n]
         .iter()
-        .filter(|p| p.first_end > 0 && p.languages == 2 && !p.edited && !p.completion);
+        .filter(|p| p.tier == phonetic::EXACT && p.first_end > 0 && p.languages == 2 && !p.completion);
     let alternate = exact
         .next()
         .and_then(|top| exact.find(|p| p.first_end != top.first_end && p.text != top.text))
