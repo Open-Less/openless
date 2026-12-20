@@ -1092,16 +1092,31 @@ class InputSession {
       this.rimeOperation('key', text.toLowerCase().charCodeAt(0).toString());
       return;
     }
-    const target = source.slice(0, cursor) + text.toLowerCase() + source.slice(cursor);
-    this.rebuildEncoding(target, cursor + 1);
+    this.rebuildEncoding(text.toLowerCase());
   }
-  private rebuildEncoding(target: string, cursor: number): void {
+  // A single letter inserts, an empty string deletes. Only expandedFilter
+  // supplies a fixed replacement tied to the displayed preedit.
+  private rebuildEncoding(text: string, fixedCursor?: number): void {
     if (!this.client || !this.rimeSession || !this.reserveEdit()) return;
     const generation = this.generation;
     const epoch = this.queueEpoch;
-    const expected = imeStorage.get<string>('preedit') || '';
+    const expected = fixedCursor === undefined ? '' : (imeStorage.get<string>('preedit') || '');
     this.queue = this.queue.then(async (): Promise<void> => {
-      if (generation !== this.generation || epoch !== this.queueEpoch || (imeStorage.get<string>('preedit') || '') !== expected) return;
+      if (generation !== this.generation || epoch !== this.queueEpoch) return;
+      let target: string;
+      let cursor: number;
+      if (fixedCursor !== undefined) {
+        if ((imeStorage.get<string>('preedit') || '') !== expected) return;
+        target = text;
+        cursor = fixedCursor;
+      } else {
+        const source = this.encoding;
+        const caret = this.rimeCursorFor;
+        if (caret < 0 || caret >= source.length || (!text && caret === 0)) return;
+        const start = text ? caret : caret - 1;
+        target = source.slice(0, start) + text + source.slice(caret);
+        cursor = start + text.length;
+      }
       let state = await rimeRequest('clear', this.rimeSession as string);
       for (let i = 0; i < target.length; i++) {
         if (state.commit) break;
@@ -3010,12 +3025,11 @@ class InputSession {
     }
     if (!this.live && imeStorage.get<boolean>('chinese')) {
       const cursor = this.preeditCursor();
+      if (cursor === 0 && this.encoding.length > 0) return;
       if (cursor > 0 && cursor < this.encoding.length) {
         if (repeat && (!this.deleteHeld || this.repeatPending)) return;
         this.playKeySound('function');
-        const points = Array.from(this.encoding);
-        const target = points.slice(0, cursor - 1).concat(points.slice(cursor)).join('');
-        this.rebuildEncoding(target, cursor - 1);
+        this.rebuildEncoding('');
         return;
       }
     }
