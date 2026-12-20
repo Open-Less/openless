@@ -1,7 +1,6 @@
-#[path = "../../../app/hosts/profiles/mod.rs"]
-mod host_profiles;
-use host_profiles::HostProfileFactories as _;
 use std::sync::Arc;
+
+use openless_platform_profile::HostProfileFactories as _;
 
 use futures_util::future::BoxFuture;
 

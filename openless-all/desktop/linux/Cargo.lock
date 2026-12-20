@@ -5825,6 +5825,7 @@ dependencies = [
  "log",
  "oo7",
  "openless-core",
+ "openless-platform-profile",
  "parking_lot",
  "rcgen",
  "reqwest",
@@ -5867,6 +5868,14 @@ dependencies = [
  "tempfile",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "openless-platform-profile"
+version = "0.1.0"
+dependencies = [
+ "openless-core",
+ "serde_json",
 ]
 
 [[package]]

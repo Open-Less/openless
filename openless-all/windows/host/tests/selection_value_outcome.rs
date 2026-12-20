@@ -1,5 +1,5 @@
 #![allow(dead_code)]
-#[path = "../../../app/hosts/profiles/mod.rs"]
+#[path = "../../../app/crates/openless-platform-profile/src/lib.rs"]
 mod host_profiles;
 use host_profiles::HostProfileFactories as _;
 mod types {

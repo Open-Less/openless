@@ -1,6 +1,4 @@
-#[path = "../../app/hosts/profiles/mod.rs"]
-mod host_profiles;
-use host_profiles::HostProfileFactories as _;
+use openless_platform_profile::HostProfileFactories as _;
 pub(crate) const DIRECTORY: &str = env!("OPENLESS_BUILD_DIRECTORY");
 pub(crate) const BUNDLE_ID: &str = env!("OPENLESS_BUILD_BUNDLE_ID");
 pub(crate) const SIWC_SERVICE: &str = concat!(env!("OPENLESS_BUILD_BUNDLE_ID"), ".siwc");

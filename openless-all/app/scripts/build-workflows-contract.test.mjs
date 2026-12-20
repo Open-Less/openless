@@ -68,7 +68,7 @@ for (const wfName of workflowFiles) {
     };
     for (const plan of [
       impact('--platform', 'all'),
-      impact('--files', 'openless-all/android/rust/src/platform_profile.rs'),
+      impact('--files', 'openless-all/app/crates/openless-platform-profile/src/android.rs'),
     ]) {
       for (const platform of ['frontend', 'macos', 'windows', 'linux', 'capsule']) {
         assert.equal(plan[platform], true, platform);

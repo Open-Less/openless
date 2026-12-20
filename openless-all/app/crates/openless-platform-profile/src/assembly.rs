@@ -1,29 +1,3 @@
-//! Platform profiles used by native entry points and compatibility checks.
-#![allow(dead_code)]
-
-use openless_core::shared_types::{
-    HotkeyAdapterKind, HotkeyCapability, HotkeyTrigger, ShortcutBinding,
-};
-use openless_core::{HotkeyPlatformProfile, PlatformCapabilities, PlatformProfile};
-use std::sync::Arc;
-
-#[path = "../../../android/rust/src/platform_profile.rs"]
-mod android;
-#[path = "../../../harmony/rust/src/platform_profile.rs"]
-mod harmony;
-mod ios;
-#[path = "../../../linux/host/src/platform_profile.rs"]
-mod linux;
-#[path = "../../../linux/host/src/app_catalog.rs"]
-pub mod linux_catalog;
-#[path = "../../../macos/host/src/platform_profile.rs"]
-mod macos;
-#[path = "../../../windows/host/src/platform_profile.rs"]
-mod windows;
-
-#[path = "../platform_policy.rs"]
-pub(crate) mod platform_policy;
-
 pub struct HostProfiles;
 
 /// Source-compatibility facade for callers migrating the old Core factories.

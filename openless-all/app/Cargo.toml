@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/openless-core",
+    "crates/openless-platform-profile",
     "crates/openless-ask-host",
     "crates/micyou-dsp",
     "crates/micyou-infer",

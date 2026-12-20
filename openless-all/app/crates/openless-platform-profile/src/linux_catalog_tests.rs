@@ -3,6 +3,7 @@ use openless_core::app_style_routing::InputApp;
 
 #[test]
 fn classification_is_explicit_offline_idempotent_and_respects_remote_categories() {
+    super::super::platform_policy::install();
     let mut catalog = AppCatalog::default();
     enrich(&mut catalog);
     let first = catalog.clone();
@@ -35,7 +36,7 @@ fn classification_is_explicit_offline_idempotent_and_respects_remote_categories(
         })
         .is_none());
     let mut remote: AppCatalog = serde_json::from_str(include_str!(
-        "../../../app/crates/openless-core/tests/fixtures/app-catalog.json"
+        "../../openless-core/tests/fixtures/app-catalog.json"
     ))
     .unwrap();
     remote.clients[0].category = "office".into();

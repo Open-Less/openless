@@ -303,13 +303,10 @@ function classifyWithLazyGraph(rawFile, getGraph) {
   if (isGlobalBuildOrWorkflow(file)) {
     return new Set([...ALL_CORE_AREAS, 'android_emulator']);
   }
-  // These source modules are shared through Host assembly (including Core's
-  // cross-platform compatibility tests), not represented by Cargo path deps.
-  if (file.startsWith('openless-all/app/hosts/') ||
-      /^openless-all\/(macos\/host|windows\/host|linux\/host|android\/rust|harmony\/rust)\/src\/platform_profile\.rs$/.test(file) ||
-      /^openless-all\/linux\/host\/src\/app_catalog(?:_tests)?\.rs$/.test(file) ||
-      file === 'openless-all/macos/host/src/newline_policy.rs' ||
-      file === 'openless-all/windows/host/src/keyboard_policy.rs') {
+  // Platform profiles and host policies are one explicit shared crate. Cargo
+  // owns the dependency edge, while this rule keeps all host consumers in the
+  // same verification plan when the shared policy changes.
+  if (file.startsWith('openless-all/app/crates/openless-platform-profile/')) {
     return new Set([...ALL_CORE_AREAS, 'android_emulator']);
   }
   // Keep iOS-only changes out of the general CI plan.

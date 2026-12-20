@@ -4,7 +4,7 @@
 extern crate self as openless_core;
 
 #[cfg(test)]
-#[path = "../../../hosts/profiles/mod.rs"]
+#[path = "test_host_profiles.rs"]
 mod host_profiles;
 
 pub mod activity;

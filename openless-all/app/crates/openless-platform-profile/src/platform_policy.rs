@@ -5,13 +5,22 @@ use openless_core::{
     input_scene::{ApplicationCategory, ApplicationRule, BrowserFamily, OutputPolicy},
     platform_policy::PlatformPolicy,
     settings::WindowsKeyboardRuntimeTarget,
-    shared_types::{MacosNewlineMode, UserPreferences},
+    shared_types::{MacosNewlineMode, UserPreferences, WindowsInsertionMode},
 };
 
-#[path = "../../windows/host/src/keyboard_policy.rs"]
-mod keyboard_policy;
-#[path = "../../macos/host/src/newline_policy.rs"]
-mod newline_policy;
+const TERMINAL_BUNDLE_PREFIXES: &[&str] = &[
+    "com.apple.terminal",
+    "com.googlecode.iterm2",
+    "dev.warp.warp",
+    "com.github.wez.wezterm",
+    "io.alacritty",
+    "org.alacritty",
+    "net.kovidgoyal.kitty",
+    "co.zeit.hyper",
+    "org.tabby",
+    "com.tabby",
+    "com.mitchellh.ghostty",
+];
 
 pub struct HostPlatformPolicy;
 impl PlatformPolicy for HostPlatformPolicy {
@@ -55,10 +64,42 @@ impl PlatformPolicy for HostPlatformPolicy {
         configured: MacosNewlineMode,
         front_app: Option<&str>,
     ) -> MacosNewlineMode {
-        newline_policy::resolve_macos_newline_mode(configured, front_app)
+        resolve_macos_newline_mode(configured, front_app)
     }
     fn keyboard_target(&self, preferences: &UserPreferences) -> WindowsKeyboardRuntimeTarget {
-        keyboard_policy::target(preferences)
+        keyboard_target(preferences)
+    }
+}
+
+fn keyboard_target(preferences: &UserPreferences) -> WindowsKeyboardRuntimeTarget {
+    WindowsKeyboardRuntimeTarget {
+        openless_language_profile_enabled: !matches!(
+            preferences.windows_insertion_mode,
+            WindowsInsertionMode::SendInput | WindowsInsertionMode::Paste
+        ) || preferences.windows_show_openless_in_keyboard_list,
+    }
+}
+
+fn resolve_macos_newline_mode(
+    configured: MacosNewlineMode,
+    front_app: Option<&str>,
+) -> MacosNewlineMode {
+    if configured != MacosNewlineMode::Auto {
+        return configured;
+    }
+    let front = front_app.map(|label| openless_core::shared_types::split_front_app_label(label, true));
+    let identity = front
+        .as_ref()
+        .and_then(|front| front.bundle_id.as_deref().or(front.name.as_deref()));
+    if identity.is_some_and(|value| {
+        let value = value.to_ascii_lowercase();
+        TERMINAL_BUNDLE_PREFIXES
+            .iter()
+            .any(|prefix| value.starts_with(prefix))
+    }) {
+        MacosNewlineMode::LineFeed
+    } else {
+        MacosNewlineMode::ShiftReturn
     }
 }
 macro_rules! rule {

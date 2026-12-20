@@ -1,0 +1,12 @@
+[package]
+name = "openless-platform-profile"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99"
+license = "AGPL-3.0-only"
+description = "Platform-owned OpenLess profiles and host policies"
+publish = false
+
+[dependencies]
+openless-core = { path = "../openless-core" }
+serde_json = "1"

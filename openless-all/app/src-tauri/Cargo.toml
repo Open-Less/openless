@@ -20,6 +20,7 @@ openless-core = { path = "../crates/openless-core", features = ["test-filesystem
 [dependencies]
 zeroize = "1"
 openless-core = { path = "../crates/openless-core" }
+openless-platform-profile = { path = "../crates/openless-platform-profile" }
 tauri = "=2.12.4"
 tauri-runtime = "=2.12.2"
 tauri-runtime-wry = "=2.12.2"

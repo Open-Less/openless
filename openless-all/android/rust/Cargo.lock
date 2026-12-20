@@ -1660,6 +1660,7 @@ dependencies = [
  "libc",
  "log",
  "openless-core",
+ "openless-platform-profile",
  "parking_lot",
  "serde",
  "serde_json",
@@ -1711,6 +1712,14 @@ dependencies = [
  "uuid",
  "zeroize",
  "zip 9.0.5",
+]
+
+[[package]]
+name = "openless-platform-profile"
+version = "0.1.0"
+dependencies = [
+ "openless-core",
+ "serde_json",
 ]
 
 [[package]]

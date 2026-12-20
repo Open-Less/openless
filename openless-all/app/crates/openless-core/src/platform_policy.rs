@@ -64,5 +64,5 @@ pub(crate) fn policy() -> &'static dyn PlatformPolicy {
 #[cfg(test)]
 use crate::host_profiles::platform_policy as test_policy;
 #[cfg(all(not(test), feature = "test-filesystem"))]
-#[path = "../../../hosts/platform_policy.rs"]
+#[path = "../../openless-platform-profile/src/platform_policy.rs"]
 mod test_policy;

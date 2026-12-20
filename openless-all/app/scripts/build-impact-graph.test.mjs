@@ -69,17 +69,16 @@ assert.equal(
 // Host source inclusion is outside Cargo's dependency graph. Every policy or
 // catalog change must rerun all consumers and the cross-host contract fixtures.
 for (const file of [
-  'openless-all/app/hosts/profiles/mod.rs',
-  'openless-all/app/hosts/profiles/ios.rs',
-  'openless-all/app/hosts/platform_policy.rs',
-  'openless-all/app/hosts/filesystem.rs',
-  'openless-all/macos/host/src/newline_policy.rs',
-  'openless-all/windows/host/src/keyboard_policy.rs',
-  ...['macos/host', 'windows/host', 'linux/host', 'android/rust', 'harmony/rust'].map(
-    (host) => `openless-all/${host}/src/platform_profile.rs`,
-  ),
-  'openless-all/linux/host/src/app_catalog.rs',
-  'openless-all/linux/host/src/app_catalog_tests.rs',
+  'openless-all/app/crates/openless-platform-profile/src/lib.rs',
+  'openless-all/app/crates/openless-platform-profile/src/platform_policy.rs',
+  'openless-all/app/crates/openless-platform-profile/src/macos.rs',
+  'openless-all/app/crates/openless-platform-profile/src/windows.rs',
+  'openless-all/app/crates/openless-platform-profile/src/linux.rs',
+  'openless-all/app/crates/openless-platform-profile/src/android.rs',
+  'openless-all/app/crates/openless-platform-profile/src/harmony.rs',
+  'openless-all/app/crates/openless-platform-profile/src/ios.rs',
+  'openless-all/app/crates/openless-platform-profile/src/linux_catalog.rs',
+  'openless-all/app/crates/openless-platform-profile/src/linux_catalog_tests.rs',
 ]) {
   const impact = computeImpact({ changedFiles: [file] });
   assert.equal(impact.android_emulator, true, `${file} must check Android runtime contracts`);

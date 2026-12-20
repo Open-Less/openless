@@ -1,4 +1,4 @@
-#[path = "../../../hosts/profiles/mod.rs"]
+#[path = "../../openless-platform-profile/src/lib.rs"]
 mod host_profiles;
 use host_profiles::HostProfileFactories as _;
 use futures_util::future::BoxFuture;

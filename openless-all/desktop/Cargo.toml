@@ -38,6 +38,7 @@ hound = "3.5"
 crossbeam-queue = "0.3"
 openless-ui = { path = "ui" }
 openless-core = { path = "../app/crates/openless-core" }
+openless-platform-profile = { path = "../app/crates/openless-platform-profile" }
 openless-desktop-host = { path = "../app/crates/openless-desktop-host" }
 cpal = { path = "../app/vendor/cpal" }
 anyhow = "1"

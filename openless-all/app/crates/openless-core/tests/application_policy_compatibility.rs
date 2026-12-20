@@ -1,6 +1,6 @@
 //! Frozen from the original input_scene table at cd9ad02b, not generated from
 //! the extracted Host policy. Retain identity, discovery and guidance semantics.
-#[path = "../../../hosts/platform_policy.rs"]
+#[path = "../../openless-platform-profile/src/platform_policy.rs"]
 mod host_policy;
 use openless_core::{app_style_routing::InputApp, platform_policy::PlatformPolicy};
 

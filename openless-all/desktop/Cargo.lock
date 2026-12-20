@@ -6040,6 +6040,7 @@ dependencies = [
  "objc2-foundation 0.2.2",
  "openless-core",
  "openless-desktop-host",
+ "openless-platform-profile",
  "openless-ui",
  "parking_lot",
  "reqwest",
@@ -6090,6 +6091,14 @@ dependencies = [
  "url",
  "uuid",
  "x509-parser",
+]
+
+[[package]]
+name = "openless-platform-profile"
+version = "0.1.0"
+dependencies = [
+ "openless-core",
+ "serde_json",
 ]
 
 [[package]]

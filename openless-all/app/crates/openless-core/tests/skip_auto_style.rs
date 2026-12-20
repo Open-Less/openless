@@ -1,4 +1,4 @@
-#[path = "../../../hosts/profiles/mod.rs"]
+#[path = "../../openless-platform-profile/src/lib.rs"]
 mod host_profiles;
 use host_profiles::HostProfileFactories as _;
 use openless_core::shared_types::ShortcutBinding;

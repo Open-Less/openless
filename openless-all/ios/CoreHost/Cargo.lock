@@ -1489,6 +1489,7 @@ dependencies = [
  "futures-util",
  "log",
  "openless-core",
+ "openless-platform-profile",
  "security-framework",
  "security-framework-sys",
  "serde",
@@ -1497,6 +1498,14 @@ dependencies = [
  "tokio",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "openless-platform-profile"
+version = "0.1.0"
+dependencies = [
+ "openless-core",
+ "serde_json",
 ]
 
 [[package]]

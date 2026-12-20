@@ -142,7 +142,9 @@ fn core_integration_tests_forbid_compile_target_selectors() {
 
 #[test]
 fn platform_profile_core_module_exposes_no_named_host_factories() {
-    let profile_prod = production_source_prefix(include_str!("../src/platform_profile.rs"));
+    let profile_prod = production_source_prefix(include_str!(
+        "../../openless-platform-profile/src/lib.rs"
+    ));
     for host in ["macos", "windows", "linux", "android", "ios", "harmony"] {
         let signature = format!("pub fn {host}(");
         assert!(
@@ -157,7 +159,7 @@ fn active_native_matching_and_settings_rules_belong_to_hosts() {
     let scene = include_str!("../src/input_scene.rs");
     assert!(!scene.contains("com.apple."));
     assert!(!scene.contains("strip_prefix(\"windows:"));
-    let catalog = include_str!("../src/app_catalog.rs")
+    let catalog = include_str!("../../openless-platform-profile/src/linux_catalog.rs")
         .split("#[cfg(test)]")
         .next()
         .unwrap();

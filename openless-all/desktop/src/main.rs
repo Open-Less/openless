@@ -102,9 +102,6 @@ mod macos_mic_mode;
 mod macos_streaming_input;
 
 #[cfg(target_os = "windows")]
-#[path = "../../windows/host/src/keyboard_policy.rs"]
-mod keyboard_policy;
-#[cfg(target_os = "windows")]
 #[path = "../../windows/host/src/windows_ime_ipc.rs"]
 mod windows_ime_ipc;
 #[cfg(windows)]

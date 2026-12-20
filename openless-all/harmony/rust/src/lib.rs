@@ -1,5 +1,4 @@
-#[path = "../../../app/hosts/profiles/mod.rs"]
-pub mod host_profiles;
+pub use openless_platform_profile as host_profiles;
 use host_profiles::HostProfileFactories as _;
 mod credentials;
 mod history;

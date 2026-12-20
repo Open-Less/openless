@@ -6,8 +6,7 @@
 
 #[path = "../../../app/hosts/filesystem.rs"]
 mod host_filesystem;
-#[path = "../../../app/hosts/profiles/mod.rs"]
-mod host_profiles;
+use openless_platform_profile as host_profiles;
 
 mod account_sync;
 mod credentials;
