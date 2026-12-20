@@ -48,6 +48,35 @@ internal data class BallFrame(
     enum class Release { Ignore, Voice, Expand, Close }
 }
 
+/** Read once in the control's physical anchor order; locale changes need no preference read. */
+internal class OverlaySwipeGuide(actionFor: (String) -> String) {
+    private data class Hint(val icon: String, val zh: String, val en: String)
+
+    private val hints = listOf(
+        hint("上", "Up", actionFor("up")),
+        hint("左", "Left", actionFor("left")),
+        hint("右", "Right", actionFor("right")),
+        hint("下", "Down", actionFor("down")),
+    )
+
+    val legend get() = hints.map { it.icon }
+    fun status(zh: Boolean) = hints.joinToString { if (zh) it.zh else it.en }
+
+    private fun hint(zh: String, en: String, action: String): Hint {
+        fun entry(icon: String, chinese: String, english: String) =
+            Hint(icon, "$zh: $chinese", "$en: $english")
+        return when (action) {
+            "translation" -> entry("languages", "翻译", "Translate")
+            "cancel" -> entry("ban", "取消", "Cancel")
+            "quick_note" -> entry("notebook-pen", "速记", "Quick note")
+            "style_pack" -> entry("palette", "风格", "Style")
+            // The overlay producer accepts style but rejects voice_edit, even when bound.
+            "voice_edit" -> entry("pencil-off", "语音编辑不可用", "Voice edit unavailable")
+            else -> entry("minus", "无", "None")
+        }
+    }
+}
+
 /** One owner per attached window. No Activity, persisted panel, or background sampling. */
 internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context), SavedStateRegistryOwner {
     private val life = LifecycleRegistry(this)
@@ -57,7 +86,7 @@ internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context)
     private val scope = MainScope()
     private var disposed = false
     private var frame by mutableStateOf(BallFrame())
-    private var hints by mutableStateOf(emptyList<String>())
+    private var guide by mutableStateOf<OverlaySwipeGuide?>(null)
     private var down: BallFrame? = null
     private var approved = false
     private var multiple = false
@@ -84,15 +113,7 @@ internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context)
                 OverlayVisualState.Processing -> "hourglass" to t("处理中", "Processing")
                 OverlayVisualState.Error -> "circle-x" to t("出错或取消", "Error or cancellation")
             }
-            val directions = if (zh) listOf("上", "左", "右", "下") else listOf("Up", "Left", "Right", "Down")
-            val labels = hints.map { action -> when (action) {
-                "translation" -> "languages" to t("翻译", "Translate")
-                "cancel" -> "ban" to t("取消", "Cancel")
-                "quick_note" -> "notebook-pen" to t("速记", "Quick note")
-                "style_pack" -> "palette" to t("风格", "Style")
-                "voice_edit" -> "pencil" to t("语音编辑", "Voice edit")
-                else -> "minus" to t("无", "None")
-            } }
+            val swipeGuide = guide
             val label = when {
                 snapshot.expanded -> t("收起录音滑动手势配置", "Close configured swipe guide")
                 !snapshot.available -> t("语音控制不可用", "Voice control unavailable")
@@ -105,12 +126,10 @@ internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context)
             OpenLessTheme(OpenLessMochiAdapter.tokens(appearance, backdropAvailable = false)) {
                 OpenLessOverlayControl(
                     label = label, symbol = glyph, expanded = snapshot.expanded,
-                    status = if (!snapshot.expanded) status else labels.mapIndexed { i, item ->
-                        "${directions[i]}: ${item.second}"
-                    }.joinToString(),
+                    status = if (!snapshot.expanded) status else swipeGuide?.status(zh).orEmpty(),
                     alert = snapshot.visual == OverlayVisualState.Error || snapshot.visual == OverlayVisualState.Recording,
                     enabled = snapshot.expanded || snapshot.mayClick || snapshot.mayExpand,
-                    legend = labels.map { it.first },
+                    legend = swipeGuide?.legend.orEmpty(),
                     onExpand = if (snapshot.mayExpand) ({ expandGuide(snapshot) }) else null,
                     onClick = {
                         if (live(snapshot)) when {
@@ -129,14 +148,14 @@ internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context)
     private fun expandGuide(snapshot: BallFrame): Boolean {
         if (!live(snapshot) || !snapshot.mayExpand) return false
         val panel = snapshot.copy(expanded = true)
-        hints = emptyList()
+        guide = null
         frame = panel
         val app = context.applicationContext
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                listOf("up", "left", "right", "down").map { OpenLessAndroidPreferences.overlayGestureAction(app, it) }
+                OverlaySwipeGuide { OpenLessAndroidPreferences.overlayGestureAction(app, it) }
             }
-            if (live(panel)) hints = result
+            if (live(panel)) guide = result
         }
         return true
     }
