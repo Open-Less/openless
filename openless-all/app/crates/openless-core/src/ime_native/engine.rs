@@ -40,9 +40,18 @@ impl NativeImeEngine {
     /// Separate exact-syllable tail: never competes for beam space or L2 scores.
     pub fn set_cjk(&mut self, readings: &Readings) -> Result<(), Reject> {
         let mut index = BTreeMap::<String, Vec<_>>::new();
-        for c in '\u{4e00}'..='\u{9fff}' {
-            let (codes, weight) = readings.get(c).ok_or(Reject::Resource)?;
+        // A reading table is intentionally sparse. Requiring every code point in
+        // the CJK block made a valid table fail because uncommon characters are
+        // commonly absent. Missing readings are handled by the main lexicon or
+        // remain unavailable, rather than invalidating the entire resource.
+        for (c, (codes, weight)) in readings.iter() {
+            if !matches!(c as u32, 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0x20000..=0x323af) {
+                continue;
+            }
             for code in codes.split(',') {
+                if code.is_empty() {
+                    continue;
+                }
                 index.entry(code.into()).or_default().push((weight, c));
             }
         }
@@ -68,7 +77,7 @@ impl NativeImeEngine {
     pub fn query(
         &mut self,
         tx: &mut ImeTransaction,
-        touches: &[(usize, Point)],
+        touches: &[TouchEvidence],
         personal: &dyn Fn(&str, &str) -> i32,
     ) -> Result<(CandidateRequest, Reply), Reject> {
         self.query_with_syllable_prefix(tx, touches, personal, &[])
@@ -81,7 +90,7 @@ impl NativeImeEngine {
     pub fn query_with_syllable_prefix(
         &mut self,
         tx: &mut ImeTransaction,
-        touches: &[(usize, Point)],
+        touches: &[TouchEvidence],
         personal: &dyn Fn(&str, &str) -> i32,
         locked_prefix: &[String],
     ) -> Result<(CandidateRequest, Reply), Reject> {

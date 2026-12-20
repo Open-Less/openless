@@ -40,10 +40,19 @@ pub enum Reject {
     Input,
     Resource,
 }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TouchEvidence {
+    pub position: usize,
+    pub raw_key: u8,
+    pub point: Point,
+    pub layout_id: u64,
+    pub quality: f32,
+    pub timestamp_ms: u64,
+}
 struct Request<'a> {
     stamp: Stamp,
     raw: &'a str,
-    touches: &'a [(usize, Point)],
+    touches: &'a [TouchEvidence],
     /// User-confirmed syllable prefix; unlike fuzzy correction this is hard.
     /// A prefix that no longer matches `raw` is ignored instead of failing.
     locked_prefix: &'a [String],
@@ -85,7 +94,12 @@ fn decode(
         || req
             .touches
             .iter()
-            .any(|(i, _)| !req.raw.is_char_boundary(*i) || *i >= req.raw.len())
+            .any(|sample| {
+                !req.raw.is_char_boundary(sample.position)
+                    || sample.position >= req.raw.len()
+                    || !sample.quality.is_finite()
+                    || !(0.0..=1.0).contains(&sample.quality)
+            })
     {
         return Err(Reject::Input);
     }
@@ -96,3 +110,5 @@ fn decode(
         choices,
     })
 }
+
+pub mod ffi;

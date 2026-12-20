@@ -327,7 +327,10 @@ fn spatial_budget_and_beam_reserve_exact_path() {
     let (_, s) = reserve(&mut session("ni"), &d, FULL);
     let mut req = request("ni", s);
     let p = crate::ime_spatial::center(b'm').unwrap();
-    let taps = [(0, p), (2, p)];
+    let taps = [
+        TouchEvidence { position: 0, raw_key: b'm', point: p, layout_id: 1, quality: 1.0, timestamp_ms: 0 },
+        TouchEvidence { position: 2, raw_key: b'm', point: p, layout_id: 1, quality: 1.0, timestamp_ms: 1 },
+    ];
     req.touches = &taps[..1];
     let r = decode(&req, &d, &mut Default::default()).unwrap();
     assert!(r.choices.iter().any(|c| c.text == "你"));

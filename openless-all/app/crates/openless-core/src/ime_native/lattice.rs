@@ -21,17 +21,6 @@ const LONG_INPUT: usize = 14;
 // pages. Whole-sentence/long rows stay few, three-character words bounded,
 // two-character words plentiful, and single characters only fill the tail.
 pub(super) const MAX_CHOICES: usize = 20;
-const LONG_CHOICE_QUOTA: usize = 8;
-const THREE_CHOICE_QUOTA: usize = 4;
-const TWO_CHOICE_QUOTA: usize = 10;
-const ONE_CHOICE_QUOTA: usize = 6;
-const CHOICE_QUOTA: [usize; 5] = [
-    0,
-    ONE_CHOICE_QUOTA,
-    TWO_CHOICE_QUOTA,
-    THREE_CHOICE_QUOTA,
-    LONG_CHOICE_QUOTA,
-];
 fn is_pure_han_choice(text: &str) -> bool {
     !text.is_empty()
         && text
@@ -39,16 +28,30 @@ fn is_pure_han_choice(text: &str) -> bool {
             .all(|c| ('\u{3400}'..='\u{9fff}').contains(&c))
 }
 fn limit_choices(choices: &mut Vec<Choice>) {
-    let mut counts = [0usize; 5];
+    // Quotas are by semantic display class, not merely text length. This keeps
+    // short words and English entities visible when long sentence candidates
+    // are abundant.
+    let mut counts = [0usize; 7];
     choices.retain(|c| {
-        if !is_pure_han_choice(&c.text) {
-            return true;
-        }
-        let tier = c.text.chars().count().min(4);
-        if counts[tier] >= CHOICE_QUOTA[tier] {
-            return false;
-        }
-        counts[tier] += 1;
+        let class = if c.source == Kind::English || c.text.chars().any(|x| x.is_ascii_alphabetic()) {
+            4
+        } else if c.source == Kind::Literal || c.text.chars().any(|x| x.is_ascii_digit()) {
+            5
+        } else if c.completion {
+            0
+        } else if is_pure_han_choice(&c.text) {
+            match c.text.chars().count() {
+                0..=1 => 3,
+                2 => 2,
+                3..=4 => 1,
+                _ => 0,
+            }
+        } else {
+            6
+        };
+        let quota = [3, 4, 10, 6, 4, 3, 2][class];
+        if counts[class] >= quota { return false; }
+        counts[class] += 1;
         true
     });
     choices.truncate(MAX_CHOICES);

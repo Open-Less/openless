@@ -45,7 +45,7 @@ fn classify(edge: &mut Edge) {
 }
 
 fn adjacent(req: &Request<'_>, at: usize, key: u8) -> Vec<(u8, i64)> {
-    let Some((_, point)) = req.touches.iter().find(|(pos, _)| *pos == at) else {
+    let Some(sample) = req.touches.iter().find(|sample| sample.position == at) else {
         return vec![];
     };
     let priors: Vec<_> = neighbors(key)
@@ -56,7 +56,7 @@ fn adjacent(req: &Request<'_>, at: usize, key: u8) -> Vec<(u8, i64)> {
             probability: 1.0,
         })
         .collect();
-    decode_touch(req.stamp.policy, &Default::default(), *point, &priors, 3)
+    decode_touch(req.stamp.policy, &Default::default(), sample.point, &priors, 3)
         .unwrap_or_default()
         .into_iter()
         .filter(|p| p.posterior > 0.01 && p.key.as_bytes()[0] != key)

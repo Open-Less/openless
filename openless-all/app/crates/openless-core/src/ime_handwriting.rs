@@ -46,6 +46,9 @@ impl Readings {
     pub fn get(&self, c: char) -> Option<(&str, u32)> {
         self.0.get(&c).map(|(s, w)| (s.as_str(), *w))
     }
+    pub fn iter(&self) -> impl Iterator<Item = (char, (&str, u32))> + '_ {
+        self.0.iter().map(|(&c, (codes, weight))| (c, (codes.as_str(), *weight)))
+    }
 }
 
 pub struct HandwritingV3<E> {
