@@ -9,6 +9,7 @@ import { pinyinDisplayMap, PinyinDisplayMap } from '../../inputmethod/PanelPrese
 import { CANDIDATE_HEIGHT, HEADER_HEIGHT, PREEDIT_HEIGHT } from '../../inputmethod/KeyboardMetrics'
 import type { LiveRow } from '../../imeactor/ImeLiveController'
 import { InputMethodExtensionContext } from '@kit.IMEKit'
+import { display, ComponentContent } from '@kit.ArkUI'
 import { HarmonyImeLiveDecoder } from '../../imeactor/HarmonyImeLiveDecoder'
 
 interface CandidateItem {
@@ -30,6 +31,69 @@ function scaleHeaderPathCommands(commands: string, scale: number): string {
     }
   }
   return out.join(' ')
+}
+
+class ToolbarMenuOverlayArgs {
+  menuX: number = 8
+  menuY: number = 56
+  onPick: (id: string) => void = (_id: string) => {}
+  onClose: () => void = () => {}
+}
+
+@Builder
+function toolbarMenuRow(args: ToolbarMenuOverlayArgs, id: string, label: string, glyph: string, divider: boolean) {
+  Column() {
+    Row({ space: 10 }) {
+      ImeToolIcon({ glyph: glyph, iconSize: 20 })
+      Text(label).fontSize('14vp').fontColor(ImeTheme.label).maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+    }
+    .width('100%').height(46).padding({ left: 12, right: 12 })
+    .borderRadius(10)
+    .accessibilityText(label)
+    .onClick(() => args.onPick(id))
+    if (divider) {
+      Row().width('100%').height(1).backgroundColor(ImeTheme.separator).margin({ top: 2, bottom: 2 })
+    }
+  }
+  .width('100%')
+}
+
+/**
+ * photo_4 工具栏下拉菜单：白底圆角气泡浮层，挂在窗口 OverlayManager 上以
+ * 便超出 50vp 顶栏的部分也能完整显示并接收点按。分组分隔线：
+ * 快捷翻译 / 润色帮写 ── 拍摄输入 / 语音键盘 ── 语音设置。
+ */
+@Builder
+function toolbarMenuOverlay(args: ToolbarMenuOverlayArgs) {
+  Stack({ alignContent: Alignment.TopStart }) {
+    // 透明全窗遮罩：任意外部点按在 Down 即收起。
+    Column()
+      .width('100%').height('100%')
+      .backgroundColor(Color.Transparent)
+      .hitTestBehavior(HitTestMode.Block)
+      .onTouch((e: TouchEvent) => {
+        e.stopPropagation()
+        if (e.type === TouchType.Down) args.onClose()
+      })
+    Column() {
+      toolbarMenuRow(args, 'translation', '快捷翻译', 'translation', false)
+      toolbarMenuRow(args, 'polish', '润色帮写', 'polish', true)
+      toolbarMenuRow(args, 'photo', '拍摄输入', 'photo', false)
+      toolbarMenuRow(args, 'voice', '语音键盘', 'voice', true)
+      toolbarMenuRow(args, 'voicesettings', '语音设置', 'settings', false)
+    }
+    .width(216)
+    .padding({ left: 6, right: 6, top: 6, bottom: 6 })
+    .backgroundColor(ImeTheme.elevated)
+    .borderRadius(16)
+    .border({ width: 0.5, color: ImeTheme.separator })
+    .shadow({ radius: 18, color: ImeTheme.shadow, offsetX: 0, offsetY: 6 })
+    .position({ x: args.menuX, y: args.menuY })
+    .hitTestBehavior(HitTestMode.Default)
+  }
+  .width('100%').height('100%')
+  .hitTestBehavior(HitTestMode.Default)
 }
 
 @Component
@@ -485,6 +549,93 @@ export struct ImeHeaderBar {
   // Android ImeKeyboardHeader.onModeStep: left/right swipe steps the input mode,
   // a downward drag dismisses the keyboard.
   onStep: (direction: number) => void = (direction: number) => {}
+  // photo_4 工具栏下拉菜单：浮层节点挂在窗口 OverlayManager 上；菜单项动作
+  // 复用 @Link panel / raisedPanel 与 session，与既有工具入口同源。
+  @State private menuOpen: boolean = false
+  private menuOverlay: ComponentContent<ToolbarMenuOverlayArgs> | undefined = undefined
+  private menuAnchorX: number = 0
+  private menuAnchorY: number = 0
+  private menuGuardUntil: number = 0
+  aboutToDisappear(): void {
+    const content = this.menuOverlay
+    this.menuOverlay = undefined
+    this.menuOpen = false
+    if (!content) return
+    try { this.getUIContext().getOverlayManager().removeComponentContent(content) } catch (_) {}
+  }
+  private windowWidth(): number {
+    try {
+      const s = display.getDefaultDisplaySync()
+      const floating: boolean = imeStorage.get<string>('keyboardLayout') === 'floating'
+      const width: number = Number(imeStorage.get<number>('keyboardWidth') || 0)
+      return floating && width > 0 ? width + 12 : s.width / s.densityPixels
+    } catch (_) { return 360 }
+  }
+  private openMenu(): void {
+    const menuW: number = 216
+    const maxX: number = Math.max(8, this.windowWidth() - menuW - 8)
+    const args = new ToolbarMenuOverlayArgs()
+    args.menuX = Math.max(8, Math.min(this.menuAnchorX - menuW, maxX))
+    args.menuY = Math.round(this.menuAnchorY + 6)
+    args.onPick = (id: string) => this.runMenu(id)
+    args.onClose = () => {
+      this.menuGuardUntil = Date.now() + 300
+      this.closeMenu()
+    }
+    try {
+      if (!this.menuOverlay) {
+        const content = new ComponentContent<ToolbarMenuOverlayArgs>(
+          this.getUIContext(), wrapBuilder(toolbarMenuOverlay), args)
+        this.menuOverlay = content
+        this.getUIContext().getOverlayManager().addComponentContent(content)
+      } else {
+        this.menuOverlay.update(args)
+      }
+      this.menuOpen = true
+    } catch (_) {
+      this.menuOverlay = undefined
+      this.menuOpen = false
+    }
+  }
+  private closeMenu(): void {
+    if (!this.menuOpen && !this.menuOverlay) return
+    this.menuOpen = false
+    const content = this.menuOverlay
+    this.menuOverlay = undefined
+    if (!content) return
+    try { this.getUIContext().getOverlayManager().removeComponentContent(content) } catch (_) {}
+  }
+  private toggleMenu(): void {
+    if (Date.now() < this.menuGuardUntil) return
+    if (this.menuOpen) { this.closeMenu(); return }
+    this.openMenu()
+  }
+  private runMenu(id: string): void {
+    this.menuGuardUntil = Date.now() + 300
+    this.closeMenu()
+    if (id === 'translation') {
+      this.raisedPanel = this.raisedPanel === '翻译' ? '' : '翻译'
+      this.panel = ''
+      return
+    }
+    if (id === 'polish') {
+      this.raisedPanel = this.raisedPanel === '润色' ? '' : '润色'
+      this.panel = ''
+      return
+    }
+    if (id === 'photo') {
+      this.panel = '拍照输入'
+      session.openPhotoCapture()
+      return
+    }
+    if (id === 'voice') {
+      this.panel = '语音'
+      return
+    }
+    if (id === 'voicesettings') {
+      session.settings()
+    }
+  }
   @Builder brand() {
     if (this.panel === '剪贴板') {
       // HM-R4 剪贴板极简顶栏：左侧只留一个简洁返回按钮（左向 chevron，
@@ -895,6 +1046,26 @@ export struct ImeHeaderBar {
                 }.layoutWeight(1).height(34)
               }, (index: number) => `pinned${index}`)
             }.margin({ left: 14 }).layoutWeight(1)
+            // photo_4 工具栏下拉菜单触发：⋯ 入口打开白底圆角气泡浮层
+            // （快捷翻译 / 润色帮写 / 拍摄输入 / 语音键盘 / 语音设置）。
+            // 展开工具页 / 剪贴板页与四个固定槽同守卫，不额外露出入口。
+            if (this.panel !== '工具' && this.panel !== '剪贴板') {
+              Stack({ alignContent: Alignment.Center }) {
+                Text('⋯').fontSize(22).fontColor(this.menuOpen ? ImeTheme.accent : ImeTheme.secondary)
+                  .textAlign(TextAlign.Center)
+              }
+              .width(34).height(34).borderRadius(17)
+              .accessibilityText('工具栏下拉菜单')
+              .onAreaChange((_old: Area, area: Area) => {
+                const rx: number = Number(area.globalPosition.x) + Number(area.width)
+                const by: number = Number(area.globalPosition.y) + Number(area.height)
+                if (Number.isFinite(rx) && Number.isFinite(by)) {
+                  this.menuAnchorX = rx
+                  this.menuAnchorY = by
+                }
+              })
+              .onClick(() => this.toggleMenu())
+            }
             // HM-Fix-3: while the tool panel is expanded its brand slot already
             // shows the collapse chevron, so the rightmost hide-keyboard
             // arrow is hidden rather than showing two down arrows at once.
