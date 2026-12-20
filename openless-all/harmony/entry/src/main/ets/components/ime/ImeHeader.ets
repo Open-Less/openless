@@ -54,7 +54,6 @@ const HEADER_HIDE_MARGIN_DESIGN_VP: number = 22;
 const HEADER_SLOTS_MARGIN_DESIGN_VP: number = 22;
 const HEADER_TOUCH_SLOP_VP: number = 8;
 const HEADER_DISMISS_DOWN_VP: number = 100;
-const BRAND_BUTTON_RADIUS_VP: number = 7;
 const BRAND_CHEVRON_RATIO: number = 0.52;
 const BRAND_LOGO_RADIUS_RATIO: number = 0.22;
 const SLOT_ICON_RATIO: number = 0.58;
@@ -69,6 +68,8 @@ const DROPDOWN_RADIUS_VP: number = 18;
 const DROPDOWN_PADDING_V_VP: number = 6;
 const DROPDOWN_ROW_HEIGHT_VP: number = 46;
 const DROPDOWN_ICON_VP: number = 20;
+const DROPDOWN_ICON_RATIO: number = 0.82;
+const DROPDOWN_ICON_DRAW_VP: number = DROPDOWN_ICON_VP * DROPDOWN_ICON_RATIO;
 const DROPDOWN_ICON_LABEL_GAP_VP: number = 12;
 const DROPDOWN_DIVIDER_HEIGHT_VP: number = 1;
 const DROPDOWN_DIVIDER_LEFT_VP: number = 46;
@@ -293,7 +294,7 @@ export struct ImeHeader {
 
   private brandRadius(): number {
     const rounded: number = this.itemSize() * BRAND_LOGO_RADIUS_RATIO;
-    return Math.max(4, Math.min(BRAND_BUTTON_RADIUS_VP, rounded));
+    return Math.max(4, rounded);
   }
 
   private hideIconSize(): number {
@@ -771,8 +772,8 @@ export struct ImeHeader {
   menuRow(id: string, icon: Resource, label: string) {
     Row() {
       Image(icon)
-        .width(DROPDOWN_ICON_VP)
-        .height(DROPDOWN_ICON_VP)
+        .width(DROPDOWN_ICON_DRAW_VP)
+        .height(DROPDOWN_ICON_DRAW_VP)
         .objectFit(ImageFit.Contain)
         .fillColor(this.palette.text)
         .flexShrink(0)
