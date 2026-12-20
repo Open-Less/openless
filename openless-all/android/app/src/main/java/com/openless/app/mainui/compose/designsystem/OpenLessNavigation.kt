@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -13,13 +14,14 @@ import com.openless.app.mainui.compose.designsystem.mochi.NavigationBackAction
 import com.openless.app.mainui.compose.designsystem.mochi.ScrollingTitle
 
 internal const val NAVIGATION_BACK = "openless.navigation.back"
+internal val LocalBackButtonHit = staticCompositionLocalOf<Modifier> { Modifier }
 
 @Composable
 internal fun OpenLessBackButton(onBack: () -> Unit) {
     NavigationBackAction(
         modifier = Modifier.testTag(NAVIGATION_BACK).actionTarget(
             OpenLessComponentState(), null, OpenLessTheme.tokens.shapes.pill, onBack,
-        ),
+        ).then(LocalBackButtonHit.current),
         onClick = onBack,
     )
 }

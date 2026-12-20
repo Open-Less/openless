@@ -25,12 +25,16 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.*
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.PointerInputModifierNode
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.openless.app.mainui.compose.designsystem.LocalBackButtonHit
 import com.openless.app.mainui.compose.designsystem.OpenLessTheme
 import com.openless.app.mainui.compose.motion.*
 import kotlinx.coroutines.CoroutineScope
@@ -63,6 +67,7 @@ private class ShellBackOwner(
     val hideIme: () -> Unit,
 ) : OnBackPressedCallback(true) {
     var target by mutableStateOf<BackTarget?>(null)
+    var buttonDown: PointerId? = null
     var reduced = false
     var active = true
     private var settling: Job? = null
@@ -190,7 +195,7 @@ internal fun ShellStage(content: @Composable () -> Unit) {
             host.lifecycle.removeObserver(observer)
         }
     }
-    CompositionLocalProvider(LocalTargetOwner provides owner) {
+    CompositionLocalProvider(LocalTargetOwner provides owner, LocalBackButtonHit provides MarkBackHit(owner)) {
         Box(Modifier.fillMaxSize().clipToBounds().edgeReturn(owner)) {
             content()
             // Prevent another control (including an exposed source row) from taking a new down
@@ -198,6 +203,23 @@ internal fun ShellStage(content: @Composable () -> Unit) {
             if (owner.blockInput) Box(Modifier.matchParentSize().pointerInput(Unit) {})
         }
     }
+}
+
+// Label only the actual hit path during DOWN. This node never consumes, tracks a
+// gesture or invokes Back; overlapping controls cannot opt in just by location.
+private data class MarkBackHit(val owner: ShellBackOwner) : ModifierNodeElement<BackHitNode>() {
+    override fun create() = BackHitNode(owner)
+    override fun update(node: BackHitNode) { node.owner = owner }
+}
+
+private class BackHitNode(var owner: ShellBackOwner) : Modifier.Node(), PointerInputModifierNode {
+    override fun interceptOutOfBoundsChildEvents() = true
+    override fun onPointerEvent(pointerEvent: PointerEvent, pass: PointerEventPass, bounds: IntSize) {
+        if (pass != PointerEventPass.Initial) return
+        val down = pointerEvent.changes.singleOrNull() ?: return
+        if (down.changedToDown()) owner.buttonDown = down.id
+    }
+    override fun onCancelPointerInput() = Unit
 }
 
 private fun Modifier.edgeReturn(owner: ShellBackOwner) = pointerInput(owner) {
@@ -212,14 +234,22 @@ private fun Modifier.edgeReturn(owner: ShellBackOwner) = pointerInput(owner) {
         ))
         val id = down.id.value
         var pose = controller.begin(controller.initialState(), id, down.position.x)
-        // Finish this DOWN before arbitrating moves in Main. A button can reserve
-        // the tap in Main yet yield the first move beyond touch slop to us.
+        // Scope the hit marker to this dispatch, including when pointer IDs are reused.
+        owner.buttonDown = null
         awaitPointerEvent(PointerEventPass.Final)
+        val fromBack = owner.buttonDown == down.id
+        owner.buttonDown = null
         var claimed = false
         try {
             while (pose.isTracking) {
-                // Give scrollable rows first refusal until the stage has actually claimed the drag.
-                val event = awaitPointerEvent(if (claimed) PointerEventPass.Initial else PointerEventPass.Main)
+                // Only the non-yielding Back reserves every move in Main. All other
+                // controls still have first refusal until the stage claims the drag.
+                val event = awaitPointerEvent(if (claimed || fromBack) PointerEventPass.Initial else PointerEventPass.Main)
+                if (fromBack && event.changes.size != 1) {
+                    // A second finger outside Back may be filtered from its hit path.
+                    event.changes.firstOrNull { it.id == down.id }?.consume()
+                    break
+                }
                 val change = event.changes.singleOrNull() ?: break
                 if (change.id != down.id || change.isConsumed || !change.position.x.isFinite()) break
                 val delta = change.position - down.position

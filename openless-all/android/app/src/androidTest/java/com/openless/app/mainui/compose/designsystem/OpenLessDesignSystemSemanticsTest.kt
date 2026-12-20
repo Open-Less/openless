@@ -913,6 +913,16 @@ class OpenLessDesignSystemSemanticsTest {
             up()
         }
         composeTestRule.runOnIdle { assertEquals(1, backs) }
+        // No shell to consume the drag: returning inside must not re-arm Back.
+        for (direction in listOf(Offset(1f, 0f), Offset(0f, 1f))) {
+            back.performTouchInput {
+                down(center)
+                moveTo(center + direction * (width * .4f))
+                moveTo(center, delayMillis = 400L)
+                up()
+            }
+            composeTestRule.runOnIdle { assertEquals(1, backs) }
+        }
         back.performTouchInput {
             down(0, center)
             down(1, center + Offset(2f, 0f))
@@ -928,6 +938,74 @@ class OpenLessDesignSystemSemanticsTest {
         composeTestRule.runOnIdle { assertEquals(2, backs) }
         back.performSemanticsAction(SemanticsActions.OnClick)
         composeTestRule.runOnIdle { assertEquals(3, backs) }
+    }
+
+    @Test fun nestedBackEdgeReversesThenAcceptsOneTapOrOneDrag() {
+        val host = ComposeHostState(Issue14UiState(route = "settings"), PrimaryNavigationState(PrimaryNavigationRoute.Settings))
+        lateinit var dispatcher: OnBackPressedDispatcher
+        composeTestRule.setContent {
+            dispatcher = checkNotNull(LocalView.current.findViewTreeOnBackPressedDispatcherOwner()).onBackPressedDispatcher
+            ComposeMochiShell(host, {})
+        }
+        composeTestRule.onNodeWithText("Developer").performSemanticsAction(SemanticsActions.OnClick)
+        val developer = composeTestRule.onNodeWithText("Debug renderer")
+        val renderer = composeTestRule.onNodeWithText("Return to Views")
+        developer.performClick()
+        renderer.assertIsDisplayed()
+        val back = composeTestRule.onNodeWithTag(NAVIGATION_BACK).assertHasClickAction()
+        val root = composeTestRule.onRoot()
+        val bounds = back.fetchSemanticsNode().boundsInRoot
+        val start = Offset(bounds.left + bounds.width * .25f, bounds.center.y)
+        assertTrue(start.x in 0f..with(composeTestRule.density) { 28.dp.toPx() })
+        val dx = root.fetchSemanticsNode().size.width * .45f
+        var dispatches = 0
+        // Count dispatcher entries, not just visible pops: busy could mask a second click.
+        val counter = object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                dispatches++
+                isEnabled = false
+                try { dispatcher.onBackPressed() } finally { isEnabled = true }
+            }
+        }
+        composeTestRule.runOnIdle { dispatcher.addCallback(counter) }
+        fun drag() {
+            // The button translates. Keep all samples in the fixed stage coordinates.
+            assertTrue(back.fetchSemanticsNode().boundsInRoot.contains(start))
+            root.performTouchInput {
+                down(start)
+                moveTo(start + Offset(1f, 0f))
+                moveTo(start + Offset(dx, 0f), delayMillis = 350L)
+            }
+            if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                assertEquals(bounds.left + dx, back.fetchSemanticsNode().positionInRoot.x, 1f)
+            }
+        }
+        fun assertDeveloper(expected: Int) {
+            renderer.assertDoesNotExist()
+            developer.assertIsDisplayed()
+            back.assertHasClickAction()
+            composeTestRule.runOnIdle { assertEquals(expected, dispatches) }
+        }
+        try {
+            drag()
+            root.performTouchInput {
+                moveTo(start + Offset(dx * .25f, 0f), delayMillis = 400L)
+                moveTo(start, delayMillis = 400L)
+                up()
+            }
+            renderer.assertIsDisplayed()
+            assertEquals(bounds.left, back.fetchSemanticsNode().positionInRoot.x, .5f)
+            composeTestRule.runOnIdle { assertEquals(0, dispatches) }
+            root.performTouchInput { down(start); moveTo(start + Offset(1f, 0f)); up() }
+            assertDeveloper(1)
+            developer.performClick()
+            renderer.assertIsDisplayed()
+            drag()
+            root.performTouchInput { up() }
+            assertDeveloper(2)
+        } finally {
+            composeTestRule.runOnIdle { counter.remove() }
+        }
     }
 
     @Test fun slightMovementOnBackPopsOnlyTheNestedRenderer() {
