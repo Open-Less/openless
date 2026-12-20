@@ -431,6 +431,20 @@ pub(crate) mod tests {
         assert!(row.get(9).is_some());
         assert!(row.get(10).is_some());
     }
+    // Export a one-document JSONL corpus {"text":"甲乙丙"} with the training tools.
+    #[test]
+    #[ignore = "set OPENLESS_TEST_TRAINED_FIXTURE to the exported one-document model"]
+    fn trained_olzhng1_scores() {
+        let path = std::env::var("OPENLESS_TEST_TRAINED_FIXTURE").unwrap();
+        let model = parse(std::fs::read(path).unwrap()).unwrap();
+        // P(丙)=1/4 including <unk>, P(丙|乙)=5/8, P(丙|甲乙)=13/16.
+        assert_eq!(model.score_token(&[], "丙"), (-2., 0));
+        assert_eq!(model.score_token(&["乙"], "丙"), (-0.625, 0));
+        assert_eq!(model.score_token(&["甲", "乙"], "丙"), (-0.25, 0));
+        assert_eq!(model.score_token(&["丙", "乙"], "丙"), (-1.625, 1));
+        assert_eq!(model.score_token(&["乙", "甲"], "丙"), (-4., 2));
+        assert_eq!(model.score_token(&[], "丁"), (-2., 0));
+    }
     #[test]
     fn external_reference_model() {
         let Ok(path) = std::env::var("OPENLESS_TEST_COMPACT_LM") else {

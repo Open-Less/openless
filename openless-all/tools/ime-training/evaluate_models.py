@@ -1,26 +1,95 @@
-import argparse,json,math,struct
+"""Evaluate every next-token position, including document starts and OOVs."""
+import argparse
+from bisect import bisect_right
+from collections import defaultdict
+import json
+import struct
+
+from export_olzhng1 import MAGIC, RECORD
+from train_char_ngram import load as load_training, texts, tokenize
+
 
 def load(path):
- with open(path,'rb') as f:
-  assert f.read(5)==b'OLLM1'; order,_,n=struct.unpack('<BBI',f.read(6)); m={}
-  for _ in range(n):
-   hl=struct.unpack('<B',f.read(1))[0]; h=f.read(hl).decode(); cl=struct.unpack('<B',f.read(1))[0]; c=f.read(cl).decode(); s=struct.unpack('<f',f.read(4))[0]; m.setdefault(h,[]).append((s,c))
- return order,m
+    with open(path, 'rb') as f:
+        if f.read(8) != MAGIC:
+            return load_training(path)
+        header = json.loads(f.read(struct.unpack('<I', f.read(4))[0]))
+        vocab = header['vocabulary']
+        scores = {}
+        for n, size in enumerate(header['counts'], 1):
+            for _ in range(size):
+                key, q = RECORD.unpack(f.read(RECORD.size))
+                gram = tuple(vocab[(key >> (21 * i)) & 0x1fffff] for i in reversed(range(n)))
+                scores[gram] = -q / 8
+        return header['order'], scores
+
 
 def evaluate(model, rows):
- order,m=model; total=top1=top5=top10=mrr=0.0
- for text in rows:
-  text=''.join(x for x in text if not x.isspace())
-  if len(text)<order: continue
-  for i in range(order-1,len(text)):
-   h=text[i-order+1:i]; gold=text[i]; pred=sorted(m.get(h,[]),reverse=True)
-   if not pred: continue
-   total+=1; vals=[c for _,c in pred]; rank=vals.index(gold)+1 if gold in vals else 0
-   top1 += rank==1; top5 += 0<rank<=5; top10 += 0<rank<=10; mrr += 1/rank if rank else 0
- return {'examples':int(total),'top1':top1/total if total else 0,'top5':top5/total if total else 0,'top10':top10/total if total else 0,'mrr':mrr/total if total else 0}
+    order, scores = model
+    tables = defaultdict(dict)
+    legacy = ('<unk>',) not in scores
+    reserved = {'$'} if legacy else {'<unk>', '<s>'}
+    for gram, score in scores.items():
+        if gram[-1] not in reserved:
+            tables[gram[:-1]][gram[-1]] = score
+    vocab = tables[()]
+    base = sorted((score, word) for word, score in vocab.items())
+    total = top1 = top5 = top10 = unseen = 0
+    mrr = 0.0
+    for text in rows:
+        history = ('^',) * (order - 1) if legacy else ('<s>',)[:order - 1]
+        for gold in tokenize(text, vocab):
+            total += 1
+            unseen += history not in tables
+            # Subtract the common unigram penalty from all scores. Longer
+            # matches replace (not maximize over) shorter matches as in Rust.
+            overrides = {}
+            for n in range(1, len(history) + 1):
+                for word, score in tables.get(history[-n:], {}).items():
+                    overrides[word] = score + n
+            score = overrides.get(gold, vocab.get(gold))
+            if score is not None:
+                target = (score, gold)
+                rank = 1 + len(base) - bisect_right(base, target)
+                for word, value in overrides.items():
+                    if word in vocab:
+                        rank -= (vocab[word], word) > target
+                    rank += (value, word) > target
+                top1 += rank == 1
+                top5 += rank <= 5
+                top10 += rank <= 10
+                mrr += 1 / rank
+            if order > 1:
+                token = gold if gold in vocab or not vocab else '<unk>'
+                history = (history + (token,))[1-order:]
+    denom = max(total, 1)
+    return dict(examples=total, unseen_history=unseen, top1=top1 / denom,
+                top5=top5 / denom, top10=top10 / denom, mrr=mrr / denom)
 
-a=argparse.ArgumentParser(); a.add_argument('corpus'); a.add_argument('old'); a.add_argument('new'); a.add_argument('out'); x=a.parse_args()
-rows=[json.loads(l)['text'] for l in open(x.corpus,encoding='utf8') if l.strip()]
-res={'corpus':x.corpus,'old':evaluate(load(x.old),rows),'new':evaluate(load(x.new),rows)}
-res['delta']={k:res['new'][k]-res['old'][k] for k in ('top1','top5','top10','mrr')}
-json.dump(res,open(x.out,'w',encoding='utf8'),ensure_ascii=False,indent=2); print(json.dumps(res,ensure_ascii=False,indent=2))
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('corpus')
+    parser.add_argument('old', nargs='?')
+    parser.add_argument('new')
+    parser.add_argument('out')
+    args = parser.parse_args()
+    model = load(args.new)
+    result = {'corpus': args.corpus, 'new': evaluate(model, texts(args.corpus))}
+    if args.old:
+        old = load(args.old)
+        def pairs(m):
+            return {g[0] for g in m[1] if len(g) == 1 and len(g[0]) == 2}
+        if pairs(old) != pairs(model):
+            parser.error('different tokenizations: evaluate separately')
+        result['old'] = evaluate(old, texts(args.corpus))
+        result['delta'] = {k: result['new'][k] - result['old'][k]
+                           for k in ('top1', 'top5', 'top10', 'mrr')}
+    report = json.dumps(result, ensure_ascii=False, indent=2)
+    with open(args.out, 'w', encoding='utf8') as f:
+        print(report, file=f)
+    print(report)
+
+
+if __name__ == '__main__':
+    main()
