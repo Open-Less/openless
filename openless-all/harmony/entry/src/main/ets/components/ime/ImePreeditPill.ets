@@ -264,6 +264,8 @@ export struct ImePreeditPill {
   @Prop @Watch('handleExpandedPropChange') expanded: boolean = false;
   /** 码点光标位置（对齐 Android draftCursor）；-1 表示末尾。 */
   @Prop cursor: number = -1;
+  /** 是否允许展示（false 时隐藏，不占用触摸/布局）。 */
+  @Prop visible: boolean = true;
   /** 是否允许交互；false 时胶囊半透明且不派发任何回调。 */
   @Prop enabled: boolean = true;
   /** 是否显示清除按钮；默认显示，宿主可关闭以对齐 Android GONE 行为。 */
@@ -368,7 +370,7 @@ export struct ImePreeditPill {
 
   /** 仅在可见、启用且文本非空时渲染。 */
   private shown(): boolean {
-    return this.enabled && this.text.length > 0;
+    return this.visible && this.enabled && this.text.length > 0;
   }
 
   private hostWidthNow(): number {
