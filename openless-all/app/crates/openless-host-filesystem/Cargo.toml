@@ -1,0 +1,14 @@
+[package]
+name = "openless-host-filesystem"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+openless-core = { path = "../openless-core" }
+
+[dev-dependencies]
+openless-core = { path = "../openless-core", features = ["test-filesystem"] }
+uuid = { version = "1", features = ["v4"] }

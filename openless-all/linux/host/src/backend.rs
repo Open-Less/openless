@@ -21,8 +21,6 @@ use crate::{
     LinuxHostActions, LinuxPlatformApi, LinuxSettingsRuntime,
 };
 
-#[path = "../../../app/hosts/filesystem.rs"]
-mod filesystem;
 
 pub fn linux_platform_profile(capabilities: PlatformCapabilities) -> PlatformProfile {
     let mut profile = PlatformProfile::linux().with_capabilities(capabilities);
@@ -95,7 +93,7 @@ impl LinuxBackendBuilder {
     ) -> Result<Self, BackendError> {
         let task_spawner: Arc<dyn openless_core::TaskSpawner> =
             Arc::new(LinuxTaskSpawner::capture_current()?);
-        filesystem::install();
+        openless_host_filesystem::install();
         config.platform_profile.capabilities.supports_local_asr = crate::local_asr::AVAILABLE;
         config.platform_profile.capabilities.supports_local_qwen3_mlx = false;
         let usage_recorder = match openless_core::usage_ledger::UsageLedger::at_data_dir(&config.data_dir).and_then(|ledger| openless_core::usage_ledger::UsageRecorder::start_with_change_listener(
@@ -267,7 +265,7 @@ impl LinuxBackendBuilder {
     }
 
     pub fn build(self) -> Result<LinuxBackendRuntime, BackendError> {
-        filesystem::install();
+        openless_host_filesystem::install();
         let task_spawner = match self.task_spawner {
             Some(spawner) => spawner,
             None => Arc::new(LinuxTaskSpawner::capture_current()?),

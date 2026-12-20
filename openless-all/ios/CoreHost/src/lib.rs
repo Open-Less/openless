@@ -4,8 +4,6 @@
 //! runtime, iOS Keychain `CredentialStore`, native capture/ASR callback bridges,
 //! and JSON command dispatch over the shared `openless-core` engine.
 
-#[path = "../../../app/hosts/filesystem.rs"]
-mod host_filesystem;
 use openless_platform_profile as host_profiles;
 
 mod account_sync;
@@ -230,7 +228,7 @@ impl CoreHost {
         config: InitConfig,
         callbacks: NativeCallbacks,
     ) -> Result<CoreHostHandle, BackendError> {
-        host_filesystem::install();
+        openless_host_filesystem::install();
         let data_dir = PathBuf::from(config.data_dir.trim());
         let cache_dir = PathBuf::from(config.cache_dir.trim());
         if data_dir.as_os_str().is_empty() || cache_dir.as_os_str().is_empty() {
@@ -261,7 +259,7 @@ impl CoreHost {
         callbacks: NativeCallbacks,
         credentials: Arc<IosCredentialStore>,
     ) -> Result<CoreHostHandle, BackendError> {
-        host_filesystem::install();
+        openless_host_filesystem::install();
         host_profiles::platform_policy::install();
         let data_dir = PathBuf::from(config.data_dir.trim());
         let cache_dir = PathBuf::from(config.cache_dir.trim());
@@ -1039,7 +1037,7 @@ pub extern "C" fn ol_ios_destroy(host: u64) {
 mod a_bootstrap {
     #[test]
     fn installs_ios_host_ports() {
-        crate::host_filesystem::install();
+        openless_host_filesystem::install();
         crate::host_profiles::platform_policy::install();
         let profile = crate::host_profiles::HostProfiles::ios();
         assert_eq!(profile.capabilities.platform, "ios");

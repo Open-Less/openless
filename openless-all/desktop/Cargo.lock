@@ -6040,6 +6040,7 @@ dependencies = [
  "objc2-foundation 0.2.2",
  "openless-core",
  "openless-desktop-host",
+ "openless-host-filesystem",
  "openless-platform-profile",
  "openless-ui",
  "parking_lot",
@@ -6094,6 +6095,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "openless-host-filesystem"
+version = "0.1.0"
+dependencies = [
+ "openless-core",
+]
+
+[[package]]
 name = "openless-platform-profile"
 version = "0.1.0"
 dependencies = [
@@ -6127,6 +6135,7 @@ dependencies = [
  "openh264",
  "openless-capsule",
  "openless-core",
+ "openless-host-filesystem",
  "qrcode",
  "raw-window-handle",
  "resvg",

@@ -25,8 +25,6 @@ mod updates;
 #[cfg(windows)]
 mod vocabulary_position;
 
-#[path = "../../app/hosts/filesystem.rs"]
-mod filesystem;
 mod live_settings;
 
 #[cfg_attr(
@@ -153,7 +151,7 @@ fn request_microphone_from_foreground(
 fn main() -> anyhow::Result<()> {
     openless_ui::startup::begin();
     diagnostics::init()?;
-    filesystem::install();
+    openless_host_filesystem::install();
     openless_desktop_host::remote_server::tls_crypto::install_tls_crypto_provider();
     let root = persistence::data_dir()?;
     std::fs::create_dir_all(&root)?;
