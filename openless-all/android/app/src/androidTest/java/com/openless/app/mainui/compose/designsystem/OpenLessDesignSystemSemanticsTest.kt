@@ -19,6 +19,7 @@ import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -943,7 +944,9 @@ class OpenLessDesignSystemSemanticsTest {
     @Test fun nestedBackEdgeReversesThenAcceptsOneTapOrOneDrag() {
         val host = ComposeHostState(Issue14UiState(route = "settings"), PrimaryNavigationState(PrimaryNavigationRoute.Settings))
         lateinit var dispatcher: OnBackPressedDispatcher
+        var touchSlop = 0f
         composeTestRule.setContent {
+            touchSlop = LocalViewConfiguration.current.touchSlop
             dispatcher = checkNotNull(LocalView.current.findViewTreeOnBackPressedDispatcherOwner()).onBackPressedDispatcher
             ComposeMochiShell(host, {})
         }
@@ -996,7 +999,25 @@ class OpenLessDesignSystemSemanticsTest {
             renderer.assertIsDisplayed()
             assertEquals(bounds.left, back.fetchSemanticsNode().positionInRoot.x, .5f)
             composeTestRule.runOnIdle { assertEquals(0, dispatches) }
-            root.performTouchInput { down(start); moveTo(start + Offset(1f, 0f)); up() }
+
+            // Only the stage sees both fingers: the second hits blank space on
+            // the renderer page, well beyond the button's expanded touch target.
+            val jitter = start - Offset(1f, 0f)
+            val outside = start + Offset(dx, 0f)
+            assertTrue(bounds.contains(jitter) && (jitter - start).getDistance() < touchSlop)
+            assertTrue(root.fetchSemanticsNode().boundsInRoot.contains(outside))
+            assertTrue(outside.x > bounds.right + bounds.width)
+            root.performTouchInput {
+                down(0, start)
+                moveTo(jitter)
+                down(1, outside)
+                up(1)
+                up(0)
+            }
+            renderer.assertIsDisplayed()
+            assertEquals(bounds.left, back.fetchSemanticsNode().positionInRoot.x, .5f)
+            composeTestRule.runOnIdle { assertEquals(0, dispatches) }
+            root.performTouchInput { down(start); moveTo(jitter); up() }
             assertDeveloper(1)
             developer.performClick()
             renderer.assertIsDisplayed()

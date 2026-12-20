@@ -68,6 +68,7 @@ private class ShellBackOwner(
 ) : OnBackPressedCallback(true) {
     var target by mutableStateOf<BackTarget?>(null)
     var buttonDown: PointerId? = null
+    var buttonRelease: PointerId? = null
     var reduced = false
     var active = true
     private var settling: Job? = null
@@ -77,6 +78,8 @@ private class ShellBackOwner(
     val blockInput: Boolean get() = busy || target?.slide?.entering == true
 
     fun invalidate() {
+        buttonDown = null
+        buttonRelease = null
         settling?.cancel()
         settling = null
         dragging = null
@@ -205,8 +208,8 @@ internal fun ShellStage(content: @Composable () -> Unit) {
     }
 }
 
-// Label only the actual hit path during DOWN. This node never consumes, tracks a
-// gesture or invokes Back; overlapping controls cannot opt in just by location.
+// Only the actual Back hit path participates. The stage sees all fingers, so a
+// release needs its approval before the adapter's observer runs in Initial.
 private data class MarkBackHit(val owner: ShellBackOwner) : ModifierNodeElement<BackHitNode>() {
     override fun create() = BackHitNode(owner)
     override fun update(node: BackHitNode) { node.owner = owner }
@@ -216,8 +219,14 @@ private class BackHitNode(var owner: ShellBackOwner) : Modifier.Node(), PointerI
     override fun interceptOutOfBoundsChildEvents() = true
     override fun onPointerEvent(pointerEvent: PointerEvent, pass: PointerEventPass, bounds: IntSize) {
         if (pass != PointerEventPass.Initial) return
-        val down = pointerEvent.changes.singleOrNull() ?: return
-        if (down.changedToDown()) owner.buttonDown = down.id
+        val change = pointerEvent.changes.singleOrNull() ?: return
+        if (change.changedToDown()) {
+            owner.buttonDown = change.id
+            owner.buttonRelease = null
+        } else if (change.changedToUp()) {
+            if (owner.buttonRelease != change.id) change.consume()
+            owner.buttonRelease = null
+        }
     }
     override fun onCancelPointerInput() = Unit
 }
@@ -225,36 +234,47 @@ private class BackHitNode(var owner: ShellBackOwner) : Modifier.Node(), PointerI
 private fun Modifier.edgeReturn(owner: ShellBackOwner) = pointerInput(owner) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        owner.buttonDown = null
+        owner.buttonRelease = null
         if (down.isConsumed || currentEvent.changes.size != 1) return@awaitEachGesture
         val page = owner.target ?: return@awaitEachGesture
-        val slide = page.slide ?: return@awaitEachGesture
-        if (!owner.canBegin(page) || size.width < MotionTokens.EdgeBackEdgeZoneDp * density) return@awaitEachGesture
-        val controller = OpenLessEdgeBackController(EdgeBackConfig.fromDensity(
-            size.width.toFloat(), density, commitDisplacementFraction = .28f, commitVelocityPxPerSecond = 450f * density,
-        ))
-        val id = down.id.value
-        var pose = controller.begin(controller.initialState(), id, down.position.x)
-        // Scope the hit marker to this dispatch, including when pointer IDs are reused.
-        owner.buttonDown = null
+        val slide = page.slide
+        val imeAtDown = owner.imeVisible()
+        val canDrag = slide != null && owner.canBegin(page) && size.width >= MotionTokens.EdgeBackEdgeZoneDp * density
         awaitPointerEvent(PointerEventPass.Final)
         val fromBack = owner.buttonDown == down.id
-        owner.buttonDown = null
+        if (!canDrag && !fromBack) return@awaitEachGesture
+        val controller = if (canDrag) OpenLessEdgeBackController(EdgeBackConfig.fromDensity(
+            size.width.toFloat(), density, commitDisplacementFraction = .28f, commitVelocityPxPerSecond = 450f * density,
+        )) else null
+        val id = down.id.value
+        var pose = controller?.let { it.begin(it.initialState(), id, down.position.x) }
+        var dragCandidate = pose?.isTracking == true
         var claimed = false
         try {
-            while (pose.isTracking) {
+            while (fromBack || dragCandidate) {
                 // Only the non-yielding Back reserves every move in Main. All other
                 // controls still have first refusal until the stage claims the drag.
                 val event = awaitPointerEvent(if (claimed || fromBack) PointerEventPass.Initial else PointerEventPass.Main)
-                if (fromBack && event.changes.size != 1) {
-                    // A second finger outside Back may be filtered from its hit path.
-                    event.changes.firstOrNull { it.id == down.id }?.consume()
+                // A second finger may never reach Back. Leaving without approving
+                // its eventual UP vetoes the tap, without consuming the other finger.
+                val change = event.changes.singleOrNull() ?: break
+                if (change.id != down.id || change.isConsumed || !change.position.x.isFinite() || !change.position.y.isFinite()) break
+                val delta = change.position - down.position
+                if (fromBack && (owner.buttonDown != down.id || !owner.active || owner.target !== page ||
+                        owner.blockInput || owner.imeVisible() != imeAtDown)) break
+                if (fromBack && !claimed && !change.pressed) {
+                    if (change.changedToUp() && event.type == PointerEventType.Release) owner.buttonRelease = down.id
                     break
                 }
-                val change = event.changes.singleOrNull() ?: break
-                if (change.id != down.id || change.isConsumed || !change.position.x.isFinite()) break
-                val delta = change.position - down.position
+                if (!dragCandidate || controller == null || pose == null || slide == null) continue
                 if (!claimed) {
-                    if (!owner.canBegin(page) || !change.pressed || delta.x < 0f || abs(delta.y) > viewConfiguration.touchSlop) break
+                    if (!owner.canBegin(page) || !change.pressed) break
+                    if (delta.x < 0f || abs(delta.y) > viewConfiguration.touchSlop) {
+                        // Retire only the drag. A small left jitter can still be a tap.
+                        dragCandidate = false
+                        continue
+                    }
                     if (delta.x <= viewConfiguration.touchSlop) continue
                     owner.claim(page)
                     claimed = true
@@ -275,7 +295,8 @@ private fun Modifier.edgeReturn(owner: ShellBackOwner) = pointerInput(owner) {
                 if (!owner.reduced) slide.fraction = pose.progress
             }
         } finally {
-            if (claimed && pose.isTracking) {
+            owner.buttonDown = null
+            if (claimed && controller != null && pose != null && pose.isTracking) {
                 controller.cancel(pose, id, EdgeBackCancelReason.POINTER_CANCEL)
                 owner.finish(page, commit = false)
             }
