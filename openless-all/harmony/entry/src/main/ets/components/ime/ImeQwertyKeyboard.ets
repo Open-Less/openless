@@ -1,4 +1,5 @@
 import { imeStorage, inputSession as session } from '../../inputmethod/InputSession'
+import { ImeTheme } from '../../inputmethod/ImeTheme'
 import { ImeInk } from './ImeInk'
 import type { LivePoint } from '../../imeactor/ImeLiveController'
 import { ImeTouchArbiter } from './ImeTouchArbiter'
@@ -16,6 +17,11 @@ export struct ImeQwertyKeyboard {
   @Prop h: number = 44
   @Prop digits: boolean = true
   @LocalStorageProp('keyboardLayout') layout: string = 'standard'
+  // photo_7 单手：留白侧由 Insets/键盘宽度决定；auto 判定宿主是否已收窄，
+  // 避免与宿主自带的留白带重复绘制。
+  @LocalStorageProp('actorLeftHand') leftHand: boolean = false
+  @LocalStorageProp('keyboardWidth') keyboardWidth: number = 0
+  @State private compW: number = 0
   @LocalStorageProp('actorEnabled') actorEnabled: boolean = false
   @LocalStorageProp('chinese') @Watch('resetCase') zh: boolean = true
   @LocalStorageProp('voiceHolding') holding: boolean = false
@@ -182,8 +188,9 @@ export struct ImeQwertyKeyboard {
         // bottom and Shift/Delete caps of the same half (all rowHeight()
         // tall); the 92% compact cap is the full-width letter treatment
         // only, otherwise Q-P/A-L/Z-M rows sit 8% shorter than 12345/67890
-        // and the bottom row in the same half keyboard.
-        glyphScale: this.keyScale(), compactCap: !this.isSplit(),
+        // and the bottom row in the same half keyboard. photo_7 单手同样
+        // 贴边收窄，字母键帽与数字行/底行等高（不压缩）。
+        glyphScale: this.keyScale(), compactCap: !this.isSplit() && !this.isOneHand(),
         arbiter: this.arbiter, code: key, keyId: slot ? `${slot}:${key}` : key,
         tap: () => this.typeLetter(key) })
     })
@@ -192,6 +199,22 @@ export struct ImeQwertyKeyboard {
   // centre gap (45% | 10% gap | 45%) for wide screens. The layout follows the
   // left/right hand split: qwert/asdfg/zxcv (+shift) vs yuiop/hjkl/bnm (+⌫).
   private isSplit(): boolean { return this.layout === 'split' }
+  private isOneHand(): boolean { return this.layout === 'onehand' }
+  private oneHandSelf(): boolean {
+    if (!this.isOneHand()) return false
+    const kw: number = Number(this.keyboardWidth || 0)
+    return kw > 0 && this.compW > kw + 36
+  }
+  private oneHandColumnWidth(): number {
+    const kw: number = Number(this.keyboardWidth || 0)
+    return kw > 0 ? kw + 2 : Math.max(240, Math.min(420, this.compW * 0.68))
+  }
+  private measureArea(area: Area): void {
+    const w: number = Number(area.width)
+    if (!(w > 0)) return
+    if (this.oneHandSelf() && w <= this.keyboardWidth + 36) return
+    if (Math.abs(w - this.compW) > 0.5) this.compW = w
+  }
   private applyMode(id: string): void {
     const outcome = switchKeyboardMode(id, this.live, this.actorEnabled, this.zh)
     if (outcome.notice) {
@@ -290,6 +313,52 @@ export struct ImeQwertyKeyboard {
     }.width('45%').height('100%')
   }
 
+  // photo_7 单手参考：留白带内垂直居中的三键（编辑键盘 / 切换方向 / 全键盘）。
+  @Builder oneHandRailButton(icon: ResourceStr, label: string, action: () => void) {
+    Column({ space: 3 }) {
+      Image(icon).width(22).height(22).objectFit(ImageFit.Contain)
+      Text(label).fontSize(11).fontColor(ImeTheme.label).textAlign(TextAlign.Center).maxLines(1)
+    }.width(46).constraintSize({ minHeight: 58 }).padding({ top: 9, bottom: 9 })
+      .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
+      .backgroundColor(Color.Transparent).borderRadius(23)
+      .accessibilityText(label)
+      .onClick(() => action())
+  }
+  @Builder oneHandRail() {
+    Column({ space: 12 }) {
+      this.oneHandRailButton($r('app.media.ime_keyboard'), '编辑键盘', () => { this.panel = '定制工具栏' })
+      this.oneHandRailButton($r('app.media.ime_switch'), '切换方向', () => session.setActorLeftHand(!this.leftHand))
+      this.oneHandRailButton($r('app.media.ime_standard'), '全键盘', () => session.exitOneHand())
+    }.layoutWeight(1).height('100%').justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
+  }
+  @Builder oneHandColumn() {
+    Column() { this.qwertyBody() }
+      .width(this.oneHandColumnWidth()).height('100%').justifyContent(FlexAlign.Center)
+  }
+  @Builder qwertyBody() {
+    Column({ space: ImeMetrics.ROW_GAP }) {
+      if (this.digits) {
+        Row({ space: ImeMetrics.GAP }) {
+          ForEach('1234567890'.split(''), (d: string) => {
+            ImeKey({ label: d, preview: true, edge: d === '1' ? 1 : d === '0' ? -1 : 0,
+              labelSize: ImeMetrics.DIGIT_ROW, glyphScale: this.keyScale(), tap: () => session.actorLiteral(d) })
+          })
+        }.height(this.rowHeight()).width('100%')
+      }
+      Stack() {
+        this.letterGrid()
+        if (this.live && this.mode === 'OverlayHandwriting' && this.pro && session.actorProConfig().handwriting) {
+          ImeInk({ panel: $panel, keyboard: $keyboard, h: this.h, overLetters: true, arbiter: this.arbiter,
+            draft: this.zh ? (imeStorage.get<string>('preedit') || '') : '',
+            distance: imeStorage.get<boolean>('swipeSymbols') !== false ? (imeStorage.get<number>('swipeDistance') || 26) : 0,
+            delay: imeStorage.get<number>('holdDelay') || 350 })
+        }
+      }.width('100%').height(this.rowHeight() * 3 + 2 * ImeMetrics.ROW_GAP)
+      ImeBottomRow({ panel: $panel, keyboard: $keyboard, h: this.rowHeight(),
+        onResizeKeyboard: () => { this.panel = '键盘大小' } })
+    }.width('100%')
+      .onAreaChange((_old: Area, area: Area) => this.measureArea(area))
+  }
   build() {
     if (this.isSplit()) {
       Column({ space: ImeMetrics.ROW_GAP }) {
@@ -319,28 +388,21 @@ export struct ImeQwertyKeyboard {
           Column() { this.splitBottomRight() }.width('45%').height('100%')
         }.width('100%').height(this.rowHeight()).justifyContent(FlexAlign.SpaceBetween)
       }.width('100%').height(this.splitHeight())
-    } else {
-      Column({ space: ImeMetrics.ROW_GAP }) {
-        if (this.digits) {
-          Row({ space: ImeMetrics.GAP }) {
-            ForEach('1234567890'.split(''), (d: string) => {
-              ImeKey({ label: d, preview: true, edge: d === '1' ? 1 : d === '0' ? -1 : 0,
-                labelSize: ImeMetrics.DIGIT_ROW, glyphScale: this.keyScale(), tap: () => session.actorLiteral(d) })
-            })
-          }.height(this.rowHeight()).width('100%')
+    } else if (this.isOneHand() && this.oneHandSelf()) {
+      // 宿主未收窄时自行贴边收窄：键盘列占 keyboardWidth+2，留白侧 rail
+      // 垂直居中三键；外侧 5vp 与宿主的常规内边距一致。
+      Row() {
+        if (this.leftHand) {
+          this.oneHandColumn()
+          this.oneHandRail()
+        } else {
+          this.oneHandRail()
+          this.oneHandColumn()
         }
-        Stack() {
-          this.letterGrid()
-          if (this.live && this.mode === 'OverlayHandwriting' && this.pro && session.actorProConfig().handwriting) {
-            ImeInk({ panel: $panel, keyboard: $keyboard, h: this.h, overLetters: true, arbiter: this.arbiter,
-              draft: this.zh ? (imeStorage.get<string>('preedit') || '') : '',
-              distance: imeStorage.get<boolean>('swipeSymbols') !== false ? (imeStorage.get<number>('swipeDistance') || 26) : 0,
-              delay: imeStorage.get<number>('holdDelay') || 350 })
-          }
-        }.width('100%').height(this.rowHeight() * 3 + 2 * ImeMetrics.ROW_GAP)
-        ImeBottomRow({ panel: $panel, keyboard: $keyboard, h: this.rowHeight(),
-          onResizeKeyboard: () => { this.panel = '键盘大小' } })
-      }.width('100%')
+      }.width('100%').height('100%').padding({ left: 5, right: 5 })
+        .onAreaChange((_old: Area, area: Area) => this.measureArea(area))
+    } else {
+      this.qwertyBody()
     }
   }
   @Builder letterGrid() {
