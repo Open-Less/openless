@@ -21,11 +21,11 @@ use super::validate::{
 pub struct RestorePlan {
     desired: ValidatedSyncDocuments,
     context: RestoreContext,
-    android_revision: Option<String>,
+    legacy_mobile_revision: Option<String>,
 }
 impl RestorePlan {
-    pub(crate) fn with_android_revision(mut self, revision: Option<String>) -> Self {
-        self.android_revision = revision;
+    pub(crate) fn with_legacy_mobile_revision(mut self, revision: Option<String>) -> Self {
+        self.legacy_mobile_revision = revision;
         self
     }
 }
@@ -161,7 +161,7 @@ pub fn prepare_sync_restore(
     Ok(RestorePlan {
         desired,
         context,
-        android_revision: None,
+        legacy_mobile_revision: None,
     })
 }
 
@@ -180,7 +180,7 @@ pub async fn apply_sync_restore(
             Some(plan.context.local_generation),
         )
         .await?;
-    lease.prepare_target(&plan.desired, plan.android_revision.as_deref())?;
+    lease.prepare_target(&plan.desired, plan.legacy_mobile_revision.as_deref())?;
     let before = export_snapshot(lease.capture().await?)?;
     if before.generation != plan.context.local_generation {
         return Err(DocumentError::StalePreview);

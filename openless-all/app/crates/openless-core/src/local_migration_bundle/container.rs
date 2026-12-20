@@ -96,7 +96,7 @@ pub fn export_validated_bundle(
     options: BundleExportOptions,
 ) -> BundleResult<BundleArtifact> {
     options.validate()?;
-    let documents = if let Some(value) = &options.portable_android_preferences {
+    let documents = if let Some(value) = &options.portable_legacy_mobile_preferences {
         let mut set = documents.documents().clone();
         set.documents.retain(|document| {
             !(document.kind == DocumentKind::UiPreferences
@@ -169,7 +169,7 @@ pub fn decode_bundle(
     .map_err(BundleError::from)?;
     let inspection = inspection(&manifest, &root, credentials_unlocked);
     for document in &mut documents.set.documents {
-        if document.kind == DocumentKind::UiPreferences && document.id == super::ANDROID_SETTINGS_ID
+        if document.kind == DocumentKind::UiPreferences && document.id == super::LEGACY_MOBILE_SETTINGS_ID
         {
             let preferences = document.value["preferences"]
                 .as_object_mut()
@@ -480,7 +480,7 @@ fn validate_document_entry(
         .ok_or(BundleError::InvalidSchema)?
     {
         if document["kind"] == "ui_preferences" && document["id"] == "androidPortableSettings" {
-            validate_portable_android_preferences(&document["value"])?;
+            validate_legacy_mobile_preferences(&document["value"])?;
         }
     }
     if let Some(credentials) = &manifest.credentials {
@@ -672,7 +672,7 @@ mod tests {
                 credential_policy: CredentialPolicy::PasswordEncrypted,
                 password: Some(password),
                 app_version: "2".into(),
-                portable_android_preferences: None,
+                portable_legacy_mobile_preferences: None,
             },
         )
         .unwrap();

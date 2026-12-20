@@ -2199,7 +2199,7 @@ mod tests {
                         credential_policy: CredentialPolicy::PasswordEncrypted,
                         password: Some(password.clone()),
                         app_version: "2.0.3-test".into(),
-                        portable_android_preferences: None,
+                        portable_legacy_mobile_preferences: None,
                     }),
             )
             .unwrap();
@@ -2230,7 +2230,7 @@ mod tests {
                 RestoreMode::Replace,
                 &choices,
                 Some(preview.observed_generation),
-                preview.observed_android_revision,
+                preview.observed_legacy_mobile_revision,
             ))
             .unwrap();
 

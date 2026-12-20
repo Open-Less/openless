@@ -2,12 +2,12 @@ use super::OpenLessBackend;
 use crate::{cloud_sync_e2ee::*, BackendError};
 
 impl OpenLessBackend {
-    pub fn bind_android_migration_state(
+    pub fn bind_legacy_mobile_migration_state(
         &self,
-        state: std::sync::Arc<dyn crate::local_migration_bundle::AndroidMigrationState>,
+        state: std::sync::Arc<dyn crate::local_migration_bundle::LegacyMobileMigrationState>,
     ) -> Result<(), BackendError> {
         self.local_migration_store()?
-            .bind_android_migration_state(state)
+            .bind_legacy_mobile_migration_state(state)
             .map_err(|error| {
                 BackendError::new(crate::BackendErrorCode::InvalidState, error.to_string())
             })
@@ -55,7 +55,7 @@ impl OpenLessBackend {
         mode: crate::local_migration_bundle::RestoreMode,
         choices: &[crate::cloud_sync_e2ee_documents::ConflictChoice],
         expected_generation: Option<crate::cloud_sync_e2ee_documents::Revision>,
-        expected_android_revision: Option<String>,
+        expected_legacy_mobile_revision: Option<String>,
     ) -> Result<crate::local_migration_bundle::BundleInspection, BackendError> {
         self.local_migration_store()?
             .import_local_bundle(
@@ -64,7 +64,7 @@ impl OpenLessBackend {
                 mode,
                 choices,
                 expected_generation,
-                expected_android_revision,
+                expected_legacy_mobile_revision,
             )
             .await
             .map_err(|error| {

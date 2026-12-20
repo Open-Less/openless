@@ -71,8 +71,8 @@ pub struct BundleExportOptions {
     pub credential_policy: CredentialPolicy,
     pub password: Option<BundlePassword>,
     pub app_version: String,
-    /// Android-local non-secret preferences outside Core repositories.
-    pub portable_android_preferences: Option<serde_json::Value>,
+    /// Legacy mobile non-secret preferences outside Core repositories.
+    pub portable_legacy_mobile_preferences: Option<serde_json::Value>,
 }
 
 impl Default for BundleExportOptions {
@@ -82,7 +82,7 @@ impl Default for BundleExportOptions {
             credential_policy: CredentialPolicy::Omit,
             password: None,
             app_version: "unknown".into(),
-            portable_android_preferences: None,
+            portable_legacy_mobile_preferences: None,
         }
     }
 }
@@ -105,21 +105,21 @@ impl BundleExportOptions {
         if matches!(self.mode, BundleMode::ShareRedacted) && self.password.is_some() {
             return Err(BundleError::InvalidOptions);
         }
-        if let Some(value) = &self.portable_android_preferences {
-            validate_portable_android_preferences(value)?;
+        if let Some(value) = &self.portable_legacy_mobile_preferences {
+            validate_legacy_mobile_preferences(value)?;
         }
         Ok(())
     }
 }
 
-const PORTABLE_ANDROID_PREFERENCE_KEYS: &[&str] = &[
+const PORTABLE_LEGACY_MOBILE_PREFERENCE_KEYS: &[&str] = &[
     "schemaVersion",
     "learningPrivacyVersion",
     "preferences",
     "strokeFrequency",
     "pinyinLearnedPhrases",
 ];
-const PORTABLE_ANDROID_SETTINGS_KEYS: &[&str] = &[
+const PORTABLE_LEGACY_MOBILE_SETTINGS_KEYS: &[&str] = &[
     "locale",
     "themeMode",
     "hapticEnabled",
@@ -129,7 +129,7 @@ const PORTABLE_ANDROID_SETTINGS_KEYS: &[&str] = &[
     "debugFeaturesEnabled",
 ];
 
-pub(crate) fn validate_portable_android_preferences(value: &serde_json::Value) -> BundleResult<()> {
+pub(crate) fn validate_legacy_mobile_preferences(value: &serde_json::Value) -> BundleResult<()> {
     let object = value.as_object().ok_or(BundleError::InvalidSchema)?;
     if object
         .get("learningPrivacyVersion")
@@ -140,7 +140,7 @@ pub(crate) fn validate_portable_android_preferences(value: &serde_json::Value) -
     }
     if object
         .keys()
-        .any(|key| !PORTABLE_ANDROID_PREFERENCE_KEYS.contains(&key.as_str()))
+        .any(|key| !PORTABLE_LEGACY_MOBILE_PREFERENCE_KEYS.contains(&key.as_str()))
         || object
             .get("schemaVersion")
             .and_then(serde_json::Value::as_u64)
@@ -178,7 +178,7 @@ pub(crate) fn validate_portable_android_preferences(value: &serde_json::Value) -
     }
     if preferences
         .keys()
-        .any(|key| !PORTABLE_ANDROID_SETTINGS_KEYS.contains(&key.as_str()))
+        .any(|key| !PORTABLE_LEGACY_MOBILE_SETTINGS_KEYS.contains(&key.as_str()))
     {
         return Err(BundleError::InvalidSchema);
     }
@@ -289,7 +289,7 @@ pub struct SectionCounts {
 pub struct BundleMergePreview {
     pub inspection: BundleInspection,
     pub observed_generation: crate::cloud_sync_e2ee_documents::Revision,
-    pub observed_android_revision: Option<String>,
+    pub observed_legacy_mobile_revision: Option<String>,
     pub removed_documents: Vec<crate::cloud_sync_e2ee_documents::DocumentKey>,
     pub conflicts: Vec<crate::cloud_sync_e2ee_documents::RedactedConflict>,
 }

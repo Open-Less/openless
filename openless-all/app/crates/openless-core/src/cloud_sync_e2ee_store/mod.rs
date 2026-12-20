@@ -49,8 +49,8 @@ struct Inner {
     metadata: tokio::sync::Mutex<()>,
     runtime_idle: std::sync::Mutex<Option<Arc<dyn Fn() -> bool + Send + Sync>>>,
     runtime_effects: std::sync::Mutex<Option<Arc<dyn crate::config::RestoreRuntimeEffects>>>,
-    android_migration:
-        std::sync::OnceLock<Arc<dyn crate::local_migration_bundle::AndroidMigrationState>>,
+    legacy_mobile_migration:
+        std::sync::OnceLock<Arc<dyn crate::local_migration_bundle::LegacyMobileMigrationState>>,
 }
 
 impl CoreSyncStore {
@@ -87,7 +87,7 @@ impl CoreSyncStore {
                 metadata: tokio::sync::Mutex::new(()),
                 runtime_idle: std::sync::Mutex::new(None),
                 runtime_effects: std::sync::Mutex::new(None),
-                android_migration: std::sync::OnceLock::new(),
+                legacy_mobile_migration: std::sync::OnceLock::new(),
             }),
         })
     }
@@ -96,12 +96,12 @@ impl CoreSyncStore {
         self.inner.gate.generation()
     }
 
-    pub fn bind_android_migration_state(
+    pub fn bind_legacy_mobile_migration_state(
         &self,
-        state: Arc<dyn crate::local_migration_bundle::AndroidMigrationState>,
+        state: Arc<dyn crate::local_migration_bundle::LegacyMobileMigrationState>,
     ) -> DocumentResult<()> {
         self.inner
-            .android_migration
+            .legacy_mobile_migration
             .set(state)
             .map_err(|_| DocumentError::InvalidDocument)
     }
@@ -306,7 +306,7 @@ impl CoreSyncStore {
         desired: ValidatedSyncDocuments,
         context: RestoreContext,
     ) -> DocumentResult<ExportedDocuments> {
-        self.restore_scope_with_android_revision(desired, context, None)
+        self.restore_scope_with_legacy_mobile_revision(desired, context, None)
             .await
     }
 
@@ -340,18 +340,18 @@ impl CoreSyncStore {
         )
     }
 
-    async fn restore_scope_with_android_revision(
+    async fn restore_scope_with_legacy_mobile_revision(
         &self,
         desired: ValidatedSyncDocuments,
         context: RestoreContext,
-        android_revision: Option<String>,
+        legacy_mobile_revision: Option<String>,
     ) -> DocumentResult<ExportedDocuments> {
         self.validate_local_scope(&context.scope)?;
         let scope = context.scope.clone();
         let desired = self.normalize_receiver_documents(desired)?;
         let desired = native::canonicalize_native_documents(desired)?;
         let plan = crate::cloud_sync_e2ee_documents::prepare_sync_restore(desired, context)?
-            .with_android_revision(android_revision);
+            .with_legacy_mobile_revision(legacy_mobile_revision);
         let store = self.clone();
         self.spawn_owned(async move {
             let _metadata = store.inner.metadata.lock().await;
@@ -651,12 +651,12 @@ struct NativeLease {
     scope_id: String,
     permit: ExclusivePermit,
     recovery_mode: bool,
-    android: Option<Box<dyn crate::local_migration_bundle::AndroidMigrationLease>>,
+    legacy_mobile: Option<Box<dyn crate::local_migration_bundle::LegacyMobileMigrationLease>>,
 }
 impl Drop for NativeLease {
     fn drop(&mut self) {
-        if let Some(android) = &mut self.android {
-            let _ = android.finish(self.store.inner.gate.recovery_required().unwrap_or(true));
+        if let Some(legacy_mobile) = &mut self.legacy_mobile {
+            let _ = legacy_mobile.finish(self.store.inner.gate.recovery_required().unwrap_or(true));
         }
     }
 }
@@ -685,7 +685,7 @@ impl RestoreBackend for CoreSyncStore {
                 scope_id,
                 permit,
                 recovery_mode: expected_generation.is_none(),
-                android: None,
+                legacy_mobile: None,
             }) as Box<dyn RestoreLease>)
         })
     }
@@ -700,11 +700,11 @@ impl RestoreLease for NativeLease {
     }
 
     fn finish_local_state(&mut self) -> DocumentResult<()> {
-        if let Some(android) = &mut self.android {
-            android
+        if let Some(legacy_mobile) = &mut self.legacy_mobile {
+            legacy_mobile
                 .finish(false)
                 .map_err(|_| DocumentError::RecoveryRequired)?;
-            self.android = None;
+            self.legacy_mobile = None;
         }
         Ok(())
     }
@@ -720,16 +720,16 @@ impl RestoreLease for NativeLease {
                 Err(DocumentError::Unsupported)
             };
         }
-        if let Some(value) = android_settings(target) {
-            crate::local_migration_bundle::validate_portable_android_preferences(value)
+        if let Some(value) = legacy_mobile_settings(target) {
+            crate::local_migration_bundle::validate_legacy_mobile_preferences(value)
                 .map_err(|_| DocumentError::InvalidDocument)?;
             let state = self
                 .store
                 .inner
-                .android_migration
+                .legacy_mobile_migration
                 .get()
                 .ok_or(DocumentError::Unsupported)?;
-            self.android = Some(state.acquire(revision)?);
+            self.legacy_mobile = Some(state.acquire(revision)?);
         } else if revision.is_some() {
             return Err(DocumentError::InvalidDocument);
         }
@@ -751,15 +751,15 @@ impl RestoreLease for NativeLease {
                 .store
                 .capture_native(&self.scope, &self.permit, &state)
                 .await?;
-            if let Some(android) = &self.android {
-                let value = android.capture()?;
+            if let Some(legacy_mobile) = &self.legacy_mobile {
+                let value = legacy_mobile.capture()?;
                 snapshot.retained_documents.retain(|doc| {
                     !(doc.kind == DocumentKind::UiPreferences
-                        && doc.id == crate::local_migration_bundle::ANDROID_SETTINGS_ID)
+                        && doc.id == crate::local_migration_bundle::LEGACY_MOBILE_SETTINGS_ID)
                 });
                 snapshot
                     .retained_documents
-                    .push(android_document(value.into_value()));
+                    .push(legacy_mobile_document(value.into_value()));
             }
             Ok(snapshot)
         })
@@ -793,9 +793,9 @@ impl RestoreLease for NativeLease {
             self.store
                 .replace_native(&self.scope, &documents, &self.permit, self.recovery_mode)
                 .await?;
-            if let (Some(android), Some(value)) = (&mut self.android, android_settings(&documents))
+            if let (Some(legacy_mobile), Some(value)) = (&mut self.legacy_mobile, legacy_mobile_settings(&documents))
             {
-                android.replace(&SecretJson::new(value.clone()))?;
+                legacy_mobile.replace(&SecretJson::new(value.clone()))?;
             }
             Ok(())
         })
@@ -840,21 +840,21 @@ fn receipt(value: gate::GateRestoreReceipt) -> crate::cloud_sync_e2ee_documents:
     }
 }
 
-fn android_settings(documents: &ValidatedSyncDocuments) -> Option<&serde_json::Value> {
+fn legacy_mobile_settings(documents: &ValidatedSyncDocuments) -> Option<&serde_json::Value> {
     documents
         .documents()
         .documents
         .iter()
         .find(|doc| {
             doc.kind == DocumentKind::UiPreferences
-                && doc.id == crate::local_migration_bundle::ANDROID_SETTINGS_ID
+                && doc.id == crate::local_migration_bundle::LEGACY_MOBILE_SETTINGS_ID
         })
         .map(|doc| &doc.value)
 }
 
-fn android_document(value: serde_json::Value) -> LogicalDocument {
+fn legacy_mobile_document(value: serde_json::Value) -> LogicalDocument {
     LogicalDocument {
-        id: crate::local_migration_bundle::ANDROID_SETTINGS_ID.into(),
+        id: crate::local_migration_bundle::LEGACY_MOBILE_SETTINGS_ID.into(),
         kind: DocumentKind::UiPreferences,
         schema_version: crate::cloud_sync_e2ee_documents::DOCUMENT_SCHEMA_VERSION,
         value,
@@ -876,16 +876,16 @@ fn local_bundle_diff(
     }
 }
 
-fn merge_android_learning(
+fn merge_legacy_mobile_learning(
     current: &ValidatedSyncDocuments,
     desired: &mut ValidatedSyncDocuments,
 ) -> Result<(), BundleError> {
-    let Some(local) = android_settings(current) else {
+    let Some(local) = legacy_mobile_settings(current) else {
         return Ok(());
     };
     let Some(target) = desired.set.documents.iter_mut().find(|doc| {
         doc.kind == DocumentKind::UiPreferences
-            && doc.id == crate::local_migration_bundle::ANDROID_SETTINGS_ID
+            && doc.id == crate::local_migration_bundle::LEGACY_MOBILE_SETTINGS_ID
     }) else {
         return Ok(());
     };
@@ -900,7 +900,7 @@ fn merge_android_learning(
             incoming.entry(id.clone()).or_insert_with(|| value.clone());
         }
     }
-    crate::local_migration_bundle::validate_portable_android_preferences(&target.value)
+    crate::local_migration_bundle::validate_legacy_mobile_preferences(&target.value)
 }
 
 impl CoreSyncStore {
@@ -911,9 +911,9 @@ impl CoreSyncStore {
     ) -> Result<BundleArtifact, BundleError> {
         let (captured, _) = self.capture_local_bundle().await?;
         let options = BundleExportOptions {
-            portable_android_preferences: android_settings(&captured.documents)
+            portable_legacy_mobile_preferences: legacy_mobile_settings(&captured.documents)
                 .cloned()
-                .or(options.portable_android_preferences),
+                .or(options.portable_legacy_mobile_preferences),
             ..options
         };
         export_validated_bundle(&captured.documents, options)
@@ -926,22 +926,22 @@ impl CoreSyncStore {
     async fn capture_local_bundle(
         &self,
     ) -> Result<(ExportedDocuments, Option<String>), BundleError> {
-        let platform = self.inner.android_migration.get();
-        let android = platform.map(|state| state.capture()).transpose()?;
+        let platform = self.inner.legacy_mobile_migration.get();
+        let legacy_mobile = platform.map(|state| state.capture()).transpose()?;
         let mut captured = self.export_scope(self.local_bundle_scope()).await?;
-        if let Some(snapshot) = &android {
-            crate::local_migration_bundle::validate_portable_android_preferences(
+        if let Some(snapshot) = &legacy_mobile {
+            crate::local_migration_bundle::validate_legacy_mobile_preferences(
                 snapshot.value.expose(),
             )?;
             captured.documents.set.documents.retain(|doc| {
                 !(doc.kind == DocumentKind::UiPreferences
-                    && doc.id == crate::local_migration_bundle::ANDROID_SETTINGS_ID)
+                    && doc.id == crate::local_migration_bundle::LEGACY_MOBILE_SETTINGS_ID)
             });
             captured
                 .documents
                 .set
                 .documents
-                .push(android_document(snapshot.value.expose().clone()));
+                .push(legacy_mobile_document(snapshot.value.expose().clone()));
             captured.documents = crate::cloud_sync_e2ee_documents::revalidate_sync_documents(
                 captured.documents.set.clone(),
                 captured.documents.observed_revision(),
@@ -950,7 +950,7 @@ impl CoreSyncStore {
                 return Err(BundleError::StalePreview);
             }
         }
-        Ok((captured, android.map(|snapshot| snapshot.revision)))
+        Ok((captured, legacy_mobile.map(|snapshot| snapshot.revision)))
     }
 
     pub async fn preview_local_bundle(
@@ -959,7 +959,7 @@ impl CoreSyncStore {
         password: Option<BundlePassword>,
         mode: RestoreMode,
     ) -> Result<BundleMergePreview, BundleError> {
-        let (captured, observed_android_revision) = self.capture_local_bundle().await?;
+        let (captured, observed_legacy_mobile_revision) = self.capture_local_bundle().await?;
         let generation = captured.generation;
         let current = captured.documents;
         let decoded = decode_bundle(bytes, password.as_ref(), generation)?;
@@ -996,7 +996,7 @@ impl CoreSyncStore {
         Ok(BundleMergePreview {
             inspection,
             observed_generation: generation,
-            observed_android_revision,
+            observed_legacy_mobile_revision,
             removed_documents,
             conflicts: preview.conflicts().to_vec(),
         })
@@ -1010,11 +1010,11 @@ impl CoreSyncStore {
         mode: RestoreMode,
         choices: &[ConflictChoice],
         expected_generation: Option<Revision>,
-        expected_android_revision: Option<String>,
+        expected_legacy_mobile_revision: Option<String>,
     ) -> Result<BundleInspection, BundleError> {
         let scope = self.local_bundle_scope();
-        let (captured, android_revision) = self.capture_local_bundle().await?;
-        if android_revision != expected_android_revision {
+        let (captured, legacy_mobile_revision) = self.capture_local_bundle().await?;
+        if legacy_mobile_revision != expected_legacy_mobile_revision {
             return Err(BundleError::StalePreview);
         }
         let current = captured.documents.clone();
@@ -1027,21 +1027,21 @@ impl CoreSyncStore {
         let bundle_documents = self.prepare_bundle_documents(&current, decoded)?;
         let mut desired = local_bundle_diff(&current, &bundle_documents, mode)?.resolve(choices)?;
         if mode == RestoreMode::Merge {
-            merge_android_learning(&current, &mut desired)?;
+            merge_legacy_mobile_learning(&current, &mut desired)?;
         }
-        let portable_android_preferences = android_settings(&current).cloned();
+        let portable_legacy_mobile_preferences = legacy_mobile_settings(&current).cloned();
         let backup_options = if inspection.credentials_present {
             BundleExportOptions {
                 mode: crate::local_migration_bundle::BundleMode::PersonalMigration,
                 credential_policy:
                     crate::local_migration_bundle::CredentialPolicy::PasswordEncrypted,
                 password: password.clone(),
-                portable_android_preferences,
+                portable_legacy_mobile_preferences,
                 ..BundleExportOptions::default()
             }
         } else {
             BundleExportOptions {
-                portable_android_preferences,
+                portable_legacy_mobile_preferences,
                 ..BundleExportOptions::default()
             }
         };
@@ -1054,7 +1054,7 @@ impl CoreSyncStore {
             local_generation: generation,
             target_device: self.inner.device.clone(),
         };
-        self.restore_scope_with_android_revision(desired, context, android_revision)
+        self.restore_scope_with_legacy_mobile_revision(desired, context, legacy_mobile_revision)
             .await
             .map_err(BundleError::from)?;
         Ok(inspection)
@@ -1093,13 +1093,13 @@ impl CoreSyncStore {
                 .filter(|doc| matches!(doc.kind, DocumentKind::History | DocumentKind::Activity))
                 .cloned(),
         );
-        if android_settings(&decoded.documents).is_none() {
-            if let Some(value) = android_settings(current) {
+        if legacy_mobile_settings(&decoded.documents).is_none() {
+            if let Some(value) = legacy_mobile_settings(current) {
                 decoded
                     .documents
                     .set
                     .documents
-                    .push(android_document(value.clone()));
+                    .push(legacy_mobile_document(value.clone()));
             }
         }
         if !matches!(

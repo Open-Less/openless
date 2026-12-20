@@ -75,7 +75,7 @@ fn personal_contract_requires_password_and_rejects_wrong_password() {
             credential_policy: CredentialPolicy::PasswordEncrypted,
             password: Some(password),
             app_version: "test".into(),
-            portable_android_preferences: None,
+            portable_legacy_mobile_preferences: None,
         },
     )
     .unwrap();
@@ -106,7 +106,7 @@ fn personal_without_credentials_is_importable_as_redacted_documents() {
             credential_policy: CredentialPolicy::Omit,
             password: None,
             app_version: "test".into(),
-            portable_android_preferences: None,
+            portable_legacy_mobile_preferences: None,
         },
     )
     .unwrap();
@@ -128,7 +128,7 @@ fn portable_preferences_require_all_sections() {
     let result = export_validated_bundle(
         &fixture(),
         BundleExportOptions {
-            portable_android_preferences: Some(json!({
+            portable_legacy_mobile_preferences: Some(json!({
                 "schemaVersion": 1,
                 "learningPrivacyVersion": 1,
             })),
@@ -222,7 +222,7 @@ fn both_modes_exclude_usage_records_and_tombstones() {
 }
 
 #[test]
-fn malformed_android_state_is_rejected_during_inspection_and_decode() {
+fn malformed_legacy_mobile_state_is_rejected_during_inspection_and_decode() {
     let valid = json!({"schemaVersion":1,"learningPrivacyVersion":1,"preferences":{},"strokeFrequency":{},"pinyinLearnedPhrases":{}});
     let mut invalid = vec![json!({}), valid.clone()];
     invalid[1]["learningPrivacyVersion"] = json!(0);

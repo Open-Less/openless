@@ -1,6 +1,6 @@
 use super::*;
 use crate::local_migration_bundle::{
-    AndroidMigrationLease, AndroidMigrationSnapshot, AndroidMigrationState,
+    LegacyMobileMigrationLease, LegacyMobileMigrationSnapshot, LegacyMobileMigrationState,
 };
 
 fn portable(theme: &str) -> Value {
@@ -42,18 +42,18 @@ impl AndroidState {
         Ok(())
     }
 }
-impl AndroidMigrationState for AndroidState {
-    fn capture(&self) -> DocumentResult<AndroidMigrationSnapshot> {
+impl LegacyMobileMigrationState for AndroidState {
+    fn capture(&self) -> DocumentResult<LegacyMobileMigrationSnapshot> {
         let data = self.0.lock().unwrap();
         if data.leased || data.recovering {
             return Err(DocumentError::RuntimeBusy);
         }
-        Ok(AndroidMigrationSnapshot {
+        Ok(LegacyMobileMigrationSnapshot {
             revision: data.revision.clone(),
             value: SecretJson::new(data.value.clone()),
         })
     }
-    fn acquire(&self, expected: Option<&str>) -> DocumentResult<Box<dyn AndroidMigrationLease>> {
+    fn acquire(&self, expected: Option<&str>) -> DocumentResult<Box<dyn LegacyMobileMigrationLease>> {
         let mut data = self.0.lock().unwrap();
         if data.leased {
             return Err(DocumentError::RuntimeBusy);
@@ -65,7 +65,7 @@ impl AndroidMigrationState for AndroidState {
         Ok(Box::new(self.clone()))
     }
 }
-impl AndroidMigrationLease for AndroidState {
+impl LegacyMobileMigrationLease for AndroidState {
     fn capture(&self) -> DocumentResult<SecretJson> {
         Ok(SecretJson::new(self.value()))
     }
@@ -102,7 +102,7 @@ fn fixture(theme: &str) -> (Fixture, AndroidState) {
     let state = AndroidState::new(portable(theme));
     fixture
         .store
-        .bind_android_migration_state(Arc::new(state.clone()))
+        .bind_legacy_mobile_migration_state(Arc::new(state.clone()))
         .unwrap();
     (fixture, state)
 }
@@ -113,14 +113,14 @@ async fn data_only_export_keeps_explicit_portable_state_without_a_host_adapter()
     let artifact = source
         .store
         .export_local_bundle(BundleExportOptions {
-            portable_android_preferences: Some(portable("dark")),
+            portable_legacy_mobile_preferences: Some(portable("dark")),
             ..BundleExportOptions::default()
         })
         .await
         .unwrap();
     let decoded = decode_bundle(&artifact.bytes, None, Revision::new(0)).unwrap();
     assert_eq!(
-        android_settings(&decoded.documents),
+        legacy_mobile_settings(&decoded.documents),
         Some(&portable("dark"))
     );
 }
@@ -171,7 +171,7 @@ async fn android_and_core_roll_back_at_each_android_write_and_recover_failed_rol
                     RestoreMode::Replace,
                     &choices(&preview, ConflictSide::Remote),
                     Some(preview.observed_generation),
-                    preview.observed_android_revision,
+                    preview.observed_legacy_mobile_revision,
                 )
                 .await;
             assert_eq!(
@@ -227,7 +227,7 @@ async fn stale_android_preview_is_rejected_before_any_core_write() {
                 RestoreMode::Merge,
                 &choices(&preview, ConflictSide::Remote),
                 Some(preview.observed_generation),
-                preview.observed_android_revision
+                preview.observed_legacy_mobile_revision
             )
             .await
             .unwrap_err(),
@@ -265,7 +265,7 @@ async fn android_choices_and_learning_follow_the_selected_mode() {
                     mode,
                     &choices(&preview, side),
                     Some(preview.observed_generation),
-                    preview.observed_android_revision,
+                    preview.observed_legacy_mobile_revision,
                 )
                 .await
                 .unwrap();
@@ -287,11 +287,11 @@ async fn android_choices_and_learning_follow_the_selected_mode() {
 
 #[tokio::test]
 async fn recovery_replays_android_before_or_after_from_the_durable_decision() {
-    for (committed, has_android_state) in
+    for (committed, has_legacy_mobile_state) in
         [(false, true), (true, true), (false, false), (true, false)]
     {
         let (target, state) = fixture("light");
-        let captured = if has_android_state {
+        let captured = if has_legacy_mobile_state {
             target.store.capture_local_bundle().await.unwrap().0
         } else {
             target
@@ -308,7 +308,7 @@ async fn recovery_replays_android_before_or_after_from_the_durable_decision() {
             "themeMode",
             json!("dark"),
         );
-        if has_android_state {
+        if has_legacy_mobile_state {
             set_doc(
                 &mut after,
                 DocumentKind::UiPreferences,
@@ -346,12 +346,12 @@ async fn recovery_replays_android_before_or_after_from_the_durable_decision() {
             .unwrap();
         drop(permit);
         state.0.lock().unwrap().value = portable("system");
-        state.0.lock().unwrap().recovering = has_android_state;
+        state.0.lock().unwrap().recovering = has_legacy_mobile_state;
         let target = target.reopened();
         target.store.recover_registered().await.unwrap();
         assert_eq!(
             state.value(),
-            portable(if !has_android_state {
+            portable(if !has_legacy_mobile_state {
                 "system"
             } else if committed {
                 "dark"
@@ -663,7 +663,7 @@ async fn both_modes_require_exact_conflict_choices_before_writes() {
                         mode,
                         &invalid,
                         Some(preview.observed_generation),
-                        preview.observed_android_revision.clone()
+                        preview.observed_legacy_mobile_revision.clone()
                     )
                     .await
                     .unwrap_err(),
@@ -747,7 +747,7 @@ async fn replace_removes_receiver_only_configuration_but_not_explicit_local_conf
                 mode,
                 &choices(&preview, ConflictSide::Local),
                 Some(preview.observed_generation),
-                preview.observed_android_revision,
+                preview.observed_legacy_mobile_revision,
             )
             .await
             .unwrap();
@@ -789,7 +789,7 @@ async fn failed_android_fence_release_keeps_journal_and_recovery_does_not_replay
                 RestoreMode::Replace,
                 &choices(&preview, ConflictSide::Remote),
                 Some(preview.observed_generation),
-                preview.observed_android_revision
+                preview.observed_legacy_mobile_revision
             )
             .await
             .unwrap_err(),
@@ -839,7 +839,7 @@ async fn concurrent_android_writer_invalidates_bundle_preview_without_leasing_or
     state.ordinary_write(portable("system")).unwrap();
     assert_eq!(target.store.import_local_bundle(&artifact.bytes, None, RestoreMode::Replace,
         &choices(&preview, ConflictSide::Remote), Some(preview.observed_generation),
-        preview.observed_android_revision).await.unwrap_err(), BundleError::StalePreview);
+        preview.observed_legacy_mobile_revision).await.unwrap_err(), BundleError::StalePreview);
     assert_eq!(state.value(), portable("system"));
     assert_eq!(target.store.generation().unwrap(), generation);
     assert_eq!(crate::fs_ops::read(&path).ok(), before);
@@ -877,7 +877,7 @@ async fn interrupted_android_replace_fences_writers_until_prepared_or_committed_
         assert!(!state.0.lock().unwrap().leased);
         assert!(state.0.lock().unwrap().recovering);
         let target = target.reopened();
-        assert_eq!(AndroidMigrationState::capture(&state).err().unwrap(), DocumentError::RuntimeBusy);
+        assert_eq!(LegacyMobileMigrationState::capture(&state).err().unwrap(), DocumentError::RuntimeBusy);
         assert_eq!(state.ordinary_write(portable("system")).unwrap_err(), DocumentError::RuntimeBusy);
         assert!(target.repo.preferences.update(|prefs| prefs.show_capsule = false).is_err());
         target.store.recover_registered().await.unwrap();
@@ -899,13 +899,13 @@ async fn clean_android_bundle_completion_releases_the_lease_and_allows_the_next_
     let preview = target.store.preview_local_bundle(&artifact.bytes, None, RestoreMode::Replace).await.unwrap();
     target.store.import_local_bundle(&artifact.bytes, None, RestoreMode::Replace,
         &choices(&preview, ConflictSide::Remote), Some(preview.observed_generation),
-        preview.observed_android_revision).await.unwrap();
+        preview.observed_legacy_mobile_revision).await.unwrap();
     assert_eq!(state.value(), portable("dark"));
     assert!(!state.0.lock().unwrap().leased);
     assert!(!state.0.lock().unwrap().recovering);
     assert!(!target.store.is_recovering());
     assert!(target.store.journal().load(target.store.local_bundle_scope()).await.unwrap().is_none());
-    assert!(AndroidMigrationState::capture(&state).is_ok());
+    assert!(LegacyMobileMigrationState::capture(&state).is_ok());
     state.ordinary_write(portable("system")).unwrap();
     let target = target.reopened();
     target.store.recover_registered().await.unwrap();

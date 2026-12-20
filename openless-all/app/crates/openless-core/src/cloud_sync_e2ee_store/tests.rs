@@ -419,7 +419,7 @@ impl Fixture {
             effects,
         } = self;
         let device = store.device();
-        let android = store.inner.android_migration.get().cloned();
+        let android = store.inner.legacy_mobile_migration.get().cloned();
         drop(store);
         drop(repo);
         credentials.bound_gate.lock().unwrap().take();
@@ -438,7 +438,7 @@ impl Fixture {
         store.bind_runtime_idle_probe(Arc::new(|| true)).unwrap();
         *effects.gate.lock().unwrap() = Some(Arc::downgrade(&store.inner.gate));
         if let Some(android) = android {
-            store.bind_android_migration_state(android).unwrap();
+            store.bind_legacy_mobile_migration_state(android).unwrap();
         }
         store
             .bind_runtime_effects(Arc::new(effects.clone()))
@@ -542,7 +542,7 @@ async fn personal_bundle_keeps_receiver_device_profile() {
             credential_policy: crate::local_migration_bundle::CredentialPolicy::PasswordEncrypted,
             password: Some(BundlePassword::new("test-password").unwrap()),
             app_version: "test".into(),
-            portable_android_preferences: None,
+            portable_legacy_mobile_preferences: None,
         },
     )
     .unwrap();
