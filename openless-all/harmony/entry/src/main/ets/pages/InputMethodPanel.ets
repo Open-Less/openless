@@ -1,94 +1,20 @@
+import { ImeHeaderBar, ImeExpandedCandidates } from '../components/ime/ImeHeaderBar'
 import { FrameCallback } from '@kit.ArkUI'
-import { common, ConfigurationConstant } from '@kit.AbilityKit'
-import { preferences } from '@kit.ArkData'
 import { inputMethodEngine } from '@kit.IMEKit'
+import { ImeQwertyKeyboard } from '../components/ime/ImeQwertyKeyboard'
+import { ImeStrokeKeyboard } from '../components/ime/ImeStrokeKeyboard'
+import { inputSession as session } from '../inputmethod/InputSession'
+import { ImeTheme } from '../inputmethod/ImeTheme'
+import { ImeToolIcon } from '../components/ime/ImeToolIcon'
+import { ImeMetrics } from '../components/ime/ImeMetrics'
+import { imeToolLabel } from '../inputmethod/ImeTools'
+import { ImeT9Keyboard } from '../components/ime/ImeT9Keyboard'
+import { ImeSymbolKeyboard, ImeSymbolBar } from '../components/ime/ImeSymbolKeyboard'
+import { ImeEmojiPanel } from '../components/ime/ImeEmojiPanel'
+import { ImeFunctionPanels, ImeKeyboardResizeOverlay, ImeVoice, AssistantPanel, RemoteComputerPanel } from '../components/ime/ImeFunctionPanels'
+import { panelLayout, BOTTOM_SAFE_INSET_VP, raisedExtensionHeight } from '../inputmethod/PanelLayout'
+import { HEADER_HEIGHT, CANDIDATE_HEIGHT, PREEDIT_HEIGHT, PILL_RAISE_VP } from '../inputmethod/KeyboardMetrics'
 import { imeStorage, inputSession } from '../inputmethod/InputSession'
-import { loadSystemImes, switchToSystemIme, SystemImeEntry } from '../inputmethod/ImeKeyboardMode'
-import { IME_TOOLS, ImeToolSpec } from '../inputmethod/ImeTools'
-import { ClipboardEntry } from '../inputmethod/ClipboardHistory'
-import { panelLayout } from '../inputmethod/PanelLayout'
-import { LivePoint } from '../imeactor/ImeLiveController'
-import { ImeStableRoot } from '../components/ime/ImeStableRoot'
-import {
-  ImeFormShell,
-  ImeShellCancelReason,
-  ImeShellPreferences,
-  openImeShellPreferences,
-  readImeShellPreferences,
-  saveImeShellPreferences
-} from '../components/ime/ImeFormShell'
-import {
-  ImeInputMode,
-  ImePanelKind,
-  openImeModeRouterPreferences,
-  persistedInputModeForPanel,
-  resolveImeModeStep,
-  resolvePanelForInputMode,
-  saveImeInputModePreference
-} from '../components/ime/ImeModeRouter'
-import {
-  IME_THEME_MODE_KEY,
-  ImePalette,
-  ImeThemeMode,
-  parseImeThemeMode,
-  resolveImePalette,
-  resolveImeThemeDark
-} from '../components/ime/ImeThemeTokens'
-import {
-  ImeKeyAction,
-  ImeKeyActionKind,
-  ImeKeyboardForm,
-  ImeKeyboardLayer,
-  ImeKeyboardMode,
-  ImeKeyboardModeOption,
-  ImeLetterCase,
-  ImeTypingLanguage,
-  IME_KEYBOARD_MODE_OPTIONS,
-  keyboardModeForForm
-} from '../components/ime/ImeKeyboardModel'
-import { ImeKeyGridMode } from '../components/ime/ImeKeyGrid'
-import {
-  ImeTypingPanel,
-  ImeTypingPanelController,
-  ImeTypingSnapshot,
-  ImeTypingLatinMode,
-  consumeImeTypingShift,
-  resolveImeTypingShiftTap,
-  resolveImeTypingToggleNumbers,
-  resolveImeTypingToggleSymbols,
-  saveImeTypingLatinMode
-} from '../components/ime/ImeTypingPanel'
-import { ImeCandidateItem } from '../components/ime/ImeCandidateStrip'
-import { ImeExpandedCandidate } from '../components/ime/ImeExpandedOverlay'
-import {
-  ImeSymbolEmojiPanel,
-  ImeSymbolEmojiMode
-} from '../components/ime/ImeSymbolEmojiPanel'
-import {
-  ImeStrokePanel,
-  ImeStrokePanelController
-} from '../components/ime/ImeStrokePanel'
-import {
-  ImeClipboardPanel,
-  ImeClipboardEntry
-} from '../components/ime/ImeClipboardPanel'
-import {
-  ImeVoicePage,
-  ImeVoiceGesture
-} from '../components/ime/ImeVoicePage'
-import { ImeVoicePhase } from '../components/ime/ImeVoiceModel'
-import {
-  ImeInkCanvas,
-  ImeInkCanvasController,
-  ImeInkPoint,
-  IME_INK_COLOR_BLACK,
-  IME_INK_COLOR_BLUE,
-  IME_INK_COLOR_RED
-} from '../components/ime/ImeInkCanvas'
-import { ImeResizePanel, ImeResizeValues } from '../components/ime/ImeResizePanel'
-import { ImeUiCancelReason } from '../components/ime/ImeRenderGate'
-import { ImeSurfaceSize } from '../components/ime/ImeMetricsModel'
-import { ImeInsets, insetsOf } from '../components/ime/ImeInsetsModel'
 
 /** HM-W2: candidate presentation is batched onto the native frame callback,
  * so a burst of state publications renders once per frame instead of an
@@ -102,192 +28,100 @@ class ImePresentationFrame extends FrameCallback {
 @Entry({ useSharedStorage: true })
 @Component
 struct InputMethodPanel {
-  @LocalStorageProp('chinese') @Watch('onStorageChanged') zh: boolean = true
-  @LocalStorageProp('connected') @Watch('onStorageChanged') connected: boolean = false
-  @LocalStorageProp('status') @Watch('onStorageChanged') status: string = ''
-  @LocalStorageProp('preedit') @Watch('onStorageChanged') preedit: string = ''
-  @LocalStorageProp('draftCursor') @Watch('onStorageChanged') draftCursor: number = -1
-  @LocalStorageProp('candidates') @Watch('onStorageChanged') candidates: string[] = []
-  @LocalStorageProp('enterLabel') @Watch('onStorageChanged') enterLabel: string = '换行'
-  @LocalStorageProp('keyboardNotice') @Watch('onStorageChanged') keyboardNotice: string = ''
-  @LocalStorageProp('keyboardSurface') @Watch('onStorageChanged') keyboardSurface: string = 'pinyin26'
-  @LocalStorageProp('keyFontSize') @Watch('onStorageChanged') keyFontSize: number = 22
-  @LocalStorageProp('candidateSize') @Watch('onStorageChanged') candidateSize: number = 1
-  @LocalStorageProp('numberRowEnabled') @Watch('onStorageChanged') digits: boolean = true
-  @LocalStorageProp('shiftLock') @Watch('onStorageChanged') shiftLock: boolean = false
-  @LocalStorageProp('password') @Watch('onStorageChanged') sensitive: boolean = false
-  @LocalStorageProp('voicePhase') @Watch('onVoicePhaseChanged') voicePhase: string = 'idle'
-  @LocalStorageProp('voiceLevel') @Watch('onStorageChanged') voiceLevel: number = 0
-  @LocalStorageProp('expandedSingleOnly') @Watch('onStorageChanged') expandedSingleOnly: boolean = false
-  @LocalStorageProp('expandedFilterPrefix') @Watch('onStorageChanged') expandedFilterPrefix: string = ''
-  @LocalStorageProp('expandedFilterCandidates') @Watch('onStorageChanged') expandedFilterCandidates: string[] = []
-  @LocalStorageProp('kaomojiRecent') @Watch('onStorageChanged') kaomojiRecent: string[] = []
-  @LocalStorageProp('clipboardItems') @Watch('onClipboardItemsChanged') clipboardItems: ClipboardEntry[] = []
-  @LocalStorageProp('inkWidth') @Watch('onStorageChanged') inkWidth: number = 3
-  @LocalStorageProp('inkColor') @Watch('onStorageChanged') inkColor: number = 0
-  @LocalStorageProp('inkFade') @Watch('onStorageChanged') inkFade: boolean = true
-  @LocalStorageProp('imeReducedMotion') @Watch('onStorageChanged') reducedMotion: boolean = false
-  @LocalStorageProp('keyboardPanelHeight') @Watch('onPanelHeightChanged') panelHeightVp: number = 300
-  @LocalStorageProp('keyboardBottomSafeInset') @Watch('onInsetChanged') bottomSafeInset: number = 0
+  @State @Watch('panelChanged') panel: string = ''
+  @LocalStorageProp('keyboardSideInset') sideInset: number = 0
+  @State previewBody: number = -1
+  @State previewBottom: number = -1
+  private previewRevision: number = 0
+  @State @Watch('onKeyboardChange') keyboard: string = '全键'
+  // HM-U3: shared handwriting choice row (published by ImeInk), rendered in
+  // the top toolbar slot so candidates replace the toolbar exactly like the
+  // pinyin candidate strip does.
+  @LocalStorageProp('inkCandidates') inkWords: string[] = []
+  // PanelLayout publishes the fitted window and extension as one geometry.
+  @LocalStorageProp('keyboardPanelActualHeight') heightVp: number = 314
+  @LocalStorageProp('keyboardExtensionHeight') extensionVp: number = 0
+  @LocalStorageProp('keyboardBottomSafeInset') inset: number = BOTTOM_SAFE_INSET_VP
+  // HM-R3: 距屏幕底边的留白带 (vp，PanelLayout 发布)——固定形态窗口底部
+  // 的透明带高度，与 inset 并列计入 host Column，使下边手柄抬升键盘时
+  // 按键真实上移而不是被压缩；悬浮形态为 0（整窗以距底锚定）。
+  @LocalStorageProp('keyboardBottomOffset') bottomOff: number = 0
+  @LocalStorageProp('keyboardLayout') mode: string = 'standard'
+  @LocalStorageProp('numberRowEnabled') @Watch('resize') digits: boolean = true
+  @LocalStorageProp('showNumberRow') fits: boolean = true
+  @LocalStorageProp('chinese') @Watch('onKeyboardChange') zh: boolean = true
+  @LocalStorageProp('connected') @Watch('reset') connected: boolean = false
+  @LocalStorageProp('voicePhase') @Watch('review') phase: string = 'idle'
+  // The tool grid replaces the keyboard, never the independently mounted card.
+  @State @Watch('syncRaisedCard') raisedPanel: string = ''
+  // HM-Fix-6 工具栏编辑草稿：顶部真实工具栏就是预览条，草稿归这里持有，
+  // 与下方 ImeToolbarEditor 网格共享同一份 @Link 链路。
+  @State toolbarDraftSlots: string[] = []
+  @State toolbarDraftTools: string[] = []
+  // HM-Fix-6 悬浮窗拖动移位：按住顶部工具栏拖动整窗（PanelLayout.beginMove/drag/endMove 持久化 x/y）。
+  private moveActive: boolean = false
+  private moveDownX: number = 0
+  private moveDownY: number = 0
+  // HM-Fix: 当前拖位手指 id（多指时只跟第一个落在工具栏的手指，
+  // 第二根手指的 Down/Move 不再把 moveActive 打成无主漂移）。
+  private movePointer: number = -1
 
-  @State private dark: boolean = false
-  @State private paletteState: ImePalette = resolveImePalette(false)
-  @State private activeKind: ImePanelKind = ImePanelKind.Typing
-  @State private activeMode: ImeInputMode = ImeInputMode.English
-  @State private form: ImeKeyboardForm = ImeKeyboardForm.Normal
-  @State private layer: ImeKeyboardLayer = ImeKeyboardLayer.LETTERS
-  @State private letterCase: ImeLetterCase = ImeLetterCase.LOWER
-  @State private symbolCategory: string = '常用'
-  @State private candidateExpanded: boolean = false
-  @State private preeditExpanded: boolean = false
-  @State private extensionHeight: number = 0
-  @State private inkActive: boolean = false
-  @State private multiCharStacked: boolean = false
-  @State private voiceReturnKind: ImePanelKind = ImePanelKind.Typing
-  @State private previewHeightVp: number = 300
-  @State private fontFamily: string = ''
-  @State private windowInsetsState: ImeInsets = insetsOf(0, 0, 0, 0)
-  @State private clipboardRows: ImeClipboardEntry[] = []
-  @State private strokePreedit: string = ''
-  @State private strokeTraditional: boolean = false
-  @State private strokeNumberMode: boolean = false
-  @State private strokeSymbolMode: boolean = false
-  @State private strokeSymbolPage: number = 0
-  @State private strokeSymbols: string[] = []
-  @State private strokePunctuation: string[] = []
-  @State private keyboardModesVisible: boolean = false
-  @State private systemImePickerVisible: boolean = false
-  @State private systemImeLabels: string[] = []
-  @State private toolbarCustomizeVisible: boolean = false
-  @State private toolbarCustomizeTools: string[] = []
-  @State private toolbarCustomizeSlots: string[] = []
-  private systemImeEntries: SystemImeEntry[] = []
-
-  private readonly typingController: ImeTypingPanelController = new ImeTypingPanelController()
-  private readonly strokeController: ImeStrokePanelController = new ImeStrokePanelController()
-  private readonly inkController: ImeInkCanvasController = new ImeInkCanvasController()
-  private readonly emptyTools: string[] = []
+  @LocalStorageProp('actorActive') @Watch('syncKeyboard') live: boolean = false
+  @LocalStorageProp('actorPro') @Watch('syncKeyboard') pro: string = '{}'
+  // Default surface (spec G1 #1.7): the persisted `keyboard_surface`
+  // loaded by InputSession at editor attach. The watcher only applies it
+  // while the panel has never been used this editor session, so an
+  // explicit in-keyboard switch is never clobbered mid-session.
+  @LocalStorageProp('keyboardSurface') @Watch('syncDefaultSurface') defaultSurface: string = 'pinyin26'
+  @LocalStorageProp('onehandLeftInset') leftInset: number = 0
+  @LocalStorageProp('onehandRightInset') rightInset: number = 0
+  // HM-Q4: current single-hand edge, mirrored by InputSession from
+  // `actorLeftHand`; the rail's switch button flips it via the session.
+  @LocalStorageProp('actorLeftHand') leftHand: boolean = false
+  private surfaceApplied: boolean = false
+  // 宿主返回键关闭文本框后，系统可能只结束输入而未收起独立面板窗口，键盘
+  // 会残留在屏幕上。面板页自行监听输入法能力的输入结束/收起事件：清掉面板
+  // 内驻留页并请求收起键盘窗口（inputMethodAbility 的 keyboardHide/inputStop），
+  // 下一次 keyboardShow 重新武装，避免自触发循环。
   private imeAbility?: inputMethodEngine.InputMethodAbility
   private imeHiding: boolean = false
-  private alive: boolean = false
-  // Hold-to-talk slide tracking around a pointer still down when the panel swaps
-  // to the voice page (Android ImePanelVoiceHost parity).
-  private voiceHoldUp: boolean = false
-  private voiceSlidePointer: number = -1
-  private voiceTargetIds: string[] = ['polish', 'cancel', 'translate', 'hold']
-
   private readonly onHostKeyboardHide = (): void => {
     if (this.imeHiding) return
+    // 拍照交接期（系统相机在前）触发的收起不是宿主关闭输入框：此时清掉
+    // 拍照面板会导致拍完返回后面板“立即退出”、识别结果不上屏。保留面板，
+    // 返回后由 keyboardShow 补一次结果摄取。
+    if (imeStorage.get<string>('photoPhase') === 'capturing') return
     this.imeHiding = true
-    this.cancelInteractions()
-    this.closeToTyping()
-    try { inputSession.hide() } catch (_) {}
+    this.panel = ''
+    this.raisedPanel = ''
+    this.clearPreview()
+    try { session.hide() } catch (_) {}
   }
   private readonly onHostKeyboardShow = (): void => {
     this.imeHiding = false
-    this.resetForFreshShow()
-  }
-
-  aboutToAppear(): void {
-    this.alive = true
-    imeStorage.setOrCreate('inkCandidates', [] as string[])
-    this.windowInsetsState = insetsOf(0, 0, 0, Math.max(0, this.bottomSafeInset))
-    this.previewHeightVp = this.panelHeightVp
-    this.clipboardRows = this.buildClipboardRows()
-    this.loadTheme().catch((): void => {})
-    const context = this.getUIContext()
-    inputSession.bindPresentationFrame((apply: () => void): void => {
-      context.postFrameCallback(new ImePresentationFrame(apply))
-    })
-    this.bindHostKeyboard()
-    this.syncAll()
-    setTimeout((): void => {
-      if (this.alive) this.syncAll()
-    }, 0)
-  }
-
-  aboutToDisappear(): void {
-    this.alive = false
-    this.unbindHostKeyboard()
-    const voicePhase: string = imeStorage.get<string>('voicePhase') || 'idle'
-    if (voicePhase !== 'idle' && voicePhase !== 'starting' && voicePhase !== 'recording') {
-      inputSession.cancelVoice()
-    }
-    this.cancelInteractions()
-    inputSession.unbindPresentationFrame()
-  }
-
-  /* ---------------------------------------------------------------- */
-  /* 主题 / 偏好                                                       */
-  /* ---------------------------------------------------------------- */
-
-  private async loadTheme(): Promise<void> {
-    const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined
-    if (context === undefined) return
-    const systemDark: boolean = context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK
-    try {
-      const store: preferences.Preferences = await openImeModeRouterPreferences(context)
-      const raw: preferences.ValueType = await store.get(IME_THEME_MODE_KEY, 'system')
-      const text: string = typeof raw === 'string' ? raw : 'system'
-      const mode: ImeThemeMode = parseImeThemeMode(text)
-      this.applyThemeDark(resolveImeThemeDark(mode, systemDark))
-    } catch (_) {
-      this.applyThemeDark(systemDark)
+    // 默认打开正常键盘：只有「进行中的一次拍照」回流（capturing/
+    // recognizing）才把拍照面板顶上来，并补一次 refreshPhotoResult
+    // （幂等，仅刷新面板状态，绝不上屏），保证识别行出现在拍照面板。
+    // blocked 是上一轮的终态失败（标记已释放、watcher 已退出），会跨
+    // 编辑器残留；此前对 blocked 同样强制打开拍照面板，导致新输入框
+    // 每次显示都先跳拍照页而非正常键盘。blocked 只静默补摄取：相机页
+    // 「重试拍照」成功后 refreshPhotoResult 会把 phase 置为 result，
+    // 那时才打开面板呈现识别行；仍失败则保持正常键盘，错误只留在拍照
+    // 面板内（手动打开时可见）。refreshPhotoResult 自带 marker/busy/
+    // 完全访问守卫，正常聚焦时为空转。
+    const phase = imeStorage.get<string>('photoPhase')
+    if (phase === 'capturing' || phase === 'recognizing') {
+      if (this.panel !== '拍照输入') this.panel = '拍照输入'
+      void session.refreshPhotoResult()
+    } else if (phase === 'blocked') {
+      void session.refreshPhotoResult().then(() => {
+        const nowPhase = imeStorage.get<string>('photoPhase')
+        if ((nowPhase === 'result' || nowPhase === 'recognizing') && this.panel !== '拍照输入') {
+          this.panel = '拍照输入'
+        }
+      })
     }
   }
-
-  private applyThemeDark(dark: boolean): void {
-    this.dark = dark
-    this.paletteState = resolveImePalette(dark)
-  }
-
-  private async persistInputModeAsync(mode: ImeInputMode): Promise<void> {
-    const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined
-    if (context === undefined) return
-    try {
-      const store: preferences.Preferences = await openImeModeRouterPreferences(context)
-      await saveImeInputModePreference(store, mode)
-    } catch (_) {}
-  }
-
-  private persistInputMode(mode: ImeInputMode): void {
-    this.persistInputModeAsync(mode).catch((): void => {})
-  }
-
-  private async persistFormAsync(form: ImeKeyboardForm): Promise<void> {
-    const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined
-    if (context === undefined) return
-    try {
-      const store: preferences.Preferences = await openImeShellPreferences(context)
-      const current: ImeShellPreferences = await readImeShellPreferences(store)
-      const next: ImeShellPreferences = {
-        form: form,
-        floatingXPercent: current.floatingXPercent,
-        floatingY: current.floatingY,
-        floatingWidthDp: current.floatingWidthDp,
-        floatingHeightDp: current.floatingHeightDp,
-        opacityPercent: current.opacityPercent
-      }
-      await saveImeShellPreferences(store, next)
-    } catch (_) {}
-  }
-
-  private applyKeyboardForm(form: ImeKeyboardForm): void {
-    if (this.form === form) return
-    this.form = form
-    this.persistFormAsync(form).catch((): void => {})
-  }
-
-  private applyExtensionHeight(heightVp: number): void {
-    const height: number = Number.isFinite(heightVp) && heightVp > 0 ? heightVp : 0
-    this.extensionHeight = height
-    panelLayout.setExtensionHeight(height).catch((): void => {})
-  }
-
-  /* ---------------------------------------------------------------- */
-  /* 宿主键盘事件                                                      */
-  /* ---------------------------------------------------------------- */
-
   private bindHostKeyboard(): void {
     try {
       const ability = inputMethodEngine.getInputMethodAbility()
@@ -299,7 +133,6 @@ struct InputMethodPanel {
       this.imeAbility = undefined
     }
   }
-
   private unbindHostKeyboard(): void {
     const ability = this.imeAbility
     this.imeAbility = undefined
@@ -308,749 +141,196 @@ struct InputMethodPanel {
     try { ability.off('keyboardHide', this.onHostKeyboardHide) } catch (_) {}
     try { ability.off('keyboardShow', this.onHostKeyboardShow) } catch (_) {}
   }
-
-  private resetForFreshShow(): void {
-    this.cancelInteractions()
-    this.keyboardModesVisible = false
-    this.systemImePickerVisible = false
-    this.toolbarCustomizeVisible = false
-    inputSession.setClipboardPanelVisible(false)
-    this.activeKind = ImePanelKind.Typing
-    this.activeMode = ImeInputMode.English
-    this.layer = ImeKeyboardLayer.LETTERS
-    this.letterCase = ImeLetterCase.LOWER
-    this.candidateExpanded = false
-    this.preeditExpanded = false
-    this.voiceReturnKind = ImePanelKind.Typing
-    this.syncAll()
-  }
-
-  /* ---------------------------------------------------------------- */
-  /* 状态变化观察                                                      */
-  /* ---------------------------------------------------------------- */
-
-  private onStorageChanged(): void {
-    this.syncAll()
-  }
-
-  private onClipboardItemsChanged(): void {
-    this.clipboardRows = this.buildClipboardRows()
-    this.syncAll()
-  }
-
-  private onPanelHeightChanged(): void {
-    if (!this.isResizing()) this.previewHeightVp = this.panelHeightVp
-    this.syncAll()
-  }
-
-  private onInsetChanged(): void {
-    this.windowInsetsState = insetsOf(0, 0, 0, Math.max(0, this.bottomSafeInset))
-    this.syncAll()
-  }
-
-  private onVoicePhaseChanged(): void {
-    this.reviewVoice()
-    this.syncAll()
-  }
-
-  private reviewVoice(): void {
-    const phase: string = this.voicePhase
-    const active: boolean = phase === 'starting' || phase === 'recording' ||
-      phase === 'processing' || phase === 'preview_only' || phase === 'outcome_unknown' ||
-      phase === 'inserting' || phase === 'review'
-    if (active) {
-      if (this.activeKind !== ImePanelKind.Voice) {
-        this.voiceReturnKind = this.activeKind
-        if (this.activeKind === ImePanelKind.Clipboard) inputSession.setClipboardPanelVisible(false)
-        this.activeKind = ImePanelKind.Voice
-        this.activeMode = ImeInputMode.English
-      }
-      return
-    }
-    if (phase === 'idle' && this.activeKind === ImePanelKind.Voice) {
-      const back: ImePanelKind = this.voiceReturnKind === ImePanelKind.Voice
-        ? ImePanelKind.Typing : this.voiceReturnKind
-      this.voiceReturnKind = ImePanelKind.Typing
-      this.activeKind = back
-      this.activeMode = persistedInputModeForPanel(back)
-    }
-  }
-
-  private isResizing(): boolean {
-    return this.activeKind === ImePanelKind.Resize
-  }
-
-  private isBlocked(): boolean {
-    const phase: string = this.voicePhase
-    return phase === 'starting' || phase === 'recording' || phase === 'processing' ||
-      phase === 'inserting'
-  }
-
-  private language(): ImeTypingLanguage {
-    return this.zh ? ImeTypingLanguage.PINYIN : ImeTypingLanguage.ENGLISH
-  }
-
-  private windowInsets(): ImeInsets {
-    return this.windowInsetsState
-  }
-
-  /* ---------------------------------------------------------------- */
-  /* 模式路由                                                          */
-  /* ---------------------------------------------------------------- */
-
-  private currentInputMode(): ImeInputMode {
-    if (this.activeKind === ImePanelKind.Stroke) return ImeInputMode.Stroke
-    if (this.activeKind === ImePanelKind.Clipboard) return ImeInputMode.Clipboard
-    return ImeInputMode.English
-  }
-
-  private stepInputMode(direction: number): void {
-    const current: ImeInputMode = this.currentInputMode()
-    const next: ImeInputMode = resolveImeModeStep(current, direction)
-    if (next === current) return
-    this.routeTo(resolvePanelForInputMode(next), next)
-  }
-
-  private openPanel(kind: ImePanelKind): void {
-    this.routeTo(kind, persistedInputModeForPanel(kind))
-  }
-
-  private closeToTyping(): void {
-    this.routeTo(ImePanelKind.Typing, ImeInputMode.English)
-  }
-
-  private routeTo(kind: ImePanelKind, mode: ImeInputMode): void {
-    if (this.activeKind === kind) {
-      this.activeMode = mode
-      return
-    }
-    this.typingController.cancelInteractions(ImeUiCancelReason.REPLACED)
-    this.strokeController.cancelInteractions()
-    this.inkController.cancelStroke()
-    if (kind === ImePanelKind.Clipboard) {
-      inputSession.setClipboardPanelVisible(true)
-      inputSession.refreshClipboard()
-    } else if (this.activeKind === ImePanelKind.Clipboard) {
-      inputSession.setClipboardPanelVisible(false)
-    }
-    if (kind === ImePanelKind.Handwriting) {
-      this.inkActive = false
-    }
-    if (kind === ImePanelKind.Resize) {
-      this.previewHeightVp = this.panelHeightVp
-    }
-    this.activeKind = kind
-    this.activeMode = mode
-    this.persistInputMode(mode)
-    if (kind === ImePanelKind.Stroke) this.syncStroke()
-    if (kind === ImePanelKind.Typing) this.syncTyping()
-  }
-
-  private cancelInteractions(): void {
-    this.typingController.cancelInteractions(ImeUiCancelReason.EXPLICIT)
-    this.strokeController.cancelInteractions()
-    this.inkController.cancelStroke()
-    this.candidateExpanded = false
-    this.preeditExpanded = false
-    this.syncAll()
-  }
-
-  /* ---------------------------------------------------------------- */
-  /* 打字面板同步                                                      */
-  /* ---------------------------------------------------------------- */
-
-  private syncAll(): void {
-    if (!this.alive) return
-    this.syncTyping()
-    this.syncStroke()
-  }
-
-  private syncTyping(): void {
-    if (!this.alive) return
-    const snapshot: ImeTypingSnapshot = this.buildTypingSnapshot()
-    this.typingController.render(snapshot)
-    const items: ImeCandidateItem[] = this.buildCandidateItems()
-    const preeditText: string = this.preedit
-    const hint: string | null = this.keyboardNotice.length > 0 ? this.keyboardNotice : null
-    this.typingController.submitCandidates(
-      items,
-      preeditText.length > 0 ? preeditText : null,
-      hint,
-      preeditText,
-      true,
-      preeditText.length > 0 ? preeditText : null
-    )
-  }
-
-  private buildTypingSnapshot(): ImeTypingSnapshot {
-    const snapshot: ImeTypingSnapshot = new ImeTypingSnapshot()
-    snapshot.layer = this.layer
-    snapshot.language = this.language()
-    snapshot.letterCase = this.letterCase
-    snapshot.enterLabel = this.enterLabel
-    snapshot.composing = this.preedit.length > 0
-    snapshot.preedit = this.preedit
-    snapshot.preeditCursor = this.draftCursor
-    snapshot.preeditExpanded = this.preeditExpanded
-    snapshot.symbolCategory = this.symbolCategory
-    snapshot.keyboardChoice = this.selectedInputChoice()
-    snapshot.gridMode = this.gridModeValue()
-    snapshot.allowTopNumberRow = this.digits
-    snapshot.capsLockOnShiftTap = this.shiftLock
-    snapshot.inputPattern = 0
-    snapshot.sensitiveField = this.sensitive
-    snapshot.blocked = this.isBlocked()
-    snapshot.fontFamily = this.fontFamily
-    snapshot.candidateExpanded = this.candidateExpanded
-    snapshot.expandedDraft = this.expandedFilterPrefix.length > 0
-      ? this.expandedFilterPrefix : this.preedit
-    snapshot.expandedItems = this.buildExpandedItems()
-    snapshot.expandedSingleOnly = this.expandedSingleOnly
-    snapshot.symbolQuickValues = []
-    return snapshot
-  }
-
-  private selectedInputChoice(): string {
-    if (this.keyboardSurface === 'pinyin9') return 'pinyin9'
-    if (this.keyboardSurface === 'stroke') return 'stroke'
-    return 'pinyin26'
-  }
-
-  private gridModeValue(): ImeKeyGridMode {
-    if (this.keyboardSurface === 'pinyin9') {
-      return this.form === ImeKeyboardForm.Split ? ImeKeyGridMode.T9Split : ImeKeyGridMode.T9Normal
-    }
-    return ImeKeyGridMode.Weighted
-  }
-
-  private buildCandidateItems(): ImeCandidateItem[] {
-    const items: ImeCandidateItem[] = []
-    for (let i: number = 0; i < this.candidates.length; i++) {
-      const label: string = this.candidates[i]
-      const index: number = i
-      items.push(new ImeCandidateItem(label, (): void => {
-        inputSession.selectCandidate(index, label)
-      }))
-    }
-    return items
-  }
-
-  private buildExpandedItems(): ImeExpandedCandidate[] {
-    const source: string[] = this.expandedFilterCandidates.length > 0
-      ? this.expandedFilterCandidates : this.candidates
-    const items: ImeExpandedCandidate[] = []
-    for (let i: number = 0; i < source.length; i++) {
-      const label: string = source[i]
-      const key: string = 'cand-' + i.toString() + '-' + label
-      items.push(new ImeExpandedCandidate(label, Array.from(label).length === 1, true, false, key))
-    }
-    return items
-  }
-
-  /* ---------------------------------------------------------------- */
-  /* 按键/文本动作                                                     */
-  /* ---------------------------------------------------------------- */
-
-  private handleKeyAction(action: ImeKeyAction): void {
-    if (this.isBlocked()) return
-    switch (action.kind) {
-      case ImeKeyActionKind.Text:
-        this.commitLiteral(action.value)
-        break
-      case ImeKeyActionKind.Shift:
-        this.letterCase = resolveImeTypingShiftTap(this.letterCase, this.language(), this.shiftLock)
-        this.syncTyping()
-        break
-      case ImeKeyActionKind.Backspace:
-        inputSession.backspace()
-        break
-      case ImeKeyActionKind.Space:
-        inputSession.space()
-        break
-      case ImeKeyActionKind.Language: {
-        const wasChinese: boolean = this.zh
-        inputSession.toggleLanguage()
-        const nowChinese: boolean = imeStorage.get<boolean>('chinese') === true
-        if (nowChinese !== wasChinese) {
-          const context: common.Context | undefined =
-            this.getUIContext().getHostContext() as common.Context | undefined
-          if (context !== undefined) {
-            saveImeTypingLatinMode(context,
-              nowChinese ? ImeTypingLatinMode.PINYIN : ImeTypingLatinMode.ENGLISH).catch((): void => {})
-          }
-        }
-        break
-      }
-      case ImeKeyActionKind.ToggleNumbers:
-        this.layer = resolveImeTypingToggleNumbers(this.layer)
-        this.syncTyping()
-        break
-      case ImeKeyActionKind.ToggleSymbols:
-        this.layer = resolveImeTypingToggleSymbols(this.layer)
-        this.syncTyping()
-        break
-      case ImeKeyActionKind.ShowKeyboardModes:
-        this.showKeyboardModesPage()
-        break
-      case ImeKeyActionKind.Enter:
-        inputSession.enter()
-        break
-      default:
-        break
-    }
-  }
-
-  private commitLiteral(value: string): void {
-    if (value.length === 0) return
-    if (this.layer === ImeKeyboardLayer.SYMBOLS) inputSession.insertSymbol(value)
-    else inputSession.insert(value)
-    this.letterCase = consumeImeTypingShift(this.letterCase)
-    this.syncTyping()
-  }
-
-  private commitExpandedCandidate(candidate: ImeExpandedCandidate, index: number): void {
-    const label: string = candidate.label
-    if (this.expandedFilterCandidates.length === 0) {
-      inputSession.selectCandidate(index, label)
-    } else {
-      inputSession.insert(label)
-    }
-    this.candidateExpanded = false
-    this.syncTyping()
-  }
-
-  private handleToolRequest(toolId: string): void {
-    switch (toolId) {
-      case 'kaomoji':
-        this.openPanel(ImePanelKind.Emoji)
-        break
-      case 'handwriting':
-        this.openHandwriting()
-        break
-      case 'clipboard':
-        this.openPanel(ImePanelKind.Clipboard)
-        break
-      case 'voice':
-        this.openVoiceFromHost()
-        break
-      case 'symbols':
-        this.layer = ImeKeyboardLayer.SYMBOLS
-        this.openPanel(ImePanelKind.Typing)
-        this.syncTyping()
-        break
-      case 'resize':
-        this.openPanel(ImePanelKind.Resize)
-        break
-      case 'customize':
-        this.openToolbarCustomizer()
-        break
-      case 'translation':
-        inputSession.actorTranslationSource()
-        break
-      case 'polish':
-        inputSession.actorAiGenerate('polish')
-        break
-      case 'camera':
-      case 'photo':
-        void inputSession.openPhotoCapture()
-        break
-      case 'settings':
-        inputSession.settings()
-        break
-      case 'system':
-        this.openSystemInputMethodPicker()
-        break
-      case 'modes':
-        this.showKeyboardModesPage()
-        break
-      case 'language':
-        this.toggleLanguageWithPersistence()
-        break
-      case 'floating':
-        this.applyKeyboardForm(this.form === ImeKeyboardForm.Floating
-          ? ImeKeyboardForm.Normal : ImeKeyboardForm.Floating)
-        break
-      case 'onehand':
-        this.applyKeyboardForm(ImeKeyboardForm.Right)
-        break
-      default:
-        break
-    }
-  }
-
-  private persistTypingLatinMode(mode: ImeTypingLatinMode): void {
-    const context: common.Context | undefined =
-      this.getUIContext().getHostContext() as common.Context | undefined
-    if (context === undefined) return
-    saveImeTypingLatinMode(context, mode).catch((): void => {})
-  }
-
-  private toggleLanguageWithPersistence(): void {
-    const wasChinese: boolean = this.zh
-    inputSession.toggleLanguage()
-    const nowChinese: boolean = imeStorage.get<boolean>('chinese') === true
-    if (nowChinese !== wasChinese) {
-      this.persistTypingLatinMode(nowChinese ? ImeTypingLatinMode.PINYIN : ImeTypingLatinMode.ENGLISH)
-    }
-  }
-
-  private showKeyboardModesPage(): void {
-    this.typingController.setToolsPanel(true)
-    this.keyboardModesVisible = true
-  }
-
-  private closeKeyboardModesPage(): void {
-    this.keyboardModesVisible = false
-    this.typingController.setToolsPanel(false)
-  }
-
-  private currentKeyboardMode(): ImeKeyboardMode {
-    return keyboardModeForForm(this.form)
-  }
-
-  private selectKeyboardFormMode(option: ImeKeyboardModeOption): void {
-    this.applyKeyboardForm(option.form)
-    this.closeKeyboardModesPage()
-  }
-
-  private openSystemInputMethodPicker(): void {
-    loadSystemImes().then((entries: SystemImeEntry[]): void => {
-      if (!this.alive) return
-      this.systemImeEntries = entries
-      const labels: string[] = []
-      for (let i: number = 0; i < entries.length; i++) {
-        labels.push(entries[i].label)
-      }
-      this.systemImeLabels = labels
-      if (entries.length === 0) {
-        inputSession.setKeyboardNotice('未找到可用的系统输入法')
-        return
-      }
-      this.systemImePickerVisible = true
-    }).catch((): void => {
-      inputSession.setKeyboardNotice('无法读取系统输入法列表')
+  aboutToAppear(): void {
+    imeStorage.setOrCreate('inkCandidates', [] as string[])
+    const context = this.getUIContext()
+    inputSession.bindPresentationFrame((apply: () => void): void => {
+      context.postFrameCallback(new ImePresentationFrame(apply))
     })
+    this.bindHostKeyboard()
+    this.initToolbarDraft()
+    this.syncKeyboard()
+    this.syncRaisedCard()
   }
-
-  private closeSystemInputMethodPicker(): void {
-    this.systemImePickerVisible = false
+  aboutToDisappear(): void {
+    this.unbindHostKeyboard()
+    // [hfix] 面板销毁边界：unbindPresentationFrame 只清候选前端，
+    // 不清语音/宿主预览。录音中（starting/recording）面板消失多为
+    // 切语音页的合法跟随（ImeKey.detachVoiceHold 语义），不可误杀；
+    // 其余阶段（processing/review/preview_only/outcome_unknown）
+    // 面板销毁即取消语音并路径①清预览，防留字/旧所有者污染新编辑器。
+    // 收键盘权威路径 keyboardHide→suspendActor 已无条件 cancelVoice。
+    const voicePhase: string = imeStorage.get<string>('voicePhase') || 'idle'
+    if (voicePhase !== 'idle' && voicePhase !== 'starting' && voicePhase !== 'recording') {
+      session.cancelVoice()
+    }
+    inputSession.unbindPresentationFrame()
   }
-
-  private switchSystemInputMethod(index: number): void {
-    this.systemImePickerVisible = false
-    const entry: SystemImeEntry | undefined = this.systemImeEntries[index]
-    if (entry === undefined || entry.current) return
-    switchToSystemIme(entry).then((ok: boolean): void => {
-      if (!ok) inputSession.setKeyboardNotice('切换系统输入法失败')
-    }).catch((): void => {
-      inputSession.setKeyboardNotice('切换系统输入法失败')
-    })
+  /** HM-U3: leaving the Chinese handwriting surface must not leave its old
+   * choice row visible behind another keyboard's toolbar. */
+  private onKeyboardChange(): void {
+    if (!(this.keyboard === '手写' && this.zh)) {
+      imeStorage.setOrCreate('inkCandidates', [] as string[])
+    }
   }
-
-  private openToolbarCustomizer(): void {
-    this.toolbarCustomizeTools = inputSession.imeToolOrder()
+  private initToolbarDraft(): void {
     const stored: string[] = imeStorage.get<string[]>('toolbarActions') || []
-    this.toolbarCustomizeSlots = stored.slice()
-    this.toolbarCustomizeVisible = true
-    this.typingController.setToolsPanel(false)
+    this.toolbarDraftSlots = stored.filter((id: string) => id !== '').slice()
+    this.toolbarDraftTools = session.imeToolOrder()
   }
-
-  private toggleToolbarCustomizeTool(id: string): void {
-    if (id === 'customize') return
-    const next: string[] = this.toolbarCustomizeTools.slice()
-    const index: number = next.indexOf(id)
-    if (index >= 0) {
-      if (next.length <= 1) return
-      next.splice(index, 1)
+  private removeToolbarSlot(id: string): void {
+    // HM-Q5：删槽在 animateTo 内改草稿，配合槽位 .transition() 做平滑
+    // 收起/位移过渡（减动效时 raisedDuration() 为 0，瞬时完成）。
+    this.getUIContext().animateTo({ duration: this.raisedDuration(), curve: Curve.EaseOut }, () => {
+      this.toolbarDraftSlots = this.toolbarDraftSlots.filter((item: string) => item !== id)
+    })
+  }
+  private cancelToolbarEdit(): void {
+    this.initToolbarDraft()
+    this.panel = ''
+  }
+  private confirmToolbarEdit(): void {
+    session.confirmToolbarEditor(this.toolbarDraftSlots.slice(), this.toolbarDraftTools.slice())
+    this.panel = '工具'
+  }
+  private raisedDuration(): number { return imeStorage.get<boolean>('imeReducedMotion') === true ? 0 : 220 }
+  private panelChanged(): void {
+    if (this.panel === '定制工具栏') this.initToolbarDraft()
+    if (this.panel && !['工具', '候选', '数字', '符号'].includes(this.panel)) this.raisedPanel = ''
+    if (this.panel !== '键盘大小' && this.previewBody >= 0) {
+      this.clearPreview()
+      this.syncRaisedCard()
+    }
+  }
+  private syncRaisedCard(): void {
+    void panelLayout.setExtensionHeight(raisedExtensionHeight(this.raisedPanel))
+  }
+  private syncKeyboard(): void {
+    // Experimental T9 config only overrides the 26-key surface; it must
+    // never pull a stroke default back into pinyin mid-focus.
+    if (this.live && this.pro && this.keyboard === '全键') {
+      this.keyboard = session.actorProConfig().t9 ? '九键' : '全键'
+    }
+  }
+  private resize(): void { panelLayout.refresh() }
+  private reset(): void { this.raisedPanel = ''; this.panel = ''; this.surfaceApplied = false; this.syncDefaultSurface() }
+  private syncDefaultSurface(): void {
+    // Apply the persisted default once per editor focus (spec G1 #1.7):
+    // the value arrives asynchronously from InputSession's settings load,
+    // so the watcher re-fires until it has been consumed. A surface the
+    // user picked in-keyboard during this session is left alone.
+    if (this.surfaceApplied) return
+    this.surfaceApplied = true
+    if (!this.zh) return
+    if (this.defaultSurface === 'stroke') this.keyboard = '笔画键盘'
+    else if (this.defaultSurface === 'pinyin9') this.keyboard = '九键'
+    else this.keyboard = '全键'
+  }
+  // Android swipeInputMode(): STROKE -> CLIPBOARD -> ENGLISH, clamped at both ends.
+  private modeIndex(): number {
+    if (!this.zh) return 2
+    if (this.keyboard === '笔画键盘') return 0
+    if (this.panel === '剪贴板') return 1
+    return -1
+  }
+  private stepMode(direction: number): void {
+    const current = this.modeIndex()
+    const next = Math.max(0, Math.min(2, current < 0 ? (direction > 0 ? 1 : 0) : current + direction))
+    if (next === 0) {
+      this.panel = ''
+      this.keyboard = '笔画键盘'
+      if (!this.zh) session.toggleLanguage()
+    } else if (next === 1) {
+      this.panel = '剪贴板'
     } else {
-      next.push(id)
-    }
-    this.toolbarCustomizeTools = next
-  }
-
-  private confirmToolbarCustomizer(): void {
-    inputSession.confirmToolbarEditor(this.toolbarCustomizeSlots.slice(), this.toolbarCustomizeTools.slice())
-    this.toolbarCustomizeVisible = false
-  }
-
-  private cancelToolbarCustomizer(): void {
-    this.toolbarCustomizeVisible = false
-  }
-
-  private exitFeature(): void {
-    inputSession.actorTranslationCancel()
-    inputSession.actorAiCancel()
-    inputSession.setVoiceSlideTarget('')
-  }
-
-  private selectKeyboardChoice(choiceId: string): void {
-    if (choiceId === 'stroke') {
-      inputSession.setKeyboardSurface('stroke')
-      this.routeTo(ImePanelKind.Stroke, ImeInputMode.Stroke)
-      return
-    }
-    if (choiceId === 'handwriting') {
-      this.openHandwriting()
-      return
-    }
-    if (choiceId === 'english') {
-      if (this.zh) inputSession.toggleLanguage()
-      this.persistTypingLatinMode(ImeTypingLatinMode.ENGLISH)
-      this.layer = ImeKeyboardLayer.LETTERS
-      this.routeTo(ImePanelKind.Typing, ImeInputMode.English)
-      this.syncTyping()
-      return
-    }
-    if (choiceId === 'wubi') {
-      inputSession.selectActorScheme(true)
-      inputSession.setKeyboardSurface('pinyin26')
-      if (!this.zh) inputSession.toggleLanguage()
-      this.persistTypingLatinMode(ImeTypingLatinMode.PINYIN)
-      this.layer = ImeKeyboardLayer.LETTERS
-      this.routeTo(ImePanelKind.Typing, ImeInputMode.English)
-      this.syncTyping()
-      return
-    }
-    if (choiceId === 'double') {
-      inputSession.selectActorScheme(false)
-      inputSession.setKeyboardSurface('pinyin26')
-      if (!this.zh) inputSession.toggleLanguage()
-      this.persistTypingLatinMode(ImeTypingLatinMode.PINYIN)
-      this.layer = ImeKeyboardLayer.LETTERS
-      this.routeTo(ImePanelKind.Typing, ImeInputMode.English)
-      this.syncTyping()
-      return
-    }
-    if (choiceId === 'pinyin9') {
-      inputSession.selectNinePinyin()
-      inputSession.setKeyboardSurface('pinyin9')
-    } else if (choiceId === 'pinyin26') {
-      inputSession.selectFullPinyin()
-      inputSession.setKeyboardSurface('pinyin26')
-    } else {
-      return
-    }
-    if (!this.zh) inputSession.toggleLanguage()
-    this.persistTypingLatinMode(ImeTypingLatinMode.PINYIN)
-    this.layer = ImeKeyboardLayer.LETTERS
-    this.routeTo(ImePanelKind.Typing, ImeInputMode.English)
-    this.syncTyping()
-  }
-
-  private openHandwriting(): void {
-    const entered: boolean = inputSession.enterHandwriting()
-    if (!entered) return
-    this.inkActive = false
-    this.routeTo(ImePanelKind.Handwriting, ImeInputMode.English)
-  }
-
-  private openVoiceFromHost(): void {
-    if (this.activeKind !== ImePanelKind.Voice) this.voiceReturnKind = this.activeKind
-    this.routeTo(ImePanelKind.Voice, ImeInputMode.English)
-    void inputSession.startVoice(false)
-  }
-
-  private handleVoiceFromSpace(): void {
-    if (this.activeKind !== ImePanelKind.Voice) this.voiceReturnKind = this.activeKind
-    this.routeTo(ImePanelKind.Voice, ImeInputMode.English)
-    void inputSession.startVoice(true)
-  }
-
-  /* ---------------------------------------------------------------- */
-  /* 笔画面板同步                                                      */
-  /* ---------------------------------------------------------------- */
-
-  private syncStroke(): void {
-    if (!this.alive) return
-    this.strokeController.render(
-      this.strokePreedit,
-      this.strokeTraditional,
-      this.strokeNumberMode,
-      this.strokeSymbolMode,
-      this.strokeSymbolPage,
-      1,
-      this.strokeSymbols,
-      this.strokePunctuation
-    )
-    this.strokeController.submitCandidates([])
-  }
-
-  private handleStrokeCommand(command: string): void {
-    if (command === 'h' || command === 's' || command === 'p' || command === 'n' ||
-      command === 'z' || command === '*') {
-      this.strokePreedit += command
-    } else if (command === 'segment') {
-      this.strokePreedit += "'"
-    } else if (command === 'clear') {
-      this.strokePreedit = ''
-    } else if (command === 'backspace') {
-      if (this.strokePreedit.length > 0) this.strokePreedit = this.strokePreedit.slice(0, -1)
-      else inputSession.backspace()
-    } else if (command === 'enter') {
-      inputSession.enter()
-    } else if (command === 'space') {
-      inputSession.space()
-    } else if (command === 'numbers') {
-      this.strokeNumberMode = true
-      this.strokeSymbolMode = false
-    } else if (command === 'symbols') {
-      this.strokeNumberMode = false
-      this.strokeSymbolMode = true
-    } else if (command === 'toggle_symbols') {
-      if (this.strokeNumberMode) {
-        this.strokeNumberMode = false
-        this.strokeSymbolMode = true
-      } else {
-        this.strokeNumberMode = false
-        this.strokeSymbolMode = false
-      }
-    } else if (command === 'voice_hold') {
-      this.handleVoiceFromSpace()
-    } else if (command === 'voice') {
-      this.openVoiceFromHost()
-    } else if (command === 'prev') {
-      this.strokeSymbolPage = Math.max(0, this.strokeSymbolPage - 1)
-    } else if (command === 'next') {
-      this.strokeSymbolPage = this.strokeSymbolPage + 1
-    } else if (command === 'back') {
-      this.closeToTyping()
-      return
-    }
-    this.syncStroke()
-  }
-
-  /* ---------------------------------------------------------------- */
-  /* 手写画布                                                          */
-  /* ---------------------------------------------------------------- */
-
-  private inkColorValue(): number {
-    if (this.inkColor === 1) return IME_INK_COLOR_BLACK
-    if (this.inkColor === 2) return IME_INK_COLOR_RED
-    return IME_INK_COLOR_BLUE
-  }
-
-  private onInkChange(ink: ImeInkPoint[][], _breaks: number[]): void {
-    const strokes: LivePoint[][] = []
-    for (let s: number = 0; s < ink.length; s++) {
-      const row: LivePoint[] = []
-      const source: ImeInkPoint[] = ink[s]
-      for (let p: number = 0; p < source.length; p++) {
-        const point: LivePoint = { x: source[p].x, y: source[p].y }
-        row.push(point)
-      }
-      strokes.push(row)
-    }
-    if (strokes.length > 0) inputSession.actorHandwriting(strokes)
-  }
-
-  private handleInkAction(action: ImeKeyAction): void {
-    this.handleKeyAction(action)
-  }
-
-  /* ---------------------------------------------------------------- */
-  /* 剪贴板 / 语音                                                     */
-  /* ---------------------------------------------------------------- */
-
-  private buildClipboardRows(): ImeClipboardEntry[] {
-    const out: ImeClipboardEntry[] = []
-    const source: ClipboardEntry[] = this.clipboardItems || []
-    for (let i: number = 0; i < source.length; i++) {
-      const item: ClipboardEntry = source[i]
-      const row: ImeClipboardEntry = {
-        id: item.id,
-        text: item.text,
-        pinned: item.pinned === true,
-        usedAt: item.usedAt
-      }
-      out.push(row)
-    }
-    return out
-  }
-
-  private clipboardIdForText(text: string): string {
-    for (let i: number = 0; i < this.clipboardItems.length; i++) {
-      if (this.clipboardItems[i].text === text) return this.clipboardItems[i].id
-    }
-    return ''
-  }
-
-  private pasteClipboardText(text: string): void {
-    const id: string = this.clipboardIdForText(text)
-    if (id.length > 0) inputSession.pasteClipboardItem(id)
-    else inputSession.insert(text)
-  }
-
-  private pinClipboardByText(text: string): boolean {
-    const id: string = this.clipboardIdForText(text)
-    if (id.length === 0) return false
-    inputSession.pinClipboardItem(id)
-    return true
-  }
-
-  private voicePhaseEnum(): ImeVoicePhase {
-    switch (this.voicePhase) {
-      case 'starting': return ImeVoicePhase.STARTING
-      case 'recording': return ImeVoicePhase.RECORDING
-      case 'processing': return ImeVoicePhase.PROCESSING
-      case 'inserting': return ImeVoicePhase.SUBMITTING
-      case 'preview_only': return ImeVoicePhase.PROCESSING
-      case 'review': return ImeVoicePhase.PROCESSING
-      case 'outcome_unknown': return ImeVoicePhase.PROCESSING
-      default: return ImeVoicePhase.IDLE
+      this.panel = ''
+      this.keyboard = '全键'
+      if (this.zh) session.toggleLanguage()
     }
   }
-
-  private handleVoiceGesture(gesture: ImeVoiceGesture): void {
-    const phase: string = this.voicePhase
-    if (gesture === ImeVoiceGesture.CANCEL) {
-      inputSession.cancelVoice()
-      return
-    }
-    if (gesture === ImeVoiceGesture.TAP) {
-      if (phase === 'starting') {
-        inputSession.releaseVoiceHold()
-      } else if (phase === 'recording') {
-        void inputSession.stopVoice('')
-      } else if (phase === 'review') {
-        inputSession.confirmVoice()
-      } else if (phase === 'idle') {
-        void inputSession.startVoice(false)
-      }
-      return
-    }
-    if (phase === 'idle') void inputSession.startVoice(false)
-  }
-
+  // Panel that launched voice, remembered so finishing voice returns to
+  // the ORIGINAL layer — in particular the numeric page (数字) / symbol
+  // page （符号） after a hold-to-talk on its space bar, instead of always
+  // dropping back to the 26-key keyboard. Mirrored to imeStorage so the
+  // voice page's own close action can restore it too.
+  private voicePrePanel: string = ''
+  // Live slide-up tracking for a hold-to-talk pointer (Android
+  // ImePanelVoiceHost/ImeTypingPanel parity): the panel root sees the raw
+  // pointer stream after the space key unmounts on the voice-page swap.
+  // voiceTargetRects are the voice page's measured target cells published
+  // as [x, y, w, h] in window vp (TouchObject.windowX/Y + Area.global-
+  // Position share that system — SDK common.d.ts + ImeTouchArbiter use).
+  private voiceSlidePointer: number = -1
+  private voiceTargetIds: string[] = ['polish', 'cancel', 'translate', 'hold']
   private voiceRectHitTarget(x: number, y: number): string {
     const rects: number[][] = imeStorage.get<number[][]>('voiceTargetRects') || []
-    for (let i: number = 0; i < rects.length && i < this.voiceTargetIds.length; i++) {
+    for (let i = 0; i < rects.length && i < this.voiceTargetIds.length; i++) {
       const r: number[] = rects[i]
       if (!r || r.length < 4) continue
       if (x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]) return this.voiceTargetIds[i]
     }
     return ''
   }
-
+  private review(): void {
+    // Any live voice phase (starting/recording/processing) shows the voice
+    // page immediately — including hold-to-talk from the space bar, which
+    // previously recorded invisibly behind the keyboard.
+    if (['starting', 'recording', 'processing', 'outcome_unknown'].includes(this.phase)) {
+      if (this.panel !== '语音') {
+        this.voicePrePanel = this.panel
+        imeStorage.setOrCreate('voicePrePanel', this.panel)
+        this.panel = '语音'
+      }
+      return
+    }
+    if (this.phase === 'review' || this.phase === 'preview_only') {
+      // Auto-commit can pass through review synchronously. Don't replace the
+      // keyboard for it, but do show genuine manual review / preview.
+      Promise.resolve().then(() => {
+        if (this.phase === 'review' || this.phase === 'preview_only') this.panel = '语音'
+      })
+      return
+    }
+    // Voice finished (inserted / cancelled / failed): leave the voice page
+    // and return to the ORIGINAL layer — hold-to-talk is usually launched
+    // from the numeric/symbol page's space bar, and that layer must stay
+    // after recording instead of falling back to the 26-key keyboard.
+    if (this.phase === 'idle' && this.panel === '语音') {
+      const restore: string = (this.voicePrePanel === '数字' || this.voicePrePanel === '符号') ?
+        this.voicePrePanel : ''
+      this.voicePrePanel = ''
+      imeStorage.setOrCreate('voicePrePanel', '')
+      this.panel = restore
+    }
+  }
+  private voiceHoldUp: boolean = false
   private rootTouch(e: TouchEvent): void {
     if (e.type === TouchType.Down) {
       this.voiceHoldUp = false
+      // Arm slide-up tracking for a hold-to-talk pointer still down when
+      // the panel swaps under it (Android ImePanelVoiceHost.dispatch-
+      // TouchEvent parity: the host keeps the original pointer stream).
       const phase: string = imeStorage.get<string>('voicePhase') || 'idle'
-      if ((imeStorage.get<boolean>('voiceHolding') || inputSession.voiceHoldLocked()) &&
+      if ((imeStorage.get<boolean>('voiceHolding') || session.voiceHoldLocked()) &&
         (phase === 'starting' || phase === 'recording') && e.touches.length === 1 && e.touches[0]) {
         this.voiceSlidePointer = e.touches[0].id
       }
       return
     }
+    // Also arm on Move: the space key consumed the Down (stopPropagation)
+    // before the hold fired, so the root first sees this pointer on Move.
     const phaseNow: string = imeStorage.get<string>('voicePhase') || 'idle'
     if (e.type === TouchType.Move && this.voiceSlidePointer < 0 && !this.voiceHoldUp &&
-      (imeStorage.get<boolean>('voiceHolding') || inputSession.voiceHoldLocked()) &&
+      (imeStorage.get<boolean>('voiceHolding') || session.voiceHoldLocked()) &&
       (phaseNow === 'starting' || phaseNow === 'recording') && e.changedTouches.length > 0) {
       this.voiceSlidePointer = e.changedTouches[0].id
     }
     if (this.voiceSlidePointer >= 0 && e.type !== TouchType.Down) {
       const mine: TouchObject[] = e.changedTouches.filter((p: TouchObject) => p.id === this.voiceSlidePointer)
       if (mine.length > 0 && e.type === TouchType.Move) {
-        inputSession.setVoiceSlideTarget(this.voiceRectHitTarget(mine[0].windowX, mine[0].windowY))
+        // Visible-rect hit only (Android moveInVisibleTargets): gutters and
+        // the space bar itself stay NORMAL, moving onto a cell highlights it.
+        session.setVoiceSlideTarget(this.voiceRectHitTarget(mine[0].windowX, mine[0].windowY))
         return
       }
       if (mine.length > 0 && (e.type === TouchType.Up || e.type === TouchType.Cancel)) {
@@ -1058,592 +338,406 @@ struct InputMethodPanel {
         if (this.voiceHoldUp) return
         this.voiceHoldUp = true
         if (e.type === TouchType.Cancel) {
-          inputSession.cancelVoice()
+          // Android finish(cancelled=true) resolves to CANCEL.
+          session.cancelVoice()
           return
         }
         const hit: string = this.voiceRectHitTarget(mine[0].windowX, mine[0].windowY)
         if (hit) {
-          inputSession.applyVoiceSlideTarget(hit)
+          // HOLD keeps recording after lift; polish/translate/cancel end
+          // the take with that intent. Normal release (no hit) is below.
+          session.applyVoiceSlideTarget(hit)
           return
         }
-        inputSession.setVoiceSlideTarget('')
-        inputSession.releaseVoiceHold()
+        session.setVoiceSlideTarget('')
+        session.releaseVoiceHold()
         return
       }
       if (e.type === TouchType.Cancel) {
         this.voiceSlidePointer = -1
-        if (!this.voiceHoldUp) {
-          this.voiceHoldUp = true
-          inputSession.cancelVoice()
-        }
+        if (!this.voiceHoldUp) { this.voiceHoldUp = true; session.cancelVoice() }
         return
       }
     }
     if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
       if (this.voiceHoldUp) return
       this.voiceHoldUp = true
-      inputSession.releaseVoiceHold()
+      session.releaseVoiceHold()
     }
   }
-
-  /* ---------------------------------------------------------------- */
-  /* 插槽可见性                                                        */
-  /* ---------------------------------------------------------------- */
-
-  private slotVisibility(kind: ImePanelKind): Visibility {
-    return this.activeKind === kind ? Visibility.Visible : Visibility.Hidden
+  private fixed(): boolean { return this.mode !== 'floating' && this.mode !== 'voice' }
+  private sidePad(): number { return this.fixed() ? Math.max(0, this.sideInset) : 0 }
+  // Candidate r8: the raised-pill band is real window height but paints
+  // fully transparent (see the spacer below) — it is a see-through
+  // reservation, not panel ground, so no grey placeholder shows above the
+  // candidates when there is no draft (and PanelLayout's avoid line sits
+  // below the band, so the host editor never shifts for it).
+  private tail(): number { return 8 + (this.fixed() ? this.inset + PREEDIT_HEIGHT : 0) }
+  private pillBand(): number {
+    // Fixed form only: the window carries PILL_RAISE_VP of extra height
+    // for the pill (PanelLayout). Floating/voice keep their geometry.
+    return this.fixed() && this.mode !== 'voice' ? PILL_RAISE_VP : 0
   }
-
-  private slotZIndex(kind: ImePanelKind): number {
-    return this.activeKind === kind ? 1 : 0
+  private bottomBand(): number {
+    if (!this.fixed()) return 0
+    return this.previewBottom >= 0 ? this.previewBottom : this.bottomOff
   }
-
-  private slotHit(kind: ImePanelKind): HitTestMode {
-    return this.activeKind === kind ? HitTestMode.Default : HitTestMode.None
+  private body(): number {
+    if (this.fixed() && this.previewBody >= 0) return this.previewBody
+    // Both values come from the same native layout pass, including in floating mode.
+    const base = Math.round(this.heightVp - this.extensionVp - this.bottomBand())
+    return Math.max(0, base - this.tail() - HEADER_HEIGHT)
   }
-
-  /* ---------------------------------------------------------------- */
-  /* Builders                                                          */
-  /* ---------------------------------------------------------------- */
-
-  @Builder
-  voiceHeaderBuilder() {
-    Row() {
-      Text('语音输入')
-        .fontSize(14)
-        .fontColor(this.paletteState.text)
-        .layoutWeight(1)
-        .padding({ left: 12 })
-      Text('返回')
-        .fontSize(14)
-        .fontColor(this.paletteState.accent)
-        .padding({ left: 12, right: 12 })
-        .onClick((): void => {
-          inputSession.cancelVoice()
-          this.closeToTyping()
-        })
+  private contentHeight(): number {
+    return this.body() + (this.panel === '候选' ? CANDIDATE_HEIGHT : 0)
+  }
+  private cardSlot(): number {
+    // [jedit] 开/关对称跟随 PanelLayout 同帧发布的窗口扩展高：旧"开启立即
+    // 目标槽高"半帧裁切卡片、"关闭持有旧高"半帧留空槽，两次时序错位就是
+    // 三卡上下抖的 ArkUI 颤动面（固定态外层已全透明，灰条理由不再成立）。
+    // 开卡时窗口已先高于目标槽，卡片在窗口内以目标全高挂载并居中于槽内
+    // （见 build 中 clip），槽高等于发布高后原生/ArkUI 同帧落地。
+    return this.extensionVp
+  }
+  private surfaceHeight(): number {
+    const content = this.body() + HEADER_HEIGHT + this.bottomBand() + this.cardSlot()
+    // HM-X6: the fixed form is bottom-anchored inside the native window (outer
+    // Stack alignContent BottomStart). Returning the content height WITHOUT
+    // tail() moves the old dead strip under the last row to the top as the
+    // reserved pill/raise band, so bottomOffset 0 makes the keys sit truly
+    // flush with the screen bottom (and the resize overlay's bottom handle
+    // reaches the screen edge). Floating keeps its rounded bottom margin.
+    return this.fixed() ? content : content + this.tail()
+  }
+  private clearPreview(): void {
+    this.previewRevision++
+    this.previewBody = -1
+    this.previewBottom = -1
+    this.previewStartBody = -1
+  }
+  // r8-height: body height before the current drag (previewBody=-1 时由
+  // 发布几何推出)，供 spare 扣除已增长的预览体，避免双计把工具栏顶出窗口。
+  private previewStartBody: number = -1
+  private previewResize(body: number, bottom: number, headroom: number): void {
+    const revision = ++this.previewRevision
+    if (body >= 0) {
+      if (this.previewBody < 0) this.previewStartBody = this.body()
+      this.previewBody = body
+      this.previewBottom = bottom
+      // Reserve upward travel once, never resize the native window per move.
+      // r8-height: headroom 是相对原几何的总余量，但 body() 预览已包含
+      // (body - previewStartBody) 的增长量；原生窗口只需补余量减已增长
+      // 部分，否则 extension 与预览体双计，调到最高时工具栏被顶出可视区。
+      // 数字行经 numbers() 恒显（digits），此收口不触数字行。
+      const spare = this.previewStartBody >= 0
+        ? Math.max(0, Math.round(headroom - (body - this.previewStartBody)))
+        : Math.max(0, Math.round(headroom))
+      if (spare > 0) void panelLayout.setExtensionHeight(spare)
+      return
     }
-    .width('100%')
-    .height('100%')
-    .alignItems(VerticalAlign.Center)
-  }
-
-  @Builder
-  strokeHeaderBuilder() {
-    Row() {
-      Text('笔画输入')
-        .fontSize(14)
-        .fontColor(this.paletteState.text)
-        .layoutWeight(1)
-        .padding({ left: 12 })
-      Text('返回')
-        .fontSize(14)
-        .fontColor(this.paletteState.accent)
-        .padding({ left: 12, right: 12 })
-        .onClick((): void => {
-          this.closeToTyping()
-        })
-    }
-    .width('100%')
-    .height('100%')
-    .alignItems(VerticalAlign.Center)
-  }
-
-  @Builder
-  typingPanelBuilder() {
-    ImeTypingPanel({
-      palette: this.paletteState,
-      english: false,
-      form: this.form,
-      fontGear: this.keyFontSize,
-      candidateGear: this.candidateSize,
-      reduceMotion: this.reducedMotion,
-      motionBlocked: false,
-      selectedInputChoice: this.selectedInputChoice(),
-      visibleTools: this.emptyTools,
-      clipboardText: '',
-      clipboardEquation: '',
-      dispatchTapActions: true,
-      controller: this.typingController,
-      onKeyAction: (action: ImeKeyAction): void => { this.handleKeyAction(action) },
-      onT9Clear: (): void => { inputSession.clearPreedit(this.preedit) },
-      onSystemInputMethod: (): void => { this.openSystemInputMethodPicker() },
-      onPreeditCursor: (position: number): boolean => {
-        inputSession.movePreeditCursor(position)
-        return true
-      },
-      onCommitRawPreedit: (): void => { inputSession.commitRawPreedit(this.preedit) },
-      onClearPreedit: (): void => { inputSession.clearPreedit(this.preedit) },
-      onPreeditExpand: (): void => { this.preeditExpanded = true },
-      onPreeditExpandedChange: (expanded: boolean): void => {
-        this.preeditExpanded = expanded
-        this.syncTyping()
-      },
-      onExpansionChanged: (expanded: boolean): void => {
-        this.candidateExpanded = expanded
-        this.syncTyping()
-      },
-      onShowKeyboardModes: (): void => { this.showKeyboardModesPage() },
-      onToolRequest: (toolId: string): void => { this.handleToolRequest(toolId) },
-      onTranslation: (): void => { this.handleToolRequest('translation') },
-      onPolish: (): void => { this.handleToolRequest('polish') },
-      onCamera: (): void => { this.handleToolRequest('camera') },
-      onVoice: (): void => { this.openVoiceFromHost() },
-      onKeyboardSettings: (): void => { this.handleToolRequest('settings') },
-      onModeStep: (direction: number): void => { this.stepInputMode(direction) },
-      onHide: (): void => { inputSession.hide() },
-      onClipboardPaste: (): void => { inputSession.pasteClipboard() },
-      onOpenClipboard: (): void => { this.openPanel(ImePanelKind.Clipboard) },
-      onCloseTransient: (): void => { this.closeToTyping() },
-      onExitFeature: (): void => { this.exitFeature() },
-      onSelectKeyboardChoice: (choiceId: string): void => { this.selectKeyboardChoice(choiceId) },
-      onSelectKeyboardForm: (selected: ImeKeyboardForm): void => { this.applyKeyboardForm(selected) },
-      onToolPageChanged: (_page: number): void => {},
-      onExpandedBack: (): void => {
-        this.candidateExpanded = false
-        this.syncTyping()
-      },
-      onExpandedToggleMode: (_singleOnly: boolean): void => { inputSession.expandedToggleMode() },
-      onExpandedFilter: (source: string, query: string | null): void => {
-        inputSession.expandedFilter(source, query)
-      },
-      onExpandedSelect: (candidate: ImeExpandedCandidate, index: number): void => {
-        this.commitExpandedCandidate(candidate, index)
-      },
-      onExpandedForget: (_candidate: ImeExpandedCandidate, _index: number): void => {},
-      onExtensionHeightChanged: (heightVp: number): void => { this.applyExtensionHeight(heightVp) },
-      onRestoreEditor: (_editorId: string): void => {}
+    // Keep the last absolute preview until the queued height/offset writes land.
+    void panelLayout.setExtensionHeight(0).then(() => panelLayout.refresh()).then(() => {
+      if (revision === this.previewRevision) this.clearPreview()
     })
   }
-
-  @Builder
-  symbolEmojiPanelBuilder(mode: ImeSymbolEmojiMode) {
-    ImeSymbolEmojiPanel({
-      palette: this.paletteState,
-      english: false,
-      mode: mode,
-      blocked: this.isBlocked(),
-      reduceMotion: this.reducedMotion,
-      recentKaomoji: this.kaomojiRecent,
-      persistPreferences: true,
-      onLiteral: (text: string): boolean => {
-        inputSession.insertSymbol(text)
-        return true
-      },
-      onKaomoji: (value: string): boolean => {
-        inputSession.insertKaomoji(value)
-        return true
-      },
-      onBackspace: (): void => { inputSession.backspace() },
-      onSpace: (): void => { inputSession.space() },
-      onEnter: (): void => { inputSession.enter() },
-      onBack: (): void => { this.closeToTyping() },
-      onFeedback: (): void => { inputSession.feedback('tap') },
-      onRecentChanged: (recent: string[]): void => {
-        imeStorage.setOrCreate('kaomojiRecent', recent)
-      }
-    })
+  private numbers(): boolean {
+    // HM-Fix 缩小时保留数字行：用户开启数字行即常显，高度不足只压键高
+    // （keyHeight 自带 12vp 下限），不再在 240vp 阈值处整行消失，避免大小
+    // 调整预览 / 松手瞬间数字行突然消失。
+    return this.digits
   }
-
-  @Builder
-  strokePanelBuilder() {
-    ImeStrokePanel({
-      palette: this.paletteState,
-      english: false,
-      fontGear: this.keyFontSize,
-      candidateGear: this.candidateSize,
-      reduceMotion: this.reducedMotion,
-      panelHeightVp: 0,
-      languageHoldMs: 500,
-      voiceHoldMs: 500,
-      repeatIntervalMs: 60,
-      blocked: this.isBlocked(),
-      header: (): void => { this.strokeHeaderBuilder() },
-      controller: this.strokeController,
-      onCommand: (command: string): void => { this.handleStrokeCommand(command) },
-      onText: (text: string): void => { this.commitLiteral(text) },
-      onFeedback: (): void => { inputSession.feedback('tap') },
-      onKeyboardChoice: (choice: string): void => { this.selectKeyboardChoice(choice) },
-      onShowModePopup: (): void => {},
-      onDismissModePopup: (): void => {},
-      onExpandedChanged: (_expanded: boolean): void => {},
-      onStripActiveChanged: (_active: boolean): void => {}
-    })
+  // HM-Fix-7: the emoji page grows by the reserved bottom band so its
+  // surface reaches the window's bottom edge (the host Column is clipped
+  // off for 表情, so the extra height is not cut). 0 in floating form.
+  private emojiExtend(): number { return this.mode === 'floating' ? 0 : Math.max(0, this.inset) }
+  // Android splits the letter grid into equal rows, so an enabled number row is a
+  // full key row instead of a short strip. The numeric layer also has five rows.
+  private rows(qwerty: boolean): number {
+    if (this.panel === '数字') return 5
+    return qwerty && this.numbers() ? 5 : 4
   }
-
-  @Builder
-  handwritingPanelBuilder() {
-    ImeInkCanvas({
-      palette: this.paletteState,
-      inkWidth: this.inkWidth,
-      inkColor: this.inkColorValue(),
-      inkFade: this.inkFade,
-      inkDynamic: true,
-      freeWriting: false,
-      recognitionDelayMs: 0,
-      reducedMotion: this.reducedMotion,
-      canvasOverlay: false,
-      isEnabled: !this.isBlocked(),
-      multiCharStacked: this.multiCharStacked,
-      enterLabel: this.enterLabel,
-      controller: this.inkController,
-      onInkChange: (ink: ImeInkPoint[][], breaks: number[]): void => {
-        this.onInkChange(ink, breaks)
-      },
-      onInkActiveChange: (active: boolean): void => { this.inkActive = active },
-      onAction: (action: ImeKeyAction): void => { this.handleInkAction(action) },
-      onStackModeChange: (stacked: boolean): void => { this.multiCharStacked = stacked }
-    })
+  private keyHeight(qwerty: boolean = false): number {
+    // The qwerty column also holds the optional number row, so it owns one more gutter.
+    const gaps = qwerty && this.numbers() ? 24 : this.panel === '数字' ? 24 : 18
+    // Android lets the grid fill the body; only clamp absurd values on tablets.
+    return Math.max(12, Math.min(64, (this.body() - gaps) / this.rows(qwerty)))
   }
-
-  @Builder
-  clipboardPanelBuilder() {
-    ImeClipboardPanel({
-      palette: this.paletteState,
-      english: false,
-      entries: this.clipboardRows,
-      blocked: this.isBlocked() || this.sensitive,
-      reduceMotion: this.reducedMotion,
-      polishBusy: (): boolean => false,
-      onPaste: (text: string): void => { this.pasteClipboardText(text) },
-      onSavePhrase: (text: string): boolean => { return this.pinClipboardByText(text) },
-      onTogglePin: (entry: ImeClipboardEntry): void => { inputSession.pinClipboardItem(entry.id) },
-      onDeleteEntry: (entry: ImeClipboardEntry): void => { inputSession.deleteClipboardItem(entry.id) },
-      onDeletePhrase: (entry: ImeClipboardEntry): void => { inputSession.deleteClipboardItem(entry.id) },
-      onClear: (_phrases: boolean): void => { inputSession.clearClipboardHistory() },
-      onBack: (): void => { this.closeToTyping() },
-      onCancelPolish: (): void => {},
-      onFeedback: (): void => { inputSession.feedback('tap') },
-      onTabChanged: (_phrases: boolean): void => {}
-    })
-  }
-
-  @Builder
-  voicePageBuilder() {
-    ImeVoicePage({
-      palette: this.paletteState,
-      englishUi: false,
-      header: (): void => { this.voiceHeaderBuilder() },
-      statusText: this.status,
-      recording: this.voicePhase === 'recording',
-      processing: this.voicePhase === 'processing' || this.voicePhase === 'inserting',
-      cancellable: this.voicePhase === 'recording' || this.voicePhase === 'processing' ||
-        this.voicePhase === 'starting' || this.voicePhase === 'inserting',
-      canUseVoiceModes: this.voicePhase === 'idle' || this.voicePhase === 'recording',
-      voiceEnabled: this.voicePhase === 'idle' || this.voicePhase === 'recording' ||
-        this.voicePhase === 'starting',
-      audioLevel: this.voiceLevel,
-      reducedMotion: this.reducedMotion,
-      phase: this.voicePhaseEnum(),
-      autoReturnToKeyboard: true,
-      warningVisible: this.voicePhase === 'outcome_unknown',
-      warningText: this.status,
-      resultVisible: this.voicePhase === 'preview_only',
-      repeatIntervalMs: 60,
-      useControlsSlot: false,
-      pageHeightVp: 0,
-      onVoiceGesture: (gesture: ImeVoiceGesture): void => { this.handleVoiceGesture(gesture) },
-      onUndo: (): void => { inputSession.cancelVoice() },
-      onEdit: (): void => { inputSession.confirmVoice() },
-      onEnter: (): void => { inputSession.enter() },
-      onBackspace: (): void => { inputSession.backspace() },
-      onAt: (): void => { inputSession.insert('@') },
-      onRestart: (): void => {
-        inputSession.cancelVoice()
-        void inputSession.startVoice(false)
-      },
-      onFeedback: (): void => { inputSession.feedback('tap') },
-      onReturnToKeyboard: (): void => { this.closeToTyping() }
-    })
-  }
-
-  @Builder
-  resizePanelBuilder() {
-    ImeResizePanel({
-      palette: this.paletteState,
-      insets: this.windowInsets(),
-      english: false,
-      onPreview: (values: ImeResizeValues): void => {
-        this.previewHeightVp = values.heightDp
-      },
-      onCommit: (_values: ImeResizeValues): void => {
-        panelLayout.refresh().catch((): void => {})
-      },
-      onClose: (): void => { this.closeToTyping() }
-    })
-  }
-
-  @Builder
-  draftSlotBuilder() {}
-
-  @Builder
-  formContentBuilder() {
-    Stack({ alignContent: Alignment.TopStart }) {
-      Stack() {
-        this.typingPanelBuilder()
-      }
-      .width('100%').height('100%')
-      .visibility(this.slotVisibility(ImePanelKind.Typing))
-      .zIndex(this.slotZIndex(ImePanelKind.Typing))
-      .hitTestBehavior(this.slotHit(ImePanelKind.Typing))
-
-      Stack() {
-        this.symbolEmojiPanelBuilder(ImeSymbolEmojiMode.Symbols)
-      }
-      .width('100%').height('100%')
-      .visibility(this.slotVisibility(ImePanelKind.Symbols))
-      .zIndex(this.slotZIndex(ImePanelKind.Symbols))
-      .hitTestBehavior(this.slotHit(ImePanelKind.Symbols))
-
-      Stack() {
-        this.symbolEmojiPanelBuilder(ImeSymbolEmojiMode.Emoji)
-      }
-      .width('100%').height('100%')
-      .visibility(this.slotVisibility(ImePanelKind.Emoji))
-      .zIndex(this.slotZIndex(ImePanelKind.Emoji))
-      .hitTestBehavior(this.slotHit(ImePanelKind.Emoji))
-
-      Stack() {
-        this.handwritingPanelBuilder()
-      }
-      .width('100%').height('100%')
-      .visibility(this.slotVisibility(ImePanelKind.Handwriting))
-      .zIndex(this.slotZIndex(ImePanelKind.Handwriting))
-      .hitTestBehavior(this.slotHit(ImePanelKind.Handwriting))
-
-      Stack() {
-        this.strokePanelBuilder()
-      }
-      .width('100%').height('100%')
-      .visibility(this.slotVisibility(ImePanelKind.Stroke))
-      .zIndex(this.slotZIndex(ImePanelKind.Stroke))
-      .hitTestBehavior(this.slotHit(ImePanelKind.Stroke))
-
-      Stack() {
-        this.clipboardPanelBuilder()
-      }
-      .width('100%').height('100%')
-      .visibility(this.slotVisibility(ImePanelKind.Clipboard))
-      .zIndex(this.slotZIndex(ImePanelKind.Clipboard))
-      .hitTestBehavior(this.slotHit(ImePanelKind.Clipboard))
-
-      Stack() {
-        this.voicePageBuilder()
-      }
-      .width('100%').height('100%')
-      .visibility(this.slotVisibility(ImePanelKind.Voice))
-      .zIndex(this.slotZIndex(ImePanelKind.Voice))
-      .hitTestBehavior(this.slotHit(ImePanelKind.Voice))
-
-      Stack() {
-        this.resizePanelBuilder()
-      }
-      .width('100%').height('100%')
-      .visibility(this.slotVisibility(ImePanelKind.Resize))
-      .zIndex(this.slotZIndex(ImePanelKind.Resize))
-      .hitTestBehavior(this.slotHit(ImePanelKind.Resize))
-    }
-    .width('100%')
-    .height('100%')
-    .backgroundColor(this.paletteState.surface)
-    .clip(true)
-  }
-
-  @Builder
-  keyboardSurfaceBuilder() {
-    ImeFormShell({
-      content: (): void => { this.formContentBuilder() },
-      palette: this.paletteState,
-      form: this.form,
-      insets: this.windowInsets(),
-      originX: 0,
-      originY: 0,
-      windowWidth: 0,
-      windowHeight: 0,
-      voiceMode: false,
-      choosingText: false,
-      editorOpen: this.isResizing(),
-      extensionHeight: this.extensionHeight,
-      hardwareOverlay: false,
-      fontFamily: this.fontFamily,
-      inkActive: this.inkActive,
-      motionBlocked: false,
-      onFormChange: (form: ImeKeyboardForm): void => { this.form = form },
-      onEditKeyboard: (): void => { this.openPanel(ImePanelKind.Resize) },
-      onCancelInteractions: (_reason: ImeShellCancelReason): void => { this.cancelInteractions() },
-      onToggleVoice: (): void => { this.openVoiceFromHost() },
-      onDock: (): void => { this.form = ImeKeyboardForm.Normal }
-    })
-  }
-
-  @Builder
-  systemImePickerOverlay() {
-    Column({ space: 8 }) {
-      Row() {
-        Text('切换输入法')
-          .fontSize(15)
-          .fontColor(this.paletteState.text)
-          .layoutWeight(1)
-        Text('返回')
-          .fontSize(14)
-          .fontColor(this.paletteState.accent)
-          .padding({ left: 12, right: 12 })
-          .onClick((): void => { this.closeSystemInputMethodPicker() })
-      }
-      .width('100%')
-      .height(40)
-      .alignItems(VerticalAlign.Center)
-      .padding({ left: 12, right: 4 })
-      Scroll() {
-        Column({ space: 6 }) {
-          ForEach(this.systemImeLabels, (label: string, index: number) => {
-            Button(label)
-              .width('100%')
-              .height(40)
-              .fontSize(14)
-              .fontColor(index < this.systemImeEntries.length && this.systemImeEntries[index].current
-                ? this.paletteState.accent : this.paletteState.text)
-              .backgroundColor(this.paletteState.key)
-              .borderRadius(10)
-              .onClick((): void => { this.switchSystemInputMethod(index) })
-          }, (label: string, index: number): string => index.toString() + ':' + label)
-        }
-        .width('100%')
-        .padding({ left: 12, right: 12, bottom: 8 })
-      }
-      .layoutWeight(1)
-      .width('100%')
-    }
-    .width('100%')
-    .height('100%')
-    .backgroundColor(this.paletteState.surface)
-    .zIndex(10)
-  }
-
-  @Builder
-  keyboardModesOverlay() {
-    Column({ space: 8 }) {
-      Row() {
-        Text('键盘模式')
-          .fontSize(15)
-          .fontColor(this.paletteState.text)
-          .layoutWeight(1)
-        Text('返回')
-          .fontSize(14)
-          .fontColor(this.paletteState.accent)
-          .padding({ left: 12, right: 12 })
-          .onClick((): void => { this.closeKeyboardModesPage() })
-      }
-      .width('100%')
-      .height(40)
-      .alignItems(VerticalAlign.Center)
-      .padding({ left: 12, right: 4 })
-      Column({ space: 8 }) {
-        ForEach(IME_KEYBOARD_MODE_OPTIONS, (option: ImeKeyboardModeOption) => {
-          Button(option.label)
-            .width('100%')
-            .height(42)
-            .fontSize(14)
-            .fontColor(this.currentKeyboardMode() === option.mode
-              ? this.paletteState.accent : this.paletteState.text)
-            .backgroundColor(this.paletteState.key)
-            .borderRadius(10)
-            .onClick((): void => { this.selectKeyboardFormMode(option) })
-        }, (option: ImeKeyboardModeOption): string => option.mode)
-      }
-      .width('100%')
-      .padding({ left: 12, right: 12, bottom: 8 })
-      .layoutWeight(1)
-    }
-    .width('100%')
-    .height('100%')
-    .backgroundColor(this.paletteState.surface)
-    .zIndex(10)
-  }
-
-  @Builder
-  toolbarCustomizeOverlay() {
-    Column({ space: 8 }) {
-      Row() {
-        Text('定制工具栏')
-          .fontSize(15)
-          .fontColor(this.paletteState.text)
-          .layoutWeight(1)
-        Text('取消')
-          .fontSize(14)
-          .fontColor(this.paletteState.secondaryText)
-          .padding({ left: 10, right: 10 })
-          .onClick((): void => { this.cancelToolbarCustomizer() })
-        Text('完成')
-          .fontSize(14)
-          .fontColor(this.paletteState.accent)
-          .padding({ left: 10, right: 12 })
-          .onClick((): void => { this.confirmToolbarCustomizer() })
-      }
-      .width('100%')
-      .height(40)
-      .alignItems(VerticalAlign.Center)
-      .padding({ left: 12, right: 4 })
-
-      Scroll() {
-        Column({ space: 6 }) {
-          ForEach(IME_TOOLS, (tool: ImeToolSpec) => {
-            Button((this.toolbarCustomizeTools.indexOf(tool.id) >= 0 ? '✓ ' : '＋ ') + tool.label)
-              .width('100%')
-              .height(38)
-              .fontSize(13)
-              .fontColor(tool.id === 'customize'
-                ? this.paletteState.secondaryText : this.paletteState.text)
-              .backgroundColor(this.paletteState.key)
-              .borderRadius(10)
-              .enabled(tool.id !== 'customize')
-              .onClick((): void => { this.toggleToolbarCustomizeTool(tool.id) })
-          }, (tool: ImeToolSpec): string => tool.id)
-        }
-        .width('100%')
-        .padding({ left: 12, right: 12, bottom: 8 })
-      }
-      .layoutWeight(1)
-      .width('100%')
-    }
-    .width('100%')
-    .height('100%')
-    .backgroundColor(this.paletteState.surface)
-    .zIndex(10)
-  }
-
-  build() {
+  @Builder toolbarPreviewSlot(id: string) {
+    // HM-Q5：固定槽位单元——38vp 圆钮（与真实工具栏一致）+ 图标
+    // ImeMetrics.TOOLBAR_ICON（25vp），左上角（Start/Top）叠圆形「−」
+    // 角标（红色，呼应「删除」语义）；整格点击即从草稿删除。角标定位
+    // 偏出格外（-5,-5），但不扩大触摸目标：点击落在整格，角标
+    // HitTestMode.None 不单独拦截触摸。
     Stack() {
-      ImeStableRoot({
-        palette: this.paletteState,
-        insets: this.windowInsets(),
-        windowWidth: 0,
-        windowHeight: 0,
-        originX: 0,
-        originY: 0,
-        applySafeArea: false,
-        preferredKeyboardHeight: this.previewHeightVp > 0 ? this.previewHeightVp : this.panelHeightVp,
-        desiredDraftHeight: 0,
-        minimumKeyboardHeight: 220,
-        draftVisible: false,
-        draftKey: '',
-        surfaceHeight: 0,
-        onSurfaceSize: (_size: ImeSurfaceSize): void => { this.syncAll() },
-        keyboard: (): void => { this.keyboardSurfaceBuilder() },
-        draft: (): void => { this.draftSlotBuilder() }
-      })
-      if (this.systemImePickerVisible) {
-        this.systemImePickerOverlay()
-      }
-      if (this.keyboardModesVisible) {
-        this.keyboardModesOverlay()
-      }
-      if (this.toolbarCustomizeVisible) {
-        this.toolbarCustomizeOverlay()
-      }
+      Stack({ alignContent: Alignment.Center }) {
+        ImeToolIcon({ glyph: id, iconSize: ImeMetrics.TOOLBAR_ICON })
+      }.width(38).height(38).borderRadius(19).backgroundColor(ImeTheme.key)
+      Text('−').fontSize('13vp').fontColor(Color.White).fontWeight(FontWeight.Bold)
+        .width(17).height(17).borderRadius(8.5).textAlign(TextAlign.Center)
+        .backgroundColor(ImeTheme.error)
+        .position({ x: -5, y: -5 }).hitTestBehavior(HitTestMode.None)
+    }.width(38).height(38)
+    .transition(TransitionEffect.OPACITY.combine(TransitionEffect.scale({ x: 0.6, y: 0.6 })))
+    .accessibilityText(imeToolLabel(id) + '，点按从工具栏删除')
+    .onClick(() => this.removeToolbarSlot(id))
+  }
+  @Builder toolbarPreviewBar() {
+    // HM-Fix-6 / HM-Q5 工具栏编辑：顶部真实工具栏本身就是实时预览条——
+    // 最左 ✕ 取消、最右 ✓ 确认，中间实时显示当前草稿已固定项，每项左上角
+    // 带圆形「−」角标、点击即删除（只改草稿，确认才落盘；删除在
+    // animateTo 内改草稿 + .transition() 平滑收起/位移）。空槽仍占位
+    // 「＋」显示槽位总数（4），与下方网格的增删动画不冲突。高度与正常
+    // 工具栏一致（54vp 带），编辑态不触发任何槽位功能。
+    Row() {
+      Stack({ alignContent: Alignment.Center }) {
+        Text('✕').fontSize('16vp').fontColor(ImeTheme.label)
+      }.width(38).height(38).borderRadius(19).backgroundColor(ImeTheme.key)
+        .accessibilityText('取消工具栏编辑').onClick(() => this.cancelToolbarEdit())
+      // HM-R4: the four slot cells use the SAME geometry as the normal
+      // header (ImeHeaderBar: padding 12 + brand 38 + margin-left 14 +
+      // 4 layoutWeight(1) cells + hide key 38), so edit-state icons land
+      // on the exact horizontal positions they will occupy after
+      // confirming. The ✕/✓ 38vp end buttons therefore stand in for the
+      // brand/hide-key 38vp slots (was 36vp, which shifted every centre
+      // ~1vp right).
+      Row() {
+        ForEach([0, 1, 2, 3], (index: number) => {
+          Stack({ alignContent: Alignment.Center }) {
+            if (index < this.toolbarDraftSlots.length) {
+              this.toolbarPreviewSlot(this.toolbarDraftSlots[index])
+            } else {
+              Stack({ alignContent: Alignment.Center }) {
+                Text('＋').fontSize('16vp').fontColor(ImeTheme.secondary)
+              }.width(38).height(38).borderRadius(19).backgroundColor(ImeTheme.key)
+                .accessibilityText('空槽，从下方添加工具')
+            }
+          }.layoutWeight(1).height(38)
+        }, (index: number) => `draft-cell-${index}-${index < this.toolbarDraftSlots.length ? this.toolbarDraftSlots[index] : 'empty'}`)
+      }.margin({ left: 14 }).layoutWeight(1)
+      Stack({ alignContent: Alignment.Center }) {
+        Text('✓').fontSize('16vp').fontColor(Color.White)
+      }.width(38).height(38).borderRadius(19).backgroundColor(ImeTheme.accent)
+        .accessibilityText('确认工具栏编辑').onClick(() => this.confirmToolbarEdit())
+    }.height(54).width('100%').padding({ left: 12, right: 12 })
+    .alignItems(VerticalAlign.Center)
+  }
+  // HM-Q4: the blank band PanelLayout padded on the non-keyboard edge.
+  // 靠右单手（leftInset>0）留白在左，靠左单手留白在右；非单手为 0。
+  /** HM-U3: top handwriting candidate strip. Same 54vp header slot as the
+   * toolbar; taps replace the auto-committed glyph with the chosen word. */
+  @Builder inkHeader() {
+    Row() {
+      Scroll() {
+        Row({ space: 2 }) {
+          ForEach(this.inkWords, (word: string, index: number) => {
+            Text(word).fontSize('18vp').fontColor(index === 0 ? ImeTheme.accent : ImeTheme.label)
+              .textAlign(TextAlign.Center).maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .height(34).constraintSize({ minWidth: 42 })
+              .padding({ left: 12, right: 12 })
+              .backgroundColor($r('app.color.ime_candidate_chip')).borderRadius(10)
+              .accessibilityText('手写候选 ' + word)
+              .onClick(() => session.replaceInk(word))
+          }, (word: string, index: number) => `ink:${index}:${word}`)
+        }.height('100%').alignItems(VerticalAlign.Center)
+      }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
+        .align(Alignment.Start).width('100%').height(CANDIDATE_HEIGHT)
+    }.height(HEADER_HEIGHT).width('100%').padding({ left: 12, right: 12 })
+      .alignItems(VerticalAlign.Center)
+  }
+  private oneHandBlank(): number {
+    return this.mode === 'onehand' ? Math.max(this.leftInset, this.rightInset) : 0
+  }
+  private showOneHandRail(): boolean { return this.oneHandBlank() > 56 }
+  @Builder oneHandRailButton(icon: ResourceStr, label: string, action: () => void) {
+    Column({ space: 3 }) {
+      Image(icon).width(22).height(22).objectFit(ImageFit.Contain)
+      Text(label).fontSize(11).fontColor(ImeTheme.label).textAlign(TextAlign.Center).maxLines(1)
+    }.width(46).constraintSize({ minHeight: 58 }).padding({ top: 9, bottom: 9 })
+      .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
+      // HM-R5: no white pill on the blank band — fully transparent so the
+      // buttons melt into the panel ground (icon + label only).
+      .backgroundColor(Color.Transparent).borderRadius(23)
+      .accessibilityText(label)
+      .onClick(() => action())
+  }
+  @Builder oneHandRail() {
+    // HM-Q4: vertical rail centred in the blank band (the root Stack aligns
+    // it to the blank edge). 切换另一侧手经 InputSession 落盘 actorLeftHand
+    // 并实时互换左右内边距；退出单手切回 standard 标准形态并落盘——此前
+    // 留白侧没有任何出口，进了单手只能去设置页改形态。
+    Column({ space: 12 }) {
+      this.oneHandRailButton($r('app.media.ime_switch'), this.leftHand ? '切到右手' : '切到左手',
+        () => session.setActorLeftHand(!this.leftHand))
+      this.oneHandRailButton($r('app.media.ime_standard'), '退出单手',
+        () => session.exitOneHand())
+    }.width(this.oneHandBlank()).height('100%')
+      .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
+      .hitTestBehavior(HitTestMode.Transparent)
+  }
+  private floatMoveTouch(e: TouchEvent): void {
+    // HM-Q3：大小调整态面板静止（松手才 resize），工具栏移位必须让位，避免
+    // 四边手柄拖动同时触发整窗 moveTo 与原生 resize 的叠加振荡。
+    // HM-Fix-6 悬浮移位：按住顶部工具栏拖动整窗。仅 floating 生效；
+    // displayX/displayY 是应用屏幕坐标系（单位 vp —— SDK TouchObject
+    // 文档明确标注），原生窗口随 moveTo 移动不会漂移。切勿再除以 density：
+    // 那会把位移缩小 density 倍（HM 复核修复）。
+    if (this.mode !== 'floating' || this.panel === '键盘大小') { if (this.moveActive) { this.moveActive = false; panelLayout.endMove() } return }
+    // 悬浮移位范围：仅顶部工具栏带可拖动整窗（见下方 Down 处的 windowY 门）；
+    // 可滚动面板与升起卡片不参与，避免与页内滚动 / 卡片手势冲突。
+    if (this.raisedPanel !== '' || ['表情', '符号', '数字', '工具', '候选', '剪贴板'].includes(this.panel)) {
+      if (this.moveActive) { this.moveActive = false; panelLayout.endMove() }
+      return
     }
-    .width('100%')
-    .height('100%')
-    .onTouch((e: TouchEvent): void => { this.rootTouch(e) })
+    const touch: TouchObject[] = e.touches
+    if (e.type === TouchType.Down && touch.length > 0) {
+      // HM-Fix 工具栏独占移位：Down 必须落在窗口顶部工具栏带（windowY 是
+      // 窗口本地 vp 坐标，工具栏=根 Column 首行 HEADER_HEIGHT）。旧实现接受
+      // 任何冒泡到根的触摸，而带 arbiter 的字母键 touch() 直接 return、
+      // QWERTY 根也不 stopPropagation，于是上滑取符/滑行输入/空格拖光标的
+      // 每次 Move 都同时拖走整窗——键盘跟着手指跑。只有工具栏移动才能移位。
+      // HM-Fix 门限跟随顶部布局偏移：根 Column 在工具栏之前还有升起卡片槽
+      // (.height(cardSlot())) 与关闭中空槽 (.height(extensionVp))，
+      // 工具栏真实上界 = cardSlot + HEADER_HEIGHT。固定 54 只认工具栏自身、
+      // 漏掉卡槽之下那条——开卡/关卡动画期按工具栏拖会静默失效。
+      // (SDK common.d.ts TouchObject.windowY：应用窗口本地 vp。)
+      const toolbarBottom: number = this.cardSlot() + HEADER_HEIGHT
+      if (touch[0].windowY > toolbarBottom) return
+      if (this.moveActive) return
+      this.moveActive = true
+      this.movePointer = touch[0].id
+      this.moveDownX = touch[0].displayX
+      this.moveDownY = touch[0].displayY
+      panelLayout.beginMove()
+      return
+    }
+    if (!this.moveActive) return
+    // HM-Fix: 只跟 Down 时的那根手指。e.touches[0] 在多指时可能是另一根
+    // 手指（另一根的手势一冒泡就把位移基准换掉）、Move 用 changedTouches
+    // 按 id 取本指坐标，displayX/displayY 为应用屏幕 vp（SDK 原注释）。
+    const mine: TouchObject[] = e.changedTouches.filter((p: TouchObject) => p.id === this.movePointer)
+    if (e.type === TouchType.Move && mine.length > 0) {
+      const cx: number = mine[0].displayX
+      const cy: number = mine[0].displayY
+      // PanelLayout.drag 吃 vp 位移（内部按 density/room 换算成 0..1 分数并钳制）。
+      panelLayout.drag(cx - this.moveDownX, cy - this.moveDownY)
+      return
+    }
+    if ((e.type === TouchType.Up || e.type === TouchType.Cancel) && mine.length > 0) {
+      this.moveActive = false
+      this.movePointer = -1
+      panelLayout.endMove()
+    }
+  }
+  build() {
+    // HM-Q4: the root Column keeps every existing modifier; the one-hand
+    // rail is a Stack sibling OUTSIDE that Column so it paints/hits in
+    // the padding band (the Column's own padding would clip it away).
+    // Bottom anchoring keeps the typing surface stationary even when native
+    // resize and ArkUI state publication arrive in different frames.
+    Stack({ alignContent: this.rightInset > 0 ? Alignment.BottomEnd : Alignment.BottomStart }) {
+    Column() {
+      if (this.mode === 'voice') {
+        ImeVoice({ panel: $panel, compact: true })
+      } else {
+        if (this.raisedPanel) {
+          Column() {
+            if (this.raisedPanel === '输入到电脑') {
+              RemoteComputerPanel({ panel: $raisedPanel })
+            } else {
+              AssistantPanel({ panel: $raisedPanel, polish: this.raisedPanel === '润色' })
+            }
+          }.width('100%').height(this.cardSlot()).clip(true)
+        } else if (this.extensionVp > 0) {
+          // 关闭中（发布尚未落地）：空槽占住已释放的扩展高度，使根 Column
+          // 子项总和恒等于 surfaceHeight()——底对齐的键盘不会因缺槽而悬浮，
+          // 窗口缩回与槽位塌缩同帧完成，不留空白灰条。
+          Column().width('100%').height(this.extensionVp)
+        }
+        if (this.panel === '定制工具栏') {
+          // HM-Fix-6：编辑态顶部条 = 实时预览（✕ / 已固定图标点按删除 / ✓）
+          this.toolbarPreviewBar()
+        } else if (this.panel === '符号') {
+          ImeSymbolBar({ panel: $panel, raisedPanel: $raisedPanel,
+            onStep: (direction: number) => this.stepMode(direction) })
+        } else if (this.keyboard === '手写' && this.zh && !this.panel && this.inkWords.length > 0) {
+          // HM-U3: handwriting candidates replace the toolbar at the top,
+          // matching the pinyin candidate strip instead of appearing inside
+          // the handwriting body beneath it.
+          this.inkHeader()
+        } else {
+          ImeHeaderBar({ panel: $panel, raisedPanel: $raisedPanel, onStep: (direction: number) => this.stepMode(direction) })
+        }
+        Stack({ alignContent: Alignment.TopStart }) {
+          Column() {
+          if (this.panel === '候选') {
+            ImeExpandedCandidates({ panel: $panel })
+          } else if (this.panel === '工具') {
+            ImeFunctionPanels({ panel: $panel, raisedPanel: $raisedPanel, keyboard: $keyboard, h: this.keyHeight(), draftSlots: $toolbarDraftSlots, draftTools: $toolbarDraftTools })
+          } else if (this.panel === '表情') {
+            // HM-Fix-7: hand the actually-applied outer insets down so the
+            // emoji page can span edge to edge, and grow it by the reserved
+            // bottom band so it paints to the window's bottom edge
+            // (see ImeEmojiPanel / emojiExtend below).
+            ImeEmojiPanel({ panel: $panel, outerLeft: 5 + this.leftInset + this.sidePad(), outerRight: 5 + this.rightInset + this.sidePad() })
+          } else if (['数字', '符号'].includes(this.panel)) {
+            // Android keeps the symbol page open until × closes it; the rail lock
+            // pins the current category against flip/category switching.
+            ImeSymbolKeyboard({ panel: $panel, raisedPanel: $raisedPanel,
+              onStep: (direction: number) => this.stepMode(direction), h: this.keyHeight() })
+          } else if (this.panel !== '键盘大小' && (this.panel || (this.keyboard === '手写' && this.zh))) {
+            ImeFunctionPanels({ panel: $panel, raisedPanel: $raisedPanel, keyboard: $keyboard, h: this.keyHeight(), draftSlots: $toolbarDraftSlots, draftTools: $toolbarDraftTools })
+          } else if (this.keyboard === '笔画键盘' && this.zh) {
+            ImeStrokeKeyboard({ panel: $panel, keyboard: $keyboard, h: this.keyHeight() })
+          } else if (this.keyboard === '九键' && this.zh) {
+            ImeT9Keyboard({ panel: $panel, keyboard: $keyboard, h: this.keyHeight() })
+          } else {
+            ImeQwertyKeyboard({ panel: $panel, keyboard: $keyboard, h: this.keyHeight(true), digits: this.numbers() })
+          }
+          }.height(this.panel === '表情' ? this.body() + this.emojiExtend() : this.contentHeight()).width('100%').justifyContent(this.panel === '表情' ? FlexAlign.Start : FlexAlign.Center).clip(this.panel !== '' && !['数字', '符号', '表情'].includes(this.panel))
+          // HM-Fix-6 大小调整覆盖层：直接叠在真实键盘上（半透明 + 四边拖拽），
+          // 不再占用整页替换键盘；真实键盘在其下随 PanelLayout 实时缩放。
+          if (this.panel === '键盘大小') {
+            ImeKeyboardResizeOverlay({ panel: $panel,
+              onPreview: (body: number, bottom: number, room: number) => this.previewResize(body, bottom, room) })
+          }
+        }.height(this.contentHeight()).width('100%')
+        // HM-R3: 距底留白带——固定形态键盘被 bottomOffset 抬升时，窗口底部
+        // 这条透明带占高，使键盘真实上移（留白不接收输入，键区不变形）。
+        // .height(0) 时无布局副作用；悬浮/语音形态恒 0。
+        if (this.bottomBand() > 0) {
+          Column().width('100%').height(this.bottomBand()).backgroundColor(Color.Transparent)
+        }
+      }
+    }.width('100%').height(this.mode === 'voice' ? '100%' : this.surfaceHeight())
+    // Single-hand edge (spec G1 #1.6): PanelLayout publishes the pad that
+    // keeps the narrowed keyboard at the chosen edge; the base 5vp is the
+    // ordinary content margin in every other form.
+    .padding({ left: 5 + this.leftInset + this.sidePad(), right: 5 + this.rightInset + this.sidePad(), top: this.pillBand() })
+    .onTouch((e: TouchEvent) => { this.floatMoveTouch(e); this.rootTouch(e) })
+    // The pinyin pill floats up into the reserved raise band at the very top
+    // of the panel (PanelLayout sized the window for it), so keys and the
+    // candidate strip keep their exact positions with or without a draft.
+    // Floating voice window (Android Mochi V2): fully transparent shell,
+    // only the centred mic row paints. Typing surfaces keep the panel tint.
+    // HM-Q3 悬浮键盘四周圆角：外层容器统一 16vp 圆角 + 裁剪 + 柔和阴影
+    // （固定/单手全宽窗口阴影被相邻面盖住、无视觉副作用）。
+    // Candidate r8: fixed form paints the pill band transparent — top
+    // padding reserves the band's height without painting panel ground
+    // there. Panels that own their ground (candidates/keys via their own
+    // backgrounds) are unaffected; the typed surface starts below the band.
+    .backgroundColor(this.fixed() && this.mode !== 'voice' ? Color.Transparent : (this.mode === 'voice' ? Color.Transparent : ImeTheme.keyboard))
+    .borderRadius(this.mode === 'floating' ? 16 : 0).clip(true)
+    .shadow(this.mode === 'floating' ? { radius: 24, color: ImeTheme.shadow, offsetY: 6, offsetX: 0 } : { radius: 0, color: Color.Transparent, offsetY: 0, offsetX: 0 })
+    if (this.showOneHandRail()) this.oneHandRail()
+    }.width('100%').height('100%')
+    // Candidate r8: the outer Stack follows the inner Column — fixed form
+    // is transparent through the pill band (no grey placeholder above the
+    // candidates); floating/voice keep their existing ground.
+    // HM-Fix 悬浮圆角裁剪：外层 Stack 也铺键盘底色，过去方角背景把内层
+    // Column 的 16vp 圆角盖住（四角露出方色）；这里补同值圆角一起裁剪。
+    .backgroundColor(this.fixed() && this.mode !== 'voice' ? Color.Transparent : (this.mode === 'voice' ? Color.Transparent : ImeTheme.keyboard))
+    .borderRadius(this.mode === 'floating' ? 16 : 0)
+    .clip(true)
   }
 }

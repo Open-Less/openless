@@ -13,7 +13,7 @@ import { Palette, Radius } from '../../common/Theme';
 import { RowItem, notify } from '../Kit';
 import { ImeSettingSwitch } from './ImeSettingSwitch';
 import { SettingsSection } from './SettingsSection';
-import { keyFontScale } from '../ime/ImeMetricsModel';
+import { ImeMetrics } from '../ime/ImeMetrics';
 import { I18n } from '../../common/I18n';
 import { SettingsActionSheet, SettingsSheetHeader } from './SettingsOverlays';
 
@@ -240,7 +240,7 @@ export struct ImeSettings {
   // padding, so 特大 never overflows a short preview keyboard.
   private previewLetterSize(): number {
     const capH: number = Math.max(20, this.heightPreview * 0.54 / 4);
-    const want: number = 13.2 * keyFontScale(this.fontPreview);
+    const want: number = 13.2 * ImeMetrics.keyFontScale(this.fontPreview);
     return Math.max(9, Math.round(Math.min(want, capH * 0.62) * 10) / 10);
   }
   private previewFontAnim(): AnimateParam {
