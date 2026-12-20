@@ -123,7 +123,7 @@ export struct ImeCandidateBar {
   }
 
   @Builder
-  private toolbar() {
+  private buildToolbar() {
     Row() {
       Image($r('app.media.openless_icon')).width(32 * T.toolbarRatio(this.panelWidth)).aspectRatio(1)
         .borderRadius(8).accessibilityText('OpenLess').onClick(() => this.showPanel(!this.menuOpen))
@@ -240,7 +240,7 @@ export struct ImeCandidateBar {
           this.gridLines()
         }
       } else {
-        this.toolbar()
+        this.buildToolbar()
         if (this.menuOpen) {
           this.menu()
         }

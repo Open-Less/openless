@@ -9,6 +9,7 @@ export enum ImeKeyTone {
 
 /** Geometry in vp; text sizes are converted to explicit vp at the render boundary. */
 export class ImeThemeV2 extends ImeTheme {
+  static readonly surface: Resource = ImeTheme.keyboard
   static readonly onAccent: Resource = $r('app.color.ime_accent_foreground')
   static readonly headerHeight: number = 44
   static readonly rowHeight: number = 46
