@@ -202,7 +202,7 @@ export function buildIos({
   }
 }
 
-export function checkIos({ dryRun = false, env = process.env, mode = 'test' } = {}) {
+export function checkIos({ dryRun = false, env = process.env, mode = 'test', skipCoreTests = false } = {}) {
   if (process.platform !== 'darwin' && !dryRun) {
     throw new Error('iOS checks require a macOS host with Xcode.');
   }
@@ -271,46 +271,48 @@ export function checkIos({ dryRun = false, env = process.env, mode = 'test' } = 
     },
   );
 
-  runCommand(
-    'cargo',
-    [
-      'test',
-      '--manifest-path',
-      'openless-all/app/Cargo.toml',
-      '-p',
-      'openless-core',
-      '--lib',
-      '--locked',
-    ],
-    {
-      cwd: REPO_ROOT,
-      env: cargoEnv,
-      dryRun,
-      title: 'Run shared openless-core Rust unit tests',
-    },
-  );
+  if (!skipCoreTests) {
+    runCommand(
+      'cargo',
+      [
+        'test',
+        '--manifest-path',
+        'openless-all/app/Cargo.toml',
+        '-p',
+        'openless-core',
+        '--lib',
+        '--locked',
+      ],
+      {
+        cwd: REPO_ROOT,
+        env: cargoEnv,
+        dryRun,
+        title: 'Run shared openless-core Rust unit tests',
+      },
+    );
 
-  runCommand(
-    'cargo',
-    [
-      'clippy',
-      '--manifest-path',
-      'openless-all/app/Cargo.toml',
-      '-p',
-      'openless-core',
-      '--all-targets',
-      '--locked',
-      '--',
-      '-D',
-      'warnings',
-    ],
-    {
-      cwd: REPO_ROOT,
-      env: cargoEnv,
-      dryRun,
-      title: 'Lint shared openless-core with clippy',
-    },
-  );
+    runCommand(
+      'cargo',
+      [
+        'clippy',
+        '--manifest-path',
+        'openless-all/app/Cargo.toml',
+        '-p',
+        'openless-core',
+        '--all-targets',
+        '--locked',
+        '--',
+        '-D',
+        'warnings',
+      ],
+      {
+        cwd: REPO_ROOT,
+        env: cargoEnv,
+        dryRun,
+        title: 'Lint shared openless-core with clippy',
+      },
+    );
+  }
 
   runCommand(py.command, [...py.prefixArgs, 'scripts/build-predictions.py'], {
     cwd: IOS_ROOT,

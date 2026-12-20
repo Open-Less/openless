@@ -139,8 +139,8 @@ jobs:
       - name: Test LocalSpeech SwiftPM package
         run: swift test --package-path openless-all/ios/Packages/LocalSpeech
 
-      - name: Run iOS host, Core, SwiftPM, prediction and audio checks
-        run: node scripts/cicd/cli.mjs check ios
+      - name: Run iOS host, SwiftPM, prediction and audio checks
+        run: node scripts/cicd/cli.mjs check ios --skip-core-tests
 
   macos:
     name: macOS Checks
@@ -513,7 +513,7 @@ jobs:
 
       - name: Test shared Core and ask host
         working-directory: openless-all/app
-        run: cargo test --locked -p openless-core -p openless-ask-host -- --test-threads=8
+        run: cargo test --locked -p openless-core -p openless-ask-host
 
   core-lints:
     name: Shared Core Lints & Boundaries

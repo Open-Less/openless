@@ -240,7 +240,7 @@ async function handleCheck(areaArg, flags) {
         dryRun,
       });
     case 'ios':
-      return checkIos({ dryRun });
+      return checkIos({ dryRun, skipCoreTests: asBool(flags['skip-core-tests']) });
     case 'harmony':
       return checkHarmony({ dryRun });
     case 'capsule':
