@@ -7,7 +7,6 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -16,13 +15,13 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-/** Expanded candidates are forced onto one line with a soft rounded border. */
+/** Expanded candidates stay on one fixed single-line height; width grows with measured text. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = android.app.Application::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ImeLongCandidateExpansionTest {
 
-    @Test fun aSentenceTooWideForOneCellOwnsItsWholeRowWithoutEllipsis() {
+    @Test fun aSentenceTooWideForOneCellOwnsItsWholeRowOnFixedSingleLine() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val c = owner.get()
             val strip = ImeCandidateStrip(c, ImePalette.resolve(false), false)
@@ -45,9 +44,10 @@ class ImeLongCandidateExpansionTest {
             val long = strip.expandedView.findViewWithTag<TextView>("ime-cand-expanded-1")
             assertNotNull(long)
             assertEquals(sentence, long.text.toString())
-            // Full-row labels wrap with no ellipsis so no text is lost.
-            assertNull(long.ellipsize)
-            assertTrue("maxLines=${long.maxLines}", long.maxLines > 1)
+            // Fixed single-line height: every cell, including a wide one,
+            // stays on one line and never wraps or grows vertically.
+            assertEquals(1, long.maxLines)
+            assertEquals(android.text.TextUtils.TruncateAt.END, long.ellipsize)
             // The chip background is a bordered StateListDrawable: a
             // non-empty state set whose default state resolves to an inset
             // gradient with a stroke. (Pixel sampling is unreliable here:
@@ -62,17 +62,21 @@ class ImeLongCandidateExpansionTest {
             // The whole row belongs to the long candidate; it never shares a cell.
             assertEquals(0, long.left)
             assertTrue("width ${long.width} of ${grid.width}", long.width >= grid.width - 4)
-            assertTrue("height ${long.height}", long.height > 46)
+            // Dynamic horizontal width on a fixed single-line row height.
+            assertEquals(46, long.height)
+            assertEquals(46, long.bottom - long.top)
 
             val next = strip.expandedView.findViewWithTag<TextView>("ime-cand-expanded-2")
             assertNotNull(next)
             assertEquals(0, next.left)
             assertTrue("next.top ${next.top} long.bottom ${long.bottom}", next.top >= long.bottom)
 
-            // Short candidates keep the four-column grid.
+            // Short candidates keep the narrow four-column grid width and
+            // the same fixed single-line height.
             val first = strip.expandedView.findViewWithTag<TextView>("ime-cand-expanded-0")
             assertNotNull(first)
             assertTrue(first.width < long.width / 2)
+            assertEquals(grid.width / 4, first.width)
             assertEquals(android.text.TextUtils.TruncateAt.END, first.ellipsize)
             assertEquals(1, first.maxLines)
             assertEquals(46, first.height)

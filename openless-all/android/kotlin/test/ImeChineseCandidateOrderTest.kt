@@ -89,13 +89,25 @@ class ImeChineseCandidateOrderTest {
     }
 
     @Test fun expandedSpanWrapUsesMeasuredLinesNotOneLine() {
-        // A grapheme-guarded 3-char label in a narrow cell wraps to its
-        // measured line count instead of sharing a one-line row height.
+        // New dynamic-width contract: a wide label keeps its measured
+        // horizontal width (no wrap, no vertical growth) on a fixed
+        // single-line row height. wrappedLines/graphemes hints are ignored.
         val grid = ImeExpandedRows.build(2, columns = 4, columnWidth = 60, fullWidth = 240, lineHeight = 46,
             width = { 180 }, wrappedLines = { _, s -> if (s == 1) 3 else 1 }, graphemes = { 3 })
-        assertEquals(1, grid.span[0])
-        assertEquals(3, grid.lines[0])
-        assertEquals(46 * 3, grid.rowHeight[0])
+        // 180px measured width covers 3 base columns; height stays fixed.
+        assertEquals(3, grid.span[0])
+        assertEquals(1, grid.lines[0])
+        assertEquals(180, grid.width[0])
+        assertEquals(46, grid.rowHeight[0])
+        // A second 180px item cannot fit the remaining 60px of row 0, so it
+        // starts a new row instead of straddling the boundary.
+        assertEquals(3, grid.span[1])
+        assertEquals(1, grid.lines[1])
+        assertEquals(1, grid.row[1])
+        assertEquals(0, grid.left[1])
+        assertEquals(180, grid.width[1])
+        assertEquals(46, grid.rowHeight[1])
+        assertTrue(grid.height == 46 * grid.rowCount)
     }
 
     @Test fun t9DecodeMergesPrefixBeyondFullExactBucketAndKeepsSpelling() {
