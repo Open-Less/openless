@@ -314,7 +314,7 @@ impl DictationEngine for CopyDuringProcessing {
 }
 
 #[tokio::test]
-async fn upstream_activation_failure_preserves_new_copy_and_full_failed_history() {
+async fn upstream_activation_failure_copies_final_text_and_records_fallback() {
     for retains_cleanup in [false, true] {
         check_activation_failure(retains_cleanup).await;
     }
@@ -344,30 +344,52 @@ async fn check_activation_failure(retains_cleanup: bool) {
     backend.start().await.unwrap();
     let mut events = backend.subscribe();
     backend.start_dictation().await.unwrap();
-    assert_eq!(backend.stop_dictation().await.unwrap_err(), target_unavailable());
+    let result = backend.stop_dictation().await.unwrap();
+    assert_eq!(
+        result.inserted,
+        openless_core::DictationInsertStatus::CopiedFallback
+    );
     assert_eq!(backend.snapshot().dictation.phase, DictationPhase::Idle);
-    let expected_calls = if retains_cleanup { vec!["activate", "cancel"] } else { vec!["activate"] };
+    let expected_calls = if retains_cleanup {
+        vec!["activate", "copy", "cancel"]
+    } else {
+        vec!["activate", "copy"]
+    };
     assert_eq!(*calls.lock().unwrap(), expected_calls);
     {
         let board = board.lock().unwrap();
-        assert_eq!(board.value, "external B");
-        assert_eq!(board.revision, 2);
-        assert_eq!((board.text_writes, board.image_writes), (0, 0));
+        assert_eq!(board.value, ENRICHED);
+        assert_eq!(board.revision, 3);
+        assert_eq!((board.text_writes, board.image_writes), (1, 0));
         assert!(board.sent.is_empty());
     }
     let history = backend.list_history().unwrap();
     assert_eq!(history.len(), 1);
     assert_eq!(history[0].raw_transcript, "raw speech");
     assert_eq!(history[0].final_text, ENRICHED);
-    assert_eq!(history[0].insert_status, HistoryInsertStatus::Failed);
-    assert_eq!(history[0].error_code.as_deref(), Some("insertFailed"));
+    assert_eq!(history[0].insert_status, HistoryInsertStatus::CopiedFallback);
+    assert_eq!(history[0].error_code, None);
+    let mut saw_fallback = false;
+    let mut saw_completed = false;
     loop {
         match events.try_recv() {
-            Ok(event) => assert!(!matches!(event.kind, BackendEventKind::InsertFallback(_) | BackendEventKind::DictationCompleted(_))),
+            Ok(event) => match event.kind {
+                BackendEventKind::InsertFallback(payload) => {
+                    assert_eq!(payload.copied_text.as_deref(), Some(ENRICHED));
+                    saw_fallback = true;
+                }
+                BackendEventKind::DictationCompleted(completed) => {
+                    assert_eq!(completed.inserted, openless_core::DictationInsertStatus::CopiedFallback);
+                    saw_completed = true;
+                }
+                _ => {}
+            },
             Err(openless_core::EventRecvError::Empty) => break,
             Err(error) => panic!("unexpected event loss: {error}"),
         }
     }
+    assert!(saw_fallback);
+    assert!(saw_completed);
     backend.shutdown().await.unwrap();
 }
 

@@ -1,4 +1,5 @@
 pub mod asr_local;
+pub mod audio_mute;
 pub mod browser_scene;
 pub mod capsule;
 pub mod coordinator;

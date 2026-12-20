@@ -10,9 +10,7 @@ pub(crate) mod activity_app_icons;
 #[cfg_attr(target_os = "macos", path = "../../macos/host/src/asr/mod.rs")]
 #[cfg_attr(target_os = "windows", path = "../../windows/host/src/asr/mod.rs")]
 pub(crate) mod asr;
-#[cfg_attr(target_os = "macos", path = "../../macos/host/src/audio_mute.rs")]
-#[cfg_attr(target_os = "windows", path = "../../windows/host/src/audio_mute.rs")]
-pub(crate) mod audio_mute;
+pub(crate) use openless_desktop_host::audio_mute;
 #[cfg_attr(
     target_os = "macos",
     path = "../../macos/host/src/host_document/mod.rs"

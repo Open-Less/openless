@@ -6073,6 +6073,7 @@ dependencies = [
  "anyhow",
  "base64 0.23.1",
  "chrono",
+ "coreaudio-sys",
  "cpal",
  "futures-util",
  "global-hotkey",
@@ -6091,6 +6092,7 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+ "windows 0.58.0",
  "x509-parser",
 ]
 
