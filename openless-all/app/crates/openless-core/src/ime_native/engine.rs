@@ -137,6 +137,9 @@ impl NativeImeEngine {
                 .map(|c| c.text.clone())
                 .collect();
             for (weight, c) in tail {
+                if reply.choices.len() >= lattice::MAX_CHOICES {
+                    break;
+                }
                 let text = c.to_string();
                 if seen.insert(text.clone()) {
                     reply.choices.push(Choice {

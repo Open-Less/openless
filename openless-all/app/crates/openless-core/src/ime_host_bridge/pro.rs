@@ -2,6 +2,120 @@
 use super::*;
 use crate::ime_joint::{english, intent};
 use crate::ime_pro::{self as features, Clock, Config, Query};
+// Final page budget shared by the Chinese lanes. Twenty rows keeps the
+// existing top-20 recall contract while cutting the old 32-row page walk.
+const CANDIDATE_CAP: usize = 20;
+// The reranker still sees a bounded 32-row recall pool; tier reservations keep
+// two-character words from being crowded out before scoring.
+const MERGE_POOL_CAP: usize = 32;
+const MERGE_COLLECT_CAP: usize = 96;
+// Length-tier quotas for final pure-Han rows: long sentence/whole-phrase rows
+// stay rare, three-character words bounded, two-character words plentiful,
+// and one-character rows only fill the tail as a fallback.
+const LONG_QUOTA: usize = 4;
+const THREE_QUOTA: usize = 4;
+const TWO_QUOTA: usize = 10;
+const ONE_QUOTA: usize = 6;
+const TIER_QUOTA: [usize; 5] = [0, ONE_QUOTA, TWO_QUOTA, THREE_QUOTA, LONG_QUOTA];
+const POOL_TWO_RESERVE: usize = 12;
+const POOL_THREE_RESERVE: usize = 4;
+fn is_pure_han_text(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|c| ('\u{3400}'..='\u{9fff}').contains(&c))
+}
+fn han_tier(text: &str) -> usize {
+    text.chars().count().min(4)
+}
+/// Reserve exact decoder rows and ample two/three-character Han words inside
+/// the bounded recall pool, preserving original lane order for the reranker.
+fn trim_merge_pool(texts: &mut Vec<(String, u16)>, exact: &[String]) {
+    if texts.len() <= MERGE_POOL_CAP {
+        return;
+    }
+    let mut keep = vec![false; texts.len()];
+    let mut kept = 0usize;
+    for (i, (text, _)) in texts.iter().enumerate() {
+        if kept == MERGE_POOL_CAP {
+            break;
+        }
+        if exact.iter().any(|e| e == text) {
+            keep[i] = true;
+            kept += 1;
+        }
+    }
+    let (mut two, mut three) = (0usize, 0usize);
+    for (i, (text, _)) in texts.iter().enumerate() {
+        if kept == MERGE_POOL_CAP {
+            break;
+        }
+        if keep[i] || !is_pure_han_text(text) {
+            continue;
+        }
+        let n = text.chars().count();
+        if n == 2 && two < POOL_TWO_RESERVE {
+            keep[i] = true;
+            kept += 1;
+            two += 1;
+        } else if n == 3 && three < POOL_THREE_RESERVE {
+            keep[i] = true;
+            kept += 1;
+            three += 1;
+        }
+    }
+    for i in 0..texts.len() {
+        if kept == MERGE_POOL_CAP {
+            break;
+        }
+        if !keep[i] {
+            keep[i] = true;
+            kept += 1;
+        }
+    }
+    let mut at = 0usize;
+    texts.retain(|_| {
+        let k = keep[at];
+        at += 1;
+        k
+    });
+}
+/// Apply per-tier pure-Han quotas and the total page cap while keeping
+/// non-Chinese rows (emoji appendages, raw escapes, mixed Latin rows) anchored
+/// in their reranker slots.
+fn trim_final_output(output: Vec<String>, promote_han_length: bool) -> Vec<String> {
+    let mut han: Vec<String> = output
+        .iter()
+        .filter(|s| is_pure_han_text(s))
+        .cloned()
+        .collect();
+    if promote_han_length && han.len() > 1 {
+        han.sort_by(|a, b| b.chars().count().cmp(&a.chars().count()));
+    }
+    let mut counts = [0usize; 5];
+    let mut kept = Vec::with_capacity(han.len());
+    for text in han {
+        let tier = han_tier(&text);
+        if counts[tier] >= TIER_QUOTA[tier] {
+            continue;
+        }
+        counts[tier] += 1;
+        kept.push(text);
+    }
+    let mut kept = kept.into_iter();
+    let mut rebuilt = Vec::with_capacity(output.len());
+    for slot in output {
+        if is_pure_han_text(&slot) {
+            if let Some(text) = kept.next() {
+                rebuilt.push(text);
+            }
+        } else {
+            rebuilt.push(slot);
+        }
+    }
+    rebuilt.truncate(CANDIDATE_CAP);
+    rebuilt
+}
 #[derive(Default)]
 pub(super) struct ProState {
     pub config: Config,
@@ -34,7 +148,7 @@ fn reserve_exact_and_composed(
         .take(8)
         .chain(composed)
     {
-        if texts.len() >= 32 {
+        if texts.len() >= MERGE_COLLECT_CAP {
             break;
         }
         if !texts.iter().any(|(s, _)| s == text) {
@@ -542,16 +656,17 @@ impl Controller {
                     s == text || (*i < hits.len() && s.eq_ignore_ascii_case(text))
                 }) {
                     *cost = (*cost).min(query.cost);
-                } else if texts.len() < 32 {
+                } else if texts.len() < MERGE_COLLECT_CAP {
                     texts.push((text.clone(), query.cost));
                 }
             }
         }
         for &text in &initial_candidates {
-            if texts.len() < 32 && !texts.iter().any(|(s, _)| s == text) {
+            if texts.len() < MERGE_COLLECT_CAP && !texts.iter().any(|(s, _)| s == text) {
                 texts.push((text.to_owned(), initial_penalty));
             }
         }
+        trim_merge_pool(&mut texts, &exact);
         let mut metadata = vec![rerank::RerankCandidate::new(
             0,
             p.input.clone(),
@@ -773,33 +888,12 @@ impl Controller {
         // draft keeps the reranker score order: blindly promoting the longest
         // row there surfaces an overlong garbage concatenation from an
         // ambiguous digit run above the best-scored reading.
+        // Pure-Han rows are ordered by length tier and bounded per tier; a
+        // word+emoji appendage (我很开心😄) or mixed Han+Latin row is not pure
+        // Han and stays anchored in its reranker slot instead of moving.
+        // Long T9 drafts keep reranker score order, but still respect quotas.
         let promote_han_length = !self.pro.config.t9 || p.input.chars().count() <= 8;
-        if promote_han_length {
-            // Pure-Han rows only are re-ordered among their own slots: a
-            // word+emoji appendage (我很开心😄) contains Han but is not a
-            // pure-Han candidate, so it stays anchored (it must never be
-            // promoted above its own word). Mixed Han+Latin rows likewise
-            // keep their reranker slot; only all-Han rows move.
-            let is_pure_han = |s: &str| {
-                !s.is_empty() && s.chars().all(|c| ('\u{3400}'..='\u{9fff}').contains(&c))
-            };
-            let han: Vec<String> = output
-                .iter()
-                .filter(|s| is_pure_han(s))
-                .cloned()
-                .collect();
-            if han.len() > 1 {
-                let mut han = han;
-                han.sort_by(|a, b| b.chars().count().cmp(&a.chars().count()));
-                let mut han = han.into_iter();
-                for slot in output.iter_mut() {
-                    if is_pure_han(slot) {
-                        *slot = han.next().unwrap_or_else(|| slot.clone());
-                    }
-                }
-            }
-        }
-        output.truncate(32);
+        output = trim_final_output(output, promote_han_length);
         let display_hits: BTreeMap<_, _> = hits
             .into_iter()
             .rev()
@@ -830,7 +924,7 @@ impl Controller {
             let frozen = leased.len();
             let mut id = leased.iter().map(|c| c.id().0).max().unwrap_or(0);
             for text in output {
-                if leased.len() == 32 {
+                if leased.len() == CANDIDATE_CAP {
                     break;
                 }
                 let end = consume_end(&text);

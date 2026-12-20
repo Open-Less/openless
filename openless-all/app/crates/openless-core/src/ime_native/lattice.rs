@@ -13,9 +13,46 @@ const LONG_INPUT: usize = 14;
 // single characters so a wrong sentence does not force a long page walk.
 // The window scales with composition length: a 14-20 byte sentence keeps
 // the pinned 3 (its whole-sentence crowd is still small), a 21-30 byte
-// sentence keeps 4, and anything longer keeps 5 — the candidate page is
-// bounded by `cap * 2` regardless, so this only rebalances which whole
-// sentences survive, it never grows the reply.
+// sentence keeps 4, and anything longer keeps 5 — the final candidate page
+// is bounded by `MAX_CHOICES` regardless, so this only rebalances which
+// whole sentences survive, it never grows the reply.
+// Final candidate page budget, independent of the internal beam width: the
+// decoder may search wide for accuracy but never publishes low-score filler
+// pages. Whole-sentence/long rows stay few, three-character words bounded,
+// two-character words plentiful, and single characters only fill the tail.
+pub(super) const MAX_CHOICES: usize = 20;
+const LONG_CHOICE_QUOTA: usize = 8;
+const THREE_CHOICE_QUOTA: usize = 4;
+const TWO_CHOICE_QUOTA: usize = 10;
+const ONE_CHOICE_QUOTA: usize = 6;
+const CHOICE_QUOTA: [usize; 5] = [
+    0,
+    ONE_CHOICE_QUOTA,
+    TWO_CHOICE_QUOTA,
+    THREE_CHOICE_QUOTA,
+    LONG_CHOICE_QUOTA,
+];
+fn is_pure_han_choice(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|c| ('\u{3400}'..='\u{9fff}').contains(&c))
+}
+fn limit_choices(choices: &mut Vec<Choice>) {
+    let mut counts = [0usize; 5];
+    choices.retain(|c| {
+        if !is_pure_han_choice(&c.text) {
+            return true;
+        }
+        let tier = c.text.chars().count().min(4);
+        if counts[tier] >= CHOICE_QUOTA[tier] {
+            return false;
+        }
+        counts[tier] += 1;
+        true
+    });
+    choices.truncate(MAX_CHOICES);
+}
 const LONG_SENTENCES: usize = 3;
 fn long_sentences(n: usize) -> usize {
     if n > 30 {
@@ -511,7 +548,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
     {
         choices[2..=i].rotate_right(1);
     }
-    choices.truncate(cap * 2);
+    limit_choices(&mut choices);
     for (i, c) in choices.iter_mut().enumerate() {
         c.id = CandidateId(i as u64 + 1);
     }
