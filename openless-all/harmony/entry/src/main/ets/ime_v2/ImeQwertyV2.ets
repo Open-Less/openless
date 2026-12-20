@@ -111,11 +111,16 @@ export struct ImeQwertyV2 {
             Text(this.english ? '/中' : '/英').fontSize(ImeThemeV2.font(10, this.uiScale))
               .fontColor(ImeThemeV2.secondary)
           }
+        } else if (code === 'shift') {
+          Text(this.shiftLevel === 2 ? '⇪' : '⇧')
+            .fontSize(ImeThemeV2.font(20, this.uiScale))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.shiftLevel > 0 ? ImeThemeV2.accent : ImeThemeV2.label)
         } else {
           Text(this.caption(code))
             .fontSize(this.fontSizeFor(code)).minFontSize('8vp').maxFontSize(this.fontSizeFor(code))
             .fontColor(code === 'enter' ? ImeThemeV2.onAccent :
-              (code === 'shift' || code === '⌫' || code === '123' ? ImeThemeV2.secondary : ImeThemeV2.label))
+              (code === '⌫' || code === '123' ? ImeThemeV2.secondary : ImeThemeV2.label))
             .maxLines(1).offset({ y: this.showHint(code) ? 2 * this.uiScale : 0 })
         }
         if (this.showHint(code)) {

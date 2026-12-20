@@ -164,12 +164,6 @@ export struct ImeCandidateBar {
             else this.openMenu(ImeMenuTab.Tools)
           })
         ForEach(this.positions, (i: number) => {
-          if (i === Math.floor(IME_TOOLBAR_SLOTS / 2)) {
-            Image($r('app.media.ime_chevron_down'))
-              .width(32 * T.toolbarRatio(this.panelWidth)).height(T.headerHeight).objectFit(ImageFit.Contain)
-              .accessibilityText('展开工具栏')
-              .onClick(() => this.openMenu(ImeMenuTab.Tools))
-          }
           Row() {
             if (this.slots[i] !== undefined && this.slots[i].length > 0) {
               ImeToolIcon({ glyph: this.slots[i], iconSize: 30 * T.toolbarRatio(this.panelWidth) })
@@ -178,10 +172,6 @@ export struct ImeCandidateBar {
             .enabled(!!this.slots[i]).accessibilityText(this.slots[i] ? imeToolLabel(this.slots[i]) : '')
             .onClick(() => this.dispatch(ImeMenuTab.Tools, this.slots[i]))
         })
-        Row() {
-          ImeToolIcon({ glyph: 'resize', iconSize: 24 * T.toolbarRatio(this.panelWidth) })
-        }.width(36).height('100%').justifyContent(FlexAlign.Center)
-          .accessibilityText('大小与位置').onClick(() => this.dispatch(ImeMenuTab.Tools, 'resize'))
         Row() {
           Image($r('app.media.ime_chevron_down')).width(30 * T.toolbarRatio(this.panelWidth)).aspectRatio(1)
         }.width(44).height('100%').justifyContent(FlexAlign.Center)
@@ -232,7 +222,7 @@ export struct ImeCandidateBar {
         }
       }, (line: CandidateLine) => line.cells.map((cell: CandidateCell) =>
         `${cell.index}:${cell.spanPx}:${this.candidates[cell.index]}`).join('|'))
-    }.width('100%').height(this.bodyHeight).onReachEnd(() => { this.onMore?.() })
+    }.width('100%').height(this.bodyHeight).scrollBar(BarState.Off).onReachEnd(() => { this.onMore?.() })
   }
 
   @Builder
@@ -299,7 +289,7 @@ export struct ImeCandidateBar {
                 .onClick(() => this.dispatch(ImeMenuTab.Input, item.id))
             }.width('100%').padding({ bottom: 4 })
           }, (item: ImeMenuChoice) => item.id)
-        }.width('100%').layoutWeight(1).scrollBar(BarState.Auto)
+        }.width('100%').layoutWeight(1).scrollBar(BarState.Off)
         Grid() {
           ForEach(this.forms, (item: ImeMenuChoice) => {
             GridItem() {

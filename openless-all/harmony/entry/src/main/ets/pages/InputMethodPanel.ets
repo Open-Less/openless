@@ -266,6 +266,24 @@ struct InputMethodPanel {
       if (this.mode === 'onehand') {
         Row().width('100%').height('100%').backgroundColor(ImeThemeV2.surface)
           .hitTestBehavior(HitTestMode.None)
+        if (this.left > 24 || this.right > 24) {
+          Column({ space: 14 }) {
+            Text(this.left > 24 ? '←' : '→')
+              .fontSize('20vp').fontColor(ImeThemeV2.label).fontWeight(FontWeight.Medium)
+              .width(40).height(40).textAlign(TextAlign.Center).borderRadius(20)
+              .backgroundColor(ImeThemeV2.functionKey).accessibilityText('切换单手方向')
+              .onClick(() => { panelLayout.setLeftHand(this.left > 24) })
+            Text('⤢')
+              .fontSize('18vp').fontColor(ImeThemeV2.label)
+              .width(40).height(40).textAlign(TextAlign.Center).borderRadius(20)
+              .backgroundColor(ImeThemeV2.functionKey).accessibilityText('恢复标准键盘')
+              .onClick(() => { this.action(ImeMenuTab.Form, 'standard') })
+          }
+          .width(this.left > 24 ? this.left : this.right).height('100%')
+          .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
+          .position({ x: this.left > 24 ? 0 : this.widthVp - this.right, y: 0 })
+          .zIndex(2)
+        }
       }
       Column() {
         if (this.draft) {
@@ -322,8 +340,11 @@ struct InputMethodPanel {
           }.width('100%').layoutWeight(1).backgroundColor(ImeThemeV2.surface)
             .onAreaChange((_old: Area, area: Area) => { this.widthVp = Number(area.width) })
         }
-      }.width('100%').height('100%').padding({ left: this.left + this.sideInsetVp, right: this.right + this.sideInsetVp,
-        bottom: this.bottom + this.bottomSafeInsetVp })
+      }.width('100%').height('100%').padding({
+        left: this.mode === 'floating' ? 0 : this.left + this.sideInsetVp,
+        right: this.mode === 'floating' ? 0 : this.right + this.sideInsetVp,
+        bottom: this.bottom + this.bottomSafeInsetVp
+      })
       if (this.panel === '键盘大小') {
         ImeKeyboardResizeOverlay({ panel: $panel,
           onPreview: (_body: number, _bottom: number, room: number) => { void panelLayout.setResizeAvoidHeight(room) } })
@@ -333,7 +354,7 @@ struct InputMethodPanel {
           .position({ x: 0, y: this.heightVp - this.bottomSafeInsetVp })
           .hitTestBehavior(HitTestMode.None)
       }
-    }.width('100%').height('100%').backgroundColor(this.mode === 'onehand' || this.mode === 'floating' ? ImeThemeV2.surface : Color.Transparent)
+    }.width('100%').height('100%').backgroundColor(ImeThemeV2.surface)
       .borderRadius(this.mode === 'floating' ? 14 : 0).clip(this.mode === 'floating')
       .onAreaChange((_old: Area, area: Area) => { this.heightVp = Number(area.height) })
   }
