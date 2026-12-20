@@ -25,7 +25,7 @@ export struct ImeQwertyV2 {
   onSwitchMode: () => void = () => {}
   onOpenPanel: (panel: string) => void = () => {}
   onVoice: (phase: string) => void = () => {}
-  onModeAnchor: (x: number, w: number) => void = () => {}
+  onModeAnchor: (x: number, y: number, w: number) => void = () => {}
 
   private speaking: boolean = false
 
@@ -138,7 +138,7 @@ export struct ImeQwertyV2 {
     .layoutWeight((code === 'shift' || code === '⌫') && !this.split ? 1.5 : units).height('100%').padding(3)
     .onAreaChange((_old: Area, area: Area) => {
       if (code === '模式') {
-        this.onModeAnchor(Number(area.globalPosition.x), Number(area.width))
+        this.onModeAnchor(Number(area.globalPosition.x), Number(area.globalPosition.y), Number(area.width))
       }
     })
     .gesture(GestureGroup(GestureMode.Exclusive,

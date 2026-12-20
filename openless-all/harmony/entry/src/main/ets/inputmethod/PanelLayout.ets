@@ -633,7 +633,7 @@ class PanelLayout {
     // Only allocate extension height when a raised card is actually open so
     // declared avoidance height matches the visible keyboard 1:1.
     const extensionSlotVp = Math.max(0, Math.min(extensionSnapshot,
-      windowCapVp - baseHeightVp - (floating ? 0 : stableBottomVp) - resizeSnapshot));
+      Math.max(0, screenHeightVp * 0.68 - baseHeightVp)));
     // HM-Q4: leftHand is part of the geometry key — flipping the single-hand
     // edge swaps the published insets, which the cached-geometry early
     // return above would otherwise swallow until an unrelated resize.

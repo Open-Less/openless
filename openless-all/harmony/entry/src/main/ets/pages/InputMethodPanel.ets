@@ -60,8 +60,10 @@ struct InputMethodPanel {
   private preeditViewportLeft: number = 0
   private preeditViewportWidth: number = 0
   @State private modeAnchorX: number = 12
+  @State private modeAnchorY: number = 0
   @State private modeAnchorW: number = 48
   @State private panelGlobalLeft: number = 0
+  @State private panelGlobalTop: number = 0
   @LocalStorageProp('englishCandidates') english: string[] = []
   @LocalStorageProp('inkCandidates') ink: string[] = []
   @LocalStorageProp('candidateSize') level: number = 1
@@ -265,14 +267,14 @@ struct InputMethodPanel {
         onSpace: () => session.space(), onEnter: () => session.enter(), onSwitchMode: () => session.toggleLanguage(),
         onClearComposition: () => session.clearPreedit(this.draft),
         onOpenPanel: (id: string) => this.open(id), onVoice: (event: string) => this.voice(event),
-        onModeAnchor: (x: number, w: number) => { this.modeAnchorX = x; this.modeAnchorW = w } })
+        onModeAnchor: (x: number, y: number, w: number) => { this.modeAnchorX = x; this.modeAnchorY = y; this.modeAnchorW = w } })
     } else {
       ImeQwertyV2({ english: !this.zh, composing: !!this.draft, numberRow: this.digits && this.fits,
         split: this.mode === 'split', enterLabel: this.enterLabel,
         onKey: (v: string, literal: boolean) => this.sendKey(v, literal), onBackspace: () => { this.remove(1, false) },
         onSpace: () => session.space(), onEnter: () => session.enter(), onSwitchMode: () => session.toggleLanguage(),
         onOpenPanel: (id: string) => this.open(id), onVoice: (event: string) => this.voice(event),
-        onModeAnchor: (x: number, w: number) => { this.modeAnchorX = x; this.modeAnchorW = w } })
+        onModeAnchor: (x: number, y: number, w: number) => { this.modeAnchorX = x; this.modeAnchorY = y; this.modeAnchorW = w } })
     }
   }
 
@@ -409,7 +411,10 @@ struct InputMethodPanel {
               })
             }.width('100%')
           }.width(228).padding(10)
-            .margin({ left: Math.max(8, Math.min(Math.max(8, this.widthVp - 236), (this.modeAnchorX - this.panelGlobalLeft) + this.modeAnchorW / 2 - 114)), bottom: 52 })
+            .margin({
+              left: Math.max(8, Math.min(Math.max(8, this.widthVp - 236), (this.modeAnchorX - this.panelGlobalLeft) + this.modeAnchorW / 2 - 114)),
+              bottom: this.modeAnchorY > this.panelGlobalTop ? Math.max(54, this.heightVp - (this.modeAnchorY - this.panelGlobalTop) + 8) : 60
+            })
             .borderRadius(16)
             .backgroundColor(ImeThemeV2.surface)
         }.width('100%').height('100%').zIndex(10)
@@ -428,6 +433,7 @@ struct InputMethodPanel {
       .onAreaChange((_old: Area, area: Area) => {
         this.heightVp = Number(area.height)
         this.panelGlobalLeft = Number(area.globalPosition.x)
+        this.panelGlobalTop = Number(area.globalPosition.y)
       })
   }
 }

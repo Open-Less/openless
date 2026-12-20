@@ -24,7 +24,7 @@ export struct ImeT9V2 {
   onOpenPanel: (panel: string) => void = () => {}
   onClearComposition: () => void = () => {}
   onVoice: (phase: string) => void = () => {}
-  onModeAnchor: (x: number, w: number) => void = () => {}
+  onModeAnchor: (x: number, y: number, w: number) => void = () => {}
 
   private tapCell(n: number, numeric: boolean): void {
     if (this.busy || this.recording) return
@@ -123,7 +123,7 @@ export struct ImeT9V2 {
       }
       .layoutWeight(units).width('100%').height('100%').padding(this.inset)
       .onAreaChange((_old: Area, area: Area) => {
-        this.onModeAnchor(Number(area.globalPosition.x), Number(area.width))
+        this.onModeAnchor(Number(area.globalPosition.x), Number(area.globalPosition.y), Number(area.width))
       })
       .hitTestBehavior(HitTestMode.Block)
       .gesture(GestureGroup(GestureMode.Exclusive,

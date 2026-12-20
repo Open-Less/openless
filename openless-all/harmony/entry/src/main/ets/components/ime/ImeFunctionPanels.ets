@@ -511,10 +511,9 @@ export struct AssistantPanel {
     return this.displayText() === ''
   }
   private translationBoxTap(): void {
-    if (!this.engineReady()) return
-    // 小艺 photo_3 → photo_5：点按只进入输入态（占位从「点击开始翻译」切到
-    // 「输入要翻译的内容」）；真正发起翻译由上屏箭头触发。
+    if (!this.engineReady()) { this.enableFeature(); return }
     this.inputting = true
+    session.actorTranslationSource()
   }
   /** 右侧发送箭头：有译文预览则上屏；否则对当前选区/草稿发起翻译。 */
   private translationArrowAction(): void {
