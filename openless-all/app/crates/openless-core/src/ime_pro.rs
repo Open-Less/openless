@@ -1156,6 +1156,8 @@ mod tests {
             serde_json::from_str(r#"{"snippets":[{"trigger":"a","template":"旧常用语"}]}"#)
                 .unwrap();
         assert!(!old.snippet_prefix);
+        assert!(!old.u_mode);
+        assert!(!old.v_mode);
         assert!(!old.snippets[0].pinned);
         assert!(old.snippets[0].category.is_empty());
         old.validate().unwrap();

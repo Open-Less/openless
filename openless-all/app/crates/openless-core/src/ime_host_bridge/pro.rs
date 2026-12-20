@@ -110,6 +110,7 @@ pub(super) struct Pending {
     queries: Vec<Query>,
     initial_start: usize,
     lexicon_enabled: bool,
+    special_mode: bool,
     lease: Option<u64>,
     reservation: tx::CandidateRequest,
 }
@@ -256,6 +257,9 @@ impl Controller {
             })
             .map(|(_, s, _)| s.as_str())
             .unwrap_or("");
+        let special_mode = !english
+            && !self.pro.config.snippets.iter().any(|s| s.trigger == input)
+            && super::input_modes::candidates(&self.pro.config, &input).is_some();
         let mut queries = features::plan_prefix_vocabulary(
             policy,
             &self.pro.config,
@@ -319,6 +323,9 @@ impl Controller {
         } else {
             vec![]
         };
+        if special_mode {
+            queries.clear();
+        }
         let id = self.handle_id()?;
         let reservation = self
             .transaction
@@ -340,7 +347,8 @@ impl Controller {
             input,
             queries,
             initial_start,
-            lexicon_enabled: full || dual,
+            lexicon_enabled: (full || dual) && !special_mode,
+            special_mode,
             lease: None,
             reservation,
         });
@@ -387,6 +395,7 @@ impl Controller {
             queries,
             initial_start,
             lexicon_enabled,
+            special_mode: false,
             lease,
             reservation,
         });
@@ -430,6 +439,28 @@ impl Controller {
                     .any(|(e, r)| e.len() != r.len()))
         {
             return Err(Error::InvalidInput);
+        }
+        // Modes reserve no decoder queries and publish through the same transaction fence.
+        if p.special_mode {
+            if let Some(rows) = super::input_modes::candidates(&self.pro.config, &p.input) {
+                let mut seen = std::collections::HashSet::new();
+                let candidates = rows
+                    .into_iter()
+                    .map(|text| crate::ime_fourteen::script(&text, self.pro.config.traditional))
+                    .filter(|text| seen.insert(text.clone()))
+                    .enumerate()
+                    .map(|(i, text)| {
+                        tx::Candidate::new(
+                            tx::CandidateId(i as u64 + 1),
+                            text,
+                            0..p.input.chars().count(),
+                        )
+                    })
+                    .collect();
+                self.pro.originals.clear();
+                self.transaction.publish(p.reservation, candidates)?;
+                return Ok(());
+            }
         }
         let mut native_rows = BTreeMap::new();
         let lexicon = self.lexicon.clone();
@@ -788,6 +819,19 @@ impl Controller {
                 }
             }
         }
+        let shortcut_text = self
+            .pro
+            .config
+            .snippets
+            .iter()
+            .any(|s| s.trigger == p.input)
+            .then(|| {
+                extra
+                    .iter()
+                    .find(|(_, exact)| *exact)
+                    .map(|(s, _)| crate::ime_fourteen::script(s, self.pro.config.traditional))
+            })
+            .flatten();
         let mut output: Vec<String> = extra
             .iter()
             .filter(|(_, snippet)| *snippet)
@@ -859,9 +903,16 @@ impl Controller {
         // stays in the host raw text and any digit-bearing row is a literal
         // fallback, not a Chinese reading.
         if self.pro.config.t9 {
-            output.retain(|s| !s.chars().any(|c| c.is_ascii_digit()));
+            output.retain(|s| {
+                !s.chars().any(|c| c.is_ascii_digit()) || shortcut_text.as_ref() == Some(s)
+            });
         }
         output = trim_final_output(output);
+        // Exact user shortcuts always occupy index 1, including digit-only input.
+        // Keep an ordinary candidate first, using the literal input if none exists.
+        if let Some(text) = &shortcut_text {
+            super::input_modes::place_shortcut(&mut output, &p.input, text, CANDIDATE_CAP);
+        }
         let display_hits: BTreeMap<_, _> = hits
             .into_iter()
             .rev()
@@ -931,7 +982,7 @@ impl Controller {
             }
             self.lexicon_exposed |= !display_hits.is_empty();
             // Apply explicit blocks/pins before ranking, never bypass them in treatment.
-            if !self.daily.preferences.is_empty() {
+            if !self.daily.preferences.is_empty() && shortcut_text.is_none() {
                 self.daily_reorder()?;
             }
         }

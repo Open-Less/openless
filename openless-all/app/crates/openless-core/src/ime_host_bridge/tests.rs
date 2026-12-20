@@ -3,6 +3,8 @@ use std::collections::{BTreeSet, VecDeque};
 
 #[path = "batch1_tests.rs"]
 mod batch1;
+#[path = "batch1a_tests.rs"]
+mod batch1a;
 mod joint;
 
 #[derive(Clone, Copy)]
