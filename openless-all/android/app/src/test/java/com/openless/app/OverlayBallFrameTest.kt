@@ -791,26 +791,127 @@ class OverlayBallDispatchTest {
         assertFalse(ball.frame.available)
     }
 
-    @Test fun interruptedHoldDoesNotStopOrCancelButRealCancelStillWorks() = withBall {
+    private fun withHoldMode(block: () -> Unit) = withBall {
         val prefs = app.filesDir.resolve("OpenLess/preferences.json")
         prefs.parentFile!!.mkdirs()
         prefs.writeText("""{"androidOverlayActivationMode":"long_press"}""")
         try {
             refresh()
-            touch(MotionEvent.ACTION_DOWN)
-            confirmRecording()
-            interrupt(1, moveAfterLift = false)
-            touch(MotionEvent.ACTION_CANCEL)
-            assertEquals(listOf("start"), actions)
-            touch(MotionEvent.ACTION_DOWN)
-            touch(MotionEvent.ACTION_CANCEL)
-            assertEquals(listOf("start", "cancel"), actions)
-            app.fake.event("cancelled", app.fake.commands.first().getLong("requestId"), "00000000-0000-0000-0000-000000000001")
-            touch(MotionEvent.ACTION_DOWN)
-            app.fake.event("started", app.fake.commands.last().getLong("requestId"), "00000000-0000-0000-0000-000000000002")
-            touch(MotionEvent.ACTION_UP)
-            assertEquals(listOf("start", "cancel", "start", "stop"), actions)
+            assertFalse(ball.frame.tapMode)
+            block()
         } finally { prefs.delete() }
+    }
+
+    private fun resumeHold(firstLift: Int, readyDuringRetry: Boolean = false) = withHoldMode {
+        val events = observeFace()
+        touch(MotionEvent.ACTION_DOWN)
+        val owner = app.fake.commandOwners.single()
+        val request = app.fake.commands.single().getLong("requestId")
+        if (!readyDuringRetry) confirmRecording()
+        interrupt(firstLift)
+        touch(MotionEvent.ACTION_UP)
+        assertEquals(listOf("start"), actions)
+        assertTrue(ball.frame.available && ball.frame.activeRequestId == request)
+
+        touch(MotionEvent.ACTION_DOWN)
+        if (readyDuringRetry) confirmRecording()
+        assertEquals(listOf("start"), actions)
+        assertEquals(OverlayVisualState.Recording, ball.frame.visual)
+        touch(MotionEvent.ACTION_UP)
+        assertEquals(listOf("start", "stop"), actions)
+        val stop = app.fake.commands.last()
+        assertEquals(owner, app.fake.commandOwners.last())
+        assertEquals(request, stop.getLong("requestId"))
+        assertEquals("00000000-0000-0000-0000-000000000001", stop.getString("sessionId"))
+        assertFalse(stop.getBoolean("translation") || stop.getBoolean("quickNote"))
+        assertFalse(ball.frame.available)
+        touch(MotionEvent.ACTION_UP)
+        touch(MotionEvent.ACTION_DOWN) // Already ending.
+        touch(MotionEvent.ACTION_UP)
+        assertEquals(listOf("start", "stop"), actions)
+        assertTrue(events.isEmpty())
+    }
+
+    @Test fun firstFingerLiftsThenFreshHoldStopsOnce() = resumeHold(0)
+
+    @Test fun secondFingerLiftsThenFreshHoldStopsOnce() = resumeHold(1)
+
+    @Test fun startedAndReadyDuringFreshHoldStopOnce() = resumeHold(1, readyDuringRetry = true)
+
+    @Test fun interruptedHoldDoesNotStopOrCancelButRealCancelStillWorks() = withHoldMode {
+        touch(MotionEvent.ACTION_DOWN)
+        confirmRecording()
+        interrupt(1, moveAfterLift = false)
+        touch(MotionEvent.ACTION_CANCEL)
+        assertEquals(listOf("start"), actions)
+        touch(MotionEvent.ACTION_DOWN)
+        touch(MotionEvent.ACTION_CANCEL)
+        assertEquals(listOf("start", "cancel"), actions)
+        app.fake.event("cancelled", app.fake.commands.first().getLong("requestId"), "00000000-0000-0000-0000-000000000001")
+        touch(MotionEvent.ACTION_DOWN)
+        app.fake.event("started", app.fake.commands.last().getLong("requestId"), "00000000-0000-0000-0000-000000000002")
+        touch(MotionEvent.ACTION_UP)
+        assertEquals(listOf("start", "cancel", "start", "stop"), actions)
+    }
+
+    @Test fun resumedHoldStillCommitsSwipeInsteadOfPlainStop() = withHoldMode {
+        touch(MotionEvent.ACTION_DOWN)
+        confirmRecording()
+        interrupt(0)
+        touch(MotionEvent.ACTION_DOWN)
+        touch(MotionEvent.ACTION_MOVE, x = -1000f)
+        touch(MotionEvent.ACTION_UP)
+        assertEquals(listOf("start", "stop"), actions)
+        assertTrue(app.fake.commands.last().getBoolean("translation"))
+    }
+
+    @Test fun holdCannotAcquireMirrorOrFinishRevokedPressOnReboundRoot() = withHoldMode {
+        val mirror = "00000000-0000-0000-0000-000000000002"
+        service.onCapsuleStateChangedWithSession("recording", null, 0.5f, mirror)
+        touch(MotionEvent.ACTION_DOWN)
+        touch(MotionEvent.ACTION_UP)
+        assertFalse(ball.frame.available || ball.frame.active)
+        assertTrue(actions.isEmpty())
+        service.onCapsuleStateChangedWithSession("idle", null, 0f, mirror)
+        touch(MotionEvent.ACTION_DOWN)
+        confirmRecording()
+        interrupt(1)
+        touch(MotionEvent.ACTION_DOWN)
+        val oldTouch = Shadows.shadowOf(ball).onTouchListener!!
+        val oldOwner = app.fake.owner
+        val oldRequest = ball.frame.activeRequestId
+        service.javaClass.getDeclaredMethod("revokeNativeRoot").apply { isAccessible = true }.invoke(service)
+        assertFalse(ball.frame.available)
+        refresh()
+        assertTrue(oldOwner != app.fake.owner)
+        touch(MotionEvent.ACTION_UP)
+        assertEquals(listOf("start"), actions)
+        touch(MotionEvent.ACTION_DOWN)
+        val replacement = app.fake.commands.last().getLong("requestId")
+        assertTrue(oldRequest != replacement)
+        val lateUp = MotionEvent.obtain(1L, 2L, MotionEvent.ACTION_UP, 0f, 0f, 0)
+        try { oldTouch.onTouch(ball, lateUp) } finally { lateUp.recycle() }
+        assertTrue(ball.frame.available && ball.frame.activeRequestId == replacement)
+        touch(MotionEvent.ACTION_UP)
+        assertEquals(listOf("start", "start"), actions)
+        app.fake.event("started", replacement, "00000000-0000-0000-0000-000000000003")
+        assertEquals(listOf("start", "start", "stop"), actions)
+        assertEquals(replacement, app.fake.commands.last().getLong("requestId"))
+        assertEquals(app.fake.owner, app.fake.commandOwners.last())
+    }
+
+    @Test fun interruptedTapStillWaitsForApprovedButtonRelease() = withBall {
+        assertTrue(ball.performClick())
+        confirmRecording()
+        val events = observeFace { assertEquals(listOf("start"), actions) }
+        touch(MotionEvent.ACTION_DOWN)
+        interrupt(1)
+        assertEquals(listOf("start"), actions)
+        touch(MotionEvent.ACTION_DOWN)
+        touch(MotionEvent.ACTION_UP)
+        assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL,
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP), events)
+        assertEquals(listOf("start", "stop"), actions)
     }
 
     @Test fun failedRegistrationThenSameRootRetryRestoresGuideWithoutProducerFrame() = withBall {

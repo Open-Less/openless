@@ -1085,7 +1085,11 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
                     paramStartY = params.y
                     val tapMode = isTapActivationMode()
                     (touchedView as? OverlayBallWindow)?.configure(tapMode)
-                    if (!tapMode && !recording && !processing) {
+                    if (!tapMode && touchedView is OverlayBallWindow && capturedBinding?.active == true) {
+                        // A discarded hold leaves capture running. Reacquire release on a fresh
+                        // DOWN, not the old tail. The ball fences UP by binding and request.
+                        longPressRecording = !capturedBinding.ending && nativeMirrorSession == null && !processing
+                    } else if (!tapMode && !recording && !processing) {
                         longPressRecording = true
                         startRecordingFromOverlay()
                     }
