@@ -223,6 +223,123 @@ class OverlayBallDispatchTest {
 
     @Test fun readyBeforeMoveAcceptsRecordingCallbackOnce() = readyDuringTap(recomposed = true)
 
+    private fun readyBeforeDown(staleCallback: Boolean) = withBall {
+        assertTrue(ball.performClick())
+        val armed = ball.frame
+        confirmRecording()
+        val recording = ball.frame
+        val listener = Shadows.shadowOf(ball).onClickListener!!
+        var clicks = 0
+        ball.setOnClickListener { view ->
+            clicks++
+            listener.onClick(view)
+        }
+        val events = observeFace {
+            val callback = if (staleCallback) armed else recording
+            ball.onButtonClick(callback)
+            ball.onButtonClick(callback)
+            assertEquals(0, clicks)
+        }
+        touch(MotionEvent.ACTION_DOWN)
+        touch(MotionEvent.ACTION_UP)
+        touch(MotionEvent.ACTION_UP)
+        ball.onButtonClick(armed)
+        ball.onButtonClick(recording)
+        assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP), events)
+        assertEquals(1, clicks)
+        assertEquals(listOf("start", "stop"), actions)
+        assertEquals(armed.activeRequestId, app.fake.commands.last().getLong("requestId"))
+        assertEquals(app.fake.commandOwners.first(), app.fake.commandOwners.last())
+    }
+
+    @Test fun readyJustBeforeDownWithArmedCallbackStopsOnce() = readyBeforeDown(staleCallback = true)
+
+    @Test fun readyBeforeDownWithCurrentCallbackStopsOnce() = readyBeforeDown(staleCallback = false)
+
+    private fun yieldedStop(unconfiguredDirection: Boolean) = withBall {
+        assertTrue(ball.performClick())
+        confirmRecording()
+        val recording = ball.frame
+        val slop = ViewConfiguration.get(service).scaledTouchSlop
+        val threshold = (56 * service.resources.displayMetrics.density).toInt()
+        val dx = if (unconfiguredDirection) threshold + slop else -(slop + 1)
+        assertTrue(if (unconfiguredDirection) dx > slop else -dx in (slop + 1) until threshold)
+        val events = observeFace() // ButtonCore yielded on MOVE: no click on UP.
+        touch(MotionEvent.ACTION_DOWN)
+        touch(MotionEvent.ACTION_MOVE, x = dx.toFloat())
+        assertEquals(listOf("start"), actions)
+        touch(MotionEvent.ACTION_UP, x = dx.toFloat())
+        touch(MotionEvent.ACTION_UP, x = dx.toFloat())
+        assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP), events)
+        assertEquals(listOf("start", "stop"), actions)
+        val stop = app.fake.commands.last()
+        assertEquals(recording.activeRequestId, stop.getLong("requestId"))
+        assertEquals("00000000-0000-0000-0000-000000000001", stop.getString("sessionId"))
+        assertFalse(stop.getBoolean("translation") || stop.getBoolean("quickNote"))
+    }
+
+    @Test fun aboveSlopBelowLeftSwipeThresholdStopsWithoutCallback() = yieldedStop(false)
+
+    @Test fun unconfiguredRightSwipeStopsWithoutCallback() = yieldedStop(true)
+
+    @Test fun lostAvailabilityDuringForwardedUpRevokesStopEvenAfterRecovery() = withBall {
+        assertTrue(ball.performClick())
+        confirmRecording()
+        val recording = ball.frame
+        val events = observeFace {
+            ball.onButtonClick(recording)
+            ball.render(recording.visual, false, recording.activeRequestId)
+            ball.render(recording.visual, true, recording.activeRequestId)
+        }
+        touch(MotionEvent.ACTION_DOWN)
+        touch(MotionEvent.ACTION_UP)
+        assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP), events)
+        assertEquals(listOf("start"), actions)
+        ball.onButtonClick(recording)
+        assertEquals(listOf("start"), actions)
+        ball.onButtonClick(ball.frame)
+        assertEquals(listOf("start", "stop"), actions)
+    }
+
+    @Test fun rebindDuringForwardedUpCannotStopReplacement() = withBall {
+        assertTrue(ball.performClick())
+        confirmRecording()
+        val recording = ball.frame
+        val events = observeFace {
+            service.javaClass.getDeclaredMethod("revokeNativeRoot").apply { isAccessible = true }.invoke(service)
+            refresh()
+            assertTrue(ball.performClick())
+            ball.onButtonClick(recording)
+        }
+        touch(MotionEvent.ACTION_DOWN)
+        touch(MotionEvent.ACTION_UP)
+        assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP), events)
+        assertTrue(app.fake.commandOwners.first() != app.fake.commandOwners.last())
+        assertTrue(ball.frame.active && recording.activeRequestId != ball.frame.activeRequestId)
+        ball.onButtonClick(recording)
+        assertTrue(ball.frame.available)
+        assertEquals(listOf("start", "start"), actions)
+    }
+
+    @Test fun noCallbackDoesNotTurnDragOrInterruptedRecordingIntoTap() = withBall {
+        val events = observeFace()
+        touch(MotionEvent.ACTION_DOWN)
+        touch(MotionEvent.ACTION_MOVE, x = 100f)
+        touch(MotionEvent.ACTION_UP, x = 100f)
+        assertEquals(MotionEvent.ACTION_CANCEL, events.last())
+        assertTrue(actions.isEmpty())
+        assertTrue(ball.performClick())
+        confirmRecording()
+        touch(MotionEvent.ACTION_DOWN)
+        interrupt(0)
+        assertEquals(MotionEvent.ACTION_CANCEL, events.last())
+        assertEquals(listOf("start"), actions)
+        touch(MotionEvent.ACTION_DOWN)
+        touch(MotionEvent.ACTION_CANCEL)
+        touch(MotionEvent.ACTION_UP)
+        assertEquals(listOf("start", "cancel"), actions)
+    }
+
     private fun replaceDuringTap(rebind: Boolean, tail: Int) = withBall {
         assertTrue(ball.performClick())
         val armed = ball.frame

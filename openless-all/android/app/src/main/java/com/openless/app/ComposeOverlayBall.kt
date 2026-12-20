@@ -149,11 +149,10 @@ internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context)
 
     internal fun onButtonClick(snapshot: BallFrame) {
         val start = down
-        // ButtonCore reads its latest callback on UP. Recomposition may or may not
-        // have installed the Recording closure yet. Neither closure gets a second use.
-        if (start != null && approved) {
-            if (!livePress(start) || (snapshot !== start && snapshot !== readyFrame)) return
-        } else if (!live(snapshot)) return
+        // Active touch releases belong to dispatchTouchEvent, not the rendered
+        // closure. Non-touch actions still require the exact current snapshot.
+        if (start?.active == true || !live(snapshot)) return
+        if (start != null && approved && (snapshot !== start || !livePress(start))) return
         when {
             snapshot.expanded -> frame = snapshot.copy(expanded = false)
             !snapshot.tapMode && snapshot.mayExpand -> expandGuide(snapshot)
@@ -276,7 +275,13 @@ internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context)
             } else face.dispatchTouchEvent(event)
         }
         if (interrupted || up || cancel) {
+            // The button got its real events for feedback, but may have yielded to
+            // scroll or still hold an Armed callback. Only native approval commits
+            // a touch stop. Recheck continuity after synchronous child dispatch.
+            val stop = release == BallFrame.Release.Voice && start.active && approved &&
+                down === start && gestureRequest == start.activeRequestId && livePress(start)
             resetGesture()
+            if (stop) performClick()
             if (release == BallFrame.Release.Expand) expandGuide(start)
         }
         return true
