@@ -18,7 +18,7 @@ import {
   writeSha256Sums,
   writeUpdaterManifest,
 } from '../../../scripts/cicd/lib/release/manifest.mjs';
-import { hasCachedIosRime, hasCachedXcodeGen } from '../../../scripts/cicd/lib/platforms/ios.mjs';
+import { checkIos, hasCachedIosRime, hasCachedXcodeGen } from '../../../scripts/cicd/lib/platforms/ios.mjs';
 import { setupAppleSigningKeychain } from '../../../scripts/cicd/lib/platforms/macos.mjs';
 import { buildCargoEnv, resolveAndroidNdkEnv, sanitizeSigningEnv } from '../../../scripts/cicd/lib/toolchain.mjs';
 
@@ -371,6 +371,23 @@ assert mod.tag_version("v2.0.3-Beta.6-tauri") == "2.0.3-Beta.6"
   assert.ok(ndkEnv.CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER.endsWith(`armv7a-linux-androideabi${minSdk}-clang${extension}`));
   assert.ok(ndkEnv.CARGO_TARGET_I686_LINUX_ANDROID_LINKER.endsWith(`i686-linux-android${minSdk}-clang${extension}`));
   assert.ok(ndkEnv.CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER.endsWith(`x86_64-linux-android${minSdk}-clang${extension}`));
+
+  const iosDryRun = [];
+  const originalStdoutWrite = process.stdout.write;
+  try {
+    process.stdout.write = (chunk) => {
+      iosDryRun.push(String(chunk));
+      return true;
+    };
+    checkIos({ dryRun: true });
+  } finally {
+    process.stdout.write = originalStdoutWrite;
+  }
+  const iosPlan = iosDryRun.join('');
+  assert.match(iosPlan, /swift test --package-path openless-all\/ios\/Packages\/OpenLessShared/);
+  assert.match(iosPlan, /cargo test --manifest-path openless-all\/ios\/CoreHost\/Cargo\.toml/);
+  assert.match(iosPlan, /cargo test --manifest-path openless-all\/app\/Cargo\.toml/);
+  assert.match(iosPlan, /bash scripts\/test-audio\.sh/);
 } finally {
   rmSync(sandbox, { recursive: true, force: true });
 }

@@ -112,7 +112,7 @@ runs:
         shared-key: ${{ inputs.cache-key }}
         workspaces: ${{ inputs.workspaces }}
         cache-on-failure: ${{ inputs.desktop-package != 'true' && inputs.cache-on-failure == 'true' }}
-        save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') }}
+        save-if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')) }}
 
     - uses: Mozilla-Actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
       if: inputs.remote-objects == 'true'
