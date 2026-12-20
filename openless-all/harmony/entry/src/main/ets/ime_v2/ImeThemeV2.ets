@@ -54,6 +54,11 @@ export class ImeThemeV2 extends ImeTheme {
     return ImeThemeV2.clamp(Math.min(horizontal, vertical), 0.72, 1.25)
   }
 
+  // Measured keyboard body excludes the candidate bar and bottom inset.
+  static bodyScale(width: number, height: number): number {
+    return ImeThemeV2.clamp(Math.min(width / 360, height / 210), 0.62, 1.25)
+  }
+
   static font(base: number, factor: number = 1): string {
     return `${Math.round(base * factor * 10) / 10}vp`
   }

@@ -1,9 +1,17 @@
+import { ImeThemeV2 } from './ImeThemeV2'
+
 const ALPHA = 'QWERTYUIOPASDFGHJKLZXCVBNM'
 const ALT = "1234567890~@#!%&*()'/-_:;?"
 
 @Component
 export struct ImeQwertyV2 {
-  @Prop english: boolean = false
+  @Prop @Watch('resetShift') english: boolean = false
+  @LocalStorageProp('secondaryPreview') preview: boolean = true
+  @LocalStorageProp('swipeSymbols') swipe: boolean = true
+  @LocalStorageProp('keyFontSize') keyFont: number = 22
+  @LocalStorageProp('holdDelay') hold: number = 350
+  @LocalStorageProp('swipeDistance') distance: number = 26
+  @State private scale: number = 1
   @Prop composing: boolean = false
   @Prop numberRow: boolean = false
   @Prop split: boolean = false
@@ -26,17 +34,31 @@ export struct ImeQwertyV2 {
     this.onVoice(phase)
   }
 
+  private resetShift(): void {
+    this.shiftLevel = 0
+  }
+
   private secondary(code: string): string {
     const index = ALPHA.indexOf(code)
-    return index < 0 || (index < 10 && this.numberRow) ? '' : ALT.charAt(index)
+    return index < 0 ? '' : ALT.charAt(index)
+  }
+
+  private showHint(code: string): boolean {
+    return this.preview && !!this.secondary(code) && (!this.numberRow || ALPHA.indexOf(code) >= 10)
+  }
+
+  private size(code: string): string {
+    if (code === 'shift' && !this.english && this.composing) return ImeThemeV2.font(14, this.scale)
+    if (code === '⌫' || code === 'shift') return ImeThemeV2.font(22, this.scale)
+    if (code === '123') return ImeThemeV2.font(13, this.scale)
+    return ImeThemeV2.font(code.length === 1 ? this.keyFont * 0.86 : 15, this.scale)
   }
 
   private caption(code: string): string {
     if (code === 'shift') {
       if (!this.english && this.composing) return '分词'
-      return this.english && this.shiftLevel === 2 ? '⇪' : '⇧'
+      return this.shiftLevel === 2 ? '⇪' : '⇧'
     }
-    if (code === 'lang') return this.english ? 'EN' : '中'
     if (code === 'enter') return this.enterLabel
     if (code === ',') return this.english ? ',' : '，'
     if (code === '.') return this.english ? '.' : '。'
@@ -48,7 +70,7 @@ export struct ImeQwertyV2 {
       case 'shift':
         if (this.english) this.shiftLevel = (this.shiftLevel + 1) % 3
         else if (this.composing) this.onKey("'", false)
-        else this.onSwitchMode()
+        else this.shiftLevel = this.shiftLevel === 2 ? 0 : 2
         return
       case 'lang':
         this.shiftLevel = 0
@@ -61,7 +83,8 @@ export struct ImeQwertyV2 {
       case '123': this.onOpenPanel('numbers'); return
     }
     if (ALPHA.includes(code)) {
-      this.onKey(this.english ? this.caption(code) : code.toLowerCase(), this.english)
+      const direct = this.english || this.shiftLevel === 2
+      this.onKey(direct ? this.caption(code) : code.toLowerCase(), direct)
       if (this.shiftLevel === 1) this.shiftLevel = 0
     } else {
       this.onKey(this.caption(code), true)
@@ -77,26 +100,41 @@ export struct ImeQwertyV2 {
   private cap(code: string, units: number = 1) {
     Stack() {
       Stack() {
-        Text(this.caption(code))
-          .fontSize(ALPHA.includes(code) ? 21 : 15)
-          .fontColor(code === 'enter' ? '#FFFFFF' : '#202631')
-          .maxLines(1)
-        if (this.secondary(code)) {
+        if (code === '空格') {
+          Image($r('app.media.ime_microphone')).width(20 * this.scale).height(20 * this.scale)
+            .fillColor(ImeThemeV2.secondary).accessibilityText('空格，按住说话')
+        } else if (code === 'lang') {
+          Row() {
+            Text(this.english ? '英' : '中').fontSize(ImeThemeV2.font(14, this.scale))
+              .fontColor(ImeThemeV2.label).fontWeight(FontWeight.Bold)
+            Text(this.english ? '/中' : '/英').fontSize(ImeThemeV2.font(10, this.scale))
+              .fontColor(ImeThemeV2.secondary)
+          }
+        } else {
+          Text(this.caption(code))
+            .fontSize(this.size(code)).minFontSize('8vp').maxFontSize(this.size(code))
+            .fontColor(code === 'enter' ? ImeThemeV2.onAccent : ImeThemeV2.label)
+            .maxLines(1).offset({ y: this.showHint(code) ? 2 * this.scale : 0 })
+        }
+        if (this.showHint(code)) {
           Text(this.secondary(code))
-            .fontSize(10).fontColor('#687380')
-            .position({ x: '68%', y: '2%' })
+            .fontSize(ImeThemeV2.font(9.3, this.scale)).fontColor(ImeThemeV2.hintSecondary)
+            .width('100%').textAlign(TextAlign.End).padding({ right: 3 })
+            .position({ x: 0, y: 1 })
         }
       }
       .width('100%').height('100%').borderRadius(6)
-      .backgroundColor(code === 'enter' ? '#16865F' :
-        (code === 'shift' && this.english && this.shiftLevel ? '#A4E6C9' :
-          (code.length === 1 && code !== '⌫' && code !== '符') || code === '空格' ? '#FFFFFF' : '#D1D7DF'))
+      .backgroundColor(code === 'enter' ? ImeThemeV2.accent :
+        (code === 'shift' && this.shiftLevel ? ImeThemeV2.selected :
+          (code.length === 1 && code !== '⌫' && code !== '符') || code === '空格' ? ImeThemeV2.key : ImeThemeV2.functionKey))
     }
     .layoutWeight((code === 'shift' || code === '⌫') && !this.split ? 1.5 : units).height('100%').padding(2)
     .gesture(GestureGroup(GestureMode.Exclusive,
-      PanGesture({ direction: PanDirection.Up, distance: 9 })
-        .onActionStart(() => this.alternate(code)),
-      LongPressGesture({ repeat: false, duration: 350 })
+      PanGesture({ direction: PanDirection.Up, distance: this.distance })
+        .onActionStart(() => {
+          if (this.swipe || code === 'lang') this.alternate(code)
+        }),
+      LongPressGesture({ repeat: false, duration: this.hold })
         .onAction(() => {
           if (code === '空格') this.voicePhase('start')
           else this.alternate(code)
@@ -123,7 +161,7 @@ export struct ImeQwertyV2 {
     Row() {
       this.sequence(leftKeys)
       if (this.split) {
-        Blank().layoutWeight(1)
+        Blank().width('14.2857%')
       }
       this.sequence(rightKeys)
     }.width('100%').layoutWeight(1)
@@ -146,27 +184,40 @@ export struct ImeQwertyV2 {
         this.cap('shift')
         this.sequence('ZXCV')
         if (this.split) {
-          Blank().layoutWeight(1)
+          Blank().width('14.2857%')
           this.cap('V')
         }
         this.sequence('BNM')
         this.cap('⌫')
       }.width('100%').layoutWeight(1)
       Row() {
-        this.cap('符')
-        this.cap('lang', 1.1)
-        this.cap(',')
         if (this.split) {
-          this.cap('空格', 1.9)
-          Blank().layoutWeight(1)
-          this.cap('空格', 1.4)
+          Row() {
+            this.cap('符')
+            this.cap('lang', 1.1)
+            this.cap(',')
+            this.cap('空格', 3)
+          }.layoutWeight(1).height('100%')
+          Blank().width('14.2857%')
+          Row() {
+            this.cap('空格', 3)
+            this.cap('.')
+            this.cap('123')
+            this.cap('enter', 1.6)
+          }.layoutWeight(1).height('100%')
         } else {
+          this.cap('符')
+          this.cap('lang', 1.1)
+          this.cap(',')
           this.cap('空格', 3)
+          this.cap('.')
+          this.cap('123')
+          this.cap('enter', 1.6)
         }
-        this.cap('.')
-        this.cap('123')
-        this.cap('enter', 1.6)
       }.width('100%').layoutWeight(1)
     }.width('100%').height('100%')
+    .onAreaChange((_old: Area, area: Area) => {
+      this.scale = ImeThemeV2.bodyScale(Number(area.width), Number(area.height))
+    })
   }
 }
