@@ -1689,37 +1689,35 @@ export struct ImeToolbarEditor {
     }.width('100%')
   }
   @Builder draftSlotPreview() {
-    Row({ space: 8 }) {
-      ForEach(this.draftSlots, (id: string) => {
-        Stack({ alignContent: Alignment.Center }) {
-          ImeToolIcon({ glyph: id, iconSize: 22 })
-          Text('−').fontSize('12vp').fontColor(Color.White).width(18).height(18)
-            .textAlign(TextAlign.Center).backgroundColor('#B84A4A').borderRadius(9)
-            .position({ right: -4, top: -4 }).onClick(() => this.removeSlot(id))
-        }.width(42).height(42).borderRadius(21).backgroundColor(ImeTheme.key)
-      }, (id: string) => 'draft-' + id)
-      if (this.draftSlots.length < 4) {
-        Text('+').fontSize('22vp').fontColor(ImeTheme.secondary).width(42).height(42)
-          .textAlign(TextAlign.Center).borderRadius(21).backgroundColor(ImeTheme.key)
-      }
-    }.width('100%').height(52)
-  }
-  @Builder editorActions() {
-    Row({ space: 10 }) {
-      Button('取消').layoutWeight(1).onClick(() => this.cancel())
-      Button('确认').layoutWeight(1).backgroundColor(ImeTheme.accent).fontColor(Color.White)
-        .onClick(() => this.confirm())
-    }.width('100%').height(40)
+    Row() {
+      Stack({ alignContent: Alignment.Center }) {
+        Text('✕').fontSize('18vp').fontColor(ImeTheme.label)
+      }.width(44).height(44).accessibilityText('取消').onClick(() => this.cancel())
+      ForEach([0, 1, 2, 3], (slotIdx: number) => {
+        Row() {
+          if (slotIdx < this.draftSlots.length) {
+            Stack({ alignContent: Alignment.Center }) {
+              ImeToolIcon({ glyph: this.draftSlots[slotIdx], iconSize: 24 })
+              Text('−').fontSize('11vp').fontColor(Color.White).width(16).height(16)
+                .textAlign(TextAlign.Center).backgroundColor('#B84A4A').borderRadius(8)
+                .position({ right: -3, top: -3 }).onClick(() => this.removeSlot(this.draftSlots[slotIdx]))
+            }.width(36).height(36).borderRadius(18).backgroundColor(ImeTheme.key)
+          } else {
+            Stack({ alignContent: Alignment.Center }) {
+              Text('+').fontSize('18vp').fontColor(ImeTheme.secondary)
+            }.width(36).height(36).borderRadius(18).backgroundColor(ImeTheme.functionKey)
+          }
+        }.layoutWeight(1).height('100%').justifyContent(FlexAlign.Center)
+      }, (slotIdx: number) => `slot-${slotIdx}-${slotIdx < this.draftSlots.length ? this.draftSlots[slotIdx] : 'empty'}`)
+      Stack({ alignContent: Alignment.Center }) {
+        Text('✓').fontSize('18vp').fontColor(ImeTheme.accent).fontWeight(FontWeight.Bold)
+      }.width(44).height(44).accessibilityText('确认').onClick(() => this.confirm())
+    }.width('100%').height(44).alignItems(VerticalAlign.Center)
   }
 
   build() {
-    // HM-Fix-6 / HM-Q5 下方可选区：每行 4 个的网格、圆角边框卡片；已经在
-    // 顶部工具栏的项直接隐藏（catalogueVisible 过滤），点任意项平滑加入
-    // 顶部（addToToolbar 带 animateTo + .transition，满 4 提示）。顶部
-    // 预览条（InputMethodPanel.toolbarPreviewBar）承担删除（「−」角标）。
     Column({ space: 6 }) {
       this.draftSlotPreview()
-      this.editorActions()
       Text(this.draftSlots.length >= 4 ? '工具栏已满（4/4），点顶部图标的「−」移除一项后可再添加' :
         `可选工具 · 已添加 ${this.draftSlots.length}/4，点按加入顶部工具栏`)
         .fontSize('12vp').fontColor(ImeTheme.secondary).maxLines(1).width('100%')

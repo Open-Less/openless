@@ -120,8 +120,7 @@ export struct ImeQwertyV2 {
         } else {
           Text(this.caption(code))
             .fontSize(this.fontSizeFor(code)).minFontSize('8vp').maxFontSize(this.fontSizeFor(code))
-            .fontColor(code === 'enter' ? ImeThemeV2.onAccent :
-              (code === '⌫' || code === '123' ? ImeThemeV2.secondary : ImeThemeV2.label))
+            .fontColor(code === 'enter' ? ImeThemeV2.onAccent : ImeThemeV2.label)
             .maxLines(1).offset({ y: this.showHint(code) ? 2 * this.uiScale : 0 })
         }
         if (this.showHint(code)) {
@@ -138,7 +137,7 @@ export struct ImeQwertyV2 {
     }
     .layoutWeight((code === 'shift' || code === '⌫') && !this.split ? 1.5 : units).height('100%').padding(3)
     .onAreaChange((_old: Area, area: Area) => {
-      if (code === '模式' || code === 'lang') {
+      if (code === '模式') {
         this.onModeAnchor(Number(area.globalPosition.x), Number(area.width))
       }
     })

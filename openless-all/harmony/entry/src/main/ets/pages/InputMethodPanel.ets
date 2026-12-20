@@ -61,6 +61,7 @@ struct InputMethodPanel {
   private preeditViewportWidth: number = 0
   @State private modeAnchorX: number = 12
   @State private modeAnchorW: number = 48
+  @State private panelGlobalLeft: number = 0
   @LocalStorageProp('englishCandidates') english: string[] = []
   @LocalStorageProp('inkCandidates') ink: string[] = []
   @LocalStorageProp('candidateSize') level: number = 1
@@ -408,7 +409,7 @@ struct InputMethodPanel {
               })
             }.width('100%')
           }.width(228).padding(10)
-            .margin({ left: Math.max(8, Math.min(Math.max(8, this.widthVp - 236), this.modeAnchorX + this.modeAnchorW / 2 - 114)), bottom: 52 })
+            .margin({ left: Math.max(8, Math.min(Math.max(8, this.widthVp - 236), (this.modeAnchorX - this.panelGlobalLeft) + this.modeAnchorW / 2 - 114)), bottom: 52 })
             .borderRadius(16)
             .backgroundColor(ImeThemeV2.surface)
         }.width('100%').height('100%').zIndex(10)
@@ -424,6 +425,9 @@ struct InputMethodPanel {
       }
     }.width('100%').height('100%').backgroundColor(this.mode === 'floating' ? ImeThemeV2.surface : Color.Transparent)
       .borderRadius(this.mode === 'floating' ? 14 : 0).clip(this.mode === 'floating')
-      .onAreaChange((_old: Area, area: Area) => { this.heightVp = Number(area.height) })
+      .onAreaChange((_old: Area, area: Area) => {
+        this.heightVp = Number(area.height)
+        this.panelGlobalLeft = Number(area.globalPosition.x)
+      })
   }
 }
