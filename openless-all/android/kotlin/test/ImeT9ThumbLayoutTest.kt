@@ -2,6 +2,8 @@ package com.openless.app
 
 import android.app.Activity
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
@@ -160,7 +162,7 @@ class ImeT9ThumbLayoutTest {
         }
     }
 
-    @Test fun thumbSplitSwapFlipsWholeSidesAndActionsStayClickable() {
+    @Test fun thumbSplitSwapFlipsMiddlePadsAndKeepsSideRails() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val c = owner.get()
             val actions = mutableListOf<ImeKeyAction>()
@@ -172,14 +174,23 @@ class ImeT9ThumbLayoutTest {
             panel.showLocalChinese("pinyin9", emptyList()) {}
             measureLayout(panel, 1080)
             val split = panel.findViewWithTag<ViewGroup>("ime-t9-split")!!
-            assertEquals("ime-t9-punctuation", split.getChildAt(0).tag.toString())
-            assertEquals("ime-t9-actions", split.getChildAt(4).tag.toString())
+            assertEquals(listOf("ime-t9-punctuation", "ime-t9-digits", "ime-t9-swap-gap", "ime-t9-pinyin", "ime-t9-actions"),
+                (0 until split.childCount).map { split.getChildAt(it).tag.toString() })
+            val punctuationLeft = split.getChildAt(0).left
+            val actionsLeft = split.getChildAt(4).left
+            val digitsLeft = split.getChildAt(1).left
+            val pinyinLeft = split.getChildAt(3).left
+            assertTrue(digitsLeft < pinyinLeft)
 
             panel.findViewWithTag<View>("ime-t9-swap")!!.performClick()
             measureLayout(panel, 1080)
             val swapped = panel.findViewWithTag<ViewGroup>("ime-t9-split")!!
-            assertEquals(listOf("ime-t9-actions", "ime-t9-pinyin", "ime-t9-swap-gap", "ime-t9-digits", "ime-t9-punctuation"),
+            assertEquals(listOf("ime-t9-punctuation", "ime-t9-pinyin", "ime-t9-swap-gap", "ime-t9-digits", "ime-t9-actions"),
                 (0 until swapped.childCount).map { swapped.getChildAt(it).tag.toString() })
+            assertEquals("punctuation rail stays in place", punctuationLeft, swapped.getChildAt(0).left)
+            assertEquals("action rail stays in place", actionsLeft, swapped.getChildAt(4).left)
+            assertEquals("pinyin pad moves to the digit side", digitsLeft, swapped.getChildAt(1).left)
+            assertEquals("digit pad moves to the pinyin side", pinyinLeft, swapped.getChildAt(3).left)
 
             panel.findViewWithTag<View>("ime-key-t9-digit-1")!!.performClick()
             panel.findViewWithTag<View>("ime-key-t9-2 abc")!!.performClick()
@@ -193,6 +204,30 @@ class ImeT9ThumbLayoutTest {
             assertEquals(1, cleared)
             panel.findViewWithTag<View>("ime-t9-emoji")!!.performClick()
             assertNotNull("emoji key opens the local emoji panel", panel.findViewWithTag<View>("ime-kaomoji-panel"))
+        }
+    }
+
+    @Test fun thumbSplitDigitKeysUseWhiteKeyBackgroundLikePinyinKeys() {
+        val panel = ImeTypingPanel(context, ImePalette.resolve(false), View(context), {}, {}, { false }, {})
+        panel.setKeyboardForm(ImeKeyboardForm.Split)
+        panel.showLocalChinese("pinyin9", emptyList()) {}
+        measureLayout(panel, 1080)
+        val palette = ImePalette.resolve(false)
+        fun fillColor(view: View): Int {
+            val bitmap = Bitmap.createBitmap(view.width.coerceAtLeast(1), view.height.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+            view.draw(Canvas(bitmap))
+            val color = bitmap.getPixel((view.width * 0.12f).toInt().coerceAtLeast(1), (view.height * 0.5f).toInt())
+            bitmap.recycle()
+            return color
+        }
+        val pinyinColor = fillColor(panel.findViewWithTag<View>("ime-key-t9-2 abc")!!)
+        assertEquals("pinyin key uses palette.key", palette.key, pinyinColor)
+        assertNotEquals("pinyin key must be white, not gray auxiliary", palette.auxiliary, pinyinColor)
+        for (n in 0..9) {
+            val color = fillColor(panel.findViewWithTag<View>("ime-key-t9-digit-$n")!!)
+            assertEquals("digit $n must match pinyin key background", pinyinColor, color)
+            assertNotEquals("digit $n must not be gray auxiliary", palette.auxiliary, color)
+            assertEquals("digit $n background is palette.key", palette.key, color)
         }
     }
 
