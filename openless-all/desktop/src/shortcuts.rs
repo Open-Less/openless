@@ -337,6 +337,19 @@ impl Platform {
                         Some((active_context(&weak, false)?, key))
                     }));
                 }
+                #[cfg(target_os = "macos")]
+                {
+                    let weak_qa = Arc::downgrade(&core);
+                    monitor.set_voice_qa_ordinary_active_source(Arc::new(move || {
+                        let Some(core) = weak_qa.upgrade() else {
+                            return false;
+                        };
+                        let phase = core.snapshot().dictation.phase;
+                        matches!(phase, DictationPhase::Starting | DictationPhase::Recording)
+                            && core.dictation_output_target()
+                                != Some(DictationOutputTarget::AskComposer)
+                    }));
+                }
                 status.adapter = monitor.kind();
                 status.state = HotkeyStatusState::Installed;
                 bindings.modifier = Some(monitor);
@@ -401,6 +414,25 @@ impl Platform {
                     }));
                 }
                 HotkeyEvent::FnRecordingPressed => {}
+                #[cfg(target_os = "macos")]
+                HotkeyEvent::VoiceQa(action) => {
+                    use openless_desktop_host::voice_qa_hotkey::VoiceQaHotkeyAction;
+                    let gesture = match action {
+                        VoiceQaHotkeyAction::Start { gesture_id } => {
+                            openless_ui::VoiceQaGesture::Start { gesture_id }
+                        }
+                        VoiceQaHotkeyAction::StopAndSubmit { gesture_id } => {
+                            openless_ui::VoiceQaGesture::StopAndSubmit { gesture_id }
+                        }
+                        VoiceQaHotkeyAction::Cancel { gesture_id } => {
+                            openless_ui::VoiceQaGesture::Cancel { gesture_id }
+                        }
+                        VoiceQaHotkeyAction::Dismiss { gesture_id } => {
+                            openless_ui::VoiceQaGesture::Dismiss { gesture_id }
+                        }
+                    };
+                    let _ = send.try_send(HostMessage::VoiceQa(gesture));
+                }
             }
         })?;
         let weak = Arc::downgrade(&core);
@@ -898,6 +930,24 @@ impl openless_ui::Platform for Platform {
             openless_desktop_host::native_audio_cue::play_start();
         } else if !active {
             openless_desktop_host::native_audio_cue::stop();
+        }
+    }
+    #[cfg(target_os = "macos")]
+    fn voice_qa_mark_finalizing(&self, gesture_id: u64) {
+        if let Some(monitor) = self.registered.lock().modifier.as_ref() {
+            monitor.voice_qa_mark_finalizing(gesture_id);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    fn voice_qa_mark_window_open(&self, gesture_id: u64) {
+        if let Some(monitor) = self.registered.lock().modifier.as_ref() {
+            monitor.voice_qa_mark_window_open(gesture_id);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    fn voice_qa_finish(&self, gesture_id: Option<u64>) {
+        if let Some(monitor) = self.registered.lock().modifier.as_ref() {
+            monitor.voice_qa_finish(gesture_id);
         }
     }
 }

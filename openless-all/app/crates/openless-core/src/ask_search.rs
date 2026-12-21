@@ -14,6 +14,218 @@ const SEARCH_DEADLINE: Duration = Duration::from_secs(15);
 const MAX_PAGE_READS: usize = 3;
 const MAX_SOURCE_URL_BYTES: usize = 4096;
 
+/// Deterministic guard deciding whether an `auto` web-search turn must perform
+/// real live search (explicit search instructions or clearly realtime/time-sensitive
+/// queries), rather than allowing an unverified model-only answer.
+///
+/// Explicit instructions NOT to search the web always take precedence.
+pub fn requires_live_search(query: &str) -> bool {
+    let normalized = query.trim().to_lowercase().replace('’', "'");
+    if normalized.is_empty() {
+        return false;
+    }
+
+    const NEGATED_SEARCH_CUES: &[&str] = &[
+        "不要联网", "别联网", "不联网", "无需联网", "不用联网", "不需要联网", "禁止联网", "请勿联网",
+        "不要上网", "别上网", "不要搜索", "不用搜索", "无需搜索",
+        "don't search", "do not search", "without searching", "without web search",
+        "no web search", "no online search", "don't browse", "do not browse",
+        "don't google", "do not google", "offline only",
+    ];
+    if NEGATED_SEARCH_CUES.iter().any(|cue| normalized.contains(cue)) {
+        return false;
+    }
+
+    const EXPLICIT_CUES: &[&str] = &[
+        "联网", "上网查", "上网搜", "网上查", "网上搜", "搜索一下", "查一下最新",
+        "帮我搜", "在线搜索", "网页搜索", "全网搜索",
+        "search online", "web search", "search the web", "look up online", "search google",
+    ];
+    if EXPLICIT_CUES.iter().any(|cue| normalized.contains(cue)) {
+        return true;
+    }
+    if normalized.starts_with("google ")
+        || normalized.contains("please google ")
+        || normalized.contains("can you google ")
+        || normalized.contains("could you google ")
+        || normalized.contains("help me google ")
+    {
+        return true;
+    }
+
+    const REALTIME_CUES: &[&str] = &[
+        "今天的新闻", "今日新闻", "今天新闻", "今天天气", "今天的天气", "今日天气",
+        "最新新闻", "最新消息", "热点新闻", "实时新闻", "实时汇率", "今天汇率", "今日汇率",
+        "最新汇率", "最新股价", "实时股价", "今天股价", "今日股价", "实时比分", "最新比分",
+        "today's news", "todays news", "news today", "latest news", "breaking news", "current news",
+        "current weather", "weather today", "today's weather", "todays weather",
+        "live score", "live scores", "exchange rate today", "current exchange rate",
+        "live exchange rate", "stock price today", "current stock price", "latest stock price",
+    ];
+    REALTIME_CUES.iter().any(|cue| normalized.contains(cue))
+}
+
+/// Clean a user question into a safe, bounded public search query.
+pub fn clean_search_query(query: &str) -> String {
+    let collapsed = query
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let trimmed = collapsed.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+
+    let mut stripped = trimmed;
+    const PREFIXES: &[&str] = &[
+        "请帮我联网搜索一下", "请帮我联网查一下", "请帮我联网查", "请联网搜索一下",
+        "请联网查一下", "请联网搜索", "请联网查", "帮我联网搜索一下", "帮我联网查一下",
+        "帮我联网查", "联网搜索一下", "联网查一下", "联网搜索", "联网查",
+        "请上网查一下", "请上网查", "上网查一下", "上网查", "上网搜一下", "上网搜",
+        "网上查一下", "网上查", "网上搜一下", "网上搜", "帮我搜一下", "帮我搜", "搜索一下",
+    ];
+    for prefix in PREFIXES {
+        if let Some(rest) = stripped.strip_prefix(prefix) {
+            let rest = rest.trim_start_matches(|c: char| {
+                c.is_whitespace() || matches!(c, '：' | ':' | '，' | ',')
+            });
+            if !rest.is_empty() {
+                stripped = rest;
+                break;
+            }
+        }
+    }
+
+    let lower = stripped.to_lowercase();
+    const EN_PREFIXES: &[&str] = &[
+        "please search online for ", "please search the web for ", "please look up online ",
+        "please google ", "search online for ", "search the web for ", "web search for ",
+        "look up online ", "search online ", "web search ", "google ",
+    ];
+    for prefix in EN_PREFIXES {
+        if lower.starts_with(prefix) && stripped.len() > prefix.len() {
+            let candidate = stripped[prefix.len()..].trim();
+            if !candidate.is_empty() {
+                stripped = candidate;
+                break;
+            }
+        }
+    }
+
+    stripped.chars().take(MAX_PUBLIC_QUERY_CHARS).collect()
+}
+
+fn contains_private_or_sensitive_material(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    const SENSITIVE_TERMS: &[&str] = &[
+        "token", "password", "passwd", "secret", "api_key", "api key", "apikey",
+        "access_key", "access key", "private_key", "private key", "credential",
+        "authorization", "bearer ", "cookie", "session_id", "ssn", "my account", "my email",
+        "密码", "口令", "令牌", "密钥", "秘钥", "私钥", "账号", "账户", "卡号", "身份证",
+        "手机号", "验证码",
+    ];
+    if SENSITIVE_TERMS.iter().any(|term| lower.contains(term)) {
+        return true;
+    }
+    for raw_word in text.split_whitespace() {
+        let word = raw_word.trim_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '"' | '\'' | '(' | ')' | '[' | ']'));
+        if word.contains('@') && word.split('@').count() == 2 {
+            let mut parts = word.split('@');
+            if parts.next().is_some_and(|u| !u.is_empty())
+                && parts.next().is_some_and(|d| d.contains('.'))
+            {
+                return true;
+            }
+        }
+        let lower_word = word.to_ascii_lowercase();
+        if [
+            "sk-", "pk-", "rk-", "ghp_", "gho_", "ghu_", "ghs_", "xoxb-", "xoxp-", "aiza", "akia",
+        ]
+        .iter()
+        .any(|prefix| lower_word.starts_with(prefix) && word.len() >= 10)
+        {
+            return true;
+        }
+        if word.len() >= 8
+            && word.contains('_')
+            && word.chars().any(|c| c.is_ascii_digit())
+            && word
+                .chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn split_clauses(text: &str) -> Vec<&str> {
+    let mut clauses = Vec::new();
+    let mut start = 0usize;
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i < text.len() {
+        let ch = text[i..].chars().next().unwrap();
+        let next = i + ch.len_utf8();
+        let boundary = matches!(ch, '\n' | '。' | '！' | '？' | '；' | ';')
+            || (matches!(ch, '.' | '!' | '?')
+                && (next == bytes.len() || text[next..].starts_with(char::is_whitespace)));
+        if boundary {
+            let slice = text[start..next].trim();
+            if !slice.is_empty() {
+                clauses.push(slice);
+            }
+            start = next;
+        }
+        i = next;
+    }
+    let tail = text[start..].trim();
+    if !tail.is_empty() {
+        clauses.push(tail);
+    }
+    clauses
+}
+
+/// Extract a strictly public-topic search query for proactive fallback search.
+/// Drops any clause carrying private/sensitive tokens or identifiers; returns
+/// `None` if no safe public topic remains.
+pub fn extract_public_search_query(query: &str) -> Option<String> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if !contains_private_or_sensitive_material(trimmed) {
+        let cleaned = clean_search_query(trimmed);
+        return (!cleaned.is_empty()).then_some(cleaned);
+    }
+    let safe_clauses: Vec<&str> = split_clauses(trimmed)
+        .into_iter()
+        .filter(|clause| !contains_private_or_sensitive_material(clause))
+        .collect();
+    if safe_clauses.is_empty() {
+        return None;
+    }
+    let preferred: Vec<&str> = safe_clauses
+        .iter()
+        .copied()
+        .filter(|clause| requires_live_search(clause))
+        .collect();
+    let chosen = if preferred.is_empty() {
+        safe_clauses.join(" ")
+    } else {
+        preferred.join(" ")
+    };
+    let cleaned = clean_search_query(&chosen);
+    if cleaned.is_empty() || contains_private_or_sensitive_material(&cleaned) {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum PublicQueryError {
     #[error("The public search query is empty")]
@@ -752,5 +964,70 @@ mod tests {
                 SearchUpdate::Status(SearchStatus::Cancelled),
             ]
         ));
+    }
+
+    #[test]
+    fn requires_live_search_matches_explicit_realtime_and_honors_negations() {
+        for must_search in [
+            "请联网查今天的新闻",
+            "联网搜索 Rust 最新版本",
+            "今天天气怎么样",
+            "实时汇率美元兑人民币",
+            "Please search online for Rust releases",
+            "What is today's news?",
+            "What is today’s news?",
+            "google Rust 1.85 release notes",
+        ] {
+            assert!(
+                requires_live_search(must_search),
+                "expected requires_live_search=true for: {must_search}"
+            );
+        }
+
+        for no_search in [
+            "",
+            "   ",
+            "什么是 RAG？",
+            "Rust 的所有权机制是什么",
+            "Explain TCP handshake",
+            "What is Google Cloud?",
+            // Explicit prohibitions must override substring matches
+            "不要联网，直接解释 Rust 的所有权",
+            "不用联网，讲讲今天的天气概念",
+            "Please do not search the web, just explain today's news format",
+            "Don't search online; answer offline only",
+        ] {
+            assert!(
+                !requires_live_search(no_search),
+                "expected requires_live_search=false for: {no_search}"
+            );
+        }
+    }
+
+    #[test]
+    fn extract_public_search_query_strips_private_clauses_and_blocks_secrets() {
+        assert_eq!(
+            extract_public_search_query("请联网查今天的新闻").as_deref(),
+            Some("今天的新闻")
+        );
+        assert_eq!(
+            extract_public_search_query(
+                "My account token is PRIVATE_TOKEN_123. What is today's news?"
+            )
+            .as_deref(),
+            Some("What is today's news?")
+        );
+        assert_eq!(
+            extract_public_search_query("我的密码是 123456。今天天气怎么样？").as_deref(),
+            Some("今天天气怎么样？")
+        );
+        assert_eq!(
+            extract_public_search_query("请联网查我的 API key sk-1234567890abcdef"),
+            None
+        );
+        assert_eq!(
+            extract_public_search_query("Search online for user@example.com secret token"),
+            None
+        );
     }
 }

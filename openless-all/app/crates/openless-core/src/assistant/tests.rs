@@ -167,8 +167,15 @@ impl AssistantContextProvider for Context {
 #[derive(Default)]
 struct Search {
     calls: AtomicUsize,
+    disabled: AtomicBool,
+    queries: Mutex<Vec<String>>,
+    outcome: Mutex<Option<Result<AskSearchResult, BackendError>>>,
 }
 impl crate::ask::SearchTool for Search {
+    fn enabled(&self) -> BoxFuture<'_, Result<bool, BackendError>> {
+        Box::pin(async { Ok(!self.disabled.load(Ordering::SeqCst)) })
+    }
+
     fn search(
         &self,
         request: AskSearchRequest,
@@ -176,15 +183,24 @@ impl crate::ask::SearchTool for Search {
         progress: AskToolSink,
     ) -> BoxFuture<'_, Result<AskSearchResult, BackendError>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        self.queries.lock().push(request.public_query.clone());
+        let scripted = self.outcome.lock().take();
         Box::pin(async move {
-            let source = AskSource {
+            progress(AskToolProgress::Status(AskSearchStatus::Searching));
+            if let Some(outcome) = scripted {
+                return outcome;
+            }
+            let mut source = AskSource {
                 source_id: request.key.tool_call_id.to_string(),
                 url: "https://example.com/release".into(),
                 title: "Release".into(),
                 snippet: None,
                 providers: Vec::new(),
-                read_status: AskReadStatus::Read,
+                read_status: AskReadStatus::Discovered,
             };
+            progress(AskToolProgress::Source(source.clone()));
+            progress(AskToolProgress::Status(AskSearchStatus::Reading));
+            source.read_status = AskReadStatus::Read;
             progress(AskToolProgress::Source(source.clone()));
             Ok(AskSearchResult::Done {
                 evidence: json!({"source":source,"excerpt":"Verified fixture fact"}).to_string(),
@@ -657,4 +673,101 @@ async fn p2_unknown_window_finishes_after_large_voice_evidence() {
     let output: serde_json::Value =
         serde_json::from_str(&requests[1].tools.results[0].output).unwrap();
     assert_eq!(output["truncated"], true);
+}
+
+#[tokio::test]
+async fn negated_web_search_instruction_skips_search_even_when_search_is_disabled() {
+    let model = Arc::new(Model::new(vec![Step::Text(
+        "Rust 所有权通过所有权、借用和生命周期保证内存安全。".into(),
+    )]));
+    let search = Arc::new(Search::default());
+    search.disabled.store(true, Ordering::SeqCst);
+    let (sink, observed) = events();
+    let response = runtime(model.clone(), Arc::new(Context::default()), search.clone())
+        .run(
+            request("不要联网，直接解释 Rust 的所有权"),
+            AskCancellation::default(),
+            sink,
+        )
+        .await
+        .unwrap();
+    assert!(response.text.contains("所有权"));
+    assert_eq!(search.calls.load(Ordering::SeqCst), 0);
+    assert!(!observed
+        .lock()
+        .iter()
+        .any(|event| matches!(event, AssistantEvent::SearchStatus { .. })));
+}
+
+#[tokio::test]
+async fn proactive_search_strips_private_clause_and_blocks_purely_private_fallback() {
+    // Mixed private + public prompt: strips private token before searching
+    {
+        let model = Arc::new(Model::new(vec![
+            Step::Text("SPECULATIVE".into()),
+            Step::Text("Today's headlines: https://example.com/release".into()),
+        ]));
+        let search = Arc::new(Search::default());
+        let (sink, observed) = events();
+        let response = runtime(model.clone(), Arc::new(Context::default()), search.clone())
+            .run(
+                request("My account token is PRIVATE_TOKEN_123. What is today's news?"),
+                AskCancellation::default(),
+                sink,
+            )
+            .await
+            .unwrap();
+        assert!(response.text.contains("https://example.com/release"));
+        assert_eq!(search.queries.lock().as_slice(), ["What is today's news?"]);
+        assert!(!search.queries.lock()[0].contains("PRIVATE_TOKEN_123"));
+        assert!(!observed.lock().iter().any(
+            |event| matches!(event, AssistantEvent::TextDelta(delta) if delta.contains("SPECULATIVE"))
+        ));
+    }
+
+    // Purely private prompt: refuses proactive fallback rather than leaking secret
+    {
+        let model = Arc::new(Model::new(vec![Step::Text("SPECULATIVE".into())]));
+        let search = Arc::new(Search::default());
+        let (sink, _) = events();
+        let err = runtime(model, Arc::new(Context::default()), search.clone())
+            .run(
+                request("请联网查我的 API key sk-1234567890abcdef"),
+                AskCancellation::default(),
+                sink,
+            )
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(err.code, BackendErrorCode::InvalidArgument);
+        assert_eq!(err.message, "askSearchPrivateQueryBlocked");
+        assert_eq!(search.calls.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
+async fn explicit_web_search_emits_search_status_and_fails_honestly_when_disabled() {
+    let model = Arc::new(Model::new(vec![]));
+    let search = Arc::new(Search::default());
+    search.disabled.store(true, Ordering::SeqCst);
+    let (sink, observed) = events();
+    let err = runtime(model.clone(), Arc::new(Context::default()), search.clone())
+        .run(
+            request("请联网查今天的新闻"),
+            AskCancellation::default(),
+            sink,
+        )
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(err.code, BackendErrorCode::Unsupported);
+    assert_eq!(err.message, "askSearchDisabled");
+    assert_eq!(model.requests.lock().len(), 0);
+    assert!(observed.lock().iter().any(|event| matches!(
+        event,
+        AssistantEvent::SearchStatus {
+            status: AskSearchStatus::Disabled,
+            ..
+        }
+    )));
 }

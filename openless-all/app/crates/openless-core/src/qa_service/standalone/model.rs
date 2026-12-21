@@ -9,7 +9,94 @@ use crate::cloud_providers::{build_cloud_channel_provider, CloudPolisherProvider
 use crate::llm_gemini::GeminiProvider;
 use crate::llm_protocol::{LlmRequestFormat, StreamEvent, TextEventStream};
 use crate::polish::{ActiveLLMProvider, LLMError, OpenAICompatibleLLMProvider};
+use crate::credentials::{
+    ChannelKind, CredentialKey, CredentialNamespace, ProviderChannelId, ProviderType,
+};
 use crate::{CredentialStore, PreferencesStore, ProviderSlot};
+
+pub const ASK_MODEL_CONFIG_ACCOUNT: &str = "ask_model.config";
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AskModelConfig {
+    /// Empty string = follow active dictation/polish LLM (default).
+    /// `__deepseek_suite__` = force DeepSeek Suite (`deepseek-flash`).
+    /// Otherwise = explicit LLM channel ID from `list_channels(ChannelKind::Llm)`.
+    pub provider_id: String,
+}
+
+impl AskModelConfig {
+    pub fn parse(raw: &str) -> Result<Self, BackendError> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Ok(Self::default());
+        }
+        serde_json::from_str(trimmed).map_err(|_| {
+            BackendError::new(
+                BackendErrorCode::InvalidArgument,
+                "Invalid Ask model configuration",
+            )
+        })
+    }
+
+    pub async fn load(store: &dyn CredentialStore) -> Result<Self, BackendError> {
+        let key = CredentialKey::new(
+            CredentialNamespace::Application,
+            None,
+            ASK_MODEL_CONFIG_ACCOUNT,
+        )?;
+        match store.read(key).await {
+            Ok(Some(raw)) => Self::parse(raw.expose_secret()),
+            Ok(None) => Ok(Self::default()),
+            Err(error) if error.code == BackendErrorCode::Unsupported => Ok(Self::default()),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+async fn resolve_dedicated_ask_llm(
+    store: &dyn CredentialStore,
+    channel_id: &str,
+) -> Result<crate::dictation_context::ProviderInvocation, BackendError> {
+    let (provider_id, provider_type) = match store.list_channels(ChannelKind::Llm).await {
+        Ok(channels) => match channels.into_iter().find(|channel| channel.id == channel_id) {
+            Some(channel) => (channel.id, channel.provider_type),
+            None => {
+                return Err(ask_error(
+                    BackendErrorCode::Provider,
+                    "askModelNotConfigured",
+                ));
+            }
+        },
+        Err(error) if error.code == BackendErrorCode::Unsupported => {
+            (channel_id.to_string(), channel_id.to_string())
+        }
+        Err(error) => return Err(error),
+    };
+    let provider_id = ProviderChannelId::new(provider_id)?;
+    let provider_type = ProviderType::new(provider_type)?;
+    let model_key = CredentialKey::new(
+        CredentialNamespace::Llm,
+        Some(provider_id.as_str().to_string()),
+        "ark.model_id",
+    )?;
+    let model = match store.read(model_key).await {
+        Ok(value) => value
+            .map(crate::credentials::SecretValue::into_exposed)
+            .filter(|value| !value.trim().is_empty()),
+        Err(error) if error.code == BackendErrorCode::Unsupported => None,
+        Err(error) => return Err(error),
+    };
+    Ok(crate::dictation_context::ProviderInvocation {
+        provider_id: provider_id.into_inner(),
+        provider_type: provider_type.into_inner(),
+        model,
+        language: None,
+        prompt: None,
+        runtime: None,
+        keep_loaded_secs: None,
+    })
+}
 
 mod tools;
 
@@ -31,6 +118,56 @@ impl ConfiguredAskModels {
             preferences,
         }
     }
+
+    async fn prepare_route(
+        &self,
+        route: &crate::dictation_context::ProviderInvocation,
+        suite: bool,
+    ) -> Result<Arc<dyn AskModel>, BackendError> {
+        if !suite
+            && matches!(
+                route.provider_type.as_str(),
+                crate::polish::CODEX_OAUTH_PROVIDER_ID | crate::siwc::PROVIDER_ID
+            )
+        {
+            return Err(ask_error(
+                BackendErrorCode::Unsupported,
+                "askModelProtocolUnsupported",
+            ));
+        }
+        let provider =
+            build_cloud_channel_provider(self.credentials.as_ref(), route, suite, false, None)
+                .await
+                .map_err(|error| {
+                    if error.code == BackendErrorCode::Provider {
+                        ask_error(BackendErrorCode::Provider, "askModelNotConfigured")
+                    } else {
+                        error
+                    }
+                })?;
+        let provider = match provider {
+            CloudPolisherProvider::OpenAi(ActiveLLMProvider::OpenAI(provider)) => {
+                let config = provider.ask_config();
+                config.protocol.validate_headers(&config.extra_headers)?;
+                Wire::Compatible(provider)
+            }
+            CloudPolisherProvider::Gemini(provider) => Wire::Gemini(provider),
+            CloudPolisherProvider::OpenAi(ActiveLLMProvider::Codex(_)) => {
+                return Err(ask_error(
+                    BackendErrorCode::Unsupported,
+                    "askModelProtocolUnsupported",
+                ));
+            }
+        };
+        Ok(Arc::new(PreparedModel::new(route.provider_id.clone(), provider)) as Arc<dyn AskModel>)
+    }
+}
+
+fn should_fallback_to_deepseek_suite(error: &BackendError) -> bool {
+    matches!(
+        error.message.as_str(),
+        "askModelNotConfigured" | "askModelProtocolUnsupported"
+    )
 }
 
 impl AskModelFactory for ConfiguredAskModels {
@@ -39,62 +176,58 @@ impl AskModelFactory for ConfiguredAskModels {
         _deep_thinking: bool,
     ) -> BoxFuture<'_, Result<Arc<dyn AskModel>, BackendError>> {
         Box::pin(async move {
+            let ask_config = AskModelConfig::load(self.credentials.as_ref()).await?;
+            let dedicated = ask_config.provider_id.trim();
+            if !dedicated.is_empty() {
+                if dedicated == crate::deepseek_suite::CHANNEL_ID {
+                    let route = crate::deepseek_suite::invocation(false);
+                    return self.prepare_route(&route, true).await;
+                }
+                let route = resolve_dedicated_ask_llm(self.credentials.as_ref(), dedicated).await?;
+                return self.prepare_route(&route, false).await;
+            }
             let preferences = self.preferences.get();
             let suite = crate::shared_types::effective_pipeline_mode(
                 preferences.multimodal_pipeline_enabled,
                 preferences.pipeline_mode,
             ) == crate::shared_types::PipelineMode::Deepseek;
-            let route = if suite {
-                crate::deepseek_suite::invocation(false)
-            } else {
-                crate::provider_resolution::resolve_session_provider(
-                    &self.credentials,
-                    ProviderSlot::Llm,
-                    &preferences.active_llm_provider,
-                )
-                .await
-                .map_err(|error| {
-                    if error.code == BackendErrorCode::InvalidState {
+            if suite {
+                let route = crate::deepseek_suite::invocation(false);
+                return self.prepare_route(&route, true).await;
+            }
+            let primary = match crate::provider_resolution::resolve_session_provider(
+                &self.credentials,
+                ProviderSlot::Llm,
+                &preferences.active_llm_provider,
+            )
+            .await
+            {
+                Ok(route) => self.prepare_route(&route, false).await,
+                Err(error) => Err(
+                    if error.code == BackendErrorCode::InvalidState
+                        || (error.code == BackendErrorCode::InvalidArgument
+                            && preferences.active_llm_provider.trim().is_empty())
+                    {
                         ask_error(BackendErrorCode::Provider, "askModelNotConfigured")
                     } else {
                         error
+                    },
+                ),
+            };
+            match primary {
+                Ok(model) => Ok(model),
+                Err(primary_error) if should_fallback_to_deepseek_suite(&primary_error) => {
+                    if crate::deepseek_suite::DeepSeekSuiteConfig::load(self.credentials.as_ref())
+                        .await
+                        .is_ok_and(|config| config.configured())
+                    {
+                        let route = crate::deepseek_suite::invocation(false);
+                        return self.prepare_route(&route, true).await;
                     }
-                })?
-            };
-            if matches!(
-                route.provider_type.as_str(),
-                crate::polish::CODEX_OAUTH_PROVIDER_ID | crate::siwc::PROVIDER_ID
-            ) {
-                return Err(ask_error(
-                    BackendErrorCode::Unsupported,
-                    "askModelProtocolUnsupported",
-                ));
+                    Err(primary_error)
+                }
+                Err(primary_error) => Err(primary_error),
             }
-            let provider =
-                build_cloud_channel_provider(self.credentials.as_ref(), &route, suite, false, None)
-                    .await
-                    .map_err(|error| {
-                        if error.code == BackendErrorCode::Provider {
-                            ask_error(BackendErrorCode::Provider, "askModelNotConfigured")
-                        } else {
-                            error
-                        }
-                    })?;
-            let provider = match provider {
-                CloudPolisherProvider::OpenAi(ActiveLLMProvider::OpenAI(provider)) => {
-                    let config = provider.ask_config();
-                    config.protocol.validate_headers(&config.extra_headers)?;
-                    Wire::Compatible(provider)
-                }
-                CloudPolisherProvider::Gemini(provider) => Wire::Gemini(provider),
-                CloudPolisherProvider::OpenAi(ActiveLLMProvider::Codex(_)) => {
-                    return Err(ask_error(
-                        BackendErrorCode::Unsupported,
-                        "askModelProtocolUnsupported",
-                    ));
-                }
-            };
-            Ok(Arc::new(PreparedModel::new(route.provider_id, provider)) as Arc<dyn AskModel>)
         })
     }
 }

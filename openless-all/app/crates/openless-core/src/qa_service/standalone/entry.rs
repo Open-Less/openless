@@ -7,6 +7,7 @@ pub enum AskIntentMode {
     #[default]
     SeparateModel,
     MainModelTool,
+    DirectAnswer,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,7 +231,9 @@ impl StandaloneQaService {
         preparation: &AskPreparation,
         cancellation: &AskCancellation,
     ) -> Result<Resolved, BackendError> {
-        if self.0.deps.context.has_turn_reference(key) {
+        if preparation.intent_mode == AskIntentMode::DirectAnswer
+            || self.0.deps.context.has_turn_reference(key)
+        {
             return Ok(Resolved { route: AskRoute::Answer, missing_selection: false, continuation: None });
         }
         let require_tool = preparation.intent_mode == AskIntentMode::MainModelTool;

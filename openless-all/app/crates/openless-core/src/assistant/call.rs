@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::ask::{
     AskCallPurpose, AskCallUsage, AskCancellation, AskModel, AskModelCompletion, AskModelProgress,
-    AskModelRequest, AskUsagePersistence,
+    AskModelRequest, AskSearchStatus, AskUsagePersistence,
 };
 use crate::assistant_api::{
     AssistantActivity, AssistantEvent, AssistantEventSink, AssistantToolStatus,
@@ -47,6 +47,13 @@ impl EventGuard {
 
     pub(super) fn cancelled_tool(&self, id: Uuid, name: String) {
         if let Some(sink) = self.sink.lock().as_ref() {
+            if name == "web_search" {
+                sink(AssistantEvent::SearchStatus {
+                    tool_call_id: id,
+                    status: AskSearchStatus::Cancelled,
+                    error: None,
+                });
+            }
             sink(AssistantEvent::Tool {
                 tool_call_id: id,
                 name,
@@ -106,6 +113,7 @@ pub(super) async fn run(
     events: &EventGuard,
     usage: Option<&AskUsagePersistence>,
     compact: bool,
+    suppress_text: bool,
 ) -> Result<(AskModelCompletion, String), BackendError> {
     super::check_cancelled(&cancellation)?;
     let label = model.label();
@@ -169,7 +177,7 @@ pub(super) async fn run(
         match event {
             AskModelProgress::Text(delta) => {
                 observed.text.push_str(&delta);
-                if !compact {
+                if !compact && !suppress_text {
                     callback_events(AssistantEvent::Activity(AssistantActivity::Writing));
                     callback_events(AssistantEvent::TextDelta(delta));
                 }
