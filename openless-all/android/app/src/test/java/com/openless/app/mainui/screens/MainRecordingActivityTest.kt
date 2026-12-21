@@ -2,10 +2,14 @@ package com.openless.app.mainui.screens
 
 import android.Manifest
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Rect
+import android.os.Bundle
 import android.os.Looper
+import android.os.Parcel
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
@@ -33,6 +37,8 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
 import org.robolectric.annotation.LooperMode
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -52,6 +58,13 @@ class RecordingTestApplication : Application(), NativeUiGatewayOwner, MainRecord
         }
     }
     override val mainRecording: MainRecordingPort get() = capture
+}
+
+@Implements(ClipboardManager::class)
+class RejectRecordingCopy {
+    @Implementation fun setPrimaryClip(clip: ClipData) {
+        throw SecurityException("Clipboard unavailable")
+    }
 }
 
 @RunWith(RobolectricTestRunner::class)
@@ -117,7 +130,7 @@ class MainRecordingActivityTest {
     }
     private fun grantPermissionResult(activity: MainActivity, allowed: Boolean) {
         val request = shadowOf(activity).lastRequestedPermission
-        assertNotNull("A real Activity Result permission request must have been launched", request)
+        assertNotNull("The Activity must have launched a platform permission request", request)
         assertArrayEquals(arrayOf(Manifest.permission.RECORD_AUDIO), request.requestedPermissions)
         if (allowed) shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
         else shadowOf(app).denyPermissions(Manifest.permission.RECORD_AUDIO)
@@ -245,6 +258,62 @@ class MainRecordingActivityTest {
         assertFalse(feedback(activity, "Tap Start recording again"))
         assertEquals(0, app.capture.starts)
     }
+    @Test fun successfulCopyDoesNotReplaceAnUnseenGrant() {
+        copyBeforeScrollingBack(true, "Copied to clipboard")
+    }
+    @Test fun deliveryDoesNotOverwriteCopyMadeWhileWaitingForPermission() {
+        app.capture.current = MainRecordingState(MainRecordingPhase.COMPLETED, true, finalText = "Result to copy")
+        val activity = start()
+        button(activity, "Enable microphone").performClick(); settle()
+        assertTrue(button(activity, "Copy result").performClick()); settle()
+        assertTrue(feedback(activity, "Copied to clipboard"))
+        assertTrue(feedback(activity, "Waiting for microphone permission"))
+        grantPermissionResult(activity, true)
+        assertTrue(feedback(activity, "Copied to clipboard"))
+        assertTrue(feedback(activity, "Tap Start recording again"))
+        assertEquals(0, app.capture.starts)
+    }
+    @Test @Config(shadows = [RejectRecordingCopy::class])
+    fun failedCopyDoesNotReplaceAnUnseenDenial() {
+        copyBeforeScrollingBack(false, "Copy did not complete")
+    }
+    private fun copyBeforeScrollingBack(allowed: Boolean, copyNotice: String) {
+        app.capture.current = MainRecordingState(MainRecordingPhase.COMPLETED, true, finalText = "Result to copy")
+        val activity = start()
+        val original = card(activity)
+        val scroll = overview(activity)
+        val copy = button(activity, "Copy result")
+        button(activity, "Enable microphone").performClick(); settle()
+        scroll.layoutParams = scroll.layoutParams.apply { height = copy.height * 3 }
+        settle()
+        val bounds = Rect()
+        copy.getDrawingRect(bounds)
+        scroll.offsetDescendantRectToMyCoords(copy, bounds)
+        scroll.scrollTo(0, bounds.top - copy.height)
+        grantPermissionResult(activity, allowed)
+        val notice = if (allowed) "Tap Start recording again" else "start manually"
+        fun label(text: String) = all(original).filterIsInstance<TextView>().single { it.text.contains(text) }
+        assertFalse(label(notice).getGlobalVisibleRect(Rect()))
+        assertTrue(copy.isEnabled && copy.getGlobalVisibleRect(Rect()))
+        assertTrue(copy.performClick()); settle()
+        assertTrue(feedback(activity, copyNotice))
+        assertFalse(label(notice).getGlobalVisibleRect(Rect()))
+        repeat(3) { assertFalse(root(activity).viewTreeObserver.dispatchOnPreDraw()) }
+        scroll.layoutParams = scroll.layoutParams.apply { height = ViewGroup.LayoutParams.MATCH_PARENT }
+        scroll.scrollTo(0, 0); settle()
+        assertSame(original, card(activity))
+        for (text in listOf(notice, copyNotice)) {
+            val view = label(text)
+            assertTrue(view.getGlobalVisibleRect(bounds))
+            assertEquals(view.height, bounds.height())
+            val cover = Rect()
+            assertTrue(dock(activity).getGlobalVisibleRect(cover) && bounds.bottom <= cover.top)
+        }
+        controller!!.pause().resume(); settle()
+        assertFalse(feedback(activity, notice))
+        assertTrue(button(activity, if (allowed) "Start recording" else "Enable microphone").isEnabled)
+        assertEquals(0, app.capture.starts)
+    }
     @Test fun dockCoveringOnlyTheFeedbackDoesNotAcknowledgeIt() {
         val activity = start()
         button(activity, "Enable microphone").performClick(); settle()
@@ -338,6 +407,85 @@ class MainRecordingActivityTest {
         settle()
         assertTrue(feedback(activity, "Tap Start recording again"))
         assertTrue(button(activity, "Start recording").isEnabled)
+        assertEquals(0, app.capture.starts)
+    }
+    private fun registryBytes(activity: MainActivity): Int {
+        val saved = Bundle()
+        activity.activityResultRegistry.onSaveInstanceState(saved)
+        val parcel = Parcel.obtain()
+        return try {
+            parcel.writeBundle(saved)
+            parcel.dataSize()
+        } finally { parcel.recycle() }
+    }
+    @Test fun abandonedAndLateRequestsDoNotGrowTheSharedRegistry() {
+        val activity = start()
+        val baseline = registryBytes(activity)
+        val retired = mutableSetOf<Int>()
+        repeat(5) {
+            assertTrue(button(activity, "Enable microphone").performClick())
+            assertTrue(retired.add(shadowOf(activity).lastRequestedPermission.requestCode))
+            tapDock(activity, "History")
+            assertEquals(baseline, registryBytes(activity))
+            tapDock(activity, "Home")
+            assertTrue(button(activity, "Enable microphone").isEnabled)
+        }
+        button(activity, "Enable microphone").performClick()
+        assertFalse(shadowOf(activity).lastRequestedPermission.requestCode in retired)
+        for (code in retired.reversed()) {
+            activity.onRequestPermissionsResult(code, arrayOf(Manifest.permission.RECORD_AUDIO),
+                intArrayOf(PackageManager.PERMISSION_DENIED))
+        }
+        settle()
+        assertFalse(button(activity, "Enable microphone").isEnabled)
+        assertFalse(feedback(activity, "start manually"))
+        grantPermissionResult(activity, false)
+        assertTrue(feedback(activity, "start manually"))
+        assertEquals(baseline, registryBytes(activity))
+        assertEquals(0, app.capture.starts)
+    }
+    @Test fun missingReplyAllowsExplicitRetryButOnlyWhileTheHostHasRegainedFocus() {
+        val activity = start()
+        button(activity, "Enable microphone").performClick()
+        val old = shadowOf(activity).lastRequestedPermission
+        controller!!.windowFocusChanged(false).pause()
+        shadowOf(Looper.getMainLooper()).idleFor(2, TimeUnit.MINUTES)
+        controller!!.resume().windowFocusChanged(true); settle()
+        assertFalse(button(activity, "Enable microphone").isEnabled)
+        shadowOf(Looper.getMainLooper()).idleFor(2, TimeUnit.MINUTES); settle()
+        assertTrue(button(activity, "Enable microphone").isEnabled)
+        assertEquals(old.requestCode, shadowOf(activity).lastRequestedPermission.requestCode)
+        assertFalse(feedback(activity, "start manually"))
+        button(activity, "Enable microphone").performClick()
+        assertNotEquals(old.requestCode, shadowOf(activity).lastRequestedPermission.requestCode)
+        activity.onRequestPermissionsResult(old.requestCode, emptyArray(), intArrayOf()); settle()
+        assertFalse(button(activity, "Enable microphone").isEnabled)
+        grantPermissionResult(activity, true)
+        assertTrue(feedback(activity, "Tap Start recording again"))
+        assertEquals(0, app.capture.starts)
+    }
+    @Test fun recreationDoesNotReuseAStillOutstandingCodeForTheNextGesture() {
+        val original = start()
+        val baseline = registryBytes(original)
+        button(original, "Enable microphone").performClick()
+        val old = shadowOf(original).lastRequestedPermission
+        controller!!.recreate()
+        controller!!.windowFocusChanged(true); settle()
+        val activity = controller!!.get()
+        assertTrue(original.isDestroyed)
+        assertNull(shadowOf(activity).lastRequestedPermission)
+        assertEquals(baseline, registryBytes(activity))
+        button(activity, "Enable microphone").performClick()
+        assertNotEquals(old.requestCode, shadowOf(activity).lastRequestedPermission.requestCode)
+        shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+        activity.onRequestPermissionsResult(old.requestCode, old.requestedPermissions, intArrayOf(PackageManager.PERMISSION_GRANTED))
+        settle()
+        assertTrue(feedback(activity, "Waiting for microphone permission"))
+        assertFalse(feedback(activity, "Tap Start recording again"))
+        assertFalse(button(activity, "Start recording").isEnabled)
+        grantPermissionResult(activity, false)
+        assertTrue(feedback(activity, "start manually"))
+        assertEquals(baseline, registryBytes(activity))
         assertEquals(0, app.capture.starts)
     }
     @Test fun recreatedHostReadsPermissionWithoutRestoringRequestOrDeliveringOldFeedback() {
