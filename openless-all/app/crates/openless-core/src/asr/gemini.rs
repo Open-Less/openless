@@ -14,6 +14,8 @@ use crate::asr::RawTranscript;
 pub const PROVIDER_ID: &str = "gemini";
 pub const DEFAULT_ENDPOINT: &str = "https://generativelanguage.googleapis.com/v1beta";
 pub const DEFAULT_MODEL: &str = "gemini-3.5-transcribe";
+/// Drop-in successor of [`DEFAULT_MODEL`]; same Interactions request shape.
+pub const TRANSCRIBE_1_MODEL: &str = "gemini-transcribe-1";
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(90);
 const INTERACTION_TIMEOUT: Duration = Duration::from_secs(180);

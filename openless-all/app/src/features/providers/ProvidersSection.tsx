@@ -1778,7 +1778,12 @@ export function OmniChannelSection() {
   const realtime = isRealtimeOmniProvider(committedOmniProvider);
   const geminiTranscribe =
     committedOmniProvider === 'gemini' &&
-    ['gemini-3.5-transcribe', 'gemini-3.5-transcribe-live'].includes(omniModel.trim());
+    [
+      'gemini-3.5-transcribe',
+      'gemini-3.5-transcribe-live',
+      'gemini-transcribe-1',
+      'gemini-transcribe-live-1',
+    ].includes(omniModel.trim());
   // OpenAI audio chat models reject text-only requests, so Verify probes them with
   // short silence too (issue #1305). Without a model, Core uses the preset default.
   const openaiAudio =

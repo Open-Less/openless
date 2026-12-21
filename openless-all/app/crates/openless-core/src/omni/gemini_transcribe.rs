@@ -41,12 +41,13 @@ impl GeminiTranscribeOmni {
         &self,
         partials: Arc<dyn TextStreamSink>,
     ) -> Result<Option<Arc<GeminiLiveASR>>, LLMError> {
-        if self.config.model.trim() != crate::asr::gemini_live::MODEL {
+        if !crate::asr::gemini_live::is_live_model(&self.config.model) {
             return Ok(None);
         }
         let config = GeminiLiveConfig {
             api_key: self.config.api_key.clone(),
             base_url: self.config.base_url.clone(),
+            model: self.config.model.trim().to_owned(),
             languages: self.languages.clone(),
             hotwords: self.hotwords.clone(),
             mode: TranscriptionMode::Smart,
@@ -76,7 +77,7 @@ impl GeminiTranscribeOmni {
                     .into(),
             ));
         }
-        if self.config.model.trim() == crate::asr::gemini_live::MODEL {
+        if crate::asr::gemini_live::is_live_model(&self.config.model) {
             let pcm = crate::audio::decode_dictation_wav(wav)
                 .map_err(|error| LLMError::ParseError(error.to_string()))?;
             if pcm.len() > 32_000 * 600 {

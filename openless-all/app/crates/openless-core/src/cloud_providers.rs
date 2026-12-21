@@ -904,10 +904,11 @@ async fn build_cloud_transcription_session(
             let endpoint = non_blank_owned(endpoint)
                 .unwrap_or_else(|| crate::asr::gemini::DEFAULT_ENDPOINT.to_string());
             let hotwords = context.polish.hotwords.clone();
-            let kind = if effective_model == crate::asr::gemini_live::MODEL {
+            let kind = if crate::asr::gemini_live::is_live_model(&effective_model) {
                 let config = crate::asr::gemini_live::GeminiLiveConfig {
                     api_key,
                     base_url: endpoint,
+                    model: effective_model.clone(),
                     languages: context.asr.language.clone().into_iter().collect(),
                     hotwords,
                     mode: crate::asr::gemini::TranscriptionMode::Verbatim,
@@ -2371,7 +2372,7 @@ pub(crate) async fn build_omni_provider_with_task_spawner(
             "Omni endpoint is not configured",
         )
     })?;
-    if !realtime && provider_type == "gemini" && model.trim() == crate::asr::gemini_live::MODEL {
+    if !realtime && provider_type == "gemini" && crate::asr::gemini_live::is_live_model(&model) {
         crate::asr::gemini_live::transport::endpoint(&base_url).map_err(map_omni_error)?;
     } else if !realtime {
         crate::endpoint_security::validate_http_endpoint(&base_url)

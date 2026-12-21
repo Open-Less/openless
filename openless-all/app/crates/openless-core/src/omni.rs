@@ -485,10 +485,7 @@ impl OmniProvider {
                 provider: config.provider_id.clone(),
                 model: config.model.clone(),
             };
-            if matches!(
-                config.model.trim(),
-                crate::asr::gemini::DEFAULT_MODEL | crate::asr::gemini_live::MODEL
-            ) {
+            if crate::provider_rules::is_gemini_transcribe_model(&config.model) {
                 return Self::GeminiTranscribe {
                     provider: gemini_transcribe::GeminiTranscribeOmni::with_task_spawner(
                         config,
