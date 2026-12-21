@@ -355,6 +355,51 @@ pub fn segment(
 mod tests {
     use super::*;
     use crate::ime_transaction::FieldKind;
+    use std::sync::Mutex;
+
+    static PREDICTION_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn predict_without_active(
+        policy: PrivacyPolicy,
+        before: &str,
+        dictionary: &[NextWord],
+        learning: &LearningStore,
+        limit: usize,
+    ) -> Result<Vec<Prediction>, Error> {
+        let _lock = PREDICTION_TEST_LOCK.lock().unwrap();
+        let previous = {
+            let mut active = crate::ime_compact_lm::active_guard();
+            active.take()
+        };
+        let result = predict(policy, before, dictionary, learning, limit);
+        {
+            let mut active = crate::ime_compact_lm::active_guard();
+            *active = previous;
+        }
+        result
+    }
+
+    fn predict_with_active_fixture(
+        policy: PrivacyPolicy,
+        before: &str,
+        dictionary: &[NextWord],
+        learning: &LearningStore,
+        limit: usize,
+    ) -> Result<Vec<Prediction>, Error> {
+        let _lock = PREDICTION_TEST_LOCK.lock().unwrap();
+        let previous = {
+            let mut active = crate::ime_compact_lm::active_guard();
+            active.replace(std::sync::Arc::new(
+                crate::ime_compact_lm::tests::composition_model(),
+            ))
+        };
+        let result = predict(policy, before, dictionary, learning, limit);
+        {
+            let mut active = crate::ime_compact_lm::active_guard();
+            *active = previous;
+        }
+        result
+    }
     fn p() -> PrivacyPolicy {
         PrivacyPolicy {
             field: FieldKind::Normal,
@@ -376,7 +421,7 @@ mod tests {
                 weight: 100,
             },
         ];
-        let r = predict(p(), "用 Docker", &d, &store, 6).unwrap();
+        let r = predict_without_active(p(), "用 Docker", &d, &store, 6).unwrap();
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].text, "部署");
         let private = PrivacyPolicy {
@@ -384,7 +429,7 @@ mod tests {
             allow_personalization: true,
         };
         assert!(matches!(
-            predict(private, "", &[], &store, 0),
+            predict_without_active(private, "", &[], &store, 0),
             Err(Error::PrivacyDenied)
         ));
     }
@@ -418,19 +463,33 @@ mod tests {
                 weight: 1,
             },
         ];
-        let r = predict(p(), "用", &d, &store, 8).unwrap();
+        let r = predict_without_active(p(), "用", &d, &store, 8).unwrap();
         let texts: Vec<_> = r.iter().map(|x| x.text.as_str()).collect();
         assert!(texts.contains(&"技术产业"));
         assert!(texts.contains(&"发展"));
-        assert!(texts.contains(&"科技"));
         assert!(texts.contains(&"好"));
-        assert!(r.windows(2).all(|pair| {
-            pair[0].text.chars().count() >= pair[1].text.chars().count()
-        }));
+        assert!(!texts.contains(&"的"));
+        assert!(r
+            .windows(2)
+            .all(|pair| { pair[0].text.chars().count() >= pair[1].text.chars().count() }));
         // Same-length predictions remain ordered by semantic/frequency score.
         let development = r.iter().position(|item| item.text == "发展").unwrap();
         let technology = r.iter().position(|item| item.text == "科技").unwrap();
         assert!(r[development].score > r[technology].score);
+    }
+    #[test]
+    fn predictions_keep_active_model_effect_isolated() {
+        let store = LearningStore::new(1, 1).unwrap();
+        let d = vec![NextWord {
+            left: "甲乙".into(),
+            next: "丙".into(),
+            weight: 1,
+        }];
+        let without = predict_without_active(p(), "甲乙", &d, &store, 1).unwrap();
+        assert!(without.is_empty());
+        let with = predict_with_active_fixture(p(), "甲乙", &d, &store, 1).unwrap();
+        assert_eq!(with.len(), 1);
+        assert!(with[0].score > 12);
     }
     #[test]
     fn prediction_personal_weight_requires_confirmed_sample_and_current_permission() {
@@ -474,7 +533,7 @@ mod tests {
             weight: 10,
         }];
         assert_eq!(
-            predict(p(), "用 Docker", &d, &learning, 1).unwrap()[0].personal_count,
+            predict_without_active(p(), "用 Docker", &d, &learning, 1).unwrap()[0].personal_count,
             1
         );
         let no_personal = PrivacyPolicy {
@@ -482,7 +541,8 @@ mod tests {
             allow_personalization: false,
         };
         assert_eq!(
-            predict(no_personal, "用 Docker", &d, &learning, 1).unwrap()[0].personal_count,
+            predict_without_active(no_personal, "用 Docker", &d, &learning, 1).unwrap()[0]
+                .personal_count,
             0
         );
     }
