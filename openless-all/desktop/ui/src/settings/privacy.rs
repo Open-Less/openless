@@ -674,6 +674,25 @@ impl Workspace {
                 ));
             }
         }
+        for (group, title_key) in [
+            ("overlay", "desktop.linuxOverlayBackendPriority"),
+            ("activeApp", "desktop.linuxActiveAppBackendPriority"),
+            ("selection", "desktop.linuxSelectionBackendPriority"),
+        ] {
+            if let Some(entries) = data["capabilities"]["backendGroups"][group].as_array() {
+                for entry in entries {
+                    let available = entry["available"] == true;
+                    body = body.child(self.setting_label(
+                        format!("{} · {}", self.t(title_key), entry["id"].as_str().unwrap_or_default()),
+                        entry["explanation"].as_str().unwrap_or_default().to_owned(),
+                        self.status_badge(
+                            if available { "Selected" } else { "Independent probe unavailable" },
+                            available,
+                        ),
+                    ));
+                }
+            }
+        }
         body
     }
 }

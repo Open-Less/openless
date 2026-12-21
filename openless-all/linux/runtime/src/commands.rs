@@ -2059,7 +2059,8 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
         "get_linux_capability_matrix" => Ok(openless_linux_host::capability_matrix(
             &host.text_access,
             &host.global_shortcuts,
-            &host.insertion_priority.get(),
+            &backend.map(|backend| backend.get_preferences().linux_insertion_backend_priority)
+                .unwrap_or_else(|| host.insertion_priority.get()),
         )),
         "get_linux_global_shortcuts_status" => {
             if let Some(backend) = backend {

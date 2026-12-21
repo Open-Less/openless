@@ -151,11 +151,9 @@ pub fn run(renderer: Option<Renderer>) {
                 if shutdown.is_requested() {
                     return;
                 }
-                // Probe every desktop channel that can be authorized without a
-                // user gesture, concurrently. A cold start used to wait for one
-                // channel at a time (and never touched IBus or a granted
-                // remote-desktop keyboard), so they stayed off until the user
-                // enabled them one by one in settings.
+                // Connect prompt-free AT-SPI access and inspect other desktop
+                // channels concurrently. Registration, input-method selection,
+                // and portal authorization remain with their existing owners.
                 //
                 // Global shortcuts are *not* authorized here. `hotkeys::spawn`
                 // owns that portal session (Wayland + no ready IME hotkeys, with
@@ -216,7 +214,11 @@ pub fn run(renderer: Option<Renderer>) {
                     return;
                 }
                 startup_probe::report(&outcomes);
-                let matrix = openless_linux_host::capability_matrix(&text_access, &shortcuts, &insertion_priority.get());
+                let matrix = openless_linux_host::capability_matrix(
+                    &text_access,
+                    &shortcuts,
+                    &insertion_priority.get(),
+                );
                 log::debug!("[linux] startup capabilities: {matrix}");
             })
             .ok();
@@ -593,6 +595,11 @@ fn init_host(headless: bool, host_events: mpsc::Sender<DesktopEvent>) -> Host {
                 let overlay_priority = host.overlay_priority.clone();
                 let active_app_priority = host.active_app_priority.clone();
                 let selection_priority = host.selection_priority.clone();
+                let prefs = backend.get_preferences();
+                insertion_priority.set(&prefs.linux_insertion_backend_priority);
+                overlay_priority.set(&prefs.linux_overlay_backend_priority);
+                active_app_priority.set(&prefs.linux_active_app_backend_priority);
+                selection_priority.set(&prefs.linux_selection_backend_priority);
                 let mut events = backend.subscribe();
                 runtime.spawn(async move {
                     let mut last = None;

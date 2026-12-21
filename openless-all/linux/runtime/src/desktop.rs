@@ -106,13 +106,12 @@ impl DesktopSession {
             };
             crate::dispatch(&self.host, command, &serde_json::Value::Null)?;
         }
-        self.host
-            .global_shortcuts
-            .check_preferences(&self.core.get_preferences());
+        let prefs = self.core.get_preferences();
+        self.host.global_shortcuts.check_preferences(&prefs);
         let mut status = openless_linux_host::input_status(
             &self.host.text_access,
             &self.host.global_shortcuts,
-            &self.core.get_preferences().linux_insertion_backend_priority,
+            &prefs.linux_insertion_backend_priority,
         );
         status["x11"] = serde_json::json!({
             "enabled": self.host.x11_hotkeys_active.load(std::sync::atomic::Ordering::Acquire),
@@ -120,7 +119,7 @@ impl DesktopSession {
         status["capabilities"] = openless_linux_host::capability_matrix(
             &self.host.text_access,
             &self.host.global_shortcuts,
-            &self.core.get_preferences().linux_insertion_backend_priority,
+            &prefs.linux_insertion_backend_priority,
         );
         Ok(status)
     }

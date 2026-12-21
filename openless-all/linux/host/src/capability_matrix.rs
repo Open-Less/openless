@@ -34,7 +34,11 @@ fn insertion(data: &Value, priority: &[openless_core::LinuxInsertionBackend]) ->
     result
 }
 
-pub fn input_status(access: &crate::TextAccess, shortcuts: &crate::GlobalShortcuts, priority: &[openless_core::LinuxInsertionBackend]) -> Value {
+pub fn input_status(
+    access: &crate::TextAccess,
+    shortcuts: &crate::GlobalShortcuts,
+    priority: &[openless_core::LinuxInsertionBackend],
+) -> Value {
     let mut data = json!({
         "global": shortcuts.status(), "text": access.status(),
         "fcitx": crate::plugin_diagnostics(), "portal": crate::remote_desktop::status(),
@@ -71,6 +75,22 @@ fn annotate_connections(result: &mut Value) {
     }
 }
 
+fn backend_group(ids: impl IntoIterator<Item = &'static str>, selected: Option<&str>) -> Value {
+    Value::Array(ids.into_iter().map(|id| {
+        let selected = selected == Some(id);
+        json!({
+            "id": id,
+            "available": if selected { Some(true) } else { None },
+            "probeState": if selected { "selected" } else { "not-implemented" },
+            "explanation": if selected {
+                "Selected by the runtime's safe fallback policy for this desktop session."
+            } else {
+                "Independent probing is not implemented for this backend. Diagnostics are disabled. Runtime checks sources in your configured order when requested and skips failures."
+            }
+        })
+    }).collect())
+}
+
 fn portal_interfaces() -> Option<String> {
     let connection = dbus::blocking::Connection::new_session().ok()?;
     let proxy = connection.with_proxy(
@@ -84,7 +104,11 @@ fn portal_interfaces() -> Option<String> {
     Some(xml)
 }
 
-pub fn matrix(access: &crate::TextAccess, shortcuts: &crate::GlobalShortcuts, priority: &[openless_core::LinuxInsertionBackend]) -> Value {
+pub fn matrix(
+    access: &crate::TextAccess,
+    shortcuts: &crate::GlobalShortcuts,
+    priority: &[openless_core::LinuxInsertionBackend],
+) -> Value {
     let mut data = input_status(access, shortcuts, priority);
     let interfaces = portal_interfaces();
     let portal = |name: &str| interfaces.as_ref().map(|xml| xml.contains(name));
@@ -97,10 +121,26 @@ pub fn matrix(access: &crate::TextAccess, shortcuts: &crate::GlobalShortcuts, pr
     // target/clipboard path exists, and `fact(Some(false), ..)` keeps the
     // claim honest instead of merely optimistic.
     let text_ready = data["text"]["cursorContextAvailable"].as_bool();
-    result["cursorContext"] = fact(text_ready.or(data["text"]["enabled"].as_bool()), text_ready, text_ready == Some(true));
-    result["editObservation"] = fact(text_ready.or(data["text"]["enabled"].as_bool()), text_ready, text_ready == Some(true));
-    result["clipboardMaterials"] = fact(None, data["text"]["clipboardMaterialAvailable"].as_bool(), data["text"]["clipboardMaterialAvailable"].as_bool() == Some(true));
-    result["streamingRawPreview"] = fact(data["fcitx"]["daemonRunning"].as_bool(), data["text"]["streamingRawPreviewAvailable"].as_bool(), data["text"]["streamingRawPreviewAvailable"].as_bool() == Some(true));
+    result["cursorContext"] = fact(
+        text_ready.or(data["text"]["enabled"].as_bool()),
+        text_ready,
+        text_ready == Some(true),
+    );
+    result["editObservation"] = fact(
+        text_ready.or(data["text"]["enabled"].as_bool()),
+        text_ready,
+        text_ready == Some(true),
+    );
+    result["clipboardMaterials"] = fact(
+        None,
+        data["text"]["clipboardMaterialAvailable"].as_bool(),
+        data["text"]["clipboardMaterialAvailable"].as_bool() == Some(true),
+    );
+    result["streamingRawPreview"] = fact(
+        data["fcitx"]["daemonRunning"].as_bool(),
+        data["text"]["streamingRawPreviewAvailable"].as_bool(),
+        data["text"]["streamingRawPreviewAvailable"].as_bool() == Some(true),
+    );
     result["fcitx5Hotkeys"] = fact(
         data["fcitx"]["daemonRunning"].as_bool(),
         None,
@@ -145,6 +185,19 @@ pub fn matrix(access: &crate::TextAccess, shortcuts: &crate::GlobalShortcuts, pr
         .collect();
     result["clipboardCandidates"] = json!(clipboard);
     result["nativeClipboard"] = fact(None, None, crate::clipboard::supported());
+    let overlay = match crate::floating_window::floating_backend_for_environment() {
+        crate::floating_window::FloatingBackend::WaylandLayerShell => Some("waylandLayerShell"),
+        crate::floating_window::FloatingBackend::WaylandXdgToplevel => Some("waylandXdgToplevel"),
+        crate::floating_window::FloatingBackend::X11Popup => Some("x11Popup"),
+        crate::floating_window::FloatingBackend::Unavailable => None,
+    };
+    result["backendGroups"] = json!({
+        "overlay": backend_group(crate::overlay_backend_priority().get().into_iter().map(|backend| backend.id()), overlay),
+        "activeApp": backend_group(crate::active_app_backend_priority().get().into_iter().map(|backend| backend.id()), None),
+        "selection": backend_group(crate::selection_backend_priority().get().into_iter().map(|backend| backend.id()), None),
+        "overlayFallback": overlay,
+        "targetFallback": "Resolved on demand without capturing a target during diagnostics."
+    });
     result["unknownMeansNotProbed"] = json!(true);
     annotate_connections(&mut result);
     result
@@ -165,11 +218,11 @@ mod tests {
             ("atspi", "text", "targetAvailable"),
             ("ibusEngine", "ibus", "selected"),
         ] {
-            assert_eq!(insertion(&data, &[] )["recommendedInsertion"], expected);
+            assert_eq!(insertion(&data, &[])["recommendedInsertion"], expected);
             data[group][flag] = json!(false);
         }
-        assert!(insertion(&data, &[] )["recommendedInsertion"].is_null());
-        assert!(insertion(&Value::Null, &[] )["recommendedInsertion"].is_null());
+        assert!(insertion(&data, &[])["recommendedInsertion"].is_null());
+        assert!(insertion(&Value::Null, &[])["recommendedInsertion"].is_null());
     }
 }
 
@@ -177,6 +230,40 @@ mod tests {
 mod priority_tests {
     use super::*;
     use openless_core::LinuxInsertionBackend::{AtSpi, Ibus};
+
+    #[test]
+    fn unimplemented_independent_probes_are_never_reported_as_available() {
+        let group = backend_group(["first", "selected", "last"], Some("selected"));
+        assert_eq!(group[0]["id"], "first");
+        assert!(group[0]["available"].is_null());
+        assert_eq!(group[0]["probeState"], "not-implemented");
+        assert_eq!(group[1]["available"], true);
+        assert!(group[2]["available"].is_null());
+    }
+
+    #[test]
+    fn every_configurable_backend_has_a_diagnostic_entry() {
+        let overlay = backend_group(
+            openless_core::LinuxOverlayBackend::ALL.map(|backend| backend.id()),
+            None,
+        );
+        let active = backend_group(
+            openless_core::LinuxActiveAppBackend::ALL.map(|backend| backend.id()),
+            None,
+        );
+        let selection = backend_group(
+            openless_core::LinuxSelectionBackend::ALL.map(|backend| backend.id()),
+            None,
+        );
+        assert_eq!(overlay.as_array().unwrap().len(), 3);
+        assert_eq!(active.as_array().unwrap().len(), 4);
+        assert_eq!(selection.as_array().unwrap().len(), 3);
+        assert!(selection
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["available"].is_null()));
+    }
 
     #[test]
     fn permission_sensitive_backends_remain_user_triggered() {
@@ -196,10 +283,19 @@ mod priority_tests {
         let mut data = json!({"fcitx":{"daemonRunning":true,"insertionReady":true},
             "text":{"enabled":true,"targetAvailable":true},
             "ibus":{"registered":true,"selected":true}});
-        assert_eq!(insertion(&data, &[Ibus, AtSpi])["recommendedInsertion"], "ibusEngine");
+        assert_eq!(
+            insertion(&data, &[Ibus, AtSpi])["recommendedInsertion"],
+            "ibusEngine"
+        );
         data["ibus"]["selected"] = json!(false);
-        assert_eq!(insertion(&data, &[Ibus, AtSpi])["recommendedInsertion"], "atspi");
+        assert_eq!(
+            insertion(&data, &[Ibus, AtSpi])["recommendedInsertion"],
+            "atspi"
+        );
         data["text"]["enabled"] = json!(false);
-        assert_eq!(insertion(&data, &[Ibus, AtSpi])["recommendedInsertion"], "fcitx5");
+        assert_eq!(
+            insertion(&data, &[Ibus, AtSpi])["recommendedInsertion"],
+            "fcitx5"
+        );
     }
 }
