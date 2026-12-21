@@ -14,43 +14,56 @@ const SEARCH_DEADLINE: Duration = Duration::from_secs(15);
 const MAX_PAGE_READS: usize = 3;
 const MAX_SOURCE_URL_BYTES: usize = 4096;
 
-/// Deterministic guard deciding whether an `auto` web-search turn must perform
-/// real live search (explicit search instructions or clearly realtime/time-sensitive
-/// queries), rather than allowing an unverified model-only answer.
-///
-/// Explicit instructions NOT to search the web always take precedence.
-pub fn requires_live_search(query: &str) -> bool {
-    let normalized = query.trim().to_lowercase().replace('’', "'");
-    if normalized.is_empty() {
-        return false;
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SearchPolicy {
+    Forbidden,
+    Optional,
+    Required,
+}
 
+pub fn requires_live_search(query: &str) -> bool {
+    search_policy(query) == SearchPolicy::Required
+}
+
+/// An explicit opt-out applies to both the model's tools and fallback search.
+pub(crate) fn search_policy(query: &str) -> SearchPolicy {
+    let normalized = query.trim().to_lowercase().replace('’', "'");
     const NEGATED_SEARCH_CUES: &[&str] = &[
         "不要联网", "别联网", "不联网", "无需联网", "不用联网", "不需要联网", "禁止联网", "请勿联网",
-        "不要上网", "别上网", "不要搜索", "不用搜索", "无需搜索",
+        "不要上网", "别上网", "不要搜索", "不用搜索", "无需搜索", "别搜索", "禁止搜索",
+        "不要用搜索", "不要进行网络搜索", "不要使用搜索", "只离线回答",
         "don't search", "do not search", "without searching", "without web search",
         "no web search", "no online search", "don't browse", "do not browse",
         "don't google", "do not google", "offline only",
     ];
     if NEGATED_SEARCH_CUES.iter().any(|cue| normalized.contains(cue)) {
-        return false;
+        return SearchPolicy::Forbidden;
     }
 
+    // A bare substring also occurs in nouns such as 物联网 and 互联网.
     const EXPLICIT_CUES: &[&str] = &[
-        "联网", "上网查", "上网搜", "网上查", "网上搜", "搜索一下", "查一下最新",
+        "请联网", "帮我联网",
+        "上网查", "上网搜", "网上查", "网上搜", "搜索一下", "查一下最新",
         "帮我搜", "在线搜索", "网页搜索", "全网搜索",
-        "search online", "web search", "search the web", "look up online", "search google",
+        "search online", "web search for ", "search the web", "look up online", "search google",
     ];
-    if EXPLICIT_CUES.iter().any(|cue| normalized.contains(cue)) {
-        return true;
-    }
-    if normalized.starts_with("google ")
+    let lookup = normalized.match_indices("联网").any(|(index, word)| {
+        !normalized[..index].ends_with(['物', '互'])
+            && ["查", "搜", "获取", "核实", "确认"]
+                .iter()
+                .any(|verb| normalized[index + word.len()..].trim_start().starts_with(verb))
+    });
+    if lookup
+        || EXPLICIT_CUES.iter().any(|cue| normalized.contains(cue))
+        || normalized.starts_with("web search ")
+        || normalized.starts_with("please web search ")
+        || normalized.starts_with("google ")
         || normalized.contains("please google ")
         || normalized.contains("can you google ")
         || normalized.contains("could you google ")
         || normalized.contains("help me google ")
     {
-        return true;
+        return SearchPolicy::Required;
     }
 
     const REALTIME_CUES: &[&str] = &[
@@ -64,9 +77,14 @@ pub fn requires_live_search(query: &str) -> bool {
         "stock price today", "current stock price", "latest stock price",
         "today's stock price", "todays stock price",
     ];
-    REALTIME_CUES.iter().any(|cue| normalized.contains(cue))
+    if REALTIME_CUES.iter().any(|cue| normalized.contains(cue))
         || ((normalized.contains("今天") || normalized.contains("今日"))
             && normalized.contains("天气"))
+    {
+        SearchPolicy::Required
+    } else {
+        SearchPolicy::Optional
+    }
 }
 
 /// Clean a user question into a safe, bounded public search query.
@@ -1097,6 +1115,11 @@ mod tests {
             "",
             "   ",
             "什么是 RAG？",
+            "什么是物联网？",
+            "互联网是怎么工作的？",
+            "什么是互联网搜索引擎？",
+            "设备无法联网怎么办？",
+            "What is web search?",
             "Rust 的所有权机制是什么",
             "Explain TCP handshake",
             "What is Google Cloud?",

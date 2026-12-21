@@ -84,6 +84,21 @@ fn invalid(message: impl ToString) -> BackendError {
     BackendError::new(BackendErrorCode::Platform, message.to_string())
 }
 
+// Shortcut capture suppresses new commands, but invalidating an existing
+// Voice Q&A gesture must still release its microphone or close its window.
+fn is_voice_qa_cleanup(event: HotkeyEvent) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use openless_desktop_host::voice_qa_hotkey::VoiceQaHotkeyAction::{Cancel, Dismiss};
+        matches!(event, HotkeyEvent::VoiceQa(Cancel { .. } | Dismiss { .. }))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = event;
+        false
+    }
+}
+
 fn active_context(
     weak: &Weak<OpenLessBackend>,
     translation: bool,
@@ -341,13 +356,7 @@ impl Platform {
                 {
                     let weak_qa = Arc::downgrade(&core);
                     monitor.set_voice_qa_ordinary_active_source(Arc::new(move || {
-                        let Some(core) = weak_qa.upgrade() else {
-                            return false;
-                        };
-                        let phase = core.snapshot().dictation.phase;
-                        matches!(phase, DictationPhase::Starting | DictationPhase::Recording)
-                            && core.dictation_output_target()
-                                != Some(DictationOutputTarget::AskComposer)
+                        weak_qa.upgrade().is_none_or(|core| !core.can_start_voice_qa_hotkey())
                     }));
                 }
                 status.adapter = monitor.kind();
@@ -365,7 +374,7 @@ impl Platform {
         let send = self.host.messages.clone();
         let activation = self.activation.clone();
         relay("dictation-edges", events, move |event| {
-            if muted.load(Ordering::Acquire) {
+            if muted.load(Ordering::Acquire) && !is_voice_qa_cleanup(event) {
                 if matches!(event, HotkeyEvent::FnRecordingPressed) {
                     let _ = send.try_send(HostMessage::FnPressed);
                 }
@@ -407,13 +416,6 @@ impl Platform {
                         at: std::time::Instant::now(),
                     }));
                 }
-                HotkeyEvent::QaShortcutPressed => {}
-                HotkeyEvent::SelectionPolishShortcutReleased => {
-                    let _ = send.try_send(HostMessage::SelectionEdge(SelectionEdge::Released {
-                        at: std::time::Instant::now(),
-                    }));
-                }
-                HotkeyEvent::FnRecordingPressed => {}
                 #[cfg(target_os = "macos")]
                 HotkeyEvent::VoiceQa(action) => {
                     use openless_desktop_host::voice_qa_hotkey::VoiceQaHotkeyAction;
@@ -433,6 +435,13 @@ impl Platform {
                     };
                     let _ = send.try_send(HostMessage::VoiceQa(gesture));
                 }
+                HotkeyEvent::QaShortcutPressed => {}
+                HotkeyEvent::SelectionPolishShortcutReleased => {
+                    let _ = send.try_send(HostMessage::SelectionEdge(SelectionEdge::Released {
+                        at: std::time::Instant::now(),
+                    }));
+                }
+                HotkeyEvent::FnRecordingPressed => {}
             }
         })?;
         let weak = Arc::downgrade(&core);
@@ -949,5 +958,18 @@ impl openless_ui::Platform for Platform {
         if let Some(monitor) = self.registered.lock().modifier.as_ref() {
             monitor.voice_qa_finish(gesture_id);
         }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn voice_qa_capture_only_forwards_cleanup() {
+    use openless_desktop_host::voice_qa_hotkey::VoiceQaHotkeyAction::*;
+    let gesture_id = 7;
+    for action in [Cancel { gesture_id }, Dismiss { gesture_id }] {
+        assert!(is_voice_qa_cleanup(HotkeyEvent::VoiceQa(action)));
+    }
+    for action in [Start { gesture_id }, StopAndSubmit { gesture_id }] {
+        assert!(!is_voice_qa_cleanup(HotkeyEvent::VoiceQa(action)));
     }
 }

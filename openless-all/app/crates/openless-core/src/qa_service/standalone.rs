@@ -416,6 +416,8 @@ pub struct AskToolSet {
     pub calculator: bool,
     pub resolve_intent: bool,
     pub assistant: bool,
+    /// The user opted out of web lookups for this turn.
+    pub local_tools_only: bool,
 }
 
 impl AskToolSet {
@@ -423,12 +425,16 @@ impl AskToolSet {
         self.search || self.calculator || self.resolve_intent || self.assistant
     }
 
-    fn allows(self, call: &AskToolCall) -> bool {
+    fn allows_assistant_tool(self, name: &str) -> bool {
+        self.assistant && (!self.local_tools_only || name == "read_context")
+    }
+
+    pub(crate) fn allows(self, call: &AskToolCall) -> bool {
         match call {
             AskToolCall::WebSearch { .. } => self.search,
             AskToolCall::Calculate { .. } => self.calculator,
             AskToolCall::ResolveIntent { .. } => self.resolve_intent,
-            AskToolCall::Assistant { .. } => self.assistant,
+            AskToolCall::Assistant { name, .. } => self.allows_assistant_tool(name),
         }
     }
 }

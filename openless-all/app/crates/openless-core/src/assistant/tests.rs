@@ -700,6 +700,42 @@ async fn negated_web_search_instruction_skips_search_even_when_search_is_disable
 }
 
 #[tokio::test]
+async fn offline_instruction_disables_search_even_when_model_requests_it() {
+    let model = Arc::new(Model::new(vec![Step::Tool(AskToolCall::WebSearch {
+        public_query: "Rust".into(),
+    })]));
+    let search = Arc::new(Search::default());
+    let (sink, _) = events();
+    let err = runtime(model.clone(), Arc::new(Context::default()), search.clone())
+        .run(
+            request("不要联网，解释 Rust"),
+            AskCancellation::default(),
+            sink,
+        )
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(err.message, "askUnexpectedToolCall");
+    let requests = model.requests.lock();
+    assert!(!requests[0].tools.available.search);
+    assert!(requests[0].tools.available.calculator);
+    assert_eq!(search.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn iot_definition_works_with_search_disabled() {
+    let model = Arc::new(Model::new(vec![Step::Text("物联网是…".into())]));
+    let search = Arc::new(Search::default());
+    search.disabled.store(true, Ordering::SeqCst);
+    let (sink, _) = events();
+    runtime(model, Arc::new(Context::default()), search.clone())
+        .run(request("什么是物联网？"), AskCancellation::default(), sink)
+        .await
+        .unwrap();
+    assert_eq!(search.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn proactive_search_strips_private_clause_and_blocks_purely_private_fallback() {
     // Mixed private + public prompt: strips private token before searching
     {

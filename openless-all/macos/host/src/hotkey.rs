@@ -32,11 +32,11 @@ pub enum HotkeyEvent {
     TranslationModifierPressed,
     TranslationShiftTapped(ShiftTranslationContext),
     SkipAutoStyleTapped(ShiftTranslationContext),
+    VoiceQa(VoiceQaHotkeyAction),
     QaShortcutPressed,
     SelectionPolishShortcutPressed,
     SelectionPolishShortcutReleased,
     FnRecordingPressed,
-    VoiceQa(VoiceQaHotkeyAction),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -879,6 +879,11 @@ pub(crate) mod platform {
                     return std::ptr::null_mut();
                 }
             }
+            let down = event_type == KEY_DOWN;
+            let repeat = down && unsafe { CGEventGetIntegerValueField(event, 8) } != 0;
+            if let Some(result) = handle_voice_qa_key_event(ctx, event, keycode, down, repeat, flags) {
+                return result;
+            }
         }
         match event_type {
             FLAGS_CHANGED => {
@@ -889,12 +894,6 @@ pub(crate) mod platform {
             }
             KEY_DOWN => {
                 let keycode = unsafe { CGEventGetIntegerValueField(event, KEYBOARD_EVENT_KEYCODE) };
-                if hardware {
-                    let repeat = unsafe { CGEventGetIntegerValueField(event, 8) } != 0;
-                    if let Some(result) = handle_voice_qa_key_event(ctx, event, keycode, true, repeat, flags) {
-                        return result;
-                    }
-                }
                 if !ctx.shared.recording_active.load(Ordering::SeqCst)
                     && crate::side_aware_combo::platform::dispatch_keycode(
                         keycode,
@@ -914,11 +913,6 @@ pub(crate) mod platform {
             }
             KEY_UP => {
                 let keycode = unsafe { CGEventGetIntegerValueField(event, KEYBOARD_EVENT_KEYCODE) };
-                if hardware {
-                    if let Some(result) = handle_voice_qa_key_event(ctx, event, keycode, false, false, flags) {
-                        return result;
-                    }
-                }
                 if crate::side_aware_combo::platform::dispatch_keycode(
                     keycode,
                     false,
@@ -1058,11 +1052,10 @@ pub(crate) mod platform {
     }
 
     fn voice_qa_ordinary_active(ctx: &CallbackContext) -> bool {
-        ctx.shared
-            .voice_qa_ordinary_active
-            .read()
-            .as_ref()
-            .is_some_and(|source| source())
+        let Some(source) = ctx.shared.voice_qa_ordinary_active.try_read() else {
+            return true;
+        };
+        source.as_ref().is_none_or(|lookup| lookup())
     }
 
     fn clear_fn_dictation_latch(ctx: &CallbackContext) {
@@ -1087,7 +1080,7 @@ pub(crate) mod platform {
         let other_modifiers = flags
             & (FLAG_MASK_SHIFT | FLAG_MASK_CONTROL | FLAG_MASK_ALTERNATE | FLAG_MASK_COMMAND)
             != 0;
-        let ordinary_active = voice_qa_ordinary_active(ctx);
+        let ordinary_active = down && !disabled && !other_modifiers && voice_qa_ordinary_active(ctx);
         let outcome = ctx.shared.voice_qa_machine.lock().on_fn_edge(
             down,
             other_modifiers,
@@ -1120,11 +1113,14 @@ pub(crate) mod platform {
         let other_modifiers = flags
             & (FLAG_MASK_SHIFT | FLAG_MASK_CONTROL | FLAG_MASK_ALTERNATE | FLAG_MASK_COMMAND)
             != 0;
-        let secure_input = down
+        let start_candidate = down
             && keycode == super::SPACE_KEYCODE
             && fn_held
-            && crate::unicode_keystroke::is_secure_input_enabled();
-        let ordinary_active = voice_qa_ordinary_active(ctx);
+            && !repeat
+            && !disabled
+            && !other_modifiers;
+        let secure_input = start_candidate && crate::unicode_keystroke::is_secure_input_enabled();
+        let ordinary_active = start_candidate && !secure_input && voice_qa_ordinary_active(ctx);
         let outcome = ctx.shared.voice_qa_machine.lock().on_key_edge(
             keycode,
             down,
@@ -2030,6 +2026,22 @@ pub(crate) mod platform {
                     HotkeyEvent::QaShortcutPressed,
                 ]
             );
+        }
+
+        #[test]
+        fn mac_voice_qa_skips_backend_on_unrelated_keys_and_defers_on_contention() {
+            let shared = shared(HotkeyTrigger::Fn);
+            let (ctx, _) = callback_context(Arc::clone(&shared));
+            *shared.voice_qa_ordinary_active.write() =
+                Some(Arc::new(|| panic!("unrelated input queried the backend")));
+            for (key, down, flags) in [(0, true, 0), (49, true, 0), (49, false, FLAG_MASK_SECONDARY_FN)] {
+                assert!(handle_voice_qa_key_event(
+                    &ctx, std::ptr::null_mut(), key, down, false, flags,
+                ).is_none());
+            }
+            assert!(!handle_voice_qa_flags_changed(&ctx, 63, 0));
+            let _writer = shared.voice_qa_ordinary_active.write();
+            assert!(voice_qa_ordinary_active(&ctx));
         }
 
         #[test]

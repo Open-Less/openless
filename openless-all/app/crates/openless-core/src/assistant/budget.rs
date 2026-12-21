@@ -155,6 +155,11 @@ impl Plan {
         Ok(plan)
     }
 
+    pub(super) fn restrict_to_local_tools(&mut self) {
+        self.available.search = false;
+        self.available.local_tools_only = true;
+    }
+
     fn input_limit(&self, output: usize) -> Result<usize, BackendError> {
         self.caps
             .context_window

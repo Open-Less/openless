@@ -6232,6 +6232,23 @@ impl OpenLessBackend {
         drop(state);
     }
 
+    /// Check capture ownership in a single nonblocking read for the native
+    /// Fn+Space hook. If the state is busy, leave the ordinary shortcut alone.
+    pub fn can_start_voice_qa_hotkey(&self) -> bool {
+        let Ok(state) = self.state.try_read() else {
+            return false;
+        };
+        !matches!(
+            state.dictation.phase,
+            DictationPhase::Starting | DictationPhase::Recording
+        ) || state
+            .dictation_context
+            .as_ref()
+            .map(|context| context.output_target)
+            .or(state.dictation_start_output_target)
+            == Some(DictationOutputTarget::AskComposer)
+    }
+
     pub fn snapshot(&self) -> BackendSnapshot {
         let state = self.state.read().expect("backend state lock poisoned");
         BackendSnapshot {
@@ -18333,6 +18350,22 @@ mod tests {
             assert_eq!(backend.list_history().unwrap(), original);
             backend.shutdown().await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn voice_qa_hotkey_defers_to_busy_state_and_ordinary_recordings() {
+        let (backend, _) = backend();
+        backend.start().await.unwrap();
+        assert!(backend.can_start_voice_qa_hotkey());
+        {
+            let _writer = backend.state.write().unwrap();
+            assert!(!backend.can_start_voice_qa_hotkey());
+        }
+        let id = backend.start_dictation().await.unwrap();
+        assert!(!backend.can_start_voice_qa_hotkey());
+        backend.cancel_dictation(Some(id)).await.unwrap();
+        assert!(backend.can_start_voice_qa_hotkey());
+        backend.shutdown().await.unwrap();
     }
 
     #[tokio::test]

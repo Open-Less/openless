@@ -7,6 +7,7 @@ use crate::ask::{
     AskTurnKey, AskUsagePersistence, SearchTool,
 };
 pub use crate::ask_search::requires_live_search;
+use crate::ask_search::{search_policy, SearchPolicy};
 use crate::assistant_api::{
     AssistantActivity, AssistantContextProvider, AssistantEvent, AssistantEventSink,
     AssistantRequest, AssistantResponse, AssistantRuntime, AssistantToolStatus,
@@ -48,7 +49,8 @@ impl PersonalAssistant {
         check_cancelled(&cancellation)?;
         events.emit(AssistantEvent::Activity(AssistantActivity::Thinking));
         let user_text = request.text.clone();
-        let live_search_required = requires_live_search(&user_text);
+        let policy = search_policy(&user_text);
+        let live_search_required = policy == SearchPolicy::Required;
         if live_search_required {
             let enabled = tokio::select! {
                 biased;
@@ -95,6 +97,9 @@ impl PersonalAssistant {
             });
         }
         let mut plan = budget::Plan::new(request, model.capabilities(), model.supports_tools())?;
+        if policy == SearchPolicy::Forbidden {
+            plan.restrict_to_local_tools();
+        }
         let mut answer = String::new();
         let mut search_attempted = false;
         for _ in 0..24 {
@@ -108,9 +113,11 @@ impl PersonalAssistant {
             }
             events.emit(AssistantEvent::Activity(AssistantActivity::Thinking));
             let suppress_text = live_search_required && !search_attempted;
+            let model_request = plan.request()?;
+            let available = model_request.tools.available;
             let (completion, text) = call::run(
                 model.as_ref(),
-                plan.request()?,
+                model_request,
                 cancellation.clone(),
                 &events,
                 self.deps.usage.as_ref(),
@@ -143,9 +150,9 @@ impl PersonalAssistant {
                     if !suppress_text {
                         answer.push_str(&text);
                     }
-                    if matches!(call.tool, AskToolCall::ResolveIntent { .. })
-                        || !model.supports_tools()
-                    {
+                    // Providers can return unadvertised calls. Check the exact
+                    // tools offered for this turn before executing anything.
+                    if !available.allows(&call.tool) {
                         return Err(error(BackendErrorCode::Provider, "askUnexpectedToolCall"));
                     }
                     let is_search = matches!(call.tool, AskToolCall::WebSearch { .. });
