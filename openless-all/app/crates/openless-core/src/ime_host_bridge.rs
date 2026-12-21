@@ -1121,7 +1121,7 @@ impl<E: HostExecutor> HostBridge<E> {
         Ok(())
     }
     /// Verify build-generated expected digests before enabling automatic native routing.
-    fn load_native_ime_assets(&mut self, dir: &std::path::Path) -> std::io::Result<()> {
+    pub(crate) fn load_native_ime_assets(&mut self, dir: &std::path::Path) -> std::io::Result<()> {
         self.controller.native_resources_ready = false;
         let invalid = || std::io::Error::new(
             std::io::ErrorKind::InvalidData, "invalid native IME resource manifest");

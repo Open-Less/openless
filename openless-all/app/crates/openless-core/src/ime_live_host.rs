@@ -407,6 +407,8 @@ impl LiveActors {
                 #[serde(default)]
                 asset_dir: Option<std::path::PathBuf>,
                 #[serde(default)]
+                native_asset_dir: Option<std::path::PathBuf>,
+                #[serde(default)]
                 personal_dir: Option<std::path::PathBuf>,
             }
             if payload.len() > 4096 {
@@ -429,12 +431,13 @@ impl LiveActors {
                 return error("config");
             };
             let port = Arc::new(Mutex::new(Port::default()));
-            let Ok(id) = self.registry.create_with_storage(
+            let Ok(id) = self.registry.create_with_native_storage(
                 dataset,
                 replica,
                 LiveExecutor { port: port.clone() },
                 config.asset_dir.as_deref(),
                 config.personal_dir.as_deref(),
+                config.native_asset_dir.as_deref(),
             ) else {
                 return error("registry");
             };

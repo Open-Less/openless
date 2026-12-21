@@ -190,3 +190,162 @@ fn default_actor_reports_native_unavailable_without_resource_loading() {
         assert_no_fallback(&d, &response);
     }
 }
+
+/// Exercise the same Core wire protocol exposed by the Android/Harmony actor exports.
+#[test]
+fn native_only_actor_startup_contract() {
+    use crate::{ime_actor_registry::NativeImeActors, ime_live_host::LiveActors};
+    for live in [false, true] {
+        for fault in ["none", "missing", "manifest", "digest"] {
+            let resources = Resources::complete();
+            // No legacy TSV files exist. Native-only startup must not read them.
+            assert!(!resources.0.join("zh.tsv").exists());
+            assert!(!resources.0.join("en.tsv").exists());
+            match fault {
+                "missing" => std::fs::remove_file(resources.0.join("base.olx")).unwrap(),
+                "manifest" => {
+                    std::fs::remove_file(resources.0.join("native-olx-sources.json")).unwrap()
+                }
+                "digest" => {
+                    let path = resources.0.join("base.olx");
+                    let mut bytes = std::fs::read(&path).unwrap();
+                    *bytes.last_mut().unwrap() ^= 1;
+                    std::fs::write(path, bytes).unwrap();
+                }
+                _ => {}
+            }
+            let preview = NativeImeActors::new(1).unwrap();
+            let actor = LiveActors::new();
+            let call = |operation: &str, handle: &str, payload: &str| {
+                if live {
+                    actor.call(operation, handle, payload)
+                } else {
+                    match operation {
+                        "create" => preview.create(payload),
+                        "dispatch" => preview.dispatch(handle, payload),
+                        "destroy" => preview.destroy(handle),
+                        _ => panic!("unexpected operation"),
+                    }
+                }
+            };
+            let created: serde_json::Value = serde_json::from_str(&call(
+                "create",
+                "",
+                &serde_json::json!({
+                    "dataset":"1", "replica":"2", "native_asset_dir":resources.0
+                })
+                .to_string(),
+            ))
+            .unwrap();
+            assert_eq!(created["ok"], true, "{created}");
+            let h = created["handle"].as_str().unwrap();
+            let dispatch = |request: u64, command: serde_json::Value| {
+                let outer: serde_json::Value = serde_json::from_str(&call("dispatch", h,
+                    &serde_json::json!({"version":1,"request":request.to_string(),"command":command}).to_string()
+                )).unwrap();
+                assert_eq!(outer["ok"], true, "{outer}");
+                serde_json::from_str::<serde_json::Value>(outer["response"].as_str().unwrap())
+                    .unwrap()
+            };
+            let entered = dispatch(
+                1,
+                serde_json::json!({"command":"enter_editor","editor":"1","field":"normal","allow_learning":false,"target":"uncertain"}),
+            );
+            assert!(!entered.to_string().contains("rejected"), "{entered}");
+            let refreshed = dispatch(
+                2,
+                serde_json::json!({"command":"refresh_context","document_revision":"1","selection":{"start":0,"end":0},"composition":"ni","before":"","after":""}),
+            );
+            let state = refreshed["events"].as_array().unwrap().last().unwrap();
+            let scope = state["scope"].clone();
+            let revision = state["snapshot"]["revision"].clone();
+            let queried = dispatch(
+                3,
+                serde_json::json!({"command":"query_native_candidates","scope":scope,"revision":revision}),
+            );
+            if fault == "none" {
+                assert!(!queried.to_string().contains("rejected"), "{queried}");
+                let state = queried["events"].as_array().unwrap().last().unwrap();
+                assert!(
+                    state["snapshot"]["candidates"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|c| c["text"] == "你"),
+                    "{queried}"
+                );
+                // The adapter supplies candidates without an editor grant or an ack.
+                assert_eq!(state["scope"], scope);
+            } else {
+                assert!(
+                    queried.to_string().contains("native_unavailable"),
+                    "{queried}"
+                );
+            }
+            assert!(!queried.to_string().contains("pro_planned"));
+            let mut stale = scope;
+            stale["generation"] = "0".into();
+            let rejected = dispatch(
+                4,
+                serde_json::json!({"command":"query_native_candidates","scope":stale,"revision":revision}),
+            );
+            assert!(rejected.to_string().contains("stale_scope"), "{rejected}");
+            let stale_revision = dispatch(
+                5,
+                serde_json::json!({"command":"query_native_candidates","scope":queried["events"].as_array().unwrap().last().unwrap()["scope"],"revision":"0"}),
+            );
+            assert!(
+                stale_revision.to_string().contains("stale_revision"),
+                "{stale_revision}"
+            );
+            if fault == "none" {
+                let long = dispatch(
+                    6,
+                    serde_json::json!({"command":"refresh_context","document_revision":"1","selection":{"start":0,"end":0},"composition":"n".repeat(129),"before":"","after":""}),
+                );
+                let state = long["events"].as_array().unwrap().last().unwrap();
+                let unsupported = dispatch(
+                    7,
+                    serde_json::json!({"command":"query_native_candidates","scope":state["scope"],"revision":state["snapshot"]["revision"]}),
+                );
+                assert!(
+                    unsupported.to_string().contains("native_unsupported"),
+                    "{unsupported}"
+                );
+                // A focus/privacy transition revokes the old candidate scope.
+                dispatch(
+                    8,
+                    serde_json::json!({"command":"enter_editor","editor":"2","field":"password","allow_learning":false,"target":"uncertain"}),
+                );
+                let private = dispatch(
+                    9,
+                    serde_json::json!({"command":"refresh_context","document_revision":"1","selection":{"start":0,"end":0},"composition":"ni","before":"","after":""}),
+                );
+                let state = private["events"].as_array().unwrap().last().unwrap();
+                let denied = dispatch(
+                    10,
+                    serde_json::json!({"command":"query_native_candidates","scope":state["scope"],"revision":state["snapshot"]["revision"]}),
+                );
+                assert!(
+                    denied["events"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|e| e["event"] == "rejected"),
+                    "{denied}"
+                );
+                let state = denied["events"].as_array().unwrap().last().unwrap();
+                assert!(
+                    !state["snapshot"]["candidates"].to_string().contains("你"),
+                    "{denied}"
+                );
+            }
+            if live {
+                let taken: serde_json::Value =
+                    serde_json::from_str(&actor.call("take", h, "")).unwrap();
+                assert!(taken["write"].is_null(), "{taken}");
+            }
+            assert!(call("destroy", h, "").contains("true"));
+        }
+    }
+}

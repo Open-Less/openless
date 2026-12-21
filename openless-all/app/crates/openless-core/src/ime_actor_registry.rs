@@ -62,6 +62,18 @@ impl<E: HostExecutor + Send> ImeActorRegistry<E> {
         assets: Option<&std::path::Path>,
         personal_dir: Option<&std::path::Path>,
     ) -> Result<Id, Error> {
+        self.create_with_native_storage(dataset, replica, executor, assets, personal_dir, None)
+    }
+    /// Startup-only native decoder resources are independent of legacy TSV assets.
+    pub fn create_with_native_storage(
+        &self,
+        dataset: u128,
+        replica: u128,
+        executor: E,
+        assets: Option<&std::path::Path>,
+        personal_dir: Option<&std::path::Path>,
+        native_assets: Option<&std::path::Path>,
+    ) -> Result<Id, Error> {
         let mut state = self.state.lock().map_err(|_| Error::Poisoned)?;
         // One persistent owner per directory; actors cannot race snapshot/WAL publication.
         if let Some(dir) = personal_dir {
@@ -87,6 +99,13 @@ impl<E: HostExecutor + Send> ImeActorRegistry<E> {
             bridge
                 .load_lexicon_assets(dir)
                 .map_err(|_| Error::InvalidConfig)?;
+        }
+        if let Some(dir) = native_assets {
+            // Keep the actor usable when resources are absent. Queries report
+            // native_unavailable and never authorize a legacy backend fallback.
+            if let Err(error) = bridge.load_native_ime_assets(dir) {
+                log::warn!("native IME resources unavailable: {error}");
+            }
         }
         if let Some(dir) = personal_dir {
             bridge.configure_personal_storage(dir.to_path_buf());
@@ -281,6 +300,8 @@ impl NativeImeActors {
             #[serde(default)]
             asset_dir: Option<std::path::PathBuf>,
             #[serde(default)]
+            native_asset_dir: Option<std::path::PathBuf>,
+            #[serde(default)]
             personal_dir: Option<std::path::PathBuf>,
         }
         let result = (|| {
@@ -295,12 +316,13 @@ impl NativeImeActors {
                 }
                 Ok(n)
             };
-            self.registry.create_with_storage(
+            self.registry.create_with_native_storage(
                 parse(&c.dataset)?,
                 parse(&c.replica)?,
                 PreviewExecutor,
                 c.asset_dir.as_deref(),
                 c.personal_dir.as_deref(),
+                c.native_asset_dir.as_deref(),
             )
         })();
         match result {
