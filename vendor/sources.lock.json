@@ -23,6 +23,16 @@
     ]
   },
   {
+    "package": "dsh-events",
+    "github": "https://github.com/bigsongeth/dsh-events",
+    "git": "fb1e7056ce8ccd0a93f8096f754bc33a2994dcf6",
+    "archiveSha256": "334d79fbeba1257d45f33b2bea14746c608e2b3268c38be94c6062422b44d85e",
+    "treeSha256": "03488bd800456995c237c4fd84fd2a7f7550f316db213bf723f40a25bf3e2325",
+    "patches": [
+      "index.js"
+    ]
+  },
+  {
     "package": "foundry-local-sdk",
     "version": "1.2.1",
     "github": "https://github.com/microsoft/Foundry-Local",

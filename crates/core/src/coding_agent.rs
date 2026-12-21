@@ -857,7 +857,7 @@ pub fn assess_command_risk(command: &str) -> CommandRiskAssessment {
     }
 }
 
-const DSH_EVENTS_PLUGIN: &[u8] = include_bytes!("vendor/dsh-events.js");
+const DSH_EVENTS_PLUGIN: &[u8] = include_bytes!("../../../vendor/dsh-events/index.js");
 
 pub fn build_agent_command(request: &CodingAgentRequest) -> Result<AgentCommand, BackendError> {
     let executable =
