@@ -124,7 +124,9 @@ pub fn spawn(
                 let mut translation_at: Option<std::time::Instant> = None;
                 let quick_note_gate = Arc::new(tokio::sync::Mutex::new(()));
                 let mut registered_owner=None;
-                let mut registration_at=std::time::Instant::now();
+                let mut registration_at=std::time::Instant::now()
+                    .checked_sub(std::time::Duration::from_secs(2))
+                    .unwrap_or_else(std::time::Instant::now);
                 let mut lease = crate::shortcut_capture::Lease::default();
                 let mut fcitx_lease = None;
                 let mut resume_x11 = false;
@@ -157,6 +159,7 @@ pub fn spawn(
                     if expired { lease.release(lease.owner().unwrap()); }
                     if lease.owner().is_some() {
                         if listener.is_some()
+                            && registered_owner.is_some()
                             && !fcitx_enter_stop_unsupported
                             && fcitx_enter_stop_sent
                                 .as_ref()
@@ -190,8 +193,8 @@ pub fn spawn(
                         let owner=openless_linux_host::fcitx5_owner();
                         if owner!=registered_owner {
                             registered_owner=None;
+                            fcitx_enter_stop_sent = None;
                             if owner.is_some() {
-                                fcitx_enter_stop_sent = None;
                                 fcitx_enter_stop_unsupported = false;
                                 match openless_linux_host::LinuxSettingsRuntime::reapply_hotkeys(&prefs) {
                                     Ok(())=>registered_owner=owner,
@@ -220,7 +223,10 @@ pub fn spawn(
                         }
                     }
                     let enter_stop_session = backend.try_enter_stop_session();
-                    if listener.is_some() && !fcitx_enter_stop_unsupported {
+                    if listener.is_some()
+                        && registered_owner.is_some()
+                        && !fcitx_enter_stop_unsupported
+                    {
                         let desired = enter_stop_session
                             .map(|id| id.to_string())
                             .unwrap_or_default();
@@ -233,6 +239,9 @@ pub fn spawn(
                                         || error.message.contains("UnknownMethod")
                                     {
                                         fcitx_enter_stop_unsupported = true;
+                                    } else if openless_linux_host::fcitx5_owner().is_none() {
+                                        registered_owner = None;
+                                        fcitx_enter_stop_sent = None;
                                     }
                                     log::debug!("[fcitx] could not update Enter stop session: {error}");
                                 }

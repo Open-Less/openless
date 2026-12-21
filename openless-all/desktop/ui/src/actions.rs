@@ -837,7 +837,7 @@ impl Workspace {
         if key == "enter"
             && !e.is_held
             && !e.keystroke.modifiers.modified()
-            && !self.settings.keys.is_capturing()
+            && !self.settings.is_capturing_shortcut()
             && let Some(session_id) = self.desktop.core.try_enter_stop_session()
         {
             let core = self.desktop.core.clone();

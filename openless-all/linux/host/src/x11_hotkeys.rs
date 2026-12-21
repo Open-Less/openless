@@ -370,6 +370,143 @@ fn wake_thread(waker: &Mutex<Option<std::thread::Thread>>) {
     }
 }
 
+fn is_keycode_down(keymap: &[c_char; 32], keycode: u8) -> bool {
+    let idx = keycode as usize;
+    idx != 0 && (keymap[idx / 8] as u8 & (1 << (idx % 8))) != 0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GrabOp {
+    Grab(u8, c_uint),
+    Ungrab(u8, c_uint),
+}
+
+#[derive(Default)]
+struct GrabReconciler {
+    /// Currently installed X11 passive grabs. `Some(spec)` dispatches fresh presses;
+    /// `None` is a draining grab kept while the physical key is still held so
+    /// auto-repeats and key-up stay absorbed instead of leaking to the focused app.
+    active: HashMap<(u8, c_uint), Option<RawGrabSpec>>,
+    held: HashMap<(u8, c_uint), (u64, RawGrabSpec)>,
+    pending_add: bool,
+}
+
+impl GrabReconciler {
+    fn has_pending(&self) -> bool {
+        self.pending_add || self.active.values().any(Option::is_none)
+    }
+
+    fn reconcile(
+        &mut self,
+        desired: &HashMap<(u8, c_uint), RawGrabSpec>,
+        is_down: impl Fn(u8) -> bool,
+    ) -> (Vec<GrabOp>, Vec<LinuxHotkeyEvent>) {
+        let mut ops = Vec::new();
+        let mut released = Vec::new();
+
+        let to_remove: Vec<(u8, c_uint)> = self
+            .active
+            .keys()
+            .copied()
+            .filter(|key| !desired.contains_key(key))
+            .collect();
+        for key in to_remove {
+            if is_down(key.0) {
+                self.active.insert(key, None);
+            } else {
+                self.active.remove(&key);
+                ops.push(GrabOp::Ungrab(key.0, key.1));
+                if let Some((press_id, spec)) = self.held.remove(&key) {
+                    if let Some(ev) = spec.action.release(press_id, spec.symbol, spec.states) {
+                        released.push(ev);
+                    }
+                }
+            }
+        }
+
+        self.pending_add = false;
+        for (&key, spec) in desired {
+            if let Some(slot) = self.active.get_mut(&key) {
+                *slot = Some(spec.clone());
+            } else if is_down(key.0) {
+                self.pending_add = true;
+            } else {
+                self.held.remove(&key);
+                self.active.insert(key, Some(spec.clone()));
+                ops.push(GrabOp::Grab(key.0, key.1));
+            }
+        }
+
+        (ops, released)
+    }
+
+    fn handle_key_press(&mut self, keycode: u8, mods: c_uint) -> Option<LinuxHotkeyEvent> {
+        let spec = self.active.get(&(keycode, mods))?.as_ref()?.clone();
+        if self.held.contains_key(&(keycode, mods)) {
+            return None;
+        }
+        let press_id = crate::hotkeys::next_press_id();
+        self.held.insert((keycode, mods), (press_id, spec.clone()));
+        Some(spec.action.press(press_id, spec.symbol, spec.states))
+    }
+
+    fn handle_key_release(&mut self, keycode: u8) -> Option<LinuxHotkeyEvent> {
+        let entry_key = self
+            .held
+            .keys()
+            .find(|(code, _)| *code == keycode)
+            .copied()?;
+        let (press_id, spec) = self.held.remove(&entry_key)?;
+        spec.action.release(press_id, spec.symbol, spec.states)
+    }
+
+    fn drain_all(&mut self) -> (Vec<GrabOp>, Vec<LinuxHotkeyEvent>) {
+        let released = self
+            .held
+            .drain()
+            .filter_map(|(_, (press_id, spec))| {
+                spec.action.release(press_id, spec.symbol, spec.states)
+            })
+            .collect();
+        let ops = self
+            .active
+            .drain()
+            .map(|((keycode, states), _)| GrabOp::Ungrab(keycode, states))
+            .collect();
+        self.pending_add = false;
+        (ops, released)
+    }
+}
+
+unsafe fn apply_grab_ops(api: &X11Api, display: *mut c_void, root: c_ulong, ops: &[GrabOp]) {
+    if ops.is_empty() {
+        return;
+    }
+    for &op in ops {
+        match op {
+            GrabOp::Grab(keycode, states) => {
+                for extra in IGNORED_MODIFIERS {
+                    (api.grab_key)(
+                        display,
+                        keycode as c_int,
+                        states | extra,
+                        root,
+                        0,
+                        GRAB_MODE_ASYNC,
+                        GRAB_MODE_ASYNC,
+                    );
+                }
+            }
+            GrabOp::Ungrab(keycode, states) => {
+                for extra in IGNORED_MODIFIERS {
+                    (api.ungrab_key)(display, keycode as c_int, states | extra, root);
+                }
+            }
+        }
+    }
+    (api.flush)(display);
+}
+
 fn run_x11_loop(
     api: X11Api,
     queue: Arc<Mutex<VecDeque<LinuxHotkeyEvent>>>,
@@ -391,49 +528,32 @@ fn run_x11_loop(
         let _ = ready_tx.send(true);
 
         let mut current_target: Option<(HotkeyRuntimeTarget, Option<SessionId>)> = None;
-        let mut grabbed: Vec<(c_int, c_uint)> = Vec::new();
-        let mut lookup: HashMap<(u8, c_uint), RawGrabSpec> = HashMap::new();
-        let mut held: HashMap<(u8, c_uint), (u64, RawGrabSpec)> = HashMap::new();
+        let mut desired_map: HashMap<(u8, c_uint), RawGrabSpec> = HashMap::new();
+        let mut reconciler = GrabReconciler::default();
 
         while !stop.load(Ordering::Acquire) {
             let next_target = desired.lock().unwrap().clone();
-            if current_target.as_ref() != Some(&next_target) {
-                for (keycode, mask) in grabbed.drain(..) {
-                    (api.ungrab_key)(display, keycode, mask, root);
+            let target_changed = current_target.as_ref() != Some(&next_target);
+            if target_changed {
+                desired_map.clear();
+                for spec in collect_grab_specs(&next_target.0, next_target.1) {
+                    let keycode = (api.keysym_to_keycode)(display, spec.symbol as c_ulong);
+                    if keycode != 0 {
+                        desired_map.entry((keycode, spec.states)).or_insert(spec);
+                    }
                 }
-                lookup.clear();
-                let specs = collect_grab_specs(&next_target.0, next_target.1);
+                current_target = Some(next_target);
+            }
+            if target_changed || reconciler.has_pending() {
                 let mut keymap = [0 as c_char; 32];
                 (api.query_keymap)(display, keymap.as_mut_ptr());
-                if specs.iter().any(|spec| {
-                    let code = (api.keysym_to_keycode)(display, spec.symbol as c_ulong) as usize;
-                    code != 0 && keymap[code / 8] as u8 & (1 << (code % 8)) != 0
-                }) {
-                    std::thread::sleep(Duration::from_millis(16));
-                    continue;
+                let (ops, released) =
+                    reconciler.reconcile(&desired_map, |code| is_keycode_down(&keymap, code));
+                apply_grab_ops(&api, display, root, &ops);
+                for ev in released {
+                    queue.lock().unwrap().push_back(ev);
+                    wake_thread(&waker);
                 }
-                for spec in specs {
-                    let keycode = (api.keysym_to_keycode)(display, spec.symbol as c_ulong);
-                    if keycode == 0 {
-                        continue;
-                    }
-                    lookup.insert((keycode, spec.states), spec.clone());
-                    for extra in IGNORED_MODIFIERS {
-                        let mask = spec.states | extra;
-                        (api.grab_key)(
-                            display,
-                            keycode as c_int,
-                            mask,
-                            root,
-                            0,
-                            GRAB_MODE_ASYNC,
-                            GRAB_MODE_ASYNC,
-                        );
-                        grabbed.push((keycode as c_int, mask));
-                    }
-                }
-                (api.flush)(display);
-                current_target = Some(next_target);
             }
 
             let mut processed = false;
@@ -459,30 +579,14 @@ fn run_x11_loop(
                 }
                 let keycode = key.keycode as u8;
                 let mods = key.state & MODIFIER_RELEVANT_MASK;
-                if kind == KEY_PRESS {
-                    if let Some(spec) = lookup.get(&(keycode, mods)) {
-                        if held.contains_key(&(keycode, mods)) {
-                            continue;
-                        }
-                        let press_id = crate::hotkeys::next_press_id();
-                        held.insert((keycode, mods), (press_id, spec.clone()));
-                        let ev = spec.action.press(press_id, spec.symbol, spec.states);
-                        queue.lock().unwrap().push_back(ev);
-                        wake_thread(&waker);
-                    }
-                } else if kind == KEY_RELEASE {
-                    let key_entry = held
-                        .keys()
-                        .find(|(code, _)| *code == keycode)
-                        .copied();
-                    if let Some(entry_key) = key_entry {
-                        if let Some((press_id, spec)) = held.remove(&entry_key) {
-                            if let Some(ev) = spec.action.release(press_id, spec.symbol, spec.states) {
-                                queue.lock().unwrap().push_back(ev);
-                                wake_thread(&waker);
-                            }
-                        }
-                    }
+                let event = if kind == KEY_PRESS {
+                    reconciler.handle_key_press(keycode, mods)
+                } else {
+                    reconciler.handle_key_release(keycode)
+                };
+                if let Some(ev) = event {
+                    queue.lock().unwrap().push_back(ev);
+                    wake_thread(&waker);
                 }
             }
 
@@ -491,16 +595,12 @@ fn run_x11_loop(
             }
         }
 
-        for (_, (press_id, spec)) in held.drain() {
-            if let Some(ev) = spec.action.release(press_id, spec.symbol, spec.states) {
-                queue.lock().unwrap().push_back(ev);
-                wake_thread(&waker);
-            }
+        let (ops, released) = reconciler.drain_all();
+        for ev in released {
+            queue.lock().unwrap().push_back(ev);
+            wake_thread(&waker);
         }
-        for (keycode, mask) in grabbed.drain(..) {
-            (api.ungrab_key)(display, keycode, mask, root);
-        }
-        (api.flush)(display);
+        apply_grab_ops(&api, display, root, &ops);
         (api.close_display)(display);
         active.store(false, Ordering::Release);
     }
@@ -554,5 +654,138 @@ mod tests {
         assert!(armed.iter().any(|spec| spec.action == X11Action::EnterStop(session_id)
             && spec.symbol == 0xff8d
             && spec.states == 0));
+    }
+
+    #[test]
+    fn reconciler_arms_enter_without_disturbing_held_dictation_hotkey() {
+        let mut reconciler = GrabReconciler::default();
+        let dictation_spec = RawGrabSpec {
+            symbol: 0x20,
+            states: 4,
+            action: X11Action::Dictation,
+        };
+        let mut desired = HashMap::from([((65, 4), dictation_spec.clone())]);
+        let (ops, released) = reconciler.reconcile(&desired, |_| false);
+        assert_eq!(ops, vec![GrabOp::Grab(65, 4)]);
+        assert!(released.is_empty());
+
+        // Dictation hotkey is physically held when Enter-stop arms.
+        let press = reconciler.handle_key_press(65, 4);
+        assert!(matches!(press, Some(LinuxHotkeyEvent::DictationPressed { .. })));
+
+        let session_id = SessionId::new();
+        desired.insert(
+            (36, 0),
+            RawGrabSpec {
+                symbol: 0xff0d,
+                states: 0,
+                action: X11Action::EnterStop(session_id),
+            },
+        );
+        let (ops, released) = reconciler.reconcile(&desired, |code| code == 65);
+        assert_eq!(ops, vec![GrabOp::Grab(36, 0)]);
+        assert!(released.is_empty());
+
+        // Releasing dictation hotkey still emits DictationReleased cleanly.
+        let release = reconciler.handle_key_release(65);
+        assert!(matches!(
+            release,
+            Some(LinuxHotkeyEvent::DictationReleased { .. })
+        ));
+    }
+
+    #[test]
+    fn reconciler_drains_held_enter_on_disarm_and_never_wedges_next_session() {
+        let mut reconciler = GrabReconciler::default();
+        let dictation_spec = RawGrabSpec {
+            symbol: 0x20,
+            states: 4,
+            action: X11Action::Dictation,
+        };
+        let session_1 = SessionId::new();
+        let enter_1 = RawGrabSpec {
+            symbol: 0xff0d,
+            states: 0,
+            action: X11Action::EnterStop(session_1),
+        };
+        let mut desired = HashMap::from([((65, 4), dictation_spec.clone()), ((36, 0), enter_1)]);
+        let (ops, _) = reconciler.reconcile(&desired, |_| false);
+        assert_eq!(ops.len(), 2);
+
+        // User presses Enter to stop session_1.
+        assert_eq!(
+            reconciler.handle_key_press(36, 0),
+            Some(LinuxHotkeyEvent::DictationEnterStopRequested {
+                session_id: session_1
+            })
+        );
+
+        // Host disarms Enter-stop while Enter (36) is still physically held.
+        desired.remove(&(36, 0));
+        let (ops, released) = reconciler.reconcile(&desired, |code| code == 36);
+        assert!(ops.is_empty(), "held Enter must stay grabbed while draining");
+        assert!(released.is_empty());
+        assert!(reconciler.has_pending());
+        // Repeat while draining is absorbed without emitting another stop.
+        assert_eq!(reconciler.handle_key_press(36, 0), None);
+
+        // Once physical Enter is released (even if KEY_RELEASE was missed), ungrab and clear `held`.
+        let (ops, released) = reconciler.reconcile(&desired, |_| false);
+        assert_eq!(ops, vec![GrabOp::Ungrab(36, 0)]);
+        assert!(released.is_empty());
+        assert!(!reconciler.has_pending());
+
+        // Next session arms Enter and its first press works immediately (not wedged in `held`).
+        let session_2 = SessionId::new();
+        desired.insert(
+            (36, 0),
+            RawGrabSpec {
+                symbol: 0xff0d,
+                states: 0,
+                action: X11Action::EnterStop(session_2),
+            },
+        );
+        let (ops, _) = reconciler.reconcile(&desired, |_| false);
+        assert_eq!(ops, vec![GrabOp::Grab(36, 0)]);
+        assert_eq!(
+            reconciler.handle_key_press(36, 0),
+            Some(LinuxHotkeyEvent::DictationEnterStopRequested {
+                session_id: session_2
+            })
+        );
+    }
+
+    #[test]
+    fn reconciler_defers_grabbing_held_enter_without_blocking_other_grabs() {
+        let mut reconciler = GrabReconciler::default();
+        let session_id = SessionId::new();
+        let desired = HashMap::from([
+            (
+                (65, 4),
+                RawGrabSpec {
+                    symbol: 0x20,
+                    states: 4,
+                    action: X11Action::Dictation,
+                },
+            ),
+            (
+                (36, 0),
+                RawGrabSpec {
+                    symbol: 0xff0d,
+                    states: 0,
+                    action: X11Action::EnterStop(session_id),
+                },
+            ),
+        ]);
+
+        // Enter (36) is held when arming -> dictation (65) grabs immediately, Enter waits.
+        let (ops, _) = reconciler.reconcile(&desired, |code| code == 36);
+        assert_eq!(ops, vec![GrabOp::Grab(65, 4)]);
+        assert!(reconciler.has_pending());
+
+        // Once Enter is released, it grabs without touching dictation.
+        let (ops, _) = reconciler.reconcile(&desired, |_| false);
+        assert_eq!(ops, vec![GrabOp::Grab(36, 0)]);
+        assert!(!reconciler.has_pending());
     }
 }

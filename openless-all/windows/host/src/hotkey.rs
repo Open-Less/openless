@@ -486,8 +486,8 @@ mod platform {
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, DispatchMessageW, GetMessageW, PostThreadMessageW, SetWindowsHookExW,
-        TranslateMessage, UnhookWindowsHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_EXTENDED,
-        MSG, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT,
+        TranslateMessage, UnhookWindowsHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN,
+        LLKHF_EXTENDED, MSG, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT,
     };
 
     use super::{
@@ -762,14 +762,7 @@ mod platform {
                     let down = matches!(wparam.0, WM_KEYDOWN | WM_SYSKEYDOWN);
                     if down || matches!(wparam.0, WM_KEYUP | WM_SYSKEYUP) {
                         let extended = keyboard_flags & LLKHF_EXTENDED.0 != 0;
-                        let key = match (vk_code, extended) {
-                            (0x26, true) => Some(crate::capsule_style_menu::Key::ArrowUp),
-                            (0x28, true) => Some(crate::capsule_style_menu::Key::ArrowDown),
-                            (0x0D, false) => Some(crate::capsule_style_menu::Key::Enter),
-                            (0x1B, false) => Some(crate::capsule_style_menu::Key::Escape),
-                            _ => None,
-                        };
-                        if let Some(key) = key {
+                        if let Some(key) = capsule_style_menu_key(vk_code, extended) {
                             use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
                             let modified = [VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU,
                                 VK_LWIN, VK_RWIN, VK_LSHIFT, VK_RSHIFT].into_iter()
@@ -819,6 +812,16 @@ mod platform {
         dispatch_keyboard_event_with_details(ctx, vk_code, 0, 0, message, false)
     }
 
+    fn capsule_style_menu_key(vk_code: u32, extended: bool) -> Option<crate::capsule_style_menu::Key> {
+        match (vk_code, extended) {
+            (0x26, true) => Some(crate::capsule_style_menu::Key::ArrowUp),
+            (0x28, true) => Some(crate::capsule_style_menu::Key::ArrowDown),
+            (0x0D, _) => Some(crate::capsule_style_menu::Key::Enter),
+            (0x1B, false) => Some(crate::capsule_style_menu::Key::Escape),
+            _ => None,
+        }
+    }
+
     fn windows_modifiers_down() -> bool {
         #[cfg(test)]
         {
@@ -853,6 +856,8 @@ mod platform {
                 super::EnterKey::Main
             };
             let eligible = pressed
+                && !matches!(message, WM_SYSKEYDOWN | WM_SYSKEYUP)
+                && (flags & LLKHF_ALTDOWN.0) == 0
                 && !recording_shortcut
                 && !enter_shortcut_consumed
                 && ctx.shared.binding.read().mode == HotkeyMode::Toggle
@@ -1635,6 +1640,83 @@ mod platform {
             ));
 
             drop(monitor);
+        }
+
+        #[test]
+        fn windows_enter_stop_rejects_syskey_and_altdown_and_style_menu_handles_keypad_enter() {
+            let _monitor_guard = crate::side_aware_combo::TEST_MONITOR_LOCK.blocking_lock();
+            assert_eq!(
+                capsule_style_menu_key(VK_RETURN, false),
+                Some(crate::capsule_style_menu::Key::Enter)
+            );
+            assert_eq!(
+                capsule_style_menu_key(VK_RETURN, true),
+                Some(crate::capsule_style_menu::Key::Enter)
+            );
+
+            let shared = shared(HotkeyTrigger::RightAlt);
+            shared.binding.write().mode = HotkeyMode::Toggle;
+            let (ctx, rx) = callback_context(Arc::clone(&shared));
+            let session_id = openless_core::SessionId::new();
+            super::super::set_enter_stop_provider(Arc::new(move || Some(session_id)));
+
+            // Alt+Enter arrives as WM_SYSKEYDOWN and/or with LLKHF_ALTDOWN set.
+            assert!(!dispatch_keyboard_event_with_details(
+                &ctx,
+                VK_RETURN,
+                0x1C,
+                LLKHF_ALTDOWN.0,
+                WM_SYSKEYDOWN,
+                false,
+            ));
+            assert!(!dispatch_keyboard_event_with_details(
+                &ctx,
+                VK_RETURN,
+                0x1C,
+                LLKHF_ALTDOWN.0,
+                WM_SYSKEYUP,
+                false,
+            ));
+            assert!(!dispatch_keyboard_event_with_details(
+                &ctx,
+                VK_RETURN,
+                0x1C,
+                LLKHF_ALTDOWN.0,
+                WM_KEYDOWN,
+                false,
+            ));
+            assert!(!dispatch_keyboard_event_with_details(
+                &ctx,
+                VK_RETURN,
+                0x1C,
+                0,
+                WM_KEYUP,
+                false,
+            ));
+            assert!(rx.try_recv().is_err());
+
+            // Bare Keypad Enter still stops cleanly.
+            assert!(dispatch_keyboard_event_with_details(
+                &ctx,
+                VK_RETURN,
+                0xE01C,
+                LLKHF_EXTENDED.0,
+                WM_KEYDOWN,
+                false,
+            ));
+            assert_eq!(
+                rx.try_recv().unwrap(),
+                HotkeyEvent::StopRequested { session_id }
+            );
+            assert!(dispatch_keyboard_event_with_details(
+                &ctx,
+                VK_RETURN,
+                0xE01C,
+                LLKHF_EXTENDED.0,
+                WM_KEYUP,
+                false,
+            ));
+            super::super::clear_enter_stop_provider();
         }
     }
 }

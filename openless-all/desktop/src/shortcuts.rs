@@ -152,6 +152,20 @@ async fn dispatch(
     }
 }
 
+async fn dispatch_enter_stop(
+    core: Arc<OpenLessBackend>,
+    session_id: openless_core::SessionId,
+) {
+    let worker = core.clone();
+    let mut operation = runtime::spawn(async move {
+        report(&worker, worker.stop_dictation_from_enter(session_id).await);
+    });
+    tokio::select! {
+        _ = &mut operation => {},
+        _ = core.wait_for_dictation_submission(session_id) => {},
+    }
+}
+
 fn report<T>(core: &OpenLessBackend, result: Result<T, BackendError>) {
     if let Err(err) = result {
         if matches!(
@@ -402,11 +416,7 @@ impl Platform {
                 }
                 HotkeyEvent::FnRecordingPressed => {}
                 HotkeyEvent::StopRequested { session_id } => {
-                    runtime::handle().block_on(async move {
-                        if let Err(err) = core.stop_dictation_from_enter(session_id).await {
-                            log::warn!("[shortcuts] Enter stop failed: {err}");
-                        }
-                    });
+                    runtime::handle().block_on(dispatch_enter_stop(core, session_id));
                 }
             }
         })?;

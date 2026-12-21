@@ -75,11 +75,13 @@
 #include <fcitx/addonfactory.h>
 #include <fcitx/addoninstance.h>
 #include <fcitx/addonmanager.h>
+#include <fcitx/candidatelist.h>
 #include <fcitx/event.h>
 #include <fcitx/inputcontext.h>
 #include <fcitx/inputcontextmanager.h>
 #include <fcitx/inputpanel.h>
 #include <fcitx/instance.h>
+#include <fcitx/text.h>
 #include <fcitx-module/clipboard/clipboard_public.h>
 #include <fcitx-module/dbus/dbus_public.h>
 
@@ -185,10 +187,10 @@ public:
                         if (skipAutoStyleHeld_ && sym != skipAutoStyleRawSym_) skipAutoStyleCombined_ = true;
                     }
 
-                    // Toggle-mode Enter-to-stop is armed by the host only while a dictation
-                    // session is Starting/Recording. Keep per-key gesture state here so
-                    // repeats never stop a later session and accepted press/release pairs
-                    // stay swallowed even if modifiers change before key-up.
+                    // If an Enter-stop gesture already owns this physical Return key, keep
+                    // absorbing its repeats and key-up even if modifiers change before release.
+                    // Fresh Enter-stop presses run AFTER user-configured shortcuts below so
+                    // configured bare-Return bindings keep priority.
                     if (isReturn(sym)) {
                         bool &held = isKeypadReturn(sym) ? keypadEnterHeld_ : enterHeld_;
                         bool &stopGesture = isKeypadReturn(sym)
@@ -197,23 +199,12 @@ public:
                         bool &stopArmed = isKeypadReturn(sym)
                             ? keypadEnterStopArmed_
                             : enterStopArmed_;
-                        if (isPress) {
-                            const bool freshPress = !held;
+                        if (isPress && stopGesture) {
                             held = true;
-                            if (stopGesture) {
-                                keyEvent.filterAndAccept();
-                                return;
-                            }
-                            if (isBareReturn(sym, states) &&
-                                !dictationEnterStopSession_.empty() && bus() && bus()->isOpen() &&
-                                stopArmed && freshPress) {
-                                stopGesture = true;
-                                stopArmed = false;
-                                dictationEnterStopRequested(dictationEnterStopSession_);
-                                keyEvent.filterAndAccept();
-                                return;
-                            }
-                        } else {
+                            keyEvent.filterAndAccept();
+                            return;
+                        }
+                        if (!isPress) {
                             const bool swallow = stopGesture;
                             held = false;
                             stopGesture = false;
@@ -398,6 +389,30 @@ public:
                             return;
                         }
                     }
+                    // Toggle-mode Enter-to-stop runs after configured shortcuts so user-bound
+                    // Return shortcuts win, and yields to active IME preedit/candidates so
+                    // Return still commits composition text.
+                    if (isPress && isReturn(sym) && !translationMatched) {
+                        bool &held = isKeypadReturn(sym) ? keypadEnterHeld_ : enterHeld_;
+                        bool &stopGesture = isKeypadReturn(sym)
+                            ? keypadEnterStopGesture_
+                            : enterStopGesture_;
+                        bool &stopArmed = isKeypadReturn(sym)
+                            ? keypadEnterStopArmed_
+                            : enterStopArmed_;
+                        const bool freshPress = !held;
+                        held = true;
+                        if (isBareReturn(sym, states) &&
+                            !dictationEnterStopSession_.empty() && bus() && bus()->isOpen() &&
+                            stopArmed && freshPress &&
+                            !hasActiveImeComposition(keyEvent.inputContext())) {
+                            stopGesture = true;
+                            stopArmed = false;
+                            dictationEnterStopRequested(dictationEnterStopSession_);
+                            keyEvent.filterAndAccept();
+                            return;
+                        }
+                    }
                 }));
 
         eventHandlers_.push_back(instance_->watchEvent(EventType::InputContextFocusOut,
@@ -408,6 +423,7 @@ public:
                 }
                 if (physicalTranslation_.held) translationModifierEvent(physicalTranslation_.sym,physicalTranslation_.states,false);
                 resetDictationTriggerState();
+                resetEnterStopKeyState();
                 switchStyleHeld_ = skipAutoStyleHeld_ = false;
                 ++focusEpoch_;
             }));
@@ -455,6 +471,7 @@ public:
         captureOwner_ = currentMessage()->sender();
         dictationEnterStopSession_.clear();
         enterStopWatch_.reset();
+        resetEnterStopKeyState();
         dictationTriggerHeld_ = switchStyleHeld_ = skipAutoStyleHeld_ = false;
         captureWatch_ = captureWatcher_->watchService(captureOwner_,
             [this](const std::string &name, const std::string &, const std::string &owner) {
@@ -1574,6 +1591,27 @@ private:
         physicalDictation_.held = physicalTranslation_.held = false;
         dictationTriggerHeld_ = false;
         dictationTriggerCombined_ = false;
+    }
+
+    void resetEnterStopKeyState() {
+        enterHeld_ = false;
+        keypadEnterHeld_ = false;
+        enterStopGesture_ = false;
+        keypadEnterStopGesture_ = false;
+        enterStopArmed_ = true;
+        keypadEnterStopArmed_ = true;
+    }
+
+    static bool hasActiveImeComposition(InputContext *ic) {
+        if (!ic) {
+            return false;
+        }
+        const auto &panel = ic->inputPanel();
+        if (!panel.preedit().empty() || !panel.clientPreedit().empty()) {
+            return true;
+        }
+        const auto candidateList = panel.candidateList();
+        return candidateList && candidateList->size() > 0;
     }
 
     void rebuildTriggerKeys() {

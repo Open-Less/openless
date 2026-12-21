@@ -829,14 +829,7 @@ pub(crate) mod platform {
             return event;
         }
         if hardware && matches!(event_type, KEY_DOWN | KEY_UP) {
-            let key = match keycode {
-                126 => Some(crate::capsule_style_menu::Key::ArrowUp),
-                125 => Some(crate::capsule_style_menu::Key::ArrowDown),
-                36 => Some(crate::capsule_style_menu::Key::Enter),
-                53 => Some(crate::capsule_style_menu::Key::Escape),
-                _ => None,
-            };
-            if let Some(key) = key {
+            if let Some(key) = capsule_style_menu_key(keycode) {
                 let fn_held = flags & FLAG_MASK_SECONDARY_FN != 0
                     && crate::side_aware_combo::platform::keycode_is_down(63);
                 let modified = fn_held
@@ -903,6 +896,16 @@ pub(crate) mod platform {
         event
     }
 
+    fn capsule_style_menu_key(keycode: i64) -> Option<crate::capsule_style_menu::Key> {
+        match keycode {
+            126 => Some(crate::capsule_style_menu::Key::ArrowUp),
+            125 => Some(crate::capsule_style_menu::Key::ArrowDown),
+            MAIN_ENTER_KEYCODE | KEYPAD_ENTER_KEYCODE => Some(crate::capsule_style_menu::Key::Enter),
+            ESC_KEYCODE => Some(crate::capsule_style_menu::Key::Escape),
+            _ => None,
+        }
+    }
+
     fn enter_key(keycode: i64) -> Option<super::EnterKey> {
         match keycode {
             MAIN_ENTER_KEYCODE => Some(super::EnterKey::Main),
@@ -912,9 +915,7 @@ pub(crate) mod platform {
     }
 
     fn event_is_synthetic(event: CgEventRef) -> bool {
-        unsafe {
-            CGEventGetIntegerValueField(event, SOURCE_PID_FIELD) == std::process::id() as i64
-        }
+        unsafe { CGEventGetIntegerValueField(event, SOURCE_PID_FIELD) != 0 }
     }
 
     fn handle_enter_key(
@@ -2193,6 +2194,18 @@ pub(crate) mod platform {
             assert!(!handle_enter_key(&ctx, MAIN_ENTER_KEYCODE, false, 0, false, false));
             assert!(rx.try_recv().is_err());
             super::super::clear_enter_stop_provider();
+        }
+
+        #[test]
+        fn mac_capsule_style_menu_intercepts_both_main_and_keypad_enter() {
+            assert_eq!(
+                capsule_style_menu_key(MAIN_ENTER_KEYCODE),
+                Some(crate::capsule_style_menu::Key::Enter)
+            );
+            assert_eq!(
+                capsule_style_menu_key(KEYPAD_ENTER_KEYCODE),
+                Some(crate::capsule_style_menu::Key::Enter)
+            );
         }
     }
 }
