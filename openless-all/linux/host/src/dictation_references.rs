@@ -48,6 +48,33 @@ struct Data {
     collector: Collector,
     notice: Option<String>,
 }
+impl Data {
+    fn observe(&mut self, snapshot: crate::clipboard::Snapshot, anchor: Option<usize>) {
+        let (hash, size) = snapshot
+            .content
+            .as_ref()
+            .map(ClipboardContent::fingerprint)
+            .unwrap_or((0, 0));
+        if self.filter.is_none() {
+            // If the initial snapshot timed out, the first successful poll becomes
+            // the baseline. Later clipboard revisions remain collectible.
+            self.filter = Some(ClipboardFilter::new(snapshot.revision));
+            return;
+        }
+        let filter = self.filter.as_mut().expect("filter initialized above");
+        match filter.observe(snapshot.revision, hash, size, snapshot.own) {
+            FilterResult::Accept => {
+                if let Some(content) = snapshot.content {
+                    let elapsed = self.started.elapsed().as_millis() as u64;
+                    let dir = self.dir.clone();
+                    self.notice = self.collector.capture_at(&dir, elapsed, content, anchor);
+                }
+            }
+            FilterResult::TooLarge => self.notice = Some("tooLarge".into()),
+            _ => {}
+        }
+    }
+}
 fn sessions() -> &'static Mutex<HashMap<SessionId, Arc<Session>>> {
     static SESSIONS: OnceLock<Mutex<HashMap<SessionId, Arc<Session>>>> = OnceLock::new();
     SESSIONS.get_or_init(Default::default)
@@ -81,31 +108,7 @@ fn collect(
     if !stopped && !session.collecting.load(Ordering::Acquire) {
         return;
     }
-    let (hash, size) = snapshot
-        .content
-        .as_ref()
-        .map(ClipboardContent::fingerprint)
-        .unwrap_or((0, 0));
-    if data.filter.is_none() {
-        // If the initial snapshot timed out, the first successful poll becomes
-        // the baseline. Later clipboard revisions remain collectible.
-        data.filter = Some(ClipboardFilter::new(snapshot.revision));
-        *session.feedback.lock().unwrap() =
-            (data.collector.references.len() as u32, data.notice.clone());
-        return;
-    }
-    let filter = data.filter.as_mut().expect("filter initialized above");
-    match filter.observe(snapshot.revision, hash, size, snapshot.own) {
-        FilterResult::Accept => {
-            if let Some(content) = snapshot.content {
-                let elapsed = data.started.elapsed().as_millis() as u64;
-                let dir = data.dir.clone();
-                data.notice = data.collector.capture_at(&dir, elapsed, content, anchor);
-            }
-        }
-        FilterResult::TooLarge => data.notice = Some("tooLarge".into()),
-        _ => {}
-    }
+    data.observe(snapshot, anchor);
     *session.feedback.lock().unwrap() =
         (data.collector.references.len() as u32, data.notice.clone());
     let changed = previous != data.collector.references.len();
@@ -170,7 +173,11 @@ impl Lease {
                 }
             }
         });
-        Some(Self { id, session, stopped: false })
+        Some(Self {
+            id,
+            session,
+            stopped: false,
+        })
     }
     pub(crate) fn stop(mut self) {
         self.stopped = true;
@@ -270,5 +277,96 @@ pub fn feedback(id: SessionId) -> Feedback {
         notice_id: notice.as_ref().and_then(|_| clock.id().map(str::to_owned)),
         expires_at_ms: notice.as_ref().and_then(|_| clock.expires_at_ms()),
         notice,
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn seed_session(id: SessionId, dir: PathBuf) -> Lease {
+    let session = Arc::new(Session {
+        backend: Default::default(),
+        collecting: AtomicBool::new(true),
+        data: Mutex::new(Data {
+            dir,
+            started: Instant::now(),
+            filter: None,
+            collector: Collector::default(),
+            notice: None,
+        }),
+        feedback: Default::default(),
+        notice_clock: Default::default(),
+    });
+    sessions().lock().unwrap().insert(id, session.clone());
+    Lease {
+        id,
+        session,
+        stopped: false,
+    }
+}
+#[cfg(test)]
+pub(crate) fn contains_session(id: SessionId) -> bool {
+    sessions().lock().unwrap().contains_key(&id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unreadable_start_uses_first_poll_as_baseline_then_captures_material() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = SessionId::new();
+        let lease = seed_session(id, dir.path().to_owned());
+        let snapshot = |revision, text: &str| crate::clipboard::Snapshot {
+            revision,
+            own: false,
+            content: Some(ClipboardContent::Text(text.into())),
+        };
+        let mut data = lease.session.data.lock().unwrap();
+        data.observe(snapshot(10, "private preexisting clipboard"), None);
+        assert!(data.collector.references.is_empty());
+        data.observe(snapshot(10, "private preexisting clipboard"), None);
+        assert!(data.collector.references.is_empty());
+        data.observe(snapshot(11, "new reference"), Some(3));
+        assert_eq!(data.collector.references.len(), 1);
+        let files = std::fs::read_dir(dir.path())
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(files[0].path()).unwrap(),
+            "new reference"
+        );
+        drop(data);
+        drop(lease);
+        assert!(!contains_session(id));
+    }
+
+    #[test]
+    fn dropped_recording_retires_but_stopped_recording_preserves_for_delivery() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = SessionId::new();
+        drop(seed_session(id, dir.path().into()));
+        assert!(!contains_session(id));
+        let lease = seed_session(id, dir.path().into());
+        lease.stop();
+        assert!(contains_session(id));
+        retire(id);
+        assert!(!contains_session(id));
+    }
+
+    #[test]
+    fn child_retirement_waits_for_all_route_owners() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = SessionId::new();
+        let lease = seed_session(id, dir.path().into());
+        let first = Retention::new(id);
+        let second = Retention::new(id);
+        retire(id);
+        drop(lease);
+        drop(first);
+        assert!(contains_session(id));
+        drop(second);
+        assert!(!contains_session(id));
     }
 }

@@ -907,16 +907,28 @@ fn deliver_materials(ticket: &str, parts: &[openless_core::dictation_references:
         dispatched = true;
         if !wait_material_target(ticket) { recover(index + 1, &receipt)?; return Ok(InsertOutcome::PasteSent); }
     }
-    if restore {
-        if let Some(previous) = previous {
-            match crate::clipboard::write_text_if_owned(&previous, &receipt) {
-                Ok(_) => {}
-                Err(error) if error.code == BackendErrorCode::Unsupported => {}
-                Err(error) => return Err(error),
+    finalize_material_delivery(
+        Ok(if image_attempt { InsertOutcome::PasteSent } else { InsertOutcome::Inserted }),
+        || {
+            if restore {
+                if let Some(previous) = previous {
+                    crate::clipboard::write_text_if_owned(&previous, &receipt)?;
+                }
             }
-        }
-    }
-    Ok(if image_attempt { InsertOutcome::PasteSent } else { InsertOutcome::Inserted })
+            Ok(())
+        },
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn finalize_material_delivery(
+    delivery: Result<InsertOutcome, BackendError>,
+    restore: impl FnOnce() -> Result<(), BackendError>,
+) -> Result<InsertOutcome, BackendError> {
+    let outcome = delivery?;
+    // Clipboard restoration is auxiliary and cannot invalidate completed delivery.
+    let _ = restore();
+    Ok(outcome)
 }
 
 #[cfg(target_os = "linux")]
@@ -1674,17 +1686,43 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn restore_unsupported_does_not_change_completed_delivery_result() {
-        fn completed(restore_error: Option<BackendError>) -> Result<InsertOutcome, BackendError> {
-            let delivery_result = Ok(InsertOutcome::Inserted);
-            let _ = restore_error;
-            delivery_result
-        }
+    fn finalize_material_delivery_preserves_success_when_restore_is_unsupported() {
+        let mut restored = false;
+        let result = finalize_material_delivery(Ok(InsertOutcome::Inserted), || {
+            restored = true;
+            Err(BackendError::new(
+                BackendErrorCode::Unsupported,
+                "conditional clipboard restore unavailable",
+            ))
+        });
+        assert!(restored);
+        assert_eq!(result.unwrap(), InsertOutcome::Inserted);
+    }
 
-        assert!(matches!(completed(Some(BackendError::new(
-            BackendErrorCode::Unsupported,
-            "conditional clipboard restore unavailable",
-        ))), Ok(InsertOutcome::Inserted)));
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn finalize_material_delivery_preserves_success_when_restore_has_other_error() {
+        let mut restored = false;
+        let result = finalize_material_delivery(Ok(InsertOutcome::PasteSent), || {
+            restored = true;
+            Err(BackendError::new(BackendErrorCode::Platform, "clipboard restore failed"))
+        });
+        assert!(restored);
+        assert_eq!(result.unwrap(), InsertOutcome::PasteSent);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn finalize_material_delivery_preserves_failure_without_restoring() {
+        let error = BackendError::new(BackendErrorCode::InvalidState, "material delivery failed")
+            .target_unavailable();
+        let result = finalize_material_delivery(Err(error.clone()), || {
+            panic!("failed delivery must not restore the clipboard")
+        });
+        let actual = result.unwrap_err();
+        assert_eq!(actual.code, error.code);
+        assert_eq!(actual.message, error.message);
+        assert_eq!(actual.is_target_unavailable(), error.is_target_unavailable());
     }
 
     #[tokio::test]

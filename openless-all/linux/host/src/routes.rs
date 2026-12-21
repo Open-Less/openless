@@ -43,9 +43,7 @@ pub(crate) fn bind(
     let mut routes = vec![first];
     routes.extend(targets.map(|t| t.inserter));
     // Own reference cleanup for every route, including a single backend.
-    if !routes.is_empty() {
-        primary.inserter = Arc::new(Routes { routes, verify });
-    }
+    primary.inserter = Arc::new(Routes { routes, verify });
     Some(primary)
 }
 
@@ -169,8 +167,8 @@ impl TextInsertionSession for Session {
                     &result,
                     Ok(InsertOutcome::Inserted | InsertOutcome::PasteSent)
                 );
-                let missed = claimed_write
-                    && this.verified(&text).await == WriteVerification::Missed;
+                let missed =
+                    claimed_write && this.verified(&text).await == WriteVerification::Missed;
                 // After the first streamed chunk the tail already lives in the
                 // original field, so a miss may only be reported, never retried.
                 let retry = missed && !streamed;
@@ -260,6 +258,162 @@ mod tests {
         }
     }
 
+    struct LifecycleRoute {
+        begin_error: Option<BackendErrorCode>,
+        finish_error: Option<BackendErrorCode>,
+    }
+    impl TextInserter for LifecycleRoute {
+        fn begin(
+            &self,
+            id: SessionId,
+            _: Arc<DictationContext>,
+        ) -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>> {
+            let begin_error = self.begin_error;
+            let finish_error = self.finish_error;
+            Box::pin(async move {
+                assert!(crate::dictation_references::contains_session(id));
+                if let Some(code) = begin_error {
+                    crate::dictation_references::retire(id);
+                    return Err(BackendError::new(code, "begin failed"));
+                }
+                Ok(Arc::new(LifecycleSession(id, finish_error)) as Arc<dyn TextInsertionSession>)
+            })
+        }
+    }
+    struct LifecycleSession(SessionId, Option<BackendErrorCode>);
+    impl TextInsertionSession for LifecycleSession {
+        fn write(&self, _: String) -> BoxFuture<'static, Result<InsertWriteResult, BackendError>> {
+            unreachable!()
+        }
+        fn copy(&self, _: String) -> BoxFuture<'static, Result<(), BackendError>> {
+            unreachable!()
+        }
+        fn finish(&self, _: String) -> BoxFuture<'static, Result<InsertOutcome, BackendError>> {
+            let id = self.0;
+            let code = self.1;
+            Box::pin(async move {
+                assert!(crate::dictation_references::contains_session(id));
+                crate::dictation_references::retire(id);
+                match code {
+                    Some(code) => Err(BackendError::new(code, "finish failed")),
+                    None => Ok(InsertOutcome::Inserted),
+                }
+            })
+        }
+        fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+            let id = self.0;
+            Box::pin(async move {
+                assert!(crate::dictation_references::contains_session(id));
+                crate::dictation_references::retire(id);
+                Ok(())
+            })
+        }
+    }
+    fn lifecycle_routes(codes: &[(Option<BackendErrorCode>, Option<BackendErrorCode>)]) -> Routes {
+        Routes {
+            routes: codes
+                .iter()
+                .map(|(begin_error, finish_error)| {
+                    Arc::new(LifecycleRoute {
+                        begin_error: *begin_error,
+                        finish_error: *finish_error,
+                    }) as Arc<dyn TextInserter>
+                })
+                .collect(),
+            verify: None,
+        }
+    }
+    #[tokio::test]
+    async fn route_begin_failures_retire_references() {
+        for codes in [
+            vec![],
+            vec![(Some(BackendErrorCode::Unsupported), None)],
+            vec![(None, None), (Some(BackendErrorCode::Internal), None)],
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let id = SessionId::new();
+            let _lease = crate::dictation_references::seed_session(id, dir.path().into());
+            assert!(lifecycle_routes(&codes)
+                .begin(id, Arc::new(DictationContext::default()))
+                .await
+                .is_err());
+            assert!(!crate::dictation_references::contains_session(id));
+        }
+    }
+    #[tokio::test]
+    async fn fallback_keeps_references_until_last_route_finishes() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = SessionId::new();
+        let _lease = crate::dictation_references::seed_session(id, dir.path().into());
+        let routes = lifecycle_routes(&[
+            (Some(BackendErrorCode::Unsupported), None),
+            (None, Some(BackendErrorCode::Unsupported)),
+            (None, None),
+        ]);
+        let session = routes
+            .begin(id, Arc::new(DictationContext::default()))
+            .await
+            .unwrap();
+        assert_eq!(
+            session.finish("reference".into()).await,
+            Ok(InsertOutcome::Inserted)
+        );
+        assert!(!crate::dictation_references::contains_session(id));
+    }
+    #[tokio::test]
+    async fn dropped_insertion_and_failed_finish_retire_references() {
+        for finish in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let id = SessionId::new();
+            let _lease = crate::dictation_references::seed_session(id, dir.path().into());
+            let routes = lifecycle_routes(&[(None, Some(BackendErrorCode::Internal))]);
+            let session = routes
+                .begin(id, Arc::new(DictationContext::default()))
+                .await
+                .unwrap();
+            if finish {
+                assert_eq!(
+                    session.finish("text".into()).await.unwrap_err().code,
+                    BackendErrorCode::Internal
+                );
+            }
+            drop(session);
+            assert!(!crate::dictation_references::contains_session(id));
+        }
+    }
+
+    #[tokio::test]
+    async fn cancel_and_cancelled_finish_retire_references() {
+        for finish in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let id = SessionId::new();
+            let _lease = crate::dictation_references::seed_session(id, dir.path().into());
+            let session = Session {
+                session_id: id,
+                retention: Arc::new(Mutex::new(Some(
+                    crate::dictation_references::Retention::new(id),
+                ))),
+                sessions: vec![
+                    Arc::new(LifecycleSession(id, None)),
+                    Arc::new(LifecycleSession(id, None)),
+                ],
+                verify: None,
+                cancelled: Arc::new(AtomicBool::new(true)),
+                finished: Default::default(),
+                streamed: Default::default(),
+            };
+            if finish {
+                assert_eq!(
+                    session.finish("text".into()).await.unwrap_err().code,
+                    BackendErrorCode::Cancelled
+                );
+            } else {
+                session.cancel().await.unwrap();
+            }
+            assert!(!crate::dictation_references::contains_session(id));
+        }
+    }
+
     /// One verifier answer per call, defaulting to the last answer.
     struct Scripted {
         answers: Mutex<Vec<WriteVerification>>,
@@ -293,9 +447,7 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let sessions = codes
             .iter()
-            .map(|code| {
-                Arc::new(Fake(*code, calls.clone())) as Arc<dyn TextInsertionSession>
-            })
+            .map(|code| Arc::new(Fake(*code, calls.clone())) as Arc<dyn TextInsertionSession>)
             .collect();
         (
             Session {
@@ -389,10 +541,7 @@ mod tests {
             fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
                 Box::pin(async { Ok(()) })
             }
-            fn finish(
-                &self,
-                _: String,
-            ) -> BoxFuture<'static, Result<InsertOutcome, BackendError>> {
+            fn finish(&self, _: String) -> BoxFuture<'static, Result<InsertOutcome, BackendError>> {
                 self.0.fetch_add(1, Ordering::Relaxed);
                 Box::pin(async { Ok(InsertOutcome::CopiedFallback) })
             }
