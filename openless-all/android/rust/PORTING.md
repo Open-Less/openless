@@ -10,6 +10,14 @@ Standalone native Android host bridging Kotlin (`openless-all/android/app/`) dir
 - **Credential vault**: `src/credentials/disk.rs` + `src/credentials/tests.rs` enforce v2 AAD (`openless-android-credentials\02\0com.openless.app\0credentials.v1`), `SyncWriteGate` lock ordering, durable atomic pending-write recovery, and zero `read_credential` / SIWC exposure.
 - **Submodule boundaries**: see [`src/asr/README.md`](src/asr/README.md), [`src/audio/README.md`](src/audio/README.md), [`src/capture_lease/README.md`](src/capture_lease/README.md), and [`src/insertion/README.md`](src/insertion/README.md).
 
+## Upgrading the local credential store
+
+Only the app's private storage is eligible for legacy discovery. The host passes the private data, files and cache directories to Rust. Legacy environment paths must also resolve within the app sandbox. Never import a shared temporary directory.
+
+A previously interrupted write can leave a pending image, a legacy backup or an old temporary image. The reader authenticates encrypted candidates, preserves unknown or conflicting images, and verifies the old location before removing a migrated copy. It finishes the migration before applying a new user edit. A raw legacy Marketplace bearer follows the existing Android sign-in policy and is excluded from the upgraded vault. Sign in again for Marketplace access.
+
+Test first launch, an interrupted write and the next launch on the same signed installation. Check real AndroidKeyStore availability, old aliases and software fallback separately. Preserve all original files and aliases on any conflict. A user write interrupted after publication requires journal recovery on the next host start. Never delete the journal to make a test pass.
+
 ## Remaining Unported / Device-Verification Boundaries
 
 - `supports_in_app_dictation = true`, `supports_overlay = false`, `readyForDistribution = false` (`src/lib.rs`).

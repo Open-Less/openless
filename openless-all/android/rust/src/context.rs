@@ -99,26 +99,41 @@ pub fn class<'a>(
     .map_err(|_| "Android class unavailable".into())
 }
 
-pub fn files_dir() -> Result<std::path::PathBuf, String> {
+fn app_dir(method: &str, label: &str) -> Result<std::path::PathBuf, String> {
     with(|env, app, _| {
         let file = env
-            .call_method(app, "getFilesDir", "()Ljava/io/File;", &[])
+            .call_method(app, method, "()Ljava/io/File;", &[])
             .and_then(|v| v.l())
-            .map_err(|_| "filesDir unavailable")?;
+            .map_err(|_| format!("{label} unavailable"))?;
+        if file.is_null() {
+            return Err(format!("{label} unavailable"));
+        }
         let text = env
             .call_method(file, "getAbsolutePath", "()Ljava/lang/String;", &[])
             .and_then(|v| v.l())
-            .map_err(|_| "filesDir path unavailable")?;
+            .map_err(|_| format!("{label} path unavailable"))?;
         let path: String = env
             .get_string(&JString::from(text))
-            .map_err(|_| "filesDir encoding invalid")?
+            .map_err(|_| format!("{label} encoding invalid"))?
             .into();
         let path = std::path::PathBuf::from(path);
         if !path.is_absolute() {
-            return Err("filesDir must be absolute".into());
+            return Err(format!("{label} must be absolute"));
         }
         Ok(path)
     })
+}
+
+pub fn files_dir() -> Result<std::path::PathBuf, String> {
+    app_dir("getFilesDir", "filesDir")
+}
+
+pub fn cache_dir() -> Result<std::path::PathBuf, String> {
+    app_dir("getCacheDir", "cacheDir")
+}
+
+pub fn data_dir() -> Result<std::path::PathBuf, String> {
+    app_dir("getDataDir", "dataDir")
 }
 
 pub fn reject_main_thread() -> Result<(), String> {

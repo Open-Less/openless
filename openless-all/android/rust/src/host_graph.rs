@@ -21,6 +21,26 @@ impl openless_core::HostActions for CaptureFeedback {
     }
 }
 
+struct AndroidRestoreRuntimeEffects {
+    backend: std::sync::Weak<OpenLessBackend>,
+}
+
+impl openless_core::config::RestoreRuntimeEffects for AndroidRestoreRuntimeEffects {
+    fn apply_target(
+        &self,
+        target: openless_core::UserPreferences,
+    ) -> futures_util::future::BoxFuture<'static, Result<(), BackendError>> {
+        let weak = self.backend.clone();
+        Box::pin(async move {
+            openless_core::net::set_use_system_proxy(target.use_system_proxy);
+            if let Some(backend) = weak.upgrade() {
+                backend.reset_restored_runtime_preferences();
+            }
+            Ok(())
+        })
+    }
+}
+
 pub struct NativeGraph {
     pub backend: Arc<OpenLessBackend>,
     pub capture: Arc<CaptureHost>,
@@ -36,7 +56,8 @@ pub fn construct(
     // Core owns preference salvage, style synchronization and recovery fences.
     // Reuse this exact store in Core.new rather than reopening/potentially writing
     // a second PreferencesStore just to choose the model directory.
-    let repositories = BackendRepositories::open_with_profile(&config.data_dir, &config.platform_profile)?;
+    let repositories =
+        BackendRepositories::open_with_profile(&config.data_dir, &config.platform_profile)?;
     let preferences = repositories.preferences.get();
     let ports = asr::build(
         credentials.clone(),
@@ -70,6 +91,9 @@ pub fn construct(
         deps,
         repositories,
     )?);
+    backend.bind_restore_runtime_effects(Arc::new(AndroidRestoreRuntimeEffects {
+        backend: Arc::downgrade(&backend),
+    }))?;
     capture.attach_backend(Arc::downgrade(&backend))?;
     Ok(NativeGraph {
         backend,
@@ -90,8 +114,10 @@ mod tests {
         ));
         std::fs::create_dir_all(&root).unwrap();
         let custom = root.join("chosen-model-base");
-        let mut prefs = openless_core::UserPreferences::default();
-        prefs.local_asr_models_base_dir = custom.to_string_lossy().into_owned();
+        let prefs = openless_core::UserPreferences {
+            local_asr_models_base_dir: custom.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
         std::fs::write(
             root.join("preferences.json"),
             serde_json::to_vec(&prefs).unwrap(),

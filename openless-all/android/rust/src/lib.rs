@@ -71,20 +71,27 @@ fn unavailable(feature: &str) -> String {
     )
 }
 fn capabilities() -> openless_core::PlatformCapabilities {
-    let mut caps = openless_core::PlatformCapabilities::default();
-    caps.platform = "android".into();
-    caps.supports_in_app_dictation = true;
-    caps
+    openless_core::PlatformCapabilities {
+        platform: "android".into(),
+        supports_in_app_dictation: true,
+        ..Default::default()
+    }
 }
 /// Android owns architecture detection and configuration defaults before Core opens files.
 fn platform_profile() -> openless_core::PlatformProfile {
     openless_core::PlatformProfile::android(cfg!(target_arch = "aarch64"))
         .with_capabilities(capabilities())
 }
+#[cfg(test)]
 fn build(data: PathBuf) -> Result<Arc<Host>, String> {
-    let credentials = Arc::new(credentials::AndroidCredentials::new(&data));
+    build_with_roots(credentials::CredentialRoots::primary_only(data))
+}
+fn build_with_roots(roots: credentials::CredentialRoots) -> Result<Arc<Host>, String> {
+    let data = roots.primary.clone();
+    let credentials = Arc::new(credentials::AndroidCredentials::with_roots(roots));
     build_with_credentials_and_models(data, credentials.clone(), Some(credentials))
 }
+#[cfg(test)]
 fn build_with_credentials(
     data: PathBuf,
     credentials: Arc<dyn openless_core::CredentialStore>,
@@ -132,19 +139,28 @@ fn build_with_credentials_and_models(
 #[path = "../../../app/hosts/filesystem.rs"]
 mod filesystem;
 
-fn initialize(files: PathBuf) -> Result<Value, String> {
+fn initialize(app_data: PathBuf, files: PathBuf, cache: Option<PathBuf>) -> Result<Value, String> {
     filesystem::install();
     let _lock = INITIALIZING
         .lock()
         .map_err(|_| "Core initialization lock poisoned")?;
-    let data = files.join("OpenLess");
+    let env_tauri = std::env::var_os("TAURI_ANDROID_APP_DATA_DIR").map(PathBuf::from);
+    let env_tmpdir = std::env::var_os("TMPDIR").map(PathBuf::from);
+    let roots = credentials::CredentialRoots::from_app_private_dirs(
+        &app_data,
+        &files,
+        cache.as_deref(),
+        env_tauri.as_deref(),
+        env_tmpdir.as_deref(),
+    );
+    let data = roots.primary.clone();
     if let Some(host) = HOST.get() {
         if host.data != data {
             return Err("Core already initialized against a different private data root".into());
         }
         return startup(host);
     }
-    let host = build(data)?;
+    let host = build_with_roots(roots)?;
     let mut events = host.backend.subscribe();
     HOST.set(host.clone())
         .map_err(|_| "Core singleton publication failed")?;
@@ -239,11 +255,8 @@ const SUPPORTED: &[&str] = &[
     "record_channel_test",
 ];
 #[cfg(test)]
-const INTERNAL_CAPTURE_COMMANDS: &[&str] = &[
-    "capture_finish",
-    "capture_cloud",
-    "capture_previous_style",
-];
+const INTERNAL_CAPTURE_COMMANDS: &[&str] =
+    &["capture_finish", "capture_cloud", "capture_previous_style"];
 fn port_status() -> Value {
     let mut status = host_metadata();
     let ports = json!({"repositories":"native-core-existing-format","credentials":"v2-status-and-verified-mutations; activation/legacy/restore unavailable","recorder":"native-audio-adapter-and-session-identity-implemented; device-untested","localAsr":"native-provider-graph-partial; readiness-and-device-untested","textInsertion":"strict-captured-insertion-implemented; device-untested","overlayControl":"native-owner-and-gesture-path-implemented; distribution-gated; device-untested","voiceEdit":"unsupported","providerNetwork":"metadata-and-credential-status-only; provider-runtime-partial","migration":"partial-native-main-ui; legacy-UI-resources-retained"});
@@ -367,9 +380,15 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
         }
         "get_history" | "list_history" => json!(b.list_history().map_err(|e| e.to_string())?),
         "get_history_page" => {
-            let offset = args["offset"].as_u64().ok_or("offset must be an unsigned integer")? as usize;
-            let limit = args["limit"].as_u64().ok_or("limit must be an unsigned integer")? as usize;
-            if limit == 0 || limit > 100 { return Err("limit must be between 1 and 100".into()); }
+            let offset = args["offset"]
+                .as_u64()
+                .ok_or("offset must be an unsigned integer")? as usize;
+            let limit = args["limit"]
+                .as_u64()
+                .ok_or("limit must be an unsigned integer")? as usize;
+            if limit == 0 || limit > 100 {
+                return Err("limit must be between 1 and 100".into());
+            }
             let records = b.list_history().map_err(|e| e.to_string())?;
             let items = records.iter().skip(offset).take(limit).collect::<Vec<_>>();
             json!({"total":records.len(),"items":items})
@@ -591,7 +610,13 @@ pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeInitialize(
     let value = guarded(|| {
         context::register(&mut env, ctx)?;
         context::reject_main_thread()?;
-        initialize(context::files_dir()?)
+        let files = context::files_dir()?;
+        let app_data = context::data_dir()
+            .ok()
+            .or_else(|| files.parent().map(PathBuf::from))
+            .ok_or("app dataDir unavailable")?;
+        let cache = context::cache_dir().ok();
+        initialize(app_data, files, cache)
     });
     export(&mut env, &value)
 }
@@ -1236,9 +1261,7 @@ mod tests {
     fn dispatch_commands_match_declared_command_tables() {
         use std::collections::BTreeSet;
         let src = include_str!("lib.rs");
-        let dispatch_start = src
-            .find("fn dispatch(")
-            .expect("dispatch function exists");
+        let dispatch_start = src.find("fn dispatch(").expect("dispatch function exists");
         let match_start = src[dispatch_start..]
             .find("Ok(match command {")
             .expect("match command exists")
@@ -1255,7 +1278,8 @@ mod tests {
                 if let Some((lhs, _)) = rest.split_once("=>") {
                     for part in format!("\"{lhs}").split('|') {
                         let token = part.trim();
-                        if let Some(name) = token.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
+                        if let Some(name) =
+                            token.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
                         {
                             matched.insert(name.to_owned());
                         }

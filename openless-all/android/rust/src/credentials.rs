@@ -2,16 +2,16 @@ use openless_core::omni::realtime_options::{RealtimeAuthMode, RealtimeOptions};
 mod disk;
 #[cfg(test)]
 mod tests;
-use disk::{Crypto, Disk, JavaCrypto};
+pub use disk::CredentialRoots;
+use disk::{Crypto, Disk, JavaCrypto, MigrationAction, ResolvedVault};
 use futures_util::future::BoxFuture;
 use openless_core::{
     credentials::*, BackendError, BackendErrorCode, CredentialsStatus, UserPreferences,
 };
 use serde_json::{json, Value};
-use std::{
-    path::Path,
-    sync::{Arc, Mutex},
-};
+#[cfg(test)]
+use std::path::Path;
+use std::sync::{Arc, Mutex};
 use zeroize::Zeroize;
 
 fn failure() -> BackendError {
@@ -57,30 +57,85 @@ impl Drop for Root {
         wipe(&mut self.0)
     }
 }
+fn default_root() -> Result<Root, BackendError> {
+    let root = json!({"version":2,"active":{"asr":"volcengine","llm":"ark"},"providers":{"asr":{},"llm":{}},"omni":{"active":"custom","providers":{}}});
+    validate_root(&root)?;
+    Ok(Root(root))
+}
 struct Storage {
     disk: Disk,
     operation: Mutex<()>,
     gate: Mutex<Option<Arc<SyncWriteGate>>>,
 }
 impl Storage {
-    fn root(&self) -> Result<Root, BackendError> {
-        let root = match self.disk.read()? {
-            Some(bytes) => serde_json::from_slice(&bytes).map_err(|_| failure())?,
-            None => {
-                json!({"version":2,"active":{"asr":"volcengine","llm":"ark"},"providers":{"asr":{},"llm":{}},"omni":{"active":"custom","providers":{}}})
-            }
-        };
-        validate_root(&root)?;
-        Ok(Root(root))
+    fn read_resolved(&self) -> Result<Option<ResolvedVault>, BackendError> {
+        self.disk.resolve()
+    }
+    fn has_local_migration_work(&self) -> Result<bool, BackendError> {
+        let _operation = self.operation.lock().map_err(|_| failure())?;
+        let _file_lock = self.disk.lock_shared()?;
+        self.disk.has_local_migration_work()
     }
     fn inspect<T>(
         &self,
         read: impl FnOnce(&Value) -> Result<T, BackendError>,
     ) -> Result<T, BackendError> {
         let _operation = self.operation.lock().map_err(|_| failure())?;
-        let root = self.root()?;
+        let _file_lock = self.disk.lock_shared()?;
+        let root = match self.read_resolved()? {
+            Some(resolved) => resolved.root,
+            None => default_root()?,
+        };
         read(&root.0)
     }
+    /// Pure local credential migration/promotion (legacy base64, `.legacy.tmp`, `.json.tmp`,
+    /// trusted app-private legacy roots, and interrupted `.json.pending`).
+    ///
+    /// Decoupled from `SyncWriteGate::begin_mutation()` so local migration failures never leave
+    /// persistent `incomplete_mutations` orphans in `encrypted-sync/generation.json`, while
+    /// `gate.try_exclusive()` + `operation` + cross-process `flock(LOCK_EX)` still prevent any
+    /// concurrent overlap with business mutations or recovery-fenced states.
+    fn migrate_legacy_if_needed(&self) -> Result<(), BackendError> {
+        let _exclusive = match self.gate.lock().map_err(|_| failure())?.clone() {
+            Some(gate) => match gate.try_exclusive() {
+                Ok(permit) => permit,
+                Err(
+                    openless_core::cloud_sync_e2ee_documents::DocumentError::RecoveryRequired
+                    | openless_core::cloud_sync_e2ee_documents::DocumentError::SourceChanged
+                    | openless_core::cloud_sync_e2ee_documents::DocumentError::RuntimeBusy,
+                ) => return Ok(()),
+                Err(error) => return Err(gate_error(error)),
+            },
+            None => return Ok(()),
+        };
+        let _operation = self.operation.lock().map_err(|_| failure())?;
+        let _file_lock = self.disk.lock_exclusive()?;
+        let Some(resolved) = self.read_resolved()? else {
+            return Ok(());
+        };
+        self.complete_migration(&resolved)
+    }
+
+    /// Promote or copy the same logical data before accepting user edits.
+    /// An interrupted migration can then compare the old and new roots exactly.
+    fn complete_migration(&self, resolved: &ResolvedVault) -> Result<(), BackendError> {
+        let mut changed = false;
+        match resolved.action {
+            MigrationAction::None => Ok(()),
+            MigrationAction::PromotePending => {
+                self.disk.recover_pending(&resolved.cleanup, &mut changed)
+            }
+            MigrationAction::CleanupOnly => self.disk.finalize_v2_and_cleanup(&resolved.cleanup),
+            MigrationAction::RewriteV2 => {
+                let plaintext = zeroize::Zeroizing::new(
+                    serde_json::to_vec(&resolved.root.0).map_err(|_| failure())?,
+                );
+                self.disk
+                    .persist(&plaintext, &resolved.cleanup, &mut changed)
+            }
+        }
+    }
+
     fn mutate<T>(
         &self,
         change: impl FnOnce(&mut Value) -> Result<(T, bool), BackendError>,
@@ -96,43 +151,72 @@ impl Storage {
                     "credential sync gate is not bound",
                 )
             })?;
-        let permit = gate.begin_mutation().map_err(gate_error)?;
+        // Acquire both locks before writing any mutation journal. Failing to
+        // open the lock file cannot leave an orphaned Core mutation.
         let _operation = self.operation.lock().map_err(|_| failure())?;
-        let mut durable_changed = false;
-        let prepared = (|| {
-            let mut root = self.root()?;
-            self.disk.validate_main_root(validate_root)?;
-            self.disk.recover(&mut durable_changed)?;
-            let (result, changed) = change(&mut root.0)?;
-            if changed {
-                validate_root(&root.0)?;
-                let plaintext =
-                    zeroize::Zeroizing::new(serde_json::to_vec(&root.0).map_err(|_| failure())?);
-                self.disk.persist(&plaintext, &mut durable_changed)?;
-            }
-            Ok((result, changed))
-        })();
-        match prepared {
-            Ok((result, changed)) => {
-                if changed || durable_changed {
-                    permit.commit(ChangeOrigin::User).map_err(gate_error)?;
-                } else {
-                    permit.abort_unmodified().map_err(gate_error)?;
+        let _file_lock = self.disk.lock_exclusive()?;
+        let mut root = match self.read_resolved()? {
+            Some(resolved) => {
+                if resolved.action != MigrationAction::None {
+                    let _exclusive = gate.try_exclusive().map_err(gate_error)?;
+                    self.complete_migration(&resolved)?;
                 }
+                resolved.root
+            }
+            None => default_root()?,
+        };
+        let (result, changed) = change(&mut root.0)?;
+        if !changed {
+            return Ok(result);
+        }
+        validate_root(&root.0)?;
+        let plaintext =
+            zeroize::Zeroizing::new(serde_json::to_vec(&root.0).map_err(|_| failure())?);
+        let permit = gate.begin_mutation().map_err(gate_error)?;
+        let mut durable_changed = false;
+        match self.disk.persist(&plaintext, &[], &mut durable_changed) {
+            Ok(()) => {
+                permit.commit(ChangeOrigin::User).map_err(gate_error)?;
                 Ok(result)
             }
-            Err(error) => {
-                if !durable_changed {
-                    permit.abort_unmodified().map_err(gate_error)?;
-                    return Err(error);
-                }
-                drop(permit);
-                Err(BackendError::new(
-                    BackendErrorCode::OutcomeUnknown,
-                    "v2 credential commit outcome is uncertain; verified recovery retained",
-                ))
+            Err(error) if !durable_changed => {
+                permit.abort_unmodified().map_err(gate_error)?;
+                Err(error)
             }
+            Err(_) => Err(BackendError::new(
+                BackendErrorCode::OutcomeUnknown,
+                "v2 credential commit outcome is uncertain; verified recovery retained",
+            )),
         }
+    }
+    fn export_sync_credentials(
+        &self,
+        permit: &ExclusivePermit,
+    ) -> Result<SyncCredentials, BackendError> {
+        let gate = self
+            .gate
+            .lock()
+            .map_err(|_| failure())?
+            .clone()
+            .ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorCode::InvalidState,
+                    "credential sync gate is not bound",
+                )
+            })?;
+        if !permit.belongs_to(&gate) {
+            return Err(BackendError::new(
+                BackendErrorCode::InvalidState,
+                "credential sync permit belongs to a different gate",
+            ));
+        }
+        let _operation = self.operation.lock().map_err(|_| failure())?;
+        let _file_lock = self.disk.lock_shared()?;
+        let root = match self.read_resolved()? {
+            Some(resolved) => resolved.root,
+            None => default_root()?,
+        };
+        export_sync_credentials_root(&root.0)
     }
     fn bind(&self, gate: Arc<SyncWriteGate>) -> Result<(), BackendError> {
         let mut current = self.gate.lock().map_err(|_| failure())?;
@@ -183,12 +267,16 @@ impl AndroidCredentials {
         *binding = Some(LocalModels { store, runtime });
         Ok(())
     }
-    pub fn new(data: &Path) -> Self {
-        Self::with_crypto(data, Arc::new(JavaCrypto))
+    pub fn with_roots(roots: CredentialRoots) -> Self {
+        Self::with_roots_and_crypto(roots, Arc::new(JavaCrypto))
     }
+    #[cfg(test)]
     fn with_crypto(data: &Path, crypto: Arc<dyn Crypto>) -> Self {
+        Self::with_roots_and_crypto(CredentialRoots::primary_only(data.to_path_buf()), crypto)
+    }
+    fn with_roots_and_crypto(roots: CredentialRoots, crypto: Arc<dyn Crypto>) -> Self {
         let storage = Arc::new(Storage {
-            disk: Disk::new(data.join("credentials.enc.json"), crypto),
+            disk: Disk::new(roots, crypto),
             operation: Mutex::new(()),
             gate: Mutex::new(None),
         });
@@ -213,6 +301,31 @@ impl AndroidCredentials {
                 work()
             })
             .await
+        })
+    }
+    fn read_after_legacy_migration<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(&Value) -> Result<T, BackendError> + Send + 'static,
+    ) -> BoxFuture<'static, Result<T, BackendError>> {
+        let storage = self.storage.clone();
+        let mutations = self.mutations.clone();
+        Box::pin(async move {
+            let needs_migration = run({
+                let storage = storage.clone();
+                move || storage.has_local_migration_work()
+            })
+            .await?;
+            if needs_migration {
+                let lease = mutations.lock_owned().await;
+                run(move || {
+                    let _lease = lease;
+                    storage.migrate_legacy_if_needed()?;
+                    storage.inspect(read)
+                })
+                .await
+            } else {
+                run(move || storage.inspect(read)).await
+            }
         })
     }
 }
@@ -309,27 +422,37 @@ impl CredentialStore for AndroidCredentials {
     fn bind_sync_gate(&self, gate: Arc<SyncWriteGate>) -> Result<(), BackendError> {
         self.storage.bind(gate)
     }
+    fn export_sync_credentials_readonly(
+        &self,
+    ) -> BoxFuture<'static, Result<SyncCredentials, BackendError>> {
+        let storage = self.storage.clone();
+        run(move || storage.inspect(export_sync_credentials_root))
+    }
+    fn export_sync_credentials(
+        &self,
+        permit: &ExclusivePermit,
+    ) -> BoxFuture<'static, Result<SyncCredentials, BackendError>> {
+        let storage = self.storage.clone();
+        let permit = permit.clone();
+        run(move || storage.export_sync_credentials(&permit))
+    }
     fn status(
         &self,
         prefs: UserPreferences,
     ) -> BoxFuture<'static, Result<CredentialsStatus, BackendError>> {
-        let storage = self.storage.clone();
-        let models = self
-            .models
-            .lock()
-            .map(|m| m.clone())
-            .map_err(|_| disk::error());
-        run(move || {
-            let models = models?;
-            storage.inspect(|root| status_with_models(root, prefs, models.as_ref()))
+        let models = match self.models.lock() {
+            Ok(models) => models.clone(),
+            Err(_) => return Box::pin(async { Err(disk::error()) }),
+        };
+        self.read_after_legacy_migration(move |root| {
+            status_with_models(root, prefs, models.as_ref())
         })
     }
     fn read(
         &self,
         key: CredentialKey,
     ) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
-        let storage = self.storage.clone();
-        run(move || storage.inspect(|root| read_key(root, &key)))
+        self.read_after_legacy_migration(move |root| read_key(root, &key))
     }
     fn write(
         &self,
@@ -349,15 +472,13 @@ impl CredentialStore for AndroidCredentials {
         &self,
         kind: ChannelKind,
     ) -> BoxFuture<'static, Result<Vec<ChannelSummary>, BackendError>> {
-        let storage = self.storage.clone();
-        run(move || storage.inspect(|root| Ok(metadata(root)?.list_channels(kind))))
+        self.read_after_legacy_migration(move |root| Ok(metadata(root)?.list_channels(kind)))
     }
     fn active_provider(
         &self,
         slot: ProviderSlot,
     ) -> BoxFuture<'static, Result<String, BackendError>> {
-        let storage = self.storage.clone();
-        run(move || storage.inspect(|root| Ok(metadata(root)?.selected_provider(slot))))
+        self.read_after_legacy_migration(move |root| Ok(metadata(root)?.selected_provider(slot)))
     }
     fn mutate_channel(
         &self,
@@ -479,6 +600,219 @@ fn metadata(root: &Value) -> Result<CredentialMetadata, BackendError> {
         raw_active(root, ProviderSlot::Omni),
         root["metadata_revision"].as_u64().unwrap_or(0),
     ))
+}
+// Historical Omni configurations could use an empty key for the custom
+// channel. Normalize only that identity. Unknown fields participate in
+// equality, so two distinct configurations are never silently merged.
+fn recover_custom_omni(root: &mut Value) -> Result<(), BackendError> {
+    let Some(providers) = root
+        .pointer_mut("/omni/providers")
+        .and_then(Value::as_object_mut)
+    else {
+        return Ok(());
+    };
+    if !providers.contains_key("") {
+        return Ok(());
+    }
+    for key in ["", "custom"] {
+        if let Some(entry) = providers.get_mut(key) {
+            let fields = entry.as_object_mut().ok_or_else(failure)?;
+            match fields.get("providerType") {
+                None | Some(Value::Null) => {}
+                Some(Value::String(kind)) if kind.is_empty() || kind == "custom" => {}
+                _ => return Err(disk::conflict()),
+            }
+            fields.insert("providerType".into(), json!("custom"));
+        }
+    }
+    if providers
+        .get("custom")
+        .is_some_and(|current| current != &providers[""])
+    {
+        return Err(disk::conflict());
+    }
+    let recovered = providers.remove("").ok_or_else(failure)?;
+    if providers.contains_key("custom") {
+        drop(Root(recovered));
+    } else {
+        providers.insert("custom".into(), recovered);
+    }
+    if root["omni"]["active"].as_str() == Some("") {
+        root["omni"]["active"] = json!("custom");
+    }
+    Ok(())
+}
+
+fn validate_legacy_root(root: &mut Value) -> Result<(), BackendError> {
+    if let Some(root_map) = root.as_object_mut() {
+        let strip_legacy_marketplace = match root_map.get("marketplace") {
+            Some(Value::Null) => true,
+            Some(Value::Object(marketplace)) => marketplace.iter().all(|(key, value)| {
+                key == "githubAccessToken" && (value.is_string() || value.is_null())
+            }),
+            _ => false,
+        };
+        if strip_legacy_marketplace {
+            if let Some(Value::Object(mut marketplace)) = root_map.remove("marketplace") {
+                if let Some(Value::String(mut token)) = marketplace.remove("githubAccessToken") {
+                    token.zeroize();
+                }
+            }
+        }
+    }
+    validate_root(root)
+}
+fn export_channel_accounts(
+    namespace: SyncNamespace,
+    e: &Value,
+) -> Result<std::collections::BTreeMap<String, String>, BackendError> {
+    let mut accounts = std::collections::BTreeMap::new();
+    let pairs: &[(&str, &str)] = match namespace {
+        SyncNamespace::Asr => &[
+            ("asr.api_key", "apiKey"),
+            ("asr.endpoint", "baseURL"),
+            ("asr.model", "model"),
+            ("asr.vocabulary_id", "vocabularyId"),
+            ("asr.advanced_config", "advancedConfig"),
+            ("volcengine.app_key", "appKey"),
+            ("volcengine.access_key", "accessKey"),
+            ("volcengine.resource_id", "resourceId"),
+            ("volcengine.service", "volcengineService"),
+            ("volcengine.auth_mode", "authMode"),
+            ("volcengine.api_key", "volcengineApiKey"),
+            ("xfyun.app_id", "xfyunAppId"),
+            ("xfyun.api_key", "xfyunApiKey"),
+            ("tencent_cloud.app_id", "tencentCloudAppId"),
+            ("tencent_cloud.secret_id", "tencentCloudSecretId"),
+            ("tencent_cloud.secret_key", "tencentCloudSecretKey"),
+        ],
+        SyncNamespace::Llm => &[
+            ("ark.api_key", "apiKey"),
+            ("ark.endpoint", "baseURL"),
+            ("ark.model_id", "model"),
+            ("ark.request_format", "requestFormat"),
+            ("ark.messages_thinking", "messagesThinking"),
+            ("ark.max_tokens", "maxTokens"),
+            ("ark.thinking_budget", "thinkingBudget"),
+            ("ark.service_tier", "serviceTier"),
+        ],
+        SyncNamespace::Omni => &[
+            ("omni.api_key", "apiKey"),
+            ("omni.endpoint", "baseURL"),
+            ("omni.model", "model"),
+        ],
+    };
+    for &(account, key) in pairs {
+        if let Some(value) = e[key].as_str() {
+            accounts.insert(account.into(), value.into());
+        }
+    }
+    if matches!(namespace, SyncNamespace::Llm | SyncNamespace::Omni) {
+        let temp_account = if namespace == SyncNamespace::Llm {
+            "ark.temperature"
+        } else {
+            "omni.temperature"
+        };
+        let headers_account = if namespace == SyncNamespace::Llm {
+            "ark.extra_headers"
+        } else {
+            "omni.extra_headers"
+        };
+        if let Some(temp) = e["temperature"].as_f64() {
+            accounts.insert(temp_account.into(), temp.to_string());
+        }
+        if !e["extraHeaders"].is_null() {
+            let ordered: std::collections::BTreeMap<String, String> =
+                serde_json::from_value(e["extraHeaders"].clone()).map_err(|_| failure())?;
+            accounts.insert(
+                headers_account.into(),
+                serde_json::to_string(&ordered).map_err(|_| failure())?,
+            );
+        }
+    }
+    if namespace == SyncNamespace::Omni && !e["realtimeOptions"].is_null() {
+        let options =
+            RealtimeOptions::parse(&e["realtimeOptions"].to_string()).map_err(|_| failure())?;
+        accounts.insert(
+            OMNI_REALTIME_OPTIONS_ACCOUNT.into(),
+            serde_json::to_string(&options).map_err(|_| failure())?,
+        );
+    }
+    Ok(accounts)
+}
+fn export_sync_credentials_root(root: &Value) -> Result<SyncCredentials, BackendError> {
+    let meta = metadata(root)?;
+    let mut snapshot = SyncCredentials {
+        channels: Vec::new(),
+        credentials: Vec::new(),
+    };
+    for (kind, slot, namespace) in [
+        (ChannelKind::Asr, ProviderSlot::Asr, SyncNamespace::Asr),
+        (ChannelKind::Llm, ProviderSlot::Llm, SyncNamespace::Llm),
+    ] {
+        let active = meta.selected_provider(slot);
+        let Some(entries) = root["providers"][group(kind)].as_object() else {
+            continue;
+        };
+        for (id, e) in entries {
+            let enabled = e["enabled"].as_bool().unwrap_or(true);
+            snapshot.channels.push(SyncChannel {
+                id: id.clone(),
+                namespace,
+                provider_type: e["providerType"].as_str().unwrap_or(id).into(),
+                name: e["displayName"].as_str().unwrap_or("").into(),
+                enabled,
+                order: e["order"].as_u64().unwrap_or(u32::MAX as u64) as u32,
+                active: enabled && id == &active,
+                configuration: std::collections::BTreeMap::new(),
+            });
+            snapshot.credentials.push(SyncCredentialRecord {
+                channel_id: id.clone(),
+                namespace,
+                accounts: export_channel_accounts(namespace, e)?,
+            });
+        }
+    }
+    let omni_active = raw_active(root, ProviderSlot::Omni);
+    let mut omni_ids: Vec<String> = root["omni"]["providers"]
+        .as_object()
+        .map(|entries| entries.keys().cloned().collect())
+        .unwrap_or_default();
+    if !omni_active.is_empty() && !omni_ids.contains(&omni_active) {
+        omni_ids.push(omni_active.clone());
+    }
+    omni_ids.sort();
+    for (index, id) in omni_ids.iter().enumerate() {
+        let e = &root["omni"]["providers"][id];
+        let enabled = e["enabled"].as_bool().unwrap_or(true);
+        let order = e["order"]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(index as u32);
+        snapshot.channels.push(SyncChannel {
+            id: id.clone(),
+            namespace: SyncNamespace::Omni,
+            provider_type: id.clone(),
+            name: e["displayName"].as_str().unwrap_or("").into(),
+            enabled,
+            order,
+            active: enabled && id == &omni_active,
+            configuration: std::collections::BTreeMap::new(),
+        });
+        snapshot.credentials.push(SyncCredentialRecord {
+            channel_id: id.clone(),
+            namespace: SyncNamespace::Omni,
+            accounts: export_channel_accounts(SyncNamespace::Omni, e)?,
+        });
+    }
+    snapshot
+        .channels
+        .sort_by(|a, b| (a.namespace, a.order, &a.id).cmp(&(b.namespace, b.order, &b.id)));
+    snapshot
+        .credentials
+        .sort_by(|a, b| (a.namespace, &a.channel_id).cmp(&(b.namespace, &b.channel_id)));
+    snapshot.validate()?;
+    Ok(snapshot)
 }
 fn validate_root(root: &Value) -> Result<(), BackendError> {
     if !root.is_object() || !matches!(root.get("version").and_then(Value::as_u64), Some(1 | 2)) {
@@ -663,11 +997,15 @@ fn read_key(root: &Value, key: &CredentialKey) -> Result<Option<SecretValue>, Ba
     let value = &entry(root, slot, &id)[field];
     Ok(match value {
         Value::Null => None,
-        Value::String(s) if !matches!(field, "temperature" | "extraHeaders" | "realtimeOptions") => {
+        Value::String(s)
+            if !matches!(field, "temperature" | "extraHeaders" | "realtimeOptions") =>
+        {
             Some(SecretValue::new(s.clone()))
         }
         Value::Number(_) if field == "temperature" => Some(SecretValue::new(value.to_string())),
-        Value::Object(_) if matches!(field, "extraHeaders" | "realtimeOptions") => Some(SecretValue::new(value.to_string())),
+        Value::Object(_) if matches!(field, "extraHeaders" | "realtimeOptions") => {
+            Some(SecretValue::new(value.to_string()))
+        }
         _ => return Err(failure()),
     })
 }
@@ -689,8 +1027,15 @@ fn write_key(
         Some(value) if field == "realtimeOptions" => {
             Some(json!(RealtimeOptions::parse(value).map_err(|_| invalid())?))
         }
-        Some(value) if field == "extraHeaders" && slot == ProviderSlot::Omni && openless_core::provider_rules::is_realtime_omni_provider(&id) => {
-            Some(json!(openless_core::omni::realtime_options::parse_headers(value).map_err(|_| invalid())?))
+        Some(value)
+            if field == "extraHeaders"
+                && slot == ProviderSlot::Omni
+                && openless_core::provider_rules::is_realtime_omni_provider(&id) =>
+        {
+            Some(json!(openless_core::omni::realtime_options::parse_headers(
+                value
+            )
+            .map_err(|_| invalid())?))
         }
         Some(value) if field == "extraHeaders" => {
             let headers: std::collections::BTreeMap<String, String> =
@@ -766,9 +1111,6 @@ fn write_key(
     }
     Ok(((), changed))
 }
-fn status(root: &Value, prefs: UserPreferences) -> Result<CredentialsStatus, BackendError> {
-    status_with_models(root, prefs, None)
-}
 fn status_with_models(
     root: &Value,
     prefs: UserPreferences,
@@ -808,9 +1150,11 @@ fn status_with_models(
             l["baseURL"].as_str(),
         ),
         llm_model: present(l, "model"),
-        omni_api_key: present(o, "apiKey") || (is_realtime_omni_provider(&omni)
-            && !o["realtimeOptions"].is_null() && RealtimeOptions::parse(&o["realtimeOptions"].to_string())
-                .is_ok_and(|options| options.auth_mode == RealtimeAuthMode::Headers)),
+        omni_api_key: present(o, "apiKey")
+            || (is_realtime_omni_provider(&omni)
+                && !o["realtimeOptions"].is_null()
+                && RealtimeOptions::parse(&o["realtimeOptions"].to_string())
+                    .is_ok_and(|options| options.auth_mode == RealtimeAuthMode::Headers)),
         omni_endpoint: present(o, "baseURL"),
         omni_model: present(o, "model"),
         ..Default::default()
