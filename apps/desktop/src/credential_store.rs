@@ -38,16 +38,14 @@ impl openless_core::credentials::CredentialMetadataStore for SystemCredentialMet
         'static,
         Result<openless_core::CredentialMetadata, openless_core::BackendError>,
     > {
-        run_credential_task(|| after_vault_attempt(CredentialsVault::load_metadata()))
+        map_vault_future(CredentialsVault::load_metadata_async())
     }
 
     fn save_metadata(
         &self,
         metadata: openless_core::CredentialMetadata,
     ) -> futures_util::future::BoxFuture<'static, Result<(), openless_core::BackendError>> {
-        run_credential_task(move || {
-            CredentialsVault::save_metadata(metadata).map_err(credential_persistence_error)
-        })
+        map_vault_future(CredentialsVault::save_metadata_async(metadata))
     }
 
     fn channel_has_secrets(
@@ -55,9 +53,7 @@ impl openless_core::credentials::CredentialMetadataStore for SystemCredentialMet
         kind: openless_core::ChannelKind,
         channel_id: String,
     ) -> futures_util::future::BoxFuture<'static, Result<bool, openless_core::BackendError>> {
-        run_credential_task(move || {
-            after_vault_attempt(CredentialsVault::channel_has_secrets(kind, &channel_id))
-        })
+        map_vault_future(CredentialsVault::channel_has_secrets_async(kind, channel_id))
     }
 }
 
@@ -68,10 +64,8 @@ pub(crate) fn sync_active_asr_provider_to_vault(provider: &str) -> Result<(), St
             "Legacy macOS local ASR is retired; use Experimental local speech models".into(),
         );
     }
-    if CredentialsVault::get_active_asr() == provider {
-        return Ok(());
-    }
-    CredentialsVault::set_active_asr_provider(provider).map_err(|error| error.to_string())
+    CredentialsVault::sync_active_asr_provider_sync(provider)
+        .map_err(|error| credential_persistence_error(error).message)
 }
 
 impl openless_core::CredentialStore for SystemCredentialStore {
@@ -92,10 +86,7 @@ impl openless_core::CredentialStore for SystemCredentialStore {
         'static,
         Result<openless_core::credentials::SyncCredentials, openless_core::BackendError>,
     > {
-        run_credential_task(|| {
-            CredentialsVault::export_sync_credentials_readonly()
-                .map_err(credential_persistence_error)
-        })
+        map_vault_future(CredentialsVault::export_sync_credentials_readonly_async())
     }
 
     fn export_sync_credentials(
@@ -105,10 +96,9 @@ impl openless_core::CredentialStore for SystemCredentialStore {
         'static,
         Result<openless_core::credentials::SyncCredentials, openless_core::BackendError>,
     > {
-        let permit = permit.clone();
-        run_credential_task(move || {
-            CredentialsVault::export_sync_credentials(&permit).map_err(credential_persistence_error)
-        })
+        map_vault_future(CredentialsVault::export_sync_credentials_async(
+            permit.clone(),
+        ))
     }
 
     fn replace_sync_credentials(
@@ -116,11 +106,10 @@ impl openless_core::CredentialStore for SystemCredentialStore {
         snapshot: openless_core::credentials::SyncCredentials,
         permit: &openless_core::credentials::ExclusivePermit,
     ) -> futures_util::future::BoxFuture<'static, Result<(), openless_core::BackendError>> {
-        let permit = permit.clone();
-        run_credential_task(move || {
-            CredentialsVault::replace_sync_credentials(&snapshot, &permit)
-                .map_err(credential_persistence_error)
-        })
+        map_vault_future(CredentialsVault::replace_sync_credentials_async(
+            snapshot,
+            permit.clone(),
+        ))
     }
 
     fn read_sync_secret(
@@ -130,9 +119,7 @@ impl openless_core::CredentialStore for SystemCredentialStore {
         'static,
         Result<Option<openless_core::SecretValue>, openless_core::BackendError>,
     > {
-        run_credential_task(move || {
-            CredentialsVault::read_sync_secret(&account).map_err(credential_persistence_error)
-        })
+        map_vault_future(CredentialsVault::read_sync_secret_async(account))
     }
 
     fn write_sync_secret(
@@ -140,19 +127,14 @@ impl openless_core::CredentialStore for SystemCredentialStore {
         account: openless_core::credentials::SyncSecretAccount,
         value: openless_core::SecretValue,
     ) -> futures_util::future::BoxFuture<'static, Result<(), openless_core::BackendError>> {
-        run_credential_task(move || {
-            CredentialsVault::write_sync_secret(&account, &value)
-                .map_err(credential_persistence_error)
-        })
+        map_vault_future(CredentialsVault::write_sync_secret_async(account, value))
     }
 
     fn remove_sync_secret(
         &self,
         account: openless_core::credentials::SyncSecretAccount,
     ) -> futures_util::future::BoxFuture<'static, Result<(), openless_core::BackendError>> {
-        run_credential_task(move || {
-            CredentialsVault::remove_sync_secret(&account).map_err(credential_persistence_error)
-        })
+        map_vault_future(CredentialsVault::remove_sync_secret_async(account))
     }
 
     fn status(
@@ -163,8 +145,44 @@ impl openless_core::CredentialStore for SystemCredentialStore {
         Result<CredentialsStatus, openless_core::BackendError>,
     > {
         let model_store = self.model_store.clone();
-        run_credential_task(move || {
-            after_vault_backend(credentials_status(preferences, model_store.as_deref()))
+        Box::pin(async move {
+            let pipeline_mode = openless_core::shared_types::effective_pipeline_mode(
+                preferences.multimodal_pipeline_enabled,
+                preferences.pipeline_mode,
+            );
+            let snapshot = CredentialsVault::configuration_snapshot_async(
+                pipeline_mode == openless_core::shared_types::PipelineMode::Multimodal,
+            )
+            .await
+            .map_err(credential_persistence_error)?;
+
+            let needs_disk_probe = snapshot.active_llm_provider
+                == openless_core::polish::CODEX_OAUTH_PROVIDER_ID
+                || local_asr_needs_model_probe(&snapshot.active_asr_provider);
+            if needs_disk_probe && tokio::runtime::Handle::try_current().is_ok() {
+                tokio::task::spawn_blocking(move || {
+                    build_credentials_status(
+                        snapshot,
+                        pipeline_mode,
+                        preferences.sherpa_onnx_model,
+                        model_store.as_deref(),
+                    )
+                })
+                .await
+                .map_err(|_| {
+                    openless_core::BackendError::new(
+                        openless_core::BackendErrorCode::Internal,
+                        "credential status probe failed",
+                    )
+                })
+            } else {
+                Ok(build_credentials_status(
+                    snapshot,
+                    pipeline_mode,
+                    preferences.sherpa_onnx_model,
+                    model_store.as_deref(),
+                ))
+            }
         })
     }
 
@@ -175,10 +193,15 @@ impl openless_core::CredentialStore for SystemCredentialStore {
         'static,
         Result<Option<openless_core::SecretValue>, openless_core::BackendError>,
     > {
-        run_credential_task(move || {
-            after_vault_backend(
-                read_vault_credential(&key).map(|value| value.map(openless_core::SecretValue::new)),
-            )
+        let future = match read_vault_credential_async(&key) {
+            Ok(future) => future,
+            Err(error) => return Box::pin(async move { Err(error) }),
+        };
+        Box::pin(async move {
+            future
+                .await
+                .map(|value| value.map(openless_core::SecretValue::new))
+                .map_err(credential_persistence_error)
         })
     }
 
@@ -187,14 +210,22 @@ impl openless_core::CredentialStore for SystemCredentialStore {
         key: openless_core::CredentialKey,
         value: openless_core::SecretValue,
     ) -> futures_util::future::BoxFuture<'static, Result<(), openless_core::BackendError>> {
-        run_credential_task(move || write_vault_credential(&key, value.expose_secret()))
+        let future = match write_vault_credential_async(&key, value.expose_secret()) {
+            Ok(future) => future,
+            Err(error) => return Box::pin(async move { Err(error) }),
+        };
+        map_vault_future(future)
     }
 
     fn remove(
         &self,
         key: openless_core::CredentialKey,
     ) -> futures_util::future::BoxFuture<'static, Result<(), openless_core::BackendError>> {
-        run_credential_task(move || write_vault_credential(&key, ""))
+        let future = match write_vault_credential_async(&key, "") {
+            Ok(future) => future,
+            Err(error) => return Box::pin(async move { Err(error) }),
+        };
+        map_vault_future(future)
     }
 
     fn list_channels(
@@ -296,33 +327,23 @@ impl openless_core::CredentialStore for SystemCredentialStore {
     }
 }
 
-fn run_credential_task<T: Send + 'static>(
-    task: impl FnOnce() -> Result<T, openless_core::BackendError> + Send + 'static,
+fn map_vault_future<T: Send + 'static>(
+    future: futures_util::future::BoxFuture<'static, anyhow::Result<T>>,
 ) -> futures_util::future::BoxFuture<'static, Result<T, openless_core::BackendError>> {
-    Box::pin(async move {
-        crate::desktop_host::runtime::spawn_blocking(task)
-            .await
-            .map_err(|_| {
-                openless_core::BackendError::new(
-                    openless_core::BackendErrorCode::Internal,
-                    "credential worker failed",
-                )
-            })?
-    })
+    Box::pin(async move { future.await.map_err(credential_persistence_error) })
 }
 
-fn credentials_status(
-    preferences: UserPreferences,
+fn local_asr_needs_model_probe(provider: &str) -> bool {
+    openless_core::experimental_asr::ExperimentalAsrModel::from_provider(provider).is_some()
+        || provider == crate::asr::local::sherpa::PROVIDER_ID
+}
+
+fn build_credentials_status(
+    snapshot: crate::persistence::CredentialConfigurationSnapshot,
+    pipeline_mode: openless_core::shared_types::PipelineMode,
+    sherpa_model: String,
     model_store: Option<&openless_core::ModelStore>,
-) -> Result<CredentialsStatus, openless_core::BackendError> {
-    let pipeline_mode = openless_core::shared_types::effective_pipeline_mode(
-        preferences.multimodal_pipeline_enabled,
-        preferences.pipeline_mode,
-    );
-    let snapshot = CredentialsVault::configuration_snapshot(
-        pipeline_mode == openless_core::shared_types::PipelineMode::Multimodal,
-    )
-    .map_err(credential_persistence_error)?;
+) -> CredentialsStatus {
     let snap = snapshot.credentials;
     let active_asr_provider = snapshot.active_asr_provider;
     let active_llm_provider = snapshot.active_llm_provider;
@@ -337,17 +358,13 @@ fn credentials_status(
     let asr_configured = openless_core::provider_rules::asr_configured(
         &active_asr_provider,
         &configuration,
-        local_asr_configured(
-            &active_asr_provider,
-            model_store,
-            Some(&preferences.sherpa_onnx_model),
-        ),
+        local_asr_configured(&active_asr_provider, model_store, Some(&sherpa_model)),
     );
     let llm_configured =
         openless_core::provider_rules::llm_configured(&active_llm_provider, &configuration);
     let omni_configured = pipeline_mode == openless_core::shared_types::PipelineMode::Multimodal
         && omni_configured_for_active_provider(&snap);
-    Ok(CredentialsStatus {
+    CredentialsStatus {
         active_asr_provider,
         active_llm_provider,
         pipeline_mode,
@@ -356,197 +373,168 @@ fn credentials_status(
         omni_configured,
         volcengine_configured,
         ark_configured: llm_configured,
-    })
+    }
 }
 
-fn read_vault_credential(
+fn read_vault_credential_async(
     key: &openless_core::CredentialKey,
-) -> Result<Option<String>, openless_core::BackendError> {
-    let result = match (key.namespace, key.account.as_str()) {
+) -> Result<
+    futures_util::future::BoxFuture<'static, anyhow::Result<Option<String>>>,
+    openless_core::BackendError,
+> {
+    let future = match (key.namespace, key.account.as_str()) {
         (openless_core::CredentialNamespace::Llm, account)
             if openless_core::llm_protocol::CONFIG_ACCOUNTS.contains(&account) =>
         {
-            CredentialsVault::get_llm_protocol_option(key.provider_id.as_deref(), account)
+            CredentialsVault::get_llm_protocol_option_async(
+                key.provider_id.clone(),
+                account.to_string(),
+            )
         }
         (openless_core::CredentialNamespace::Llm, LLM_EXTRA_HEADERS_ACCOUNT) => {
-            match key.provider_id.as_deref() {
-                Some(provider) => serde_json::to_string(
-                    &CredentialsVault::get_llm_extra_headers_for_channel(provider),
-                )
-                .map(Some)
-                .map_err(anyhow::Error::from),
-                None => CredentialsVault::get_active_llm_extra_headers_json(),
-            }
+            CredentialsVault::get_llm_extra_headers_json_async(key.provider_id.clone())
         }
         (openless_core::CredentialNamespace::Llm, LLM_TEMPERATURE_ACCOUNT) => {
-            Ok(match key.provider_id.as_deref() {
-                Some(provider) => CredentialsVault::get_llm_temperature_for_channel(provider)
-                    .map(|value| value.to_string()),
-                None => CredentialsVault::get_active_llm_temperature_string(),
-            })
+            CredentialsVault::get_llm_temperature_string_async(key.provider_id.clone())
         }
         (openless_core::CredentialNamespace::Omni, OMNI_REALTIME_OPTIONS_ACCOUNT) => {
-            match key.provider_id.as_deref() {
-                Some(provider) => {
-                    CredentialsVault::get_omni_realtime_options_json_for_provider(provider)
-                }
-                None => CredentialsVault::get_active_omni_realtime_options_json(),
-            }
+            CredentialsVault::get_omni_realtime_options_json_async(key.provider_id.clone())
         }
         (openless_core::CredentialNamespace::Omni, OMNI_EXTRA_HEADERS_ACCOUNT) => {
-            match key.provider_id.as_deref() {
-                Some(provider) => {
-                    CredentialsVault::get_omni_extra_headers_json_for_provider(provider)
-                }
-                None => CredentialsVault::get_active_omni_extra_headers_json(),
-            }
+            CredentialsVault::get_omni_extra_headers_json_async(key.provider_id.clone())
         }
         (openless_core::CredentialNamespace::Omni, OMNI_TEMPERATURE_ACCOUNT) => {
-            Ok(match key.provider_id.as_deref() {
-                Some(provider) => {
-                    CredentialsVault::get_omni_temperature_string_for_provider(provider)
-                }
-                None => CredentialsVault::get_active_omni_temperature_string(),
-            })
+            CredentialsVault::get_omni_temperature_string_async(key.provider_id.clone())
         }
         (openless_core::CredentialNamespace::Marketplace, MARKETPLACE_GITHUB_TOKEN_ACCOUNT) => {
-            CredentialsVault::get_marketplace_github_token()
+            CredentialsVault::get_marketplace_github_token_async()
         }
         (openless_core::CredentialNamespace::Application, CLOUD_SYNC_CUSTOM_TOKEN_ACCOUNT) => {
-            CredentialsVault::get_cloud_sync_custom_token()
+            CredentialsVault::get_cloud_sync_custom_token_async()
         }
         (openless_core::CredentialNamespace::Application, "web_search.config") => {
-            CredentialsVault::get_web_search_config()
+            CredentialsVault::get_web_search_config_async()
         }
         (openless_core::CredentialNamespace::Application, "deepseek_suite.config") => {
-            CredentialsVault::get_deepseek_suite_config()
+            CredentialsVault::get_deepseek_suite_config_async()
         }
         (openless_core::CredentialNamespace::Application, _) => {
             return Err(invalid_credential_key(key));
         }
         _ => {
             let account = parse_vault_account(key)?;
-            if let Some(provider) = key.provider_id.as_deref() {
+            if let Some(provider) = key.provider_id.clone() {
                 match account_provider_kind(account) {
                     CredentialProviderKind::Asr => {
-                        CredentialsVault::get_for_asr_provider(provider, account)
+                        CredentialsVault::get_for_asr_provider_async(provider, account)
                     }
                     CredentialProviderKind::Llm => {
-                        CredentialsVault::get_for_llm_provider(provider, account)
+                        CredentialsVault::get_for_llm_provider_async(provider, account)
                     }
                     CredentialProviderKind::Omni => {
-                        CredentialsVault::get_for_omni_provider(provider, account)
+                        CredentialsVault::get_for_omni_provider_async(provider, account)
                     }
                 }
             } else {
-                CredentialsVault::get(account)
+                CredentialsVault::get_async(account)
             }
         }
     };
-    result.map_err(credential_persistence_error)
+    Ok(future)
 }
 
-fn write_vault_credential(
+fn write_vault_credential_async(
     key: &openless_core::CredentialKey,
     value: &str,
-) -> Result<(), openless_core::BackendError> {
-    let result = match (key.namespace, key.account.as_str()) {
+) -> Result<
+    futures_util::future::BoxFuture<'static, anyhow::Result<()>>,
+    openless_core::BackendError,
+> {
+    let future = match (key.namespace, key.account.as_str()) {
         (openless_core::CredentialNamespace::Llm, account)
             if openless_core::llm_protocol::CONFIG_ACCOUNTS.contains(&account) =>
         {
-            CredentialsVault::set_llm_protocol_option(key.provider_id.as_deref(), account, value)
+            CredentialsVault::set_llm_protocol_option_async(
+                key.provider_id.clone(),
+                account.to_string(),
+                value.to_string(),
+            )
         }
         (openless_core::CredentialNamespace::Llm, LLM_EXTRA_HEADERS_ACCOUNT) => {
-            match key.provider_id.as_deref() {
-                Some(provider) => {
-                    CredentialsVault::set_llm_extra_headers_json_for_provider(provider, value)
-                }
-                None => CredentialsVault::set_active_llm_extra_headers_json(value),
-            }
+            CredentialsVault::set_llm_extra_headers_json_async(
+                key.provider_id.clone(),
+                value.to_string(),
+            )
         }
         (openless_core::CredentialNamespace::Llm, LLM_TEMPERATURE_ACCOUNT) => {
-            match key.provider_id.as_deref() {
-                Some(provider) => {
-                    CredentialsVault::set_llm_temperature_for_provider(provider, value)
-                }
-                None => CredentialsVault::set_active_llm_temperature(value),
-            }
+            CredentialsVault::set_llm_temperature_async(key.provider_id.clone(), value.to_string())
         }
         (openless_core::CredentialNamespace::Omni, OMNI_REALTIME_OPTIONS_ACCOUNT) => {
-            match key.provider_id.as_deref() {
-                Some(provider) if value.trim().is_empty() => {
-                    CredentialsVault::clear_omni_realtime_options_for_provider(provider)
-                }
-                None if value.trim().is_empty() => {
-                    CredentialsVault::clear_active_omni_realtime_options()
-                }
-                Some(provider) => {
-                    CredentialsVault::set_omni_realtime_options_for_provider(provider, value)
-                }
-                None => CredentialsVault::set_active_omni_realtime_options(value),
-            }
+            CredentialsVault::set_omni_realtime_options_async(
+                key.provider_id.clone(),
+                value.to_string(),
+            )
         }
         (openless_core::CredentialNamespace::Omni, OMNI_EXTRA_HEADERS_ACCOUNT) => {
-            match key.provider_id.as_deref() {
-                Some(provider) => {
-                    CredentialsVault::set_omni_extra_headers_json_for_provider(provider, value)
-                }
-                None => CredentialsVault::set_active_omni_extra_headers_json(value),
-            }
+            CredentialsVault::set_omni_extra_headers_json_async(
+                key.provider_id.clone(),
+                value.to_string(),
+            )
         }
         (openless_core::CredentialNamespace::Omni, OMNI_TEMPERATURE_ACCOUNT) => {
-            match key.provider_id.as_deref() {
-                Some(provider) => {
-                    CredentialsVault::set_omni_temperature_for_provider(provider, value)
-                }
-                None => CredentialsVault::set_active_omni_temperature(value),
-            }
+            CredentialsVault::set_omni_temperature_async(key.provider_id.clone(), value.to_string())
         }
         (openless_core::CredentialNamespace::Marketplace, MARKETPLACE_GITHUB_TOKEN_ACCOUNT) => {
             if value.trim().is_empty() {
-                CredentialsVault::remove_marketplace_github_token()
+                CredentialsVault::remove_marketplace_github_token_async()
             } else {
-                CredentialsVault::set_marketplace_github_token(value)
+                CredentialsVault::set_marketplace_github_token_async(value.to_string())
             }
         }
         (openless_core::CredentialNamespace::Application, CLOUD_SYNC_CUSTOM_TOKEN_ACCOUNT) => {
             if value.trim().is_empty() {
-                CredentialsVault::remove_cloud_sync_custom_token()
+                CredentialsVault::remove_cloud_sync_custom_token_async()
             } else {
-                CredentialsVault::set_cloud_sync_custom_token(value)
+                CredentialsVault::set_cloud_sync_custom_token_async(value.to_string())
             }
         }
         (openless_core::CredentialNamespace::Application, "web_search.config") => {
-            CredentialsVault::set_web_search_config(value)
+            CredentialsVault::set_web_search_config_async(value.to_string())
         }
         (openless_core::CredentialNamespace::Application, "deepseek_suite.config") => {
-            CredentialsVault::set_deepseek_suite_config(value)
+            CredentialsVault::set_deepseek_suite_config_async(value.to_string())
         }
         (openless_core::CredentialNamespace::Application, _) => {
             return Err(invalid_credential_key(key));
         }
         _ => {
             let account = parse_vault_account(key)?;
-            if let Some(provider) = key.provider_id.as_deref() {
+            if let Some(provider) = key.provider_id.clone() {
                 match account_provider_kind(account) {
-                    CredentialProviderKind::Asr => {
-                        CredentialsVault::set_for_asr_provider(provider, account, value)
-                    }
-                    CredentialProviderKind::Llm => {
-                        CredentialsVault::set_for_llm_provider(provider, account, value)
-                    }
-                    CredentialProviderKind::Omni => {
-                        CredentialsVault::set_for_omni_provider(provider, account, value)
-                    }
+                    CredentialProviderKind::Asr => CredentialsVault::set_for_asr_provider_async(
+                        provider,
+                        account,
+                        value.to_string(),
+                    ),
+                    CredentialProviderKind::Llm => CredentialsVault::set_for_llm_provider_async(
+                        provider,
+                        account,
+                        value.to_string(),
+                    ),
+                    CredentialProviderKind::Omni => CredentialsVault::set_for_omni_provider_async(
+                        provider,
+                        account,
+                        value.to_string(),
+                    ),
                 }
             } else if value.is_empty() {
-                CredentialsVault::remove(account)
+                CredentialsVault::remove_async(account)
             } else {
-                CredentialsVault::set(account, value)
+                CredentialsVault::set_async(account, value.to_string())
             }
         }
     };
-    result.map_err(credential_persistence_error)
+    Ok(future)
 }
 
 fn parse_vault_account(
@@ -579,40 +567,22 @@ fn credential_persistence_error(error: anyhow::Error) -> openless_core::BackendE
     if let Some(error) = error.downcast_ref::<openless_core::BackendError>() {
         return error.clone();
     }
-    let code = if matches!(
-        error.downcast_ref::<crate::persistence::VaultCommitFailure>(),
-        Some(crate::persistence::VaultCommitFailure::Unknown)
-    ) {
+    for cause in error.chain() {
+        if let Some(backend) = cause.downcast_ref::<openless_core::BackendError>() {
+            return backend.clone();
+        }
+    }
+    let code = if error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<crate::persistence::VaultCommitFailure>(),
+            Some(crate::persistence::VaultCommitFailure::Unknown)
+        )
+    }) {
         openless_core::BackendErrorCode::OutcomeUnknown
     } else {
         openless_core::BackendErrorCode::Persistence
     };
-    openless_core::BackendError::new(code, "credential vault operation failed")
-}
-
-fn require_readable_vault() -> Result<(), openless_core::BackendError> {
-    match CredentialsVault::last_read_error() {
-        Some(error) => Err(openless_core::BackendError::new(
-            openless_core::BackendErrorCode::Persistence,
-            format!("无法读取已保存的凭据：{error}"),
-        )),
-        None => Ok(()),
-    }
-}
-
-fn after_vault_attempt<T>(
-    result: Result<T, anyhow::Error>,
-) -> Result<T, openless_core::BackendError> {
-    after_vault_backend(result.map_err(credential_persistence_error))
-}
-
-fn after_vault_backend<T>(
-    result: Result<T, openless_core::BackendError>,
-) -> Result<T, openless_core::BackendError> {
-    if CredentialsVault::last_read_error().is_some() {
-        require_readable_vault()?;
-    }
-    result
+    openless_core::BackendError::new(code, crate::persistence::redacted_vault_error_message(&error))
 }
 
 fn local_asr_configured(

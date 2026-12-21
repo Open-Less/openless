@@ -8,7 +8,7 @@ use security_framework::os::macos::{
     passwords::find_generic_password,
 };
 
-use super::{CredentialsVault, KEYRING_SINGLE_CREDENTIALS_ACCOUNT};
+use super::{CredentialsVault, VaultCommitFailure, KEYRING_SINGLE_CREDENTIALS_ACCOUNT};
 
 #[derive(Default)]
 enum PrimaryReference {
@@ -32,6 +32,22 @@ fn platform_error(error: security_framework::base::Error) -> anyhow::Error {
         _ => keyring::Error::PlatformFailure(Box::new(error)),
     };
     anyhow::anyhow!(error)
+}
+
+/// Security.framework OSStatus codes that guarantee the Keychain rejected the
+/// write without mutating the stored item.
+fn is_unchanged_write_status(code: i32) -> bool {
+    matches!(
+        code,
+        -128 // errSecUserCanceled
+            | -25291 // errSecNotAvailable
+            | -25292 // errSecReadOnly
+            | -25293 // errSecAuthFailed
+            | -25294 // errSecNoSuchKeychain
+            | -25299 // errSecDuplicateItem
+            | -25300 // errSecItemNotFound
+            | -25308 // errSecInteractionNotAllowed
+    )
 }
 
 fn user_keychain() -> Result<SecKeychain> {
@@ -68,27 +84,47 @@ pub(super) fn read_primary() -> Result<Option<String>> {
 
 pub(super) fn write_primary(raw: &str) -> Result<()> {
     let unloaded = matches!(*reference().lock(), PrimaryReference::Unloaded);
-    if unloaded {
-        read_primary()?;
+    if unloaded && read_primary().is_err() {
+        return Err(VaultCommitFailure::Unchanged.into());
     }
     let mut item = match &*reference().lock() {
         PrimaryReference::Known(item) => Some(item.clone()),
         PrimaryReference::Absent => None,
-        PrimaryReference::Unloaded => anyhow::bail!("macOS credential reference is unavailable"),
+        PrimaryReference::Unloaded => return Err(VaultCommitFailure::Unchanged.into()),
     };
     let result = if let Some(item) = item.as_mut() {
-        item.set_password(raw.as_bytes()).map_err(platform_error)
+        item.set_password(raw.as_bytes())
     } else {
-        user_keychain()?
-            .add_generic_password(
-                CredentialsVault::SERVICE_NAME,
-                KEYRING_SINGLE_CREDENTIALS_ACCOUNT,
-                raw.as_bytes(),
-            )
-            .map_err(platform_error)
+        let keychain = match user_keychain() {
+            Ok(keychain) => keychain,
+            Err(_) => {
+                *reference().lock() = PrimaryReference::Unloaded;
+                return Err(VaultCommitFailure::Unchanged.into());
+            }
+        };
+        keychain.add_generic_password(
+            CredentialsVault::SERVICE_NAME,
+            KEYRING_SINGLE_CREDENTIALS_ACCOUNT,
+            raw.as_bytes(),
+        )
     };
-    if result.is_err() || item.is_none() {
-        *reference().lock() = PrimaryReference::Unloaded;
+    match result {
+        Ok(()) => {
+            if item.is_none() {
+                *reference().lock() = PrimaryReference::Unloaded;
+            }
+            Ok(())
+        }
+        Err(error) => {
+            *reference().lock() = PrimaryReference::Unloaded;
+            let status = error.code();
+            if is_unchanged_write_status(status) {
+                log::warn!("[vault] macOS primary write rejected status={status} outcome=unchanged");
+                Err(VaultCommitFailure::Unchanged.into())
+            } else {
+                log::warn!("[vault] macOS primary write failed status={status} outcome=unknown");
+                Err(VaultCommitFailure::Unknown.into())
+            }
+        }
     }
-    result.context("write macOS credential vault")
 }

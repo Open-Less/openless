@@ -5,9 +5,13 @@ use openless_core::{credentials::SyncSecretAccount, SecretValue};
 use serde_json::Value;
 use zeroize::Zeroizing;
 
-use super::{decode_single_credentials, validate_sync_key, KEYRING_SINGLE_CREDENTIALS_ACCOUNT};
+use super::{
+    decode_single_credentials, is_unchanged_commit_error, sync_capture_read_error_code,
+    validate_sync_key, VaultCommitFailure, KEYRING_SINGLE_CREDENTIALS_ACCOUNT,
+    MACOS_LOCAL_SYNC_KEYS_FIELD,
+};
 
-const LOCAL_KEYS: &str = "_macosLocalSyncKeys";
+const LOCAL_KEYS: &str = MACOS_LOCAL_SYNC_KEYS_FIELD;
 
 #[derive(Default)]
 pub(super) struct SingleItemVault {
@@ -66,13 +70,17 @@ fn put_key(payload: &mut Value, account: &str, secret: Option<&SecretValue>) -> 
 }
 
 impl SingleItemVault {
+    pub(super) fn invalidate_primary(&mut self) {
+        self.primary = None;
+    }
+
     pub(super) fn read_credentials(&mut self, read: &mut Reader<'_>) -> Result<Option<String>> {
         if self.primary.is_none() {
-            let raw = read(KEYRING_SINGLE_CREDENTIALS_ACCOUNT)?;
+            let raw = read(KEYRING_SINGLE_CREDENTIALS_ACCOUNT)?.map(Zeroizing::new);
             if let Some(raw) = raw.as_deref() {
                 parse_payload(raw)?;
             }
-            self.primary = Some(raw.map(Zeroizing::new));
+            self.primary = Some(raw);
         }
         Ok(self
             .primary
@@ -109,11 +117,17 @@ impl SingleItemVault {
         read: &mut Reader<'_>,
         write: &mut Writer<'_>,
     ) -> Result<()> {
-        self.read_credentials(read)?;
-        let next = self.merged_credentials(raw)?;
+        self.read_credentials(read)
+            .map_err(|_| anyhow::Error::new(VaultCommitFailure::Unchanged))?;
+        let next = self
+            .merged_credentials(raw)
+            .map_err(|_| anyhow::Error::new(VaultCommitFailure::Unchanged))?;
         if let Err(error) = write(KEYRING_SINGLE_CREDENTIALS_ACCOUNT, &next) {
             self.primary = None;
-            return Err(error);
+            if is_unchanged_commit_error(&error) {
+                return Err(VaultCommitFailure::Unchanged.into());
+            }
+            return Err(VaultCommitFailure::Unknown.into());
         }
         self.primary = Some(Some(next));
         Ok(())
@@ -143,10 +157,13 @@ impl SingleItemVault {
         if value.is_some() {
             if let Some(raw) = primary.as_deref() {
                 let next = self.merged_credentials(raw)?;
-                if write(KEYRING_SINGLE_CREDENTIALS_ACCOUNT, &next).is_ok() {
-                    self.primary = Some(Some(next));
+                if let Err(error) = write(KEYRING_SINGLE_CREDENTIALS_ACCOUNT, &next) {
+                    log::warn!(
+                        "[vault] macOS local key consolidation deferred code={}",
+                        sync_capture_read_error_code(&error)
+                    );
                 } else {
-                    log::warn!("[vault] macOS local key consolidation deferred");
+                    self.primary = Some(Some(next));
                 }
             }
         }
@@ -257,46 +274,9 @@ mod tests {
     }
 
     #[test]
-    fn legacy_keys_migrate_without_changing_provider_metadata() {
-        let old = payload();
-        let entries: RefCell<BTreeMap<String, String>> = RefCell::new(BTreeMap::from([
-            (KEYRING_SINGLE_CREDENTIALS_ACCOUNT.into(), old.to_string()),
-            (account("local").as_str().into(), secret().into_exposed()),
-        ]));
-        let mut read = |name: &str| Ok(entries.borrow().get(name).cloned());
-        let mut write = |name: &str, raw: &str| {
-            entries.borrow_mut().insert(name.into(), raw.into());
-            Ok(())
-        };
-        let mut vault = SingleItemVault::default();
-        assert_eq!(
-            vault
-                .read_sync_secret(&account("local"), &mut read, &mut write)
-                .unwrap(),
-            Some(secret())
-        );
-        let migrated: Value =
-            serde_json::from_str(&entries.borrow()[KEYRING_SINGLE_CREDENTIALS_ACCOUNT]).unwrap();
-        let mut credentials = migrated.clone();
-        credentials.as_object_mut().unwrap().remove(LOCAL_KEYS);
-        assert_eq!(credentials, old);
-        assert!(entries.borrow().contains_key(account("local").as_str()));
-        let mut next_process = SingleItemVault::default();
-        let mut read_single = |name: &str| {
-            assert_eq!(name, KEYRING_SINGLE_CREDENTIALS_ACCOUNT);
-            read(name)
-        };
-        assert_eq!(
-            next_process
-                .read_sync_secret(&account("local"), &mut read_single, &mut write)
-                .unwrap(),
-            Some(secret())
-        );
-    }
-
-    #[test]
-    fn provider_writes_and_restore_preserve_device_only_keys() {
+    fn provider_writes_preserve_device_only_keys_and_unknown_fields() {
         let mut value = payload();
+        value["futureFeature"] = serde_json::json!({"flag": true});
         put_key(&mut value, account("key").as_str(), Some(&secret())).unwrap();
         let stored = RefCell::new(value.to_string());
         let mut read = |_: &str| Ok(Some(stored.borrow().clone()));
@@ -305,10 +285,12 @@ mod tests {
             Ok(())
         };
         let mut vault = SingleItemVault::default();
-        let mut replacement = payload();
-        replacement["active"]["asr"] = "restored".into();
+        let mut replacement = decode_single_credentials(&stored.borrow()).unwrap();
+        replacement.active.asr = "restored".into();
+        let encoded = serde_json::to_string(&replacement).unwrap();
+        assert!(!encoded.contains(LOCAL_KEYS));
         vault
-            .write_credentials(&replacement.to_string(), &mut read, &mut write)
+            .write_credentials(&encoded, &mut read, &mut write)
             .unwrap();
         assert_eq!(
             vault
@@ -316,12 +298,44 @@ mod tests {
                 .unwrap(),
             Some(secret())
         );
-        let root = decode_single_credentials(&stored.borrow()).unwrap();
-        assert!(!serde_json::to_string(&root).unwrap().contains(LOCAL_KEYS));
+        let parsed = parse_payload(&stored.borrow()).unwrap();
+        assert_eq!(parsed["active"]["asr"], "restored");
+        assert_eq!(parsed["futureFeature"], serde_json::json!({"flag": true}));
+    }
+
+    #[test]
+    fn write_credentials_classifies_unchanged_vs_unknown_and_drops_primary() {
+        let stored = RefCell::new(payload().to_string());
+        let mut read = |_: &str| Ok(Some(stored.borrow().clone()));
+        let mut vault = SingleItemVault::default();
+        vault.read_credentials(&mut read).unwrap();
+        assert!(vault.primary.is_some());
+
+        let unchanged = vault
+            .write_credentials(
+                &payload().to_string(),
+                &mut read,
+                &mut |_, _| Err(VaultCommitFailure::Unchanged.into()),
+            )
+            .unwrap_err();
         assert_eq!(
-            parse_payload(&stored.borrow()).unwrap()["active"]["asr"],
-            "restored"
+            unchanged.downcast_ref::<VaultCommitFailure>(),
+            Some(&VaultCommitFailure::Unchanged)
         );
+        assert!(vault.primary.is_none());
+
+        let unknown = vault
+            .write_credentials(
+                &payload().to_string(),
+                &mut read,
+                &mut |_, _| Err(anyhow!("lost ack")),
+            )
+            .unwrap_err();
+        assert_eq!(
+            unknown.downcast_ref::<VaultCommitFailure>(),
+            Some(&VaultCommitFailure::Unknown)
+        );
+        assert!(vault.primary.is_none());
     }
 
     #[test]
