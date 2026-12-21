@@ -5,7 +5,7 @@ use openless_core::{
 };
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc,
+    Arc, Mutex,
 };
 
 pub(crate) type Probe<'a, T> = Box<dyn FnOnce() -> Option<T> + 'a>;
@@ -42,10 +42,8 @@ pub(crate) fn bind(
     let first = primary.inserter.clone();
     let mut routes = vec![first];
     routes.extend(targets.map(|t| t.inserter));
-    // Wrap even a single route when a read-back verifier exists: a lone route
-    // that silently drops the write must still be detected and reported as a
-    // non-write instead of a false success.
-    if routes.len() > 1 || verify.is_some() {
+    // Own reference cleanup for every route, including a single backend.
+    if !routes.is_empty() {
         primary.inserter = Arc::new(Routes { routes, verify });
     }
     Some(primary)
@@ -69,6 +67,7 @@ impl TextInserter for Routes {
         let routes = self.routes.clone();
         let verify = self.verify.clone();
         Box::pin(async move {
+            let retention = crate::dictation_references::Retention::new(id);
             let mut sessions = Vec::new();
             for route in routes {
                 match route.begin(id, context.clone()).await {
@@ -89,6 +88,7 @@ impl TextInserter for Routes {
             }
             Ok(Arc::new(Session {
                 session_id: id,
+                retention: Arc::new(Mutex::new(Some(retention))),
                 sessions,
                 verify,
                 cancelled: Default::default(),
@@ -102,6 +102,7 @@ impl TextInserter for Routes {
 #[derive(Clone)]
 struct Session {
     session_id: SessionId,
+    retention: Arc<Mutex<Option<crate::dictation_references::Retention>>>,
     sessions: Vec<Arc<dyn TextInsertionSession>>,
     verify: Option<Verifier>,
     cancelled: Arc<AtomicBool>,
@@ -143,6 +144,7 @@ impl TextInsertionSession for Session {
                     "Insertion already finished",
                 ));
             }
+            let _retention = this.retention.lock().unwrap().take();
             let routes = this.sessions.len();
             let mut last = None;
             for (index, session) in this.sessions.iter().enumerate() {
@@ -199,7 +201,9 @@ impl TextInsertionSession for Session {
         self.cancelled.store(true, Ordering::Release);
         let sessions = self.sessions.clone();
         let session_id = self.session_id;
+        let retention = self.retention.clone();
         Box::pin(async move {
+            let _retention = retention.lock().unwrap().take();
             let mut result = Ok(());
             for session in sessions {
                 result = result.and(session.cancel().await);
@@ -296,6 +300,7 @@ mod tests {
         (
             Session {
                 session_id: SessionId::new(),
+                retention: Default::default(),
                 sessions,
                 verify,
                 cancelled: Default::default(),
@@ -396,6 +401,7 @@ mod tests {
         let script = Scripted::new(&[], WriteVerification::Missed);
         let session = Session {
             session_id: SessionId::new(),
+            retention: Default::default(),
             sessions: vec![Arc::new(Copied(calls.clone())) as Arc<dyn TextInsertionSession>],
             verify: script.verifier(),
             cancelled: Default::default(),
