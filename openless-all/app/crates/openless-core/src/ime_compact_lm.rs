@@ -470,11 +470,15 @@ pub(crate) mod tests {
         parse(fixture()).unwrap()
     }
     pub(crate) fn word_model() -> CompactLm {
+        parse(word_fixture()).unwrap()
+    }
+
+    fn word_fixture() -> Vec<u8> {
         let mut bytes = fixture();
         // Give the word fixture a distinct unigram score for 丙.
         let header_len = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
         bytes[12 + header_len + 17] = 64;
-        parse(bytes).unwrap()
+        bytes
     }
 
     #[test]
@@ -724,7 +728,7 @@ pub(crate) mod tests {
         let chars_path = root.join("chars.olzhng1");
         let words_path = root.join("words.olzhng1");
         let chars = fixture();
-        let words = fixture();
+        let words = word_fixture();
         std::fs::write(&chars_path, &chars).unwrap();
         std::fs::write(&words_path, &words).unwrap();
         let digest = |b: &[u8]| hex::encode(Sha256::digest(b));
@@ -738,8 +742,17 @@ pub(crate) mod tests {
             "manifest-a",
         )
         .unwrap();
-        assert_eq!(first.generation, bundle_snapshot().unwrap().generation);
-        let held = bundle_snapshot().unwrap();
+        let active = bundle_snapshot().expect("bundle installer publishes one active snapshot");
+        assert!(Arc::ptr_eq(&active, &first));
+        assert_ne!(
+            active.chars.score_token(&[], "丙"),
+            active.words.score_token(&[], "丙")
+        );
+        assert_eq!(active.chars.score_token(&[], "丙"), (-4., 0));
+        assert_eq!(active.words.score_token(&[], "丙"), (-8., 0));
+        assert_eq!(first.generation, active.generation);
+        let held = active;
+
         std::fs::write(&words_path, b"bad bundle member").unwrap();
         assert!(install_bundle(
             &registry,
@@ -777,7 +790,7 @@ pub(crate) mod tests {
         .unwrap();
         assert!(second.generation > first.generation);
         assert_eq!(second.manifest_id, "manifest-d");
-        assert_eq!(held.words.score_token(&[], "丙"), (-4., 0));
+        assert_eq!(held.words.score_token(&[], "丙"), (-8., 0));
         std::fs::remove_dir_all(root).unwrap();
     }
 
