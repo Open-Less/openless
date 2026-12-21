@@ -374,10 +374,9 @@ class ImeCameraCaptureCardTest {
         val commit = outcomes.single() as ImePhotoCaptureBus.Outcome.Commit
         assertEquals("润色后的文字", commit.text)
         assertFalse(commit.polished)
-        assertTrue(commit.layoutContext.isNotBlank())
-        assertTrue(commit.layoutContext.contains("[0.000,0.000,1.000,0.200] 第一行"))
+        assertTrue(commit.layoutContext.isBlank())
         assertTrue(seenPrompt.contains("【版面坐标】"))
-        assertTrue(seenPrompt.contains("第一行"))
+        assertTrue(seenPrompt.contains("[0.000,0.000,1.000,0.200] 第一行"))
         assertTrue(activity.isFinishing)
         controller.destroy()
 

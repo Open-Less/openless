@@ -161,7 +161,6 @@ internal data class ImeOcrBlock(
                 val trimmed = payload.trim()
                 if (trimmed.startsWith("[")) JSONArray(trimmed) else JSONObject(trimmed).optJSONArray("blocks")
             }.getOrNull() ?: return emptyList()
-            if (array == null) return emptyList()
             val blocks = (0 until array.length()).mapNotNull { index ->
                 val item = array.optJSONObject(index) ?: return@mapNotNull null
                 val text = item.optString("text").takeIf { it.isNotBlank() } ?: return@mapNotNull null

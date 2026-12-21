@@ -586,6 +586,7 @@ class ImeCameraCaptureActivity : ComponentActivity() {
      * selection, summary and the bottom 「润色 / 直接上屏 / 取消」 actions.
      */
     internal fun showResult(bitmap: Bitmap, blocks: List<ImeOcrBlock>) {
+        if (finished) { bitmap.recycle(); return }
         resultGeneration++
         runCatching { cameraProvider?.unbindAll() }
         imageCapture = null
