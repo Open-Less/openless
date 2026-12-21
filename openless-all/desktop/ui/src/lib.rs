@@ -18,7 +18,9 @@ mod empty;
 mod error_map;
 mod hover;
 mod motion;
+mod notifications;
 mod skeleton;
+mod toast;
 mod widgets;
 
 mod capsule;
@@ -34,6 +36,8 @@ mod vocabulary;
 
 #[cfg(feature = "perf-bench")]
 pub mod bench;
+#[doc(hidden)]
+pub mod overlay_selftest;
 
 pub use guide::onboarding_complete;
 pub use playback::Transport;
@@ -143,6 +147,13 @@ pub enum HostMessage {
     StyleMenu(openless_capsule::style_menu::Event),
     SelectionEdge(openless_core::SelectionVoiceHotkeyEdge),
     SelectionNotice(openless_core::CapsuleState, SharedString),
+    SelectionConfirmClosed(openless_core::SessionId),
+    SelectionRestorePreview {
+        id: openless_core::SessionId,
+        source: SharedString,
+        text: String,
+        error: SharedString,
+    },
     Action(HostAction),
     UsageChanged,
     #[cfg(target_os = "linux")]
@@ -623,7 +634,22 @@ fn awake(desktop: Arc<Desktop>, mut main: Option<WindowHandle<Root>>, cx: &mut A
                         if result.is_ok()
                             && let Err(error) = platform.start(&s.desktop.core)
                         {
-                            s.toast(error.to_string(), true, cx);
+                            let body = error.to_string();
+                            let spec = crate::notifications::NotificationSpec::new(
+                                s.t("desktop.hotkeyFailedTitle"),
+                                body,
+                                crate::notifications::NotifKind::Error,
+                            )
+                            .key("platform-start-failed")
+                            .decision()
+                            .action(crate::notifications::NotifAction::primary(
+                                s.t("desktop.openPermissions"),
+                                std::rc::Rc::new(|s, _, cx| {
+                                    s.go(Page::Settings, cx);
+                                    s.route_settings("privacy", "", cx);
+                                }),
+                            ));
+                            s.notify(spec, cx);
                         }
                         s.started(result, cx);
                     }
@@ -636,6 +662,13 @@ fn awake(desktop: Arc<Desktop>, mut main: Option<WindowHandle<Root>>, cx: &mut A
                     HostMessage::SelectionNotice(phase, text) => {
                         s.selection_notice_with_phase(phase, text, cx)
                     }
+                    HostMessage::SelectionConfirmClosed(id) => s.selection_confirm_closed(id),
+                    HostMessage::SelectionRestorePreview {
+                        id,
+                        source,
+                        text,
+                        error,
+                    } => s.restore_selection_preview(id, source, text, error, cx),
                     HostMessage::RecordingControl(id, cancel) => s.control_recording(id, cancel),
                     HostMessage::RecordingEscape(id) => {
                         if !s.overlay.dismiss_picker(id, cx) {
@@ -655,7 +688,14 @@ fn awake(desktop: Arc<Desktop>, mut main: Option<WindowHandle<Root>>, cx: &mut A
                     HostMessage::Action(HostAction::OpenSystemSettings(pane)) => {
                         s.open_permission(&pane, cx)
                     }
-                    HostMessage::Action(HostAction::Notify(text)) => s.toast(text, true, cx),
+                    HostMessage::Action(HostAction::Notify(text)) => {
+                        let spec = crate::notifications::NotificationSpec::new(
+                            s.t("desktop.systemNoticeTitle"),
+                            text,
+                            crate::notifications::NotifKind::Warning,
+                        );
+                        s.notify(spec, cx);
+                    }
                     HostMessage::Action(HostAction::ShowMain | HostAction::FocusMain) => {}
                     HostMessage::Action(
                         HostAction::ShowSelectionPreview | HostAction::HideSelectionPreview,
@@ -669,7 +709,11 @@ fn awake(desktop: Arc<Desktop>, mut main: Option<WindowHandle<Root>>, cx: &mut A
                     HostMessage::Action(HostAction::RequestRestart) => s.request_restart(cx),
                     HostMessage::Action(HostAction::ShowLessComputer) => {
                         s.desktop.core.services().less_computer.cancel_pending();
-                        s.toast(s.t("desktop.agentRetired"), false, cx);
+                        s.toast_status(
+                            s.t("desktop.agentRetired"),
+                            crate::toast::ToastTone::Warning,
+                            cx,
+                        );
                     }
                     #[cfg(target_os = "linux")]
                     HostMessage::TrayUnavailable => s.tray_active = false,

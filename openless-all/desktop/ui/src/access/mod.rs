@@ -65,6 +65,7 @@ type Callback = Rc<dyn Fn(ActionRequest, &mut Window, &mut App)>;
 
 struct Item {
     id: Option<ElementId>,
+    stable_id: bool,
     bounds: Bounds<Pixels>,
     node: Node,
     callback: Option<Callback>,
@@ -224,7 +225,11 @@ impl Snapshot {
         self.actions.clear();
         for mut item in self.items.drain(..) {
             let node = &mut item.node;
-            let mut id = NodeId(hash((scope, item.id.as_ref(), node.role(), node.label())));
+            let mut id = if item.stable_id {
+                NodeId(hash((scope, item.id.as_ref(), node.role())))
+            } else {
+                NodeId(hash((scope, item.id.as_ref(), node.role(), node.label())))
+            };
             while id == ROOT || current.contains_key(&id) {
                 id.0 = id.0.wrapping_add(1)
             }
@@ -342,6 +347,7 @@ pub fn text(view: Div, label: &SharedString, heading: bool) -> Div {
         }
         bridge.snapshot.borrow_mut().items.push(Item {
             id: None,
+            stable_id: false,
             bounds,
             node,
             callback: None,
@@ -368,12 +374,48 @@ pub fn status_text(view: Div, label: &SharedString, alert: bool) -> Div {
         node.set_label(label.as_ref());
         bridge.snapshot.borrow_mut().items.push(Item {
             id: None,
+            stable_id: false,
             bounds,
             node,
             callback: None,
             focused: false,
         });
     })
+}
+
+pub fn live_region(id: &'static str, text: SharedString, alert: bool) -> Div {
+    let mut el = gpui::div()
+        .id(id)
+        .absolute()
+        .top_0()
+        .left_0()
+        .size(gpui::px(1.))
+        .overflow_hidden();
+    if !active() {
+        return gpui::div().child(el);
+    }
+    let elem_id = Some(ElementId::from(id));
+    el = el.child(canvas(
+        move |bounds, w, cx| {
+            let Some(bridge) = bridge(w, cx) else { return };
+            let mut node = Node::new(if alert { Role::Alert } else { Role::Status });
+            node.set_live(accesskit::Live::Polite);
+            node.set_read_only();
+            if !text.trim().is_empty() {
+                node.set_value(text.as_ref());
+            }
+            bridge.snapshot.borrow_mut().items.push(Item {
+                id: elem_id.clone(),
+                stable_id: true,
+                bounds: w.visual_bounds(bounds),
+                node,
+                callback: None,
+                focused: false,
+            });
+        },
+        |_, _, _, _| {},
+    ));
+    gpui::div().child(el)
 }
 
 pub trait Accessible {
@@ -404,6 +446,7 @@ fn describe(view: Stateful<Div>, mut node: Node, label: SharedString) -> Statefu
         }
         state.items.push(Item {
             id,
+            stable_id: false,
             bounds,
             node,
             callback: None,
@@ -444,6 +487,7 @@ impl Accessible for Stateful<Div> {
                 node.set_disabled();
                 state.items.push(Item {
                     id,
+                    stable_id: false,
                     bounds,
                     node,
                     callback: None,
@@ -539,6 +583,7 @@ impl Accessible for Stateful<Div> {
                 });
                 state.items.push(Item {
                     id,
+                    stable_id: false,
                     bounds,
                     node,
                     callback: Some(callback),
@@ -595,6 +640,7 @@ pub fn input(
         };
         s.items.push(Item {
             id,
+            stable_id: false,
             bounds,
             node,
             callback,

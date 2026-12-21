@@ -135,6 +135,7 @@ impl Effect {
             (Badge, false) => {
                 EASE_OUT.at((unscaled - cfg.toolbar_lag_ms) / TOOLBAR_SURFACE_TRANSFORM_MS)
             }
+            (Notice, false) => EASE_TOAST_ENTER.at(t),
             (_, false) => EASE_OUT.at(t),
         };
         let opacity = match (self, leaving) {
@@ -931,6 +932,8 @@ impl Element for Projected {
 #[derive(Default)]
 struct DisclosureState {
     height: Rc<Cell<Pixels>>,
+    tracked: Scalar,
+    initialized_height: bool,
     fraction: Scalar,
     surface: Surface,
     last_replay: u64,
@@ -956,6 +959,8 @@ impl RenderOnce for Disclosure {
                     }
                     DisclosureState {
                         height: Rc::default(),
+                        tracked: Scalar::at(0.),
+                        initialized_height: false,
                         fraction: Scalar::at(open as u8 as f32),
                         surface,
                         last_replay: replay,
@@ -978,6 +983,16 @@ impl RenderOnce for Disclosure {
                     EASE_IN_OUT,
                     w,
                 );
+                let measured = state.height.get();
+                let measured_f = f32::from(measured);
+                if measured_f > 0.5 {
+                    if !state.initialized_height || fraction < 1. {
+                        state.tracked = Scalar::at(measured_f);
+                        state.initialized_height = true;
+                    }
+                } else if !open && fraction <= 0. {
+                    state.initialized_height = false;
+                }
                 let height = state.height.clone();
                 let mut clip = crate::widgets::col()
                     .relative()
@@ -985,7 +1000,18 @@ impl RenderOnce for Disclosure {
                     .flex_shrink_0()
                     .overflow_hidden();
                 if fraction < 1. {
-                    clip = clip.h(height.get() * fraction);
+                    let base = if state.initialized_height {
+                        px(state.tracked.last)
+                    } else {
+                        measured
+                    };
+                    clip = clip.h(base * fraction);
+                } else if open && state.initialized_height && measured_f > 0.5 {
+                    let eased_h =
+                        state
+                            .tracked
+                            .value(measured_f, cfg.accordion_duration_ms, EASE_OUT, w);
+                    clip = clip.h(px(eased_h));
                 }
                 if let Some(content) = self.body {
                     clip = clip
@@ -995,15 +1021,65 @@ impl RenderOnce for Disclosure {
                             content.flex_shrink_0(),
                             w,
                         ))
-                        .on_children_prepainted(move |bounds, _, _| {
+                        .on_children_prepainted(move |bounds, w, _| {
                             if let Some(child) = bounds.first() {
-                                height.set(child.size.height);
+                                let prev = height.get();
+                                let next = child.size.height;
+                                height.set(next);
+                                if prev > px(0.5) && (next - prev).abs() > px(0.5) {
+                                    w.request_animation_frame();
+                                }
                             }
                         });
                 } else {
                     clip = clip.children(state.surface.hide(w));
                 }
                 (clip, state)
+            })
+        })
+    }
+}
+
+#[derive(IntoElement)]
+pub struct RevealX {
+    pub id: ElementId,
+    pub open: bool,
+    pub width_dp: f32,
+    pub body: Option<AnyElement>,
+}
+
+impl RenderOnce for RevealX {
+    fn render(self, w: &mut Window, _: &mut App) -> impl IntoElement {
+        let Self {
+            id,
+            open,
+            width_dp,
+            body,
+        } = self;
+        w.with_global_id(id, |gid, w| {
+            w.with_element_state(gid, |prior: Option<Scalar>, w| {
+                let target = if open { width_dp } else { 0. };
+                let mut width = prior.unwrap_or_else(|| Scalar::at(target));
+                let cur = width.value(
+                    target,
+                    if open {
+                        DURATION_SM_MS
+                    } else {
+                        DURATION_SM_EXIT_MS
+                    },
+                    EASE_OUT,
+                    w,
+                );
+                let alpha = (cur / width_dp.max(1.)).clamp(0., 1.);
+                let el = div()
+                    .flex()
+                    .items_center()
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .w(crate::widgets::dp(cur))
+                    .opacity(alpha)
+                    .children(body);
+                (el, width)
             })
         })
     }

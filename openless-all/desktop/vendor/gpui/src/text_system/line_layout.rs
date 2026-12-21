@@ -1,4 +1,6 @@
-use crate::{FontId, GlyphId, Pixels, PlatformTextSystem, Point, SharedString, Size, point, px};
+use crate::{
+    FontId, GlyphId, Pixels, PlatformTextSystem, Point, SharedString, Size, TextWrap, point, px,
+};
 use collections::FxHashMap;
 use parking_lot::{Mutex, RwLock, RwLockUpgradableReadGuard};
 use smallvec::SmallVec;
@@ -125,13 +127,21 @@ impl LineLayout {
         None
     }
 
-    fn compute_wrap_boundaries(
+    fn glyph_x(&self, boundary: WrapBoundary) -> Pixels {
+        self.runs
+            .get(boundary.run_ix)
+            .and_then(|run| run.glyphs.get(boundary.glyph_ix))
+            .map_or(self.width, |glyph| glyph.position.x)
+    }
+
+    fn compute_greedy_wrap_boundaries(
         &self,
         text: &str,
         wrap_width: Pixels,
         max_lines: Option<usize>,
-    ) -> SmallVec<[WrapBoundary; 1]> {
+    ) -> (SmallVec<[WrapBoundary; 1]>, usize) {
         let mut boundaries = SmallVec::new();
+        let mut forced_breaks = 0usize;
         let mut first_non_whitespace_ix = None;
         let mut last_candidate_ix = None;
         let mut last_candidate_x = px(0.);
@@ -141,6 +151,8 @@ impl LineLayout {
         };
         let mut last_boundary_x = px(0.);
         let mut prev_ch = '\0';
+        let mut prev_byte_end = 0usize;
+        let has_zwsp = text.contains('\u{200B}');
         let mut glyphs = self
             .runs
             .iter()
@@ -150,6 +162,7 @@ impl LineLayout {
                     let character = text[glyph.index..].chars().next().unwrap();
                     (
                         WrapBoundary { run_ix, glyph_ix },
+                        glyph.index,
                         character,
                         glyph.position.x,
                     )
@@ -157,36 +170,42 @@ impl LineLayout {
             })
             .peekable();
 
-        while let Some((boundary, ch, x)) = glyphs.next() {
+        while let Some((boundary, byte_ix, ch, x)) = glyphs.next() {
             if ch == '\n' {
+                prev_ch = ch;
+                prev_byte_end = (byte_ix + ch.len_utf8()).min(text.len());
                 continue;
             }
 
-            // Here is very similar to `LineWrapper::wrap_line` to determine text wrapping,
-            // but there are some differences, so we have to duplicate the code here.
-            if LineWrapper::is_word_char(ch) {
-                if prev_ch == ' ' && ch != ' ' && first_non_whitespace_ix.is_some() {
-                    last_candidate_ix = Some(boundary);
-                    last_candidate_x = x;
-                }
-            } else {
-                if ch != ' ' && first_non_whitespace_ix.is_some() {
+            let gap = text.get(prev_byte_end..byte_ix).unwrap_or("");
+            let gap_has_joiner = gap.chars().any(LineWrapper::is_non_breaking_joiner);
+            let gap_has_zwsp = gap.contains('\u{200B}');
+
+            if first_non_whitespace_ix.is_some() && !gap_has_joiner {
+                let candidate = if gap_has_zwsp {
+                    !LineWrapper::is_line_start_forbidden(ch)
+                        && !LineWrapper::is_non_breaking_joiner(ch)
+                        && ch != ' '
+                } else {
+                    LineWrapper::can_break_before(prev_ch, ch, has_zwsp)
+                };
+                if candidate {
                     last_candidate_ix = Some(boundary);
                     last_candidate_x = x;
                 }
             }
 
-            if ch != ' ' && first_non_whitespace_ix.is_none() {
+            if ch != ' ' && ch != '\u{200B}' && first_non_whitespace_ix.is_none() {
                 first_non_whitespace_ix = Some(boundary);
             }
 
-            let next_x = glyphs.peek().map_or(self.width, |(_, _, x)| *x);
+            let next_x = glyphs.peek().map_or(self.width, |(_, _, _, x)| *x);
             let width = next_x - last_boundary_x;
 
             if width > wrap_width && boundary > last_boundary {
                 // When used line_clamp, we should limit the number of lines.
                 if let Some(max_lines) = max_lines
-                    && boundaries.len() >= max_lines - 1
+                    && boundaries.len() >= max_lines.saturating_sub(1)
                 {
                     break;
                 }
@@ -197,13 +216,139 @@ impl LineLayout {
                 } else {
                     last_boundary = boundary;
                     last_boundary_x = x;
+                    forced_breaks += 1;
                 }
                 boundaries.push(last_boundary);
             }
             prev_ch = ch;
+            prev_byte_end = (byte_ix + ch.len_utf8()).min(text.len());
         }
 
-        boundaries
+        (boundaries, forced_breaks)
+    }
+
+    fn collect_break_candidates(&self, text: &str) -> Vec<(WrapBoundary, Pixels)> {
+        let mut candidates = Vec::new();
+        let mut first_non_whitespace_seen = false;
+        let mut prev_ch = '\0';
+        let mut prev_byte_end = 0usize;
+        let has_zwsp = text.contains('\u{200B}');
+        for (run_ix, run) in self.runs.iter().enumerate() {
+            for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
+                let Some(ch) = text.get(glyph.index..).and_then(|s| s.chars().next()) else {
+                    continue;
+                };
+                if ch == '\n' {
+                    prev_ch = ch;
+                    prev_byte_end = (glyph.index + ch.len_utf8()).min(text.len());
+                    continue;
+                }
+                let gap = text.get(prev_byte_end..glyph.index).unwrap_or("");
+                let gap_has_joiner = gap.chars().any(LineWrapper::is_non_breaking_joiner);
+                let gap_has_zwsp = gap.contains('\u{200B}');
+                if first_non_whitespace_seen && !gap_has_joiner {
+                    let ok = if gap_has_zwsp {
+                        !LineWrapper::is_line_start_forbidden(ch)
+                            && !LineWrapper::is_non_breaking_joiner(ch)
+                            && ch != ' '
+                    } else {
+                        LineWrapper::can_break_before(prev_ch, ch, has_zwsp)
+                    };
+                    if ok {
+                        candidates.push((WrapBoundary { run_ix, glyph_ix }, glyph.position.x));
+                    }
+                }
+                if ch != ' ' && ch != '\u{200B}' {
+                    first_non_whitespace_seen = true;
+                }
+                prev_ch = ch;
+                prev_byte_end = (glyph.index + ch.len_utf8()).min(text.len());
+            }
+        }
+        candidates
+    }
+
+    /// Compute wrap boundaries for this shaped line according to `text_wrap`.
+    pub fn compute_wrap_boundaries(
+        &self,
+        text: &str,
+        wrap_width: Pixels,
+        max_lines: Option<usize>,
+        text_wrap: TextWrap,
+    ) -> SmallVec<[WrapBoundary; 1]> {
+        let (mut boundaries, greedy_forced) =
+            self.compute_greedy_wrap_boundaries(text, wrap_width, max_lines);
+
+        if max_lines.is_some_and(|limit| limit != usize::MAX) || boundaries.is_empty() {
+            return boundaries;
+        }
+
+        match text_wrap {
+            TextWrap::Normal => boundaries,
+            TextWrap::Balance => {
+                let target_lines = boundaries.len() + 1;
+                if target_lines > 6 {
+                    return boundaries;
+                }
+                let mut lo = (self.width / target_lines as f32) * 0.8;
+                let mut hi = wrap_width;
+                let mut best = boundaries;
+                for _ in 0..7 {
+                    let mid = (lo + hi) * 0.5;
+                    let (trial, trial_forced) =
+                        self.compute_greedy_wrap_boundaries(text, mid, None);
+                    if trial.len() + 1 <= target_lines && trial_forced <= greedy_forced {
+                        best = trial;
+                        hi = mid;
+                    } else {
+                        lo = mid;
+                    }
+                }
+                best
+            }
+            TextWrap::Pretty => {
+                let last_b = *boundaries.last().unwrap();
+                let last_x = self.glyph_x(last_b);
+                let last_w = self.width - last_x;
+                if last_w >= wrap_width * 0.28 {
+                    return boundaries;
+                }
+                // Only adjust when the trailing line looks like an orphan (one short token/tail).
+                let last_byte = self
+                    .runs
+                    .get(last_b.run_ix)
+                    .and_then(|r| r.glyphs.get(last_b.glyph_ix))
+                    .map_or(text.len(), |g| g.index);
+                let tail = text.get(last_byte..).unwrap_or("").trim();
+                let tail_spaces = tail.chars().filter(|c| *c == ' ').count();
+                if tail_spaces > 1 {
+                    return boundaries;
+                }
+                let prev_b = if boundaries.len() >= 2 {
+                    boundaries[boundaries.len() - 2]
+                } else {
+                    WrapBoundary {
+                        run_ix: 0,
+                        glyph_ix: 0,
+                    }
+                };
+                let prev_x = if boundaries.len() >= 2 {
+                    self.glyph_x(prev_b)
+                } else {
+                    px(0.)
+                };
+                let candidates = self.collect_break_candidates(text);
+                if let Some(&(cand_b, _)) = candidates.iter().rev().find(|&&(cand_b, cand_x)| {
+                    cand_b > prev_b
+                        && cand_b < last_b
+                        && self.width - cand_x <= wrap_width
+                        && cand_x - prev_x >= wrap_width * 0.45
+                }) {
+                    *boundaries.last_mut().unwrap() = cand_b;
+                }
+                boundaries
+            }
+        }
     }
 }
 
@@ -472,6 +617,7 @@ impl LineLayoutCache {
         runs: &[FontRun],
         wrap_width: Option<Pixels>,
         max_lines: Option<usize>,
+        text_wrap: TextWrap,
     ) -> Arc<WrappedLineLayout>
     where
         Text: AsRef<str>,
@@ -483,6 +629,8 @@ impl LineLayoutCache {
             runs,
             wrap_width,
             force_width: None,
+            max_lines,
+            text_wrap,
         } as &dyn AsCacheKeyRef;
 
         let current_frame = self.current_frame.upgradable_read();
@@ -503,7 +651,12 @@ impl LineLayoutCache {
             let text = SharedString::from(text);
             let unwrapped_layout = self.layout_line::<&SharedString>(&text, font_size, runs, None);
             let wrap_boundaries = if let Some(wrap_width) = wrap_width {
-                unwrapped_layout.compute_wrap_boundaries(text.as_ref(), wrap_width, max_lines)
+                unwrapped_layout.compute_wrap_boundaries(
+                    text.as_ref(),
+                    wrap_width,
+                    max_lines,
+                    text_wrap,
+                )
             } else {
                 SmallVec::new()
             };
@@ -518,6 +671,8 @@ impl LineLayoutCache {
                 runs: SmallVec::from(runs),
                 wrap_width,
                 force_width: None,
+                max_lines,
+                text_wrap,
             });
 
             let mut current_frame = self.current_frame.write();
@@ -547,6 +702,8 @@ impl LineLayoutCache {
             runs,
             wrap_width: None,
             force_width,
+            max_lines: None,
+            text_wrap: TextWrap::Normal,
         } as &dyn AsCacheKeyRef;
 
         let current_frame = self.current_frame.upgradable_read();
@@ -583,6 +740,8 @@ impl LineLayoutCache {
                 runs: SmallVec::from(runs),
                 wrap_width: None,
                 force_width,
+                max_lines: None,
+                text_wrap: TextWrap::Normal,
             });
             let layout = Arc::new(layout);
             current_frame.lines.insert(key.clone(), layout.clone());
@@ -610,6 +769,8 @@ struct CacheKey {
     runs: SmallVec<[FontRun; 1]>,
     wrap_width: Option<Pixels>,
     force_width: Option<Pixels>,
+    max_lines: Option<usize>,
+    text_wrap: TextWrap,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Hash)]
@@ -619,6 +780,8 @@ struct CacheKeyRef<'a> {
     runs: &'a [FontRun],
     wrap_width: Option<Pixels>,
     force_width: Option<Pixels>,
+    max_lines: Option<usize>,
+    text_wrap: TextWrap,
 }
 
 impl PartialEq for dyn AsCacheKeyRef + '_ {
@@ -643,6 +806,8 @@ impl AsCacheKeyRef for CacheKey {
             runs: self.runs.as_slice(),
             wrap_width: self.wrap_width,
             force_width: self.force_width,
+            max_lines: self.max_lines,
+            text_wrap: self.text_wrap,
         }
     }
 }
@@ -668,5 +833,128 @@ impl<'a> Borrow<dyn AsCacheKeyRef + 'a> for Arc<CacheKey> {
 impl AsCacheKeyRef for CacheKeyRef<'_> {
     fn as_cache_key_ref(&self) -> CacheKeyRef<'_> {
         *self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Builds a synthetic monospace-ish `LineLayout` where CJK/fullwidth chars are `14px`
+    /// and ASCII/Latin chars are `8px` (`U+200B`/`U+2060` dropped like CoreText).
+    fn synth_layout(text: &str) -> LineLayout {
+        let mut glyphs = Vec::new();
+        let mut x = 0.0f32;
+        for (byte_ix, ch) in text.char_indices() {
+            if matches!(ch, '\u{200B}' | '\u{2060}') {
+                continue;
+            }
+            let adv = if ch.is_ascii() || matches!(ch, '\u{00A0}' | '\u{202F}') {
+                8.0
+            } else {
+                14.0
+            };
+            glyphs.push(ShapedGlyph {
+                id: GlyphId(0),
+                position: point(px(x), px(0.)),
+                index: byte_ix,
+                is_emoji: false,
+            });
+            x += adv;
+        }
+        LineLayout {
+            font_size: px(14.),
+            width: px(x),
+            ascent: px(12.),
+            descent: px(3.),
+            runs: vec![ShapedRun {
+                font_id: FontId(0),
+                glyphs,
+            }],
+            len: text.len(),
+        }
+    }
+
+    fn wrapped_lines(text: &str, width: f32, wrap: TextWrap) -> Vec<String> {
+        let layout = synth_layout(text);
+        let boundaries = layout.compute_wrap_boundaries(text, px(width), None, wrap);
+        let mut out = Vec::new();
+        let mut start = 0usize;
+        for b in boundaries {
+            let end = layout.runs[b.run_ix].glyphs[b.glyph_ix].index;
+            out.push(text[start..end].replace('\u{200B}', ""));
+            start = end;
+        }
+        out.push(text[start..].replace('\u{200B}', ""));
+        out
+    }
+
+    #[test]
+    fn kinsoku_keeps_closing_off_line_start_and_opening_off_line_end() {
+        // 5 fullwidth chars = 70px; width = 70px should NOT put '。' at start of line 2.
+        let lines = wrapped_lines("语音输入完成了。", 70.0, TextWrap::Normal);
+        assert!(
+            !lines[1].starts_with('。'),
+            "closing punctuation must not start line: {lines:?}"
+        );
+
+        // Opening bracket '「' at end of line 1 must move to line 2 with its following char.
+        let lines2 = wrapped_lines("请点击「开始」按钮", 56.0, TextWrap::Normal);
+        assert!(
+            !lines2[0].ends_with('「'),
+            "opening bracket must not strand at line end: {lines2:?}"
+        );
+    }
+
+    #[test]
+    fn nbsp_and_nnbsp_never_break_number_unit_pairs() {
+        let lines = wrapped_lines("Latency is 500\u{00A0}ms now", 120.0, TextWrap::Normal);
+        assert!(
+            lines.iter().any(|l| l.contains("500\u{00A0}ms")),
+            "U+00A0 pair split across lines: {lines:?}"
+        );
+        let lines_fr = wrapped_lines("Total 1\u{202F}234 mots", 90.0, TextWrap::Normal);
+        assert!(
+            lines_fr.iter().any(|l| l.contains("1\u{202F}234")),
+            "U+202F pair split across lines: {lines_fr:?}"
+        );
+    }
+
+    #[test]
+    fn zwsp_restricts_chinese_heading_breaks_to_word_boundaries() {
+        // With BudouX ZWSP between phrases: 首次\u{200B}设置：\u{200B}信任\u{200B}此电脑
+        // At 84px (6 CJK chars): without ZWSP it would split after '信'; with ZWSP it breaks before '信任'.
+        let text = "首次\u{200B}设置：\u{200B}信任\u{200B}此电脑";
+        let lines = wrapped_lines(text, 84.0, TextWrap::Balance);
+        assert_eq!(lines, vec!["首次设置：", "信任此电脑"]);
+    }
+
+    #[test]
+    fn balance_evens_heading_lines_and_pretty_avoids_orphan_word() {
+        let greedy = wrapped_lines("Configure cloud sync keys", 170.0, TextWrap::Normal);
+        let balanced = wrapped_lines("Configure cloud sync keys", 170.0, TextWrap::Balance);
+        assert_eq!(greedy.len(), 2);
+        assert_eq!(balanced.len(), 2);
+        assert!(
+            balanced[1].len() > greedy[1].len(),
+            "balanced should pull a word down for even lines: greedy={greedy:?} balanced={balanced:?}"
+        );
+
+        let para = "Audio stays on this device unless you choose to sync it now.";
+        let greedy_p = wrapped_lines(para, 445.0, TextWrap::Normal);
+        let pretty_p = wrapped_lines(para, 445.0, TextWrap::Pretty);
+        assert_eq!(greedy_p.len(), 2);
+        assert_eq!(pretty_p.len(), 2);
+        assert!(
+            pretty_p[1].trim().len() > greedy_p[1].trim().len(),
+            "pretty should avoid lone trailing word: greedy={greedy_p:?} pretty={pretty_p:?}"
+        );
+
+        // Sentinel `Some(usize::MAX)` from unclamped callers must still apply Balance/Pretty.
+        let balanced_sentinel = synth_layout("Configure cloud sync keys")
+            .compute_wrap_boundaries("Configure cloud sync keys", px(170.0), Some(usize::MAX), TextWrap::Balance);
+        let balanced_none = synth_layout("Configure cloud sync keys")
+            .compute_wrap_boundaries("Configure cloud sync keys", px(170.0), None, TextWrap::Balance);
+        assert_eq!(balanced_sentinel, balanced_none);
     }
 }

@@ -162,16 +162,26 @@ impl Workspace {
                 }
                 s.packs.route_busy = false;
                 match result {
-                    Ok(routing) => s.show_routes(routing, cx),
-                    Err(e) => s.toast(e.to_string(), true, cx),
+                    Ok(routing) => {
+                        s.packs.route_initial_error = None;
+                        s.show_routes(routing, cx);
+                    }
+                    Err(e) => {
+                        let raw = e.to_string();
+                        s.packs.route_initial_error = Some(raw.clone().into());
+                        if s.packs.routing.is_some() {
+                            s.toast(raw, true, cx);
+                        }
+                    }
                 }
                 if network {
+                    let net_revision = s.packs.route_revision;
                     let core = s.desktop.core.clone();
                     s.work(
                         cx,
                         async move { Ok(core.refresh_app_style_catalog().await?) },
                         move |s, result, cx| {
-                            if s.packs.route_revision != revision {
+                            if s.packs.route_revision != net_revision {
                                 return;
                             }
                             s.packs.route_error = result.is_err();
@@ -214,12 +224,22 @@ impl Workspace {
         );
     }
     fn assign(&mut self, assignment: Option<Assignment>, cx: &mut Context<Self>) {
+        self.assign_with(assignment, |_, _| {}, cx);
+    }
+
+    fn assign_with(
+        &mut self,
+        assignment: Option<Assignment>,
+        on_success: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         if self.packs.route_busy {
             return;
         }
         self.packs.route_busy = true;
         self.packs.route_revision += 1;
         let core = self.desktop.core.clone();
+        let mut on_success = Some(on_success);
         self.work(
             cx,
             async move {
@@ -228,10 +248,15 @@ impl Workspace {
                     None => core.clear_input_app_history()?,
                 })
             },
-            |s, result, cx| {
+            move |s, result, cx| {
                 s.packs.route_busy = false;
                 match result {
-                    Ok(routing) => s.show_routes(routing, cx),
+                    Ok(routing) => {
+                        s.show_routes(routing, cx);
+                        if let Some(cb) = on_success.take() {
+                            cb(s, cx);
+                        }
+                    }
                     Err(error) => s.toast(error.to_string(), true, cx),
                 }
             },
@@ -338,37 +363,69 @@ impl Workspace {
         let mut page = col().size_full().gap(dp(20.)).child(header);
         if self.packs.routing.is_none() {
             if self.packs.route_busy {
-                let skel_rows = crate::skeleton::fill_rows(
-                    (self.size.height - 210.).max(310.),
-                    62.,
-                    6,
-                    18,
+                let left_rows = crate::skeleton::fill_rows(
+                    (self.size.height - 250.).max(264.),
+                    66.,
+                    4,
+                    14,
+                );
+                let right_rows = crate::skeleton::fill_rows(
+                    (self.size.height - 300.).max(240.),
+                    60.,
+                    4,
+                    14,
                 );
                 return page.child(
                     row()
                         .flex_1()
                         .min_h_0()
-                        .gap(dp(16.))
+                        .gap(dp(18.))
                         .child(
                             p.card()
                                 .flex_1()
                                 .min_h_0()
+                                .gap(dp(14.))
                                 .overflow_hidden()
-                                .child(crate::skeleton::list_rows(
+                                .child(
+                                    label(self.t("appStyles.byCategory"), 16., p.ink)
+                                        .font_weight(FontWeight::SEMIBOLD),
+                                )
+                                .child(crate::skeleton::list_rows_sized(
                                     "routing-left-skel",
                                     p,
-                                    skel_rows,
+                                    left_rows,
+                                    66.,
+                                    0.,
+                                    false,
                                 )),
                         )
                         .child(
                             p.card()
                                 .flex_1()
                                 .min_h_0()
+                                .gap(dp(14.))
                                 .overflow_hidden()
-                                .child(crate::skeleton::list_rows(
+                                .child(
+                                    label(self.t("appStyles.specificApps"), 16., p.ink)
+                                        .font_weight(FontWeight::SEMIBOLD),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .h(dp(36.))
+                                        .flex_shrink_0()
+                                        .rounded(radius::inner(radius::CARD, 16.))
+                                        .bg(p.bg)
+                                        .border_1()
+                                        .border_color(p.line.opacity(0.6)),
+                                )
+                                .child(crate::skeleton::list_rows_sized(
                                     "routing-right-skel",
                                     p,
-                                    skel_rows,
+                                    right_rows,
+                                    60.,
+                                    0.,
+                                    false,
                                 )),
                         ),
                 );
@@ -377,7 +434,11 @@ impl Workspace {
                 "routing-initial-failed",
                 EmptySize::Page,
                 ErrorScope::AppRouting,
-                "",
+                self.packs
+                    .route_initial_error
+                    .as_ref()
+                    .map(|e| e.as_ref())
+                    .unwrap_or(""),
                 self.packs.route_busy,
                 self.click(cx, |s, _, cx| s.routing(true, cx)),
             ));
@@ -394,12 +455,15 @@ impl Workspace {
             );
         }
         let r = self.packs.routing.as_ref().unwrap();
-        let mut left = p.card().flex_1().gap(dp(14.)).overflow_hidden().child(
-            label(self.t("appStyles.byCategory"), 16., p.ink).font_weight(FontWeight::SEMIBOLD),
+        let mut left = p.card().flex_1().overflow_hidden().child(
+            div().pb(dp(14.)).child(
+                label(self.t("appStyles.byCategory"), 16., p.ink)
+                    .font_weight(FontWeight::SEMIBOLD),
+            ),
         );
-        if self.packs.route_error {
-            if r.catalog.categories.is_empty() {
-                left = left.child(
+        let route_notice = self.packs.route_error.then(|| {
+            let inner = if r.catalog.categories.is_empty() {
+                div().child(
                     self.empty_state(
                         "routing-catalog-failed",
                         EmptySize::Card,
@@ -415,15 +479,20 @@ impl Workspace {
                         )
                         .retry(self.packs.route_busy),
                     ),
-                );
+                )
             } else {
-                left = left.child(paragraph(
+                div().child(paragraph(
                     self.t("appStyles.cachedCatalog"),
                     12.5,
                     p.muted,
-                ));
-            }
-        }
+                ))
+            };
+            inner.pb(dp(14.))
+        });
+        left = left.child(crate::motion::Disclosure {
+            id: "routing-error-slot".into(),
+            body: route_notice,
+        });
         if let Some(category) = self.packs.member.clone() {
             let category_title = self.packs.route_cache.category_label(&category);
             let members_count = self.packs.route_cache.filtered_members.len();
@@ -479,9 +548,9 @@ impl Workspace {
                     members_count,
                     cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
                         let p = s.p;
-                        let Some(r) = s.packs.routing.as_ref() else {
+                        if s.packs.routing.is_none() {
                             return Vec::new();
-                        };
+                        }
                         let target_label = s.packs.route_cache.category_label(&category);
                         range
                             .filter_map(|i| {
@@ -492,30 +561,14 @@ impl Workspace {
                                     member_id: member.id.clone(),
                                     category: (!checked).then(|| category.clone()),
                                 };
+                                let prev_category = member.category.clone();
+                                let member_id = member.id.clone();
+                                let app_name = member.name.clone();
+                                let target_name = target_label.to_string();
                                 let old = member
                                     .category
                                     .as_deref()
                                     .map(|v| s.packs.route_cache.category_label(v));
-                                let pack = member
-                                    .category
-                                    .as_deref()
-                                    .and_then(|k| r.categories.get(k))
-                                    .and_then(|id| s.styles.iter().find(|st| st.id == *id))
-                                    .map_or_else(
-                                        || s.t("appStyles.useCurrent"),
-                                        |pack| s.style_label(pack),
-                                    );
-                                let confirm = old.as_ref().filter(|_| !checked).map(|previous| {
-                                    s.lang.fmt(
-                                        "appStyles.moveConfirm",
-                                        &[
-                                            ("app", member.name.clone()),
-                                            ("category", previous.to_string()),
-                                            ("pack", pack.to_string()),
-                                            ("target", target_label.to_string()),
-                                        ],
-                                    )
-                                });
                                 Some(
                                     div().w_full().pb(dp(4.)).child(
                                         row()
@@ -529,29 +582,49 @@ impl Workspace {
                                             .hover(move |d| d.bg(p.surface))
                                             .child(p.check(checked))
                                             .child(
-                                                label(member.name.clone(), 13., p.ink)
-                                                    .flex_1()
-                                                    .overflow_hidden(),
+                                                p.truncated(
+                                                    member.name.clone(),
+                                                    13.,
+                                                    FontWeight::NORMAL,
+                                                    p.ink,
+                                                )
+                                                .flex_1(),
                                             )
                                             .when_some(old, |d, name| d.child(p.badge(name)))
-                                            .on_press(s.click(cx, move |s, w, cx| {
-                                                if let Some(message) = confirm.clone() {
-                                                    let request = assignment.clone();
-                                                    s.dialog(
-                                                        s.t("appStyles.moveApp"),
-                                                        message,
-                                                        s.t("appStyles.moveHere"),
-                                                        vec![],
-                                                        w,
-                                                        cx,
-                                                        move |s, _, _, cx| {
-                                                            s.confirmed(cx);
-                                                            s.assign(Some(request.clone()), cx);
-                                                        },
-                                                    );
-                                                } else {
-                                                    s.assign(Some(assignment.clone()), cx);
-                                                }
+                                            .on_press(s.click(cx, move |s, _, cx| {
+                                                let revert_category = prev_category.clone();
+                                                let member_id = member_id.clone();
+                                                let app_name = app_name.clone();
+                                                let target_name = target_name.clone();
+                                                s.assign_with(
+                                                    Some(assignment.clone()),
+                                                    move |s, cx| {
+                                                        if !checked && revert_category.is_some() {
+                                                            let revert = Assignment::Membership {
+                                                                member_id,
+                                                                category: revert_category,
+                                                            };
+                                                            let msg = s.lang.fmt(
+                                                                "desktop.appMoved",
+                                                                &[
+                                                                    ("app", app_name),
+                                                                    ("target", target_name),
+                                                                ],
+                                                            );
+                                                            s.toast_undo(
+                                                                msg,
+                                                                std::rc::Rc::new(move |s, _, cx| {
+                                                                    s.assign(
+                                                                        Some(revert.clone()),
+                                                                        cx,
+                                                                    );
+                                                                }),
+                                                                cx,
+                                                            );
+                                                        }
+                                                    },
+                                                    cx,
+                                                );
                                             })),
                                     ),
                                 )
@@ -559,7 +632,7 @@ impl Workspace {
                             .collect::<Vec<_>>()
                     }),
                 )
-                .with_item_height(dp(41.).to_pixels(w.rem_size()))
+                .with_item_height(dp(42.).to_pixels(w.rem_size()))
                 .flex_1()
                 .min_h_0();
                 left = left.child(list);
@@ -615,15 +688,14 @@ impl Workspace {
                                             col()
                                                 .id(("category-members", i))
                                                 .flex_1()
+                                                .min_w_0()
                                                 .gap(dp(4.))
                                                 .cursor_pointer()
                                                 .child(
-                                                    label(title, 14., p.ink)
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .overflow_hidden(),
+                                                    p.truncated(title, 14., FontWeight::MEDIUM, p.ink),
                                                 )
                                                 .child(
-                                                    label(
+                                                    p.numeric(
                                                         s.lang.count(
                                                             "appStyles.selectedApps",
                                                             count,
@@ -631,7 +703,8 @@ impl Workspace {
                                                         12.,
                                                         p.blue,
                                                     )
-                                                    .overflow_hidden(),
+                                                    .min_w_0()
+                                                    .truncate(),
                                                 )
                                                 .on_press(s.click(cx, move |s, _, cx| {
                                                     s.packs.member = Some(id.clone());
@@ -704,25 +777,38 @@ impl Workspace {
                                         .py(dp(10.))
                                         .border_b_1()
                                         .border_color(p.line.opacity(0.65))
-                                        .when_else(
-                                            s.packs.apps.contains_key(&app.id),
-                                            |d| {
-                                                d.child(
-                                                    img(s.packs.apps[&app.id].clone())
-                                                        .size(dp(30.)),
-                                                )
-                                            },
-                                            |d| d.child(icon("layout", 22., p.muted)),
+                                        .child(
+                                            row()
+                                                .size(dp(30.))
+                                                .justify_center()
+                                                .flex_shrink_0()
+                                                .when_else(
+                                                    s.packs.apps.contains_key(&app.id),
+                                                    |d| {
+                                                        d.child(
+                                                            img(s.packs.apps[&app.id].clone())
+                                                                .size(dp(30.)),
+                                                        )
+                                                    },
+                                                    |d| d.child(icon("layout", 22., p.muted)),
+                                                ),
                                         )
                                         .child(
                                             col()
                                                 .flex_1()
+                                                .min_w_0()
                                                 .overflow_hidden()
-                                                .child(label(app.name.clone(), 13., p.ink))
+                                                .child(p.truncated(
+                                                    app.name.clone(),
+                                                    13.,
+                                                    FontWeight::NORMAL,
+                                                    p.ink,
+                                                ))
                                                 .when_some(entry.category.as_ref(), |d, c| {
-                                                    d.child(label(
+                                                    d.child(p.truncated(
                                                         s.packs.route_cache.category_label(c),
                                                         11.,
+                                                        FontWeight::NORMAL,
                                                         p.muted,
                                                     ))
                                                 }),

@@ -112,6 +112,48 @@ impl Typography {
         Ok(())
     }
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub(crate) struct InterfaceBoot {
+    pub(crate) locale: String,
+    pub(crate) scale: String,
+}
+
+impl InterfaceBoot {
+    fn parse(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() > 512 {
+            return None;
+        }
+        let value: Self = serde_json::from_slice(bytes).ok()?;
+        (!value.locale.is_empty()
+            && value.locale.len() <= 32
+            && matches!(value.scale.as_str(), "small" | "medium" | "large"))
+        .then_some(value)
+    }
+
+    pub(crate) fn load(dir: &Path) -> Option<Self> {
+        let path = dir.join("interface-boot.json");
+        if path.metadata().is_ok_and(|m| m.len() <= 512)
+            && let Ok(data) = std::fs::read(&path)
+        {
+            return Self::parse(&data);
+        }
+        None
+    }
+
+    pub(crate) fn write(&self, dir: &Path) -> anyhow::Result<()> {
+        use openless_core::fs_ops;
+        let temporary = dir.join(format!(".interface-boot-{}.tmp", uuid::Uuid::new_v4()));
+        let destination = dir.join("interface-boot.json");
+        if let Err(e) = fs_ops::atomic_write(&temporary, &destination, &serde_json::to_vec(self)?) {
+            let _ = fs_ops::remove_file(&temporary);
+            return Err(e.into());
+        }
+        let _ = fs_ops::sync_directory(dir);
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub struct Appearance {
     stored: Typography,
@@ -121,6 +163,7 @@ pub struct Appearance {
     writing_font: bool,
     pub(crate) ui_write: bool,
     pub(crate) generation: u64,
+    error: Option<SharedString>,
 }
 impl Appearance {
     pub(crate) fn font_pending(&self) -> bool {
@@ -186,13 +229,15 @@ impl Workspace {
             cx,
             async move { tokio::task::spawn_blocking(move || saved.write(&dir)).await? },
             move |s, result, cx| {
+                let err_msg = s.t("uiRefinement.storageError");
                 let state = &mut s.settings.appearance;
                 state.writing_font = false;
                 if result.is_ok() {
                     state.committed = value;
+                    state.error = None;
                 } else if state.stored == value {
                     state.preview(state.committed.clone(), cx);
-                    s.toast(s.t("uiRefinement.storageError"), true, cx);
+                    state.error = Some(err_msg);
                 }
                 s.flush_typography(cx);
                 s.finish_save(cx);
@@ -224,9 +269,16 @@ impl Workspace {
         let revision = self.revision.clone();
         let locale = self.locale.clone();
         let scale = self.scale.clone();
+        let dir = core.config().data_dir.clone();
+        let boot = InterfaceBoot {
+            locale: locale.clone(),
+            scale: scale.clone(),
+        };
+        let conflict_msg = self.t("desktop.interfaceConflict").to_string();
         self.work(
             cx,
             async move {
+                let _ = tokio::task::spawn_blocking(move || boot.write(&dir)).await;
                 core.cloud_sync_e2ee_set_ui_preferences_checked(
                     locale.clone(),
                     scale.clone(),
@@ -237,7 +289,7 @@ impl Workspace {
                 let wrote = serde_json::to_value(latest.preferences)?;
                 anyhow::ensure!(
                     wrote["locale"] == locale && wrote["fontScale"] == scale,
-                    "Interface preferences changed on another device"
+                    "{conflict_msg}"
                 );
                 Ok(latest.revision)
             },
@@ -246,12 +298,13 @@ impl Workspace {
                 match result {
                     Ok(revision) => {
                         s.revision = revision;
+                        s.settings.appearance.error = None;
                         if generation != s.settings.appearance.generation {
                             s.flush_interface(cx)
                         }
                     }
                     Err(error) => {
-                        s.toast(error.to_string(), true, cx);
+                        s.settings.appearance.error = Some(error.to_string().into());
                         s.reload(cx);
                     }
                 }
@@ -364,6 +417,18 @@ impl Workspace {
         );
         col()
             .gap(dp(14.))
+            .child(crate::motion::Disclosure {
+                id: "appearance-error".into(),
+                body: self.settings.appearance.error.clone().map(|err| {
+                    row()
+                        .w_full()
+                        .p(dp(12.))
+                        .gap(dp(10.))
+                        .rounded(radius::inner(radius::CARD, 16.))
+                        .bg(p.red.opacity(0.08))
+                        .child(paragraph(err, 13., p.red).flex_1())
+                }),
+            })
             .child(
                 self.group_card("settings.theme.title")
                     .child(self.setting("settings.theme.label", "", mode))
@@ -385,5 +450,33 @@ impl Workspace {
                 self.group_card("settings.language.title")
                     .child(self.setting("settings.language.label", "", locale)),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::InterfaceBoot;
+
+    #[test]
+    fn interface_boot_cache_roundtrips_and_rejects_invalid_scale() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        assert!(InterfaceBoot::load(dir.path()).is_none());
+
+        let boot = InterfaceBoot {
+            locale: "zh-CN".into(),
+            scale: "small".into(),
+        };
+        let bytes = serde_json::to_vec(&boot).expect("serialize boot cache");
+        std::fs::write(dir.path().join("interface-boot.json"), &bytes).expect("write boot cache");
+        let loaded = InterfaceBoot::load(dir.path()).expect("read boot cache");
+        assert_eq!(loaded, boot);
+
+        std::fs::write(
+            dir.path().join("interface-boot.json"),
+            br#"{"locale":"en","scale":"giant"}"#,
+        )
+        .expect("write invalid boot cache");
+        assert!(InterfaceBoot::load(dir.path()).is_none());
+        assert!(InterfaceBoot::parse(&vec![b' '; 513]).is_none());
     }
 }

@@ -8190,6 +8190,11 @@ impl OpenLessBackend {
         Ok(status)
     }
 
+    pub fn publish_local_asr_prepare_progress(&self, progress: crate::LocalAsrPrepareProgress) {
+        self.events
+            .publish(None, BackendEventKind::LocalAsrPrepareProgress(progress));
+    }
+
     pub fn publish_local_migration_state_changed(&self) {
         self.publish_preferences_changed();
         self.publish_vocabulary_changed();

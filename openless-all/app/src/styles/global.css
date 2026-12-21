@@ -1859,6 +1859,7 @@ html:lang(de) {
   line-height: 1.6;
 }
 .ol-provider-result-inline > span {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

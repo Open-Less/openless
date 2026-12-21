@@ -126,7 +126,7 @@ impl Workspace {
         }));
     }
     pub fn hover_feedback(&mut self, epoch: u64, hover: bool, cx: &mut Context<Self>) {
-        if self.overlay.cards.epoch != epoch || !self.overlay.cards.showing_copy {
+        if self.overlay.cards.epoch != epoch {
             return;
         }
         if hover {
@@ -169,6 +169,23 @@ impl Workspace {
             && cards.visible()
             && cards.presented.iter().eq(words.iter().map(|word| &word.id))
         {
+            return;
+        }
+        if text.is_none()
+            && !words.is_empty()
+            && !cards.showing_copy
+            && words.len() <= cards.presented.len()
+            && let Some(window) = cards.visible
+            && window
+                .update(cx, |card, _, cx| {
+                    card.words = words.clone();
+                    card.busy = None;
+                    card.failed = false;
+                    cx.notify();
+                })
+                .is_ok()
+        {
+            cards.presented = words.iter().map(|word| word.id.clone()).collect();
             return;
         }
         cards.close(cx);
@@ -525,7 +542,7 @@ impl Card {
         }
         let observed = self.words.iter().any(|v| v.observation_id.is_some());
         let title = self.lang.t(if self.failed {
-            "vocabLearning.failed"
+            "desktop.saveFailed"
         } else if observed {
             "historyLearning.observed"
         } else {
@@ -547,14 +564,19 @@ impl Card {
                 .truncate()
                 .flex_shrink_0(),
             )
-            .child(
-                col()
-                    .id("vocabulary")
-                    .hover_group("vocab-float")
-                    .overflow_y_scroll()
-                    .gap(dp(8.))
-                    .children(self.words.iter().map(|w| self.suggestion(w, cx))),
-            )
+            .child(crate::motion::Disclosure {
+                id: "vocab-card-rows".into(),
+                body: Some(
+                    div().w_full().child(
+                        col()
+                            .id("vocabulary")
+                            .hover_group("vocab-float")
+                            .overflow_y_scroll()
+                            .gap(dp(8.))
+                            .children(self.words.iter().map(|w| self.suggestion(w, cx))),
+                    ),
+                ),
+            })
     }
 }
 impl Render for Card {

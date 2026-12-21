@@ -92,6 +92,7 @@ pub(crate) struct Services {
     failover: bool,
     editor: Option<editor::Editor>,
     opening: bool,
+    opening_channel: Option<bool>,
     generation: u64,
     suite: bool,
 }
@@ -133,8 +134,13 @@ async fn write(
     Ok(())
 }
 impl Workspace {
+    pub(crate) fn channel_editor_ready(&self) -> bool {
+        self.settings.services.editor.is_some()
+    }
     pub(crate) fn add_service_channel(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.settings.services.editor.is_some() {
+        if self.settings.services.editor.is_some()
+            || self.settings.services.opening_channel.is_some()
+        {
             return false;
         }
         match self.settings.sub {
@@ -238,6 +244,7 @@ impl Workspace {
         let state = &mut self.settings.services;
         state.generation += 1;
         state.opening = false;
+        state.opening_channel = None;
         state.editor = None;
         state.failover = false;
     }
@@ -251,6 +258,7 @@ impl Workspace {
         if mode == PipelineMode::Deepseek {
             let core = self.desktop.core.clone();
             self.settings.services.suite = true;
+            cx.notify();
             self.work(
                 cx,
                 async move { account::ensure_suite(&core).await },
@@ -288,24 +296,44 @@ impl Workspace {
         }
     }
     pub(crate) fn channel_header(&self) -> Option<(SharedString, SharedString)> {
-        let editor = self.settings.services.editor.as_ref()?;
-        editor.scope.kind().map(|_| {
-            (
-                self.t(if editor.draft {
-                    "settings.channels.createTitle"
-                } else {
-                    "settings.channels.editTitle"
-                }),
-                self.t("settings.channels.autoSaveHint"),
-            )
-        })
+        let draft = if let Some(editor) = self.settings.services.editor.as_ref() {
+            editor.scope.kind()?;
+            editor.draft
+        } else {
+            self.settings.services.opening_channel?
+        };
+        Some((
+            self.t(if draft {
+                "settings.channels.createTitle"
+            } else {
+                "settings.channels.editTitle"
+            }),
+            self.t("settings.channels.autoSaveHint"),
+        ))
     }
     pub(super) fn services_page(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.p;
         let selected = self.settings.sub;
         let pipeline = self.pipeline();
         if self.channel_header().is_some() {
-            return self.provider_form(w, cx);
+            return if self.settings.services.editor.is_some() {
+                self.provider_form(w, cx)
+            } else {
+                let skel_rows = crate::skeleton::fill_rows(
+                    (self.size.height - 220.).clamp(300., 560.),
+                    68.,
+                    5,
+                    8,
+                );
+                self.group_card("").child(crate::skeleton::settings_rows_sized(
+                    "channel-open-skel",
+                    p,
+                    skel_rows,
+                    56.,
+                    12.,
+                    4.,
+                ))
+            };
         }
         let segments = p.segments();
         let switch = segments.track().children(
@@ -389,6 +417,7 @@ impl Workspace {
                         } else {
                             "modal.serviceViews.unavailable"
                         });
+                        let can_miss = matches!(id, "llm" | "asr");
                         let word_width = title
                             .split_whitespace()
                             .map(|word| {
@@ -397,10 +426,17 @@ impl Workspace {
                             .fold(0_f32, f32::max);
                         segments
                             .equal_item(id, title, selected == id)
-                            .min_w(dp(word_width + if missing { 22. } else { 12. }))
+                            .min_w(dp(word_width + if can_miss { 22. } else { 12. }))
                             .min_h(dp(34.))
-                            .when(missing, |d| {
-                                d.child(div().size(dp(6.)).flex_shrink_0().rounded_full().bg(p.red))
+                            .when(can_miss, |d| {
+                                d.child(
+                                    div()
+                                        .size(dp(6.))
+                                        .flex_shrink_0()
+                                        .rounded_full()
+                                        .bg(p.red)
+                                        .opacity(if missing { 1. } else { 0. }),
+                                )
                             })
                             .when(!available || missing, |d| {
                                 d.hover_label_in("services-tabs", Placement::Bottom, unavailable)
@@ -422,15 +458,14 @@ impl Workspace {
             );
             body = body.child(bar);
         }
-        if self.settings.services.opening {
-            let skel_rows = crate::skeleton::fill_rows(
-                (self.size.height - 260.).max(260.),
-                56.,
-                5,
-                12,
-            );
+        if self.settings.services.opening || self.settings.services.suite {
+            let skel_rows = if pipeline == PipelineMode::Deepseek || self.settings.services.suite {
+                5
+            } else {
+                crate::skeleton::fill_rows((self.size.height - 280.).clamp(240., 460.), 60., 4, 8)
+            };
             return body.child(self.group_card("").child(
-                crate::skeleton::settings_rows("services-open-skel", p, skel_rows),
+                crate::skeleton::settings_rows_sized("services-open-skel", p, skel_rows, 48., 12., 4.),
             ));
         }
         let content = match selected {
@@ -459,10 +494,19 @@ impl Workspace {
     }
     pub(crate) fn guide_service_content(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         if self.settings.services.opening {
-            return self.group_card("").child(crate::skeleton::settings_rows(
+            let skel_rows = crate::skeleton::fill_rows(
+                (self.size.height - 320.).clamp(200., 360.),
+                60.,
+                4,
+                6,
+            );
+            return self.group_card("").child(crate::skeleton::settings_rows_sized(
                 "guide-services-open-skel",
                 self.p,
-                3,
+                skel_rows,
+                48.,
+                12.,
+                4.,
             ));
         }
         if self.model_manager_open() {

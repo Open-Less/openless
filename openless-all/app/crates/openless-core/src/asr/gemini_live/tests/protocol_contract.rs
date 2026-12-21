@@ -37,6 +37,37 @@ fn setup_selects_each_transcription_mode_and_structured_hints() {
 }
 
 #[test]
+fn setup_sends_the_selected_live_model() {
+    for (model, expected) in [
+        (MODEL, MODEL),
+        (
+            crate::asr::gemini_live::TRANSCRIBE_LIVE_1_MODEL,
+            "gemini-transcribe-live-1",
+        ),
+        (" gemini-transcribe-live-1 ", "gemini-transcribe-live-1"),
+        ("", MODEL),
+    ] {
+        let mut config = config("https://generativelanguage.googleapis.com/v1beta");
+        config.model = model.into();
+        let Message::Text(message) = protocol::setup(&config) else {
+            panic!("setup must be a JSON message")
+        };
+        let message: Value = serde_json::from_str(&message).unwrap();
+        assert_eq!(message["setup"]["model"], format!("models/{expected}"));
+    }
+}
+
+#[test]
+fn live_routing_covers_both_live_models_only() {
+    use crate::asr::gemini_live::is_live_model;
+    assert!(is_live_model("gemini-3.5-transcribe-live"));
+    assert!(is_live_model(" gemini-transcribe-live-1 "));
+    assert!(!is_live_model("gemini-3.5-transcribe"));
+    assert!(!is_live_model("gemini-transcribe-1"));
+    assert!(!is_live_model(""));
+}
+
+#[test]
 fn errors_keep_server_code_without_echoing_credentials() {
     let body = json!({"error": {
         "code": 429,

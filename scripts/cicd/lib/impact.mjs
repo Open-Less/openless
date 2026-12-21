@@ -9,6 +9,7 @@ const WORKSPACE_MANIFESTS = [
   'openless-all/desktop/linux/Cargo.toml',
   'openless-all/app/src-tauri/Cargo.toml',
   'openless-all/app/crates/openless-desktop-host/Cargo.toml',
+  'openless-all/ios/CoreHost/Cargo.toml',
   'openless-all/app/vendor/cpal/Cargo.toml',
 ];
 
@@ -18,6 +19,7 @@ const PLATFORM_ROOT_DIRS = {
   android: ['openless-all/app/src-tauri'],
   linux: ['openless-all/desktop/linux', 'openless-all/linux/host', 'openless-all/linux/runtime'],
   harmony: ['openless-all/harmony/rust'],
+  ios: ['openless-all/ios/CoreHost'],
 };
 
 const PLATFORM_TARGET_OS = {
@@ -26,6 +28,7 @@ const PLATFORM_TARGET_OS = {
   android: 'android',
   linux: 'linux',
   harmony: 'ohos',
+  ios: 'ios',
 };
 
 const CAPSULE_PACKAGES = new Set(['openless-capsule']);
@@ -239,6 +242,7 @@ function isProseOrMeta(file) {
 function isGlobalBuildOrWorkflow(file) {
   return (
     file === 'VERSION' ||
+    file === 'version.json' ||
     file === 'build' ||
     file === 'build.cmd' ||
     file.startsWith('.github/') ||
@@ -289,6 +293,7 @@ const ALL_CORE_AREAS = [
   'android',
   'harmony',
   'linux',
+  'ios',
   'capsule',
 ];
 
@@ -312,7 +317,6 @@ function classifyWithLazyGraph(rawFile, getGraph) {
       file === 'openless-all/windows/host/src/keyboard_policy.rs') {
     return new Set([...ALL_CORE_AREAS, 'android_emulator']);
   }
-  // Keep iOS-only changes out of the general CI plan.
   if (file.startsWith('openless-all/desktop/linux/')) return new Set(['linux']);
   if (file.startsWith('openless-all/desktop/')) {
     const targets = new Set(['macos', 'windows', 'linux']);
@@ -320,7 +324,7 @@ function classifyWithLazyGraph(rawFile, getGraph) {
     return targets;
   }
   if (file.startsWith('openless-all/ios/')) {
-    return new Set();
+    return new Set(['ios']);
   }
   if (file.startsWith('openless-all/linux/')) {
     if (file === 'openless-all/linux/host/package-revision') {
@@ -443,6 +447,7 @@ export function computeImpact({
       android_emulator: android && selected.has('android'),
       harmony: harmony && selected.has('harmony'),
       linux: selected.has('linux') || selected.has('linux-x11'),
+      ios: selected.has('ios'),
       capsule: selected.has('capsule'),
     };
   }
@@ -461,6 +466,7 @@ export function computeImpact({
       android_emulator: android,
       harmony,
       linux: true,
+      ios: true,
       capsule: true,
     };
   }
@@ -489,6 +495,7 @@ export function computeImpact({
     android_emulator: android && reached.has('android_emulator'),
     harmony: harmony && reached.has('harmony'),
     linux: reached.has('linux') || validateLinux,
+    ios: reached.has('ios'),
     capsule: reached.has('capsule'),
   };
 }

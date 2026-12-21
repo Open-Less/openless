@@ -456,7 +456,12 @@ impl Workspace {
                     ),
             );
             if import.loading {
-                return extra.child(label(l.t("common.loading"), 13., p.muted));
+                return extra.child(
+                    col()
+                        .min_h(dp(96.))
+                        .justify_center()
+                        .child(crate::skeleton::document_lines("vocab-import-skel", p, 3)),
+                );
             }
             if let Some(page) = import.sheets.get(import.page) {
                 let width = page.rows.iter().map(|r| r.len()).max().unwrap_or(0);
@@ -466,75 +471,79 @@ impl Workspace {
                         &[("number", (i + 1).to_string())],
                     )
                 };
-                extra = extra.child(
-                    row()
-                        .gap(dp(8.))
-                        .flex_wrap()
-                        .child(
-                            s.picker(
-                                "sheet",
-                                page.name.clone(),
-                                import
-                                    .sheets
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, sheet)| (sheet.name.clone().into(), i == import.page))
-                                    .collect(),
-                                cx,
-                                |s, i, _, cx| {
-                                    s.vocabulary.batch.page = i;
-                                    s.vocabulary.batch.column = 0;
-                                    cx.notify();
-                                },
-                            ),
-                        )
-                        .child(
-                            s.picker(
-                                "column",
-                                name(import.column),
-                                (0..width)
-                                    .map(|i| {
-                                        let head = page
-                                            .rows
-                                            .first()
-                                            .and_then(|v| v.get(i))
-                                            .cloned()
-                                            .unwrap_or_default();
-                                        (
-                                            format!(
-                                                "{}   {}",
-                                                name(i),
-                                                head.chars().take(36).collect::<String>()
+                extra = extra
+                    .child(
+                        row()
+                            .gap(dp(8.))
+                            .child(
+                                s.picker(
+                                    "sheet",
+                                    page.name.clone(),
+                                    import
+                                        .sheets
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, sheet)| {
+                                            (sheet.name.clone().into(), i == import.page)
+                                        })
+                                        .collect(),
+                                    cx,
+                                    |s, i, _, cx| {
+                                        s.vocabulary.batch.page = i;
+                                        s.vocabulary.batch.column = 0;
+                                        cx.notify();
+                                    },
+                                ),
+                            )
+                            .child(
+                                s.picker(
+                                    "column",
+                                    name(import.column),
+                                    (0..width)
+                                        .map(|i| {
+                                            let head = page
+                                                .rows
+                                                .first()
+                                                .and_then(|v| v.get(i))
+                                                .cloned()
+                                                .unwrap_or_default();
+                                            (
+                                                format!(
+                                                    "{}   {}",
+                                                    name(i),
+                                                    head.chars().take(36).collect::<String>()
+                                                )
+                                                .into(),
+                                                i == import.column,
                                             )
-                                            .into(),
-                                            i == import.column,
-                                        )
-                                    })
-                                    .collect(),
-                                cx,
-                                |s, i, _, cx| {
-                                    s.vocabulary.batch.column = i;
-                                    cx.notify();
-                                },
+                                        })
+                                        .collect(),
+                                    cx,
+                                    |s, i, _, cx| {
+                                        s.vocabulary.batch.column = i;
+                                        cx.notify();
+                                    },
+                                ),
                             ),
-                        )
-                        .child(
-                            row()
-                                .id("skip-header")
-                                .cursor_pointer()
-                                .gap(dp(6.))
-                                .child(p.check(import.header))
-                                .child(label(l.t("vocabGroups.skipHeader"), 13., p.text))
-                                .on_press(s.click(cx, |s, _, cx| {
-                                    s.vocabulary.batch.header = !s.vocabulary.batch.header;
-                                    cx.notify();
-                                })),
-                        ),
-                );
+                    )
+                    .child(
+                        row()
+                            .id("skip-header")
+                            .cursor_pointer()
+                            .gap(dp(6.))
+                            .child(p.check(import.header))
+                            .child(label(l.t("vocabGroups.skipHeader"), 13., p.text))
+                            .on_press(s.click(cx, |s, _, cx| {
+                                s.vocabulary.batch.header = !s.vocabulary.batch.header;
+                                cx.notify();
+                            })),
+                    );
             }
-            match import.words(&s.form_text(0, cx), &s.vocabulary.data.words) {
-                Ok((words, skipped)) => extra
-                    .child(label(
+            let preview_slot = match import.words(&s.form_text(0, cx), &s.vocabulary.data.words) {
+                Ok((words, skipped)) => col()
+                    .min_h(dp(96.))
+                    .gap(dp(6.))
+                    .child(p.numeric(
                         l.fmt(
                             "vocabGroups.importSummary",
                             &[
@@ -556,10 +565,14 @@ impl Workspace {
                             12.,
                             p.muted,
                         )
-                        .line_clamp(4),
+                        .line_clamp(4)
+                        .text_ellipsis(),
                     ),
-                Err(key) => extra.child(paragraph(l.t(key), 13., p.red)),
-            }
+                Err(key) => col()
+                    .min_h(dp(96.))
+                    .child(paragraph(l.t(key), 13., p.red)),
+            };
+            extra.child(preview_slot)
         });
     }
 

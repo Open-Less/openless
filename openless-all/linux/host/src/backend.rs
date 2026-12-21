@@ -81,6 +81,8 @@ pub struct LinuxBackendBuilder {
     polish_failure_policy: PolishFailurePolicy,
     task_spawner: Option<Arc<dyn openless_core::TaskSpawner>>,
     local_asr_runtime: Option<Arc<crate::local_asr::LinuxLocalAsrRuntime>>,
+    #[cfg(target_os = "linux")]
+    text_access: Option<Arc<crate::TextAccess>>,
 }
 
 impl LinuxBackendBuilder {
@@ -199,7 +201,15 @@ impl LinuxBackendBuilder {
             polish_failure_policy: PolishFailurePolicy::UseRawText,
             task_spawner: None,
             local_asr_runtime: None,
+            #[cfg(target_os = "linux")]
+            text_access: None,
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn with_text_access(mut self, text_access: Arc<crate::TextAccess>) -> Self {
+        self.text_access = Some(text_access);
+        self
     }
 
     fn with_local_asr_runtime(mut self, runtime: Arc<crate::local_asr::LinuxLocalAsrRuntime>) -> Self {
@@ -316,6 +326,13 @@ impl LinuxBackendBuilder {
             dictation_engine.register_omni(*provider_type, Arc::clone(&omni))?;
         }
         let backend_slot = crate::qa::backend_slot();
+        #[cfg(target_os = "linux")]
+        let qa_runtime = Arc::new(LinuxQaRuntime::with_text_access(
+            Arc::clone(&backend_slot),
+            Arc::clone(&credential_store),
+            self.text_access,
+        ));
+        #[cfg(not(target_os = "linux"))]
         let qa_runtime = Arc::new(LinuxQaRuntime::new(
             Arc::clone(&backend_slot),
             Arc::clone(&credential_store),

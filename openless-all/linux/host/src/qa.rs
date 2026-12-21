@@ -69,9 +69,33 @@ impl RecordingProgressSink for LinuxQaRecordingProgress {
 
 impl LinuxQaRuntime {
     pub(crate) fn new(backend: LinuxBackendSlot, credentials: Arc<dyn CredentialStore>) -> Self {
+        Self::with_selection(backend, credentials, Arc::new(crate::LinuxSelectionRuntime::new()))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn with_text_access(
+        backend: LinuxBackendSlot,
+        credentials: Arc<dyn CredentialStore>,
+        text_access: Option<Arc<crate::TextAccess>>,
+    ) -> Self {
+        match text_access {
+            Some(access) => Self::with_selection(
+                backend,
+                credentials,
+                Arc::new(crate::LinuxSelectionRuntime::with_text_access(access)),
+            ),
+            None => Self::new(backend, credentials),
+        }
+    }
+
+    fn with_selection(
+        backend: LinuxBackendSlot,
+        credentials: Arc<dyn CredentialStore>,
+        selection: Arc<crate::LinuxSelectionRuntime>,
+    ) -> Self {
         Self {
             backend,
-            selection: Arc::new(crate::LinuxSelectionRuntime::new()),
+            selection,
             credentials,
             sessions: Arc::new(Mutex::new(HashMap::new())),
         }

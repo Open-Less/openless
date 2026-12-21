@@ -1,4 +1,10 @@
 pub fn build_experimental_gemma(source: &str) {
+    build_swift("OpenlessGemma", source);
+    println!("cargo:rustc-link-lib=framework=CoreML");
+    println!("cargo:rustc-link-lib=framework=Accelerate");
+}
+
+pub fn build_swift(module: &str, source: &str) {
     println!("cargo:rerun-if-changed={source}");
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let status = std::process::Command::new("xcrun")
@@ -9,19 +15,16 @@ pub fn build_experimental_gemma(source: &str) {
             "-emit-library",
             "-static",
             "-module-name",
-            "OpenlessGemma",
+            module,
             "-target",
             "arm64-apple-macosx14.0",
             source,
             "-o",
         ])
-        .arg(out.join("libOpenlessGemma.a"))
+        .arg(out.join(format!("lib{module}.a")))
         .status()
-        .expect("Swift compiler is required for the experimental Core ML adapter");
-    assert!(
-        status.success(),
-        "experimental Core ML adapter failed to compile"
-    );
+        .expect("Swift compiler is required for the native macOS adapters");
+    assert!(status.success(), "Swift module {module} failed to compile");
     let swift = std::process::Command::new("xcrun")
         .args(["--find", "swiftc"])
         .output()
@@ -35,9 +38,7 @@ pub fn build_experimental_gemma(source: &str) {
         .join("lib/swift/macosx");
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-search=native={}", libraries.display());
-    println!("cargo:rustc-link-lib=static=OpenlessGemma");
-    println!("cargo:rustc-link-lib=framework=CoreML");
-    println!("cargo:rustc-link-lib=framework=Accelerate");
+    println!("cargo:rustc-link-lib=static={module}");
     println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
 }
 

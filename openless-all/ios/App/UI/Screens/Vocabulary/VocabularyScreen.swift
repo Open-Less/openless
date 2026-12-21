@@ -3,6 +3,11 @@ import SwiftUI
 
 // MARK: - L2 Vocabulary Screen (P04: Segmented Reflow, Gallery Drag Multi-Select, Native `···` Menu, Keyboard-Docked Editor)
 
+private struct IdentifiedPhrase: Identifiable {
+  let id: String
+  let phrase: String
+}
+
 private struct VocabItemFramePreferenceKey: PreferenceKey {
   nonisolated(unsafe) static var defaultValue: [String: CGRect] = [:]
   static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
@@ -30,6 +35,7 @@ struct VocabularyScreen: View {
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.appAccentColor) private var appAccentColor
+  @Environment(\.adaptiveWindow) private var adaptiveWindow
 
   private enum GroupEditorSheetTarget: Identifiable {
     case create
@@ -45,6 +51,14 @@ struct VocabularyScreen: View {
 
   private var activeGroup: CoreVocabularyGroup? {
     content.activeVocabularyGroup
+  }
+
+  private var inlineHeader: Bool {
+    adaptiveWindow.prefersInlineTitleHeader
+  }
+
+  private var navigationTitleText: String {
+    router.vocabSelectionMode ? "选择词条" : (activeGroup?.name ?? "词典")
   }
 
   private var filteredEntries: [CoreVocabularyEntry] {
@@ -73,7 +87,8 @@ struct VocabularyScreen: View {
           Color.clear.frame(height: 0).id("vocabTopAnchor")
           if let group = activeGroup {
           if filteredGroupPhrases.isEmpty {
-            VStack(spacing: 0) {
+            AdaptivePaneContainer {
+              VStack(spacing: 0) {
               FlatEmptyStateView(
                 icon: .book,
                 title: searchQuery.isEmpty ? "还没有词条" : "没有匹配的词条",
@@ -95,13 +110,16 @@ struct VocabularyScreen: View {
                 .buttonStyle(LiquidGlassPressButtonStyle())
                 .padding(.top, -24)
               }
+              }
             }
           } else {
-            LazyVStack(spacing: 10) {
-              ForEach(Array(filteredGroupPhrases.enumerated()), id: \.element) { idx, phrase in
-                groupPhraseRow(phrase, in: group)
-                  .staggeredEntrance(index: idx)
-              }
+            AdaptiveCardColumns(
+              items: filteredGroupPhrases.map { IdentifiedPhrase(id: $0, phrase: $0) },
+              minItemWidth: 288,
+              itemSpacing: 10
+            ) { idx, item in
+              groupPhraseRow(item.phrase, in: group)
+                .staggeredEntrance(index: idx)
             }
             .modifier(ListEntranceScopeModifier())
             .animation(
@@ -117,7 +135,8 @@ struct VocabularyScreen: View {
             SkeletonCardListView(style: .vocabulary)
           } content: {
             if filteredEntries.isEmpty {
-              VStack(spacing: 0) {
+              AdaptivePaneContainer {
+                VStack(spacing: 0) {
                 FlatEmptyStateView(
                   icon: .book,
                   title: searchQuery.isEmpty ? "还没有词条" : "没有匹配的词条",
@@ -139,24 +158,27 @@ struct VocabularyScreen: View {
                   .buttonStyle(LiquidGlassPressButtonStyle())
                   .padding(.top, -24)
                 }
+                }
               }
             } else {
-              LazyVStack(spacing: 10) {
-                ForEach(Array(filteredEntries.enumerated()), id: \.element.id) { idx, entry in
-                  vocabularyRow(entry)
-                    .staggeredEntrance(index: idx)
-                    .transition(.opacity)
-                    .background {
-                      if router.vocabSelectionMode {
-                        GeometryReader { proxy in
-                          Color.clear.preference(
-                            key: VocabItemFramePreferenceKey.self,
-                            value: [entry.id: proxy.frame(in: .named("vocabListSpace"))]
-                          )
-                        }
+              AdaptiveCardColumns(
+                items: filteredEntries,
+                minItemWidth: 288,
+                itemSpacing: 10
+              ) { idx, entry in
+                vocabularyRow(entry)
+                  .staggeredEntrance(index: idx)
+                  .transition(.opacity)
+                  .background {
+                    if router.vocabSelectionMode {
+                      GeometryReader { proxy in
+                        Color.clear.preference(
+                          key: VocabItemFramePreferenceKey.self,
+                          value: [entry.id: proxy.frame(in: .named("vocabListSpace"))]
+                        )
                       }
                     }
-                }
+                  }
               }
               .animation(
                 AppDesign.Motion.resolve(AppDesign.Motion.inScreenReorder, reduceMotion: reduceMotion),
@@ -182,9 +204,8 @@ struct VocabularyScreen: View {
           }
         }
       }
-      .padding(.horizontal, AppDesign.Space.page)
       .padding(.top, 8)
-      .padding(.bottom, AppDesign.Space.dockClearance)
+      .padding(.bottom, adaptiveWindow.rootScrollBottomClearance)
       .animation(
         AppDesign.Motion.resolve(AppDesign.Motion.easeOutDefault, reduceMotion: reduceMotion),
         value: selectedSource
@@ -205,135 +226,49 @@ struct VocabularyScreen: View {
     .scrollContentBackground(.hidden)
     .background { PersistentAppBackground() }
     .safeAreaInset(edge: .top, spacing: 0) {
-      fixedTopControls
-        .padding(.horizontal, AppDesign.Space.page)
-        .padding(.vertical, 6)
-    }
-    .navigationTitle(router.vocabSelectionMode ? "选择词条" : (activeGroup?.name ?? "词典"))
-    .navigationBarTitleDisplayMode(.large)
-    .toolbarBackground(.automatic, for: .navigationBar)
-    .toolbar {
-      ToolbarItem(placement: .topBarTrailing) {
-        if router.vocabSelectionMode {
-          Button("完成") {
-            AppHaptics.selection()
-            exitSelectionMode()
+      Group {
+        if let panes = adaptiveWindow.verticalPanes {
+          let margin = adaptiveWindow.pageMargin
+          let paneWidth = max(0, panes.left.width - 2 * margin)
+          VStack(alignment: .leading, spacing: 0) {
+            if inlineHeader {
+              inlineHeaderRow
+                .frame(width: paneWidth, alignment: .leading)
+                .padding(.horizontal, margin)
+            }
+            fixedTopControls
+              .frame(width: paneWidth)
+              .padding(.horizontal, margin)
+              .padding(.vertical, 6)
           }
-          .font(.subheadline.weight(.semibold))
+          .frame(maxWidth: .infinity, alignment: .leading)
         } else {
-          Menu {
-            Menu {
-              Button {
-                AppHaptics.selection()
-                switchVocabularyGroup(to: nil)
-              } label: {
-                if activeGroup == nil {
-                  Label("默认词典", systemImage: "checkmark")
-                } else {
-                  Text("默认词典")
-                }
-              }
-
-              ForEach(content.vocabularyGroups) { group in
-                Button {
-                  AppHaptics.selection()
-                  switchVocabularyGroup(to: group.id)
-                } label: {
-                  if activeGroup?.id == group.id {
-                    Label(group.name, systemImage: "checkmark")
-                  } else {
-                    Text(group.name)
-                  }
-                }
-              }
-
-              Divider()
-
-              Button {
-                AppHaptics.selection()
-                groupEditorTarget = .create
-              } label: {
-                Label("新建词典", systemImage: "plus")
-              }
-            } label: {
-              Label("切换词典（\(activeGroup?.name ?? "默认词典")）", systemImage: "books.vertical")
+          VStack(spacing: 0) {
+            if inlineHeader {
+              inlineHeaderRow
+                .frame(maxWidth: adaptiveWindow.contentWidth)
+                .frame(maxWidth: .infinity)
             }
-
-            if activeGroup == nil {
-              Menu {
-                ForEach(VocabularySource.filters) { source in
-                  Button {
-                    AppHaptics.selection()
-                    withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.easeOutDefault, reduceMotion: reduceMotion)) {
-                      selectedSource = source
-                    }
-                  } label: {
-                    if selectedSource == source {
-                      Label(source.title, systemImage: "checkmark")
-                    } else {
-                      Text(source.title)
-                    }
-                  }
-                }
-              } label: {
-                Label("来源：\(selectedSource.title)", systemImage: "line.3.horizontal.decrease.circle")
-              }
-            }
-
-            Divider()
-
-            if let group = activeGroup {
-              Button {
-                groupEditorTarget = .edit(group)
-              } label: {
-                Label("编辑词典", systemImage: "pencil")
-              }
-
-              Button {
-                syncSelectedToKeyboard()
-              } label: {
-                Label("同步至键盘", systemImage: "arrow.triangle.2.circlepath")
-              }
-
-              Divider()
-
-              Button(role: .destructive) {
-                confirmDeleteGroup(group)
-              } label: {
-                Label("删除词典", systemImage: "trash")
-              }
-            } else {
-              Button {
-                enterSelectionMode()
-              } label: {
-                Label("选择词条", systemImage: "checkmark.circle")
-              }
-
-              Button {
-                syncSelectedToKeyboard()
-              } label: {
-                Label("同步至键盘", systemImage: "arrow.triangle.2.circlepath")
-              }
-
-              Divider()
-
-              Button(role: .destructive) {
-                confirmClearVocabulary()
-              } label: {
-                Label("清空词库", systemImage: "trash")
-              }
-              .disabled(content.visibleVocabulary.isEmpty)
-            }
-          } label: {
-            KubaiLineIcon(.more, size: 19, strokeWidth: 2.1)
-              .foregroundStyle(AppDesign.ink)
-              .frame(width: 44, height: 44)
-              .contentShape(Rectangle())
+            fixedTopControls
+              .frame(maxWidth: adaptiveWindow.contentWidth)
+              .frame(maxWidth: .infinity)
+              .padding(.vertical, 6)
           }
-          .accessibilityLabel("打开词条管理菜单")
         }
       }
     }
+    .navigationTitle(adaptiveWindow.usesSideRail ? "" : navigationTitleText)
+    .navigationBarTitleDisplayMode(inlineHeader ? .inline : .large)
+    .toolbarBackground(adaptiveWindow.usesSideRail ? .hidden : .automatic, for: .navigationBar)
+    .toolbar((inlineHeader && !adaptiveWindow.usesSideRail) ? .hidden : .visible, for: .navigationBar)
+    .toolbar {
+      if !inlineHeader {
+        ToolbarItem(placement: .topBarTrailing) {
+          trailingControl
+        }
+      }
+    }
+    .ignoresSafeArea(.container, edges: adaptiveWindow.usesSideRail ? .top : [])
     .sheet(item: $groupEditorTarget) { target in
       VocabularyGroupEditorSheet(
         editingGroup: {
@@ -378,6 +313,147 @@ struct VocabularyScreen: View {
         await content.loadVocabulary()
       }
     }
+  }
+
+
+  @ViewBuilder
+  private var trailingControl: some View {
+    if router.vocabSelectionMode {
+      Button("完成") {
+        AppHaptics.selection()
+        exitSelectionMode()
+      }
+      .font(.subheadline.weight(.semibold))
+    } else {
+      Menu {
+        Menu {
+          Button {
+            AppHaptics.selection()
+            switchVocabularyGroup(to: nil)
+          } label: {
+            if activeGroup == nil {
+              Label("默认词典", systemImage: "checkmark")
+            } else {
+              Text("默认词典")
+            }
+          }
+
+          ForEach(content.vocabularyGroups) { group in
+            Button {
+              AppHaptics.selection()
+              switchVocabularyGroup(to: group.id)
+            } label: {
+              if activeGroup?.id == group.id {
+                Label(group.name, systemImage: "checkmark")
+              } else {
+                Text(group.name)
+              }
+            }
+          }
+
+          Divider()
+
+          Button {
+            AppHaptics.selection()
+            groupEditorTarget = .create
+          } label: {
+            Label("新建词典", systemImage: "plus")
+          }
+        } label: {
+          Label("切换词典（\(activeGroup?.name ?? "默认词典")）", systemImage: "books.vertical")
+        }
+
+        if activeGroup == nil {
+          Menu {
+            ForEach(VocabularySource.filters) { source in
+              Button {
+                AppHaptics.selection()
+                withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.easeOutDefault, reduceMotion: reduceMotion)) {
+                  selectedSource = source
+                }
+              } label: {
+                if selectedSource == source {
+                  Label(source.title, systemImage: "checkmark")
+                } else {
+                  Text(source.title)
+                }
+              }
+            }
+          } label: {
+            Label("来源：\(selectedSource.title)", systemImage: "line.3.horizontal.decrease.circle")
+          }
+        }
+
+        Divider()
+
+        if let group = activeGroup {
+          Button {
+            groupEditorTarget = .edit(group)
+          } label: {
+            Label("编辑词典", systemImage: "pencil")
+          }
+
+          Button {
+            syncSelectedToKeyboard()
+          } label: {
+            Label("同步至键盘", systemImage: "arrow.triangle.2.circlepath")
+          }
+
+          Divider()
+
+          Button(role: .destructive) {
+            confirmDeleteGroup(group)
+          } label: {
+            Label("删除词典", systemImage: "trash")
+          }
+        } else {
+          Button {
+            enterSelectionMode()
+          } label: {
+            Label("选择词条", systemImage: "checkmark.circle")
+          }
+
+          Button {
+            syncSelectedToKeyboard()
+          } label: {
+            Label("同步至键盘", systemImage: "arrow.triangle.2.circlepath")
+          }
+
+          Divider()
+
+          Button(role: .destructive) {
+            confirmClearVocabulary()
+          } label: {
+            Label("清空词库", systemImage: "trash")
+          }
+          .disabled(content.visibleVocabulary.isEmpty)
+        }
+      } label: {
+        KubaiLineIcon(.more, size: 19, strokeWidth: 2.1)
+          .foregroundStyle(AppDesign.ink)
+          .frame(width: 44, height: 44)
+          .contentShape(Rectangle())
+      }
+      .accessibilityLabel("打开词条管理菜单")
+    }
+  }
+
+  private var inlineHeaderRow: some View {
+    HStack(spacing: 8) {
+      Text(navigationTitleText)
+        .font(.system(size: 30, weight: .bold))
+        .foregroundStyle(AppDesign.ink)
+        .lineLimit(1)
+        .accessibilityAddTraits(.isHeader)
+      Spacer(minLength: 8)
+      trailingControl
+        .frame(width: 44, height: 44)
+        .contentShape(Circle())
+        .liquidGlassCircle(interactive: true)
+    }
+    .frame(minHeight: adaptiveWindow.usesCompactHeight ? 44 : 56)
+    .padding(.top, adaptiveWindow.usesCompactHeight ? 4 : 8)
+    .padding(.bottom, adaptiveWindow.usesCompactHeight ? 4 : 8)
   }
 
   // MARK: - Fixed Top Search Bar Only (Dictionary Switch & Source Filter Moved Into Top-Right `···` Menu)

@@ -108,6 +108,7 @@ impl RenderOnce for Toggle {
                 };
                 s.items.push(Item {
                     id: Some(id),
+                    stable_id: false,
                     bounds,
                     node,
                     callback,

@@ -1053,6 +1053,15 @@ impl Element for GroupSensor {
     }
 }
 
+/// Measurement parameters for conditional truncation tooltips (`scrollWidth > clientWidth`).
+#[derive(Clone, Copy)]
+struct TruncateCheck {
+    palette: Palette,
+    font_size: f32,
+    weight: FontWeight,
+    inset_x_dp: f32,
+}
+
 /// Zero-layout hitbox sensor for an individual hover-label trigger.
 struct TriggerSensor {
     id: SharedString,
@@ -1062,6 +1071,7 @@ struct TriggerSensor {
     wrap: bool,
     pin_on_click: bool,
     focus: Option<FocusHandle>,
+    only_when_truncated: Option<TruncateCheck>,
 }
 
 impl IntoElement for TriggerSensor {
@@ -1073,7 +1083,7 @@ impl IntoElement for TriggerSensor {
 
 impl Element for TriggerSensor {
     type RequestLayoutState = ();
-    type PrepaintState = (Hitbox, Bounds<Pixels>);
+    type PrepaintState = (Hitbox, Bounds<Pixels>, bool);
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -1101,10 +1111,24 @@ impl Element for TriggerSensor {
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
-    ) -> (Hitbox, Bounds<Pixels>) {
+    ) -> (Hitbox, Bounds<Pixels>, bool) {
         let visible = bounds.intersect(&window.content_mask().bounds);
         let visual = window.visual_bounds(visible);
-        if let Some(focus) = &self.focus {
+        let active = match self.only_when_truncated {
+            Some(check) => {
+                let full_w = check.palette.text_width(
+                    window,
+                    self.text.clone(),
+                    check.font_size,
+                    check.weight,
+                );
+                let avail_w = f32::from(bounds.size.width) * 16. / f32::from(window.rem_size())
+                    - check.inset_x_dp;
+                full_w > avail_w + 1.0
+            }
+            None => true,
+        };
+        if active && let Some(focus) = &self.focus {
             let is_focused = focus.is_focused(window);
             let host = host_for(window, cx);
             let changed = {
@@ -1138,7 +1162,11 @@ impl Element for TriggerSensor {
                 notify_overlay(&host, window, cx);
             }
         }
-        (window.insert_hitbox(visible, HitboxBehavior::Normal), visual)
+        (
+            window.insert_hitbox(visible, HitboxBehavior::Normal),
+            visual,
+            active,
+        )
     }
     fn paint(
         &mut self,
@@ -1146,11 +1174,14 @@ impl Element for TriggerSensor {
         _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         _: &mut (),
-        state: &mut (Hitbox, Bounds<Pixels>),
+        state: &mut (Hitbox, Bounds<Pixels>, bool),
         window: &mut Window,
         _: &mut App,
     ) {
-        let (hitbox, visual) = state.clone();
+        let (hitbox, visual, active) = state.clone();
+        if !active {
+            return;
+        }
         let spec = LabelSpec {
             id: self.id.clone(),
             group: self.group.clone(),
@@ -1237,6 +1268,21 @@ pub trait HoverExt: Sized {
         text: impl Into<SharedString>,
         focus: FocusHandle,
     ) -> Self;
+    fn hover_if_truncated(
+        self,
+        palette: Palette,
+        font_size: f32,
+        weight: FontWeight,
+        text: impl Into<SharedString>,
+    ) -> Self;
+    fn hover_if_truncated_inset(
+        self,
+        palette: Palette,
+        font_size: f32,
+        weight: FontWeight,
+        inset_x_dp: f32,
+        text: impl Into<SharedString>,
+    ) -> Self;
 }
 
 fn stable_trigger_id(el_id: Option<ElementId>, group: Option<&SharedString>, text: &SharedString) -> SharedString {
@@ -1274,6 +1320,7 @@ impl HoverExt for Stateful<Div> {
             wrap: false,
             pin_on_click: false,
             focus: None,
+            only_when_truncated: None,
         })
     }
 
@@ -1298,6 +1345,7 @@ impl HoverExt for Stateful<Div> {
             wrap: false,
             pin_on_click: false,
             focus: None,
+            only_when_truncated: None,
         })
     }
 
@@ -1324,7 +1372,48 @@ impl HoverExt for Stateful<Div> {
                 wrap: true,
                 pin_on_click: true,
                 focus: Some(focus),
+                only_when_truncated: None,
             })
+    }
+
+    fn hover_if_truncated(
+        self,
+        palette: Palette,
+        font_size: f32,
+        weight: FontWeight,
+        text: impl Into<SharedString>,
+    ) -> Self {
+        self.hover_if_truncated_inset(palette, font_size, weight, 0., text)
+    }
+
+    fn hover_if_truncated_inset(
+        self,
+        palette: Palette,
+        font_size: f32,
+        weight: FontWeight,
+        inset_x_dp: f32,
+        text: impl Into<SharedString>,
+    ) -> Self {
+        let text = text.into();
+        if text.trim().is_empty() {
+            return self;
+        }
+        let id = stable_trigger_id(Element::id(&self), None, &text);
+        self.child(TriggerSensor {
+            id,
+            group: None,
+            text,
+            placement: Placement::Top,
+            wrap: true,
+            pin_on_click: false,
+            focus: None,
+            only_when_truncated: Some(TruncateCheck {
+                palette,
+                font_size,
+                weight,
+                inset_x_dp,
+            }),
+        })
     }
 }
 
@@ -1353,6 +1442,7 @@ impl HoverExt for Div {
             wrap: false,
             pin_on_click: false,
             focus: None,
+            only_when_truncated: None,
         })
     }
 
@@ -1376,6 +1466,7 @@ impl HoverExt for Div {
             wrap: false,
             pin_on_click: false,
             focus: None,
+            only_when_truncated: None,
         })
     }
 
@@ -1399,6 +1490,47 @@ impl HoverExt for Div {
             wrap: true,
             pin_on_click: true,
             focus: Some(focus),
+            only_when_truncated: None,
+        })
+    }
+
+    fn hover_if_truncated(
+        self,
+        palette: Palette,
+        font_size: f32,
+        weight: FontWeight,
+        text: impl Into<SharedString>,
+    ) -> Self {
+        self.hover_if_truncated_inset(palette, font_size, weight, 0., text)
+    }
+
+    fn hover_if_truncated_inset(
+        self,
+        palette: Palette,
+        font_size: f32,
+        weight: FontWeight,
+        inset_x_dp: f32,
+        text: impl Into<SharedString>,
+    ) -> Self {
+        let text = text.into();
+        if text.trim().is_empty() {
+            return self;
+        }
+        let id = stable_trigger_id(None, None, &text);
+        self.child(TriggerSensor {
+            id,
+            group: None,
+            text,
+            placement: Placement::Top,
+            wrap: true,
+            pin_on_click: false,
+            focus: None,
+            only_when_truncated: Some(TruncateCheck {
+                palette,
+                font_size,
+                weight,
+                inset_x_dp,
+            }),
         })
     }
 }
@@ -1646,18 +1778,28 @@ pub fn layer(p: Palette, window: &Window, cx: &mut App) -> Option<AnyElement> {
         })
         .shadow_md()
         .when(pinned, |d| d.occlude())
-        .child(if multiline {
-            paragraph(spec.text.clone(), 12., text_color)
-                .line_height(dp(18.))
-                .font_weight(FontWeight::MEDIUM)
-        } else {
-            div()
-                .whitespace_nowrap()
-                .text_color(text_color)
-                .text_size(dp(12.))
-                .line_height(dp(18.))
-                .font_weight(FontWeight::MEDIUM)
-                .child(spec.text.clone())
+        .child({
+            static TABULAR: std::sync::LazyLock<FontFeatures> = std::sync::LazyLock::new(|| {
+                FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
+            });
+            let mut inner = if multiline {
+                paragraph(spec.text.clone(), 12., text_color)
+                    .line_height(dp(18.))
+                    .font_weight(FontWeight::MEDIUM)
+            } else {
+                div()
+                    .whitespace_nowrap()
+                    .text_color(text_color)
+                    .text_size(dp(12.))
+                    .line_height(dp(18.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(spec.text.clone())
+            };
+            inner
+                .text_style()
+                .get_or_insert_with(Default::default)
+                .font_features = Some(TABULAR.clone());
+            inner
         });
 
     Some(

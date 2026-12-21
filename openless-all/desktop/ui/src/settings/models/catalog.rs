@@ -95,8 +95,11 @@ impl Workspace {
                 if let Some(test) = test {
                     s.settings.models.test = Some(test)
                 }
-                if !matches!(action, Operation::Fetch | Operation::Prepare) {
-                    s.toast(s.t("common.saved"), false, cx)
+                match action {
+                    Operation::Remove => s.toast(s.t("common.deleted"), false, cx),
+                    Operation::Cancel => s.toast(s.t("desktop.cancelled"), false, cx),
+                    Operation::Clean => s.toast(s.t("desktop.cleaned"), false, cx),
+                    Operation::Fetch | Operation::Prepare | Operation::Test => {}
                 }
             },
             cx,
@@ -208,7 +211,24 @@ impl Workspace {
                     cx,
                     async move { Ok(api.set_models_base_dir(destination).await?) },
                     |s, status, cx| {
+                        let needs_restart = status.restart_required;
                         s.settings.models.storage = Some(status);
+                        if needs_restart {
+                            let spec = crate::notifications::NotificationSpec::new(
+                                s.t("desktop.modelRestartTitle"),
+                                s.t("localAsr.runtimeDownloadRestart"),
+                                crate::notifications::NotifKind::Warning,
+                            )
+                            .key("model-storage-restart")
+                            .decision()
+                            .action(crate::notifications::NotifAction::primary(
+                                s.t("desktop.restartApp"),
+                                std::rc::Rc::new(|s, _, cx| s.request_restart(cx)),
+                            ));
+                            s.notify(spec, cx);
+                        } else {
+                            s.resolve_notification("model-storage-restart", cx);
+                        }
                         s.fetch_models(cx)
                     },
                 );
@@ -241,7 +261,7 @@ impl Workspace {
     fn storage_settings(&self, settings: &LocalAsrStorageSettings, cx: &Context<Self>) -> Div {
         let p = self.p;
         let path = settings.models_root_dir.clone();
-        let mut body = self
+        let body = self
             .group_card("localAsr.storageTitle")
             .gap(dp(8.))
             .child(paragraph(self.t("localAsr.storageDesc"), 13., p.muted))
@@ -265,14 +285,23 @@ impl Workspace {
                         )
                     }),
             );
-        if settings.restart_required {
-            body = body.child(paragraph(
-                self.t("localAsr.runtimeDownloadRestart"),
-                13.,
-                p.muted,
-            ))
-        }
-        body
+        body.child(crate::motion::Disclosure {
+            id: "storage-restart-notice".into(),
+            body: settings.restart_required.then(|| {
+                row()
+                    .w_full()
+                    .pt(dp(8.))
+                    .gap(dp(10.))
+                    .child(
+                        paragraph(self.t("localAsr.runtimeDownloadRestart"), 13., p.muted)
+                            .flex_1(),
+                    )
+                    .child(
+                        p.button("storage-restart-now", self.t("desktop.restartApp"))
+                            .on_press(self.click(cx, |s, _, cx| s.request_restart(cx))),
+                    )
+            }),
+        })
     }
     fn engine_options(&self, engine: &Engine, index: usize, cx: &Context<Self>) -> Div {
         let p = self.p;
@@ -303,8 +332,12 @@ impl Workspace {
             } else {
                 "localAsr.loadNow"
             };
-            let control =
-                p.button(("load", index), self.t(key))
+            let btn_label = self.t(key);
+            let control = p.morph(
+                ("load-morph", index),
+                p.control(("load", index))
+                    .bg(p.surface)
+                    .named(btn_label.clone())
                     .on_press(self.click(cx, move |s, _, cx| {
                         let api = s.desktop.core.services().local_asr.clone();
                         s.model_op(
@@ -322,20 +355,28 @@ impl Workspace {
                             |_, _, _| {},
                             cx,
                         )
-                    }));
-            body = body.child(
-                self.setting(
-                    "localAsr.engineStatusLabel",
-                    "",
-                    row()
-                        .gap(dp(9.))
-                        .child(self.status_badge(name, loaded))
-                        .child(control),
-                ),
+                    })),
+                btn_label,
+                p.text,
             );
-            if let Some(error) = &status.last_error {
-                body = body.child(paragraph(error.clone(), 12., p.red))
-            }
+            body = body
+                .child(
+                    self.setting(
+                        "localAsr.engineStatusLabel",
+                        "",
+                        row()
+                            .gap(dp(9.))
+                            .child(self.status_badge(("engine-status", index), name, loaded))
+                            .child(control),
+                    ),
+                )
+                .child(crate::motion::Disclosure {
+                    id: ("engine-last-error", index).into(),
+                    body: status
+                        .last_error
+                        .as_ref()
+                        .map(|error| div().pt(dp(6.)).child(paragraph(error.clone(), 12., p.red))),
+                });
         }
         let keep = [
             (0, "keepImmediate"),
@@ -360,7 +401,7 @@ impl Workspace {
             .iter()
             .find(|v| v.1)
             .map(|v| v.0.clone())
-            .unwrap_or_else(|| format!("{} s", settings.keep_loaded_secs).into());
+            .unwrap_or_else(|| format!("{}\u{00A0}s", settings.keep_loaded_secs).into());
         body = body.child(self.setting(
             "localAsr.keepLoadedLabel",
             "localAsr.keepLoadedDesc",
@@ -508,7 +549,7 @@ impl Workspace {
                 metadata = metadata.child(paragraph(repo.clone(), 13., p.ink))
             }
             if detail.loading {
-                metadata = metadata.child(label(self.t("common.loading"), 12., p.muted))
+                metadata = metadata.child(crate::skeleton::detail_lines("model-detail-skel", p))
             } else if let Some(card) = &detail.card {
                 metadata = metadata
                     .child(paragraph(
@@ -542,9 +583,8 @@ impl Workspace {
                                     .gap(dp(12.))
                                     .flex_shrink_0()
                                     .child(
-                                        label(f.path.clone(), 12., p.text)
-                                            .flex_1()
-                                            .overflow_hidden(),
+                                        p.truncated(f.path.clone(), 12., FontWeight::NORMAL, p.text)
+                                            .flex_1(),
                                     )
                                     .child(p.numeric(bytes(f.size_bytes), 12., p.muted))
                             })),
@@ -591,7 +631,7 @@ impl Workspace {
                         13.,
                         p.ink,
                     ))
-                    .child(paragraph(timing, 12., p.secondary)),
+                    .child(p.tabular(paragraph(timing, 12., p.secondary))),
             )
         });
         let body = col()
@@ -610,7 +650,7 @@ impl Workspace {
                                 paragraph(model.display_name.clone(), 14., p.ink)
                                     .font_weight(FontWeight::SEMIBOLD),
                             )
-                            .child(paragraph(info, 12., p.muted)),
+                            .child(p.tabular(paragraph(info, 12., p.muted))),
                     )
                     .when(active, |d| {
                         d.child(
@@ -620,6 +660,7 @@ impl Workspace {
                         )
                     })
                     .child(self.status_badge(
+                        ("model-status", i),
                         self.t(if model.installed {
                             "localAsr.downloadedBadge"
                         } else {
@@ -833,14 +874,19 @@ impl Workspace {
                 .and_then(|index| engines.get(index).copied());
             cx.notify()
         });
-        content = content.child(
-            self.group_card("localAsr.downloadSettingsTitle")
-                .child(self.setting("localAsr.mirrorLabel", "localAsr.mirrorDesc", mirror))
-                .child(self.setting("localAsr.engineLabel", "", picker)),
-        );
-        if let Some(text) = &m.preparing {
-            content = content.child(paragraph(text.clone(), 13., p.blue))
-        }
+        content = content
+            .child(
+                self.group_card("localAsr.downloadSettingsTitle")
+                    .child(self.setting("localAsr.mirrorLabel", "localAsr.mirrorDesc", mirror))
+                    .child(self.setting("localAsr.engineLabel", "", picker)),
+            )
+            .child(crate::motion::Disclosure {
+                id: "models-preparing-banner".into(),
+                body: m
+                    .preparing
+                    .as_ref()
+                    .map(|text| paragraph(text.clone(), 13., p.blue)),
+            });
         let segments = p.segments();
         let tabs = segments.track().children(
             [

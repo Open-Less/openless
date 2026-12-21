@@ -44,8 +44,11 @@
 .ol-tooltip-bubble {
   width: max-content;
   zoom: var(--ol-interface-scale, 1);
-  max-width: min(260px, calc(var(--available-width) / var(--ol-interface-scale, 1)));
-  max-height: calc(var(--available-height) / var(--ol-interface-scale, 1));
+  max-width: min(
+    260px,
+    calc(var(--available-width, calc(100vw - 16px)) / var(--ol-interface-scale, 1))
+  );
+  max-height: calc(var(--available-height, calc(100vh - 16px)) / var(--ol-interface-scale, 1));
   overflow-y: auto;
   padding: 6px 10px;
   border: 0.5px solid var(--ol-glass-border);
@@ -64,7 +67,10 @@
     transform var(--ol-m-tooltip-duration, 150ms) var(--ease-out);
 }
 .ol-tooltip-bubble[data-wrap] {
-  max-width: min(320px, calc(var(--available-width) / var(--ol-interface-scale, 1)));
+  max-width: min(
+    320px,
+    calc(var(--available-width, calc(100vw - 16px)) / var(--ol-interface-scale, 1))
+  );
   padding: 9px 12px;
 }
 .ol-popup-copy {

@@ -431,6 +431,14 @@ struct DialogAPIHostModifier: ViewModifier {
   @Environment(\.appAccentColor) private var appAccentColor
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.rootSafeAreaTop) private var rootSafeAreaTop
+  @Environment(\.adaptiveWindow) private var adaptiveWindow
+
+  private var toastTopInset: CGFloat {
+    if adaptiveWindow.prefersInlineTitleHeader {
+      return adaptiveWindow.safeAreaInsets.top + (adaptiveWindow.usesCompactHeight ? 60 : 80)
+    }
+    return max(adaptiveWindow.safeAreaInsets.top, rootSafeAreaTop) + 56
+  }
 
   private var confirmationBinding: Binding<Bool> {
     Binding(
@@ -526,7 +534,7 @@ struct DialogAPIHostModifier: ViewModifier {
               )
           }
         }
-        .padding(.top, max(54, rootSafeAreaTop + 4))
+        .padding(.top, toastTopInset)
         .padding(.horizontal, 16)
         .animation(
           AppDesign.Motion.resolve(AppDesign.Motion.toastSpring, reduceMotion: reduceMotion),

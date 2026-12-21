@@ -261,6 +261,7 @@ export function Translation() {
                   {t('translation.style.title')}
                 </div>
                 <div
+                  className="ol-text-description"
                   style={{ marginTop: 2, fontSize: 12, color: 'var(--ol-ink-4)', lineHeight: 1.5 }}
                 >
                   {t('translation.style.desc')}
@@ -268,7 +269,6 @@ export function Translation() {
               </div>
               <span
                 role="status"
-                title={stylePackLoadFailed ? undefined : (activeStylePackName ?? undefined)}
                 style={{
                   flex: '0 0 auto',
                   maxWidth: 180,

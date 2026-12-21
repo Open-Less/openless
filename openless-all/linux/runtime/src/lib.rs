@@ -562,6 +562,7 @@ fn init_host(headless: bool, host_events: mpsc::Sender<DesktopEvent>) -> Host {
     .and_then(|builder| {
         builder
             .with_host_actions(host_actions)
+            .with_text_access(host.text_access.clone())
             .with_text_inserter(std::sync::Arc::new(
                 openless_linux_host::LinuxTextInserter::with_priority(
                     host.text_access.clone(),

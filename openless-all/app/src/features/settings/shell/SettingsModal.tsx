@@ -488,6 +488,7 @@ export function SettingsModal({
                                 <button
                                   key={item.key}
                                   type="button"
+                                  className="ol-settings-search-result"
                                   aria-label={item.title}
                                   aria-describedby={`${resultDescriptionId}-${item.key}`}
                                   onClick={() => openSearchResult(item)}
@@ -511,9 +512,10 @@ export function SettingsModal({
                                       }}
                                     >
                                       <span
+                                        className="ol-card-title"
                                         style={{ fontWeight: 'var(--ol-font-weight-semibold)' }}
                                       >
-                                        {item.title}
+                                        <HeadingText>{item.title}</HeadingText>
                                       </span>
                                       {item.parentTitle && (
                                         <span style={{ fontSize: 11.5, color: 'var(--ol-ink-4)' }}>
@@ -523,6 +525,7 @@ export function SettingsModal({
                                     </span>
                                     <span
                                       id={`${resultDescriptionId}-${item.key}`}
+                                      className="ol-text-description"
                                       style={{
                                         fontSize: 12,
                                         color: 'var(--ol-ink-3)',

@@ -71,6 +71,7 @@ function applyDocumentLocale(locale: string) {
   document.documentElement.lang = locale;
   document.documentElement.dir = 'ltr';
 }
+applyDocumentLocale(initialLng);
 i18n.on('languageChanged', applyDocumentLocale);
 let localeRequest = 0;
 

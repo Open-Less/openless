@@ -85,6 +85,7 @@ pub struct Vocabulary {
     data: Store,
     loading: bool,
     error: Option<SharedString>,
+    rule_error: Option<SharedString>,
     dirty: bool,
     loaded: bool,
     selecting: bool,
@@ -141,8 +142,21 @@ impl Workspace {
                     Err(error) => {
                         let raw = error.to_string();
                         v.error = Some(raw.clone().into());
-                        let msg = crate::error_map::map_toast(&s.lang, ErrorScope::Vocab, &raw);
-                        s.toast(msg, true, cx);
+                        let is_corrections = s.page == crate::shell::Page::Corrections;
+                        let has_existing = if is_corrections {
+                            !v.data.rules.is_empty()
+                        } else {
+                            !v.data.words.is_empty()
+                        };
+                        if has_existing {
+                            let scope = if is_corrections {
+                                ErrorScope::Corrections
+                            } else {
+                                ErrorScope::Vocab
+                            };
+                            let msg = crate::error_map::map_toast(&s.lang, scope, &raw);
+                            s.toast(msg, true, cx);
+                        }
                     }
                 }
                 if std::mem::take(&mut s.vocabulary.dirty) {
@@ -293,8 +307,8 @@ impl Workspace {
                                     .cursor_pointer()
                                     .hover(move |d| d.bg(p.surface))
                                     .child(p.check(selected))
-                                    .child(label(name, 13., p.text).flex_1().overflow_hidden())
-                                    .child(label(
+                                    .child(p.truncated(name, 13., FontWeight::NORMAL, p.text).flex_1())
+                                    .child(p.numeric(
                                         s.lang.count(
                                             "vocab.newWordTemplateCount",
                                             item.phrases.len(),
@@ -532,16 +546,22 @@ impl Workspace {
                 d.bg(if selected { p.subtle } else { p.surface })
                     .border_color(if selected { p.blue } else { p.line })
             })
-            .when_else(
-                v.selecting,
-                |d| d.child(p.check(selected)),
-                |d| {
-                    d.child(icon(
-                        if learned { "sparkle" } else { "feather" },
-                        13.,
-                        if word.enabled { p.muted } else { p.muted.opacity(0.6) },
-                    ))
-                },
+            .child(
+                row()
+                    .size(dp(16.))
+                    .justify_center()
+                    .flex_shrink_0()
+                    .when_else(
+                        v.selecting,
+                        |d| d.child(p.check(selected)),
+                        |d| {
+                            d.child(icon(
+                                if learned { "sparkle" } else { "feather" },
+                                13.,
+                                if word.enabled { p.muted } else { p.muted.opacity(0.6) },
+                            ))
+                        },
+                    ),
             )
             .child(
                 div()
@@ -774,7 +794,7 @@ impl Workspace {
             .child(
                 row()
                     .gap(dp(10.))
-                    .flex_wrap()
+                    .when(wrap_filters, |d| d.flex_wrap())
                     .justify_between()
                     .child(
                         row()
@@ -909,7 +929,7 @@ impl Workspace {
                         row()
                             .gap(dp(8.))
                             .flex_shrink_0()
-                            .child(p.badge(count_text))
+                            .child(p.numeric_badge(count_text, 66.))
                             .child(add)
                             .child(tools),
                     ),
@@ -931,7 +951,7 @@ impl Workspace {
             return page.child(self.collect_view(&query, cx));
         }
         if v.visible.is_empty() {
-            if v.loading && v.error.is_none() {
+            if v.loading && !v.loaded && v.error.is_none() {
                 let skel_rows = crate::skeleton::fill_rows(
                     (self.size.height - 200.).max(300.),
                     50.,
@@ -944,12 +964,14 @@ impl Workspace {
                         .min_h_0()
                         .overflow_hidden()
                         .pt(dp(4.))
-                        .child(crate::skeleton::card_grid(
+                        .child(crate::skeleton::card_grid_gapped(
                             "vocab-skel",
                             p,
                             columns,
                             columns * skel_rows,
                             42.,
+                            10.,
+                            8.,
                         )),
                 );
             }

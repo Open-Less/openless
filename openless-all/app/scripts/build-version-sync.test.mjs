@@ -142,6 +142,10 @@ try {
   assert.equal(res.state.packageRevision, '95');
   assert.equal(res.state.iosMarketing, '2.1.0');
   assert.equal(res.state.iosBuild, '17');
+  assert.deepEqual(
+    JSON.parse(readFileSync(join(sandbox, 'version.json'), 'utf8')),
+    { version: '2.1.0-Beta.1+build.20261201', revision: 95, iosBuildNumber: 17 },
+  );
 
   // Keyring dependency version in Cargo.toml and Cargo.lock must NOT be touched!
   for (const host of hosts) {
@@ -163,6 +167,12 @@ try {
   assert.equal(
     readFileSync(join(sandbox, 'VERSION'), 'utf8').trim(),
     '2.1.0-Beta.1+build.20261201',
+  );
+
+  // Changing only version.json + sync updates every derived platform file.
+  assert.equal(
+    readFileSync(join(allDir, 'linux', 'host', 'package-revision'), 'utf8').trim(),
+    '95',
   );
 
   // Missing canonical VERSION file must fail consistency check

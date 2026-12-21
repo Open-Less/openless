@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import { PercentLoader } from '../ui/feedback/PercentLoader';
 import { Button } from '../ui/controls/Button';
+import { HeadingText } from '../ui/layout/HeadingText';
 
 export function CoreStartupScreen({
   error,
@@ -18,7 +19,9 @@ export function CoreStartupScreen({
             <PercentLoader size={compact ? 28 : 48} />
           </div>
         )}
-        <strong>{error ? t('startup.failed') : 'OpenLess'}</strong>
+        <strong className="ol-card-title">
+          {error ? <HeadingText>{t('startup.failed')}</HeadingText> : 'OpenLess'}
+        </strong>
         <p>{t(error ? 'startup.recovery' : 'startup.loading')}</p>
         {error && !compact && (
           <>

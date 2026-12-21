@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# Unified version sync across repo manifests; run --check to verify or --sync from VERSION.
+# Unified version sync from version.json to all platform manifests.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 if [ "${1:-}" = "" ]; then
-  echo "用法: $0 <new-version | --sync | --check> [--revision <N> | --bump-revision] [--ios]" >&2
+  echo "用法: $0 <new-version | --sync | --check> [--revision <N> | --bump-revision] [--ios-build <N> | --bump-ios]" >&2
   echo "示例:" >&2
   echo "  $0 2.0.4" >&2
   echo "  $0 2.0.4-Beta.1" >&2
+  echo "  $0 2.0.4-Beta.1 --bump-revision --bump-ios" >&2
   echo "  $0 --sync" >&2
   exit 1
 fi

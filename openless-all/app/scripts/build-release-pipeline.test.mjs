@@ -3,8 +3,9 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { planCachePruning } from '../../../scripts/cicd/lib/cache/prune.mjs';
+import { extractCacheFamily, planCachePruning } from '../../../scripts/cicd/lib/cache/prune.mjs';
 import { REPO_ROOT, resolvePythonCommand } from '../../../scripts/cicd/lib/context.mjs';
+import { findReleaseCandidate } from '../../../scripts/cicd/lib/release/candidate.mjs';
 import { publishReleaseAssets } from '../../../scripts/cicd/lib/release/github-release.mjs';
 import {
   openCaskPullRequest,
@@ -17,8 +18,14 @@ import {
   writeSha256Sums,
   writeUpdaterManifest,
 } from '../../../scripts/cicd/lib/release/manifest.mjs';
-import { hasCachedIosRime, hasCachedXcodeGen } from '../../../scripts/cicd/lib/platforms/ios.mjs';
+import { checkIos, hasCachedIosRime, hasCachedXcodeGen } from '../../../scripts/cicd/lib/platforms/ios.mjs';
 import { setupAppleSigningKeychain } from '../../../scripts/cicd/lib/platforms/macos.mjs';
+import {
+  copyIntoArtifactDir,
+  organizeDownloadedArtifacts,
+  platformOutputPaths,
+  stageDirectoryIntoPlatform,
+} from '../../../scripts/cicd/lib/artifacts.mjs';
 import { buildCargoEnv, resolveAndroidNdkEnv, sanitizeSigningEnv } from '../../../scripts/cicd/lib/toolchain.mjs';
 
 const sandbox = mkdtempSync(join(tmpdir(), 'openless-release-test-'));
@@ -31,6 +38,64 @@ try {
   const fakeSig = Buffer.from(
     'untrusted comment: sig\nRWQ=\ntrusted comment: version:2.0.3-Beta.6\tfile:OpenLess_2.0.3-Beta.6_arm64-v8a.apk\nAAAA\n',
   ).toString('base64');
+
+  // The marker alone is insufficient. Require the successful protected Build
+  // and exactly one live immutable artifact for every release target.
+  const sha = 'a'.repeat(40);
+  const repository = 'Open-Less/openless';
+  const run = {
+    path: '.github/workflows/build.yml', event: 'workflow_dispatch', status: 'completed', conclusion: 'success',
+    head_sha: sha, head_branch: 'beta', repository: { id: 1, full_name: repository }, head_repository: { id: 1 },
+  };
+  const marker = { name: 'release-candidate-v1', expired: false, workflow_run: {
+    id: 42, head_sha: sha, head_branch: 'beta', repository_id: 1, head_repository_id: 1,
+  } };
+  const packages = [
+    'macos-aarch64', 'macos-x86_64', 'windows-x64', 'linux-x86_64', 'ios-arm64',
+  ].map((name, i) => ({ name: `openless-${name}`, id: i + 1, size_in_bytes: 100, digest: `sha256:${'1'.repeat(64)}` }));
+  const candidateTag = 'v2.0.3-Beta.6-tauri';
+  function lookup({ markers = [marker], metadata = run, artifacts = packages, requestedRun = '' } = {}) {
+    return findReleaseCandidate({ sha, tag: candidateTag, repository, requestedRun, api(path) {
+      if (path.endsWith('artifacts?name=release-candidate-v1&per_page=100')) return { artifacts: markers };
+      if (path.endsWith('/runs/42')) return metadata;
+      assert.ok(path.endsWith('/runs/42/artifacts?per_page=100'), path);
+      return { artifacts };
+    } });
+  }
+  assert.deepEqual(lookup({requestedRun: '42'}), { runId: 42, artifactIds: packages.map(p => p.id) });
+  const taggedMarker = { ...marker, workflow_run: { ...marker.workflow_run, head_branch: candidateTag } };
+  const taggedRun = { ...run, event: 'push', path: '.github/workflows/release.yml', head_branch: candidateTag };
+  assert.deepEqual(lookup({ markers: [taggedMarker], metadata: taggedRun }), lookup());
+  const incompleteDownload = join(sandbox, 'download-without-linux');
+  assert.throws(() => publishReleaseAssets({
+    tag: candidateTag, repository, artifactsDir: incompleteDownload, stageDir, updaterDir,
+    expectedPlatforms: 'all', env: { OPENLESS_FULL_BETA: 'true', LINUX_ACCEPTED_RELEASE_TAG: 'older-tag' },
+  }), /Linux device acceptance is required to publish all platforms/);
+  for (const pkg of packages.filter(p => p.name !== 'openless-linux-x86_64')) mkdirSync(join(incompleteDownload, pkg.name), { recursive: true });
+  assert.throws(() => publishReleaseAssets({
+    tag: candidateTag, repository, artifactsDir: incompleteDownload,
+    stageDir: join(sandbox, 'incomplete-stage'), updaterDir, expectedPlatforms: 'all',
+    env: { REQUIRE_SIGNED_CANDIDATE: 'true' },
+  }), /Missing downloaded candidate artifact: openless-linux-x86_64/);
+  mkdirSync(join(incompleteDownload, 'openless-linux-x86_64'));
+  rmSync(join(incompleteDownload, 'openless-ios-arm64'), { recursive: true });
+  assert.throws(() => publishReleaseAssets({
+    tag: candidateTag, repository, artifactsDir: incompleteDownload,
+    stageDir: join(sandbox, 'incomplete-stage'), updaterDir, expectedPlatforms: 'all',
+    env: { REQUIRE_SIGNED_CANDIDATE: 'true' },
+  }), /Missing downloaded candidate artifact: openless-ios-arm64/);
+  for (const bad of [
+    { requestedRun: '43' }, { markers: [] }, { markers: [{ ...marker, expired: true }] },
+    { markers: [taggedMarker], metadata: { ...taggedRun, event: 'workflow_dispatch' } },
+    { markers: [taggedMarker], metadata: { ...taggedRun, path: run.path } },
+    ...[{ head_sha: 'b'.repeat(40) }, { head_branch: 'topic' }, { head_repository_id: 2 }]
+      .map(change => ({ markers: [{ ...marker, workflow_run: { ...marker.workflow_run, ...change } }] })),
+    ...[{ event: 'pull_request' }, { conclusion: 'failure' }, { status: 'in_progress' },
+      { head_repository: { id: 2 } }, { path: '.github/workflows/ci.yml' }].map(change => ({ metadata: { ...run, ...change } })),
+    { artifacts: packages.slice(1) }, { artifacts: [...packages, packages[0]] },
+    ...[{ expired: true }, { size_in_bytes: 0 }, { digest: '' }]
+      .map(change => ({ artifacts: [{ ...packages[0], ...change }, ...packages.slice(1)] })),
+  ]) assert.equal(lookup(bad), null);
 
   writeFileSync(join(stageDir, 'OpenLess_aarch64.app.tar.gz'), 'mac-arm-payload');
   writeFileSync(join(stageDir, 'OpenLess_aarch64.app.tar.gz.sig'), fakeSig);
@@ -80,10 +145,12 @@ try {
   const aliases = stageCompatibilityAliases({ sourceDir: stageDir, outputDir: aliasDir });
   assert.equal(aliases.length, 3);
 
+  const localDigests = new Map();
   const sigIndex = buildSignatureIndex({
     directory: stageDir,
     releaseTag: 'v2.0.3-Beta.6-tauri',
     removeDetachedSigs: true,
+    localDigests,
   });
   assert.equal(sigIndex.schema, 1);
   assert.deepEqual(Object.keys(sigIndex.artifacts), [
@@ -93,12 +160,15 @@ try {
   ]);
 
   const sums = writeSha256Sums(stageDir, {
+    localDigests,
     retainedRemoteHashes: {
       'OpenLess-Linux-egui-2.0.3-Beta.6-94-x86_64.deb': 'c'.repeat(64),
+      'OpenLess_aarch64.app.tar.gz': '0'.repeat(64),
     },
   });
   assert.equal(sums.count, 7, 'SHA256SUMS must cover every staged asset, retained Draft asset, and updater-signatures.json');
   const sumsContent = readFileSync(sums.outPath, 'utf8');
+  assert.ok(sumsContent.includes(`${sigIndex.artifacts['OpenLess_aarch64.app.tar.gz'].sha256}  OpenLess_aarch64.app.tar.gz\n`));
   assert.match(sumsContent, /OpenLess_harmony_arm64\.hap/);
   assert.match(sumsContent, /OpenLess_2\.0\.3-Beta\.6_aarch64\.dmg/);
   assert.match(sumsContent, /OpenLess-Linux-egui-2\.0\.3-Beta\.6-94-x86_64\.deb/);
@@ -150,6 +220,23 @@ try {
   assert.deepEqual(
     plan.toDelete.map((d) => d.entry.id).sort((a, b) => a - b),
     [1, 2, 3, 6],
+  );
+
+  assert.equal(
+    extractCacheFamily('rust-target-core-tests-Linux-X64-0123456789abcdef-fedcba9876543210'),
+    'rust-target-core-tests-Linux-X64-0123456789abcdef',
+  );
+  assert.equal(
+    extractCacheFamily(`node-modules-Linux-x64-node24-${'a'.repeat(64)}`),
+    'node-modules-Linux-x64-node24',
+  );
+  assert.equal(
+    extractCacheFamily(`rpm-cache-v1-fast-ci-${'b'.repeat(64)}`),
+    'rpm-cache-v1-fast-ci',
+  );
+  assert.equal(
+    extractCacheFamily('v3-rust-linux-cargo-registry-Linux-x64-aabbccdd-11223344'),
+    'v3-rust-linux-cargo-registry-Linux-x64',
   );
 
   const safePlan = planCachePruning(
@@ -307,6 +394,63 @@ assert mod.tag_version("v2.0.3-Beta.6-tauri") == "2.0.3-Beta.6"
   assert.ok(ndkEnv.CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER.endsWith(`armv7a-linux-androideabi${minSdk}-clang${extension}`));
   assert.ok(ndkEnv.CARGO_TARGET_I686_LINUX_ANDROID_LINKER.endsWith(`i686-linux-android${minSdk}-clang${extension}`));
   assert.ok(ndkEnv.CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER.endsWith(`x86_64-linux-android${minSdk}-clang${extension}`));
+
+
+  // Artifact folder organization: cloud downloads and local staging.
+  const downloadStage = join(sandbox, 'download-stage');
+  mkdirSync(join(downloadStage, 'openless-macos-aarch64'), { recursive: true });
+  mkdirSync(join(downloadStage, 'openless-macos-x86_64'), { recursive: true });
+  mkdirSync(join(downloadStage, 'openless-windows-x64'), { recursive: true });
+  mkdirSync(join(downloadStage, 'openless-linux-x86_64', 'direct-download'), { recursive: true });
+  mkdirSync(join(downloadStage, 'openless-ios-arm64'), { recursive: true });
+  writeFileSync(join(downloadStage, 'openless-macos-aarch64', 'OpenLess_2.0.5_aarch64.dmg'), 'dmg');
+  writeFileSync(join(downloadStage, 'openless-macos-x86_64', 'OpenLess_2.0.5_x64.dmg'), 'dmg');
+  writeFileSync(join(downloadStage, 'openless-windows-x64', 'OpenLess_2.0.5_x64-setup.exe'), 'exe');
+  writeFileSync(join(downloadStage, 'openless-linux-x86_64', 'OpenLess-Linux-2.0.5-244-x86_64.deb'), 'deb');
+  writeFileSync(join(downloadStage, 'openless-linux-x86_64', 'direct-download', 'OpenLess_linux_x86_64.deb'), 'alias');
+  writeFileSync(join(downloadStage, 'openless-ios-arm64', 'OpenLess_2.0.5_ios_arm64-deadbeef-unsigned.ipa'), 'ipa');
+  const artifactsOut = join(sandbox, 'artifacts');
+  const organized = organizeDownloadedArtifacts(downloadStage, artifactsOut, { clean: true });
+  assert.deepEqual(organized.platforms, ['ios', 'linux', 'macos', 'windows']);
+  for (const [platform, file] of [
+    ['macos', 'OpenLess_2.0.5_aarch64.dmg'],
+    ['macos', 'OpenLess_2.0.5_x64.dmg'],
+    ['windows', 'OpenLess_2.0.5_x64-setup.exe'],
+    ['linux', 'OpenLess-Linux-2.0.5-244-x86_64.deb'],
+    ['ios', 'OpenLess_2.0.5_ios_arm64-deadbeef-unsigned.ipa'],
+  ]) {
+    assert.ok(readFileSync(join(artifactsOut, platform, file), 'utf8'));
+  }
+  // Nested direct-download alias is flattened alongside the package file.
+  assert.ok(readFileSync(join(artifactsOut, 'linux', 'OpenLess_linux_x86_64.deb'), 'utf8'));
+
+  const iosStage = join(sandbox, 'ios-stage');
+  mkdirSync(iosStage);
+  writeFileSync(join(iosStage, 'OpenLess_test.ipa'), 'ipa');
+  stageDirectoryIntoPlatform('ios', iosStage, { root: artifactsOut, clean: true });
+  assert.equal(readFileSync(join(artifactsOut, 'ios', 'OpenLess_test.ipa'), 'utf8'), 'ipa');
+
+  const copyRoot = join(sandbox, 'artifacts-copy');
+  copyIntoArtifactDir('windows', [{ source: join(stageDir, 'OpenLess_2.0.3-Beta.6_x64-setup.exe'), target: 'OpenLess_2.0.3-Beta.6_x64-setup.exe' }], copyRoot);
+  assert.equal(readFileSync(join(copyRoot, 'windows', 'OpenLess_2.0.3-Beta.6_x64-setup.exe'), 'utf8'), 'win-nsis');
+  assert.ok(platformOutputPaths('macos', { mode: 'release' }).some((p) => p.endsWith('*.dmg')));
+
+  const iosDryRun = [];
+  const originalStdoutWrite = process.stdout.write;
+  try {
+    process.stdout.write = (chunk) => {
+      iosDryRun.push(String(chunk));
+      return true;
+    };
+    checkIos({ dryRun: true });
+  } finally {
+    process.stdout.write = originalStdoutWrite;
+  }
+  const iosPlan = iosDryRun.join('');
+  assert.match(iosPlan, /swift test --package-path openless-all\/ios\/Packages\/OpenLessShared/);
+  assert.match(iosPlan, /cargo test --manifest-path openless-all\/ios\/CoreHost\/Cargo\.toml/);
+  assert.match(iosPlan, /cargo test --manifest-path openless-all\/app\/Cargo\.toml/);
+  assert.match(iosPlan, /bash scripts\/test-audio\.sh/);
 } finally {
   rmSync(sandbox, { recursive: true, force: true });
 }

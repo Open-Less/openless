@@ -30,6 +30,7 @@ fn config(endpoint: &str) -> GeminiLiveConfig {
     GeminiLiveConfig {
         api_key: API_KEY.to_owned(),
         base_url: endpoint.to_owned(),
+        model: MODEL.to_owned(),
         languages: Vec::new(),
         hotwords: Vec::new(),
         mode: TranscriptionMode::Verbatim,

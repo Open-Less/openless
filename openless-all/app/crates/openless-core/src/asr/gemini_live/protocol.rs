@@ -25,9 +25,13 @@ pub(super) fn setup(config: &GeminiLiveConfig) -> Message {
         TranscriptionMode::Verbatim => "VERBATIM",
         TranscriptionMode::Smart => "SMART",
     };
+    let model = match config.model.trim() {
+        "" => super::MODEL,
+        model => model,
+    };
     Message::text(
         json!({"setup": {
-            "model": format!("models/{}", super::MODEL),
+            "model": format!("models/{model}"),
             "generationConfig": {"responseModalities": ["TEXT"]},
             "realtimeInputConfig": {"automaticActivityDetection": {"disabled": true}},
             "inputAudioTranscription": {

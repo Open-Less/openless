@@ -126,7 +126,7 @@ public:
           savedIc_(nullptr),
           selectionIc_(nullptr),
           primarySelectionReader_(openless_selection::readPrimarySelection),
-          selectionCacheReader_([this]() { return cachedPrimarySelection(); }) {
+          selectionCacheReader_([this]() { return readPrimaryWithProbeFallback(); }) {
 
         // 1. 读取配置
         reloadConfig();
@@ -310,7 +310,7 @@ public:
                             << "Selection polish shortcut";
                         if (openless_hotkeys::shouldNotifyAction(isPress,
                                 static_cast<uint32_t>(keyEvent.origKey().states()))) {
-                            selectionPolishEvent(selectionPolishRawSym_, selectionPolishRawStates_, true);
+                            selectionPolishEvent(selectionPolishRawSym_, selectionPolishRawStates_, isPress);
                         }
                         consume(selectionPolishRawSym_);
                         return;
@@ -502,9 +502,25 @@ public:
         return true;
     }
 
+    fcitx::InputContext *activeSelectionIc() const {
+        if (selectionIc_ && selectionIc_->hasFocus()) {
+            return selectionIc_;
+        }
+        fcitx::InputContext *focused = nullptr;
+        instance_->inputContextManager().foreachFocused([&](InputContext *ic) {
+            focused = ic;
+            return false;
+        });
+        if (focused && focused->hasFocus()) {
+            return focused;
+        }
+        return selectionIc_;
+    }
+
     std::string captureSelectionTarget(const std::string &ticket) {
+        auto *ic = activeSelectionIc();
         if (ticket.empty() ||
-            (selectionIc_ && selectionIc_->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive))) {
+            (ic && ic->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive))) {
             return std::string();
         }
         // 只走输入法：直接问 fcitx5 的 clipboard addon 要 PRIMARY —— 和“读剪贴板”
@@ -517,8 +533,8 @@ public:
         // 契约用例通过 `setSelectionCacheReader` 注入固定值，替代 clipboard addon；
         // 运行时没有注入，就走 addon 的 PRIMARY 读取。
         const fcitx::SurroundingText emptySurrounding;
-        const auto &surrounding = selectionIc_ ? selectionIc_->surroundingText() : emptySurrounding;
-        std::string text = readSelectionText(surrounding);
+        const auto &surrounding = ic ? ic->surroundingText() : emptySurrounding;
+        std::string text = readSelectionText(surrounding, ic);
         if (text.empty()) {
             FCITX_LOGC(openless, Debug)
                 << "CaptureSelectionTarget: no selection (surrounding invalid or empty, "
@@ -529,21 +545,22 @@ public:
             << "CaptureSelectionTarget: captured " << text.size()
             << " chars (surrounding valid=" << surrounding.isValid() << ")";
         selectionTargets_[ticket] = {
-            selectionIc_, text, std::string(), surrounding.text(),
+            ic, text, std::string(), surrounding.text(),
             surrounding.cursor(), surrounding.anchor(), surrounding.isValid()};
         return text;
     }
 
     std::string captureFocusedSelectionTarget(const std::string &ticket) {
-        if (ticket.empty() || !selectionIc_ || !selectionIc_->hasFocus() ||
-            selectionIc_->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) {
+        auto *ic = activeSelectionIc();
+        if (ticket.empty() || !ic || !ic->hasFocus() ||
+            ic->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) {
             return {};
         }
-        const auto &surrounding = selectionIc_->surroundingText();
+        const auto &surrounding = ic->surroundingText();
         if (!surrounding.isValid()) return {};
         const auto text = surrounding.selectedText();
         if (text.empty()) return {};
-        selectionTargets_[ticket] = {selectionIc_, text, {}, surrounding.text(),
+        selectionTargets_[ticket] = {ic, text, {}, surrounding.text(),
                                      surrounding.cursor(), surrounding.anchor(), true};
         return text;
     }
@@ -1041,9 +1058,10 @@ public:
     /// 缓存——那是本机唯一还能用的来源。
     std::string getSelectionText() {
         // 与 `captureSelectionTarget` 走同一条读取路径。
+        auto *ic = activeSelectionIc();
         const fcitx::SurroundingText emptySurrounding;
-        const auto &surrounding = selectionIc_ ? selectionIc_->surroundingText() : emptySurrounding;
-        const std::string text = readSelectionText(surrounding);
+        const auto &surrounding = ic ? ic->surroundingText() : emptySurrounding;
+        const std::string text = readSelectionText(surrounding, ic);
         FCITX_LOGC(openless, Debug)
             << "GetSelectionText: " << text.size() << " chars";
         return text;
@@ -1056,7 +1074,8 @@ public:
     ///    Chrome / Electron / VS Code / LibreOffice / GTK-Qt 应用都属这一类。
     /// 2. 无 surrounding 时，合成复制快捷键默认禁用；必须显式 opt-in，
     ///    且绝不向终端或敏感输入框发送快捷键。
-    std::string readSelectionText(const fcitx::SurroundingText &surrounding) {
+    std::string readSelectionText(const fcitx::SurroundingText &surrounding,
+                                  fcitx::InputContext *ic) {
         if (surrounding.isValid()) {
             const std::string selected = surrounding.selectedText();
             if (!selected.empty()) {
@@ -1066,7 +1085,7 @@ public:
         if (selectionCacheReader_) {
             return selectionCacheReader_();
         }
-        return copySelectionFromClient(selectionIc_ ? selectionIc_->program() : std::string());
+        return copySelectionFromClient(ic ? ic->program() : std::string());
     }
 
     /// 让焦点应用执行一次「复制」，从剪贴板读回选区内容。
@@ -1323,6 +1342,26 @@ private:
     // The native-boundary contract fixture supplies real in-process IC handles
     // without synthesizing DBus signals or touching the user's input devices.
     friend struct OpenLessInputTargetContract;
+
+    /// 优先用合成器探针读取 PRIMARY 新鲜值；仅在探针不可用或读超时时
+    /// 回退到 fcitx5 clipboard addon 缓存，避免选中非文本后复用过期缓存。
+    std::string readPrimaryWithProbeFallback() {
+        if (primarySelectionReader_) {
+            const auto snapshot = primarySelectionReader_();
+            using Status = openless_selection::PrimarySelectionStatus;
+            switch (snapshot.status) {
+            case Status::Text:
+                return snapshot.text;
+            case Status::NoSelection:
+            case Status::NoText:
+                return std::string();
+            case Status::Unsupported:
+            case Status::ReadFailed:
+                break;
+            }
+        }
+        return cachedPrimarySelection();
+    }
 
     /// clipboard addon 的 PRIMARY 缓存。**可能过期**，只作为探针不可用时的兜底。
     std::string cachedPrimarySelection() {

@@ -63,6 +63,9 @@ impl Workspace {
             .into_iter()
             .map(|(k, v)| (k.to_owned(), v))
             .collect::<BTreeMap<_, _>>();
+        self.edit_patch(patch, cx);
+    }
+    pub(crate) fn edit_patch(&mut self, patch: BTreeMap<String, Value>, cx: &mut Context<Self>) {
         let result = preference_patch::patch_preferences(
             &self.prefs,
             &patch,
@@ -129,6 +132,7 @@ impl Workspace {
         self.edits.writing = std::mem::take(&mut self.edits.next);
         let patch = self.edits.writing.clone();
         let desktop = self.desktop.clone();
+        let retry_patch = patch.clone();
         self.work(
             cx,
             async move {
@@ -154,10 +158,26 @@ impl Workspace {
                 })
                 .await?
             },
-            |s, result, cx| {
+            move |s, result, cx| {
                 s.edits.writing.clear();
-                if let Err(e) = result {
-                    s.toast(e.to_string(), true, cx);
+                match result {
+                    Ok(_) => s.resolve_notification("prefs-save-failed", cx),
+                    Err(e) => {
+                        let patch = retry_patch.clone();
+                        let spec = crate::notifications::NotificationSpec::new(
+                            s.t("desktop.saveFailed"),
+                            e.to_string(),
+                            crate::notifications::NotifKind::Error,
+                        )
+                        .key("prefs-save-failed")
+                        .action(crate::notifications::NotifAction::primary(
+                            s.t("emptyStates.tryAgain"),
+                            std::rc::Rc::new(move |s, _, cx| {
+                                s.edit_patch(patch.clone(), cx);
+                            }),
+                        ));
+                        s.notify(spec, cx);
+                    }
                 }
                 s.refresh_preferences();
                 s.channel_settings_changed(cx);

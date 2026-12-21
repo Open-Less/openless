@@ -143,9 +143,11 @@ struct HistoryScreen: View {
           )
           .transition(.opacity)
         } else {
-          FloatingLiquidSearchBar(text: $searchQuery, placeholder: "搜索")
-            .matchedGeometryIfMotion(id: "historyBottomCapsule", in: bottomBarNS, reduceMotion: reduceMotion)
-            .transition(.opacity)
+          AdaptiveBottomSearchContainer {
+            FloatingLiquidSearchBar(text: $searchQuery, placeholder: "搜索")
+              .matchedGeometryIfMotion(id: "historyBottomCapsule", in: bottomBarNS, reduceMotion: reduceMotion)
+              .transition(.opacity)
+          }
         }
       }
       .animation(

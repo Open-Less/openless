@@ -12,13 +12,29 @@ case "$MODE" in
       vulkan-loader-devel nodejs rpm-build
     # Fedora 43's distro Rust predates the workspace MSRV. Use the same stable
     # toolchain as CI, but install and execute it inside Fedora (not on Ubuntu).
-    curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh
-    sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain stable
+    # The toolchain lives in the mounted cache, so warm runs skip the download.
+    toolchain="${OPENLESS_RUST_TOOLCHAIN:-1.99.0}"
+    if [ ! -x "$HOME/.cargo/bin/rustup" ]; then
+      curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh
+      sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain "$toolchain"
+    fi
     export PATH="$HOME/.cargo/bin:$PATH"
+    if ! rustup toolchain list | grep -q "^${toolchain}"; then
+      rustup toolchain install "$toolchain" --profile minimal
+    fi
+    rustup default "$toolchain" >/dev/null
     rustc --version
     # Never reuse Ubuntu native objects or binaries: even Rust can acquire a newer
     # glibc/libstdc++ symbol requirement through native dependencies and build.rs.
     export CARGO_TARGET_DIR=/build/target
+    if [ "${OPENLESS_LINUX_FAST:-0}" = 1 ]; then
+      export CARGO_PROFILE_RELEASE_LTO=false
+      export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+    fi
+    if [ "${OPENLESS_LINUX_CI:-0}" = 1 ]; then
+      export CARGO_PROFILE_RELEASE_OPT_LEVEL=0
+      export CARGO_PROFILE_RELEASE_DEBUG=0
+    fi
     export OPENLESS_FCITX5_PLUGIN_ROOT=/build/fcitx5-plugin
     export OPENLESS_PACKAGE_OUTPUT=/build/packages
     unset OPENLESS_HOST_BINARY OPENLESS_DESKTOP_BINARY OPENLESS_NOTICES_DIR

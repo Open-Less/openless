@@ -40,14 +40,14 @@ export const audioEqualizerPresets = {
 };
 
 export const equalizerFrequencies = [
-  '31 Hz',
-  '63 Hz',
-  '125 Hz',
-  '250 Hz',
-  '500 Hz',
-  '1 kHz',
-  '2 kHz',
-  '4 kHz',
-  '8 kHz',
-  '16 kHz',
+  '31\u00A0Hz',
+  '63\u00A0Hz',
+  '125\u00A0Hz',
+  '250\u00A0Hz',
+  '500\u00A0Hz',
+  '1\u00A0kHz',
+  '2\u00A0kHz',
+  '4\u00A0kHz',
+  '8\u00A0kHz',
+  '16\u00A0kHz',
 ];

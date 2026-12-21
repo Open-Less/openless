@@ -14,6 +14,7 @@ impl Workspace {
                 return;
             }
             s.packs.importing = true;
+            let progress_id = s.start_progress_toast(s.t("desktop.importingPack"), cx);
             cx.notify();
             let core = s.desktop.core.clone();
             s.work(
@@ -22,16 +23,56 @@ impl Workspace {
                     tokio::task::spawn_blocking(move || Ok(core.import_style_pack_path(&path)?))
                         .await?
                 },
-                |s, r, cx| {
+                move |s, r, cx| {
                     s.packs.importing = false;
                     match r {
-                        Ok(pack) => s.toast(
-                            s.lang
-                                .fmt("style.pack.importSuccess", &[("name", pack.name)]),
-                            false,
-                            cx,
-                        ),
-                        Err(e) => s.toast(e.to_string(), true, cx),
+                        Ok(pack) => {
+                            let pack_id = pack.id.clone();
+                            let msg = s
+                                .lang
+                                .fmt("style.pack.importSuccess", &[("name", pack.name)]);
+                            let use_now = crate::toast::ToastAction {
+                                label: s.t("desktop.useNow"),
+                                callback: std::rc::Rc::new(move |s, _, cx| {
+                                    s.activate_style(pack_id.clone(), cx);
+                                }),
+                            };
+                            if !s.finish_progress_toast(
+                                progress_id,
+                                msg.clone(),
+                                crate::toast::ToastTone::Done,
+                                Some(use_now.clone()),
+                                cx,
+                            ) {
+                                let spec = crate::notifications::NotificationSpec::new(
+                                    msg,
+                                    SharedString::default(),
+                                    crate::notifications::NotifKind::Success,
+                                )
+                                .action(crate::notifications::NotifAction::primary(
+                                    use_now.label,
+                                    use_now.callback,
+                                ));
+                                s.notify(spec, cx);
+                            }
+                        }
+                        Err(e) => {
+                            let err_text = e.to_string();
+                            if !s.finish_progress_toast(
+                                progress_id,
+                                err_text.clone(),
+                                crate::toast::ToastTone::Error,
+                                None,
+                                cx,
+                            ) {
+                                let spec = crate::notifications::NotificationSpec::new(
+                                    s.t("style.pack.importZip"),
+                                    err_text,
+                                    crate::notifications::NotifKind::Error,
+                                );
+                                s.notify(spec, cx);
+                            }
+                        }
                     }
                 },
             )
@@ -62,7 +103,8 @@ impl Workspace {
             _ if s.kind == StylePackKind::Builtin => 0,
             _ => 4,
         });
-        let import = self.t(if self.packs.importing {
+        let import_label = self.t("style.pack.importZip");
+        let import_name = self.t(if self.packs.importing {
             "common.loading"
         } else {
             "style.pack.importZip"
@@ -78,20 +120,25 @@ impl Workspace {
                 self.t("style.pack.desc"),
             ))
             .child(
-                p.solid("import", p.accent())
-                    .named(import.clone())
-                    .px(dp(20.))
-                    .h(dp(40.))
-                    .rounded(radius::md())
-                    .text_size(dp(14.))
-                    .when(!stacked, |d| d.mt(dp(40.)))
-                    .child(icon("archive", 15., white()))
-                    .child(import)
-                    .when_else(
-                        self.packs.importing,
-                        |d| d.opacity(0.55).cursor_default(),
-                        |d| d.on_press(self.click(cx, |s, _, cx| s.import_pack(cx))),
-                    ),
+                p.morph(
+                    "import-pack-morph",
+                    p.solid("import", p.accent())
+                        .named(import_name)
+                        .rounded(radius::md())
+                        .when(!stacked, |d| d.mt(dp(40.)))
+                        .when_else(
+                            self.packs.importing,
+                            |d| d.opacity(0.55).cursor_default(),
+                            |d| d.on_press(self.click(cx, |s, _, cx| s.import_pack(cx))),
+                        ),
+                    import_label,
+                    white(),
+                )
+                .height(40.)
+                .pad_x(20.)
+                .font_size(14.)
+                .leading("archive", 15., white())
+                .busy(self.packs.importing),
             );
         let segments = p.segments();
         let modes = segments.track().children(
@@ -112,7 +159,6 @@ impl Workspace {
         let header = row()
             .gap(dp(12.))
             .flex_shrink_0()
-            .flex_wrap()
             .justify_between()
             .items_start()
             .when(stacked, |d| d.flex_col())
@@ -122,10 +168,13 @@ impl Workspace {
             .child(
                 row()
                     .gap(dp(12.))
-                    .flex_shrink_0()
+                    .flex_1()
+                    .min_w_0()
+                    .items_start()
                     .child(
                         col()
-                            .flex_shrink_0()
+                            .flex_1()
+                            .min_w_0()
                             .gap(dp(4.))
                             .child(
                                 label(
@@ -139,36 +188,46 @@ impl Workspace {
                                 )
                                 .font_weight(FontWeight::SEMIBOLD),
                             )
-                            .child(label(
-                                self.t(if selection {
-                                    "style.pack.selectionListDesc"
-                                } else {
-                                    "style.pack.listDesc"
-                                }),
-                                12.,
-                                p.secondary,
-                            )),
+                            .child(
+                                paragraph(
+                                    self.t(if selection {
+                                        "style.pack.selectionListDesc"
+                                    } else {
+                                        "style.pack.listDesc"
+                                    }),
+                                    12.,
+                                    p.secondary,
+                                )
+                                .line_clamp(2)
+                                .text_ellipsis(),
+                            ),
                     )
                     .when_some(raw.filter(|_| !selection), |d, pack| {
                         let mut title = self.style_label(pack);
                         if pack.active {
                             title = format!("{title} ·{}", self.t("style.pack.active")).into();
                         }
+                        let raw_shell = p
+                            .control("raw")
+                            .named(title.clone())
+                            .bg(p.surface)
+                            .border_1()
+                            .border_color(p.line_strong())
+                            .text_color(p.ink)
+                            .when_else(
+                                pack.active || self.packs.activating,
+                                |d| d.opacity(0.6).cursor_default(),
+                                |d| {
+                                    d.on_press(self.click(cx, |s, _, cx| {
+                                        s.activate_style("builtin.raw".into(), cx)
+                                    }))
+                                },
+                            );
                         d.child(
-                            p.button("raw", title)
-                                .h(dp(27.))
-                                .border_1()
-                                .border_color(p.line_strong())
-                                .text_color(p.ink)
-                                .when_else(
-                                    pack.active || self.packs.activating,
-                                    |d| d.opacity(0.6).cursor_default(),
-                                    |d| {
-                                        d.on_press(self.click(cx, |s, _, cx| {
-                                            s.activate_style("builtin.raw".into(), cx)
-                                        }))
-                                    },
-                                ),
+                            p.morph("raw-style-morph", raw_shell, title, p.ink)
+                                .height(27.)
+                                .pad_x(12.)
+                                .border_inset(2.),
                         )
                     }),
             )
@@ -179,12 +238,15 @@ impl Workspace {
                     .when(stacked, |d| d.w_full().flex_wrap())
                     .child(modes)
                     .child(
-                        p.badge(self.lang.count("style.pack.listCount", self.styles.len()))
-                            .bg(p.surface)
-                            .text_color(p.secondary)
-                            .rounded_full()
-                            .px(dp(12.))
-                            .text_size(dp(12.)),
+                        p.numeric_badge(
+                            self.lang.count("style.pack.listCount", self.styles.len()),
+                            58.,
+                        )
+                        .bg(p.surface)
+                        .text_color(p.secondary)
+                        .rounded_full()
+                        .px(dp(12.))
+                        .text_size(dp(12.)),
                     ),
             );
         let elapsed = self.changed.elapsed().as_secs_f32() * 1000.;
@@ -488,12 +550,12 @@ impl Workspace {
         });
         let title = row()
             .w_full()
-            .flex_wrap()
-            .gap(dp(8.))
+            .min_w_0()
+            .h(dp(24.))
+            .gap(dp(6.))
             .child(
                 label(name.clone(), 15., p.ink)
-                    .flex_shrink_0()
-                    .max_w_full()
+                    .min_w_0()
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD),
             )
@@ -512,7 +574,7 @@ impl Workspace {
                         .rounded_full()
                         .bg(p.green.opacity(0.12))
                         .flex_shrink_0()
-                        .max_w_full()
+                        .max_w(dp(132.))
                         .overflow_hidden()
                         .child(self.github_avatar(login, 16.))
                         .child(
@@ -522,6 +584,7 @@ impl Workspace {
                                 12.,
                                 p.green,
                             )
+                            .min_w_0()
                             .truncate(),
                         ),
                 )
@@ -529,6 +592,7 @@ impl Workspace {
             .when(active, |d| {
                 d.child(
                     row()
+                        .flex_shrink_0()
                         .gap(dp(4.))
                         .child(icon("check", 14., p.blue))
                         .child(pill(self.t("style.pack.current"))),
@@ -610,7 +674,8 @@ impl Workspace {
         let action = p
             .morph(card_id(pack, "activate"), action_shell, activation, action_fg)
             .height(27.)
-            .pad_x(12.);
+            .pad_x(12.)
+            .border_inset(2.);
         let archive = self.t("style.pack.exportShort");
         let edit_title = self.t("style.pack.edit");
         let actions = row()
@@ -674,6 +739,9 @@ impl Workspace {
             // box (the row height came from other cards), which pushed the
             // activate/export/edit/delete row below the card and out of view.
             .child(col().w_full().min_w_0().child(header).child(tags))
-            .child(actions.flex_shrink_0())
+            .child(crate::motion::Disclosure {
+                id: card_id(pack, "actions-slot"),
+                body: Some(actions.flex_shrink_0()),
+            })
     }
 }

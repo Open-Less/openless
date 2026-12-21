@@ -39,6 +39,16 @@ enum PrimaryTab: Int, CaseIterable, Identifiable {
     case .settings: "tab.settings"
     }
   }
+
+  /// SF Symbol used by the system tab bar on iPhone Duo vertical rail.
+  var systemImageName: String {
+    switch self {
+    case .home: "chart.bar"
+    case .vocab: "book"
+    case .styles: "sparkles"
+    case .settings: "slider.horizontal.3"
+    }
+  }
 }
 
 enum FABAction: String, Identifiable {
@@ -67,6 +77,16 @@ enum FABAction: String, Identifiable {
     case .history: .clock
     case .addWord: .plus
     case .importStyle: .cloudUpload
+    }
+  }
+
+  var systemImageName: String {
+    switch self {
+    case .market: "square.grid.2x2"
+    case .translation: "character.bubble"
+    case .history: "clock.arrow.circlepath"
+    case .addWord: "plus.circle"
+    case .importStyle: "square.and.arrow.down"
     }
   }
 }
@@ -172,6 +192,27 @@ final class KeyboardVisibilityStore: ObservableObject {
 final class AppRouter: ObservableObject {
   @Published var selectedTab: PrimaryTab = .home
   @Published var paths: [PrimaryTab: [AppRoute]] = [:]
+
+  init() {
+    #if DEBUG
+    let args = ProcessInfo.processInfo.arguments
+    if args.contains("-OLStartSettings") {
+      selectedTab = .settings
+    } else if args.contains("-OLStartVocab") {
+      selectedTab = .vocab
+    } else if args.contains("-OLStartStyles") {
+      selectedTab = .styles
+    }
+    if args.contains("-OLStartKeyboard") {
+      selectedTab = .settings
+      paths[.settings] = [.keyboardSettings]
+    }
+    if args.contains("-OLStartSpeech") {
+      selectedTab = .settings
+      paths[.settings] = [.speechSettings]
+    }
+    #endif
+  }
   @Published var fabOpen = false
   @Published var vocabSelectionMode = false
   @Published var vocabSelectedCount = 0
@@ -242,6 +283,90 @@ final class AppRouter: ObservableObject {
   }
 }
 
+
+/// Menu content shared by the native Duo toolbar `+` and the portrait-inner bottom `+`.
+private func duoPlusMenuItems(for selectedTab: PrimaryTab) -> [FABAction] {
+  // Native iOS menus lay out items from the anchor upward; reverse the visual order
+  // so contextual action sits at the top, then 风格市场 / 翻译 / 历史.
+  var items: [FABAction] = [.history, .translation, .market]
+  switch selectedTab {
+  case .vocab: items.append(.addWord)
+  case .styles: items.append(.importStyle)
+  case .home, .settings: break
+  }
+  return items
+}
+
+/// Native `NavigationStack.toolbar` `+` menu for the Duo vertical rail. The system
+/// owns rail placement, glass material, anchoring and menu expansion.
+struct DuoRootPlusMenu: View {
+  let selectedTab: PrimaryTab
+  let onAction: (FABAction) -> Void
+
+  var body: some View {
+    Menu {
+      ForEach(duoPlusMenuItems(for: selectedTab)) { item in
+        Button {
+          AppHaptics.selection()
+          onAction(item)
+        } label: {
+          Label {
+            Text(item.title)
+          } icon: {
+            Image(uiImage: KubaiIconRasterizer.image(for: item.kubaiIcon, size: 21, strokeWidth: 1.85))
+              .renderingMode(.template)
+          }
+        }
+        .accessibilityIdentifier("fabMenu.\(item.rawValue)")
+      }
+    } label: {
+      Image(uiImage: KubaiIconRasterizer.image(for: .plus, size: 22, strokeWidth: 1.9))
+        .renderingMode(.template)
+        .accessibilityLabel("快捷入口")
+        .accessibilityIdentifier("dockFAB")
+    }
+    .tint(AppDesign.ink)
+  }
+}
+
+/// Custom glass `+` button placed next to the native bottom tab bar on Duo portrait inner.
+struct DuoRailPlusButton: View {
+  let selectedTab: PrimaryTab
+  let onAction: (FABAction) -> Void
+  let fabSize: CGFloat
+
+  private var menuItems: [FABAction] {
+    duoPlusMenuItems(for: selectedTab)
+  }
+
+  var body: some View {
+    Menu {
+      ForEach(menuItems) { item in
+        Button {
+          AppHaptics.selection()
+          onAction(item)
+        } label: {
+          Label {
+            Text(item.title)
+          } icon: {
+            Image(uiImage: KubaiIconRasterizer.image(for: item.kubaiIcon, size: 21, strokeWidth: 1.85))
+              .renderingMode(.template)
+          }
+        }
+        .accessibilityIdentifier("fabMenu.\(item.rawValue)")
+      }
+    } label: {
+      KubaiLineIcon(.plus, size: 22, strokeWidth: 1.9)
+        .foregroundStyle(AppDesign.ink)
+        .frame(width: fabSize, height: fabSize)
+        .contentShape(Circle())
+        .liquidGlassCircle(interactive: true)
+    }
+    .accessibilityLabel("快捷入口")
+    .accessibilityIdentifier("dockFAB")
+  }
+}
+
 /// Scoped host observing `SettingsSearchStore` and its `filter` so opening search,
 /// typing, or scrolling in Settings never re-evaluates `RootShellView` or the other 3 tabs.
 private struct SettingsTopSearchOverlayHost: View {
@@ -272,6 +397,7 @@ private struct RootBottomChromeHost: View {
   @ObservedObject var router: AppRouter
   @ObservedObject var keyboard: KeyboardVisibilityStore
   let indicatorNS: Namespace.ID
+  let splitDetailActive: Bool
   let onFABAction: (FABAction) -> Void
 
   @State private var measuredFABMenuSize: CGSize = .zero
@@ -279,9 +405,10 @@ private struct RootBottomChromeHost: View {
   @State private var fabUnmountTask: Task<Void, Never>?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.adaptiveWindow) private var adaptiveWindow
 
   private var isRootVisible: Bool {
-    router.path.isEmpty
+    router.path.isEmpty || splitDetailActive
   }
 
   private var dockMounted: Bool {
@@ -329,11 +456,12 @@ private struct RootBottomChromeHost: View {
 
   private var rootChrome: some View {
     ZStack {
-      if dockMounted {
-        let fabSize: CGFloat = 60
+      if dockMounted && !adaptiveWindow.usesNativeTabBar {
+        let dockMetrics = adaptiveWindow.bottomDockMetrics()
+        let fabSize: CGFloat = dockMetrics.buttonSize
         let fabGap: CGFloat = 12
         let fabBottomInset: CGFloat = 6
-        let fabTrailingInset: CGFloat = 14
+        let fabTrailingInset: CGFloat = dockMetrics.left
         let metaballPad: CGFloat = 28
 
         ZStack(alignment: .bottomTrailing) {
@@ -361,6 +489,8 @@ private struct RootBottomChromeHost: View {
             selectedTab: $router.selectedTab,
             fabOpen: $router.fabOpen,
             indicatorNS: indicatorNS,
+            tabWidth: dockMetrics.tabWidth,
+            fabSize: fabSize,
             onActiveTabRetap: { tab in
               router.handleActiveTabRetap(tab)
             }
@@ -496,7 +626,9 @@ struct RootShellView: View {
   @StateObject private var settingsSearch = SettingsSearchStore()
   @StateObject private var keyboardVisibility = KeyboardVisibilityStore()
 
-  @State private var rootSafeAreaTop: CGFloat = RootShellView.initialSafeAreaTop()
+  @State private var rootSafeAreaTop: CGFloat = 0
+  @StateObject private var adaptiveModel = AdaptiveWindowModel()
+  @State private var nativeTabBarFrame: CGRect?
   @State private var wordSheetRecessionProgress: CGFloat = 0
   @State private var wordSheetRecessionInteractive = false
   @State private var centerLiftRecessionProgress: CGFloat = 0
@@ -509,19 +641,26 @@ struct RootShellView: View {
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.appAccentColor) private var appAccentColor
 
-  private static func initialSafeAreaTop() -> CGFloat {
-    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-    let window = scenes.flatMap(\.windows).first(where: \.isKeyWindow) ?? scenes.flatMap(\.windows).first
-    let top = window?.safeAreaInsets.top ?? 0
-    return top > 0 ? top : 54
+  private var isRootVisible: Bool {
+    router.path.isEmpty || settingsSplitActive
   }
 
-  private var isRootVisible: Bool {
-    router.path.isEmpty
+  private var settingsSplitActive: Bool {
+    guard router.selectedTab == .settings, let route = router.paths[.settings]?.last,
+          route.isSettingsDetailRoute else { return false }
+    return adaptiveModel.geometry.settingsSplitRects(detailMinimumWidth: route.settingsSplitMinimumDetailWidth) != nil
+  }
+
+  /// On a vertically divided window a settings detail that cannot sit beside the catalog
+  /// falls back to a single page inside the larger continuous pane instead of crossing the seam.
+  private var settingsPaneDetailActive: Bool {
+    guard router.selectedTab == .settings, let route = router.paths[.settings]?.last,
+          route.isSettingsDetailRoute else { return false }
+    return settingsSplitActive || adaptiveModel.geometry.verticalPanes != nil
   }
 
   private var settingsSearchOverlayVisible: Bool {
-    isRootVisible && router.selectedTab == .settings
+    isRootVisible && router.selectedTab == .settings && !adaptiveWindow.prefersInlineTitleHeader
   }
 
   private var dockMounted: Bool {
@@ -620,11 +759,13 @@ struct RootShellView: View {
         router: router,
         keyboard: keyboardVisibility,
         indicatorNS: dockIndicatorNS,
+        splitDetailActive: settingsSplitActive,
         onFABAction: { action in
           handleFABAction(action)
         }
       )
       .zIndex(60)
+
 
       // L6: Centered Long-Press Card Lift Presentation (Styles — lifts from real source CGRect + drag dismiss)
       if let presentation = router.centerLift {
@@ -645,7 +786,72 @@ struct RootShellView: View {
         .zIndex(65)
       }
     }
+    .modifier(HingePresenceModifier {
+      adaptiveModel.markFoldableDevice()
+    })
+    .overlay {
+      GeometryReader { proxy in
+        let geometry = adaptiveModel.geometry
+        let windowSize = proxy.size
+        let fabSize: CGFloat = usesSystemVerticalBar ? 54 : 60
+        ZStack(alignment: .topLeading) {
+          Color.clear
+            .allowsHitTesting(false)
+          if usesNativeTabBar, !usesSystemVerticalBar, dockMounted, !keyboardVisibility.isVisible {
+            let center: CGPoint = {
+              if usesSystemVerticalBar {
+                if let bar = nativeTabBarFrame, bar.width < bar.height, bar.height < windowSize.height - 40 {
+                  return CGPoint(x: bar.midX, y: bar.minY - 8 - fabSize / 2)
+                }
+                let edge = geometry.sideRailEdge
+                let railWidth = max(edge == .leading ? geometry.safeAreaInsets.leading : geometry.safeAreaInsets.trailing, 1)
+                let x = edge == .leading ? railWidth / 2 : windowSize.width - railWidth / 2
+                let y = windowSize.height - max(geometry.safeAreaInsets.bottom, 34) - 216 - 8 - fabSize / 2
+                return CGPoint(x: x, y: y)
+              }
+              if let bar = nativeTabBarFrame {
+                let x = min(bar.maxX + 8 + fabSize / 2, windowSize.width - geometry.pageMargin - fabSize / 2)
+                return CGPoint(x: max(geometry.pageMargin + fabSize / 2, x), y: bar.midY)
+              }
+              let x = windowSize.width - geometry.pageMargin - fabSize / 2
+              let y = windowSize.height - max(geometry.safeAreaInsets.bottom, 16) - 16 - fabSize / 2
+              return CGPoint(x: x, y: y)
+            }()
+            DuoRailPlusButton(
+              selectedTab: router.selectedTab,
+              onAction: { action in handleFABAction(action) },
+              fabSize: fabSize
+            )
+            .position(x: center.x, y: center.y)
+          }
+        }
+        .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
+      }
+      .ignoresSafeArea()
+    }
     .environment(\.rootSafeAreaTop, rootSafeAreaTop)
+    .environment(\.adaptiveWindow, adaptiveModel.geometry)
+    .background {
+      AdaptiveTraitObserver(
+        onChange: { traits in
+          adaptiveModel.updateTraits(edge: traits.edge, safeAreaInsets: traits.safeAreaInsets)
+        },
+        onFoldable: {
+          adaptiveModel.markFoldableDevice()
+        }
+      )
+      .allowsHitTesting(false)
+      .accessibilityHidden(true)
+      .background {
+        TabBarFrameObserver { frame in
+          guard frame != nativeTabBarFrame else { return }
+          nativeTabBarFrame = frame
+          adaptiveLogger.notice("nativeTabBar frame=\(String(describing: frame), privacy: .public)")
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+      }
+    }
     .dialogAPIHost(dialogAPI)
     .onReceive(dialogAPI.$wordSheetRecessionProgress.removeDuplicates()) { progress in
       wordSheetRecessionProgress = progress
@@ -657,18 +863,12 @@ struct RootShellView: View {
     }
     .background {
       GeometryReader { proxy in
+        let snapshot = proxy.adaptiveSnapshot()
         Color.clear
-          .onAppear {
-            if proxy.safeAreaInsets.top > 0 {
-              rootSafeAreaTop = proxy.safeAreaInsets.top
-            }
-          }
-          .onChange(of: proxy.safeAreaInsets.top) { top in
-            if top > 0 {
-              rootSafeAreaTop = top
-            }
-          }
+          .onAppear { applyAdaptiveSnapshot(snapshot) }
+          .onChange(of: snapshot) { next in applyAdaptiveSnapshot(next) }
       }
+      .ignoresSafeArea()
     }
     .onChange(of: router.selectedTab) { nextTab in
       let dir: CGFloat = nextTab.rawValue >= lastSelectedTab.rawValue ? 1 : -1
@@ -693,13 +893,6 @@ struct RootShellView: View {
         }
       }
     }
-    .onChange(of: router.path.count) { count in
-      if count > 0 && settingsSearch.isOpen {
-        withAnimation(AppDesign.Motion.resolveExit(reduceMotion: reduceMotion)) {
-          settingsSearch.close()
-        }
-      }
-    }
     .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
       if !keyboardVisibility.isVisible {
         keyboardVisibility.isVisible = true
@@ -716,6 +909,23 @@ struct RootShellView: View {
     .task {
       await controller.bootstrap()
     }
+  }
+
+  private func applyAdaptiveSnapshot(_ snapshot: AdaptiveGeometrySnapshot) {
+    rootSafeAreaTop = snapshot.safeAreaInsets.top
+    adaptiveModel.updateSnapshot(snapshot)
+  }
+
+  private var adaptiveWindow: AdaptiveWindowGeometry {
+    adaptiveModel.geometry
+  }
+
+  private var usesSystemVerticalBar: Bool {
+    adaptiveModel.geometry.usesSideRail
+  }
+
+  private var usesNativeTabBar: Bool {
+    adaptiveModel.geometry.usesNativeTabBar
   }
 
   // MARK: - L2 Native TabView Hosting 4 Independent NavigationStacks
@@ -772,20 +982,49 @@ struct RootShellView: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 
+  private func navigationPathBinding(for tab: PrimaryTab) -> Binding<[AppRoute]> {
+    Binding(
+      get: {
+        if tab == .settings, settingsPaneDetailActive {
+          return []
+        }
+        return router.paths[tab, default: []]
+      },
+      set: { router.paths[tab] = $0 }
+    )
+  }
+
   @ViewBuilder
   private func tabNavigationStack<Root: View>(
     for tab: PrimaryTab,
     @ViewBuilder root: () -> Root
   ) -> some View {
-    NavigationStack(path: router.pathBinding(for: tab)) {
+    NavigationStack(path: navigationPathBinding(for: tab)) {
       root()
         .navigationDestination(for: AppRoute.self) { route in
           destinationView(for: route)
         }
-        .toolbar(.hidden, for: .tabBar)
+        .toolbar {
+          if usesSystemVerticalBar, router.path.isEmpty {
+            ToolbarItem(placement: .bottomBar) {
+              DuoRootPlusMenu(selectedTab: router.selectedTab) { action in
+                handleFABAction(action)
+              }
+            }
+          }
+        }
+        .toolbar(usesNativeTabBar ? .visible : .hidden, for: .tabBar)
     }
     .tint(AppDesign.accentColor(for: appAccentColor))
-    .toolbar(.hidden, for: .tabBar)
+    .toolbar(usesNativeTabBar ? .visible : .hidden, for: .tabBar)
+    .tabItem {
+      Label {
+        Text(tab.title)
+      } icon: {
+        Image(uiImage: KubaiIconRasterizer.image(for: tab.kubaiIcon, size: 24, strokeWidth: 1.85))
+          .renderingMode(.template)
+      }
+    }
     .tag(tab)
   }
 
@@ -793,130 +1032,13 @@ struct RootShellView: View {
 
   @ViewBuilder
   private func destinationView(for route: AppRoute) -> some View {
-    switch route {
-    case .history:
-      HistoryScreen(
-        content: controller.content,
-        providers: controller.providers,
-        router: router,
-        dialogAPI: dialogAPI,
-        zoomNS: zoomNS
-      )
-
-    case .historyDetail(let entry):
-      HistoryDetailView(
-        entry: entry,
-        content: controller.content,
-        providers: controller.providers,
-        dialogAPI: dialogAPI
-      )
-      .zoomTransitionDestination(id: "history-\(entry.id)", in: zoomNS)
-
-    case .styleMarket:
-      StyleMarketScreen(
-        content: controller.content,
-        router: router,
-        dialogAPI: dialogAPI,
-        zoomNS: zoomNS
-      )
-
-    case .styleMarketDetail(let style):
-      StyleMarketDetailView(
-        style: style,
-        content: controller.content,
-        dialogAPI: dialogAPI
-      )
-      .zoomTransitionDestination(id: "market-\(style.id)", in: zoomNS)
-
-    case .styleDetail(let style):
-      StyleDetailView(
-        style: style,
-        content: controller.content,
-        providers: controller.providers,
-        dialogAPI: dialogAPI
-      )
-      .zoomTransitionDestination(id: "style-\(style.id)", in: zoomNS)
-
-    case .translation:
-      TranslationScreen(
-        content: controller.content,
-        providers: controller.providers,
-        dialogAPI: dialogAPI
-      )
-      .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
-
-    case .account:
-      AccountSettingsScreen(
-        account: controller.account,
-        dialogAPI: dialogAPI
-      )
-      .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
-
-    case .speechSettings:
-      VoiceSettingsScreen(
-        voice: controller.voice,
-        providers: controller.providers,
-        router: router,
-        dialogAPI: dialogAPI
-      )
-      .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
-
-    case .audioEnhancement:
-      AudioEnhancementScreen(
-        voice: controller.voice,
-        dialogAPI: dialogAPI
-      )
-
-    case .keyboardSettings:
-      KeyboardSettingsScreen(
-        controller: controller,
-        voice: controller.voice,
-        content: controller.content,
-        router: router
-      )
-      .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
-
-    case .keyboardTrial:
-      KeyboardTrialView(
-        voice: controller.voice,
-        preferences: controller.interfacePreferences
-      )
-
-    case .keyboardInstallation:
-      KeyboardInstallationView(controller: controller)
-        .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
-
-    case .typingSettings:
-      TypingSettingsScreen(voice: controller.voice)
-        .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
-
-    case .interfacePreferences:
-      InterfacePreferencesScreen(preferences: controller.interfacePreferences)
-        .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
-
-    case .developerMode:
-      DeveloperSettingsScreen(
-        controller: controller,
-        providers: controller.providers,
-        dialogAPI: dialogAPI
-      )
-      .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
-
-    case .help:
-      HelpAboutScreen(section: .help, router: router)
-        .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
-
-    case .releaseNotes:
-      HelpAboutScreen(section: .releaseNotes, router: router)
-
-    case .privacy:
-      HelpAboutScreen(section: .privacy, router: router)
-        .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
-
-    case .licenses:
-      HelpAboutScreen(section: .licenses, router: router)
-        .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
-    }
+    AppRouteView(
+      route: route,
+      controller: controller,
+      router: router,
+      dialogAPI: dialogAPI,
+      zoomNS: zoomNS
+    )
   }
 
   private func handleFABAction(_ action: FABAction) {
@@ -941,6 +1063,8 @@ private struct OfficialLiquidDockRow: View {
   @Binding var selectedTab: PrimaryTab
   @Binding var fabOpen: Bool
   let indicatorNS: Namespace.ID
+  let tabWidth: CGFloat
+  let fabSize: CGFloat
   let onActiveTabRetap: (PrimaryTab) -> Void
 
   @State private var tabPulse: [PrimaryTab: Int] = [:]
@@ -955,13 +1079,12 @@ private struct OfficialLiquidDockRow: View {
   @Environment(\.appAccentColor) private var appAccentColor
 
   private let dockHeight: CGFloat = 62
-  private let fabSize: CGFloat = 60
   private let innerPadding: CGFloat = 4
 
   var body: some View {
     // Keep the 4-tab capsule and the circular `+` button in separate glass scopes (no horizontal fusion),
     // while `+` retains its dedicated vertical sticky metaball pull-up with `FABFlyoutMenuCard`.
-    HStack(spacing: 12) {
+    HStack(spacing: 8) {
       slidingTabCapsule
 
       // Right Same-Row Independent Circular `+` / `×` Liquid Glass Button (60×60pt)
@@ -1117,8 +1240,7 @@ private struct OfficialLiquidDockRow: View {
           }
       )
     }
-    .frame(height: dockHeight)
-    .frame(maxWidth: .infinity)
+    .frame(width: tabWidth, height: dockHeight)
     .liquidGlassCapsule(interactive: false)
     .matchedGeometryIfMotion(id: "rootBottomCapsule", in: indicatorNS, reduceMotion: reduceMotion)
     .accessibilityElement(children: .contain)

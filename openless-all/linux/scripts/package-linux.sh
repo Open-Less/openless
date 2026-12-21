@@ -38,6 +38,8 @@ if ! command -v rpmbuild >/dev/null; then
   fi
 fi
 VERSION=${OPENLESS_LINUX_VERSION:?set OPENLESS_LINUX_VERSION (e.g. 2.0.2-Beta.3-172)}
+FAST_PACKAGE=0
+[ "${OPENLESS_LINUX_FAST:-0}" = 1 ] && FAST_PACKAGE=1
 REVISION=$(cat "$LINUX_ROOT/host/package-revision")
 EXPECTED_VERSION="${VERSION%-*}-${REVISION}"
 if [ "$VERSION" != "$EXPECTED_VERSION" ]; then
@@ -187,7 +189,9 @@ if [ "$edition" = ui ]; then
 fi
 bash "$LINUX_ROOT/scripts/check-system-libs.sh" "$DEB_ROOT"
 if [ "$FORMATS" != rpm ]; then
-  dpkg-deb --build --root-owner-group "$DEB_ROOT" \
+  deb_build=(--build --root-owner-group)
+  if [ "$FAST_PACKAGE" = 1 ]; then deb_build=(-Zzstd -z1 "${deb_build[@]}"); fi
+  dpkg-deb "${deb_build[@]}" "$DEB_ROOT" \
     "$OUTPUT/${ARTIFACT_NAME}-${VERSION}-x86_64.deb"
 fi
 
@@ -216,6 +220,7 @@ BuildArch: x86_64
 %global _build_id_links none
 %global __strip /bin/true
 %global __os_install_post %{nil}
+$(if [ "$FAST_PACKAGE" = 1 ]; then printf '%%define _binary_payload w1.gzdio'; fi)
 Requires: $RPM_DEPENDS
 $RPM_RECOMMENDS
 Conflicts: $CONFLICTS

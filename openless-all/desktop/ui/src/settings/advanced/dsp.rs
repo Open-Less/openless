@@ -478,7 +478,15 @@ impl Workspace {
         let reset = p
             .button("reset-dsp", t("reset"))
             .on_press(self.click(cx, |s, _, cx| {
-                s.edit("/audioDsp", json!(AudioDspConfig::default()), cx)
+                let previous = s.prefs.audio_dsp.clone();
+                s.edit("/audioDsp", json!(AudioDspConfig::default()), cx);
+                s.toast_undo(
+                    s.t("desktop.dspReset"),
+                    std::rc::Rc::new(move |s, _, cx| {
+                        s.edit("/audioDsp", json!(previous.clone()), cx);
+                    }),
+                    cx,
+                );
             }));
         prefix.child(main).child(tone).child(order).child(row().justify_end().child(reset))
     }

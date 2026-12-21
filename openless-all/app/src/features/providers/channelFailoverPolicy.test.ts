@@ -30,12 +30,29 @@ const selected = (allowed: Channel[]) =>
     .map((c) => c.id);
 equal(
   choices([]).map((c) => c.id),
-  ['two', 'three'],
+  ['two', 'three', 'local'],
 );
 equal(selected([]), []);
 equal(selected([list[2], list[1]]), ['two', 'three']);
+equal(selected([list[4]]), ['local']);
 equal(selected([channel('two', 'groq')]), []);
-equal(backupChoices('asr', list, 'local', descriptors, list), []);
+// A local primary falls back to approved cloud channels, in list order.
+equal(
+  backupChoices('asr', list, 'local', descriptors, [list[1]])
+    .filter((c) => c.approved)
+    .map((c) => c.id),
+  ['two'],
+);
+equal(
+  backupChoices('asr', list, 'local', descriptors, []).map((c) => c.id),
+  ['first', 'two', 'three'],
+);
+// Experimental engines never take part.
+equal(
+  backupChoices('asr', [...list, channel('exp', 'experimental-textstream')], 'first', descriptors, [])
+    .map((c) => c.id),
+  ['two', 'three', 'local'],
+);
 equal(backupChoices('asr', list, null, descriptors, list), []);
 const approved = approveBackup([], list[1], true);
 equal(approved, [{ id: 'two', providerType: 'whisper' }]);

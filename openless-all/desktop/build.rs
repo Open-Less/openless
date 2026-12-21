@@ -48,6 +48,10 @@ fn main() {
                 speech_build::build_experimental_gemma(
                     "../macos/host/src/asr/local/experimental/gemma.swift",
                 );
+                speech_build::build_swift(
+                    "OpenlessSpeechAnalyzer",
+                    "../macos/host/src/asr/apple_speech_analyzer.swift",
+                );
             }
         }
         "windows" => {

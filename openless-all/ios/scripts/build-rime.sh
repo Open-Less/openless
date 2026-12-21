@@ -58,8 +58,12 @@ else
 fi
 if [ -x "$ROOT/.build/rime-host/install/bin/rime_deployer" ]; then
   mkdir -p "$ROOT/Resources/Rime" "$ROOT/Resources/Licenses"
-  python3 "$ROOT/scripts/build-predictions.py"
-  DYLD_LIBRARY_PATH="$ROOT/.build/rime-host/install/lib" "$ROOT/.build/rime-host/install/bin/rime_deployer" --build "$ROOT/Resources/Rime" "$ROOT/Resources/Rime" "$ROOT/Resources/Rime/build"
+  if [ "${OPENLESS_PREDICTIONS_READY:-0}" != 1 ]; then
+    python3 "$ROOT/scripts/build-predictions.py"
+  fi
+  if [ "${OPENLESS_RIME_TABLES_READY:-0}" != 1 ]; then
+    DYLD_LIBRARY_PATH="$ROOT/.build/rime-host/install/lib" "$ROOT/.build/rime-host/install/bin/rime_deployer" --build "$ROOT/Resources/Rime" "$ROOT/Resources/Rime" "$ROOT/Resources/Rime/build"
+  fi
   # Deployment metadata is generated on the build machine, not user data to ship.
   rm -f "$ROOT/Resources/Rime/user.yaml"
   cp "$SOURCE/LICENSE" "$ROOT/Resources/Licenses/librime-LICENSE.txt"

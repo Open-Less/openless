@@ -11,6 +11,7 @@ import * as React from 'react';
 import { AppWindow } from 'lucide-react';
 import { Tooltip as BaseTooltip } from '@base-ui/react/tooltip';
 import { usePopupViewport } from '../layout/AppViewport';
+import { HeadingText } from '../layout/HeadingText';
 import { HoverLabelController } from '../../lib/hoverIntent';
 import { motionCurve, motionDuration, motionEasing } from '../../lib/motionTiming';
 import { motion, useReducedMotion, type Transition } from 'framer-motion';
@@ -584,7 +585,9 @@ const GitHubActivity = ({
       style={{ width, ...style }}
     >
       <div ref={headingRef} className="ol-gha-heading-row">
-        <p className="ol-gha-heading">{headingText}</p>
+        <p className="ol-gha-heading ol-text-numeric">
+          <HeadingText>{headingText}</HeadingText>
+        </p>
         {summary}
       </div>
 

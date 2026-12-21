@@ -205,7 +205,11 @@ use tokio_rustls::TlsAcceptor;
 mod assets {
     pub const INDEX_HTML: &str = include_str!("../../../app/assets/remote-input/index.html");
     pub const APP_JS: &str = include_str!("../../../app/assets/remote-input/app.js");
-    pub const STYLE_CSS: &str = include_str!("../../../app/assets/remote-input/style.css");
+    pub const STYLE_CSS: &str = concat!(
+        include_str!("../../../app/shared/motion.css"),
+        "\n",
+        include_str!("../../../app/assets/remote-input/style.css"),
+    );
     pub const ICON_PNG: &[u8] = include_bytes!("../../../app/assets/remote-input/icon.png");
     pub const MIC_PNG: &[u8] = include_bytes!("../../../app/assets/remote-input/mic.png");
     pub const DONE_PNG: &[u8] = include_bytes!("../../../app/assets/remote-input/done.png");

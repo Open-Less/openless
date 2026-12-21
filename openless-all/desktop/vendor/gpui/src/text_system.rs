@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Bounds, DevicePixels, Hsla, Pixels, PlatformTextSystem, Point, Result, SharedString, Size,
-    StrikethroughStyle, UnderlineStyle, px,
+    StrikethroughStyle, TextWrap, UnderlineStyle, px,
 };
 use anyhow::{Context as _, anyhow};
 use collections::FxHashMap;
@@ -172,6 +172,21 @@ impl TextSystem {
     /// in the font. superimposed over one another.
     pub fn bounding_box(&self, font_id: FontId, font_size: Pixels) -> Bounds<Pixels> {
         self.read_metrics(font_id, |metrics| metrics.bounding_box(font_size))
+    }
+
+    /// Get the typographic ink bounds for an already-shaped glyph id.
+    pub(crate) fn glyph_typographic_bounds(
+        &self,
+        font_id: FontId,
+        font_size: Pixels,
+        glyph_id: GlyphId,
+    ) -> Result<Bounds<Pixels>> {
+        let bounds = self
+            .platform_text_system
+            .typographic_bounds(font_id, glyph_id)?;
+        Ok(self.read_metrics(font_id, |metrics| {
+            (bounds / metrics.units_per_em as f32 * font_size.0).map(px)
+        }))
     }
 
     /// Get the typographic bounds for the given character, in the given font and size.
@@ -414,12 +429,31 @@ impl WindowTextSystem {
         wrap_width: Option<Pixels>,
         line_clamp: Option<usize>,
     ) -> Result<SmallVec<[WrappedLine; 1]>> {
+        self.shape_text_with_wrap(
+            text,
+            font_size,
+            runs,
+            wrap_width,
+            line_clamp,
+            TextWrap::Normal,
+        )
+    }
+
+    /// Like [`Self::shape_text`], with an explicit [`TextWrap`] strategy (`Normal`, `Balance`, `Pretty`).
+    pub fn shape_text_with_wrap(
+        &self,
+        text: SharedString,
+        font_size: Pixels,
+        runs: &[TextRun],
+        wrap_width: Option<Pixels>,
+        line_clamp: Option<usize>,
+        text_wrap: TextWrap,
+    ) -> Result<SmallVec<[WrappedLine; 1]>> {
         let mut runs = runs.iter().filter(|run| run.len > 0).cloned().peekable();
         let mut font_runs = self.font_runs_pool.lock().pop().unwrap_or_default();
 
         let mut lines = SmallVec::new();
         let mut line_start = 0;
-        let mut max_wrap_lines = line_clamp.unwrap_or(usize::MAX);
         let mut wrapped_lines = 0;
 
         let mut process_line = |line_text: SharedString| {
@@ -481,7 +515,8 @@ impl WindowTextSystem {
                 font_size,
                 &font_runs,
                 wrap_width,
-                Some(max_wrap_lines - wrapped_lines),
+                remaining_line_clamp(line_clamp, wrapped_lines),
+                text_wrap,
             );
             wrapped_lines += layout.wrap_boundaries.len();
 
@@ -755,7 +790,7 @@ impl TextRun {
 }
 
 /// An identifier for a specific glyph, as returned by [`WindowTextSystem::layout_line`].
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Hash)]
 #[repr(C)]
 pub struct GlyphId(pub(crate) u32);
 
@@ -904,6 +939,11 @@ impl FontMetrics {
     }
 }
 
+#[inline]
+fn remaining_line_clamp(line_clamp: Option<usize>, wrapped_lines: usize) -> Option<usize> {
+    line_clamp.map(|limit| limit.saturating_sub(wrapped_lines))
+}
+
 #[allow(unused)]
 pub(crate) fn font_name_with_fallbacks<'a>(name: &'a str, system: &'a str) -> &'a str {
     // Note: the "Zed Plex" fonts were deprecated as we are not allowed to use "Plex"
@@ -914,5 +954,18 @@ pub(crate) fn font_name_with_fallbacks<'a>(name: &'a str, system: &'a str) -> &'
         ".ZedSans" | "Zed Plex Sans" => "IBM Plex Sans",
         ".ZedMono" | "Zed Plex Mono" => "Lilex",
         _ => name,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::remaining_line_clamp;
+
+    #[test]
+    fn remaining_line_clamp_preserves_none_and_saturates_clamped_lines() {
+        assert_eq!(remaining_line_clamp(None, 0), None);
+        assert_eq!(remaining_line_clamp(None, 5), None);
+        assert_eq!(remaining_line_clamp(Some(3), 1), Some(2));
+        assert_eq!(remaining_line_clamp(Some(2), 5), Some(0));
     }
 }

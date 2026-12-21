@@ -18,10 +18,12 @@ struct SettingsScreen: View {
   @State private var versionTapCount = 0
   @State private var tapResetTask: Task<Void, Never>?
   @State private var rowPulses: [String: Int] = [:]
+  @State private var inlineSearchFocusRequested = false
   @Namespace private var searchRowNS
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.appAccentColor) private var appAccentColor
+  @Environment(\.adaptiveWindow) private var adaptiveWindow
 
   init(
     controller: AppController,
@@ -66,69 +68,88 @@ struct SettingsScreen: View {
     searchFilter.query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
   }
 
+  private var inlineHeader: Bool {
+    adaptiveWindow.prefersInlineTitleHeader
+  }
+
+  private var pageMargin: CGFloat {
+    adaptiveWindow.pageMargin
+  }
+
+  private var settingsPath: [AppRoute] {
+    router.paths[.settings, default: []]
+  }
+
+  private var splitRoute: AppRoute? {
+    guard let last = settingsPath.last, last.isSettingsDetailRoute else { return nil }
+    return last
+  }
+
+  private var splitRects: (catalog: CGRect, detail: CGRect)? {
+    guard let route = splitRoute else { return nil }
+    return adaptiveWindow.settingsSplitRects(detailMinimumWidth: route.settingsSplitMinimumDetailWidth)
+  }
+
+  private var isSplitActive: Bool {
+    splitRects != nil && splitRoute != nil
+  }
+
+  private var searchResults: [SettingEntry] {
+    allSearchableEntries.filter { entry in
+      entry.title.lowercased().contains(trimmedQuery)
+        || entry.keywords.contains(where: { $0.lowercased().contains(trimmedQuery) })
+    }
+  }
+
+  private func routeTitle(for route: AppRoute) -> String {
+    switch route {
+    case .account: "账户与同步"
+    case .speechSettings: "语音识别"
+    case .audioEnhancement: "语音降噪与增强"
+    case .keyboardSettings: "键盘"
+    case .keyboardTrial: "试用键盘"
+    case .keyboardInstallation: "添加键盘"
+    case .typingSettings: "默认打字布局"
+    case .interfacePreferences: "界面语言与外观"
+    case .developerMode: "开发者模式"
+    case .help: "帮助中心"
+    case .releaseNotes: "版本说明"
+    case .privacy: "数据与认证"
+    case .licenses: "开源许可"
+    default: "设置"
+    }
+  }
+
+  private func isSelected(_ route: AppRoute) -> Bool {
+    isSplitActive && settingsPath.last == route
+  }
+
+  private func selectRoute(_ route: AppRoute, zoomSourceID: String? = nil) {
+    if isSplitActive {
+      inlineSearchFocusRequested = false
+      router.fabOpen = false
+      router.centerLift = nil
+      router.paths[.settings] = [route]
+    } else {
+      router.push(route, zoomSourceID: zoomSourceID)
+    }
+  }
+
+  // MARK: - Body
+
   var body: some View {
     let _ = appAccentColor
-    ScrollViewReader { scrollProxy in
-      ScrollView {
-        VStack(alignment: .leading, spacing: AppDesign.Space.section) {
-          Color.clear.frame(height: 0).id("settingsTopAnchor")
-          if #unavailable(iOS 18.0) {
-            GeometryReader { geo in
-              Color.clear.preference(
-                key: SettingsLegacyScrollOffsetKey.self,
-                value: geo.frame(in: .named("settingsScrollSpace")).minY
-              )
-            }
-            .frame(height: 0)
-          }
-          if trimmedQuery.isEmpty {
-            accountCard
-              .matchedGeometryIfMotion(id: "settings-row-account", in: searchRowNS, properties: .position, reduceMotion: reduceMotion)
-              .transition(.opacity)
-
-            settingsGroup(title: "输入与文字", entries: inputEntries)
-              .transition(.opacity)
-
-            settingsGroup(title: "界面语言与外观", entries: preferenceEntries)
-              .transition(.opacity)
-
-            settingsGroup(title: "关于", entries: supportEntries)
-              .transition(.opacity)
-
-            versionFooter
-              .transition(.opacity)
-          } else {
-            let results = allSearchableEntries.filter { entry in
-              entry.title.lowercased().contains(trimmedQuery)
-                || entry.keywords.contains(where: { $0.lowercased().contains(trimmedQuery) })
-            }
-            if results.isEmpty {
-              FlatEmptyStateView(
-                icon: .search,
-                title: "没有匹配的设置项",
-                subtitle: "试试其他搜索词。"
-              )
-              .padding(.top, 24)
-              .transition(.opacity)
-            } else {
-              settingsGroup(title: "搜索", entries: results, isSearchResult: true)
-                .transition(.opacity)
-            }
-          }
-        }
-        .animation(
-          AppDesign.Motion.resolve(AppDesign.Motion.inScreenReorder, reduceMotion: reduceMotion),
-          value: trimmedQuery
-        )
-        .padding(.horizontal, AppDesign.Space.page)
-        .padding(.top, 8)
-        .padding(.bottom, AppDesign.Space.dockClearance)
-      }
-      .scrollDismissesKeyboard(.interactively)
-      .onChange(of: scrollToTopTick) { _ in
-        withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
-          scrollProxy.scrollTo("settingsTopAnchor", anchor: .top)
-        }
+    Group {
+      if isSplitActive, let rects = splitRects, let route = splitRoute {
+        splitLayout(catalog: rects.catalog, detail: rects.detail, route: route)
+      } else if let panes = adaptiveWindow.verticalPanes, let route = splitRoute {
+        singlePaneDetailLayout(panes: panes, route: route)
+      } else if let panes = adaptiveWindow.verticalPanes, adaptiveWindow.usesTwoColumnGroups {
+        divisionRootLayout(panes: panes)
+      } else if inlineHeader {
+        inlineRootLayout
+      } else {
+        legacyRootLayout
       }
     }
     .coordinateSpace(name: "settingsScrollSpace")
@@ -147,29 +168,395 @@ struct SettingsScreen: View {
     .scrollContentBackground(.hidden)
     .background { PersistentAppBackground() }
     .softScrollEdges([.top, .bottom])
-    .navigationTitle("设置")
-    .onDisappear {
-      tapResetTask?.cancel()
-      tapResetTask = nil
-      versionTapCount = 0
-    }
-    .navigationBarTitleDisplayMode(.large)
-    .toolbarBackground(.automatic, for: .navigationBar)
+    .navigationTitle(adaptiveWindow.usesSideRail ? "" : "设置")
+    .navigationBarTitleDisplayMode(inlineHeader ? .inline : .large)
+    .toolbarBackground(adaptiveWindow.usesSideRail ? .hidden : .automatic, for: .navigationBar)
+    .toolbar((inlineHeader && !adaptiveWindow.usesSideRail) ? .hidden : .visible, for: .navigationBar)
     .toolbar {
       // Only hide the inline centered "设置" title when scrolled into the top bar's search path.
-      // Observing `searchFilter.hideInlineTitle` instead of `search.isOpen` guarantees ZERO
-      // `SettingsScreen.body` re-evaluation when opening search at the top of Settings.
-      if searchFilter.hideInlineTitle {
+      if !inlineHeader, searchFilter.hideInlineTitle {
         ToolbarItem(placement: .principal) {
           Color.clear.frame(width: 1, height: 1)
         }
       }
+    }
+    .ignoresSafeArea(.container, edges: adaptiveWindow.usesSideRail ? .top : [])
+    .onChange(of: settingsPath.count) { count in
+      if count > 0 {
+        inlineSearchFocusRequested = false
+      }
+    }
+    .onChange(of: search.isOpen) { isOpen in
+      if !isOpen {
+        inlineSearchFocusRequested = false
+      }
+    }
+    .onDisappear {
+      tapResetTask?.cancel()
+      tapResetTask = nil
+      versionTapCount = 0
+      inlineSearchFocusRequested = false
     }
     .task {
       if account.status == nil {
         await account.load()
       }
     }
+  }
+
+  // MARK: - Inline Header + Root Scroll (Duo / iPad)
+
+  private var inlineRootLayout: some View {
+    let width = adaptiveWindow.contentWidth
+    let twoColumn = adaptiveWindow.usesTwoColumnGroups && trimmedQuery.isEmpty
+    return VStack(spacing: 0) {
+      inlineHeaderRow(availableWidth: width)
+        .frame(maxWidth: width)
+        .frame(maxWidth: .infinity)
+      ScrollViewReader { scrollProxy in
+        ScrollView {
+          VStack(alignment: .leading, spacing: AppDesign.Space.section) {
+            Color.clear.frame(height: 0).id("settingsTopAnchor")
+            if #unavailable(iOS 18.0) {
+              GeometryReader { geo in
+                Color.clear.preference(
+                  key: SettingsLegacyScrollOffsetKey.self,
+                  value: geo.frame(in: .named("settingsScrollSpace")).minY
+                )
+              }
+              .frame(height: 0)
+            }
+            if trimmedQuery.isEmpty {
+              if twoColumn {
+                HStack(alignment: .top, spacing: adaptiveWindow.columnGap) {
+                  VStack(alignment: .leading, spacing: AppDesign.Space.section) {
+                    accountCard
+                    settingsGroup(title: "输入与文字", entries: inputEntries)
+                  }
+                  .frame(maxWidth: .infinity, alignment: .leading)
+                  VStack(alignment: .leading, spacing: AppDesign.Space.section) {
+                    settingsGroup(title: "界面语言与外观", entries: preferenceEntries)
+                    settingsGroup(title: "关于", entries: supportEntries)
+                    versionFooter
+                  }
+                  .frame(maxWidth: .infinity, alignment: .leading)
+                }
+              } else {
+                singleColumnGroups
+              }
+            } else {
+              searchResultsContent
+            }
+          }
+          .animation(
+            AppDesign.Motion.resolve(AppDesign.Motion.inScreenReorder, reduceMotion: reduceMotion),
+            value: trimmedQuery
+          )
+          .frame(maxWidth: width)
+          .frame(maxWidth: .infinity)
+          .padding(.top, 0)
+          .padding(.bottom, adaptiveWindow.rootScrollBottomClearance)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .onChange(of: scrollToTopTick) { _ in
+          withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
+            scrollProxy.scrollTo("settingsTopAnchor", anchor: .top)
+          }
+        }
+      }
+    }
+  }
+
+  // MARK: - Division-aware Root Layout (Duo half-open)
+
+  private func divisionRootLayout(panes: (left: CGRect, right: CGRect)) -> some View {
+    let seam = max(0, panes.right.minX - panes.left.maxX)
+    let leftWidth = max(0, panes.left.width - 2 * pageMargin)
+    let rightWidth = max(0, panes.right.width - 2 * pageMargin)
+    let hasQuery = !trimmedQuery.isEmpty
+    return VStack(spacing: 0) {
+      HStack(spacing: 0) {
+        inlineHeaderRow(availableWidth: leftWidth)
+          .padding(.horizontal, pageMargin)
+          .frame(width: leftWidth + 2 * pageMargin, alignment: .leading)
+        Color.clear.frame(width: seam, height: 0)
+        Color.clear.frame(width: panes.right.width, height: 0)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+
+      ScrollViewReader { scrollProxy in
+        ScrollView {
+          HStack(alignment: .top, spacing: 0) {
+            VStack(alignment: .leading, spacing: AppDesign.Space.section) {
+              Color.clear.frame(height: 0).id("settingsTopAnchor")
+              if hasQuery {
+                searchResultsContent
+              } else {
+                accountCard
+                settingsGroup(title: "输入与文字", entries: inputEntries)
+              }
+            }
+            .frame(width: leftWidth, alignment: .leading)
+            .padding(.horizontal, pageMargin)
+
+            Color.clear.frame(width: seam, height: 1)
+
+            VStack(alignment: .leading, spacing: AppDesign.Space.section) {
+              if !hasQuery {
+                settingsGroup(title: "界面语言与外观", entries: preferenceEntries)
+                settingsGroup(title: "关于", entries: supportEntries)
+                versionFooter
+              }
+            }
+            .frame(width: rightWidth, alignment: .leading)
+            .padding(.horizontal, pageMargin)
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.bottom, adaptiveWindow.rootScrollBottomClearance)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .onChange(of: scrollToTopTick) { _ in
+          withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
+            scrollProxy.scrollTo("settingsTopAnchor", anchor: .top)
+          }
+        }
+      }
+    }
+  }
+
+  // MARK: - Split Catalog + Detail Layout (iPad wide / Duo open)
+
+  private func splitLayout(catalog: CGRect, detail: CGRect, route: AppRoute) -> some View {
+    let gap = max(0, detail.minX - catalog.maxX)
+    let leading = max(0, catalog.minX - adaptiveWindow.usableRect.minX)
+    let catalogMargin = pageMargin
+    let catalogWidth = max(0, catalog.width - 2 * catalogMargin)
+    let detailMargin = pageMargin
+    let detailContentWidth = min(max(0, detail.width - 2 * detailMargin), 680)
+    return HStack(spacing: 0) {
+      VStack(spacing: 0) {
+        inlineHeaderRow(availableWidth: catalogWidth)
+          .padding(.horizontal, catalogMargin)
+          .frame(width: catalog.width, alignment: .leading)
+        ScrollViewReader { scrollProxy in
+          ScrollView {
+            VStack(alignment: .leading, spacing: AppDesign.Space.section) {
+              Color.clear.frame(height: 0).id("settingsTopAnchor")
+              if #unavailable(iOS 18.0) {
+                GeometryReader { geo in
+                  Color.clear.preference(
+                    key: SettingsLegacyScrollOffsetKey.self,
+                    value: geo.frame(in: .named("settingsScrollSpace")).minY
+                  )
+                }
+                .frame(height: 0)
+              }
+              if trimmedQuery.isEmpty {
+                catalogGroups
+              } else {
+                searchResultsContent
+              }
+            }
+            .animation(
+              AppDesign.Motion.resolve(AppDesign.Motion.inScreenReorder, reduceMotion: reduceMotion),
+              value: trimmedQuery
+            )
+            .padding(.horizontal, catalogMargin)
+            .padding(.bottom, adaptiveWindow.rootScrollBottomClearance)
+          }
+          .scrollDismissesKeyboard(.interactively)
+          .onChange(of: scrollToTopTick) { _ in
+            withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
+              scrollProxy.scrollTo("settingsTopAnchor", anchor: .top)
+            }
+          }
+        }
+      }
+      .frame(width: catalog.width, alignment: .leading)
+
+      Color.clear.frame(width: gap, height: 1)
+
+      VStack(spacing: 0) {
+        detailHeader(route: route, margin: detailMargin)
+        AppRouteView(
+          route: route,
+          controller: controller,
+          router: router,
+          dialogAPI: dialogAPI,
+          zoomNS: zoomNS
+        )
+        .frame(maxWidth: detailContentWidth)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      }
+      .frame(width: detail.width, alignment: .leading)
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(.leading, leading)
+  }
+
+  private func detailHeader(route: AppRoute, margin: CGFloat) -> some View {
+    HStack(spacing: 8) {
+      Button {
+        AppHaptics.selection()
+        router.pop()
+      } label: {
+        KubaiLineIcon(.chevL, size: 18, strokeWidth: 2.0)
+          .foregroundStyle(AppDesign.ink)
+          .frame(width: 44, height: 44)
+          .contentShape(Circle())
+          .liquidGlassCircle(interactive: true)
+      }
+      .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
+      .accessibilityLabel("返回")
+      .accessibilityIdentifier("settingsSplitBack")
+
+      Text(routeTitle(for: route))
+        .font(.system(size: 24, weight: .bold))
+        .foregroundStyle(AppDesign.ink)
+        .lineLimit(1)
+
+      Spacer(minLength: 8)
+    }
+    .padding(.horizontal, margin)
+    .frame(minHeight: 56)
+    .padding(.top, 8)
+    .padding(.bottom, 12)
+  }
+
+  /// Half-open / divided window fallback: a detail that cannot fit beside the catalog is
+  /// shown in the larger continuous pane so no control crosses the seam.
+  private func singlePaneDetailLayout(panes: (left: CGRect, right: CGRect), route: AppRoute) -> some View {
+    let margin = pageMargin
+    let seam = max(0, panes.right.minX - panes.left.maxX)
+    let leftContent = max(0, panes.left.width - 2 * margin)
+    let rightContent = max(0, panes.right.width - 2 * margin)
+    let minimum = route.settingsSplitMinimumDetailWidth
+    let useLeft: Bool = {
+      if leftContent >= minimum, leftContent >= rightContent { return true }
+      if rightContent >= minimum, rightContent > leftContent { return false }
+      return leftContent >= rightContent
+    }()
+    let paneContentWidth = useLeft ? leftContent : rightContent
+    let detailWidth = min(paneContentWidth, 680)
+    let detailPaneWidth = useLeft ? panes.left.width : panes.right.width
+    return HStack(alignment: .top, spacing: 0) {
+      if useLeft {
+        detailPane(route: route, width: detailPaneWidth, contentWidth: detailWidth, margin: margin)
+        Color.clear.frame(width: seam, height: 1)
+        Color.clear.frame(width: panes.right.width, height: 0)
+      } else {
+        Color.clear.frame(width: panes.left.width, height: 0)
+        Color.clear.frame(width: seam, height: 1)
+        detailPane(route: route, width: detailPaneWidth, contentWidth: detailWidth, margin: margin)
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  private func detailPane(route: AppRoute, width: CGFloat, contentWidth: CGFloat, margin: CGFloat) -> some View {
+    VStack(spacing: 0) {
+      detailHeader(route: route, margin: margin)
+      AppRouteView(
+        route: route,
+        controller: controller,
+        router: router,
+        dialogAPI: dialogAPI,
+        zoomNS: zoomNS
+      )
+      .frame(maxWidth: contentWidth)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+    .frame(width: width, alignment: .leading)
+  }
+
+  // MARK: - Legacy Root Layout (ordinary iPhone portrait)
+
+  private var legacyRootLayout: some View {
+    ScrollViewReader { scrollProxy in
+      ScrollView {
+        VStack(alignment: .leading, spacing: AppDesign.Space.section) {
+          Color.clear.frame(height: 0).id("settingsTopAnchor")
+          if #unavailable(iOS 18.0) {
+            GeometryReader { geo in
+              Color.clear.preference(
+                key: SettingsLegacyScrollOffsetKey.self,
+                value: geo.frame(in: .named("settingsScrollSpace")).minY
+              )
+            }
+            .frame(height: 0)
+          }
+          if trimmedQuery.isEmpty {
+            singleColumnGroups
+          } else {
+            searchResultsContent
+          }
+        }
+        .animation(
+          AppDesign.Motion.resolve(AppDesign.Motion.inScreenReorder, reduceMotion: reduceMotion),
+          value: trimmedQuery
+        )
+        .padding(.horizontal, pageMargin)
+        .padding(.top, 8)
+        .padding(.bottom, adaptiveWindow.rootScrollBottomClearance)
+      }
+      .scrollDismissesKeyboard(.interactively)
+      .onChange(of: scrollToTopTick) { _ in
+        withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
+          scrollProxy.scrollTo("settingsTopAnchor", anchor: .top)
+        }
+      }
+    }
+  }
+
+  // MARK: - Shared Content Builders
+
+  private var singleColumnGroups: some View {
+    VStack(alignment: .leading, spacing: AppDesign.Space.section) {
+      accountCard
+      settingsGroup(title: "输入与文字", entries: inputEntries)
+      settingsGroup(title: "界面语言与外观", entries: preferenceEntries)
+      settingsGroup(title: "关于", entries: supportEntries)
+      versionFooter
+    }
+  }
+
+  private var catalogGroups: some View {
+    VStack(alignment: .leading, spacing: AppDesign.Space.section) {
+      accountCard
+      settingsGroup(title: "输入与文字", entries: inputEntries)
+      settingsGroup(title: "界面语言与外观", entries: preferenceEntries)
+      settingsGroup(title: "关于", entries: supportEntries)
+      versionFooter
+    }
+  }
+
+  @ViewBuilder
+  private var searchResultsContent: some View {
+    if searchResults.isEmpty {
+      FlatEmptyStateView(
+        icon: .search,
+        title: "没有匹配的设置项",
+        subtitle: "试试其他搜索词。"
+      )
+      .padding(.top, 24)
+      .transition(.opacity)
+    } else {
+      settingsGroup(title: "搜索", entries: searchResults, isSearchResult: true)
+        .transition(.opacity)
+    }
+  }
+
+  private func inlineHeaderRow(availableWidth: CGFloat) -> some View {
+    SettingsInlineTitleSearchRow(
+      searchOpen: Binding(
+        get: { search.isOpen },
+        set: { search.isOpen = $0 }
+      ),
+      searchQuery: $searchFilter.query,
+      focusRequested: $inlineSearchFocusRequested,
+      collapsed: search.titleCollapsed || adaptiveWindow.usesCompactHeight,
+      availableWidth: availableWidth
+    )
   }
 
   // MARK: - Account Profile Card (>= 88pt height, 60pt avatar badge)
@@ -196,36 +583,45 @@ struct SettingsScreen: View {
       }
       return loginName == nil ? "账号登录与云同步状态" : "已登录 · 点击管理加密云同步"
     }()
+    let selected = isSelected(.account)
+    let compact = isSplitActive
 
     return Button {
       AppHaptics.selection()
-      router.push(.account, zoomSourceID: "settings-account-card")
+      selectRoute(.account, zoomSourceID: "settings-account-card")
     } label: {
       RigidCardContainer(shadowEnabled: true) {
-        HStack(spacing: 14) {
+        HStack(spacing: compact ? 10 : 14) {
           GitHubAvatarView(
             status: account.status,
-            size: 60,
-            fallbackIconSize: 34
+            size: compact ? 48 : 60,
+            fallbackIconSize: compact ? 26 : 34
           )
 
           VStack(alignment: .leading, spacing: 4) {
             Text(loginName ?? "账户与同步")
-              .font(.headline.weight(.semibold))
-              .foregroundStyle(AppDesign.ink)
-            Text(syncSummary)
-              .font(.subheadline)
-              .foregroundStyle(AppDesign.inkSecondary)
+              .font(compact ? .subheadline.weight(.semibold) : .headline.weight(.semibold))
+              .foregroundStyle(selected ? AppDesign.accent : AppDesign.ink)
               .lineLimit(1)
+            Text(syncSummary)
+              .font(compact ? .system(size: 12) : .subheadline)
+              .foregroundStyle(AppDesign.inkSecondary)
+              .lineLimit(compact ? 2 : 1)
           }
 
-          Spacer()
+          Spacer(minLength: 4)
 
           KubaiLineIcon(.chevR, size: 14)
             .foregroundStyle(AppDesign.inkTertiary)
         }
-        .padding(.horizontal, 16)
-        .frame(minHeight: 88)
+        .padding(.horizontal, compact ? 12 : 16)
+        .frame(minHeight: compact ? 76 : 88)
+      }
+      .overlay {
+        if selected {
+          RoundedRectangle(cornerRadius: 24, style: .continuous)
+            .strokeBorder(AppDesign.accent.opacity(0.65), lineWidth: 1.5)
+        }
       }
     }
     .buttonStyle(RigidCardPressButtonStyle())
@@ -350,44 +746,54 @@ struct SettingsScreen: View {
   }
 
   private func settingsGroup(title: String, entries: [SettingEntry], isSearchResult: Bool = false) -> some View {
-    VStack(alignment: .leading, spacing: 0) {
+    let compact = isSplitActive
+    return VStack(alignment: .leading, spacing: 0) {
       FlatSectionHeader(title: title)
       FlatGroupContainer {
         ForEach(Array(entries.enumerated()), id: \.element.id) { idx, entry in
           let zoomID = isSearchResult ? "settings-search-\(entry.id)" : "settings-entry-\(entry.id)"
+          let selected = isSelected(entry.route)
           if idx > 0 {
-            FlatRowDivider(leadingInset: 57)
+            FlatRowDivider(leadingInset: compact ? 44 : 57)
           }
           Button {
             rowPulses[entry.id, default: 0] += 1
             AppHaptics.selection()
-            router.push(entry.route, zoomSourceID: zoomID)
+            selectRoute(entry.route, zoomSourceID: zoomID)
           } label: {
-            HStack(spacing: 13) {
+            HStack(spacing: compact ? 8 : 13) {
               KubaiLineIcon(
                 entry.icon,
-                size: 22,
+                size: compact ? 20 : 22,
                 strokeWidth: 1.85,
                 pulseTrigger: rowPulses[entry.id] ?? 0
               )
-              .foregroundStyle(AppDesign.ink)
-              .frame(width: 28, height: 28)
+              .foregroundStyle(selected ? AppDesign.accent : AppDesign.ink)
+              .frame(width: compact ? 24 : 28, height: compact ? 24 : 28)
               Text(entry.title)
-                .font(.body)
-                .foregroundStyle(AppDesign.ink)
+                .font(compact ? .system(size: 16) : .body)
+                .foregroundStyle(selected ? AppDesign.accent : AppDesign.ink)
                 .lineLimit(1)
-              Spacer(minLength: 8)
+                .minimumScaleFactor(compact ? 0.85 : 1.0)
+              Spacer(minLength: compact ? 4 : 8)
               if let value = entry.value, !value.isEmpty {
                 Text(value)
-                  .font(.body)
-                  .foregroundStyle(AppDesign.inkSecondary)
+                  .font(compact ? .system(size: 13) : .body)
+                  .foregroundStyle(selected ? AppDesign.accent.opacity(0.85) : AppDesign.inkSecondary)
                   .lineLimit(1)
+                  .minimumScaleFactor(compact ? 0.85 : 1.0)
               }
-              KubaiLineIcon(.chevR, size: 13)
-                .foregroundStyle(AppDesign.inkTertiary)
+              KubaiLineIcon(.chevR, size: compact ? 11 : 13)
+                .foregroundStyle(selected ? AppDesign.accent : AppDesign.inkTertiary)
             }
-            .padding(.horizontal, 16)
-            .frame(minHeight: 52)
+            .padding(.horizontal, compact ? 12 : 16)
+            .frame(minHeight: compact ? 48 : 52)
+            .background {
+              if selected {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                  .fill(AppDesign.accent.opacity(0.12))
+              }
+            }
             .contentShape(Rectangle())
           }
           .buttonStyle(FlatRowButtonStyle())
@@ -440,6 +846,132 @@ struct SettingsScreen: View {
       destructive: false
     ) {
       Task { await controller.setDeveloperMode(targetState) }
+    }
+  }
+}
+
+// MARK: - Inline Title + Search Row (Duo cover / landscape inner / iPad)
+
+/// Single shared row: title left, 44×44 search button right; opening search replaces the
+/// title slot with a left-expanding field and an independent `×` close button.
+private struct SettingsInlineTitleSearchRow: View {
+  @Binding var searchOpen: Bool
+  @Binding var searchQuery: String
+  @Binding var focusRequested: Bool
+  let collapsed: Bool
+  let availableWidth: CGFloat
+
+  @FocusState private var searchFocused: Bool
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  private var rowHeight: CGFloat { collapsed ? 44 : 56 }
+  private var titleSize: CGFloat { collapsed ? 22 : 30 }
+  private var keepsTitleWhileSearching: Bool { availableWidth >= 560 }
+
+  var body: some View {
+    HStack(spacing: 8) {
+      if !searchOpen {
+        Text("设置")
+          .font(.system(size: titleSize, weight: .bold))
+          .foregroundStyle(AppDesign.ink)
+          .lineLimit(1)
+          .accessibilityAddTraits(.isHeader)
+        Spacer(minLength: 8)
+        Button {
+          AppHaptics.selection()
+          withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.28), reduceMotion: reduceMotion)) {
+            searchOpen = true
+          }
+          focusRequested = true
+        } label: {
+          KubaiLineIcon(.search, size: 18, strokeWidth: 1.9)
+            .foregroundStyle(AppDesign.ink)
+            .frame(width: 44, height: 44)
+            .contentShape(Circle())
+            .liquidGlassCircle(interactive: true)
+        }
+        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
+        .accessibilityLabel("搜索设置")
+        .accessibilityIdentifier("settingsSearchButton")
+      } else {
+        if keepsTitleWhileSearching {
+          Text("设置")
+            .font(.system(size: titleSize, weight: .bold))
+            .foregroundStyle(AppDesign.ink)
+            .lineLimit(1)
+          Spacer(minLength: 8)
+        }
+        HStack(spacing: 8) {
+          KubaiLineIcon(.search, size: 17, strokeWidth: 1.9)
+            .foregroundStyle(AppDesign.inkSecondary)
+          TextField("搜索设置项…", text: $searchQuery)
+            .textFieldStyle(.plain)
+            .font(.subheadline)
+            .foregroundStyle(AppDesign.ink)
+            .focused($searchFocused)
+            .submitLabel(.search)
+            .accessibilityIdentifier("settingsSearchField")
+          if !searchQuery.isEmpty {
+            Button {
+              AppHaptics.selection()
+              searchQuery = ""
+              searchFocused = true
+            } label: {
+              KubaiLineIcon(.xmark, size: 11, strokeWidth: 2.4)
+                .foregroundStyle(AppDesign.inkSecondary)
+                .frame(width: 40, height: 40)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("清空")
+            .accessibilityIdentifier("settingsSearchClear")
+          }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 44)
+        .frame(maxWidth: keepsTitleWhileSearching ? 420 : .infinity)
+        .contentShape(Capsule())
+        .liquidGlassCapsule(interactive: true)
+
+        Button {
+          AppHaptics.selection()
+          focusRequested = false
+          searchFocused = false
+          withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.26), reduceMotion: reduceMotion)) {
+            searchOpen = false
+            searchQuery = ""
+          }
+        } label: {
+          KubaiLineIcon(.xmark, size: 16, strokeWidth: 2.2)
+            .foregroundStyle(AppDesign.ink)
+            .frame(width: 44, height: 44)
+            .contentShape(Circle())
+            .liquidGlassCircle(interactive: true)
+        }
+        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
+        .accessibilityLabel("关闭搜索")
+        .accessibilityIdentifier("settingsSearchClose")
+      }
+    }
+    .frame(minHeight: rowHeight)
+    .padding(.top, collapsed ? 4 : 8)
+    .padding(.bottom, collapsed ? 8 : 12)
+    .onChange(of: focusRequested) { requested in
+      if requested {
+        searchFocused = true
+      } else {
+        searchFocused = false
+      }
+    }
+    .onChange(of: searchFocused) { focused in
+      if !focused, focusRequested {
+        focusRequested = false
+      }
+    }
+    .onChange(of: searchOpen) { open in
+      if !open {
+        searchFocused = false
+      }
     }
   }
 }
