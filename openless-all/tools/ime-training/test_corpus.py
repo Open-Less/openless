@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+import builtins
 from pathlib import Path
 
 from prepare_corpus import prepare
@@ -8,6 +9,25 @@ from train_streaming_olzhng1 import count_pass, mixed_texts, source_rows
 
 
 class CorpusTests(unittest.TestCase):
+    def test_hf_rows_fallback_refuses_shard_limit_without_pyarrow(self):
+        from unittest.mock import patch
+
+        real_import = builtins.__import__
+
+        def without_pyarrow(name, *args, **kwargs):
+            if name == 'pyarrow.parquet':
+                raise ImportError('simulated missing pyarrow')
+            return real_import(name, *args, **kwargs)
+
+        with patch('builtins.__import__', side_effect=without_pyarrow), \
+                patch('train_streaming_olzhng1.urllib.request.urlopen') as urlopen:
+            urlopen.return_value.__enter__.return_value.read.return_value = json.dumps({
+                'parquet_files': [{'config': 'default', 'split': 'train', 'url': 'https://example.invalid/a'}]
+            }).encode()
+            with tempfile.TemporaryDirectory() as tmp:
+                with self.assertRaisesRegex(RuntimeError, 'requires pyarrow'):
+                    list(source_rows('hf:fixture', tmp, 1))
+
     def test_preserves_declared_heldout_splits(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

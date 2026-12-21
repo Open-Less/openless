@@ -87,6 +87,8 @@ def source_rows(spec, temp_dir, limit_shards):
     try:
         import pyarrow.parquet as pq
     except ImportError:
+        if limit_shards:
+            raise RuntimeError('HF --shard-limit requires pyarrow to preserve the selected parquet shard range')
         offset = 0
         while True:
             query = urllib.parse.urlencode({'dataset': dataset, 'config': config,
