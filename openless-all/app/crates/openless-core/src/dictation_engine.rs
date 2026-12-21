@@ -1557,11 +1557,6 @@ impl PipelineDictationEngine {
                 || crate::dictation_context::is_local_asr_provider(
                     &backup_asr.as_ref().unwrap_or(&context.asr).provider_type,
                 );
-            let (polish_output, mut polish_failed, polish_ms, polish_returned_ok) = if uses_polisher
-            {
-                || crate::dictation_context::is_local_asr_provider(
-                    &backup_asr.as_ref().unwrap_or(&context.asr).provider_type,
-                );
             let (polish_output, mut polish_failed, polish_ms, polish_returned_ok) = if uses_polisher {
                 publish_progress(
                     &session,
