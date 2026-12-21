@@ -403,51 +403,41 @@ type PendingRemoteStop =
 async fn handle_ws(mut socket: WebSocket, state: Arc<WsState>, peer_ip: IpAddr) {
     let connection_id = openless_core::SessionId::new();
     let wants_partials;
-    let authed = match tokio::time::timeout(Duration::from_secs(15), socket.recv()).await {
+    let authentication = match tokio::time::timeout(Duration::from_secs(15), socket.recv()).await {
         Ok(Some(Ok(Message::Text(txt)))) => {
-            let candidate = parse_hello_pin(&txt);
             wants_partials = parse_hello_partials(&txt);
-            match state
-                .backend
-                .services()
-                .remote_input
-                .authenticate(connection_id, peer_ip.to_string(), candidate)
-                .await
-            {
-                Ok(result) => result,
-                Err(error) => {
-                    log::warn!("[remote-input] authentication failed: {error}");
-                    return;
-                }
-            }
+            openless_core::authenticate_remote_input_hello(
+                state.backend.services().remote_input.as_ref(),
+                connection_id,
+                peer_ip.to_string(),
+                &txt,
+            )
+            .await
         }
         _ => return,
     };
-    match authed {
-        openless_core::RemoteAuthResult::Ok => {
-            log::info!("[remote-input] 配对成功，进入录音会话");
-            let _ = socket
-                .send(send_json(&serde_json::json!({"type":"auth","ok":true})))
-                .await;
-        }
-        openless_core::RemoteAuthResult::BadPin => {
-            log::warn!("[remote-input] 配对码错误，已拒绝");
-            let _ = socket
-                .send(send_json(
-                    &serde_json::json!({"type":"auth","ok":false,"reason":"bad-pin"}),
-                ))
-                .await;
+    let reply = match authentication {
+        Ok(reply) => reply,
+        Err(error) => {
+            log::warn!("[remote-input] authentication failed: {error}");
             return;
         }
-        openless_core::RemoteAuthResult::Locked => {
-            log::warn!("[remote-input] 配对已锁定（连续错误过多），已拒绝");
-            let _ = socket
-                .send(send_json(
-                    &serde_json::json!({"type":"auth","ok":false,"reason":"locked"}),
-                ))
+    };
+    let accepted = reply["ok"] == true;
+    if socket.send(send_json(&reply)).await.is_err() {
+        if accepted {
+            // Admission succeeded before the phone disappeared.
+            let _ = state
+                .backend
+                .services()
+                .remote_input
+                .disconnect(connection_id)
                 .await;
-            return;
         }
+        return;
+    }
+    if !accepted {
+        return;
     }
 
     let mut events = state.backend.subscribe();
@@ -706,20 +696,6 @@ async fn apply_remote_control(
     None
 }
 
-fn parse_hello_pin(txt: &str) -> openless_core::SecretValue {
-    let pin = serde_json::from_str::<serde_json::Value>(txt)
-        .ok()
-        .filter(|value| value.get("type").and_then(serde_json::Value::as_str) == Some("hello"))
-        .and_then(|value| {
-            value
-                .get("pin")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned)
-        })
-        .unwrap_or_default();
-    openless_core::SecretValue::new(pin)
-}
-
 fn parse_hello_partials(txt: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(txt)
         .ok()
@@ -745,7 +721,6 @@ mod tests {
 
     use super::{
         apply_remote_control, backend_event_to_phone, parse_audio_frame, parse_hello_partials,
-        parse_hello_pin,
     };
 
     fn backend() -> (
@@ -753,6 +728,7 @@ mod tests {
         Arc<openless_core::testing::RecordingRemoteInputRuntime>,
         std::path::PathBuf,
     ) {
+        crate::filesystem::install();
         let data_dir = std::env::temp_dir().join(format!(
             "openless-remote-ws-contract-{}",
             uuid::Uuid::new_v4().simple()
@@ -763,14 +739,18 @@ mod tests {
             RemoteInputService::new(runtime.clone(), 8443, "zh-CN")
                 .expect("fixture remote config is valid"),
         );
-        let backend = OpenLessBackend::new(
+        let platform_profile =
+            crate::build_identity::platform_profile().with_capabilities(Default::default());
+        let repositories =
+            openless_core::BackendRepositories::open_with_profile(&data_dir, &platform_profile)
+                .expect("fixture repositories are valid");
+        let backend = OpenLessBackend::new_with_repositories(
             BackendConfig {
                 data_dir: data_dir.clone(),
-                ..BackendConfig::for_profile(
-                    crate::build_identity::platform_profile().with_capabilities(Default::default()),
-                )
+                ..BackendConfig::for_profile(platform_profile)
             },
             dependencies,
+            repositories,
         )
         .expect("fixture backend is valid");
         (backend, runtime, data_dir)
@@ -1037,8 +1017,91 @@ mod tests {
             parse_audio_frame(&frame).unwrap_err().code,
             BackendErrorCode::InvalidArgument
         );
-        assert!(parse_hello_pin(r#"{"type":"other","pin":"123456"}"#)
-            .expose_secret()
-            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn websocket_handshake_rotates_pin_without_interrupting_recording_or_reconnect() {
+        let (backend, runtime, data_dir) = backend();
+        let remote = &backend.services().remote_input;
+        remote
+            .configure(RemoteInputConfig {
+                enabled: true,
+                port: 8443,
+            })
+            .await
+            .unwrap();
+        let first_conn = SessionId::new();
+        let initial_pin = remote.read_pairing_pin().await.unwrap();
+        let auth_reply = openless_core::authenticate_remote_input_hello(
+            remote.as_ref(),
+            first_conn,
+            "127.0.0.1".into(),
+            &serde_json::json!({ "type": "hello", "pin": initial_pin.expose_secret() }).to_string(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(auth_reply["ok"], true);
+        let reconnect_token = auth_reply["reconnectToken"].as_str().unwrap().to_string();
+        assert_eq!(reconnect_token.len(), 64);
+
+        let mut owner = None;
+        let mut pending_stop = None;
+        let started = apply_remote_control(
+            r#"{"type":"start"}"#,
+            remote.as_ref(),
+            first_conn,
+            &mut owner,
+            &mut pending_stop,
+        )
+        .await
+        .unwrap();
+        assert_eq!(started["type"], "started");
+        let session = owner.unwrap();
+
+        // Manual PIN rotation keeps the active stream and reconnect token alive.
+        remote.rotate_pairing_pin().await.unwrap();
+        remote
+            .feed_pcm(first_conn, session, 0, vec![1, 0, 2, 0])
+            .await
+            .unwrap();
+        assert_eq!(runtime.frames().len(), 1);
+        assert_eq!(runtime.audio_cancel_count(), 0);
+        assert_eq!(runtime.server_stop_count(), 0);
+
+        apply_remote_control(
+            r#"{"type":"stop"}"#,
+            remote.as_ref(),
+            first_conn,
+            &mut owner,
+            &mut pending_stop,
+        )
+        .await;
+        pending_stop.take().unwrap().await.unwrap();
+
+        // Reconnect succeeds after rotation, then explicit revoke invalidates everything.
+        let reconnected = SessionId::new();
+        let reconnect_reply = openless_core::authenticate_remote_input_hello(
+            remote.as_ref(),
+            reconnected,
+            "127.0.0.1".into(),
+            &serde_json::json!({ "type": "hello", "reconnectToken": reconnect_token }).to_string(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reconnect_reply["ok"], true);
+
+        remote.regenerate_pairing_pin().await.unwrap();
+        assert_eq!(remote.status().unwrap().connection_count, 0);
+        let revoked_reply = openless_core::authenticate_remote_input_hello(
+            remote.as_ref(),
+            SessionId::new(),
+            "127.0.0.1".into(),
+            &serde_json::json!({ "type": "hello", "reconnectToken": reconnect_token }).to_string(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(revoked_reply["ok"], false);
+        assert_eq!(revoked_reply["reason"], "bad-token");
+        let _ = std::fs::remove_dir_all(data_dir);
     }
 }

@@ -1857,6 +1857,21 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
                 .map_err(|error| error.message)?;
             Ok(json!({ "ok": true }))
         }
+        "rotate_remote_pin" => {
+            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
+            let runtime = host
+                .runtime
+                .clone()
+                .ok_or_else(|| "运行时未就绪".to_string())?;
+            let remote = &backend.services().remote_input;
+            runtime
+                .block_on(remote.rotate_pairing_pin())
+                .map_err(|error| error.message)?;
+            let pin = runtime
+                .block_on(remote.read_pairing_pin())
+                .map_err(|error| error.message)?;
+            Ok(json!(pin.expose_secret()))
+        }
         "regenerate_remote_pin" => {
             let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
             let runtime = host
