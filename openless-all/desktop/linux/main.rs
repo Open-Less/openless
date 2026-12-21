@@ -172,18 +172,5 @@ fn render(
 
 fn main() {
     openless_ui::startup::begin();
-    match std::env::args().nth(1).as_deref() {
-        Some("--version") => {
-            println!("OpenLess {}", env!("CARGO_PKG_VERSION"));
-            return;
-        }
-        Some("--help" | "-h") => {
-            println!(
-                "Usage: openless [--minimized | --headless | --toggle-dictation | --cancel-dictation | --toggle-qa]\n       openless ctl --help"
-            );
-            return;
-        }
-        _ => {}
-    }
     openless_linux_runtime::run(Some(render));
 }

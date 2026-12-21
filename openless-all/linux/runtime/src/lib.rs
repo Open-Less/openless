@@ -81,6 +81,20 @@ impl log::Log for StderrLogger {
 
 pub fn run(renderer: Option<Renderer>) {
     let args: Vec<String> = std::env::args().collect();
+    // Informational commands must finish before the instance guard, DBus,
+    // credential store or any input hook is opened.
+    match args.get(1).map(String::as_str) {
+        Some("--version" | "-V") => {
+            println!("OpenLess {}", openless_linux_host::update_check::app_version());
+            return;
+        }
+        Some("--help" | "-h") => {
+            let binary = if renderer.is_some() { "openless" } else { "openless-cli" };
+            println!("Usage: {binary} [--minimized | --headless | --toggle-dictation | --cancel-dictation | --toggle-qa]\n       {binary} ctl --help");
+            return;
+        }
+        _ => {}
+    }
     if args.get(1).map(String::as_str) == Some("--ask-pdf-worker") {
         std::process::exit(ask::pdf_worker());
     }
@@ -809,6 +823,11 @@ fn polish_mode(args: &Value) -> Result<openless_core::PolishMode, String> {
 async fn fetch_update_manifest(
     channel: openless_linux_host::update_check::UpdateChannel,
 ) -> Result<Option<Value>, String> {
+    // The published binary manifest currently covers x86_64 only. An ARM
+    // installation must never be offered an incompatible update.
+    if !cfg!(target_arch = "x86_64") {
+        return Ok(None);
+    }
     let (path, suffix) = match channel {
         openless_linux_host::update_check::UpdateChannel::Stable => ("stable", ""),
         openless_linux_host::update_check::UpdateChannel::Beta => ("beta", "-beta"),
