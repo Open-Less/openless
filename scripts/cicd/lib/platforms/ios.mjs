@@ -13,7 +13,8 @@ import {
   writeGithubOutput,
 } from '../context.mjs';
 import { buildCargoEnv } from '../toolchain.mjs';
-import { readAllVersions } from '../version.mjs';
+import { readVersionState } from '../version.mjs';
+import { stageDirectoryIntoPlatform } from '../artifacts.mjs';
 
 export function hasCachedIosRime(target = 'device', iosRoot = IOS_ROOT) {
   return (
@@ -171,7 +172,7 @@ export function buildIos({
     const finalOutDir = resolve(outputDir || join(IOS_ROOT, '.build', 'artifacts'));
 
     if (packageIpa && target === 'device' && signing === 'unsigned') {
-      const version = readAllVersions().iosMarketing;
+      const version = readVersionState().parsed.baseVersion;
       if (!version || !/^\d+\.\d+\.\d+$/.test(version)) {
         throw new Error('Invalid MARKETING_VERSION in the iOS Version.xcconfig.');
       }
@@ -188,19 +189,29 @@ export function buildIos({
         dryRun,
         title: `Package & verify unsigned iOS IPA (${ipaName})`,
       });
+      const shouldStage = !isCi(env) || env.OPENLESS_STAGE_ARTIFACTS === '1';
       if (!dryRun) {
         const digest = sha256File(ipaPath);
         writeFileSync(join(finalOutDir, 'SHA256SUMS'), `${digest}  ${ipaName}\n`, 'utf8');
+        if (shouldStage) stageDirectoryIntoPlatform('ios', finalOutDir, { clean: true });
         writeGithubOutput({ ipa_path: ipaPath, ipa_dir: finalOutDir }, env);
+      }
+      if (shouldStage) {
+        process.stdout.write(`[artifacts] iOS outputs: ${join(REPO_ROOT, 'artifacts', 'ios')}\n`);
       }
       return { outDir: finalOutDir, ipaPath };
     }
     const savedAppPath = join(finalOutDir, 'OpenLess.app');
+    const shouldStage = !isCi(env) || env.OPENLESS_STAGE_ARTIFACTS === '1';
     if (!dryRun && shouldCleanDerived && existsSync(builtApp)) {
       mkdirSync(finalOutDir, { recursive: true });
       rmSync(savedAppPath, { recursive: true, force: true });
       cpSync(builtApp, savedAppPath, { recursive: true });
+      if (shouldStage) stageDirectoryIntoPlatform('ios', finalOutDir, { clean: true });
       return { outDir: finalOutDir, appPath: savedAppPath };
+    }
+    if (!dryRun && shouldStage && existsSync(finalOutDir)) {
+      stageDirectoryIntoPlatform('ios', finalOutDir, { clean: true });
     }
     return { outDir: finalOutDir, appPath: builtApp };
   } finally {

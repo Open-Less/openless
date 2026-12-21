@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { APP_ROOT, runCommand } from '../context.mjs';
 import { buildNpmEnv } from '../toolchain.mjs';
 import { computeNpmDependencyHash } from '../version.mjs';
+import { stageExistingPlatformOutputs } from '../artifacts.mjs';
 
 const STAMP_FILE = '.openless-lock-hash';
 const DIST_STAMP_FILE = '.openless-dist-hash';
@@ -135,11 +136,13 @@ export function ensureFrontendDist({
     } else {
       process.stdout.write(`[frontend] reusing prebuilt dist at ${distDir}\n`);
     }
+    if (!dryRun) stageExistingPlatformOutputs('frontend', { clean: true });
     return { reusedPrebuilt: true, distDir };
   }
 
   if (!forceRebuild && existsSync(indexHtml) && env.OPENLESS_REUSE_DIST === '1') {
     process.stdout.write(`[frontend] reusing existing dist at ${distDir}\n`);
+    if (!dryRun) stageExistingPlatformOutputs('frontend', { clean: true });
     return { reusedPrebuilt: true, distDir };
   }
 
@@ -153,6 +156,7 @@ export function ensureFrontendDist({
     readFileSync(stampPath, 'utf8').trim() === digest
   ) {
     process.stdout.write(`[frontend] reusing built dist (source unchanged) at ${distDir}\n`);
+    stageExistingPlatformOutputs('frontend', { clean: true });
     return { reusedPrebuilt: true, reusedLocal: true, distDir };
   }
 
@@ -168,6 +172,7 @@ export function ensureFrontendDist({
     title: 'Build frontend bundle (tsc + vite)',
   });
   if (!dryRun) writeFileSync(stampPath, `${digest}\n`, 'utf8');
+  if (!dryRun) stageExistingPlatformOutputs('frontend', { clean: true });
   return { reusedPrebuilt: false, distDir };
 }
 

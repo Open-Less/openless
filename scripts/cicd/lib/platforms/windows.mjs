@@ -7,12 +7,14 @@ import {
   DESKTOP_ROOT,
   PACKAGING_ROOT,
   gitSha,
+  isCi,
   resolvePythonCommand,
   resolveTauriCliInvocation,
   runCommand,
 } from '../context.mjs';
 import { buildCargoEnv } from '../toolchain.mjs';
-import { parseVersion } from '../version.mjs';
+import { parseVersion, readVersionState } from '../version.mjs';
+import { stageExistingPlatformOutputs } from '../artifacts.mjs';
 import { ensureNodeModules } from './frontend.mjs';
 import { checkNativeExecutable, checkRuntime, desktopCheckEnv } from './desktop.mjs';
 
@@ -55,7 +57,7 @@ export function prepareWixOverlay({
 } = {}) {
   const confPath = join(bundleRoot, 'tauri.conf.json');
   const conf = JSON.parse(readFileSync(confPath, 'utf8'));
-  const parsed = parseVersion(readFileSync(join(bundleRoot, '../../VERSION'), 'utf8'));
+  const parsed = parseVersion(readVersionState().version);
 
   const overlay = {
     bundle: {
@@ -345,7 +347,7 @@ export function buildWindows({
   const { overlayPath, parsed } = dryRun
     ? {
         overlayPath: join(targetDir, 'tauri.native.json'),
-        parsed: parseVersion(readFileSync(join(REPO_ROOT, 'VERSION'), 'utf8')),
+        parsed: parseVersion(readVersionState().version),
       }
     : prepareWixOverlay({
         imeDllX64: imeEnv.OPENLESS_IME_DLL_X64,
@@ -384,6 +386,15 @@ export function buildWindows({
   }
   writeWindowsProvenanceAndSymbols({ version: parsed.version, diagnostics, dryRun, env: compile, releaseRoot });
   if (smoke) runWindowsInstallerSmoke({ includeMsi: wantMsi, dryRun, env: compile, releaseRoot });
+  const shouldStage = !isCi(env) || env.OPENLESS_STAGE_ARTIFACTS === '1';
+  if (shouldStage) {
+    const staged = dryRun
+      ? join(REPO_ROOT, 'artifacts', 'windows')
+      : stageExistingPlatformOutputs('windows', { mode, clean: true });
+    if (dryRun || staged) {
+      process.stdout.write(`[artifacts] Windows outputs: ${staged || join(REPO_ROOT, 'artifacts', 'windows')}\n`);
+    }
+  }
 }
 
 export function checkWindows({

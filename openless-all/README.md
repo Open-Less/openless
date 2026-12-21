@@ -10,9 +10,9 @@ Use Rust 1.99 or newer. Run commands from the repository root on a matching host
 
 | Host | Toolchain | Local check |
 | --- | --- | --- |
-| macOS | Xcode command line tools, Swift, macOS 14 or newer | `./build check macos` |
-| Windows | Visual Studio C++ build tools, Windows SDK, x64 and x86 MSVC tools, PowerShell and Python 3 | `.\build.cmd check windows` |
-| Linux | System libraries in [the Linux setup action](../.github/actions/setup-linux-deps/action.yml), Vulkan driver, CMake, Fcitx5 development packages | `./build check linux --no-package` |
+| macOS | Xcode command line tools, Swift, macOS 14 or newer | `./build test macos` |
+| Windows | Visual Studio C++ build tools, Windows SDK, x64 and x86 MSVC tools, PowerShell and Python 3 | `.\build.cmd test windows` |
+| Linux | System libraries in [the Linux setup action](../.github/actions/setup-linux-deps/action.yml), Vulkan driver, CMake, Fcitx5 development packages | `./build test linux` |
 
 ### Run locally
 
@@ -33,6 +33,8 @@ For day-to-day testing, build only the native GPUI binary on the current host. T
 ```
 
 `./build local` embeds the `com.openless.app.local` / `OpenLess Local` identity on macOS and Windows (and `top.openless.linux.local` on Linux) so local testing does not overwrite installed settings, credentials or TCC grants. Set both `OPENLESS_BUNDLE_ID` and `OPENLESS_APP_DIR_NAME` yourself to override it. On Linux, set `OPENLESS_DATA_DIR` to point runtime data at another directory. `--mode release` builds an optimized binary in the same target cache; use the package commands below when you need a DMG, installer, DEB/RPM or IPA.
+
+Local rebuildable caches (`desktop/target`, `desktop/linux/target`, `app/node_modules`, `app/dist`, iOS `.build`/`DerivedData`, and similar) are capped at **30 GiB**. After a successful local build/check/test, the CLI automatically prunes least-recently-used cache entries when the total exceeds 30 GiB, preserving the cache just built. Use `./build cache local report` or `./build cache local prune` to inspect or prune manually; `--dry-run` skips cleanup, `--no-cache-cleanup` disables it for one command, and `--limit-gb`/`OPENLESS_LOCAL_CACHE_LIMIT_GB` override the limit. GitHub Actions caches use their own budget (`./build cache report|prune`).
 
 ### Manual cargo run
 
@@ -72,23 +74,62 @@ Start with the affected workflow in the running client. For changes to the capsu
 ./build impact --base WORKTREE
 ```
 
-The desktop checks build the actual binary. Use `./build check frontend` for changes to the Android and HarmonyOS web frontend. [The CI workflow](../.github/workflows/ci.yml) supports `platform=desktop` for all three native clients and the shared capsule library.
+Use `./build check <area>` when you only want quality, unit, contract, or integration checks. Use a single-parameter platform test when you also want that platform's artifact folder:
+
+```sh
+./build test macos       # checks + DMG/updater bundle -> artifacts/macos/
+./build test windows     # checks + NSIS/MSI/provenance -> artifacts/windows/
+./build test linux       # checks + DEB/RPM/checksums -> artifacts/linux/
+./build test ios         # checks + unsigned device IPA -> artifacts/ios/
+./build test frontend    # frontend contracts + dist -> artifacts/frontend/
+./build test-macos       # shorthand for ./build test macos
+```
+
+The desktop checks build the actual binary and package outputs land in `artifacts/<platform>/`. [The CI workflow](../.github/workflows/ci.yml) supports `platform=desktop` for all three native clients and the shared capsule library.
 
 ## Packages
 
 Use Node.js 22+ (24 recommended) and npm. The macOS and Windows build installs the packaging CLI from [the installer lockfile](desktop/packaging/package-lock.json) when needed. The desktop process contains its own renderer. The packaging tools supply the platform bundle, installer resources and signing metadata.
 
-Run the matching package command on each host. For every active platform at once without local toolchains, dispatch the cloud build: `./build all --cloud` (use `--wait --download ./artifacts` to collect outputs).
+Run the matching package command on each host; local outputs are copied into `artifacts/<platform>/`:
 
 ```sh
 ./build macos --mode fast --smoke
 ./build windows --mode fast --smoke
 ./build linux
+./build ios
 ```
+
+### Artifact folders
+
+For every active platform at once without local toolchains, use the cloud commands:
+
+```sh
+./build all                       # build all platforms, wait, download into artifacts/<platform>/
+./build artifacts                 # folders-only equivalent (default: all)
+./build artifacts macos           # one platform folder
+./build all --mode release        # production profile
+```
+
+`./build all` organizes outputs into `artifacts/macos`, `artifacts/windows`, `artifacts/linux`, and `artifacts/ios` (plus `artifacts/frontend` for frontend builds). Use `--download <dir>` for a different root. See the [artifact folder layout](../docs/development/cicd-and-releasing.md#artifact-folders).
 
 - macOS builds for the host architecture. The default output is under `openless-all/desktop/target/release/bundle/`. The app and DMG use ad hoc signing when no Developer ID identity is supplied. Building leaves the installed application alone by default.
 - Windows packages the GPUI executable and x86 and x64 TSF libraries. The NSIS installer and eligible stable MSI packages are under `openless-all/desktop/target/release/bundle/` for MSVC. Run the installer smoke check in a disposable Windows environment.
 - Linux produces DEB and RPM packages. The desktop edition includes the Fcitx5 addon. The CLI edition shares the backend, configuration format and commands.
+
+## Versions and releases
+
+All version numbers live in [version.json](../version.json): `version`, `revision`, and `iosBuildNumber`. `./build version sync` propagates them to every manifest, lockfile, iOS xcconfig, Linux package revision, and Harmony app config.
+
+```sh
+./build version check
+./build version sync
+./build version set 2.0.6-Beta.1 --bump-revision --bump-ios
+./build release all               # complete release: tag, push, release.yml, download, publish
+./build release all 2.0.6-Beta.1 --bump-revision --bump-ios
+```
+
+See the [CI/CD and release guide](../docs/development/cicd-and-releasing.md#full-release) for the full release sequence and options.
 
 ### Linux local speech recognition
 
@@ -135,6 +176,7 @@ These build outputs are intentionally untracked:
 - `app/target/`
 - `desktop/target/`
 - `desktop/linux/target/`
+- `artifacts/` (per-platform build/test and cloud download folders)
 - `desktop/packaging/node_modules/`
 - `app/src-tauri/target/`
 - `app/src-tauri/gen/`

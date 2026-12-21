@@ -4,6 +4,7 @@ name: Build
 # One command for AI/developers:
 #   gh workflow run build.yml --ref beta -f platform=macos
 #   ./build macos --cloud
+#   ./build all                 # all platforms -> artifacts/<platform>/
 # Also called directly by release.yml so on-demand builds and formal releases
 # share 100% of the build logic, toolchains, and caches.
 
@@ -99,6 +100,9 @@ jobs:
       checkout_ref: ${{ steps.resolve.outputs.checkout_ref }}
       source_sha: ${{ steps.resolve.outputs.source_sha }}
       version: ${{ steps.resolve.outputs.version }}
+      base_version: ${{ steps.resolve.outputs.base_version }}
+      revision: ${{ steps.resolve.outputs.revision }}
+      ios_build_number: ${{ steps.resolve.outputs.ios_build_number }}
       channel: ${{ steps.resolve.outputs.channel }}
       mode: ${{ steps.resolve.outputs.mode }}
       cache_only: ${{ steps.resolve.outputs.cache_only }}
@@ -429,22 +433,21 @@ jobs:
         id: ios_pkg
         env:
           OPENLESS_IOS_CACHED_DEVICE_CORE: ${{ steps.ios_core.outputs.cache-hit }}
-          FULL_VERSION: ${{ needs.plan.outputs.version }}
+          BASE_VERSION: ${{ needs.plan.outputs.base_version }}
+          IOS_BUILD_NUMBER: ${{ needs.plan.outputs.ios_build_number }}
           SIGNED_IOS: ${{ inputs.full_beta || inputs.platform == 'release-candidate' }}
           BUILD_MODE: ${{ needs.plan.outputs.mode }}
         run: |
           set -euo pipefail
-          version=${FULL_VERSION%%[-+]*}
-          revision=$(node --input-type=module -e 'import {readPackageRevision} from "./scripts/cicd/lib/version.mjs"; console.log(readPackageRevision())')
-          printf 'MARKETING_VERSION = %s\nCURRENT_PROJECT_VERSION = %s\n' "$version" "$revision" > openless-all/ios/Config/Version.xcconfig
+          # Version.xcconfig is generated from version.json and validated above.
           args=(--output-dir "$RUNNER_TEMP/ios-ipa-out")
           if [ "$SIGNED_IOS" = true ]; then
             export OPENLESS_DERIVED_DATA="$RUNNER_TEMP/ios-derived"
             args=(--no-ipa)
           fi
           node scripts/cicd/cli.mjs ios --target device --mode "$BUILD_MODE" --signing unsigned "${args[@]}"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          echo "version=$BASE_VERSION" >> "$GITHUB_OUTPUT"
+          echo "revision=$IOS_BUILD_NUMBER" >> "$GITHUB_OUTPUT"
 
       - uses: ./.github/actions/save-rust-target-cache
         with:

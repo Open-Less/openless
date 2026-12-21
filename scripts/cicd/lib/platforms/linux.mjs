@@ -1,12 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { APP_ROOT, LINUX_ROOT, REPO_ROOT, runCommand } from '../context.mjs';
+import { APP_ROOT, LINUX_ROOT, REPO_ROOT, isCi, runCommand } from '../context.mjs';
 import { buildCargoEnv } from '../toolchain.mjs';
 import { checkRuntime } from './desktop.mjs';
-import { readPackageRevision } from '../version.mjs';
+import { readPackageRevision, readVersionState } from '../version.mjs';
+import { stageExistingPlatformOutputs } from '../artifacts.mjs';
 
 export function readLinuxPackageVersion() {
-  const version = readFileSync(join(REPO_ROOT, 'VERSION'), 'utf8').trim();
+  const version = readVersionState().version;
   return `${version.split('+')[0]}-${readPackageRevision()}`;
 }
 
@@ -81,6 +82,15 @@ export function buildLinux({
       title: `Build and verify Ubuntu deb and Fedora RPM (${linuxVersion})`,
     });
   }
+  const shouldStage = !isCi(env) || env.OPENLESS_STAGE_ARTIFACTS === '1';
+  if (shouldStage) {
+    const staged = dryRun
+      ? join(REPO_ROOT, 'artifacts', 'linux')
+      : stageExistingPlatformOutputs('linux', { mode, clean: true });
+    if (dryRun || staged) {
+      process.stdout.write(`[artifacts] Linux outputs: ${staged || join(REPO_ROOT, 'artifacts', 'linux')}\n`);
+    }
+  }
 }
 
 export function checkLinux({
@@ -89,6 +99,7 @@ export function checkLinux({
   env = process.env,
   contractsOnly = false,
   buildOnly = false,
+  mode = 'release',
 } = {}) {
   if (process.platform !== 'linux' && !dryRun) {
     throw new Error('Linux checks require a Linux host runner.');
@@ -136,6 +147,11 @@ export function checkLinux({
   }
 
   if (!contractsOnly) {
-    buildLinux({ mode: packageArtifacts ? 'release' : 'debug', packageArtifacts, dryRun, env: cargoEnv });
+    buildLinux({
+      mode: packageArtifacts ? mode : 'debug',
+      packageArtifacts,
+      dryRun,
+      env: cargoEnv,
+    });
   }
 }

@@ -74,13 +74,52 @@ const mixed = captureCli([
 assert.notEqual(mixed.status, 0);
 assert.match(mixed.stderr, /Set both OPENLESS_BUNDLE_ID and OPENLESS_APP_DIR_NAME/);
 
-const allLocal = captureCli(['all', '--dry-run']);
+const allLocal = captureCli(['all', '--local', '--dry-run']);
 assert.notEqual(allLocal.status, 0);
 assert.match(allLocal.stderr, /Local "all" builds are not supported on one host/);
 
 const allCloud = captureCli(['all', '--cloud', '--dry-run']);
 assert.equal(allCloud.status, 0, allCloud.stderr);
 assert.match(allCloud.stdout, /gh workflow run build\.yml .* -f platform=all -f mode=fast/);
+
+// `./build all` is the simple all-platform artifact folder command.
+const allDefault = captureCli(['all', '--dry-run']);
+assert.equal(allDefault.status, 0, allDefault.stderr);
+assert.match(allDefault.stdout, /gh workflow run build\.yml .* -f platform=all -f mode=fast/);
+assert.match(allDefault.stdout, /gh run download <run-id> --repo Open-Less\/openless --dir .*artifacts/);
+
+const artifactsAll = captureCli(['artifacts', '--dry-run']);
+assert.equal(artifactsAll.status, 0, artifactsAll.stderr);
+assert.match(artifactsAll.stdout, /gh workflow run build\.yml .* -f platform=all -f mode=fast/);
+assert.match(artifactsAll.stdout, /gh run download <run-id>/);
+
+// Single-parameter platform tests run checks and build/stage that platform's artifact.
+for (const [platform, expectation] of [
+  ['macos', /build-mac\.sh/],
+  ['windows', /build --locked --timings --bin openless/],
+  ['linux', /build-linux-packages\.sh/],
+  ['ios', /build\.sh device/],
+  ['frontend', /frontend-test-runner\.mjs/],
+]) {
+  const testRun = captureCli(['test', platform, '--dry-run']);
+  assert.equal(testRun.status, 0, `${platform}: ${testRun.stderr}`);
+  assert.match(testRun.stdout, expectation, platform);
+  assert.match(testRun.stdout, new RegExp(`\\[artifacts\\] .*artifacts/${platform}`), platform);
+  const shorthand = captureCli([`test-${platform}`, '--dry-run']);
+  assert.equal(shorthand.status, 0, `${platform} shorthand: ${shorthand.stderr}`);
+  assert.match(shorthand.stdout, expectation, `${platform} shorthand`);
+}
+
+const releaseAllDryRun = captureCli(['release', 'all', '--dry-run']);
+assert.equal(releaseAllDryRun.status, 0, releaseAllDryRun.stderr);
+assert.match(releaseAllDryRun.stdout, /git tag v2\.0\.5-Beta\.2-tauri <HEAD>/);
+assert.match(releaseAllDryRun.stdout, /gh workflow run release\.yml .* -f tag=v2\.0\.5-Beta\.2-tauri -f platforms=all -f publish_beta=true/);
+assert.match(releaseAllDryRun.stdout, /gh release download v2\.0\.5-Beta\.2-tauri/);
+assert.match(releaseAllDryRun.stdout, /release\.yml seals and publishes Beta/);
+
+const releaseAllDraftDryRun = captureCli(['release', 'all', '--draft', '--dry-run']);
+assert.equal(releaseAllDraftDryRun.status, 0, releaseAllDraftDryRun.stderr);
+assert.match(releaseAllDraftDryRun.stdout, /-f publish_beta=false/);
 
 const help = captureCli(['--help']);
 assert.equal(help.status, 0, help.stderr);

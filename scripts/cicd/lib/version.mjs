@@ -56,6 +56,7 @@ export function versionPaths(repoRoot = REPO_ROOT) {
 
   return {
     versionFile: join(repoRoot, 'VERSION'),
+    versionState: join(repoRoot, 'version.json'),
     packageJson: join(appRoot, 'package.json'),
     packageLock: join(appRoot, 'package-lock.json'),
     tauriConf: hosts.app.tauriConf,
@@ -63,7 +64,9 @@ export function versionPaths(repoRoot = REPO_ROOT) {
     cargoLock: hosts.app.cargoLock,
     hosts,
     packageRevision: join(allRoot, 'linux', 'host', 'package-revision'),
+    runtimePackageRevision: join(allRoot, 'linux', 'runtime', 'package-revision'),
     iosVersionXcconfig: join(allRoot, 'ios', 'Config', 'Version.xcconfig'),
+    harmonyAppJson: join(allRoot, 'harmony', 'AppScope', 'app.json5'),
   };
 }
 
@@ -133,14 +136,94 @@ export function parseReleaseTag(rawTag) {
   };
 }
 
-export function readPackageRevision(repoRoot = REPO_ROOT) {
-  const { packageRevision } = versionPaths(repoRoot);
-  if (!existsSync(packageRevision)) return '1';
-  const rev = readFileSync(packageRevision, 'utf8').trim();
+function readRevisionFile(file, label = 'package revision') {
+  if (!existsSync(file)) return '1';
+  const rev = readFileSync(file, 'utf8').trim();
   if (!/^[1-9][0-9]*$/.test(rev)) {
-    throw new Error(`Invalid package revision "${rev}" in ${packageRevision}`);
+    throw new Error(`Invalid ${label} "${rev}" in ${file}`);
   }
   return rev;
+}
+
+function validatePositiveInteger(value, label) {
+  const text = String(value ?? '').trim();
+  if (!/^[1-9][0-9]*$/.test(text) || !Number.isSafeInteger(Number(text))) {
+    throw new Error(`Invalid ${label}: ${value}`);
+  }
+  return text;
+}
+
+/**
+ * Read the centralized version state.
+ *
+ * `version.json` is the single source of truth when present:
+ *   { "version": "...", "revision": 244, "iosBuildNumber": 30 }
+ *
+ * Older checkouts without `version.json` fall back to the derived files so the
+ * release tooling keeps working while migrating.
+ */
+export function readVersionState(repoRoot = REPO_ROOT) {
+  const paths = versionPaths(repoRoot);
+  let fileState = null;
+  if (existsSync(paths.versionState)) {
+    let parsed;
+    try {
+      parsed = JSON.parse(readFileSync(paths.versionState, 'utf8'));
+    } catch (error) {
+      throw new Error(`Invalid version state file ${paths.versionState}: ${error.message}`);
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error(`Invalid version state file ${paths.versionState}: expected a JSON object`);
+    }
+    if (typeof parsed.version !== 'string' || !parsed.version.trim()) {
+      throw new Error(`Invalid version state file ${paths.versionState}: missing "version"`);
+    }
+    if (parsed.revision === undefined || parsed.revision === null) {
+      throw new Error(`Invalid version state file ${paths.versionState}: missing "revision"`);
+    }
+    if (parsed.iosBuildNumber === undefined || parsed.iosBuildNumber === null) {
+      throw new Error(`Invalid version state file ${paths.versionState}: missing "iosBuildNumber"`);
+    }
+    fileState = {
+      version: parsed.version.trim(),
+      revision: validatePositiveInteger(parsed.revision, 'package revision in version.json'),
+      iosBuildNumber: validatePositiveInteger(parsed.iosBuildNumber, 'iOS build number in version.json'),
+    };
+  }
+
+  const version = fileState
+    ? fileState.version
+    : existsSync(paths.versionFile)
+      ? readFileSync(paths.versionFile, 'utf8').trim()
+      : JSON.parse(readFileSync(paths.packageJson, 'utf8')).version;
+  const parsed = parseVersion(version);
+
+  let revision;
+  let iosBuildNumber;
+  if (fileState) {
+    revision = fileState.revision;
+    iosBuildNumber = fileState.iosBuildNumber;
+  } else {
+    revision = readRevisionFile(paths.packageRevision);
+    iosBuildNumber = '1';
+    if (existsSync(paths.iosVersionXcconfig)) {
+      const xcconfig = readFileSync(paths.iosVersionXcconfig, 'utf8');
+      const match = /^CURRENT_PROJECT_VERSION\s*=\s*(.+)$/m.exec(xcconfig);
+      if (match) iosBuildNumber = validatePositiveInteger(match[1], 'iOS build number');
+    }
+  }
+
+  return {
+    version: parsed.version,
+    parsed,
+    revision,
+    iosBuildNumber,
+    source: fileState ? 'version.json' : 'VERSION',
+  };
+}
+
+export function readPackageRevision(repoRoot = REPO_ROOT) {
+  return readVersionState(repoRoot).revision;
 }
 
 function escapeRegExp(value) {
@@ -169,12 +252,19 @@ export function readAllVersions(repoRoot = REPO_ROOT) {
   const paths = versionPaths(repoRoot);
   const pkg = JSON.parse(readFileSync(paths.packageJson, 'utf8'));
   const lock = JSON.parse(readFileSync(paths.packageLock, 'utf8'));
+  const state = readVersionState(repoRoot);
   const hosts = {
     app: readHostVersions(paths.hosts.app),
   };
 
   const versionFileValue = existsSync(paths.versionFile)
     ? readFileSync(paths.versionFile, 'utf8').trim()
+    : null;
+  const packageRevisionFile = existsSync(paths.packageRevision)
+    ? readRevisionFile(paths.packageRevision)
+    : null;
+  const runtimePackageRevision = existsSync(paths.runtimePackageRevision)
+    ? readRevisionFile(paths.runtimePackageRevision, 'runtime package revision')
     : null;
 
   let iosMarketing = null;
@@ -184,9 +274,26 @@ export function readAllVersions(repoRoot = REPO_ROOT) {
     iosMarketing = /^MARKETING_VERSION\s*=\s*(.+)$/m.exec(xcconfig)?.[1]?.trim() ?? null;
     iosBuild = /^CURRENT_PROJECT_VERSION\s*=\s*(.+)$/m.exec(xcconfig)?.[1]?.trim() ?? null;
   }
+  let harmonyVersionName = null;
+  let harmonyVersionCode = null;
+  if (existsSync(paths.harmonyAppJson)) {
+    const appJson = readFileSync(paths.harmonyAppJson, 'utf8');
+    harmonyVersionName = /"versionName"\s*:\s*"([^"]+)"/.exec(appJson)?.[1] ?? null;
+    harmonyVersionCode = /"versionCode"\s*:\s*([0-9]+)/.exec(appJson)?.[1] ?? null;
+  }
+  let versionJson = null;
+  if (existsSync(paths.versionState)) {
+    versionJson = {
+      version: state.version,
+      revision: state.revision,
+      iosBuildNumber: state.iosBuildNumber,
+    };
+  }
 
   return {
     versionFile: versionFileValue,
+    versionJson,
+    versionSource: state.source,
     packageJson: pkg.version,
     packageLockRoot: lock.version,
     packageLockNested: lock.packages?.['']?.version ?? null,
@@ -194,9 +301,15 @@ export function readAllVersions(repoRoot = REPO_ROOT) {
     cargoToml: hosts.app.cargoToml,
     cargoLock: hosts.app.cargoLock,
     hosts,
-    packageRevision: readPackageRevision(repoRoot),
+    packageRevision: state.revision,
+    packageRevisionFile,
+    revision: state.revision,
+    iosBuildNumber: state.iosBuildNumber,
+    runtimePackageRevision,
     iosMarketing,
     iosBuild,
+    harmonyVersionName,
+    harmonyVersionCode,
   };
 }
 
@@ -207,14 +320,23 @@ export function checkVersionConsistency({
 } = {}) {
   const paths = versionPaths(repoRoot);
   const state = readAllVersions(repoRoot);
-  const canonical = expectedVersion ?? state.versionFile;
+  const versionState = readVersionState(repoRoot);
+  const canonical =
+    expectedVersion ??
+    (existsSync(paths.versionState) ? versionState.version : state.versionFile);
+
+  const mismatches = [];
+  if (!existsSync(paths.versionFile)) {
+    mismatches.push('VERSION: missing canonical root VERSION file');
+  }
   if (!canonical) {
+    mismatches.push('VERSION: missing canonical root VERSION file');
     return {
       ok: false,
       version: '',
       parsed: null,
       state,
-      mismatches: ['VERSION: missing canonical root VERSION file'],
+      mismatches: [...new Set(mismatches)],
     };
   }
   const parsed = parseVersion(canonical);
@@ -225,6 +347,9 @@ export function checkVersionConsistency({
     'openless-all/app/package-lock.json (root)': state.packageLockRoot,
     'openless-all/app/package-lock.json (packages[""])': state.packageLockNested,
   };
+  if (state.versionJson) {
+    targets['version.json (version)'] = state.versionJson.version;
+  }
   for (const spec of MOBILE_HOST_SPECS) {
     const host = paths.hosts[spec.id];
     const hostState = state.hosts[spec.id];
@@ -233,13 +358,49 @@ export function checkVersionConsistency({
     targets[`${host.labelPrefix}/Cargo.lock (${spec.crateName})`] = hostState.cargoLock;
   }
 
-  const mismatches = [];
   for (const [path, file] of desktopVersions(repoRoot, parsed.version)) {
     if (file.source !== file.expected) mismatches.push(`${path}: expected desktop version ${parsed.version}`);
   }
   for (const [label, actual] of Object.entries(targets)) {
     if (actual !== parsed.version) {
       mismatches.push(`${label}: expected "${parsed.version}", got "${actual}"`);
+    }
+  }
+
+  if (state.packageRevisionFile === null) {
+    mismatches.push('openless-all/linux/host/package-revision: missing package revision file');
+  } else if (state.packageRevisionFile !== state.revision) {
+    mismatches.push(
+      `openless-all/linux/host/package-revision: expected "${state.revision}", got "${state.packageRevisionFile}"`,
+    );
+  }
+  if (state.runtimePackageRevision !== null && state.runtimePackageRevision !== state.revision) {
+    mismatches.push(
+      `openless-all/linux/runtime/package-revision: expected "${state.revision}", got "${state.runtimePackageRevision}"`,
+    );
+  }
+  if (existsSync(paths.iosVersionXcconfig)) {
+    if (state.iosMarketing !== parsed.baseVersion) {
+      mismatches.push(
+        `openless-all/ios/Config/Version.xcconfig MARKETING_VERSION: expected "${parsed.baseVersion}", got "${state.iosMarketing}"`,
+      );
+    }
+    if (state.iosBuild !== state.iosBuildNumber) {
+      mismatches.push(
+        `openless-all/ios/Config/Version.xcconfig CURRENT_PROJECT_VERSION: expected "${state.iosBuildNumber}", got "${state.iosBuild}"`,
+      );
+    }
+  }
+  if (existsSync(paths.harmonyAppJson)) {
+    if (state.harmonyVersionName !== parsed.baseVersion) {
+      mismatches.push(
+        `openless-all/harmony/AppScope/app.json5 versionName: expected "${parsed.baseVersion}", got "${state.harmonyVersionName}"`,
+      );
+    }
+    if (state.harmonyVersionCode !== state.revision) {
+      mismatches.push(
+        `openless-all/harmony/AppScope/app.json5 versionCode: expected "${state.revision}", got "${state.harmonyVersionCode}"`,
+      );
     }
   }
 
@@ -312,6 +473,24 @@ function replaceCargoLockPackageVersion(rawText, crateName, newVersion) {
   return normalized.replace(pattern, `$1"${newVersion}"`).replace(/\n/g, eol);
 }
 
+function replaceIosVersionConfig(rawText, baseVersion, iosBuildNumber) {
+  if (!/^MARKETING_VERSION\s*=\s*.+$/m.test(rawText) || !/^CURRENT_PROJECT_VERSION\s*=\s*.+$/m.test(rawText)) {
+    throw new Error('Invalid iOS Version.xcconfig: missing MARKETING_VERSION or CURRENT_PROJECT_VERSION');
+  }
+  return rawText
+    .replace(/^MARKETING_VERSION\s*=\s*.+$/m, `MARKETING_VERSION = ${baseVersion}`)
+    .replace(/^CURRENT_PROJECT_VERSION\s*=\s*.+$/m, `CURRENT_PROJECT_VERSION = ${iosBuildNumber}`);
+}
+
+function replaceHarmonyVersions(rawText, versionName, versionCode) {
+  if (!/"versionName"\s*:\s*"[^"]*"/.test(rawText) || !/"versionCode"\s*:\s*[0-9]+/.test(rawText)) {
+    throw new Error('Invalid Harmony app.json5: missing versionName or versionCode');
+  }
+  return rawText
+    .replace(/"versionCode"\s*:\s*[0-9]+/, `"versionCode": ${versionCode}`)
+    .replace(/"versionName"\s*:\s*"[^"]*"/, `"versionName": "${versionName}"`);
+}
+
 export function syncVersion({
   repoRoot = REPO_ROOT,
   newVersion,
@@ -319,49 +498,41 @@ export function syncVersion({
   iosBuildNumber,
   revision,
   bumpRevision = false,
+  bumpIos = false,
 } = {}) {
   const paths = versionPaths(repoRoot);
-  const targetRaw =
-    newVersion ??
-    (existsSync(paths.versionFile)
-      ? readFileSync(paths.versionFile, 'utf8').trim()
-      : JSON.parse(readFileSync(paths.packageJson, 'utf8')).version);
+  const current = readVersionState(repoRoot);
+  const targetRaw = newVersion ?? current.version;
   const parsed = parseVersion(targetRaw);
 
-  let nextRevisionText = null;
-  if (revision !== undefined || bumpRevision) {
-    if (revision !== undefined && !/^[1-9]\d*$/.test(String(revision).trim())) {
-      throw new Error(`Invalid package revision: ${revision}`);
-    }
-    const currentRev = Number(readPackageRevision(repoRoot));
-    const nextRev = revision !== undefined ? Number(String(revision).trim()) : currentRev + 1;
+  let nextRevision = current.revision;
+  if (revision !== undefined) {
+    nextRevision = validatePositiveInteger(revision, 'package revision');
+  } else if (bumpRevision) {
+    const nextRev = Number(current.revision) + 1;
     if (!Number.isSafeInteger(nextRev) || nextRev < 1) {
       throw new Error(`Invalid package revision: ${revision}`);
     }
-    nextRevisionText = `${nextRev}\n`;
+    nextRevision = String(nextRev);
   }
 
-  let nextIosText = null;
-  if (syncIos) {
-    if (!existsSync(paths.iosVersionXcconfig)) {
-      throw new Error(`Missing iOS version config: ${paths.iosVersionXcconfig}`);
+  let nextIosBuildNumber = current.iosBuildNumber;
+  if (iosBuildNumber !== undefined) {
+    nextIosBuildNumber = validatePositiveInteger(iosBuildNumber, 'iOS build number');
+  } else if (bumpIos) {
+    const nextBuild = Number(current.iosBuildNumber) + 1;
+    if (!Number.isSafeInteger(nextBuild) || nextBuild < 1) {
+      throw new Error(`Invalid iOS build number: ${iosBuildNumber}`);
     }
-    const currentText = readFileSync(paths.iosVersionXcconfig, 'utf8');
-    nextIosText = currentText.replace(
-      /^MARKETING_VERSION\s*=\s*.+$/m,
-      `MARKETING_VERSION = ${parsed.baseVersion}`,
-    );
-    if (iosBuildNumber !== undefined) {
-      if (!/^[1-9]\d*$/.test(String(iosBuildNumber).trim())) {
-        throw new Error(`Invalid iOS build number: ${iosBuildNumber}`);
-      }
-      nextIosText = nextIosText.replace(
-        /^CURRENT_PROJECT_VERSION\s*=\s*.+$/m,
-        `CURRENT_PROJECT_VERSION = ${String(iosBuildNumber).trim()}`,
-      );
-    }
+    nextIosBuildNumber = String(nextBuild);
   }
 
+  if ((syncIos || bumpIos || iosBuildNumber !== undefined) && !existsSync(paths.iosVersionXcconfig)) {
+    throw new Error(`Missing iOS version config: ${paths.iosVersionXcconfig}`);
+  }
+
+  // Build every new file body before writing so invalid inputs cannot leave a
+  // partially synchronized repository.
   const nextPackageJson = replaceJsonTopLevelVersion(
     readFileSync(paths.packageJson, 'utf8'),
     parsed.version,
@@ -390,7 +561,31 @@ export function syncVersion({
       ),
     };
   });
+  const nextIosText = existsSync(paths.iosVersionXcconfig)
+    ? replaceIosVersionConfig(
+        readFileSync(paths.iosVersionXcconfig, 'utf8'),
+        parsed.baseVersion,
+        nextIosBuildNumber,
+      )
+    : null;
+  const nextHarmonyText = existsSync(paths.harmonyAppJson)
+    ? replaceHarmonyVersions(
+        readFileSync(paths.harmonyAppJson, 'utf8'),
+        parsed.baseVersion,
+        nextRevision,
+      )
+    : null;
+  const nextVersionState = `${JSON.stringify(
+    {
+      version: parsed.version,
+      revision: Number(nextRevision),
+      iosBuildNumber: Number(nextIosBuildNumber),
+    },
+    null,
+    2,
+  )}\n`;
 
+  writeFileSync(paths.versionState, nextVersionState, 'utf8');
   writeFileSync(paths.versionFile, `${parsed.version}\n`, 'utf8');
   writeFileSync(paths.packageJson, nextPackageJson, 'utf8');
   writeFileSync(paths.packageLock, nextPackageLock, 'utf8');
@@ -402,11 +597,15 @@ export function syncVersion({
     writeFileSync(update.host.cargoToml, update.nextCargoToml, 'utf8');
     writeFileSync(update.host.cargoLock, update.nextCargoLock, 'utf8');
   }
-  if (nextRevisionText !== null) {
-    writeFileSync(paths.packageRevision, nextRevisionText, 'utf8');
+  writeFileSync(paths.packageRevision, `${nextRevision}\n`, 'utf8');
+  if (existsSync(paths.runtimePackageRevision)) {
+    writeFileSync(paths.runtimePackageRevision, `${nextRevision}\n`, 'utf8');
   }
   if (nextIosText !== null) {
     writeFileSync(paths.iosVersionXcconfig, nextIosText, 'utf8');
+  }
+  if (nextHarmonyText !== null) {
+    writeFileSync(paths.harmonyAppJson, nextHarmonyText, 'utf8');
   }
 
   const verification = checkVersionConsistency({

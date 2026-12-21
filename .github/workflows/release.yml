@@ -1,12 +1,15 @@
 name: Release
 
 # Unified multi-platform release pipeline:
-# 1. Preflight verifies immutable v<version>-tauri tag, 6-file version gate,
-#    required signing credentials, and creates/verifies the shared Draft Release.
+# 1. Preflight verifies the immutable v<version>-tauri tag, centralized
+#    version.json gate, signing credentials, and creates/verifies the shared
+#    Draft Release.
 # 2. Packages invokes build.yml (mode=release, smoke=true, read-only permissions)
 #    OR promotes already-verified artifacts from an existing Build run on the same SHA.
 # 3. Publish consolidates updater-signatures.json + complete SHA256SUMS + CDN
 #    updater manifests and attaches verified installers to the Draft.
+#    Full Beta releases are sealed, activated to GitHub + OSS, and observed;
+#    Stable drafts are promoted to published releases by `./build release all`.
 
 on:
   push:
@@ -30,6 +33,10 @@ on:
         default: ''
       publish_beta:
         description: Build desktop and iOS from the tagged sources and publish the verified Beta to GitHub and OSS
+        type: boolean
+        default: false
+      skip_candidate:
+        description: Ignore existing Build/release candidate artifacts and rebuild from the tag sources
         type: boolean
         default: false
       macos_arm_runner:
@@ -117,6 +124,7 @@ jobs:
         id: candidate
         if: >-
           (inputs.platforms || 'all') == 'all' &&
+          inputs.skip_candidate != true &&
           hashFiles('scripts/cicd/lib/release/candidate.mjs') != ''
         env:
           GH_TOKEN: ${{ github.token }}

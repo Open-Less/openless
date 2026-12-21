@@ -29,13 +29,22 @@ def git(*args):
     return subprocess.check_output(['git', *args], text=True).strip()
 
 
+def source_version(sha):
+    try:
+        state = json.loads(git('show', f'{sha}:version.json'))
+        if isinstance(state, dict) and state.get('version') and state.get('revision'):
+            return str(state['version']).strip(), str(state['revision']).strip()
+    except (subprocess.CalledProcessError, ValueError, json.JSONDecodeError):
+        pass
+    return git('show', f'{sha}:VERSION'), git('show', f'{sha}:openless-all/linux/host/package-revision')
+
+
 def source_release(sha):
     if not re.fullmatch(r'[0-9a-f]{40}', sha):
         raise ValueError('Expected a full source commit SHA')
-    version = git('show', f'{sha}:VERSION')
+    version, revision = source_version(sha)
     if not re.fullmatch(r'\d+\.\d+\.\d+-Beta\.\d+(?:\+[0-9A-Za-z.-]+)?', version):
         raise ValueError(f'Expected a Beta source version, got {version}')
-    revision = git('show', f'{sha}:openless-all/linux/host/package-revision')
     release_version = version.split('+', 1)[0]
     tag = f'v{release_version}-tauri'
     required = {f'OpenLess_{version}_{arch}.dmg' for arch in ('aarch64', 'x64')}

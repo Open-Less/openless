@@ -20,6 +20,12 @@ import {
 } from '../../../scripts/cicd/lib/release/manifest.mjs';
 import { checkIos, hasCachedIosRime, hasCachedXcodeGen } from '../../../scripts/cicd/lib/platforms/ios.mjs';
 import { setupAppleSigningKeychain } from '../../../scripts/cicd/lib/platforms/macos.mjs';
+import {
+  copyIntoArtifactDir,
+  organizeDownloadedArtifacts,
+  platformOutputPaths,
+  stageDirectoryIntoPlatform,
+} from '../../../scripts/cicd/lib/artifacts.mjs';
 import { buildCargoEnv, resolveAndroidNdkEnv, sanitizeSigningEnv } from '../../../scripts/cicd/lib/toolchain.mjs';
 
 const sandbox = mkdtempSync(join(tmpdir(), 'openless-release-test-'));
@@ -388,6 +394,46 @@ assert mod.tag_version("v2.0.3-Beta.6-tauri") == "2.0.3-Beta.6"
   assert.ok(ndkEnv.CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER.endsWith(`armv7a-linux-androideabi${minSdk}-clang${extension}`));
   assert.ok(ndkEnv.CARGO_TARGET_I686_LINUX_ANDROID_LINKER.endsWith(`i686-linux-android${minSdk}-clang${extension}`));
   assert.ok(ndkEnv.CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER.endsWith(`x86_64-linux-android${minSdk}-clang${extension}`));
+
+
+  // Artifact folder organization: cloud downloads and local staging.
+  const downloadStage = join(sandbox, 'download-stage');
+  mkdirSync(join(downloadStage, 'openless-macos-aarch64'), { recursive: true });
+  mkdirSync(join(downloadStage, 'openless-macos-x86_64'), { recursive: true });
+  mkdirSync(join(downloadStage, 'openless-windows-x64'), { recursive: true });
+  mkdirSync(join(downloadStage, 'openless-linux-x86_64', 'direct-download'), { recursive: true });
+  mkdirSync(join(downloadStage, 'openless-ios-arm64'), { recursive: true });
+  writeFileSync(join(downloadStage, 'openless-macos-aarch64', 'OpenLess_2.0.5_aarch64.dmg'), 'dmg');
+  writeFileSync(join(downloadStage, 'openless-macos-x86_64', 'OpenLess_2.0.5_x64.dmg'), 'dmg');
+  writeFileSync(join(downloadStage, 'openless-windows-x64', 'OpenLess_2.0.5_x64-setup.exe'), 'exe');
+  writeFileSync(join(downloadStage, 'openless-linux-x86_64', 'OpenLess-Linux-2.0.5-244-x86_64.deb'), 'deb');
+  writeFileSync(join(downloadStage, 'openless-linux-x86_64', 'direct-download', 'OpenLess_linux_x86_64.deb'), 'alias');
+  writeFileSync(join(downloadStage, 'openless-ios-arm64', 'OpenLess_2.0.5_ios_arm64-deadbeef-unsigned.ipa'), 'ipa');
+  const artifactsOut = join(sandbox, 'artifacts');
+  const organized = organizeDownloadedArtifacts(downloadStage, artifactsOut, { clean: true });
+  assert.deepEqual(organized.platforms, ['ios', 'linux', 'macos', 'windows']);
+  for (const [platform, file] of [
+    ['macos', 'OpenLess_2.0.5_aarch64.dmg'],
+    ['macos', 'OpenLess_2.0.5_x64.dmg'],
+    ['windows', 'OpenLess_2.0.5_x64-setup.exe'],
+    ['linux', 'OpenLess-Linux-2.0.5-244-x86_64.deb'],
+    ['ios', 'OpenLess_2.0.5_ios_arm64-deadbeef-unsigned.ipa'],
+  ]) {
+    assert.ok(readFileSync(join(artifactsOut, platform, file), 'utf8'));
+  }
+  // Nested direct-download alias is flattened alongside the package file.
+  assert.ok(readFileSync(join(artifactsOut, 'linux', 'OpenLess_linux_x86_64.deb'), 'utf8'));
+
+  const iosStage = join(sandbox, 'ios-stage');
+  mkdirSync(iosStage);
+  writeFileSync(join(iosStage, 'OpenLess_test.ipa'), 'ipa');
+  stageDirectoryIntoPlatform('ios', iosStage, { root: artifactsOut, clean: true });
+  assert.equal(readFileSync(join(artifactsOut, 'ios', 'OpenLess_test.ipa'), 'utf8'), 'ipa');
+
+  const copyRoot = join(sandbox, 'artifacts-copy');
+  copyIntoArtifactDir('windows', [{ source: join(stageDir, 'OpenLess_2.0.3-Beta.6_x64-setup.exe'), target: 'OpenLess_2.0.3-Beta.6_x64-setup.exe' }], copyRoot);
+  assert.equal(readFileSync(join(copyRoot, 'windows', 'OpenLess_2.0.3-Beta.6_x64-setup.exe'), 'utf8'), 'win-nsis');
+  assert.ok(platformOutputPaths('macos', { mode: 'release' }).some((p) => p.endsWith('*.dmg')));
 
   const iosDryRun = [];
   const originalStdoutWrite = process.stdout.write;

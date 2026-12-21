@@ -242,6 +242,7 @@ function isProseOrMeta(file) {
 function isGlobalBuildOrWorkflow(file) {
   return (
     file === 'VERSION' ||
+    file === 'version.json' ||
     file === 'build' ||
     file === 'build.cmd' ||
     file.startsWith('.github/') ||

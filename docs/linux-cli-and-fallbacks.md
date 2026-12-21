@@ -48,10 +48,10 @@ Headless startup disables tray and GUI presentation. The CLI package still requi
 
 ### Building packages
 
-Run `./build linux` from the repository root for normal distribution packages. For individual editions on a host with DEB and RPM tools, use the underlying package scripts.
+Run `./build test linux` from the repository root to run the Linux checks and stage the DEB/RPM outputs in `artifacts/linux/`, or `./build linux` to build packages only. Version values come from the centralized [version.json](../version.json) (`version` + `revision`); `VERSION` and `openless-all/linux/host/package-revision` are generated mirrors. For individual editions on a host with DEB and RPM tools, use the underlying package scripts:
 
 ```sh
-export OPENLESS_LINUX_VERSION="$(cut -d+ -f1 VERSION)-$(cat openless-all/linux/host/package-revision)"
+export OPENLESS_LINUX_VERSION="$(node --input-type=module -e 'import {readLinuxPackageVersion} from "./scripts/cicd/lib/platforms/linux.mjs"; console.log(readLinuxPackageVersion())')"
 bash openless-all/linux/scripts/package-linux.sh --edition all
 bash openless-all/linux/scripts/verify-linux-host-packages.sh
 ```

@@ -5,13 +5,15 @@ import {
   MACOS_ROOT,
   DESKTOP_ROOT,
   PACKAGING_ROOT,
+  REPO_ROOT,
   detectHostArch,
   ensureScratchDir,
   isCi,
   runCommand,
 } from '../context.mjs';
 import { buildCargoEnv, sanitizeSigningEnv } from '../toolchain.mjs';
-import { readAllVersions } from '../version.mjs';
+import { readVersionState } from '../version.mjs';
+import { stageExistingPlatformOutputs } from '../artifacts.mjs';
 import { ensureNodeModules } from './frontend.mjs';
 import { checkNativeExecutable, checkRuntime, desktopCheckEnv } from './desktop.mjs';
 
@@ -191,10 +193,20 @@ export function buildMacos({
       const appPath = join(target, profile, 'bundle', 'macos', `${product}.app`);
       runMacosBundleSmoke({
         appPath,
-        expectedVersion: readAllVersions().versionFile,
+        expectedVersion: readVersionState().version,
         arch: updaterArch,
         dryRun,
       });
+    }
+
+    const shouldStage = !isCi(env) || env.OPENLESS_STAGE_ARTIFACTS === '1';
+    if (shouldStage) {
+      const staged = dryRun
+        ? join(REPO_ROOT, 'artifacts', 'macos')
+        : stageExistingPlatformOutputs('macos', { mode, clean: true });
+      if (dryRun || staged) {
+        process.stdout.write(`[artifacts] macOS outputs: ${staged || join(REPO_ROOT, 'artifacts', 'macos')}\n`);
+      }
     }
   } finally {
     signing.cleanup();

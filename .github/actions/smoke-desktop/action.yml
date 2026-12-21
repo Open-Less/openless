@@ -17,7 +17,7 @@ runs:
         set -euo pipefail
         export OPENLESS_LINUX_FAST=1
         export OPENLESS_SKIP_FCITX5_PLUGIN=1
-        export OPENLESS_LINUX_VERSION="$(cut -d+ -f1 VERSION)-$(cat openless-all/linux/host/package-revision)"
+        export OPENLESS_LINUX_VERSION="$(node --input-type=module -e 'import {readLinuxPackageVersion} from "./scripts/cicd/lib/platforms/linux.mjs"; console.log(readLinuxPackageVersion())')"
         export OPENLESS_DESKTOP_BINARY="$PWD/openless-all/desktop/linux/target/debug/openless"
         export OPENLESS_PACKAGE_OUTPUT="$RUNNER_TEMP/packages"
         bash openless-all/linux/scripts/package-linux.sh --formats deb

@@ -19,7 +19,7 @@ import {
   DEFAULT_CDN_BASE_URL,
   DESKTOP_ROOT,
 } from '../context.mjs';
-import { parseReleaseTag, readAllVersions } from '../version.mjs';
+import { parseReleaseTag, readVersionState } from '../version.mjs';
 
 export const SIGNATURE_INDEX_NAME = 'updater-signatures.json';
 export const SHA256SUMS_NAME = 'SHA256SUMS';
@@ -75,7 +75,7 @@ export function writeUpdaterManifest({
   arch,
   bundleDir = defaultBundleDirForTarget(target),
   outputDir = bundleDir,
-  version = readAllVersions().packageJson,
+  version = readVersionState().version,
   channel = 'stable',
   releaseTag = '',
   cdnBaseUrl = DEFAULT_CDN_BASE_URL,

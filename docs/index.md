@@ -22,7 +22,7 @@
 | --- | --- |
 | GPUI 桌面架构、全平台客户端形态与模块索引 | [架构、全平台形态与模块索引](architecture.md) |
 | 开发者全平台构建指南（macOS / Windows / Linux / Android / HarmonyOS / iOS） | [中文全平台构建指南](../openless-all/README.zh.md) · [English Build Guide](../openless-all/README.md) |
-| 统一构建入口（`./build`）、缓存策略、CI/CD 工作流与发版分发体系 | [构建、缓存与 CI/CD 工程指南](development/cicd-and-releasing.md) |
+| 统一构建入口（`./build`）、单参数平台测试、全平台产物目录、版本集中管理、缓存策略与完整发布流程 | [构建、缓存与 CI/CD 工程指南](development/cicd-and-releasing.md) |
 | Linux CLI 模式、多协议回退与宿主说明 | [Linux CLI 与回退链路](linux-cli-and-fallbacks.md) |
 | iOS 架构索引、键盘规格与外部材料清单 | [iOS 架构与原型索引](design/ios-ui-architecture-redesign.md) · [键盘规格](../openless-all/ios/KEYBOARD.md) · [外部材料清单](../openless-all/ios/MATERIALS.md) |
 | Android 构建与输入法说明 | [Android 中文说明](../openless-all/android/README.zh.md) · [Android English Guide](../openless-all/android/README.md) |

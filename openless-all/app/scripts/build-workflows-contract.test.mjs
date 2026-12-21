@@ -119,6 +119,14 @@ for (const wfName of workflowFiles) {
 
   if (wfName === 'release.yml') {
     assert.doesNotMatch(raw, /ANDROID_KEYSTORE|signAndroidApks|upload_appgallery: true/);
+    assert.ok(doc.on.workflow_dispatch.inputs.skip_candidate, 'release.yml exposes skip_candidate for one-command releases');
+    const candidateStep = doc.jobs.preflight.steps.find((step) => step.id === 'candidate');
+    assert.match(String(candidateStep?.if ?? ''), /skip_candidate/);
+  }
+
+  if (wfName === 'build.yml') {
+    assert.doesNotMatch(raw, /printf 'MARKETING_VERSION/);
+    assert.match(raw, /version check --github-output/);
   }
 
   for (const [jobId, job] of Object.entries(doc.jobs ?? {})) {
