@@ -45,6 +45,10 @@ struct Registration {
 }
 
 impl Registration {
+    fn allows_enter_stop(&self) -> bool {
+        !crate::capsule_style_menu::Key::Enter.is_blocked(&self.picker_conflicts)
+    }
+
     fn conflict(&mut self, binding: ShortcutBinding, error: impl std::fmt::Display) {
         let keys = binding
             .modifiers
@@ -744,10 +748,17 @@ impl openless_ui::Platform for Platform {
                 keys.picker_conflicts,
             ))
         });
+        let enter_registrations = Arc::downgrade(&self.registered);
         let enter_core = Arc::downgrade(core);
         let enter_capturing = self.capturing.clone();
         hotkey::set_enter_stop_provider(Arc::new(move || {
             if enter_capturing.load(Ordering::Acquire) {
+                return None;
+            }
+            // Bare Enter can belong to the global shortcut manager even when
+            // the native side-aware hook passes the event through. During a
+            // registration change, pass it through without blocking the hook.
+            if !enter_registrations.upgrade()?.try_lock()?.allows_enter_stop() {
                 return None;
             }
             enter_core.upgrade()?.try_enter_stop_session()
@@ -924,6 +935,38 @@ impl openless_ui::Platform for Platform {
             openless_desktop_host::native_audio_cue::play_start();
         } else if !active {
             openless_desktop_host::native_audio_cue::stop();
+        }
+    }
+}
+
+#[cfg(test)]
+mod enter_stop_tests {
+    use super::*;
+
+    #[test]
+    fn enter_stop_respects_bare_style_bindings_across_reconfiguration() {
+        let mut prefs = UserPreferences::default();
+        let profile = openless_core::PlatformProfile::portable();
+        let allowed = |prefs: &UserPreferences| {
+            let target = Target::from_preferences(prefs, &profile);
+            Registration {
+                picker_conflicts: crate::capsule_style_menu::blocked_keys(&target),
+                ..Default::default()
+            }
+            .allows_enter_stop()
+        };
+        assert!(allowed(&prefs));
+        for primary in ["Enter", "Return"] {
+            prefs.style_pack_hotkeys = vec![openless_core::shared_types::StylePackHotkey {
+                pack_id: "test".into(),
+                binding: ShortcutBinding {
+                    primary: primary.into(),
+                    modifiers: Vec::new(),
+                },
+            }];
+            assert!(!allowed(&prefs));
+            prefs.style_pack_hotkeys[0].binding.modifiers.push("ctrl".into());
+            assert!(allowed(&prefs));
         }
     }
 }
