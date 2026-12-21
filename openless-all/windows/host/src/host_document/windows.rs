@@ -28,6 +28,7 @@ mod edit_settle;
 mod selection_value;
 use edit_settle::{can_publish, has_edit_events, EditSettle};
 
+#[cfg(test)]
 #[derive(Debug, Clone)]
 pub(super) struct VoiceEditTarget {
     runtime_id: Vec<i32>,
@@ -36,6 +37,7 @@ pub(super) struct VoiceEditTarget {
     selection_utf16: Option<(usize, usize)>,
 }
 
+#[cfg(test)]
 fn voice_edit_target_matches(
     target: &VoiceEditTarget,
     current: &VoiceEditTarget,
@@ -254,10 +256,14 @@ pub(crate) fn focused_is_password_or_readonly() -> (bool, bool) {
             let has_text_pattern = element
                 .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
                 .is_ok();
-            matches!(
-                control_type,
-                Some(UIA_TextControlTypeId | UIA_HyperlinkControlTypeId | UIA_ImageControlTypeId)
-            ) && !has_text_pattern
+            control_type.is_some_and(|control_type| {
+                [
+                    UIA_TextControlTypeId,
+                    UIA_HyperlinkControlTypeId,
+                    UIA_ImageControlTypeId,
+                ]
+                .contains(&control_type)
+            }) && !has_text_pattern
         };
         Ok((false, read_only))
     })
@@ -501,12 +507,12 @@ pub(super) fn replace_selection_direct(
         selection_value::replace(
             || {
                 if value.CurrentIsReadOnly().map_err(unavailable)?.as_bool()
-                    || value.CurrentValue().map_err(unavailable)?.to_string() != original
+                    || value.CurrentValue().map_err(unavailable)? != original
                     || read_selection_full().as_deref() != Some(original)
                     || !still_current()
                     || !uia.CompareElements(&element, &uia.GetFocusedElement().map_err(unavailable)?)
                         .map_err(unavailable)?.as_bool()
-                    || value.CurrentValue().map_err(unavailable)?.to_string() != original
+                    || value.CurrentValue().map_err(unavailable)? != original
                 {
                     return Err("selectionPolishTargetUnavailable".into());
                 }
@@ -519,7 +525,7 @@ pub(super) fn replace_selection_direct(
                 Ok(!element.CurrentIsPassword()?.as_bool()
                     && allowed_process(&element)?
                     && !value.CurrentIsReadOnly()?.as_bool()
-                    && value.CurrentValue()?.to_string() == replacement
+                    && value.CurrentValue()? == replacement
                     && uia.CompareElements(&element, &uia.GetFocusedElement()?)?.as_bool())
             },
         )
@@ -550,188 +556,6 @@ pub(crate) unsafe fn runtime_id(element: &IUIAutomationElement) -> Result<Vec<i3
     })();
     let _ = SafeArrayDestroy(array);
     result
-}
-
-unsafe fn voice_edit_selection(
-    element: &IUIAutomationElement,
-    text: &str,
-) -> Result<Option<(usize, usize)>> {
-    let Ok(pattern) = element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
-    else {
-        return Ok(None);
-    };
-    let selection = pattern.GetSelection()?;
-    match selection.Length()? {
-        0 => Ok(None),
-        1 => {
-            let selected = selection.GetElement(0)?;
-            let prefix = pattern.DocumentRange()?.Clone()?;
-            prefix.MoveEndpointByRange(
-                TextPatternRangeEndpoint_End,
-                &selected,
-                TextPatternRangeEndpoint_Start,
-            )?;
-            let prefix = prefix
-                .GetText((ObservedInsertion::MAX_DOCUMENT_UTF16 + 1) as i32)?
-                .to_string();
-            let selected = selected
-                .GetText((ObservedInsertion::MAX_DOCUMENT_UTF16 + 1) as i32)?
-                .to_string();
-            let start = prefix.encode_utf16().count();
-            let end = start.saturating_add(selected.encode_utf16().count());
-            if end > text.encode_utf16().count()
-                || !text.starts_with(&prefix)
-                || !text[prefix.len()..].starts_with(&selected)
-            {
-                return Err(windows::core::Error::from_win32());
-            }
-            Ok(Some((start, end)))
-        }
-        _ => Err(windows::core::Error::from_win32()),
-    }
-}
-
-unsafe fn voice_edit_snapshot(element: &IUIAutomationElement) -> Result<VoiceEditTarget> {
-    if element.CurrentIsPassword()?.as_bool() || !allowed_process(element)? {
-        return Err(windows::core::Error::from_win32());
-    }
-    let text = read_text(element)?;
-    Ok(VoiceEditTarget {
-        runtime_id: runtime_id(element)?,
-        process_id: element.CurrentProcessId()?,
-        selection_utf16: voice_edit_selection(element, &text)?,
-        text,
-    })
-}
-
-pub(super) fn capture_voice_edit_target() -> std::result::Result<
-    (
-        String,
-        Option<openless_core::TextSelection>,
-        VoiceEditTarget,
-    ),
-    String,
-> {
-    with_voice_edit_uia(|uia| unsafe {
-        let element = uia
-            .GetFocusedElement()
-            .map_err(|_| "voiceEditTargetUnavailable".to_string())?;
-        let target =
-            voice_edit_snapshot(&element).map_err(|_| "voiceEditTargetUnavailable".to_string())?;
-        if !uia
-            .CompareElements(
-                &element,
-                &uia.GetFocusedElement()
-                    .map_err(|_| "voiceEditTargetChanged".to_string())?,
-            )
-            .map_err(|_| "voiceEditTargetChanged".to_string())?
-            .as_bool()
-        {
-            return Err("voiceEditTargetChanged".into());
-        }
-        let selection = target
-            .selection_utf16
-            .filter(|(start, end)| start != end)
-            .map(|(start, end)| openless_core::TextSelection {
-                start: super::utf16_offset_to_char_offset(&target.text, start) as u32,
-                end: super::utf16_offset_to_char_offset(&target.text, end) as u32,
-            });
-        Ok((target.text.clone(), selection, target))
-    })
-}
-
-pub(super) fn apply_voice_edit_target(
-    target: &VoiceEditTarget,
-    text: &str,
-    insert: impl FnOnce(&str, &mut dyn FnMut() -> bool) -> std::result::Result<(), String>,
-) -> std::result::Result<(), String> {
-    with_voice_edit_uia(|uia| unsafe {
-        let unavailable = |_| "voiceEditTargetUnavailable".to_string();
-        let element = uia.GetFocusedElement().map_err(unavailable)?;
-        let current = voice_edit_snapshot(&element).map_err(unavailable)?;
-        voice_edit_target_matches(target, &current)?;
-        if let Ok(pattern) =
-            element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
-        {
-            let range = if target
-                .selection_utf16
-                .is_some_and(|(start, end)| start != end)
-            {
-                pattern
-                    .GetSelection()
-                    .and_then(|ranges| ranges.GetElement(0))
-                    .map_err(unavailable)?
-            } else {
-                pattern.DocumentRange().map_err(unavailable)?
-            };
-            let original_selection = pattern
-                .GetSelection()
-                .and_then(|ranges| ranges.GetElement(0))
-                .and_then(|range| range.Clone())
-                .map_err(unavailable)?;
-            let expected = target
-                .selection_utf16
-                .filter(|(start, end)| start != end)
-                .unwrap_or((0, target.text.encode_utf16().count()));
-            let mut selected_target = target.clone();
-            selected_target.selection_utf16 = Some(expected);
-            let still_current = || {
-                uia.GetFocusedElement()
-                    .and_then(|focused| voice_edit_snapshot(&focused))
-                    .is_ok_and(|mut current| {
-                        if current.text.is_empty() && current.selection_utf16.is_none() {
-                            current.selection_utf16 = Some((0, 0));
-                        }
-                        voice_edit_target_matches(&selected_target, &current).is_ok()
-                    })
-            };
-            super::write_with_selection_recovery(
-                || {
-                    range.Select().map_err(unavailable)?;
-                    if !uia
-                        .CompareElements(&element, &uia.GetFocusedElement().map_err(unavailable)?)
-                        .map_err(unavailable)?
-                        .as_bool()
-                    {
-                        return Err("voiceEditTargetChanged".into());
-                    }
-                    if read_text(&element).map_err(unavailable)? != target.text {
-                        return Err("voiceEditFieldChanged".into());
-                    }
-                    let selected =
-                        voice_edit_selection(&element, &target.text).map_err(unavailable)?;
-                    if selected != Some(expected) && !(target.text.is_empty() && selected.is_none())
-                    {
-                        return Err("voiceEditTargetUnavailable".into());
-                    }
-                    insert(text, &mut || still_current())
-                },
-                || {
-                    if still_current() {
-                        let _ = original_selection.Select();
-                    }
-                },
-            )
-        } else {
-            let value = element
-                .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-                .map_err(unavailable)?;
-            if value.CurrentIsReadOnly().map_err(unavailable)?.as_bool()
-                || !uia
-                    .CompareElements(&element, &uia.GetFocusedElement().map_err(unavailable)?)
-                    .map_err(unavailable)?
-                    .as_bool()
-            {
-                return Err("voiceEditTargetUnavailable".into());
-            }
-            if read_text(&element).map_err(unavailable)? != target.text {
-                return Err("voiceEditFieldChanged".into());
-            }
-            value
-                .SetValue(&windows::core::BSTR::from(text))
-                .map_err(|_| "voiceEditOutcomeUnknown".to_owned())
-        }
-    })
 }
 
 #[cfg(test)]

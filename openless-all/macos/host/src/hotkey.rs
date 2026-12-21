@@ -632,8 +632,6 @@ pub(crate) mod platform {
 
     const KEYBOARD_EVENT_KEYCODE: CgEventField = 9;
     const SOURCE_PID_FIELD: CgEventField = 41;
-    #[cfg(test)]
-    const MOUSE_DOWN: [CgEventType; 3] = [1, 3, 25];
 
     const FLAG_MASK_SHIFT: CgEventFlags = 0x0002_0000;
     const FLAG_MASK_CONTROL: CgEventFlags = 0x0004_0000;
@@ -1411,7 +1409,8 @@ pub(crate) mod platform {
             }
         }
 
-        pub(crate) fn style_menu_real_callback_preserves_key_pairs_across_open_close_and_cancel() {
+        #[test]
+        fn style_menu_real_callback_preserves_key_pairs_across_open_close_and_cancel() {
             use crate::capsule_style_menu::{self as menu, Event, Focus};
             let _guard = crate::side_aware_combo::TEST_MONITOR_LOCK.blocking_lock();
             let session = openless_core::SessionId::new();
@@ -1592,6 +1591,7 @@ pub(crate) mod platform {
 
         #[tokio::test]
         async fn mac_held_recording_fn_allows_both_shift_toggles_before_recording_release() {
+            crate::filesystem::install();
             let _monitor_guard = crate::side_aware_combo::TEST_MONITOR_LOCK.lock().await;
             use openless_core::testing::{
                 FixtureDictationEngine, FixtureEngineAction, RecordingHostActions,
@@ -1911,9 +1911,13 @@ pub(crate) mod platform {
             );
 
             let events = drain(&rx);
-            assert!(matches!(events.as_slice(), (
-                [HotkeyEvent::Pressed { press_id: left, .. }, HotkeyEvent::Released { press_id: right, .. }]
-            ) if *left != 0 && left == right));
+            assert!(matches!(
+                events.as_slice(),
+                [
+                    HotkeyEvent::Pressed { press_id: left, .. },
+                    HotkeyEvent::Released { press_id: right, .. },
+                ] if *left != 0 && left == right
+            ));
             assert_eq!(drain_combo(&combo_rx), 0);
         }
 

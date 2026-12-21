@@ -18,63 +18,18 @@ pub const DEFAULT_BUDGET_CHARS: usize = 600;
 
 pub const MAX_BUDGET_CHARS: usize = 4_000;
 
-#[derive(Debug, Clone)]
-pub(crate) struct NativeVoiceEditTarget {
-    insertion_target: crate::selection::SelectionInsertionTarget,
-    native: windows::VoiceEditTarget,
-}
-
-pub(crate) fn capture_voice_edit_target() -> Result<
-    (
-        String,
-        Option<openless_core::TextSelection>,
-        NativeVoiceEditTarget,
-    ),
-    String,
-> {
-    {
-        let insertion_target = crate::selection::capture_selection_insertion_target();
-        if !crate::selection::selection_insertion_target_is_captured(&insertion_target) {
-            return Err("voiceEditTargetUnavailable".into());
-        }
-        let (text, selection, native) = windows::capture_voice_edit_target()?;
-        Ok((
-            text,
-            selection,
-            NativeVoiceEditTarget {
-                insertion_target,
-                native,
-            },
-        ))
-    }
-}
-
 pub(crate) fn replace_selection_direct(
     original: &str,
     replacement: &str,
     still_current: impl Fn() -> bool,
     target: &crate::selection::SelectionInsertionTarget,
 ) -> Result<(), String> {
-    {
-        windows::replace_selection_direct(original, replacement, still_current, || {
-            crate::selection::selection_write_identity_is_current(target)
-        })
-    }
+    windows::replace_selection_direct(original, replacement, still_current, || {
+        crate::selection::selection_write_identity_is_current(target)
+    })
 }
 
-pub(crate) fn apply_voice_edit_target(
-    target: &NativeVoiceEditTarget,
-    text: &str,
-    insert: impl FnOnce(&str, &mut dyn FnMut() -> bool) -> Result<(), String>,
-) -> Result<(), String> {
-    {
-        if !crate::selection::reactivate_selection_insertion_target(&target.insertion_target) {
-            return Err("voiceEditTargetChanged".into());
-        }
-        return windows::apply_voice_edit_target(&target.native, text, insert);
-    }
-}
-
+#[cfg(test)]
 fn write_with_selection_recovery(
     write: impl FnOnce() -> Result<(), String>,
     recover: impl FnOnce(),
@@ -101,6 +56,7 @@ pub enum HostDocumentStatus {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockReason {
+    #[cfg(test)]
     SecureInput,
     SecureTextField,
     BlockedApp,
@@ -109,6 +65,7 @@ pub enum BlockReason {
 impl BlockReason {
     pub fn as_str(self) -> &'static str {
         match self {
+            #[cfg(test)]
             BlockReason::SecureInput => "secure_input",
             BlockReason::SecureTextField => "secure_text_field",
             BlockReason::BlockedApp => "blocked_app",
@@ -140,6 +97,7 @@ impl HostDocumentReadResult {
     }
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GateInputs {
     pub secure_input: bool,
@@ -148,8 +106,10 @@ pub struct GateInputs {
     pub subrole: Option<String>,
 }
 
+#[cfg(test)]
 const AX_SECURE_TEXT_FIELD: &str = "axsecuretextfield";
 
+#[cfg(test)]
 const SENSITIVE_BUNDLE_PREFIXES: &[&str] = &[
     "com.1password",
     "com.agilebits.onepassword",
@@ -164,6 +124,7 @@ const SENSITIVE_BUNDLE_PREFIXES: &[&str] = &[
     "com.apple.passwords",
 ];
 
+#[cfg(test)]
 const TERMINAL_BUNDLE_PREFIXES: &[&str] = &[
     "com.apple.terminal",
     "com.googlecode.iterm2",
@@ -178,15 +139,18 @@ const TERMINAL_BUNDLE_PREFIXES: &[&str] = &[
     "com.mitchellh.ghostty",
 ];
 
+#[cfg(test)]
 fn bundle_id_starts_with_any(bundle_id: &str, prefixes: &[&str]) -> bool {
     let lowered = bundle_id.to_ascii_lowercase();
     prefixes.iter().any(|prefix| lowered.starts_with(prefix))
 }
 
+#[cfg(test)]
 pub(crate) fn is_terminal_bundle_id(bundle_id: &str) -> bool {
     bundle_id_starts_with_any(bundle_id, TERMINAL_BUNDLE_PREFIXES)
 }
 
+#[cfg(test)]
 pub fn evaluate_gate(inputs: &GateInputs) -> Option<BlockReason> {
     if inputs.secure_input {
         return Some(BlockReason::SecureInput);
@@ -224,11 +188,9 @@ pub(crate) async fn read_around_cursor_for_target(
     budget_chars: usize,
     target: crate::selection::SelectionInsertionTarget,
 ) -> Option<DocumentWindow> {
-    {
-        return windows_probe(budget_chars.min(MAX_BUDGET_CHARS), Some(target))
-            .await
-            .window;
-    }
+    windows_probe(budget_chars.min(MAX_BUDGET_CHARS), Some(target))
+        .await
+        .window
 }
 
 pub async fn probe_around_cursor(budget_chars: usize) -> HostDocumentReadResult {
@@ -325,6 +287,14 @@ where
         )
         .map(|stop| EditWatcher { stop })
     }
+}
+
+pub(crate) fn read_qa_selection() -> Option<String> {
+    windows::read_qa_selection()
+}
+
+pub(crate) fn read_selection_full() -> Option<String> {
+    windows::read_selection_full()
 }
 
 #[cfg(test)]
@@ -495,14 +465,4 @@ mod tests {
         let result = probe_around_cursor(DEFAULT_BUDGET_CHARS).await;
         assert_ne!(result.status, HostDocumentStatus::Unsupported);
     }
-}
-
-pub(crate) use windows::{is_blocked_process_name, runtime_id as uia_runtime_id};
-
-pub(crate) fn read_qa_selection() -> Option<String> {
-    windows::read_qa_selection()
-}
-
-pub(crate) fn read_selection_full() -> Option<String> {
-    windows::read_selection_full()
 }

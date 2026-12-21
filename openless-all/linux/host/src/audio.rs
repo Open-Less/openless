@@ -1512,7 +1512,9 @@ fn build_linux_reference_stream(
                         reference.push_interleaved_at(&samples, channels, captured_at);
                     },
                     move |error| {
-                        error_reference.invalidate();
+                        if openless_desktop_audio::reference_is_discontinuous(&error) {
+                            error_reference.invalidate();
+                        }
                         log::warn!("[linux-audio] playback monitor stream error: {error}");
                     },
                     None,
@@ -1638,7 +1640,9 @@ fn build_input_stream(
                         }
                     },
                     move |error| {
-                        if !accepting_error.load(std::sync::atomic::Ordering::Acquire) || stop_for_error.load(std::sync::atomic::Ordering::Acquire) {
+                        if !openless_desktop_audio::stream_has_failed(&error)
+                            || !accepting_error.load(std::sync::atomic::Ordering::Acquire)
+                            || stop_for_error.load(std::sync::atomic::Ordering::Acquire) {
                             return;
                         }
                         let error = classify_audio_error("input stream", error.to_string());

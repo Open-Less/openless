@@ -102,7 +102,7 @@ impl NativeLocalAsrRuntimeAdapter {
 
 impl openless_core::ModelRuntimeAdapter for NativeLocalAsrRuntimeAdapter {
     fn sherpa_library(&self) -> Option<Arc<dyn openless_core::SherpaLibrary>> {
-        Some(Arc::new(crate::asr::local::sherpa_engine::Library(
+        Some(Arc::new(openless_sherpa_engine::Library(
             crate::persistence::data_dir().ok()?,
         )))
     }
@@ -125,7 +125,10 @@ impl openless_core::ModelRuntimeAdapter for NativeLocalAsrRuntimeAdapter {
     ) -> BoxFuture<'static, Result<(), BackendError>> {
         Box::pin(async move {
             if runtime == openless_core::LocalAsrRuntime::SherpaOnnx {
-                crate::asr::local::sherpa_engine::prepare()
+                let data_dir = crate::persistence::data_dir().map_err(|error| {
+                    local_asr_backend_error(BackendErrorCode::Platform, format!("{error:#}"))
+                })?;
+                openless_sherpa_engine::prepare_in(data_dir, true)
                     .await
                     .map_err(|e| {
                         local_asr_backend_error(BackendErrorCode::Platform, format!("{e:#}"))
@@ -188,10 +191,9 @@ impl openless_core::ModelRuntimeAdapter for NativeLocalAsrRuntimeAdapter {
         source: openless_core::FoundryRuntimeSource,
         progress: openless_core::ModelPrepareProgressSink,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
-        {
-            let foundry = Arc::clone(&self.native.foundry);
-            let rebind_pending = Arc::clone(&self.foundry_rebind_pending);
-            return Box::pin(async move {
+        let foundry = Arc::clone(&self.native.foundry);
+        let rebind_pending = Arc::clone(&self.foundry_rebind_pending);
+        Box::pin(async move {
                 if target.runtime != openless_core::LocalAsrRuntime::Foundry {
                     return Err(BackendError::new(
                         BackendErrorCode::Unsupported,
@@ -234,8 +236,7 @@ impl openless_core::ModelRuntimeAdapter for NativeLocalAsrRuntimeAdapter {
                     })
                     .await
                     .map_err(map_native_asr_error)
-            });
-        }
+        })
     }
 
     fn native_model_dir(
@@ -503,7 +504,7 @@ impl openless_core::ModelRuntimeAdapter for NativeLocalAsrRuntimeAdapter {
             }
             openless_core::LocalAsrRuntime::SherpaOnnx => {
                 self.native.sherpa.request_cancel_prepare();
-                crate::asr::local::sherpa_engine::cancel();
+                openless_sherpa_engine::cancel();
                 Ok(())
             }
             openless_core::LocalAsrRuntime::Generic => Err(BackendError::new(
@@ -606,7 +607,7 @@ impl openless_core::ModelRuntimeAdapter for NativeLocalAsrRuntimeAdapter {
     }
 }
 
-const LOCAL_ASR_TEST_WAV: &[u8] = include_bytes!("../../../desktop/ui/assets/local-asr-test.wav");
+const LOCAL_ASR_TEST_WAV: &[u8] = include_bytes!("../../../../shared/assets/local-asr-test.wav");
 
 async fn test_foundry_model(
     target: openless_core::LocalAsrTarget,
@@ -1783,14 +1784,13 @@ fn schedule_foundry_release(
             return;
         }
         if let Some(recovery) = recovery.as_ref() {
-            if keep_loaded_secs > 0 {
-                if !runtime
+            if keep_loaded_secs > 0
+                && !runtime
                     .restore_primary_for_keep_alive(recovery)
                     .await
                     .unwrap_or(false)
-                {
-                    return;
-                }
+            {
+                return;
             }
         }
         let Some(delay) = local_asr_release_delay(keep_loaded_secs) else {
@@ -1984,7 +1984,7 @@ impl EditObservationAdapter for NativeEditObservationAdapter {
         sink: Arc<dyn EditObservationSink>,
     ) -> Result<(), BackendError> {
         let app = self.app.lock().clone();
-        let state = app.as_ref().and_then(|app| desktop_host::placement(app));
+        let state = app.as_ref().and_then(desktop_host::placement);
         let observation_id = sink.observation_id();
         let target = sink
             .session_id()
@@ -2060,8 +2060,8 @@ mod frozen_native_insertion_tests {
         MacosNewlineMode, PasteShortcut, WindowsInsertionMode, WindowsSendInputNewlineMode,
     };
 
-    #[test]
-    fn cleanup_retention_covers_all_native_insertion_modes() {
+    #[tokio::test]
+    async fn cleanup_retention_covers_all_native_insertion_modes() {
         for mode in [
             WindowsInsertionMode::Tsf,
             WindowsInsertionMode::SendInput,
@@ -2079,8 +2079,10 @@ mod frozen_native_insertion_tests {
             {
                 let mut inserter = NativeTextInserter::new(app_handle_slot(), backend_slot());
                 inserter.insertion_target = Some(Default::default());
-                let session =
-                    runtime::block_on(inserter.begin(SessionId::new(), Arc::new(context))).unwrap();
+                let session = inserter
+                    .begin(SessionId::new(), Arc::new(context))
+                    .await
+                    .unwrap();
                 assert_eq!(
                     session.retains_cleanup_on_terminal_error(),
                     expected,
@@ -2181,28 +2183,6 @@ mod frozen_native_insertion_tests {
             FrozenNativeInsertionParams::from_context(&later)
         );
         assert_ne!(uncaptured, frozen);
-    }
-}
-
-#[cfg(test)]
-async fn prepare_streaming_input_source<T: Default, E: std::fmt::Display, F>(
-    streaming: bool,
-    switch: impl FnOnce() -> F,
-) -> (T, bool)
-where
-    F: std::future::Future<Output = Result<T, E>>,
-{
-    if !streaming {
-        return (T::default(), false);
-    }
-    match switch().await {
-        Ok(previous) => (previous, true),
-        Err(error) => {
-            log::warn!(
-                "[core-adapter] ASCII input source unavailable; use one-shot insertion: {error}"
-            );
-            (T::default(), false)
-        }
     }
 }
 
@@ -2710,11 +2690,10 @@ impl NativeTextInsertionSession {
                     &chunk,
                     crate::unicode_keystroke::WindowsSendInputOptions { newline_mode },
                 );
-                let written = match result {
+                match result {
                     Ok(written) => written,
                     Err(error) => error.typed_chars(),
-                };
-                written
+                }
             })
             .await
             .map_err(|error| {
@@ -2960,7 +2939,7 @@ impl NativeTextInsertionSession {
                     })?
                 }
             };
-            return map_insert_status(status);
+            map_insert_status(status)
         }
     }
 
@@ -3014,27 +2993,6 @@ impl NativeTextInsertionSession {
     async fn restore_platform_state(&self) -> Result<(), BackendError> {
         Ok(())
     }
-}
-
-#[cfg(test)]
-fn replace_unwritten_target<T>(
-    slot: &mut Option<T>,
-    text: &str,
-    capture: impl FnOnce() -> Result<T, String>,
-    mut replace: impl FnMut(&mut T, &str) -> Result<(), String>,
-    written: impl Fn(&T) -> bool,
-) -> Result<(), String> {
-    if let Some(live) = slot.as_mut() {
-        match replace(live, text) {
-            Ok(()) => return Ok(()),
-            Err(error) if written(live) => return Err(error),
-            Err(_) => *slot = None,
-        }
-    }
-    let mut live = capture()?;
-    let result = replace(&mut live, text);
-    *slot = Some(live);
-    result
 }
 
 impl TextInsertionSession for NativeTextInsertionSession {

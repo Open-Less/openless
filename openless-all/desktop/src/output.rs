@@ -96,16 +96,15 @@ pub fn play(path: PathBuf, state: Arc<Transport>) -> Result<()> {
     state
         .duration
         .store(total * 1000 / 16000, Ordering::Release);
-    let device = cpal::default_host()
+    let host = cpal::default_host();
+    let device = host
         .default_output_device()
         .context("No output device")?;
+    let device = openless_desktop_audio::session_device(device)?;
     let output = device.default_output_config()?;
     let format = output.sample_format();
     let config: cpal::StreamConfig = output.into();
-    #[cfg(target_os = "linux")]
     let rate = config.sample_rate;
-    #[cfg(not(target_os = "linux"))]
-    let rate = config.sample_rate.0;
     let ring = Arc::new(Ring {
         queue: ArrayQueue::new(16),
         state: state.clone(),
@@ -121,12 +120,13 @@ pub fn play(path: PathBuf, state: Arc<Transport>) -> Result<()> {
         offset: 0,
     };
     let failed = state.clone();
-    let error = move |_| {
+    let error = move |error| {
+        if !openless_desktop_audio::stream_has_failed(&error) {
+            return;
+        }
         failed.failed.store(true, Ordering::Release);
         failed.wake();
     };
-    #[cfg(not(target_os = "linux"))]
-    let config = &config;
     macro_rules! stream {
         ($ty:ty,$convert:expr) => {
             device.build_output_stream(
@@ -139,6 +139,9 @@ pub fn play(path: PathBuf, state: Arc<Transport>) -> Result<()> {
     }
     let stream = match format {
         cpal::SampleFormat::F32 => stream!(f32, |f| f),
+        cpal::SampleFormat::F64 => stream!(f64, f64::from),
+        cpal::SampleFormat::I32 => stream!(i32, <i32 as cpal::Sample>::from_sample),
+        cpal::SampleFormat::I24 => stream!(cpal::I24, <cpal::I24 as cpal::Sample>::from_sample),
         cpal::SampleFormat::I16 => stream!(i16, |f| (f * 32768.) as i16),
         cpal::SampleFormat::U16 => stream!(u16, |f| (f * 32768. + 32768.) as u16),
         _ => anyhow::bail!("Unsupported audio output format"),

@@ -7,6 +7,9 @@ cd "$app"
 output=${OPENLESS_PACKAGE_OUTPUT:-${CARGO_TARGET_DIR:-$app/target}/linux-host-packages}
 format=${1:-all}
 case "$format" in all|deb|rpm|collect) ;; *) echo "Unknown format: $format" >&2; exit 2 ;; esac
+source ../linux/scripts/linux-package-arch.sh
+linux_package_arch
+name=$(linux_package_basename ui "${OPENLESS_LINUX_VERSION:?}")
 
 if [[ $format == all || $format == deb ]]; then
   bash ../linux/scripts/package-linux.sh --formats deb
@@ -21,6 +24,9 @@ if [[ $format == all || $format == rpm ]]; then
   # warm RPM builds skip dnf, rustup and dependency compilation. The install
   # smoke test still runs in a fresh disposable rootfs.
   cache_root=${OPENLESS_RPM_CACHE_DIR:-$app/.cache/rpm}
+  if [[ $LINUX_PACKAGE_ARCH != x86_64 ]]; then
+    cache_root="$cache_root/$LINUX_PACKAGE_ARCH"
+  fi
   mkdir -p "$cache_root/libdnf5" "$cache_root/dnf" "$cache_root/cargo" \
     "$cache_root/rustup" "$cache_root/target" "$cache_root/fcitx5-plugin"
   # The Fedora container runs as root; the cache restore runs as the runner
@@ -47,12 +53,15 @@ if [[ $format == all || $format == rpm ]]; then
   normalize_cache
   docker run "${common[@]}" -v "$artifacts:/artifacts:ro" \
     fedora:43 bash /src/openless-all/linux/scripts/fedora-host-packages.sh verify
+  test -s "$artifacts/$name.rpm"
   mkdir -p "$output"
-  cp "$artifacts"/*.rpm "$output/"
   if [[ $format == rpm ]]; then
-    cp "$artifacts/SHA256SUMS" "$output/"
+    retire_linux_packages "$output"
+    cp "$artifacts/$name.rpm" "$output/"
+    write_linux_package_checksums "$output"
     exit 0
   fi
+  cp "$artifacts/$name.rpm" "$output/"
 fi
 
 if [[ $format == collect ]]; then
@@ -60,16 +69,16 @@ if [[ $format == collect ]]; then
   mkdir -p "$output"
   for ext in deb rpm; do
     dir="$inputs/linux-$ext-verified"
-    name="OpenLess-Linux-${OPENLESS_LINUX_VERSION:?}-x86_64.$ext"
-    (cd "$dir" && sha256sum "./$name" | cmp - SHA256SUMS)
-    cp "$dir/$name" "$output/"
+    (cd "$dir" && sha256sum "./$name.$ext" | cmp - SHA256SUMS)
+    cp "$dir/$name.$ext" "$output/"
   done
 fi
 
+write_linux_package_checksums "$output"
 cd "$output"
-sha256sum ./*.deb ./*.rpm > SHA256SUMS
 sha256sum --check --strict SHA256SUMS
 cp SHA256SUMS SHA256SUMS-linux
 mkdir -p direct-download
-cp "OpenLess-Linux-$OPENLESS_LINUX_VERSION-x86_64.deb" direct-download/OpenLess_linux_x86_64.deb
-cp "OpenLess-Linux-$OPENLESS_LINUX_VERSION-x86_64.rpm" direct-download/OpenLess_linux_x86_64.rpm
+for ext in deb rpm; do
+  cp "$name.$ext" "direct-download/OpenLess_linux_$LINUX_PACKAGE_ARCH.$ext"
+done

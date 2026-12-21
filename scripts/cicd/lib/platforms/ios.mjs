@@ -296,7 +296,7 @@ export function checkIos({ dryRun = false, env = process.env, mode = 'test', ski
       [
         'test',
         '--manifest-path',
-        'openless-all/app/Cargo.toml',
+        'Cargo.toml',
         '-p',
         'openless-core',
         '--lib',
@@ -315,7 +315,7 @@ export function checkIos({ dryRun = false, env = process.env, mode = 'test', ski
       [
         'clippy',
         '--manifest-path',
-        'openless-all/app/Cargo.toml',
+        'Cargo.toml',
         '-p',
         'openless-core',
         '--all-targets',

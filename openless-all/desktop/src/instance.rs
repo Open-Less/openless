@@ -95,7 +95,7 @@ mod platform {
         let mut file = PathBuf::from(format!("/tmp/{id}_si.sock"));
         if file.as_os_str().len() >= 100 {
             let hash =
-                openless_desktop_host::remote_server::tls_identity::fingerprint_sha256(id.as_bytes());
+                crate::cache_key(id.as_bytes());
             file = PathBuf::from(format!("/tmp/ol-{hash}.sock"));
         }
         let uid = unsafe { libc::geteuid() };

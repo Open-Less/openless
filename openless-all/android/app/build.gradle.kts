@@ -13,7 +13,6 @@ val stagedKotlin = layout.buildDirectory.dir("generated/sharedKotlin")
 val stageSharedKotlin by tasks.registering(Sync::class) {
     from(sharedKotlin) {
         include("*.kt")
-        exclude("OpenLessApplication.kt", "OpenLessBackendWarmupActivity.kt")
     }
     into(stagedKotlin)
 }
@@ -30,10 +29,16 @@ val nativeAbis = providers.gradleProperty("openlessAbis").orElse("arm64-v8a").ma
         check(abis.all { it in listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64") }) { "Unsupported ABI" }
     }
 }
-val packageRevision = rootProject.file("../linux/host/package-revision").readText().trim().toInt()
-val packageVersion = Regex("\\\"version\\\"\\s*:\\s*\\\"([^\\\"]+)\\\"")
-    .find(rootProject.file("../app/package.json").readText())?.groupValues?.get(1)
-    ?: error("Cannot resolve shared package version")
+val versionManifest = rootProject.file("../../version.json")
+check(versionManifest.isFile) { "Missing root version.json: ${versionManifest.canonicalPath}" }
+val versionManifestText = versionManifest.readText()
+val packageRevision = Regex("\"revision\"\\s*:\\s*([1-9][0-9]*)")
+    .find(versionManifestText)?.groupValues?.get(1)?.toIntOrNull()
+    ?.also { check(it <= 2_100_000_000) { "version.json revision exceeds Android versionCode limit: $it" } }
+    ?: error("Cannot resolve revision from ${versionManifest.canonicalPath}")
+val packageVersion = Regex("\"version\"\\s*:\\s*\"([^\"]+)\"")
+    .find(versionManifestText)?.groupValues?.get(1)?.takeIf { it.isNotBlank() }
+    ?: error("Cannot resolve version from ${versionManifest.canonicalPath}")
 
 android {
     namespace = "com.openless.app"
@@ -114,6 +119,7 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
     systemProperty("maven.repo.local", File(gradle.gradleUserHomeDir, "robolectric-m2").absolutePath)
 }
 
+// BEGIN OPENLESS_NATIVE_HOST_METADATA_VALIDATOR
 data class NativeHostMetadata(val schemaVersion: Int, val phase: String, val readyForDistribution: Boolean)
 
 class NativeHostMetadataJson(private val text: String) {
@@ -262,6 +268,7 @@ fun requireDistributionReadyHost(input: InputStream): NativeHostMetadata {
     }
     return result
 }
+// END OPENLESS_NATIVE_HOST_METADATA_VALIDATOR
 
 val verifyNativePayload by tasks.registering {
     group = "verification"

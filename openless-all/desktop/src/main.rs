@@ -20,6 +20,12 @@ mod shortcut_binding;
 mod shortcuts;
 mod side_aware_combo;
 mod startup;
+
+/// Stable lowercase keys keep existing app-icon cache entries and instance names usable.
+fn cache_key(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
 mod update_source;
 mod updates;
 #[cfg(windows)]
@@ -102,9 +108,6 @@ mod macos_mic_mode;
 mod macos_streaming_input;
 
 #[cfg(target_os = "windows")]
-#[path = "../../windows/host/src/keyboard_policy.rs"]
-mod keyboard_policy;
-#[cfg(target_os = "windows")]
 #[path = "../../windows/host/src/windows_ime_ipc.rs"]
 mod windows_ime_ipc;
 #[cfg(windows)]
@@ -119,7 +122,7 @@ mod windows_ime_session;
 
 use openless_core::polish::CodexOAuthCredentials;
 use openless_core::{
-    BackendConfig, BackendRepositories, HotkeyStatus, OpenLessBackend, net, polish,
+    BackendConfig, BackendRepositories, HotkeyStatus, OpenLessBackend, net,
     shared_types as types,
 };
 use openless_desktop_host::{
@@ -158,7 +161,7 @@ fn main() -> anyhow::Result<()> {
     openless_ui::startup::begin();
     diagnostics::init()?;
     filesystem::install();
-    openless_desktop_host::remote_server::tls_crypto::install_tls_crypto_provider();
+    openless_remote_tls::install_tls_crypto_provider();
     let root = persistence::data_dir()?;
     std::fs::create_dir_all(&root)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()

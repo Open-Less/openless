@@ -25,7 +25,7 @@ pub struct SherpaTokenEmission {
 
 const QWEN3_ASR_MAX_NEW_TOKENS: i32 = 256;
 
-use super::sherpa_engine::native::{OfflineRecognizer, OnlineRecognizer, OnlineStream};
+use openless_sherpa_engine::native::{OfflineRecognizer, OnlineRecognizer, OnlineStream};
 
 #[derive(Clone)]
 struct LoadedOfflineModel {
@@ -166,7 +166,7 @@ impl SherpaOnnxRuntime {
         }
         self.check_prepare_cancelled()?;
         {
-            super::sherpa_engine::prepare().await?;
+            openless_sherpa_engine::prepare_in(crate::persistence::data_dir()?, true).await?;
             self.check_prepare_cancelled()?;
         }
         progress(SherpaPrepareProgressPayload::new(
@@ -757,7 +757,7 @@ impl SherpaOnlineSession {
 }
 
 fn finish_online_segment_input(accept_tail: impl FnOnce(&[f32]), input_finished: impl FnOnce()) {
-    const TAIL: [f32; 16_000 * 66 / 100] = [0.0; 16_000 * 66 / 100];
+    static TAIL: [f32; 16_000 * 66 / 100] = [0.0; 16_000 * 66 / 100];
     accept_tail(&TAIL);
     input_finished();
 }
@@ -793,12 +793,14 @@ fn create_online_session_from_loaded(loaded: LoadedOnlineModel) -> Result<Sherpa
 }
 
 fn pcm_s16le_to_f32(pcm: &[u8]) -> Result<Vec<f32>> {
-    if pcm.len() % 2 != 0 {
+    if !pcm.len().is_multiple_of(2) {
         anyhow::bail!("PCM buffer length is not aligned to i16 samples");
     }
     Ok(pcm
-        .chunks_exact(2)
-        .map(|bytes| i16::from_le_bytes([bytes[0], bytes[1]]) as f32 / 32768.0)
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&bytes| i16::from_le_bytes(bytes) as f32 / 32768.0)
         .collect())
 }
 
@@ -1009,7 +1011,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires explicit OPENLESS_SHERPA_TEST_MODEL_DIR and OPENLESS_SHERPA_TEST_WAV; never downloads"]
     async fn voice_activation_decodes_a_second_segment_after_eof() {
-        super::super::sherpa_engine::prepare_in(crate::persistence::data_dir().unwrap(), false)
+        openless_sherpa_engine::prepare_in(crate::persistence::data_dir().unwrap(), false)
             .await
             .unwrap();
         let model_dir = std::env::var_os("OPENLESS_SHERPA_TEST_MODEL_DIR")

@@ -36,36 +36,46 @@ unsafe extern "system" fn capsule_hit_test_subclass_proc(
     data: usize,
 ) -> LRESULT {
     if msg == WM_NCDESTROY {
-        let _ = RemoveWindowSubclass(hwnd, Some(capsule_hit_test_subclass_proc), subclass_id);
-        drop(Box::from_raw(data as *mut CapsuleHitTestState));
-        return DefSubclassProc(hwnd, msg, wparam, lparam);
+        let removed = unsafe {
+            RemoveWindowSubclass(hwnd, Some(capsule_hit_test_subclass_proc), subclass_id).as_bool()
+        };
+        if removed && data != 0 {
+            unsafe {
+                drop(Box::from_raw(data as *mut CapsuleHitTestState));
+            }
+        }
+        return unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
     }
 
-    let state = &*(data as *const CapsuleHitTestState);
-    if msg == WM_MOUSEACTIVATE && state.no_activate {
-        return LRESULT(MA_NOACTIVATE as isize);
-    }
-
-    if msg == WM_NCHITTEST {
-        let screen_x = (lparam.0 as i32 & 0xffff) as u16 as i16 as i32;
-        let screen_y = ((lparam.0 >> 16) & 0xffff) as u16 as i16 as i32;
-        let mut rect = RECT::default();
-        if GetWindowRect(hwnd, &mut rect).is_ok() {
-            let client_x = screen_x - rect.left;
-            let client_y = screen_y - rect.top;
-            if !state
-                .rects
-                .iter()
-                .any(|control| control.contains(client_x, client_y))
-            {
-                return LRESULT(HTTRANSPARENT as isize);
+    if data != 0 {
+        if msg == WM_MOUSEACTIVATE {
+            let no_activate = unsafe { (*(data as *const CapsuleHitTestState)).no_activate };
+            if no_activate {
+                return LRESULT(MA_NOACTIVATE as isize);
+            }
+        } else if msg == WM_NCHITTEST {
+            let screen_x = (lparam.0 as i32 & 0xffff) as u16 as i16 as i32;
+            let screen_y = ((lparam.0 >> 16) & 0xffff) as u16 as i16 as i32;
+            let mut rect = RECT::default();
+            if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok() {
+                let client_x = screen_x - rect.left;
+                let client_y = screen_y - rect.top;
+                let hit = unsafe {
+                    (*(data as *const CapsuleHitTestState))
+                        .rects
+                        .iter()
+                        .any(|control| control.contains(client_x, client_y))
+                };
+                if !hit {
+                    return LRESULT(HTTRANSPARENT as isize);
+                }
             }
         }
     }
-    DefSubclassProc(hwnd, msg, wparam, lparam)
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn install_capsule_hit_test_proc(
     hwnd: HWND,
     rect: CapsuleHitTestRect,
@@ -80,6 +90,7 @@ pub(crate) fn install_capsule_hit_test_rects(
     install_capsule_hit_test_proc_with_activation(hwnd, rects, false)
 }
 
+#[cfg(test)]
 pub(crate) fn install_capsule_card_hit_test_proc(
     hwnd: HWND,
     rect: CapsuleHitTestRect,
@@ -97,6 +108,7 @@ pub(crate) fn set_capsule_no_activate(hwnd: HWND, no_activate: bool) {
             Some(&mut data),
         )
         .as_bool()
+            && data != 0
         {
             (*(data as *mut CapsuleHitTestState)).no_activate = no_activate;
         }
@@ -123,6 +135,7 @@ fn install_capsule_hit_test_proc_with_activation(
             Some(&mut data),
         )
         .as_bool()
+            && data != 0
         {
             *(data as *mut CapsuleHitTestState) = CapsuleHitTestState { rects, no_activate };
             return Ok(());
@@ -177,9 +190,9 @@ mod tests {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        let data = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Probe;
+        let data = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const Probe;
         if !data.is_null() {
-            let probe = &*data;
+            let probe = unsafe { &*data };
             match msg {
                 PROBE_MESSAGE => {
                     probe.messages.set(probe.messages.get() + 1);
@@ -191,7 +204,7 @@ mod tests {
                 _ => {}
             }
         }
-        DefWindowProcW(hwnd, msg, wparam, lparam)
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
     }
 
     unsafe extern "system" fn upper_proc(
@@ -200,22 +213,30 @@ mod tests {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        let probe = &*(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Probe);
-        if msg == PROBE_MESSAGE {
-            probe.upper_calls.set(probe.upper_calls.get() + 1);
-            if probe.upper_calls.get() > 4 {
-                return LRESULT(-1);
+        let data = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const Probe;
+        let previous = if !data.is_null() {
+            let probe = unsafe { &*data };
+            if msg == PROBE_MESSAGE {
+                probe.upper_calls.set(probe.upper_calls.get() + 1);
+                if probe.upper_calls.get() > 4 {
+                    return LRESULT(-1);
+                }
             }
+            probe.upper_previous.get()
+        } else {
+            return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+        };
+        unsafe {
+            CallWindowProcW(
+                std::mem::transmute::<isize, windows::Win32::UI::WindowsAndMessaging::WNDPROC>(
+                    previous,
+                ),
+                hwnd,
+                msg,
+                wparam,
+                lparam,
+            )
         }
-        CallWindowProcW(
-            std::mem::transmute::<isize, windows::Win32::UI::WindowsAndMessaging::WNDPROC>(
-                probe.upper_previous.get(),
-            ),
-            hwnd,
-            msg,
-            wparam,
-            lparam,
-        )
     }
 
     struct TestWindow {

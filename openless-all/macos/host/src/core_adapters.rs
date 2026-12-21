@@ -102,7 +102,7 @@ struct NativeLocalAsrRuntimeAdapter;
 
 impl openless_core::ModelRuntimeAdapter for NativeLocalAsrRuntimeAdapter {
     fn sherpa_library(&self) -> Option<Arc<dyn openless_core::SherpaLibrary>> {
-        Some(Arc::new(crate::asr::local::sherpa_engine::Library(
+        Some(Arc::new(openless_sherpa_engine::Library(
             crate::persistence::data_dir().ok()?,
         )))
     }
@@ -486,12 +486,12 @@ mod frozen_native_insertion_tests {
                     ..captured
                 };
                 let policy = inserter.resolve_session_policy(&changed, Some("later focused app"));
-                assert_eq!(policy.allow_streaming, true,);
-                assert_eq!(policy.composition_input, false,);
+                assert!(policy.allow_streaming);
+                assert!(!policy.composition_input);
                 inserter.frozen_params = None;
                 let uncaptured = inserter.resolve_session_policy(&changed, None);
-                assert_eq!(uncaptured.allow_streaming, true,);
-                assert_eq!(uncaptured.composition_input, false,);
+                assert!(uncaptured.allow_streaming);
+                assert!(!uncaptured.composition_input);
             }
         }
     }

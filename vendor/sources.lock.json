@@ -1,0 +1,100 @@
+[
+  {
+    "package": "cpal",
+    "github": "https://github.com/RustAudio/cpal",
+    "version": "0.18.2",
+    "git": "e1612d5d98152f8dc2a62e1b51ef7cbf4f7f26b7",
+    "path": "",
+    "archiveSha256": "6f02e8d0327b42d3e2e4ab2119af397344eb9fc54a34bf0ddeaa1277af8681f1",
+    "treeSha256": "546fdde33fa6a6166213947048de2bf22ac2fb0d0af7e4be7ed514bff88852cd",
+    "patches": [
+      "Cargo.toml",
+      "OPENLESS_PATCH.md",
+      "SECURITY.md",
+      "src/host/com.rs",
+      "src/host/mod.rs",
+      "src/host/pipewire/device.rs",
+      "src/host/wasapi/device.rs",
+      "src/host/wasapi/logic.rs",
+      "src/host/wasapi/mod.rs",
+      "src/host/wasapi/stream.rs",
+      "src/platform/mod.rs",
+      "tests/windows_lifecycle.rs"
+    ]
+  },
+  {
+    "package": "foundry-local-sdk",
+    "version": "1.2.1",
+    "github": "https://github.com/microsoft/Foundry-Local",
+    "git": "e3e134c0f56b18523bec5f2b28b8e921080dda23",
+    "path": "sdk/rust",
+    "archiveSha256": "16fc2dc5ba41aeb97864c9ca63976f81ad867cf26d191d8f018559b180581082",
+    "treeSha256": "75b8680eda0c278dadb5640fab9f3c523a3bce4bce414441e4abe43d43c60a9c",
+    "patches": [
+      "Cargo.toml",
+      "build.rs"
+    ]
+  },
+  {
+    "package": "gpui",
+    "github": "https://github.com/zed-industries/zed",
+    "version": "0.2.2",
+    "git": "69e2130295c2649963eb639fc70b4f2ee8ea1624",
+    "path": "crates/gpui",
+    "archiveSha256": "979b45cfa6ec723b6f42330915a1b3769b930d02b2d505f9697f8ca602bee707",
+    "treeSha256": "d9a4cda9e8ce68d7c0fd0d90078d1e573f3dce6ac51c789e0080a33cf0882c5f",
+    "patches": [
+      "Cargo.toml",
+      "OPENLESS.md",
+      "build.rs",
+      "src/elements/text.rs",
+      "src/elements/uniform_list.rs",
+      "src/platform.rs",
+      "src/platform/blade/blade_renderer.rs",
+      "src/platform/blade/shaders.wgsl",
+      "src/platform/linux.rs",
+      "src/platform/linux/wayland/client.rs",
+      "src/platform/linux/wayland/window.rs",
+      "src/platform/linux/x11/window.rs",
+      "src/platform/linux/xdg_desktop_portal.rs",
+      "src/platform/mac/metal_renderer.rs",
+      "src/platform/mac/platform.rs",
+      "src/platform/mac/shaders.metal",
+      "src/platform/mac/window.rs",
+      "src/platform/windows/directx_renderer.rs",
+      "src/platform/windows/shaders.hlsl",
+      "src/scene.rs",
+      "src/style.rs",
+      "src/styled.rs",
+      "src/taffy.rs",
+      "src/text_system.rs",
+      "src/text_system/line.rs",
+      "src/text_system/line_layout.rs",
+      "src/text_system/line_wrapper.rs",
+      "src/window.rs",
+      "src/window/layers.rs"
+    ]
+  },
+  {
+    "package": "rime-stroke",
+    "github": "https://github.com/rime/rime-stroke",
+    "git": "1e8fff9b9494ddec23b0cbc526bcfd8171a6fd48",
+    "archiveSha256": "1347a57ab4cf269be9b1c49ce50facfe60617207f2780604fe82914070da8a80",
+    "treeSha256": "3d613f776997fa72d9d656160d1b448a7b91c0f54079236c29df20e48ead2a68",
+    "patches": [
+      "NOTICE.md"
+    ]
+  },
+  {
+    "package": "sherpa-onnx-sys",
+    "version": "1.13.8",
+    "github": "https://github.com/k2-fsa/sherpa-onnx",
+    "git": "11afbd009a7f8c08f4bcf2fc1b265d0df4670fbf",
+    "path": "sherpa-onnx/rust/sherpa-onnx-sys",
+    "archiveSha256": "14bbeabb73f73f1c1f4a278af0ee9ae90a19f9727482027047fb9422fa14f8fe",
+    "treeSha256": "869f776df315410254c1674b1a1ac382dc336b4b1068c9206fde2b4bd702379b",
+    "patches": [
+      "Cargo.toml"
+    ]
+  }
+]

@@ -14,7 +14,7 @@ import {
 import { buildCargoEnv, sanitizeSigningEnv } from '../toolchain.mjs';
 import { readVersionState } from '../version.mjs';
 import { stageExistingPlatformOutputs } from '../artifacts.mjs';
-import { ensureNodeModules } from './frontend.mjs';
+import { ensureNodeModules } from '../installer.mjs';
 import { checkNativeExecutable, checkRuntime, desktopCheckEnv } from './desktop.mjs';
 
 export function setupAppleSigningKeychain(env, dryRun) {

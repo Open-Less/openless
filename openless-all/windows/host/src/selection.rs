@@ -72,24 +72,22 @@ impl SelectionInsertionTargetValidation {
 }
 
 pub(crate) fn capture_selection_insertion_target() -> SelectionInsertionTarget {
-    {
-        use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
-        let foreground = unsafe { GetForegroundWindow() };
-        let windows = capture_windows_selection_target_for_window(foreground);
-        let windows_app = windows.map_or_else(
-            || windows_app_for_window(foreground),
-            |target| crate::activity_app_icons::app_for_pid(target.focused_process_id),
-        );
-        let (_is_password, read_only_target) = crate::host_document::focused_is_password_or_readonly();
-        return SelectionInsertionTarget {
-            windows,
-            windows_app,
-            dictation_control: crate::host_document::focused_input_identity(),
-            dictation_position: crate::host_document::focused_input_position(),
-            read_only_target,
-            ..Default::default()
-        };
+    let foreground = unsafe { GetForegroundWindow() };
+    let windows = capture_windows_selection_target_for_window(foreground);
+    let windows_app = windows.map_or_else(
+        || windows_app_for_window(foreground),
+        |target| crate::activity_app_icons::app_for_pid(target.focused_process_id),
+    );
+    let (_is_password, read_only_target) = crate::host_document::focused_is_password_or_readonly();
+    SelectionInsertionTarget {
+        windows,
+        windows_app,
+        dictation_control: crate::host_document::focused_input_identity(),
+        dictation_position: crate::host_document::focused_input_position(),
+        read_only_target,
+        ..Default::default()
     }
 }
 
@@ -384,28 +382,24 @@ pub(crate) fn material_insertion_target_is_current(target: &SelectionInsertionTa
     if selection_insertion_target_is_cancelled(target) {
         return false;
     }
-    {
-        return target.windows.is_some_and(|captured| {
-            capture_windows_selection_target()
-                .is_some_and(|current| current.foreground_window == captured.foreground_window)
-        });
-    }
+    target.windows.is_some_and(|captured| {
+        capture_windows_selection_target()
+            .is_some_and(|current| current.foreground_window == captured.foreground_window)
+    })
 }
 
 fn native_input_target_is_current(target: &SelectionInsertionTarget) -> bool {
     if target.cancelled.load(std::sync::atomic::Ordering::Acquire) {
         return false;
     }
-    {
-        let Some(captured) = target.windows else {
-            return false;
-        };
-        return capture_windows_selection_target().as_ref() == Some(&captured)
-            && target_position::same_control(
-                target.dictation_control.as_deref(),
-                crate::host_document::focused_input_identity().as_deref(),
-            );
-    }
+    let Some(captured) = target.windows else {
+        return false;
+    };
+    capture_windows_selection_target().as_ref() == Some(&captured)
+        && target_position::same_control(
+            target.dictation_control.as_deref(),
+            crate::host_document::focused_input_identity().as_deref(),
+        )
 }
 
 fn windows_terminal_app(app: Option<&openless_core::app_style_routing::InputApp>) -> bool {
@@ -612,7 +606,7 @@ fn reactivate_insertion_target(target: &SelectionInsertionTarget, strict_control
         {
             return true;
         }
-        return capture_windows_selection_target().as_ref() == Some(&captured);
+        capture_windows_selection_target().as_ref() == Some(&captured)
     }
 }
 
@@ -701,24 +695,11 @@ pub(crate) fn front_app_for_target(target: &SelectionInsertionTarget) -> Option<
 pub(crate) fn input_app_for_target(
     target: &SelectionInsertionTarget,
 ) -> Option<openless_core::app_style_routing::InputApp> {
-    {
-        let captured = target.windows?;
-        if captured.focused_process_id == std::process::id() {
-            return None;
-        }
-        target.windows_app.clone()
-    }
-}
-
-pub(crate) fn ime_target_for_selection(
-    target: &SelectionInsertionTarget,
-) -> Option<crate::windows_ime_ipc::ImeSubmitTarget> {
     let captured = target.windows?;
-    Some(crate::windows_ime_ipc::ImeSubmitTarget {
-        process_id: captured.focused_process_id,
-        thread_id: captured.focused_thread_id,
-        window_handle: captured.focused_window,
-    })
+    if captured.focused_process_id == std::process::id() {
+        return None;
+    }
+    target.windows_app.clone()
 }
 
 fn windows_app_for_window(

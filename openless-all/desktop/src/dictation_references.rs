@@ -541,6 +541,7 @@ mod tests {
     }
     #[test]
     fn references_stop_freezes_last_copy_before_recorder_teardown_and_next_session() {
+        crate::filesystem::install();
         let root = std::env::temp_dir().join(format!("references-stop-{}", uuid::Uuid::new_v4()));
         let store = ReferenceStore::new(root.clone()).unwrap();
         let (backend, _preferences) = authorized_backend(&root.join("backend"));
@@ -592,6 +593,7 @@ mod tests {
     }
     #[test]
     fn references_revocation_after_read_or_before_flush_never_commits_new_material() {
+        crate::filesystem::install();
         let root =
             std::env::temp_dir().join(format!("references-revoke-flush-{}", uuid::Uuid::new_v4()));
         let store = ReferenceStore::new(root.clone()).unwrap();
@@ -680,6 +682,7 @@ mod tests {
     }
     #[test]
     fn references_revoked_recording_never_flushes_a_new_clipboard_value() {
+        crate::filesystem::install();
         let root =
             std::env::temp_dir().join(format!("references-revoked-{}", uuid::Uuid::new_v4()));
         let platform_profile =
@@ -739,6 +742,7 @@ mod tests {
     }
     #[test]
     fn references_host_clipboard_without_intent_images_files_limits_and_feedback() {
+        crate::filesystem::install();
         let root = std::env::temp_dir().join(format!("references-host-{}", uuid::Uuid::new_v4()));
         let store = ReferenceStore::new(root.clone()).unwrap();
         let mut s = collection(store.begin("test", 0).unwrap());

@@ -15,7 +15,7 @@ import {
 import { buildCargoEnv } from '../toolchain.mjs';
 import { parseVersion, readVersionState } from '../version.mjs';
 import { stageExistingPlatformOutputs } from '../artifacts.mjs';
-import { ensureNodeModules } from './frontend.mjs';
+import { ensureNodeModules } from '../installer.mjs';
 import { checkNativeExecutable, checkRuntime, desktopCheckEnv } from './desktop.mjs';
 
 const PROTOCOL_REVISION = '0x4F4C0009';
@@ -458,7 +458,7 @@ export function checkWindows({
       'test',
       '--locked',
       '--manifest-path',
-      'vendor/cpal/Cargo.toml',
+      '../../vendor/cpal/Cargo.toml',
       '--lib',
       '--test',
       'windows_lifecycle',

@@ -234,9 +234,9 @@ fn signing_key() -> &'static (jsonwebtoken::EncodingKey, Value) {
         std::sync::OnceLock::new();
     KEY.get_or_init(|| {
         use rsa::{pkcs1::EncodeRsaPrivateKey, traits::PublicKeyParts};
-        let key = rsa::RsaPrivateKey::new(&mut rand::rngs::OsRng, 2048).unwrap();
+        let key = rsa::PrivateKey::new(&mut rand::rng(), 2048).unwrap();
         let public = key.to_public_key();
-        let jwk = json!({"kty":"RSA","kid":"test-key","alg":"RS256","use":"sig","n":URL_SAFE_NO_PAD.encode(public.n().to_bytes_be()),"e":URL_SAFE_NO_PAD.encode(public.e().to_bytes_be())});
+        let jwk = json!({"kty":"RSA","kid":"test-key","alg":"RS256","use":"sig","n":URL_SAFE_NO_PAD.encode(public.n_bytes()),"e":URL_SAFE_NO_PAD.encode(public.e_bytes())});
         (jsonwebtoken::EncodingKey::from_rsa_der(key.to_pkcs1_der().unwrap().as_bytes()), jwk)
     })
 }

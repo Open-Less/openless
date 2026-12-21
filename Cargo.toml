@@ -1,0 +1,71 @@
+[workspace]
+resolver = "3"
+members = [
+    "openless-all/app/crates/micyou-dsp",
+    "openless-all/app/crates/micyou-infer",
+    "openless-all/app/crates/openless-ask-host",
+    "openless-all/app/crates/openless-capsule",
+    "openless-all/app/crates/openless-core",
+    "openless-all/app/crates/openless-desktop-host",
+    "crates/remote-tls",
+    "crates/desktop-audio",
+    "crates/sherpa-engine",
+    "vendor/cpal",
+    "openless-all/desktop",
+    "openless-all/desktop/ui",
+    "openless-all/desktop/linux",
+    "openless-all/linux/host",
+    "openless-all/linux/runtime",
+    "openless-all/ios/CoreHost",
+    "openless-all/android/rust",
+    "openless-all/harmony/rust",
+]
+# Host-neutral checks by default. Each product is selected explicitly by ./build.
+default-members = [
+    "openless-all/app/crates/micyou-dsp",
+    "openless-all/app/crates/micyou-infer",
+    "openless-all/app/crates/openless-ask-host",
+    "openless-all/app/crates/openless-capsule",
+    "openless-all/app/crates/openless-core",
+    "crates/remote-tls",
+]
+exclude = [
+    "services/cloud-sync",
+    "services/marketplace",
+    "vendor/gpui",
+    "vendor/foundry-local-sdk",
+    "vendor/sherpa-onnx-sys",
+    "crates/xattr-compat",
+]
+
+[workspace.dependencies]
+cpal = { version = "=0.18.2", path = "vendor/cpal", default-features = false }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = "symbols"
+lto = "thin"
+
+[profile.ios-release]
+inherits = "release"
+debug = 1
+strip = "none"
+
+[profile.release.package.openless-android-host]
+opt-level = "s"
+codegen-units = 1
+strip = "debuginfo"
+
+[patch.crates-io]
+gpui = { path = "vendor/gpui" }
+# zed-async-tar uses the xattr 0.2 API which expects Linux ENOATTR. Delegate to xattr 1.
+xattr = { path = "crates/xattr-compat" }
+
+# Keep the native runtime ABI pins. Only the SDK archive readers use updated zip.
+foundry-local-sdk = { path = "vendor/foundry-local-sdk" }
+sherpa-onnx-sys = { path = "vendor/sherpa-onnx-sys" }

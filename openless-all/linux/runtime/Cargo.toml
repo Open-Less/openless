@@ -1,7 +1,7 @@
 [package]
-workspace = "../../app"
 name = "openless-linux-runtime"
 version = "0.1.0"
+license = "AGPL-3.0-only"
 edition = "2021"
 publish = false
 
@@ -30,8 +30,6 @@ openless-linux-host = { path = "../host", default-features = false }
 openless-core = { path = "../../app/crates/openless-core", features = ["test-filesystem"] }
 
 [features]
-portal-tokio = ["openless-linux-host/portal-tokio"]
-portal-async-std = ["openless-linux-host/portal-async-std"]
-default = ["x11-clipboard", "local-asr", "portal-tokio"]
+default = ["x11-clipboard", "local-asr"]
 x11-clipboard = ["openless-linux-host/x11-clipboard"]
 local-asr = ["openless-linux-host/local-asr"]

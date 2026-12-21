@@ -55,12 +55,30 @@ fn voice_capture_key(generation: u64) -> u64 {
     generation | VOICE_CAPTURE_KEY_PREFIX
 }
 
+fn device_name(device: &cpal::Device) -> Result<String, cpal::Error> {
+    device.description().map(|desc| desc.name().to_owned())
+}
+
 fn handle_microphone_stream_error(
     state: &StreamState,
-    error: cpal::StreamError,
+    generation: u64,
+    candidate: Option<&Mutex<InputReopenCandidate>>,
+    error: cpal::Error,
     runtime_error_tx: &Sender<RecorderError>,
 ) {
-    if !state.accepting_audio.load(Ordering::Acquire) {
+    if !openless_desktop_audio::stream_has_failed(&error) {
+        return;
+    }
+    if !state.is_current_stream(generation) {
+        let Some(candidate) = candidate else { return };
+        let mut candidate = candidate.lock();
+        // Promotion takes the same lock. If it won the race this error is live.
+        if !state.is_current_stream(generation) {
+            *candidate = InputReopenCandidate::Failed(error);
+            return;
+        }
+    }
+    if !state.is_current_stream(generation) || !state.accepting_audio.load(Ordering::Acquire) {
         return;
     }
     log::error!("[recorder] stream error: {error}");
@@ -80,11 +98,11 @@ mod playback_reference;
 fn capture_time(info: &cpal::InputCallbackInfo) -> Instant {
     let now = Instant::now();
     let timestamp = info.timestamp();
-    match timestamp.callback.duration_since(&timestamp.capture) {
+    match timestamp.callback.checked_duration_since(timestamp.capture) {
         Some(delay) => now.checked_sub(delay).unwrap_or(now),
         None => timestamp
             .capture
-            .duration_since(&timestamp.callback)
+            .checked_duration_since(timestamp.callback)
             .and_then(|ahead| now.checked_add(ahead))
             .unwrap_or(now),
     }
@@ -1984,18 +2002,6 @@ impl Recorder {
 }
 
 impl Recorder {
-    #[cfg(test)]
-    pub(crate) fn start_staged(
-        microphone_device_name: Option<String>,
-        max_buffer_bytes: usize,
-    ) -> Result<StagedRecorder, RecorderError> {
-        Self::start_staged_with_processing(
-            microphone_device_name,
-            max_buffer_bytes,
-            openless_core::AudioProcessingConfig::default(),
-        )
-    }
-
     pub(crate) fn start_staged_with_processing(
         microphone_device_name: Option<String>,
         max_buffer_bytes: usize,
@@ -2123,14 +2129,14 @@ pub fn list_input_devices() -> Result<Vec<MicrophoneDevice>, RecorderError> {
     let host = cpal::default_host();
     let default_name = host
         .default_input_device()
-        .and_then(|device| device.name().ok());
+        .and_then(|device| device_name(&device).ok());
     let devices = host
         .input_devices()
         .map_err(|e| RecorderError::EngineFailed(format!("input_devices: {e}")))?;
 
     let mut result = Vec::new();
     for device in devices {
-        let name = match device.name() {
+        let name = match device_name(&device) {
             Ok(name) => name,
             Err(err) => {
                 log::warn!("[recorder] failed to read input device name: {err}");
@@ -2155,13 +2161,14 @@ fn start_reference_stream(
     let device = host
         .default_output_device()
         .ok_or_else(|| RecorderError::EngineFailed("no default output device".into()))?;
+    let device = openless_desktop_audio::session_device(device).map_err(classify_build_stream_err)?;
     let supported = device
         .default_output_config()
         .map_err(|error| RecorderError::EngineFailed(format!("default output config: {error}")))?;
     let config = supported.config();
     let channels = usize::from(config.channels);
-    let rate = config.sample_rate.0;
-    let device_name = device.name().unwrap_or_default();
+    let rate = config.sample_rate;
+    let device_name = device_name(&device).unwrap_or_default();
     let queue = queue.clone();
     let stop_for_callback = Arc::clone(stop_flag);
 
@@ -2170,7 +2177,7 @@ fn start_reference_stream(
             let queue = queue.clone();
             let stop_for_callback = Arc::clone(&stop_for_callback);
             device.build_input_stream(
-                &config,
+                config,
                 move |data: &[$t], _: &cpal::InputCallbackInfo| {
                     if stop_for_callback.load(Ordering::Acquire) {
                         return;
@@ -2186,8 +2193,18 @@ fn start_reference_stream(
 
     let stream = match supported.sample_format() {
         SampleFormat::F32 => make_reference_stream!(f32, |sample: f32| sample),
+        SampleFormat::F64 => make_reference_stream!(f64, |sample: f64| sample as f32),
+        SampleFormat::I24 => make_reference_stream!(cpal::I24, |sample: cpal::I24| {
+            <f32 as cpal::Sample>::from_sample(sample)
+        }),
+        SampleFormat::U24 => make_reference_stream!(cpal::U24, |sample: cpal::U24| {
+            <f32 as cpal::Sample>::from_sample(sample)
+        }),
         SampleFormat::I16 => {
             make_reference_stream!(i16, |sample: i16| sample as f32 / i16::MAX as f32)
+        }
+        SampleFormat::U16 => {
+            make_reference_stream!(u16, |sample: u16| (sample as f32 - 32768.0) / 32768.0)
         }
         SampleFormat::I32 => {
             make_reference_stream!(i32, |sample: i32| sample as f32 / i32::MAX as f32)
@@ -2399,7 +2416,7 @@ fn build_input_stream(
     let host = cpal::default_host();
     let selected = select_input_device(&host, microphone_device_name.as_deref())?;
     state.log_startup_phase("device_selected", selecting_at.elapsed());
-    let selected_name = selected.name().ok();
+    let selected_name = device_name(&selected).ok();
     let start = |device: cpal::Device| {
         start_device_stream(&device, &frame_tx, &state, &stop_flag, &runtime_error_tx)
             .map(|stream| (stream.into(), device))
@@ -2410,8 +2427,9 @@ fn build_input_stream(
         Err(error) => error,
     };
     log::warn!("[recorder] selected microphone failed: {initial_error}; trying other inputs");
-    let default = host.default_input_device();
-    let default_name = default.as_ref().and_then(|device| device.name().ok());
+    let default = host.default_input_device()
+        .and_then(|device| openless_desktop_audio::session_device(device).ok());
+    let default_name = default.as_ref().and_then(|device| device_name(device).ok());
     let mut candidates = Vec::new();
     if let Some(default) = default {
         if default_name != selected_name {
@@ -2420,7 +2438,7 @@ fn build_input_stream(
     }
     if let Ok(devices) = host.input_devices() {
         candidates.extend(devices.filter(|device| {
-            let name = device.name().ok();
+            let name = device_name(device).ok();
             name.is_none() || (name != selected_name && name != default_name)
         }));
     }
@@ -2453,7 +2471,7 @@ fn start_device_stream(
     let mut default = None;
     let initial_error = match device.default_input_config() {
         Ok(config) => {
-            default = Some(config.clone());
+            default = Some(config);
             match start_native_config(
                 device,
                 config,
@@ -2497,13 +2515,13 @@ fn native_input_alternatives(
     default: Option<&cpal::SupportedStreamConfig>,
     ranges: impl IntoIterator<Item = cpal::SupportedStreamConfigRange>,
 ) -> Vec<cpal::SupportedStreamConfig> {
-    let native_rate = default.map(|config| config.sample_rate().0);
+    let native_rate = default.map(|config| config.sample_rate());
     let mut candidates = Vec::new();
     for range in ranges {
-        let min = range.min_sample_rate().0;
-        let max = range.max_sample_rate().0;
+        let min = range.min_sample_rate();
+        let max = range.max_sample_rate();
         for rate in [native_rate.unwrap_or(max).clamp(min, max), min, max] {
-            let candidate = range.with_sample_rate(cpal::SampleRate(rate));
+            let candidate = range.with_sample_rate(rate);
             let same = |other: &cpal::SupportedStreamConfig| {
                 other.config() == candidate.config()
                     && other.sample_format() == candidate.sample_format()
@@ -2537,12 +2555,12 @@ fn start_native_config(
     }
     let stream = build_stream_for_format(
         device,
-        &config,
+        config,
         supported.sample_format(),
         frame_tx.clone(),
         Arc::clone(state),
         Arc::clone(stop_flag),
-        config.sample_rate.0,
+        config.sample_rate,
         config.channels as usize,
         runtime_error_tx.clone(),
         generation,
@@ -2550,22 +2568,27 @@ fn start_native_config(
     )?;
     state.log_startup_phase("stream_built", building_at.elapsed());
     let playing_at = std::time::Instant::now();
-    stream
-        .play()
-        .map_err(|error| classify_default_config_err(format!("play: {error}")))?;
+    if initial_open {
+        // A backend may synchronously notify a failure or produce a first frame
+        // as soon as play is requested. Publish this generation before that.
+        state.current_stream_generation.store(generation, Ordering::Release);
+        state.accepting_audio.store(true, Ordering::Release);
+    }
+    if let Err(error) = stream.play() {
+        if initial_open {
+            state.accepting_audio.store(false, Ordering::Release);
+        }
+        return Err(classify_build_stream_err(error));
+    }
     if !initial_open {
         return Ok(stream);
     }
-    state
-        .current_stream_generation
-        .store(generation, Ordering::Release);
-    state.accepting_audio.store(true, Ordering::Release);
-    let device_name = device.name().ok();
+    let device_name = device_name(device).ok();
     state.log_startup_phase("stream_playing", playing_at.elapsed());
     log::info!(
         "[recorder] inputDevice={} inputFormat sampleRate={} channels={} fmt={:?}",
         device_name.as_deref().unwrap_or("<unknown>"),
-        config.sample_rate.0,
+        config.sample_rate,
         config.channels,
         supported.sample_format()
     );
@@ -2616,15 +2639,17 @@ fn select_input_device(
     let preferred = microphone_device_name
         .map(str::trim)
         .filter(|name| !name.is_empty());
-    if let Some(device) = host.default_input_device() {
-        if default_input_matches_preference(preferred, device.name().ok().as_deref()) {
+    if let Some(device) = host.default_input_device()
+        .and_then(|device| openless_desktop_audio::session_device(device).ok())
+    {
+        if default_input_matches_preference(preferred, device_name(&device).ok().as_deref()) {
             return Ok(device);
         }
         let devices = host
             .input_devices()
             .map_err(|e| RecorderError::EngineFailed(format!("input_devices: {e}")))?;
         for candidate in devices {
-            if candidate.name().ok().as_deref() == preferred {
+            if device_name(&candidate).ok().as_deref() == preferred {
                 return Ok(candidate);
             }
         }
@@ -2640,7 +2665,7 @@ fn select_input_device(
             .input_devices()
             .map_err(|e| RecorderError::EngineFailed(format!("input_devices: {e}")))?;
         for device in devices {
-            if device.name().ok().as_deref() == Some(preferred) {
+            if device_name(&device).ok().as_deref() == Some(preferred) {
                 return Ok(device);
             }
         }
@@ -2666,7 +2691,12 @@ fn classify_default_config_err(msg: String) -> RecorderError {
     }
 }
 
-fn classify_build_stream_err(err: cpal::BuildStreamError) -> RecorderError {
+fn classify_build_stream_err(err: cpal::Error) -> RecorderError {
+    match err.kind() {
+        cpal::ErrorKind::DeviceNotAvailable => return RecorderError::NoInputDevice,
+        cpal::ErrorKind::PermissionDenied => return RecorderError::PermissionDenied,
+        _ => {}
+    }
     let msg = err.to_string();
     let lower = msg.to_lowercase();
     if is_no_device_error(&lower) {
@@ -2698,7 +2728,7 @@ pub(crate) fn is_no_device_error(lower: &str) -> bool {
 #[allow(clippy::too_many_arguments)]
 fn build_stream_for_format(
     device: &cpal::Device,
-    config: &StreamConfig,
+    config: StreamConfig,
     sample_format: SampleFormat,
     frame_tx: AudioProcessingSender,
     state: Arc<StreamState>,
@@ -2720,18 +2750,13 @@ fn build_stream_for_format(
             let error_candidate = candidate.clone();
             let data_candidate = candidate.clone();
             let err_cb = move |err| {
-                if let Some(candidate) = &error_candidate {
-                    if !error_state.is_current_stream(generation) {
-                        let mut candidate = candidate.lock();
-                        if !error_state.is_current_stream(generation) {
-                            *candidate = InputReopenCandidate::Failed(err);
-                            return;
-                        }
-                    }
-                }
-                if error_state.is_current_stream(generation) {
-                    handle_microphone_stream_error(&error_state, err, &runtime_error_for_error);
-                }
+                handle_microphone_stream_error(
+                    &error_state,
+                    generation,
+                    error_candidate.as_deref(),
+                    err,
+                    &runtime_error_for_error,
+                );
             };
             device
                 .build_input_stream::<$t, _, _>(
@@ -2806,6 +2831,12 @@ fn build_stream_for_format(
             as f32),
         SampleFormat::U32 => make_stream!(u32, |s: u32| (s as f64 / u32::MAX as f64 * 2.0 - 1.0)
             as f32),
+        SampleFormat::I24 => make_stream!(cpal::I24, |s: cpal::I24| {
+            <f32 as cpal::Sample>::from_sample(s)
+        }),
+        SampleFormat::U24 => make_stream!(cpal::U24, |s: cpal::U24| {
+            <f32 as cpal::Sample>::from_sample(s)
+        }),
         SampleFormat::I16 => make_stream!(i16, |s: i16| s as f32 / i16::MAX as f32),
         SampleFormat::U16 => {
             make_stream!(u16, |s: u16| (s as f32 - 32768.0) / 32768.0)
@@ -3005,7 +3036,7 @@ enum InputReopenCandidate {
     #[default]
     Waiting,
     FirstFrame(RawAudioFrame, Instant),
-    Failed(cpal::StreamError),
+    Failed(cpal::Error),
 }
 
 #[derive(Default)]
@@ -3052,13 +3083,13 @@ fn reopen_same_input_stream(
     runtime_error_tx: Sender<RecorderError>,
     reopen: (u64, Arc<Mutex<InputReopenCandidate>>),
 ) -> Result<(CaptureStream, String), RecorderError> {
-    let name = device.name().unwrap_or_else(|_| "<unknown>".into());
+    let name = device_name(device).unwrap_or_else(|_| "<unknown>".into());
     let supported = device
         .default_input_config()
         .map_err(|error| classify_default_config_err(error.to_string()))?;
     let detail = format!(
         "device={name} sampleRate={} channels={} fmt={:?}",
-        supported.sample_rate().0,
+        supported.sample_rate(),
         supported.channels(),
         supported.sample_format()
     );

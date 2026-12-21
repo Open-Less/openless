@@ -51,7 +51,7 @@ case "$MODE" in
     /usr/bin/openless --version
     /usr/bin/openless --help
     /usr/lib/openless/openless --ctl --help
-    /lib64/ld-linux-x86-64.so.2 --list /usr/lib/openless/openless
+    ldd /usr/lib/openless/openless
     ;;
   *) echo "Unknown mode: $MODE" >&2; exit 2 ;;
 esac

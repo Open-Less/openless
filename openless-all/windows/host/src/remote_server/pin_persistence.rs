@@ -223,7 +223,7 @@ fn windows_wide_path(path: &Path) -> Vec<u16> {
 }
 
 fn windows_io_error(error: windows::core::Error) -> std::io::Error {
-    std::io::Error::new(std::io::ErrorKind::Other, error)
+    std::io::Error::other(error)
 }
 
 fn sync_pin_parent(_path: &Path) -> std::io::Result<()> {

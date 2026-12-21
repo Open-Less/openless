@@ -243,13 +243,13 @@ Get running in three steps:
 
 ## Contributing
 
-Pull requests are welcome — please target the `beta` branch (`main` tracks stable releases). The three GPUI clients share [the desktop workspace](openless-all/desktop/) and [OpenLess Core](openless-all/app/crates/openless-core/). Platform adapters and packaging live in sibling directories. Before diving into the codebase, check [docs/architecture.md](docs/architecture.md) for the platform layout and module links, and [openless-all/README.md](openless-all/README.md) to build locally.
+Pull requests are welcome — please target the `beta` branch (`main` tracks stable releases). Rust crates share the unified root [`Cargo.toml`](Cargo.toml) and `Cargo.lock` (default builds require no private credentials; `services/cloud-sync` and `services/marketplace` keep their own build boundaries). The desktop GPUI clients ([`openless-all/desktop/`](openless-all/desktop/)) and native iOS ([`openless-all/ios/`](openless-all/ios/)) live under `openless-all/`, alongside shared resources in [`shared/`](shared/) (`assets`, `locales`, `contract`, `licenses`), vendored deps in [`vendor/`](vendor/) (`gpui`, `cpal`, `rime-stroke`), shared crates in [`crates/`](crates/) (`remote-tls`, `sherpa-engine`, `xattr-compat`), and mobile Rime in [`platforms/mobile-ime/`](platforms/mobile-ime/). Core crates and shared hosts under `openless-all/app/{crates,hosts}/` are temporarily retained pending workspace relocation, and Android/HarmonyOS remain isolated from default four-platform builds. See [docs/architecture.md](docs/architecture.md) for the module map and [openless-all/README.md](openless-all/README.md) to build locally.
 
 ## Acknowledgements & Credits
 
 Thanks to our sponsors, contributors, and everyone in the LinuxDo community for the ideas, testing, and support.
 
-- **Rare UI** (Copyright (c) 2026 Swami Malode, [MIT + Commons Clause + Attribution](openless-all/app/public/licenses/rare-ui-LICENSE.txt)): adapted components for the activity card, password input eye animation, toast notifications, and Ask Anything prompt box.
+- **Rare UI** (Copyright (c) 2026 Swami Malode, [MIT + Commons Clause + Attribution](shared/licenses/rare-ui-LICENSE.txt)): adapted components for the activity card, password input eye animation, toast notifications, and Ask Anything prompt box.
 
 Full credits: [docs/ATTRIBUTION.md](docs/ATTRIBUTION.md) (and in-app under **Settings → About and updates → Component credits**).
 

@@ -243,13 +243,13 @@ OpenLess 是一款覆盖 **macOS、Windows、Linux、Android、iOS 与 HarmonyOS
 
 ## 参与贡献
 
-欢迎提 Issue 和 PR，所有 PR 请统一提向 `beta` 分支（`main` 为正式版分支）。共享源码与构建根保留在 `openless-all/app`；各端源码与打包资产位于同级的 `android`、`harmony`、`linux`、`windows`、`macos` 和 `ios`。想了解六端模块划分、客户端形态与架构细节，可以先看 [docs/architecture.md](docs/architecture.md)；本地编译与开发环境配置见 [openless-all/README.zh.md](openless-all/README.zh.md)。
+欢迎提 Issue 和 PR，所有 PR 请统一提向 `beta` 分支（`main` 为正式版分支）。Rust 工作区已统一到根目录 [`Cargo.toml`](Cargo.toml) 与 `Cargo.lock`（默认构建无需私有凭据，`services/cloud-sync` 与 `services/marketplace` 保持各自构建边界）。桌面端 GPUI 客户端（[`openless-all/desktop/`](openless-all/desktop/)）与原生 iOS（[`openless-all/ios/`](openless-all/ios/)）位于 `openless-all/`；共享资源位于 [`shared/`](shared/)（`assets`、`locales`、`contract`、`licenses`），定制依赖位于 [`vendor/`](vendor/)（`gpui`、`cpal`、`rime-stroke`），共享 crate 位于 [`crates/`](crates/)（`remote-tls`、`sherpa-engine`、`xattr-compat`），移动端 Rime 位于 [`platforms/mobile-ime/`](platforms/mobile-ime/)。`openless-all/app/{crates,hosts}/` 暂保留，待后续统一重定位；Android 与 HarmonyOS 与四端默认构建保持隔离。模块划分见 [docs/architecture.md](docs/architecture.md)，本地构建见 [openless-all/README.zh.md](openless-all/README.zh.md)。
 
 ## 致谢与第三方署名
 
 感谢赞助商、每一位开发者和贡献者，以及 LinuxDo 社区朋友们一路上的建议、测试与支持。
 
-- **Rare UI**（Copyright (c) 2026 Swami Malode，[MIT + Commons Clause + Attribution](openless-all/app/public/licenses/rare-ui-LICENSE.txt)）：年度活动卡片、密码框眼睛动效、轻量通知面板与「随便问」交互参考自 Rare UI。
+- **Rare UI**（Copyright (c) 2026 Swami Malode，[MIT + Commons Clause + Attribution](shared/licenses/rare-ui-LICENSE.txt)）：年度活动卡片、密码框眼睛动效、轻量通知面板与「随便问」交互参考自 Rare UI。
 
 完整署名清单见 [docs/ATTRIBUTION.md](docs/ATTRIBUTION.md)，也可在应用内「设置 → 关于与更新 → 组件来源」查看。
 

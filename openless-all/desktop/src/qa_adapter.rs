@@ -547,6 +547,7 @@ mod tests {
             entered: Arc::new(tokio::sync::Semaphore::new(0)),
             gate: Arc::new(tokio::sync::Semaphore::new(0)),
         });
+        crate::filesystem::install();
         let data_dir =
             std::env::temp_dir().join(format!("openless-qa-prepare-{}", SessionId::new()));
         let mut dependencies = openless_core::BackendDependencies::unsupported();

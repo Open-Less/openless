@@ -5,8 +5,6 @@ pub mod foundry_provider;
 pub mod foundry_runtime;
 use openless_desktop_host::asr_local::native_model_receipt;
 pub use openless_desktop_host::asr_local::sherpa;
-#[path = "../../../../../app/shared/local-asr/sherpa_engine/mod.rs"]
-pub(crate) mod sherpa_engine;
 pub mod sherpa_provider;
 pub mod sherpa_runtime;
 pub use openless_desktop_host::asr_local::test_run;

@@ -1,0 +1,15 @@
+{
+  "foundry-local-core": {
+    "nuget": "1.2.1",
+    "python": "1.2.1"
+  },
+  "windows-ai-machinelearning": {
+    "version": "2.1.1"
+  },
+  "onnxruntime": {
+    "version": "1.26.0"
+  },
+  "onnxruntime-genai": {
+    "version": "0.14.1"
+  }
+}

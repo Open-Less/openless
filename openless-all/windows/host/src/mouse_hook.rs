@@ -87,9 +87,9 @@ unsafe extern "system" fn low_level_mouse_proc(
         let mouse = std::ptr::read(lparam.0 as *const MSLLHOOKSTRUCT);
         if matches!(msg, WM_XBUTTONDOWN | WM_XBUTTONUP) {
             let hi = ((mouse.mouseData >> 16) & 0xFFFF) as u16;
-            let button = if hi == XBUTTON1 as u16 {
+            let button = if hi == XBUTTON1 {
                 4
-            } else if hi == XBUTTON2 as u16 {
+            } else if hi == XBUTTON2 {
                 5
             } else {
                 return CallNextHookEx(None, code, wparam, lparam);

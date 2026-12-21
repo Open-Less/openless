@@ -11,7 +11,7 @@ $forbidden = if ($Package -eq "openless-core") {
     "tauri|wry|webkit2gtk"
 }
 
-$tree = & cargo tree --locked --manifest-path (Join-Path $appRoot "Cargo.toml") -p $Package -e normal 2>&1
+$tree = & cargo tree --locked --manifest-path (Join-Path $appRoot "../../Cargo.toml") -p $Package -e normal 2>&1
 if ($LASTEXITCODE -ne 0) {
     $tree | Write-Error
     exit $LASTEXITCODE

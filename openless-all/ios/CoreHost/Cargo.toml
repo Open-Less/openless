@@ -27,5 +27,6 @@ zeroize = { version = "1", features = ["derive"] }
 security-framework = "=3.7.0"
 
 [target.'cfg(target_os = "ios")'.dependencies]
-core-foundation = "0.10.1"
+# gpui_media 0.2.2 pins 0.10.0. CoreHost uses the common 0.10 API.
+core-foundation = "0.10"
 security-framework-sys = "2.17"

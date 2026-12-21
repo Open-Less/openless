@@ -7,10 +7,36 @@ use objc2::{
 use objc2_foundation::NSString;
 #[link(name = "AppKit", kind = "framework")]
 extern "C" {}
+#[cfg(not(test))]
 unsafe fn board() -> Option<*mut AnyObject> {
     let board: *mut AnyObject = msg_send![AnyClass::get("NSPasteboard")?, generalPasteboard];
     (!board.is_null()).then_some(board)
 }
+// Native receipt tests exercise AppKit on a private board. They must never
+// replace the user's general pasteboard, even if an assertion unwinds.
+#[cfg(test)]
+unsafe fn board() -> Option<*mut AnyObject> {
+    struct TestBoard(*mut AnyObject);
+    impl Drop for TestBoard {
+        fn drop(&mut self) {
+            autoreleasepool(|_| unsafe {
+                let _: () = msg_send![self.0, releaseGlobally];
+                let _: () = msg_send![self.0, release];
+            });
+        }
+    }
+    thread_local! {
+        static BOARD: Option<TestBoard> = autoreleasepool(|_| unsafe {
+            let board: *mut AnyObject =
+                msg_send![AnyClass::get("NSPasteboard")?, pasteboardWithUniqueName];
+            if board.is_null() { return None; }
+            let retained: *mut AnyObject = msg_send![board, retain];
+            Some(TestBoard(retained))
+        });
+    }
+    BOARD.with(|board| board.as_ref().map(|owned| owned.0))
+}
+
 unsafe fn marker_token(board: *mut AnyObject) -> Option<String> {
     let data: *mut AnyObject = msg_send![board, dataForType: &*NSString::from_str(MARKER)];
     if data.is_null() {
@@ -160,7 +186,7 @@ mod receipt_tests {
         });
     }
     #[test]
-    fn references_native_receipt_never_claims_external_B_in_the_write_to_receipt_window() {
+    fn references_native_receipt_never_claims_external_b_in_the_write_to_receipt_window() {
         let result = write_after("public.utf8-plain-text", b"application A", None, || {
             external_copy("external B")
         });

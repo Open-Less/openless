@@ -22,9 +22,15 @@ while (($#)); do
 done
 case "$EDITION" in cli|ui|all|auto) ;; *) echo "Invalid edition: $EDITION" >&2; exit 2 ;; esac
 case "$FORMATS" in deb|rpm|all) ;; *) echo "Invalid formats: $FORMATS" >&2; exit 2 ;; esac
+source "$APP_ROOT/../linux/scripts/linux-package-arch.sh"
+linux_package_arch
 shopt -s nullglob
-debs=("$OUTPUT"/*.deb)
-rpms=("$OUTPUT"/*.rpm)
+debs=("$OUTPUT"/OpenLess-{,CLI-}Linux-*-"$LINUX_PACKAGE_ARCH".deb)
+rpms=("$OUTPUT"/OpenLess-{,CLI-}Linux-*-"$LINUX_PACKAGE_ARCH".rpm)
+# Keep exact checksum coverage for co-located foreign packages, whose ELF
+# dependencies can only be verified by this script on their native host.
+foreign=("$OUTPUT"/OpenLess-{,CLI-}Linux-*-"$LINUX_OTHER_PACKAGE_ARCH".{deb,rpm})
+artifacts=("$OUTPUT"/*.deb "$OUTPUT"/*.rpm)
 appimages=("$OUTPUT"/*.AppImage)
 test "${#appimages[@]}" -eq 0
 case "$EDITION" in
@@ -36,7 +42,8 @@ case "$EDITION" in
 esac
 if [ "$FORMATS" = rpm ]; then test "${#debs[@]}" -eq 0; else test "${#debs[@]}" -eq "$count"; fi
 if [ "$FORMATS" = deb ]; then test "${#rpms[@]}" -eq 0; else test "${#rpms[@]}" -eq "$count"; fi
-artifact_count=$((${#debs[@]} + ${#rpms[@]}))
+artifact_count=$((${#debs[@]} + ${#rpms[@]} + ${#foreign[@]}))
+test "${#artifacts[@]}" -eq "$artifact_count"
 test -s "$OUTPUT/SHA256SUMS"
 test "$(wc -l < "$OUTPUT/SHA256SUMS")" -eq "$artifact_count"
 expected_files=$((artifact_count + 1))
@@ -62,13 +69,21 @@ reject_matches() {
 }
 check_elf() {
   local binary=$1 deps
-  file -L "$binary" | grep 'ELF 64-bit.*x86-64' >/dev/null
+  require_native_elf "$binary"
   deps=$(ldd "$binary")
   reject_matches 'not found|wry|tauri' "$deps"
   if [ "${2:-}" = cli ]; then
     reject_matches "$gui_pattern" "$deps"
   else
     reject_matches 'qt[56]|webkit|webengine|libgtk' "$deps"
+  fi
+}
+
+check_package_arch() {
+  local path=$1 actual=$2 expected=$3
+  if [[ $actual != "$expected" ]]; then
+    echo "Expected package architecture $expected, found $actual: $path" >&2
+    return 1
   fi
 }
 
@@ -130,6 +145,8 @@ for deb in "${debs[@]}"; do
   seen[$edition]=1
   case "$EDITION" in cli|ui) test "$EDITION" = "$edition" ;; esac
   DEB_VERSION=$(dpkg-deb --field "$deb" Version)
+  check_package_arch "$deb" "$(dpkg-deb --field "$deb" Architecture)" "$LINUX_DEB_ARCH"
+  test "${deb##*/}" = "$(linux_package_basename "$edition" "$DEB_VERSION").deb"
   root="$WORK/$edition"
   mkdir -p "$root/deb" "$root/rpm"
   dpkg-deb --extract "$deb" "$root/deb"
@@ -145,7 +162,7 @@ for deb in "${debs[@]}"; do
     grep -Fq 'fcitx5' <<< "$DEB_DEPENDS"
     grep -Fq 'libvulkan1' <<< "$DEB_DEPENDS"
     reject_matches 'webengine|webkit|layershellqt' "$DEB_DEPENDS"
-    check_ui "$root/deb" /usr/lib/x86_64-linux-gnu/fcitx5/libopenless.so
+    check_ui "$root/deb" "$LINUX_DEB_PLUGIN"
   fi
 
   printf 'PASS: %s deb payload, ELF dependencies, version and SHA-256\n' "$name"
@@ -158,6 +175,8 @@ for rpm_file in "${rpms[@]}"; do
   test -z "${seen[$edition]:-}"
   seen[$edition]=1
   case "$EDITION" in cli|ui) test "$EDITION" = "$edition" ;; esac
+  check_package_arch "$rpm_file" \
+    "$(rpm --dbpath "$WORK/rpmdb" -qp --queryformat '%{ARCH}' "$rpm_file")" "$LINUX_PACKAGE_ARCH"
   root="$WORK/$edition"
   mkdir -p "$root/rpm"
   RPM_FILES=$(rpm --dbpath "$WORK/rpmdb" -qlp "$rpm_file")
@@ -166,6 +185,7 @@ for rpm_file in "${rpms[@]}"; do
   (cd "$root/rpm" && rpm2cpio "$rpm_file" | cpio -idm --quiet)
   DEB_VERSION=$(< "$root/rpm/usr/share/openless/version")
   DEB_VERSION=${DEB_VERSION#OpenLess }
+  test "${rpm_file##*/}" = "$(linux_package_basename "$edition" "$DEB_VERSION").rpm"
   check_common "$root/rpm" "$edition"
   RPM_DEPENDS=$(rpm --dbpath "$WORK/rpmdb" -qp --requires "$rpm_file")
   if [ "$edition" = cli ]; then
@@ -176,7 +196,7 @@ for rpm_file in "${rpms[@]}"; do
     grep -Fq 'fcitx5' <<< "$RPM_DEPENDS"
     grep -Fq 'vulkan-loader' <<< "$RPM_DEPENDS"
     reject_matches 'webengine|webkit|layershellqt' "$RPM_DEPENDS"
-    check_ui "$root/rpm" /usr/lib64/fcitx5/libopenless.so
+    check_ui "$root/rpm" "$LINUX_RPM_PLUGIN"
   fi
   if [ "$FORMATS" = all ]; then
     # Native binaries differ across distro toolchains; only compare portable files.

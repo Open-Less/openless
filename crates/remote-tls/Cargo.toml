@@ -1,0 +1,22 @@
+[package]
+name = "openless-remote-tls"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+base64 = "0.23"
+rcgen = { version = "0.14.10", features = ["x509-parser"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tempfile = "3"
+time = "0.3"
+uuid = { version = "1", features = ["v4"] }
+x509-parser = { version = "0.18.1", features = ["verify"] }
+
+[lints]
+workspace = true

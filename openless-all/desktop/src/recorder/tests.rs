@@ -377,14 +377,45 @@ fn playback_reference_uses_capture_times_after_an_early_start() {
 }
 
 #[test]
+fn transient_audio_callbacks_keep_live_and_reopening_streams_usable() {
+    let state = StreamState::new();
+    state.accepting_audio.store(true, Ordering::Release);
+    let live = state.current_stream_generation.load(Ordering::Acquire);
+    let candidate = Mutex::new(InputReopenCandidate::Waiting);
+    let (sender, receiver) = channel();
+    for kind in [cpal::ErrorKind::Xrun, cpal::ErrorKind::DeviceChanged, cpal::ErrorKind::RealtimeDenied] {
+        handle_microphone_stream_error(&state, live, None, kind.into(), &sender);
+        handle_microphone_stream_error(&state, live + 1, Some(&candidate), kind.into(), &sender);
+        assert!(matches!(*candidate.lock(), InputReopenCandidate::Waiting));
+        assert!(receiver.try_recv().is_err());
+    }
+    handle_microphone_stream_error(&state, live + 1, Some(&candidate),
+        cpal::ErrorKind::DeviceNotAvailable.into(), &sender);
+    assert!(matches!(*candidate.lock(), InputReopenCandidate::Failed(_)));
+    assert!(receiver.try_recv().is_err());
+}
+
+#[test]
 fn only_live_microphone_errors_reach_the_recorder() {
     let first = StreamState::new();
     let (sender, receiver) = channel();
     first.accepting_audio.store(false, Ordering::Release);
-    handle_microphone_stream_error(&first, cpal::StreamError::DeviceNotAvailable, &sender);
+    handle_microphone_stream_error(
+        &first,
+        first.current_stream_generation.load(Ordering::Acquire),
+        None,
+        cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable),
+        &sender,
+    );
     assert!(receiver.try_recv().is_err());
     first.accepting_audio.store(true, Ordering::Release);
-    handle_microphone_stream_error(&first, cpal::StreamError::DeviceNotAvailable, &sender);
+    handle_microphone_stream_error(
+        &first,
+        first.current_stream_generation.load(Ordering::Acquire),
+        None,
+        cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable),
+        &sender,
+    );
     assert!(matches!(
         receiver.try_recv(),
         Ok(RecorderError::EngineFailed(_))
@@ -539,8 +570,10 @@ fn audio_processing_shutdown_drains_frames_with_a_retained_native_sender() {
 
 fn decode_i16_le(bytes: &[u8]) -> Vec<i16> {
     bytes
-        .chunks_exact(2)
-        .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&chunk| i16::from_le_bytes(chunk))
         .collect()
 }
 
@@ -667,7 +700,7 @@ fn linked_pause_preserves_promoted_recording_until_its_claim_releases() {
 }
 
 #[test]
-fn saved_default_microphone_skips_the_full_input_list() {
+fn saved_default_microphone_matches_a_trimmed_device_name() {
     assert!(default_input_matches_preference(
         None,
         Some("MacBook Air麦克风")
@@ -753,7 +786,7 @@ fn activation_vad_flushes_after_hangover_without_flushing_sustained_silence() {
     sink.consume_pcm_chunk(&[0, 0, 0, 0]);
 
     assert_eq!(*activation.segment_flushes.lock().unwrap(), 1);
-    assert!(activation.chunks.lock().unwrap().len() >= 1);
+    assert!(!activation.chunks.lock().unwrap().is_empty());
 }
 #[test]
 fn activation_fault_handler_uses_voice_generation_not_stream_generation() {
@@ -777,17 +810,17 @@ fn activation_fault_handler_uses_voice_generation_not_stream_generation() {
 fn native_alternatives_preserve_channels_format_and_advertised_rates() {
     let range = cpal::SupportedStreamConfigRange::new(
         2,
-        cpal::SampleRate(44_100),
-        cpal::SampleRate(48_000),
+        44_100,
+        48_000,
         cpal::SupportedBufferSize::Unknown,
         SampleFormat::F32,
     );
-    let native = range.with_sample_rate(cpal::SampleRate(48_000));
+    let native = range.with_sample_rate(48_000);
     let alternatives = native_input_alternatives(Some(&native), [range, range]);
     assert_eq!(alternatives.len(), 1);
     assert_eq!(alternatives[0].channels(), 2);
     assert_eq!(alternatives[0].sample_format(), SampleFormat::F32);
-    assert_eq!(alternatives[0].sample_rate().0, 44_100);
+    assert_eq!(alternatives[0].sample_rate(), 44_100);
 }
 
 #[test]
@@ -1265,7 +1298,7 @@ fn successful_reopen_switches_frames_to_the_new_generation() {
 fn candidate_without_a_callback_or_with_an_error_keeps_the_old_stream() {
     for status in [
         InputReopenCandidate::Waiting,
-        InputReopenCandidate::Failed(cpal::StreamError::DeviceNotAvailable),
+        InputReopenCandidate::Failed(cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable)),
     ] {
         let mut harness = ReopenHarness::new();
         *harness.state.input_reopen_request.lock() = Some(1);
@@ -1415,8 +1448,10 @@ fn late_frames_of_the_old_stream_are_dropped_after_the_switch() {
     worker.finish();
     writer.finish();
     let loud = |pcm: &[u8]| {
-        pcm.chunks_exact(2)
-            .filter(|s| i16::from_le_bytes([s[0], s[1]]) > 16_000)
+        pcm.as_chunks::<2>()
+            .0
+            .iter()
+            .filter(|&&s| i16::from_le_bytes(s) > 16_000)
             .count()
     };
     let delivered = consumer.chunks.lock().unwrap().concat();

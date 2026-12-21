@@ -1,7 +1,7 @@
 # MicYou DSP adaptation
 
-Source: [MicYou-Dev/MicYou](https://github.com/MicYou-Dev/MicYou), commit
-`d821da032e2b72330ced09678dd127acd2714bef` (2026-10-20 import).
+Source: [MicYou-Dev/MicYou](https://github.com/MicYou-Dev/MicYou), pinned in
+[the source manifest](../../scripts/micyou-upstream.json).
 
 `src/lib.rs` comes from `tauri-app/crates/micyou-audio/src/dsp.rs`.
 `../micyou-infer/src/{lib,ops}.rs` and the two `src/assets/*.mcy` blobs
@@ -53,7 +53,7 @@ not a learned room dereverberation model.
 Synthetic throughput check (release build):
 
 ```sh
-cargo run --release --manifest-path openless-all/app/Cargo.toml -p micyou-dsp --example benchmark
+cargo run --release -p micyou-dsp --example benchmark
 ```
 
 These measurements do not establish speech quality or recognition accuracy.
@@ -103,7 +103,7 @@ The synthetic full-chain probe defaults to 48 kHz and checks exact output
 length. Run on the target device before drawing battery or latency conclusions:
 
 ```sh
-cargo run --release --manifest-path openless-all/app/Cargo.toml -p openless-core --example audio_performance -- rnnoise 48000
+cargo run --release -p openless-core --example audio_performance -- rnnoise 48000
 ```
 
 ## Before/after equivalence validation (2026-10-24)

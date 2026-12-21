@@ -139,7 +139,6 @@ pub fn access_urls(port: u16) -> Vec<String> {
         .collect()
 }
 
-use openless_desktop_host::remote_server::tls_identity;
 
 struct WsState {
     backend: Arc<openless_core::OpenLessBackend>,
@@ -247,7 +246,7 @@ async fn mobileconfig_handler(State(state): State<Arc<WsState>>) -> impl IntoRes
             ),
             (axum::http::header::CACHE_CONTROL, "no-store"),
         ],
-        tls_identity::mobileconfig(&state.cert_der),
+        openless_remote_tls::mobileconfig(&state.cert_der),
     )
 }
 
@@ -259,7 +258,7 @@ pub async fn start(cfg: RemoteServerConfig) -> Result<RemoteServerHandle, String
     }
     let cert_dir = desktop_host::config_dir(&cfg.app)
         .map_err(|error| format!("remote TLS config directory: {error}"))?;
-    let identity = tls_identity::load_or_create(&cert_dir, &sans)?;
+    let identity = openless_remote_tls::load_or_create(&cert_dir, &sans)?;
     let ca_fingerprint_sha256 = identity.ca_fingerprint_sha256;
     let cert_der = identity.trust_cert;
     let acceptor = TlsAcceptor::from(identity.server_config);
@@ -753,6 +752,7 @@ mod tests {
         Arc<openless_core::testing::RecordingRemoteInputRuntime>,
         std::path::PathBuf,
     ) {
+        crate::filesystem::install();
         let data_dir = std::env::temp_dir().join(format!(
             "openless-remote-ws-contract-{}",
             uuid::Uuid::new_v4().simple()

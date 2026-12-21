@@ -38,10 +38,13 @@ Install the desktop DEB or RPM for the GPUI interface and Fcitx5 integration. Us
 2. Check the shortcut status in Settings. Enable the OpenLess addon if you use Fcitx5.
 3. Update with your distribution's package tools.
 
-### Android (8.0+)
+### Android (8.0+, pending native integration)
 
+> Android (`com.openless.app`) is currently isolated from the default four-platform build while native host porting completes (`readyForDistribution=false` in [`openless-all/android/rust/src/lib.rs`](openless-all/android/rust/src/lib.rs)). Building from source cannot yet produce an installable finished APK; see [`openless-all/android/README.md`](openless-all/android/README.md) and [`docs/development/future-platforms.md`](docs/development/future-platforms.md) for SDK, signing, upgrade, and gating requirements.
+
+For existing published Release APKs:
 1. Download `OpenLess_<version>_arm64-v8a.apk` from [GitHub Releases](https://github.com/Open-Less/openless/releases/latest) (use `armeabi-v7a` for older 32-bit devices).
-2. Allow installing unknown apps and install the APK.
+2. Allow installing unknown apps and install the APK. Keep matching signing identity and monotonic `versionCode` to preserve local data across upgrades.
 3. Grant microphone permission on first recording. To dictate into other apps, enable the OpenLess keyboard in system input-method settings and switch to it.
 4. Check for updates under **Settings → About & updates**.
 
@@ -50,11 +53,12 @@ Install the desktop DEB or RPM for the GPUI interface and Fcitx5 integration. Us
 1. Native iOS app, keyboard extension, and Rust `CoreHost` live under [`openless-all/ios/`](openless-all/ios/) (unsigned device `.ipa` builds via `./build ios` or `./build ios --cloud`; sign with Xcode / AltStore / SideStore / Sideloadly to install on an iPhone).
 2. See [docs/design/ios-iphone-duo-design.md](docs/design/ios-iphone-duo-design.md), [openless-all/ios/KEYBOARD.md](openless-all/ios/KEYBOARD.md), and [openless-all/ios/MATERIALS.md](openless-all/ios/MATERIALS.md) for architecture entry points, keyboard notes, and external materials.
 
-### HarmonyOS (adapting)
+### HarmonyOS (pending native integration)
 
-1. Download the unsigned `OpenLess_harmony_arm64.hap` from the release assets.
-2. Sign it for your device before installing (devices reject unsigned HAPs; debug certificate must match bundle `openless.hm.com` and profile must include your device). DevEco Studio automatic signing handles this, or place signing files in `~/.local/share/harmony/signing/local-test` (`OPENLESS_HARMONY_SIGNING_DIR`).
-3. Install with DevEco Studio or `hdc`. Open the main app once to configure speech services before using the input method.
+> HarmonyOS (`openless.hm.com`) is isolated from the default four-platform build while native ArkUI replaces the ArkWeb main UI. Packaging fails closed unless a verified standalone `OPENLESS_HARMONY_WEB_DIST` bundle is supplied (no placeholder status page). See [`openless-all/harmony/README.md`](openless-all/harmony/README.md) and [`docs/development/future-platforms.md`](docs/development/future-platforms.md).
+
+1. Devices reject unsigned HAPs. Sideloading requires a signed `.hap` whose signing certificate and profile match bundle `openless.hm.com` and include your device UDID (`OPENLESS_HARMONY_SIGNING_DIR`); AppGallery distribution requires a signed `.app` package.
+2. Install with DevEco Studio or `hdc`/`bm` (matching certificate and strictly increasing `versionCode` preserve local data). Open the main app once to configure speech services before using the input method.
 
 ---
 

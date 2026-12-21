@@ -5,8 +5,8 @@ fn u16_at(bytes: &[u8], at: usize) -> ParseResult<u16> { Ok(u16::from_le_bytes(b
 fn u32_at(bytes: &[u8], at: usize) -> ParseResult<u32> { Ok(u32::from_le_bytes(bytes.get(at..at + 4).ok_or("captureFailed")?.try_into().unwrap())) }
 pub(super) fn unicode_text(bytes: &[u8]) -> ParseResult<String> {
     if bytes.len() as u64 > MAX_BYTES { return Err("tooLarge"); }
-    if bytes.len() % 2 != 0 { return Err("captureFailed"); }
-    let units: Vec<u16> = bytes.chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]])).take_while(|v| *v != 0).collect();
+    if !bytes.len().is_multiple_of(2) { return Err("captureFailed"); }
+    let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|&p| u16::from_le_bytes(p)).take_while(|v| *v != 0).collect();
     if units.len() * 2 == bytes.len() { return Err("captureFailed"); }
     String::from_utf16(&units).map_err(|_| "captureFailed")
 }
@@ -15,7 +15,7 @@ pub(super) fn hdrop(bytes: &[u8]) -> ParseResult<Vec<PathBuf>> {
     let offset = u32_at(bytes, 0)? as usize;
     if offset < 20 || offset > bytes.len() || u32_at(bytes, 16)? == 0 { return Err("captureFailed"); }
     let bytes = &bytes[offset..];
-    if bytes.len() % 2 != 0 { return Err("captureFailed"); }
+    if !bytes.len().is_multiple_of(2) { return Err("captureFailed"); }
     let mut paths = Vec::new();
     let mut start = 0;
     for at in (0..bytes.len()).step_by(2) {

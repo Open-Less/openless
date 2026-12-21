@@ -1,6 +1,3 @@
-#[allow(unused_imports)]
-use crate::desktop_host::AppHandle;
-
 #[derive(Debug, thiserror::Error)]
 pub enum TypeError {
     #[allow(dead_code)]
@@ -23,21 +20,10 @@ impl TypeError {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum TisError {
-    #[error("dispatch to main thread failed: {0}")]
-    MainThreadDispatch(String),
-    #[error("TISCopyInputSourceForLanguage(\"en\") returned null — ABC source not installed?")]
-    AbcSourceNotFound,
-    #[error("TISSelectInputSource failed: OSStatus={0}")]
-    SelectFailed(i32),
-}
-
 mod windows_impl {
-    use super::{TisError, TypeError};
+    use super::TypeError;
     use crate::types::WindowsSendInputNewlineMode;
     use std::time::Duration;
-    use crate::desktop_host::AppHandle;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
         KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_RETURN, VK_SHIFT, VK_TAB,
@@ -46,8 +32,6 @@ mod windows_impl {
     const SENDINPUT_CHUNK_CHARS: usize = 16;
     const SENDINPUT_CHUNK_DELAY: Duration = Duration::from_millis(12);
     const INTER_KEYSTROKE_DELAY: Duration = Duration::from_millis(1);
-
-    pub struct PreviousInputSource;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct WindowsSendInputOptions {
@@ -62,6 +46,7 @@ mod windows_impl {
         }
     }
 
+    #[cfg(test)]
     pub fn type_unicode_chunk(text: &str) -> Result<usize, TypeError> {
         type_unicode_chunk_with_options(text, WindowsSendInputOptions::default())
     }
@@ -130,91 +115,6 @@ mod windows_impl {
                 }
                 Ok(())
             }
-        }
-    }
-
-    #[cfg(test)]
-    mod consumption_tests {
-        use super::*;
-
-        #[test]
-        fn crlf_and_emoji_report_the_consumed_source_prefix() {
-            let mut sent = String::new();
-            let consumed = type_unicode_chunk_with_sender(
-                "a\r\n🙂",
-                WindowsSendInputOptions::default(),
-                |ch, _| {
-                    sent.push(ch);
-                    Ok(())
-                },
-            )
-            .unwrap();
-            assert_eq!(sent, "a\n🙂");
-            assert_eq!(consumed, 4);
-        }
-
-        #[test]
-        fn pacing_crosses_write_boundaries_and_includes_final_event() {
-            let mut sent = String::new();
-            let mut sleeps = Vec::new();
-            let mut send = |ch, _| {
-                sent.push(ch);
-                Ok(())
-            };
-            let mut sleep = |duration| sleeps.push(duration);
-
-            type_unicode_chunk_with_sender_and_sleeper(
-                "a",
-                WindowsSendInputOptions::default(),
-                &mut send,
-                &mut sleep,
-            )
-            .unwrap();
-            type_unicode_chunk_with_sender_and_sleeper(
-                "b",
-                WindowsSendInputOptions::default(),
-                &mut send,
-                &mut sleep,
-            )
-            .unwrap();
-
-            assert_eq!(sent, "ab");
-            assert_eq!(sleeps, vec![INTER_KEYSTROKE_DELAY, INTER_KEYSTROKE_DELAY]);
-        }
-
-        #[test]
-        fn chunk_pause_follows_the_sixteenth_event() {
-            let mut sleeps = Vec::new();
-            let mut sleep = |duration| sleeps.push(duration);
-            type_unicode_chunk_with_sender_and_sleeper(
-                &"x".repeat(17),
-                WindowsSendInputOptions::default(),
-                |_, _| Ok(()),
-                &mut sleep,
-            )
-            .unwrap();
-
-            assert_eq!(sleeps.len(), 18);
-            assert!(sleeps[..16].iter().all(|gap| *gap == INTER_KEYSTROKE_DELAY));
-            assert_eq!(sleeps[16], SENDINPUT_CHUNK_DELAY);
-            assert_eq!(sleeps[17], INTER_KEYSTROKE_DELAY);
-        }
-
-        #[test]
-        fn partial_write_counts_swallowed_cr_but_not_the_failed_character() {
-            let error = type_unicode_chunk_with_sender(
-                "a\r\n🙂",
-                WindowsSendInputOptions::default(),
-                |ch, _| {
-                    if ch == '\n' {
-                        Err(TypeError::SendInputFailed("fixture".into()))
-                    } else {
-                        Ok(())
-                    }
-                },
-            )
-            .unwrap_err();
-            assert_eq!(error.typed_chars(), 2);
         }
     }
 
@@ -308,17 +208,89 @@ mod windows_impl {
         }
     }
 
-    pub async fn switch_to_ascii(
-        _app: &AppHandle,
-    ) -> Result<Option<PreviousInputSource>, TisError> {
-        Ok(None)
-    }
+    #[cfg(test)]
+    mod consumption_tests {
+        use super::*;
 
-    pub async fn restore_input_source(
-        _app: &AppHandle,
-        _prev: Option<PreviousInputSource>,
-    ) -> Result<(), TisError> {
-        Ok(())
+        #[test]
+        fn crlf_and_emoji_report_the_consumed_source_prefix() {
+            let mut sent = String::new();
+            let consumed = type_unicode_chunk_with_sender(
+                "a\r\n🙂",
+                WindowsSendInputOptions::default(),
+                |ch, _| {
+                    sent.push(ch);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(sent, "a\n🙂");
+            assert_eq!(consumed, 4);
+        }
+
+        #[test]
+        fn pacing_crosses_write_boundaries_and_includes_final_event() {
+            let mut sent = String::new();
+            let mut sleeps = Vec::new();
+            let mut send = |ch, _| {
+                sent.push(ch);
+                Ok(())
+            };
+            let mut sleep = |duration| sleeps.push(duration);
+
+            type_unicode_chunk_with_sender_and_sleeper(
+                "a",
+                WindowsSendInputOptions::default(),
+                &mut send,
+                &mut sleep,
+            )
+            .unwrap();
+            type_unicode_chunk_with_sender_and_sleeper(
+                "b",
+                WindowsSendInputOptions::default(),
+                &mut send,
+                &mut sleep,
+            )
+            .unwrap();
+
+            assert_eq!(sent, "ab");
+            assert_eq!(sleeps, vec![INTER_KEYSTROKE_DELAY, INTER_KEYSTROKE_DELAY]);
+        }
+
+        #[test]
+        fn chunk_pause_follows_the_sixteenth_event() {
+            let mut sleeps = Vec::new();
+            let mut sleep = |duration| sleeps.push(duration);
+            type_unicode_chunk_with_sender_and_sleeper(
+                &"x".repeat(17),
+                WindowsSendInputOptions::default(),
+                |_, _| Ok(()),
+                &mut sleep,
+            )
+            .unwrap();
+
+            assert_eq!(sleeps.len(), 18);
+            assert!(sleeps[..16].iter().all(|gap| *gap == INTER_KEYSTROKE_DELAY));
+            assert_eq!(sleeps[16], SENDINPUT_CHUNK_DELAY);
+            assert_eq!(sleeps[17], INTER_KEYSTROKE_DELAY);
+        }
+
+        #[test]
+        fn partial_write_counts_swallowed_cr_but_not_the_failed_character() {
+            let error = type_unicode_chunk_with_sender(
+                "a\r\n🙂",
+                WindowsSendInputOptions::default(),
+                |ch, _| {
+                    if ch == '\n' {
+                        Err(TypeError::SendInputFailed("fixture".into()))
+                    } else {
+                        Ok(())
+                    }
+                },
+            )
+            .unwrap_err();
+            assert_eq!(error.typed_chars(), 2);
+        }
     }
 }
 
@@ -338,6 +310,14 @@ pub(crate) fn classify_sendinput_char(ch: char) -> SendInputCharKind {
         _ => SendInputCharKind::Unicode,
     }
 }
+
+pub fn expected_sendinput_typed_chars(text: &str) -> usize {
+    text.chars().count()
+}
+
+#[cfg(test)]
+pub use windows_impl::type_unicode_chunk;
+pub use windows_impl::{type_unicode_chunk_with_options, WindowsSendInputOptions};
 
 #[cfg(test)]
 mod tests {
@@ -406,13 +386,3 @@ mod tests {
         }
     }
 }
-
-pub fn expected_sendinput_typed_chars(text: &str) -> usize {
-    text.chars().count()
-}
-
-#[allow(unused_imports)]
-pub use windows_impl::{
-    restore_input_source, switch_to_ascii, type_unicode_chunk, type_unicode_chunk_with_options,
-    PreviousInputSource, WindowsSendInputOptions,
-};

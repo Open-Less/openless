@@ -1,6 +1,6 @@
 # Core SQLite Store — Caller & Recovery Runbook
 
-Structured local documents share `openless.sqlite3` under the profile's data directory (`Scope::DataDir`), while standalone file constructors use `<file>.sqlite3` (`Scope::File`). Implementation, schema migrations (`0001_init.sql`, `0002_source.sql`), and PRAGMA/durability assertions live in [`openless-core/src/store/`](../../openless-all/app/crates/openless-core/src/store/mod.rs) and [`store/tests.rs`](../../openless-all/app/crates/openless-core/src/store/tests.rs).
+Structured local documents share `openless.sqlite3` under the profile's data directory (`Scope::DataDir`), while standalone file constructors use `<file>.sqlite3` (`Scope::File`). Implementation, schema migrations (`0001_init.sql`, `0002_source.sql`), and PRAGMA/durability assertions live in [`openless-core/src/store/`](../../openless-all/app/crates/openless-core/src/store/mod.rs) and [`store/tests.rs`](../../openless-all/app/crates/openless-core/src/store/tests.rs) (temporarily under `openless-all/app/crates/` pending workspace relocation).
 
 ## Non-Code Caller & Operator Contracts
 

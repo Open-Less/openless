@@ -20,15 +20,40 @@ struct Owner(Handle);
 impl Drop for Owner { fn drop(&mut self) { unsafe { DestroyWindow(self.0); } } }
 thread_local! { static OWNER: std::cell::RefCell<Option<Owner>> = const { std::cell::RefCell::new(None) }; }
 fn owner() -> Result<Handle, String> {
+    if let Some(handle) = OWNER.with(|owner| owner.borrow().as_ref().map(|owner| owner.0)) {
+        return Ok(handle);
+    }
+    let class = "STATIC\0".encode_utf16().collect::<Vec<_>>();
+    let window = unsafe {
+        CreateWindowExW(
+            0,
+            class.as_ptr(),
+            std::ptr::null(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            -3isize as Handle,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if window.is_null() {
+        return Err("clipboard owner window unavailable".into());
+    }
     OWNER.with(|owner| {
-        let mut owner = owner.borrow_mut();
-        if owner.is_none() {
-            let class = "STATIC\0".encode_utf16().collect::<Vec<_>>();
-            let window = unsafe { CreateWindowExW(0, class.as_ptr(), std::ptr::null(), 0, 0, 0, 0, 0, -3isize as Handle, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) };
-            if window.is_null() { return Err("clipboard owner window unavailable".into()); }
-            *owner = Some(Owner(window));
+        let mut slot = owner.borrow_mut();
+        if let Some(existing) = slot.as_ref() {
+            unsafe {
+                DestroyWindow(window);
+            }
+            Ok(existing.0)
+        } else {
+            *slot = Some(Owner(window));
+            Ok(window)
         }
-        Ok(owner.as_ref().unwrap().0)
     })
 }
 impl Clipboard {

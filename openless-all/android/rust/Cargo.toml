@@ -1,9 +1,7 @@
-[workspace]
-resolver = "2"
-
 [package]
 name = "openless-android-host"
 version = "0.1.0"
+license = "AGPL-3.0-only"
 edition = "2021"
 rust-version = "1.99"
 publish = false
@@ -33,11 +31,5 @@ parking_lot = "0.12"
 [target.'cfg(all(target_os = "android", target_arch = "aarch64"))'.dependencies]
 sherpa-onnx = { version = "=1.13.8", default-features = false, features = ["shared"] }
 
-[profile.release]
-opt-level = "s"
-lto = "thin"
-codegen-units = 1
-strip = "debuginfo"
-
-[lints.rust]
-unsafe_op_in_unsafe_fn = "warn"
+[lints]
+workspace = true

@@ -4,23 +4,31 @@
     harmony-profile-report.py <profile.json> <app.json5> <channel>
 
 `openssl cms -verify -noverify` (or `hap-sign-tool verify-profile`) gives the
-profile as JSON. What matters before a release:
+profile as JSON. What matters before signing:
 
   * `bundle-info.bundle-name` equals the `bundleName` in AppScope/app.json5
-  * `type` matches the channel - a `release` dispatch needs a release profile
+  * `type` matches the channel: `release` and `test` (AppGallery) require `"release"`,
+    while `debug` (local sideloading) requires `"debug"`
   * `validity` covers today
   * a debug profile lists the device UDIDs it may be installed on
 
-Exits 1 when a check failed.
+Exits 1 when a check fails.
 """
 import json
 import re
 import sys
 import time
 
+VALID_CHANNELS = frozenset({'release', 'test', 'debug'})
+
 
 def main():
+    if len(sys.argv) != 4:
+        sys.exit('usage: harmony-profile-report.py <profile.json> <app.json5> <release|test|debug>')
     profile_path, app_json5_path, channel = sys.argv[1:4]
+    if channel not in VALID_CHANNELS:
+        sys.exit(f'error: channel must be one of {sorted(VALID_CHANNELS)}, got {channel!r}')
+
     failures = 0
 
     def ok(message):
@@ -47,15 +55,19 @@ def main():
     elif expected:
         bad(f'profile is for "{bundle}", app.json5 says "{expected}"')
     else:
-        warn('app.json5 bundleName not found; profile not compared')
+        bad('app.json5 bundleName not found; cannot verify bundle identity')
 
     profile_type = profile.get('type', '')
-    if channel == 'release' and profile_type != 'release':
-        bad(f'profile type is "{profile_type}", a release dispatch needs a release profile')
-    elif channel == 'debug' and profile_type != 'debug':
-        warn(f'profile type is "{profile_type}", debug signing usually uses a debug profile')
-    else:
-        ok(f'profile type is "{profile_type}"')
+    if channel in ('release', 'test'):
+        if profile_type != 'release':
+            bad(f'profile type is "{profile_type}", channel "{channel}" requires a "release" distribution profile')
+        else:
+            ok(f'profile type is "{profile_type}" (channel: {channel})')
+    elif channel == 'debug':
+        if profile_type != 'debug':
+            bad(f'profile type is "{profile_type}", channel "debug" requires a "debug" profile')
+        else:
+            ok(f'profile type is "{profile_type}" (channel: debug)')
 
     validity = profile.get('validity', {})
     start = int(validity.get('not-before', 0) or 0)
@@ -68,7 +80,7 @@ def main():
         else:
             bad(f'profile outside its window: {stamp(start)} → {stamp(end)}')
     else:
-        warn('profile has no validity window')
+        bad('profile has no validity window')
 
     devices = profile.get('debug-info', {}).get('device-ids') or []
     if profile_type == 'debug':
@@ -78,8 +90,8 @@ def main():
             bad('debug profile lists no device UDID; installation will be refused')
 
     version_name = profile.get('version-name')
-    print(f'  note  profile versionName is {version_name!r}; the packager stamps the HAP'
-          ' from package.json, so keep them compatible when AppGallery rejects a build')
+    print(f'  note  profile versionName is {version_name!r}; the packager stamps staged app.json5'
+          ' from root version.json, so keep them compatible when AppGallery rejects a build')
 
     return failures
 

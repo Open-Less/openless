@@ -11,7 +11,7 @@ extern "system" {
 }
 #[link(name = "kernel32")]
 extern "system" {
-    fn GlobalLock(memory: Handle) -> *const u8;
+    fn GlobalLock(memory: Handle) -> *mut u8;
     fn GlobalUnlock(memory: Handle) -> i32;
     fn GlobalSize(memory: Handle) -> usize;
     fn MultiByteToWideChar(page: u32, flags: u32, input: *const u8, len: i32, output: *mut u16, capacity: i32) -> i32;
@@ -26,7 +26,7 @@ unsafe fn bytes(format: u32) -> Result<Vec<u8>, &'static str> {
     if size == 0 { return Err("captureFailed"); }
     let data = GlobalLock(handle);
     if data.is_null() { return Err("captureFailed"); }
-    let copied = std::slice::from_raw_parts(data, size).to_vec();
+    let copied = std::slice::from_raw_parts(data.cast_const(), size).to_vec();
     GlobalUnlock(handle);
     Ok(copied)
 }

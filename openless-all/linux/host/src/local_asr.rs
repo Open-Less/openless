@@ -9,11 +9,7 @@ use std::{
 };
 
 #[cfg(all(target_os = "linux", feature = "local-asr"))]
-#[allow(dead_code)]
-#[path = "../../../app/shared/local-asr/sherpa_engine/mod.rs"]
-mod engine;
-#[cfg(all(target_os = "linux", feature = "local-asr"))]
-use engine::native;
+use openless_sherpa_engine::{self as engine, native};
 
 pub const AVAILABLE: bool = cfg!(all(
     target_os = "linux",
@@ -432,7 +428,7 @@ impl ModelRuntimeAdapter for LinuxLocalAsrRuntime {
             };
             let load_ms = start.elapsed().as_millis() as u64;
             let pcm = openless_core::audio::decode_dictation_wav(include_bytes!(
-                "../../../app/shared/local-asr/local-asr-test.wav"
+                "../../../../shared/assets/local-asr-test.wav"
             ))?;
             let pcm: Vec<f32> = pcm
                 .as_chunks::<2>()
@@ -712,7 +708,7 @@ mod tests {
     #[test]
     fn verification_sample_matches_canonical_dictation_pcm() {
         let pcm = openless_core::audio::decode_dictation_wav(include_bytes!(
-            "../../../app/shared/local-asr/local-asr-test.wav"
+            "../../../../shared/assets/local-asr-test.wav"
         ))
         .unwrap();
         assert!(pcm.len() > 32_000);

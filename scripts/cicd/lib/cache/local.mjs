@@ -17,15 +17,14 @@ const CHILD_CACHE_ROOTS = [
   'openless-all/desktop/target',
   'openless-all/desktop/linux/target',
   'openless-all/app/target',
-  'openless-all/app/src-tauri/target',
+  'target',
   'openless-all/ios/CoreHost/target',
   'openless-all/ios/.build',
 ];
 
 const DIRECTORY_CACHE_ROOTS = [
-  'openless-all/app/node_modules',
+  'scripts/node_modules',
   'openless-all/desktop/packaging/node_modules',
-  'openless-all/app/dist',
   'openless-all/app/.cache',
   'openless-all/linux/fcitx5-plugin/build',
   'openless-all/ios/Frameworks',

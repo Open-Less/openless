@@ -295,71 +295,6 @@ fn refresh_worker_locked(directory: &Path) -> Result<bool, BackendError> {
     Ok(installed(directory))
 }
 
-#[cfg(test)]
-mod worker_update_tests {
-    use super::*;
-    struct Fixture(PathBuf);
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    #[tokio::test]
-    async fn worker_upgrade_preserves_the_pinned_environment_and_rejects_unknown_receipts() {
-        let fixture = Fixture(
-            std::env::temp_dir().join(format!("openless-worker-upgrade-{}", uuid::Uuid::new_v4())),
-        );
-        let directory = &fixture.0;
-        std::fs::create_dir_all(python(directory).parent().unwrap()).unwrap();
-        std::fs::write(
-            python(directory),
-            b"existing managed Python, never execute in test",
-        )
-        .unwrap();
-        let root = directory.join(".runtime");
-        std::fs::write(root.join("requirements.lock"), REQUIREMENTS).unwrap();
-        std::fs::write(script(directory), WORKER).unwrap();
-        for (environment, _) in PREVIOUS_WORKERS {
-            let receipt = format!("{PYTHON}:{UV_SHA256}:{}:{environment}", directory.display());
-            std::fs::write(root.join("installed"), receipt).unwrap();
-            assert!(
-                installed(directory),
-                "lease must allow a known worker to reach refresh"
-            );
-            assert!(!current_worker_installed(directory));
-            assert!(refresh_worker(directory).await.unwrap());
-            assert!(current_worker_installed(directory));
-        }
-        let previous = format!("{PYTHON}:{UV_SHA256}:{}:f585f75ca2d669b48f75a40fe6a7213f9948ac84ce3c5c9378f2b84dfe77a243", directory.display());
-        std::fs::write(root.join("installed"), &previous).unwrap();
-        assert!(
-            refresh_worker(directory).await.unwrap(),
-            "recover script/receipt upgrade without reinstalling Python"
-        );
-        assert!(installed(directory));
-        assert_eq!(
-            std::fs::read(python(directory)).unwrap(),
-            b"existing managed Python, never execute in test"
-        );
-        std::fs::write(root.join("installed"), "unknown environment").unwrap();
-        assert!(!refresh_worker(directory).await.unwrap());
-        assert_eq!(
-            std::fs::read_to_string(root.join("installed")).unwrap(),
-            "unknown environment"
-        );
-        std::fs::write(root.join("installed"), previous).unwrap();
-        std::fs::write(script(directory), "user-modified worker").unwrap();
-        assert!(
-            !refresh_worker(directory).await.unwrap(),
-            "never overwrite an unknown worker"
-        );
-        assert_eq!(
-            std::fs::read_to_string(script(directory)).unwrap(),
-            "user-modified worker"
-        );
-    }
-}
-
 pub async fn install(directory: PathBuf) -> Result<(), BackendError> {
     std::fs::create_dir_all(&directory).map_err(error)?;
     std::fs::write(directory.join("LICENSE-TextStream"), LICENSE).map_err(error)?;
@@ -430,4 +365,69 @@ pub async fn install(directory: PathBuf) -> Result<(), BackendError> {
     std::fs::write(root.join("installed.tmp"), marker(&directory)).map_err(error)?;
     std::fs::rename(root.join("installed.tmp"), root.join("installed")).map_err(error)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod worker_update_tests {
+    use super::*;
+    struct Fixture(PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    #[tokio::test]
+    async fn worker_upgrade_preserves_the_pinned_environment_and_rejects_unknown_receipts() {
+        let fixture = Fixture(
+            std::env::temp_dir().join(format!("openless-worker-upgrade-{}", uuid::Uuid::new_v4())),
+        );
+        let directory = &fixture.0;
+        std::fs::create_dir_all(python(directory).parent().unwrap()).unwrap();
+        std::fs::write(
+            python(directory),
+            b"existing managed Python, never execute in test",
+        )
+        .unwrap();
+        let root = directory.join(".runtime");
+        std::fs::write(root.join("requirements.lock"), REQUIREMENTS).unwrap();
+        std::fs::write(script(directory), WORKER).unwrap();
+        for (environment, _) in PREVIOUS_WORKERS {
+            let receipt = format!("{PYTHON}:{UV_SHA256}:{}:{environment}", directory.display());
+            std::fs::write(root.join("installed"), receipt).unwrap();
+            assert!(
+                installed(directory),
+                "lease must allow a known worker to reach refresh"
+            );
+            assert!(!current_worker_installed(directory));
+            assert!(refresh_worker(directory).await.unwrap());
+            assert!(current_worker_installed(directory));
+        }
+        let previous = format!("{PYTHON}:{UV_SHA256}:{}:f585f75ca2d669b48f75a40fe6a7213f9948ac84ce3c5c9378f2b84dfe77a243", directory.display());
+        std::fs::write(root.join("installed"), &previous).unwrap();
+        assert!(
+            refresh_worker(directory).await.unwrap(),
+            "recover script/receipt upgrade without reinstalling Python"
+        );
+        assert!(installed(directory));
+        assert_eq!(
+            std::fs::read(python(directory)).unwrap(),
+            b"existing managed Python, never execute in test"
+        );
+        std::fs::write(root.join("installed"), "unknown environment").unwrap();
+        assert!(!refresh_worker(directory).await.unwrap());
+        assert_eq!(
+            std::fs::read_to_string(root.join("installed")).unwrap(),
+            "unknown environment"
+        );
+        std::fs::write(root.join("installed"), previous).unwrap();
+        std::fs::write(script(directory), "user-modified worker").unwrap();
+        assert!(
+            !refresh_worker(directory).await.unwrap(),
+            "never overwrite an unknown worker"
+        );
+        assert_eq!(
+            std::fs::read_to_string(script(directory)).unwrap(),
+            "user-modified worker"
+        );
+    }
 }

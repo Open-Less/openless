@@ -20,14 +20,11 @@ config.local.json
 
 # Local working dirs that don't belong in the repo
 SC/
-apps/
 promo/
 promo-openless/
 promo-openless-v2/
 docs/old-promo/
 .worktrees/
-openless-all/app/test-results/
-openless-all/app/playwright-report/
 # 宣传录屏 / 素材根目录（GB 级二进制，绝不入版本库）
 video-materials/
 
@@ -134,8 +131,6 @@ CapsWriter
 /.idea/modules.xml
 /.idea/openless.iml
 /.idea/vcs.xml
-/openless-all/app/pnpm-lock.yaml
-/openless-all/app/pnpm-workspace.yaml
 
 # Local Linux toolchains, build logs and packaging workspaces.
 # Legacy in-source Qt build output must never become a packaging input again.

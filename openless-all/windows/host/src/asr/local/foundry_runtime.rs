@@ -26,6 +26,16 @@ impl FoundryFallbackNotice {
 pub(crate) type FoundryFallbackNoticeCallback =
     Arc<dyn Fn(FoundryFallbackNotice) + Send + Sync + 'static>;
 
+pub(crate) struct FoundryTranscribeRequest<'a> {
+    pub route_epoch: FoundryRouteEpoch,
+    pub alias: &'a str,
+    pub runtime_source: &'a str,
+    pub language_hint: Option<&'a str>,
+    pub audio_paths: &'a [std::path::PathBuf],
+    pub audio_timeout: std::time::Duration,
+    pub notices: FoundryFallbackNoticeCallback,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FoundryRouteEpoch(u64);
 
@@ -114,7 +124,7 @@ mod imp {
 
     use super::{
         FoundryCpuFallbackTerminalError, FoundryFallbackNotice, FoundryFallbackNoticeCallback,
-        FoundryTemporaryCpuFallbackLease, FoundryTranscriptionOutcome,
+        FoundryTemporaryCpuFallbackLease, FoundryTranscribeRequest, FoundryTranscriptionOutcome,
     };
     use crate::asr::local::foundry::{
         FoundryPrepareProgressPayload, FoundryRuntimeStatus, PROVIDER_ID,
@@ -847,14 +857,17 @@ mod imp {
 
         pub(crate) async fn transcribe_audio_files(
             &self,
-            route_epoch: FoundryRouteEpoch,
-            alias: &str,
-            runtime_source: &str,
-            language_hint: Option<&str>,
-            audio_paths: &[PathBuf],
-            audio_timeout: Duration,
-            notices: FoundryFallbackNoticeCallback,
+            request: FoundryTranscribeRequest<'_>,
         ) -> Result<FoundryTranscriptionOutcome> {
+            let FoundryTranscribeRequest {
+                route_epoch,
+                alias,
+                runtime_source,
+                language_hint,
+                audio_paths,
+                audio_timeout,
+                notices,
+            } = request;
             let _lifecycle = self.lifecycle.lock().await;
             self.cancel_prepare.store(false, Ordering::SeqCst);
             let runtime_source = foundry_native::normalize_runtime_source(runtime_source);
@@ -1619,7 +1632,7 @@ mod imp {
         }
 
         fn route_is_current(&self, token: &FoundryPrimaryRecoveryToken) -> bool {
-            self.route_epoch_snapshot() == token.route_epoch
+            self.route_epoch_snapshot() == token.route_epoch()
         }
     }
 

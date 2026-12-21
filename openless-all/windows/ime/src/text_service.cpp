@@ -15,7 +15,7 @@ namespace {
 constexpr wchar_t kMessageWindowClassName[] = L"OpenLessImeMessageWindow";
 constexpr UINT kRunSubmitMessage = WM_APP + 1;
 
-// WM_COPYDATA protocol, mirrored in src-tauri/src/windows_ime_protocol.rs.
+// WM_COPYDATA protocol, mirrored in windows/host/src/windows_ime_protocol.rs.
 //
 // UIPI is left in place on purpose: the window never opts in to WM_COPYDATA
 // from lower-integrity senders, so a non-elevated process cannot inject text

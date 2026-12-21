@@ -13,14 +13,8 @@ python3 "$ROOT/scripts/prepare-core.py"
 export RUSTC="$(rustup which --toolchain 1.99.0 rustc)"
 export RUSTDOC="$(rustup which --toolchain 1.99.0 rustdoc)"
 export CARGO_INCREMENTAL=0
-export CARGO_PROFILE_RELEASE_DEBUG=0
 # Isolate iOS 16 artifacts from caches built with another deployment floor.
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/.build/core-ios16}"
-
-LOCK_FLAG=()
-if [ -f "$ROOT/CoreHost/Cargo.lock" ]; then
-  LOCK_FLAG+=(--locked)
-fi
 
 for spec in "device:aarch64-apple-ios:iphoneos" "simulator:aarch64-apple-ios-sim:iphonesimulator"; do
   IFS=: read -r platform target sdk <<< "$spec"
@@ -29,9 +23,9 @@ for spec in "device:aarch64-apple-ios:iphoneos" "simulator:aarch64-apple-ios-sim
   IPHONEOS_DEPLOYMENT_TARGET=16.0 SDKROOT="$(xcrun --sdk "$sdk" --show-sdk-path)" \
     rustup run 1.99.0 cargo build \
       --manifest-path "$ROOT/CoreHost/Cargo.toml" \
-      "${LOCK_FLAG[@]}" \
-      --release \
+      --locked \
+      --profile ios-release \
       --target "$target"
-  cp "$CARGO_TARGET_DIR/$target/release/libopenless_ios_host.a" "$ROOT/Frameworks/$platform/libOpenLessCore.a"
+  cp "$CARGO_TARGET_DIR/$target/ios-release/libopenless_ios_host.a" "$ROOT/Frameworks/$platform/libOpenLessCore.a"
   python3 "$ROOT/scripts/validate-deployment.py" "$ROOT/Frameworks/$platform/libOpenLessCore.a"
 done

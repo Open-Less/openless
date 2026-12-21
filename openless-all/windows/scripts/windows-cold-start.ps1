@@ -12,7 +12,8 @@ $ErrorActionPreference = "Stop"
 $appRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\app")).Path
 $artifactExe = Join-Path $appRoot ".artifacts\windows-gnu\dev\openless.exe"
 $windowsRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$debugExe = Join-Path $windowsRoot "..\desktop\target\debug\openless.exe"
+$targetRoot = [System.IO.Path]::GetFullPath((Join-Path $windowsRoot "..\desktop\target"))
+$debugExe = Join-Path $targetRoot "debug\openless.exe"
 
 function Resolve-DefaultExePath {
   param(
@@ -42,8 +43,10 @@ function Resolve-DefaultExePath {
 if ($FreshBuild) {
   Push-Location $appRoot
   try {
-    cargo build --locked --manifest-path (Join-Path $windowsRoot "../desktop/Cargo.toml") --bin openless
+    cargo build --locked --manifest-path (Join-Path $windowsRoot "../desktop/Cargo.toml") --target-dir $targetRoot --bin openless
     if ($LASTEXITCODE -ne 0) { throw "Windows host build failed with exit $LASTEXITCODE" }
+    if (-not (Test-Path -LiteralPath $debugExe -PathType Leaf)) { throw "Missing fresh Windows executable" }
+    if ([string]::IsNullOrWhiteSpace($ExePath)) { $ExePath = $debugExe }
   } finally {
     Pop-Location
   }

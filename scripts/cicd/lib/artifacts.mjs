@@ -12,7 +12,7 @@ import { APP_ROOT, DESKTOP_ROOT, IOS_ROOT, REPO_ROOT } from './context.mjs';
 
 export const DEFAULT_ARTIFACTS_DIR = join(REPO_ROOT, 'artifacts');
 
-const PLATFORM_NAMES = ['macos', 'windows', 'linux', 'ios', 'frontend'];
+const PLATFORM_NAMES = ['macos', 'windows', 'linux', 'ios'];
 const KNOWN_PLATFORMS = new Set([...PLATFORM_NAMES, 'manifests', 'release', 'all', 'capsule']);
 const MANAGED_FOLDERS = [...PLATFORM_NAMES, 'manifests', 'release', '_other'];
 
@@ -86,7 +86,6 @@ function classifyArtifactName(name = '') {
   if (lower.includes('windows') || lower.includes('win')) return { kind: 'platform', platform: 'windows' };
   if (lower.includes('linux') || lower.includes('deb') || lower.includes('rpm')) return { kind: 'platform', platform: 'linux' };
   if (lower.includes('ios') || lower.includes('ipa')) return { kind: 'platform', platform: 'ios' };
-  if (lower.includes('frontend') || lower.includes('dist')) return { kind: 'platform', platform: 'frontend' };
   if (lower.includes('manifest')) return { kind: 'platform', platform: 'manifests' };
   if (lower.includes('release')) return { kind: 'container' };
   return { kind: 'unknown' };
@@ -120,7 +119,6 @@ export function inferPlatformFromFilename(name = '') {
     return 'linux';
   }
   if (lower.endsWith('.ipa') || lower.endsWith('.ipa.sha256')) return 'ios';
-  if (lower === 'index.html') return 'frontend';
   return '';
 }
 
@@ -295,9 +293,6 @@ export function platformOutputEntries(platform, { mode = 'debug' } = {}) {
       outputEntry(join(IOS_ROOT, '.build', 'artifacts', '*.ipa')),
       outputEntry(join(IOS_ROOT, '.build', 'artifacts', 'SHA256SUMS')),
     ];
-  }
-  if (normalized === 'frontend') {
-    return [outputEntry(join(APP_ROOT, 'dist'), 'dist')];
   }
   return [];
 }

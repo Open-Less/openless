@@ -18,7 +18,6 @@ pub enum HotkeyEvent {
     QaShortcutPressed,
     SelectionPolishShortcutPressed,
     SelectionPolishShortcutReleased,
-    FnRecordingPressed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

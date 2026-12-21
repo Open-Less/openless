@@ -8,7 +8,7 @@ const MAX_PNG_BYTES: usize = 128 * 1024;
 const PNG_HEADER: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 fn cache_path(name: &str) -> Option<PathBuf> {
-    let key = openless_desktop_host::remote_server::tls_identity::fingerprint_sha256(name.as_bytes());
+    let key = crate::cache_key(name.as_bytes());
     Some(
         crate::persistence::data_dir()
             .ok()?
@@ -112,7 +112,7 @@ mod windows {
         let name = path.file_stem()?.to_str()?.to_string();
         let id = format!(
             "windows:{}",
-            openless_desktop_host::remote_server::tls_identity::fingerprint_sha256(
+            crate::cache_key(
                 path.to_string_lossy().to_lowercase().as_bytes()
             )
         );

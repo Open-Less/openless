@@ -204,7 +204,7 @@ impl ModelRuntimeAdapter for NativeModels {
                 return Err(unsupported());
             }
             let pcm =
-                openless_core::audio::decode_dictation_wav(include_bytes!("local-asr-test.wav"))?;
+                openless_core::audio::decode_dictation_wav(include_bytes!("../../../../../shared/assets/local-asr-test.wav"))?;
             let audio_ms = openless_core::asr::pcm::pcm_duration_ms(pcm);
             let started = std::time::Instant::now();
             runtime

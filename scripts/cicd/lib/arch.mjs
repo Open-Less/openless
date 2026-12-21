@@ -1,0 +1,134 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { REPO_ROOT, detectHostPlatform, runCommand } from './context.mjs';
+
+const entryPoints = new Set([
+  'openless-desktop', 'openless-linux-desktop', 'openless-linux-runtime',
+  'openless-ios-host', 'openless-android-host', 'openless-harmony-host',
+]);
+const futureHosts = new Set(['openless-android-host', 'openless-harmony-host']);
+const retired = [
+  'openless-all/app/src', 'openless-all/app/src-tauri', 'openless-all/app/package.json',
+  'openless-all/android/frontend', 'openless-all/app/vendor', 'openless-all/desktop/vendor',
+];
+const inward = new Map([
+  ['openless-domain', []],
+  ['openless-application', ['openless-domain']],
+  ['openless-core', ['openless-domain', 'openless-application', 'micyou-dsp']],
+  ['openless-ui', ['openless-core', 'openless-capsule', 'openless-domain', 'openless-application']],
+  ['openless-sync-protocol', []],
+  ['openless-sync-client', ['openless-application', 'openless-domain', 'openless-sync-protocol']],
+  ['openless-remote-tls', []],
+  ['openless-desktop-audio', ['cpal']],
+  ['openless-sherpa-engine', ['openless-core', 'openless-domain', 'openless-application']],
+]);
+const domainTech = new Set([
+  'tokio', 'reqwest', 'rusqlite', 'rustls', 'cpal', 'gpui', 'windows', 'windows-sys',
+  'objc2', 'core-foundation', 'keyring', 'dbus', 'libc',
+]);
+
+// Cargo resolves package renames and workspace dependencies for us, including
+// target-specific edges on systems other than the one running this check.
+export function checkDependencyGraph(metadata) {
+  const packages = new Map(metadata.packages.map(pkg => [pkg.name, pkg]));
+  const defaults = new Set(metadata.workspace_default_members);
+  const graph = new Map();
+  for (const pkg of packages.values()) {
+    if (defaults.has(pkg.id) && futureHosts.has(pkg.name)) {
+      throw new Error('Future host in default build: ' + pkg.name);
+    }
+    const edges = new Set();
+    graph.set(pkg.name, edges);
+    for (const dep of pkg.dependencies) {
+      if (dep.kind === 'dev') continue;
+      const edge = pkg.name + ' -> ' + dep.name;
+      if (pkg.name === 'openless-domain' && domainTech.has(dep.name)) {
+        throw new Error('Domain depends on infrastructure: ' + edge);
+      }
+      if (!dep.path) continue;
+      if (!packages.has(dep.name)) throw new Error('Unmanaged local dependency: ' + edge);
+      if (inward.has(pkg.name) && !inward.get(pkg.name).includes(dep.name)) {
+        throw new Error('Outward dependency: ' + edge);
+      }
+      if (entryPoints.has(dep.name) &&
+          !(pkg.name === 'openless-linux-desktop' && dep.name === 'openless-linux-runtime')) {
+        throw new Error('Dependency on application entry point: ' + edge);
+      }
+      if (dep.name === 'openless-ui' && !entryPoints.has(pkg.name)) {
+        throw new Error('Host dependency on UI: ' + edge);
+      }
+      edges.add(dep.name);
+    }
+  }
+  const resolved = new Set();
+  const visiting = new Set();
+  function visit(name) {
+    if (resolved.has(name)) return;
+    if (visiting.has(name)) throw new Error('Dependency cycle: ' + [...visiting, name].join(' -> '));
+    visiting.add(name);
+    for (const target of graph.get(name)) visit(target);
+    visiting.delete(name);
+    resolved.add(name);
+  }
+  for (const name of graph.keys()) visit(name);
+}
+
+function checkRepository(files) {
+  for (const path of retired) {
+    if (existsSync(join(REPO_ROOT, path))) throw new Error('Retired product path: ' + path);
+  }
+  const locks = files.filter(file => /(^|\/)Cargo\.lock$/.test(file) && !file.startsWith('services/'));
+  if (locks.length !== 1 || locks[0] !== 'Cargo.lock') {
+    throw new Error('Expected one product lockfile at the root, found ' + locks.join(', '));
+  }
+  const lock = readFileSync(join(REPO_ROOT, 'Cargo.lock'), 'utf8');
+  const names = [...lock.matchAll(/^name = "([^"]+)"\r?$/gm)].map(match => match[1]);
+  for (const name of ['cpal', 'gpui', 'alsa-sys']) {
+    if (names.filter(item => item === name).length !== 1) {
+      throw new Error('Expected one locked version of ' + name);
+    }
+  }
+  // Keep the pre-existing host assembly debt visible until its owners move.
+  // New crates must use ordinary Rust module or workspace boundaries.
+  let legacyPaths = 0;
+  for (const file of files) {
+    if (!file.endsWith('.rs') || /^(vendor|services)\//.test(file)) continue;
+    const source = readFileSync(join(REPO_ROOT, file), 'utf8');
+    const paths = [...source.matchAll(/\bpath\s*=\s*"([^"]+\.rs)"/g)];
+    if (paths.length && !file.startsWith('openless-all/')) {
+      throw new Error('Cross-directory Rust module in ' + file);
+    }
+    legacyPaths += paths.length;
+  }
+  if (legacyPaths > 138) throw new Error('Legacy Rust module references grew to ' + legacyPaths);
+  process.stdout.write('[arch] Legacy path references remaining: ' + legacyPaths + '\n');
+}
+
+export function runArchitectureChecks({ dryRun = false, structuralOnly = false } = {}) {
+  const run = (tool, args, opts = {}) => runCommand(tool, args, { dryRun, ...opts });
+  const metadata = run('cargo', ['metadata', '--format-version', '1', '--locked', '--offline', '--no-deps'], { capture: true });
+  const files = run('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], { capture: true });
+  if (!dryRun) {
+    const workspace = JSON.parse(metadata.stdout);
+    if (resolve(workspace.workspace_root) !== resolve(REPO_ROOT)) throw new Error('Unexpected root workspace');
+    checkDependencyGraph(workspace);
+    checkRepository(files.stdout.split('\0').filter(file => file && existsSync(join(REPO_ROOT, file))));
+    process.stdout.write('[arch] Checked ' + workspace.workspace_members.length + ' workspace packages\n');
+  }
+  run('python3', ['scripts/check-vendor.py']);
+  run('python3', ['openless-all/app/scripts/sync-micyou.py', '--verify']);
+  if (structuralOnly) return;
+  // Keep end-of-maintenance notices visible without downgrading vulnerabilities.
+  run('cargo', ['deny', '--locked', 'check', '--warn', 'unmaintained']);
+  const host = detectHostPlatform();
+  const packages = ['openless-core', 'openless-ask-host', 'openless-capsule',
+    'openless-desktop-audio', 'openless-sherpa-engine', 'openless-remote-tls'];
+  if (host === 'macos' || host === 'windows') {
+    packages.push('openless-desktop-host', 'openless-desktop', 'openless-ui');
+    if (host === 'macos') packages.push('openless-ios-host');
+  } else if (host === 'linux') {
+    packages.push('openless-linux-host', 'openless-linux-runtime', 'openless-linux-desktop', 'openless-ui');
+  }
+  run('cargo', ['clippy', '--locked', '--all-targets', '--no-deps',
+    ...packages.flatMap(name => ['--package', name]), '--', '-D', 'warnings']);
+}

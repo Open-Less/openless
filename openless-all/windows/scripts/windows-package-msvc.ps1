@@ -7,7 +7,7 @@
 
 $ErrorActionPreference = "Stop"
 
-$appRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\app")).Path
+$appRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\desktop\packaging")).Path
 $windowsRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $targetRoot = Join-Path $windowsRoot "..\desktop\target"
 $releaseRoot = Join-Path $targetRoot "release"

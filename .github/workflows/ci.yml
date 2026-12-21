@@ -11,7 +11,7 @@ on:
       platform:
         description: Select all platforms, the three desktop builds, or a specific area
         type: choice
-        options: [auto, all, frontend, desktop, macos, windows, linux, linux-x11, capsule]
+        options: [auto, all, contracts, arch, desktop, macos, windows, linux, linux-x11, ios, capsule]
         default: auto
       macos_runner:
         description: macOS runner (fallback to xcode-27 or macos-15-intel when hosted macos-latest ARM64 pool is saturated)
@@ -33,7 +33,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       version: ${{ steps.version.outputs.version }}
-      frontend: ${{ steps.impact.outputs.frontend }}
+      contracts: ${{ steps.impact.outputs.contracts }}
+      arch: ${{ steps.impact.outputs.arch }}
       macos: ${{ steps.impact.outputs.macos }}
       windows: ${{ steps.impact.outputs.windows }}
       linux: ${{ steps.impact.outputs.linux }}
@@ -72,28 +73,88 @@ jobs:
           node scripts/cicd/cli.mjs impact --base "$BASE_SHA" --compare-trees \
             --platform "$INPUT_PLATFORM" --labels "$PR_LABELS" --github-output
 
-  frontend:
-    name: Frontend Bundle & Contracts
+  contracts:
+    name: Repository & Platform Contracts
     needs: [plan]
-    if: needs.plan.outputs.frontend == 'true'
+    if: needs.plan.outputs.contracts == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
         with:
           submodules: false
           persist-credentials: false
 
-      - uses: ./.github/actions/build-frontend
-        id: frontend
+      - uses: actions/setup-node@v6
         with:
-          source-sha: ${{ github.sha }}
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: scripts/package-lock.json
 
-      - uses: ./.github/actions/setup-node-deps
-        if: steps.frontend.outputs.cache-hit == 'true'
+      - name: Run repository & platform contract suite
+        run: node scripts/cicd/cli.mjs check contracts
 
-      - name: Run full frontend contract suite
-        run: node scripts/cicd/cli.mjs check frontend --prebuilt-dist openless-all/app/dist
+  arch:
+    name: Architecture Gate
+    needs: [plan]
+    if: needs.plan.outputs.arch == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: false
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - uses: ./.github/actions/setup-rust
+        id: rust
+        with:
+          components: clippy
+          cache-key: arch-gate
+          registry-key: linux-cargo-registry
+          registry-workspaces: . -> target
+          profile: check
+          cache-on-failure: 'false'
+          workspaces: . -> target
+
+      - name: Restore cached cargo-deny binary
+        id: cargo_deny_cache
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/.cargo/bin/cargo-deny
+          key: cargo-deny-0.22.3-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install cargo-deny (0.22.3)
+        if: steps.cargo_deny_cache.outputs.cache-hit != 'true'
+        run: cargo install --locked cargo-deny --version 0.22.3
+
+      - name: Save cargo-deny binary cache
+        if: >-
+          steps.cargo_deny_cache.outputs.cache-hit != 'true' &&
+          (github.event_name == 'workflow_dispatch' ||
+           (github.event_name != 'pull_request' &&
+            (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')))
+        uses: actions/cache/save@v5
+        continue-on-error: true
+        with:
+          path: ~/.cargo/bin/cargo-deny
+          key: ${{ steps.cargo_deny_cache.outputs.cache-primary-key }}
+
+      - uses: ./.github/actions/setup-linux-deps
+
+      - name: Run architecture checks
+        run: node scripts/cicd/cli.mjs check arch
+
+      - uses: ./.github/actions/save-rust-target-cache
+        with:
+          hit: ${{ steps.rust.outputs.target-cache-hit }}
+          key: ${{ steps.rust.outputs.target-cache-key }}
+          paths: ${{ steps.rust.outputs.target-cache-paths }}
+          save: ${{ steps.rust.outputs.target-cache-save }}
 
   ios:
     name: iOS Checks
@@ -445,7 +506,7 @@ jobs:
         working-directory: openless-all/app
         run: |
           cargo clippy --locked -p openless-core --all-targets -- -D warnings
-          cargo test --locked --manifest-path crates/openless-desktop-host/Cargo.toml --target-dir target --test remote_tls
+          cargo test --locked -p openless-remote-tls --target-dir target
 
       - name: Verify shared core and Linux host boundaries
         working-directory: openless-all/app
@@ -480,7 +541,8 @@ jobs:
     if: always()
     needs:
       - plan
-      - frontend
+      - contracts
+      - arch
       - ios
       - macos
       - windows
@@ -496,7 +558,8 @@ jobs:
       - name: Verify required CI job outcomes
         env:
           PLAN: ${{ needs.plan.result }}
-          FRONTEND: ${{ needs.frontend.result }}
+          CONTRACTS: ${{ needs.contracts.result }}
+          ARCH: ${{ needs.arch.result }}
           IOS: ${{ needs.ios.result }}
           MACOS: ${{ needs.macos.result }}
           WINDOWS: ${{ needs.windows.result }}
@@ -511,7 +574,8 @@ jobs:
           [ "$PLAN" = "success" ] || { echo "::error::plan job failed ($PLAN)"; exit 1; }
           failed=()
           for pair in \
-            "frontend:$FRONTEND" \
+            "contracts:$CONTRACTS" \
+            "arch:$ARCH" \
             "ios:$IOS" \
             "macos:$MACOS" \
             "windows:$WINDOWS" \

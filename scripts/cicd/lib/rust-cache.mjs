@@ -55,12 +55,12 @@ export function rustInputPaths(workspaces, repoRoot = REPO_ROOT) {
   const paths = new Set([
     'openless-all/app/crates',
     'openless-all/app/hosts',
-    'openless-all/app/vendor',
+    'crates',
+    'vendor',
     'shared',
-    'openless-all/app/shared',
-    'openless-all/app/Cargo.toml',
-    'openless-all/app/Cargo.lock',
-    'openless-all/app/.cargo',
+    'Cargo.toml',
+    'Cargo.lock',
+    '.cargo',
     'version.json',
     'openless-all/desktop/icons',
     // #[path] and include_str! references from the shared host profiles and
@@ -89,11 +89,9 @@ export function rustInputPaths(workspaces, repoRoot = REPO_ROOT) {
   if (roots.has('openless-all/desktop')) {
     for (const path of [
       'openless-all/desktop/Cargo.toml',
-      'openless-all/desktop/Cargo.lock',
       'openless-all/desktop/build.rs',
       'openless-all/desktop/src',
       'openless-all/desktop/ui',
-      'openless-all/desktop/vendor',
       'openless-all/desktop/icons',
       'openless-all/desktop/app.rc',
       'openless-all/desktop/updater.pub',
@@ -109,7 +107,6 @@ export function rustInputPaths(workspaces, repoRoot = REPO_ROOT) {
     for (const path of [
       'openless-all/desktop/linux',
       'openless-all/desktop/ui',
-      'openless-all/desktop/vendor',
       'openless-all/desktop/icons',
       'openless-all/linux/host',
       'openless-all/linux/runtime',

@@ -333,7 +333,7 @@ mod sink {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
     use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
     use std::sync::{Arc, OnceLock};
-    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+    use std::time::Instant;
 
     pub(super) static NEXT_OPERATION: AtomicU64 = AtomicU64::new(1);
     static SEQUENCES: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
@@ -550,10 +550,9 @@ mod sink {
             assert_eq!(value["event_seq"], 4);
             assert_eq!(value["thread_label"], 7);
             let safe = value["safe"].as_object().unwrap();
-            assert_eq!(
-                safe.keys().map(String::as_str).collect::<Vec<_>>(),
-                ["flag", "kind", "value"]
-            );
+            let mut safe_keys = safe.keys().map(String::as_str).collect::<Vec<_>>();
+            safe_keys.sort_unstable();
+            assert_eq!(safe_keys, ["flag", "kind", "value"]);
             assert!(safe
                 .values()
                 .all(|v| v.is_boolean() || v.is_number() || v == "recorder"));

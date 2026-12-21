@@ -93,6 +93,12 @@ extern "C" fn checkpoint_cpu(context: *mut c_void) -> bool {
     let checkpoint = unsafe { &*(context as *const Checkpoint<'_>) };
     checkpoint.pacer.checkpoint(checkpoint.cancelled)
 }
+impl Drop for Handle {
+    fn drop(&mut self) {
+        unsafe { openless_gemma_release(self.0) }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,11 +116,5 @@ mod tests {
             Err(error) => assert!(error.message.contains("cancelled"), "{error:?}"),
             Ok(_) => panic!("cancelled Core ML load must not create a model"),
         }
-    }
-}
-
-impl Drop for Handle {
-    fn drop(&mut self) {
-        unsafe { openless_gemma_release(self.0) }
     }
 }

@@ -16,7 +16,9 @@ use crate::asr::RawTranscript;
 
 use super::foundry_runtime::FoundryLocalRuntime;
 use super::foundry_runtime::FoundryRouteEpoch;
-use super::foundry_runtime::{FoundryFallbackNoticeCallback, FoundryPrimaryRecoveryToken};
+use super::foundry_runtime::{
+    FoundryFallbackNoticeCallback, FoundryPrimaryRecoveryToken, FoundryTranscribeRequest,
+};
 
 const FOUNDRY_WHISPER_CHUNK_LIMIT_MS: u64 = 30_000;
 
@@ -128,15 +130,15 @@ impl FoundryLocalWhisperAsr {
                 .collect::<Vec<_>>();
             let outcome = self
                 .runtime
-                .transcribe_audio_files(
-                    self.route_epoch,
-                    &self.model_alias,
-                    &self.runtime_source,
-                    self.language_hint(),
-                    &audio_paths,
+                .transcribe_audio_files(FoundryTranscribeRequest {
+                    route_epoch: self.route_epoch,
+                    alias: &self.model_alias,
+                    runtime_source: &self.runtime_source,
+                    language_hint: self.language_hint(),
+                    audio_paths: &audio_paths,
                     audio_timeout,
                     notices,
-                )
+                })
                 .await
                 .with_context(|| {
                     format!(
@@ -197,8 +199,10 @@ fn pcm_duration_ms(pcm: &[u8]) -> u64 {
 
 fn pcm_to_wav(pcm: &[u8]) -> Vec<u8> {
     let samples: Vec<i16> = pcm
-        .chunks_exact(2)
-        .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&chunk| i16::from_le_bytes(chunk))
         .collect();
     encode_wav_16k_mono(&samples)
 }

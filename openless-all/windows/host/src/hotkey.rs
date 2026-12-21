@@ -11,7 +11,7 @@ pub use shift_translation::{ShiftTranslationContext, ShiftTranslationSource};
 pub type SkipAutoStyleSource = Arc<dyn Fn() -> Option<(ShiftTranslationContext, HotkeyTrigger)> + Send + Sync>;
 
 use crate::types::HotkeyTrigger;
-use crate::types::{HotkeyAdapterKind, HotkeyBinding, HotkeyCapability, HotkeyInstallError};
+use crate::types::{HotkeyAdapterKind, HotkeyBinding, HotkeyInstallError};
 
 #[path = "hotkey_events.rs"]
 mod events;
@@ -44,7 +44,6 @@ mod tests {
                 crate::hotkey::shift_translation::ShiftTranslationGesture::default(),
             ),
             recording_active: AtomicBool::new(false),
-            recording_fn_held: AtomicBool::new(false),
         }
     }
 
@@ -110,7 +109,6 @@ mod tests {
 
 pub trait HotkeyAdapter: Send + Sync {
     fn kind(&self) -> HotkeyAdapterKind;
-    fn update_binding(&self, binding: HotkeyBinding);
     fn update_modifier_shortcuts(
         &self,
         qa_trigger: Option<HotkeyTrigger>,
@@ -118,9 +116,6 @@ pub trait HotkeyAdapter: Send + Sync {
         translation_trigger: Option<HotkeyTrigger>,
     );
     fn reset_held_state(&self);
-    fn is_trigger_held(&self) -> bool {
-        false
-    }
     fn set_shift_translation_source(&self, _source: ShiftTranslationSource) {}
     fn set_skip_auto_style_source(&self, _source: SkipAutoStyleSource) {}
     fn set_recording_active(&self, _active: bool) {}
@@ -143,7 +138,6 @@ struct Shared {
     shift_source: RwLock<Option<ShiftTranslationSource>>,
     shift_gesture: parking_lot::Mutex<ShiftTranslationGesture>,
     recording_active: AtomicBool,
-    recording_fn_held: AtomicBool,
 }
 
 pub struct HotkeyMonitor {
@@ -160,10 +154,6 @@ impl HotkeyMonitor {
         Ok(Self {
             adapter: platform::start_adapter(binding, tx, cancel_tx, combo_tx)?,
         })
-    }
-
-    pub fn update_binding(&self, binding: HotkeyBinding) {
-        self.adapter.update_binding(binding);
     }
 
     pub fn update_modifier_shortcuts(
@@ -195,16 +185,8 @@ impl HotkeyMonitor {
         self.adapter.reset_held_state();
     }
 
-    pub fn is_trigger_held(&self) -> bool {
-        self.adapter.is_trigger_held()
-    }
-
     pub fn set_recording_active(&self, active: bool) {
         self.adapter.set_recording_active(active);
-    }
-
-    pub fn capability() -> HotkeyCapability {
-        HotkeyCapability::for_profile(&crate::build_identity::platform_profile())
     }
 }
 
@@ -296,7 +278,6 @@ where
             crate::hotkey::shift_translation::ShiftTranslationGesture::default(),
         ),
         recording_active: AtomicBool::new(false),
-        recording_fn_held: AtomicBool::new(false),
     });
 
     let thread_shared = Arc::clone(&shared);
@@ -313,6 +294,7 @@ where
     }
 }
 
+#[cfg(test)]
 fn update_shared_binding(shared: &Shared, binding: HotkeyBinding) {
     {
         let mut current = shared.binding.write();
@@ -468,7 +450,7 @@ mod platform {
 
     use super::{
         esc_exclusive, install_error, reset_shared_held_state, send_cancel_or_log,
-        send_combo_abort_or_log, send_or_log, start_listener_thread, update_shared_binding,
+        send_combo_abort_or_log, send_or_log, start_listener_thread,
         update_shared_modifier_shortcuts, HotkeyAdapter, HotkeyCombinedEdge, HotkeyEvent, Shared,
         StartupTx,
     };
@@ -528,10 +510,6 @@ mod platform {
             HotkeyAdapterKind::WindowsLowLevel
         }
 
-        fn update_binding(&self, binding: HotkeyBinding) {
-            update_shared_binding(&self.shared, binding);
-        }
-
         fn update_modifier_shortcuts(
             &self,
             qa_trigger: Option<HotkeyTrigger>,
@@ -559,10 +537,6 @@ mod platform {
 
         fn reset_held_state(&self) {
             reset_shared_held_state(&self.shared);
-        }
-
-        fn is_trigger_held(&self) -> bool {
-            self.shared.trigger_held.load(Ordering::SeqCst)
         }
 
         fn set_recording_active(&self, active: bool) {
@@ -683,7 +657,7 @@ mod platform {
         lparam: LPARAM,
     ) -> LRESULT {
         if code == HC_ACTION as i32 && lparam.0 != 0 {
-            let mouse = &*(lparam.0 as *const windows::Win32::UI::WindowsAndMessaging::MSLLHOOKSTRUCT);
+            let mouse = *(lparam.0 as *const windows::Win32::UI::WindowsAndMessaging::MSLLHOOKSTRUCT);
             let dragging = wparam.0 == 0x0200 && [0x01, 0x02].iter().any(|key| windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(*key) < 0);
             if mouse.flags & 1 == 0 && (dragging || matches!(wparam.0, 0x0201 | 0x0204 | 0x0207 | 0x020B)) {
                 openless_core::dictation_references::note_input_activity();
@@ -1045,7 +1019,6 @@ mod platform {
                     crate::hotkey::shift_translation::ShiftTranslationGesture::default(),
                 ),
                 recording_active: AtomicBool::new(false),
-                recording_fn_held: AtomicBool::new(false),
             })
         }
 

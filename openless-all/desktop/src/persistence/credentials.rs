@@ -3437,23 +3437,24 @@ impl CredentialsVault {
 mod tests {
 
     use super::{
-        chunk_json_payload, configuration_snapshot_with, credentials_cache,
-        load_credentials_into_cache_with, lookup_account, lookup_marketplace_github_token,
-        lookup_omni_account, migrate_channels, omni_extra_headers_json, omni_temperature_string,
-        parse_extra_headers_json, parse_llm_temperature, reset_credentials_cache_for_tests,
+        chunk_json_payload, configuration_snapshot_with, lookup_account,
+        lookup_marketplace_github_token, lookup_omni_account, migrate_channels,
+        omni_extra_headers_json, omni_temperature_string, parse_extra_headers_json,
+        parse_llm_temperature, reset_credentials_cache_for_tests,
         set_llm_extra_headers_for_provider_in_root, set_llm_temperature_for_provider_in_root,
         write_account, write_marketplace_github_token, write_omni_account, ChannelMeta,
         CredentialAccount, CredentialsVault, CredsAsrEntry, CredsLlmEntry, CredsRoot,
-        MarketplaceGithubToken, CHANNELS_SCHEMA_VERSION, KEYRING_CHUNK_MAX_UTF16_UNITS,
+        CHANNELS_SCHEMA_VERSION, KEYRING_CHUNK_MAX_UTF16_UNITS,
     };
     use anyhow::anyhow;
-    use parking_lot::Mutex;
     use std::collections::HashMap;
 
     #[test]
     fn speech_uses_only_the_dedicated_suite_key() {
-        let mut root = CredsRoot::default();
-        root.web_search = Some(r#"{"ttsChannel":"voice"}"#.into());
+        let mut root = CredsRoot {
+            web_search: Some(r#"{"ttsChannel":"voice"}"#.into()),
+            ..Default::default()
+        };
         let mut entry = CredsLlmEntry::default();
         entry.channel.providerType = Some("deepseek".into());
         entry.apiKey = Some("traditional-key".into());
@@ -3470,8 +3471,10 @@ mod tests {
     fn macos_credentials_read_one_item_after_legacy_chunk_migration() {
         use std::cell::RefCell;
 
-        let mut root = CredsRoot::default();
-        root.version = 2;
+        let mut root = CredsRoot {
+            version: 2,
+            ..Default::default()
+        };
         write_account(
             &mut root,
             CredentialAccount::AsrApiKey,
@@ -4107,8 +4110,10 @@ mod tests {
     #[test]
     fn loaded_channel_selection_repairs_stale_active_without_changing_credentials() {
         for stale in ["local-qwen3-mlx", "local-account", "missing", ""] {
-            let mut root = CredsRoot::default();
-            root.version = CHANNELS_SCHEMA_VERSION;
+            let mut root = CredsRoot {
+                version: CHANNELS_SCHEMA_VERSION,
+                ..Default::default()
+            };
             root.active.asr = stale.into();
             root.providers.asr.insert(
                 "local-account".into(),
@@ -4276,8 +4281,10 @@ mod tests {
 
     #[test]
     fn channelized_vault_repairs_a_dangling_active_pointer() {
-        let mut root = CredsRoot::default();
-        root.version = super::CHANNELS_SCHEMA_VERSION;
+        let mut root = CredsRoot {
+            version: super::CHANNELS_SCHEMA_VERSION,
+            ..Default::default()
+        };
         root.active.asr = "bailian".into();
         root.providers.asr.insert(
             "volcengine".into(),
@@ -4332,8 +4339,10 @@ mod tests {
 
     #[test]
     fn channelized_vault_repairs_a_dangling_active_llm_pointer() {
-        let mut root = CredsRoot::default();
-        root.version = super::CHANNELS_SCHEMA_VERSION;
+        let mut root = CredsRoot {
+            version: super::CHANNELS_SCHEMA_VERSION,
+            ..Default::default()
+        };
         root.active.llm = "deepseek".into();
         root.providers.llm.insert(
             "ark-2".into(),
@@ -4365,8 +4374,10 @@ mod tests {
 
     #[test]
     fn channelized_vault_clears_a_dangling_active_pointer_when_all_channels_are_disabled() {
-        let mut root = CredsRoot::default();
-        root.version = super::CHANNELS_SCHEMA_VERSION;
+        let mut root = CredsRoot {
+            version: super::CHANNELS_SCHEMA_VERSION,
+            ..Default::default()
+        };
         root.active.asr = "bailian".into();
         root.providers.asr.insert(
             "volcengine-2".into(),
@@ -4447,8 +4458,10 @@ mod tests {
 
     #[test]
     fn metadata_projection_preserves_remaining_secrets_and_removes_deleted_channels() {
-        let mut root = CredsRoot::default();
-        root.metadata_revision = 4;
+        let mut root = CredsRoot {
+            metadata_revision: 4,
+            ..Default::default()
+        };
         for (id, order, key) in [("deepseek", 0, "key-a"), ("deepseek-2", 1, "key-b")] {
             root.providers.llm.insert(
                 id.into(),
@@ -4545,14 +4558,13 @@ mod tests {
 #[cfg(test)]
 mod encrypted_sync_tests {
     use super::*;
-    use openless_core::credentials::{
-        ChangeOrigin, SyncNamespace, SyncSecretAccount, SyncWriteGate,
-    };
+    use openless_core::credentials::{ChangeOrigin, SyncNamespace, SyncWriteGate};
     use std::cell::{Cell, RefCell};
 
     struct Temporary(PathBuf);
     impl Temporary {
         fn new() -> Self {
+            crate::filesystem::install();
             let path =
                 std::env::temp_dir().join(format!("openless-vault-sync-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&path).unwrap();
@@ -4566,8 +4578,10 @@ mod encrypted_sync_tests {
     }
 
     fn root_with_secret(value: &str) -> CredsRoot {
-        let mut root = CredsRoot::default();
-        root.version = 2;
+        let mut root = CredsRoot {
+            version: 2,
+            ..Default::default()
+        };
         root.active.asr = "stable-channel".into();
         root.providers.asr.insert(
             "stable-channel".into(),

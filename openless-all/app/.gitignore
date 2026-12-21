@@ -5,10 +5,3 @@ dist/
 .env
 .vite/
 .artifacts/
-
-# Tauri
-src-tauri/target/
-src-tauri/gen/
-
-# Generated native capsule sidecars
-src-tauri/binaries/

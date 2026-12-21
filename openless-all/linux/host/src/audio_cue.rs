@@ -1,13 +1,7 @@
 #[cfg(target_os = "linux")]
-#[path = "../../../app/hosts/audio_cue.rs"]
-mod cue;
+use openless_desktop_audio::cue;
 #[cfg(target_os = "linux")]
 pub use cue::{play_start as play_cue_start, stop as play_cue_stop, terminal_start_cue, CueTone};
-
-#[cfg(target_os = "linux")]
-fn stream_config(config: &cpal::StreamConfig) -> (u32, cpal::StreamConfig) {
-    (config.sample_rate, *config)
-}
 
 #[derive(Clone, Copy, Debug)]
 pub enum TerminalCue {

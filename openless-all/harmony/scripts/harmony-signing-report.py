@@ -59,6 +59,9 @@ def main():
     with open(keystore_path, 'rb') as handle:
         keystore_pem = handle.read()
     keystore_key = pubkey(keystore_pem)
+    if not keystore_key:
+        bad(f'cannot read public key from exported keystore certificate ({keystore_path})')
+        return 1
 
     leaf = next((pem for pem in blocks if pubkey(pem) == keystore_key), None)
     if not leaf:

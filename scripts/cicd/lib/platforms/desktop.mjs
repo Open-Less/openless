@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { APP_ROOT, DESKTOP_ROOT, detectHostPlatform, runCommand } from '../context.mjs';
+import { APP_ROOT, DESKTOP_ROOT, REPO_ROOT, detectHostPlatform, runCommand } from '../context.mjs';
 import { buildCargoEnv } from '../toolchain.mjs';
 
 function workspace(platform) {
@@ -14,8 +14,8 @@ export function desktopCheckEnv(platform, env) {
   return result;
 }
 
-function lockfileRuntimeIsClean(cwd) {
-  const lockPath = join(cwd, 'Cargo.lock');
+function lockfileRuntimeIsClean() {
+  const lockPath = join(REPO_ROOT, 'Cargo.lock');
   if (!existsSync(lockPath)) return false;
   const lock = readFileSync(lockPath, 'utf8');
   // A clean lockfile containing GPUI proves the locked normal graph is clean
@@ -27,7 +27,7 @@ function lockfileRuntimeIsClean(cwd) {
 
 export function checkRuntime(platform, env, dryRun) {
   const cwd = workspace(platform);
-  if (!dryRun && lockfileRuntimeIsClean(cwd)) {
+  if (!dryRun && lockfileRuntimeIsClean()) {
     process.stdout.write('[runtime] Cargo.lock includes GPUI and excludes legacy renderers\n');
     return;
   }

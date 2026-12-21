@@ -296,9 +296,6 @@ fn access_urls(port: u16) -> Vec<String> {
         .collect()
 }
 
-#[cfg(target_os = "linux")]
-#[path = "../../../app/shared/remote_tls/tls_identity.rs"]
-mod tls_identity;
 
 #[cfg(target_os = "linux")]
 fn router(state: Arc<WebState>) -> Router {
@@ -354,7 +351,7 @@ fn router(state: Arc<WebState>) -> Router {
                         ),
                         (axum::http::header::CACHE_CONTROL, "no-store"),
                     ],
-                    tls_identity::mobileconfig(&state.cert_der),
+                    openless_remote_tls::mobileconfig(&state.cert_der),
                 )
             }),
         )
@@ -420,7 +417,7 @@ async fn start_server(
 ) -> Result<LinuxRemoteServerHandle, BackendError> {
     let mut sans = vec!["localhost".to_string(), "127.0.0.1".to_string()];
     sans.extend(local_lan_ipv4s());
-    let identity = tls_identity::load_or_create(&data_dir.join("remote-input"), &sans)
+    let identity = openless_remote_tls::load_or_create(&data_dir.join("remote-input"), &sans)
         .map_err(remote_platform_error)?;
     let ca_fingerprint_sha256 = identity.ca_fingerprint_sha256;
     let cert_der = identity.trust_cert;

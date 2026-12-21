@@ -353,6 +353,7 @@ impl Platform {
         let activation = self.activation.clone();
         relay("dictation-edges", events, move |event| {
             if muted.load(Ordering::Acquire) {
+                #[cfg(target_os = "macos")]
                 if matches!(event, HotkeyEvent::FnRecordingPressed) {
                     let _ = send.try_send(HostMessage::FnPressed);
                 }
@@ -400,6 +401,7 @@ impl Platform {
                         at: std::time::Instant::now(),
                     }));
                 }
+                #[cfg(target_os = "macos")]
                 HotkeyEvent::FnRecordingPressed => {}
             }
         })?;
@@ -804,7 +806,7 @@ impl openless_ui::Platform for Platform {
         crate::capsule_picker::stop();
         *self.registered.lock() = Registration::default();
         hotkey::set_esc_exclusive(false);
-        openless_desktop_host::native_audio_cue::stop();
+        openless_desktop_audio::cue::stop();
     }
     #[cfg(target_os = "macos")]
     fn ranking_icons(
@@ -839,7 +841,7 @@ impl openless_ui::Platform for Platform {
         crate::desktop_host::monitor(&self.host, preview)
     }
     fn preview_cue(&self) {
-        openless_desktop_host::native_audio_cue::play_start();
+        openless_desktop_audio::cue::play_start();
     }
     fn at_login(&self) -> Option<bool> {
         crate::startup::enabled().ok()
@@ -895,9 +897,9 @@ impl openless_ui::Platform for Platform {
     fn recording(&self, active: bool, cue: bool) {
         hotkey::set_esc_exclusive(active);
         if active && cue {
-            openless_desktop_host::native_audio_cue::play_start();
+            openless_desktop_audio::cue::play_start();
         } else if !active {
-            openless_desktop_host::native_audio_cue::stop();
+            openless_desktop_audio::cue::stop();
         }
     }
 }

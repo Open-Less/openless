@@ -7,24 +7,19 @@ import { fileURLToPath } from 'node:url';
 
 const LIB_DIR = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(LIB_DIR, '../../..');
+export const SCRIPTS_ROOT = join(REPO_ROOT, 'scripts');
+export const CONTRACTS_ROOT = join(SCRIPTS_ROOT, 'contracts');
 export const OPENLESS_ALL_ROOT = join(REPO_ROOT, 'openless-all');
 export const APP_ROOT = join(OPENLESS_ALL_ROOT, 'app');
 export const DESKTOP_ROOT = join(OPENLESS_ALL_ROOT, 'desktop');
-export const ANDROID_TAURI_ROOT = join(APP_ROOT, 'src-tauri');
-export const TAURI_ROOT = ANDROID_TAURI_ROOT;
 export const MACOS_ROOT = join(OPENLESS_ALL_ROOT, 'macos');
 export const WINDOWS_ROOT = join(OPENLESS_ALL_ROOT, 'windows');
 export const PACKAGING_ROOT = join(DESKTOP_ROOT, 'packaging');
 export const LINUX_ROOT = join(OPENLESS_ALL_ROOT, 'linux');
-export const ANDROID_ROOT = join(OPENLESS_ALL_ROOT, 'android');
 export const IOS_ROOT = join(OPENLESS_ALL_ROOT, 'ios');
-export const HARMONY_ROOT = join(OPENLESS_ALL_ROOT, 'harmony');
 
 export const PINNED_RUST_TOOLCHAIN = '1.99.0';
 export const PINNED_NODE_MAJOR = '24';
-export const PINNED_ANDROID_NDK = '26.1.10909125';
-export const PINNED_ANDROID_API = '36';
-export const PINNED_ANDROID_BUILD_TOOLS = '36.0.0';
 export const DEFAULT_CDN_BASE_URL = 'https://dl.aeoform.com';
 export const DEFAULT_GITHUB_REPO = 'Open-Less/openless';
 
@@ -145,7 +140,7 @@ function redactCommandParts(command, args) {
   return out;
 }
 
-export function resolveTauriCliInvocation(appRoot = APP_ROOT) {
+export function resolveTauriCliInvocation(appRoot = PACKAGING_ROOT) {
   const jsEntry = join(appRoot, 'node_modules', '@tauri-apps', 'cli', 'tauri.js');
   if (existsSync(jsEntry)) {
     return { command: process.execPath, prefixArgs: [jsEntry] };

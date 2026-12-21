@@ -34,7 +34,7 @@ mod platform {
             };
             let sample_format = supported.sample_format();
             let config: StreamConfig = supported.config();
-            match probe_input_stream(&device, &config, sample_format) {
+            match probe_input_stream(&device, config, sample_format) {
                 Ok(()) => PermissionStatus::Granted,
                 Err(message) => classify_audio_probe_error(message),
             }
@@ -63,7 +63,7 @@ mod platform {
 
     fn probe_input_stream(
         device: &cpal::Device,
-        config: &StreamConfig,
+        config: StreamConfig,
         sample_format: SampleFormat,
     ) -> Result<(), String> {
         let err_cb = |err| log::warn!("[mic] probe stream error: {err}");
@@ -83,9 +83,15 @@ mod platform {
 
         let stream = match sample_format {
             SampleFormat::F32 => build_probe!(f32),
+            SampleFormat::F64 => build_probe!(f64),
+            SampleFormat::I24 => build_probe!(cpal::I24),
+            SampleFormat::U24 => build_probe!(cpal::U24),
             SampleFormat::I16 => build_probe!(i16),
             SampleFormat::U16 => build_probe!(u16),
             SampleFormat::I32 => build_probe!(i32),
+            SampleFormat::U32 => build_probe!(u32),
+            SampleFormat::I64 => build_probe!(i64),
+            SampleFormat::U64 => build_probe!(u64),
             SampleFormat::I8 => build_probe!(i8),
             SampleFormat::U8 => build_probe!(u8),
             other => Err(format!("unsupported sample format: {other:?}")),

@@ -428,52 +428,25 @@ fn simulate_paste() -> Result<(), String> {
 }
 
 mod macos {
+    use crate::event_tap::{
+        CFRelease, CGEventCreateKeyboardEvent, CGEventPost, CGEventSetFlags, CGEventSourceCreate,
+        CGEventSourceFlagsState, CgEventFlags, CgEventSourceStateId, CgEventTapLocation, CgKeyCode,
+    };
     use std::ffi::c_void;
 
-    #[repr(C)]
-    struct OpaqueCGEvent(c_void);
-    type CGEventRef = *mut OpaqueCGEvent;
-
-    #[repr(C)]
-    struct OpaqueCGEventSource(c_void);
-    type CGEventSourceRef = *mut OpaqueCGEventSource;
-
-    type CGEventTapLocation = u32;
-    type CGEventSourceStateID = i32;
-    type CGKeyCode = u16;
-    type CGEventFlags = u64;
-
-    const KCG_HID_EVENT_TAP: CGEventTapLocation = 0;
-    const KCG_EVENT_SOURCE_STATE_PRIVATE: CGEventSourceStateID = -1;
-    const KCG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE: CGEventSourceStateID = 1;
-    const KCG_EVENT_FLAG_MASK_SHIFT: CGEventFlags = 0x0002_0000;
-    const KCG_EVENT_FLAG_MASK_CONTROL: CGEventFlags = 0x0004_0000;
-    const KCG_EVENT_FLAG_MASK_ALTERNATE: CGEventFlags = 0x0008_0000;
-    const KCG_EVENT_FLAG_MASK_COMMAND: CGEventFlags = 0x0010_0000;
-    const MODIFIER_MASK: CGEventFlags = KCG_EVENT_FLAG_MASK_SHIFT
+    const KCG_HID_EVENT_TAP: CgEventTapLocation = 0;
+    const KCG_EVENT_SOURCE_STATE_PRIVATE: CgEventSourceStateId = -1;
+    const KCG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE: CgEventSourceStateId = 1;
+    const KCG_EVENT_FLAG_MASK_SHIFT: CgEventFlags = 0x0002_0000;
+    const KCG_EVENT_FLAG_MASK_CONTROL: CgEventFlags = 0x0004_0000;
+    const KCG_EVENT_FLAG_MASK_ALTERNATE: CgEventFlags = 0x0008_0000;
+    const KCG_EVENT_FLAG_MASK_COMMAND: CgEventFlags = 0x0010_0000;
+    const MODIFIER_MASK: CgEventFlags = KCG_EVENT_FLAG_MASK_SHIFT
         | KCG_EVENT_FLAG_MASK_CONTROL
         | KCG_EVENT_FLAG_MASK_ALTERNATE
         | KCG_EVENT_FLAG_MASK_COMMAND;
-    const KEY_C: CGKeyCode = 8;
-    const KEY_V: CGKeyCode = 9;
-
-    #[link(name = "CoreGraphics", kind = "framework")]
-    extern "C" {
-        fn CGEventSourceCreate(state_id: CGEventSourceStateID) -> CGEventSourceRef;
-        fn CGEventSourceFlagsState(state_id: CGEventSourceStateID) -> CGEventFlags;
-        fn CGEventCreateKeyboardEvent(
-            source: CGEventSourceRef,
-            virtual_key: CGKeyCode,
-            key_down: bool,
-        ) -> CGEventRef;
-        fn CGEventSetFlags(event: CGEventRef, flags: CGEventFlags);
-        fn CGEventPost(tap: CGEventTapLocation, event: CGEventRef);
-    }
-
-    #[link(name = "CoreFoundation", kind = "framework")]
-    extern "C" {
-        fn CFRelease(cf: *const c_void);
-    }
+    const KEY_C: CgKeyCode = 8;
+    const KEY_V: CgKeyCode = 9;
 
     fn wait_for_modifiers_clear(max_wait: std::time::Duration) {
         let deadline = std::time::Instant::now() + max_wait;
@@ -486,7 +459,7 @@ mod macos {
         }
     }
 
-    fn post_cmd_key(key: CGKeyCode) -> Result<(), String> {
+    fn post_cmd_key(key: CgKeyCode) -> Result<(), String> {
         unsafe {
             let source = CGEventSourceCreate(KCG_EVENT_SOURCE_STATE_PRIVATE);
             let down = CGEventCreateKeyboardEvent(source, key, true);

@@ -10,6 +10,10 @@ unsafe impl objc2::encode::RefEncode for OpaqueCgEvent {
 pub(crate) type CgEventRef = *mut OpaqueCgEvent;
 
 #[repr(C)]
+pub(crate) struct OpaqueCgEventSource(c_void);
+pub(crate) type CgEventSourceRef = *mut OpaqueCgEventSource;
+
+#[repr(C)]
 pub(crate) struct OpaqueCfMachPort(c_void);
 pub(crate) type CfMachPortRef = *mut OpaqueCfMachPort;
 
@@ -31,6 +35,8 @@ pub(crate) type CgEventTapPlacement = u32;
 pub(crate) type CgEventTapOptions = u32;
 pub(crate) type CgEventField = u32;
 pub(crate) type CgEventFlags = u64;
+pub(crate) type CgEventSourceStateId = i32;
+pub(crate) type CgKeyCode = u16;
 
 pub(crate) type CgEventTapCallBack = extern "C" fn(
     proxy: *mut c_void,
@@ -41,7 +47,9 @@ pub(crate) type CgEventTapCallBack = extern "C" fn(
 
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
-    pub(crate) fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
+    pub(crate) fn CGEventSourceCreate(state_id: CgEventSourceStateId) -> CgEventSourceRef;
+    pub(crate) fn CGEventSourceFlagsState(state_id: CgEventSourceStateId) -> CgEventFlags;
+    pub(crate) fn CGEventSourceKeyState(state: CgEventSourceStateId, key: CgKeyCode) -> bool;
     pub(crate) fn CGEventTapCreate(
         tap: CgEventTapLocation,
         place: CgEventTapPlacement,
@@ -55,14 +63,18 @@ extern "C" {
     pub(crate) fn CGEventGetFlags(event: CgEventRef) -> CgEventFlags;
     #[cfg(test)]
     pub(crate) fn CGEventSetIntegerValueField(event: CgEventRef, field: CgEventField, value: i64);
-    #[cfg(test)]
     pub(crate) fn CGEventCreateKeyboardEvent(
-        source: *mut c_void,
-        key: u16,
-        down: bool,
+        source: CgEventSourceRef,
+        virtual_key: CgKeyCode,
+        key_down: bool,
     ) -> CgEventRef;
-    #[cfg(test)]
     pub(crate) fn CGEventSetFlags(event: CgEventRef, flags: CgEventFlags);
+    pub(crate) fn CGEventKeyboardSetUnicodeString(
+        event: CgEventRef,
+        string_length: usize,
+        unicode_string: *const u16,
+    );
+    pub(crate) fn CGEventPost(tap: CgEventTapLocation, event: CgEventRef);
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]

@@ -1,0 +1,12 @@
+{
+  "name": "openless-scripts",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "js-yaml": "4.3.2",
+    "typescript": "5.9.3"
+  }
+}

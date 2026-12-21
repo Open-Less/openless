@@ -36,10 +36,13 @@ brew update && brew upgrade openless
 2. 在设置中检查快捷键状态。使用 Fcitx5 时，启用 OpenLess 插件。
 3. 使用系统包管理器更新。命令行用法见 [Linux CLI 指南](docs/linux-cli-and-fallbacks.md)。
 
-### Android（8.0 及以上）
+### Android（8.0 及以上，待原生接入）
 
+> Android（`com.openless.app`）当前与四端默认构建隔离，原生宿主 `readyForDistribution=false`（见 [`openless-all/android/rust/src/lib.rs`](openless-all/android/rust/src/lib.rs)），源码暂不能直接打包为可安装的成品 APK。SDK、签名、门禁与无损升级说明见 [`openless-all/android/README.zh.md`](openless-all/android/README.zh.md) 与 [`docs/development/future-platforms.md`](docs/development/future-platforms.md)。
+
+针对已发布的既有 Release APK：
 1. 前往 [GitHub Releases](https://github.com/Open-Less/openless/releases/latest) 下载 `OpenLess_<version>_arm64-v8a.apk`（老款 32 位设备选择 `armeabi-v7a`）。
-2. 允许安装未知来源应用并完成安装。
+2. 允许安装未知来源应用并完成安装。升级时须保持同一签名身份且 `versionCode` 单调递增以保留本地数据。
 3. 首次录音时授予麦克风权限；如需在其他应用中输入文字，请在系统「语言与输入法」中启用 OpenLess 键盘并设为当前输入法。
 4. 应用内更新位于「设置 → 关于与更新」。
 
@@ -48,11 +51,12 @@ brew update && brew upgrade openless
 1. 原生 iOS 应用、键盘扩展与 Rust `CoreHost` 位于 [`openless-all/ios/`](openless-all/ios/)（可通过 `./build ios` 或 `./build ios --cloud` 构建未签名设备 IPA，真机安装需通过 Xcode / AltStore / SideStore / Sideloadly 签名）。
 2. 架构入口、键盘说明与外部物料清单见 [iPhone Duo 设计规范](docs/design/ios-iphone-duo-design.md)、[openless-all/ios/KEYBOARD.md](openless-all/ios/KEYBOARD.md) 与 [openless-all/ios/MATERIALS.md](openless-all/ios/MATERIALS.md)。
 
-### HarmonyOS（适配中）
+### HarmonyOS（待原生接入）
 
-1. 从同一 Release 下载未签名的 `OpenLess_harmony_arm64.hap`。
-2. 安装到手机/平板前需使用匹配包名 `openless.hm.com` 且包含本机的调试证书与 Profile 签名（可使用 DevEco Studio 自动签名，或将签名材料放入 `~/.local/share/harmony/signing/local-test`，可通过 `OPENLESS_HARMONY_SIGNING_DIR` 覆盖）。
-3. 通过 DevEco Studio 或 `hdc` 安装；首次请先打开主应用完成语音服务配置再切换输入法。
+> HarmonyOS（`openless.hm.com`）与四端默认构建隔离，原生 ArkUI 主界面仍在迁移中；打包强制要求显式提供已校验的独立 `OPENLESS_HARMONY_WEB_DIST`，禁止生成伪成功状态页。详见 [`openless-all/harmony/README.zh.md`](openless-all/harmony/README.zh.md) 与 [`docs/development/future-platforms.md`](docs/development/future-platforms.md)。
+
+1. 真机拒绝安装未签名 HAP。侧载需使用匹配包名 `openless.hm.com` 且包含本机 UDID 的签名 `.hap`（`OPENLESS_HARMONY_SIGNING_DIR`）；上架 AppGallery 需签名 `.app`。
+2. 通过 DevEco Studio 或 `hdc`/`bm` 安装（保持一致签名并递增 `versionCode` 可保留本地数据）；首次请先打开主应用完成语音服务配置再切换输入法。
 
 ---
 

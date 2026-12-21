@@ -113,7 +113,7 @@ export function checkLinux({
   if (!buildOnly) {
     runCommand(
       'cargo',
-      ['metadata', '--no-deps', '--locked', '--offline', '--format-version', '1', '--manifest-path', 'Cargo.toml'],
+      ['metadata', '--no-deps', '--locked', '--offline', '--format-version', '1', '--manifest-path', '../../Cargo.toml'],
       { cwd: APP_ROOT, env: cargoEnv, dryRun, capture: true, title: 'Validate app workspace metadata' },
     );
     runCommand(
@@ -128,7 +128,7 @@ export function checkLinux({
     );
     runCommand(
       'cargo',
-      ['check', '--locked', '-p', 'openless-linux-runtime', '--no-default-features', '--features', 'portal-tokio'],
+      ['check', '--locked', '-p', 'openless-linux-runtime', '--no-default-features'],
       { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Check Linux runtime without optional features' },
     );
     runCommand(
@@ -140,7 +140,7 @@ export function checkLinux({
         'openless-linux-runtime',
         '--no-default-features',
         '--features',
-        'portal-tokio,x11-clipboard',
+        'x11-clipboard',
       ],
       { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Check Linux runtime with x11-clipboard only' },
     );

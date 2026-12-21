@@ -4,7 +4,7 @@ The repository root contains [the build CLI](../scripts/cicd/cli.mjs). Use `./bu
 
 ## Desktop development
 
-The desktop clients share [one GPUI interface](desktop/ui/src/) and [OpenLess Core](app/crates/openless-core/). The native binaries load the same settings, history, vocabulary, models and style packs as the Beta hosts. Cargo compiles shared locale and configuration data with [the native catalog compiler](desktop/ui/build.rs). The desktop renderer and capsule run in the same process. Node.js 22+ (24 recommended) runs the repository build CLI.
+The desktop clients share [one GPUI interface](desktop/ui/src/) and [OpenLess Core](app/crates/openless-core/) (temporarily under `app/{crates,hosts}/` pending relocation). Rust crates use the unified root [`Cargo.toml`](../Cargo.toml) and `Cargo.lock`; default builds require no private credentials, and `services/cloud-sync` and `services/marketplace` keep independent build boundaries. Shared product resources live in [`shared/`](../shared/) (`assets`, `locales`, `contract`, `licenses`), vendored deps in [`vendor/`](../vendor/) (`gpui`, `cpal`, `rime-stroke`), shared crates in [`crates/`](../crates/) (`remote-tls`, `sherpa-engine`, `xattr-compat`), and mobile Rime in [`platforms/mobile-ime/`](../platforms/mobile-ime/). Cargo compiles locale and configuration catalogs via [the native catalog compiler](desktop/ui/build.rs). Node.js 22+ (24 recommended) runs the repository build CLI.
 
 Use Rust 1.99 or newer. Run commands from the repository root on a matching host.
 
@@ -16,7 +16,7 @@ Use Rust 1.99 or newer. Run commands from the repository root on a matching host
 
 ### Run locally
 
-For day-to-day testing, build only the native GPUI binary on the current host. This skips the frontend bundle, Tauri CLI, installers, signing, notices, IME DLLs and smoke checks. Cargo reuses the persistent `openless-all/desktop/target` (or `desktop/linux/target`) incremental cache, so only changed crates rebuild.
+For day-to-day testing, build only the native GPUI binary on the current host. This skips the standalone installer packaging CLI, installers, signing, notices, IME DLLs and smoke checks. `./build` keeps per-platform Cargo caches at `openless-all/desktop/target` (or `openless-all/desktop/linux/target`) so only changed crates rebuild.
 
 ```sh
 # macOS, Windows (build.cmd), or Linux — builds the host app in debug mode
@@ -34,7 +34,7 @@ For day-to-day testing, build only the native GPUI binary on the current host. T
 
 `./build local` embeds the `com.openless.app.local` / `OpenLess Local` identity on macOS and Windows (and `top.openless.linux.local` on Linux) so local testing does not overwrite installed settings, credentials or TCC grants. Set both `OPENLESS_BUNDLE_ID` and `OPENLESS_APP_DIR_NAME` yourself to override it. On Linux, set `OPENLESS_DATA_DIR` to point runtime data at another directory. `--mode release` builds an optimized binary in the same target cache; use the package commands below when you need a DMG, installer, DEB/RPM or IPA.
 
-Local rebuildable caches (`desktop/target`, `desktop/linux/target`, `app/node_modules`, `app/dist`, iOS `.build`/`DerivedData`, and similar) are capped at **30 GiB**. After a successful local build/check/test, the CLI automatically prunes least-recently-used cache entries when the total exceeds 30 GiB, preserving the cache just built. Use `./build cache local report` or `./build cache local prune` to inspect or prune manually; `--dry-run` skips cleanup, `--no-cache-cleanup` disables it for one command, and `--limit-gb`/`OPENLESS_LOCAL_CACHE_LIMIT_GB` override the limit. GitHub Actions caches use their own budget (`./build cache report|prune`).
+Local rebuildable caches are capped at **30 GiB** (see [local.mjs](../scripts/cicd/lib/cache/local.mjs)). After a successful local build/check/test, the CLI automatically prunes least-recently-used cache entries when the total exceeds 30 GiB, preserving the cache just built. Use `./build cache local report` or `./build cache local prune` to inspect or prune manually; `--dry-run` skips cleanup, `--no-cache-cleanup` disables it for one command, and `--limit-gb`/`OPENLESS_LOCAL_CACHE_LIMIT_GB` override the limit. GitHub Actions caches have their own budget (`./build cache report|prune`).
 
 ### Manual cargo run
 
@@ -62,26 +62,27 @@ cd openless-all/desktop/linux
 OPENLESS_DATA_DIR="$(mktemp -d)" cargo run --locked --bin openless
 ```
 
-macOS and Windows embed the identity when compiling. Set both overrides together. Linux uses its own Cargo workspace for the PipeWire and PulseAudio version of CPAL. Its [launcher](linux/scripts/openless) also supports `--headless` and `ctl`. See the [Linux CLI guide](../docs/linux-cli-and-fallbacks.md) for data directories and installation options.
+macOS and Windows embed the identity when compiling; set both overrides together. Linux uses the same unified root Cargo workspace (with PipeWire/PulseAudio support from [`vendor/cpal`](../vendor/cpal/)). Its [launcher](linux/scripts/openless) also supports `--headless` and `ctl`. See the [Linux CLI guide](../docs/linux-cli-and-fallbacks.md) for data directories and installation options.
 
 ### Verify a change
 
 Start with the affected workflow in the running client. For changes to the capsule, check recording, cancellation, text insertion and focus in the destination app. Check native text input and keyboard navigation at all three scale settings. Confirm that saved changes survive restart.
 
 ```sh
+./build check contracts
+./build check arch --structural-only
 ./build check capsule
 ./build version check
 ./build impact --base WORKTREE
 ```
 
-Use `./build check <area>` when you only want quality, unit, contract, or integration checks. Use a single-parameter platform test when you also want that platform's artifact folder:
+Use `./build check <area>` when you only want quality, unit, contract, or architecture checks. (`scripts/contracts/` holds the contract suite run by `./build check contracts`; `./build check arch [--structural-only]` is the architecture gate entry point.) Use a single-parameter platform test when you also want that platform's artifact folder:
 
 ```sh
 ./build test macos       # checks + DMG/updater bundle -> artifacts/macos/
 ./build test windows     # checks + NSIS/MSI/provenance -> artifacts/windows/
 ./build test linux       # checks + DEB/RPM/checksums -> artifacts/linux/
 ./build test ios         # checks + unsigned device IPA -> artifacts/ios/
-./build test frontend    # frontend contracts + dist -> artifacts/frontend/
 ./build test-macos       # shorthand for ./build test macos
 ```
 
@@ -89,7 +90,7 @@ The desktop checks build the actual binary and package outputs land in `artifact
 
 ## Packages
 
-Use Node.js 22+ (24 recommended) and npm. The macOS and Windows build installs the packaging CLI from [the installer lockfile](desktop/packaging/package-lock.json) when needed. The desktop process contains its own renderer. The packaging tools supply the platform bundle, installer resources and signing metadata.
+Use Node.js 22+ (24 recommended) and npm. The macOS and Windows builds retain the isolated desktop packaging CLI ([`desktop/packaging/`](desktop/packaging/), `@tauri-apps/cli`) and `-tauri` release tags as existing packaging contracts. The desktop process contains its own renderer; the packaging tools supply the platform bundle, installer resources and signing metadata.
 
 Run the matching package command on each host; local outputs are copied into `artifacts/<platform>/`:
 
@@ -111,7 +112,7 @@ For every active platform at once without local toolchains, use the cloud comman
 ./build all --mode release        # production profile
 ```
 
-`./build all` organizes outputs into `artifacts/macos`, `artifacts/windows`, `artifacts/linux`, and `artifacts/ios` (plus `artifacts/frontend` for frontend builds). Use `--download <dir>` for a different root. See the [artifact folder layout](../docs/development/cicd-and-releasing.md#artifact-folders).
+`./build all` organizes outputs into `artifacts/macos`, `artifacts/windows`, `artifacts/linux`, and `artifacts/ios`. Use `--download <dir>` for a different root. See the [artifact folder layout](../docs/development/cicd-and-releasing.md#artifact-folders).
 
 - macOS builds for the host architecture. The default output is under `openless-all/desktop/target/release/bundle/`. The app and DMG use ad hoc signing when no Developer ID identity is supplied. Building leaves the installed application alone by default.
 - Windows packages the GPUI executable and x86 and x64 TSF libraries. The NSIS installer and eligible stable MSI packages are under `openless-all/desktop/target/release/bundle/` for MSVC. Run the installer smoke check in a disposable Windows environment.
@@ -119,7 +120,7 @@ For every active platform at once without local toolchains, use the cloud comman
 
 ## Versions and releases
 
-All version numbers live in [version.json](../version.json): `version`, `revision`, and `iosBuildNumber`. `./build version sync` propagates them to every manifest, lockfile, iOS xcconfig, Linux package revision, and Harmony app config.
+All version numbers live in [version.json](../version.json): `version`, `revision`, and `iosBuildNumber`. `./build version sync` propagates them to `VERSION`, the desktop Cargo manifests and root `Cargo.lock`, Linux package revisions, iOS `Version.xcconfig`, and HarmonyOS `AppScope/app.json5`.
 
 ```sh
 ./build version check
@@ -146,18 +147,11 @@ Build `openless-linux-runtime` with `--no-default-features` to omit native local
 
 ## Android Build
 
-See [`android/README.md`](android/README.md#build-and-verification) for Android SDK/NDK versions, generated Tauri Android scaffolding, APK builds across ABIs (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`), and device verification.
+Android (`com.openless.app`) is preserved as an isolated native platform pending integration (`readyForDistribution=false` in `openless-all/android/rust/src/lib.rs`, so APK packaging is gated and cannot yet produce a distributable finished APK). See [`android/README.md`](android/README.md#build-and-verification) and [Future Platforms](../docs/development/future-platforms.md) for SDK/NDK versions, `scripts/mobile/build-mobile-rime.py` (`--stage` requires an absolute path and `rime_deployer`), release signing environment variables, and lossless upgrade rules.
 
 ## HarmonyOS Build
 
-Requirements: HarmonyOS Command Line Tools (`../harmony/scripts/prepare-harmony-sdk.sh` fetches the pinned archive with SHA-256 verification), Python 3, Node.js 22+, and `rustup target add aarch64-unknown-linux-ohos`.
-
-```bash
-cd openless-all/app
-bash ../harmony/scripts/build-harmony-frontend.sh
-```
-
-Unsigned HAP output is placed under `${OPENLESS_CACHE_ROOT:-/data-win/openless-cache}/harmony/openless-project/entry/build/default/outputs/default/`. The packaging script stages deliverables in `app/target/harmony-packages/`.
+HarmonyOS (`openless.hm.com`) is preserved as an isolated native platform pending ArkUI main-app integration. Packaging requires an explicitly supplied, verified standalone `OPENLESS_HARMONY_WEB_DIST` bundle (no `app/package.json` call and no status-page fallback) and writes isolated outputs under `$OPENLESS_HARMONY_OUTPUT/<channel>/<versionName>-<versionCode>/` (default `${OPENLESS_CACHE_ROOT:-/data-win/openless-cache}/harmony/packages`). See [`harmony/README.md`](harmony/README.md) and [Future Platforms](../docs/development/future-platforms.md) for SDK preparation, `aarch64-unknown-linux-ohos`, signing channels, and `.hap`/`.app` verification.
 
 ## iOS Build
 
@@ -171,13 +165,12 @@ OpenLess adapts components from **Rare UI** (GitHub Activity, Password Input, To
 
 These build outputs are intentionally untracked:
 
-- `app/node_modules/`
-- `app/dist/`
-- `app/target/`
+- `target/` (root Cargo workspace)
 - `desktop/target/`
 - `desktop/linux/target/`
-- `artifacts/` (per-platform build/test and cloud download folders)
+- `scripts/node_modules/`
 - `desktop/packaging/node_modules/`
-- `app/src-tauri/target/`
-- `app/src-tauri/gen/`
+- `ios/.build/`, `ios/DerivedData*/`, `ios/CoreHost/target/`
+- `linux/fcitx5-plugin/build/`
+- `artifacts/` (per-platform build/test and cloud download folders)
 - `.DS_Store`

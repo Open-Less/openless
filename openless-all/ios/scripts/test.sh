@@ -11,7 +11,7 @@ if [ "$SUITE" = unit ] || [ "$SUITE" = all ]; then
   export RUSTC="$(rustup which --toolchain 1.99.0 rustc)"
   export RUSTDOC="$(rustup which --toolchain 1.99.0 rustdoc)"
   swift test --package-path "$ROOT/Packages/OpenLessShared"
-  rustup run 1.99.0 cargo test --manifest-path "$ROOT/CoreHost/Cargo.toml" --workspace --lib --locked
+  rustup run 1.99.0 cargo test --manifest-path "$ROOT/CoreHost/Cargo.toml" -p openless-ios-host --lib --locked
   "$ROOT/scripts/test-rime.sh"
   bash "$ROOT/scripts/test-rime-vocabulary.sh"
   bash "$ROOT/scripts/test-predictions.sh"

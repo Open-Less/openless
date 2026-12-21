@@ -27,7 +27,7 @@ struct Loaded {
     engine: Engine,
 }
 enum Engine {
-    Sense(super::sherpa_engine::native::OfflineRecognizer),
+    Sense(openless_sherpa_engine::native::OfflineRecognizer),
     #[cfg(target_arch = "aarch64")]
     Gemma(gemma::Handle),
 }
@@ -176,7 +176,10 @@ impl ExperimentalAsrRuntime for ExperimentalNativeRuntime {
     fn ensure_engine(&self, model: Model) -> BoxFuture<'static, Result<(), BackendError>> {
         Box::pin(async move {
             if model == Model::SenseVoice {
-                super::sherpa_engine::prepare().await.map_err(failure)?;
+                let data_dir = crate::persistence::data_dir().map_err(failure)?;
+                openless_sherpa_engine::prepare_in(data_dir, true)
+                    .await
+                    .map_err(failure)?;
             }
             let _ = model;
             Ok(())
@@ -237,7 +240,7 @@ impl ExperimentalAsrRuntime for ExperimentalNativeRuntime {
                 let engine = match model {
                     Model::SenseVoice => {
                         Engine::Sense(
-                            super::sherpa_engine::native::OfflineRecognizer::create(
+                            openless_sherpa_engine::native::OfflineRecognizer::create(
                                 openless_core::SherpaModelFamily::SenseVoice,
                                 &directory,
                             ).map_err(failure)?,
@@ -410,7 +413,7 @@ mod tests {
     use super::*;
     async fn smoke(model: Model, variable: &str) {
         if model == Model::SenseVoice {
-            super::super::sherpa_engine::prepare_in(crate::persistence::data_dir().unwrap(), false)
+            openless_sherpa_engine::prepare_in(crate::persistence::data_dir().unwrap(), false)
                 .await
                 .unwrap();
         }
@@ -468,7 +471,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires the pinned SenseVoice package and a 16 kHz Mandarin fixture"]
     async fn sensevoice_recognizes_mandarin() {
-        super::super::sherpa_engine::prepare_in(crate::persistence::data_dir().unwrap(), false)
+        openless_sherpa_engine::prepare_in(crate::persistence::data_dir().unwrap(), false)
             .await
             .unwrap();
         let directory = PathBuf::from(

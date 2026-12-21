@@ -15,18 +15,16 @@ const DESKTOP_PACKAGES = [
 function desktopVersions(repoRoot, version) {
   const files = new Map();
   const root = join(repoRoot, 'openless-all/desktop');
-  // Some release tools work with a mobile-only checkout.
-  if (!existsSync(root)) return files;
+  const lockfile = join(repoRoot, 'Cargo.lock');
+  const source = readFileSync(lockfile, 'utf8');
+  let expected = source;
   for (const [subdirectory, crate] of DESKTOP_PACKAGES) {
     const manifest = join(root, subdirectory, 'Cargo.toml');
     const toml = readFileSync(manifest, 'utf8');
     files.set(manifest, { source: toml, expected: replaceCargoTomlPackageVersion(toml, version) });
-    if (subdirectory === 'ui/') continue;
-    const lockfile = join(root, subdirectory, 'Cargo.lock');
-    const source = readFileSync(lockfile, 'utf8');
-    const host = replaceCargoLockPackageVersion(source, crate, version);
-    files.set(lockfile, { source, expected: replaceCargoLockPackageVersion(host, 'openless-ui', version) });
+    expected = replaceCargoLockPackageVersion(expected, crate, version);
   }
+  files.set(lockfile, { source, expected });
   return files;
 }
 

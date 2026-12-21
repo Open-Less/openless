@@ -9,10 +9,6 @@ rust-version = "1.99"
 license = "AGPL-3.0-only"
 publish = false
 
-[workspace]
-resolver = "3"
-exclude = ["linux", "ui", "vendor/gpui"]
-
 [[bin]]
 name = "openless"
 path = "src/main.rs"
@@ -35,6 +31,9 @@ required-features = ["perf-bench"]
 cc = "1"
 
 [dependencies]
+openless-desktop-audio = { path = "../../crates/desktop-audio" }
+openless-remote-tls = { path = "../../crates/remote-tls" }
+openless-sherpa-engine = { path = "../../crates/sherpa-engine" }
 semver = "1"
 minisign-verify = "0.3"
 flate2 = "1"
@@ -43,7 +42,7 @@ crossbeam-queue = "0.3"
 openless-ui = { path = "ui" }
 openless-core = { path = "../app/crates/openless-core" }
 openless-desktop-host = { path = "../app/crates/openless-desktop-host" }
-cpal = { path = "../app/vendor/cpal" }
+cpal.workspace = true
 anyhow = "1"
 auto-launch = "=0.6.0"
 async-channel = "2"
@@ -52,7 +51,6 @@ base64 = "0.23"
 chrono = { version = "0.4", features = ["serde"] }
 tempfile = "3"
 tar = "0.4"
-bzip2 = "0.6"
 futures-util = "0.3"
 global-hotkey = "0.6"
 log = "0.4"
@@ -68,7 +66,6 @@ uuid = { version = "1", features = ["v4", "serde"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 url = "2"
 zeroize = "1"
-libloading = "0.8.9"
 local-ip-address = "0.6"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 axum = { version = "0.7", default-features = false, features = ["ws", "http1", "tokio", "query"] }
@@ -98,13 +95,3 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graph
 foundry-local-sdk = { version = "=1.2.1", features = ["winml"] }
 windows = { version = "0.58", features = ["implement", "Win32_UI_Accessibility", "Win32_System_Variant", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Ole", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_TextServices", "Win32_UI_WindowsAndMessaging"] }
 winreg = "0.56"
-
-[profile.dev]
-debug = 0
-
-[profile.release]
-strip = "symbols"
-lto = "thin"
-
-[patch.crates-io]
-gpui = { path = "vendor/gpui" }

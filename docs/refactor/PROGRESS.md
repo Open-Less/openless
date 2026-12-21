@@ -1,17 +1,16 @@
 # OpenLess 当前进度
 
-**Phase 0 正在实施。** 先读 [目标](GOAL.md) 与 [未完成任务](TASK_POOL.md)。按 [依赖和状态边界](ADR/0001-boundaries.md) 核对迁移。已完成的批次从任务池移除，以本地提交保留历史。
+**Phase 0 收敛中。** 目标见 [GOAL](GOAL.md)，剩余工作见 [任务池](TASK_POOL.md)。从远端核过的 Beta 基线为 `2179aa270`。主仓分支 `refactor/openless-clean-architecture`，两个服务各用本地 `refactor/openless-v2`。没有推送或操作生产数据。
 
-## 当前工作
+## 当前批次
 
-- 已从远端核对 Beta `2179aa270`，隔离分支 `refactor/openless-clean-architecture` 无分叉。云同步 `90edeacc2` 与市场 `26f48661d` 按提交挂载，各用本地 `refactor/openless-v2`。主仓构建无需读取私有市场源码。
-- [Duo v2 规范](../design/ios-iphone-duo-design.md) 和展示稿已落位，旧提案及预览资源归档，展示稿与原件逐字节相同。
-- 语言、品牌、词典预设、远程输入和契约已迁入 `shared/`。产品版本由根 `version.json` 提供。SQLite 与提供商夹具已脱离 Web 壳。先解除 Android 版本和打包、HarmonyOS 的 ArkWeb 资源生成与 Rust 工作区依赖，保护两端原生桥接、Rime 与笔画词典。完成安装工具和 CI 迁移后再删除废弃 Web 壳。随后统一 Rust 工作区。
-- 交付前必须区分本地执行、交叉编译、真机验收和未验证。没有对外推送或生产环境操作。
+- 服务挂载、[Duo v2](../design/ios-iphone-duo-design.md) 设计归档与共享资源迁移已经提交。已统一根工作区与锁文件、移除旧应用、整合音频与 TLS、恢复未来平台的原生构建边界。参见 [模块所有权](ADR/0001-boundaries.md)、[工作区决策](ADR/0002-workspace.md)。
+- 架构门禁、34 组构建契约、跨目标依赖许可及冷缓存校验通过。继续完成 Android 旧凭据与原生工程目录收敛，迁完重跑宿主验证。
 
-## 已有证据与宿主缺口
+## 本地验证边界
 
-- macOS ARM，Command Line Tools，Node 26。原 stable 安装缺标准库，已安装项目要求的 Rust 1.99.0，可用 `RUSTUP_TOOLCHAIN=1.99.0` 和 Homebrew rustup 执行。
-- 基线 `./build version check` 通过，版本 2.0.5-Beta.2。Core 库 1,998 项通过、10 项忽略，Swift 共享包 40 项测试通过，音频转换 32 组通过，未开麦。iOS CoreHost 在 macOS 运行 24 项通过、1 项忽略。
-- 迁移后 Core 契约 14 项通过，另测提供商夹具和 SQLite 恢复后重启。iOS 资源 5 项通过，隔离目录生成的图标与透明品牌图均与仓内文件逐字节一致。版本、影响图、缓存、远程输入队列和排版测试通过。
-- Linux 包使用 Linux 专用依赖，直接按 macOS 目标检查会缺少 DBus 等实现，须在 Linux 环境验证。仍需完整 Xcode、iOS 模拟器与设备、Windows 和 Linux 宿主运行验证。不得用脚本检查或编译结果替代。
+- macOS ARM，Rust 1.99.0，Command Line Tools。Core 单元及集成测试 2,336 项通过、12 项忽略。SQLite 旧库、分库合并、未知字段、凭据与数据恢复测试使用合成样本。录音模块 125 项、Swift 共享包 40 项、音频转换 32 组通过。CoreHost 在 macOS 上 24 项通过、1 项忽略。
+- 桌面测试 385 项通过、7 项忽略，剪贴板测试使用 AppKit 私有实例。桌面原生调试产物在独立应用标识和临时 HOME 下启动，SQLite v2 完整性检查与第二进程转交通过。没有默认钥匙串或辅助功能授权，未验证真实开麦及跨应用插入。
+- Ubuntu 24.04 ARM64 虚拟机，未挂载本机目录。图形端与命令行端 DEB 和 RPM 的架构及内容检查通过，实装图形端 DEB 后复跑启动与退出。安装依赖后运行 Linux 宿主、运行时、CPAL、TLS 测试。X11 虚拟显示下实测 GPUI 主窗、胶囊焦点、状态查询、关闭重开和退出。修复了独立 CLI 帮助命令启动后台服务的问题。仍需桌面实体音频、输入法和 Wayland 核验。
+- 旧版生成的合成 TLS 身份在新版可复用，换网只更换叶证书，原 CA 握手通过。Windows GNU 桌面跨目标 Clippy 严格模式通过，MSVC 目标 CPAL 与音频包已交叉检查，WASAPI 纯逻辑可在 macOS 执行，真实驱动及 COM 生命周期仍需 Windows。
+- 原生 iOS 需要完整 Xcode、模拟器和设备。Android、鸿蒙均在开发中，不声称可直接安装。鸿蒙历史主界面已可从锁定的 Beta 归档独立构建并通过静态装配校验，未实装。

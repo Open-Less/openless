@@ -249,8 +249,8 @@ mod macos_impl {
     }
 
     fn post_key_event(
-        virtual_key: CGKeyCode,
-        flags: CGEventFlags,
+        virtual_key: CgKeyCode,
+        flags: CgEventFlags,
         unicode: Option<&[u16]>,
     ) -> Result<(), TypeError> {
         unsafe {
@@ -367,48 +367,25 @@ mod macos_impl {
         Ok(())
     }
 
-    type CGEventTapLocation = u32;
-    type CGEventSourceStateID = i32;
-    type CGKeyCode = u16;
-    type CGEventFlags = u64;
+    use crate::event_tap::{
+        CFRelease, CGEventCreateKeyboardEvent, CGEventKeyboardSetUnicodeString, CGEventPost,
+        CGEventSetFlags, CGEventSourceCreate, CgEventFlags, CgEventSourceStateId,
+        CgEventTapLocation, CgKeyCode,
+    };
+
     type CFStringEncoding = u32;
     type CFAllocatorRef = *const c_void;
     type CFStringRef = *const c_void;
     type TISInputSourceRef = *mut c_void;
 
-    const KCG_HID_EVENT_TAP: CGEventTapLocation = 0;
-    const KCG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE: CGEventSourceStateID = 1;
+    const KCG_HID_EVENT_TAP: CgEventTapLocation = 0;
+    const KCG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE: CgEventSourceStateId = 1;
     const K_CF_STRING_ENCODING_ASCII: CFStringEncoding = 0x0600;
-    const KCG_EVENT_FLAG_MASK_SHIFT: CGEventFlags = 0x00020000;
-    const KEY_RETURN: CGKeyCode = 36;
-
-    #[repr(C)]
-    struct OpaqueCGEvent(c_void);
-    type CGEventRef = *mut OpaqueCGEvent;
-    #[repr(C)]
-    struct OpaqueCGEventSource(c_void);
-    type CGEventSourceRef = *mut OpaqueCGEventSource;
-
-    #[link(name = "CoreGraphics", kind = "framework")]
-    extern "C" {
-        fn CGEventSourceCreate(state_id: CGEventSourceStateID) -> CGEventSourceRef;
-        fn CGEventCreateKeyboardEvent(
-            source: CGEventSourceRef,
-            virtual_key: CGKeyCode,
-            key_down: bool,
-        ) -> CGEventRef;
-        fn CGEventSetFlags(event: CGEventRef, flags: CGEventFlags);
-        fn CGEventKeyboardSetUnicodeString(
-            event: CGEventRef,
-            string_length: usize,
-            unicode_string: *const u16,
-        );
-        fn CGEventPost(tap: CGEventTapLocation, event: CGEventRef);
-    }
+    const KCG_EVENT_FLAG_MASK_SHIFT: CgEventFlags = 0x00020000;
+    const KEY_RETURN: CgKeyCode = 36;
 
     #[link(name = "CoreFoundation", kind = "framework")]
     extern "C" {
-        fn CFRelease(cf: *const c_void);
         fn CFBooleanGetValue(boolean: *const c_void) -> u8;
         fn CFStringCreateWithCString(
             alloc: CFAllocatorRef,
@@ -427,6 +404,12 @@ mod macos_impl {
         static kTISPropertyInputSourceIsASCIICapable: CFStringRef;
     }
 }
+
+#[allow(unused_imports)]
+pub use macos_impl::{
+    is_secure_input_enabled, restore_input_source, set_streaming_ascii_guard, switch_to_ascii,
+    type_unicode_chunk, type_unicode_chunk_with_options, PreviousInputSource,
+};
 
 #[cfg(test)]
 mod tests {
@@ -485,7 +468,9 @@ mod tests {
     #[test]
 
     fn every_char_counts_toward_typed_chars_including_swallowed_ones() {
-        use super::macos_impl::classify_mac_keystroke;
+        use super::macos_impl::{
+            classify_mac_keystroke, type_unicode_chunk_with_sender, MacKeystroke,
+        };
         use crate::types::MacosNewlineMode;
 
         for mode in [
@@ -495,11 +480,24 @@ mod tests {
             MacosNewlineMode::Return,
         ] {
             let text = "上半句\r\n\r\n下半句";
-            let counted = text
+            let classified: Vec<_> = text
                 .chars()
                 .map(|ch| classify_mac_keystroke(ch, mode))
-                .count();
-            assert_eq!(counted, text.chars().count(), "{mode:?} 下计数必须守恒");
+                .collect();
+            assert_eq!(
+                classified.len(),
+                text.chars().count(),
+                "{mode:?} 下计数必须守恒"
+            );
+            assert_eq!(
+                classified
+                    .iter()
+                    .filter(|&&kind| kind == MacKeystroke::Swallow)
+                    .count(),
+                2
+            );
+            let typed = type_unicode_chunk_with_sender(text, mode, |_, _| Ok(())).unwrap();
+            assert_eq!(typed, text.chars().count(), "{mode:?} 下计数必须守恒");
         }
     }
 
@@ -620,9 +618,3 @@ mod tests {
         TypeError::EventAllocFailed
     }
 }
-
-#[allow(unused_imports)]
-pub use macos_impl::{
-    is_secure_input_enabled, restore_input_source, set_streaming_ascii_guard, switch_to_ascii,
-    type_unicode_chunk, type_unicode_chunk_with_options, PreviousInputSource,
-};

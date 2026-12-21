@@ -35,7 +35,8 @@ serde_json = "1"
 thiserror = "1"
 log = "0.4"
 uuid = { version = "1", features = ["v4"] }
-""" + "cpal = { version = \"=0.15.3\", path = " + json.dumps((app / "vendor/cpal").as_posix()) + " }\n"
+""" + "cpal = { version = \"=0.18.2\", path = " + json.dumps((app.parents[1] / "vendor/cpal").as_posix()) + " }\n"
+        + "openless-desktop-audio = { path = " + json.dumps((app.parents[1] / "crates/desktop-audio").as_posix()) + " }\n"
         + "micyou-dsp = { path = " + json.dumps((app / "crates/micyou-dsp").as_posix()) + " }\n")
     with (root / "Cargo.toml").open("a") as manifest:
         manifest.write("""

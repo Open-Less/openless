@@ -61,6 +61,7 @@ impl TextInserter {
         )
     }
 
+    #[cfg(test)]
     pub fn insert(
         &self,
         text: &str,
@@ -73,6 +74,7 @@ impl TextInserter {
         insert_with_clipboard_restore(text, restore_clipboard_after_paste, paste_shortcut)
     }
 
+    #[cfg(test)]
     pub fn insert_via_clipboard_fallback(
         &self,
         text: &str,
@@ -226,10 +228,12 @@ impl clipboard_delivery::ClipboardDelivery for NativeClipboardDelivery {
     }
 
     fn owned_sequence(&self) -> Option<u64> {
-        { self.receipt.as_ref().map(|r| r.revision) }
+        self.receipt.as_ref().map(|r| r.revision)
     }
     fn owns_write(&mut self, revision: Option<u64>) -> bool {
-        { self.receipt.as_ref().is_some_and(|r| Some(r.revision) == revision && owned_clipboard::owns(r)) }
+        self.receipt
+            .as_ref()
+            .is_some_and(|r| Some(r.revision) == revision && owned_clipboard::owns(r))
     }
 
     fn sequence(&self) -> Option<u64> {
@@ -271,6 +275,7 @@ pub(crate) fn copy_text_to_clipboard_if_current(
     )
 }
 
+#[cfg(test)]
 fn insert_with_clipboard_restore(
     text: &str,
     restore_clipboard_after_paste: bool,
@@ -285,11 +290,12 @@ fn insert_with_clipboard_restore(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn clipboard_revision_matches(expected: Option<u64>, current: Option<u64>) -> bool {
     expected.is_some() && expected == current
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 fn paste_keys(shortcut: PasteShortcut) -> (Vec<enigo::Key>, enigo::Key) {
     use enigo::Key;
     match shortcut {

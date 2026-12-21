@@ -14,4 +14,4 @@ openless-all/app/scripts/micyou-dsp.patch text eol=lf whitespace=-blank-at-eol
 # These two notices retain upstream's exact final blank line.
 openless-all/app/crates/micyou-dsp/LICENSE text eol=lf whitespace=-blank-at-eof
 openless-all/app/crates/micyou-infer/LICENSE text eol=lf whitespace=-blank-at-eof
-openless-all/desktop/linux/vendor/** linguist-vendored=true
+vendor/** -text linguist-vendored=true
