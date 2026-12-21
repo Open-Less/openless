@@ -2954,7 +2954,7 @@
     "testFailed": "测试失败",
     "engineStatusLabel": "内存中的引擎",
     "engineLoaded": "已加载：{{model}}",
-    "engineUnloaded": "未加载（首次听写需先加载模型）",
+    "engineUnloaded": "未加载，将在首次听写时加载模型",
     "loadNow": "立即加载",
     "releaseNow": "立即释放",
     "keepLoadedLabel": "保持加载多久",

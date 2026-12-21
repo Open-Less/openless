@@ -2954,7 +2954,7 @@
     "testFailed": "Test failed",
     "engineStatusLabel": "Engine in memory",
     "engineLoaded": "Loaded: {{model}}",
-    "engineUnloaded": "Not loaded (first transcription must load the model)",
+    "engineUnloaded": "Not loaded; it will load when you dictate for the first time",
     "loadNow": "Load now",
     "releaseNow": "Release now",
     "keepLoadedLabel": "Keep loaded for",

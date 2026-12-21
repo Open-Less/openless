@@ -16,7 +16,7 @@ pub fn initialize(data: &Path) {
 }
 struct Session { backend: std::sync::Weak<openless_core::OpenLessBackend>, collecting: AtomicBool, data: Mutex<Data>, feedback: Mutex<(u32, Option<String>)>, notice_clock: Mutex<NoticeTimer> }
 fn authorized(session: &Session) -> bool { session.backend.upgrade().is_some_and(|backend| backend.dictation_references_enabled()) }
-struct Data { dir: PathBuf, started: Instant, filter: ClipboardFilter, collector: Collector, notice: Option<String> }
+struct Data { dir: PathBuf, started: Instant, filter: Option<ClipboardFilter>, collector: Collector, notice: Option<String> }
 fn sessions() -> &'static Mutex<HashMap<SessionId, Arc<Session>>> {
     static SESSIONS: OnceLock<Mutex<HashMap<SessionId, Arc<Session>>>> = OnceLock::new();
     SESSIONS.get_or_init(Default::default)
@@ -33,7 +33,13 @@ fn collect(session: &Session, snapshot: crate::clipboard::Snapshot, stopped: boo
     if !authorized(session) { session.collecting.store(false, Ordering::Release); return; }
     if !stopped && !session.collecting.load(Ordering::Acquire) { return; }
     let (hash, size) = snapshot.content.as_ref().map(ClipboardContent::fingerprint).unwrap_or((0, 0));
-    match data.filter.observe(snapshot.revision, hash, size, snapshot.own) {
+    let Some(filter) = data.filter.as_mut() else {
+        // Clipboard reads can time out during startup. Establish a baseline on
+        // the first successful poll and keep the rest of this session active.
+        data.filter = Some(ClipboardFilter::new(snapshot.revision));
+        return;
+    };
+    match filter.observe(snapshot.revision, hash, size, snapshot.own) {
         FilterResult::Accept => {
             if let Some(content) = snapshot.content {
                 let elapsed = data.started.elapsed().as_millis() as u64;
@@ -55,10 +61,10 @@ impl Lease {
         if !enabled { return None; }
         let backend = backend_slot().lock().unwrap().upgrade()?;
         if !backend.dictation_references_enabled() { return None; }
-        let baseline = crate::clipboard::snapshot()?;
+        let baseline = crate::clipboard::snapshot().map(|snapshot| snapshot.revision);
         let dir = STORE.get()?.as_ref()?.begin(&id.to_string(), 0).ok()?;
         let session = Arc::new(Session { backend: Arc::downgrade(&backend), collecting: AtomicBool::new(true), feedback: Mutex::new((0, None)), notice_clock: Mutex::new(NoticeTimer::default()), data: Mutex::new(Data {
-            dir, started: Instant::now(), filter: ClipboardFilter::new(baseline.revision), collector: Collector::default(), notice: None,
+            dir, started: Instant::now(), filter: baseline.map(ClipboardFilter::new), collector: Collector::default(), notice: None,
         }) });
         sessions().lock().unwrap().insert(id, session.clone());
         let worker = session.clone();

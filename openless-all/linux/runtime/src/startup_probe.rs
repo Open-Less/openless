@@ -1,11 +1,11 @@
-//! Startup probing of every Linux desktop channel that can be authorized
-//! without a user gesture.
+//! Startup probes for Linux desktop channels that can be checked without
+//! taking ownership of a user-selected input method or opening a permission
+//! prompt. The hotkey manager owns its global-shortcut session, while AT-SPI
+//! text access is probed independently.
 //!
-//! Each probe is independent and runs on its own thread. The goal is that a
-//! cold start connects global shortcuts, AT-SPI text access, the IBus engine
-//! and a previously granted remote-desktop keyboard session concurrently,
-//! instead of leaving the channels disabled until the user opens settings and
-//! clicks each enable button.
+//! IBus registration and RemoteDesktop restoration stay user-triggered because
+//! activating either can steal or compete with the currently selected input
+//! method and portal session. They are reported separately in settings.
 
 use std::time::{Duration, Instant};
 

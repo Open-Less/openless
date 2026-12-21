@@ -287,7 +287,11 @@ impl Workspace {
             .lang
             .fmt("vocab.summary.words", &[("count", lib.phrases.len().to_string())]);
         let toggle_key = key.clone();
-        let mut actions = row().gap(dp(6.)).flex_shrink_0();
+        let mut actions = row()
+            .gap(dp(6.))
+            .flex_shrink_0()
+            .flex_wrap()
+            .justify_end();
         if present < lib.phrases.len() {
             let add_id = lib.id.clone();
             actions = actions.child(
@@ -336,9 +340,11 @@ impl Workspace {
                 col()
                     .min_w_0()
                     .flex_1()
+                    .gap(dp(2.))
                     .child(
                         row()
-                            .gap(dp(8.))
+                            .gap(dp(6.))
+                            .flex_wrap()
                             .child(
                                 label(lib.name.clone(), 14., p.text)
                                     .font_weight(FontWeight::MEDIUM)
@@ -352,12 +358,7 @@ impl Workspace {
                             }))),
                     )
                     .when(lib.disabled, |d| {
-                        d.child(
-                            row().pt(dp(2.)).child(p.badge(collect_label(
-                                self.lang,
-                                "removed",
-                            ))),
-                        )
+                        d.child(p.badge(collect_label(self.lang, "removed")))
                     }),
             )
             .child(actions)
@@ -419,12 +420,11 @@ impl Workspace {
     }
 
     fn collect_word_row(&self, scope: &str, index: usize, cx: &Context<Self>) -> Div {
+        let p = self.p;
         let v = &self.vocabulary;
         let Some(word) = v.data.words.get(index) else {
             return div();
         };
-        let p = self.p;
-        let id = word.id.clone();
         let phrase = word.phrase.clone();
         let hits = word.hits;
         let enabled = word.enabled;
@@ -683,3 +683,23 @@ impl Workspace {
         );
     }
 }
+
+#[cfg(test)]
+mod contract_tests {
+    #[test]
+    fn collect_library_header_wraps_metadata_and_actions() {
+        let source = include_str!("collect.rs");
+        let library_header = source
+            .split("fn collect_library_card(")
+            .nth(1)
+            .expect("library card implementation")
+            .split("fn collect_word_row(")
+            .next()
+            .expect("library card body");
+
+        assert!(library_header.contains(".gap(dp(2.))"));
+        assert!(library_header.contains(".flex_wrap()"));
+        assert!(library_header.contains("collect_label(self.lang, \"removed\")"));
+    }
+}
+

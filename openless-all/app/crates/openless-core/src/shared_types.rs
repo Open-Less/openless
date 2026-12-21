@@ -225,7 +225,7 @@ pub enum LinuxSelectionBackend {
     Primary,
 }
 impl LinuxSelectionBackend {
-    pub const ALL: [Self; 4] = [Self::Fcitx5, Self::AtSpi2, Self::ForeignToplevel, Self::Primary];
+    pub const ALL: [Self; 3] = [Self::Fcitx5, Self::AtSpi2, Self::Primary];
     pub fn id(self) -> &'static str {
         match self {
             Self::Fcitx5 => "fcitx5",
@@ -238,7 +238,14 @@ impl LinuxSelectionBackend {
 }
 pub fn default_linux_selection_backend_priority() -> Vec<LinuxSelectionBackend> { LinuxSelectionBackend::ALL.to_vec() }
 pub fn normalize_linux_selection_backend_priority(input: &[LinuxSelectionBackend]) -> Vec<LinuxSelectionBackend> {
-    normalize_linux_priority(input, LinuxSelectionBackend::ALL)
+    normalize_linux_priority(
+        &input
+            .iter()
+            .copied()
+            .filter(|backend| *backend != LinuxSelectionBackend::ForeignToplevel)
+            .collect::<Vec<_>>(),
+        LinuxSelectionBackend::ALL,
+    )
 }
 
 /// Generic Linux priority normalization: first occurrence wins, missing
@@ -2590,7 +2597,7 @@ mod tests {
     fn linux_other_backend_priorities_default_and_normalize() {
         assert_eq!(LinuxOverlayBackend::ALL, [LinuxOverlayBackend::WaylandLayerShell, LinuxOverlayBackend::WaylandXdgToplevel, LinuxOverlayBackend::X11Popup]);
         assert_eq!(LinuxActiveAppBackend::ALL, [LinuxActiveAppBackend::Fcitx5, LinuxActiveAppBackend::AtSpi2, LinuxActiveAppBackend::ForeignToplevel, LinuxActiveAppBackend::Compositor]);
-        assert_eq!(LinuxSelectionBackend::ALL, [LinuxSelectionBackend::Fcitx5, LinuxSelectionBackend::AtSpi2, LinuxSelectionBackend::ForeignToplevel, LinuxSelectionBackend::Primary]);
+        assert_eq!(LinuxSelectionBackend::ALL, [LinuxSelectionBackend::Fcitx5, LinuxSelectionBackend::AtSpi2, LinuxSelectionBackend::Primary]);
         let empty = UserPreferences::decode_with_profile(b"{}", &PlatformProfile::linux()).unwrap();
         assert_eq!(empty.linux_overlay_backend_priority, LinuxOverlayBackend::ALL.to_vec());
         assert_eq!(empty.linux_active_app_backend_priority, LinuxActiveAppBackend::ALL.to_vec());
@@ -2598,7 +2605,7 @@ mod tests {
         let custom = UserPreferences::decode_with_profile(br#"{"linuxOverlayBackendPriority":["x11Popup"],"linuxActiveAppBackendPriority":["compositor","fcitx5"],"linuxSelectionBackendPriority":["primary","primary"]}"#, &PlatformProfile::linux()).unwrap();
         assert_eq!(custom.linux_overlay_backend_priority, vec![LinuxOverlayBackend::X11Popup, LinuxOverlayBackend::WaylandLayerShell, LinuxOverlayBackend::WaylandXdgToplevel]);
         assert_eq!(custom.linux_active_app_backend_priority, vec![LinuxActiveAppBackend::Compositor, LinuxActiveAppBackend::Fcitx5, LinuxActiveAppBackend::AtSpi2, LinuxActiveAppBackend::ForeignToplevel]);
-        assert_eq!(custom.linux_selection_backend_priority, vec![LinuxSelectionBackend::Primary, LinuxSelectionBackend::Fcitx5, LinuxSelectionBackend::AtSpi2, LinuxSelectionBackend::ForeignToplevel]);
+        assert_eq!(custom.linux_selection_backend_priority, vec![LinuxSelectionBackend::Primary, LinuxSelectionBackend::Fcitx5, LinuxSelectionBackend::AtSpi2]);
         let json = serde_json::to_value(&custom).unwrap();
         assert_eq!(json["linuxOverlayBackendPriority"], serde_json::json!(["x11Popup","waylandLayerShell","waylandXdgToplevel"]));
         assert_eq!(json["linuxActiveAppBackendPriority"], serde_json::json!(["compositor","fcitx5","atSpi2","foreignToplevel"]));

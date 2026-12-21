@@ -578,6 +578,7 @@ impl Workspace {
         );
         for (id, key, hint) in [
             ("global", "desktop.linuxGlobal", "desktop.linuxGlobalHint"),
+            ("x11", "desktop.linuxX11", "desktop.linuxX11Hint"),
             ("text", "desktop.linuxText", "desktop.linuxTextHint"),
             ("ibus", "desktop.linuxIbus", "desktop.linuxIbusHint"),
             ("portal", "desktop.linuxPortal", "desktop.linuxPortalHint"),
@@ -617,7 +618,7 @@ impl Workspace {
                     d.child(p.badge(self.t("desktop.linuxRecommended")))
                 })
                 .child(self.status_badge(self.t(title), active))
-                .when(!(id == "portal" && active), |d| {
+                .when(!(id == "portal" && active) && id != "x11", |d| {
                     d.child(p.button(id, self.t(button)).when_else(
                         !state.updating,
                         |d| {

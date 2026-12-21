@@ -63,7 +63,9 @@ fn start_service() -> Option<Service> {
                     Ok(Request::WriteIfOwned(text,expected,reply)) => {
                         let result = match original(expected,generation) {
                             None => Ok(None),
-                            Some(expected) => acknowledged(native.write_if_owned(text,&expected),generation),
+                            Some(expected) => native.write_if_owned(text, &expected).map(|receipt| {
+                                receipt.map(|receipt| tagged(receipt, generation))
+                            }),
                         };
                         let _ = reply.send(result);
                     }
@@ -196,10 +198,19 @@ mod native {
         pub fn pump(&mut self) -> bool { match self { Self::Ext(c) => c.pump(), Self::Wayland(c) => c.pump(), #[cfg(feature = "x11-clipboard")] Self::X11(c) => c.pump() } }
         pub fn read(&mut self) -> Option<Snapshot> { match self { Self::Ext(c) => c.read(), Self::Wayland(c) => c.read(), #[cfg(feature = "x11-clipboard")] Self::X11(c) => c.read() } }
         pub fn write(&mut self, text: String) -> Option<Receipt> { match self { Self::Ext(c) => c.write(text), Self::Wayland(c) => c.write(text), #[cfg(feature = "x11-clipboard")] Self::X11(c) => c.write(text) } }
-        pub fn write_if_owned(&mut self, text: String, expected: &Receipt) -> Option<Receipt> {
+        pub fn write_if_owned(&mut self, text: String, expected: &Receipt) -> Result<Option<Receipt>, openless_core::BackendError> {
             match self {
-                Self::Ext(_) | Self::Wayland(_) => { let _ = (text, expected); None },
-                #[cfg(feature = "x11-clipboard")] Self::X11(c) => c.write_if_owned(text, expected),
+                Self::Ext(_) | Self::Wayland(_) => Err(openless_core::BackendError::new(
+                    openless_core::BackendErrorCode::Unsupported,
+                    "Conditional clipboard replacement is unavailable on this Wayland protocol",
+                )),
+                #[cfg(feature = "x11-clipboard")]
+                Self::X11(c) => c.write_if_owned(text, expected).map(Some).ok_or_else(|| {
+                    openless_core::BackendError::new(
+                        openless_core::BackendErrorCode::OutcomeUnknown,
+                        "Conditional clipboard replacement was dispatched but could not be verified",
+                    )
+                }),
             }
         }
         pub fn owns(&mut self, receipt: &Receipt) -> bool { match self { Self::Ext(c) => c.owns(receipt), Self::Wayland(c) => c.owns(receipt), #[cfg(feature = "x11-clipboard")] Self::X11(c) => c.owns(receipt) } }

@@ -877,7 +877,6 @@ mod tests {
                 openless_core::LinuxSelectionBackend::Primary,
                 openless_core::LinuxSelectionBackend::Fcitx5,
                 openless_core::LinuxSelectionBackend::AtSpi2,
-                openless_core::LinuxSelectionBackend::ForeignToplevel,
             ]
         );
         handle.set(&[
@@ -888,7 +887,7 @@ mod tests {
         ]);
         assert_eq!(
             handle.get()[0],
-            openless_core::LinuxSelectionBackend::ForeignToplevel
+            openless_core::LinuxSelectionBackend::Fcitx5
         );
         assert_eq!(
             SelectionBackendPriorityHandle::default().get(),

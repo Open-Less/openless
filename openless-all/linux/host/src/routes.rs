@@ -74,16 +74,21 @@ impl TextInserter for Routes {
                 match route.begin(id, context.clone()).await {
                     Ok(session) => sessions.push(session),
                     Err(e) if e.code == BackendErrorCode::Unsupported => continue,
-                    Err(e) => return Err(e),
+                    Err(e) => {
+                        crate::dictation_references::retire(id);
+                        return Err(e);
+                    }
                 }
             }
             if sessions.is_empty() {
+                crate::dictation_references::retire(id);
                 return Err(BackendError::new(
                     BackendErrorCode::Unsupported,
                     "No connected insertion backend",
                 ));
             }
             Ok(Arc::new(Session {
+                session_id: id,
                 sessions,
                 verify,
                 cancelled: Default::default(),
@@ -96,6 +101,7 @@ impl TextInserter for Routes {
 
 #[derive(Clone)]
 struct Session {
+    session_id: SessionId,
     sessions: Vec<Arc<dyn TextInsertionSession>>,
     verify: Option<Verifier>,
     cancelled: Arc<AtomicBool>,
@@ -172,28 +178,33 @@ impl TextInsertionSession for Session {
                 }
             }
             let Some((result, missed)) = last else {
+                crate::dictation_references::retire(this.session_id);
                 return Err(BackendError::new(
                     BackendErrorCode::Unsupported,
                     "No connected insertion backend",
                 ));
             };
             if missed {
+                crate::dictation_references::retire(this.session_id);
                 return Err(BackendError::new(
                     BackendErrorCode::Unsupported,
                     "No insertion route wrote the text; the focused field is unchanged",
                 ));
             }
+            crate::dictation_references::retire(this.session_id);
             result
         })
     }
     fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
         self.cancelled.store(true, Ordering::Release);
         let sessions = self.sessions.clone();
+        let session_id = self.session_id;
         Box::pin(async move {
             let mut result = Ok(());
             for session in sessions {
                 result = result.and(session.cancel().await);
             }
+            crate::dictation_references::retire(session_id);
             result
         })
     }
@@ -284,6 +295,7 @@ mod tests {
             .collect();
         (
             Session {
+                session_id: SessionId::new(),
                 sessions,
                 verify,
                 cancelled: Default::default(),
@@ -383,6 +395,7 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let script = Scripted::new(&[], WriteVerification::Missed);
         let session = Session {
+            session_id: SessionId::new(),
             sessions: vec![Arc::new(Copied(calls.clone())) as Arc<dyn TextInsertionSession>],
             verify: script.verifier(),
             cancelled: Default::default(),
