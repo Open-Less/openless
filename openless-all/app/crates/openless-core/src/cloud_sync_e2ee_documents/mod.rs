@@ -39,6 +39,9 @@ pub(crate) fn is_optional_portable_preference(id: &str) -> bool {
     // before image may predate the first V2 capsule mode. Rebuilding that image
     // must clear a V2 value partially written by the failed target, not retain
     // it from the receiver's current preferences and fail strict verification.
+    // Translation target language lists default to empty and were added after
+    // some saved baselines. A missing value without a tombstone is materialized
+    // from the receiver, while an explicit tombstone clears the list.
     matches!(
         id,
         "translationShiftTapCount" | "capsuleDisplayModeV2" | "translationTargetLanguages"

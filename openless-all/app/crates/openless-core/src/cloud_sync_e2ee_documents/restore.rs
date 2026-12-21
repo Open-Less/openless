@@ -564,3 +564,53 @@ async fn finish(
     receipt.journal_cleanup_pending = storage.clear(journal.scope.clone()).await.is_err();
     Ok(receipt)
 }
+
+#[cfg(test)]
+mod preference_materialization_tests {
+    use super::*;
+    use crate::cloud_sync_e2ee_protocol::types::{DocumentKind, LogicalDocument, Tombstone};
+
+    #[test]
+    fn translation_target_languages_absence_preserves_old_value_unless_tombstoned() {
+        let mut before = super::super::tests::sample().documents().clone();
+        before.documents.push(LogicalDocument {
+            id: "translationTargetLanguages".into(),
+            kind: DocumentKind::Preferences,
+            schema_version: 1,
+            value: serde_json::json!(["English", "Japanese"]),
+        });
+        let target = before.source_device.clone();
+
+        let mut absent_without_delete = before.clone();
+        absent_without_delete.documents.retain(|document| {
+            !(document.kind == DocumentKind::Preferences
+                && document.id == "translationTargetLanguages")
+        });
+        materialize_receiver_fields(&mut absent_without_delete, &before, &target).unwrap();
+        assert!(absent_without_delete.documents.iter().any(|document| {
+            document.kind == DocumentKind::Preferences
+                && document.id == "translationTargetLanguages"
+                && document.value == serde_json::json!(["English", "Japanese"])
+        }));
+
+        let mut explicitly_deleted = before.clone();
+        explicitly_deleted.documents.retain(|document| {
+            !(document.kind == DocumentKind::Preferences
+                && document.id == "translationTargetLanguages")
+        });
+        explicitly_deleted.tombstones.push(Tombstone {
+            id: "translationTargetLanguages".into(),
+            kind: DocumentKind::Preferences,
+            deleted_at: "2026-12-21T00:00:00Z".into(),
+            base_revision: Revision::new(3),
+        });
+        materialize_receiver_fields(&mut explicitly_deleted, &before, &target).unwrap();
+        assert!(!explicitly_deleted.documents.iter().any(|document| {
+            document.kind == DocumentKind::Preferences
+                && document.id == "translationTargetLanguages"
+        }));
+        assert!(explicitly_deleted.tombstones.iter().any(|mark| {
+            mark.kind == DocumentKind::Preferences && mark.id == "translationTargetLanguages"
+        }));
+    }
+}
