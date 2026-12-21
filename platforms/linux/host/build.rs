@@ -1,8 +1,5 @@
-#[path = "../../shared/build_namespace.rs"]
-mod build_namespace;
-
 fn main() {
-    build_namespace::emit("top.openless.linux", true);
+    openless_build_support::build_namespace::emit("top.openless.linux", true);
     println!("cargo:rerun-if-env-changed=OPENLESS_LINUX_VERSION");
     let state: serde_json::Value = serde_json::from_str(include_str!("../../../version.json"))
         .expect("invalid version.json");

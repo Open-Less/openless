@@ -1,7 +1,4 @@
-#[path = "../../platforms/shared/build_namespace.rs"]
-mod build_namespace;
-#[path = "../../platforms/macos/speech_build.rs"]
-mod speech_build;
+use openless_build_support::{build_namespace, speech_build};
 
 fn main() {
     build_namespace::emit("com.openless.app", true);
@@ -13,7 +10,8 @@ fn main() {
     println!("cargo::rustc-check-cfg=cfg(local_asr_sherpa)");
     match std::env::var("CARGO_CFG_TARGET_OS").unwrap().as_str() {
         "macos" => {
-            speech_build::link_macos_compiler_runtime();
+            let compiler = cc::Build::new().get_compiler();
+            speech_build::link_macos_compiler_runtime(compiler.path());
             if std::env::var("PROFILE").as_deref() == Ok("release")
                 && std::env::var("DEBUG").as_deref() == Ok("false")
             {
@@ -79,6 +77,6 @@ fn main() {
                 println!("cargo:rustc-link-lib={library}");
             }
         }
-        _ => panic!("Use desktop/linux/Cargo.toml for the Linux audio backend"),
+        _ => panic!("Use apps/desktop/linux/Cargo.toml for the Linux audio backend"),
     }
 }

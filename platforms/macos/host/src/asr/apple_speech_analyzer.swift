@@ -4,7 +4,7 @@ import AVFoundation
 import Foundation
 import Speech
 
-// Mirrored by `Outcome` in apple_speech_analyzer.rs.
+// Mirrored by `Outcome` in apple_speech/analyzer.rs.
 private let ok: Int32 = 0
 private let unsupported: Int32 = 1
 private let modelMissing: Int32 = 2

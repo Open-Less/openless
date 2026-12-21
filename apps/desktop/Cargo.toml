@@ -12,11 +12,7 @@ publish = false
 [[bin]]
 name = "openless"
 path = "src/main.rs"
-test = false
-
-[[test]]
-name = "apple_speech"
-path = "../../platforms/macos/host/tests/apple_speech.rs"
+test = true
 
 [features]
 issue-1266-diagnostics = []
@@ -29,6 +25,7 @@ required-features = ["perf-bench"]
 
 [build-dependencies]
 cc = "1"
+openless-build-support = { path = "../../crates/build-support" }
 
 [dependencies]
 openless-desktop-audio = { path = "../../crates/desktop-audio" }

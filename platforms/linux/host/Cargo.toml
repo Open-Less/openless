@@ -8,6 +8,7 @@ rust-version = "1.99"
 publish = false
 
 [build-dependencies]
+openless-build-support = { path = "../../../crates/build-support" }
 serde_json = "1"
 
 [dev-dependencies]

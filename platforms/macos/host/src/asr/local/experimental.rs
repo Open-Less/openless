@@ -6,7 +6,6 @@ use openless_core::{
     AudioConsumer, BackendError, BackendErrorCode, DictationContext, SessionId, TextStreamSink,
     TranscriptOutput, TranscriptionEngine, TranscriptionSession,
 };
-#[path = "experimental/compute_policy.rs"]
 mod compute_policy;
 
 use std::path::PathBuf;
@@ -15,8 +14,7 @@ use std::sync::{
     Arc, Mutex,
 };
 
-#[cfg(target_arch = "aarch64")]
-#[path = "experimental/textstream.rs"]
+#[cfg(any(target_arch = "aarch64", test))]
 mod textstream;
 
 fn failure(e: impl std::fmt::Display) -> BackendError {
@@ -519,5 +517,4 @@ mod tests {
 }
 
 #[cfg(target_arch = "aarch64")]
-#[path = "experimental/gemma.rs"]
 mod gemma;

@@ -24,8 +24,10 @@ pub fn emit(default_id: &str, desktop: bool) {
         // A single override would still share either app state or login credentials.
         let official =
             id.eq_ignore_ascii_case(default_id) || directory.eq_ignore_ascii_case("OpenLess");
-        assert!(!official || (id == default_id && directory == "OpenLess"),
-            "set both OPENLESS_BUNDLE_ID and OPENLESS_APP_DIR_NAME to distinct values for a personal installation");
+        assert!(
+            !official || (id == default_id && directory == "OpenLess"),
+            "set both OPENLESS_BUNDLE_ID and OPENLESS_APP_DIR_NAME to distinct values for a personal installation"
+        );
     }
     let legacy = if id == default_id && directory == "OpenLess" {
         ".openless".to_owned()

@@ -6371,6 +6371,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "openless-build-support"
+version = "0.1.0"
+
+[[package]]
 name = "openless-capsule"
 version = "0.1.0"
 dependencies = [
@@ -6463,6 +6467,7 @@ dependencies = [
  "minisign-verify",
  "objc2 0.5.3",
  "objc2-foundation 0.2.2",
+ "openless-build-support",
  "openless-core",
  "openless-desktop-audio",
  "openless-desktop-host",
@@ -6592,6 +6597,7 @@ dependencies = [
  "local-ip-address",
  "log",
  "oo7",
+ "openless-build-support",
  "openless-core",
  "openless-desktop-audio",
  "openless-remote-tls",

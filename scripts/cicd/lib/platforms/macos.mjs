@@ -239,9 +239,9 @@ export function checkMacos({
     if (scratch) rmSync(scratch, { recursive: true, force: true });
   }
 
-  runCommand('cargo', ['test', '--locked', '--test', 'apple_speech', '--', '--test-threads=1'], {
+  runCommand('cargo', ['test', '--locked', '--bin', 'openless', '--', '--test-threads=1'], {
     cwd: DESKTOP_ROOT, env: cargoEnv, dryRun,
-    title: 'Verify the Apple Speech bridge',
+    title: 'Verify macOS desktop binary unit tests',
   });
 
   const delivery = [

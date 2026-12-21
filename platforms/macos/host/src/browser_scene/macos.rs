@@ -461,3 +461,31 @@ pub(crate) unsafe fn enrich(
         selected_tab: tab.map(|(_, tab)| tab),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_metadata_grant_skips_native_reads() {
+        // SAFETY: `grant.app_metadata` is false, so `enrich` returns `None`
+        // before calling `verify` or inspecting the null AX pointers.
+        let result = unsafe {
+            enrich(
+                1,
+                BrowserFamily::Safari,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                SceneAuthorization {
+                    app_metadata: false,
+                    browser_metadata: false,
+                    selected_text: false,
+                    epoch: 0,
+                },
+                true,
+                || panic!("no native focus verification before authorization"),
+            )
+        };
+        assert!(result.is_none());
+    }
+}

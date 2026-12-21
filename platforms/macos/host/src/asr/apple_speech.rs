@@ -9,16 +9,18 @@ use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::{AnyClass, AnyObject, Bool};
 use objc2::{msg_send, sel};
 use openless_core::{
-    AudioConsumer, BackendError, BackendErrorCode, DictationContext, LocalAsrPreparePhase,
-    LocalAsrPrepareProgress, LocalAsrRuntimeKind, SessionId, TextStreamSink, TranscriptOutput,
+    AudioConsumer, BackendError, BackendErrorCode, DictationContext,
+    LocalAsrPrepareProgress, SessionId, TextStreamSink, TranscriptOutput,
     TranscriptionEngine, TranscriptionSession,
 };
+#[cfg(target_arch = "aarch64")]
+use openless_core::{LocalAsrPreparePhase, LocalAsrRuntimeKind};
 use parking_lot::Mutex;
 
 use crate::asr::wav::encode_wav_16k_mono;
 use crate::asr::RawTranscript;
 
-#[path = "apple_speech_analyzer.rs"]
+#[cfg(any(target_arch = "aarch64", test))]
 mod analyzer;
 
 const RECOGNITION_WAIT: Duration = Duration::from_secs(60);
@@ -164,8 +166,10 @@ fn transcribe_pcm_blocking(
         .iter()
         .map(|chunk| i16::from_le_bytes(*chunk))
         .collect();
-    let cancelled = || cancel_flag.load(Ordering::SeqCst);
-    match analyzer::transcribe(&samples, duration_ms, locale, &cancelled) {
+    #[cfg(not(target_arch = "aarch64"))]
+    let _ = model_progress;
+    #[cfg(target_arch = "aarch64")]
+    match analyzer::transcribe(&samples, duration_ms, locale, &|| cancel_flag.load(Ordering::SeqCst)) {
         analyzer::Outcome::Text(text) => {
             log::info!(
                 "[apple-speech] SpeechAnalyzer finished: {} chars",
@@ -179,6 +183,9 @@ fn transcribe_pcm_blocking(
         analyzer::Outcome::Failed(error) => {
             log::warn!("[apple-speech] SpeechAnalyzer failed: {error}")
         }
+    }
+    if cancel_flag.load(Ordering::SeqCst) {
+        bail!("语音识别已取消");
     }
     log::info!("[apple-speech] using SFSpeechRecognizer");
 
@@ -210,6 +217,7 @@ fn transcribe_pcm_blocking(
 }
 
 /// Downloads the model in the background; dictation uses the old engine meanwhile.
+#[cfg(target_arch = "aarch64")]
 fn install_model(locale: Option<&str>, report: ModelProgress) {
     static INSTALLING: AtomicBool = AtomicBool::new(false);
     if INSTALLING.swap(true, Ordering::AcqRel) {

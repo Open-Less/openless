@@ -48,7 +48,7 @@ Keep assertions/field names and pass/fail metadata as evidence. Do not copy user
 pages, native handles, control tokens, raw URLs, field values or page text to logs.
 Stop the loopback server after the acceptance session.
 
-Automated targets (from `openless-all/app`):
+Automated targets (from the repository root):
 
 ```text
 cargo test --locked -p openless-core frozen_scene_reaches_the_request_and_preserves_the_explicit_style_and_privacy_switch
@@ -56,6 +56,7 @@ cargo test --locked -p openless-core shipped_agent_scene_reaches_the_real_routin
 cargo test --locked -p openless-desktop-host --test ask_native
 cargo test --locked -p openless-desktop-host --test browser_scene
 cargo test --locked -p openless-desktop-host --test browser_capture_authorization
+cargo test --locked -p openless-desktop --bin openless browser_scene::macos::tests::missing_metadata_grant_skips_native_reads
 ```
 
-> Note: `platforms/macos/host/tests/browser_scene_macos.rs` was orphaned when desktop builds consolidated into `apps/desktop/Cargo.toml`; verify macOS native browser behavior manually on real browsers (Safari, Chrome, Edge, ego lite, Dia, ChatGPT embedded browser) until re-attached to a Cargo test target. Record failures as unsupported/failed device evidence and never expose actual page text in logs.
+> Note: The hardware-free macOS admission check `missing_metadata_grant_skips_native_reads` lives in `platforms/macos/host/src/browser_scene/macos.rs` and runs under `openless-desktop --bin openless`. Continue verifying real macOS native browser behavior manually on real browsers (Safari, Chrome, Edge, ego lite, Dia, ChatGPT embedded browser); record failures as unsupported/failed device evidence and never expose actual page text in logs.

@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/build-support",
     "crates/micyou-dsp",
     "crates/micyou-infer",
     "crates/ask-host",
@@ -24,6 +25,7 @@ members = [
 ]
 # Host-neutral checks by default. Each product is selected explicitly by ./build.
 default-members = [
+    "crates/build-support",
     "crates/micyou-dsp",
     "crates/micyou-infer",
     "crates/ask-host",

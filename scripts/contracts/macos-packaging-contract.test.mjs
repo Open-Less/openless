@@ -156,10 +156,15 @@ assert.match(
   checkDryRun,
   new RegExp(`\\[dry-run\\] \\(cwd=${esc(REPO_ROOT)}\\) cargo test --locked --package openless-core`),
 );
+const desktopManifest = readFileSync(join(DESKTOP_ROOT, 'Cargo.toml'), 'utf8');
+assert.doesNotMatch(desktopManifest, /^\s*test\s*=\s*false\s*$/m);
+assert.doesNotMatch(desktopManifest, /platforms\/macos\/host\/tests\/apple_speech\.rs/);
+
 assert.match(
   checkDryRun,
-  new RegExp(`\\[dry-run\\] \\(cwd=${esc(DESKTOP_ROOT)}\\) cargo test --locked --test apple_speech`),
+  new RegExp(`\\[dry-run\\] \\(cwd=${esc(DESKTOP_ROOT)}\\) cargo test --locked --bin openless -- --test-threads=1`),
 );
+assert.doesNotMatch(checkDryRun, /--test apple_speech/);
 assert.match(
   checkDryRun,
   new RegExp(

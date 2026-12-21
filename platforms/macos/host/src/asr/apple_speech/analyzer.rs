@@ -1,7 +1,10 @@
 //! Bridge to SpeechAnalyzer + SpeechTranscriber (macOS 26+, Apple Silicon).
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(target_arch = "aarch64")]
+use std::time::Instant;
 
+#[cfg(target_arch = "aarch64")]
 pub(super) enum Outcome {
     Text(String),
     Unsupported,
@@ -109,20 +112,10 @@ mod ffi {
     }
 }
 
-// The Intel release runner's default Xcode has no macOS 26 SDK.
-#[cfg(not(target_arch = "aarch64"))]
-mod ffi {
-    use super::*;
-    pub fn transcribe(_: &[i16], _: Option<&str>, _: &dyn Fn() -> bool) -> Outcome {
-        Outcome::Unsupported
-    }
-    pub fn install(_: Option<&str>, _: &dyn Fn(f64)) -> Outcome {
-        Outcome::Unsupported
-    }
-}
-
+#[cfg(target_arch = "aarch64")]
 pub(super) use ffi::install;
 
+#[cfg(target_arch = "aarch64")]
 pub(super) fn transcribe(
     samples: &[i16],
     duration_ms: u64,
@@ -178,6 +171,7 @@ mod tests {
         assert_eq!(time_budget(600_000), Duration::from_secs(120));
     }
 
+    #[cfg(target_arch = "aarch64")]
     #[test]
     fn cancellation_stops_before_the_old_engine_is_considered() {
         let outcome = transcribe(&[0; 16_000 * 30], 30_000, Some("zh-CN"), &|| true);
@@ -185,6 +179,7 @@ mod tests {
         assert!(!matches!(outcome, Outcome::Failed(_)));
     }
 
+    #[cfg(target_arch = "aarch64")]
     #[test]
     fn unsupported_language_is_reported_without_an_error() {
         let outcome = transcribe(&[0; 1_600], 100, Some("nl-NL"), &|| false);
