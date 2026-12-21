@@ -26,6 +26,7 @@ struct AppRouteView: View {
         entry: entry,
         content: controller.content,
         providers: controller.providers,
+        audioSession: controller.audioSession,
         dialogAPI: dialogAPI
       )
       .zoomTransitionDestination(id: "history-\(entry.id)", in: zoomNS)

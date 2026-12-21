@@ -15943,6 +15943,42 @@
         "App/Speech/AudioPCM.swift:26"
       ],
       "translationSource": "Native iOS permission hint"
+    },
+    "正在录音中，请先停止录音再播放。": {
+      "callsites": [
+        "Packages/OpenLessShared/Sources/OpenLessShared/AudioSessionCoordinator.swift:34"
+      ],
+      "translationSource": "Native iOS unified audio session arbitration error"
+    },
+    "音频会话已关闭。": {
+      "callsites": [
+        "Packages/OpenLessShared/Sources/OpenLessShared/AudioSessionCoordinator.swift:39"
+      ],
+      "translationSource": "Native iOS unified audio session arbitration error"
+    },
+    "系统音频服务已重置，请重新播放。": {
+      "callsites": [
+        "App/HistoryAudioPlayer.swift:136"
+      ],
+      "translationSource": "Native iOS history playback audio reset recovery"
+    },
+    "系统音频服务已重置，请重试。": {
+      "callsites": [
+        "Packages/OpenLessShared/Sources/OpenLessShared/AudioSessionCoordinator.swift:36"
+      ],
+      "translationSource": "Native iOS unified audio session arbitration error"
+    },
+    "音频输出设备已断开，请重新播放。": {
+      "callsites": [
+        "Packages/OpenLessShared/Sources/OpenLessShared/AudioSessionCoordinator.swift:37"
+      ],
+      "translationSource": "Native iOS unified audio session arbitration error"
+    },
+    "音频会话启动失败，请重试。": {
+      "callsites": [
+        "Packages/OpenLessShared/Sources/OpenLessShared/AudioSessionCoordinator.swift:38"
+      ],
+      "translationSource": "Native iOS unified audio session arbitration error"
     }
   },
   "infoPlistEntries": {

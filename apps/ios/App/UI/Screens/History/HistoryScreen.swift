@@ -528,7 +528,7 @@ struct HistoryDetailView: View {
   @ObservedObject var providers: ProviderConfigUseCase
   let dialogAPI: DialogAPI
 
-  @StateObject private var audioPlayer = HistoryAudioPlayer()
+  @StateObject private var audioPlayer: HistoryAudioPlayer
   @State private var audioURL: URL?
   @State private var repolishedPreview: String?
   @State private var repolishError: String?
@@ -539,6 +539,20 @@ struct HistoryDetailView: View {
   @State private var retranscribing = false
   @State private var retranscribeError: String?
   @Environment(\.dismiss) private var dismiss
+
+  init(
+    entry: CoreHistoryEntry,
+    content: ContentLibraryUseCase,
+    providers: ProviderConfigUseCase,
+    audioSession: AudioSessionCoordinator,
+    dialogAPI: DialogAPI
+  ) {
+    self.entry = entry
+    self.content = content
+    self.providers = providers
+    self.dialogAPI = dialogAPI
+    _audioPlayer = StateObject(wrappedValue: HistoryAudioPlayer(audioSession: audioSession))
+  }
 
   private var liveEntry: CoreHistoryEntry {
     content.historyState.value?.first(where: { $0.id == entry.id }) ?? entry
@@ -747,6 +761,15 @@ struct HistoryDetailView: View {
                     ) {
                       Task { await runRetranscribe() }
                     }
+                  }
+                }
+
+                AnimatedHeightReveal(isExpanded: audioPlayer.error != nil) {
+                  if let message = audioPlayer.error {
+                    Text(message)
+                      .font(.caption)
+                      .foregroundStyle(AppDesign.danger)
+                      .frame(maxWidth: .infinity, alignment: .leading)
                   }
                 }
 

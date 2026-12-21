@@ -266,14 +266,12 @@ final class HostAudioRuntimeAdapter: AudioRuntimePort {
   var pipStatusTitle: String { pip.statusTitle }
 
   func activatePiP() {
-    audio.setStandbyKeepAliveArmed(true)
     pip.activate(defaultHidden: true)
     pip.startIfPossible()
   }
 
   func deactivatePiP() {
     pip.deactivate()
-    audio.setStandbyKeepAliveArmed(false)
   }
 
   func startCapture(
@@ -343,8 +341,9 @@ final class UnavailableCoreControlPort: CoreControlPort {
 
 // MARK: - Single Composition Root (`ApplicationServices`)
 
-/// Assembles `CoreBridge`, `NativeSpeechService`, `PiPKeepAliveController`, `OnDemandAudioController`,
-/// `Mailbox`, `HostLivenessProbe`, Darwin command observers, and the 4 single-responsibility UseCases.
+/// Assembles `CoreBridge`, `NativeSpeechService`, `AudioSessionCoordinator`,
+/// `PiPKeepAliveController`, `OnDemandAudioController`, `Mailbox`, `HostLivenessProbe`,
+/// Darwin command observers, and the 4 single-responsibility UseCases.
 @MainActor
 final class ApplicationServices {
   let voice: VoiceSessionUseCase
@@ -352,6 +351,7 @@ final class ApplicationServices {
   let content: ContentLibraryUseCase
   let account: AccountSyncUseCase
   let permissions: IOSPermissionStore
+  let audioSession: AudioSessionCoordinator
 
   let coreBridge: CoreBridge?
   let speechService: NativeSpeechService
@@ -386,8 +386,10 @@ final class ApplicationServices {
     self.permissions = permissionStore
 
     let speech = NativeSpeechService(permissions: permissionStore)
+    let audioSession = AudioSessionCoordinator.live()
     let pip = PiPKeepAliveController()
-    let audio = OnDemandAudioController(permissions: permissionStore)
+    let audio = OnDemandAudioController(permissions: permissionStore, audioSession: audioSession)
+    self.audioSession = audioSession
     self.speechService = speech
     self.pipController = pip
     self.audioController = audio
@@ -458,18 +460,15 @@ final class ApplicationServices {
       }
     }
 
-    // 2. Wire audio/PiP recovery & state heartbeat updates.
-    audioController.onMediaServicesReset = { [weak self] in
+    // 2. Wire media-services reset recovery and voice/UI updates.
+    audioSession.onMediaServicesReset = { [weak self] in
+      self?.audioController.handleMediaServicesReset()
       self?.pipController.handleMediaServicesReset()
-      self?.voice.publishLiveness()
     }
     audioController.onActiveCaptureInterrupted = { [weak self] message in
       Task { @MainActor [weak self] in
         await self?.voice.handleCaptureInterrupted(message)
       }
-    }
-    audioController.onStateChanged = { [weak self] in
-      self?.voice.publishLiveness()
     }
     pipController.onStateChanged = { [weak self] in
       self?.voice.handlePiPStateChanged()
@@ -822,6 +821,7 @@ final class ApplicationServices {
     coreBridge?.onEvent = nil
     account.close()
     pipController.deactivate()
+    Task { [audioSession] in await audioSession.close() }
     livenessAdapter.markInactive()
     coreBridge?.close()
   }

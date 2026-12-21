@@ -277,4 +277,26 @@ nonisolated final class ModelsAndDomainTests: XCTestCase {
     XCTAssertNil(pip.lastError)
     XCTAssertEqual(pip.statusTitle, pip.isSupported ? "未开启" : "设备不支持画中画")
   }
+
+  @MainActor
+  func testHostAudioRuntimePiPLifecycleNeverTouchesAudioSession() {
+    let driver = AudioSessionActivationSpy()
+    let audioSession = AudioSessionCoordinator(driver: driver)
+    let permissions = MockPermissionPort(microphone: .notDetermined)
+    let audio = OnDemandAudioController(permissions: permissions, audioSession: audioSession)
+    let pip = PiPKeepAliveController(usePrivateHooks: false)
+    let runtime = HostAudioRuntimeAdapter(audio: audio, pip: pip)
+
+    runtime.activatePiP()
+    XCTAssertTrue(pip.isArmed)
+    runtime.updatePiPVisual(phase: .idle)
+    pip.handleScenePhaseChanged(isForeground: false)
+    pip.handleScenePhaseChanged(isForeground: true)
+    runtime.deactivatePiP()
+
+    XCTAssertFalse(pip.isArmed)
+    XCTAssertEqual(driver.activateCount, 0, "Idle PiP must never activate AVAudioSession")
+    XCTAssertEqual(driver.deactivateCount, 0, "Idle PiP deactivate must never call AVAudioSession.setActive(false)")
+    XCTAssertEqual(permissions.microphoneRequestCount, 0, "Idle PiP must never request microphone permission")
+  }
 }

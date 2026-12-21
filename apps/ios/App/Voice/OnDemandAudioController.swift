@@ -1,47 +1,40 @@
 import AVFoundation
-import CallKit
 import Foundation
 import OpenLessShared
-import UIKit
 import os
 
 /// Owns on-demand microphone capture and delivery of 16 kHz mono PCM.
+/// All `AVAudioSession` configuration, activation, deactivation, interruption,
+/// phone-call arbitration, and media-services reset handling are delegated exclusively
+/// to `AudioSessionCoordinator`.
 @MainActor
 final class OnDemandAudioController {
   /// The 1.8s first-frame watchdog accommodates Bluetooth HFP SCO negotiation on AirPods.
   static let firstFrameWatchdogMilliseconds = 1_800
 
-  var onMediaServicesReset: (() -> Void)?
   var onActiveCaptureInterrupted: ((String) -> Void)?
-  var onStateChanged: (() -> Void)?
   var noiseReductionEnabled: Bool = true
 
   private(set) var isCapturing = false
-  private(set) var isStandbyKeepAliveRunning = false
-  private(set) var isInterrupted = false
   private(set) var lastError: String?
 
   var diagnosticSummary: String {
-    let session = AVAudioSession.sharedInstance()
-    return "audio(capturing=\(isCapturing), standby=\(isStandbyKeepAliveRunning), "
-      + "interrupted=\(isInterrupted), category=\(session.category.rawValue), "
+    "audio(capturing=\(isCapturing), role=\(audioSession.activeRole?.rawValue ?? "idle"), "
       + "error=\(lastError ?? "none"))"
   }
 
-  /// Dedicated `.userInteractive` serial queue for all blocking CoreAudio / AVAudioSession
-  /// operations (`setActive`, `prepare`, `start`, `stop`, `deactivate`) so `@MainActor`
-  /// NEVER stalls for 50–700ms during AirPods HFP negotiation or session teardown.
-  private nonisolated let audioControlQueue = DispatchQueue(
-    label: "app.openless.ios.audio-control",
-    qos: .userInteractive
-  )
+  private let audioControlQueue: DispatchQueue
   private let hardware = CaptureHardware()
-  private let callObserver = CXCallObserver()
   private let permissions: any PermissionPort
+  private let audioSession: AudioSessionCoordinator
   private var isStarting = false
   private var isDraining = false
   private var startRevision: UInt64 = 0
-  private nonisolated(unsafe) var notificationTokens: [NSObjectProtocol] = []
+  private var revokedStartupError: (revision: UInt64, error: Error)?
+  private var activeLease: AudioSessionLease?
+  private var acquireTask: Task<AudioSessionLease, Error>?
+  private var pendingTeardownTask: Task<Void, Never>?
+  private var notificationTokens: [NSObjectProtocol] = []
 
   // Thread-safe generation lock so real-time audio tap closures never retain `self`
   // and stale tap callbacks drop instantly upon stop/rebuild.
@@ -51,18 +44,30 @@ final class OnDemandAudioController {
   private var firstTapSignal: AsyncStream<Bool>.Continuation?
   private var activeTap: CaptureTap?
 
-  init(permissions: any PermissionPort) {
+  private nonisolated static let logger = Logger(subsystem: "app.openless.ios", category: "audio-capture")
+
+  init(permissions: any PermissionPort, audioSession: AudioSessionCoordinator) {
     self.permissions = permissions
-    observeAudioNotifications()
-    // Allocate the reusable graph off the main thread without opening the input node
-    // or activating the audio session.
-    let hardware = self.hardware
-    audioControlQueue.async { hardware.allocateGraph() }
+    self.audioSession = audioSession
+    audioControlQueue = audioSession.audioQueue
+    observeAudioEngineNotifications()
   }
 
-  deinit {
+  isolated deinit {
     for token in notificationTokens {
       NotificationCenter.default.removeObserver(token)
+    }
+    pcmQueueTask?.cancel()
+    packetContinuation?.finish()
+    firstTapSignal?.finish()
+    if let lease = activeLease {
+      let session = audioSession
+      let hardware = self.hardware
+      let queue = audioControlQueue
+      queue.async {
+        hardware.stop(matchingGeneration: nil, rebuild: false)
+        Task { await session.release(lease) }
+      }
     }
   }
 
@@ -74,43 +79,6 @@ final class OnDemandAudioController {
     permissions.snapshot.isMicrophoneGranted
   }
 
-  // MARK: - Standby Keep-Alive (Zero Idle Audio Session / Zero Silent Playback)
-
-  func setStandbyKeepAliveArmed(_ armed: Bool) {
-    // Never play silent audio or hold `.playAndRecord` while idle — VideoCall PiP keeps the host alive
-    // without touching the microphone, Bluetooth HFP route, or Control Center Now Playing.
-    isStandbyKeepAliveRunning = false
-    if !armed && !isCapturing && !isStarting && !isDraining {
-      deactivateAudioSessionSafely()
-    }
-  }
-
-  private func deactivateAudioSessionSafely() {
-    let generation = captureGenerationLock.withLock { $0 }
-    scheduleDeactivation(for: generation)
-  }
-
-  private func scheduleDeactivation(for generation: UInt64, delay: DispatchTimeInterval = .milliseconds(0)) {
-    let lock = captureGenerationLock
-    let queue = audioControlQueue
-    queue.asyncAfter(deadline: .now() + delay) {
-      guard lock.withLock({ $0 == generation }) else { return }
-      do {
-        try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-      } catch let error as NSError where error.code == AVAudioSession.ErrorCode.isBusy.rawValue {
-        // Older systems can report busy while the I/O teardown settles.
-        queue.asyncAfter(deadline: .now() + .milliseconds(100)) {
-          guard lock.withLock({ $0 == generation }) else { return }
-          try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        }
-      } catch {
-        Self.logger.warning("Audio session deactivation failed: \(error.localizedDescription)")
-      }
-    }
-  }
-
-  private nonisolated static let logger = Logger(subsystem: "app.openless.ios", category: "audio-capture")
-
   // MARK: - On-Demand Capture
 
   func startCapture(
@@ -120,46 +88,53 @@ final class OnDemandAudioController {
     guard !isCapturing, !isStarting, !isDraining else {
       throw ContractError.invalidTransition
     }
-    if isPhoneCallActive() {
-      throw VoiceFailure.recognition("当前正在通话中，请挂断后再录音。")
-    }
-    // Clear any stale background interruption flag (e.g. from prior keyboard WebView capture)
-    // before explicitly starting a new user-initiated capture session.
-    isInterrupted = false
 
     isStarting = true
     startRevision &+= 1
     let revision = startRevision
+    revokedStartupError = nil
     defer {
       if startRevision == revision {
         isStarting = false
       }
+      if revokedStartupError?.revision == revision {
+        revokedStartupError = nil
+      }
     }
 
-    // Keyboard IPC must never hold the command queue behind a system sheet.
+    // Keyboard IPC must never hold the command queue behind a system sheet or touch AVAudioSession
+    // while microphone permission is undetermined, denied, or restricted.
     let micStatus = await permissions.queryMicrophoneStatus()
     guard !Task.isCancelled, startRevision == revision else { throw VoiceFailure.cancelled }
     try micStatus.requireMicrophone()
-    guard isStarting, startRevision == revision, !Task.isCancelled, !isInterrupted, !isPhoneCallActive() else {
+
+    // Wait for any previous asynchronous overflow/revocation teardown before starting a new session.
+    if let pending = pendingTeardownTask {
+      await pending.value
+    }
+    guard isStarting, startRevision == revision, !Task.isCancelled else {
       throw VoiceFailure.cancelled
     }
 
-    // Bounded startup policy: attempt up to 2 times (initial + 1 engine rebuild on format/watchdog failure).
+    // Bounded startup policy: attempt up to 2 times (initial + 1 engine rebuild on transient failure).
     for attempt in 0..<2 {
       do {
-        try await startCaptureAttempt(onPCM: onPCM, onLevel: onLevel)
-        guard startRevision == revision, !Task.isCancelled else {
+        try await startCaptureAttempt(revision: revision, onPCM: onPCM, onLevel: onLevel)
+        guard startRevision == revision else { throw VoiceFailure.cancelled }
+        if Task.isCancelled {
+          await cancelCapture()
           throw VoiceFailure.cancelled
         }
         return
       } catch {
-        if startRevision == revision {
-          isCapturing = false
-          releaseHardware(rebuild: true)
-          discardPCM()
+        if let revoked = revokedStartupError, revoked.revision == revision {
+          revokedStartupError = nil
+          throw revoked.error
         }
-        try Task.checkCancellation()
-        if attempt == 1 {
+        if Task.isCancelled || startRevision != revision || error is CancellationError {
+          throw VoiceFailure.cancelled
+        }
+        if Self.isNonRetryableError(error) || attempt == 1 {
           throw error
         }
         guard startRevision == revision, isStarting else {
@@ -170,98 +145,177 @@ final class OnDemandAudioController {
   }
 
   private func startCaptureAttempt(
+    revision: UInt64,
     onPCM: @escaping @Sendable (Data) -> Void,
     onLevel: (@Sendable (Float) -> Void)?
   ) async throws {
+    let lease = try await acquireRecordingLease(revision: revision)
+    guard startRevision == revision, !Task.isCancelled else {
+      await audioSession.release(lease)
+      throw VoiceFailure.cancelled
+    }
     let generation = captureGenerationLock.withLock { value -> UInt64 in
       value &+= 1
       return value
     }
-    let (packets, packetContinuation) = AsyncStream<AudioPacket>.makeStream(
-      bufferingPolicy: .bufferingOldest(256)
-    )
-    let (firstFrames, firstTapSignal) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
-    self.packetContinuation = packetContinuation
-    self.firstTapSignal = firstTapSignal
-    let tap = CaptureTap(
-      generation: generation,
-      generationLock: captureGenerationLock,
-      packets: packetContinuation,
-      firstFrame: firstTapSignal,
-      onOverflow: { [weak self] in
-        Task { @MainActor [weak self] in
-          guard let self, self.activeTap?.generation == generation else { return }
-          self.abortCapture(rebuild: true)
-          self.onActiveCaptureInterrupted?(VoiceFailure.bufferOverflow.localizedDescription)
-        }
-      }
-    )
-    activeTap = tap
 
-    let worker = PCMWorker()
-    pcmQueueTask = Task.detached(priority: .userInitiated) {
-      for await packet in packets {
-        if Task.isCancelled { break }
-        if let result = try? await worker.convertWithLevel(packet), !result.pcm.isEmpty {
-          guard !Task.isCancelled else { break }
-          onPCM(result.pcm)
-          onLevel?(result.level)
-        }
-      }
-      if !Task.isCancelled, let tail = try? await worker.finish() {
-        for chunk in tail where !chunk.isEmpty {
-          guard !Task.isCancelled else { break }
-          onPCM(chunk)
-        }
-      }
-    }
-
-    let hardware = self.hardware
-    let queue = audioControlQueue
-    let startTime = ContinuousClock.now
     do {
+      activeLease = lease
+
+      let (packets, packetContinuation) = AsyncStream<AudioPacket>.makeStream(
+        bufferingPolicy: .bufferingOldest(256)
+      )
+      let (firstFrames, firstTapSignal) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
+      self.packetContinuation = packetContinuation
+      self.firstTapSignal = firstTapSignal
+
+      let tap = CaptureTap(
+        generation: generation,
+        generationLock: captureGenerationLock,
+        packets: packetContinuation,
+        firstFrame: firstTapSignal,
+        onOverflow: { [weak self] in
+          Task { @MainActor [weak self] in
+            guard let self, self.activeTap?.generation == generation else { return }
+            self.enqueueAbortCapture(rebuild: true)
+            self.onActiveCaptureInterrupted?(VoiceFailure.bufferOverflow.localizedDescription)
+          }
+        }
+      )
+      activeTap = tap
+
+      let worker = PCMWorker()
+      pcmQueueTask = Task.detached(priority: .userInitiated) {
+        for await packet in packets {
+          if Task.isCancelled { break }
+          if let result = try? await worker.convertWithLevel(packet), !result.pcm.isEmpty {
+            guard !Task.isCancelled else { break }
+            onPCM(result.pcm)
+            onLevel?(result.level)
+          }
+        }
+        if !Task.isCancelled, let tail = try? await worker.finish() {
+          for chunk in tail where !chunk.isEmpty {
+            guard !Task.isCancelled else { break }
+            onPCM(chunk)
+          }
+        }
+      }
+
+      let hardware = self.hardware
+      let queue = audioControlQueue
+      let startTime = ContinuousClock.now
       try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
         queue.async {
-          continuation.resume(with: Result { try hardware.start(tap: tap, queue: queue) })
+          continuation.resume(with: Result {
+            try hardware.start(generation: generation, tap: tap, queue: queue)
+          })
         }
       }
+
+      guard tap.isCurrent,
+            startRevision == revision,
+            activeLease == lease,
+            !Task.isCancelled
+      else {
+        throw VoiceFailure.cancelled
+      }
+
+      let watchdogMs = Self.firstFrameWatchdogMilliseconds
+      let receivedTap = await withTaskGroup(of: Bool.self) { group in
+        group.addTask {
+          for await ok in firstFrames { return ok }
+          return false
+        }
+        group.addTask {
+          do { try await Task.sleep(for: .milliseconds(watchdogMs)) } catch { return false }
+          return false
+        }
+        let result = await group.next() ?? false
+        group.cancelAll()
+        return result
+      }
+
+      guard tap.isCurrent,
+            startRevision == revision,
+            activeLease == lease,
+            !Task.isCancelled
+      else {
+        throw VoiceFailure.cancelled
+      }
+
+      guard receivedTap else {
+        throw VoiceFailure.recognition("麦克风未返回音频，已释放录音通道，请重试。")
+      }
+
+      Self.logger.info(
+        "Hardware start to first PCM: \(String(describing: startTime.duration(to: .now)), privacy: .public)"
+      )
+      isCapturing = true
+      lastError = nil
     } catch {
-      if tap.isCurrent { lastError = error.localizedDescription }
+      if startRevision == revision, activeTap?.generation == generation {
+        lastError = error.localizedDescription
+      }
+      await rollbackFailedAttempt(revision: revision, generation: generation, lease: lease)
       throw error
     }
-
-    guard tap.isCurrent, !Task.isCancelled, !isInterrupted else { throw VoiceFailure.cancelled }
-    let watchdogMs = Self.firstFrameWatchdogMilliseconds
-    let receivedTap = await withTaskGroup(of: Bool.self) { group in
-      group.addTask {
-        for await ok in firstFrames { return ok }
-        return false
-      }
-      group.addTask {
-        do { try await Task.sleep(for: .milliseconds(watchdogMs)) } catch { return false }
-        return false
-      }
-      let result = await group.next() ?? false
-      group.cancelAll()
-      return result
-    }
-
-    guard tap.isCurrent, !Task.isCancelled, !isInterrupted else { throw VoiceFailure.cancelled }
-    guard receivedTap else {
-      let message = "麦克风未返回音频，已释放录音通道，请重试。"
-      lastError = message
-      throw VoiceFailure.recognition(message)
-    }
-    Self.logger.info("Hardware start to first PCM: \(String(describing: startTime.duration(to: .now)), privacy: .public)")
-    isCapturing = true
-    lastError = nil
   }
 
-  /// Schedules hardware release before waiting for buffered PCM.
+  private func acquireRecordingLease(revision: UInt64) async throws -> AudioSessionLease {
+    let task = Task { [weak self, audioSession] in
+      try await audioSession.acquire(.recording) { [weak self] reason in
+        await self?.handleSessionRevoked(revision: revision, reason: reason)
+      }
+    }
+    acquireTask = task
+    defer {
+      if acquireTask == task {
+        acquireTask = nil
+      }
+    }
+    do {
+      return try await withTaskCancellationHandler {
+        try await task.value
+      } onCancel: {
+        task.cancel()
+      }
+    } catch is CancellationError {
+      throw VoiceFailure.cancelled
+    } catch let error as AudioSessionCoordinatorError {
+      if startRevision == revision {
+        lastError = error.localizedDescription
+      }
+      if error == .closed { throw VoiceFailure.cancelled }
+      throw error
+    }
+  }
+
+  private func rollbackFailedAttempt(
+    revision: UInt64,
+    generation: UInt64,
+    lease: AudioSessionLease
+  ) async {
+    if startRevision == revision {
+      isCapturing = false
+      if activeLease == lease {
+        activeLease = nil
+      }
+      if activeTap?.generation == generation {
+        invalidateTap()
+        discardPCM()
+      }
+    }
+    // Publish rollback before the first suspension. An immediate cancel or
+    // replacement must wait until this attempt releases its recording lease.
+    await enqueueTeardown(generation: generation, rebuild: true, lease: lease).value
+  }
+
+  /// Stops capture hardware and drains buffered PCM before releasing `AVAudioSession`.
   func stopCapture() async {
     guard !isDraining else { return }
     guard isCapturing else {
-      abortCapture()
+      await cancelCapture()
       return
     }
     isStarting = false
@@ -270,30 +324,79 @@ final class OnDemandAudioController {
     isDraining = true
     defer { isDraining = false }
 
-    let hardware = self.hardware
-    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-      audioControlQueue.async {
-        hardware.stop(rebuild: false, drain: true)
-        continuation.resume()
-      }
-    }
-    releaseHardware(stopGraph: false)
+    let lease = activeLease
+    activeLease = nil
+    let generation = activeTap?.generation
+
+    // Keep the tap current until the engine stops and flushes the final buffered samples.
+    await stopEngineOffMain(matchingGeneration: generation, rebuild: false, drain: true)
+    invalidateTap()
+
+    // Finish packet stream so software PCMWorker finishes converting concurrently with deactivation.
     packetContinuation?.finish()
     packetContinuation = nil
+
+    if let lease {
+      await audioSession.release(lease)
+    }
+
     await pcmQueueTask?.value
     pcmQueueTask = nil
   }
 
   func cancelCapture() async {
-    abortCapture()
+    let task = enqueueAbortCapture(rebuild: false)
+    await task.value
   }
 
-  private func abortCapture(rebuild: Bool = false) {
+  @discardableResult
+  private func enqueueAbortCapture(rebuild: Bool) -> Task<Void, Never> {
     isStarting = false
     startRevision &+= 1
     isCapturing = false
-    releaseHardware(rebuild: rebuild)
+
+    let inFlightAcquire = acquireTask
+    acquireTask = nil
+    inFlightAcquire?.cancel()
+
+    let lease = activeLease
+    activeLease = nil
+    let generation = activeTap?.generation
+    invalidateTap()
     discardPCM()
+
+    return enqueueTeardown(
+      generation: generation, rebuild: rebuild, lease: lease, inFlightAcquire: inFlightAcquire
+    )
+  }
+
+  private func enqueueTeardown(
+    generation: UInt64?,
+    rebuild: Bool,
+    lease: AudioSessionLease?,
+    inFlightAcquire: Task<AudioSessionLease, Error>? = nil
+  ) -> Task<Void, Never> {
+    let previousTeardown = pendingTeardownTask
+    let teardown = Task { @MainActor [weak self, audioSession] in
+      await previousTeardown?.value
+      let lateLease: AudioSessionLease?
+      if let inFlightAcquire {
+        lateLease = try? await inFlightAcquire.value
+      } else {
+        lateLease = nil
+      }
+      if let self {
+        await self.stopEngineOffMain(matchingGeneration: generation, rebuild: rebuild, drain: false)
+      }
+      if let lease {
+        await audioSession.release(lease)
+      }
+      if let lateLease, lateLease != lease {
+        await audioSession.release(lateLease)
+      }
+    }
+    pendingTeardownTask = teardown
+    return teardown
   }
 
   private func discardPCM() {
@@ -303,52 +406,85 @@ final class OnDemandAudioController {
     pcmQueueTask = nil
   }
 
-  private func releaseHardware(rebuild: Bool = false, stopGraph: Bool = true) {
-    let generation = captureGenerationLock.withLock { value -> UInt64 in
-      value &+= 1
-      return value
-    }
+  private func invalidateTap() {
+    captureGenerationLock.withLock { $0 &+= 1 }
     firstTapSignal?.finish()
     firstTapSignal = nil
     activeTap = nil
+  }
+
+  private func stopEngineOffMain(
+    matchingGeneration: UInt64?,
+    rebuild: Bool,
+    drain: Bool
+  ) async {
     let hardware = self.hardware
-    if stopGraph { audioControlQueue.async { hardware.stop(rebuild: rebuild) } }
-    if !isInterrupted {
-      // After a clean engine stop, coalesce route teardown with an immediate restart.
-      scheduleDeactivation(for: generation, delay: .milliseconds(stopGraph ? 0 : 30))
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      audioControlQueue.async {
+        hardware.stop(matchingGeneration: matchingGeneration, rebuild: rebuild, drain: drain)
+        continuation.resume()
+      }
     }
   }
 
-  private func isPhoneCallActive() -> Bool {
-    callObserver.calls.contains { !$0.hasEnded }
+  private static func isNonRetryableError(_ error: Error) -> Bool {
+    if error is CancellationError { return true }
+    if let error = error as? AudioSessionCoordinatorError { return error != .activationFailed }
+    if let failure = error as? VoiceFailure, case .cancelled = failure { return true }
+    return false
   }
 
-  private func observeAudioNotifications() {
+  // MARK: - Audio Session Revocation & Engine Configuration Recovery
+
+  private func handleSessionRevoked(
+    revision: UInt64,
+    reason: AudioSessionRevocationReason
+  ) async {
+    guard startRevision == revision else { return }
+    let wasCapturing = isCapturing
+    let wasStarting = isStarting
+    isStarting = false
+    startRevision &+= 1
+    isCapturing = false
+    activeLease = nil
+    let generation = activeTap?.generation
+    invalidateTap()
+
+    let message: String?
+    switch reason {
+    case .interrupted:
+      message = "录音被系统音频打断。"
+    case .mediaServicesReset:
+      message = "系统音频服务已重置，请重新开始录音。"
+    case .closed:
+      message = VoiceFailure.cancelled.localizedDescription
+    case .preempted, .routeUnavailable:
+      message = nil
+    }
+    if wasStarting, !wasCapturing, let message {
+      lastError = message
+      revokedStartupError = (revision: revision, error: VoiceFailure.recognition(message))
+    }
+
+    discardPCM()
+
+    let rebuild = (reason == .mediaServicesReset)
+    await stopEngineOffMain(matchingGeneration: generation, rebuild: rebuild, drain: false)
+
+    if wasCapturing, let message {
+      onActiveCaptureInterrupted?(message)
+    }
+  }
+
+  func handleMediaServicesReset() {
+    let hardware = self.hardware
+    audioControlQueue.async {
+      hardware.stop(matchingGeneration: nil, rebuild: true, drain: false)
+    }
+  }
+
+  private func observeAudioEngineNotifications() {
     let center = NotificationCenter.default
-    let session = AVAudioSession.sharedInstance()
-
-    notificationTokens.append(
-      center.addObserver(forName: AVAudioSession.interruptionNotification, object: session, queue: .main) {
-        [weak self] notification in
-        let typeRaw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
-        let optionsRaw = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
-        Task { @MainActor [weak self] in
-          guard let self, let typeRaw, let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else { return }
-          self.handleInterruption(type: type, options: AVAudioSession.InterruptionOptions(rawValue: optionsRaw))
-        }
-      }
-    )
-
-    notificationTokens.append(
-      center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: session, queue: .main) {
-        [weak self] _ in
-        Task { @MainActor [weak self] in
-          guard let self else { return }
-          self.handleMediaServicesReset()
-        }
-      }
-    )
-
     // Binding to the posting engine's identity avoids handling notifications
     // already queued for a graph replaced after a reset or startup failure.
     notificationTokens.append(
@@ -376,41 +512,8 @@ final class OnDemandAudioController {
     } catch {
       guard tap.isCurrent, isCapturing else { return }
       lastError = error.localizedDescription
-      abortCapture(rebuild: true)
+      enqueueAbortCapture(rebuild: true)
       onActiveCaptureInterrupted?("音频设备配置已变更，请重试。")
-    }
-  }
-
-  private func handleInterruption(
-    type: AVAudioSession.InterruptionType,
-    options: AVAudioSession.InterruptionOptions
-  ) {
-    switch type {
-    case .began:
-      isInterrupted = true
-      onStateChanged?()
-      if isCapturing || isStarting {
-        abortCapture()
-        onActiveCaptureInterrupted?("录音被系统音频打断。")
-      }
-    case .ended:
-      isInterrupted = false
-      if !isCapturing && !isStarting && !isDraining {
-        deactivateAudioSessionSafely()
-      }
-      onStateChanged?()
-    @unknown default:
-      break
-    }
-  }
-
-  private func handleMediaServicesReset() {
-    let wasCapturing = isCapturing || isStarting
-    isInterrupted = false
-    abortCapture(rebuild: true)
-    onMediaServicesReset?()
-    if wasCapturing {
-      onActiveCaptureInterrupted?("系统音频服务已重置，请重新开始录音。")
     }
   }
 }
@@ -437,51 +540,36 @@ private nonisolated struct CaptureTap: Sendable {
   }
 }
 
-/// All graph operations run synchronously on OnDemandAudioController's serial control queue.
+/// Pure `AVAudioEngine` graph management executed strictly on `OnDemandAudioController`'s
+/// serial control queue. Never touches `AVAudioSession` directly.
 private nonisolated final class CaptureHardware: @unchecked Sendable {
   private var engine: AVAudioEngine?
   private var sink: AVAudioSinkNode?
   private var drainTimer: DispatchSourceTimer?
   private var drainInput: (() -> Void)?
+  private var activeGeneration: UInt64 = 0
   private var didRecover = false
 
-  func allocateGraph() {
-    if engine == nil { engine = AVAudioEngine() }
-  }
-
-  func start(tap: CaptureTap, queue: DispatchQueue) throws {
+  func start(generation: UInt64, tap: CaptureTap, queue: DispatchQueue) throws {
     guard tap.isCurrent else { throw VoiceFailure.cancelled }
-    let session = AVAudioSession.sharedInstance()
-    let options: AVAudioSession.CategoryOptions = [
-      .mixWithOthers,
-      .defaultToSpeaker,
-      .allowBluetoothHFP,
-      .allowBluetoothA2DP,
-    ]
-    let activatedAt = ContinuousClock.now
-    do {
-      if session.category != .playAndRecord || session.mode != .default || session.categoryOptions != options {
-        try session.setCategory(.playAndRecord, mode: .default, options: options)
-        try? session.setPreferredIOBufferDuration(0.010)
-        try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
-      }
-      try session.setActive(true)
-    } catch {
-      throw VoiceFailure.recognition("麦克风会话启动失败，请重试。")
-    }
     let graphStartedAt = ContinuousClock.now
-
     didRecover = false
+    activeGeneration = generation
     let graph = engine ?? AVAudioEngine()
     engine = graph
     try installAndStart(graph, tap: tap, queue: queue)
     Logger(subsystem: "app.openless.ios", category: "audio-capture").info(
-      "Session: \(String(describing: activatedAt.duration(to: graphStartedAt)), privacy: .public); graph: \(String(describing: graphStartedAt.duration(to: .now)), privacy: .public)"
+      "Graph start: \(String(describing: graphStartedAt.duration(to: .now)), privacy: .public)"
     )
   }
 
   func recover(identity: ObjectIdentifier, tap: CaptureTap, queue: DispatchQueue) throws {
-    guard tap.isCurrent, let engine, ObjectIdentifier(engine) == identity, !engine.isRunning else { return }
+    guard tap.isCurrent,
+          activeGeneration == tap.generation,
+          let engine,
+          ObjectIdentifier(engine) == identity,
+          !engine.isRunning
+    else { return }
     guard !didRecover else { throw VoiceFailure.format }
     didRecover = true
     drainInput?()
@@ -489,14 +577,20 @@ private nonisolated final class CaptureHardware: @unchecked Sendable {
     try installAndStart(engine, tap: tap, queue: queue)
   }
 
-  func stop(rebuild: Bool, drain: Bool = false) {
+  func stop(matchingGeneration: UInt64?, rebuild: Bool, drain: Bool = false) {
+    if let matchingGeneration, activeGeneration != matchingGeneration {
+      return
+    }
+    activeGeneration = 0
     guard let engine else { return }
     var error: NSError?
     _ = OLCatchObjCException({ engine.stop() }, &error)
     if drain { drainInput?() }
     disconnectInput(from: engine)
-    if rebuild { _ = OLCatchObjCException({ engine.reset() }, &error) }
-    if rebuild { self.engine = nil }
+    if rebuild {
+      _ = OLCatchObjCException({ engine.reset() }, &error)
+      self.engine = nil
+    }
   }
 
   private func disconnectInput(from engine: AVAudioEngine) {
@@ -554,58 +648,5 @@ private nonisolated final class CaptureHardware: @unchecked Sendable {
     guard started else {
       throw VoiceFailure.recognition(exception?.localizedDescription ?? "无法启动麦克风采集，请重试。")
     }
-  }
-}
-
-/// Clean `AudioCapturePort` adapter wrapping `OnDemandAudioController` so application use cases
-/// can orchestrate hardware capture through the same domain port as Keyboard WebView capture.
-@MainActor
-final class OnDemandAudioCapturePort: AudioCapturePort {
-  private let controller: OnDemandAudioController
-  private var elapsedTimerTask: Task<Void, Never>?
-
-  init(controller: OnDemandAudioController) {
-    self.controller = controller
-  }
-
-  var isAvailable: Bool {
-    get async {
-      controller.isMicrophoneAuthorized
-    }
-  }
-
-  func start(
-    sessionID: UUID,
-    onPCM: @escaping @Sendable (Data) -> Void,
-    onLevel: @escaping @Sendable (Float) -> Void,
-    onElapsed: @escaping @Sendable (TimeInterval) -> Void,
-    onFailure: @escaping @Sendable (String) -> Void
-  ) async throws {
-    controller.onActiveCaptureInterrupted = { message in
-      onFailure(message)
-    }
-    try await controller.startCapture(onPCM: onPCM, onLevel: onLevel)
-    let startedAt = Date()
-    elapsedTimerTask?.cancel()
-    elapsedTimerTask = Task {
-      while !Task.isCancelled {
-        try? await Task.sleep(for: .milliseconds(200))
-        guard !Task.isCancelled else { break }
-        onElapsed(Date().timeIntervalSince(startedAt))
-      }
-    }
-  }
-
-  func stopAndDrain() async -> URL? {
-    elapsedTimerTask?.cancel()
-    elapsedTimerTask = nil
-    await controller.stopCapture()
-    return nil
-  }
-
-  func cancel() async {
-    elapsedTimerTask?.cancel()
-    elapsedTimerTask = nil
-    await controller.cancelCapture()
   }
 }

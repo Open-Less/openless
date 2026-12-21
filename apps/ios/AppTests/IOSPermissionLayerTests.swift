@@ -1,15 +1,31 @@
 import Foundation
 import OpenLessShared
 import XCTest
+import os
 @testable import OpenLess
 
-/// Host App permission-layer tests using injected mocks (never calls live TCC or reads user data).
-nonisolated final class IOSPermissionLayerTests: XCTestCase {
+nonisolated final class AudioSessionActivationSpy: AudioSessionDriver, Sendable {
+  private let counts = OSAllocatedUnfairLock<(activate: Int, deactivate: Int)>(initialState: (0, 0))
+  var activateCount: Int { counts.withLock { $0.activate } }
+  var deactivateCount: Int { counts.withLock { $0.deactivate } }
+  func isPhoneCallActive() -> Bool { false }
+  func activate(_ role: AudioSessionRole) {
+    counts.withLock { $0.activate += 1 }
+  }
+  func deactivate() {
+    counts.withLock { $0.deactivate += 1 }
+  }
+}
 
+/// Host App permission-layer tests using injected permission and audio-session drivers.
+nonisolated final class IOSPermissionLayerTests: XCTestCase {
   @MainActor
   func testOnDemandAudioControllerNeverPretendsAuthorizedWhenUndeterminedOrDenied() async {
+    let driver = AudioSessionActivationSpy()
+    let audioSession = AudioSessionCoordinator(driver: driver)
+
     let pendingPerms = MockPermissionPort(microphone: .notDetermined)
-    let pendingAudio = OnDemandAudioController(permissions: pendingPerms)
+    let pendingAudio = OnDemandAudioController(permissions: pendingPerms, audioSession: audioSession)
     XCTAssertFalse(pendingAudio.isMicrophoneAuthorized)
     do {
       try await pendingAudio.startCapture(onPCM: { _ in })
@@ -20,7 +36,7 @@ nonisolated final class IOSPermissionLayerTests: XCTestCase {
     }
 
     let deniedPerms = MockPermissionPort(microphone: .denied)
-    let deniedAudio = OnDemandAudioController(permissions: deniedPerms)
+    let deniedAudio = OnDemandAudioController(permissions: deniedPerms, audioSession: audioSession)
     XCTAssertFalse(deniedAudio.isMicrophoneAuthorized)
     do {
       try await deniedAudio.startCapture(onPCM: { _ in })
@@ -33,7 +49,7 @@ nonisolated final class IOSPermissionLayerTests: XCTestCase {
     XCTAssertEqual(deniedPerms.microphoneRequestCount, 0)
 
     let restrictedPerms = MockPermissionPort(microphone: .restricted)
-    let restrictedAudio = OnDemandAudioController(permissions: restrictedPerms)
+    let restrictedAudio = OnDemandAudioController(permissions: restrictedPerms, audioSession: audioSession)
     XCTAssertFalse(restrictedAudio.isMicrophoneAuthorized)
     do {
       try await restrictedAudio.startCapture(onPCM: { _ in })
@@ -43,12 +59,17 @@ nonisolated final class IOSPermissionLayerTests: XCTestCase {
     } catch {
       XCTFail("Unexpected error: \(error)")
     }
+
+    XCTAssertEqual(driver.activateCount, 0, "Unauthorized capture attempts must never activate AVAudioSession")
+    XCTAssertEqual(driver.deactivateCount, 0, "Unauthorized capture attempts must never deactivate AVAudioSession")
   }
 
   @MainActor
   func testOnDemandAudioControllerCancellationRecoversForNextAttempt() async {
+    let driver = AudioSessionActivationSpy()
+    let audioSession = AudioSessionCoordinator(driver: driver)
     let perms = MockPermissionPort(microphone: .notDetermined)
-    let audio = OnDemandAudioController(permissions: perms)
+    let audio = OnDemandAudioController(permissions: perms, audioSession: audioSession)
     let attempt = Task { @MainActor in try await audio.startCapture(onPCM: { _ in }) }
     attempt.cancel()
     do {

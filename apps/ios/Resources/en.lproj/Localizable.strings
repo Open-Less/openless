@@ -2483,3 +2483,9 @@
 "键盘扩展已报告未开启完全访问" = "Keyboard extension reported Full Access disabled";
 "最近已确认" = "Recently confirmed";
 "请打开 OpenLess，在设置的语音识别页面完成系统授权。" = "Open OpenLess and go to Settings → Speech Recognition to grant access.";
+"正在录音中，请先停止录音再播放。" = "Recording is active. Stop recording before playing audio.";
+"音频会话已关闭。" = "Audio session is closed.";
+"系统音频服务已重置，请重新播放。" = "System audio services reset. Please play again.";
+"系统音频服务已重置，请重试。" = "System audio services reset. Try again.";
+"音频输出设备已断开，请重新播放。" = "The audio output device disconnected. Try playing again.";
+"音频会话启动失败，请重试。" = "Could not start the audio session. Try again.";

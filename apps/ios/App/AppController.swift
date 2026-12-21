@@ -28,6 +28,7 @@ final class AppController: ObservableObject {
   var content: ContentLibraryUseCase { services.content }
   var account: AccountSyncUseCase { services.account }
   var permissions: IOSPermissionStore { services.permissions }
+  var audioSession: AudioSessionCoordinator { services.audioSession }
 
   init() {
     let devMode: Bool

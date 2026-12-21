@@ -1128,7 +1128,8 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     guard permissions.snapshot.isMicrophoneGranted else {
       throw XCTSkip("Grant the simulator app microphone permission to measure native capture")
     }
-    let audio = OnDemandAudioController(permissions: permissions)
+    let audioSession = AudioSessionCoordinator.live()
+    let audio = OnDemandAudioController(permissions: permissions, audioSession: audioSession)
     for attempt in 1...3 {
       let pcmBytes = OSAllocatedUnfairLock(initialState: 0)
       let start = ContinuousClock.now
