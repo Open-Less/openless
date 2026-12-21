@@ -150,8 +150,55 @@ async fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Fixed input and process-local warmup make the per-delta and finalization
+/// costs comparable without depending on a service, editor, or audio device.
+fn text_latency() {
+    use openless_core::shared_types::ChineseScriptPreference as Script;
+    use openless_core::streaming_insert::apply_chinese_script_preference;
+    use openless_core::prompts::{selection_response_body, selection_user_prompt};
+    use std::hint::black_box;
+
+    let prompt = "請檢查 src/main.rs 的輸入與輸出，保留 foo_bar。\n修復錯誤後執行測試。";
+    let deltas: Vec<String> = prompt.chars().map(|c| c.to_string()).collect();
+    fn measure(label: &str, mut work: impl FnMut()) {
+        work();
+        let mut micros = Vec::new();
+        for _ in 0..21 {
+            let begin = Instant::now();
+            work();
+            micros.push(begin.elapsed().as_secs_f64() * 1e6);
+        }
+        micros.sort_by(f64::total_cmp);
+        println!("{label} n=21 p50={:.2} p95={:.2} us", micros[10], micros[19]);
+    }
+    measure("finish_plain", || {
+        assert_eq!(selection_response_body(black_box(prompt)), prompt);
+    });
+    let echo = selection_user_prompt(prompt);
+    measure("finish_echo", || {
+        assert_eq!(selection_response_body(black_box(&echo)), prompt);
+    });
+    let simplified: String = deltas.iter().map(|delta| {
+        apply_chinese_script_preference(delta, Script::Simplified)
+    }).collect();
+    assert_eq!(simplified, "请检查 src/main.rs 的输入与输出，保留 foo_bar。\n修复错误后执行测试。");
+    measure("convert_traditional_text", || {
+        let text = apply_chinese_script_preference(black_box(&simplified), Script::Traditional);
+        assert_eq!(text, prompt);
+    });
+    measure("convert_simplified_deltas", || {
+        for fragment in &deltas {
+            black_box(apply_chinese_script_preference(black_box(fragment), Script::Simplified));
+        }
+    });
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().nth(1).as_deref() == Some("--text") {
+        text_latency();
+        return Ok(());
+    }
     let dir = std::env::temp_dir().join(format!("openless-latency-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&dir)?;
     let result = run(&dir).await;

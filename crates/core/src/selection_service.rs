@@ -838,29 +838,15 @@ impl SelectionApi for SelectionService {
                             )
                             .await?
                     };
-                    let before_strip = output.text.clone();
-                    let stripped = crate::streaming_insert::strip_echoed_scaffolding(&output.text);
-                    if stripped != before_strip {
-                        log::info!(
-                            "[selection-polish] stripped echoed scaffolding: {} -> {} chars",
-                            before_strip.chars().count(),
-                            stripped.chars().count()
-                        );
-                        output.text = stripped;
-                    }
-                    let before = output.text.clone();
+                    let body = if output.text == capture.text {
+                        &output.text[..]
+                    } else {
+                        crate::prompts::selection_response_body(&output.text)
+                    };
                     output.text = crate::streaming_insert::apply_chinese_script_preference(
-                        &output.text,
+                        body,
                         script_pref,
                     );
-                    if output.text != before {
-                        log::info!(
-                            "[selection-polish] script preference applied: {:?} {} -> {} chars",
-                            script_pref,
-                            before.chars().count(),
-                            output.text.chars().count(),
-                        );
-                    }
                     (
                         output,
                         Some(

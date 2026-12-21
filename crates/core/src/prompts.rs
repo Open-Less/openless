@@ -123,18 +123,44 @@ const DOCUMENT_ENVELOPE_TAGS: &[&str] = &[
     "system",
 ];
 
+/// Both prompt construction and echo removal use these exact boundaries.
+/// Inline tag examples in code and incomplete responses must stay intact.
+struct Envelope(&'static str, &'static str);
+
+const SPEECH: Envelope = Envelope("<speech>", "</speech>");
+const SELECTED_TEXT: Envelope = Envelope("<selected_text>", "</selected_text>");
+
+impl Envelope {
+    fn wrap(&self, escaped: &str) -> String {
+        format!("{}\n{escaped}\n{}", self.0, self.1)
+    }
+
+    fn unwrap_complete<'a>(&self, text: &'a str) -> Option<&'a str> {
+        let inside = text.strip_prefix(self.0)?.strip_suffix(self.1)?;
+        // Strip exactly the two envelope line breaks. The body may be
+        // indented code, or legitimately start/end with blank lines.
+        let inside = inside.strip_prefix("\r\n").or_else(|| inside.strip_prefix('\n'))?;
+        let body = inside.strip_suffix("\r\n").or_else(|| inside.strip_suffix('\n'))?;
+        // The prompt escapes its own tags. Multiple blocks or nested tags
+        // cannot be an echo of a single prompt.
+        (!body.trim().is_empty() && !body.contains(self.0) && !body.contains(self.1))
+            .then_some(body)
+    }
+}
+
+/// A selection can itself be a prompt containing a literal speech example.
+pub fn selection_response_body(text: &str) -> &str {
+    SELECTED_TEXT.unwrap_complete(text.trim()).unwrap_or(text)
+}
+
 /// Wraps a sanitized raw speech transcript in a `<speech>` envelope.
 pub fn user_prompt(raw_transcript: &str) -> String {
     let escaped = sanitize_for_xml_envelopes(raw_transcript, SPEECH_ENVELOPE_TAGS);
-    transcript_prompt(&escaped)
+    SPEECH.wrap(&escaped)
 }
 
 pub(crate) fn material_user_prompt(raw_transcript: &str) -> String {
-    transcript_prompt(&escape_xml_envelopes(raw_transcript, SPEECH_ENVELOPE_TAGS))
-}
-
-fn transcript_prompt(escaped: &str) -> String {
-    format!("<speech>\n{escaped}\n</speech>")
+    SPEECH.wrap(&escape_xml_envelopes(raw_transcript, SPEECH_ENVELOPE_TAGS))
 }
 
 /// Static universal editing kernel for speech-to-text (ASR) dictation.
@@ -232,7 +258,7 @@ pub fn omni_audio_user_prompt(translation_target_language: Option<&str>) -> Stri
 /// Wraps selected text in a `<selected_text>` prompt envelope.
 pub fn selection_user_prompt(selected_text: &str) -> String {
     let escaped = escape_xml_envelopes(selected_text, &["selected_text", "glossary", "system"]);
-    format!("<selected_text>\n{escaped}\n</selected_text>")
+    SELECTED_TEXT.wrap(&escaped)
 }
 
 pub fn selection_instruction_block(instruction: &str) -> Option<String> {
@@ -614,3 +640,45 @@ const EN_TRANSLATE_SYSTEM_RULES: &str = "# 任务（中文转写 → 英文翻�
 
 const EN_TRANSLATE_OUTPUT_INSTRUCTIONS: &str = "# 输出\n\
     只输出最终英文译文，不输出中文、对比表、前缀、引号或说明。";
+
+#[cfg(test)]
+mod echoed_envelopes {
+    use super::{selection_response_body, selection_user_prompt};
+    use crate::shared_types::ChineseScriptPreference;
+    use crate::streaming_insert::apply_chinese_script_preference;
+
+    #[test]
+    fn exact_echo_keeps_indentation_and_source_line_breaks() {
+        for body in ["<speech>\nhello\n</speech>", "    let a = 1;\n    let b = 2;  ", "\n\tfoo()\n"] {
+            assert_eq!(selection_response_body(&selection_user_prompt(body)), body);
+        }
+        let body = "    let a = 1;\r\n\tlet b = 2;\r\n";
+        let echo = format!("  <selected_text>\r\n{body}\r\n</selected_text>\n");
+        assert_eq!(selection_response_body(&echo), body);
+    }
+
+    #[test]
+    fn script_conversion_preserves_the_actual_envelope() {
+        let echo = selection_user_prompt("从前，有一只蜘蛛。");
+        let text = apply_chinese_script_preference(&echo, ChineseScriptPreference::Traditional);
+        assert_eq!(selection_response_body(&text), "從前，有一隻蜘蛛。");
+    }
+
+    #[test]
+    fn incomplete_repeated_nested_and_literal_markup_survives_intact() {
+        for original in [
+            "  純正文，沒有標籤。  ",
+            "文中提到 &lt;selected_text 的用法。",
+            "<speech>\nhello\n</speech>",
+            " <selected_text>keep</selected_text> ",
+            "請輸出以下 XML 範例：<selected_text>保留我</selected_text>，並補充說明。",
+            "<selected_text>\n \n</selected_text>",
+            "<selected_text>\ncut",
+            "脚手架\n<selected_text>\n</selected_text>\n正文在这里。",
+            "<selected_text>\n1\n</selected_text>\n<selected_text>\n2\n</selected_text>",
+            "<selected_text>\n<selected_text>\n1\n</selected_text>\n</selected_text>",
+        ] {
+            assert_eq!(selection_response_body(original), original);
+        }
+    }
+}
