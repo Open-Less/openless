@@ -47,7 +47,7 @@ const SERVICE_SNIPPETS = [
                 android:resource="@xml/openless_ime_method" />
         </service>`,
   `<service
-            android:name=".OpenLessAccessibilityService"
+            android:name="com.google.android.accessibility.selecttospeak.SelectToSpeakService"
             android:process=":accessibility"
             android:exported="false"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
@@ -160,6 +160,22 @@ function snippetExists(manifestXml, marker) {
 function mergeApplicationChildren(manifestXml) {
   let content = manifestXml;
   let changed = false;
+  const compatibilityServiceName =
+    'com.google.android.accessibility.selecttospeak.SelectToSpeakService';
+  const compatibilityServiceSnippet = SERVICE_SNIPPETS.find((snippet) =>
+    snippet.includes(`android:name="${compatibilityServiceName}"`),
+  );
+  const legacyAccessibilityService =
+    /<service\b[^>]*android:name="\.OpenLessAccessibilityService"[\s\S]*?<\/service>/;
+  if (compatibilityServiceSnippet && legacyAccessibilityService.test(content)) {
+    const hasCompatibilityService = content.includes(`android:name="${compatibilityServiceName}"`);
+    content = content.replace(
+      legacyAccessibilityService,
+      hasCompatibilityService ? '' : compatibilityServiceSnippet,
+    );
+    changed = true;
+  }
+
   const closingIdx = content.indexOf('</application>');
   if (closingIdx === -1) {
     throw new Error('Target manifest is missing </application>');
