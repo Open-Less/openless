@@ -36,7 +36,10 @@ impl NativeImeEngine {
             },
         );
         let mut dictionary = lexicon::Dictionary::new(base);
-        dictionary.set_models(Models { chars: models.chars.clone(), words: None });
+        dictionary.set_models(Models {
+            chars: models.chars.clone(),
+            words: None,
+        });
         Ok(Self {
             dictionary,
             cache: Default::default(),
@@ -273,5 +276,20 @@ impl NativeImeEngine {
 impl Reply {
     pub fn choices(&self) -> &[Choice] {
         &self.choices
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn word_evidence_is_disabled_by_default_and_can_be_enabled_explicitly() {
+        let mut engine = NativeImeEngine::new(Mode::Nine, vec![]).unwrap();
+        assert!(!engine.word_evidence_enabled());
+        engine.set_word_evidence_enabled(true);
+        assert!(engine.word_evidence_enabled());
+        engine.set_word_evidence_enabled(false);
+        assert!(!engine.word_evidence_enabled());
     }
 }

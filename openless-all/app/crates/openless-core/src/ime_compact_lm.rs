@@ -293,8 +293,12 @@ pub struct CompactLmBundle {
 static ACTIVE_BUNDLE: OnceLock<Mutex<Option<Arc<CompactLmBundle>>>> = OnceLock::new();
 static NEXT_BUNDLE_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-pub(crate) fn active_bundle_guard() -> std::sync::MutexGuard<'static, Option<Arc<CompactLmBundle>>> {
-    ACTIVE_BUNDLE.get_or_init(Default::default).lock().expect("LM bundle lock")
+pub(crate) fn active_bundle_guard() -> std::sync::MutexGuard<'static, Option<Arc<CompactLmBundle>>>
+{
+    ACTIVE_BUNDLE
+        .get_or_init(Default::default)
+        .lock()
+        .expect("LM bundle lock")
 }
 
 pub fn bundle_snapshot() -> Option<Arc<CompactLmBundle>> {
@@ -310,7 +314,8 @@ pub fn install_bundle(
     words_hash: &str,
     manifest_id: impl Into<String>,
 ) -> Result<Arc<CompactLmBundle>, String> {
-    let ticket = registry.optional_ticket(true, 200, false, true)
+    let ticket = registry
+        .optional_ticket(true, 200, false, true)
         .ok_or_else(|| "compact LM disabled under memory pressure".to_string())?;
     let chars = load_model(registry, ticket, chars_path, chars_hash)?;
     let words = load_model(registry, ticket, words_path, words_hash)?;
@@ -320,8 +325,16 @@ pub fn install_bundle(
     }
     registry.publish_optional(ticket, || {
         let generation = NEXT_BUNDLE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let bundle = Arc::new(CompactLmBundle { chars, words, manifest_id, generation });
-        *ACTIVE.get_or_init(Default::default).lock().map_err(|_| "compact LM lock poisoned")? = None;
+        let bundle = Arc::new(CompactLmBundle {
+            chars,
+            words,
+            manifest_id,
+            generation,
+        });
+        *ACTIVE
+            .get_or_init(Default::default)
+            .lock()
+            .map_err(|_| "compact LM lock poisoned")? = None;
         *active_bundle_guard() = Some(bundle.clone());
         Ok(bundle)
     })
@@ -376,7 +389,9 @@ const MAX_MODEL_BYTES: u64 = 64 * 1024 * 1024;
 
 static ACTIVE: OnceLock<Mutex<Option<Arc<CompactLm>>>> = OnceLock::new();
 pub fn snapshot() -> Option<Arc<CompactLm>> {
-    bundle_snapshot().map(|bundle| bundle.chars.clone()).or_else(|| ACTIVE.get()?.lock().ok()?.clone())
+    bundle_snapshot()
+        .map(|bundle| bundle.chars.clone())
+        .or_else(|| ACTIVE.get()?.lock().ok()?.clone())
 }
 pub(crate) fn active_guard() -> std::sync::MutexGuard<'static, Option<Arc<CompactLm>>> {
     ACTIVE
@@ -611,7 +626,8 @@ pub(crate) mod tests {
         let old_bundle = bundle_snapshot();
         let _restore_lm = ActiveRestore(old_lm);
         let _restore_bundle = BundleRestore(old_bundle);
-        let root = std::env::temp_dir().join(format!("openless-lm-compat-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("openless-lm-compat-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("model.olzhng1");
         let bytes = fixture();
@@ -631,6 +647,21 @@ pub(crate) mod tests {
         fn drop(&mut self) {
             *ACTIVE_BUNDLE.get_or_init(Default::default).lock().unwrap() = self.0.take();
         }
+    }
+
+    #[test]
+    fn pressure_trim_invalidates_optional_publication_ticket() {
+        let registry = ResourceRegistry::default();
+        let ticket = registry.optional_ticket(true, 200, false, true).unwrap();
+        registry.trim(crate::ime_resources::MemorySignal::Critical);
+        let mut published = false;
+        assert!(registry
+            .publish_optional(ticket, || {
+                published = true;
+                Ok(())
+            })
+            .is_err());
+        assert!(!published);
     }
 
     #[test]
