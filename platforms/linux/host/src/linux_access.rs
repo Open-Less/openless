@@ -474,17 +474,17 @@ fn unlock_cancellable(
     }
 
     let deadline = Instant::now() + timeout;
-    let connection = match crate::passive_secret::connect_private(deadline, Some(cancelled)) {
+    let connection = match crate::session_bus::connect_private(deadline, Some(cancelled)) {
         Ok(connection) => connection,
-        Err(crate::passive_secret::ConnectError::CancelledOrTimedOut) => {
+        Err(crate::session_bus::ConnectError::CancelledOrTimedOut) => {
             return Err(vault_unlock_cancelled_error());
         }
-        Err(crate::passive_secret::ConnectError::NoAddress) => {
+        Err(crate::session_bus::ConnectError::NoAddress) => {
             return Err(vault_probe_error(
                 "cannot reach the session bus: no local session bus is available",
             ));
         }
-        Err(crate::passive_secret::ConnectError::Failed) => {
+        Err(crate::session_bus::ConnectError::Failed) => {
             return Err(vault_probe_error("cannot reach the session bus"));
         }
     };

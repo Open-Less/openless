@@ -1,9 +1,12 @@
 //! libdbus does not apply the method timeout to opening and registering a
-//! connection. Never run that handshake on the serialized credential worker.
+//! connection. Desktop services use a separate, bounded handshake pool.
 //! Late connections are discarded without dispatching a request. At most one
 //! in-flight handshake per resolved address and two across the process allow
 //! a replacement bus to recover without spawning a thread per timeout.
-use dbus::blocking::Connection;
+use dbus::{blocking::Connection, channel::Channel};
+
+pub(crate) const BUS: &str = "org.freedesktop.DBus";
+pub(crate) const BUS_PATH: &str = "/org/freedesktop/DBus";
 use parking_lot::{Condvar, Mutex};
 use std::ffi::OsStr;
 use std::fmt::Write as _;
@@ -28,25 +31,21 @@ pub(crate) enum ConnectError {
 pub(crate) struct SessionAddress(String);
 
 impl SessionAddress {
-    fn open(&self) -> Option<Connection> {
-        use dbus::blocking::BlockingSender;
+    fn open(&self) -> Option<(Channel, String)> {
         // dbus_bus_register holds a process-wide libdbus lock across Hello.
         // A stalled peer must not block registration on a replacement bus.
         // This private channel uses explicit method calls only and never
         // accesses libdbus's cached local unique name.
         let channel = dbus::channel::Channel::open_private(&self.0).ok()?;
-        let connection = Connection::from(channel);
-        let mut hello =
-            dbus::Message::new_method_call(super::BUS, super::BUS_PATH, super::BUS, "Hello")
-                .ok()?;
+        let mut hello = dbus::Message::new_method_call(BUS, BUS_PATH, BUS, "Hello").ok()?;
         hello.set_auto_start(false);
-        let response = connection
+        let response = channel
             .send_with_reply_and_block(hello, Duration::from_secs(3))
             .ok()?;
-        response
+        let name = response
             .get1::<&str>()
-            .is_some_and(|name| name.starts_with(':'))
-            .then_some(connection)
+            .filter(|name| name.starts_with(':'))?;
+        Some((channel, name.to_owned()))
     }
 }
 
@@ -61,6 +60,13 @@ pub(crate) fn connect_private(
     deadline: Instant,
     cancelled: Option<&AtomicBool>,
 ) -> Result<Connection, ConnectError> {
+    connect_channel(deadline, cancelled).map(|(channel, _)| channel.into())
+}
+
+pub(crate) fn connect_channel(
+    deadline: Instant,
+    cancelled: Option<&AtomicBool>,
+) -> Result<(Channel, String), ConnectError> {
     if next_wait(deadline, cancelled).is_none() {
         return Err(ConnectError::CancelledOrTimedOut);
     }
@@ -247,8 +253,7 @@ fn next_wait(deadline: Instant, cancelled: Option<&AtomicBool>) -> Option<Durati
     Some(remaining.min(WAIT_POLL_INTERVAL))
 }
 
-// Open connections belong to exactly one consumer (the passive worker or
-// an explicit unlock). Bound the slow native handshakes, not the open sessions.
+// Bound slow handshakes. Each consumer owns its connection independently.
 #[derive(Default)]
 struct HandshakePool {
     pending: Mutex<Vec<SessionAddress>>,
@@ -283,7 +288,7 @@ impl HandshakePool {
         address: &SessionAddress,
         deadline: Instant,
         cancelled: Option<&AtomicBool>,
-    ) -> Result<Connection, ConnectError> {
+    ) -> Result<(Channel, String), ConnectError> {
         {
             let mut pending = self.pending.lock();
             loop {
@@ -303,7 +308,7 @@ impl HandshakePool {
         };
         let (ready, outcome) = mpsc::sync_channel(1);
         std::thread::Builder::new()
-            .name("openless-vault-connect".into())
+            .name("openless-session-connect".into())
             .spawn(move || {
                 let result = slot.address.open();
                 drop(slot);
@@ -380,8 +385,8 @@ impl SessionBus {
             .is_none_or(|(key, connection)| key != &session || !connection.channel().is_connected())
         {
             self.disconnect();
-            let connection = self.pool.connect(&session, deadline, None).ok()?;
-            self.active = Some((session, connection));
+            let (channel, _) = self.pool.connect(&session, deadline, None).ok()?;
+            self.active = Some((session, channel.into()));
         }
         self.active.as_ref().map(|(_, connection)| connection)
     }

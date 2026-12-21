@@ -28,7 +28,11 @@
 
 - [iOS 语音会话和本地模型](ADR/0008-ios-speech.md)已迁移。麦克风准备、处理暂存音频和润色期间允许取消。历史重转写分块跨 FFI 发送。模型按请求归属切换和回收，下载、安装与构建共用清单。
 
+- Linux 托盘在面板晚到、监听服务重启和重新登录期间自动注册。状态由注册回执决定，退出无需等卡住的总线。托盘、解锁与被动读取共用有界会话握手。
+
 ## 当前验证
+
+- Ubuntu 的[托盘重连](../../platforms/linux/scripts/test-tray-reconnect.sh)在私有总线、Xvfb 与 Openbox 中通过。面板由测试端模拟，实测了 GPUI 程序的注册状态、面板重新出现、菜单、激活主窗、退出。实际 GNOME、KDE 面板仍待宿主验证。
 
 - macOS ARM 上 LocalSpeech 36 项、主 App 语音用例 19 项、CoreHost 五分钟 WAV 回调通过。用两次真实 HTTPS 下载补齐同一暂存目录，重开后校验全部 9 个文件。Core ML 和 ONNX 各跑通合成语音、模型释放与重载。Swift 6 Catalyst 类型检查覆盖 33 个 App 文件、5 个键盘文件，已重新生成 XcodeGen 工程。
 

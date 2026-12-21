@@ -1,16 +1,14 @@
 //! Passive access to the login session's Secret Service. One worker owns the
 //! connection. No operation can activate a wallet, unlock it, prompt the user,
 //! or cache a secret.
-mod session_bus;
 use crate::credentials::worker::{unavailable, Request, Worker};
 use crate::linux_access::{self, CheckState, KeyringState};
+use crate::session_bus::{self, SessionBus, BUS, BUS_PATH};
 use dbus::arg::{AppendAll, ReadAll, RefArg, Variant};
 use dbus::blocking::{BlockingSender, Connection};
 use dbus::strings::{BusName, Interface, Member};
 use dbus::{Message, Path};
 use openless_core::{BackendError, BackendErrorCode, SecretValue};
-use session_bus::SessionBus;
-pub(crate) use session_bus::{connect_private, ConnectError};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -29,8 +27,6 @@ const SESSION_INTERFACE: &str = "org.freedesktop.Secret.Session";
 const PROMPT_INTERFACE: &str = "org.freedesktop.Secret.Prompt";
 const PROPERTIES_INTERFACE: &str = "org.freedesktop.DBus.Properties";
 const OBJECT: &str = "/org/freedesktop/secrets";
-const BUS: &str = "org.freedesktop.DBus";
-const BUS_PATH: &str = "/org/freedesktop/DBus";
 
 const ITEM_LABEL_PROPERTY: &str = "org.freedesktop.Secret.Item.Label";
 const ITEM_ATTRIBUTES_PROPERTY: &str = "org.freedesktop.Secret.Item.Attributes";

@@ -24,6 +24,8 @@ mod systemd_credentials;
 mod secret_backend;
 #[cfg(target_os = "linux")]
 mod passive_secret;
+#[cfg(target_os = "linux")]
+mod session_bus;
 mod desktop;
 mod clipboard;
 pub mod dictation_references;

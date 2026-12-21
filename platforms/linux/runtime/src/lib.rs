@@ -341,7 +341,7 @@ fn spawn_tray(host: std::sync::Arc<Host>) {
     std::thread::Builder::new()
         .name("openless-tray".into())
         .spawn(move || {
-            let tray = match openless_linux_host::LinuxTray::start() {
+            let tray = match openless_linux_host::LinuxTray::start(host.tray_active.clone()) {
                 Ok(tray) => tray,
                 Err(error) => {
                     host.tray_active
@@ -350,16 +350,6 @@ fn spawn_tray(host: std::sync::Arc<Host>) {
                     return;
                 }
             };
-            struct TrayActiveGuard(std::sync::Arc<std::sync::atomic::AtomicBool>);
-            impl Drop for TrayActiveGuard {
-                fn drop(&mut self) {
-                    self.0.store(false, std::sync::atomic::Ordering::Release);
-                }
-            }
-            host.tray_active
-                .store(true, std::sync::atomic::Ordering::Release);
-            let _tray_active = TrayActiveGuard(host.tray_active.clone());
-            println!("[linux] 托盘已注册");
             let lang = openless_linux_host::LocalePref::from_tag("system").resolve();
             let _ = tray.set_lang(lang);
             let Some(backend) = host.backend.clone() else {
@@ -451,7 +441,7 @@ fn spawn_tray(host: std::sync::Arc<Host>) {
                     eprintln!("[linux] 托盘出错：{error}");
                     break;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(150));
+                std::thread::park_timeout(std::time::Duration::from_millis(150));
             }
         })
         .ok();
