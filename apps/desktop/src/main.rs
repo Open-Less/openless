@@ -138,9 +138,6 @@ mod macos_streaming_input;
 #[cfg(target_os = "windows")]
 #[path = "../../../platforms/windows/host/src/windows_ime_ipc.rs"]
 mod windows_ime_ipc;
-#[cfg(windows)]
-#[path = "../../../platforms/windows/host/src/windows_ime_profile.rs"]
-mod windows_ime_profile;
 #[cfg(target_os = "windows")]
 #[path = "../../../platforms/windows/host/src/windows_ime_session.rs"]
 mod windows_ime_session;
@@ -247,6 +244,17 @@ fn connect(
         deps,
         repositories,
     )?);
+    // The installer may have run under another account. Reconcile this
+    // user's persisted speech-service preference on the startup worker,
+    // after recovery and before accepting dictation or settings changes.
+    #[cfg(windows)]
+    if core.ensure_runtime_ready().is_ok() {
+        if let Err(error) = openless_windows::ime_profile::apply(
+            &openless_core::settings::WindowsKeyboardRuntimeTarget::from(&core.get_preferences()),
+        ) {
+            log::warn!("Could not apply the speech service setting on startup: {error}");
+        }
+    }
     *slot.lock() = Some(Arc::downgrade(&core));
     let platform = Arc::new(shortcuts::Platform::new(host, status, main_thread));
     core.bind_restore_runtime_effects(platform.clone())?;

@@ -84,7 +84,10 @@ impl SettingsRuntime for LinuxSettingsRuntime {
         &self,
         plan: &SettingsEffectPlan,
     ) -> Result<SettingsEffectReceipt, SettingsEffectFailure> {
-        if plan.windows_keyboard.is_some() {
+        if plan.windows_keyboard.as_ref().is_some_and(|change| {
+            change.previous.openless_language_profile_enabled
+                != change.next.openless_language_profile_enabled
+        }) {
             return Err(SettingsEffectFailure::before_side_effect(
                 BackendError::new(
                     BackendErrorCode::Unsupported,

@@ -182,6 +182,10 @@ impl HotkeyRuntimeTarget {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WindowsKeyboardRuntimeTarget {
+    /// Selecting TSF after a repair must recheck activation even when the
+    /// persistent preference also enables it for other insertion methods.
+    #[serde(default)]
+    pub tsf_selected: bool,
     pub openless_language_profile_enabled: bool,
 }
 
@@ -427,7 +431,9 @@ mod tests {
                         change.previous.openless_language_profile_enabled,
                         change.next.openless_language_profile_enabled,
                     )),
-                    (enabled != next_enabled).then_some((enabled, next_enabled))
+                    (enabled != next_enabled
+                        || (mode == WindowsInsertionMode::Tsf) != (next_mode == WindowsInsertionMode::Tsf))
+                        .then_some((enabled, next_enabled))
                 );
             }
         }

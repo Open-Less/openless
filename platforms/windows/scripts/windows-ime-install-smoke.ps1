@@ -13,18 +13,11 @@ $ErrorActionPreference = "Stop"
 $TextServiceClsid = "{6B9F3F4F-5EE7-42D6-9C61-9F80B03A5D7D}"
 $ProfileGuid = "{9B5F5E04-23F6-47DA-9A26-D221F6C3F02E}"
 $LangId = "0x0000ffff"
+$LegacyKeyboardLangId = "0x00000804"
 $SpeechCategoryGuid = "{B5A73CD1-8355-426B-A161-259808F26B14}"
 $ImmersiveCategoryGuid = "{13A016DF-560B-46CD-947A-4C3AF1E0E35D}"
 $SystrayCategoryGuid = "{25504FB4-7BAB-4BC1-9C69-CF81890F0EF5}"
-
-$ExpectedBackendKeys = @(
-  "Software\Classes\CLSID\{6B9F3F4F-5EE7-42D6-9C61-9F80B03A5D7D}\InprocServer32",
-  "Software\WOW6432Node\Classes\CLSID\{6B9F3F4F-5EE7-42D6-9C61-9F80B03A5D7D}\InprocServer32",
-  "Software\Microsoft\CTF\TIP\{6B9F3F4F-5EE7-42D6-9C61-9F80B03A5D7D}\LanguageProfile\0x0000ffff\{9B5F5E04-23F6-47DA-9A26-D221F6C3F02E}",
-  "Software\Microsoft\CTF\TIP\{6B9F3F4F-5EE7-42D6-9C61-9F80B03A5D7D}\Category\Category\{B5A73CD1-8355-426B-A161-259808F26B14}\{6B9F3F4F-5EE7-42D6-9C61-9F80B03A5D7D}",
-  "Software\Microsoft\CTF\TIP\{6B9F3F4F-5EE7-42D6-9C61-9F80B03A5D7D}\Category\Category\{13A016DF-560B-46CD-947A-4C3AF1E0E35D}\{6B9F3F4F-5EE7-42D6-9C61-9F80B03A5D7D}",
-  "Software\Microsoft\CTF\TIP\{6B9F3F4F-5EE7-42D6-9C61-9F80B03A5D7D}\Category\Category\{25504FB4-7BAB-4BC1-9C69-CF81890F0EF5}\{6B9F3F4F-5EE7-42D6-9C61-9F80B03A5D7D}"
-)
+$KeyboardCategoryGuid = "{34745C63-B2F0-4784-8B67-5E12C8701A31}"
 
 function Test-IsAdministrator {
   $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -72,17 +65,19 @@ function Invoke-CheckedProcess {
   }
 }
 
-function Open-LocalMachineSubKey {
+function Open-RegistrySubKey {
   param(
+    [Parameter(Mandatory = $true)]
+    [Microsoft.Win32.RegistryHive]$Hive,
     [Parameter(Mandatory = $true)]
     [Microsoft.Win32.RegistryView]$View,
     [Parameter(Mandatory = $true)]
     [string]$SubKey
   )
 
-  $baseKey = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, $View)
+  $baseKey = [Microsoft.Win32.RegistryKey]::OpenBaseKey($Hive, $View)
   try {
-    return $baseKey.OpenSubKey($SubKey)
+    return $baseKey.OpenSubKey($SubKey, $false)
   } finally {
     $baseKey.Dispose()
   }
@@ -98,12 +93,40 @@ function Assert-RegistryKey {
     [string]$Label
   )
 
-  $key = Open-LocalMachineSubKey -View $View -SubKey $SubKey
+  $key = Open-RegistrySubKey -Hive LocalMachine -View $View -SubKey $SubKey
   if ($null -eq $key) {
     throw "Missing $Label registry key ($View): HKLM\$SubKey"
   }
-  $key.Close()
-  Write-Host "[ok] $Label registry key present ($View)"
+  try {
+    Write-Host "[ok] $Label registry key present ($View)"
+  } finally {
+    $key.Close()
+  }
+}
+
+function Assert-RegistryKeyAbsent {
+  param(
+    [Parameter(Mandatory = $true)]
+    [Microsoft.Win32.RegistryHive]$Hive,
+    [Parameter(Mandatory = $true)]
+    [Microsoft.Win32.RegistryView]$View,
+    [Parameter(Mandatory = $true)]
+    [string]$SubKey,
+    [Parameter(Mandatory = $true)]
+    [string]$Label
+  )
+
+  $key = Open-RegistrySubKey -Hive $Hive -View $View -SubKey $SubKey
+  if ($null -ne $key) {
+    $key.Close()
+    $hiveName = switch ($Hive) {
+      ([Microsoft.Win32.RegistryHive]::LocalMachine) { "HKLM" }
+      ([Microsoft.Win32.RegistryHive]::CurrentUser) { "HKCU" }
+      default { $Hive.ToString() }
+    }
+    throw "Unexpected $Label registry key present ($View): $hiveName\$SubKey"
+  }
+  Write-Host "[ok] $Label registry key absent ($View)"
 }
 
 function Get-DefaultRegistryValue {
@@ -116,7 +139,7 @@ function Get-DefaultRegistryValue {
     [string]$Label
   )
 
-  $key = Open-LocalMachineSubKey -View $View -SubKey $SubKey
+  $key = Open-RegistrySubKey -Hive LocalMachine -View $View -SubKey $SubKey
   if ($null -eq $key) {
     throw "Missing $Label registry key ($View): HKLM\$SubKey"
   }
@@ -132,7 +155,8 @@ function Get-DefaultRegistryValue {
 }
 
 function Assert-OpenLessImeInstalled {
-  $comKey = "Software\Classes\CLSID\$TextServiceClsid\InprocServer32"
+  $clsidKey = "Software\Classes\CLSID\$TextServiceClsid"
+  $comKey = "$clsidKey\InprocServer32"
   $x64Dll = Get-DefaultRegistryValue -View Registry64 -SubKey $comKey -Label "x64 COM"
   $x86Dll = Get-DefaultRegistryValue -View Registry32 -SubKey $comKey -Label "x86 COM"
 
@@ -143,8 +167,8 @@ function Assert-OpenLessImeInstalled {
   }
 
   $installRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $x64Dll))
-  $expectedX64Directory = Join-Path $installRoot "windows-ime\x64"
-  $expectedX86Directory = Join-Path $installRoot "windows-ime\x86"
+  $expectedX64Directory = Join-Path (Join-Path $installRoot "windows-ime") "x64"
+  $expectedX86Directory = Join-Path (Join-Path $installRoot "windows-ime") "x86"
   foreach ($registered in @(
       @{ Path = $x64Dll; Directory = $expectedX64Directory; Label = "x64" },
       @{ Path = $x86Dll; Directory = $expectedX86Directory; Label = "x86" }
@@ -158,13 +182,18 @@ function Assert-OpenLessImeInstalled {
     throw "Installed OpenLess executable not found under $installRoot"
   }
 
-  Assert-RegistryKey -View Registry64 -SubKey "Software\Microsoft\CTF\TIP\$TextServiceClsid\LanguageProfile\$LangId\$ProfileGuid" -Label "TSF language profile"
-  Assert-RegistryKey -View Registry64 -SubKey "Software\Microsoft\CTF\TIP\$TextServiceClsid\Category\Category\$SpeechCategoryGuid\$TextServiceClsid" -Label "TSF speech category"
-  Assert-RegistryKey -View Registry64 -SubKey "Software\Microsoft\CTF\TIP\$TextServiceClsid\Category\Category\$ImmersiveCategoryGuid\$TextServiceClsid" -Label "TSF immersive category"
-  Assert-RegistryKey -View Registry64 -SubKey "Software\Microsoft\CTF\TIP\$TextServiceClsid\Category\Category\$SystrayCategoryGuid\$TextServiceClsid" -Label "TSF systray category"
+  $tipKey = "Software\Microsoft\CTF\TIP\$TextServiceClsid"
+  Assert-RegistryKey -View Registry64 -SubKey "$tipKey\LanguageProfile\$LangId\$ProfileGuid" -Label "TSF language profile"
+  Assert-RegistryKey -View Registry64 -SubKey "$tipKey\Category\Category\$SpeechCategoryGuid\$TextServiceClsid" -Label "TSF speech category"
+  Assert-RegistryKey -View Registry64 -SubKey "$tipKey\Category\Category\$ImmersiveCategoryGuid\$TextServiceClsid" -Label "TSF immersive category"
+  Assert-RegistryKey -View Registry64 -SubKey "$tipKey\Category\Category\$SystrayCategoryGuid\$TextServiceClsid" -Label "TSF systray category"
+  Assert-RegistryKeyAbsent -Hive LocalMachine -View Registry64 -SubKey "$tipKey\LanguageProfile\$LegacyKeyboardLangId\$ProfileGuid" -Label "legacy 0x0804 TSF language profile"
+  Assert-RegistryKeyAbsent -Hive LocalMachine -View Registry64 -SubKey "$tipKey\Category\Category\$KeyboardCategoryGuid\$TextServiceClsid" -Label "legacy GUID_TFCAT_TIP_KEYBOARD category"
 
-  foreach ($key in $ExpectedBackendKeys) {
-    Assert-RegistryKey -View Registry64 -SubKey $key -Label "backend-required"
+  # Read-only check: per-user CLSID entries shadow HKLM during COM activation.
+  # Never modify HKCU user settings here (and leave per-user CTF preferences alone).
+  foreach ($view in @([Microsoft.Win32.RegistryView]::Registry64, [Microsoft.Win32.RegistryView]::Registry32)) {
+    Assert-RegistryKeyAbsent -Hive CurrentUser -View $view -SubKey $clsidKey -Label "user-specific CLSID shadowing HKLM"
   }
 
   Write-Host "[ok] Windows IME backend would report installed"

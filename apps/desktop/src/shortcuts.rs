@@ -610,10 +610,7 @@ impl Platform {
             }
             #[cfg(windows)]
             Effect::WindowsKeyboard => {
-                crate::windows_ime_profile::apply_windows_openless_keyboard_list(
-                    target!(windows_keyboard).openless_language_profile_enabled,
-                )
-                .map_err(invalid)
+                openless_windows::ime_profile::apply(target!(windows_keyboard)).map_err(invalid)
             }
             #[cfg(not(windows))]
             Effect::WindowsKeyboard => Ok(()),
@@ -678,6 +675,11 @@ impl openless_core::config::RestoreRuntimeEffects for Platform {
             let remote_port = target.remote_input_port;
             runtime::spawn_blocking(move || {
                 platform.replace(bindings, true)?;
+                #[cfg(windows)]
+                openless_windows::ime_profile::apply(
+                    &openless_core::settings::WindowsKeyboardRuntimeTarget::from(&target),
+                )
+                .map_err(invalid)?;
                 openless_core::net::set_use_system_proxy(use_system_proxy);
                 Ok::<_, BackendError>(())
             })
@@ -773,7 +775,11 @@ impl openless_ui::Platform for Platform {
     }
     #[cfg(windows)]
     fn windows_ime(&self) -> openless_core::shared_types::WindowsImeStatus {
-        crate::windows_ime_profile::get_windows_ime_status()
+        let requested = desktop_host::backend(&self.host).is_some_and(|core| {
+            openless_core::settings::WindowsKeyboardRuntimeTarget::from(&core.get_preferences())
+                .tsf_selected
+        });
+        openless_windows::ime_profile::status(requested)
     }
     #[cfg(target_os = "macos")]
     fn microphone_modes(&self) -> anyhow::Result<()> {

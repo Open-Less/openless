@@ -44,6 +44,7 @@ impl PlatformPolicy for DataOnlyPolicy {
     }
     fn keyboard_target(&self, _: &UserPreferences) -> WindowsKeyboardRuntimeTarget {
         WindowsKeyboardRuntimeTarget {
+            tsf_selected: false,
             openless_language_profile_enabled: true,
         }
     }

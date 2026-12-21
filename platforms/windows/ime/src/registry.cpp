@@ -32,7 +32,10 @@ HRESULT RegisterComServer(HINSTANCE module) {
     return HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
   }
 
-  RegDeleteTreeW(HKEY_CURRENT_USER, kClsidKey);
+  const LSTATUS user_status = RegDeleteTreeW(HKEY_CURRENT_USER, kClsidKey);
+  if (user_status != ERROR_SUCCESS && user_status != ERROR_FILE_NOT_FOUND) {
+    return HResultFromWin32Error(user_status);
+  }
 
   HKEY clsid_key = nullptr;
   LSTATUS status =
@@ -90,7 +93,7 @@ public:
     }
   }
 
-  HRESULT hr() const { return hr_ == RPC_E_CHANGED_MODE ? S_OK : hr_; }
+  HRESULT hr() const { return hr_; }
 
 private:
   HRESULT hr_;
@@ -111,6 +114,46 @@ HRESULT CreateCategoryManager(ITfCategoryMgr **category_mgr) {
                           reinterpret_cast<void **>(category_mgr));
 }
 
+// The x64 and x86 registration entrypoints may run back to back. The
+// old keyboard may already be absent. Verify the postcondition in the
+// same machine registry view that the application and installer inspect.
+HRESULT VerifyRetiredKeyboardRemoved() {
+  wchar_t service[40]{}, profile[40]{}, keyboard[40]{};
+  if (!StringFromGUID2(CLSID_OpenLessTextService, service, ARRAYSIZE(service)) ||
+      !StringFromGUID2(GUID_OpenLessProfile, profile, ARRAYSIZE(profile)) ||
+      !StringFromGUID2(GUID_TFCAT_TIP_KEYBOARD, keyboard, ARRAYSIZE(keyboard))) {
+    return E_UNEXPECTED;
+  }
+  wchar_t language_key[256]{}, category_key[256]{};
+  HRESULT hr = StringCchPrintfW(
+      language_key, ARRAYSIZE(language_key),
+      L"Software\\Microsoft\\CTF\\TIP\\%s\\LanguageProfile\\0x%08x\\%s", service,
+      static_cast<unsigned>(kOpenLessLegacyKeyboardLangId), profile);
+  if (FAILED(hr)) {
+    return hr;
+  }
+  hr = StringCchPrintfW(
+      category_key, ARRAYSIZE(category_key),
+      L"Software\\Microsoft\\CTF\\TIP\\%s\\Category\\Category\\%s\\%s", service, keyboard, service);
+  if (FAILED(hr)) {
+    return hr;
+  }
+  const wchar_t *keys[] = {language_key, category_key};
+  for (const auto *key : keys) {
+    HKEY remaining = nullptr;
+    const LSTATUS status =
+        RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_READ | KEY_WOW64_64KEY, &remaining);
+    if (status == ERROR_SUCCESS) {
+      RegCloseKey(remaining);
+      return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+    }
+    if (status != ERROR_FILE_NOT_FOUND && status != ERROR_PATH_NOT_FOUND) {
+      return HResultFromWin32Error(status);
+    }
+  }
+  return S_OK;
+}
+
 HRESULT RegisterLanguageProfile() {
   ScopedComInit com;
   HRESULT hr = com.hr();
@@ -118,32 +161,8 @@ HRESULT RegisterLanguageProfile() {
     return hr;
   }
 
-  ITfInputProcessorProfiles *profiles = nullptr;
-  hr = CreateProfiles(&profiles);
-  if (FAILED(hr)) {
-    return hr;
-  }
-
-  profiles->Unregister(CLSID_OpenLessTextService);
-
-  hr = profiles->Register(CLSID_OpenLessTextService);
-  if (SUCCEEDED(hr)) {
-    hr = profiles->AddLanguageProfile(CLSID_OpenLessTextService, kOpenLessLangId,
-                                      GUID_OpenLessProfile, const_cast<wchar_t *>(kOpenLessImeName),
-                                      static_cast<ULONG>(ARRAYSIZE(kOpenLessImeName) - 1), nullptr,
-                                      0, 0);
-  }
-  if (SUCCEEDED(hr)) {
-    hr = profiles->EnableLanguageProfile(CLSID_OpenLessTextService, kOpenLessLangId,
-                                         GUID_OpenLessProfile, TRUE);
-  }
-
-  profiles->Release();
-
-  if (FAILED(hr)) {
-    return hr;
-  }
-
+  // RegisterProfile owns both the text service and the speech profile.
+  // Current-user enablement belongs to the app, not the elevated installer.
   ITfInputProcessorProfileMgr *manager = nullptr;
   hr = CreateProfileManager(&manager);
   if (FAILED(hr)) {
@@ -152,55 +171,45 @@ HRESULT RegisterLanguageProfile() {
 
   manager->UnregisterProfile(CLSID_OpenLessTextService, kOpenLessLegacyKeyboardLangId,
                              GUID_OpenLessProfile, 0);
-  manager->UnregisterProfile(CLSID_OpenLessTextService, kOpenLessLangId, GUID_OpenLessProfile, 0);
+  // No TF_RP_* restrictions. Capabilities use ITfCategoryMgr below.
   hr = manager->RegisterProfile(
       CLSID_OpenLessTextService, kOpenLessLangId, GUID_OpenLessProfile, kOpenLessImeName,
-      static_cast<ULONG>(ARRAYSIZE(kOpenLessImeName) - 1), nullptr, 0, 0, nullptr, 0, TRUE,
-      TF_IPP_CAPS_IMMERSIVESUPPORT | TF_IPP_CAPS_SYSTRAYSUPPORT);
+      static_cast<ULONG>(ARRAYSIZE(kOpenLessImeName) - 1), nullptr, 0, 0, nullptr, 0, TRUE, 0);
   manager->Release();
   return hr;
 }
 
-HRESULT RegisterKeyboardCategory() {
+// Only the retired OpenLess keyboard category is cleaned up. Never
+// activate a layout or change the user's default keyboard profile.
+const GUID *const kSpeechCategories[] = {
+    &GUID_TFCAT_TIP_SPEECH,
+    &GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
+    &GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
+    &GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
+};
+
+HRESULT ConfigureSpeechCategories(bool install) {
   ScopedComInit com;
-  HRESULT hr = com.hr();
+  if (FAILED(com.hr())) {
+    return com.hr();
+  }
+  ITfCategoryMgr *manager = nullptr;
+  HRESULT hr = CreateCategoryManager(&manager);
   if (FAILED(hr)) {
     return hr;
   }
 
-  ITfCategoryMgr *category_mgr = nullptr;
-  hr = CreateCategoryManager(&category_mgr);
-  if (FAILED(hr)) {
-    return hr;
+  manager->UnregisterCategory(CLSID_OpenLessTextService, GUID_TFCAT_TIP_KEYBOARD,
+                              CLSID_OpenLessTextService);
+  for (const auto *category : kSpeechCategories) {
+    const HRESULT result = install
+        ? manager->RegisterCategory(CLSID_OpenLessTextService, *category, CLSID_OpenLessTextService)
+        : manager->UnregisterCategory(CLSID_OpenLessTextService, *category, CLSID_OpenLessTextService);
+    if (FAILED(result) && SUCCEEDED(hr)) {
+      hr = result;
+    }
   }
-
-  category_mgr->UnregisterCategory(CLSID_OpenLessTextService, GUID_TFCAT_TIP_KEYBOARD,
-                                   CLSID_OpenLessTextService);
-  category_mgr->UnregisterCategory(CLSID_OpenLessTextService, GUID_TFCAT_TIP_SPEECH,
-                                   CLSID_OpenLessTextService);
-  category_mgr->UnregisterCategory(CLSID_OpenLessTextService, GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
-                                   CLSID_OpenLessTextService);
-  category_mgr->UnregisterCategory(CLSID_OpenLessTextService, GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
-                                   CLSID_OpenLessTextService);
-  category_mgr->UnregisterCategory(CLSID_OpenLessTextService, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
-                                   CLSID_OpenLessTextService);
-
-  hr = category_mgr->RegisterCategory(CLSID_OpenLessTextService, GUID_TFCAT_TIP_SPEECH,
-                                      CLSID_OpenLessTextService);
-  if (SUCCEEDED(hr)) {
-    hr = category_mgr->RegisterCategory(
-        CLSID_OpenLessTextService, GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT, CLSID_OpenLessTextService);
-  }
-  if (SUCCEEDED(hr)) {
-    hr = category_mgr->RegisterCategory(CLSID_OpenLessTextService, GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
-                                        CLSID_OpenLessTextService);
-  }
-  if (SUCCEEDED(hr)) {
-    hr = category_mgr->RegisterCategory(CLSID_OpenLessTextService,
-                                        GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
-                                        CLSID_OpenLessTextService);
-  }
-  category_mgr->Release();
+  manager->Release();
   return hr;
 }
 
@@ -231,38 +240,7 @@ HRESULT UnregisterLanguageProfile() {
   return hr;
 }
 
-HRESULT UnregisterKeyboardCategory() {
-  ScopedComInit com;
-  HRESULT hr = com.hr();
-  if (FAILED(hr)) {
-    return hr;
-  }
-
-  ITfCategoryMgr *category_mgr = nullptr;
-  hr = CreateCategoryManager(&category_mgr);
-  if (FAILED(hr)) {
-    return hr;
-  }
-
-  category_mgr->UnregisterCategory(CLSID_OpenLessTextService, GUID_TFCAT_TIP_KEYBOARD,
-                                   CLSID_OpenLessTextService);
-  category_mgr->UnregisterCategory(CLSID_OpenLessTextService, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
-                                   CLSID_OpenLessTextService);
-  hr = category_mgr->UnregisterCategory(CLSID_OpenLessTextService, GUID_TFCAT_TIP_SPEECH,
-                                        CLSID_OpenLessTextService);
-  if (SUCCEEDED(hr)) {
-    hr = category_mgr->UnregisterCategory(
-        CLSID_OpenLessTextService, GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT, CLSID_OpenLessTextService);
-  }
-  if (SUCCEEDED(hr)) {
-    hr = category_mgr->UnregisterCategory(
-        CLSID_OpenLessTextService, GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT, CLSID_OpenLessTextService);
-  }
-  category_mgr->Release();
-  return hr;
-}
-
-}
+} // namespace
 
 HRESULT RegisterOpenLessTextService(HINSTANCE module) {
   if (module == nullptr) {
@@ -280,8 +258,12 @@ HRESULT RegisterOpenLessTextService(HINSTANCE module) {
     return hr;
   }
 
-  hr = RegisterKeyboardCategory();
+  hr = ConfigureSpeechCategories(true);
+  if (SUCCEEDED(hr)) {
+    hr = VerifyRetiredKeyboardRemoved();
+  }
   if (FAILED(hr)) {
+    ConfigureSpeechCategories(false);
     UnregisterLanguageProfile();
     DeleteComServerRegistration();
   }
@@ -289,7 +271,7 @@ HRESULT RegisterOpenLessTextService(HINSTANCE module) {
 }
 
 HRESULT UnregisterOpenLessTextService() {
-  const HRESULT category_hr = UnregisterKeyboardCategory();
+  const HRESULT category_hr = ConfigureSpeechCategories(false);
   const HRESULT profile_hr = UnregisterLanguageProfile();
   const HRESULT registry_hr = DeleteComServerRegistration();
   if (FAILED(category_hr)) {

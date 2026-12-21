@@ -561,8 +561,8 @@ pub struct UserPreferences {
         alias = "windowsSendinputInsertionOnly"
     )]
     pub windows_sendinput_insertion_only: bool,
-    /// Legacy wire compatibility only. The Windows speech TIP does not appear
-    /// in the keyboard list and stays enabled regardless of this preference.
+    /// Retain the original wire key. TSF needs the speech service enabled.
+    /// Other insertion modes honor this preference without switching keyboards.
     #[serde(default = "default_true", rename = "windowsShowOpenlessInKeyboardList")]
     pub windows_show_openless_in_keyboard_list: bool,
     /// User's working languages (multi-select, native names). Injected as

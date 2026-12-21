@@ -37,6 +37,7 @@ impl PlatformPolicy for SyntheticHost {
     }
     fn keyboard_target(&self, prefs: &UserPreferences) -> WindowsKeyboardRuntimeTarget {
         WindowsKeyboardRuntimeTarget {
+            tsf_selected: false,
             openless_language_profile_enabled: prefs.show_capsule,
         }
     }

@@ -104,7 +104,7 @@ function checkRepository(files) {
     }
     legacyPaths += paths.length;
   }
-  if (legacyPaths > 115) throw new Error('Legacy Rust module references grew to ' + legacyPaths);
+  if (legacyPaths > 114) throw new Error('Legacy Rust module references grew to ' + legacyPaths);
   process.stdout.write('[arch] Legacy path references remaining: ' + legacyPaths + '\n');
 }
 
