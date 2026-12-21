@@ -4,19 +4,24 @@ import android.Manifest
 import android.app.Application
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Rect
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.openless.app.MainActivity
 import com.openless.app.mainui.capture.*
 import com.openless.app.mainui.components.FloatingMainDock
 import com.openless.app.mainui.compose.host.HostModeResolver
+import com.openless.app.mainui.core.NativeCommandQueue
 import com.openless.app.mainui.core.NativeUiGateway
 import com.openless.app.mainui.core.NativeUiGatewayOwner
 import com.openless.app.mainui.navigation.NativeEntryPoints
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -35,7 +40,17 @@ import java.util.concurrent.TimeUnit
 class RecordingTestApplication : Application(), NativeUiGatewayOwner, MainRecordingOwner {
     val data = UiFixtureGateway()
     val capture = FakeMainRecordingPort()
-    override val nativeUiGateway: NativeUiGateway get() = data
+    var failNextCount = false
+    override val nativeUiGateway: NativeUiGateway = object : NativeUiGateway by data {
+        override fun <T> invoke(scope: NativeCommandQueue.Scope, command: String, args: JSONObject,
+                                decode: (Any) -> T, onResult: (Result<T>) -> Unit): NativeCommandQueue.Call {
+            if (command == "get_history_count" && failNextCount) {
+                failNextCount = false
+                return data.invoke<T>(scope, command, args, { error("overview count unavailable") }, onResult)
+            }
+            return data.invoke(scope, command, args, decode, onResult)
+        }
+    }
     override val mainRecording: MainRecordingPort get() = capture
 }
 
@@ -83,6 +98,16 @@ class MainRecordingActivityTest {
         (0 until view.childCount).flatMap { all(view.getChildAt(it)) } else emptyList()
     private fun button(activity: MainActivity, label: String) = all(root(activity)).filterIsInstance<Button>().single { it.text.toString() == label }
     private fun card(activity: MainActivity) = all(root(activity)).filterIsInstance<MainRecordingCard>().single()
+    private fun overview(activity: MainActivity) = all(root(activity)).filterIsInstance<ScrollView>().single()
+    private fun retryOverview(activity: MainActivity) {
+        val scroll = overview(activity)
+        val previous = card(activity)
+        assertTrue(button(activity, "Retry").performClick())
+        assertSame(scroll, overview(activity))
+        assertNotSame(previous, card(activity))
+        assertTrue(card(activity).isAttachedToWindow)
+        // Deliberately no layout/idle: the new button must already advertise its real action.
+    }
     private fun feedback(activity: MainActivity, text: String) = all(card(activity)).filterIsInstance<TextView>()
         .any { it.isShown && it.width > 0 && it.height > 0 && it.text.contains(text) }
     private fun dock(activity: MainActivity) = all(root(activity)).filterIsInstance<FloatingMainDock>().single()
@@ -151,6 +176,100 @@ class MainRecordingActivityTest {
         controller!!.resume(); settle()
         assertFalse(feedback(activity, "Tap Start recording again"))
         assertTrue(button(activity, "Enable microphone").isEnabled)
+        assertEquals(0, app.capture.starts)
+    }
+    @Test fun sameScreenRetryAfterPresentedGrantRequiresAnExplicitStartTap() {
+        app.failNextCount = true
+        val activity = start()
+        button(activity, "Enable microphone").performClick()
+        grantPermissionResult(activity, true)
+        assertTrue(feedback(activity, "Tap Start recording again"))
+        controller!!.pause().resume(); settle()
+        assertFalse(feedback(activity, "Tap Start recording again"))
+        retryOverview(activity)
+        assertTrue(button(activity, "Start recording").isEnabled)
+        settle()
+        assertFalse(feedback(activity, "Tap Start recording again"))
+        assertEquals(0, app.capture.starts)
+        button(activity, "Start recording").performClick()
+        assertEquals(1, app.capture.starts)
+    }
+    @Test fun sameScreenRetryRechecksRevocationAndRetainsThePendingRequest() {
+        shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+        app.failNextCount = true
+        val activity = start()
+        assertTrue(button(activity, "Start recording").isEnabled)
+        controller!!.pause()
+        shadowOf(app).denyPermissions(Manifest.permission.RECORD_AUDIO)
+        controller!!.resume(); settle()
+        app.failNextCount = true
+        retryOverview(activity)
+        assertTrue(button(activity, "Enable microphone").isEnabled)
+        settle()
+        button(activity, "Enable microphone").performClick()
+        val request = shadowOf(activity).lastRequestedPermission
+        retryOverview(activity)
+        assertFalse(button(activity, "Enable microphone").isEnabled)
+        settle()
+        assertTrue(feedback(activity, "Waiting for microphone permission"))
+        assertEquals(request.requestCode, shadowOf(activity).lastRequestedPermission.requestCode)
+        grantPermissionResult(activity, false)
+        assertTrue(button(activity, "Enable microphone").isEnabled)
+        assertTrue(feedback(activity, "start manually"))
+        assertEquals(0, app.capture.starts)
+    }
+    @Test fun visibleButtonDoesNotConsumeScrolledOutFeedbackAcrossPause() {
+        val activity = start()
+        val scroll = overview(activity)
+        val action = button(activity, "Enable microphone")
+        action.performClick(); settle()
+        scroll.layoutParams = scroll.layoutParams.apply { height = action.height * 2 }
+        settle()
+        val bounds = Rect()
+        action.getDrawingRect(bounds)
+        scroll.offsetDescendantRectToMyCoords(action, bounds)
+        scroll.scrollTo(0, bounds.top)
+        grantPermissionResult(activity, true)
+        val label = all(card(activity)).filterIsInstance<TextView>().single { it.text.contains("Tap Start recording again") }
+        assertTrue(label.height > 0)
+        assertFalse(label.getGlobalVisibleRect(Rect()))
+        assertTrue(button(activity, "Start recording").getGlobalVisibleRect(Rect()))
+        assertFalse(root(activity).viewTreeObserver.dispatchOnPreDraw())
+        controller!!.pause().resume(); settle()
+        scroll.layoutParams = scroll.layoutParams.apply { height = ViewGroup.LayoutParams.MATCH_PARENT }
+        scroll.scrollTo(0, 0); settle()
+        assertTrue(label.getGlobalVisibleRect(bounds))
+        assertEquals(label.height, bounds.height())
+        assertTrue(feedback(activity, "Tap Start recording again"))
+        controller!!.pause().resume(); settle()
+        assertFalse(feedback(activity, "Tap Start recording again"))
+        assertEquals(0, app.capture.starts)
+    }
+    @Test fun dockCoveringOnlyTheFeedbackDoesNotAcknowledgeIt() {
+        val activity = start()
+        button(activity, "Enable microphone").performClick(); settle()
+        val label = all(card(activity)).filterIsInstance<TextView>().single { it.text.contains("Waiting for microphone permission") }
+        val dock = dock(activity)
+        val text = Rect()
+        val cover = Rect()
+        assertTrue(label.getGlobalVisibleRect(text) && dock.getGlobalVisibleRect(cover))
+        val params = dock.layoutParams as FrameLayout.LayoutParams
+        val originalMargin = params.bottomMargin
+        params.bottomMargin += cover.top - text.top
+        dock.layoutParams = params
+        settle()
+        grantPermissionResult(activity, true)
+        assertTrue(label.text.contains("Tap Start recording again"))
+        assertTrue(label.getGlobalVisibleRect(text) && dock.getGlobalVisibleRect(cover))
+        assertTrue(Rect.intersects(text, cover))
+        assertFalse(root(activity).viewTreeObserver.dispatchOnPreDraw())
+        controller!!.pause().resume(); settle()
+        params.bottomMargin = originalMargin
+        dock.layoutParams = params
+        settle()
+        assertTrue(label.getGlobalVisibleRect(text) && dock.getGlobalVisibleRect(cover))
+        assertTrue(text.bottom <= cover.top)
+        assertTrue(feedback(activity, "Tap Start recording again"))
         assertEquals(0, app.capture.starts)
     }
     @Test fun stoppedDenialWaitsForNewOverviewCardAndAllowsManualRetry() {

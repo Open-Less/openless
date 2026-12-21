@@ -3,6 +3,7 @@ package com.openless.app.mainui.capture
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.view.View
@@ -94,6 +95,18 @@ class MainRecordingCard(
         permissionPending = requestPending
         permissionMessage = message
         render()
+    }
+    internal fun isPermissionFeedbackVisible(expected: String, unobscuredBottom: Int): Boolean {
+        if (closed || !permission.isShown || !permission.isLaidOut || permission.isLayoutRequested ||
+            permission.layout == null || !expected.contentEquals(permission.text)) return false
+        var ancestor: View? = permission
+        while (ancestor != null) {
+            if (ancestor.alpha <= 0f) return false
+            ancestor = ancestor.parent as? View
+        }
+        val bounds = Rect()
+        return permission.getGlobalVisibleRect(bounds) && !bounds.isEmpty && bounds.bottom <= unobscuredBottom &&
+            bounds.width() == permission.width && bounds.height() == permission.height
     }
     fun bind(next: MainRecordingState) {
         if (closed) return

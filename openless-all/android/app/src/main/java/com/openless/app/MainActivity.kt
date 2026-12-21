@@ -870,15 +870,36 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     }
 
     /** One Activity and uninterrupted overview visit. Neither a launcher nor feedback is restorable. */
-    private inner class OverviewMicrophone : ViewTreeObserver.OnPreDrawListener {
+    private inner class OverviewMicrophone : ViewTreeObserver.OnPreDrawListener, ViewGroup.OnHierarchyChangeListener {
         private var request: ActivityResultLauncher<String>? = null
         val pending: Boolean get() = request != null
         private var granted = false
         private var result: Boolean? = null
         private var presented = false
         private var receiver: MainRecordingCard? = null
+        private var content: ViewGroup? = null
+
+        private fun observeContent(next: ViewGroup?) {
+            if (content === next) return
+            content?.setOnHierarchyChangeListener(null)
+            content = next
+            next?.setOnHierarchyChangeListener(this)
+        }
+
+        override fun onChildViewAdded(parent: View, child: View) {
+            if (parent !== content || child !is MainRecordingCard) return
+            // Same-screen Retry adds the new card before assigning NativeMainScreen.recordingCard.
+            // Correct the constructor snapshot synchronously, independently of feedback delivery.
+            readPermission()
+            child.bindPermission(granted, pending)
+        }
+
+        override fun onChildViewRemoved(parent: View, child: View) {
+            if (child === receiver) receiver = null
+        }
 
         fun reset() {
+            observeContent(null)
             request?.unregister()
             request = null
             result = null
@@ -887,6 +908,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         }
 
         fun onPause() {
+            observeContent(null)
             // Keep only an unseen reply across Pause/Stop. A refresh within the same visible
             // visit can replace the card without ending the presentation.
             if (presented) result = null
@@ -917,17 +939,26 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             bind()
             try { launcher.launch(Manifest.permission.RECORD_AUDIO) }
             catch (_: RuntimeException) {
-                reset()
-                screen?.bindRecordingPermission(microphoneGranted(), false, microphoneLaunchError())
+                launcher.unregister()
+                request = null
+                readPermission()
+                screen?.bindRecordingPermission(granted, false, microphoneLaunchError())
             }
         }
 
-        fun bind() {
+        private fun readPermission() {
             granted = microphoneGranted()
             if (result != granted) result = null
+        }
+
+        fun bind() {
+            readPermission()
             receiver = null
             if (!active || !resumed || destination != MainDestination.OVERVIEW) return
-            screen?.bindRecordingPermission(granted, pending)
+            val current = screen ?: return
+            // ScrollView has one content container. Observe that column, not a card index.
+            observeContent(current.scroll.getChildAt(0) as? ViewGroup)
+            current.bindRecordingPermission(granted, pending)
             if (result != null) root.invalidate()
         }
 
@@ -937,22 +968,22 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
                 destination != MainDestination.OVERVIEW || capabilities?.voice != true) return true
             val current = screen ?: return true
             if (current.destination != destination || current.hasModal || current.scroll.parent !== body) return true
-            // NativeMainScreen.overview installs the card directly in the scroll's content.
-            // A retry can also rebuild that content without replacing the NativeMainScreen.
-            val content = current.scroll.getChildAt(0) as? ViewGroup ?: return true
-            val card = (0 until content.childCount).firstNotNullOfOrNull { content.getChildAt(it) as? MainRecordingCard }
+            val column = content?.takeIf { it.parent === current.scroll } ?: return true
+            val card = (0 until column.childCount).firstNotNullOfOrNull { column.getChildAt(it) as? MainRecordingCard }
                 ?: return true
             val visible = Rect()
             if (!card.isAttachedToWindow || !card.isShown || card.alpha <= 0f || card.windowVisibility != View.VISIBLE ||
                 !card.getGlobalVisibleRect(visible)) return true
             val dockBounds = Rect()
-            if (dock.isShown && dock.getGlobalVisibleRect(dockBounds) && visible.top >= dockBounds.top) return true
-            granted = microphoneGranted()
-            if (result != granted) {
-                result = null
+            val bottom = if (dock.isShown && dock.getGlobalVisibleRect(dockBounds)) dockBounds.top else Int.MAX_VALUE
+            if (visible.top >= bottom) return true
+            // Binding can change the label from GONE to VISIBLE. Until the matching text fits
+            // above the dock, allow normal drawing and scrolling without rebinding it each frame.
+            if (receiver === card && !card.isPermissionFeedbackVisible(microphoneMessage(granted), bottom)) return true
+            readPermission()
+            if (result == null) {
                 current.bindRecordingPermission(granted, false)
             } else if (receiver === card) {
-                // The previous traversal requested layout, not a visible frame.
                 presented = true
                 return true
             } else {
