@@ -1,5 +1,6 @@
-use super::{Workspace, transcript_tail};
+use super::{Workspace, rail, transcript_tail};
 use gpui::Context;
+use openless_capsule::TranscriptStyle;
 use openless_core::ports::{WindowCommand, WindowState};
 use std::rc::Rc;
 
@@ -63,8 +64,13 @@ impl Workspace {
                     return Err("Live transcript is disabled".into());
                 }
                 overlay.caption_hidden = (!visible).then_some(session);
-                Rc::make_mut(frame).transcript = if visible {
-                    transcript_tail(overlay.transcript.text())
+                let frame = Rc::make_mut(frame);
+                frame.transcript_hidden = !visible;
+                frame.transcript = if visible {
+                    transcript_tail(
+                        overlay.transcript.text(),
+                        rail::tail_limit(frame.transcript_style),
+                    )
                 } else {
                     String::new()
                 };
@@ -78,8 +84,20 @@ impl Workspace {
             .filter(|f| !overlay.preview && !f.leaving && !overlay.windows.is_empty());
         Ok(WindowState {
             session: active.and(overlay.owner),
-            transcript_visible: active
-                .is_some_and(|f| f.show_transcript && !f.transcript.is_empty()),
+            transcript_visible: active.is_some_and(|f| {
+                if f.transcript_style == TranscriptStyle::Aurora {
+                    rail::aurora_band_present(
+                        f.show_transcript,
+                        f.transcript_hidden,
+                        f.state.selection_polish,
+                        f.leaving,
+                        &f.state.phase,
+                        f.state.warming,
+                    )
+                } else {
+                    f.show_transcript && !f.transcript_hidden && !f.transcript.is_empty()
+                }
+            }),
             menu: overlay
                 .windows
                 .iter()
