@@ -3,6 +3,7 @@ package com.openless.app.mainui.capture
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.view.View
@@ -27,6 +28,8 @@ class MainRecordingCard(
     private var permissionGranted = permissionGranted
     private var permissionPending = false
     private var permissionMessage = ""
+    // Only the default overview reserves the permission label for asynchronous feedback.
+    private var copyFeedback: String? = null
     private var localError = ""
     private var closed = false
     private var generation = 0L
@@ -52,14 +55,15 @@ class MainRecordingCard(
     private val copyResult = MainUiViews.action(context, t("复制结果", "Copy result"), theme, false) {
         val text = state.finalText.ifBlank { state.rawText }
         if (!closed && text.isNotBlank()) {
-            try {
+            val notice = try {
                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                     ?: error("Clipboard unavailable")
                 clipboard.setPrimaryClip(ClipData.newPlainText("OpenLess", text))
-                permissionMessage = t("已复制到剪贴板，未写入外部输入框。", "Copied to clipboard; no external editor was modified.")
+                t("已复制到剪贴板，未写入外部输入框。", "Copied to clipboard; no external editor was modified.")
             } catch (_: RuntimeException) {
-                permissionMessage = t("复制未完成，请重试。", "Copy did not complete. Please retry.")
+                t("复制未完成，请重试。", "Copy did not complete. Please retry.")
             }
+            if (copyFeedback == null) permissionMessage = notice else copyFeedback = notice
             render()
         }
     }
@@ -95,12 +99,28 @@ class MainRecordingCard(
         permissionMessage = message
         render()
     }
+    internal fun reservePermissionLabel() {
+        if (copyFeedback == null) copyFeedback = ""
+    }
+    internal fun isPermissionFeedbackVisible(expected: String, unobscuredBottom: Int): Boolean {
+        if (closed || !permission.isShown || !permission.isLaidOut || permission.isLayoutRequested ||
+            permission.layout == null || !expected.contentEquals(permission.text)) return false
+        var ancestor: View? = permission
+        while (ancestor != null) {
+            if (ancestor.alpha <= 0f) return false
+            ancestor = ancestor.parent as? View
+        }
+        val bounds = Rect()
+        return permission.getGlobalVisibleRect(bounds) && !bounds.isEmpty && bounds.bottom <= unobscuredBottom &&
+            bounds.width() == permission.width && bounds.height() == permission.height
+    }
     fun bind(next: MainRecordingState) {
         if (closed) return
         pendingFrom?.let { pending ->
             if (next.phase != pending.phase || next.sessionId != pending.sessionId || next.error != pending.error || !next.available)
                 pendingFrom = null
         }
+        if (copyFeedback != null && (next.sessionId != state.sessionId || next.phase != state.phase)) copyFeedback = ""
         state = next
         localError = ""
         render()
@@ -119,6 +139,7 @@ class MainRecordingCard(
         if (closed || !startStop.isEnabled || pendingFrom != null) return
         if (state.phase == MainRecordingPhase.RECORDING) dispatchControl { port?.stopFromUserGesture() }
         else {
+            copyFeedback = null
             if (permissionGranted) pendingFrom = state
             render()
             try { onStartGesture() }
@@ -155,8 +176,9 @@ class MainRecordingCard(
                 MainRecordingPhase.ERROR -> t("本次录音未完成，可重新开始。", "Recording did not complete. You can start again.")
             }
         }
-        status.text = message
-        status.contentDescription = message
+        val notice = copyFeedback
+        status.text = if (notice.isNullOrEmpty()) message else "$message\n$notice"
+        status.contentDescription = status.text
         permission.text = when {
             permissionMessage.isNotBlank() -> permissionMessage
             permissionPending -> t("正在等待麦克风授权；授权后请再次点按开始。", "Waiting for microphone permission. Tap Start again after allowing it.")
