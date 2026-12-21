@@ -1481,7 +1481,7 @@ pub(crate) mod platform {
                 ),
                 recording_active: AtomicBool::new(false),
                 recording_fn_held: AtomicBool::new(false),
-                voice_qa_machine: parking_lot::Mutex::new(VoiceQaHotkeyMachine::default()),
+                voice_qa_machine: parking_lot::Mutex::new(super::super::VoiceQaHotkeyMachine::default()),
                 voice_qa_ordinary_active: RwLock::new(None),
             })
         }

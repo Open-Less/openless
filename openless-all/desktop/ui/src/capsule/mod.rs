@@ -97,6 +97,15 @@ impl Overlay {
     pub(crate) fn selection_active(&self) -> bool {
         self.selection.is_some()
     }
+
+    pub(crate) fn release_audio(&mut self, id: SessionId) -> bool {
+        if self.audio == Some(id) {
+            self.audio = None;
+            true
+        } else {
+            false
+        }
+    }
     fn close(&mut self, cx: &mut App) {
         style_menu::refresh();
         for handle in self.windows.drain(..) {
@@ -1212,5 +1221,23 @@ impl Render for Preview {
                             .top(px(3.)),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Overlay, SessionId};
+
+    #[test]
+    fn release_audio_clears_only_matching_session_once() {
+        let mut overlay = Overlay::default();
+        let active = SessionId::new();
+        let other = SessionId::new();
+        overlay.audio = Some(active);
+        assert!(!overlay.release_audio(other));
+        assert_eq!(overlay.audio, Some(active));
+        assert!(overlay.release_audio(active));
+        assert_eq!(overlay.audio, None);
+        assert!(!overlay.release_audio(active));
     }
 }

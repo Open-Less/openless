@@ -382,6 +382,13 @@ impl Workspace {
         true
     }
 
+    fn release_voice_qa_audio_surface(&mut self, id: SessionId) {
+        self.voice_qa.suppress_capsule(id);
+        if self.overlay.release_audio(id) {
+            self.desktop.platform.recording(false, false);
+        }
+    }
+
     fn cancel_recording_async(&self, rec: &ActiveRecording) {
         rec.cancelled.store(true, Ordering::Release);
         let core = self.desktop.core.clone();
@@ -412,6 +419,7 @@ impl Workspace {
 
     fn voice_qa_start(&mut self, gesture_id: u64, cx: &mut Context<Self>) {
         if let Some(prev) = self.voice_qa.active_recording.take() {
+            self.release_voice_qa_audio_surface(prev.id);
             self.cancel_recording_async(&prev);
         }
         self.voice_qa.fence.revoke();
@@ -480,7 +488,7 @@ impl Workspace {
             return;
         }
         let rec = self.voice_qa.active_recording.take().unwrap();
-        self.voice_qa.suppress_capsule(rec.id);
+        self.release_voice_qa_audio_surface(rec.id);
         if rec.cancelled.load(Ordering::Acquire)
             || self.voice_qa.current_epoch() != epoch
             || err.code == BackendErrorCode::Cancelled
@@ -513,7 +521,7 @@ impl Workspace {
             rec.stop_dispatched = true;
         }
 
-        self.voice_qa.suppress_capsule(id);
+        self.release_voice_qa_audio_surface(id);
         self.dismiss_after(0, cx);
 
         let service = self.voice_qa.ensure_service(&self.desktop.core);
@@ -545,7 +553,7 @@ impl Workspace {
         if matches {
             let rec = self.voice_qa.active_recording.take().unwrap();
             self.cancel_recording_async(&rec);
-            self.voice_qa.suppress_capsule(rec.id);
+            self.release_voice_qa_audio_surface(rec.id);
             self.dismiss_after(0, cx);
             self.voice_qa_dismiss(Some(rec.gesture_id), cx);
         } else if let Some(gid) = gesture_id
@@ -567,7 +575,7 @@ impl Workspace {
         self.voice_qa.event_task = None;
         if let Some(rec) = self.voice_qa.active_recording.take() {
             self.cancel_recording_async(&rec);
-            self.voice_qa.suppress_capsule(rec.id);
+            self.release_voice_qa_audio_surface(rec.id);
         }
         if let Some(service) = self.voice_qa.service.as_ref() {
             service.cancel_active_turns();
@@ -611,7 +619,7 @@ impl Workspace {
                 }
                 DictationPhase::Failed => {
                     let rec = self.voice_qa.active_recording.take().unwrap();
-                    self.voice_qa.suppress_capsule(rec.id);
+                    self.release_voice_qa_audio_surface(rec.id);
                     self.dismiss_after(0, cx);
                     if rec.cancelled.load(Ordering::Acquire)
                         || self.voice_qa.current_epoch() != rec.epoch
@@ -628,7 +636,7 @@ impl Workspace {
                 }
                 DictationPhase::Cancelled => {
                     let rec = self.voice_qa.active_recording.take().unwrap();
-                    self.voice_qa.suppress_capsule(rec.id);
+                    self.release_voice_qa_audio_surface(rec.id);
                     self.dismiss_after(0, cx);
                     if self.voice_qa.current_epoch() == rec.epoch {
                         self.voice_qa_dismiss(Some(rec.gesture_id), cx);
@@ -637,11 +645,14 @@ impl Workspace {
                     }
                     true
                 }
-                _ => true,
+                _ => {
+                    self.release_voice_qa_audio_surface(rec_id);
+                    true
+                }
             },
             BackendEventKind::DictationCompleted(done) => {
                 let rec = self.voice_qa.active_recording.take().unwrap();
-                self.voice_qa.suppress_capsule(rec.id);
+                self.release_voice_qa_audio_surface(rec.id);
                 self.dismiss_after(0, cx);
                 if rec.cancelled.load(Ordering::Acquire)
                     || self.voice_qa.current_epoch() != rec.epoch
