@@ -34,6 +34,16 @@ impl Drop for StartupGuard {
     }
 }
 
+struct Launch {
+    directory: PathBuf,
+    models: Arc<ExperimentalAsrService>,
+    generation: u64,
+    expected_runtime: u64,
+    partials: Arc<dyn TextStreamSink>,
+    cpu_cores: f64,
+    started: std::time::Instant,
+}
+
 #[derive(Default)]
 pub struct Runtime {
     active: Mutex<Option<Weak<Process>>>,
@@ -108,7 +118,36 @@ impl Runtime {
         })
         .await
         .map_err(error)??;
-        models.check_lease(Model::TextStream, generation)?;
+        let launch = Launch {
+            directory,
+            models,
+            generation,
+            expected_runtime,
+            partials,
+            cpu_cores: budget.cores,
+            started,
+        };
+        // The guard reaps a failed worker before another process can bind
+        // its port. No PCM is handed to either worker before a ready reply.
+        match self.launch(&launch, "auto").await {
+            Err(failure) if failure.code == BackendErrorCode::Provider && failure.retryable => {
+                log::warn!("[experimental-asr] model=textstream stage=retry device=cpu");
+                self.launch(&launch, "cpu").await
+            }
+            result => result,
+        }
+    }
+
+    async fn launch(
+        &self,
+        launch: &Launch,
+        device: &str,
+    ) -> Result<Arc<dyn TranscriptionSession>, BackendError> {
+        let directory = launch.directory.as_path();
+        let generation = launch.generation;
+        let expected_runtime = launch.expected_runtime;
+        let models = Arc::clone(&launch.models);
+        let partials = Arc::clone(&launch.partials);
         let (process, stdin, stdout) = {
             let mut active = self.active.lock().unwrap();
             self.check_start_generation(expected_runtime)?;
@@ -123,24 +162,26 @@ impl Runtime {
                     "TextStream is already recording",
                 ));
             }
-            let mut command = Command::new(install::python(&directory));
+            let mut command = Command::new(install::python(directory));
             command
                 .arg("-I")
-                .arg(install::script(&directory))
+                .arg(install::script(directory))
+                .arg("--device")
+                .arg(device)
                 .arg("--model-dir")
-                .arg(&directory)
+                .arg(directory)
                 .arg("--parent")
                 .arg(std::process::id().to_string())
                 .arg("--port")
-                .arg("7890")
-                .current_dir(&directory)
+                .arg(protocol::DEFAULT_SSE_PORT.to_string())
+                .current_dir(directory)
                 .env_remove("PYTHONPATH")
                 .env_remove("PYTHONHOME")
                 .env("HF_HUB_OFFLINE", "1")
                 .env("TRANSFORMERS_OFFLINE", "1")
                 .env("HF_HUB_DISABLE_TELEMETRY", "1")
                 .env("PYTHONUNBUFFERED", "1")
-                .env("OPENLESS_CPU_BUDGET_CORES", budget.cores.to_string())
+                .env("OPENLESS_CPU_BUDGET_CORES", launch.cpu_cores.to_string())
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
@@ -155,7 +196,8 @@ impl Runtime {
             (process, stdin, stdout)
         };
         let mut guard = StartupGuard(Some(process.clone()));
-        let (ready_tx, ready_rx) = oneshot::channel();
+        let (ready_tx, ready_rx) =
+            oneshot::channel::<Result<Option<protocol::SseInfo>, BackendError>>();
         let (result_tx, result_rx) = oneshot::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
         let failed = Arc::new(AtomicBool::new(false));
@@ -178,35 +220,36 @@ impl Runtime {
             let result = read_events(
                 stdout,
                 &reader_process,
-                &reader_models,
-                generation,
+                || reader_models.check_lease(Model::TextStream, generation),
                 &reader_cancelled,
                 partials.as_ref(),
                 &mut ready,
             );
             reader_queue.cancel();
             if let Some(ready) = ready {
-                let message = result
+                let failure = result
                     .as_ref()
                     .err()
-                    .map(|error| error.message.as_str())
-                    .unwrap_or("TextStream failed before loading");
-                let _ = ready.send(Err(error(message)));
+                    .cloned()
+                    .unwrap_or_else(|| error("TextStream failed before loading"));
+                let _ = ready.send(Err(failure));
             }
             if result.is_err() {
                 reader_process.stop();
             }
             let _ = result_tx.send(result);
         });
-        tokio::time::timeout(std::time::Duration::from_secs(120), ready_rx)
+        let sse = tokio::time::timeout(std::time::Duration::from_secs(60), ready_rx)
             .await
-            .map_err(|_| error("TextStream model loading timed out"))?
+            .map_err(|_| error("TextStream model loading timed out").retryable(true))?
             .map_err(error)??;
         models.check_lease(Model::TextStream, generation)?;
         self.check_start_generation(expected_runtime)?;
+        log_sse_status(sse.as_ref(), true);
         log::info!(
-            "[experimental-asr] model=textstream stage=ready elapsed_ms={}",
-            started.elapsed().as_millis()
+            "[experimental-asr] model=textstream stage=ready elapsed_ms={} sse={}",
+            launch.started.elapsed().as_millis(),
+            sse_status_label(sse.as_ref()),
         );
         guard.0.take();
         Ok(Arc::new(Session {
@@ -286,14 +329,44 @@ fn write_audio(mut input: impl Write, queue: Arc<AudioQueue>) -> std::io::Result
     }
 }
 
+fn sse_status_label(sse: Option<&protocol::SseInfo>) -> &'static str {
+    match sse.map(|info| info.status) {
+        Some(protocol::SseStatus::Listening) => "listening",
+        Some(protocol::SseStatus::Disabled) => "disabled",
+        Some(protocol::SseStatus::Unavailable) => "unavailable",
+        Some(protocol::SseStatus::Unknown) => "unknown",
+        None => "unspecified",
+    }
+}
+
+fn log_sse_status(sse: Option<&protocol::SseInfo>, at_ready: bool) {
+    let Some(info) = sse else {
+        return;
+    };
+    match info.status {
+        protocol::SseStatus::Unavailable => {
+            log::warn!(
+                "[experimental-asr] model=textstream stage=sse status=unavailable reason={} port={} fallback=stdout_only",
+                info.reason_label(),
+                protocol::DEFAULT_SSE_PORT,
+            );
+        }
+        protocol::SseStatus::Disabled if at_ready => {
+            log::info!(
+                "[experimental-asr] model=textstream stage=sse status=disabled fallback=stdout_only"
+            );
+        }
+        _ => {}
+    }
+}
+
 fn read_events(
     output: impl Read,
     process: &Process,
-    models: &ExperimentalAsrService,
-    generation: u64,
+    check_lease: impl Fn() -> Result<(), BackendError>,
     cancelled: &AtomicBool,
     partials: &dyn TextStreamSink,
-    ready: &mut Option<oneshot::Sender<Result<(), BackendError>>>,
+    ready: &mut Option<oneshot::Sender<Result<Option<protocol::SseInfo>, BackendError>>>,
 ) -> Result<String, BackendError> {
     let mut output = BufReader::new(output);
     let mut decoder = protocol::Decoder::default();
@@ -312,18 +385,28 @@ fn read_events(
         if cancelled.load(Ordering::Acquire) {
             return Err(error("TextStream cancelled"));
         }
-        models.check_lease(Model::TextStream, generation)?;
+        check_lease()?;
         match decoder.push(&line)? {
-            protocol::Update::Ready => {
-                let _ = ready.take().unwrap().send(Ok(()));
+            protocol::Update::Ready { device, sse } => {
+                log::info!("[experimental-asr] model=textstream device={device:?}");
+                if let Some(tx) = ready.take() {
+                    let _ = tx.send(Ok(sse));
+                }
             }
-            protocol::Update::Preview { finalized, draft } => {
+            protocol::Update::Preview {
+                finalized,
+                draft,
+                sse,
+            } => {
+                log_sse_status(sse.as_ref(), false);
                 partials.publish(TextStreamChunk {
                     text: finalized + draft.as_str(),
                     offset: 0,
                 })?;
             }
-            protocol::Update::Finalized => {}
+            protocol::Update::Finalized { sse } => {
+                log_sse_status(sse.as_ref(), false);
+            }
         }
     }
     process.completed()?;
@@ -547,5 +630,47 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["0.4.4", "0.32.3", "0.4.0"]
         );
+    }
+
+    #[test]
+    fn read_events_succeeds_over_stdout_when_sse_port_is_in_use() {
+        struct CollectSink(Mutex<Vec<String>>);
+        impl TextStreamSink for CollectSink {
+            fn publish(&self, chunk: TextStreamChunk) -> Result<(), BackendError> {
+                self.0.lock().unwrap().push(chunk.text);
+                Ok(())
+            }
+        }
+        let wire = concat!(
+            "{\"type\":\"ready\",\"protocol\":1,\"sse\":{\"status\":\"unavailable\",\"reason\":\"port_in_use\"}}\n",
+            "{\"type\":\"stream\",\"sequence\":1,\"finalized\":\"你好\",\"draft\":\"世\"}\n",
+            "{\"type\":\"final\",\"sequence\":2,\"finalized\":\"你好，世界。\",\"draft\":\"\",\"sse\":{\"status\":\"unavailable\",\"reason\":\"publish_failed\"}}\n",
+        );
+        let child = Command::new("/usr/bin/true")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let process = Process {
+            child: Mutex::new(Some(child)),
+        };
+        let sink = CollectSink(Mutex::new(Vec::new()));
+        let cancelled = AtomicBool::new(false);
+        let (ready_tx, mut ready_rx) = oneshot::channel();
+        let mut ready = Some(ready_tx);
+        let text = read_events(
+            std::io::Cursor::new(wire.as_bytes()),
+            &process,
+            || Ok(()),
+            &cancelled,
+            &sink,
+            &mut ready,
+        )
+        .unwrap();
+        let sse = ready_rx.try_recv().unwrap().unwrap().unwrap();
+        assert_eq!(sse.status, protocol::SseStatus::Unavailable);
+        assert_eq!(sse.reason, Some(protocol::SseReason::PortInUse));
+        assert_eq!(sse_status_label(Some(&sse)), "unavailable");
+        assert_eq!(sink.0.lock().unwrap().as_slice(), ["你好世"]);
+        assert_eq!(text, "你好，世界。");
     }
 }

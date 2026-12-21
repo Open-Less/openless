@@ -58,13 +58,25 @@ fn current_worker_installed(directory: &Path) -> bool {
 }
 
 const PREVIOUS_WORKERS: &[(&str, &str)] = &[
+    // v2.0.0-tauri
     (
         "f585f75ca2d669b48f75a40fe6a7213f9948ac84ce3c5c9378f2b84dfe77a243",
         "6c6e1ce76c0e3e220b35160744c5253b499d364095e294c45d712ed7b0922184",
     ),
+    // v2.0.1-tauri
     (
         "64e7ec7b3c3557bea2314d8a99564cf7cfb0402ff1cea586fc3c5366ef5e543b",
         "f08166fc2a375a42f9c86bcc75ded43e1bc8b742c4fba4289db4002a6bc464dc",
+    ),
+    // v2.0.2-tauri, v2.0.4-tauri, v2.0.5-Beta.2-tauri
+    (
+        "2b057586461d02fb9350cdc1c9fb8def7b64f7471b1cc74538885fd086c73da5",
+        "da7d78a407857e0ade872d4b041451736ed044e4a609652934f3b30039555515",
+    ),
+    // v2.0.5-Beta.1-tauri
+    (
+        "06b728285b47085b4a9d5131a9471698f98425a5e8e8aa913396e170ffdf96c5",
+        "1c982bc6a0bf3d4a92bf7fd1943c849ca4d5642c228d145c520f85d5ef81d210",
     ),
 ];
 

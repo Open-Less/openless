@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
+import errno
 import json
 import math
 import os
@@ -138,11 +139,10 @@ class Broadcast:
                 try:
                     client.put_nowait(event)
                 except queue.Full:
-                    try:
+                    with contextlib.suppress(queue.Empty):
                         client.get_nowait()
-                    except queue.Empty:
-                        pass
-                    client.put_nowait(event)
+                    with contextlib.suppress(queue.Full):
+                        client.put_nowait(event)
 
     def subscribe(self):
         with self.lock:
@@ -158,6 +158,44 @@ class Broadcast:
         with self.lock:
             if client in self.clients:
                 self.clients.remove(client)
+
+
+class _SseServer(ThreadingHTTPServer):
+    def handle_error(self, _request, _client_address):
+        # Never dump request or socket tracebacks from the optional SSE sidecar.
+        pass
+
+
+def _sse_status(status: str, reason: str | None = None) -> dict[str, str]:
+    info = {"status": status}
+    if reason is not None:
+        info["reason"] = reason
+    return info
+
+
+def _classify_sse_error(exc: BaseException) -> str:
+    if isinstance(exc, OSError):
+        if exc.errno == errno.EADDRINUSE:
+            return "port_in_use"
+        if exc.errno in (errno.EACCES, errno.EPERM):
+            return "permission_denied"
+        return "bind_failed"
+    if isinstance(exc, (ValueError, OverflowError)):
+        return "invalid_port"
+    return "init_failed"
+
+
+def start_optional_sse(port: int | None):
+    if port is None:
+        return None, None, _sse_status("disabled")
+    if isinstance(port, bool) or not isinstance(port, int) or not (0 <= port <= 65535):
+        return None, None, _sse_status("unavailable", "invalid_port")
+    try:
+        events = Broadcast()
+        server = sse_server(events, port)
+    except Exception as exc:  # noqa: BLE001
+        return None, None, _sse_status("unavailable", _classify_sse_error(exc))
+    return events, server, _sse_status("listening")
 
 
 def sse_server(events: Broadcast, port: int):
@@ -210,10 +248,15 @@ def sse_server(events: Broadcast, port: int):
         def log_message(self, *_args):
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server = _SseServer(("127.0.0.1", port), Handler)
     server.daemon_threads = True
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    try:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+    except Exception:
+        with contextlib.suppress(Exception):
+            server.server_close()
+        raise
     return server
 
 
@@ -224,7 +267,44 @@ def parent_watch(parent: int):
         time.sleep(1)
 
 
-def run(model_dir: Path, port: int, parent: int):
+class GPUStartupError(RuntimeError):
+    """The parent can safely start a clean CPU worker before sending PCM."""
+
+
+def load_session(mx, model_dir: Path, device: str):
+    use_gpu = device != "cpu" and mx.metal.is_available()
+    try:
+        mx.set_default_device(mx.gpu if use_gpu else mx.cpu)
+        if use_gpu:
+            info = mx.device_info()
+            memory_limit, cache_limit = metal_memory_limits(
+                int(info["memory_size"]),
+                int(info["max_recommended_working_set_size"]),
+            )
+            mx.set_memory_limit(memory_limit)
+            mx.set_cache_limit(cache_limit)
+
+        from mlx_qwen3_asr import Session
+
+        session = Session(model=str(model_dir))
+        state = session.init_streaming(
+            chunk_size_sec=2.0,
+            max_context_sec=30.0,
+            sample_rate=16000,
+            unfixed_chunk_num=2,
+            unfixed_token_num=5,
+            language=None,
+            finalization_mode="accuracy",
+        )
+        mx.clear_cache()
+        return session, state, "gpu" if use_gpu else "cpu"
+    except (RuntimeError, MemoryError, ValueError, KeyError) as error:
+        if use_gpu:
+            raise GPUStartupError("TextStream GPU initialization failed") from error
+        raise
+
+
+def run(model_dir: Path, port: int | None, parent: int, device: str = "auto"):
     if (
         not (model_dir / "model.safetensors").is_file()
         or not (model_dir / "config.json").is_file()
@@ -239,50 +319,39 @@ def run(model_dir: Path, port: int, parent: int):
     # priority lets foreground work win even during one indivisible native call.
     os.nice(10)
     threading.Thread(target=parent_watch, args=(parent,), daemon=True).start()
-    events = Broadcast()
-    server = sse_server(events, port)  # Fail a port conflict BEFORE native imports.
+    # Attempt optional SSE before native imports, but never block or redirect
+    # local dictation when the contract port is occupied or SSE is unhealthy.
+    events, server, sse_info = start_optional_sse(port)
+    sse_active = server is not None and events is not None
+    pending_sse_status = None
     output = sys.stdout
 
     def emit(event):
-        output.write(json.dumps(event, ensure_ascii=False) + "\n")
+        nonlocal sse_active, pending_sse_status
+        payload = event
+        if pending_sse_status is not None and event["type"] in ("stream", "final"):
+            payload = {**event, "sse": pending_sse_status}
+            pending_sse_status = None
+        output.write(json.dumps(payload, ensure_ascii=False) + "\n")
         output.flush()
-        if event["type"] in ("stream", "final"):
-            events.publish(event)
+        if sse_active and event["type"] in ("stream", "final"):
+            try:
+                events.publish(event)
+            except Exception:  # noqa: BLE001
+                sse_active = False
+                pending_sse_status = _sse_status("unavailable", "publish_failed")
 
     try:
         with contextlib.redirect_stdout(sys.stderr):
             import mlx.core as mx
 
-            if not mx.metal.is_available():
-                raise RuntimeError(
-                    "TextStream requires Metal GPU; CPU fallback is disabled"
-                )
-            mx.set_default_device(mx.gpu)
-            device = mx.metal.device_info()
-            memory_limit, cache_limit = metal_memory_limits(
-                int(device["memory_size"]),
-                int(device["max_recommended_working_set_size"]),
-            )
-            mx.set_memory_limit(memory_limit)
-            mx.set_cache_limit(cache_limit)
             import numpy as np
-            from mlx_qwen3_asr import Session
             from silero_vad_lite import SileroVAD
 
-            session = Session(model=str(model_dir))
-            state = session.init_streaming(
-                chunk_size_sec=2.0,
-                max_context_sec=30.0,
-                sample_rate=16000,
-                unfixed_chunk_num=2,
-                unfixed_token_num=5,
-                language=None,
-                finalization_mode="accuracy",
-            )
+            session, state, selected = load_session(mx, model_dir, device)
             vad = SileroVAD(16000)
-            mx.clear_cache()
         budget.checkpoint()
-        emit({"type": "ready", "protocol": 1})
+        emit({"type": "ready", "protocol": 1, "device": selected, "sse": sse_info})
         snapshots = Snapshots()
         pending = bytearray()
         total = 0
@@ -339,22 +408,33 @@ def run(model_dir: Path, port: int, parent: int):
             else:
                 raise ValueError("unknown worker request")
     finally:
-        events.closed.set()
-        server.shutdown()
-        deadline = time.monotonic() + 2
-        while events.clients and time.monotonic() < deadline:
-            time.sleep(0.01)
-        server.server_close()
+        if events is not None:
+            with contextlib.suppress(Exception):
+                events.closed.set()
+        if server is not None:
+            with contextlib.suppress(Exception):
+                server.shutdown()
+            with contextlib.suppress(Exception):
+                deadline = time.monotonic() + 2
+                while events is not None and events.clients and time.monotonic() < deadline:
+                    time.sleep(0.01)
+            with contextlib.suppress(Exception):
+                server.server_close()
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model-dir", required=True, type=Path)
     parser.add_argument("--parent", required=True, type=int)
-    parser.add_argument("--port", type=int, default=7890)
+    parser.add_argument("--device", choices=("auto", "cpu"), default="auto")
+    # Host owns the default subscriber port contract (protocol::DEFAULT_SSE_PORT).
+    parser.add_argument("--port", type=int, default=None)
     args = parser.parse_args()
     try:
-        run(args.model_dir, args.port, args.parent)
+        run(args.model_dir, args.port, args.parent, args.device)
+    except GPUStartupError as error:
+        print(json.dumps({"type": "error", "message": str(error), "retry_cpu": True}), flush=True)
+        return 1
     except Exception as error:  # noqa: BLE001
         # Native-library failures must cross IPC as structured protocol errors.
         print(json.dumps({"type": "error", "message": str(error)}), flush=True)

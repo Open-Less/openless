@@ -1,10 +1,13 @@
 """Protocol/SSE tests: intentionally no model downloads, MLX imports or microphone."""
 
 import base64
+import errno
 import importlib.util
 import io
 import json
 import os
+import socket
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -147,22 +150,15 @@ class WorkerTests(unittest.TestCase):
         )
         self.assertNotEqual(snapshots.sequence, 0)
 
-    def run_fake(self, finish=True, gpu_available=True):
+    def _fake_inference_modules(self, gpu_available=True):
         FakeSession.calls = []
-        request = {
-            "type": "audio",
-            "pcm": base64.b64encode(b"\x01\x00" * 32000).decode(),
-        }
-        lines = json.dumps(request) + "\n" + ('{"type":"finish"}\n' if finish else "")
-        output = io.StringIO()
         mlx_core = SimpleNamespace(
-            metal=SimpleNamespace(
-                is_available=lambda: gpu_available,
-                device_info=lambda: {
-                    "memory_size": 16 * 1024**3,
-                    "max_recommended_working_set_size": 12 * 1024**3,
-                },
-            ),
+            metal=SimpleNamespace(is_available=lambda: gpu_available),
+            cpu="cpu",
+            device_info=lambda: {
+                "memory_size": 16 * 1024**3,
+                "max_recommended_working_set_size": 12 * 1024**3,
+            },
             set_memory_limit=lambda limit: FakeSession.calls.append(
                 ("memory_limit", limit)
             ),
@@ -175,7 +171,7 @@ class WorkerTests(unittest.TestCase):
                 ("device", device)
             ),
         )
-        modules = {
+        return {
             "mlx": SimpleNamespace(__path__=[], core=mlx_core),
             "mlx.core": mlx_core,
             "numpy": SimpleNamespace(
@@ -188,6 +184,19 @@ class WorkerTests(unittest.TestCase):
                 SileroVAD=lambda _rate: SimpleNamespace(process=lambda _frame: 1.0)
             ),
         }
+
+    def run_fake(self, finish=True, gpu_available=True, port=0, sse_factory=None, broadcast_cls=None, device="auto"):
+        request = {
+            "type": "audio",
+            "pcm": base64.b64encode(b"\x01\x00" * 32000).decode(),
+        }
+        lines = json.dumps(request) + "\n" + ('{"type":"finish"}\n' if finish else "")
+        output = io.StringIO()
+        modules = self._fake_inference_modules(gpu_available=gpu_available)
+        if sse_factory is None:
+            sse_factory = lambda *_args: SimpleNamespace(
+                shutdown=lambda: None, server_close=lambda: None
+            )
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
             (root / "model.safetensors").write_bytes(b"weights")
@@ -201,13 +210,15 @@ class WorkerTests(unittest.TestCase):
             ), patch.object(
                 worker, "parent_watch", lambda _parent: None
             ), patch.object(
+                worker, "sse_server", sse_factory
+            ) if sse_factory is not False else patch.object(
+                worker, "sse_server", wraps=worker.sse_server
+            ), patch.object(
                 worker,
-                "sse_server",
-                lambda *_args: SimpleNamespace(
-                    shutdown=lambda: None, server_close=lambda: None
-                ),
+                "Broadcast",
+                broadcast_cls if broadcast_cls is not None else worker.Broadcast,
             ):
-                worker.run(root, 0, os.getpid())
+                worker.run(root, port, os.getpid(), device)
         return [json.loads(line) for line in output.getvalue().splitlines()]
 
     def test_feed_produces_draft_before_finish_and_final_is_refined(self):
@@ -229,10 +240,19 @@ class WorkerTests(unittest.TestCase):
         init = next(call for call in FakeSession.calls if call[0] == "init")
         self.assertIsNone(init[1]["language"], "do not hard-code English")
 
-    def test_missing_metal_never_silently_starts_cpu_inference(self) -> None:
-        with self.assertRaisesRegex(RuntimeError, "Metal GPU"):
-            self.run_fake(gpu_available=False)
-        self.assertFalse(any(call[0] == "load" for call in FakeSession.calls))
+    def test_unavailable_metal_and_forced_cpu_report_the_actual_device(self):
+        for events in (self.run_fake(gpu_available=False), self.run_fake(device="cpu")):
+            self.assertEqual(events[0]["device"], "cpu")
+            self.assertEqual(events[-1]["finalized"], "你好，世界。")
+        self.assertIn(("device", "cpu"), FakeSession.calls)
+        self.assertNotIn(("device", "gpu"), FakeSession.calls)
+
+    def test_only_gpu_startup_can_request_a_fresh_cpu_worker(self):
+        with patch.object(FakeSession, "init_streaming", side_effect=RuntimeError("load failed")):
+            with self.assertRaises(worker.GPUStartupError):
+                self.run_fake()
+            with self.assertRaisesRegex(RuntimeError, "load failed"):
+                self.run_fake(device="cpu")
 
     def test_eof_does_not_promote_a_draft(self):
         events = self.run_fake(finish=False)
@@ -291,6 +311,231 @@ class WorkerTests(unittest.TestCase):
             events.closed.set()
             server.shutdown()
             server.server_close()
+
+    def test_port_conflict_preserves_stdout_transcription_and_occupant(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as occupant:
+            occupant.bind(("127.0.0.1", 0))
+            occupant.listen(1)
+            port = occupant.getsockname()[1]
+
+            events = self.run_fake(port=port, sse_factory=False)
+            self.assertEqual(
+                [event["type"] for event in events], ["ready", "stream", "final"]
+            )
+            self.assertEqual(
+                events[0]["sse"],
+                {"status": "unavailable", "reason": "port_in_use"},
+            )
+            self.assertEqual(events[1]["draft"], "世")
+            self.assertEqual(events[-1]["finalized"], "你好，世界。")
+            self.assertEqual(events[-1]["draft"], "")
+
+            # Confirm the unrelated local listener still owns the port undisturbed.
+            occupant.settimeout(2)
+            with socket.create_connection(("127.0.0.1", port), timeout=2) as client:
+                conn, _addr = occupant.accept()
+                with conn:
+                    conn.sendall(b"occupant-ok")
+                self.assertEqual(client.recv(32), b"occupant-ok")
+
+    def test_subprocess_stdout_succeeds_when_real_port_is_occupied(self):
+        worker_path = str(Path(__file__).with_name("worker.py"))
+        driver = """
+import importlib.util, sys
+from types import SimpleNamespace
+
+class FakeAudio(list):
+    @property
+    def data(self):
+        return bytearray(len(self) * 4)
+    def astype(self, _dtype):
+        return self
+    def __truediv__(self, _value):
+        return self
+    def __getitem__(self, key):
+        result = super().__getitem__(key)
+        return FakeAudio(result) if isinstance(key, slice) else result
+
+class FakeSession:
+    def __init__(self, model):
+        pass
+    def init_streaming(self, **_kwargs):
+        return SimpleNamespace(stable_text="", text="")
+    def feed_audio(self, _audio, _state):
+        return SimpleNamespace(stable_text="你好", text="你好世")
+    def finish_streaming(self, _state):
+        return SimpleNamespace(stable_text="你好，世界。", text="你好，世界。")
+
+mlx_core = SimpleNamespace(
+    metal=SimpleNamespace(is_available=lambda: True),
+    cpu="cpu",
+    device_info=lambda: {
+        "memory_size": 16 * 1024**3,
+        "max_recommended_working_set_size": 12 * 1024**3,
+    },
+    set_memory_limit=lambda _limit: None,
+    set_cache_limit=lambda _limit: None,
+    clear_cache=lambda: None,
+    gpu="gpu",
+    set_default_device=lambda _device: None,
+)
+sys.modules.update({
+    "mlx": SimpleNamespace(__path__=[], core=mlx_core),
+    "mlx.core": mlx_core,
+    "numpy": SimpleNamespace(
+        frombuffer=lambda raw, dtype: FakeAudio([0] * (len(raw) // 2)),
+        float32=object(),
+        ascontiguousarray=lambda audio: audio,
+    ),
+    "mlx_qwen3_asr": SimpleNamespace(Session=FakeSession),
+    "silero_vad_lite": SimpleNamespace(
+        SileroVAD=lambda _rate: SimpleNamespace(process=lambda _frame: 1.0)
+    ),
+})
+spec = importlib.util.spec_from_file_location("openless_textstream_worker", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+sys.argv = [sys.argv[1], *sys.argv[2:]]
+raise SystemExit(module.main())
+"""
+        payload = (
+            json.dumps(
+                {
+                    "type": "audio",
+                    "pcm": base64.b64encode(b"\x01\x00" * 32000).decode(),
+                }
+            )
+            + '\n{"type":"finish"}\n'
+        )
+        with tempfile.TemporaryDirectory() as root, socket.socket(
+            socket.AF_INET, socket.SOCK_STREAM
+        ) as occupant:
+            model_dir = Path(root)
+            (model_dir / "model.safetensors").write_bytes(b"weights")
+            (model_dir / "config.json").write_text("{}")
+            occupant.bind(("127.0.0.1", 0))
+            occupant.listen(1)
+            port = occupant.getsockname()[1]
+
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-c",
+                    driver,
+                    worker_path,
+                    "--model-dir",
+                    str(model_dir),
+                    "--parent",
+                    str(os.getpid()),
+                    "--port",
+                    str(port),
+                ],
+                input=payload,
+                text=True,
+                capture_output=True,
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stderr, "")
+            events = [json.loads(line) for line in proc.stdout.splitlines()]
+            self.assertEqual(
+                [event["type"] for event in events], ["ready", "stream", "final"]
+            )
+            self.assertEqual(
+                events[0]["sse"],
+                {"status": "unavailable", "reason": "port_in_use"},
+            )
+            self.assertEqual(events[-1]["finalized"], "你好，世界。")
+            self.assertNotIn(str(model_dir), proc.stdout)
+
+            # Without --port, the worker runs stdout-only with no duplicate default port.
+            proc_no_port = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-c",
+                    driver,
+                    worker_path,
+                    "--model-dir",
+                    str(model_dir),
+                    "--parent",
+                    str(os.getpid()),
+                ],
+                input=payload,
+                text=True,
+                capture_output=True,
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(proc_no_port.returncode, 0, proc_no_port.stderr)
+            self.assertEqual(proc_no_port.stderr, "")
+            events_no_port = [
+                json.loads(line) for line in proc_no_port.stdout.splitlines()
+            ]
+            self.assertEqual(events_no_port[0]["sse"], {"status": "disabled"})
+            self.assertEqual(events_no_port[-1]["finalized"], "你好，世界。")
+
+    def test_sse_failures_are_non_fatal_and_redact_error_details(self):
+        secret = "/synthetic/secret/path token=fake-credential"
+
+        def broken_sse(*_args):
+            raise RuntimeError(secret)
+
+        events = self.run_fake(sse_factory=broken_sse)
+        self.assertEqual(
+            events[0]["sse"], {"status": "unavailable", "reason": "init_failed"}
+        )
+        self.assertEqual(events[-1]["finalized"], "你好，世界。")
+        self.assertNotIn(secret, json.dumps(events))
+
+        def denied_sse(*_args):
+            raise OSError(errno.EACCES, secret)
+
+        events = self.run_fake(sse_factory=denied_sse)
+        self.assertEqual(
+            events[0]["sse"],
+            {"status": "unavailable", "reason": "permission_denied"},
+        )
+        self.assertNotIn(secret, json.dumps(events))
+
+        for bad_port in (-1, 70000, True):
+            events = self.run_fake(port=bad_port, sse_factory=False)
+            self.assertEqual(
+                events[0]["sse"],
+                {"status": "unavailable", "reason": "invalid_port"},
+            )
+            self.assertEqual(events[-1]["finalized"], "你好，世界。")
+
+        class BrokenBroadcast(worker.Broadcast):
+            def publish(self, _event):
+                raise RuntimeError(secret)
+
+        class BrokenShutdownServer:
+            def shutdown(self):
+                raise RuntimeError(secret)
+
+            def server_close(self):
+                raise RuntimeError(secret)
+
+        events = self.run_fake(
+            sse_factory=lambda *_args: BrokenShutdownServer(),
+            broadcast_cls=BrokenBroadcast,
+        )
+        self.assertEqual(events[0]["sse"], {"status": "listening"})
+        self.assertEqual(events[1]["draft"], "世")
+        self.assertEqual(events[-1]["finalized"], "你好，世界。")
+        self.assertEqual(
+            events[-1]["sse"],
+            {"status": "unavailable", "reason": "publish_failed"},
+        )
+        self.assertNotIn(secret, json.dumps(events))
+
+        # Live free loopback port reports listening and cleans up cleanly.
+        events = self.run_fake(port=0, sse_factory=False)
+        self.assertEqual(events[0]["sse"], {"status": "listening"})
+        self.assertEqual(events[-1]["finalized"], "你好，世界。")
 
 
 if __name__ == "__main__":
