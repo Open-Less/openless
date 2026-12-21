@@ -122,6 +122,30 @@ fn all_current_preference_fields_have_an_explicit_registration() {
 }
 
 #[test]
+fn enter_stop_preference_is_portable_and_merges_independently() {
+    let field = registry::preference_field("enterStopEnabled").expect("registered preference");
+    assert_eq!(field.rust_name, "enter_stop_enabled");
+    assert_eq!(field.class, registry::PreferenceClass::Portable);
+    assert!(matches!(field.shape, registry::PreferenceShape::Boolean));
+
+    let mut data = snapshot();
+    data.preferences = SecretJson::new(json!({"enterStopEnabled": false}));
+    let base = export_snapshot(data).unwrap().documents;
+    let local = change(&base, DocumentKind::Preferences, "enterStopEnabled", json!(true));
+    let merged = diff_sync_documents(Some(&base), &local, &base)
+        .unwrap()
+        .resolve(&[])
+        .unwrap();
+    let preference = merged
+        .documents()
+        .documents
+        .iter()
+        .find(|doc| doc.kind == DocumentKind::Preferences && doc.id == "enterStopEnabled")
+        .expect("merged enter-stop preference");
+    assert_eq!(preference.value, json!(true));
+}
+
+#[test]
 fn frozen_v1_registry_keeps_composition_classification_and_exact_device_profile_keys() {
     use registry::PreferenceClass::{DeviceProfile, Excluded, Portable};
     assert_eq!(registry::preference_field("macosCompositionInput").unwrap().class, Excluded);

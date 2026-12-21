@@ -3,6 +3,7 @@ pub mod browser_scene;
 pub mod capsule;
 pub mod coordinator;
 pub mod endpoint_security;
+pub mod enter_stop;
 pub mod external_url;
 pub mod global_hotkey_runtime;
 pub mod insertion;

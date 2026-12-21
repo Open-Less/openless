@@ -90,6 +90,12 @@ pub(super) struct Shortcuts {
     capture: Option<Capture>,
     error: Option<(SharedString, bool)>,
 }
+impl Shortcuts {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn is_capturing(&self) -> bool {
+        self.capture.is_some()
+    }
+}
 struct Capture {
     dialog: u64,
     command: Command,

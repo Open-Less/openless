@@ -487,6 +487,8 @@ export interface UserPreferences {
   silenceAutoStopEnabled: boolean;
   /** Continuous silence threshold after speech (seconds). Options: 1 / 1.5 / 2 / 3 / 4 / 5; default 3. */
   silenceAutoStopSeconds: number;
+  /** Toggle mode: allow bare Return / Keypad Enter to stop and submit active recording. Off by default. */
+  enterStopEnabled: boolean;
   /** Recording input device name. Empty string = system default microphone. */
   microphoneDeviceName: string;
   activeAsrProvider: string;

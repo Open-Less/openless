@@ -469,6 +469,10 @@ pub struct UserPreferences {
     /// is unaffected.
     #[serde(default)]
     pub silence_auto_stop_enabled: bool,
+    /// Allow unmodified Enter to stop and transcribe an active Toggle-mode
+    /// recording. Off by default; push-to-talk and other modes are unaffected.
+    #[serde(default)]
+    pub enter_stop_enabled: bool,
     /// Continuous-silence threshold after speech, in seconds. Options 1 / 1.5 / 2 / 3 / 4 / 5, default 3.
     #[serde(default = "default_silence_auto_stop_seconds")]
     pub silence_auto_stop_seconds: f32,
@@ -1156,6 +1160,7 @@ impl UserPreferences {
             low_latency_dictation_enabled: false,
             audio_cue_on_record: true,
             silence_auto_stop_enabled: false,
+            enter_stop_enabled: false,
             silence_auto_stop_seconds: default_silence_auto_stop_seconds(),
             microphone_device_name: String::new(),
             voice_activation_enabled: false,
@@ -3242,5 +3247,27 @@ mod capsule_transcript_preferences_tests {
         assert!(partial.vocabulary_learning_enabled);
         assert!(partial.expression_learning_enabled);
         assert!(partial.cursor_context_enabled);
+    }
+
+    #[test]
+    fn enter_stop_defaults_off_and_roundtrips_camel_case() {
+        assert!(!UserPreferences::default().enter_stop_enabled);
+
+        let mut value = serde_json::to_value(UserPreferences::default()).unwrap();
+        value.as_object_mut().unwrap().remove("enterStopEnabled");
+        let legacy: UserPreferences = serde_json::from_value(value).unwrap();
+        assert!(!legacy.enter_stop_enabled);
+
+        let enabled = UserPreferences {
+            enter_stop_enabled: true,
+            ..UserPreferences::default()
+        };
+        let encoded = serde_json::to_value(&enabled).unwrap();
+        assert_eq!(encoded["enterStopEnabled"], true);
+        assert!(
+            serde_json::from_value::<UserPreferences>(encoded)
+                .unwrap()
+                .enter_stop_enabled
+        );
     }
 }
