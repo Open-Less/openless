@@ -1877,6 +1877,7 @@ dependencies = [
  "num-rational",
  "num-traits",
  "once_cell",
+ "openless-ime-engine",
  "parking_lot",
  "regex",
  "reqwest",
@@ -1902,6 +1903,10 @@ dependencies = [
  "zeroize",
  "zip 9.0.5",
 ]
+
+[[package]]
+name = "openless-ime-engine"
+version = "0.1.0"
 
 [[package]]
 name = "p256"

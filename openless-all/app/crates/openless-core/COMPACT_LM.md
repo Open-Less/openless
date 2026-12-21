@@ -4,11 +4,19 @@
 JSON/resource infrastructure. No Cargo dependencies, native LM runtime, model or
 corpus assets are added.
 
-Hosts explicitly call `ime_compact_lm::install(shared_registry(), path, content_hash)`
-on their resource I/O worker, after normal idle/budget admission. The trusted installer
-supplies a 64-character SHA-256 hexadecimal digest. This API computes the file's
-digest and rejects a mismatch before publication. The caller is responsible for the
-supplied digest's authenticity. Nothing opens files from the key/rerank/predict path.
+Hosts can publish independently trained character and word tables together with
+`install_bundle(registry, chars_path, chars_hash, words_path, words_hash, manifest_id)`.
+Both files are size-limited, SHA-256 checked, and fully parsed before one immutable
+`CompactLmBundle` becomes visible. A failed member leaves the previous bundle intact.
+`bundle_snapshot()` returns an `Arc` snapshot that remains valid across later installs.
+Bundle generations increase on each successful publication. The legacy `install` and
+`snapshot` API remains available as a single-table compatibility path. New engine
+instances prefer the bundle and use the legacy table for both roles only when no bundle
+has been published. Word evidence can be disabled on an engine with
+`set_word_evidence_enabled(false)`. It is enabled by default to preserve current scores.
+The independent model tokenizers remain model-defined, so this API does not imply that
+the two vocabularies share token boundaries.
+
 A missing file returns `Ok(false)` without replacing any already installed model.
 Invalid data returns an error without replacing it. Pressure disables publication
 and drops the active generation; existing scoring snapshots remain valid. A host

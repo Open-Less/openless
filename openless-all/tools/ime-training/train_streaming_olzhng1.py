@@ -216,6 +216,11 @@ def write_manifest(sources, out_dir, evaluation, max_ngrams):
         metadata = {'spec': source}
         if source.startswith('local:'):
             path = Path(source[6:])
+            if path.is_file():
+                from import_verified_corpus import sha256
+                metadata['sha256'] = sha256(path)
+                with path.open(encoding='utf8') as records:
+                    metadata['records'] = sum(1 for line in records if line.strip())
             candidate = path / 'manifest.json' if path.is_dir() else path.parent / 'manifest.json'
             if candidate.exists():
                 metadata['manifest'] = str(candidate.resolve())
@@ -240,13 +245,7 @@ def write_manifest(sources, out_dir, evaluation, max_ngrams):
         'max_ngrams': max_ngrams, 'sources': source_metadata,
         'evaluation': evaluation, 'artifacts': artifacts,
         'release_ready': False,
-        'license_review_claim': 'reviewed' if bool(source_metadata) and all(
-            item.get('manifest_data', {}).get('license_reviewed') is True
-            and bool(item.get('manifest_data', {}).get('licenses'))
-            and not item.get('license_review_required')
-            and not item.get('manifest_missing')
-            for item in source_metadata
-        ) else 'unreviewed',
+        'license_review_claim': 'unreviewed',
     }
     path = out_dir / 'model-manifest.json'
     path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf8')

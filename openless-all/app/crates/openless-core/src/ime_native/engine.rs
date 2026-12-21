@@ -9,6 +9,8 @@ pub struct NativeImeEngine {
     fallback: BTreeMap<String, Vec<(u32, char)>>,
     pub mode: Mode,
     pub layers: ImeModelLayers,
+    word_evidence_enabled: bool,
+    configured_models: Models,
 }
 
 impl NativeImeEngine {
@@ -19,27 +21,59 @@ impl NativeImeEngine {
         {
             return Err(Reject::Resource);
         }
-        // The host installs validated OLZHNG1 off the key path. A shared table
-        // can serve both orders; set_models still accepts independent tables.
+        // Bundle publication is atomic. The legacy single-model snapshot remains
+        // a compatibility fallback for callers using the older install API.
+        let bundle = crate::ime_compact_lm::bundle_snapshot();
         let model = crate::ime_compact_lm::snapshot();
-        let mut dictionary = lexicon::Dictionary::new(base);
-        if model.is_some() {
-            dictionary.set_models(Models {
+        let models = bundle.map_or_else(
+            || Models {
                 chars: model.clone(),
                 words: model,
-            });
-        }
+            },
+            |bundle| Models {
+                chars: Some(bundle.chars.clone()),
+                words: Some(bundle.words.clone()),
+            },
+        );
+        let mut dictionary = lexicon::Dictionary::new(base);
+        dictionary.set_models(models.clone());
         Ok(Self {
             dictionary,
             cache: Default::default(),
             fallback: Default::default(),
             mode,
             layers: Default::default(),
+            word_evidence_enabled: true,
+            configured_models: models,
         })
     }
 
     pub fn set_models(&mut self, models: Models) {
+        self.configured_models = models;
+        let models = if self.word_evidence_enabled {
+            Models {
+                chars: self.configured_models.chars.clone(),
+                words: self.configured_models.words.clone(),
+            }
+        } else {
+            Models {
+                chars: self.configured_models.chars.clone(),
+                words: None,
+            }
+        };
         self.dictionary.set_models(models);
+    }
+
+    /// Controls word-level LM evidence independently. Enabled by default to preserve ranking.
+    pub fn set_word_evidence_enabled(&mut self, enabled: bool) {
+        if self.word_evidence_enabled != enabled {
+            self.word_evidence_enabled = enabled;
+            let models = Models {
+                chars: self.configured_models.chars.clone(),
+                words: self.configured_models.words.clone(),
+            };
+            self.set_models(models);
+        }
     }
 
     /// Reserved slot `hot` is replaced atomically, all other slots are domain tries.

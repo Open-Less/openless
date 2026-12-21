@@ -4,7 +4,7 @@ use std::{sync::Arc, time::Duration};
 
 /// Independently parsed OLZHNG1 tables. Only add conditional evidence:
 /// the lexical prior already accounts for unigram frequency.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Models {
     pub chars: Option<Arc<CompactLm>>,
     pub words: Option<Arc<CompactLm>>,

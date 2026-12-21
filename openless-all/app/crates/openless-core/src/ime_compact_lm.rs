@@ -282,6 +282,94 @@ impl CompositionLm<'_> {
     }
 }
 
+#[derive(Clone)]
+pub struct CompactLmBundle {
+    pub chars: Arc<CompactLm>,
+    pub words: Arc<CompactLm>,
+    pub manifest_id: String,
+    pub generation: u64,
+}
+
+static ACTIVE_BUNDLE: OnceLock<Mutex<Option<Arc<CompactLmBundle>>>> = OnceLock::new();
+static NEXT_BUNDLE_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub fn bundle_snapshot() -> Option<Arc<CompactLmBundle>> {
+    ACTIVE_BUNDLE.get()?.lock().ok()?.clone()
+}
+
+/// Validates both models completely before publishing a single immutable bundle.
+pub fn install_bundle(
+    registry: &ResourceRegistry,
+    chars_path: &std::path::Path,
+    chars_hash: &str,
+    words_path: &std::path::Path,
+    words_hash: &str,
+    manifest_id: impl Into<String>,
+) -> Result<Arc<CompactLmBundle>, String> {
+    let chars = load_model(registry, chars_path, chars_hash)?;
+    let words = load_model(registry, words_path, words_hash)?;
+    let manifest_id = manifest_id.into();
+    if manifest_id.is_empty() {
+        return Err("compact LM manifest id must not be empty".into());
+    }
+    let generation = NEXT_BUNDLE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let bundle = Arc::new(CompactLmBundle {
+        chars,
+        words,
+        manifest_id,
+        generation,
+    });
+    *ACTIVE_BUNDLE
+        .get_or_init(Default::default)
+        .lock()
+        .map_err(|_| "compact LM bundle lock poisoned")? = Some(bundle.clone());
+    Ok(bundle)
+}
+
+fn load_model(
+    registry: &ResourceRegistry,
+    path: &std::path::Path,
+    content_hash: &str,
+) -> Result<Arc<CompactLm>, String> {
+    if content_hash.len() != 64 || !content_hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("compact LM content hash must be a SHA-256 hex digest".into());
+    }
+    let ticket = registry
+        .optional_ticket(true, 200, false, true)
+        .ok_or_else(|| "compact LM disabled under memory pressure".to_string())?;
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    if file.metadata().map_err(|e| e.to_string())?.len() > MAX_MODEL_BYTES {
+        return Err("compact LM exceeds 64 MiB size limit".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_MODEL_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_MODEL_BYTES {
+        return Err("compact LM exceeds 64 MiB size limit".into());
+    }
+    let actual_hash = hex::encode(Sha256::digest(&bytes));
+    if !actual_hash.eq_ignore_ascii_case(content_hash) {
+        return Err("compact LM content hash mismatch".into());
+    }
+    let key = ResourceKey {
+        kind: "compact_lm".into(),
+        locale: "zh".into(),
+        content_hash: actual_hash,
+        format_version: 1,
+    };
+    let validated = CompactLm::parse(Arc::new(ResourceOwner::owned(key.clone(), bytes)))?;
+    let owner = registry.load(key, Some(ticket), || {
+        Arc::try_unwrap(validated.owner).map_err(|_| "shared unpublished model".to_string())
+    })?;
+    Ok(Arc::new(CompactLm {
+        owner,
+        ids: validated.ids,
+        counts: validated.counts,
+        offsets: validated.offsets,
+    }))
+}
+
 const MAX_MODEL_BYTES: u64 = 64 * 1024 * 1024;
 
 static ACTIVE: OnceLock<Mutex<Option<Arc<CompactLm>>>> = OnceLock::new();
@@ -509,6 +597,82 @@ pub(crate) mod tests {
         let digest = hex::encode(Sha256::digest(std::fs::read(&path).unwrap()));
         assert!(install(&registry, &path, digest).unwrap());
         std::fs::remove_file(path).unwrap();
+    }
+
+    struct BundleRestore(Option<Arc<CompactLmBundle>>);
+    impl Drop for BundleRestore {
+        fn drop(&mut self) {
+            *ACTIVE_BUNDLE.get_or_init(Default::default).lock().unwrap() = self.0.take();
+        }
+    }
+
+    #[test]
+    fn bundle_install_is_atomic_checks_both_files_and_keeps_old_snapshots_alive() {
+        use sha2::{Digest, Sha256};
+        let _test_lock = active_test_lock();
+        let previous = bundle_snapshot();
+        let _restore = BundleRestore(previous);
+        let root =
+            std::env::temp_dir().join(format!("openless-lm-bundle-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let chars_path = root.join("chars.olzhng1");
+        let words_path = root.join("words.olzhng1");
+        let chars = fixture();
+        let words = fixture();
+        std::fs::write(&chars_path, &chars).unwrap();
+        std::fs::write(&words_path, &words).unwrap();
+        let digest = |b: &[u8]| hex::encode(Sha256::digest(b));
+        let registry = ResourceRegistry::default();
+        let first = install_bundle(
+            &registry,
+            &chars_path,
+            &digest(&chars),
+            &words_path,
+            &digest(&words),
+            "manifest-a",
+        )
+        .unwrap();
+        assert_eq!(first.generation, bundle_snapshot().unwrap().generation);
+        let held = bundle_snapshot().unwrap();
+        std::fs::write(&words_path, b"bad bundle member").unwrap();
+        assert!(install_bundle(
+            &registry,
+            &chars_path,
+            &digest(&chars),
+            &words_path,
+            &digest(b"bad bundle member"),
+            "manifest-b"
+        )
+        .is_err());
+        assert_eq!(bundle_snapshot().unwrap().generation, first.generation);
+        assert_eq!(
+            held.words.score_token(&[], "丙"),
+            first.words.score_token(&[], "丙")
+        );
+        std::fs::write(&words_path, &words).unwrap();
+        assert!(install_bundle(
+            &registry,
+            &chars_path,
+            &"0".repeat(64),
+            &words_path,
+            &digest(&words),
+            "manifest-c"
+        )
+        .is_err());
+        assert_eq!(bundle_snapshot().unwrap().generation, first.generation);
+        let second = install_bundle(
+            &registry,
+            &chars_path,
+            &digest(&chars),
+            &words_path,
+            &digest(&words),
+            "manifest-d",
+        )
+        .unwrap();
+        assert!(second.generation > first.generation);
+        assert_eq!(second.manifest_id, "manifest-d");
+        assert_eq!(held.words.score_token(&[], "丙"), (-4., 0));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     struct ActiveRestore(Option<Arc<CompactLm>>);
