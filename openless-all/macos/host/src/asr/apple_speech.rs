@@ -31,6 +31,8 @@ const FINAL_QUIESCENCE: Duration = Duration::from_secs(5);
 const AUTHORIZATION_WAIT: Duration = Duration::from_secs(30);
 const AVAILABILITY_WAIT: Duration = Duration::from_secs(3);
 const AVAILABILITY_POLL: Duration = Duration::from_millis(100);
+const NO_SPEECH_ERROR_DOMAIN: &str = "kAFAssistantErrorDomain";
+const NO_SPEECH_ERROR_CODE: i64 = 1110;
 
 /// Raw-pointer wrapper for `SFSpeechRecognitionTask`, used only to store the
 /// task handle from the spawn_blocking thread into
@@ -514,6 +516,17 @@ fn extract_callback(
     result: *mut AnyObject,
     error: *mut AnyObject,
 ) -> (Option<RecognizedCallback>, Option<String>) {
+    if is_no_speech_error(error) {
+        // Silence is an empty transcript, not a failure; text already heard is kept.
+        return (
+            Some(RecognizedCallback {
+                text: String::new(),
+                utterance_ended: false,
+                is_final: true,
+            }),
+            None,
+        );
+    }
     let callback_error = if !error.is_null() {
         Some(ns_error_description(error))
     } else if result.is_null() {
@@ -857,6 +870,18 @@ fn ns_string_to_rust(ns: *mut AnyObject) -> String {
     unsafe { std::ffi::CStr::from_ptr(ptr) }
         .to_string_lossy()
         .into_owned()
+}
+
+/// Matched by domain and code because the description is localized.
+fn is_no_speech_error(error: *mut AnyObject) -> bool {
+    if error.is_null() {
+        return false;
+    }
+    // SAFETY: `error` is a non-null NSError; `code` returns NSInteger (i64) and
+    // `domain` returns NSString.
+    let (code, domain): (i64, *mut AnyObject) =
+        unsafe { (msg_send![error, code], msg_send![error, domain]) };
+    code == NO_SPEECH_ERROR_CODE && ns_string_to_rust(domain) == NO_SPEECH_ERROR_DOMAIN
 }
 
 fn ns_error_description(error: *mut AnyObject) -> String {
@@ -1385,6 +1410,30 @@ mod tests {
         );
         assert_eq!(shared.acc.salvage(), "已经识别的内容");
         assert_eq!(shared.acc.salvage(), "已经识别的内容");
+    }
+
+    #[test]
+    fn only_the_no_speech_error_becomes_an_empty_final_result() {
+        autoreleasepool(|_| {
+            let ns_error = |domain: &str, code: i64| -> *mut AnyObject {
+                let domain = ns_string_from_str(domain).unwrap();
+                let cls = AnyClass::get("NSError").unwrap();
+                let info: *mut AnyObject = std::ptr::null_mut();
+                // SAFETY: valid NSString domain, NSInteger code and nil userInfo.
+                unsafe { msg_send![cls, errorWithDomain: domain, code: code, userInfo: info] }
+            };
+            let nil = std::ptr::null_mut();
+
+            let (result, error) =
+                extract_callback(nil, ns_error(NO_SPEECH_ERROR_DOMAIN, NO_SPEECH_ERROR_CODE));
+            let result = result.unwrap();
+            assert!(result.is_final && result.text.is_empty() && error.is_none());
+
+            for (domain, code) in [(NO_SPEECH_ERROR_DOMAIN, 1), ("other", NO_SPEECH_ERROR_CODE)] {
+                let (result, error) = extract_callback(nil, ns_error(domain, code));
+                assert!(result.is_none() && error.is_some());
+            }
+        });
     }
 
     #[test]

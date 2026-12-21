@@ -239,6 +239,11 @@ export function checkMacos({
     if (scratch) rmSync(scratch, { recursive: true, force: true });
   }
 
+  runCommand('cargo', ['test', '--locked', '--test', 'apple_speech', '--', '--test-threads=1'], {
+    cwd: DESKTOP_ROOT, env: cargoEnv, dryRun,
+    title: 'Verify the Apple Speech bridge',
+  });
+
   const delivery = [
     'clipboard_delivery', 'material_delivery', 'selection_bound_native',
     'selection_direct_delivery', 'selection_recovery_notice', 'vocab_card_anchor',
