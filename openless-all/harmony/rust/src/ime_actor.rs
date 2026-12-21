@@ -197,7 +197,7 @@ mod tests {
             let frame =
                 serde_json::json!({"version":1,"request":request.to_string(),"command":command});
             let outer: serde_json::Value =
-                serde_json::from_str(&ime_actor_dispatch_json(h, &frame.to_string())).unwrap();
+                serde_json::from_str(&actors.dispatch(h, &frame.to_string())).unwrap();
             assert_eq!(outer["ok"], true, "{outer}");
             let response: serde_json::Value =
                 serde_json::from_str(outer["response"].as_str().unwrap()).unwrap();
