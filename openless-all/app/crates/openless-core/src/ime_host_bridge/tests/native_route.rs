@@ -191,6 +191,23 @@ fn default_actor_reports_native_unavailable_without_resource_loading() {
     }
 }
 
+#[test]
+fn unexpected_manifest_entries_disable_native_loading() {
+    let resources = Resources::complete();
+    let path = resources.0.join("native-olx-sources.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    manifest["unexpected"] = serde_json::json!({"output_sha256": "00".repeat(32)});
+    std::fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+
+    let mut driver = Driver::new(Platform::Android);
+    assert!(driver.bridge.load_native_ime_assets(&resources.0).is_err());
+    driver.refresh("ni");
+    let response = query(&mut driver, true);
+    assert_error(&response, "native_unavailable");
+    assert_no_fallback(&driver, &response);
+}
+
 /// Exercise the same Core wire protocol exposed by the Android/Harmony actor exports.
 #[test]
 fn native_only_actor_startup_contract() {

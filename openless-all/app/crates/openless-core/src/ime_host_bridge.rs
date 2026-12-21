@@ -1130,11 +1130,19 @@ impl<E: HostExecutor> HostBridge<E> {
             return Err(invalid());
         }
         #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
         struct Source {
             output_sha256: String,
         }
         let manifest: BTreeMap<String, Source> =
             serde_json::from_slice(&crate::fs_ops::read(&manifest_path)?)?;
+        if manifest.len() != 3
+            || ["base", "characters", "english"]
+                .into_iter()
+                .any(|name| !manifest.contains_key(name))
+        {
+            return Err(invalid());
+        }
         let mut packs = Vec::new();
         for (name, kind) in [("base", 0), ("characters", 0), ("english", 1)] {
             let expected: [u8; 32] = hex::decode(
