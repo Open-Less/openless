@@ -148,6 +148,43 @@ class ImeCameraOcrTest {
         assertEquals(1, p.closed)
     }
 
+    @Test fun resultActionsOfferDirectAndPolishedInsertionWithoutCopy() {
+        val p = harness(FakeEngine(), useFakeCamera = false)
+        val bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+        p.overlay.onCaptureOutcome(ImePhotoCaptureBus.Outcome.Recognized(
+            bitmap, listOf(ImeOcrBlock("识别文字", 0f, 0f, 8f, 8f))))
+        layout(p.overlay)
+        assertEquals("直接上屏", p.overlay.findViewWithTag<TextView>("ime-ocr-insert").text.toString())
+        assertEquals("润色", p.overlay.findViewWithTag<TextView>("ime-ocr-polish").text.toString())
+        fun labels(view: View): List<String> = when (view) {
+            is android.view.ViewGroup -> (0 until view.childCount).flatMap { labels(view.getChildAt(it)) }
+            is TextView -> listOf(view.text.toString())
+            else -> emptyList()
+        }
+        val resultLabels = labels(p.overlay.findViewWithTag("ime-ocr-result-panel"))
+        assertFalse(resultLabels.any { it.contains("复制") || it.contains("copy", ignoreCase = true) })
+        p.overlay.findViewWithTag<View>("ime-ocr-insert").performClick()
+        assertEquals(listOf("识别文字"), p.inserted)
+        assertEquals(1, p.closed)
+    }
+
+    @Test fun activityRecognizedTextIsPolishedBeforeInsertion() {
+        var complete: ((String?) -> Unit)? = null
+        val p = harness(FakeEngine(), useFakeCamera = false, polish = { _, done -> complete = done })
+        p.overlay.onCaptureOutcome(ImePhotoCaptureBus.Outcome.Recognized(
+            Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888),
+            listOf(ImeOcrBlock("原文", 0f, 0f, 8f, 8f))))
+        layout(p.overlay)
+        p.overlay.findViewWithTag<View>("ime-ocr-polish").performClick()
+        assertTrue(p.inserted.isEmpty())
+        assertFalse(p.overlay.findViewWithTag<View>("ime-ocr-insert").isEnabled)
+        assertFalse(p.overlay.findViewWithTag<View>("ime-ocr-polish").isEnabled)
+        complete!!.invoke("润色文字")
+        layout(p.overlay)
+        assertEquals(listOf("润色文字"), p.inserted)
+        assertEquals(1, p.closed)
+    }
+
     @Test fun activityCancelAndFailureReturnToPreview() {
         val p = harness(FakeEngine(), useFakeCamera = false)
         p.overlay.onCaptureOutcome(ImePhotoCaptureBus.Outcome.Cancelled)
