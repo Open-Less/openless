@@ -1864,10 +1864,6 @@ struct FrozenNativeInsertionParams {
 }
 
 impl FrozenNativeInsertionParams {
-    fn retains_cleanup_on_terminal_error(&self) -> bool {
-        true
-    }
-
     fn from_preferences(
         preferences: &crate::types::UserPreferences,
         front_app: Option<&str>,
@@ -1909,7 +1905,6 @@ pub(crate) struct NativeTextInserter {
     insertion_target: Option<crate::selection::SelectionInsertionTarget>,
     frozen_params: Option<FrozenNativeInsertionParams>,
     ime_target: Option<crate::windows_ime_ipc::ImeSubmitTarget>,
-    windows_ime: Arc<crate::windows_ime_session::WindowsImeSessionController>,
 }
 
 #[derive(Default)]
@@ -2043,7 +2038,6 @@ impl NativeTextInserter {
             references: None,
             frozen_params: None,
             ime_target: None,
-            windows_ime: Arc::new(crate::windows_ime_session::WindowsImeSessionController::new()),
         }
     }
 
@@ -2062,7 +2056,7 @@ mod frozen_native_insertion_tests {
     };
 
     #[tokio::test]
-    async fn cleanup_retention_covers_all_native_insertion_modes() {
+    async fn a_session_without_a_live_composition_has_no_pending_native_cleanup() {
         for mode in [
             WindowsInsertionMode::Tsf,
             WindowsInsertionMode::SendInput,
@@ -2070,13 +2064,7 @@ mod frozen_native_insertion_tests {
         ] {
             let mut context = DictationContext::default();
             context.insertion.windows_insertion_mode = mode;
-            let params = FrozenNativeInsertionParams::from_context(&context);
-            let expected = true;
-            assert_eq!(
-                params.retains_cleanup_on_terminal_error(),
-                expected,
-                "{mode:?}"
-            );
+            context.insertion.composition_input = false;
             {
                 let mut inserter = NativeTextInserter::new(app_handle_slot(), backend_slot());
                 inserter.insertion_target = Some(Default::default());
@@ -2084,11 +2072,7 @@ mod frozen_native_insertion_tests {
                     .begin(SessionId::new(), Arc::new(context))
                     .await
                     .unwrap();
-                assert_eq!(
-                    session.retains_cleanup_on_terminal_error(),
-                    expected,
-                    "{mode:?}"
-                );
+                assert!(!session.retains_cleanup_on_terminal_error(), "{mode:?}");
             }
         }
     }
@@ -2301,7 +2285,6 @@ impl CoreTextInserter for NativeTextInserter {
         let references = self.references.clone();
         let frozen_params = self.native_params(&context);
         let ime_target = self.ime_target;
-        let windows_ime = Arc::clone(&self.windows_ime);
         Box::pin(async move {
             let insertion_target = insertion_target
                 .unwrap_or_else(crate::selection::capture_selection_insertion_target);
@@ -2320,7 +2303,6 @@ impl CoreTextInserter for NativeTextInserter {
                 insertion_target,
                 frozen_params,
                 finished: Arc::new(AtomicBool::new(false)),
-                windows_ime,
                 ime_target,
                 composition: Arc::new(WindowsComposition::new()),
             });
@@ -2363,7 +2345,6 @@ struct NativeTextInsertionSession {
     insertion_target: crate::selection::SelectionInsertionTarget,
     frozen_params: FrozenNativeInsertionParams,
     finished: Arc<AtomicBool>,
-    windows_ime: Arc<crate::windows_ime_session::WindowsImeSessionController>,
     ime_target: Option<crate::windows_ime_ipc::ImeSubmitTarget>,
     composition: Arc<WindowsComposition>,
 }
@@ -2431,22 +2412,25 @@ impl NativeTextInsertionSession {
 
     async fn submit_composition_outcome(
         &self,
-        op: crate::windows_ime_protocol::ImeSubmitOp,
+        op: openless_windows::ime_protocol::ImeSubmitOp,
         text: String,
         allow_same_process_fallback: bool,
     ) -> Result<WindowsCompositionSubmitResult, BackendError> {
         let request = crate::windows_ime_ipc::ImeSubmitRequest {
             session_id: self.session_id.to_string(),
             text,
-            created_at: chrono::Utc::now().to_rfc3339(),
             target: self.ime_target,
             op,
             composition_owner: self.composition.owner,
             composition_process_id: composition_process_instance_id(),
             allow_same_process_fallback,
         };
-        match self.windows_ime.submit(request).await {
+        match crate::windows_ime_session::submit(request).await {
             Ok(status) => Ok(WindowsCompositionSubmitResult::Status(status)),
+            Err(error) if error.is_busy() => Err(BackendError::new(
+                BackendErrorCode::Busy,
+                error.to_string(),
+            )),
             Err(error) if error.is_outcome_unknown() => Err(BackendError::new(
                 BackendErrorCode::OutcomeUnknown,
                 error.to_string(),
@@ -2478,7 +2462,7 @@ impl NativeTextInsertionSession {
 
     async fn submit_composition(
         &self,
-        op: crate::windows_ime_protocol::ImeSubmitOp,
+        op: openless_windows::ime_protocol::ImeSubmitOp,
         text: String,
     ) -> Result<crate::types::InsertStatus, BackendError> {
         match self.submit_composition_outcome(op, text, false).await? {
@@ -2496,50 +2480,34 @@ impl NativeTextInsertionSession {
         &self,
         allow_same_process_fallback: bool,
     ) -> Result<(), BackendError> {
-        let mut last_error = BackendError::new(
-            BackendErrorCode::Platform,
-            "the host refused to clear the live composition",
-        );
-        for attempt in 0..3 {
-            match self
-                .submit_composition_outcome(
-                    crate::windows_ime_protocol::ImeSubmitOp::Cancel,
-                    String::new(),
-                    allow_same_process_fallback,
-                )
-                .await
-            {
-                Ok(WindowsCompositionSubmitResult::Status(
-                    crate::types::InsertStatus::Inserted,
-                ))
-                | Ok(WindowsCompositionSubmitResult::NotDispatched) => {
-                    self.composition.attempted.store(false, Ordering::Release);
-                    self.composition.succeeded.store(false, Ordering::Release);
-                    self.composition.broken.store(false, Ordering::Release);
-                    self.composition.conflicted.store(false, Ordering::Release);
-                    self.composition
-                        .cleanup_required
-                        .store(false, Ordering::Release);
-                    return Ok(());
-                }
-                Ok(WindowsCompositionSubmitResult::Status(_)) => {
-                    last_error = BackendError::new(
-                        BackendErrorCode::Platform,
-                        "the host refused to clear the live composition",
-                    );
-                }
-                Ok(WindowsCompositionSubmitResult::CompositionConflict(error))
-                | Ok(WindowsCompositionSubmitResult::CompositionRecoveryRequired(error))
-                | Ok(WindowsCompositionSubmitResult::DefiniteFailure(error)) => {
-                    last_error = error;
-                }
-                Err(error) => last_error = error,
+        match self
+            .submit_composition_outcome(
+                openless_windows::ime_protocol::ImeSubmitOp::Cancel,
+                String::new(),
+                allow_same_process_fallback,
+            )
+            .await?
+        {
+            WindowsCompositionSubmitResult::Status(crate::types::InsertStatus::Inserted) => {
+                self.composition.attempted.store(false, Ordering::Release);
+                self.composition.succeeded.store(false, Ordering::Release);
+                self.composition.broken.store(false, Ordering::Release);
+                self.composition.conflicted.store(false, Ordering::Release);
+                self.composition.cleanup_required.store(false, Ordering::Release);
+                Ok(())
             }
-            if attempt < 2 {
-                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            WindowsCompositionSubmitResult::NotDispatched
+            | WindowsCompositionSubmitResult::Status(_) => Err(BackendError::new(
+                BackendErrorCode::Platform,
+                "the host refused to clear the live composition",
+            )),
+            WindowsCompositionSubmitResult::CompositionConflict(error) => {
+                self.composition.conflicted.store(true, Ordering::Release);
+                Err(error)
             }
+            WindowsCompositionSubmitResult::CompositionRecoveryRequired(error)
+            | WindowsCompositionSubmitResult::DefiniteFailure(error) => Err(error),
         }
-        Err(last_error)
     }
 
     async fn update_composition_text(&self, text: String) -> Result<(), BackendError> {
@@ -2585,7 +2553,7 @@ impl NativeTextInsertionSession {
             self.composition.attempted.store(true, Ordering::Release);
             match self
                 .submit_composition_outcome(
-                    crate::windows_ime_protocol::ImeSubmitOp::Update,
+                    openless_windows::ime_protocol::ImeSubmitOp::Update,
                     text.clone(),
                     false,
                 )
@@ -2605,6 +2573,7 @@ impl NativeTextInsertionSession {
                     ));
                 }
                 Ok(WindowsCompositionSubmitResult::CompositionRecoveryRequired(_)) => {
+                    self.composition.cleanup_required.store(true, Ordering::Release);
                     if recovered {
                         self.composition.broken.store(true, Ordering::Release);
                         return Err(BackendError::new(
@@ -2612,11 +2581,11 @@ impl NativeTextInsertionSession {
                             "the host still owns an abandoned TSF composition after recovery",
                         ));
                     }
-                    self.clear_composition(false).await?;
+                    self.clear_composition(true).await?;
                     recovered = true;
                 }
                 Ok(WindowsCompositionSubmitResult::NotDispatched) => {
-                    self.composition.attempted.store(false, Ordering::Release);
+                    self.composition.attempted.store(had_succeeded, Ordering::Release);
                     self.composition.broken.store(true, Ordering::Release);
                     return Err(BackendError::new(
                         BackendErrorCode::Platform,
@@ -2635,6 +2604,12 @@ impl NativeTextInsertionSession {
                     self.composition.succeeded.store(false, Ordering::Release);
                     self.composition.conflicted.store(true, Ordering::Release);
                     self.composition.broken.store(true, Ordering::Release);
+                    return Err(error);
+                }
+                Err(error) if error.code == BackendErrorCode::Busy => {
+                    // Preflight never created a composition. A warm-up that
+                    // met a busy client must still allow a plain final commit.
+                    self.composition.attempted.store(had_succeeded, Ordering::Release);
                     return Err(error);
                 }
                 Err(error) => {
@@ -2774,7 +2749,7 @@ impl NativeTextInsertionSession {
                 }
                 let status = self
                     .submit_composition(
-                        crate::windows_ime_protocol::ImeSubmitOp::Finish,
+                        openless_windows::ime_protocol::ImeSubmitOp::Finish,
                         text.clone(),
                     )
                     .await?;
@@ -2832,8 +2807,11 @@ impl NativeTextInsertionSession {
                     );
                     let mut recovered = false;
                     let status = loop {
-                        match self.windows_ime.submit(request.clone()).await {
+                        match crate::windows_ime_session::submit(request.clone()).await {
                             Ok(status) => break status,
+                            Err(error) if error.is_busy() => {
+                                return Err(BackendError::new(BackendErrorCode::Busy, error.to_string()));
+                            }
                             Err(error) if error.is_outcome_unknown() => {
                                 log::warn!("[core-adapter] TSF outcome is unknown: {error}");
                                 return Err(BackendError::new(
@@ -2998,7 +2976,8 @@ impl NativeTextInsertionSession {
 
 impl TextInsertionSession for NativeTextInsertionSession {
     fn retains_cleanup_on_terminal_error(&self) -> bool {
-        self.frozen_params.retains_cleanup_on_terminal_error()
+        !self.composition_conflicted()
+            && (self.composition_in_use() || self.composition_cleanup_required())
     }
 
     fn supports_streaming(&self) -> bool {
@@ -3060,7 +3039,7 @@ impl TextInsertionSession for NativeTextInsertionSession {
                         "[core-adapter] restore input state after insertion failed: {error}"
                     );
                 }
-                if result.is_err() {
+                if result.as_ref().is_err_and(|error| error.code != BackendErrorCode::OutcomeUnknown) {
                     session.finished.store(false, Ordering::Release);
                 }
                 result
@@ -3088,7 +3067,7 @@ impl TextInsertionSession for NativeTextInsertionSession {
                     session.restore_platform_state().await
                 }
                 .await;
-                if result.is_err() {
+                if result.as_ref().is_err_and(|error| error.code != BackendErrorCode::OutcomeUnknown) {
                     session.finished.store(false, Ordering::Release);
                 }
                 result

@@ -142,9 +142,6 @@ mod windows_ime_ipc;
 #[path = "../../../platforms/windows/host/src/windows_ime_profile.rs"]
 mod windows_ime_profile;
 #[cfg(target_os = "windows")]
-#[path = "../../../platforms/windows/host/src/windows_ime_protocol.rs"]
-mod windows_ime_protocol;
-#[cfg(target_os = "windows")]
 #[path = "../../../platforms/windows/host/src/windows_ime_session.rs"]
 mod windows_ime_session;
 

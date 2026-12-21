@@ -461,6 +461,8 @@ function classifyWithLazyGraph(rawFile, getGraph) {
     const targets = new Set(['windows']);
     if (isRustSourceOrManifest(file)) targets.add('arch');
     if (
+      file.startsWith('platforms/windows/ime/') ||
+      file === 'platforms/windows/src/ime_protocol.rs' ||
       file.startsWith('platforms/windows/scripts/') ||
       file.startsWith('platforms/windows/wix/')
     ) {

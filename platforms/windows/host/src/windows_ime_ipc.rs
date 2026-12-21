@@ -1,12 +1,9 @@
-#![allow(dead_code, unused_imports, unused_variables)]
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use crate::windows_ime_protocol::{
-    is_failed_hresult, ImeSubmitOp, ImeSubmitStatus, IME_STATUS_ACCEPTED, IME_STATUS_BAD_REQUEST,
-    IME_STATUS_COMMITTED, IME_STATUS_COMPOSITION_CONFLICT,
-    IME_STATUS_COMPOSITION_RECOVERY_REQUIRED, IME_STATUS_NOT_DISPATCHED, IME_STATUS_PENDING,
-    IME_STATUS_PROTOCOL_VERSION,
+use openless_windows::ime_protocol::{
+    classify_protocol_probe, classify_query_reply as classify_wire_query_reply,
+    classify_submit_ack, is_failed_hresult, next_submit_token, ImeSubmitOp, ImeSubmitStatus,
+    QueryReply, SubmitAck, IME_STATUS_PROTOCOL_VERSION,
 };
 
 pub const IME_CLIENT_WAIT_TIMEOUT: Duration = Duration::from_millis(700);
@@ -16,9 +13,6 @@ const IME_SEND_TIMEOUT_MS: u32 = 2000;
 const IME_QUERY_SEND_TIMEOUT_MS: u32 = 500;
 const IME_QUERY_INTERVAL: Duration = Duration::from_millis(10);
 const IME_WINDOW_RETRY_INTERVAL: Duration = Duration::from_millis(25);
-
-const HRESULT_TIMEOUT: u32 = 0x8007_05B4;
-const HRESULT_CANCELLED: u32 = 0x8007_04C7;
 
 fn diagnostic_build_id() -> &'static str {
     let value = option_env!("OPENLESS_BUILD_ID").unwrap_or("unbound");
@@ -59,9 +53,8 @@ fn emit_tsf_diagnostic_probe(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WindowsImeIpcError {
-    Unavailable(String),
     NoReadyClient,
-    Timeout,
+    Busy(String),
     OutcomeUnknown(String),
     Protocol(String),
     Io(String),
@@ -70,14 +63,13 @@ pub enum WindowsImeIpcError {
 impl std::fmt::Display for WindowsImeIpcError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Unavailable(message)
+            Self::Busy(message)
             | Self::OutcomeUnknown(message)
             | Self::Protocol(message)
             | Self::Io(message) => {
                 write!(f, "{message}")
             }
             Self::NoReadyClient => write!(f, "no OpenLess IME client is ready"),
-            Self::Timeout => write!(f, "OpenLess IME IPC timed out"),
         }
     }
 }
@@ -92,56 +84,36 @@ impl WindowsImeIpcError {
 
 pub type WindowsImeIpcResult<T> = Result<T, WindowsImeIpcError>;
 
-fn classify_submit_reply(reply: u32) -> WindowsImeIpcResult<()> {
-    match reply {
-        IME_STATUS_ACCEPTED => Ok(()),
-        0 => Err(WindowsImeIpcError::Protocol(
-            "IME window ignored the submit message; the installed OpenLessIme.dll predates the message protocol"
-                .to_string(),
+fn classify_submit_reply(reply: u32) -> WindowsImeIpcResult<Option<ImeSubmitStatus>> {
+    match classify_submit_ack(reply) {
+        SubmitAck::Accepted => Ok(None),
+        SubmitAck::Busy => Err(WindowsImeIpcError::Busy(
+            "IME is busy handling another submission".to_string(),
         )),
-        IME_STATUS_BAD_REQUEST => Err(WindowsImeIpcError::Protocol(
+        SubmitAck::BadRequest => Err(WindowsImeIpcError::Protocol(
             "IME rejected the submit payload; the target process may still have an older OpenLessIme.dll loaded; restart the target app after updating OpenLess"
                 .to_string(),
         )),
-        code if is_failed_hresult(code) => Err(WindowsImeIpcError::Io(format!(
-            "IME could not queue the submit: hresult:0x{code:08X}"
-        ))),
-        other => Err(WindowsImeIpcError::Protocol(format!(
-            "unexpected IME submit reply 0x{other:08X}"
+        SubmitAck::NotDispatched => Ok(Some(ImeSubmitStatus::NotDispatched)),
+        SubmitAck::Ambiguous(other) => Err(WindowsImeIpcError::OutcomeUnknown(format!(
+            "ambiguous IME submit reply 0x{other:08X}"
         ))),
     }
 }
 
 fn classify_query_reply(reply: u32) -> WindowsImeIpcResult<Option<ImeSubmitStatus>> {
-    match reply {
-        IME_STATUS_PENDING => Ok(None),
-        IME_STATUS_COMMITTED => Ok(Some(ImeSubmitStatus::Committed)),
-        IME_STATUS_COMPOSITION_CONFLICT => Ok(Some(ImeSubmitStatus::CompositionConflict)),
-        IME_STATUS_COMPOSITION_RECOVERY_REQUIRED => {
-            Ok(Some(ImeSubmitStatus::CompositionRecoveryRequired))
-        }
-        IME_STATUS_NOT_DISPATCHED => Ok(Some(ImeSubmitStatus::NotDispatched)),
-        HRESULT_TIMEOUT | HRESULT_CANCELLED => {
+    match classify_wire_query_reply(reply) {
+        QueryReply::Pending => Ok(None),
+        QueryReply::Status(status) => Ok(Some(status)),
+        QueryReply::OutcomeUnknown(code) if is_failed_hresult(code) => {
             Err(WindowsImeIpcError::OutcomeUnknown(format!(
-                "native IME submission may still complete after hresult:0x{reply:08X}"
+                "native IME submission outcome is unknown after hresult:0x{code:08X}"
             )))
         }
-        code if is_failed_hresult(code) => {
-            log::warn!(
-                "[windows-ime] submit result status=Rejected error_code=hresult:0x{code:08X}"
-            );
-            Ok(Some(ImeSubmitStatus::Rejected))
-        }
-        other => Err(WindowsImeIpcError::OutcomeUnknown(format!(
+        QueryReply::OutcomeUnknown(other) => Err(WindowsImeIpcError::OutcomeUnknown(format!(
             "ambiguous post-dispatch reply 0x{other:08X}"
         ))),
     }
-}
-
-fn next_submit_token() -> u32 {
-    static SEQUENCE: AtomicU32 = AtomicU32::new(1);
-    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed) & 0xFFFF;
-    (((std::process::id() & 0xFFFF) << 16) | sequence).max(1)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,6 +140,7 @@ fn ordered_ime_windows(
     ordered
 }
 
+#[cfg(test)]
 fn select_ime_window(
     target: ImeSubmitTarget,
     windows: &[ImeWindow],
@@ -203,7 +176,7 @@ where
 }
 
 fn classify_protocol_probe_reply(reply: u32) -> WindowsImeIpcResult<()> {
-    if reply == IME_STATUS_PROTOCOL_VERSION {
+    if classify_protocol_probe(reply) {
         Ok(())
     } else {
         Err(WindowsImeIpcError::Protocol(format!(
@@ -216,7 +189,6 @@ fn classify_protocol_probe_reply(reply: u32) -> WindowsImeIpcResult<()> {
 pub struct ImeSubmitRequest {
     pub session_id: String,
     pub text: String,
-    pub created_at: String,
     pub target: Option<ImeSubmitTarget>,
     pub op: ImeSubmitOp,
     pub composition_owner: u32,
@@ -234,7 +206,6 @@ impl ImeSubmitRequest {
         Self {
             session_id,
             text,
-            created_at: chrono::Utc::now().to_rfc3339(),
             target,
             op: ImeSubmitOp::Commit,
             composition_owner: 0,
@@ -251,52 +222,7 @@ pub struct ImeSubmitTarget {
     pub window_handle: usize,
 }
 
-#[derive(Clone)]
-pub struct WindowsImeIpcServer {
-    inner: std::sync::Arc<parking_lot::Mutex<WindowsImeIpcState>>,
-}
-
-#[derive(Debug, Default)]
-struct WindowsImeIpcState {
-    ready_client_id: Option<String>,
-}
-
-impl WindowsImeIpcServer {
-    pub fn new() -> Self {
-        Self {
-            inner: std::sync::Arc::new(parking_lot::Mutex::new(WindowsImeIpcState::default())),
-        }
-    }
-
-    pub fn mark_client_ready_for_test(&self, client_id: String) {
-        self.inner.lock().ready_client_id = Some(client_id);
-    }
-
-    pub fn has_ready_client(&self) -> bool {
-        self.inner.lock().ready_client_id.is_some()
-    }
-
-    pub async fn submit_text(
-        &self,
-        request: ImeSubmitRequest,
-    ) -> WindowsImeIpcResult<ImeSubmitStatus> {
-        {
-            let _ = self;
-            submit_text_to_platform(request).await
-        }
-
-    }
-}
-
-impl Default for WindowsImeIpcServer {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-async fn submit_text_to_platform(
-    request: ImeSubmitRequest,
-) -> WindowsImeIpcResult<ImeSubmitStatus> {
+pub async fn submit_text(request: ImeSubmitRequest) -> WindowsImeIpcResult<ImeSubmitStatus> {
     use crate::issue1266_debug::{Event, Facts, Operation, Outcome, Probe};
     let operation = Operation::new(Probe::P4);
     let _scope = operation.scope();
@@ -305,25 +231,30 @@ async fn submit_text_to_platform(
         let _worker_scope = operation.scope();
         operation.mark(Event::Entered);
         let result = windows_message::submit_text_to_window(request, operation);
-        operation.record(Event::Returned, match &result {
-            Ok(_) => Outcome::Returned,
-            Err(error) if error.is_outcome_unknown() => Outcome::Unknown,
-            Err(_) => Outcome::Error,
-        }, Facts { value: match &result {
-            Ok(ImeSubmitStatus::Committed) => 1,
-            Ok(ImeSubmitStatus::NotDispatched) => 2,
-            Ok(ImeSubmitStatus::CompositionConflict) => 3,
-            Ok(ImeSubmitStatus::CompositionRecoveryRequired) => 4,
-            Ok(ImeSubmitStatus::Rejected) => 5,
-            Ok(ImeSubmitStatus::Failed) => 6,
-            Err(_) => 0,
-        }, ..Facts::default() });
+        operation.record(
+            Event::Returned,
+            match &result {
+                Ok(_) => Outcome::Returned,
+                Err(error) if error.is_outcome_unknown() => Outcome::Unknown,
+                Err(_) => Outcome::Error,
+            },
+            Facts {
+                value: match &result {
+                    Ok(ImeSubmitStatus::Committed) => 1,
+                    Ok(ImeSubmitStatus::NotDispatched) => 2,
+                    Ok(ImeSubmitStatus::CompositionConflict) => 3,
+                    Ok(ImeSubmitStatus::CompositionRecoveryRequired) => 4,
+                    Err(_) => 0,
+                },
+                ..Facts::default()
+            },
+        );
         result
     })
-        .await
-        .map_err(|error| {
-            WindowsImeIpcError::OutcomeUnknown(format!("IME submit task failed: {error}"))
-        });
+    .await
+    .map_err(|error| {
+        WindowsImeIpcError::OutcomeUnknown(format!("IME submit task failed: {error}"))
+    });
     if result.is_err() {
         operation.record(Event::Returned, Outcome::Unknown, Facts::default());
     }
@@ -333,18 +264,20 @@ async fn submit_text_to_platform(
 mod windows_message {
     use std::ffi::c_void;
     use std::time::Instant;
+    use windows::Win32::Foundation::{SetLastError, ERROR_SUCCESS};
 
     use super::{
-        classify_protocol_probe_reply, classify_query_reply, classify_submit_reply,
-        emit_tsf_diagnostic_probe, next_submit_token, select_ime_window_with_probe,
-        ImeSubmitRequest, ImeSubmitTarget, ImeWindow, WindowsImeIpcError, WindowsImeIpcResult,
-        IME_CLIENT_WAIT_TIMEOUT, IME_QUERY_INTERVAL, IME_QUERY_SEND_TIMEOUT_MS,
-        IME_SEND_TIMEOUT_MS, IME_SUBMIT_TIMEOUT, IME_WINDOW_RETRY_INTERVAL,
+        classify_protocol_probe_reply, classify_query_reply, classify_submit_ack,
+        classify_submit_reply, emit_tsf_diagnostic_probe, next_submit_token,
+        select_ime_window_with_probe, ImeSubmitRequest, ImeSubmitTarget, ImeWindow,
+        WindowsImeIpcError, WindowsImeIpcResult, IME_CLIENT_WAIT_TIMEOUT, IME_QUERY_INTERVAL,
+        IME_QUERY_SEND_TIMEOUT_MS, IME_SEND_TIMEOUT_MS, IME_SUBMIT_TIMEOUT,
+        IME_WINDOW_RETRY_INTERVAL,
     };
-    use crate::windows_ime_protocol::{
-        encode_composition_submit_payload, encode_query_payload, ImeSubmitStatus,
-        IME_COPYDATA_QUERY, IME_COPYDATA_VERSION, IME_MAX_SUBMIT_BYTES, IME_STATUS_ACCEPTED,
-        IME_STATUS_PROTOCOL_VERSION, OPENLESS_IME_MESSAGE_WINDOW_CLASS,
+    use openless_windows::ime_protocol::{
+        classify_protocol_probe, encode_composition_submit_payload, encode_query_payload,
+        ImeSubmitStatus, SubmitAck, IME_COPYDATA_QUERY, IME_COPYDATA_VERSION, IME_MAX_SUBMIT_BYTES,
+        OPENLESS_IME_MESSAGE_WINDOW_CLASS,
     };
 
     const HWND_MESSAGE: isize = -3;
@@ -383,12 +316,12 @@ mod windows_message {
 
     enum SendFailure {
         TimedOut,
-        NotDelivered(u32),
+        Failed(u32),
     }
 
     fn verify_protocol_version(hwnd: isize, timeout_ms: u32) -> WindowsImeIpcResult<()> {
         match send_copy_data(hwnd, IME_COPYDATA_VERSION, &[], timeout_ms) {
-            Ok(reply) if reply == IME_STATUS_PROTOCOL_VERSION => {
+            Ok(reply) if classify_protocol_probe(reply) => {
                 emit_tsf_diagnostic_probe(
                     "P1",
                     "[\"H1\",\"H2\"]",
@@ -432,7 +365,7 @@ mod windows_message {
                         .to_string(),
                 ))
             }
-            Err(SendFailure::NotDelivered(code)) => {
+            Err(SendFailure::Failed(code)) => {
                 emit_tsf_diagnostic_probe(
                     "P1",
                     "[\"H1\",\"H2\"]",
@@ -454,8 +387,8 @@ mod windows_message {
     ) -> WindowsImeIpcResult<ImeSubmitStatus> {
         let target = request.target.ok_or(WindowsImeIpcError::NoReadyClient)?;
         let token = next_submit_token();
-        let payload = if request.op == crate::windows_ime_protocol::ImeSubmitOp::Commit {
-            crate::windows_ime_protocol::encode_commit_submit_payload(
+        let payload = if request.op == openless_windows::ime_protocol::ImeSubmitOp::Commit {
+            openless_windows::ime_protocol::encode_commit_submit_payload(
                 token,
                 request.composition_process_id,
                 target.window_handle as u64,
@@ -493,27 +426,52 @@ mod windows_message {
             request.allow_same_process_fallback,
         );
 
-        let reply = send_copy_data(
-            window.hwnd,
-            request.op.copydata_tag(),
-            &payload,
-            IME_SEND_TIMEOUT_MS,
-        )
-        .map_err(|failure| match failure {
-            SendFailure::TimedOut => WindowsImeIpcError::OutcomeUnknown(
-                "OpenLess IME did not acknowledge the submit in time".to_string(),
-            ),
-            SendFailure::NotDelivered(ERROR_ACCESS_DENIED) => WindowsImeIpcError::Io(
-                "IME window refused the message (target runs at a higher integrity level)"
-                    .to_string(),
-            ),
-            SendFailure::NotDelivered(code) => {
-                WindowsImeIpcError::Io(format!("sending to the IME window failed: OS error {code}"))
-            }
-        })?;
-        operation.record(crate::issue1266_debug::Event::SubmitAck,
-            if reply == IME_STATUS_ACCEPTED { crate::issue1266_debug::Outcome::Accepted }
-            else { crate::issue1266_debug::Outcome::Rejected }, crate::issue1266_debug::Facts::default());
+        let deadline = Instant::now() + IME_CLIENT_WAIT_TIMEOUT;
+        let reply = openless_windows::ime_protocol::submit_when_ready(
+            || {
+                // A destroyed HWND may be reused during a busy interval.
+                if !same_process_and_thread(window) {
+                    return Err(WindowsImeIpcError::NoReadyClient);
+                }
+                send_copy_data(
+                    window.hwnd,
+                    request.op.copydata_tag(),
+                    &payload,
+                    IME_SEND_TIMEOUT_MS,
+                )
+                .map_err(|failure| match failure {
+                    SendFailure::TimedOut => WindowsImeIpcError::OutcomeUnknown(
+                        "OpenLess IME did not acknowledge the submit in time".to_string(),
+                    ),
+                    SendFailure::Failed(ERROR_ACCESS_DENIED) => WindowsImeIpcError::Io(
+                        "IME window refused the message (target runs at a higher integrity level)"
+                            .to_string(),
+                    ),
+                    SendFailure::Failed(code) => WindowsImeIpcError::OutcomeUnknown(format!(
+                        "IME submit could not be verified: OS error {code}"
+                    )),
+                })
+            },
+            || {
+                if deadline.saturating_duration_since(Instant::now()) <= IME_WINDOW_RETRY_INTERVAL {
+                    return false;
+                }
+                std::thread::sleep(IME_WINDOW_RETRY_INTERVAL);
+                Instant::now() < deadline
+            },
+        )?;
+        let ack = classify_submit_ack(reply);
+        operation.record(
+            crate::issue1266_debug::Event::SubmitAck,
+            match ack {
+                SubmitAck::Accepted => crate::issue1266_debug::Outcome::Accepted,
+                SubmitAck::Busy | SubmitAck::BadRequest | SubmitAck::NotDispatched => {
+                    crate::issue1266_debug::Outcome::Rejected
+                }
+                SubmitAck::Ambiguous(_) => crate::issue1266_debug::Outcome::Unknown,
+            },
+            crate::issue1266_debug::Facts::default(),
+        );
         log::info!(
             "[windows-ime] submit ack op={} raw_status=0x{:08X}",
             request.op.label(),
@@ -524,32 +482,40 @@ mod windows_message {
             "[\"H4\"]",
             &request.session_id,
             "submit_ack",
-            if reply == IME_STATUS_ACCEPTED {
-                "accepted"
-            } else {
-                "rejected"
-            },
+            ack.diagnostic_label(),
             format!(
                 "\"op\":\"{}\",\"raw_status\":\"0x{reply:08X}\"",
                 request.op.label()
             ),
         );
-        classify_submit_reply(reply)?;
+        if let Some(status) = classify_submit_reply(reply)? {
+            return Ok(status);
+        }
 
         let deadline = Instant::now() + IME_SUBMIT_TIMEOUT;
-        let query = encode_query_payload(token);
+        let query = encode_query_payload(token, request.composition_process_id);
         struct QueryCount(crate::issue1266_debug::Operation, u64);
         impl Drop for QueryCount {
             fn drop(&mut self) {
-                self.0.record(crate::issue1266_debug::Event::QueryCount,
+                self.0.record(
+                    crate::issue1266_debug::Event::QueryCount,
                     crate::issue1266_debug::Outcome::Observed,
-                    crate::issue1266_debug::Facts { value: self.1, ..Default::default() });
+                    crate::issue1266_debug::Facts {
+                        value: self.1,
+                        ..Default::default()
+                    },
+                );
             }
         }
         let mut query_count = QueryCount(operation, 0);
         loop {
             std::thread::sleep(IME_QUERY_INTERVAL);
             query_count.1 += 1;
+            if !same_process_and_thread(window) {
+                return Err(WindowsImeIpcError::OutcomeUnknown(
+                    "The IME owner changed before acknowledging the edit".into(),
+                ));
+            }
             match send_copy_data(
                 window.hwnd,
                 IME_COPYDATA_QUERY,
@@ -575,8 +541,6 @@ mod windows_message {
                                 ImeSubmitStatus::CompositionRecoveryRequired => {
                                     "composition_recovery_required"
                                 }
-                                ImeSubmitStatus::Rejected => "rejected",
-                                ImeSubmitStatus::Failed => "failed",
                             },
                             format!(
                                 "\"op\":\"{}\",\"raw_status\":\"0x{reply:08X}\"",
@@ -592,7 +556,7 @@ mod windows_message {
                     }
                 }
                 Err(SendFailure::TimedOut) => {}
-                Err(SendFailure::NotDelivered(code)) => {
+                Err(SendFailure::Failed(code)) => {
                     return Err(WindowsImeIpcError::OutcomeUnknown(format!(
                         "IME window went away after submit dispatch: OS error {code}"
                     )));
@@ -735,6 +699,13 @@ mod windows_message {
         windows
     }
 
+    fn same_process_and_thread(window: ImeWindow) -> bool {
+        let mut pid = 0;
+        // SAFETY: pid is valid writable storage for the duration of this call.
+        let tid = unsafe { GetWindowThreadProcessId(window.hwnd, &mut pid) };
+        tid != 0 && tid == window.thread_id && pid == window.process_id
+    }
+
     fn send_copy_data(
         hwnd: isize,
         kind: usize,
@@ -748,6 +719,9 @@ mod windows_message {
         };
         let mut reply = 0usize;
         let delivered = unsafe {
+            // A timeout need not set last-error. Never inherit an earlier
+            // ACCESS_DENIED and misclassify an uncertain write as rejected.
+            SetLastError(ERROR_SUCCESS);
             SendMessageTimeoutW(
                 hwnd,
                 WM_COPYDATA,
@@ -767,7 +741,7 @@ mod windows_message {
             .map(|code| code as u32)
         {
             None | Some(0) | Some(ERROR_TIMEOUT) => Err(SendFailure::TimedOut),
-            Some(code) => Err(SendFailure::NotDelivered(code)),
+            Some(code) => Err(SendFailure::Failed(code)),
         }
     }
 }
@@ -775,7 +749,11 @@ mod windows_message {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::windows_ime_protocol::IME_STATUS_UNKNOWN_TOKEN;
+    use openless_windows::ime_protocol::{
+        IME_STATUS_ACCEPTED, IME_STATUS_BAD_REQUEST, IME_STATUS_BUSY, IME_STATUS_COMMITTED,
+        IME_STATUS_COMPOSITION_CONFLICT, IME_STATUS_COMPOSITION_RECOVERY_REQUIRED,
+        IME_STATUS_NOT_DISPATCHED, IME_STATUS_PENDING, IME_STATUS_UNKNOWN_TOKEN,
+    };
 
     fn window(hwnd: isize, process_id: u32, thread_id: u32) -> ImeWindow {
         ImeWindow {
@@ -793,8 +771,10 @@ mod tests {
     #[test]
     fn only_post_dispatch_failures_have_unknown_outcomes() {
         assert!(WindowsImeIpcError::OutcomeUnknown("fixture".to_string()).is_outcome_unknown());
-        assert!(!WindowsImeIpcError::Timeout.is_outcome_unknown());
         assert!(!WindowsImeIpcError::NoReadyClient.is_outcome_unknown());
+        let busy = WindowsImeIpcError::Busy("busy".to_string());
+        assert!(matches!(busy, WindowsImeIpcError::Busy(_)));
+        assert!(!busy.is_outcome_unknown());
     }
 
     #[test]
@@ -980,7 +960,13 @@ mod tests {
             classify_protocol_probe_reply(IME_STATUS_PROTOCOL_VERSION),
             Ok(())
         );
-        for reply in [0, 0x4F4C_0005, 0x4F4C_0009, IME_STATUS_BAD_REQUEST] {
+        for reply in [
+            0,
+            0x4F4C_0005,
+            0x4F4C_000A,
+            IME_STATUS_BUSY,
+            IME_STATUS_BAD_REQUEST,
+        ] {
             assert!(matches!(
                 classify_protocol_probe_reply(reply),
                 Err(WindowsImeIpcError::Protocol(_))
@@ -994,51 +980,91 @@ mod tests {
         let windows = [window(1, 1234, 5678)];
         assert!(matches!(
             select_ime_window_with_probe(target, &windows, false, |_| {
-                classify_protocol_probe_reply(0x4F4C_0009)
+                classify_protocol_probe_reply(0x4F4C_000A)
             }),
             Err(WindowsImeIpcError::Protocol(_))
         ));
     }
 
     #[test]
-    fn submit_reply_failures_are_definite_and_allow_fallback() {
-        assert_eq!(classify_submit_reply(IME_STATUS_ACCEPTED), Ok(()));
-        for reply in [0, IME_STATUS_BAD_REQUEST, IME_STATUS_COMMITTED, 0x8007_000E] {
-            let error = classify_submit_reply(reply).unwrap_err();
-            assert!(!error.is_outcome_unknown(), "reply 0x{reply:08X}");
+    fn submit_reply_maps_busy_preflight_and_ambiguous_acks() {
+        assert_eq!(classify_submit_reply(IME_STATUS_ACCEPTED), Ok(None));
+        assert_eq!(
+            classify_submit_reply(IME_STATUS_NOT_DISPATCHED),
+            Ok(Some(ImeSubmitStatus::NotDispatched))
+        );
+        let busy = classify_submit_reply(IME_STATUS_BUSY).unwrap_err();
+        assert!(matches!(busy, WindowsImeIpcError::Busy(_)));
+        assert!(!busy.is_outcome_unknown());
+        assert!(matches!(
+            classify_submit_reply(IME_STATUS_BAD_REQUEST),
+            Err(WindowsImeIpcError::Protocol(_))
+        ));
+        for reply in [
+            0,
+            0x8007_000E,
+            0x8007_0718,
+            IME_STATUS_PENDING,
+            IME_STATUS_COMMITTED,
+            IME_STATUS_UNKNOWN_TOKEN,
+            IME_STATUS_COMPOSITION_CONFLICT,
+            IME_STATUS_COMPOSITION_RECOVERY_REQUIRED,
+            IME_STATUS_PROTOCOL_VERSION,
+            0x8000_4005,
+            0x8007_05B4,
+            0x8007_04C7,
+            0x8007_03E3,
+            0x1234,
+        ] {
+            assert!(
+                matches!(
+                    classify_submit_reply(reply),
+                    Err(WindowsImeIpcError::OutcomeUnknown(_))
+                ),
+                "reply 0x{reply:08X}"
+            );
         }
     }
 
     #[test]
-    fn query_reply_reports_pending_committed_and_definite_rejection() {
+    fn query_reply_maps_distinct_statuses_and_treats_failures_as_outcome_unknown() {
         assert_eq!(classify_query_reply(IME_STATUS_PENDING), Ok(None));
         assert_eq!(
             classify_query_reply(IME_STATUS_COMMITTED),
             Ok(Some(ImeSubmitStatus::Committed))
         );
         assert_eq!(
-            classify_query_reply(0x8000_4005),
-            Ok(Some(ImeSubmitStatus::Rejected))
+            classify_query_reply(IME_STATUS_NOT_DISPATCHED),
+            Ok(Some(ImeSubmitStatus::NotDispatched))
         );
-    }
-
-    #[test]
-    fn native_timeout_and_cancel_responses_are_not_safe_to_retry() {
-        for reply in [HRESULT_TIMEOUT, HRESULT_CANCELLED] {
-            assert!(matches!(
-                classify_query_reply(reply),
-                Err(WindowsImeIpcError::OutcomeUnknown(_))
-            ));
-        }
-    }
-
-    #[test]
-    fn ambiguous_query_replies_never_allow_definite_fallback() {
-        for reply in [0, IME_STATUS_UNKNOWN_TOKEN, IME_STATUS_ACCEPTED, 0x1234] {
-            assert!(matches!(
-                classify_query_reply(reply),
-                Err(WindowsImeIpcError::OutcomeUnknown(_))
-            ));
+        assert_eq!(
+            classify_query_reply(IME_STATUS_COMPOSITION_CONFLICT),
+            Ok(Some(ImeSubmitStatus::CompositionConflict))
+        );
+        assert_eq!(
+            classify_query_reply(IME_STATUS_COMPOSITION_RECOVERY_REQUIRED),
+            Ok(Some(ImeSubmitStatus::CompositionRecoveryRequired))
+        );
+        for reply in [
+            0,
+            IME_STATUS_UNKNOWN_TOKEN,
+            IME_STATUS_ACCEPTED,
+            IME_STATUS_BAD_REQUEST,
+            IME_STATUS_BUSY,
+            0x8000_4005,
+            0x8007_000E,
+            0x8007_04C7,
+            0x8007_05B4,
+            0x8007_03E3,
+            0x1234,
+        ] {
+            assert!(
+                matches!(
+                    classify_query_reply(reply),
+                    Err(WindowsImeIpcError::OutcomeUnknown(_))
+                ),
+                "reply 0x{reply:08X}"
+            );
         }
     }
 }

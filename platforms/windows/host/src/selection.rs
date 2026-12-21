@@ -794,7 +794,7 @@ mod tests {
         for sibling in [21, 22] {
             foreground.windows.as_mut().unwrap().focused_window = sibling;
             let attempt = request.clone();
-            assert_eq!(attempt.op, crate::windows_ime_protocol::ImeSubmitOp::Commit);
+            assert_eq!(attempt.op, openless_windows::ime_protocol::ImeSubmitOp::Commit);
             assert_eq!(attempt.target, Some(child));
             assert_ne!(attempt.target, foreground.ime_submit_target());
             assert!(!attempt.allow_same_process_fallback);

@@ -266,6 +266,18 @@ assert.equal(windowsOnly.ios, false);
 assert.equal(windowsOnly.linux, false);
 assert.equal(windowsOnly.harmony, false);
 
+// The portable C++ state machine and the Rust sender share a wire contract.
+for (const file of [
+  'platforms/windows/src/ime_protocol.rs',
+  'platforms/windows/ime/src/tsf_session_state.h',
+  'platforms/windows/ime/src/text_service.cpp',
+  'platforms/windows/ime/tests/tsf_session_state_test.cpp',
+]) {
+  const impact = computeImpact({ changedFiles: [file], graph: activeGraph });
+  assert.equal(impact.contracts, true, file);
+  assert.equal(impact.windows, true, file);
+}
+
 const sharedHostChange = computeImpact({
   changedFiles: ['crates/adapters-desktop/src/lib.rs'],
   graph: activeGraph,

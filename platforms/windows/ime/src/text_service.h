@@ -1,10 +1,10 @@
 #pragma once
 
+#include <windows.h>
 #include <msctf.h>
 #include <cstdint>
 #include <memory>
 #include <string>
-#include <windows.h>
 
 #include "edit_session.h"
 
@@ -33,17 +33,16 @@ public:
 private:
   HRESULT EnsureMessageWindow();
   void DestroyMessageWindow();
+  bool HasOwnedComposition() const;
   LRESULT HandleCopyData(const COPYDATASTRUCT *copy_data);
   LRESULT AcceptSubmit(const COPYDATASTRUCT *copy_data, OpenLessEditOp op,
                        bool legacy_commit_payload = false);
   LRESULT QuerySubmit(const COPYDATASTRUCT *copy_data);
-  void RunPendingSubmit(uint32_t token);
+  void RunPendingSubmit(uint32_t token, uint32_t generation);
   void CancelPendingSubmit();
-  HRESULT CommitTextOnOwnerThread(const std::wstring &text, OpenLessEditOp op,
-                                  uint32_t composition_owner, uint32_t composition_process_id,
-                                  uintptr_t target_window,
-                                  std::shared_ptr<OpenLessAsyncEditState> *async_edit,
-                                  bool *dispatched);
+  HRESULT CommitTextOnOwnerThread(const openless_tsf::RequestIdentity &request,
+                                  const std::shared_ptr<OpenLessAsyncEditState> &execution,
+                                  bool *async_pending, bool *dispatched_before_session);
 
   static LRESULT CALLBACK MessageWindowProc(HWND window, UINT message, WPARAM wparam,
                                             LPARAM lparam);
@@ -53,14 +52,6 @@ private:
   TfClientId client_id_ = TF_CLIENTID_NULL;
   HWND message_window_ = nullptr;
 
-  uint32_t submit_token_ = 0;
-  uint32_t submit_composition_owner_ = 0;
-  uint32_t submit_composition_process_id_ = 0;
-  uintptr_t submit_target_window_ = 0;
-  LRESULT submit_status_ = 0;
-  std::wstring submit_text_;
-  OpenLessEditOp submit_op_ = OpenLessEditOp::kCommit;
-  std::shared_ptr<OpenLessAsyncEditState> async_edit_;
-
-  std::shared_ptr<OpenLessCompositionState> composition_ = std::make_shared<OpenLessCompositionState>();
+  openless_tsf::SubmitCoordinator submit_coordinator_;
+  std::shared_ptr<OpenLessCompositionState> composition_;
 };

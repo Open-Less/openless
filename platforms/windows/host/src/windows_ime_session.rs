@@ -1,12 +1,12 @@
-#![allow(dead_code, unused_imports, unused_variables)]
 use crate::types::InsertStatus;
-use crate::windows_ime_ipc::{ImeSubmitRequest, WindowsImeIpcError, WindowsImeIpcServer};
-use crate::windows_ime_protocol::{ImeSubmitOp, ImeSubmitStatus};
+use crate::windows_ime_ipc::{submit_text, ImeSubmitRequest, WindowsImeIpcError};
+use openless_windows::ime_protocol::ImeSubmitStatus;
 
 #[derive(Debug)]
 pub enum WindowsImeSessionError {
     Ipc(String),
     TargetUnavailable(String),
+    Busy(String),
     NotDispatched(String),
     CompositionConflict(String),
     CompositionRecoveryRequired(String),
@@ -18,6 +18,7 @@ impl std::fmt::Display for WindowsImeSessionError {
         match self {
             Self::Ipc(message)
             | Self::TargetUnavailable(message)
+            | Self::Busy(message)
             | Self::NotDispatched(message)
             | Self::CompositionConflict(message)
             | Self::CompositionRecoveryRequired(message)
@@ -34,9 +35,15 @@ impl WindowsImeSessionError {
     pub fn is_outcome_unknown(&self) -> bool {
         matches!(self, Self::OutcomeUnknown(_))
     }
+
     pub fn is_target_unavailable(&self) -> bool {
         matches!(self, Self::TargetUnavailable(_))
     }
+
+    pub fn is_busy(&self) -> bool {
+        matches!(self, Self::Busy(_))
+    }
+
     pub fn is_composition_conflict(&self) -> bool {
         matches!(self, Self::CompositionConflict(_))
     }
@@ -50,112 +57,90 @@ impl WindowsImeSessionError {
     }
 }
 
-pub fn map_ime_status_to_insert_status(status: ImeSubmitStatus) -> InsertStatus {
+fn map_ipc_error(error: WindowsImeIpcError) -> WindowsImeSessionError {
+    match error {
+        WindowsImeIpcError::NoReadyClient => {
+            WindowsImeSessionError::TargetUnavailable(error.to_string())
+        }
+        WindowsImeIpcError::Busy(_) => WindowsImeSessionError::Busy(error.to_string()),
+        error if error.is_outcome_unknown() => {
+            WindowsImeSessionError::OutcomeUnknown(error.to_string())
+        }
+        error => WindowsImeSessionError::Ipc(error.to_string()),
+    }
+}
+
+fn map_submit_status(status: ImeSubmitStatus) -> Result<InsertStatus, WindowsImeSessionError> {
     match status {
-        ImeSubmitStatus::Committed => InsertStatus::Inserted,
-        ImeSubmitStatus::NotDispatched
-        | ImeSubmitStatus::CompositionConflict
-        | ImeSubmitStatus::CompositionRecoveryRequired
-        | ImeSubmitStatus::Rejected
-        | ImeSubmitStatus::Failed => {
-            InsertStatus::Failed
-        }
-    }
-}
-
-pub fn should_fallback_after_ime_result(status: ImeSubmitStatus) -> bool {
-    !matches!(
-        status,
-        ImeSubmitStatus::Committed | ImeSubmitStatus::CompositionConflict
-    )
-}
-
-pub struct WindowsImeSessionController {
-    ipc: WindowsImeIpcServer,
-}
-
-impl WindowsImeSessionController {
-    pub fn new() -> Self {
-        Self {
-            ipc: WindowsImeIpcServer::new(),
-        }
-    }
-
-    pub async fn submit(
-        &self,
-        request: ImeSubmitRequest,
-    ) -> Result<InsertStatus, WindowsImeSessionError> {
-        let status = self.ipc.submit_text(request).await.map_err(|error| {
-            if matches!(error, WindowsImeIpcError::NoReadyClient) {
-                WindowsImeSessionError::TargetUnavailable(error.to_string())
-            } else if error.is_outcome_unknown() {
-                WindowsImeSessionError::OutcomeUnknown(error.to_string())
-            } else {
-                WindowsImeSessionError::Ipc(error.to_string())
-            }
-        })?;
-        if matches!(status, ImeSubmitStatus::CompositionRecoveryRequired) {
-            return Err(WindowsImeSessionError::CompositionRecoveryRequired(
+        ImeSubmitStatus::Committed => Ok(InsertStatus::Inserted),
+        ImeSubmitStatus::CompositionRecoveryRequired => {
+            Err(WindowsImeSessionError::CompositionRecoveryRequired(
                 "the prior process still owns the native TSF composition".to_string(),
-            ));
+            ))
         }
-        if matches!(status, ImeSubmitStatus::CompositionConflict) {
-            return Err(WindowsImeSessionError::CompositionConflict(
-                "another dictation still owns a live TSF composition".to_string(),
-            ));
-        }
-        if matches!(status, ImeSubmitStatus::NotDispatched) {
-            return Err(WindowsImeSessionError::NotDispatched(
-                "TSF edit session was rejected before dispatch".to_string(),
-            ));
-        }
-        if should_fallback_after_ime_result(status) {
-            log::warn!(
-                "[windows-ime] TSF submit returned {status:?}; falling back to non-TSF insertion"
-            );
-        }
-        Ok(map_ime_status_to_insert_status(status))
+        ImeSubmitStatus::CompositionConflict => Err(WindowsImeSessionError::CompositionConflict(
+            "another dictation still owns a live TSF composition".to_string(),
+        )),
+        ImeSubmitStatus::NotDispatched => Err(WindowsImeSessionError::NotDispatched(
+            "TSF edit session was rejected before dispatch".to_string(),
+        )),
     }
 }
 
-impl Default for WindowsImeSessionController {
-    fn default() -> Self {
-        Self::new()
-    }
+pub async fn submit(request: ImeSubmitRequest) -> Result<InsertStatus, WindowsImeSessionError> {
+    let status = submit_text(request).await.map_err(map_ipc_error)?;
+    map_submit_status(status)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openless_windows::ime_protocol::ImeSubmitOp;
 
     #[test]
-    fn committed_ime_result_maps_to_inserted() {
-        assert_eq!(
-            map_ime_status_to_insert_status(ImeSubmitStatus::Committed),
-            InsertStatus::Inserted
-        );
-    }
+    fn ipc_errors_map_busy_target_unavailable_and_outcome_unknown_distinctly() {
+        let busy = map_ipc_error(WindowsImeIpcError::Busy("busy".to_string()));
+        assert!(busy.is_busy());
+        assert!(!busy.is_outcome_unknown());
+        assert!(!busy.is_not_dispatched());
+        assert!(matches!(busy, WindowsImeSessionError::Busy(_)));
 
-    #[test]
-    fn rejected_ime_result_never_claims_that_the_clipboard_was_written() {
-        for status in [ImeSubmitStatus::Rejected, ImeSubmitStatus::Failed] {
-            assert_eq!(
-                map_ime_status_to_insert_status(status),
-                InsertStatus::Failed
-            );
+        let unavailable = map_ipc_error(WindowsImeIpcError::NoReadyClient);
+        assert!(unavailable.is_target_unavailable());
+        assert!(!unavailable.is_busy());
+
+        let unknown = map_ipc_error(WindowsImeIpcError::OutcomeUnknown("unknown".to_string()));
+        assert!(unknown.is_outcome_unknown());
+        assert!(!unknown.is_busy());
+
+        for error in [
+            WindowsImeIpcError::Protocol("bad".to_string()),
+            WindowsImeIpcError::Io("io".to_string()),
+        ] {
+            let mapped = map_ipc_error(error);
+            assert!(matches!(mapped, WindowsImeSessionError::Ipc(_)));
+            assert!(!mapped.is_outcome_unknown());
+            assert!(!mapped.is_busy());
         }
     }
 
     #[test]
-    fn rejected_ime_result_requests_fallback() {
-        assert!(should_fallback_after_ime_result(ImeSubmitStatus::Rejected));
-        assert!(should_fallback_after_ime_result(ImeSubmitStatus::Failed));
-        assert!(!should_fallback_after_ime_result(
-            ImeSubmitStatus::Committed
-        ));
-        assert!(!should_fallback_after_ime_result(
-            ImeSubmitStatus::CompositionConflict
-        ));
+    fn submit_statuses_keep_conflict_recovery_and_not_dispatched_distinct() {
+        assert_eq!(
+            map_submit_status(ImeSubmitStatus::Committed).unwrap(),
+            InsertStatus::Inserted
+        );
+        assert!(map_submit_status(ImeSubmitStatus::CompositionConflict)
+            .unwrap_err()
+            .is_composition_conflict());
+        assert!(
+            map_submit_status(ImeSubmitStatus::CompositionRecoveryRequired)
+                .unwrap_err()
+                .is_composition_recovery_required()
+        );
+        assert!(map_submit_status(ImeSubmitStatus::NotDispatched)
+            .unwrap_err()
+            .is_not_dispatched());
     }
 
     #[test]
@@ -165,21 +150,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn submit_without_a_target_is_a_definite_failure() {
-        let controller = WindowsImeSessionController::new();
-        let result = controller
-            .submit(ImeSubmitRequest {
-                session_id: "session-1".to_string(),
-                text: "hello".to_string(),
-                created_at: "2026-05-01T12:00:00Z".to_string(),
-                target: None,
-                op: ImeSubmitOp::Commit,
-                composition_owner: 0,
-                composition_process_id: 0,
-                allow_same_process_fallback: false,
-            })
-            .await;
+    async fn submit_without_a_target_reports_target_unavailable() {
+        let error = submit(ImeSubmitRequest {
+            session_id: "session-1".to_string(),
+            text: "hello".to_string(),
+            target: None,
+            op: ImeSubmitOp::Commit,
+            composition_owner: 0,
+            composition_process_id: 0,
+            allow_same_process_fallback: false,
+        })
+        .await
+        .unwrap_err();
 
-        assert!(matches!(result, Err(WindowsImeSessionError::Ipc(_))));
+        assert!(matches!(
+            error,
+            WindowsImeSessionError::TargetUnavailable(_)
+        ));
+        assert!(error.is_target_unavailable());
+        assert!(!error.is_outcome_unknown());
+        assert!(!error.is_busy());
     }
 }

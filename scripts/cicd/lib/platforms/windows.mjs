@@ -20,16 +20,16 @@ import { checkNativeExecutable, checkRuntime, desktopCheckEnv } from './desktop.
 // The Rust sender and the TSF service must agree on every current wire tag.
 // The older submit tag is accepted by the receiver only.
 export function windowsImeRevision(
-  sender = readFileSync(join(WINDOWS_ROOT, 'host/src/windows_ime_protocol.rs'), 'utf8'),
-  service = readFileSync(join(WINDOWS_ROOT, 'ime/src/text_service.cpp'), 'utf8'),
+  sender = readFileSync(join(WINDOWS_ROOT, 'src/ime_protocol.rs'), 'utf8'),
+  service = readFileSync(join(WINDOWS_ROOT, 'ime/src/tsf_session_state.h'), 'utf8'),
 ) {
   const replies = new Map();
-  for (const [, field, hex] of service.matchAll(/^constexpr (?:LRESULT|ULONG_PTR) k((?:CopyData|Status)\w+)\s*=\s*(0x[\da-f]+);/gmi)) {
+  for (const [, field, hex] of service.matchAll(/^inline constexpr uint32_t k((?:CopyData|Status|MaxSubmit)\w+)\s*=\s*(0x[\da-f]+);/gmi)) {
     if (field === 'CopyDataSubmitLegacy') continue;
     replies.set(field.toUpperCase(), Number(hex));
   }
   let revision;
-  for (const [, field, hex] of sender.matchAll(/^pub const IME_((?:COPYDATA|STATUS)_\w+): (?:usize|u32)\s*=\s*(0x[\da-f_]+);/gmi)) {
+  for (const [, field, hex] of sender.matchAll(/^pub const IME_((?:COPYDATA|STATUS|MAX_SUBMIT)_\w+): (?:usize|u32)\s*=\s*(0x[\da-f_]+);/gmi)) {
     const key = field.replaceAll('_', '');
     const value = Number(hex.replaceAll('_', ''));
     if (replies.get(key) !== value) throw new Error('Windows IME protocol mismatch for ' + field);
@@ -450,6 +450,15 @@ export function checkWindows({
     'test', '--locked', '--manifest-path', 'crates/adapters-desktop/Cargo.toml', '--timings',
   ], {
     cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Verify shared Windows host contracts',
+  });
+
+  runCommand('cargo', ['test', '--locked', '--package', 'openless-windows', '--lib'], {
+    cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Verify Windows platform primitives and the TSF wire protocol',
+  });
+  runCommand('cargo', [
+    'test', '--locked', '--package', 'openless-desktop', '--bin', 'openless', '--', '--test-threads=1',
+  ], {
+    cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Verify the Windows desktop host on its native target',
   });
 
   const py = dryRun ? { command: 'python', prefixArgs: [] } : resolvePythonCommand(cargoEnv);

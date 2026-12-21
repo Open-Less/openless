@@ -2153,10 +2153,9 @@ struct ActiveTextInsertion {
     task_spawner: Arc<dyn TaskSpawner>,
     _resources: Mutex<Option<Arc<crate::voice_session::VoiceResourceHold>>>,
     cancel_result: Mutex<Option<Result<(), BackendError>>>,
-    /// Only one native-cleanup retry worker may operate on an insertion at a time. The resource
-    /// hold remains retained until native cleanup succeeds, while the worker keeps retrying with
-    /// a bounded backoff rather than leaving the session with no cleanup path.
-    cleanup_retry_running: AtomicBool,
+    /// A failed native cancellation can create at most one bounded retry
+    /// sequence, even when a late starter joins an explicit cancellation.
+    cleanup_retry_started: AtomicBool,
     // 0: open, 1: native finalization in flight, 2: cancellation owns cleanup,
     // 3: native finalization settled, 4: cancellation cleanup settled.
     // Cancellation must join state 1 or 2 rather
@@ -2214,30 +2213,61 @@ impl ActiveTextInsertion {
             task_spawner,
             _resources: Mutex::new(Some(resources)),
             cancel_result: Mutex::new(None),
-            cleanup_retry_running: AtomicBool::new(false),
+            cleanup_retry_started: AtomicBool::new(false),
             terminal: AtomicU8::new(0),
         })
     }
 
-    fn try_start_cleanup_retry(&self) -> bool {
-        self.cleanup_retry_running
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
+    fn needs_cleanup<T>(&self, result: &Result<T, BackendError>) -> bool {
+        result.as_ref().is_err_and(|error| {
+            error.code != BackendErrorCode::OutcomeUnknown
+                && self.platform.retains_cleanup_on_terminal_error()
+        })
     }
 
-    fn finish_cleanup_retry(&self) {
-        self.cleanup_retry_running.store(false, Ordering::Release);
+    fn retire(&self, registry: &Mutex<HashMap<SessionId, TextInsertionPreparation>>) {
+        let mut insertions = registry.lock().expect("text insertion registry lock poisoned");
+        if insertions.get(&self.session_id)
+            .and_then(|preparation| preparation.peek())
+            .is_some_and(|entry| matches!(entry, Ok(current) if std::ptr::eq(current.as_ref(), self)))
+        {
+            insertions.remove(&self.session_id);
+        }
+        drop(insertions);
+        self._resources.lock().expect("text insertion resources lock poisoned").take();
     }
 
-    fn abandon_cleanup_retry(&self) {
-        // The target can disappear permanently (for example, after its process exits). Release
-        // this insertion's resource hold once the bounded cleanup window is exhausted; retaining
-        // it forever would make every later dictation appear busy until restart.
-        self._resources
-            .lock()
-            .expect("text insertion resources lock poisoned")
-            .take();
-        self.finish_cleanup_retry();
+    async fn cancel_registered(
+        self: Arc<Self>,
+        registry: Arc<Mutex<HashMap<SessionId, TextInsertionPreparation>>>,
+    ) -> Result<(), BackendError> {
+        let result = self.cancel().await;
+        if !self.needs_cleanup(&result) {
+            self.retire(&registry);
+        } else if !self.cleanup_retry_started.swap(true, Ordering::AcqRel) {
+            let spawner = Arc::clone(&self.task_spawner);
+            spawner.spawn(Box::pin(async move {
+                self.retry_cleanup().await;
+                self.retire(&registry);
+            }));
+        }
+        result
+    }
+
+    async fn retry_cleanup(&self) {
+        // Only a confirmed failure can be retried. In particular, never
+        // allocate a new native token after a lost acknowledgement. Keep
+        // ownership until the last physical operation settles.
+        for delay_ms in [50, 100, 200, 400, 800] {
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            let result = self.platform.cancel().await;
+            let retry = self.needs_cleanup(&result);
+            *self.cancel_result.lock().expect("cancel result lock poisoned") = Some(result);
+            if !retry {
+                return;
+            }
+        }
+        log::warn!("[insertion] native cleanup budget exhausted for session {}", self.session_id);
     }
 
     fn begin_insert_attempt(&self, operation: &str, text: &str) -> u64 {
@@ -2500,40 +2530,30 @@ impl ActiveTextInsertion {
         // partial update has landed, or that update would overwrite it.
         self.close_partials();
         self.wait_for_partial_drain().await;
-        self.terminal
-            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
-            .map_err(|_| {
-                BackendError::new(
-                    BackendErrorCode::Cancelled,
-                    "text insertion session was cancelled before completion",
-                )
-            })?;
-        // Once native finalization is committed, a dropped IPC/stop future
-        // must not abandon its input-source restoration or leave terminal=1
-        // forever. The host executor owns this effect until it settles; the
-        // caller only owns its response, and cancel() joins the same operation.
-        let insertion = Arc::clone(self);
-        let (result_tx, result_rx) = tokio::sync::oneshot::channel();
-        self.task_spawner.spawn(Box::pin(async move {
-            let result = insertion.finish_committed(final_text).await;
-            // Reopen cancellation when the native session still owns cleanup after delivery.
-            insertion.terminal.store(
-                if insertion.platform.retains_cleanup_on_terminal_error() && result.is_err() {
-                    0
-                } else {
-                    3
-                },
-                Ordering::Release,
-            );
-            insertion.drained.notify_waiters();
-            let _ = result_tx.send(result);
-        }));
-        result_rx.await.map_err(|_| {
-            BackendError::new(
-                BackendErrorCode::Internal,
-                "native insertion finalization task did not return a result",
-            )
-        })?
+        if self.terminal.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            // Do not release the resource lease while a concurrent terminal
+            // path still owns an in-flight physical effect.
+            self.cancel().await?;
+            return Err(BackendError::new(
+                BackendErrorCode::Cancelled,
+                "text insertion session was cancelled before completion",
+            ));
+        }
+        // The registry owner runs this entire effect. A concurrent cancellation
+        // joins the same result, including a lost native acknowledgement.
+        let result = self.finish_committed(final_text).await;
+        let terminal = match &result {
+            Err(error) if error.code == BackendErrorCode::OutcomeUnknown => {
+                *self.cancel_result.lock().expect("cancel result lock poisoned") =
+                    Some(Err(error.clone()));
+                4
+            }
+            _ if self.needs_cleanup(&result) => 0,
+            _ => 3,
+        };
+        self.terminal.store(terminal, Ordering::Release);
+        self.drained.notify_waiters();
+        result
     }
 
     async fn finish_committed(&self, final_text: String) -> Result<InsertOutcome, BackendError> {
@@ -2628,7 +2648,6 @@ impl ActiveTextInsertion {
         // Both must await the single cleanup; treating the second call as an
         // immediate success would admit B while A still restores its source.
         // A failed finalization with pending native cleanup returns terminal to 0.
-        let mut cleanup_retries = 0;
         loop {
             let notified = self.drained.notified();
             tokio::pin!(notified);
@@ -2665,30 +2684,8 @@ impl ActiveTextInsertion {
                 1 | 2 => notified.await,
                 3 => return Ok(()),
                 4 => {
-                    let mut cancel_result = self
-                        .cancel_result
-                        .lock()
-                        .expect("cancel result lock poisoned");
-                    let Some(result) = cancel_result.clone() else {
-                        continue;
-                    };
-                    match result {
-                        Ok(()) => return Ok(()),
-                        Err(_error)
-                            if self.platform.retains_cleanup_on_terminal_error()
-                                && cleanup_retries < 2 =>
-                        {
-                            if self
-                                .terminal
-                                .compare_exchange(4, 0, Ordering::AcqRel, Ordering::Acquire)
-                                .is_ok()
-                            {
-                                cleanup_retries += 1;
-                                *cancel_result = None;
-                            }
-                        }
-                        Err(error) => return Err(error),
-                    }
+                    return self.cancel_result.lock().expect("cancel result lock poisoned")
+                        .clone().expect("settled cancellation has a result");
                 }
                 _ => return Ok(()),
             }
@@ -11243,25 +11240,19 @@ impl OpenLessBackend {
                     "text insertion session is not active",
                 )
             })?;
-        let insertion = insertion.await?;
-        let result = insertion.finish(final_text).await;
-        let keep_for_cleanup =
-            result.is_err() && insertion.platform.retains_cleanup_on_terminal_error();
-        let mut insertions = self
-            .text_insertions
-            .lock()
-            .expect("text insertion registry lock poisoned");
-        if !keep_for_cleanup
-            && insertions
-                .get(&session_id)
-                .and_then(|preparation| preparation.peek())
-                .is_some_and(
-                    |current| matches!(current, Ok(current) if Arc::ptr_eq(current, &insertion)),
-                )
-        {
-            insertions.remove(&session_id);
-        }
-        result
+        // The caller owns only the reply. Preparation, draining, delivery and
+        // retirement must stay together if an IPC client goes away mid-edit.
+        let registry = Arc::clone(&self.text_insertions);
+        own_voice_effect(&self.deps.task_spawner, Box::pin(async move {
+            let insertion = insertion.await?;
+            let result = insertion.finish(final_text).await;
+            if insertion.needs_cleanup(&result) {
+                let _ = insertion.cancel_registered(registry).await;
+            } else {
+                insertion.retire(&registry);
+            }
+            result
+        })).await
     }
 
     fn cancel_text_insertion(
@@ -11274,115 +11265,31 @@ impl OpenLessBackend {
             .expect("text insertion registry lock poisoned")
             .get(&session_id)
             .cloned();
-        let text_insertions = Arc::clone(&self.text_insertions);
-        let task_spawner = Arc::clone(&self.deps.task_spawner);
+        let registry = Arc::clone(&self.text_insertions);
+        let spawner = Arc::clone(&self.deps.task_spawner);
         Box::pin(async move {
             let Some(preparation) = preparation else {
                 return Ok(());
             };
-            let insertion = match preparation.await {
-                Ok(insertion) => insertion,
-                Err(error) => {
-                    // Preparation never created a native session, so there is nothing to retry.
-                    let mut insertions = text_insertions
-                        .lock()
-                        .expect("text insertion registry lock poisoned");
-                    if insertions
-                        .get(&session_id)
-                        .and_then(|current| current.peek())
-                        .is_some_and(|current| {
-                            matches!(current, Err(current_error) if current_error == &error)
-                        })
-                    {
-                        insertions.remove(&session_id);
-                    }
-                    return if error.code == BackendErrorCode::Cancelled {
-                        Ok(())
-                    } else {
-                        Err(error)
-                    };
-                }
-            };
-            let result = insertion.cancel().await;
-            if result.is_ok() || !insertion.platform.retains_cleanup_on_terminal_error() {
-                // Never remove a newer replacement session.
-                let mut insertions = text_insertions
-                    .lock()
-                    .expect("text insertion registry lock poisoned");
-                if insertions
-                    .get(&session_id)
-                    .and_then(|current| current.peek())
-                    .is_some_and(
-                        |current| matches!(current, Ok(current) if Arc::ptr_eq(current, &insertion)),
-                    )
-                {
-                    insertions.remove(&session_id);
-                }
-            } else if insertion.try_start_cleanup_retry() {
-                let retry_insertion = Arc::clone(&insertion);
-                let retry_map = Arc::clone(&text_insertions);
-                let retry_session_id = session_id;
-                task_spawner.spawn(Box::pin(async move {
-                    const CLEANUP_RETRY_WINDOW: std::time::Duration =
-                        std::time::Duration::from_secs(30);
-                    let mut target_unavailable_since = None;
-                    let mut delay_ms = 50u64;
-                    loop {
-                        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
-                        match retry_insertion.cancel().await {
-                            Ok(()) => {
-                                let mut insertions = retry_map
-                                    .lock()
-                                    .expect("text insertion registry lock poisoned");
-                                if insertions
-                                    .get(&retry_session_id)
-                                    .and_then(|current| current.peek())
-                                    .is_some_and(|current| {
-                                        matches!(current, Ok(current) if Arc::ptr_eq(current, &retry_insertion))
-                                    })
-                                {
-                                    insertions.remove(&retry_session_id);
-                                }
-                                retry_insertion.finish_cleanup_retry();
-                                return;
-                            }
-                            Err(error) if error.is_target_unavailable() => {
-                                let unavailable_since = *target_unavailable_since
-                                    .get_or_insert_with(std::time::Instant::now);
-                                if unavailable_since.elapsed() < CLEANUP_RETRY_WINDOW {
-                                    delay_ms = delay_ms.saturating_mul(2).min(30_000);
-                                    continue;
-                                }
-                                log::error!(
-                                    "[insertion] abandoning native cleanup after target remained unavailable"
-                                );
-                                let mut insertions = retry_map
-                                    .lock()
-                                    .expect("text insertion registry lock poisoned");
-                                if insertions
-                                    .get(&retry_session_id)
-                                    .and_then(|current| current.peek())
-                                    .is_some_and(|current| {
-                                        matches!(current, Ok(current) if Arc::ptr_eq(current, &retry_insertion))
-                                    })
-                                {
-                                    insertions.remove(&retry_session_id);
-                                }
-                                retry_insertion.abandon_cleanup_retry();
-                                return;
-                            }
-                            Err(_) => {
-                                // A native cleanup failure may still represent a live composition.
-                                // Keep its resource hold and retry indefinitely rather than releasing
-                                // it beside a composition that the host may still own.
-                                target_unavailable_since = None;
-                                delay_ms = delay_ms.saturating_mul(2).min(30_000);
-                            }
+            own_voice_effect(&spawner, Box::pin(async move {
+                match preparation.await {
+                    Ok(insertion) => insertion.cancel_registered(registry).await,
+                    Err(error) => {
+                        // Preparation failed before a native session existed.
+                        let mut insertions = registry.lock().expect("text insertion registry lock poisoned");
+                        if insertions.get(&session_id).and_then(|entry| entry.peek())
+                            .is_some_and(|entry| matches!(entry, Err(current) if current == &error))
+                        {
+                            insertions.remove(&session_id);
+                        }
+                        if error.code == BackendErrorCode::Cancelled {
+                            Ok(())
+                        } else {
+                            Err(error)
                         }
                     }
-                }));
-            }
-            result
+                }
+            })).await
         })
     }
 
@@ -20866,6 +20773,8 @@ mod tests {
         Complete,
         Cancel,
         DropStopAndCancel,
+        DropStopReply,
+        LoseAcknowledgement,
     }
 
     async fn assert_native_insertion_lifecycle(
@@ -20878,6 +20787,7 @@ mod tests {
             actions: Arc<Mutex<Vec<&'static str>>>,
             started: Arc<tokio::sync::Semaphore>,
             release: Arc<tokio::sync::Semaphore>,
+            lose_ack: bool,
         }
         impl TextInsertionSession for BlockingInsertion {
             fn write(
@@ -20905,12 +20815,16 @@ mod tests {
                 text: String,
             ) -> BoxFuture<'static, Result<InsertOutcome, BackendError>> {
                 let writing = (!text.is_empty()).then(|| self.write(text));
+                let lose_ack = self.lose_ack;
                 let actions = Arc::clone(&self.actions);
                 boxed(async move {
                     if let Some(writing) = writing {
                         writing.await?;
                     }
                     actions.lock().unwrap().push("input source restored");
+                    if lose_ack {
+                        return Err(BackendError::new(BackendErrorCode::OutcomeUnknown, "lost ack"));
+                    }
                     Ok(InsertOutcome::Inserted)
                 })
             }
@@ -20946,6 +20860,7 @@ mod tests {
             actions: Arc::clone(&actions),
             started: Arc::clone(&started),
             release: Arc::clone(&release),
+            lose_ack: ending == NativeInsertionEnd::LoseAcknowledgement,
         })));
         deps.dictation_engine = Arc::new(
             crate::testing::FixtureDictationEngine::successful("raw", &output).with_polish_deltas(
@@ -20993,6 +20908,36 @@ mod tests {
             .unwrap()
             .unwrap()
             .forget();
+        if matches!(ending, NativeInsertionEnd::DropStopReply | NativeInsertionEnd::LoseAcknowledgement) {
+            let preparation = backend.text_insertions.lock().unwrap()[&session_id].clone();
+            let insertion = preparation.await.unwrap();
+            assert!(insertion._resources.lock().unwrap().is_some());
+            if ending == NativeInsertionEnd::DropStopReply {
+                stop.abort();
+                assert!(stop.await.unwrap_err().is_cancelled());
+                release.add_permits(1);
+            } else {
+                let mut joined = std::pin::pin!(insertion.cancel());
+                assert!(futures_util::poll!(joined.as_mut()).is_pending());
+                release.add_permits(1);
+                assert_eq!(joined.await.unwrap_err().code, BackendErrorCode::OutcomeUnknown);
+                assert_eq!(stop.await.unwrap().unwrap_err().code, BackendErrorCode::OutcomeUnknown);
+            }
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                while backend.text_insertions.lock().unwrap().contains_key(&session_id)
+                    || insertion._resources.lock().unwrap().is_some()
+                {
+                    tokio::task::yield_now().await;
+                }
+            }).await.expect("native owner must retire without a waiting stop or cancel caller");
+            assert_eq!(*actions.lock().unwrap(), ["write started", "write finished", "input source restored"]);
+            if ending == NativeInsertionEnd::DropStopReply {
+                backend.cancel_dictation(Some(session_id)).await.unwrap();
+            }
+            let next = backend.start_dictation().await.unwrap();
+            backend.cancel_dictation(Some(next)).await.unwrap();
+            return;
+        }
         if ending == NativeInsertionEnd::Complete {
             // Hold both the streamed prefix and the final reconciliation tail.
             // An LLM final delta must not end feedback before either native write.
@@ -21105,6 +21050,16 @@ mod tests {
     #[tokio::test]
     async fn final_insert_cancel_waits_for_the_committed_native_effect() {
         assert_native_insertion_lifecycle(false, NativeInsertionEnd::Cancel, false).await;
+    }
+
+    #[tokio::test]
+    async fn final_insert_is_retired_even_when_the_stop_reply_is_dropped() {
+        assert_native_insertion_lifecycle(false, NativeInsertionEnd::DropStopReply, false).await;
+    }
+
+    #[tokio::test]
+    async fn final_insert_lost_ack_is_visible_to_a_joining_cancellation() {
+        assert_native_insertion_lifecycle(false, NativeInsertionEnd::LoseAcknowledgement, false).await;
     }
 
     #[tokio::test]
@@ -21286,6 +21241,7 @@ mod tests {
     async fn native_terminal_errors_follow_session_cleanup_ownership() {
         struct FailedTerminalSession {
             retains_cleanup: bool,
+            failure_code: BackendErrorCode,
             cancel_fails: AtomicBool,
             cancels: AtomicU64,
         }
@@ -21313,10 +21269,11 @@ mod tests {
             fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
                 self.cancels.fetch_add(1, Ordering::AcqRel);
                 let fails = self.cancel_fails.load(Ordering::Acquire);
+                let code = self.failure_code;
                 boxed(async move {
                     if fails {
                         Err(BackendError::new(
-                            BackendErrorCode::Platform,
+                            code,
                             "cached terminal error",
                         ))
                     } else {
@@ -21338,12 +21295,25 @@ mod tests {
             }
         }
 
-        for (retains_cleanup, finish) in
-            [(true, true), (true, false), (false, true), (false, false)]
-        {
+        for (retains_cleanup, finish, unknown, permanent) in [
+            (true, true, false, false),
+            (true, false, false, false),
+            (false, true, false, false),
+            (false, false, false, false),
+            (true, false, true, true),
+            (true, true, true, true),
+            (true, false, false, true),
+        ] {
+            let failure_code = if unknown {
+                BackendErrorCode::OutcomeUnknown
+            } else {
+                BackendErrorCode::Platform
+            };
+            let expect_retry = retains_cleanup && !unknown;
             let data_dir = TestDataDir::new("native-terminal-error");
             let native = Arc::new(FailedTerminalSession {
                 retains_cleanup,
+                failure_code,
                 cancel_fails: AtomicBool::new(true),
                 cancels: AtomicU64::new(0),
             });
@@ -21375,7 +21345,7 @@ mod tests {
                 assert_eq!(error.code, BackendErrorCode::Platform);
                 assert_eq!(
                     insertion.terminal.load(Ordering::Acquire),
-                    if retains_cleanup { 0 } else { 3 }
+                    if retains_cleanup { 4 } else { 3 }
                 );
                 assert_eq!(
                     backend
@@ -21383,43 +21353,38 @@ mod tests {
                         .lock()
                         .unwrap()
                         .contains_key(&session_id),
-                    retains_cleanup
+                    expect_retry
                 );
             }
             let cancelled = backend.cancel_dictation(Some(session_id)).await;
-            if retains_cleanup || !finish {
-                assert_eq!(cancelled.unwrap_err().code, BackendErrorCode::Platform);
+            if expect_retry || !finish {
+                assert_eq!(cancelled.unwrap_err().code, failure_code);
             } else {
                 cancelled.unwrap();
             }
-            let cancels = native.cancels.load(Ordering::Acquire);
-            if retains_cleanup {
-                // The background retry may already have run after the three initial attempts.
-                assert!(cancels >= 3);
-            } else {
-                assert_eq!(cancels, u64::from(!finish));
+            if unknown {
+                // A second caller observes the original lost acknowledgement.
+                assert_eq!(insertion.cancel().await.unwrap_err().code, failure_code);
+                assert_eq!(native.cancels.load(Ordering::Acquire), 1);
+            } else if !retains_cleanup {
+                assert_eq!(native.cancels.load(Ordering::Acquire), u64::from(!finish));
             }
+            assert_eq!(insertion.cleanup_retry_started.load(Ordering::Acquire), expect_retry);
             assert_eq!(
-                insertion.cleanup_retry_running.load(Ordering::Acquire),
-                retains_cleanup
-            );
-            assert_eq!(
-                backend
-                    .text_insertions
-                    .lock()
-                    .unwrap()
-                    .contains_key(&session_id),
-                retains_cleanup
+                backend.text_insertions.lock().unwrap().contains_key(&session_id),
+                expect_retry,
             );
             drop(insertion);
-            if retains_cleanup {
+            if expect_retry {
                 assert_eq!(
                     backend.start_dictation().await.unwrap_err().code,
                     BackendErrorCode::Busy
                 );
             }
-            native.cancel_fails.store(false, Ordering::Release);
-            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            if !permanent {
+                native.cancel_fails.store(false, Ordering::Release);
+            }
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 while backend
                     .text_insertions
                     .lock()
@@ -21431,6 +21396,10 @@ mod tests {
             })
             .await
             .expect("native cleanup must release the prior voice session");
+            if permanent {
+                assert_eq!(native.cancels.load(Ordering::Acquire), if unknown { 1 } else { 6 });
+            }
+            native.cancel_fails.store(false, Ordering::Release);
             let next = backend.start_dictation().await.unwrap();
             backend.cancel_dictation(Some(next)).await.unwrap();
         }

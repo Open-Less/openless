@@ -91,6 +91,13 @@ jobs:
           cache: npm
           cache-dependency-path: scripts/package-lock.json
 
+      - name: Exercise TSF reentrancy, cancellation, deadlines and receipts
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Werror \
+            -DNDEBUG -fsanitize=address,undefined -fno-sanitize-recover=all \
+            platforms/windows/ime/tests/tsf_session_state_test.cpp -o "$RUNNER_TEMP/tsf-session-test"
+          "$RUNNER_TEMP/tsf-session-test"
+
       - name: Run repository & platform contract suite
         run: node scripts/cicd/cli.mjs check contracts
 

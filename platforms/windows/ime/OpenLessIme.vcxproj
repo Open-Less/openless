@@ -163,6 +163,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\class_factory.h" />
+    <ClInclude Include="src\tsf_session_state.h" />
     <ClInclude Include="src\display_attribute.h" />
     <ClInclude Include="src\edit_session.h" />
     <ClInclude Include="src\guids.h" />

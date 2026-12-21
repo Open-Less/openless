@@ -8,13 +8,14 @@ import { buildWindows, checkWindows, prepareWixOverlay, windowsImeRevision } fro
 
 // Exercise both ends of the native protocol. A release cannot report a stale
 // revision or succeed if the sender and the installed service drift apart.
-const imeSender = readFileSync(join(WINDOWS_ROOT, 'host/src/windows_ime_protocol.rs'), 'utf8');
-const imeService = readFileSync(join(WINDOWS_ROOT, 'ime/src/text_service.cpp'), 'utf8');
+const imeSender = readFileSync(join(WINDOWS_ROOT, 'src/ime_protocol.rs'), 'utf8');
+const imeService = readFileSync(join(WINDOWS_ROOT, 'ime/src/tsf_session_state.h'), 'utf8');
 const revision = windowsImeRevision();
 assert.match(revision, /^0x[0-9A-F]{8}$/);
 assert.ok(imeService.includes('kStatusProtocolVersion = ' + revision + ';'));
 assert.throws(() => windowsImeRevision(imeSender, imeService.replace(revision, '0x00000000')), /mismatch/);
 assert.throws(() => windowsImeRevision(imeSender.replace('IME_COPYDATA_CANCEL', 'REMOVED'), imeService), /Incomplete/);
+assert.throws(() => windowsImeRevision(imeSender, imeService.replace('0x00100000', '0x00000400')), /mismatch/);
 assert.throws(() => windowsImeRevision('', ''), /Incomplete/);
 
 if (process.platform === 'win32') {
@@ -126,6 +127,8 @@ function captureDryRun(fn) {
 }
 
 const checkPlan = captureDryRun(() => checkWindows({ dryRun: true }));
+assert.match(checkPlan, /test --locked --package openless-windows --lib/);
+assert.match(checkPlan, /test --locked --package openless-desktop --bin openless -- --test-threads=1/);
 assert.match(checkPlan, /--manifest-path crates\/adapters-desktop\/Cargo\.toml/);
 assert.match(checkPlan, /--manifest-path vendor\/cpal\/Cargo\.toml --lib --test windows_lifecycle/);
 assert.match(checkPlan, /platforms[\\/]windows[\\/]scripts[\\/]windows-preflight\.ps1/);
