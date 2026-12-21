@@ -6383,20 +6383,19 @@ impl OpenLessBackend {
         pressed_at: std::time::Instant,
         audio_source: DictationAudioSource,
     ) -> bool {
-        if audio_source != DictationAudioSource::Microphone {
-            return false;
-        }
-        if self
-            .state
-            .read()
-            .expect("backend state lock poisoned")
-            .dictation
-            .session_id
-            .is_some()
+        if audio_source != DictationAudioSource::Microphone
+            || !self.voice_sessions.microphone_available()
         {
             return false;
         }
         let preferences = self.get_preferences();
+        let feedback = crate::CaptureFeedback::microphone(
+            preferences.audio_cue_on_record,
+            preferences.mute_during_recording,
+        );
+        if !feedback.allows_early_capture(preferences.low_latency_dictation_enabled) {
+            return false;
+        }
         let request = CaptureStartRequest {
             press_id,
             pressed_at,
@@ -6603,13 +6602,16 @@ impl OpenLessBackend {
                     mode,
                     &self.platform_profile().hotkeys,
                 ));
-        let intent = {
+        let (intent, target_session) = {
             let mut hotkey = self
                 .hotkey
                 .lock()
                 .expect("hotkey interpreter lock poisoned");
-            let phase = self.snapshot().dictation.phase;
-            match edge {
+            // Bind the action to the session visible when this edge wins.
+            // Provisional teardown below can outlive this entire session.
+            let snapshot = self.snapshot().dictation;
+            let phase = snapshot.phase;
+            let intent = match edge {
                 DictationHotkeyEdge::Pressed { press_id, at } => {
                     hotkey.press(press_id, at, mode, phase, modifier_only)
                 }
@@ -6617,7 +6619,8 @@ impl OpenLessBackend {
                     hotkey.release(press_id, at, mode, phase)
                 }
                 DictationHotkeyEdge::Combined { press_id, at: _ } => hotkey.combined(press_id),
-            }
+            };
+            (intent, snapshot.session_id)
         };
         let _pending_capture_guard = if let DictationHotkeyEdge::Pressed { press_id, at } = edge {
             if matches!(
@@ -6762,18 +6765,15 @@ impl OpenLessBackend {
                 }
             }
             HotkeyIntent::Stop => {
-                let session = self.snapshot().dictation.session_id;
+                let Some(session) = target_session else { return Ok(CliDispatchOutcome::Noop) };
                 drop(_dispatch_guard);
-                self.stop_dictation_session_with_options(session, options.stop, None)
+                self.stop_dictation_session_with_options(Some(session), options.stop, None)
                     .await
                     .map(CliDispatchOutcome::DictationCompleted)
             }
             HotkeyIntent::Cancel { press_id } => {
-                let active = self.snapshot().dictation.session_id;
-                if active.is_none() {
-                    return Ok(CliDispatchOutcome::Noop);
-                }
-                self.cancel_dictation(active).await?;
+                let Some(session) = target_session else { return Ok(CliDispatchOutcome::Noop) };
+                self.cancel_dictation(Some(session)).await?;
                 self.hotkey
                     .lock()
                     .expect("hotkey interpreter lock poisoned")
@@ -9722,7 +9722,7 @@ impl OpenLessBackend {
             let _ = self.cancel_dictation(Some(session_id)).await;
             return Err(error);
         }
-        self.start_reserved_dictation_policy(reservation, options, false, target_language)
+        self.start_reserved_dictation_policy(reservation, options, None, target_language)
             .await
     }
 
@@ -9781,24 +9781,26 @@ impl OpenLessBackend {
         self.start_reserved_dictation(reservation, options).await
     }
 
-    /// Terminal-only policy: no persistent preference mutation and no effect on
-    /// desktop, remote-input, QA, or wake-word recordings.
-    pub async fn start_terminal_dictation(&self, options: DictationStartOptions) -> Result<SessionId, BackendError> {
-        self.start_terminal_dictation_with_feedback(options, || async { Ok(()) }).await
-    }
-
-    /// Reserve capture ownership before pre-capture feedback, preventing a
-    /// second start chime from leaking into another session's microphone.
-    pub async fn start_terminal_dictation_with_feedback<F, Fut>(&self, mut options: DictationStartOptions, feedback: F) -> Result<SessionId, BackendError>
-    where F: FnOnce() -> Fut, Fut: std::future::Future<Output = Result<(), BackendError>> {
+    /// A terminal owns the session before feedback starts. Disconnects
+    /// cancel only that reservation, even during device or provider startup.
+    pub async fn start_terminal_dictation(
+        &self,
+        mut options: DictationStartOptions,
+        cues: bool,
+        disconnected: impl std::future::Future<Output = ()>,
+    ) -> Result<SessionId, BackendError> {
         options.insert_text = false;
         let reservation = self.reserve_dictation_session(&options, None)?;
-        if let Err(error) = feedback().await {
-            let _ = self.cancel_dictation(Some(reservation.session_id)).await;
-            return Err(error);
+        let id = reservation.session_id;
+        let cue = if cues { crate::StartCue::Required } else { crate::StartCue::Off };
+        tokio::select! {
+            biased;
+            _ = disconnected => {
+                let _ = self.cancel_dictation(Some(id)).await;
+                Err(BackendError::new(BackendErrorCode::Cancelled, "terminal client disconnected"))
+            }
+            result = self.start_reserved_dictation_policy(reservation, options, Some(cue), None) => result,
         }
-        self.start_reserved_dictation_policy(reservation, options, true, None)
-            .await
     }
 
     async fn start_reserved_dictation(
@@ -9806,7 +9808,7 @@ impl OpenLessBackend {
         reservation: DictationReservation,
         options: DictationStartOptions,
     ) -> Result<SessionId, BackendError> {
-        self.start_reserved_dictation_policy(reservation, options, false, None)
+        self.start_reserved_dictation_policy(reservation, options, None, None)
             .await
     }
 
@@ -9814,7 +9816,7 @@ impl OpenLessBackend {
         &self,
         reservation: DictationReservation,
         options: DictationStartOptions,
-        terminal_silence_stop: bool,
+        terminal_cue: Option<crate::StartCue>,
         session_translation_target: Option<String>,
     ) -> Result<SessionId, BackendError> {
         let DictationReservation {
@@ -9858,8 +9860,11 @@ impl OpenLessBackend {
             .await
         {
             Ok(mut context) => {
-                if terminal_silence_stop {
+                if let Some(cue) = terminal_cue {
                     context.recording.silence_after_ms = Some(15_000);
+                    if context.audio_source == DictationAudioSource::Microphone {
+                        context.recording.feedback.cue = cue;
+                    }
                 }
                 if let Some(target) = session_translation_target
                     .as_deref()
@@ -12002,6 +12007,9 @@ impl OpenLessBackend {
                 insertion_preferences,
             },
         );
+        if purpose != DictationContextPurpose::Dictation {
+            context.recording.feedback.cue = crate::StartCue::Off;
+        }
         context.style_choices.automatic = style_pack;
         context.style_choices.polish = polish_style;
         context.style_choices.available = available_styles;
@@ -18633,7 +18641,7 @@ mod tests {
         backend.start().await.unwrap();
         let preferences = backend.get_preferences();
         assert!(!preferences.silence_auto_stop_enabled);
-        let id = backend.start_terminal_dictation(DictationStartOptions::default()).await.unwrap();
+        let id = backend.start_terminal_dictation(DictationStartOptions::default(), false, std::future::pending()).await.unwrap();
         let context = backend.state.read().unwrap().dictation_context.clone().unwrap();
         assert_eq!(context.recording.silence_after_ms, Some(15_000));
         let mut events = backend.subscribe();
@@ -18652,7 +18660,7 @@ mod tests {
         }
         assert!(cancelled);
         backend.cancel_dictation(Some(id)).await.unwrap();
-        let id = backend.start_terminal_dictation(DictationStartOptions::default()).await.unwrap();
+        let id = backend.start_terminal_dictation(DictationStartOptions::default(), false, std::future::pending()).await.unwrap();
         let mut events = backend.subscribe();
         for elapsed_ms in [100, 200, 300] {
             progress.publish(id, EngineProgress::RecordingLevel { elapsed_ms, level: 0.1 }).unwrap();
@@ -18678,6 +18686,8 @@ mod tests {
         backend.cancel_dictation(None).await.unwrap();
         backend.shutdown().await.unwrap();
     }
+
+    mod terminal;
 
     async fn start_voice_test_session(
         backend: &OpenLessBackend,

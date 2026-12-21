@@ -34,7 +34,7 @@ fn private_service_bus(test: &str, activatable: bool) {
     BufReader::new(daemon.stdout.take().unwrap()).read_line(&mut address).unwrap();
     let mut child = Command::new(std::env::current_exe().unwrap());
     child.args(["--exact", test, "--nocapture"]).env("OPENLESS_UNLOCK_PROTOCOL_TEST", "1").env("OPENLESS_ACTIVATABLE_TEST", "1").env("DBUS_SESSION_BUS_ADDRESS", address.trim());
-    let result = crate::active_window::bounded_probe_output(&mut child, Duration::from_secs(12), 65536);
+    let result = openless_linux_native::process::bounded_probe_output(&mut child, Duration::from_secs(12), 65536);
     let _ = daemon.kill(); let _ = daemon.wait();
     let result = result.expect("activation fixture timed out");
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stdout));

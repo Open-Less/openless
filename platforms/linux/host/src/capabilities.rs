@@ -680,19 +680,10 @@ fn discover_microphones() -> Option<Vec<MicrophoneDevice>> {
     use std::process::Command;
     use std::time::Duration;
 
-    // Connecting to an idle systemd socket starts the corresponding service.
-    // Only query transports whose server process is already running for this uid.
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
-    let pipewire = std::env::var_os("PIPEWIRE_RUNTIME_DIR")
-        .map(std::path::PathBuf::from)
-        .or_else(|| runtime.clone())
-        .map(|dir| dir.join("pipewire-0"));
-    let pulse = runtime.map(|dir| dir.join("pulse/native"));
-    let sockets = running_audio_servers(pipewire.as_deref(), pulse.as_deref());
-    let pipewire = pipewire.filter(|_| sockets.0);
-    let pulse = pulse.filter(|_| sockets.1);
+    let servers = openless_linux_native::audio_server::discover();
+    let (pipewire, pulse) = (servers.pipewire, servers.pulse);
     let run = |command: &mut Command| {
-        crate::active_window::bounded_probe_output(
+        openless_linux_native::process::bounded_probe_output(
             command.env("LC_ALL", "C"),
             Duration::from_millis(350),
             4 * 1024 * 1024,
@@ -803,74 +794,6 @@ fn pulse_microphones(sources: &[Value], default: Option<&str>) -> Vec<Microphone
 }
 
 #[cfg(target_os = "linux")]
-fn running_audio_servers(
-    pipewire: Option<&std::path::Path>,
-    pulse: Option<&std::path::Path>,
-) -> (bool, bool) {
-    use std::os::unix::fs::MetadataExt;
-    // A socket owned only by the service manager is eligible for activation.
-    // Require the corresponding running daemon to hold the listener itself.
-    let Ok(sockets) = std::fs::read_to_string("/proc/net/unix") else {
-        return (false, false);
-    };
-    let listener = |path: Option<&std::path::Path>| {
-        let path = path?.to_str()?;
-        sockets.lines().skip(1).find_map(|line| {
-            let fields: Vec<_> = line.split_whitespace().collect();
-            (fields.get(7).copied() == Some(path) && fields[3] == "00010000")
-                .then(|| format!("socket:[{}]", fields[6]))
-        })
-    };
-    let pipewire = listener(pipewire);
-    let pulse = listener(pulse);
-    if pipewire.is_none() && pulse.is_none() {
-        return (false, false);
-    }
-
-    let uid = unsafe { libc::geteuid() };
-    let (mut have_pipewire, mut have_pulse) = (false, false);
-    let Ok(processes) = std::fs::read_dir("/proc") else {
-        return (false, false);
-    };
-    for process in processes.flatten() {
-        if !process
-            .file_name()
-            .to_string_lossy()
-            .bytes()
-            .all(|byte| byte.is_ascii_digit())
-            || !process
-                .metadata()
-                .is_ok_and(|metadata| metadata.uid() == uid)
-        {
-            continue;
-        }
-        let dir = process.path();
-        let Ok(name) = std::fs::read_to_string(dir.join("comm")) else {
-            continue;
-        };
-        let (active, listener) = match name.trim() {
-            "pipewire" => (&mut have_pipewire, pipewire.as_deref()),
-            "pipewire-pulse" | "pulseaudio" => (&mut have_pulse, pulse.as_deref()),
-            _ => continue,
-        };
-        if let Some(listener) = listener {
-            *active |= std::fs::read_dir(dir.join("fd")).is_ok_and(|mut fds| {
-                fds.any(|entry| {
-                    entry
-                        .ok()
-                        .and_then(|entry| std::fs::read_link(entry.path()).ok())
-                        .is_some_and(|target| target == std::path::Path::new(listener))
-                })
-            });
-        }
-        if have_pipewire && have_pulse {
-            break;
-        }
-    }
-    (have_pipewire, have_pulse)
-}
-
-#[cfg(target_os = "linux")]
 fn pipewire_microphones(graph: &[Value], default: Option<&str>) -> Vec<MicrophoneDevice> {
     graph
         .iter()
@@ -929,7 +852,7 @@ mod tests {
             let before = Instant::now();
             let mut command = Command::new("sh");
             command.args(["-c", script]);
-            assert!(crate::active_window::bounded_probe_output(
+            assert!(openless_linux_native::process::bounded_probe_output(
                 &mut command,
                 Duration::from_millis(65),
                 1024

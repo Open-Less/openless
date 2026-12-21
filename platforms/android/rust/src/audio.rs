@@ -362,7 +362,7 @@ fn validate_plan(context: &DictationContext) -> Result<(), BackendError> {
             "Android playback-reference capture is not available in this recorder",
         ));
     }
-    if context.recording.mute_during_recording {
+    if context.recording.feedback.mute_output {
         return Err(BackendError::new(
             BackendErrorCode::Unsupported,
             "Android playback mute guard is not ported",
@@ -862,7 +862,7 @@ mod tests {
     fn valid_context() -> DictationContext {
         let mut context = DictationContext::default();
         context.recording.microphone_device_name = None;
-        context.recording.mute_during_recording = false;
+        context.recording.feedback.mute_output = false;
         context.recording.audio_processing = Default::default();
         context.recording.archive_required = false;
         context
@@ -1112,7 +1112,7 @@ mod tests {
             let session = SessionId::new();
             let mut context = valid_context();
             if kind == 0 {
-                context.recording.mute_during_recording = true;
+                context.recording.feedback.mute_output = true;
             }
             let root = if kind == 1 {
                 PathBuf::from("relative-root")
@@ -1566,7 +1566,7 @@ mod tests {
         );
         let mut context = DictationContext::default();
         context.recording.microphone_device_name = None;
-        context.recording.mute_during_recording = false;
+        context.recording.feedback.mute_output = false;
         context.recording.audio_processing = Default::default();
         context.recording.archive_required = false;
         let consumer = Arc::new(Consumer(Mutex::new(Vec::new())));
@@ -1656,12 +1656,12 @@ mod tests {
             BackendErrorCode::Unsupported
         );
         context.recording.microphone_device_name = None;
-        context.recording.mute_during_recording = true;
+        context.recording.feedback.mute_output = true;
         assert_eq!(
             validate_plan(&context).unwrap_err().code,
             BackendErrorCode::Unsupported
         );
-        context.recording.mute_during_recording = false;
+        context.recording.feedback.mute_output = false;
         context.recording.audio_processing.echo_cancellation_enabled = true;
         assert_eq!(
             validate_plan(&context).unwrap_err().code,

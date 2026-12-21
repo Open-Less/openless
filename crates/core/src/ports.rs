@@ -726,6 +726,12 @@ pub enum RecordingEvent {
 }
 
 pub trait RecordingProgressSink: Send + Sync {
+    /// A host waiting for a cue or audio route checks this before committing
+    /// each irreversible step. Existing observers without a session never cancel.
+    fn startup_cancelled(&self) -> bool {
+        false
+    }
+
     fn publish_level(&self, elapsed_ms: u64, level: f32) -> Result<(), BackendError>;
 
     fn publish(&self, event: RecordingEvent) -> Result<(), BackendError> {

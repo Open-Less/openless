@@ -223,6 +223,13 @@ pub enum Device {
     },
 }
 
+impl Device {
+    /// True for source nodes that loop a sink's output back to the client.
+    pub fn is_playback_monitor(&self) -> bool {
+        matches!(self, Device::Source { info, .. } if info.monitor_of_sink_index.is_some())
+    }
+}
+
 fn supported_config_ranges(is_playback: bool) -> Vec<SupportedStreamConfigRange> {
     let mut ranges = vec![];
     for format in PULSE_FORMATS {
@@ -363,6 +370,9 @@ impl DeviceTrait for Device {
             source_index: Some(info.index),
             buffer_attr,
             flags: protocol::stream::StreamFlags {
+                // The selected microphone is part of the recording contract.
+                // A disappearing source must not reroute to a playback monitor.
+                no_move: true,
                 // Start the stream suspended.
                 start_corked: true,
                 // When a fixed buffer size is requested, ask PA to configure

@@ -41,7 +41,7 @@ fn owner_replacement_rebinds_on_a_private_bus_without_reviving_capture() {
         .env("OPENLESS_LOGIN_TEST_BUS", address.trim())
         .env("DBUS_SYSTEM_BUS_ADDRESS", address.trim());
     let result =
-        crate::active_window::bounded_probe_output(&mut child, Duration::from_secs(12), 65536)
+        openless_linux_native::process::bounded_probe_output(&mut child, Duration::from_secs(12), 65536)
             .expect("private login1 child timed out");
     assert!(
         result.status.success(),
@@ -126,7 +126,7 @@ fn initial_validation_failures_remain_fenced_until_verified_rebound() {
         command.arg("--").arg(std::env::current_exe().unwrap()).args([
             "--exact", "session_lifecycle::bus_tests::initial_validation_child", "--nocapture",
         ]).env("OPENLESS_LOGIN_STARTUP_CASE", case.to_string()).env_remove("XDG_SESSION_ID");
-        let result = crate::active_window::bounded_probe_output(&mut command, Duration::from_secs(14), 65536).expect("startup validation child timed out");
+        let result = openless_linux_native::process::bounded_probe_output(&mut command, Duration::from_secs(14), 65536).expect("startup validation child timed out");
         assert!(result.status.success(), "case {case}: {}", String::from_utf8_lossy(&result.stdout));
     }
 }

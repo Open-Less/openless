@@ -7,6 +7,7 @@ on:
       - apps/ios/**
       - platforms/ios-host/**
       - platforms/shared/**
+      - crates/domain/**
       - crates/core/**
       - crates/micyou-dsp/**
       - crates/micyou-infer/**

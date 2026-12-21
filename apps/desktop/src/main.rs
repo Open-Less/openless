@@ -59,15 +59,6 @@ mod activity_app_icons;
 mod asr;
 #[cfg_attr(
     target_os = "macos",
-    path = "../../../platforms/macos/host/src/audio_mute.rs"
-)]
-#[cfg_attr(
-    target_os = "windows",
-    path = "../../../platforms/windows/host/src/audio_mute.rs"
-)]
-mod audio_mute;
-#[cfg_attr(
-    target_os = "macos",
     path = "../../../platforms/macos/host/src/host_document/mod.rs"
 )]
 #[cfg_attr(

@@ -2636,7 +2636,6 @@ pub struct SharedOmniDictationEngine {
     recorder: Arc<dyn AudioRecorder>,
     task_spawner: Arc<dyn TaskSpawner>,
     sessions: Arc<Mutex<HashMap<SessionId, Arc<OmniSession>>>>,
-    pending_captures: Arc<Mutex<HashMap<SessionId, Box<dyn PendingAudioCapture>>>>,
 }
 
 impl SharedOmniDictationEngine {
@@ -2654,8 +2653,140 @@ impl SharedOmniDictationEngine {
             recorder,
             task_spawner,
             sessions: Arc::new(Mutex::new(HashMap::new())),
-            pending_captures: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    fn start_session(
+        &self,
+        session_id: SessionId,
+        context: Arc<DictationContext>,
+        progress: Arc<dyn EngineProgressSink>,
+        capture: Option<Box<dyn PendingAudioCapture>>,
+    ) -> BoxFuture<'static, Result<(), BackendError>> {
+        let has_capture = capture.is_some();
+        let pcm = Arc::new(OmniPcm::default());
+        let cancellation = Arc::new(ProviderCancellation::default());
+        let session = Arc::new(OmniSession {
+            context: RwLock::new(Arc::clone(&context)),
+            provider: std::sync::OnceLock::new(),
+            pcm: Arc::clone(&pcm),
+            recording: Mutex::new(OmniRecordingState {
+                pending_capture: capture,
+                ..Default::default()
+            }),
+            cancellation,
+            finishing: AtomicBool::new(false),
+            retain_failed_recording: AtomicBool::new(false),
+            progress: Arc::clone(&progress),
+        });
+        let duplicate = {
+            let mut active = self.sessions.lock();
+            match active.entry(session_id) {
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(Arc::clone(&session));
+                    false
+                }
+                std::collections::hash_map::Entry::Occupied(_) => true,
+            }
+        };
+        if duplicate {
+            let capture = session.recording.lock().pending_capture.take();
+            return Box::pin(async move {
+                if let Some(capture) = capture {
+                    let _ = capture.discard().await;
+                }
+                Err(BackendError::new(
+                    BackendErrorCode::Busy,
+                    "Omni dictation session already exists",
+                ))
+            });
+        }
+        let credentials = Arc::clone(&self.credentials);
+        let recorder = Arc::clone(&self.recorder);
+        let task_spawner = Arc::clone(&self.task_spawner);
+        let cleanup = OmniSessionGuard::new(&self.sessions, &task_spawner, session_id, &session);
+        Box::pin(async move {
+            let mut cleanup = cleanup;
+            let ready = tokio::select! {
+                biased;
+                _ = session.cancellation.cancelled() => Err(cancelled_omni_error()),
+                result = build_omni_provider_with_task_spawner(
+                    credentials.as_ref(), &context, Arc::clone(&task_spawner),
+                ) => result,
+            };
+            let started = match ready {
+                Ok(provider) if !session.cancellation.is_cancelled() => {
+                    let provider = session.provider.get_or_init(|| Arc::new(provider));
+                    session.start_live(session_id, provider).await
+                }
+                Ok(_) => Err(cancelled_omni_error()),
+                Err(error) => Err(error),
+            };
+            if let Err(error) = started {
+                let _ = session.discard_pending_capture().await;
+                return Err(error);
+            }
+            if context.audio_source == DictationAudioSource::External {
+                session.discard_pending_capture().await?;
+                if session.cancellation.is_cancelled() {
+                    return Err(cancelled_omni_error());
+                }
+                cleanup.armed = false;
+                return Ok(());
+            }
+            if session.cancellation.is_cancelled() {
+                let _ = session.discard_pending_capture().await;
+                return Err(cancelled_omni_error());
+            }
+            let consumer: Arc<dyn AudioConsumer> = pcm;
+            let level_progress: Arc<dyn RecordingProgressSink> = Arc::new(OmniRecordingProgress {
+                cancellation: Arc::clone(&session.cancellation),
+                session_id,
+                progress,
+            });
+            let recording = if has_capture {
+                let capture = {
+                    let mut state = session.recording.lock();
+                    if session.cancellation.is_cancelled() {
+                        None
+                    } else {
+                        state.pending_capture.take()
+                    }
+                };
+                let Some(capture) = capture else {
+                    let _ = session.discard_pending_capture().await;
+                    return Err(cancelled_omni_error());
+                };
+                capture.commit(session_id, context, consumer, level_progress).await?
+            } else {
+                recorder.start(session_id, context, consumer, level_progress).await?
+            };
+            // An early stop or cancellation can precede a non-cooperative
+            // recorder's reply. Attach it once to the same shared stop future.
+            let early_stop = session.recording.lock().attach(recording);
+            if let Some(stopping) = early_stop {
+                let _ = stopping.await;
+            }
+            if session.cancellation.is_cancelled() {
+                let (archive, stopping) = {
+                    let mut state = session.recording.lock();
+                    (state.archive.clone(), state.request_stop())
+                };
+                if let Some(stopping) = stopping {
+                    let _ = stopping.await;
+                }
+                if !session.retain_failed_recording.load(Ordering::Acquire)
+                    && session.context.read().output_target != DictationOutputTarget::QuickNote
+                {
+                    if let Some(archive) = archive.filter(|archive| archive.is_available()) {
+                        let _ = archive.discard().await;
+                    }
+                }
+                return Err(cancelled_omni_error());
+            }
+            cleanup.armed = false;
+            Ok(())
+        })
     }
 }
 
@@ -2664,6 +2795,8 @@ type SharedOmniRecordingStop =
 
 #[derive(Default)]
 struct OmniRecordingState {
+    pending_capture: Option<Box<dyn PendingAudioCapture>>,
+    pending_discarded: Option<SharedOmniRecordingStop>,
     recording: Option<Box<dyn ActiveRecording>>,
     archive: Option<Arc<dyn crate::ports::RecordingArchive>>,
     stopped: Option<SharedOmniRecordingStop>,
@@ -2671,6 +2804,16 @@ struct OmniRecordingState {
 }
 
 impl OmniRecordingState {
+    fn discard_pending_capture(&mut self) -> Option<SharedOmniRecordingStop> {
+        if let Some(discarding) = &self.pending_discarded {
+            return Some(discarding.clone());
+        }
+        let capture = self.pending_capture.take()?;
+        let discarding = futures_util::FutureExt::shared(capture.discard());
+        self.pending_discarded = Some(discarding.clone());
+        Some(discarding)
+    }
+
     fn attach(&mut self, recording: Box<dyn ActiveRecording>) -> Option<SharedOmniRecordingStop> {
         self.archive = recording.archive();
         if self.stop_requested {
@@ -2697,7 +2840,7 @@ impl OmniRecordingState {
 
 struct OmniSession {
     context: RwLock<Arc<DictationContext>>,
-    provider: Arc<crate::omni::OmniProvider>,
+    provider: std::sync::OnceLock<Arc<crate::omni::OmniProvider>>,
     pcm: Arc<OmniPcm>,
     recording: Mutex<OmniRecordingState>,
     cancellation: Arc<ProviderCancellation>,
@@ -2741,7 +2884,19 @@ impl AudioConsumer for OmniPcm {
 }
 
 impl OmniSession {
-    async fn start_live(&self, session_id: SessionId) -> Result<(), BackendError> {
+    async fn discard_pending_capture(&self) -> Result<(), BackendError> {
+        let discarding = self.recording.lock().discard_pending_capture();
+        if let Some(discarding) = discarding {
+            discarding.await?;
+        }
+        Ok(())
+    }
+
+    async fn start_live(
+        &self,
+        session_id: SessionId,
+        provider: &crate::omni::OmniProvider,
+    ) -> Result<(), BackendError> {
         if self.context.read().recording.transcribe_after_stop {
             return Ok(());
         }
@@ -2749,9 +2904,9 @@ impl OmniSession {
             session_id,
             progress: Arc::clone(&self.progress),
             cancellation: Arc::clone(&self.cancellation),
-            composition: self.provider.is_realtime(),
+            composition: provider.is_realtime(),
         });
-        let (system_prompt, document_permit) = if self.provider.is_realtime() {
+        let (system_prompt, document_permit) = if provider.is_realtime() {
             let context = self.context.read();
             (build_realtime_omni_prompt(&context), context.document_request_permit())
         } else {
@@ -2762,7 +2917,7 @@ impl OmniSession {
             _ = self.cancellation.cancelled() => return Err(cancelled_omni_error()),
             result = crate::host_document::permission::dispatch(
                 document_permit,
-                self.provider.start_live_transcription(&system_prompt, partials),
+                provider.start_live_transcription(&system_prompt, partials),
             ) => result?.map_err(map_omni_error)?,
         };
         *self.pcm.live.lock() = live;
@@ -2786,6 +2941,7 @@ struct OmniLivePreview {
 /// Remove a registered Live session even when its caller drops a start/finish future.
 struct OmniSessionGuard {
     sessions: Arc<Mutex<HashMap<SessionId, Arc<OmniSession>>>>,
+    task_spawner: Arc<dyn TaskSpawner>,
     session_id: SessionId,
     session: Arc<OmniSession>,
     armed: bool,
@@ -2794,11 +2950,13 @@ struct OmniSessionGuard {
 impl OmniSessionGuard {
     fn new(
         sessions: &Arc<Mutex<HashMap<SessionId, Arc<OmniSession>>>>,
+        task_spawner: &Arc<dyn TaskSpawner>,
         session_id: SessionId,
         session: &Arc<OmniSession>,
     ) -> Self {
         Self {
             sessions: Arc::clone(sessions),
+            task_spawner: Arc::clone(task_spawner),
             session_id,
             session: Arc::clone(session),
             armed: true,
@@ -2810,6 +2968,17 @@ impl Drop for OmniSessionGuard {
     fn drop(&mut self) {
         if self.armed {
             self.session.cancellation.cancel();
+            let discarding = self
+                .session
+                .recording
+                .lock()
+                .discard_pending_capture()
+                .filter(|discarding| discarding.peek().is_none());
+            if let Some(discarding) = discarding {
+                self.task_spawner.spawn(Box::pin(async move {
+                    let _ = discarding.await;
+                }));
+            }
             remove_omni_session(&self.sessions, self.session_id, &self.session);
         }
     }
@@ -2841,11 +3010,16 @@ impl TextStreamSink for OmniLivePreview {
 }
 
 struct OmniRecordingProgress {
+    cancellation: Arc<ProviderCancellation>,
     session_id: SessionId,
     progress: Arc<dyn EngineProgressSink>,
 }
 
 impl RecordingProgressSink for OmniRecordingProgress {
+    fn startup_cancelled(&self) -> bool {
+        self.cancellation.is_cancelled()
+    }
+
     fn publish_level(&self, elapsed_ms: u64, level: f32) -> Result<(), BackendError> {
         self.progress.publish(
             self.session_id,
@@ -2872,135 +3046,7 @@ impl DictationEngine for SharedOmniDictationEngine {
         progress: Arc<dyn EngineProgressSink>,
         capture: Box<dyn PendingAudioCapture>,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
-        let credentials = Arc::clone(&self.credentials);
-        let sessions = Arc::clone(&self.sessions);
-        let pending_captures = Arc::clone(&self.pending_captures);
-        let task_spawner = Arc::clone(&self.task_spawner);
-        Box::pin(async move {
-            let mut capture = Some(capture);
-            let duplicate_pending = {
-                let mut pending = pending_captures.lock();
-                if let std::collections::hash_map::Entry::Vacant(entry) = pending.entry(session_id)
-                {
-                    entry.insert(capture.take().expect("Omni capture was not consumed"));
-                    false
-                } else {
-                    true
-                }
-            };
-            if duplicate_pending {
-                let _ = capture
-                    .take()
-                    .expect("duplicate Omni capture was lost")
-                    .discard()
-                    .await;
-                return Err(BackendError::new(
-                    BackendErrorCode::Busy,
-                    "Omni provisional capture already exists",
-                ));
-            }
-            let provider = match build_omni_provider_with_task_spawner(
-                credentials.as_ref(),
-                &context,
-                task_spawner,
-            )
-            .await
-            {
-                Ok(provider) => Arc::new(provider),
-                Err(error) => {
-                    let pending_capture = pending_captures.lock().remove(&session_id);
-                    if let Some(capture) = pending_capture {
-                        let _ = capture.discard().await;
-                    }
-                    return Err(error);
-                }
-            };
-            let Some(capture) = pending_captures.lock().remove(&session_id) else {
-                return Err(cancelled_omni_error());
-            };
-            let pcm = Arc::new(OmniPcm::default());
-            let cancellation = Arc::new(ProviderCancellation::default());
-            let session = Arc::new(OmniSession {
-                context: RwLock::new(Arc::clone(&context)),
-                provider,
-                pcm: Arc::clone(&pcm),
-                recording: Mutex::new(OmniRecordingState::default()),
-                cancellation,
-                finishing: AtomicBool::new(false),
-                retain_failed_recording: AtomicBool::new(false),
-                progress: Arc::clone(&progress),
-            });
-            let duplicate = {
-                let mut active = sessions.lock();
-                match active.entry(session_id) {
-                    std::collections::hash_map::Entry::Vacant(entry) => {
-                        entry.insert(Arc::clone(&session));
-                        false
-                    }
-                    std::collections::hash_map::Entry::Occupied(_) => true,
-                }
-            };
-            if duplicate {
-                let _ = capture.discard().await;
-                return Err(BackendError::new(
-                    BackendErrorCode::Busy,
-                    "Omni dictation session already exists",
-                ));
-            }
-            let mut cleanup = OmniSessionGuard::new(&sessions, session_id, &session);
-            if let Err(error) = session.start_live(session_id).await {
-                let _ = capture.discard().await;
-                remove_omni_session(&sessions, session_id, &session);
-                return Err(error);
-            }
-            if context.audio_source == DictationAudioSource::External {
-                let _ = capture.discard().await;
-                if session.cancellation.is_cancelled() {
-                    return Err(cancelled_omni_error());
-                }
-                cleanup.armed = false;
-                return Ok(());
-            }
-            if session.cancellation.is_cancelled() {
-                let _ = capture.discard().await;
-                remove_omni_session(&sessions, session_id, &session);
-                return Err(cancelled_omni_error());
-            }
-            let consumer: Arc<dyn AudioConsumer> = pcm;
-            let level_progress: Arc<dyn RecordingProgressSink> = Arc::new(OmniRecordingProgress {
-                session_id,
-                progress,
-            });
-            let recording = match capture
-                .commit(session_id, Arc::clone(&context), consumer, level_progress)
-                .await
-            {
-                Ok(recording) => recording,
-                Err(error) => {
-                    remove_omni_session(&sessions, session_id, &session);
-                    return Err(error);
-                }
-            };
-            if session.cancellation.is_cancelled() {
-                let _ = recording.stop().await;
-                remove_omni_session(&sessions, session_id, &session);
-                return Err(cancelled_omni_error());
-            }
-            let early_stop = session.recording.lock().attach(recording);
-            if let Some(stopping) = early_stop {
-                let _ = stopping.await;
-            }
-            if session.cancellation.is_cancelled() {
-                let stopping = session.recording.lock().request_stop();
-                if let Some(stopping) = stopping {
-                    let _ = stopping.await;
-                }
-                remove_omni_session(&sessions, session_id, &session);
-                return Err(cancelled_omni_error());
-            }
-            cleanup.armed = false;
-            Ok(())
-        })
+        self.start_session(session_id, context, progress, Some(capture))
     }
 
     fn start(
@@ -3009,89 +3055,7 @@ impl DictationEngine for SharedOmniDictationEngine {
         context: Arc<DictationContext>,
         progress: Arc<dyn EngineProgressSink>,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
-        let credentials = Arc::clone(&self.credentials);
-        let recorder = Arc::clone(&self.recorder);
-        let sessions = Arc::clone(&self.sessions);
-        let task_spawner = Arc::clone(&self.task_spawner);
-        Box::pin(async move {
-            let provider = Arc::new(
-                build_omni_provider_with_task_spawner(credentials.as_ref(), &context, task_spawner)
-                    .await?,
-            );
-            let pcm = Arc::new(OmniPcm::default());
-            let cancellation = Arc::new(ProviderCancellation::default());
-            let session = Arc::new(OmniSession {
-                context: RwLock::new(Arc::clone(&context)),
-                provider,
-                pcm: Arc::clone(&pcm),
-                recording: Mutex::new(OmniRecordingState::default()),
-                cancellation,
-                finishing: AtomicBool::new(false),
-                retain_failed_recording: AtomicBool::new(false),
-                progress: Arc::clone(&progress),
-            });
-            {
-                let mut active = sessions.lock();
-                match active.entry(session_id) {
-                    std::collections::hash_map::Entry::Vacant(entry) => {
-                        entry.insert(Arc::clone(&session));
-                    }
-                    std::collections::hash_map::Entry::Occupied(_) => {
-                        return Err(BackendError::new(
-                            BackendErrorCode::Busy,
-                            "Omni dictation session already exists",
-                        ));
-                    }
-                }
-            }
-            let mut cleanup = OmniSessionGuard::new(&sessions, session_id, &session);
-            if let Err(error) = session.start_live(session_id).await {
-                remove_omni_session(&sessions, session_id, &session);
-                return Err(error);
-            }
-            if context.audio_source == DictationAudioSource::External {
-                if session.cancellation.is_cancelled() {
-                    remove_omni_session(&sessions, session_id, &session);
-                    return Err(cancelled_omni_error());
-                }
-                cleanup.armed = false;
-                return Ok(());
-            }
-            let consumer: Arc<dyn AudioConsumer> = pcm;
-            let level_progress: Arc<dyn RecordingProgressSink> = Arc::new(OmniRecordingProgress {
-                session_id,
-                progress,
-            });
-            let recording = match recorder
-                .start(session_id, context, consumer, level_progress)
-                .await
-            {
-                Ok(recording) => recording,
-                Err(error) => {
-                    remove_omni_session(&sessions, session_id, &session);
-                    return Err(error);
-                }
-            };
-            if session.cancellation.is_cancelled() {
-                let _ = recording.stop().await;
-                remove_omni_session(&sessions, session_id, &session);
-                return Err(cancelled_omni_error());
-            }
-            let early_stop = session.recording.lock().attach(recording);
-            if let Some(stopping) = early_stop {
-                let _ = stopping.await;
-            }
-            if session.cancellation.is_cancelled() {
-                let stopping = session.recording.lock().request_stop();
-                if let Some(stopping) = stopping {
-                    let _ = stopping.await;
-                }
-                remove_omni_session(&sessions, session_id, &session);
-                return Err(cancelled_omni_error());
-            }
-            cleanup.armed = false;
-            Ok(())
-        })
+        self.start_session(session_id, context, progress, None)
     }
 
     fn stop_recording(
@@ -3118,8 +3082,15 @@ impl DictationEngine for SharedOmniDictationEngine {
     ) -> BoxFuture<'static, Result<EngineResult, EngineFailure>> {
         let session = self.sessions.lock().get(&session_id).cloned();
         let sessions = Arc::clone(&self.sessions);
+        let task_spawner = Arc::clone(&self.task_spawner);
         Box::pin(async move {
             let Some(session) = session else {
+                return Err(EngineFailure::from(BackendError::new(
+                    BackendErrorCode::InvalidState,
+                    "Omni dictation session is not active",
+                )));
+            };
+            let Some(provider) = session.provider.get().cloned() else {
                 return Err(EngineFailure::from(BackendError::new(
                     BackendErrorCode::InvalidState,
                     "Omni dictation session is not active",
@@ -3131,7 +3102,7 @@ impl DictationEngine for SharedOmniDictationEngine {
                     "Omni dictation session is already finishing",
                 )));
             }
-            let _cleanup = OmniSessionGuard::new(&sessions, session_id, &session);
+            let _cleanup = OmniSessionGuard::new(&sessions, &task_spawner, session_id, &session);
             let context = Arc::clone(&session.context.read());
             let (archive, stopping) = {
                 let mut state = session.recording.lock();
@@ -3160,7 +3131,7 @@ impl DictationEngine for SharedOmniDictationEngine {
             }
             let live = session.pcm.live.lock().clone();
             let is_live = live.is_some();
-            let live_transcription = is_live && !session.provider.is_realtime();
+            let live_transcription = is_live && !provider.is_realtime();
             let stage = if live_transcription {
                 EngineStage::Transcribing
             } else {
@@ -3185,7 +3156,7 @@ impl DictationEngine for SharedOmniDictationEngine {
                         .collect::<Vec<_>>(),
                 )
             };
-            let transcription_only = session.provider.is_transcription_only();
+            let transcription_only = provider.is_transcription_only();
             if !is_live
                 && !transcription_only
                 && !crate::silence_auto_stop::pcm_contains_speech(&pcm)
@@ -3208,11 +3179,11 @@ impl DictationEngine for SharedOmniDictationEngine {
             // Live Realtime finalization sends no separate user-text input.
             // Keep captured references on the local placement path in that mode.
             let model_accepts_materials =
-                !transcription_only && (!is_live || !session.provider.is_realtime());
+                !transcription_only && (!is_live || !provider.is_realtime());
             let sends_materials = model_accepts_materials && !request_materials.is_empty();
             let (system_prompt, omni_user_prompt) = if transcription_only {
                 Default::default()
-            } else if session.provider.is_realtime() {
+            } else if provider.is_realtime() {
                 (build_realtime_omni_prompt(&context), String::new())
             } else {
                 context.effective_omni_prompts(sends_materials)
@@ -3270,7 +3241,6 @@ impl DictationEngine for SharedOmniDictationEngine {
             let should_cancel = move || {
                 cancellation_for_stream.is_cancelled() || stream_error_for_cancel.lock().is_some()
             };
-            let provider = Arc::clone(&session.provider);
             let cancellation = Arc::clone(&session.cancellation);
             let started = Instant::now();
             let result = tokio::select! {
@@ -3412,13 +3382,19 @@ impl DictationEngine for SharedOmniDictationEngine {
                     "Omni dictation session is not active",
                 )
             })?;
+            let provider = session.provider.get().ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorCode::InvalidState,
+                    "Omni dictation session is not active",
+                )
+            })?;
             if session.finishing.load(Ordering::Acquire) || session.cancellation.is_cancelled() {
                 return Err(BackendError::new(
                     BackendErrorCode::InvalidState,
                     "Omni dictation context can only change before finalization",
                 ));
             }
-            validate_omni_context(&session.provider, &context)?;
+            validate_omni_context(provider, &context)?;
             *session.context.write() = context;
             Ok(())
         })
@@ -3442,6 +3418,12 @@ impl DictationEngine for SharedOmniDictationEngine {
                     "Omni dictation session is not active",
                 )
             })?;
+        if session.provider.get().is_none() {
+            return Err(BackendError::new(
+                BackendErrorCode::InvalidState,
+                "Omni dictation session is not active",
+            ));
+        }
         if session.context.read().audio_source != DictationAudioSource::External {
             return Err(BackendError::new(
                 BackendErrorCode::InvalidState,
@@ -3482,24 +3464,28 @@ impl DictationEngine for SharedOmniDictationEngine {
 
     fn cancel(&self, session_id: SessionId) -> BoxFuture<'static, Result<(), BackendError>> {
         let session = self.sessions.lock().get(&session_id).cloned();
-        let pending_capture = self.pending_captures.lock().remove(&session_id);
         let sessions = Arc::clone(&self.sessions);
+        let task_spawner = Arc::clone(&self.task_spawner);
         Box::pin(async move {
-            if let Some(capture) = pending_capture {
-                capture.discard().await?;
-            }
             let Some(session) = session else {
                 return Ok(());
             };
-            let _cleanup = OmniSessionGuard::new(&sessions, session_id, &session);
+            let _cleanup = OmniSessionGuard::new(&sessions, &task_spawner, session_id, &session);
             session.cancellation.cancel();
             if let Some(live) = session.pcm.live.lock().as_ref() {
                 live.cancel();
             }
-            let (archive, stopping) = {
+            let (pending_discarding, archive, stopping) = {
                 let mut state = session.recording.lock();
-                (state.archive.clone(), state.request_stop())
+                (
+                    state.discard_pending_capture(),
+                    state.archive.clone(),
+                    state.request_stop(),
+                )
             };
+            if let Some(discarding) = pending_discarding {
+                discarding.await?;
+            }
             if let Some(stopping) = stopping {
                 stopping.await?;
             }
@@ -6202,4 +6188,6 @@ mod tests {
             .collect::<String>();
         assert_eq!(streamed, "Hello.");
     }
+
+    mod omni_startup;
 }

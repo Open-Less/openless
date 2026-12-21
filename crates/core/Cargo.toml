@@ -13,6 +13,7 @@ test-filesystem = []
 ask-attachments = ["dep:image", "dep:lopdf"]
 
 [dependencies]
+openless-domain = { path = "../domain" }
 micyou-dsp = { path = "../micyou-dsp" }
 anyhow = "1"
 argon2 = { version = "0.6.0", features = ["zeroize"] }

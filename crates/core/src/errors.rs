@@ -28,6 +28,18 @@ pub struct BackendError {
 }
 
 impl BackendError {
+    pub fn capture_start(error: openless_domain::recording::CaptureStartError) -> Self {
+        use openless_domain::recording::CaptureStartError::*;
+        match error {
+            Cancelled => Self::new(BackendErrorCode::Cancelled, "Recording cancelled before startup"),
+            Busy => Self::new(BackendErrorCode::Busy, "Previous recording is still closing").retryable(true),
+            Cue(detail) => {
+                log::warn!("[audio-cue] required playback failed: {detail}");
+                Self::new(BackendErrorCode::Platform, "No start cue could be played; recording was not started").retryable(true)
+            }
+        }
+    }
+
     pub fn new(code: BackendErrorCode, message: impl Into<String>) -> Self {
         Self {
             code,

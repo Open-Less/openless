@@ -109,7 +109,7 @@ pub trait Platform: SettingsRuntime {
     ) -> futures_util::future::BoxFuture<'static, std::collections::BTreeMap<String, String>> {
         Box::pin(async { Default::default() })
     }
-    fn recording(&self, _active: bool, _cue: bool) {}
+    fn set_recording_escape(&self, _active: bool) {}
     fn capture_shortcuts(&self, active: bool) -> Result<()>;
     fn at_login(&self) -> Option<bool> {
         None

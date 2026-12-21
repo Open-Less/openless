@@ -39,6 +39,12 @@ impl VoiceSessionGate {
         })
     }
 
+    /// Submitted recordings no longer own the microphone. A cancelled
+    /// starter still does until its last native resource has actually closed.
+    pub(crate) fn microphone_available(&self) -> bool {
+        self.active.lock().is_ok_and(|active| active.is_none())
+    }
+
     pub(crate) fn runtime_restore_idle(&self) -> bool {
         self.active.lock().is_ok_and(|active| active.is_none())
             && self.submitted.lock().is_ok_and(|submitted| submitted.is_empty())

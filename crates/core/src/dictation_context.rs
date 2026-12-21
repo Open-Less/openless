@@ -187,7 +187,8 @@ pub struct RecordingPlan {
     /// The physical hotkey generation that owns a provisional capture, when
     /// this context is promoted from the native staging path.
     pub capture_generation: Option<u64>,
-    pub mute_during_recording: bool,
+    pub feedback: crate::CaptureFeedback,
+    pub low_latency: bool,
     /// Buffer the whole recording and start ASR only after the recorder stops.
     pub transcribe_after_stop: bool,
     /// Whether the Host may create an audio archive at all. QA/Selection Voice
@@ -387,7 +388,15 @@ impl DictationContext {
                 microphone_device_name: non_blank(&preferences.microphone_device_name),
                 aec_reference_device_name: preferences.aec_reference_device_name.clone(),
                 capture_generation: None,
-                mute_during_recording: preferences.mute_during_recording,
+                low_latency: preferences.low_latency_dictation_enabled,
+                feedback: if options.audio_source == DictationAudioSource::Microphone {
+                    crate::CaptureFeedback::microphone(
+                        preferences.audio_cue_on_record,
+                        preferences.mute_during_recording,
+                    )
+                } else {
+                    crate::CaptureFeedback::default()
+                },
                 // TextStream is explicitly a live ASR module; do not let an old
                 // batch-mode preference silently buffer its entire recording.
                 transcribe_after_stop: preferences.stable_transcription_enabled

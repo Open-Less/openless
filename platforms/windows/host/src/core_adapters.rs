@@ -784,6 +784,7 @@ const MAX_VOICE_RECOGNIZER_CONTEXT_CHARS: usize = 256;
 
 fn map_voice_activation_recorder_error(error: RecorderError) -> VoiceActivationError {
     match error {
+        RecorderError::Cancelled => VoiceActivationError::Runtime(error.to_string()),
         RecorderError::PermissionDenied => VoiceActivationError::PermissionDenied,
         RecorderError::NoInputDevice => {
             VoiceActivationError::Runtime("no microphone input device detected".into())

@@ -9,7 +9,6 @@ pub use openless_core::{
 
 pub mod ask_target;
 mod audio;
-mod mpris;
 pub mod notifications;
 pub mod portal_context;
 pub mod activation;
@@ -20,7 +19,6 @@ pub mod ibus;
 pub mod remote_desktop;
 pub mod session_lifecycle;
 mod audio_cue;
-mod audio_mute;
 mod audio_player;
 mod backend;
 pub mod local_asr;
@@ -90,10 +88,9 @@ pub mod update_check;
 pub use audio::LinuxCpalRecorder;
 #[cfg(target_os = "linux")]
 pub use audio::{list_loopback_devices, start_reference_capture, MicrophoneMonitor, ReferenceCapture};
-pub use audio_cue::{play_cue_start, play_cue_stop, play_terminal_cue, terminal_start_cue, TerminalCue};
+pub use audio_cue::{play_cue_start, play_cue_stop, play_terminal_cue, TerminalCue};
 #[cfg(target_os = "linux")]
 pub use audio_cue::CueTone;
-pub use audio_mute::AudioMuteGuard;
 pub use audio_player::ClipPlayer;
 pub use backend::{
     default_linux_platform_profile, linux_platform_profile, LinuxBackendBuilder, LinuxBackendRuntime,

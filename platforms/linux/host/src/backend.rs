@@ -281,10 +281,11 @@ impl LinuxBackendBuilder {
             &self.config.platform_profile,
         )?;
         crate::dictation_references::initialize(&self.config.data_dir);
+        let backend_slot = crate::qa::backend_slot();
         let recordings_dir = self.config.data_dir.join("recordings");
         let recorder = self.recorder.unwrap_or_else(|| {
-            Arc::new(LinuxCpalRecorder::with_recordings_dir(None, recordings_dir))
-                as Arc<dyn AudioRecorder>
+            Arc::new(LinuxCpalRecorder::with_recordings_dir(None, recordings_dir)
+                .with_backend(backend_slot.clone())) as Arc<dyn AudioRecorder>
         });
         let text_inserter = self
             .text_inserter
@@ -334,7 +335,6 @@ impl LinuxBackendBuilder {
         for provider_type in SHARED_OMNI_PROVIDER_TYPES {
             dictation_engine.register_omni(*provider_type, Arc::clone(&omni))?;
         }
-        let backend_slot = crate::qa::backend_slot();
         #[cfg(target_os = "linux")]
         let qa_runtime = Arc::new(LinuxQaRuntime::with_text_access(
             Arc::clone(&backend_slot),

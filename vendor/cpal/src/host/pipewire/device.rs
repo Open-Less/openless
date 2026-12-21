@@ -97,6 +97,11 @@ impl Device {
         self.passive = passive;
     }
 
+    /// A sink is readable for an echo reference, never as a microphone.
+    pub fn is_playback_monitor(&self) -> bool {
+        matches!(self.role, Role::Sink)
+    }
+
     pub(crate) fn class(&self) -> Class {
         self.class
     }

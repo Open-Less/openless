@@ -3,6 +3,11 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use futures_util::future::BoxFuture;
+#[cfg(target_os = "linux")]
+use openless_desktop_audio::input::{
+    capture_time, classify_input_error, select_input_device, start_native_input, InputError,
+};
+
 use openless_core::{
     ActiveRecording, AudioConsumer, AudioRecorder, BackendError, BackendErrorCode,
     DictationContext, RecordingProgressSink, SessionId,
@@ -12,6 +17,7 @@ use openless_core::{
 pub struct LinuxCpalRecorder {
     preferred_device_name: Option<String>,
     recordings_dir: Option<std::path::PathBuf>,
+    backend: crate::qa::LinuxBackendSlot,
 }
 
 impl LinuxCpalRecorder {
@@ -19,7 +25,13 @@ impl LinuxCpalRecorder {
         Self {
             preferred_device_name,
             recordings_dir: None,
+            ..Self::default()
         }
+    }
+
+    pub(crate) fn with_backend(mut self, backend: crate::qa::LinuxBackendSlot) -> Self {
+        self.backend = backend;
+        self
     }
 
     pub fn with_recordings_dir(
@@ -29,6 +41,7 @@ impl LinuxCpalRecorder {
         Self {
             preferred_device_name,
             recordings_dir: Some(recordings_dir),
+            ..Self::default()
         }
     }
 }
@@ -42,33 +55,6 @@ struct RawAudioFrame {
     samples: Vec<f32>,
     channels: usize,
     input_sample_rate: u32,
-}
-
-#[cfg(target_os = "linux")]
-struct LinuxRecordingOptions {
-    preferred_device_name: Option<String>,
-    recordings_dir: Option<std::path::PathBuf>,
-    require_archive: bool,
-    mute_during_recording: bool,
-    audio_processing: openless_core::AudioProcessingConfig,
-    archive_processed: bool,
-    archive_raw: bool,
-    aec_reference_device_name: String,
-}
-
-#[cfg(target_os = "linux")]
-struct LinuxAudioThreadArgs {
-    preferred_device_name: Option<String>,
-    consumer: Arc<dyn AudioConsumer>,
-    progress: Arc<dyn RecordingProgressSink>,
-    writer: Option<Arc<std::sync::Mutex<LinuxWavWriter>>>,
-    write_processed: bool,
-    raw_writer: Option<Arc<std::sync::Mutex<LinuxWavWriter>>>,
-    far_end: Option<openless_core::FarEndQueue>,
-    audio_processing: openless_core::AudioProcessingConfig,
-    stop: Arc<std::sync::atomic::AtomicBool>,
-    runtime_error: Arc<std::sync::Mutex<Option<BackendError>>>,
-    startup: std::sync::mpsc::SyncSender<Result<(), BackendError>>,
 }
 
 #[cfg(target_os = "linux")]
@@ -89,6 +75,7 @@ impl AudioProcessingWorker {
         far_end: Option<openless_core::FarEndQueue>,
         reference_slot: Arc<std::sync::Mutex<Option<Arc<openless_core::ReferenceAudioBuffer>>>>,
         receiver: std::sync::mpsc::Receiver<RawAudioFrame>,
+        finished: impl FnOnce() + Send + 'static,
     ) -> Result<Self, BackendError> {
         let started = std::time::Instant::now();
         let join_handle = std::thread::Builder::new()
@@ -114,7 +101,9 @@ impl AudioProcessingWorker {
                         }
                     };
                 while let Ok(frame) = receiver.recv() {
-                    if crate::session_lifecycle::capture_blocked() { break; }
+                    if crate::session_lifecycle::capture_blocked() {
+                        break;
+                    }
                     if raw_writer.is_some() {
                         write_raw(&frame, &raw_writer);
                     }
@@ -168,6 +157,9 @@ impl AudioProcessingWorker {
                     let _ =
                         progress.publish_level(started.elapsed().as_millis() as u64, chunk.level);
                 }
+                // Only report terminal driver errors after the last accepted
+                // frame has been delivered. Never run Core cleanup on CPAL.
+                finished();
             })
             .map_err(|error| {
                 BackendError::new(
@@ -205,7 +197,16 @@ impl AudioRecorder for LinuxCpalRecorder {
                 "early Linux capture is disabled",
             ));
         }
-        Ok(Box::new(LinuxPendingCapture::arm(self.clone(), request, false)?))
+        let permit =
+            openless_desktop_audio::CaptureLease::try_arm().map_err(BackendError::capture_start)?;
+        let mut capture = LinuxPendingCapture::open(
+            self.clone(),
+            request.microphone_device_name,
+            request.audio_processing.echo_cancellation_enabled,
+            false,
+        )?;
+        capture.armed = Some(permit);
+        Ok(Box::new(capture))
     }
 
     fn start(
@@ -215,61 +216,19 @@ impl AudioRecorder for LinuxCpalRecorder {
         consumer: Arc<dyn AudioConsumer>,
         progress: Arc<dyn RecordingProgressSink>,
     ) -> BoxFuture<'static, Result<Box<dyn ActiveRecording>, BackendError>> {
-        let preferred_device_name = context
-            .recording
-            .microphone_device_name
-            .clone()
-            .or_else(|| self.preferred_device_name.clone());
-        let mute_during_recording = context.recording.mute_during_recording;
-        let audio_processing = context.recording.audio_processing;
-        let recordings_dir = self.recordings_dir.clone();
-        let require_archive =
-            context.output_target == openless_core::DictationOutputTarget::QuickNote;
-        let archive_processed = context.recording.archive_processed;
-        let archive_raw = context.recording.archive_raw;
-        let aec_reference_device_name = context.recording.aec_reference_device_name.clone();
-        Box::pin(async move {
-            #[cfg(target_os = "linux")]
-            {
-                tokio::task::spawn_blocking(move || {
-                    let references = crate::dictation_references::Lease::start(session_id,
-                        context.dictation_references_enabled && context.insertion.enabled
-                            && context.output_target == openless_core::DictationOutputTarget::ForegroundApp);
-                    let recording = start_linux_recording(
-                        session_id,
-                        LinuxRecordingOptions {
-                            preferred_device_name,
-                            recordings_dir,
-                            require_archive,
-                            mute_during_recording,
-                            audio_processing,
-                            archive_processed,
-                            archive_raw,
-                            aec_reference_device_name,
-                        },
-                        consumer,
-                        progress,
-                        None,
-                    )?;
-                    Ok(Box::new(ReferenceRecording { recording: Some(recording), references }) as Box<dyn ActiveRecording>)
-                })
-                .await
-                .map_err(|error| {
-                    BackendError::new(
-                        BackendErrorCode::Internal,
-                        format!("Linux recorder startup task failed: {error}"),
-                    )
-                })?
-            }
-            #[cfg(not(target_os = "linux"))]
-            {
-                let _ = (session_id, preferred_device_name, consumer, progress);
+        #[cfg(target_os = "linux")]
+        return self.begin(session_id, context, consumer, progress, None);
+
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (session_id, context, consumer, progress);
+            Box::pin(async {
                 Err(BackendError::new(
                     BackendErrorCode::Unsupported,
                     "Linux cpal recorder is unavailable on this target",
                 ))
-            }
-        })
+            })
+        }
     }
 }
 
@@ -284,21 +243,20 @@ struct LinuxPendingCapture {
     thread: Option<JoinHandle<()>>,
     frames: Option<std::sync::mpsc::Receiver<RawAudioFrame>>,
     startup: Option<std::sync::mpsc::Receiver<Result<(), BackendError>>>,
+    armed: Option<openless_desktop_audio::CaptureLease>,
 }
 
 #[cfg(target_os = "linux")]
 impl LinuxPendingCapture {
-    fn arm(
+    fn open(
         recorder: LinuxCpalRecorder,
-        request: openless_core::CaptureStartRequest,
+        device: Option<String>,
+        system_echo: bool,
         passive: bool,
     ) -> Result<Self, BackendError> {
-        let device = request
-            .microphone_device_name
-            .or_else(|| recorder.preferred_device_name.clone());
-        let system_echo = request.audio_processing.echo_cancellation_enabled;
+        let device = device.or_else(|| recorder.preferred_device_name.clone());
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let capture_guard=crate::session_lifecycle::admit_capture(&stop)?;
+        let capture_guard = crate::session_lifecycle::admit_capture(&stop)?;
         let runtime_error = Arc::new(std::sync::Mutex::new(None));
         let reference_slot = EchoSlot::default();
         let (frame_tx, frames) = sync_channel(AUDIO_PROCESSING_QUEUE_CAPACITY);
@@ -310,9 +268,9 @@ impl LinuxPendingCapture {
             device.clone(),
         );
         let thread = std::thread::Builder::new()
-            .name("openless-linux-armed-mic".into())
+            .name("openless-linux-mic".into())
             .spawn(move || {
-                let _capture=capture_guard;
+                let _capture = capture_guard;
                 if thread_stop.load(std::sync::atomic::Ordering::Acquire) {
                     return;
                 }
@@ -351,7 +309,16 @@ impl LinuxPendingCapture {
             thread: Some(thread),
             frames: Some(frames),
             startup: Some(startup),
+            armed: None,
         })
+    }
+
+    fn wait_ready(&mut self, cancelled: impl Fn() -> bool) -> Result<(), BackendError> {
+        let ready = self.startup.take().expect("startup is consumed only once");
+        openless_desktop_audio::wait_for_input(&ready, || {
+            self.stop.load(std::sync::atomic::Ordering::Acquire) || cancelled()
+        })
+        .map_err(input_start_error)?
     }
 
     fn signal_stop(&self) {
@@ -366,10 +333,11 @@ impl LinuxPendingCapture {
 mod meter_lease_tests {
     #[test]
     fn idle_or_expired_meters_cannot_hold_or_reopen_capture() {
-        let now=std::time::Instant::now();let deadline=now+super::METER_LEASE;
-        assert!(super::meter_live(deadline,now,false));
-        assert!(!super::meter_live(deadline,deadline,false));
-        assert!(!super::meter_live(deadline,now,true));
+        let now = std::time::Instant::now();
+        let deadline = now + super::METER_LEASE;
+        assert!(super::meter_live(deadline, now, false));
+        assert!(!super::meter_live(deadline, deadline, false));
+        assert!(!super::meter_live(deadline, now, true));
     }
 }
 #[cfg(target_os = "linux")]
@@ -379,42 +347,32 @@ pub struct MicrophoneMonitor {
     lease: Arc<std::sync::Mutex<std::time::Instant>>,
 }
 const METER_LEASE: std::time::Duration = std::time::Duration::from_secs(5);
-fn meter_live(deadline: std::time::Instant, now: std::time::Instant, stopped: bool) -> bool { !stopped && now < deadline }
+fn meter_live(deadline: std::time::Instant, now: std::time::Instant, stopped: bool) -> bool {
+    !stopped && now < deadline
+}
 
 #[cfg(target_os = "linux")]
 impl MicrophoneMonitor {
     pub fn renew(&self) -> bool {
-        let mut deadline=self.lease.lock().unwrap();let now=std::time::Instant::now();
-        if !meter_live(*deadline,now,self.capture.stop.load(std::sync::atomic::Ordering::Acquire)) { return false; }
-        *deadline=now+METER_LEASE;true
+        let mut deadline = self.lease.lock().unwrap();
+        let now = std::time::Instant::now();
+        if !meter_live(
+            *deadline,
+            now,
+            self.capture.stop.load(std::sync::atomic::Ordering::Acquire),
+        ) {
+            return false;
+        }
+        *deadline = now + METER_LEASE;
+        true
     }
     pub fn start(
         device: Option<String>,
         publish: impl Fn(f32) + Send + 'static,
     ) -> Result<Self, BackendError> {
-        let mut capture = LinuxPendingCapture::arm(
-            LinuxCpalRecorder::default(),
-            openless_core::CaptureStartRequest {
-                press_id: 0,
-                pressed_at: std::time::Instant::now(),
-                microphone_device_name: device,
-                low_latency: false,
-                pre_roll_ms: 0,
-                audio_processing: Default::default(),
-            },
-            true,
-        )?;
-        capture
-            .startup
-            .take()
-            .expect("monitor startup channel")
-            .recv_timeout(std::time::Duration::from_secs(4))
-            .map_err(|error| {
-                BackendError::new(
-                    BackendErrorCode::Platform,
-                    format!("open microphone monitor: {error}"),
-                )
-            })??;
+        let mut capture =
+            LinuxPendingCapture::open(LinuxCpalRecorder::default(), device, false, true)?;
+        capture.wait_ready(|| false)?;
         let frames = capture.frames.take().expect("monitor frame channel");
         let stop = capture.stop.clone();
         let capture_thread = capture
@@ -423,17 +381,32 @@ impl MicrophoneMonitor {
             .expect("monitor capture thread")
             .thread()
             .clone();
-        let lease=Arc::new(std::sync::Mutex::new(std::time::Instant::now()+METER_LEASE));
-        let worker_lease=lease.clone();
+        let lease = Arc::new(std::sync::Mutex::new(
+            std::time::Instant::now() + METER_LEASE,
+        ));
+        let worker_lease = lease.clone();
         let meter = std::thread::Builder::new()
             .name("openless-mic-meter".into())
             .spawn(move || {
                 let mut last = None::<std::time::Instant>;
                 loop {
-                    let now=std::time::Instant::now();let deadline=*worker_lease.lock().unwrap();
-                    if !meter_live(deadline,now,stop.load(std::sync::atomic::Ordering::Acquire)) { break; }
-                    let frame=match frames.recv_timeout(deadline.saturating_duration_since(now).min(std::time::Duration::from_millis(100))) {
-                        Ok(frame)=>frame,Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>continue,Err(_)=>break,
+                    let now = std::time::Instant::now();
+                    let deadline = *worker_lease.lock().unwrap();
+                    if !meter_live(
+                        deadline,
+                        now,
+                        stop.load(std::sync::atomic::Ordering::Acquire),
+                    ) {
+                        break;
+                    }
+                    let frame = match frames.recv_timeout(
+                        deadline
+                            .saturating_duration_since(now)
+                            .min(std::time::Duration::from_millis(100)),
+                    ) {
+                        Ok(frame) => frame,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(_) => break,
                     };
                     if frame.samples.is_empty()
                         || last.is_some_and(|at| {
@@ -489,8 +462,8 @@ impl Drop for MicrophoneMonitor {
 #[cfg(target_os = "linux")]
 impl Drop for LinuxPendingCapture {
     fn drop(&mut self) {
-        if self.thread.is_some() {
-            self.signal_stop();
+        if let Some(thread) = self.thread.take() {
+            openless_desktop_audio::abort_input_start(&self.stop, thread);
         }
     }
 }
@@ -504,123 +477,82 @@ impl openless_core::PendingAudioCapture for LinuxPendingCapture {
         consumer: Arc<dyn AudioConsumer>,
         progress: Arc<dyn RecordingProgressSink>,
     ) -> BoxFuture<'static, Result<Box<dyn ActiveRecording>, BackendError>> {
-        Box::pin(async move {
-            let preferred_device_name = context
-                .recording
-                .microphone_device_name
-                .clone()
-                .or_else(|| self.recorder.preferred_device_name.clone());
-            if self.device != preferred_device_name
-                || self.system_echo != context.recording.audio_processing.echo_cancellation_enabled
-            {
-                let recorder = self.recorder.clone();
-                self.discard().await?;
-                return recorder
-                    .start(session_id, context, consumer, progress)
-                    .await;
-            }
-            let options = LinuxRecordingOptions {
-                preferred_device_name,
-                recordings_dir: self.recorder.recordings_dir.clone(),
-                require_archive: context.output_target
-                    == openless_core::DictationOutputTarget::QuickNote,
-                mute_during_recording: context.recording.mute_during_recording,
-                audio_processing: context.recording.audio_processing,
-                archive_processed: context.recording.archive_processed,
-                archive_raw: context.recording.archive_raw,
-                aec_reference_device_name: context.recording.aec_reference_device_name.clone(),
-            };
-            tokio::task::spawn_blocking(move || {
-                let references = crate::dictation_references::Lease::start(session_id,
-                    context.dictation_references_enabled && context.insertion.enabled
-                        && context.output_target == openless_core::DictationOutputTarget::ForegroundApp);
-                let recording = start_linux_recording(session_id, options, consumer, progress, Some(*self))?;
-                Ok(Box::new(ReferenceRecording { recording: Some(recording), references }) as Box<dyn ActiveRecording>)
-            })
-            .await
-            .map_err(|error| {
-                BackendError::new(
-                    BackendErrorCode::Internal,
-                    format!("commit Linux microphone: {error}"),
-                )
-            })?
-        })
+        let recorder = self.recorder.clone();
+        recorder.begin(session_id, context, consumer, progress, Some(*self))
     }
 
     fn discard(mut self: Box<Self>) -> BoxFuture<'static, Result<(), BackendError>> {
         self.signal_stop();
         let thread = self.thread.take();
+        let permit = self.armed.take();
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || thread.map(JoinHandle::join))
-                .await
-                .map_err(|error| {
-                    BackendError::new(
-                        BackendErrorCode::Internal,
-                        format!("discard Linux microphone: {error}"),
-                    )
-                })?
-                .transpose()
-                .map_err(|_| {
-                    BackendError::new(
-                        BackendErrorCode::Internal,
-                        "armed Linux microphone thread panicked",
-                    )
-                })?;
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                thread.map(JoinHandle::join)
+            })
+            .await
+            .map_err(|error| {
+                BackendError::new(
+                    BackendErrorCode::Internal,
+                    format!("discard Linux microphone: {error}"),
+                )
+            })?
+            .transpose()
+            .map_err(|_| {
+                BackendError::new(
+                    BackendErrorCode::Internal,
+                    "armed Linux microphone thread panicked",
+                )
+            })?;
             Ok(())
         })
     }
 }
 
 #[cfg(target_os = "linux")]
-struct ReferenceRecording {
-    recording: Option<Box<dyn ActiveRecording>>,
-    references: Option<crate::dictation_references::Lease>,
-}
-#[cfg(target_os = "linux")]
-impl Drop for ReferenceRecording {
-    fn drop(&mut self) { self.references.take(); }
-}
-#[cfg(target_os = "linux")]
-impl ActiveRecording for ReferenceRecording {
-    fn archive(&self) -> Option<Arc<dyn openless_core::RecordingArchive>> { self.recording.as_ref()?.archive() }
-    fn stop(mut self: Box<Self>) -> BoxFuture<'static, Result<(), BackendError>> {
-        let recording = self.recording.take().expect("recording owned until stop");
-        let references = self.references.take();
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || { if let Some(references) = references { references.stop(); } })
-                .await.map_err(|e| BackendError::new(BackendErrorCode::Internal, e.to_string()))?;
-            recording.stop().await
-        })
-    }
-}
-
-#[cfg(target_os = "linux")]
-struct LinuxActiveRecording {
-    stop: Arc<std::sync::atomic::AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
-    runtime_error: Arc<std::sync::Mutex<Option<BackendError>>>,
-    archive: Option<Arc<LinuxRecordingArchive>>,
-    mute: Option<crate::audio_mute::AudioMuteGuard>,
-    _media: Option<crate::mpris::MediaLease>,
-    reference: Option<ReferenceCapture>,
-    processor: Option<AudioProcessingWorker>,
-}
-
-impl Drop for LinuxActiveRecording {
-    fn drop(&mut self) {
-        self.stop.store(true, std::sync::atomic::Ordering::Release);
-        if let Some(thread) = &self.thread {
-            thread.thread().unpark();
-        }
-        drop(self.reference.take());
-        self.mute.take();
-    }
+fn input_start_error(error: openless_desktop_audio::InputStartError) -> BackendError {
+    let code = if error == openless_desktop_audio::InputStartError::Cancelled {
+        BackendErrorCode::Cancelled
+    } else {
+        BackendErrorCode::Platform
+    };
+    BackendError::new(code, error.to_string())
 }
 
 #[cfg(any(target_os = "linux", test))]
 mod archive;
 #[cfg(target_os = "linux")]
 use archive::LinuxRecordingArchive;
+
+#[cfg(target_os = "linux")]
+struct LinuxActiveRecording {
+    capture: LinuxPendingCapture,
+    archive: Option<Arc<LinuxRecordingArchive>>,
+    processor: Option<AudioProcessingWorker>,
+    feedback: Option<openless_desktop_audio::CaptureLease>,
+    reference: Option<ReferenceCapture>,
+    references: Option<crate::dictation_references::Lease>,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for LinuxActiveRecording {
+    fn drop(&mut self) {
+        // The start task may be abandoned just as the device reports ready.
+        // Close the microphone before restoring the speakers, off the caller.
+        self.capture.signal_stop();
+        if let Some(thread) = self.capture.thread.take() {
+            let feedback = self.feedback.take();
+            let reference = self.reference.take();
+            let _ = std::thread::Builder::new()
+                .name("openless-linux-recording-cleanup".into())
+                .spawn(move || {
+                    let _ = thread.join();
+                    drop(reference);
+                    drop(feedback);
+                });
+        }
+    }
+}
 
 #[cfg(target_os = "linux")]
 impl ActiveRecording for LinuxActiveRecording {
@@ -631,31 +563,32 @@ impl ActiveRecording for LinuxActiveRecording {
     }
 
     fn stop(mut self: Box<Self>) -> BoxFuture<'static, Result<(), BackendError>> {
+        self.capture.signal_stop();
         Box::pin(async move {
-            self.stop.store(true, std::sync::atomic::Ordering::Release);
-            let thread = self.thread.take();
-            if let Some(thread) = &thread {
-                thread.thread().unpark();
-            }
-            let processor = self.processor.take();
-            let runtime_error = Arc::clone(&self.runtime_error);
             tokio::task::spawn_blocking(move || {
-                if let Some(thread) = thread {
-                    thread.join().map_err(|_| {
-                        BackendError::new(
-                            BackendErrorCode::Platform,
-                            "Linux recorder thread panicked while stopping",
-                        )
-                    })?;
+                if let Some(references) = self.references.take() {
+                    references.stop();
                 }
-                if let Some(processor) = processor {
+                let thread = self.capture.thread.take().expect("active microphone");
+                let result = thread.join();
+                drop(self.reference.take());
+                drop(self.feedback.take());
+                if let Some(processor) = self.processor.take() {
                     processor.finish()?;
                 }
-                runtime_error
+                result.map_err(|_| {
+                    BackendError::new(
+                        BackendErrorCode::Platform,
+                        "Linux recorder thread panicked while stopping",
+                    )
+                })?;
+                let error = self
+                    .capture
+                    .runtime_error
                     .lock()
                     .expect("Linux recorder error lock poisoned")
-                    .take()
-                    .map_or(Ok(()), Err)
+                    .take();
+                error.map_or(Ok(()), Err)
             })
             .await
             .map_err(|error| {
@@ -669,91 +602,155 @@ impl ActiveRecording for LinuxActiveRecording {
 }
 
 #[cfg(target_os = "linux")]
-fn start_linux_recording(
-    session_id: SessionId,
-    options: LinuxRecordingOptions,
-    consumer: Arc<dyn AudioConsumer>,
-    progress: Arc<dyn RecordingProgressSink>,
-    pending: Option<LinuxPendingCapture>,
-) -> Result<Box<dyn ActiveRecording>, BackendError> {
-    use std::sync::atomic::AtomicBool;
+impl LinuxCpalRecorder {
+    fn begin(
+        &self,
+        session_id: SessionId,
+        context: Arc<DictationContext>,
+        consumer: Arc<dyn AudioConsumer>,
+        progress: Arc<dyn RecordingProgressSink>,
+        pending: Option<LinuxPendingCapture>,
+    ) -> BoxFuture<'static, Result<Box<dyn ActiveRecording>, BackendError>> {
+        let recorder = self.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                recorder.start_recording(session_id, &context, consumer, progress, pending)
+            })
+            .await
+            .map_err(|error| {
+                BackendError::new(
+                    BackendErrorCode::Internal,
+                    format!("Linux recorder startup task failed: {error}"),
+                )
+            })?
+        })
+    }
 
-    let LinuxRecordingOptions {
-        preferred_device_name,
-        recordings_dir,
-        require_archive,
-        mute_during_recording,
-        audio_processing,
-        archive_processed,
-        archive_raw,
-        aec_reference_device_name,
-    } = options;
-
-    let far_end = if !audio_processing.echo_cancellation_enabled
-        && audio_processing.enhancement_enabled
-        && audio_processing.dsp.aec_mode != openless_core::AecMode::Off
-        && aec_reference_device_name != "off"
-    {
-        Some(openless_core::FarEndQueue::default())
-    } else {
-        None
-    };
-    let reference_queue = far_end.clone();
-    let stop = Arc::new(AtomicBool::new(false));
-    let capture_guard=if pending.is_none(){Some(crate::session_lifecycle::admit_capture(&stop)?)}else{
-        if crate::session_lifecycle::capture_blocked(){return Err(BackendError::new(BackendErrorCode::Cancelled,"Capture promotion was suspended"));}None
-    };
-    let runtime_error = Arc::new(std::sync::Mutex::new(None));
-    let (startup_tx, startup_rx) = std::sync::mpsc::sync_channel(1);
-    let stop_for_thread = Arc::clone(&stop);
-    let runtime_error_for_thread = Arc::clone(&runtime_error);
-    let wants_archive = archive_processed || archive_raw;
-    let (writer, archive, raw_writer) = match recordings_dir.filter(|_| wants_archive) {
-        Some(directory) => {
-            match LinuxWavWriter::create(directory.join(format!("{session_id}.wav"))) {
-                Ok((writer, archive)) => {
-                    let raw = if archive_processed && archive_raw {
-                        match LinuxWavWriter::create(
-                            directory.join(format!("{session_id}.raw.wav")),
-                        ) {
-                            Ok((raw_writer, _raw_archive)) => {
-                                Some(Arc::new(std::sync::Mutex::new(raw_writer)))
-                            }
-                            Err(error) => {
-                                log::warn!("failed to create raw recording archive: {error}");
-                                None
-                            }
-                        }
-                    } else {
-                        None
-                    };
-                    (
-                        Some(Arc::new(std::sync::Mutex::new(writer))),
-                        Some(archive),
-                        raw,
+    fn start_recording(
+        self,
+        session_id: SessionId,
+        context: &DictationContext,
+        consumer: Arc<dyn AudioConsumer>,
+        progress: Arc<dyn RecordingProgressSink>,
+        mut pending: Option<LinuxPendingCapture>,
+    ) -> Result<Box<dyn ActiveRecording>, BackendError> {
+        let plan = &context.recording;
+        let device = plan
+            .microphone_device_name
+            .clone()
+            .or_else(|| self.preferred_device_name.clone());
+        let audio_processing = plan.audio_processing;
+        let system_echo = audio_processing.echo_cancellation_enabled;
+        if pending.as_ref().is_some_and(|capture| {
+            capture.device != device
+                || capture.system_echo != system_echo
+                || !plan.feedback.allows_early_capture(plan.low_latency)
+        }) {
+            let mut previous = pending.take().expect("inspected above");
+            previous.signal_stop();
+            if let Some(thread) = previous.thread.take() {
+                thread.join().map_err(|_| {
+                    BackendError::new(
+                        BackendErrorCode::Platform,
+                        "Provisional capture failed to close",
                     )
-                }
-                Err(error) => {
-                    if require_archive {
-                        return Err(BackendError::new(
-                            BackendErrorCode::Persistence,
-                            format!("quick note recording archive is required: {error}"),
-                        ));
-                    }
-                    log::warn!("failed to create Linux recording archive: {error}");
-                    (None, None, None)
-                }
+                })?;
             }
         }
-        None if require_archive => {
-            return Err(BackendError::new(
-                BackendErrorCode::Persistence,
-                "quick note recording archive directory is missing",
-            ))
+
+        // Suspend or session lock must also cancel a cue before there is a device.
+        let suspended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _startup = crate::session_lifecycle::admit_capture(&suspended)?;
+        let cancelled =
+            || progress.startup_cancelled() || suspended.load(std::sync::atomic::Ordering::Acquire);
+        let feedback = match pending.as_mut().and_then(|capture| capture.armed.take()) {
+            Some(permit) => permit,
+            None => openless_desktop_audio::CaptureLease::begin(plan.feedback, cancelled)
+                .map_err(BackendError::capture_start)?,
+        };
+        let backend = self.backend.clone();
+        let recordings_dir = self.recordings_dir.clone();
+        let mut capture = match pending {
+            Some(capture) => capture,
+            None => LinuxPendingCapture::open(self, device, system_echo, false)?,
+        };
+        if let Err(error) = capture.wait_ready(cancelled) {
+            if error.code != BackendErrorCode::Cancelled {
+                crate::notifications::publish(
+                    if error.code == BackendErrorCode::PermissionDenied {
+                        crate::notifications::Notice::AuthorizationFailed
+                    } else {
+                        crate::notifications::Notice::DeviceLost
+                    },
+                );
+            }
+            return Err(error);
         }
-        None => (None, None, None),
-    };
-    let (thread, stop, runtime_error, processor, startup_rx) = if let Some(mut pending) = pending {
+        let archive_processed = plan.archive_enabled && plan.archive_processed;
+        let archive_raw = plan.archive_enabled && plan.archive_raw;
+        let require_archive = plan.archive_required;
+        let wants_archive = archive_processed || archive_raw;
+        let (writer, archive, raw_writer) = match recordings_dir.filter(|_| wants_archive) {
+            Some(directory) => {
+                match LinuxWavWriter::create(directory.join(format!("{session_id}.wav"))) {
+                    Ok((writer, archive)) => {
+                        let raw = if archive_processed && archive_raw {
+                            match LinuxWavWriter::create(
+                                directory.join(format!("{session_id}.raw.wav")),
+                            ) {
+                                Ok((raw_writer, _raw_archive)) => {
+                                    Some(Arc::new(std::sync::Mutex::new(raw_writer)))
+                                }
+                                Err(error) => {
+                                    log::warn!("failed to create raw recording archive: {error}");
+                                    None
+                                }
+                            }
+                        } else {
+                            None
+                        };
+                        (
+                            Some(Arc::new(std::sync::Mutex::new(writer))),
+                            Some(archive),
+                            raw,
+                        )
+                    }
+                    Err(error) => {
+                        if require_archive {
+                            return Err(BackendError::new(
+                                BackendErrorCode::Persistence,
+                                format!("quick note recording archive is required: {error}"),
+                            ));
+                        }
+                        log::warn!("failed to create Linux recording archive: {error}");
+                        (None, None, None)
+                    }
+                }
+            }
+            None if require_archive => {
+                return Err(BackendError::new(
+                    BackendErrorCode::Persistence,
+                    "quick note recording archive directory is missing",
+                ))
+            }
+            None => (None, None, None),
+        };
+
+        let aec_device = &plan.aec_reference_device_name;
+        let far_end = (!system_echo
+            && audio_processing.enhancement_enabled
+            && audio_processing.dsp.aec_mode != openless_core::AecMode::Off
+            && aec_device != "off")
+            .then(openless_core::FarEndQueue::default);
+        let references = crate::dictation_references::Lease::start(
+            session_id,
+            context.dictation_references_enabled
+                && context.insertion.enabled
+                && context.output_target == openless_core::DictationOutputTarget::ForegroundApp,
+        );
+        let fault = capture.runtime_error.clone();
+        let progress_on_fault = progress.clone();
+        let runtime = tokio::runtime::Handle::current();
         let processor = AudioProcessingWorker::start(
             audio_processing,
             consumer,
@@ -761,156 +758,43 @@ fn start_linux_recording(
             writer,
             archive_processed,
             raw_writer,
-            far_end,
-            Arc::clone(&pending.reference_slot),
-            pending.frames.take().expect("pending frames"),
+            far_end.clone(),
+            Arc::clone(&capture.reference_slot),
+            capture.frames.take().expect("capture frames"),
+            move || {
+                let error = fault.lock().expect("recorder fault").clone();
+                let Some(error) = error else { return };
+                let _ =
+                    progress_on_fault.publish(openless_core::RecordingEvent::Fatal(error.clone()));
+                let owner = backend.lock().expect("Linux backend slot").upgrade();
+                if let Some(owner) = owner {
+                    runtime.spawn(async move {
+                        if let Err(report) = owner.report_recording_fault(session_id, error).await {
+                            if report.code != BackendErrorCode::InvalidState {
+                                log::warn!("[recorder] Linux fault cleanup failed: {report}");
+                            }
+                        }
+                    });
+                }
+            },
         )?;
-        (
-            pending.thread.take().expect("pending microphone thread"),
-            Arc::clone(&pending.stop),
-            Arc::clone(&pending.runtime_error),
-            Some(processor),
-            pending.startup.take().expect("pending startup"),
-        )
-    } else {
-        let thread = std::thread::Builder::new()
-            .name("openless-linux-recorder".to_string())
-            .spawn(move || {
-                let _capture=capture_guard;
-                if stop_for_thread.load(std::sync::atomic::Ordering::Acquire){return;}
-                run_audio_thread(LinuxAudioThreadArgs {
-                    preferred_device_name,
-                    consumer,
-                    progress,
-                    writer,
-                    write_processed: archive_processed,
-                    raw_writer,
-                    far_end,
-                    audio_processing,
-                    stop: stop_for_thread,
-                    runtime_error: runtime_error_for_thread,
-                    startup: startup_tx,
-                });
-            })
-            .map_err(|error| {
-                BackendError::new(
-                    BackendErrorCode::Platform,
-                    format!("failed to spawn Linux recorder thread: {error}"),
-                )
-            })?;
-
-        (thread, stop, runtime_error, None, startup_rx)
-    };
-    match startup_rx.recv() {
-        Ok(Ok(())) => {
-            let mute = if mute_during_recording {
-                match crate::audio_mute::AudioMuteGuard::activate() {
-                    Ok(guard) => Some(guard),
-                    Err(error) => {
-                        log::warn!(
-                            "[audio-mute] failed to mute output; capture continues: {error}"
-                        );
-                        None
-                    }
-                }
-            } else {
-                None
-            };
-            let reference = reference_queue.and_then(|queue| {
-                let preferred =
-                    (!aec_reference_device_name.is_empty()).then_some(aec_reference_device_name);
-                match start_reference_capture(preferred, queue) {
-                    Ok(capture) => Some(capture),
-                    Err(error) => {
-                        log::warn!(
-                            "[aec] speaker reference unavailable; continuing without it: {}",
-                            error.message
-                        );
-                        None
-                    }
-                }
-            });
-            let media = crate::mpris::MediaLease::start(&stop);
-            Ok(Box::new(LinuxActiveRecording {
-                _media: media,
-                stop,
-                thread: Some(thread),
-                runtime_error,
-                archive,
-                mute,
-                reference,
-                processor,
-            }))
-        }
-        Ok(Err(error)) => {
-            let _ = thread.join();
-            crate::notifications::publish(if error.code == BackendErrorCode::PermissionDenied { crate::notifications::Notice::AuthorizationFailed } else { crate::notifications::Notice::DeviceLost });
-            Err(error)
-        }
-        Err(error) => {
-            let _ = thread.join();
-            Err(BackendError::new(
-                BackendErrorCode::Platform,
-                format!("Linux recorder thread exited during startup: {error}"),
-            ))
-        }
+        let reference = far_end.and_then(|queue| {
+            let preferred = (!aec_device.is_empty()).then(|| aec_device.clone());
+            start_reference_capture(preferred, queue)
+                .map_err(|error| {
+                    log::warn!("[aec] speaker reference unavailable: {}", error.message);
+                })
+                .ok()
+        });
+        Ok(Box::new(LinuxActiveRecording {
+            capture,
+            archive,
+            processor: Some(processor),
+            feedback: Some(feedback),
+            reference,
+            references,
+        }))
     }
-}
-
-#[cfg(target_os = "linux")]
-fn run_audio_thread(args: LinuxAudioThreadArgs) {
-    let LinuxAudioThreadArgs {
-        preferred_device_name,
-        consumer,
-        progress,
-        writer,
-        write_processed,
-        raw_writer,
-        far_end,
-        audio_processing,
-        stop,
-        runtime_error,
-        startup,
-    } = args;
-    let reference_slot = Arc::new(std::sync::Mutex::new(None));
-    let (frame_tx, frame_rx) = sync_channel(AUDIO_PROCESSING_QUEUE_CAPACITY);
-    let processor = match AudioProcessingWorker::start(
-        audio_processing,
-        consumer,
-        progress,
-        writer,
-        write_processed,
-        raw_writer,
-        far_end,
-        Arc::clone(&reference_slot),
-        frame_rx,
-    ) {
-        Ok(worker) => worker,
-        Err(error) => {
-            let _ = startup.send(Err(error));
-            return;
-        }
-    };
-    let result = open_audio_stream(
-        preferred_device_name.as_deref(),
-        &frame_tx,
-        &stop,
-        &runtime_error,
-        &reference_slot,
-        audio_processing.echo_cancellation_enabled,
-        false,
-    );
-    match result {
-        Ok(streams) => {
-            let _ = startup.send(Ok(()));
-            wait_for_stop(streams, &stop, &reference_slot);
-        }
-        Err(error) => {
-            let _ = startup.send(Err(error));
-        }
-    }
-    drop(frame_tx);
-    let _ = processor.finish();
 }
 
 #[cfg(target_os = "linux")]
@@ -931,6 +815,9 @@ fn open_audio_stream(
         "no Linux audio backend is available",
     ));
     for backend in audio_backend_order() {
+        if stop.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(backend_input_error(InputError::Cancelled));
+        }
         let Some(host_id) = cpal::available_hosts()
             .into_iter()
             .find(|id| id.name().eq_ignore_ascii_case(backend))
@@ -940,11 +827,12 @@ fn open_audio_stream(
         let host = match cpal::host_from_id(host_id) {
             Ok(host) => host,
             Err(error) => {
-                result = Err(classify_audio_error(
-                    &format!("initialize {backend} backend"),
-                    error.to_string(),
-                ));
-                log::warn!("{backend} audio backend unavailable: {error}");
+                let reason = classify_input_error(&format!("initialize {backend} backend"), error);
+                if reason.stops_retry() {
+                    return Err(backend_input_error(reason));
+                }
+                log::warn!("{backend} audio backend unavailable: {reason}");
+                result = Err(backend_input_error(reason));
                 continue;
             }
         };
@@ -960,7 +848,16 @@ fn open_audio_stream(
             passive,
         ) {
             Ok(stream) => return Ok(stream),
-            Err(error) if error.code == BackendErrorCode::PermissionDenied => return Err(error),
+            Err(error)
+                if matches!(
+                    error.code,
+                    BackendErrorCode::PermissionDenied
+                        | BackendErrorCode::Cancelled
+                        | BackendErrorCode::InvalidState
+                ) =>
+            {
+                return Err(error)
+            }
             Err(error) => {
                 log::warn!("{backend} audio backend failed; trying next backend: {error}");
                 result = Err(error);
@@ -1049,7 +946,7 @@ pub fn start_reference_capture(
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let capture_guard=crate::session_lifecycle::admit_capture(&stop)?;
+    let capture_guard = crate::session_lifecycle::admit_capture(&stop)?;
     let stop_for_thread = Arc::clone(&stop);
     let (startup_tx, startup_rx) = std::sync::mpsc::sync_channel(1);
     let thread = std::thread::Builder::new()
@@ -1130,10 +1027,13 @@ pub fn start_reference_capture(
                 };
                 match built {
                     Ok(stream) => {
+                        if stop_for_thread.load(std::sync::atomic::Ordering::Acquire) {
+                            return;
+                        }
                         if let Err(error) = stream.play() {
                             last_error = Some(classify_audio_error(
                                 "start loopback stream",
-                                error.to_string(),
+                                error,
                             ));
                             continue;
                         }
@@ -1147,7 +1047,7 @@ pub fn start_reference_capture(
                     Err(error) => {
                         last_error = Some(classify_audio_error(
                             "build loopback stream",
-                            error.to_string(),
+                            error,
                         ));
                     }
                 }
@@ -1178,7 +1078,9 @@ pub fn start_reference_capture(
             )
         })?;
 
-    match startup_rx.recv() {
+    match openless_desktop_audio::wait_for_input(&startup_rx, || {
+        stop.load(std::sync::atomic::Ordering::Acquire)
+    }) {
         Ok(Ok(())) => Ok(ReferenceCapture {
             stop,
             thread: Some(thread),
@@ -1188,11 +1090,9 @@ pub fn start_reference_capture(
             Err(error)
         }
         Err(error) => {
-            let _ = thread.join();
-            Err(BackendError::new(
-                BackendErrorCode::Platform,
-                format!("AEC reference thread exited during startup: {error}"),
-            ))
+            stop.store(true, std::sync::atomic::Ordering::Release);
+            thread.thread().unpark();
+            Err(input_start_error(error))
         }
     }
 }
@@ -1241,9 +1141,19 @@ fn try_start_audio_stream(
     echo_cancellation_enabled: bool,
     passive: bool,
 ) -> Result<LinuxAudioStreams, BackendError> {
-    let mut device = select_input_device(host, preferred_device_name).map_err(|error| {
-        BackendError::new(error.code, format!("{backend} backend: {}", error.message))
-    })?;
+    let mut device =
+        select_input_device(host, preferred_device_name).map_err(backend_input_error)?;
+    let is_monitor = match device.as_inner() {
+        cpal::platform::DeviceInner::PulseAudio(d) => d.is_playback_monitor(),
+        cpal::platform::DeviceInner::PipeWire(d) => d.is_playback_monitor(),
+        _ => is_loopback_device_name(&device.to_string()),
+    };
+    if is_monitor {
+        return Err(BackendError::new(
+            BackendErrorCode::InvalidState,
+            "The selected microphone is unavailable. Choose a microphone instead of a playback monitor.",
+        ));
+    }
     set_monitor_passive(&mut device, passive);
     let stream = try_start_microphone_stream(&device, backend, frame_tx, stop, runtime_error)?;
     let reference_stream = if echo_cancellation_enabled && backend != "alsa" {
@@ -1282,7 +1192,7 @@ fn select_playback_monitor_device(
         .map(|id| id.id().to_owned());
     let devices = host
         .devices()
-        .map_err(|error| classify_audio_error("enumerate playback monitors", error.to_string()))?;
+        .map_err(|error| classify_audio_error("enumerate playback monitors", error))?;
     for device in devices {
         if !device.supports_input() {
             continue;
@@ -1349,9 +1259,9 @@ fn start_reference_stream(
 
     let mut device = select_playback_monitor_device(host, backend)?;
     set_monitor_passive(&mut device, true);
-    let supported = device.default_input_config().map_err(|error| {
-        classify_audio_error("default playback monitor config", error.to_string())
-    })?;
+    let supported = device
+        .default_input_config()
+        .map_err(|error| classify_audio_error("default playback monitor config", error))?;
     let config: cpal::StreamConfig = supported.config();
     let sample_rate = config.sample_rate;
     let channels = usize::from(config.channels);
@@ -1366,7 +1276,7 @@ fn start_reference_stream(
     )?;
     stream
         .play()
-        .map_err(|error| classify_audio_error("start playback monitor", error.to_string()))?;
+        .map_err(|error| classify_audio_error("start playback monitor", error))?;
     *reference_slot
         .lock()
         .expect("Linux echo reference lock poisoned") = Some(reference);
@@ -1388,10 +1298,12 @@ fn try_start_microphone_stream(
     stop: &Arc<std::sync::atomic::AtomicBool>,
     runtime_error: &Arc<std::sync::Mutex<Option<BackendError>>>,
 ) -> Result<cpal::Stream, BackendError> {
-    use cpal::traits::{DeviceTrait, StreamTrait};
+    use cpal::traits::StreamTrait;
 
-    let mut native = None;
-    let mut start = |supported: cpal::SupportedStreamConfig| -> Result<cpal::Stream, BackendError> {
+    start_native_input(device, |supported| {
+        if stop.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(InputError::Cancelled);
+        }
         let accepting = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let config = supported.config();
         let stream = build_input_stream(
@@ -1405,9 +1317,12 @@ fn try_start_microphone_stream(
             Arc::clone(runtime_error),
             Arc::clone(&accepting),
         )?;
+        if stop.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(InputError::Cancelled);
+        }
         stream
             .play()
-            .map_err(|error| classify_audio_error("start input stream", error.to_string()))?;
+            .map_err(|error| classify_input_error("start input stream", error))?;
         accepting.store(true, std::sync::atomic::Ordering::Release);
         log::info!(
             "[audio] capture started backend={backend} device={} format={:?} rate={}Hz channels={}",
@@ -1417,72 +1332,8 @@ fn try_start_microphone_stream(
             usize::from(supported.channels()),
         );
         Ok(stream)
-    };
-    let initial_error = match device.default_input_config() {
-        Ok(config) => {
-            native = Some(config);
-            match start(config) {
-                Ok(stream) => return Ok(stream),
-                Err(error) if error.code == BackendErrorCode::PermissionDenied => {
-                    return Err(error)
-                }
-                Err(error) => error,
-            }
-        }
-        Err(error) => classify_audio_error("default input config", error.to_string()),
-    };
-    if initial_error.code == BackendErrorCode::PermissionDenied {
-        return Err(initial_error);
-    }
-    let ranges = match device.supported_input_configs() {
-        Ok(ranges) => ranges,
-        Err(_) => return Err(initial_error),
-    };
-    try_input_candidates(
-        native_input_alternatives(native.as_ref(), ranges),
-        initial_error,
-        &mut start,
-    )
-}
-
-#[cfg(target_os = "linux")]
-fn try_input_candidates<T, U>(
-    candidates: impl IntoIterator<Item = T>,
-    mut last_error: BackendError,
-    mut start: impl FnMut(T) -> Result<U, BackendError>,
-) -> Result<U, BackendError> {
-    for candidate in candidates {
-        match start(candidate) {
-            Ok(stream) => return Ok(stream),
-            Err(error) if error.code == BackendErrorCode::PermissionDenied => return Err(error),
-            Err(error) => last_error = error,
-        }
-    }
-    Err(last_error)
-}
-
-#[cfg(target_os = "linux")]
-fn native_input_alternatives(
-    default: Option<&cpal::SupportedStreamConfig>,
-    ranges: impl IntoIterator<Item = cpal::SupportedStreamConfigRange>,
-) -> Vec<cpal::SupportedStreamConfig> {
-    let native_rate = default.map(|config| config.sample_rate());
-    let mut candidates = Vec::new();
-    for range in ranges {
-        let min = range.min_sample_rate();
-        let max = range.max_sample_rate();
-        for rate in [native_rate.unwrap_or(max).clamp(min, max), min, max] {
-            let candidate = range.with_sample_rate(rate);
-            let same = |other: &cpal::SupportedStreamConfig| {
-                other.config() == candidate.config()
-                    && other.sample_format() == candidate.sample_format()
-            };
-            if !default.is_some_and(same) && !candidates.iter().any(same) {
-                candidates.push(candidate);
-            }
-        }
-    }
-    candidates
+    })
+    .map_err(backend_input_error)
 }
 
 #[cfg(target_os = "linux")]
@@ -1519,7 +1370,7 @@ fn build_linux_reference_stream(
                     },
                     None,
                 )
-                .map_err(|error| classify_audio_error("build playback monitor", error.to_string()))
+                .map_err(|error| classify_audio_error("build playback monitor", error))
         }};
     }
     match sample_format {
@@ -1542,45 +1393,6 @@ fn build_linux_reference_stream(
     }
 }
 #[cfg(target_os = "linux")]
-fn select_input_device(
-    host: &cpal::Host,
-    preferred_device_name: Option<&str>,
-) -> Result<cpal::Device, BackendError> {
-    use cpal::traits::HostTrait;
-
-    if let Some(preferred) = preferred_device_name.filter(|name| !name.trim().is_empty()) {
-        if let Some(default) = host
-            .default_input_device()
-            .filter(|device| device.to_string() == preferred)
-        {
-            return Ok(default);
-        }
-        let devices = host
-            .input_devices()
-            .map_err(|error| classify_audio_error("enumerate input devices", error.to_string()))?;
-        let mut available: Vec<String> = Vec::new();
-        for device in devices {
-            let name = device.to_string();
-            if name == preferred {
-                return Ok(device);
-            }
-            available.push(name);
-        }
-        log::warn!(
-            "preferred Linux microphone was not found; using the default device: {preferred}; available: {available:?}"
-        );
-    }
-    let device = host.default_input_device().ok_or_else(|| {
-        BackendError::new(
-            BackendErrorCode::Platform,
-            "no Linux microphone input device is available",
-        )
-    })?;
-    log::info!("[audio] using input device: {}", device);
-    Ok(device)
-}
-
-#[cfg(target_os = "linux")]
 #[allow(clippy::too_many_arguments)]
 fn build_input_stream(
     device: &cpal::Device,
@@ -1592,7 +1404,7 @@ fn build_input_stream(
     stop: Arc<std::sync::atomic::AtomicBool>,
     runtime_error: Arc<std::sync::Mutex<Option<BackendError>>>,
     accepting: Arc<std::sync::atomic::AtomicBool>,
-) -> Result<cpal::Stream, BackendError> {
+) -> Result<cpal::Stream, InputError> {
     use cpal::traits::DeviceTrait;
 
     macro_rules! make_stream {
@@ -1642,11 +1454,18 @@ fn build_input_stream(
                     move |error| {
                         if !openless_desktop_audio::stream_has_failed(&error)
                             || !accepting_error.load(std::sync::atomic::Ordering::Acquire)
-                            || stop_for_error.load(std::sync::atomic::Ordering::Acquire) {
+                            || stop_for_error.load(std::sync::atomic::Ordering::Acquire)
+                        {
                             return;
                         }
-                        let error = classify_audio_error("input stream", error.to_string());
-                        crate::notifications::publish(if error.code == BackendErrorCode::PermissionDenied { crate::notifications::Notice::AuthorizationFailed } else { crate::notifications::Notice::DeviceLost });
+                        let error = classify_audio_error("input stream", error);
+                        crate::notifications::publish(
+                            if error.code == BackendErrorCode::PermissionDenied {
+                                crate::notifications::Notice::AuthorizationFailed
+                            } else {
+                                crate::notifications::Notice::DeviceLost
+                            },
+                        );
                         let mut slot = runtime_error_for_error
                             .lock()
                             .expect("Linux recorder error lock poisoned");
@@ -1657,7 +1476,7 @@ fn build_input_stream(
                     },
                     None,
                 )
-                .map_err(|error| classify_audio_error("build input stream", error.to_string()))
+                .map_err(|error| classify_input_error("build input stream", error))
         }};
     }
 
@@ -1690,10 +1509,9 @@ fn build_input_stream(
         cpal::SampleFormat::U8 => {
             make_stream!(u8, |sample: u8| (sample as f32 - 128.0) / 128.0)
         }
-        other => Err(BackendError::new(
-            BackendErrorCode::Unsupported,
-            format!("unsupported Linux microphone sample format: {other:?}"),
-        )),
+        other => Err(InputError::EngineFailed(format!(
+            "unsupported Linux microphone sample format: {other:?}"
+        ))),
     }
 }
 
@@ -1716,7 +1534,10 @@ impl LinuxWavWriter {
             .write(true)
             .create_new(true)
             .open(&path)?;
-        file.write_all(&wav_header(0))?;
+        if let Err(error) = file.write_all(&wav_header(0)) {
+            let _ = std::fs::remove_file(&path);
+            return Err(error);
+        }
         let available = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let archive = Arc::new(LinuxRecordingArchive {
             path: path.clone(),
@@ -1747,6 +1568,12 @@ impl LinuxWavWriter {
 impl Drop for LinuxWavWriter {
     fn drop(&mut self) {
         use std::io::{Seek as _, SeekFrom, Write as _};
+        if self.bytes_written == 0 {
+            self.available
+                .store(false, std::sync::atomic::Ordering::Release);
+            let _ = std::fs::remove_file(&self.path);
+            return;
+        }
         let result = self
             .file
             .seek(SeekFrom::Start(0))
@@ -1795,89 +1622,38 @@ fn canonical_wav_pcm(wav: &[u8]) -> Result<&[u8], BackendError> {
     Ok(&wav[44..])
 }
 
-#[cfg(any(target_os = "linux", test))]
-fn classify_audio_error(context: &str, message: String) -> BackendError {
-    let lower = message.to_ascii_lowercase();
-    let code =
-        if lower.contains("permission") || lower.contains("denied") || lower.contains("authoriz") {
-            BackendErrorCode::PermissionDenied
-        } else {
-            BackendErrorCode::Platform
-        };
-    BackendError::new(code, format!("Linux audio {context} failed: {message}"))
+#[cfg(target_os = "linux")]
+fn classify_audio_error(context: &str, error: cpal::Error) -> BackendError {
+    backend_input_error(classify_input_error(context, error))
 }
 
 #[cfg(target_os = "linux")]
-fn capture_time(info: &cpal::InputCallbackInfo) -> std::time::Instant {
-    let now = std::time::Instant::now();
-    let timestamp = info.timestamp();
-    let delay = timestamp.callback.duration_since(timestamp.capture);
-    now.checked_sub(delay).unwrap_or(now)
+fn backend_input_error(error: InputError) -> BackendError {
+    let code = match error {
+        InputError::PermissionDenied => BackendErrorCode::PermissionDenied,
+        InputError::Cancelled => BackendErrorCode::Cancelled,
+        _ => BackendErrorCode::Platform,
+    };
+    BackendError::new(code, format!("Linux audio: {error}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
     #[test]
-    fn audio_errors_keep_permission_and_platform_failures_distinct() {
+    fn backend_retains_typed_denial_and_cancellation() {
+        let denied =
+            cpal::Error::with_message(cpal::ErrorKind::PermissionDenied, "Zugriff verweigert");
         assert_eq!(
-            classify_audio_error("start", "Permission denied".to_string()).code,
+            classify_audio_error("play", denied).code,
             BackendErrorCode::PermissionDenied
         );
         assert_eq!(
-            classify_audio_error("start", "device disappeared".to_string()).code,
-            BackendErrorCode::Platform
+            backend_input_error(InputError::Cancelled).code,
+            BackendErrorCode::Cancelled
         );
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn native_alternatives_preserve_channels_format_and_advertised_rates() {
-        let range = cpal::SupportedStreamConfigRange::new(
-            2,
-            44_100,
-            48_000,
-            cpal::SupportedBufferSize::Unknown,
-            cpal::SampleFormat::F32,
-        );
-        let native = range.with_sample_rate(48_000);
-        let alternatives = native_input_alternatives(Some(&native), [range, range]);
-        assert_eq!(alternatives.len(), 1);
-        assert_eq!(alternatives[0].channels(), 2);
-        assert_eq!(alternatives[0].sample_format(), cpal::SampleFormat::F32);
-        assert_eq!(alternatives[0].sample_rate(), 44_100);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn candidates_stop_at_success_or_permission_failure() {
-        let mut attempts = Vec::new();
-        let result = try_input_candidates(
-            [1, 2, 3],
-            classify_audio_error("start", "failed".into()),
-            |candidate| {
-                attempts.push(candidate);
-                if candidate == 2 {
-                    Ok(candidate)
-                } else {
-                    Err(classify_audio_error("start", "failed".into()))
-                }
-            },
-        );
-        assert_eq!(result.unwrap(), 2);
-        assert_eq!(attempts, [1, 2]);
-        let mut attempts = 0;
-        let result: Result<(), _> = try_input_candidates(
-            [1, 2],
-            classify_audio_error("start", "failed".into()),
-            |_| {
-                attempts += 1;
-                Err(classify_audio_error("start", "permission denied".into()))
-            },
-        );
-        assert_eq!(result.unwrap_err().code, BackendErrorCode::PermissionDenied);
-        assert_eq!(attempts, 1);
     }
 
     #[test]

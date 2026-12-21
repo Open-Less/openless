@@ -25,9 +25,13 @@ use crate::issue1266_debug::{
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, StreamConfig};
+pub use openless_desktop_audio::input::InputError as RecorderError;
+use openless_desktop_audio::input::{
+    capture_time, classify_input_error, device_name, select_input_device, start_native_input,
+    try_input_candidates,
+};
 use parking_lot::Mutex;
 use serde::Serialize;
-use thiserror::Error;
 
 const TARGET_SAMPLE_RATE: u32 = 16_000;
 const LEVEL_RMS_GAIN: f32 = 4.0;
@@ -55,10 +59,6 @@ fn voice_capture_key(generation: u64) -> u64 {
     generation | VOICE_CAPTURE_KEY_PREFIX
 }
 
-fn device_name(device: &cpal::Device) -> Result<String, cpal::Error> {
-    device.description().map(|desc| desc.name().to_owned())
-}
-
 fn handle_microphone_stream_error(
     state: &StreamState,
     generation: u64,
@@ -82,7 +82,7 @@ fn handle_microphone_stream_error(
         return;
     }
     log::error!("[recorder] stream error: {error}");
-    let _ = runtime_error_tx.send(RecorderError::EngineFailed(format!("stream: {error}")));
+    let _ = runtime_error_tx.send(classify_input_error("input stream", error));
 }
 
 #[cfg_attr(
@@ -94,19 +94,6 @@ fn handle_microphone_stream_error(
     path = "../../../platforms/windows/host/src/playback_reference.rs"
 )]
 mod playback_reference;
-
-fn capture_time(info: &cpal::InputCallbackInfo) -> Instant {
-    let now = Instant::now();
-    let timestamp = info.timestamp();
-    match timestamp.callback.checked_duration_since(timestamp.capture) {
-        Some(delay) => now.checked_sub(delay).unwrap_or(now),
-        None => timestamp
-            .capture
-            .checked_duration_since(timestamp.callback)
-            .and_then(|ahead| now.checked_add(ahead))
-            .unwrap_or(now),
-    }
-}
 
 pub trait AudioConsumer: Send + Sync {
     fn consume_pcm_chunk(&self, pcm: &[u8]);
@@ -152,28 +139,6 @@ where
 pub struct MicrophoneDevice {
     pub name: String,
     pub is_default: bool,
-}
-
-#[derive(Debug, Error, Clone)]
-pub enum RecorderError {
-    #[error("microphone permission denied")]
-    PermissionDenied,
-    #[error("no microphone input device detected")]
-    NoInputDevice,
-    #[error("audio engine failed: {0}")]
-    EngineFailed(String),
-}
-
-impl RecorderError {
-    pub fn user_message(&self) -> String {
-        match self {
-            RecorderError::NoInputDevice => "未检测到麦克风，请连接麦克风后重试".to_string(),
-            RecorderError::PermissionDenied => {
-                "需要麦克风权限，请在系统设置中允许 OpenLess 使用麦克风".to_string()
-            }
-            other => format!("录音启动失败: {other}"),
-        }
-    }
 }
 
 const MAX_ARCHIVE_QUEUE_BYTES: usize = 32 * 1024 * 1024;
@@ -925,6 +890,25 @@ impl WarmCaptureSink {
                 == 1
     }
 
+    fn discard_feedback_prefix(&self, press_id: u64) {
+        let _delivery = self.delivery_gate.lock();
+        let mut state = self.state.lock();
+        let WarmCaptureSinkState::Ring { pcm, claims } = &mut *state;
+        pcm.clear();
+        if let Some(WarmCaptureClaim::Staging {
+            pcm,
+            pre_roll_bytes,
+            max_level,
+            ..
+        }) = claims.get_mut(&press_id)
+        {
+            pcm.clear();
+            *pre_roll_bytes = 0;
+            *max_level = 0.0;
+        }
+        self.activation_vad.lock().reset();
+    }
+
     fn invalidate_staging(&self) {
         let _delivery = self.delivery_gate.lock();
         let mut state = self.state.lock();
@@ -954,7 +938,7 @@ impl WarmCaptureSink {
 
 impl AudioConsumer for WarmCaptureSink {
     fn consume_pcm_chunk(&self, pcm: &[u8]) {
-        if pcm.is_empty() {
+        if pcm.is_empty() || openless_desktop_audio::cue::playing() {
             return;
         }
         let _delivery = self.delivery_gate.lock();
@@ -1046,6 +1030,10 @@ pub(crate) struct WarmActiveCapture {
 }
 
 impl WarmStagedRecorder {
+    pub(crate) fn discard_feedback_prefix(&self) {
+        self.hub.sink.discard_feedback_prefix(self.press_id);
+    }
+
     pub(crate) fn capture_hub(&self) -> Arc<WarmCaptureHub> {
         Arc::clone(&self.hub)
     }
@@ -1147,8 +1135,10 @@ impl WarmActiveCapture {
     pub(crate) fn archive_status(&self) -> Option<WavArchiveStatus> {
         self.archive_status.clone()
     }
+}
 
-    pub(crate) fn stop(self) {
+impl Drop for WarmActiveCapture {
+    fn drop(&mut self) {
         self.hub.release_claim(self.press_id);
     }
 }
@@ -1410,6 +1400,7 @@ impl WarmCaptureHub {
             ArchiveTargets::default(),
             *self.processing_config.lock(),
             Some(Arc::clone(&self.sink.raw_tap)),
+            || false,
         )?;
         recorder
             .state
@@ -1513,6 +1504,24 @@ impl WarmCaptureHub {
             press_id,
             device_name,
             true,
+            STAGED_CAPTURE_MAX_BYTES,
+            Some(processing),
+        )
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn arm_after_feedback(
+        self: &Arc<Self>,
+        device_name: Option<String>,
+        processing: openless_core::AudioProcessingConfig,
+    ) -> Result<WarmStagedRecorder, RecorderError> {
+        // The upper bit belongs to voice activation. Deferred application
+        // captures do not share physical press generations.
+        let id = (1 << 62) | NEXT_CAPTURE_ID.fetch_add(1, Ordering::Relaxed);
+        self.arm_internal(
+            id,
+            device_name,
+            false,
             STAGED_CAPTURE_MAX_BYTES,
             Some(processing),
         )
@@ -1639,7 +1648,8 @@ impl WarmCaptureHub {
     }
 
     fn begin_cold_capture_locked(&self) -> Result<(), RecorderError> {
-        if self.cold_capture_active.swap(true, Ordering::AcqRel) {
+        if self.sink.has_promoted_claims() || self.cold_capture_active.swap(true, Ordering::AcqRel)
+        {
             return Err(RecorderError::EngineFailed(
                 "another microphone capture is already active".into(),
             ));
@@ -1809,6 +1819,7 @@ impl Recorder {
             ArchiveTargets::processed_only(audio_archive_path),
             processing,
             None,
+            || false,
         )
     }
 
@@ -1819,6 +1830,7 @@ impl Recorder {
         archives: ArchiveTargets,
         processing: openless_core::AudioProcessingConfig,
         raw_tap_slot: Option<Arc<Mutex<Option<Arc<RawTap>>>>>,
+        cancelled: impl Fn() -> bool,
     ) -> Result<(Self, Receiver<RecorderError>, bool), RecorderError> {
         let (startup_tx, startup_rx) = channel::<Result<(), RecorderError>>();
         let (runtime_error_tx, runtime_error_rx) = channel::<RecorderError>();
@@ -1892,18 +1904,14 @@ impl Recorder {
             }
         };
 
-        let startup_result = match startup_rx.recv() {
+        let startup_result = match openless_desktop_audio::wait_for_input(&startup_rx, cancelled) {
             Ok(result) => result,
             Err(error) => {
-                if let Some(archive) = archive_writer.as_ref() {
-                    archive.finish();
-                }
-                if let Some(raw) = raw_writer.as_ref() {
-                    raw.finish();
-                }
-                return Err(RecorderError::EngineFailed(format!(
-                    "audio thread vanished: {error}"
-                )));
+                openless_desktop_audio::abort_input_start(&stop_flag, join_handle);
+                return Err(match error {
+                    openless_desktop_audio::InputStartError::Cancelled => RecorderError::Cancelled,
+                    _ => RecorderError::EngineFailed(error.to_string()),
+                });
             }
         };
         if let Err(error) = startup_result {
@@ -1940,12 +1948,20 @@ impl Recorder {
             return;
         };
         let (done_tx, done_rx) = channel();
-        if sender.send(AudioProcessingMessage::Flush(done_tx)).is_ok() {
-            let _ = done_rx.recv();
+        if sender.send(AudioProcessingMessage::Flush(done_tx)).is_ok()
+            && done_rx.recv_timeout(Duration::from_secs(2)).is_err()
+        {
+            log::warn!("[recorder] audio processor did not acknowledge the final flush");
         }
     }
 
     pub fn stop(self) {
+        drop(self);
+    }
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
         let operation = DebugOperation::new(DebugProbe::P5);
         let _scope = operation.scope();
         operation.record(
@@ -1956,7 +1972,7 @@ impl Recorder {
                 ..DebugFacts::default()
             },
         );
-        let Recorder {
+        let Self {
             stop_flag,
             join_handle,
             archive_writer,
@@ -1969,8 +1985,11 @@ impl Recorder {
         stop_flag.store(true, Ordering::SeqCst);
         operation.mark(DebugEvent::StopSignalled);
         operation.mark(DebugEvent::JoinLock);
-        if let Some(handle) = join_handle.lock().take() {
+        if let Some(handle) = join_handle.get_mut().take() {
             handle.thread().unpark();
+            if handle.thread().id() == thread::current().id() {
+                return;
+            }
             operation.mark(DebugEvent::JoinEntered);
             let result = handle.join();
             operation.record(
@@ -2021,6 +2040,7 @@ impl Recorder {
             ArchiveTargets::default(),
             processing,
             Some(raw_tap_slot),
+            || false,
         )?;
         Ok(StagedRecorder {
             recorder: Some(recorder),
@@ -2288,30 +2308,40 @@ fn run_audio_thread(
         }
     };
 
-    let _ = startup_tx.send(Ok(()));
-    let playback_reference = if processing.echo_cancellation_enabled {
-        let stop = Arc::clone(&stop_flag);
-        let reference_state = Arc::clone(&state);
-        thread::Builder::new()
-            .name("openless-playback-reference".into())
-            .spawn(move || match playback_reference::start(&stop) {
-                Ok((stream, buffer)) => {
-                    *reference_state.reference.lock() = Some(buffer);
-                    while !stop.load(Ordering::Acquire) {
-                        thread::park_timeout(Duration::from_secs(1));
+    if startup_tx.send(Ok(())).is_err() || stop_flag.load(Ordering::Acquire) {
+        stop_flag.store(true, Ordering::Release);
+        release_capture_stream(stream);
+        *state.processor_sender.lock() = None;
+        drop(frame_tx);
+        processor.finish();
+        return;
+    }
+    let playback_reference =
+        if processing.echo_cancellation_enabled && !stop_flag.load(Ordering::Acquire) {
+            let stop = Arc::clone(&stop_flag);
+            let reference_state = Arc::clone(&state);
+            thread::Builder::new()
+                .name("openless-playback-reference".into())
+                .spawn(move || match playback_reference::start(&stop) {
+                    Ok((stream, buffer)) => {
+                        *reference_state.reference.lock() = Some(buffer);
+                        while !stop.load(Ordering::Acquire) {
+                            thread::park_timeout(Duration::from_secs(1));
+                        }
+                        drop(stream);
                     }
-                    drop(stream);
-                }
-                Err(error) => log::warn!(
-                    "[recorder] playback reference unavailable, recording without AEC: {error}"
-                ),
-            })
-            .ok()
-    } else {
-        None
-    };
-    let speaker_reference = far_end_for_reference.as_ref().and_then(|queue| {
-        match start_reference_stream(&stop_flag, queue) {
+                    Err(error) => log::warn!(
+                        "[recorder] playback reference unavailable, recording without AEC: {error}"
+                    ),
+                })
+                .ok()
+        } else {
+            None
+        };
+    let speaker_reference = far_end_for_reference
+        .as_ref()
+        .filter(|_| !stop_flag.load(Ordering::Acquire))
+        .and_then(|queue| match start_reference_stream(&stop_flag, queue) {
             Ok(stream) => Some(stream),
             Err(error) => {
                 log::warn!(
@@ -2319,8 +2349,7 @@ fn run_audio_thread(
                 );
                 None
             }
-        }
-    });
+        });
 
     let watchdog_stop = Arc::clone(&stop_flag);
     let watchdog_state = Arc::clone(&state);
@@ -2413,6 +2442,9 @@ fn build_input_stream(
     runtime_error_tx: Sender<RecorderError>,
     _processing: openless_core::AudioProcessingConfig,
 ) -> Result<(CaptureStream, cpal::Device), RecorderError> {
+    if stop_flag.load(Ordering::Acquire) {
+        return Err(RecorderError::Cancelled);
+    }
     let selecting_at = std::time::Instant::now();
     let host = cpal::default_host();
     let selected = select_input_device(&host, microphone_device_name.as_deref())?;
@@ -2424,13 +2456,15 @@ fn build_input_stream(
     };
     let initial_error = match start(selected) {
         Ok(stream) => return Ok(stream),
-        Err(RecorderError::PermissionDenied) => return Err(RecorderError::PermissionDenied),
+        Err(error) if error.stops_retry() => return Err(error),
         Err(error) => error,
     };
     log::warn!("[recorder] selected microphone failed: {initial_error}; trying other inputs");
     let default = host
         .default_input_device()
-        .and_then(|device| openless_desktop_audio::session_device(device).ok());
+        .map(openless_desktop_audio::session_device)
+        .transpose()
+        .map_err(|error| classify_input_error("snapshot fallback input", error))?;
     let default_name = default.as_ref().and_then(|device| device_name(device).ok());
     let mut candidates = Vec::new();
     if let Some(default) = default {
@@ -2438,28 +2472,20 @@ fn build_input_stream(
             candidates.push(default);
         }
     }
-    if let Ok(devices) = host.input_devices() {
-        candidates.extend(devices.filter(|device| {
+    match host.input_devices() {
+        Ok(devices) => candidates.extend(devices.filter(|device| {
             let name = device_name(device).ok();
             name.is_none() || (name != selected_name && name != default_name)
-        }));
-    }
-    try_input_candidates(candidates, initial_error, start)
-}
-
-fn try_input_candidates<T, U>(
-    candidates: impl IntoIterator<Item = T>,
-    mut last_error: RecorderError,
-    mut start: impl FnMut(T) -> Result<U, RecorderError>,
-) -> Result<U, RecorderError> {
-    for candidate in candidates {
-        match start(candidate) {
-            Ok(stream) => return Ok(stream),
-            Err(RecorderError::PermissionDenied) => return Err(RecorderError::PermissionDenied),
-            Err(error) => last_error = error,
+        })),
+        Err(error) => {
+            let reason = classify_input_error("enumerate fallback inputs", error);
+            if reason.stops_retry() {
+                return Err(reason);
+            }
+            log::warn!("[recorder] alternate microphone enumeration failed: {reason}");
         }
     }
-    Err(last_error)
+    try_input_candidates(candidates, initial_error, start)
 }
 
 fn start_device_stream(
@@ -2469,43 +2495,10 @@ fn start_device_stream(
     stop_flag: &Arc<AtomicBool>,
     runtime_error_tx: &Sender<RecorderError>,
 ) -> Result<cpal::Stream, RecorderError> {
-    let mut default = None;
-    let initial_error = match device.default_input_config() {
-        Ok(config) => {
-            default = Some(config);
-            match start_native_config(
-                device,
-                config,
-                frame_tx,
-                state,
-                stop_flag,
-                runtime_error_tx,
-                None,
-            ) {
-                Ok(stream) => return Ok(stream),
-                Err(RecorderError::PermissionDenied) => {
-                    return Err(RecorderError::PermissionDenied)
-                }
-                Err(error) => error,
-            }
-        }
-        Err(error) => classify_input_error("default_input_config", error),
-    };
-    if matches!(
-        initial_error,
-        RecorderError::PermissionDenied | RecorderError::NoInputDevice
-    ) {
-        return Err(initial_error);
+    if stop_flag.load(Ordering::Acquire) {
+        return Err(RecorderError::Cancelled);
     }
-    let ranges = match device.supported_input_configs() {
-        Ok(ranges) => ranges,
-        Err(error) if error.kind() == cpal::ErrorKind::PermissionDenied => {
-            return Err(RecorderError::PermissionDenied);
-        }
-        Err(_) => return Err(initial_error),
-    };
-    let configs = native_input_alternatives(default.as_ref(), ranges);
-    try_input_candidates(configs, initial_error, |config| {
+    start_native_input(device, |config| {
         start_native_config(
             device,
             config,
@@ -2516,29 +2509,6 @@ fn start_device_stream(
             None,
         )
     })
-}
-
-fn native_input_alternatives(
-    default: Option<&cpal::SupportedStreamConfig>,
-    ranges: impl IntoIterator<Item = cpal::SupportedStreamConfigRange>,
-) -> Vec<cpal::SupportedStreamConfig> {
-    let native_rate = default.map(|config| config.sample_rate());
-    let mut candidates = Vec::new();
-    for range in ranges {
-        let min = range.min_sample_rate();
-        let max = range.max_sample_rate();
-        for rate in [native_rate.unwrap_or(max).clamp(min, max), min, max] {
-            let candidate = range.with_sample_rate(rate);
-            let same = |other: &cpal::SupportedStreamConfig| {
-                other.config() == candidate.config()
-                    && other.sample_format() == candidate.sample_format()
-            };
-            if !default.is_some_and(same) && !candidates.iter().any(same) {
-                candidates.push(candidate);
-            }
-        }
-    }
-    candidates
 }
 
 fn start_native_config(
@@ -2574,6 +2544,9 @@ fn start_native_config(
         candidate,
     )?;
     state.log_startup_phase("stream_built", building_at.elapsed());
+    if stop_flag.load(Ordering::Acquire) {
+        return Err(RecorderError::Cancelled);
+    }
     let playing_at = std::time::Instant::now();
     if initial_open {
         // A backend may synchronously notify a failure or produce a first frame
@@ -2631,105 +2604,8 @@ fn start_native_config(
     Ok(stream)
 }
 
-pub(crate) fn default_input_matches_preference(
-    preferred: Option<&str>,
-    default_name: Option<&str>,
-) -> bool {
-    match preferred.map(str::trim).filter(|name| !name.is_empty()) {
-        None => true,
-        Some(preferred) => default_name == Some(preferred),
-    }
-}
-
-fn select_input_device(
-    host: &cpal::Host,
-    microphone_device_name: Option<&str>,
-) -> Result<cpal::Device, RecorderError> {
-    let preferred = microphone_device_name
-        .map(str::trim)
-        .filter(|name| !name.is_empty());
-    if let Some(device) = host
-        .default_input_device()
-        .and_then(|device| openless_desktop_audio::session_device(device).ok())
-    {
-        if default_input_matches_preference(preferred, device_name(&device).ok().as_deref()) {
-            return Ok(device);
-        }
-        let devices = host
-            .input_devices()
-            .map_err(|e| classify_input_error("input_devices", e))?;
-        for candidate in devices {
-            if device_name(&candidate).ok().as_deref() == preferred {
-                return Ok(candidate);
-            }
-        }
-        log::warn!(
-            "[recorder] preferred input device not found; falling back to default: {}",
-            preferred.unwrap_or_default()
-        );
-        return Ok(device);
-    }
-
-    if let Some(preferred) = preferred {
-        let devices = host
-            .input_devices()
-            .map_err(|e| classify_input_error("input_devices", e))?;
-        for device in devices {
-            if device_name(&device).ok().as_deref() == Some(preferred) {
-                return Ok(device);
-            }
-        }
-        log::warn!(
-            "[recorder] preferred input device not found; falling back to default: {preferred}"
-        );
-    }
-    host.input_devices()
-        .map_err(|error| classify_input_error("input_devices", error))?
-        .next()
-        .ok_or(RecorderError::NoInputDevice)
-}
-
-/// CPAL wraps native errors with localized messages. Prefer the stable kind
-/// and use driver text only for otherwise unclassified backend failures.
-fn classify_input_error(operation: &str, error: cpal::Error) -> RecorderError {
-    match error.kind() {
-        cpal::ErrorKind::DeviceNotAvailable => return RecorderError::NoInputDevice,
-        cpal::ErrorKind::PermissionDenied => return RecorderError::PermissionDenied,
-        cpal::ErrorKind::BackendError | cpal::ErrorKind::Other => {
-            let message = error.to_string().to_lowercase();
-            if is_no_device_error(&message) {
-                return RecorderError::NoInputDevice;
-            }
-            if ["permission", "denied", "authoriz"]
-                .iter()
-                .any(|word| message.contains(word))
-            {
-                return RecorderError::PermissionDenied;
-            }
-        }
-        _ => {}
-    }
-    RecorderError::EngineFailed(format!("{operation}: {error}"))
-}
-
 fn classify_build_stream_err(error: cpal::Error) -> RecorderError {
     classify_input_error("build_input_stream", error)
-}
-
-fn is_no_device_error(lower: &str) -> bool {
-    [
-        "no default input device",
-        "no default input",
-        "no input device",
-        "no device",
-        "device not found",
-        "device not available",
-        "not connected",
-        "unplugged",
-        "disconnected",
-    ]
-    .iter()
-    .any(|pattern| lower.contains(pattern))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3231,7 +3107,7 @@ fn activate_input_reopen(
                     return Ok(true);
                 }
                 InputReopenCandidate::Failed(error) => {
-                    return Err(RecorderError::EngineFailed(format!("stream: {error}")));
+                    return Err(classify_input_error("input stream", error));
                 }
                 InputReopenCandidate::Waiting => {}
             }

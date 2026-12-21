@@ -1,6 +1,12 @@
 //! Desktop audio policies shared by the GPUI app and Linux CLI.
 
 pub mod cue;
+pub mod input;
+mod mute;
+mod session;
+mod startup;
+pub use session::{abort_input_start, CaptureLease, StartError};
+pub use startup::{wait_for_input, InputStartError};
 
 /// Select the current physical endpoint once per session. WASAPI virtual
 /// defaults can follow unrelated system changes during an active recording.
@@ -46,7 +52,12 @@ mod tests {
         for kind in [Xrun, DeviceChanged, RealtimeDenied] {
             assert!(!stream_has_failed(&kind.into()));
         }
-        for kind in [PermissionDenied, DeviceNotAvailable, StreamInvalidated, BackendError] {
+        for kind in [
+            PermissionDenied,
+            DeviceNotAvailable,
+            StreamInvalidated,
+            BackendError,
+        ] {
             assert!(stream_has_failed(&kind.into()));
         }
     }

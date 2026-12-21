@@ -19,7 +19,8 @@ const inward = new Map([
   ['openless-macos', ['openless-core', 'openless-domain', 'openless-application']],
   ['openless-windows', ['openless-core', 'openless-domain', 'openless-application']],
   ['openless-remote-tls', []],
-  ['openless-desktop-audio', ['cpal']],
+  ['openless-linux-native', []],
+  ['openless-desktop-audio', ['cpal', 'openless-domain', 'openless-linux-native']],
   ['openless-sherpa-engine', ['openless-core', 'openless-domain', 'openless-application']],
 ]);
 const domainTech = new Set([
@@ -103,7 +104,7 @@ function checkRepository(files) {
     }
     legacyPaths += paths.length;
   }
-  if (legacyPaths > 118) throw new Error('Legacy Rust module references grew to ' + legacyPaths);
+  if (legacyPaths > 116) throw new Error('Legacy Rust module references grew to ' + legacyPaths);
   process.stdout.write('[arch] Legacy path references remaining: ' + legacyPaths + '\n');
 }
 
@@ -124,14 +125,14 @@ export function runArchitectureChecks({ dryRun = false, structuralOnly = false }
   // Keep end-of-maintenance notices visible without downgrading vulnerabilities.
   run('cargo', ['deny', '--locked', 'check', '--warn', 'unmaintained']);
   const host = detectHostPlatform();
-  const packages = ['openless-build-support', 'openless-core', 'openless-ask-host', 'openless-capsule',
+  const packages = ['openless-build-support', 'openless-domain', 'openless-core', 'openless-ask-host', 'openless-capsule',
     'openless-desktop-audio', 'openless-sherpa-engine', 'openless-remote-tls'];
   if (host === 'macos' || host === 'windows') {
     packages.push('openless-' + host);
     packages.push('openless-desktop-host', 'openless-desktop', 'openless-ui');
     if (host === 'macos') packages.push('openless-ios-host');
   } else if (host === 'linux') {
-    packages.push('openless-linux-host', 'openless-linux-runtime', 'openless-linux-desktop', 'openless-ui');
+    packages.push('openless-linux-native', 'openless-linux-host', 'openless-linux-runtime', 'openless-linux-desktop', 'openless-ui');
   }
   run('cargo', ['clippy', '--locked', '--all-targets', '--no-deps',
     ...packages.flatMap(name => ['--package', name]), '--', '-D', 'warnings']);

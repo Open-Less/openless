@@ -4,11 +4,18 @@
 set -euo pipefail
 cli=$(realpath "$1")
 test -x "$cli"
+contract=""
+if [[ ${2:-} == --audio ]]; then
+  contract=$(cargo test --locked -p openless-linux-host --test cpal_contract --no-run --message-format=json |
+    python3 -c 'import json,sys; print(*[e["executable"] for e in map(json.loads,sys.stdin) if e.get("executable") and e["target"]["name"]=="cpal_contract"])')
+  test -x "$contract"
+fi
 sandbox=$(mktemp -d)
 trap 'rm -rf -- "$sandbox"' EXIT
 env -i PATH="$PATH" HOME="$sandbox" XDG_RUNTIME_DIR="$sandbox" \
   OPENLESS_DATA_DIR="$sandbox/data" PULSE_SERVER="unix:$sandbox/pulse/native" \
-  LANG=C.UTF-8 LC_ALL=C.UTF-8 dbus-run-session -- bash -euo pipefail -s -- "$cli" <<'TEST'
+  LANG=C.UTF-8 LC_ALL=C.UTF-8 ALSA_CONFIG_PATH=/dev/null \
+  dbus-run-session -- bash -euo pipefail -s -- "$cli" "$contract" <<'TEST'
 cd "$HOME"
 cli=$1
 mkdir -m 700 pulse
@@ -67,4 +74,93 @@ wait "$app"
 # Even short-lived test recordings would add another source-output event.
 test "$(grep -c "Event 'new' on source-output" events.log)" = 1
 echo "PASS Linux input hotplug, monitor filtering, passive permission queries and shutdown"
+if [[ -n "$2" ]]; then
+  export OPENLESS_AUDIO_FIXTURE="$HOME"
+  pactl load-module module-remap-source master=ol_qa.monitor source_name=ol_fixture \
+    source_properties=device.description=OpenLessFixture >/dev/null
+  pactl set-default-source ol_fixture
+  parec --device=ol_qa.monitor --raw --format=s16le --rate=16000 --channels=1 --latency-msec=15 >speaker.pcm &
+  monitor=$!
+  for i in {1..80}; do
+    if [[ -s speaker.pcm ]]; then break; fi
+    sleep .05
+  done
+  test -s speaker.pcm
+  timeout 30 "$2" --ignored --nocapture --exact isolated_pulse_session_owns_feedback_and_restores_only_the_original_sink
+  kill -INT "$monitor"
+  wait "$monitor" || true
+  python3 - <<'WAVE'
+import array, math
+samples = array.array("h", open("speaker.pcm", "rb").read())
+# The envelope decays exponentially into silence. Check the actual notes
+# and their spacing instead of thresholding the nominal 265 ms duration.
+start = next((i for i, value in enumerate(samples) if abs(value) > 900), None)
+assert start is not None, "no audible start cue reached the virtual speaker"
+def amplitude(segment, frequency):
+    angle = 2 * math.pi * frequency / 16_000
+    sine = sum(v * math.sin(angle * i) for i, v in enumerate(segment))
+    cosine = sum(v * math.cos(angle * i) for i, v in enumerate(segment))
+    return 2 * math.hypot(sine, cosine) / len(segment)
+for offset_ms, pitch, other in ((0, 880, 1108.73), (95, 1108.73, 880)):
+    pos = start + offset_ms * 16
+    segment = samples[pos:pos + 32 * 16]
+    assert len(segment) == 512
+    tone = amplitude(segment, pitch)
+    assert tone > 600 and tone > 4 * amplitude(segment, other), (offset_ms, pitch, tone)
+    print(f"verified {pitch} Hz at +{offset_ms} ms, amplitude {tone:.1f}")
+assert max(map(abs, samples[start + 270 * 16:]), default=0) < 300, "unexpected late playback"
+print("PASS both start notes, clean microphone frames and output restoration")
+
+WAVE
+fi
 TEST
+
+if [[ -n "$contract" ]]; then
+  test -x "$(command -v wireplumber)"
+  test -x "$(command -v wpctl)"
+  export contract
+  dir="$sandbox/wire"
+  mkdir -m 700 "$dir"
+env -i PATH="$PATH" HOME="$dir" XDG_RUNTIME_DIR="$dir" LC_ALL=C.UTF-8 \
+  OPENLESS_AUDIO_FIXTURE="$dir" dbus-run-session -- bash -euo pipefail -s -- "$contract" <<'PWT'
+cd "$HOME"
+cleanup() {
+  for child in $(jobs -pr); do kill -TERM "$child" 2>/dev/null || true; done
+  wait || true
+}
+trap cleanup EXIT
+start() {
+  pipewire >pw.log 2>&1 &
+  server=$!
+  for i in {1..60}; do [[ -S "$HOME/pipewire-0" ]] && break; sleep .05; done
+  wireplumber >wp.log 2>&1 &
+  manager=$!
+  pw-cli create-node adapter '{ factory.name = support.null-audio-sink node.name = ol_sink node.description = OpenLessOutput media.class = Audio/Sink object.linger = true audio.position = [ FL FR ] }'
+  for i in {1..60}; do
+    if wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null |grep -q ol_sink; then return; fi
+    sleep .05
+  done
+  tail -8 wp.log; wpctl status; exit 1
+}
+start
+
+wpctl set-mute @DEFAULT_AUDIO_SINK@ 0
+wpctl status | sed -n '1p'
+timeout 25 "$1" --ignored --exact isolated_pipewire_replaced_server_is_not_unmuted &
+check=$!
+for i in {1..150}; do
+  kill -0 "$check"
+  [[ -f "$HOME/restart" ]] && break
+  sleep .04
+done
+test -f "$HOME/restart"
+kill -TERM "$manager" "$server"
+wait "$manager" || true
+wait "$server" || true
+start
+wpctl status | sed -n '1p'
+wpctl set-mute @DEFAULT_AUDIO_SINK@ 1
+touch "$HOME/replaced"
+wait "$check"
+PWT
+fi

@@ -138,18 +138,24 @@ async fn dispatch(
         }
         return;
     }
-    let previous = core.snapshot().dictation.session_id;
-    let worker = core.clone();
-    let mut operation = runtime::spawn(async move {
-        report(&worker, worker.dispatch_dictation_hotkey_edge(edge).await);
-    });
-    if let Some(id) = previous {
-        tokio::select! {
-            _=&mut operation=>{},
-            _=core.wait_for_dictation_submission(id)=>{},
-        }
-    } else {
-        let _ = operation.await;
+    report(&core, core.dispatch_dictation_hotkey_edge(edge).await);
+}
+
+// Enter Core's synchronous edge arbitration in FIFO order, but let the
+// runtime drive every subsequent await. A start cue, network preparation or
+// transcription must never hold a physical key release behind it.
+fn submit_edge(
+    core: Arc<OpenLessBackend>,
+    edge: Edge,
+    activation: Arc<Mutex<VoiceActivationFeedback>>,
+) {
+    let runtime = runtime::handle();
+    let _entered = runtime.enter();
+    let mut task = Box::pin(dispatch(core, edge, activation));
+    let waker = futures_util::task::noop_waker();
+    let mut cx = std::task::Context::from_waker(&waker);
+    if std::future::Future::poll(task.as_mut(), &mut cx).is_pending() {
+        runtime.spawn(task);
     }
 }
 
@@ -374,11 +380,11 @@ impl Platform {
             }
             let Some(core) = weak.upgrade() else { return };
             match event {
-                HotkeyEvent::Pressed { press_id, at } => runtime::handle().block_on(dispatch(
+                HotkeyEvent::Pressed { press_id, at } => submit_edge(
                     core,
                     Edge::Pressed { press_id, at },
                     activation.clone(),
-                )),
+                ),
                 HotkeyEvent::Released {
                     press_id,
                     at,
@@ -387,11 +393,11 @@ impl Platform {
                     if combined {
                         core.accept_voice_activation_hotkey_edge(Edge::Combined { press_id, at });
                     }
-                    runtime::handle().block_on(dispatch(
+                    submit_edge(
                         core,
                         Edge::Released { press_id, at },
                         activation.clone(),
-                    ));
+                    );
                 }
                 HotkeyEvent::TranslationShiftTapped(c) => report(
                     &core,
@@ -431,14 +437,14 @@ impl Platform {
         let activation = self.activation.clone();
         relay("abort", aborts, move |edge| {
             if let Some(core) = weak.upgrade() {
-                runtime::spawn(dispatch(
+                submit_edge(
                     core,
                     Edge::Combined {
                         at: edge.at,
                         press_id: edge.press_id,
                     },
                     activation.clone(),
-                ));
+                );
             }
         })?;
         let mut combos = vec![];
@@ -890,12 +896,7 @@ impl openless_ui::Platform for Platform {
     ) -> anyhow::Result<()> {
         crate::output::play(path, state)
     }
-    fn recording(&self, active: bool, cue: bool) {
+    fn set_recording_escape(&self, active: bool) {
         hotkey::set_esc_exclusive(active);
-        if active && cue {
-            openless_desktop_audio::cue::play_start();
-        } else if !active {
-            openless_desktop_audio::cue::stop();
-        }
     }
 }

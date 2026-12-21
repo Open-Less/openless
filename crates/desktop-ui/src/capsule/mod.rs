@@ -582,7 +582,7 @@ impl Workspace {
         let audio = capture.session_id.filter(|_| recording);
         if self.overlay.audio != audio {
             self.overlay.audio = audio;
-            self.desktop.platform.recording(audio.is_some(), false);
+            self.desktop.platform.set_recording_escape(audio.is_some());
         }
         self.overlay.jobs = jobs.into_iter().filter(pending).collect();
         if recording {
@@ -701,7 +701,7 @@ impl Workspace {
                         self.overlay.audio = state.session_id;
                         self.desktop
                             .platform
-                            .recording(true, self.prefs.audio_cue_on_record);
+                            .set_recording_escape(true);
                     }
                 } else {
                     if self.overlay.audio.is_some()
@@ -709,7 +709,7 @@ impl Workspace {
                             || self.desktop.core.snapshot().dictation.session_id.is_none())
                     {
                         self.overlay.audio = None;
-                        self.desktop.platform.recording(false, false);
+                        self.desktop.platform.set_recording_escape(false);
                     }
                     if self.overlay.audio.is_some() || self.overlay.preview {
                         return;
@@ -795,7 +795,7 @@ impl Workspace {
                 let active = self.desktop.core.snapshot().dictation;
                 if !matches!(active.phase, D::Recording | D::Starting) && !self.overlay.preview {
                     if self.overlay.audio.take().is_some() {
-                        self.desktop.platform.recording(false, false);
+                        self.desktop.platform.set_recording_escape(false);
                     }
                     if let Some(job) = self.overlay.jobs.first() {
                         self.present_capsule(payload(job), event.sequence, cx);

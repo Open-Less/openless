@@ -22,22 +22,19 @@ pub(super) fn run(stream: &mut UnixStream, host: &Arc<crate::Host>, request: &Va
             output_target: if request["note"] == true { openless_core::DictationOutputTarget::QuickNote } else { openless_core::DictationOutputTarget::ForegroundApp },
             ..Default::default()
         };
-        let session = match backend.start_terminal_dictation_with_feedback(options, || async {
-            if request["cues"] == false { return Ok(()); }
-            match tokio::task::spawn_blocking(openless_linux_host::terminal_start_cue).await {
-                Ok(Ok(())) => Ok(()),
-                _ => Err(openless_core::BackendError::new(openless_core::BackendErrorCode::Platform,
-                    "No start cue could be played; recording was not started")),
-            }
+        let mut byte = [0u8; 1];
+        let session = match backend.start_terminal_dictation(options, request["cues"] != false, async {
+            let _ = peer.read(&mut byte).await;
         }).await {
             Ok(session) => session,
+            Err(error) if error.code == openless_core::BackendErrorCode::Cancelled =>
+                return json!({"ok": false, "cancelled": true, "error": "terminal client disconnected or cancelled"}),
             Err(error) => return json!({"ok": false, "error": error.to_string()}),
         };
         let deadline = tokio::time::sleep(Duration::from_secs(30 * 60));
         tokio::pin!(deadline);
         let stalled = tokio::time::sleep(Duration::from_secs(5));
         tokio::pin!(stalled);
-        let mut byte = [0u8; 1];
         loop {
             tokio::select! {
                 biased;

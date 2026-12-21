@@ -288,6 +288,7 @@ pub use credentials::{
     CredentialNamespace, CredentialStore, InMemoryCredentialStore, ProviderChannelId, ProviderSlot,
     ProviderType, SecretValue, UnsupportedCredentialStore,
 };
+pub use openless_domain::recording::{CaptureFeedback, StartCue};
 pub use dictation_context::{
     build_asr_prompt, eligible_polish_context_turns, DictationAudioSource, DictationContext,
     DictationInsertionContext, DictationOutputTarget, DictationPolishContext,

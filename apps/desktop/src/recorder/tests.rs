@@ -427,7 +427,18 @@ fn only_live_microphone_errors_reach_the_recorder() {
     );
     assert!(matches!(
         receiver.try_recv(),
-        Ok(RecorderError::EngineFailed(_))
+        Ok(RecorderError::NoInputDevice)
+    ));
+    handle_microphone_stream_error(
+        &first,
+        first.current_stream_generation.load(Ordering::Acquire),
+        None,
+        cpal::Error::with_message(cpal::ErrorKind::PermissionDenied, "拒绝访问"),
+        &sender,
+    );
+    assert!(matches!(
+        receiver.try_recv(),
+        Ok(RecorderError::PermissionDenied)
     ));
 }
 
@@ -613,6 +624,65 @@ fn warm_promotion_replays_staged_prefix_to_finish_consumer() {
 }
 
 #[test]
+fn promotion_after_a_feedback_cue_starts_with_the_first_clean_frame() {
+    let sink = WarmCaptureSink::new(STAGED_CAPTURE_MAX_BYTES);
+    let formal = Arc::new(RecordingConsumer::default());
+    let finish = Arc::new(RecordingConsumer::default());
+    sink.consume_pcm_chunk(&[1, 2]);
+    sink.arm_with_limit(10, true, STAGED_CAPTURE_MAX_BYTES)
+        .unwrap();
+    sink.set_activation_consumer_during_capture(
+        Some(Arc::clone(&finish) as Arc<dyn AudioConsumer>),
+    );
+    sink.consume_pcm_chunk(&[3, 4]);
+    sink.discard_feedback_prefix(10);
+    sink.consume_pcm_chunk(&[5, 6]);
+    sink.promote(
+        10,
+        Arc::clone(&formal) as Arc<dyn AudioConsumer>,
+        Arc::new(|_| {}),
+        None,
+        None,
+    )
+    .unwrap();
+    sink.consume_pcm_chunk(&[7, 8]);
+    assert_eq!(formal.chunks.lock().unwrap().concat(), [5, 6, 7, 8]);
+    assert_eq!(finish.chunks.lock().unwrap().concat(), [5, 6, 7, 8]);
+}
+
+#[test]
+fn dropping_a_late_capture_closes_the_native_stream_and_releases_warm_claims() {
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let stopped = Arc::clone(&stop_flag);
+    let (released, observed) = channel();
+    let worker = std::thread::spawn(move || {
+        while !stopped.load(Ordering::Acquire) {
+            std::thread::park_timeout(Duration::from_millis(10));
+        }
+        released.send(()).unwrap();
+    });
+    drop(Recorder {
+        stop_flag,
+        join_handle: Mutex::new(Some(worker)),
+        archive_writer: None,
+        raw_archive_writer: None,
+        state: Arc::new(StreamState::new()),
+    });
+    observed
+        .try_recv()
+        .expect("drop must wait for stream close");
+
+    let hub = WarmCaptureHub::new();
+    hub.sink.arm(5, false).unwrap();
+    drop(WarmActiveCapture {
+        hub: Arc::clone(&hub),
+        press_id: 5,
+        archive_status: None,
+    });
+    assert!(!hub.sink.has_claims());
+}
+
+#[test]
 fn warm_promotion_replays_bounded_preroll_to_formal_consumer() {
     let sink = WarmCaptureSink::new(STAGED_CAPTURE_MAX_BYTES);
     let formal = Arc::new(RecordingConsumer::default());
@@ -709,23 +779,6 @@ fn linked_pause_preserves_promoted_recording_until_its_claim_releases() {
 }
 
 #[test]
-fn saved_default_microphone_matches_a_trimmed_device_name() {
-    assert!(default_input_matches_preference(
-        None,
-        Some("MacBook Air麦克风")
-    ));
-    assert!(default_input_matches_preference(
-        Some(" MacBook Air麦克风 "),
-        Some("MacBook Air麦克风")
-    ));
-    assert!(!default_input_matches_preference(
-        Some("外接麦克风"),
-        Some("MacBook Air麦克风")
-    ));
-    assert!(!default_input_matches_preference(Some("外接麦克风"), None));
-}
-
-#[test]
 fn activation_vad_skips_silence_and_preserves_speech_onset() {
     let sink = WarmCaptureSink::new(STAGED_CAPTURE_MAX_BYTES);
     let activation = Arc::new(RecordingConsumer::default());
@@ -813,54 +866,6 @@ fn activation_fault_handler_uses_voice_generation_not_stream_generation() {
     hub.stop_after_runtime_error(0, RecorderError::EngineFailed("stream failed".into()));
 
     assert!(called.load(Ordering::Acquire));
-}
-
-#[test]
-fn native_alternatives_preserve_channels_format_and_advertised_rates() {
-    let range = cpal::SupportedStreamConfigRange::new(
-        2,
-        44_100,
-        48_000,
-        cpal::SupportedBufferSize::Unknown,
-        SampleFormat::F32,
-    );
-    let native = range.with_sample_rate(48_000);
-    let alternatives = native_input_alternatives(Some(&native), [range, range]);
-    assert_eq!(alternatives.len(), 1);
-    assert_eq!(alternatives[0].channels(), 2);
-    assert_eq!(alternatives[0].sample_format(), SampleFormat::F32);
-    assert_eq!(alternatives[0].sample_rate(), 44_100);
-}
-
-#[test]
-fn startup_uses_candidates_in_order_and_stops_after_success() {
-    let mut attempted = Vec::new();
-    let result = try_input_candidates(
-        ["native", "alternative", "other device"],
-        RecorderError::NoInputDevice,
-        |candidate| {
-            attempted.push(candidate);
-            if candidate == "alternative" {
-                Ok(candidate)
-            } else {
-                Err(RecorderError::EngineFailed(candidate.into()))
-            }
-        },
-    )
-    .unwrap();
-    assert_eq!(result, "alternative");
-    assert_eq!(attempted, ["native", "alternative"]);
-}
-
-#[test]
-fn permission_failure_never_probes_more_devices() {
-    let mut attempts = 0;
-    let result: Result<(), _> = try_input_candidates([1, 2], RecorderError::NoInputDevice, |_| {
-        attempts += 1;
-        Err(RecorderError::PermissionDenied)
-    });
-    assert!(matches!(result, Err(RecorderError::PermissionDenied)));
-    assert_eq!(attempts, 1);
 }
 
 fn dropout_signal(secs: f64, channels: usize, rate: u32, amplitude: f32) -> Vec<f32> {
@@ -1935,56 +1940,4 @@ fn wav_archive_writer_drop_finishes_and_backfills_wav_header() {
     assert_eq!(&wav[44..], &[11, 22, 33, 44, 55, 66]);
     assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()), 6);
     std::fs::remove_file(path).unwrap();
-}
-
-#[test]
-fn no_device_errors_are_recognized() {
-    for message in [
-        "no default input device",
-        "No input device is available",
-        "device not found",
-        "default device is not connected",
-        "unplugged microphone",
-    ] {
-        assert!(
-            super::is_no_device_error(&message.to_lowercase()),
-            "should classify as no-device: {message}"
-        );
-    }
-}
-
-#[test]
-fn permission_errors_are_not_no_device() {
-    for message in ["access denied", "permission denied", "not authorized"] {
-        assert!(
-            !super::is_no_device_error(&message.to_lowercase()),
-            "should NOT classify as no-device: {message}"
-        );
-    }
-}
-
-#[test]
-fn localized_native_input_errors_keep_their_kind_at_every_stage() {
-    use cpal::ErrorKind::*;
-    for operation in [
-        "default_input_config",
-        "input_devices",
-        "build_input_stream",
-    ] {
-        let denied = cpal::Error::with_message(PermissionDenied, "拒绝访问");
-        let missing = cpal::Error::with_message(DeviceNotAvailable, "デバイスが見つかりません");
-        let unrelated = cpal::Error::with_message(DeviceBusy, "access denied by another stream");
-        assert!(matches!(
-            classify_input_error(operation, denied),
-            RecorderError::PermissionDenied
-        ));
-        assert!(matches!(
-            classify_input_error(operation, missing),
-            RecorderError::NoInputDevice
-        ));
-        assert!(matches!(
-            classify_input_error(operation, unrelated),
-            RecorderError::EngineFailed(_)
-        ));
-    }
 }

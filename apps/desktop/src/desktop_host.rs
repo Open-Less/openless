@@ -125,7 +125,10 @@ pub fn monitor(host: &AppHandle, preview: openless_ui::MicrophonePreview) -> any
         anyhow::bail!("Core unavailable")
     };
     let hub = crate::recorder::warm_capture_hub();
-    anyhow::ensure!(hub.begin_preview(), "Microphone busy");
+    anyhow::ensure!(
+        !openless_desktop_audio::CaptureLease::active() && hub.begin_preview(),
+        "Microphone busy"
+    );
     let result = (|| {
         runtime::handle().block_on(
             core.stop_voice_activation(openless_core::VoiceActivationStopReason::Disabled),
@@ -133,6 +136,10 @@ pub fn monitor(host: &AppHandle, preview: openless_ui::MicrophonePreview) -> any
         let state = microphone(host);
         {
             let _operation = state.operation.lock();
+            anyhow::ensure!(
+                !openless_desktop_audio::CaptureLease::active(),
+                "Microphone busy"
+            );
             if let Some(existing) = state.recorder.lock().take() {
                 existing.stop()
             }

@@ -13,6 +13,14 @@ format selection. It returns a concrete device or a typed failure, without
 enumerating every endpoint or falling back to a live virtual default. A
 borrowed MTA is checked again on each call and never uninitialized by CPAL.
 
+PulseAudio recording streams in `src/host/pulseaudio/mod.rs` set
+`no_move` on the selected input. If it disappears, the server terminates the
+stream so the application can report the fault and release the recording.
+The Linux audio integration test removes a live source while the only
+remaining source is a monitor of speaker output. Both PulseAudio and PipeWire
+expose `is_playback_monitor()` using native device roles. These inputs may
+serve echo cancellation, but cannot become a microphone after disconnection.
+
 ## 1. Linux PipeWire patch (`src/host/pipewire/device.rs`)
 
 Upstream 0.18.2 does not expose per-stream PipeWire properties. The small patch

@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/build-support",
+    "crates/domain",
     "crates/micyou-dsp",
     "crates/micyou-infer",
     "crates/ask-host",
@@ -17,6 +18,7 @@ members = [
     "apps/desktop/linux",
     "platforms/macos",
     "platforms/windows",
+    "platforms/linux/native",
     "platforms/linux/host",
     "platforms/linux/runtime",
     "platforms/ios-host",
@@ -26,6 +28,7 @@ members = [
 # Host-neutral checks by default. Each product is selected explicitly by ./build.
 default-members = [
     "crates/build-support",
+    "crates/domain",
     "crates/micyou-dsp",
     "crates/micyou-infer",
     "crates/ask-host",

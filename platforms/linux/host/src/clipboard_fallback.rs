@@ -239,7 +239,7 @@ pub fn copy_to_system_clipboard(text: &str) -> Result<ClipboardBackend, BackendE
 }
 
 fn read_tool_stdout(program: &str, args: &[&str]) -> Result<Option<String>, String> {
-    let output = crate::active_window::bounded_probe_output(
+    let output = openless_linux_native::process::bounded_probe_output(
         Command::new(program).args(args),
         TOOL_TIMEOUT,
         TEXT_LIMIT,

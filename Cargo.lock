@@ -5959,7 +5959,9 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e1eebcea8b0dbff5f7c8504f3107c68fc061a3eb44932051c8cf8a68d969c3b2"
 dependencies = [
+ "block2 0.6.2",
  "dispatch2",
+ "libc",
  "objc2 0.6.5",
  "objc2-core-audio-types",
  "objc2-core-foundation",
@@ -6408,6 +6410,7 @@ dependencies = [
  "num-traits",
  "once_cell",
  "openless-core",
+ "openless-domain",
  "parking_lot",
  "rand 0.10.5",
  "regex",
@@ -6502,8 +6505,21 @@ dependencies = [
 name = "openless-desktop-audio"
 version = "0.1.0"
 dependencies = [
+ "block2 0.6.2",
+ "core-foundation 0.10.0",
+ "coreaudio-sys",
  "cpal",
+ "dispatch2",
+ "libc",
  "log",
+ "objc2-core-audio",
+ "openless-domain",
+ "openless-linux-native",
+ "pulseaudio",
+ "socket2",
+ "thiserror 2.0.21",
+ "windows 0.58.0",
+ "windows-core 0.58.0",
 ]
 
 [[package]]
@@ -6528,6 +6544,10 @@ dependencies = [
  "url",
  "uuid",
 ]
+
+[[package]]
+name = "openless-domain"
+version = "0.1.0"
 
 [[package]]
 name = "openless-harmony-host"
@@ -6600,6 +6620,7 @@ dependencies = [
  "openless-build-support",
  "openless-core",
  "openless-desktop-audio",
+ "openless-linux-native",
  "openless-remote-tls",
  "openless-sherpa-engine",
  "parking_lot",
@@ -6618,6 +6639,13 @@ dependencies = [
  "wayland-protocols 0.32.13",
  "wayland-protocols-wlr",
  "x11rb 0.14.0",
+]
+
+[[package]]
+name = "openless-linux-native"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

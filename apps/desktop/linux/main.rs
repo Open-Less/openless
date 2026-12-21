@@ -113,13 +113,6 @@ impl Platform for Linux {
     fn preview_cue(&self) {
         openless_linux_host::play_cue_start();
     }
-    fn recording(&self, active: bool, cue: bool) {
-        if active && cue {
-            openless_linux_host::play_cue_start();
-        } else if !active {
-            openless_linux_host::play_cue_stop();
-        }
-    }
     fn reference_feedback(&self, id: openless_core::SessionId) -> (u32, Option<String>) {
         let status = openless_linux_host::dictation_references::feedback(id);
         (status.count, status.notice)

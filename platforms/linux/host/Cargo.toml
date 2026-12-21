@@ -38,6 +38,7 @@ local-asr = ["dep:openless-sherpa-engine", "dep:parking_lot"]
 x11-clipboard = ["dep:x11rb"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
+openless-linux-native = { path = "../native" }
 openless-remote-tls = { path = "../../../crates/remote-tls" }
 openless-sherpa-engine = { path = "../../../crates/sherpa-engine", optional = true }
 dbus = "0.9"

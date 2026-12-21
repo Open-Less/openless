@@ -1,7 +1,7 @@
 #[cfg(target_os = "linux")]
 use openless_desktop_audio::cue;
 #[cfg(target_os = "linux")]
-pub use cue::{play_start as play_cue_start, stop as play_cue_stop, terminal_start_cue, CueTone};
+pub use cue::{play_start as play_cue_start, stop as play_cue_stop, CueTone};
 
 #[derive(Clone, Copy, Debug)]
 pub enum TerminalCue {
@@ -39,7 +39,3 @@ pub fn play_cue_start() {}
 pub fn play_cue_stop() {}
 #[cfg(not(target_os = "linux"))]
 pub fn play_terminal_cue(_: TerminalCue) {}
-#[cfg(not(target_os = "linux"))]
-pub fn terminal_start_cue() -> Result<(), String> {
-    Err("Audio cue playback requires Linux".into())
-}

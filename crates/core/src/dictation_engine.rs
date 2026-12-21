@@ -644,7 +644,8 @@ impl DictationEngine for PipelineDictationEngine {
         let recorder = Arc::clone(&self.recorder);
         let transcription_engine = Arc::clone(&self.transcription);
         Box::pin(async move {
-            if cancel.is_cancelled() {
+            let progress = CancellableRecordingProgress::wrap(progress, &cancel);
+            if progress.startup_cancelled() {
                 return Err(cancelled_error(
                     "voice capture cancelled before recorder startup",
                 ));
@@ -652,7 +653,7 @@ impl DictationEngine for PipelineDictationEngine {
             let prepared = transcription_engine
                 .prepare(session_id, Arc::clone(&context))
                 .await?;
-            if cancel.is_cancelled() {
+            if progress.startup_cancelled() {
                 return Err(cancelled_error(
                     "voice capture cancelled while preparing the provider",
                 ));
@@ -671,7 +672,7 @@ impl DictationEngine for PipelineDictationEngine {
             ));
             let consumer: Arc<dyn AudioConsumer> = buffered.clone();
             let recording = recorder
-                .start(session_id, context, consumer, progress)
+                .start(session_id, context, consumer, Arc::clone(&progress))
                 .await?;
             if spill_to_archive {
                 if let Some(archive) = recording
@@ -682,7 +683,7 @@ impl DictationEngine for PipelineDictationEngine {
                 }
             }
             let transcription: Arc<dyn TranscriptionSession> = buffered.clone();
-            if cancel.is_cancelled() {
+            if progress.startup_cancelled() {
                 let (stop_result, cancel_result) =
                     futures_util::future::join(recording.stop(), transcription.cancel()).await;
                 stop_result?;
@@ -719,7 +720,7 @@ impl DictationEngine for PipelineDictationEngine {
                     }
                 }
             }
-            if cancel.is_cancelled() {
+            if progress.startup_cancelled() {
                 let (stop_result, cancel_result) =
                     futures_util::future::join(recording.stop(), transcription.cancel()).await;
                 stop_result?;
@@ -742,7 +743,8 @@ impl DictationEngine for PipelineDictationEngine {
     ) -> BoxFuture<'static, Result<AudioCapture, BackendError>> {
         let recorder = Arc::clone(&self.recorder);
         Box::pin(async move {
-            if cancel.is_cancelled() {
+            let progress = CancellableRecordingProgress::wrap(progress, &cancel);
+            if progress.startup_cancelled() {
                 return Err(cancelled_error(
                     "voice capture cancelled before recorder startup",
                 ));
@@ -750,9 +752,9 @@ impl DictationEngine for PipelineDictationEngine {
             let pcm = Arc::new(CapturedPcm::default());
             let consumer: Arc<dyn AudioConsumer> = pcm.clone();
             let recording = recorder
-                .start(session_id, context, consumer, progress)
+                .start(session_id, context, consumer, Arc::clone(&progress))
                 .await?;
-            if cancel.is_cancelled() {
+            if progress.startup_cancelled() {
                 let _ = recording.stop().await;
                 return Err(cancelled_error(
                     "voice capture cancelled while recorder was starting",
@@ -3232,6 +3234,37 @@ impl TextStreamSink for DiscardTextStream {
     }
 }
 
+struct CancellableRecordingProgress {
+    progress: Arc<dyn RecordingProgressSink>,
+    cancel: crate::CancellationToken,
+}
+
+impl CancellableRecordingProgress {
+    fn wrap(
+        progress: Arc<dyn RecordingProgressSink>,
+        cancel: &crate::CancellationToken,
+    ) -> Arc<dyn RecordingProgressSink> {
+        Arc::new(Self {
+            progress,
+            cancel: cancel.clone(),
+        })
+    }
+}
+
+impl RecordingProgressSink for CancellableRecordingProgress {
+    fn startup_cancelled(&self) -> bool {
+        self.cancel.is_cancelled() || self.progress.startup_cancelled()
+    }
+
+    fn publish_level(&self, elapsed_ms: u64, level: f32) -> Result<(), BackendError> {
+        self.progress.publish_level(elapsed_ms, level)
+    }
+
+    fn publish(&self, event: crate::ports::RecordingEvent) -> Result<(), BackendError> {
+        self.progress.publish(event)
+    }
+}
+
 struct RecordingProgressForwarder {
     session_id: SessionId,
     session: std::sync::Weak<PipelineSession>,
@@ -3239,6 +3272,12 @@ struct RecordingProgressForwarder {
 }
 
 impl RecordingProgressSink for RecordingProgressForwarder {
+    fn startup_cancelled(&self) -> bool {
+        self.session.upgrade().is_none_or(|session| {
+            session.cancelled.load(Ordering::Acquire) || session.finishing.load(Ordering::Acquire)
+        })
+    }
+
     fn publish_level(&self, elapsed_ms: u64, level: f32) -> Result<(), BackendError> {
         self.progress.publish(
             self.session_id,
@@ -7049,4 +7088,6 @@ mod tests {
             )
         );
     }
+
+    mod auxiliary_capture;
 }
