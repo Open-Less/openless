@@ -817,6 +817,8 @@ impl Workspace {
             .when(cfg!(target_os = "linux"), |d| {
                 d.child(self.linux_backend_priority_settings(cx))
             });
+        #[cfg(target_os = "linux")]
+        let insert = insert.child(self.linux_permissions(cx));
         let startup = self
             .group_card("settings.recording.startupGroupTitle")
             .child(self.switch_row(

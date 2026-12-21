@@ -112,22 +112,16 @@ impl DesktopSession {
         let mut status = openless_linux_host::input_status(
             &self.host.text_access,
             &self.host.global_shortcuts,
+            &self.core.get_preferences().linux_insertion_backend_priority,
         );
         status["x11"] = serde_json::json!({
             "enabled": self.host.x11_hotkeys_active.load(std::sync::atomic::Ordering::Acquire),
         });
-        let priority = self.core.get_preferences().linux_insertion_backend_priority;
-        let recommended = priority.into_iter().find_map(|backend| {
-            let id = match backend {
-                openless_core::LinuxInsertionBackend::Fcitx5 => "fcitx5",
-                openless_core::LinuxInsertionBackend::RemoteDesktop => "remoteDesktopKeyboard",
-                openless_core::LinuxInsertionBackend::AtSpi => "atspi",
-                openless_core::LinuxInsertionBackend::Ibus => "ibusEngine",
-                openless_core::LinuxInsertionBackend::SyntheticCtrlV => "syntheticCtrlV",
-            };
-            (status["insertion"][id]["available"] == true).then_some(id)
-        });
-        status["insertion"]["recommendedInsertion"] = serde_json::json!(recommended);
+        status["capabilities"] = openless_linux_host::capability_matrix(
+            &self.host.text_access,
+            &self.host.global_shortcuts,
+            &self.core.get_preferences().linux_insertion_backend_priority,
+        );
         Ok(status)
     }
     pub fn monitor(

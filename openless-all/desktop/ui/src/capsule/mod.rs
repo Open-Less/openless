@@ -138,6 +138,15 @@ impl Overlay {
         let redraw = self.windows.is_empty()
             || self.windows.len() != self.screens.len()
             || screens.as_ref().is_some_and(|s| s != &self.screens);
+        if redraw {
+            log::info!(
+                "[capsule] reconcile phase={} session={} desired=true windows={} target_screens={}",
+                frame.state.phase,
+                frame.session_id,
+                self.windows.len(),
+                screens.as_ref().map_or(self.screens.len(), Vec::len)
+            );
+        }
         self.display_mode = Some(mode);
         self.language = lang.code;
         self.meter.set(frame.state.audio_level.unwrap_or_default());
@@ -179,26 +188,49 @@ impl Overlay {
                     platform::prepare(window, display, size(width, px(height)), None, cx);
                     cx.new(|_| Panel::new(desktop.clone(), frame.clone(), lang, self.meter.clone()))
                 }) {
-                    Ok(handle) => self.windows.push(handle),
-                    Err(err) => log::warn!("Capsule window: {err}"),
+                    Ok(handle) => {
+                        log::info!("[capsule] window created target_screen={display:?}");
+                        self.windows.push(handle)
+                    }
+                    Err(err) => log::warn!(
+                        "[capsule] window create failed phase={} session={} target_screen={display:?}: {err}",
+                        frame.state.phase,
+                        frame.session_id
+                    ),
                 }
             }
         } else {
             #[cfg(windows)]
             let mut screens = self.screens.iter();
+            let mut lost_handle = false;
             self.windows.retain(|win| {
                 #[cfg(windows)]
                 let screen = screens.next();
-                win.update(cx, |panel, _w, cx| {
+                let updated = win.update(cx, |panel, _w, cx| {
                     #[cfg(windows)]
                     if switched && let Some((display, _)) = screen {
                         platform::reposition(_w, *display, cx);
                     }
                     panel.present(frame.clone(), lang);
                     cx.notify();
-                })
-                .is_ok()
+                });
+                if let Err(error) = updated {
+                    lost_handle = true;
+                    log::warn!(
+                        "[capsule] window update failed phase={} session={} handle will be recreated: {error}",
+                        frame.state.phase,
+                        frame.session_id
+                    );
+                    false
+                } else {
+                    true
+                }
             });
+            if lost_handle {
+                self.frame = Some(frame.clone());
+                self.show((*frame).clone(), desktop, prefs, lang, cx);
+                return;
+            }
         }
         self.frame = Some(frame);
         self.pending_picker(cx);

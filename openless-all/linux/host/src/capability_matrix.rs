@@ -6,9 +6,9 @@ fn fact(discoverable: Option<bool>, authorized: Option<bool>, ready: bool) -> Va
         "available": ready && discoverable != Some(false) && authorized != Some(false)})
 }
 
-// Keep this order aligned with LinuxTextInserter. A live target is still captured
+// A live target is still captured
 // afresh for every dictation. Diagnostics must never reserve a target or read text.
-fn insertion(data: &Value) -> Value {
+fn insertion(data: &Value, priority: &[openless_core::LinuxInsertionBackend]) -> Value {
     let text = &data["text"];
     let ibus = &data["ibus"];
     let plugin = &data["fcitx"];
@@ -20,22 +20,55 @@ fn insertion(data: &Value) -> Value {
         // Synthetic Ctrl+V needs the same portal session plus a clipboard.
         "syntheticCtrlV": fact(None, data["portal"]["enabled"].as_bool(), data["portal"]["enabled"] == true && crate::clipboard_candidates(std::env::var("WAYLAND_DISPLAY").ok().as_deref(), std::env::var("DISPLAY").ok().as_deref(), plugin["insertionReady"] == true).iter().any(|b| *b == crate::ClipboardBackend::Fcitx5 || crate::clipboard_tool_present(*b))),
     });
-    // Confirmed order: fcitx5 -> RemoteDesktop -> AT-SPI -> IBus -> Ctrl+V.
-    let recommended = ["fcitx5", "remoteDesktopKeyboard", "atspi", "ibusEngine", "syntheticCtrlV"]
+    let recommended = openless_core::normalize_linux_insertion_backend_priority(priority)
         .into_iter()
+        .map(|backend| match backend {
+            openless_core::LinuxInsertionBackend::Fcitx5 => "fcitx5",
+            openless_core::LinuxInsertionBackend::RemoteDesktop => "remoteDesktopKeyboard",
+            openless_core::LinuxInsertionBackend::AtSpi => "atspi",
+            openless_core::LinuxInsertionBackend::Ibus => "ibusEngine",
+            openless_core::LinuxInsertionBackend::SyntheticCtrlV => "syntheticCtrlV",
+        })
         .find(|key| result[*key]["available"] == true);
     result["recommendedInsertion"] = json!(recommended);
     result
 }
 
-pub fn input_status(access: &crate::TextAccess, shortcuts: &crate::GlobalShortcuts) -> Value {
+pub fn input_status(access: &crate::TextAccess, shortcuts: &crate::GlobalShortcuts, priority: &[openless_core::LinuxInsertionBackend]) -> Value {
     let mut data = json!({
         "global": shortcuts.status(), "text": access.status(),
         "fcitx": crate::plugin_diagnostics(), "portal": crate::remote_desktop::status(),
         "ibus": crate::ibus::status(),
     });
-    data["insertion"] = insertion(&data);
+    data["insertion"] = insertion(&data, priority);
+    annotate_connections(&mut data["insertion"]);
     data
+}
+
+/// Diagnostics never authorize a portal or select an input method.
+fn connection_policy(id: &str) -> (&'static str, &'static str) {
+    match id {
+        "atspi" => ("automatic", "AT-SPI connects without opening an authorization prompt."),
+        "ibusEngine" => ("user", "Enable IBus explicitly, then select the OpenLess engine in your input method settings."),
+        "remoteDesktopKeyboard" | "syntheticCtrlV" => ("user", "Requires an explicitly authorized RemoteDesktop session. Diagnostics never restore or request permission."),
+        "globalShortcuts" => ("hotkey-manager", "The hotkey manager owns this session. Diagnostics never create another authorization session."),
+        "fcitx5" | "fcitx5Hotkeys" => ("external", "Connects to the installed fcitx5 plugin when available. Diagnostics never change the selected input method."),
+        _ => ("on-demand", "Checked without reserving a text target. Use depends on session and target support."),
+    }
+}
+
+fn annotate_connections(result: &mut Value) {
+    if let Some(capabilities) = result.as_object_mut() {
+        for (id, capability) in capabilities {
+            if capability.get("available").is_none() {
+                continue;
+            }
+            let (connection, explanation) = connection_policy(id);
+            capability["probe"] = json!("passive");
+            capability["connection"] = json!(connection);
+            capability["explanation"] = json!(explanation);
+        }
+    }
 }
 
 fn portal_interfaces() -> Option<String> {
@@ -51,8 +84,8 @@ fn portal_interfaces() -> Option<String> {
     Some(xml)
 }
 
-pub fn matrix(access: &crate::TextAccess, shortcuts: &crate::GlobalShortcuts) -> Value {
-    let mut data = input_status(access, shortcuts);
+pub fn matrix(access: &crate::TextAccess, shortcuts: &crate::GlobalShortcuts, priority: &[openless_core::LinuxInsertionBackend]) -> Value {
+    let mut data = input_status(access, shortcuts, priority);
     let interfaces = portal_interfaces();
     let portal = |name: &str| interfaces.as_ref().map(|xml| xml.contains(name));
     let mut result = data["insertion"].take();
@@ -113,6 +146,7 @@ pub fn matrix(access: &crate::TextAccess, shortcuts: &crate::GlobalShortcuts) ->
     result["clipboardCandidates"] = json!(clipboard);
     result["nativeClipboard"] = fact(None, None, crate::clipboard::supported());
     result["unknownMeansNotProbed"] = json!(true);
+    annotate_connections(&mut result);
     result
 }
 
@@ -131,10 +165,41 @@ mod tests {
             ("atspi", "text", "targetAvailable"),
             ("ibusEngine", "ibus", "selected"),
         ] {
-            assert_eq!(insertion(&data)["recommendedInsertion"], expected);
+            assert_eq!(insertion(&data, &[] )["recommendedInsertion"], expected);
             data[group][flag] = json!(false);
         }
-        assert!(insertion(&data)["recommendedInsertion"].is_null());
-        assert!(insertion(&Value::Null)["recommendedInsertion"].is_null());
+        assert!(insertion(&data, &[] )["recommendedInsertion"].is_null());
+        assert!(insertion(&Value::Null, &[] )["recommendedInsertion"].is_null());
+    }
+}
+
+#[cfg(test)]
+mod priority_tests {
+    use super::*;
+    use openless_core::LinuxInsertionBackend::{AtSpi, Ibus};
+
+    #[test]
+    fn permission_sensitive_backends_remain_user_triggered() {
+        let mut result = insertion(&Value::Null, &[]);
+        annotate_connections(&mut result);
+        for id in ["ibusEngine", "remoteDesktopKeyboard", "syntheticCtrlV"] {
+            assert_eq!(result[id]["connection"], "user");
+            assert_eq!(result[id]["probe"], "passive");
+            assert_eq!(result[id]["available"], false);
+        }
+        assert_eq!(result["atspi"]["connection"], "automatic");
+        assert_eq!(result["fcitx5"]["connection"], "external");
+    }
+
+    #[test]
+    fn user_order_selects_first_ready_backend_and_falls_back() {
+        let mut data = json!({"fcitx":{"daemonRunning":true,"insertionReady":true},
+            "text":{"enabled":true,"targetAvailable":true},
+            "ibus":{"registered":true,"selected":true}});
+        assert_eq!(insertion(&data, &[Ibus, AtSpi])["recommendedInsertion"], "ibusEngine");
+        data["ibus"]["selected"] = json!(false);
+        assert_eq!(insertion(&data, &[Ibus, AtSpi])["recommendedInsertion"], "atspi");
+        data["text"]["enabled"] = json!(false);
+        assert_eq!(insertion(&data, &[Ibus, AtSpi])["recommendedInsertion"], "fcitx5");
     }
 }

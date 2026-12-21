@@ -346,7 +346,7 @@ pub(super) fn handle_request(host: &crate::Host, request: &Value) -> Value {
             let prefs = backend.get_preferences();
             let wayland = std::env::var("WAYLAND_DISPLAY").ok();
             let x11 = std::env::var("DISPLAY").ok();
-            let input = openless_linux_host::input_status(&host.text_access, &host.global_shortcuts);
+            let input = openless_linux_host::input_status(&host.text_access, &host.global_shortcuts, &prefs.linux_insertion_backend_priority);
             let fcitx5 = input["fcitx"]["loaded"] == true;
             let (keyring, _) = openless_linux_host::linux_access::probe_session();
             let clipboard = openless_linux_host::clipboard_candidates(

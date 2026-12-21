@@ -100,6 +100,16 @@ mod tests {
     };
 
     #[test]
+    fn panicking_backend_does_not_abort_other_probes() {
+        let outcomes = run_all(vec![
+            Probe::new("panics", || panic!("backend unavailable")),
+            Probe::new("ready", || Ok("connected".into())),
+        ]);
+        assert!(outcomes[0].result.is_err());
+        assert_eq!(outcomes[1].result.as_deref(), Ok("connected"));
+    }
+
+    #[test]
     fn every_probe_runs_even_when_one_fails() {
         let calls = Arc::new(AtomicUsize::new(0));
         let probes = vec![

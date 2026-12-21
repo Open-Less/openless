@@ -144,6 +144,7 @@ pub fn run(renderer: Option<Renderer>) {
         let text_access = host.text_access.clone();
         let shortcuts = host.global_shortcuts.clone();
         let shutdown = host.shutdown.clone();
+        let insertion_priority = host.insertion_priority.clone();
         std::thread::Builder::new()
             .name("openless-input-probe".into())
             .spawn(move || {
@@ -188,7 +189,16 @@ pub fn run(renderer: Option<Renderer>) {
                             .map_err(|error| error.to_string())
                     }));
                 }
-                // Deliberately NOT probed here: IBus engine registration and
+                probes.push(startup_probe::Probe::new("fcitx5", || {
+                    Ok(openless_linux_host::plugin_diagnostics().to_string())
+                }));
+                probes.push(startup_probe::Probe::new("ibus-status", || {
+                    Ok(openless_linux_host::ibus::status().to_string())
+                }));
+                probes.push(startup_probe::Probe::new("remote-desktop-status", || {
+                    Ok(openless_linux_host::remote_desktop::status().to_string())
+                }));
+                // Deliberately NOT connected here: IBus engine registration and
                 // RemoteDesktop session restore. Both were added as startup
                 // probes and both race the input stack the user actually
                 // uses: IBus registration can steal the global engine/focus
@@ -206,7 +216,7 @@ pub fn run(renderer: Option<Renderer>) {
                     return;
                 }
                 startup_probe::report(&outcomes);
-                let matrix = openless_linux_host::capability_matrix(&text_access, &shortcuts);
+                let matrix = openless_linux_host::capability_matrix(&text_access, &shortcuts, &insertion_priority.get());
                 log::debug!("[linux] startup capabilities: {matrix}");
             })
             .ok();

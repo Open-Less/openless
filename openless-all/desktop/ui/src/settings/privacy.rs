@@ -518,7 +518,7 @@ impl Workspace {
 
 #[cfg(target_os = "linux")]
 impl Workspace {
-    fn update_linux_input(&mut self, change: Option<(&'static str, bool)>, cx: &mut Context<Self>) {
+    pub(super) fn update_linux_input(&mut self, change: Option<(&'static str, bool)>, cx: &mut Context<Self>) {
         if self.settings.privacy.updating {
             return;
         }
@@ -542,7 +542,7 @@ impl Workspace {
         );
         cx.notify();
     }
-    fn linux_permissions(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn linux_permissions(&self, cx: &Context<Self>) -> Div {
         let p = self.p;
         let state = &self.settings.privacy;
         let data = &state.system;
@@ -648,6 +648,31 @@ impl Workspace {
                     )
                 });
             body = body.child(self.setting(key, hint, row_controls));
+        }
+        if let Some(capabilities) = data["capabilities"].as_object() {
+            for (id, capability) in capabilities {
+                let Some(available) = capability["available"].as_bool() else {
+                    continue;
+                };
+                let explanation = if capability["discoverable"] == false {
+                    "Unavailable in this desktop session"
+                } else if capability["authorized"] == false {
+                    "Disabled or awaiting user authorization. Enable the corresponding channel above."
+                } else if !available {
+                    "Disabled until a supported backend or editable target is available"
+                } else {
+                    "Available in this desktop session"
+                };
+                body = body.child(self.setting_label(
+                    id.clone(),
+                    format!("{explanation} {}", capability["explanation"].as_str().unwrap_or_default()),
+                    self.status_badge(self.t(if available {
+                        "settings.channels.enabled"
+                    } else {
+                        "settings.channels.disabled"
+                    }), available),
+                ));
+            }
         }
         body
     }
