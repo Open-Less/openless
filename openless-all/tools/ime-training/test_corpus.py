@@ -21,7 +21,19 @@ class CorpusTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'no training records'):
                 list(source_rows('local:' + str(root / 'prepared' / 'test.jsonl'), tmp, 0))
 
-    def test_normalization_matches_training_cleaner_before_dedup(self):
+    def test_conflicting_duplicate_splits_fail_independent_of_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for index, splits in enumerate((('train', 'test'), ('test', 'train'))):
+                source = root / f'source-{index}.jsonl'
+                source.write_text('\n'.join(json.dumps({
+                    'text': 'conflicted document', 'source': 'fixture',
+                    'license': 'CC0-1.0', 'split': split,
+                }) for split in splits), encoding='utf8')
+                with self.assertRaisesRegex(ValueError, 'conflicting splits'):
+                    prepare([source], root / f'prepared-{index}')
+
+
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = root / 'source.jsonl'

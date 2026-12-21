@@ -21,7 +21,7 @@ def prepare(inputs, output):
     sources = set()
     with tempfile.TemporaryDirectory(dir=output) as temporary:
         database = sqlite3.connect(str(Path(temporary) / 'seen.sqlite'))
-        database.execute('CREATE TABLE seen (digest TEXT PRIMARY KEY)')
+        database.execute('CREATE TABLE seen (digest TEXT PRIMARY KEY, split TEXT NOT NULL)')
         streams = {name: (Path(temporary) / (name + '.jsonl')).open('w', encoding='utf8')
                    for name in ('train', 'validation', 'test')}
         try:
@@ -42,11 +42,16 @@ def prepare(inputs, output):
                         licenses.add(row['license'])
                         sources.add(row['source'])
                         digest = hashlib.sha256(text.encode('utf8')).hexdigest()
-                        inserted = database.execute('INSERT OR IGNORE INTO seen VALUES (?)', (digest,))
                         declared_split = row.get('split')
                         if declared_split is not None and declared_split not in {'train', 'validation', 'test'}:
                             raise ValueError(f'{source}:{number}: unsupported declared split')
+                        inserted = database.execute('INSERT OR IGNORE INTO seen VALUES (?, ?)', (digest, declared_split or ''))
                         if inserted.rowcount == 0:
+                            previous = database.execute('SELECT split FROM seen WHERE digest = ?', (digest,)).fetchone()[0]
+                            if declared_split is not None and previous not in ('', declared_split):
+                                raise ValueError(f'{source}:{number}: duplicate document has conflicting splits')
+                            if previous == '' and declared_split is not None:
+                                database.execute('UPDATE seen SET split = ? WHERE digest = ?', (declared_split, digest))
                             stats['duplicates'] += 1
                             continue
                         if declared_split is not None:
@@ -54,6 +59,7 @@ def prepare(inputs, output):
                         else:
                             bucket = int(digest[:8], 16) % 100
                             split = 'test' if bucket < 5 else 'validation' if bucket < 10 else 'train'
+                        database.execute('UPDATE seen SET split = ? WHERE digest = ?', (split, digest))
                         record = dict(row, text=text, document_sha256=digest, split=split)
                         streams[split].write(json.dumps(record, ensure_ascii=False) + '\n')
                         stats['accepted'] += 1

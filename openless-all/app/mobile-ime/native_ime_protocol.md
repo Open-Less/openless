@@ -1,8 +1,8 @@
 # Native IME platform protocol proposal
 
-> Status: proposal only. This document is not the current production wire contract. Android and Harmony ordinary input still use the Rime request path, and the current C ABI only validates JSON. The production Core contract is defined by `HostBridge` `Envelope` commands and `ime_transaction` types.
+> Status: proposed candidate-decoding protocol. Android and Harmony already use JNI/N-API actor transports for the optional transaction controller, editor snapshot, commit acknowledgement, and undo. Their candidate decoders remain platform-side Rime adapters, and the transports do not yet call `NativeImeEngine::QueryNativeCandidates`. The Core C ABI validator only validates JSON. The proposal below describes the missing native-candidate route.
 
-This proposal defines the target adapter boundary after Android and Harmony are migrated. It must not be used to claim that `NativeImeEngine` is already in the platform input path.
+This proposal defines the target candidate-adapter boundary for routing decoding through `NativeImeEngine`. The Android and Harmony transaction actor path already exists behind a feature gate, though it does not yet provide native Core decoding.
 
 
 Request fields:
@@ -17,4 +17,4 @@ Response fields:
 {"version":1,"session":"uuid","revision":7,"candidates":[{"text":"你好","start":0,"end":5,"source":"pinyin","score":123}],"composing":"nihao"}
 ```
 
-Adapters must reject a response when the session, editor generation, resource generation, model generation, or revision is stale. Candidate selection sends the revision and candidate id back to the backend. Android JNI and Harmony NAPI should share these fields after migration. The iOS bridge is outside the current Core transaction scope and must not be described as already supported. Rime remains behind the migration adapter until every supported mobile platform uses the production Core protocol.
+Adapters must reject a response when the session, editor generation, resource generation, model generation, or revision is stale. Candidate selection sends the revision and candidate id back to the backend. The Android JNI and Harmony N-API actor transports currently carry transaction commands. Adding candidate decoding requires extending those transports and both live controllers with these fields after API compatibility and source branch alignment are verified. The iOS bridge is outside the current Core transaction scope and must not be described as already supported. Rime remains behind the migration adapter until every supported mobile platform uses the production Core protocol.

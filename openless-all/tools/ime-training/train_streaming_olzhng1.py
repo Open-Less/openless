@@ -102,8 +102,10 @@ def source_rows(spec, temp_dir, limit_shards):
                     yield clean(str(value))
             offset += len(page)
         return
+    shard_dir = Path(temp_dir) / ('hf-' + hashlib.sha256(f'{dataset}/{config}/{split}/{field}'.encode()).hexdigest()[:16])
+    shard_dir.mkdir(parents=True, exist_ok=True)
     for index, url in enumerate(files[:limit_shards] if limit_shards else files):
-        path = Path(temp_dir) / f'shard-{index}.parquet'
+        path = shard_dir / f'shard-{index}.parquet'
         try:
             fetch(url, path)
             parquet = pq.ParquetFile(path)
@@ -116,7 +118,8 @@ def source_rows(spec, temp_dir, limit_shards):
 
 
 def mixed_texts(sources, temp_dir, shard_limit, sample_mod):
-    iterators = [iter(source_rows(source, temp_dir, shard_limit)) for source in sources]
+    iterators = [iter(source_rows(source, Path(temp_dir) / f'source-{index}', shard_limit))
+                 for index, source in enumerate(sources)]
     alive = list(range(len(iterators)))
     while alive:
         next_alive = []
@@ -234,13 +237,14 @@ def write_manifest(sources, out_dir, evaluation, max_ngrams):
         'format': 'OLZHNG1', 'version': 1, 'order': 3,
         'max_ngrams': max_ngrams, 'sources': source_metadata,
         'evaluation': evaluation, 'artifacts': artifacts,
-        'release_ready': bool(source_metadata) and all(
+        'release_ready': False,
+        'license_review_claim': 'reviewed' if bool(source_metadata) and all(
             item.get('manifest_data', {}).get('license_reviewed') is True
             and bool(item.get('manifest_data', {}).get('licenses'))
             and not item.get('license_review_required')
             and not item.get('manifest_missing')
             for item in source_metadata
-        ),
+        ) else 'unreviewed',
     }
     path = out_dir / 'model-manifest.json'
     path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf8')

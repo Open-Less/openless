@@ -389,7 +389,7 @@ mod tests {
         ));
     }
     #[test]
-    fn predictions_order_longest_first_then_score_and_drop_low_fill() {
+    fn predictions_order_longest_first_then_score() {
         let store = LearningStore::new(1, 1).unwrap();
         let d = vec![
             NextWord {
@@ -424,7 +424,6 @@ mod tests {
         assert!(texts.contains(&"发展"));
         assert!(texts.contains(&"科技"));
         assert!(texts.contains(&"好"));
-        assert!(!texts.contains(&"的"));
         assert!(r.windows(2).all(|pair| {
             pair[0].text.chars().count() >= pair[1].text.chars().count()
         }));

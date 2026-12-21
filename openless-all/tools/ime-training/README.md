@@ -34,7 +34,7 @@ python3 train_streaming_olzhng1.py \
   --vocab-min 3
 ```
 
-The trainer reads only `split=train` rows, requires source and license metadata, samples using SHA-256 rather than Python's process-randomized hash, refuses empty training and evaluation corpora, and writes `model-manifest.json` with artifact SHA-256, byte sizes, corpus preparation manifest reference, and evaluation. `validation.jsonl` and `test.jsonl` must never be passed as training sources. Use validation for model iteration and reserve test for the final report.
+The trainer reads only `split=train` rows, requires source and license metadata, samples using SHA-256 rather than Python's process-randomized hash, refuses empty training and evaluation corpora, and writes `model-manifest.json` with artifact SHA-256, byte sizes, corpus preparation manifest reference, and evaluation. The manifest never sets `release_ready` automatically. License review claims alone do not prove that the consumed corpus matches the cited manifest or that evaluation is adequate. `validation.jsonl` and `test.jsonl` must never be passed as training sources. Use validation for model iteration and reserve test for the final report.
 
 The trainer has explicit in-memory cardinality limits (`--max-ngrams`, default 500,000, and 1,000,000 Chinese bigram types). The input stream is incremental, while counters are bounded by these limits. Raise them only after measuring the build host's memory. Oversized sources fail clearly instead of exhausting memory.
 
