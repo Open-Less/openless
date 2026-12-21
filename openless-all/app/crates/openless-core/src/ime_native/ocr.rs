@@ -406,7 +406,7 @@ fn find_first(dir: &Path, names: &[&str]) -> Option<PathBuf> {
         let path = dir.join(name);
         crate::fs_ops::metadata(&path)
             .ok()
-            .filter(|meta| meta.is_file() && meta.len() > 0)
+            .filter(|meta| meta.is_file() && !meta.is_empty())
             .map(|_| path)
     })
 }
