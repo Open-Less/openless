@@ -126,6 +126,19 @@ int main() {
         assert(plugin.cancelDictationTarget("dictation"));
         assert(!plugin.commitDictationTarget("dictation", "late write"));
         assert(!plugin.captureDictationTarget("dictation")); // A late capture cannot revive a cancelled ticket.
+        // A captured dictation target remains bound to its original native input
+        // context while another context owns focus. The surrounding snapshot and
+        // destruction event are the write-admission checks.
+        first.surroundingText().setText("", 0, 0);
+        first.focusIn();
+        assert(plugin.captureFocusedDictationTarget("cross-focus"));
+        first.focusOut();
+        second.focusIn();
+        assert(plugin.commitDictationTarget("cross-focus", "after-cross-focus"));
+        assert(first.committed.back() == "after-cross-focus");
+        assert(plugin.cancelDictationTarget("cross-focus"));
+        second.focusOut();
+        first.focusIn();
         assert(plugin.captureFocusedDictationTarget("stale-focus"));
         first.focusOut(); first.focusIn();
         // Returning to the same input context is safe when the target remains
@@ -154,6 +167,8 @@ int main() {
         first.surroundingText().setText("hello", 5, 5);
         fcitx::OpenLessInputTargetContract::type(plugin, first);
         assert(plugin.captureDictationTarget("material"));
+        first.focusOut();
+        second.focusIn();
         assert(plugin.beginMaterialDelivery("material"));
         assert(plugin.commitDictationMaterial("material", " A"));
         first.surroundingText().setText("hello A", 7, 7);
@@ -172,6 +187,8 @@ int main() {
         // range and is never an automatic replay of an earlier segment.
         first.surroundingText().setText("hello", 5, 5);
         assert(plugin.captureDictationTarget("material-path"));
+        first.focusOut();
+        second.focusIn();
         assert(plugin.beginMaterialDelivery("material-path"));
         assert(plugin.pasteDictationTarget("material-path"));
         assert(plugin.materialTargetStatus("material-path") == 1);
@@ -179,6 +196,7 @@ int main() {
         first.surroundingText().setText("hello /owned/image.png", 22, 22);
         assert(plugin.materialTargetStatus("material-path") == 1);
         assert(plugin.cancelDictationTarget("material-path"));
+        second.focusOut();
         first.focusOut();
 
         // Ask retains a checked invocation while its own composer has focus.

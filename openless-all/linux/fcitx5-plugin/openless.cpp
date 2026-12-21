@@ -620,7 +620,7 @@ public:
 
     bool commitDictationTarget(const std::string &ticket, const std::string &text) {
         auto found = dictationTargets_.find(ticket);
-        if (found == dictationTargets_.end() || !found->second->hasFocus() ||
+        if (found == dictationTargets_.end() ||
             found->second->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive) ||
             !sameMaterialPosition(dictationInitial_[ticket], materialPosition(found->second)) || text.size() > 256*1024 ||
             text.find('\0') != std::string::npos || utf8::lengthValidated(text) == utf8::INVALID_LENGTH) return false;
@@ -698,7 +698,7 @@ public:
         const auto target = dictationTargets_.find(ticket);
         const auto captured = dictationInitial_.find(ticket);
         if (target == dictationTargets_.end() || captured == dictationInitial_.end() ||
-            !target->second->hasFocus() || !sameMaterialPosition(captured->second, materialPosition(target->second))) return false;
+            !sameMaterialPosition(captured->second, materialPosition(target->second))) return false;
         materialTargets_[ticket] = {captured->second, captured->second, 0};
         return true;
     }
@@ -708,7 +708,7 @@ public:
     int32_t materialTargetStatus(const std::string &ticket) {
         const auto target = dictationTargets_.find(ticket);
         const auto found = materialTargets_.find(ticket);
-        if (target == dictationTargets_.end() || found == materialTargets_.end() || !target->second->hasFocus()) return -1;
+        if (target == dictationTargets_.end() || found == materialTargets_.end()) return -1;
         auto &state = found->second;
         const auto current = materialPosition(target->second);
         if (sameMaterialPosition(state.expected, current)) { state.pending = 0; return 1; }
