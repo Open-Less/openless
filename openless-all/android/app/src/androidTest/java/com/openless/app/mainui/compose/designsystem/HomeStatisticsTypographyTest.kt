@@ -10,6 +10,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -35,6 +36,7 @@ import com.openless.app.mainui.compose.overview.OverviewIntent
 import com.openless.app.mainui.compose.overview.OverviewUiState
 import com.openless.app.mainui.compose.routes.home.HomeRoute
 import com.openless.app.mainui.compose.routes.home.HomeRouteSemantics
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -155,6 +157,24 @@ class HomeStatisticsTypographyTest {
         count.value = 999L
         mount()
         val initial = text("999").fetchSemanticsNode()
+        val slot = ('0'..'9').maxOf { reference.getValue(it).size.width }
+
+        // StatisticGroups owns the full text. Its unmerged children are the fork's counter Rows.
+        // In this single-line LTR fixture only the low triad reaches the unit-side edge;
+        // the entering/retiring prefix lies to its left and unused groups have zero width.
+        fun lowTriadHostId(number: SemanticsNode): Int = rule.runOnIdle {
+            val right = number.boundsInRoot.right
+            val hosts = number.children.filter { child ->
+                val box = child.boundsInRoot
+                child.size.width > 0 && box.width > 0f && box.height > 0f && abs(box.right - right) < 0.01f
+            }
+            assertEquals("Expected one unit-side counter Row", 1, hosts.size)
+            val host = hosts.single()
+            assertEquals("Three persistent digit slots", 3 * slot, host.size.width)
+            host.id
+        }
+
+        val initialHostId = lowTriadHostId(initial)
         val baseline = unitBaseline("条")
         checkPair(initial.boundsInRoot, "条", '9')
         rule.mainClock.autoAdvance = false
@@ -163,11 +183,14 @@ class HomeStatisticsTypographyTest {
             rule.mainClock.advanceTimeBy(80L)
             val changing = text(formatted).fetchSemanticsNode()
             assertEquals(initial.id, changing.id)
+            assertEquals("Low triad during transition to $formatted", initialHostId, lowTriadHostId(changing))
             assertEquals(baseline, unitBaseline("条"), 1f)
             assertEquals(gap.toFloat(), text("条").fetchSemanticsNode().boundsInRoot.left - changing.boundsInRoot.right, 1f)
             rule.mainClock.advanceTimeBy(2000L)
-            val settled = text(formatted).fetchSemanticsNode().boundsInRoot
-            val slot = ('0'..'9').maxOf { reference.getValue(it).size.width }
+            val settledNumber = text(formatted).fetchSemanticsNode()
+            assertEquals(initial.id, settledNumber.id)
+            assertEquals("Low triad after settling at $formatted", initialHostId, lowTriadHostId(settledNumber))
+            val settled = settledNumber.boundsInRoot
             val width = formatted.sumOf { if (it == ',') reference.getValue(it).size.width else slot }
             assertEquals(width.toFloat(), settled.width, 1f)
             checkPair(settled, "条", formatted.first(), grouped = ',' in formatted)
