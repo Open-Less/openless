@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -22,6 +24,14 @@ import com.openless.app.mainui.compose.designsystem.mochi.ActionPalette
 import com.openless.app.mainui.compose.designsystem.mochi.MochiIconAction
 import com.openless.app.mainui.compose.designsystem.mochi.OverlayGlyph
 import com.openless.app.mainui.compose.designsystem.mochi.OverlayMaterial
+
+// Native swipes use physical screen coordinates even in RTL.
+internal val overlayLegendAnchors = listOf(
+    Alignment.TopCenter,
+    AbsoluteAlignment.CenterLeft,
+    AbsoluteAlignment.CenterRight,
+    Alignment.BottomCenter,
+)
 
 /** One full-window action, not five competing hit targets. The compass is a legend. */
 @Composable
@@ -47,24 +57,27 @@ internal fun OpenLessOverlayControl(
         val shape = RoundedCornerShape(radius)
         OverlayMaterial(Modifier.fillMaxSize().border(1.dp, colors.outline, shape),
             if (enabled) colors.surface else colors.disabledContainer, radius) {
-            val state = OpenLessComponentState(enabled = enabled, stateDescription = status)
-            MochiIconAction(
-                modifier = Modifier.fillMaxSize().semantics {
-                    if (expanded) collapse { onClick(); true }
-                    else if (onExpand != null) expand(action = onExpand)
-                }.actionTarget(state, label, shape, onClick),
-                palette = ActionPalette(Color.Transparent, ink, Color.Transparent, colors.disabledContent,
-                    colors.contentPrimary.copy(alpha = .16f), colors.isFlat || tokens.motion.reduced),
-                enabled = enabled, target = side, onClick = onClick,
-            ) {
-                androidx.compose.foundation.layout.Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    OverlayGlyph(symbol, ink, side * .46f, Modifier.graphicsLayer { alpha = 1f - progress })
-                    if (progress > 0f) {
-                        OverlayGlyph("x", ink, side * .28f, Modifier.graphicsLayer { alpha = progress })
-                        val anchors = listOf(Alignment.TopCenter, androidx.compose.ui.AbsoluteAlignment.CenterLeft, androidx.compose.ui.AbsoluteAlignment.CenterRight, Alignment.BottomCenter)
-                        legend.forEachIndexed { index, icon ->
-                            OverlayGlyph(icon, ink, side * .24f, Modifier.align(anchors[index])
-                                .padding(side * .055f).graphicsLayer { alpha = progress })
+            // ButtonCore's semantic click reads rememberUpdatedState. Give each
+            // binding its own slot so a retained action cannot call its successor.
+            key(onClick) {
+                val state = OpenLessComponentState(enabled = enabled, stateDescription = status)
+                MochiIconAction(
+                    modifier = Modifier.fillMaxSize().semantics {
+                        if (expanded) collapse { onClick(); true }
+                        else if (onExpand != null) expand(action = onExpand)
+                    }.actionTarget(state, label, shape, onClick),
+                    palette = ActionPalette(Color.Transparent, ink, Color.Transparent, colors.disabledContent,
+                        colors.contentPrimary.copy(alpha = .16f), colors.isFlat || tokens.motion.reduced),
+                    enabled = enabled, target = side, onClick = onClick,
+                ) {
+                    androidx.compose.foundation.layout.Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        OverlayGlyph(symbol, ink, side * .46f, Modifier.graphicsLayer { alpha = 1f - progress })
+                        if (progress > 0f) {
+                            OverlayGlyph("x", ink, side * .28f, Modifier.graphicsLayer { alpha = progress })
+                            legend.forEachIndexed { index, icon ->
+                                OverlayGlyph(icon, ink, side * .24f, Modifier.align(overlayLegendAnchors[index])
+                                    .padding(side * .055f).graphicsLayer { alpha = progress })
+                            }
                         }
                     }
                 }

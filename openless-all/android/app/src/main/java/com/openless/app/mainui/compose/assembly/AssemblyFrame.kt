@@ -44,11 +44,16 @@ internal fun Feedback(message: String) {
     }, style = tokens.typography.footnote.copy(color = tokens.colors.contentPrimary))
 }
 
+// Normally a page exits via the Activity (null). A locally owned page can instead
+// publish its exact exit callback. Its other handlers, including a modal delegate
+// or a pending-write guard, must not be mistaken for that exit.
+internal val LocalPageExit = compositionLocalOf<(() -> Unit)?> { null }
+
 /** Each page contributes one decision, never an independent dispatcher or edge listener. */
 @Composable
 internal fun ChildPage(
     onBack: (() -> Unit)? = null,
-    popsPage: Boolean = onBack == null,
+    popsPage: Boolean = onBack === LocalPageExit.current,
     actions: @Composable RowScope.() -> Unit = {},
     content: @Composable ColumnScope.() -> Unit,
 ) {

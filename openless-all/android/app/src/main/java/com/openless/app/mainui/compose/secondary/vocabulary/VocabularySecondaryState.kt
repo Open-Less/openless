@@ -5,8 +5,27 @@ import java.util.Collections
 const val WordLimit = 20
 private const val MaxWords = 4096
 
+private fun String.withinWordLimit(): Boolean = length <= WordLimit
+private fun String.hasWordControl(): Boolean = any(Char::isISOControl)
+private fun String.isValidWordDraft(): Boolean = withinWordLimit() && !hasWordControl()
+
+/** A seeded Edit draft may be over-limit or contain controls; only a non-worsening correction is accepted. */
+private fun String.acceptsAsCorrection(next: String): Boolean {
+    if (next.isValidWordDraft()) return true
+    if (isValidWordDraft()) return false
+    if (next.length > length) return false
+    val controls = count(Char::isISOControl)
+    val nextControls = next.count(Char::isISOControl)
+    return nextControls <= controls && (next.length < length || nextControls < controls)
+}
+
 /** A complete, admitted dictionary. Visibility limits selection, never duplicate detection. */
-data class VocabularyWord(val id: String, val phrase: String, val visible: Boolean = true) {
+data class VocabularyWord(
+    val id: String,
+    val phrase: String,
+    val visible: Boolean = true,
+    val enabled: Boolean = true,
+) {
     init {
         require(id.length in 1..256 && id.isNotBlank() && id.none(Char::isISOControl))
         require(phrase.length in 1..512 && phrase.isNotBlank())
@@ -22,10 +41,15 @@ private fun List<VocabularyWord>.snapshot(): List<VocabularyWord> {
 
 private fun Set<String>.frozen(): Set<String> = Collections.unmodifiableSet(toSet())
 
-enum class VocabularyPanel { None, Add, Menu, DeleteSelected, Clear }
+enum class VocabularyPanel { None, Add, Edit, Menu, DeleteSelected, Clear }
 
 enum class VocabularyNotice(val label: String) {
-    Duplicate("Word already exists"), Added("Word added"), Deleted("Words deleted"),
+    Duplicate("词条已存在 / Word already exists"),
+    Added("已添加词条 / Word added"),
+    Edited("已编辑词条 / Word updated"),
+    Enabled("已启用词条 / Word enabled"),
+    Disabled("已停用词条 / Word disabled"),
+    Deleted("已删除词条 / Words deleted"),
     Restored("Deletion undone"), Shared("Selection shared"), Synced("Keyboard synced"),
     Unavailable("Action unavailable"), Uncertain("Result unknown. Reload vocabulary"),
 }
@@ -34,11 +58,13 @@ class VocabularyToast internal constructor(val notice: VocabularyNotice)
 
 sealed interface VocabularyAction {
     data object Add : VocabularyAction
+    data class EditWord(val word: VocabularyWord) : VocabularyAction
     data class Edit(val text: String) : VocabularyAction
     data object Submit : VocabularyAction
     data object Menu : VocabularyAction
     data object Select : VocabularyAction
     data class Toggle(val id: String) : VocabularyAction
+    data class ToggleEnabled(val id: String, val enabled: Boolean) : VocabularyAction
     data class Sweep(val from: String, val to: String, val check: Boolean) : VocabularyAction
     data object SelectAll : VocabularyAction
     data object Share : VocabularyAction
@@ -53,6 +79,8 @@ sealed interface VocabularyAction {
 /** The adapter must return the very same request, not a reconstruction from its fields. */
 sealed class VocabularyEffect {
     class Add internal constructor(val phrase: String) : VocabularyEffect()
+    class Update internal constructor(val id: String, val phrase: String) : VocabularyEffect()
+    class SetEnabled internal constructor(val id: String, val enabled: Boolean) : VocabularyEffect()
     class Share internal constructor(val ids: Set<String>) : VocabularyEffect()
     class Sync internal constructor(val ids: Set<String>) : VocabularyEffect()
     class Delete internal constructor(val ids: Set<String>) : VocabularyEffect()
@@ -89,6 +117,7 @@ private data class Frame(
     val words: List<VocabularyWord>,
     val panel: VocabularyPanel = VocabularyPanel.None,
     val draft: String = "",
+    val editing: VocabularyWord? = null,
     val duplicate: Boolean = false,
     val selecting: Boolean = false,
     val selected: Set<String> = emptySet(),
@@ -127,7 +156,9 @@ class VocabularySecondaryState private constructor(
     val visible = words.filter { it.visible }.let { Collections.unmodifiableList(it) }
     val locked get() = pending != null || removal != null || uncertain
     val atCapacity get() = words.size >= MaxWords
-    val canSubmit get() = panel == VocabularyPanel.Add && !locked && draft.isNotBlank() && !duplicate && !atCapacity
+    val canSubmit get() = (panel == VocabularyPanel.Add || panel == VocabularyPanel.Edit) &&
+        !locked && draft.isNotBlank() && draft.isValidWordDraft() && !duplicate &&
+        (panel == VocabularyPanel.Edit || !atCapacity)
     val allSelected get() = visible.isNotEmpty() && selected.size == visible.size
 
     fun input(action: VocabularyAction) = VocabularyEvent.Input(this, action)
@@ -160,10 +191,27 @@ class VocabularySecondaryState private constructor(
             else -> next(idle())
         }
         return when (panel) {
+            VocabularyPanel.Edit -> when (action) {
+                is VocabularyAction.Edit -> {
+                    val text = action.text
+                    if (text == draft || !draft.acceptsAsCorrection(text)) return stay()
+                    val normalized = text.trim().lowercase()
+                    val editingId = frame.editing?.id
+                    val exists = normalized.isNotEmpty() && words.any {
+                        it.id != editingId && it.phrase.trim().lowercase() == normalized
+                    }
+                    next(frame.copy(draft = text, duplicate = exists,
+                        toast = if (exists) notice(VocabularyNotice.Duplicate) else null))
+                }
+                VocabularyAction.Submit -> if (canSubmit) {
+                    send(VocabularyEffect.Update(requireNotNull(frame.editing).id, draft.trim()))
+                } else stay()
+                else -> stay()
+            }
             VocabularyPanel.Add -> when (action) {
                 is VocabularyAction.Edit -> {
                     val text = action.text
-                    if (text.length > WordLimit || text.any(Char::isISOControl) || text == draft) return stay()
+                    if (text == draft || !text.isValidWordDraft()) return stay()
                     val normalized = text.trim().lowercase()
                     // An authoritative duplicate may not be present in the local snapshot.
                     // Keep the rejection (and the current toast lifetime) for equivalent edits.
@@ -190,6 +238,17 @@ class VocabularySecondaryState private constructor(
             }
             VocabularyPanel.None -> if (selecting) select(action) else when (action) {
                 VocabularyAction.Add -> next(idle().copy(panel = VocabularyPanel.Add))
+                is VocabularyAction.EditWord -> words.firstOrNull { it.id == action.word.id }?.let { word ->
+                    val normalized = word.phrase.trim().lowercase()
+                    val duplicate = normalized.isNotEmpty() && words.any {
+                        it.id != word.id && it.phrase.trim().lowercase() == normalized
+                    }
+                    next(idle().copy(panel = VocabularyPanel.Edit, draft = word.phrase, editing = word,
+                        duplicate = duplicate))
+                } ?: stay()
+                is VocabularyAction.ToggleEnabled -> if (words.any { it.id == action.id }) {
+                    send(VocabularyEffect.SetEnabled(action.id, action.enabled))
+                } else stay()
                 VocabularyAction.Menu -> next(idle().copy(panel = VocabularyPanel.Menu))
                 VocabularyAction.Undo -> frame.undo?.let { send(VocabularyEffect.Undo(it)) } ?: stay()
                 else -> stay()
@@ -231,6 +290,14 @@ class VocabularySecondaryState private constructor(
             request is VocabularyEffect.Add && result is VocabularyResult.Added &&
                 result.word.phrase == request.phrase && words.none { it.id == result.word.id } ->
                 next(Frame((listOf(result.word) + words).snapshot(), toast = notice(VocabularyNotice.Added)))
+            request is VocabularyEffect.Update && result == VocabularyResult.Applied -> next(Frame(
+                words.map { if (it.id == request.id) it.copy(phrase = request.phrase) else it }.snapshot(),
+                toast = notice(VocabularyNotice.Edited),
+            ))
+            request is VocabularyEffect.SetEnabled && result == VocabularyResult.Applied -> next(Frame(
+                words.map { if (it.id == request.id) it.copy(enabled = request.enabled) else it }.snapshot(),
+                toast = notice(if (request.enabled) VocabularyNotice.Enabled else VocabularyNotice.Disabled),
+            ))
             request is VocabularyEffect.Delete && result == VocabularyResult.Applied -> next(Frame(
                 words.filterNot { it.id in request.ids }.snapshot(), removal = VocabularyRemoval(words, request),
             ))
@@ -238,7 +305,7 @@ class VocabularySecondaryState private constructor(
                 next(Frame(request.deletion.before, toast = notice(VocabularyNotice.Restored)))
             request is VocabularyEffect.Share && result == VocabularyResult.Applied -> next(idle().copy(toast = notice(VocabularyNotice.Shared)))
             request is VocabularyEffect.Sync && result == VocabularyResult.Applied -> next(idle().copy(toast = notice(VocabularyNotice.Synced)))
-            else -> next(idle().copy(uncertain = true, toast = notice(VocabularyNotice.Uncertain)))
+            else -> next(ready.copy(uncertain = true, toast = notice(VocabularyNotice.Uncertain)))
         }
     }
 }

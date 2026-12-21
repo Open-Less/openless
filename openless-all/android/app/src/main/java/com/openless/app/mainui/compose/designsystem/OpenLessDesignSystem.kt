@@ -28,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
@@ -61,9 +62,12 @@ import com.openless.app.mainui.compose.designsystem.mochi.MochiProgress
 import com.openless.app.mainui.compose.designsystem.mochi.MochiRoot
 import com.openless.app.mainui.compose.designsystem.mochi.MochiSearchDecoration
 import com.openless.app.mainui.compose.designsystem.mochi.MochiTextAction
-import com.openless.app.mainui.compose.designsystem.mochi.OpenLessListRow as AdapterListRow
-import com.openless.app.mainui.compose.designsystem.mochi.OpenLessSegmentedControl as AdapterSegmentedControl
-import com.openless.app.mainui.compose.designsystem.mochi.OpenLessSwitch as AdapterSwitch
+import com.openless.app.mainui.compose.designsystem.mochi.OpenLessListRow as PinnedOpenLessListRow
+import com.openless.app.mainui.compose.designsystem.mochi.OpenLessSegmentedControl as PinnedOpenLessSegmentedControl
+import com.openless.app.mainui.compose.designsystem.mochi.OpenLessSelectionCheckbox as PinnedOpenLessSelectionCheckbox
+import com.openless.app.mainui.compose.designsystem.mochi.OpenLessSelectionToolbar as PinnedOpenLessSelectionToolbar
+import com.openless.app.mainui.compose.designsystem.mochi.OpenLessSwitch as PinnedOpenLessSwitch
+import com.openless.app.mainui.compose.designsystem.mochi.OpenLessTextField as PinnedOpenLessTextField
 import com.openless.app.mainui.compose.designsystem.mochi.hasBackdropSource
 import com.openless.app.mainui.compose.designsystem.mochi.mochiAction
 
@@ -737,18 +741,130 @@ private fun OpenLessDockEntry(
     }
 }
 
+/** Public OpenLess facade over the pinned fork's segmented control. */
 @Composable
-internal fun OpenLessSegmentedControl(
-    selectedIndex: Int, labels: List<String>, modifier: Modifier, semanticsModifier: Modifier, onSelect: (Int) -> Unit,
-) = AdapterSegmentedControl(selectedIndex, labels, modifier, semanticsModifier = semanticsModifier, onSelect = onSelect)
+fun OpenLessSegmentedControl(
+    selectedIndex: Int,
+    labels: List<String>,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    semanticsModifier: Modifier = Modifier,
+    onSelect: (Int) -> Unit,
+) {
+    PinnedOpenLessSegmentedControl(
+        selectedIndex = selectedIndex,
+        labels = labels,
+        modifier = modifier,
+        enabled = enabled,
+        semanticsModifier = semanticsModifier,
+        onSelect = onSelect,
+    )
+}
 
+/** Public OpenLess facade over the pinned fork's list row. */
 @Composable
-internal fun OpenLessListRow(
-    title: String, modifier: Modifier, subtitle: String?, enabled: Boolean,
-    trailing: @Composable () -> Unit, semanticsModifier: Modifier,
-) = AdapterListRow(title, modifier, subtitle, enabled, trailing, semanticsModifier)
+fun OpenLessListRow(
+    title: String,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    enabled: Boolean = true,
+    trailing: (@Composable () -> Unit)? = null,
+    semanticsModifier: Modifier = Modifier,
+) {
+    PinnedOpenLessListRow(
+        title = title,
+        modifier = modifier,
+        subtitle = subtitle,
+        enabled = enabled,
+        trailing = trailing,
+        semanticsModifier = semanticsModifier,
+    )
+}
 
+/** Public OpenLess facade over the pinned fork's switch. */
 @Composable
-internal fun OpenLessSwitch(
-    checked: Boolean, enabled: Boolean, modifier: Modifier, onCheckedChange: (Boolean) -> Unit,
-) = AdapterSwitch(checked, enabled, modifier, onCheckedChange)
+fun OpenLessSwitch(
+    checked: Boolean,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    PinnedOpenLessSwitch(
+        checked = checked,
+        enabled = enabled,
+        modifier = modifier,
+        onCheckedChange = onCheckedChange,
+    )
+}
+
+/** Public OpenLess facade over the pinned fork's text field. */
+@Composable
+fun OpenLessTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    placeholder: String = "",
+    enabled: Boolean = true,
+    error: String? = null,
+    supportingText: String? = null,
+    maxLength: Int = 20,
+    textStyle: TextStyle,
+) {
+    PinnedOpenLessTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier,
+        placeholder = placeholder,
+        enabled = enabled,
+        error = error,
+        supportingText = supportingText,
+        maxLength = maxLength,
+        textStyle = textStyle,
+    )
+}
+
+/** Public OpenLess facade over the pinned fork's selection checkbox. */
+@Composable
+fun OpenLessSelectionCheckbox(
+    checked: Boolean,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onCheckedChange: ((Boolean) -> Unit)? = null,
+) {
+    PinnedOpenLessSelectionCheckbox(
+        checked = checked,
+        enabled = enabled,
+        modifier = modifier,
+        onCheckedChange = onCheckedChange,
+    )
+}
+
+/** Public OpenLess facade over the pinned fork's selection toolbar. */
+@Composable
+fun OpenLessSelectionToolbar(
+    title: String,
+    edgeColor: Color,
+    destructiveContentColor: Color,
+    disabledContentColor: Color,
+    shareAvailable: Boolean,
+    shareEnabled: Boolean,
+    deleteEnabled: Boolean,
+    onShare: () -> Unit,
+    onDelete: () -> Unit,
+    deleteFocusRequester: FocusRequester? = null,
+    modifier: Modifier = Modifier,
+) {
+    PinnedOpenLessSelectionToolbar(
+        title = title,
+        edgeColor = edgeColor,
+        destructiveContentColor = destructiveContentColor,
+        disabledContentColor = disabledContentColor,
+        shareAvailable = shareAvailable,
+        shareEnabled = shareEnabled,
+        deleteEnabled = deleteEnabled,
+        onShare = onShare,
+        onDelete = onDelete,
+        deleteFocusRequester = deleteFocusRequester,
+        modifier = modifier,
+    )
+}

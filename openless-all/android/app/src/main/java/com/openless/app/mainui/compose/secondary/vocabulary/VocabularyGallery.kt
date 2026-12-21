@@ -6,9 +6,8 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
@@ -22,9 +21,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -36,7 +32,6 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.openless.app.mainui.compose.designsystem.OpenLessTheme
@@ -44,6 +39,9 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.round
 import com.openless.app.mainui.compose.designsystem.OpenLessOverlayPage
 import com.openless.app.mainui.compose.designsystem.deletionTrack
+import com.openless.app.mainui.compose.designsystem.OpenLessSelectionCheckbox
+import com.openless.app.mainui.compose.designsystem.OpenLessSelectionToolbar
+import com.openless.app.mainui.compose.designsystem.OpenLessSwitch
 
 @Composable
 private fun VocabularyBack(enabled: Boolean, cancel: () -> Unit) {
@@ -66,7 +64,18 @@ private fun VocabularyBack(enabled: Boolean, cancel: () -> Unit) {
 
 /** Standalone full viewport; back is a scoped Cancel, not a navigation command. */
 @Composable
-fun VocabularySecondary(state: VocabularySecondaryState, onEvent: (VocabularyEvent) -> Unit) {
+fun VocabularySecondary(
+    state: VocabularySecondaryState,
+    onEvent: (VocabularyEvent) -> Unit,
+) = VocabularySecondaryContent(state, onEvent, shareAvailable = false, syncAvailable = false)
+
+@Composable
+internal fun VocabularySecondaryContent(
+    state: VocabularySecondaryState,
+    onEvent: (VocabularyEvent) -> Unit,
+    shareAvailable: Boolean,
+    syncAvailable: Boolean,
+) {
     val t = OpenLessTheme.tokens
     val motion = remember(t.motion.reduced) { WordMotion(t.motion.reduced) }
     val dispatch by rememberUpdatedState(onEvent)
@@ -91,7 +100,7 @@ fun VocabularySecondary(state: VocabularySecondaryState, onEvent: (VocabularyEve
         previous = state.panel
     }
     OpenLessOverlayPage(kind = state.panel.overlay, modifier = Modifier.background(t.colors.canvas),
-        floating = { VocabularyOverlays(state, anchor, send, onEvent) }) {
+        floating = { VocabularyOverlays(state, anchor, send, onEvent, syncAvailable) }) {
         Box(Modifier.fillMaxSize().then(if (modal) Modifier.semantics(mergeDescendants = true) {
             invisibleToUser()
         } else Modifier)) {
@@ -121,24 +130,22 @@ fun VocabularySecondary(state: VocabularySecondaryState, onEvent: (VocabularyEve
             }
             if (slide > 0f || state.selecting) {
                 val active = enabled && state.selecting && state.selected.isNotEmpty()
-                Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                    .padding(horizontal = WordGeometry.barSide).padding(bottom = WordGeometry.barBottom)
-                    .heightIn(min = WordGeometry.barHeight).graphicsLayer {
+                OpenLessSelectionToolbar(
+                    title = "${state.selected.size} selected",
+                    edgeColor = t.colors.canvas,
+                    destructiveContentColor = t.colors.error,
+                    disabledContentColor = t.colors.disabledContent,
+                    shareAvailable = shareAvailable,
+                    shareEnabled = active && shareAvailable,
+                    deleteEnabled = active,
+                    onShare = { send(VocabularyAction.Share) },
+                    onDelete = { send(VocabularyAction.Delete) },
+                    deleteFocusRequester = deleteFocus,
+                    modifier = Modifier.align(Alignment.BottomCenter).graphicsLayer {
                         alpha = slide
                         translationY = (1f - slide) * (size.height + WordGeometry.barBottom.toPx())
-                    }, horizontalArrangement = Arrangement.spacedBy(WordGeometry.gap), verticalAlignment = Alignment.CenterVertically) {
-                    WordButton("Share selected with keyboard", active, { send(VocabularyAction.Share) }) {
-                        GalleryIcon(it, trash = false)
-                    }
-                    Box(Modifier.weight(1f).heightIn(min = t.spacing.touchTarget).background(t.colors.surfaceElevated, t.shapes.pill)
-                        .semantics { liveRegion = LiveRegionMode.Polite }, contentAlignment = Alignment.Center) {
-                        BasicText("${state.selected.size} selected", style = t.typography.callout.copy(textAlign = TextAlign.Center))
-                    }
-                    WordButton("Delete selected", active, { send(VocabularyAction.Delete) }, danger = true,
-                        modifier = Modifier.focusRequester(deleteFocus)) {
-                        GalleryIcon(it, trash = true)
-                    }
-                }
+                    },
+                )
             }
         }
     }
@@ -213,7 +220,10 @@ private fun GalleryRows(
             val checked = word.id in state.selected
             val action = if (state.selecting) Modifier.toggleable(checked, enabled = selecting, role = Role.Checkbox) {
                 dispatch(state.input(VocabularyAction.Toggle(word.id)))
-            }.semantics { selected = checked } else Modifier
+            }.semantics { selected = checked } else Modifier.clickable(
+                enabled = enabled && !state.locked,
+                onClick = { dispatch(state.input(VocabularyAction.EditWord(word))) },
+            ).semantics { contentDescription = "Edit ${word.phrase}" }
             val exit = if (index == null) Modifier else Modifier.deletionTrack(
                 motion.deletion, index, exits.size, clock.asState(),
             )
@@ -222,32 +232,31 @@ private fun GalleryRows(
                 .testTag("vocabulary.gallery.${word.id}").then(action).padding(horizontal = WordGeometry.sheetSide),
                 verticalAlignment = Alignment.CenterVertically) {
                 if (slide > 0f) {
-                    Box(Modifier.width(WordGeometry.ring * slide).height(WordGeometry.ring).graphicsLayer { alpha = slide }
-                        .background(if (checked) t.colors.accent else Color.Transparent, t.shapes.pill)
-                        .border(1.75.dp, if (checked) t.colors.accent else t.colors.outline, t.shapes.pill)
-                        .clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
-                        if (checked) BasicText("✓", style = t.typography.caption.copy(color = t.colors.onAccent))
+                    Box(Modifier.width(WordGeometry.ring * slide).height(WordGeometry.ring)
+                        .graphicsLayer { alpha = slide }, contentAlignment = Alignment.Center) {
+                        OpenLessSelectionCheckbox(checked = checked, enabled = enabled)
                     }
                     Spacer(Modifier.width(WordGeometry.gap * slide))
                 }
                 BasicText(word.phrase, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                     style = t.typography.body.copy(color = if (checked) t.colors.onAccentContainer else t.colors.contentPrimary))
+                if (!state.selecting) {
+                    OpenLessSwitch(
+                        checked = word.enabled,
+                        enabled = enabled && !state.locked,
+                        modifier = Modifier.semantics {
+                            contentDescription = if (word.enabled) "Disable ${word.phrase}" else "Enable ${word.phrase}"
+                            stateDescription = if (word.enabled) "Enabled" else "Disabled"
+                        },
+                        onCheckedChange = { next ->
+                            if (next != word.enabled) {
+                                dispatch(state.input(VocabularyAction.ToggleEnabled(word.id, next)))
+                            }
+                        },
+                    )
+                }
             }
-        }
-    }
-}
-
-@Composable
-private fun GalleryIcon(color: Color, trash: Boolean) {
-    Canvas(Modifier.size(19.dp)) {
-        val u = size.width / 20f
-        fun line(a: Int, b: Int, c: Int, d: Int) = drawLine(color, Offset(a * u, b * u), Offset(c * u, d * u), 1.9f * u, StrokeCap.Round)
-        if (trash) {
-            line(3, 5, 17, 5); line(8, 2, 12, 2); line(5, 5, 6, 18); line(6, 18, 14, 18)
-            line(14, 18, 15, 5); line(9, 9, 9, 14); line(11, 9, 11, 14)
-        } else {
-            line(10, 2, 10, 12); line(6, 6, 10, 2); line(10, 2, 14, 6)
-            line(3, 9, 3, 18); line(3, 18, 17, 18); line(17, 18, 17, 9)
         }
     }
 }

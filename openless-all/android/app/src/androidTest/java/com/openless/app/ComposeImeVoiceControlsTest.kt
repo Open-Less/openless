@@ -1,6 +1,8 @@
 package com.openless.app
 
+import android.os.SystemClock
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.geometry.Offset
@@ -39,6 +41,10 @@ class ComposeImeVoiceControlsTest {
         actions = idle.actions.copy(requestId = 42, canStart = false, canFinish = true, canCancel = true),
         label = "Finish dictation", level = 0f,
     )
+    private val cloud = live.copy(actions = live.actions.copy(mode = ImeVoiceMode.CLOUD_NOTE))
+    private val starting = cloud.copy(
+        label = "Preparing recording; tap to finish", processingLabel = "Preparing recording", level = null,
+    )
 
     private fun show(state: ImeVoiceControlState) {
         compose.runOnUiThread {
@@ -47,6 +53,92 @@ class ComposeImeVoiceControlsTest {
             compose.activity.setContentView(slot)
         }
         compose.waitForIdle()
+    }
+
+    @Test fun startingCloudSwipesDoNotStopButExplicitFinishAndCancelStillWork() {
+        show(starting)
+        val mic = compose.onNodeWithContentDescription(starting.label).assertIsEnabled()
+        mic.performTouchInput { down(center); moveTo(center + Offset(0f, -height.toFloat())); up() }
+        compose.runOnIdle { assertEquals(listOf(ImeVoiceGesture.RAW), gestures) }
+        mic.performTouchInput { down(center); moveTo(center + Offset(0f, height.toFloat())); up() }
+        compose.runOnIdle { assertEquals(listOf(ImeVoiceGesture.RAW), gestures) }
+        mic.performTouchInput { click() }
+        compose.runOnIdle { assertEquals(listOf(ImeVoiceGesture.RAW, ImeVoiceGesture.TAP), gestures) }
+        compose.onNodeWithContentDescription("Cancel dictation").assertIsEnabled().performTouchInput { click() }
+        compose.runOnIdle {
+            assertEquals(listOf(ImeVoiceGesture.RAW, ImeVoiceGesture.TAP, ImeVoiceGesture.CANCEL), gestures)
+        }
+    }
+
+    @Test fun confirmedZeroLevelAllowsCloudReviewAndCancelButDictationStillSelectsRaw() {
+        show(cloud)
+        val mic = compose.onNodeWithContentDescription(cloud.label)
+        mic.performTouchInput { down(center); moveTo(center + Offset(0f, -height.toFloat())); up() }
+        compose.runOnIdle { assertEquals(listOf(ImeVoiceGesture.REVIEW_CLOUD), gestures) }
+        mic.performTouchInput { down(center); moveTo(center + Offset(0f, height.toFloat())); up() }
+        compose.runOnIdle {
+            assertEquals(listOf(ImeVoiceGesture.REVIEW_CLOUD, ImeVoiceGesture.CANCEL), gestures)
+            slot.render(live)
+        }
+        mic.performTouchInput { down(center); moveTo(center + Offset(0f, -height.toFloat())); up() }
+        compose.runOnIdle {
+            assertEquals(listOf(ImeVoiceGesture.REVIEW_CLOUD, ImeVoiceGesture.CANCEL, ImeVoiceGesture.RAW), gestures)
+        }
+    }
+
+    @Test fun heldSwipeSurvivesAcknowledgementAndAudioFramesUntilRelease() {
+        show(starting)
+        compose.onNodeWithContentDescription(starting.label).performTouchInput {
+            down(center); moveTo(center + Offset(0f, height.toFloat()))
+        }
+        compose.runOnIdle { slot.render(cloud) }
+        val mic = compose.onNodeWithContentDescription(cloud.label).assertIsEnabled()
+        compose.runOnIdle { slot.render(cloud.copy(level = 0.5f)) }
+        compose.runOnIdle { assertEquals(emptyList<ImeVoiceGesture>(), gestures) }
+        mic.performTouchInput { up() }
+        compose.runOnIdle { assertEquals(listOf(ImeVoiceGesture.CANCEL), gestures) }
+    }
+
+    // Deliver render and up in one UI turn: a remembered value from the last composition is stale.
+    private fun releaseUpwardSwipeAfter(update: ImeVoiceControlState) {
+        compose.runOnIdle {
+            val start = SystemClock.uptimeMillis()
+            fun touch(action: Int, dy: Float) {
+                val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action,
+                    slot.width / 2f, slot.height / 2f + dy, 0)
+                try {
+                    slot.dispatchTouchEvent(event)
+                } finally {
+                    event.recycle()
+                }
+            }
+            val dy = -48f * slot.resources.displayMetrics.density
+            touch(MotionEvent.ACTION_DOWN, 0f)
+            touch(MotionEvent.ACTION_MOVE, dy)
+            slot.render(update)
+            assertEquals(emptyList<ImeVoiceGesture>(), gestures)
+            touch(MotionEvent.ACTION_UP, dy)
+        }
+    }
+
+    @Test fun acknowledgementBeforeNextFrameIsAlreadyCaptureAtRelease() {
+        show(starting)
+        releaseUpwardSwipeAfter(cloud)
+        compose.runOnIdle { assertEquals(listOf(ImeVoiceGesture.REVIEW_CLOUD), gestures) }
+    }
+
+    @Test fun cancelledSwipeAndReplacedRequestCannotReviewOrClick() {
+        show(starting)
+        compose.onNodeWithContentDescription(starting.label).performTouchInput {
+            down(center); moveTo(center + Offset(0f, -height.toFloat())); cancel()
+        }
+        compose.runOnIdle { assertEquals(emptyList<ImeVoiceGesture>(), gestures) }
+        releaseUpwardSwipeAfter(cloud.copy(actions = cloud.actions.copy(requestId = 43)))
+        compose.runOnIdle { assertEquals(emptyList<ImeVoiceGesture>(), gestures) }
+        compose.onNodeWithContentDescription(cloud.label).performTouchInput {
+            down(center); moveTo(center + Offset(0f, -height.toFloat())); up()
+        }
+        compose.runOnIdle { assertEquals(listOf(ImeVoiceGesture.REVIEW_CLOUD), gestures) }
     }
 
     @Test fun releaseOwnsExactlyOneGestureAndLevelUpdatesDoNotRestartIt() {

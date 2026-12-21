@@ -51,7 +51,7 @@ internal fun HostRecovery(state: ComposeHostState, onIntent: (ComposeHostIntent)
         OpenLessActivityStatus(copy.text("正在连接数据服务…", "Connecting to data service…"))
     } else if (notice != null) {
         val message = when (notice) {
-            HostConnectionNotice.CLOSED -> copy.text("无法继续，请返回原界面。", "Can't continue. Return to Views.")
+            HostConnectionNotice.CLOSED -> copy.text("无法继续，请返回原界面。", "Can't continue here. Return to the original interface.")
             HostConnectionNotice.INCOMPATIBLE -> copy.text("当前服务不支持此操作。", "This service doesn't support the requested action.")
             HostConnectionNotice.UNCERTAIN -> copy.text("更改结果尚未确认，请重新连接后核对。", "Change not confirmed. Reconnect to check the result.")
             else -> copy.text("数据服务暂时不可用。", "Data service unavailable.")

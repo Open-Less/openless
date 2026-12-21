@@ -156,27 +156,21 @@ class VocabularyGallerySemanticsTest {
         back()
         compose.onNodeWithTag("vocabulary.gallery.first").assertIsOn()
         compose.onNodeWithContentDescription("Exit selection").assertIsEnabled()
-        compose.onNodeWithContentDescription("Share selected with keyboard").performClick()
-        back() // Locked selection without a panel yields to the host.
+        compose.onNodeWithContentDescription("Share selected with keyboard (unavailable)")
+            .assertIsNotEnabled()
         compose.runOnIdle {
-            assertEquals(2, hostBacks)
-            val share = state.value.pending as VocabularyEffect.Share
-            state.value = state.value.reduce(VocabularyEvent.Reply(share, VocabularyResult.RejectedBeforeDispatch)).state
+            assertNull(state.value.pending)
         }
         back()
         compose.onNodeWithContentDescription("Vocabulary menu").performClick()
-        compose.onNodeWithText("Sync to keyboard").performClick()
-        back() // The expanded fork menu consumes Back, but cannot cancel a pending request.
+        compose.onNodeWithText("Sync to keyboard (unavailable)").assertIsNotEnabled()
         compose.runOnIdle {
-            assertEquals(2, hostBacks)
-            assertEquals(listOf(1, 1), handled)
-            val request = state.value.pending as VocabularyEffect.Sync
-            state.value = state.value.reduce(VocabularyEvent.Reply(request, VocabularyResult.RejectedBeforeDispatch)).state
+            assertNull(state.value.pending)
         }
         compose.onNodeWithText("Cancel").assertIsEnabled()
         compose.runOnIdle { mounted.value = false }
         back()
-        compose.runOnIdle { assertEquals(3, hostBacks) }
+        compose.runOnIdle { assertEquals(2, hostBacks) }
     }
 
     @Test fun emptyMenuHasAccessibleCancelWhileBackgroundIsDisabled() {
@@ -184,7 +178,7 @@ class VocabularyGallerySemanticsTest {
         mount()
         compose.onNodeWithContentDescription("Vocabulary menu").performClick()
         compose.onNodeWithText("Select words").assertIsNotEnabled()
-        compose.onNodeWithText("Sync to keyboard").assertIsNotEnabled()
+        compose.onNodeWithText("Sync to keyboard (unavailable)").assertIsNotEnabled()
         compose.onNodeWithText("Clear dictionary").assertIsNotEnabled()
         compose.onNodeWithContentDescription("Add word", useUnmergedTree = true).assertIsNotEnabled()
         compose.onNodeWithText("Cancel").assertHasClickAction().assertIsEnabled().performClick()
@@ -193,14 +187,12 @@ class VocabularyGallerySemanticsTest {
         compose.runOnIdle { assertEquals(VocabularyPanel.None, state.value.panel) }
     }
 
-    @Test fun menuCancelRemainsLockedUntilSyncResolves() {
+    @Test fun unavailableSyncCannotEnterPendingState() {
         mount()
         compose.onNodeWithContentDescription("Vocabulary menu").performClick()
-        compose.onNodeWithText("Sync to keyboard").performClick()
-        compose.onNodeWithText("Cancel").assertIsNotEnabled()
+        compose.onNodeWithText("Sync to keyboard (unavailable)").assertIsNotEnabled()
         compose.runOnIdle {
-            val request = state.value.pending as VocabularyEffect.Sync
-            state.value = state.value.reduce(VocabularyEvent.Reply(request, VocabularyResult.RejectedBeforeDispatch)).state
+            assertNull(state.value.pending)
         }
         compose.onNodeWithText("Cancel").assertIsEnabled().performClick()
         compose.onNodeWithContentDescription("Vocabulary menu").assertIsEnabled()
@@ -226,7 +218,7 @@ class VocabularyGallerySemanticsTest {
         compose.onNodeWithContentDescription("Delete selected").assertIsNotEnabled()
         compose.onNodeWithContentDescription("Select all").performClick()
         compose.onNodeWithTag("vocabulary.gallery.second").assertIsOn().performClick()
-        compose.onNodeWithContentDescription("Share selected with keyboard").assertIsEnabled()
+        compose.onNodeWithContentDescription("Share selected with keyboard (unavailable)").assertIsNotEnabled()
         compose.onNodeWithContentDescription("Delete selected").performClick()
         compose.onNodeWithText("Cancel").performClick()
         compose.onNodeWithTag("vocabulary.gallery.first").assertIsOn()

@@ -169,6 +169,54 @@ class AssemblyContractTest {
         assertEquals(2, exits)
     }
 
+    @Test fun vocabularyEdgeAndDispatcherShareTheGuardedPageExit() {
+        var page: VocabularySecondaryState? = null
+        var exits = 0
+        fun binding() = VocabularyPageBack(page, { page }) { exits++ }
+        fun assertExit(state: VocabularySecondaryState?) {
+            page = state
+            val back = binding()
+            assertTrue(back.popsPage)
+            val before = exits
+            checkNotNull(back.onBack).invoke()
+            assertEquals(before + 1, exits)
+        }
+
+        assertExit(null) // Both loading and a failed dictionary read leave page null.
+        val idle = VocabularySecondaryState.open(listOf(VocabularyWord("1", "first")), 1)
+        assertExit(idle)
+        val armed = checkNotNull(binding().onBack)
+        val menu = idle.enter(WordEntry.Menu)
+        val selecting = menu.actOn(VocabularyAction.Select)
+        val confirm = selecting.actOn(VocabularyAction.SelectAll).actOn(VocabularyAction.Delete)
+        for (layer in listOf(menu, idle.enter(WordEntry.Add), selecting, confirm)) {
+            page = layer
+            val back = binding()
+            assertFalse(back.popsPage)
+            assertNull(back.onBack)
+            armed() // Even before the shell has observed the new target.
+        }
+        val pending = confirm.actOn(VocabularyAction.Confirm)
+        val request = checkNotNull(pending.pending)
+        for (writing in listOf(pending, idle.actOn(VocabularyAction.ToggleEnabled("1", false)))) {
+            page = writing
+            val back = binding()
+            assertFalse(back.popsPage)
+            checkNotNull(back.onBack).invoke()
+            armed()
+        }
+        page = selecting.actOn(VocabularyAction.Cancel)
+        armed() // Returning to an idle gallery must not revive the old gesture.
+        assertEquals(2, exits)
+        assertExit(page)
+        val unknown = pending.reduce(VocabularyEvent.Reply(request, VocabularyResult.Unknown)).state
+        assertTrue(unknown.uncertain && unknown.panel == VocabularyPanel.DeleteSelected)
+        assertExit(unknown)
+        val applied = pending.reduce(VocabularyEvent.Reply(request, VocabularyResult.Applied)).state
+        assertExit(applied)
+        assertExit(applied.reduce(VocabularyEvent.Settled(checkNotNull(applied.removal))).state)
+    }
+
     @Test fun onlyRejectedDictionaryValuesSuppressReload() {
         fun row(id: String) = JSONObject().put("id", id).put("phrase", "fixture").put("enabled", true)
         fun rejected(value: Any) {
@@ -280,11 +328,11 @@ class AssemblyContractTest {
         fun source(path: String) = Files.readString(root.resolve("$path.kt")).replace("\r\n", "\n")
         val shell = source("host/ComposeMochiShell")
         val switch = shell.substringAfter("private fun ComposeMochiShellContent(").substringBefore("private fun PrimaryContent(")
-        // The earlier layout modifier also has a when expression. Check the route switch.
-        val routes = switch.substringAfter("val entry = words", "")
-        assertTrue(routes.substringBefore("when {").contains("val wordList = rememberSaveableStateHolder()"))
-        assertTrue(switch.contains("VocabularyPage(state, entry, refresh) { words = null; refresh() }"))
-        assertTrue(switch.substringAfter("PrimaryBack(state, onIntent)").contains("{ preferences = it }, wordList)"))
+        assertTrue(switch.substringBefore("when {").contains("val wordList = rememberSaveableStateHolder()"))
+        val exit = switch.substringAfter("val close = { words = null; refresh() }", "")
+        assertTrue(exit.substringAfter("CompositionLocalProvider(LocalPageExit provides close)", "")
+            .contains("VocabularyPage(state, entry, refresh, close)"))
+        assertTrue(switch.substringAfter("PrimaryBack(state, onIntent)").contains("{ if (interactive) preferences = it }, wordList)"))
         val words = shell.substringAfter("PrimaryRouteId.VOCABULARY -> key(").substringBefore("GlobalDockAndFab(")
         assertTrue(words.contains("val placeholder = state.bridge.vocabularyLoading"))
         assertTrue(words.contains("initialScrollPosition = initial"))
@@ -307,8 +355,8 @@ class AssemblyContractTest {
         assertTrue(frame.contains("if (first != start || last != end) historyList.removeState(\"history\")"))
         assertTrue(frame.substringAfter("ShellLevel(open = editing && idle, push = true, source = {").substringAfter("key(start, end) {")
             .contains("historyList.SaveableStateProvider(\"history\") { content(records, send) }"))
-        val secondary = switch.substringAfter("ComposeHostFallbackNotice(state, onIntent, Modifier.fillMaxSize())", "")
-            .substringBefore("return@Box")
+        val secondary = switch.substringAfter("ComposeHostFallbackNotice(state, onIntent, Modifier.fillMaxSize()) {", "")
+            .substringBefore("return@Box", "")
         assertTrue(secondary.contains("HistoryFrame("))
         assertTrue(secondary.substringAfter("HistoryFrame(").contains("HistorySecondaryScreen("))
         assertFalse(secondary.contains("var words by wordState"))
@@ -340,9 +388,11 @@ class AssemblyContractTest {
         assertTrue(stage.contains("slide.move(0f, 280)") && stage.contains(".focusRestorer()"))
         assertTrue(shell.contains("val hierarchy = !detail"))
         assertTrue(shell.contains("WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)"))
-        val chrome = shell.substringAfter("private fun ComposeHostChrome(")
-        val error = chrome.indexOf("if (state.hostError != null || state.migrationNotice != null || state.bridge.error != null)")
-        assertTrue(error in 0 until chrome.indexOf("ComposeHostIntent.ReturnToViews"))
+        val chrome = shell.substringAfter("private fun ComposeHostChrome(", "")
+        val guard = chrome.indexOf("if (state.connectionNotice == null && state.migrationNotice == null) return")
+        assertTrue(guard in 0 until chrome.indexOf("Column("))
+        assertTrue(chrome.indexOf("HostRecovery(state, onIntent)") in (guard + 1) until chrome.indexOf("ComposeHostIntent.ReturnToViews"))
+        assertTrue(shell.contains("if (!covered) ComposeHostChrome(state, onIntent, secondary = true)"))
         assertTrue(source("assembly/SecondarySettings").contains("open = developer && renderer && !overlay"))
     }
 
@@ -359,7 +409,10 @@ class AssemblyContractTest {
         assertTrue(primary.substringBefore("fun FabPortal(").contains("onPreviewKeyEvent { true }"))
         assertTrue(primary.contains("modifier.focusRequester(targets[index])"))
         assertTrue(primary.contains(".focusProperties { fabTraversal(targets, index) }"))
-        assertTrue(portal.contains("FabAction(label, targets, index,"))
+        val routeFab = portal.substringAfter("FabAction(").substringBefore(") {")
+        assertTrue(routeFab.contains("label = label,"))
+        assertTrue(routeFab.contains("targets = targets,"))
+        assertTrue(routeFab.contains("index = index,"))
         assertTrue(portal.contains("FabAction(accessibilityLabels.closeFab, targets, targets.lastIndex)"))
         assertTrue(portal.contains("Lifecycle.Event.ON_RESUME) targets.first().requestFocus()"))
         assertTrue(portal.contains("lifecycle.addObserver(observer)"))
@@ -403,7 +456,11 @@ class AssemblyContractTest {
         val reload = page.substringBefore("OpenLessSemanticButton(label = \"Reload\"")
         assertTrue(reload.trimEnd().endsWith("if (current?.uncertain == true || problem?.retryable == true) {"))
         assertEquals(1, page.split("reload++").size - 1)
-        assertTrue(page.contains("ChildPage(onBack = vocabularyBack(current)"))
+        assertTrue(page.substringAfter("if (!ready", "").substringBefore("return").contains("ChildPage(onBack = close)"))
+        val binding = page.substringAfter("val back = VocabularyPageBack(current, { page }) { if (port === active) close() }", "")
+        assertTrue(binding.substringAfter("Box(primaryLayer(masked = modal)) {", "").trimStart()
+            .startsWith("ChildPage(onBack = back.onBack, popsPage = back.popsPage) {"))
+        assertTrue(page.contains("val modal = current != null && !current.uncertain && current.panel != VocabularyPanel.None"))
         assertTrue(page.contains("Lifecycle.Event.ON_START -> if (port == null)"))
         assertTrue(page.contains("port = VocabularyPort(gateway, commands, lifecycle, filter)"))
         assertTrue(page.contains("Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> release()"))

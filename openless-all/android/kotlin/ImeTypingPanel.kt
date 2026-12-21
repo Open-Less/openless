@@ -357,7 +357,7 @@ internal class ImeTypingPanel(
             holdingVoice = false
             voiceSlide.finish(true)
         }
-        renderVoice(lastVoiceMessage, listening, processing)
+        refreshHeldVoice()
         return accepted
     }
 
@@ -622,16 +622,20 @@ internal class ImeTypingPanel(
             })
             targets.select(target)
         }
-        renderVoice(lastVoiceMessage,listening,processing)
+        refreshHeldVoice()
     }
     private fun finishVoiceSlide(cancelled: Boolean) {
         val target = voiceSlide.finish(cancelled) ?: return
+        val processingGrant = if (!cancelled && processing && !listening) voiceCancelModel?.enabled else null
+        if (holdingVoice) revokeVoiceCancel()
         voiceTargets?.let { (it.parent as? ViewGroup)?.removeView(it) }
         voiceTargets = null
         preeditHeadroom.elevation = 0f
-        holdingVoice=false; voiceCancelled=false
-        if(onVoiceRelease != null) onVoiceRelease.invoke(target) else onVoiceEnd(target == ImeVoiceSlide.Target.CANCEL)
-        renderVoice(lastVoiceMessage,listening,processing)
+        holdingVoice = false
+        voiceCancelled = false
+        if (processingGrant != null) renderVoiceCancel(processingGrant)
+        if (onVoiceRelease != null) onVoiceRelease.invoke(target) else onVoiceEnd(target == ImeVoiceSlide.Target.CANCEL)
+        refreshHeldVoice()
     }
     private fun showLocal(content: View) {
         closePanels()
@@ -1591,6 +1595,10 @@ internal class ImeTypingPanel(
     }
     private val voiceSheetLazy = lazy { createVoiceSheet() }
     private val voiceSheet by voiceSheetLazy
+    private val voiceCancelControls = ImeSurfaceHost.controls(context, palette)
+    private val voiceCancel = if (voiceCancelControls == null) label("取消 / Cancel", 15f) else null
+    private var voiceCancelModel: ImeControlContent.VoiceCancel? = null
+    private var voiceCancelSent = false
     private var lastVoiceMessage = ""
     private var voiceErrorActive = false
     private val voiceErrors = ImeVoiceErrors(context)
@@ -1832,6 +1840,7 @@ internal class ImeTypingPanel(
         addView(studioControls, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
         body.addView(grid, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        body.addView(grid, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         body.addView(letterInk, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         body.addView(t9Panel, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         body.addView(experimentHistory, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -1890,6 +1899,15 @@ internal class ImeTypingPanel(
 
     private fun createVoiceSheet() = ImeVoiceOverlay(context, palette).also {
         uiTrace.record(ImeUiTrace.Event.VIEW_CREATE, 5)
+        val cancel = voiceCancelControls ?: checkNotNull(voiceCancel).apply {
+            setTextColor(palette.error)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(18).toFloat()
+                setColor(palette.auxiliary)
+            }
+            setOnClickListener { cancelFallbackVoice() }
+        }
+        it.addView(cancel, LayoutParams(dp(132), dp(38)).apply { topMargin = dp(4) })
         it.setOnClickListener { if (listening && !holdingVoice) onToolbarVoice() }
         body.addView(it, FrameLayout.LayoutParams(-1, -1))
     }
@@ -2201,8 +2219,14 @@ internal class ImeTypingPanel(
             return
         }
         voiceRenderState = VoiceRenderState(message, recording, busy, cancellable, error, holdingVoice, voiceCancelled, english, voiceSlide.target)
+        val wasBlocked = listening || processing
+        if (listening != recording || processing != busy) revokeVoiceCancel()
         listening = recording
         processing = busy
+        if (wasBlocked != (recording || busy)) {
+            preeditControls?.cancelInteractions()
+            renderPreedit()
+        }
         lastVoiceMessage = message
         val showVoice = holdingVoice || recording || busy
         voiceErrorActive = error
@@ -2212,8 +2236,62 @@ internal class ImeTypingPanel(
             if (showVoice && voiceSheet.visibility != VISIBLE) voiceSheet.bringToFront()
             voiceSheet.render(if (error) "" else message, recording, busy, level, english, voiceSlide.target.takeIf { holdingVoice })
         }
+        if (!recording && !busy) voiceCancelSent = false
+        renderVoiceCancel(cancellable)
         candidateStrip.setBlocked(recording || busy)
         updateGridAccessibility()
+    }
+
+
+
+    private fun renderVoiceCancel(cancellable: Boolean) {
+        val title = if (english) "Cancel" else "取消"
+        val enabled = (listening || processing) && cancellable && !voiceCancelSent
+        voiceCancel?.apply {
+            isEnabled = enabled
+            alpha = if (enabled) 1f else 0.4f
+            text = title
+            setOnClickListener { cancelFallbackVoice() }
+        }
+        val slot = voiceCancelControls ?: return
+        // Audio frames must not interrupt an in-progress press. A replacement,
+        // however, must disarm both the pending gesture and the old callback.
+        val current = voiceCancelModel
+        if (current != null && current.label == title && current.enabled == enabled) return
+        revokeVoiceCancel()
+        val model = ImeControlContent.VoiceCancel(title, enabled, ::cancelTypingVoice)
+        voiceCancelModel = model
+        slot.render(model)
+    }
+
+    private fun revokeVoiceCancel() {
+        if (voiceCancelModel == null) return
+        voiceCancelModel = null
+        voiceCancelControls?.cancelInteractions()
+    }
+
+    private fun cancelTypingVoice(model: ImeControlContent.VoiceCancel) {
+        if (model !== voiceCancelModel || voiceSheet.visibility != VISIBLE) return
+        voiceCancelSent = true
+        renderVoiceCancel(false)
+        val held = holdingVoice
+        grid.cancelTouch()
+        if (!held) onVoiceEnd(true)
+    }
+
+    private fun cancelFallbackVoice() {
+        if (voiceSheet.visibility != VISIBLE || voiceCancel?.isEnabled != true) return
+        voiceCancelSent = true
+        renderVoiceCancel(false)
+        val held = holdingVoice
+        grid.cancelTouch()
+        if (!held) onVoiceEnd(true)
+    }
+
+    private fun refreshHeldVoice() {
+        // A local hint refresh cannot create a new host-owned cancel grant.
+        val allowed = if (voiceCancelControls == null) listening || processing else voiceCancelModel?.enabled == true
+        renderVoice(lastVoiceMessage, listening, processing, cancellable = allowed)
     }
 
     fun cancelInteractions(reason: ImeUiTrace.CancelReason = ImeUiTrace.CancelReason.EXPLICIT) {
@@ -2226,6 +2304,8 @@ internal class ImeTypingPanel(
         languageModeCancels.values.forEach { it() }
         dismissKeyboardModePopup()
         grid.cancelTouch(reason)
+        voiceRenderState = null
+        revokeVoiceCancel()
         grid.invalidateActions()
         preeditControls?.cancelInteractions()
         candidateStrip.cancelInteractions(reason)
@@ -2233,6 +2313,8 @@ internal class ImeTypingPanel(
 
     fun closeTransientUi() {
         closePanels()
+        voiceRenderState = null
+        revokeVoiceCancel()
         candidateStrip.cancelInteractions()
     }
 
@@ -3043,6 +3125,7 @@ internal class ImeTypingPanel(
                     if (capture.trail != null) invalidate()
                     if(!arbiter.active) { handler.removeCallbacks(pulse); post { paintPageSymbols() } }
                 }
+
             }
         }
 
@@ -3722,8 +3805,9 @@ internal class ImeTypingPanel(
             uiTrace.cancel(reason)
             if (inkPointer) { inkPointer = false; letterInk.reset() }
             inkGate.end(); recycleInkDown()
-            keyboardSwipe.cancel()
+            val wasHoldingVoice = holdingVoice
             arbiter.cancel()
+            if (wasHoldingVoice) revokeVoiceCancel()
             captures.values.forEach { it.repeatValid=false;it.key.isPressed=false;it.key.activeOverride=null;it.key.cursorSlideActive=false;it.key.invalidate() }
             captures.clear()
             publishKeys()

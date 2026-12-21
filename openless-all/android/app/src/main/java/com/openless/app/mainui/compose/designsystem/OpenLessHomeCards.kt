@@ -1,6 +1,14 @@
 package com.openless.app.mainui.compose.designsystem
 
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Easing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,10 +19,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -125,6 +136,22 @@ private fun StatisticColumn(statistic: OpenLessStatistic, modifier: Modifier) {
     }
 }
 
+// P01 uses the wireframe's linear() override for --ease-q-bounce, including overshoot.
+private object ShortcutBounce : Easing {
+    private val stops = floatArrayOf(0f, .42f, .92f, 1.08f, 1.04f, 1.005f, .995f, 1f)
+
+    override fun transform(fraction: Float): Float {
+        if (!fraction.isFinite() || fraction >= 1f) return 1f
+        if (fraction <= 0f) return 0f
+        val position = fraction * stops.lastIndex
+        val index = position.toInt()
+        return stops[index] + (stops[index + 1] - stops[index]) * (position - index)
+    }
+}
+
+private val ShortcutPress = tween<Float>(90, easing = CubicBezierEasing(0f, 0f, .58f, 1f))
+private val ShortcutRelease = tween<Float>(360, easing = ShortcutBounce)
+
 /** P01 settings shortcut card: decorative glyph, title and chevron on one list card. */
 @Composable
 fun OpenLessHomeShortcutCard(
@@ -134,10 +161,31 @@ fun OpenLessHomeShortcutCard(
     icon: @Composable (Color) -> Unit = {},
 ) {
     val tokens = OpenLessTheme.tokens
+    val interactions = remember { MutableInteractionSource() }
+    val pressed by interactions.collectIsPressedAsState()
+    val compression = if (tokens.motion.reduced) null else animateFloatAsState(
+        targetValue = if (pressed) 1f else 0f,
+        animationSpec = if (pressed) ShortcutPress else ShortcutRelease,
+        label = "home shortcut press",
+    )
     Box(
         modifier
-            .clip(tokens.shapes.card)
-            .clickable(role = Role.Button, onClick = onClick),
+            .clickable(
+                interactionSource = interactions,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            // Transform the card and indication together, not the focus or touch target.
+            .graphicsLayer {
+                val amount = compression?.value ?: 0f
+                scaleX = 1f - .04f * amount
+                scaleY = 1f - .055f * amount
+                translationY = 1.dp.toPx() * amount
+                shape = tokens.shapes.card
+                clip = true
+            }
+            .indication(interactions, LocalIndication.current),
     ) {
         HomeListCard(Modifier.fillMaxWidth()) {
             Column(

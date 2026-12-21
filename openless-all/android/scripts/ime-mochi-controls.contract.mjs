@@ -29,6 +29,16 @@ for (const name of ['ImeModeBar', 'ImeKeyboardHeader', 'ImeTypingPanel', 'ImeCan
   assert.match(read(`kotlin/${name}.kt`), /ImeSurfaceHost.controls\(/);
 }
 assert.match(read('kotlin/ImeStrokePanel.kt'), /ImeCandidateStrip\(/);
+// A fresh space hold must publish the service grant before returning to refreshHeldVoice.
+const voiceStart = service.split('private fun buildKeyboardView()')[1]
+  .split('onVoiceStart = {')[1].split('onVoiceEnd = {')[0];
+const startingGrant = start => {
+  assert.match(start, /toggleDictation\(holdCapture = true\).*if \(recording\) \{ viewVoiceOwner = ImeRequestOwner\(sessionEpoch, imeRequestId\) typingVoiceOwner = viewVoiceOwner renderVoiceUi\(\) \} recording/);
+};
+const startCode = voiceStart.replace(/\/\/[^\n]*/g, '').replace(/\s+/g, ' ');
+startingGrant(startCode);
+assert.throws(() => startingGrant(startCode.replace('renderVoiceUi()', '')));
+assert.match(service, /snapshot\.canCancel && typingVoiceOwner\?\.matches\(sessionEpoch, imeRequestId\) == true/);
 for (const method of ['onStartInput', 'onFinishInputView', 'onFinishInput']) {
   assert.ok(service.split(`override fun ${method}(`)[1].split('override fun')[0].includes('typingPanel?.closeTransientUi()'));
 }

@@ -166,9 +166,38 @@ class HomeRouteContractTest {
         val samples = listOf("12,480", "184", "42")
         samples.forEach { sample ->
             sources.forEach { (path, source) ->
-                assertFalse("$path contains wireframe sample $sample", source.contains(sample))
+                assertFalse("$path contains wireframe sample $sample", containsWireframeSample(source, sample))
             }
         }
+    }
+
+    private fun containsWireframeSample(source: String, sample: String): Boolean {
+        // Keep raw and escaped string literals intact, even when their text looks like a float.
+        val quoted = """("{3}[\s\S]*?"{3}|"(?:[^"\\\r\n]++|\\.)*")"""
+        val fraction = """(?<![\w.])0?\.\d+[fF]\b"""
+        val searchable = Regex("$quoted|$fraction").replace(source) { match ->
+            match.groups[1]?.value ?: " "
+        }
+        return searchable.contains(sample)
+    }
+
+    @Test fun sampleGuardAllowsFractionalMotionCoefficients() {
+        assertFalse(containsWireframeSample("floatArrayOf(0f, .42f, .92f, 1f)", "42"))
+        assertFalse(containsWireframeSample("val weight = 0.42f", "42"))
+    }
+
+    @Test fun sampleGuardStillRejectsNumbersAndDisplayTextAlongsideCoefficients() {
+        for (sample in listOf("184", "42")) {
+            assertTrue(containsWireframeSample("val count = $sample", sample))
+            assertTrue(containsWireframeSample("val count = ${sample}L", sample))
+            assertTrue(containsWireframeSample("val label = \"$sample\"", sample))
+            assertTrue(containsWireframeSample("val label = \"${sample}分钟\"", sample))
+        }
+        assertTrue(containsWireframeSample("val label = \"12,480 字\"", "12,480"))
+        assertTrue(containsWireframeSample("val scale = .42f; val minutes = 42L", "42"))
+        assertTrue(containsWireframeSample("val scale = 0.42f; val label = \"42分钟\"", "42"))
+        assertTrue(containsWireframeSample("val label = \".42f\"", "42"))
+        assertTrue(containsWireframeSample("val label = \"\"\"0.42f\"\"\"", "42"))
     }
 
     @Test fun recordingCardResolvesTheSameDesignSystemThemeAsTheRoute() {
