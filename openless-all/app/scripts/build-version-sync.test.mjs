@@ -39,71 +39,18 @@ assert.throws(() => parseReleaseTag('v2.0.4'), /Invalid Tauri release tag/);
 const sandbox = mkdtempSync(join(tmpdir(), 'openless-version-sync-'));
 try {
   const allDir = join(sandbox, 'openless-all');
-  const appDir = join(allDir, 'app');
-  mkdirSync(appDir, { recursive: true });
   mkdirSync(join(allDir, 'linux', 'host'), { recursive: true });
   mkdirSync(join(allDir, 'ios', 'Config'), { recursive: true });
 
   writeFileSync(join(sandbox, 'VERSION'), '2.0.3\n');
-  writeFileSync(
-    join(appDir, 'package.json'),
-    JSON.stringify({ name: 'openless-app', version: '2.0.3' }, null, 2) + '\n',
-  );
-  writeFileSync(
-    join(appDir, 'package-lock.json'),
-    JSON.stringify(
-      {
-        name: 'openless-app',
-        version: '2.0.3',
-        lockfileVersion: 3,
-        packages: {
-          '': { name: 'openless-app', version: '2.0.3', dependencies: { react: '^18.3.1' } },
-          'node_modules/react': {
-            version: '18.3.1',
-            resolved: 'https://registry.npmjs.org/react/-/react-18.3.1.tgz',
-          },
-        },
-      },
-      null,
-      2,
-    ) + '\n',
-  );
-
-  const hosts = [{ dir: join(appDir, 'src-tauri'), crate: 'openless' }];
-  for (const host of hosts) {
-    mkdirSync(host.dir, { recursive: true });
-    writeFileSync(
-      join(host.dir, 'tauri.conf.json'),
-      JSON.stringify({ productName: 'OpenLess', version: '2.0.3' }, null, 2) + '\n',
-    );
-    writeFileSync(
-      join(host.dir, 'Cargo.toml'),
-      [
-        '[package]',
-        `name = "${host.crate}"`,
-        'version = "2.0.3"',
-        '',
-        '[dependencies.keyring]',
-        'version = "3.6.3"',
-        '',
-      ].join('\n'),
-    );
-    writeFileSync(
-      join(host.dir, 'Cargo.lock'),
-      [
-        'version = 4',
-        '',
-        '[[package]]',
-        'name = "keyring"',
-        'version = "3.6.3"',
-        '',
-        '[[package]]',
-        `name = "${host.crate}"`,
-        'version = "2.0.3"',
-        '',
-      ].join('\n'),
-    );
-  }
+  writeFileSync(join(sandbox, 'version.json'), JSON.stringify({
+    version: '2.0.3', revision: 94, iosBuildNumber: 16,
+  }));
+  const tools = join(allDir, 'desktop', 'packaging');
+  mkdirSync(tools, { recursive: true });
+  writeFileSync(join(tools, 'package-lock.json'), JSON.stringify({
+    lockfileVersion: 3, packages: { '': { name: 'openless-installer-tools' } },
+  }));
   writeFileSync(join(allDir, 'linux', 'host', 'package-revision'), '94\n');
   writeFileSync(
     join(allDir, 'ios', 'Config', 'Version.xcconfig'),
@@ -117,12 +64,12 @@ try {
   ]) {
     const path = join(allDir, 'desktop', directory);
     mkdirSync(path, { recursive: true });
-    writeFileSync(join(path, 'Cargo.toml'), `[package]\nname = "${name}"\nversion = "2.0.3"\n`);
+    writeFileSync(join(path, 'Cargo.toml'), `[package]\nname = "${name}"\nversion = "2.0.3"\n[dependencies.keyring]\nversion = "3.6.3"\n`);
     if (directory !== 'ui') {
       writeFileSync(
         join(path, 'Cargo.lock'),
-        [name, 'openless-ui']
-          .map((crate) => `[[package]]\nname = "${crate}"\nversion = "2.0.3"\n`)
+        [name, 'openless-ui', 'keyring']
+          .map((crate) => `[[package]]\nname = "${crate}"\nversion = "${crate === 'keyring' ? '3.6.3' : '2.0.3'}"\n`)
           .join('\n'),
       );
     }
@@ -148,7 +95,7 @@ try {
   );
 
   // Keyring dependency version in Cargo.toml and Cargo.lock must NOT be touched!
-  for (const host of hosts) {
+  for (const host of [{ dir: join(allDir, 'desktop') }, { dir: join(allDir, 'desktop/linux') }]) {
     const cargoTomlAfter = readFileSync(join(host.dir, 'Cargo.toml'), 'utf8');
     assert.match(cargoTomlAfter, /\[dependencies\.keyring\]\nversion = "3\.6\.3"/);
     const cargoLockAfter = readFileSync(join(host.dir, 'Cargo.lock'), 'utf8');
@@ -175,11 +122,11 @@ try {
     '95',
   );
 
-  // Missing canonical VERSION file must fail consistency check
+  // Missing derived VERSION file must fail consistency check
   rmSync(join(sandbox, 'VERSION'));
   const missingCheck = checkVersionConsistency({ repoRoot: sandbox });
   assert.equal(missingCheck.ok, false);
-  assert.match(missingCheck.mismatches[0], /missing canonical root VERSION/);
+  assert.match(missingCheck.mismatches[0], /missing derived version file/);
 } finally {
   rmSync(sandbox, { recursive: true, force: true });
 }

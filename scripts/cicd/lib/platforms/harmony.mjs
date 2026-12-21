@@ -7,7 +7,7 @@ import {
   runCommand,
 } from '../context.mjs';
 import { buildCargoEnv } from '../toolchain.mjs';
-import { readAllVersions, readPackageRevision } from '../version.mjs';
+import { readVersionState, readPackageRevision } from '../version.mjs';
 import { uploadToAppGallery } from './appgallery.mjs';
 import { ensureNodeModules } from './frontend.mjs';
 
@@ -149,7 +149,7 @@ export async function buildHarmony({
     });
 
     const outDir = join(APP_ROOT, 'target', 'harmony-packages');
-    const versionName = readAllVersions().packageJson.replace(/[-+].*$/, '');
+    const versionName = readVersionState().version.replace(/[-+].*$/, '');
     const versionCode = readPackageRevision();
 
     runCommand(

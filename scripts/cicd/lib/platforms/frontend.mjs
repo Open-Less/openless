@@ -14,6 +14,8 @@ const DIST_STAMP_FILE = '.openless-dist-hash';
 function localFrontendInputs(repoRoot) {
   const paths = [
     'openless-all/app',
+    'shared',
+    'version.json',
     'openless-all/android/frontend',
     'openless-all/harmony/entry/src/main/ets',
     '.gitattributes',

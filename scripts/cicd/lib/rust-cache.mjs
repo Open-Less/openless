@@ -56,15 +56,12 @@ export function rustInputPaths(workspaces, repoRoot = REPO_ROOT) {
     'openless-all/app/crates',
     'openless-all/app/hosts',
     'openless-all/app/vendor',
-    'openless-all/app/assets',
-    'openless-all/app/contract',
+    'shared',
     'openless-all/app/shared',
     'openless-all/app/Cargo.toml',
     'openless-all/app/Cargo.lock',
     'openless-all/app/.cargo',
-    'openless-all/app/package.json',
-    'openless-all/app/src/lib/ipc/mock-provider-descriptors.json',
-    'openless-all/app/src-tauri/src/persistence/preferences.rs',
+    'version.json',
     'openless-all/desktop/icons',
     // #[path] and include_str! references from the shared host profiles and
     // policy adapters; they are real Cargo inputs even though they live

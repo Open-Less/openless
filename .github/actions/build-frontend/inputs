@@ -8,6 +8,8 @@
 /scripts/cicd/lib/version.mjs
 /scripts/cicd/lib/toolchain.mjs
 /scripts/cicd/lib/platforms/frontend.mjs
+/shared/
+/version.json
 /openless-all/app/*
 !/openless-all/app/Cargo.*
 !/openless-all/app/src-tauri/
@@ -16,6 +18,7 @@
 /openless-all/app/scripts/android-ipc-import-boundary.test.mjs
 /openless-all/app/scripts/harmony-*.test.mjs
 !/openless-all/app/crates/
+/openless-all/app/crates/openless-core/tests/fixtures/provider-descriptors.json
 /openless-all/app/crates/micyou-dsp/LICENSE*
 /openless-all/app/crates/micyou-dsp/UPSTREAM.md
 /openless-all/android/frontend/

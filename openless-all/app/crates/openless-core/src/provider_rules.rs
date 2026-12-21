@@ -1989,9 +1989,9 @@ mod tests {
     }
 
     #[test]
-    fn browser_provider_descriptor_fixture_matches_core() {
+    fn serialized_provider_catalog_matches_the_native_contract() {
         let fixture: Vec<ProviderDescriptor> = serde_json::from_str(include_str!(
-            "../../../src/lib/ipc/mock-provider-descriptors.json"
+            "../tests/fixtures/provider-descriptors.json"
         ))
         .unwrap();
         let actual = [ProviderKind::Llm, ProviderKind::Asr, ProviderKind::Omni]

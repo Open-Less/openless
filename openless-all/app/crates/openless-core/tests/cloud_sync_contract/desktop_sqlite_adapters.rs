@@ -1,36 +1,23 @@
-//! Exercise the Android adapter and the shared native desktop store.
+//! Exercise both native constructors against the same on-disk preferences contract.
 use super::*;
+use openless_core::{PlatformProfile, PreferencesStore};
 use std::path::Path;
-thread_local! { static DIRECTORY: std::cell::RefCell<PathBuf> = const { std::cell::RefCell::new(PathBuf::new()) }; }
-fn data_dir() -> anyhow::Result<PathBuf> {
-    Ok(DIRECTORY.with(|path| path.borrow().clone()))
-}
-fn ensure_dir(path: &Path) -> anyhow::Result<()> {
-    Ok(std::fs::create_dir_all(path)?)
-}
 
-#[allow(dead_code)]
-#[path = "../../../../src-tauri/src/persistence/preferences.rs"]
-mod app;
-
-fn open(mobile: bool, root: &Path) -> Arc<openless_core::PreferencesStore> {
-    if mobile {
-        DIRECTORY.with(|path| *path.borrow_mut() = root.to_path_buf());
-        app::PreferencesStore::new().unwrap().core()
+fn open(direct: bool, root: &Path) -> Arc<PreferencesStore> {
+    let profile = PlatformProfile::portable();
+    if direct {
+        Arc::new(PreferencesStore::at_data_dir_with_profile(root, &profile).unwrap())
     } else {
-        openless_core::BackendRepositories::open_persistent(
-            root,
-            &crate::build_identity::platform_profile(),
-        )
-        .unwrap()
-        .preferences
+        openless_core::BackendRepositories::open_persistent(root, &profile)
+            .unwrap()
+            .preferences
     }
 }
 
 async fn backend(
     server: &Server,
     root: &Path,
-    preferences: Arc<openless_core::PreferencesStore>,
+    preferences: Arc<PreferencesStore>,
 ) -> OpenLessBackend {
     let credentials = Arc::new(InMemoryCredentialStore::default());
     credentials
@@ -45,7 +32,7 @@ async fn backend(
         )
         .await
         .unwrap();
-    let profile = crate::build_identity::platform_profile();
+    let profile = PlatformProfile::portable();
     let mut repositories =
         openless_core::BackendRepositories::open_with_profile(root, &profile).unwrap();
     repositories.preferences = preferences;
@@ -64,13 +51,13 @@ async fn backend(
 }
 
 #[tokio::test]
-async fn real_desktop_constructors_restore_edit_and_restart_share_one_database() {
-    for mobile in [false, true] {
+async fn native_constructors_restore_edit_and_restart_share_one_database() {
+    for direct in [false, true] {
         for seed in ["fresh", "legacy", "split"] {
             let server = Server::new().await;
             let source_root = std::env::temp_dir()
                 .join(format!("desktop-sqlite-source-{}", uuid::Uuid::new_v4()));
-            let source_adapter = open(mobile, &source_root);
+            let source_adapter = open(direct, &source_root);
             let source = backend(&server, &source_root, source_adapter.clone()).await;
             let mut remote = source_adapter.get();
             remote.show_capsule = false;
@@ -88,7 +75,7 @@ async fn real_desktop_constructors_restore_edit_and_restart_share_one_database()
             if seed == "split" {
                 let old = openless_core::PreferencesStore::open_with_profile(
                     root.join("preferences.json"),
-                    &crate::build_identity::platform_profile(),
+                    &PlatformProfile::portable(),
                 )
                 .unwrap();
                 let mut value = old.get();
@@ -100,7 +87,7 @@ async fn real_desktop_constructors_restore_edit_and_restart_share_one_database()
                 dictionary.add("keep shared rows".into(), None).unwrap();
                 drop(dictionary);
             }
-            let wrapper = open(mobile, &root);
+            let wrapper = open(direct, &root);
             assert!(wrapper.get().show_capsule);
             if seed == "split" {
                 assert_eq!(
@@ -111,13 +98,20 @@ async fn real_desktop_constructors_restore_edit_and_restart_share_one_database()
             let target = backend(&server, &root, wrapper.clone()).await;
             target.cloud_sync_restore().await.unwrap();
             assert!(!wrapper.get().show_capsule);
-            let mut edited = wrapper.get();
+            let mut edited = target.get_preferences();
             edited.microphone_device_name = "after restore".into();
-            wrapper.set(edited).unwrap();
+            target
+                .update_settings(
+                    edited,
+                    openless_core::SettingsUpdateOptions::STRICT,
+                    &openless_core::NoopSettingsRuntime,
+                )
+                .unwrap();
+            assert_eq!(wrapper.get().microphone_device_name, "after restore");
             assert!(!wrapper.get().show_capsule);
             drop(target);
             drop(wrapper);
-            let restarted = open(mobile, &root);
+            let restarted = open(direct, &root);
             assert!(!restarted.get().show_capsule);
             assert_eq!(restarted.get().microphone_device_name, "after restore");
             if seed != "fresh" {

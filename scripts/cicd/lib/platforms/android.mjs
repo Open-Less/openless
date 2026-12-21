@@ -30,7 +30,7 @@ import {
   writeGithubOutput,
 } from '../context.mjs';
 import { buildCargoEnv, resolveAndroidNdkEnv } from '../toolchain.mjs';
-import { readAllVersions } from '../version.mjs';
+import { readVersionState } from '../version.mjs';
 import { ensureFrontendDist, ensureNodeModules } from './frontend.mjs';
 import { runAndroidGradle } from './android-gradle.mjs';
 
@@ -302,7 +302,7 @@ export async function buildAndroid({
       title: `Build Android APK (${cliTargets.join(',')}, gradleMode=${gradleMode}, profile=${mode})`,
     });
 
-    const version = readAllVersions().packageJson;
+    const version = readVersionState().version;
     const finalOutDir = resolve(
       outputDir || join(TAURI_ROOT, 'target', 'android-apks', gradleMode),
     );

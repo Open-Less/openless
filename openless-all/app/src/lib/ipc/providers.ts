@@ -1,4 +1,4 @@
-import mockDescriptors from './mock-provider-descriptors.json';
+import mockDescriptors from '../../../crates/openless-core/tests/fixtures/provider-descriptors.json';
 import { invokeOrMock } from './shared';
 
 export type ProviderKind = 'asr' | 'llm' | 'omni';

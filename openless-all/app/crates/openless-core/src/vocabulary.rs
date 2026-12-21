@@ -558,7 +558,7 @@ fn unique_phrases<'a>(
 }
 
 pub fn builtin_vocab_presets() -> Vec<VocabPreset> {
-    serde_json::from_str(include_str!("../../../assets/vocab-presets.json"))
+    serde_json::from_str(include_str!("../../../../../shared/assets/vocab-presets.json"))
         .expect("bundled vocabulary presets must be valid JSON")
 }
 

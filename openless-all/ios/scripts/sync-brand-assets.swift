@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 // logo. The app icon is flattened onto white solely to satisfy iOS's no-alpha
 // requirement. The transparent in-product mark is maintained separately.
 let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-let canonical = root.deletingLastPathComponent().appendingPathComponent("app/src-tauri/icons")
+let canonical = root.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("shared/assets")
 let assets = root.appendingPathComponent("Resources/Assets.xcassets")
 let icon = assets.appendingPathComponent("AppIcon.appiconset")
 let brand = root.appendingPathComponent("Resources/Brand.xcassets")

@@ -1,6 +1,6 @@
 /// <reference lib="es2021.intl" />
 
-import catalog from '../../contract/language-catalog.json';
+import catalog from '../../../../shared/contract/language-catalog.json';
 
 export interface LanguageDefinition {
   code: string;

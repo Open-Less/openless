@@ -15,7 +15,7 @@ struct Language {
 }
 
 static LANGUAGES: Lazy<Vec<Language>> = Lazy::new(|| {
-    serde_json::from_str(include_str!("../../../contract/language-catalog.json"))
+    serde_json::from_str(include_str!("../../../../../shared/contract/language-catalog.json"))
         .expect("bundled language catalog is valid")
 });
 

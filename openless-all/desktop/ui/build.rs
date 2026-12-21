@@ -41,7 +41,7 @@ fn flatten(rows: &mut Catalog, path: &str, value: &Value) {
 }
 
 fn catalogs(out: &Path) -> Vec<Catalog> {
-    let disclosure = read("../../app/shared/sync-disclosure.json");
+    let disclosure = read("../../../shared/sync-disclosure.json");
     let usage = read("assets/usage.json");
     let desktop = read("assets/desktop.json");
     let catalogs: Vec<_> = LOCALES
@@ -52,7 +52,7 @@ fn catalogs(out: &Path) -> Vec<Catalog> {
             flatten(
                 &mut rows,
                 "",
-                &read(&format!("../../app/shared/locales/{code}.json")),
+                &read(&format!("../../../shared/locales/{code}.json")),
             );
             let locale = if code.starts_with("zh") {
                 "zh-CN"
@@ -165,7 +165,7 @@ fn settings(out: &Path, catalogs: &[Catalog], os: &str) {
 }
 
 fn languages(out: &Path) {
-    let definitions = read("../../app/contract/language-catalog.json");
+    let definitions = read("../../../shared/contract/language-catalog.json");
     let mut languages = read("assets/languages.json");
     for locale in LOCALES {
         let names = languages[locale].as_object().unwrap();

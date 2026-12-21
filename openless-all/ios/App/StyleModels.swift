@@ -370,7 +370,7 @@ nonisolated struct StyleTranslationConfiguration: Codable, Equatable, Sendable {
     return trimmed
   }
 
-  /// Canonical catalog fallback matching `openless-core/contract/language-catalog.json` native names.
+  /// Canonical catalog fallback matching `shared/contract/language-catalog.json` native names.
   static let defaultCatalog: [Language] = [
     Language(code: "en", nativeName: "English"),
     Language(code: "zh-Hans", nativeName: "简体中文"),

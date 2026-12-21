@@ -17,7 +17,7 @@ runs:
         set -euo pipefail
         {
           git ls-tree -z HEAD -- .cargo .gitattributes openless-all/app/.cargo openless-all/app/Cargo.toml \
-            openless-all/app/Cargo.lock openless-all/app/crates openless-all/app/contract openless-all/app/assets \
+            openless-all/app/Cargo.lock openless-all/app/crates shared/contract shared/assets \
             openless-all/app/vendor openless-all/macos/scripts/rustc-macos-proc-macro-wrapper.sh \
             .github/actions/cache-ios-core .github/actions/setup-rust scripts/cicd/lib/toolchain.mjs \
             scripts/cicd/lib/platforms/ios.mjs

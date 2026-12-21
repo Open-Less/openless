@@ -43,7 +43,7 @@ export default defineConfig(async () => ({
   },
   clearScreen: false,
   server: {
-    fs: { allow: [appRoot, path.resolve(appRoot, '../android/frontend')] },
+    fs: { allow: [appRoot, path.resolve(appRoot, '../android/frontend'), path.resolve(appRoot, '../../shared'), path.resolve(appRoot, '../../version.json')] },
     port: 1420,
     strictPort: true,
     host: isMobileDev ? '0.0.0.0' : host || false,

@@ -69,10 +69,26 @@ class InterfaceResourceTests(unittest.TestCase):
                             self.assertIn(key, self.zh)
 
     def test_desktop_translations_have_traceable_sources(self):
-        reused = [entry for entry in self.inventory.values() if entry['translationSource'].startswith('app/')]
-        self.assertGreaterEqual(len(reused), 60)
-        for entry in reused:
-            self.assertTrue(entry['translationSource'].startswith('app/src/i18n/{zh-CN,en}.ts:'))
+        prefix = 'shared/locales/{zh-CN,en}.json:'
+        catalogs = {
+            lang: json.loads((IOS.parents[1] / 'shared/locales' / f'{lang}.json').read_text())
+            for lang in ('zh-CN', 'en')
+        }
+        verified = 0
+        for entry in self.inventory.values():
+            source = entry['translationSource']
+            self.assertFalse(source.startswith('app/'), source)
+            if not source.startswith(prefix):
+                continue
+            for language, catalog in catalogs.items():
+                with self.subTest(source=source, language=language):
+                    value = catalog
+                    for part in source[len(prefix):].split('.'):
+                        value = value[part]
+                    self.assertIsInstance(value, str)
+                    self.assertTrue(value.strip())
+            verified += 1
+        self.assertGreaterEqual(verified, 60)
 
 
 if __name__ == '__main__':

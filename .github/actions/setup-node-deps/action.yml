@@ -27,7 +27,7 @@ runs:
         cache_path="$(npm config get cache)"
         arch="$(node -p process.arch)"
         node_major="$(node -p 'process.versions.node.split(".")[0]')"
-        deps_hash="$(node --input-type=module -e 'import {computeNpmDependencyHash} from "./scripts/cicd/lib/version.mjs"; console.log(computeNpmDependencyHash())')"
+        deps_hash="$(node --input-type=module -e 'import {computeNpmDependencyHash} from "./scripts/cicd/lib/version.mjs"; console.log(computeNpmDependencyHash(undefined, "openless-all/app/package-lock.json"))')"
         {
           echo "path=$cache_path"
           echo "arch=$arch"

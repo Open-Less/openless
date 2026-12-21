@@ -249,7 +249,7 @@ function isGlobalBuildOrWorkflow(file) {
     file.startsWith('scripts/') ||
     file === 'openless-all/app/Cargo.toml' ||
     file === 'openless-all/app/Cargo.lock' ||
-    file.startsWith('openless-all/app/contract/')
+    file.startsWith('shared/contract/')
   );
 }
 
@@ -343,8 +343,11 @@ function classifyWithLazyGraph(rawFile, getGraph) {
   if (file.startsWith('openless-all/android/') && !isFrontendSurface(file)) {
     return new Set(['android', 'android_emulator']);
   }
-  if (file.startsWith('openless-all/app/shared/')) return new Set(ALL_CORE_AREAS);
-  if (file.startsWith('openless-all/app/assets/remote-input/')) {
+  if (file.startsWith('openless-all/app/shared/') ||
+      (file.startsWith('shared/') && !file.startsWith('shared/assets/remote-input/'))) {
+    return new Set(ALL_CORE_AREAS);
+  }
+  if (file.startsWith('shared/assets/remote-input/')) {
     return new Set(['frontend', 'macos', 'windows', 'linux']);
   }
   if (file.startsWith('openless-all/app/crates/openless-ask-host/')) {

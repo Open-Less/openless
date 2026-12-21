@@ -9,14 +9,14 @@ import {
   saveRealtimeOptions,
   serializeRealtimeOptions,
 } from './realtimeOmni';
-import zhCN from '../../shared/locales/zh-CN.json' with { type: 'json' };
-import zhTW from '../../shared/locales/zh-TW.json' with { type: 'json' };
-import en from '../../shared/locales/en.json' with { type: 'json' };
-import ja from '../../shared/locales/ja.json' with { type: 'json' };
-import ko from '../../shared/locales/ko.json' with { type: 'json' };
-import es from '../../shared/locales/es.json' with { type: 'json' };
-import fr from '../../shared/locales/fr.json' with { type: 'json' };
-import de from '../../shared/locales/de.json' with { type: 'json' };
+import zhCN from '../../../../shared/locales/zh-CN.json' with { type: 'json' };
+import zhTW from '../../../../shared/locales/zh-TW.json' with { type: 'json' };
+import en from '../../../../shared/locales/en.json' with { type: 'json' };
+import ja from '../../../../shared/locales/ja.json' with { type: 'json' };
+import ko from '../../../../shared/locales/ko.json' with { type: 'json' };
+import es from '../../../../shared/locales/es.json' with { type: 'json' };
+import fr from '../../../../shared/locales/fr.json' with { type: 'json' };
+import de from '../../../../shared/locales/de.json' with { type: 'json' };
 const assert = (condition: unknown, message: string) => {
   if (!condition) throw new Error(message);
 };

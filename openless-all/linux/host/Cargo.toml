@@ -8,6 +8,9 @@ edition = "2021"
 rust-version = "1.99"
 publish = false
 
+[build-dependencies]
+serde_json = "1"
+
 [dev-dependencies]
 openless-core = { path = "../../app/crates/openless-core", features = ["test-filesystem"] }
 

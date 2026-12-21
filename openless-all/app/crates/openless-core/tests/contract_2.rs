@@ -5,7 +5,7 @@ use openless_core::{
 };
 
 fn fixture() -> serde_json::Value {
-    serde_json::from_str(include_str!("../../../contract/backend-2.0.json"))
+    serde_json::from_str(include_str!("../../../../../shared/contract/backend-2.0.json"))
         .expect("canonical backend contract fixture must be valid JSON")
 }
 

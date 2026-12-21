@@ -1,5 +1,5 @@
 import type { Channel, ProviderDescriptor } from '../../api/providers';
-import raw from '../../lib/ipc/mock-provider-descriptors.json';
+import raw from '../../../crates/openless-core/tests/fixtures/provider-descriptors.json';
 import { approveBackup, backupChoices } from './channelFailoverPolicy';
 
 function equal(actual: unknown, expected: unknown) {

@@ -95,8 +95,8 @@ function Find-VsDevCmd {
 }
 
 function Get-PackageVersion {
-  $packageJson = Get-Content -LiteralPath (Join-Path $appRoot "package.json") -Raw | ConvertFrom-Json
-  return $packageJson.version
+  $versionState = Get-Content -LiteralPath (Join-Path $windowsRoot "..\..\version.json") -Raw | ConvertFrom-Json
+  return $versionState.version
 }
 
 function Reset-ArtifactsRoot {

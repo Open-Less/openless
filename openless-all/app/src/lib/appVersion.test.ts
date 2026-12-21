@@ -1,8 +1,8 @@
-import en from '../../shared/locales/en.json' with { type: 'json' };
-import ja from '../../shared/locales/ja.json' with { type: 'json' };
-import ko from '../../shared/locales/ko.json' with { type: 'json' };
-import zhCN from '../../shared/locales/zh-CN.json' with { type: 'json' };
-import zhTW from '../../shared/locales/zh-TW.json' with { type: 'json' };
+import en from '../../../../shared/locales/en.json' with { type: 'json' };
+import ja from '../../../../shared/locales/ja.json' with { type: 'json' };
+import ko from '../../../../shared/locales/ko.json' with { type: 'json' };
+import zhCN from '../../../../shared/locales/zh-CN.json' with { type: 'json' };
+import zhTW from '../../../../shared/locales/zh-TW.json' with { type: 'json' };
 import { isAskAnythingAvailable, isStableChannelSwitch } from './appVersion';
 
 function assert(condition: boolean, message: string) {

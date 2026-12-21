@@ -1400,7 +1400,7 @@
       "callsites": [
         "App/OverviewMetricsView.swift:32"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:overview.metricChars"
+      "translationSource": "shared/locales/{zh-CN,en}.json:overview.metricChars"
     },
     "今日指标来自当前历史；近 7 天、30 天来自独立活动统计，清空历史不会清空这些趋势。平均段落表示今日每段记录的平均时长。": {
       "callsites": [
@@ -1473,7 +1473,7 @@
         "App/StyleLibraryView.swift:168",
         "App/StyleLibraryView.swift:211"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:style.pack.fieldAuthor"
+      "translationSource": "shared/locales/{zh-CN,en}.json:style.pack.fieldAuthor"
     },
     "使用": {
       "callsites": [
@@ -1626,7 +1626,7 @@
       "callsites": [
         "App/DeveloperSettingsView.swift:151"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:cloudSyncE2ee.customServerSave"
+      "translationSource": "shared/locales/{zh-CN,en}.json:cloudSyncE2ee.customServerSave"
     },
     "保存中…": {
       "callsites": [
@@ -1663,7 +1663,7 @@
       "callsites": [
         "App/VocabularyView.swift:262"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:settings.vocabularyLearning.saveError"
+      "translationSource": "shared/locales/{zh-CN,en}.json:settings.vocabularyLearning.saveError"
     },
     "保存并设为当前启用": {
       "callsites": [
@@ -1798,7 +1798,7 @@
       "callsites": [
         "App/StyleLibraryView.swift:55"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:settings.shortcuts.disable"
+      "translationSource": "shared/locales/{zh-CN,en}.json:settings.shortcuts.disable"
     },
     "停用此风格": {
       "callsites": [
@@ -2011,7 +2011,7 @@
       "callsites": [
         "Keyboard/KeyboardViewController.swift:1118"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:common.close",
+      "translationSource": "shared/locales/{zh-CN,en}.json:common.close",
       "sourceSnapshot": "Main integration: Artifacts/execution-wave3/localization-new-keys.json"
     },
     "关闭云同步？": {
@@ -2350,7 +2350,7 @@
         "Keyboard/KeyboardViewController.swift:1074",
         "Keyboard/TypingKeyboard.swift:60"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:common.delete"
+      "translationSource": "shared/locales/{zh-CN,en}.json:common.delete"
     },
     "删除云端加密备份": {
       "callsites": [
@@ -2508,7 +2508,7 @@
       "callsites": [
         "App/HistoryView.swift:59"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:common.refresh"
+      "translationSource": "shared/locales/{zh-CN,en}.json:common.refresh"
     },
     "刷新失败，当前显示缓存内容": {
       "callsites": [
@@ -2823,7 +2823,7 @@
         "App/OpenLessApp.swift:41",
         "App/HistoryView.swift:56"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:nav.history"
+      "translationSource": "shared/locales/{zh-CN,en}.json:nav.history"
     },
     "历史 · 词典 · 风格 · 密钥": {
       "callsites": [
@@ -2911,7 +2911,7 @@
         "Keyboard/KeyboardViewController.swift:1370",
         "Keyboard/KeyboardViewController.swift:1373"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:history.rawLabel",
+      "translationSource": "shared/locales/{zh-CN,en}.json:history.rawLabel",
       "sourceSnapshot": "Main integration: Artifacts/execution-wave3/localization-new-keys.json"
     },
     "原文与润色": {
@@ -2984,7 +2984,7 @@
       "callsites": [
         "Keyboard/KeyboardViewController.swift:584"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:qa.composerSend"
+      "translationSource": "shared/locales/{zh-CN,en}.json:qa.composerSend"
     },
     "发送音频失败，请重试": {
       "key": "发送音频失败，请重试",
@@ -3006,7 +3006,7 @@
         "App/VocabularyView.swift:252",
         "Keyboard/KeyboardViewController.swift:313"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:common.cancel"
+      "translationSource": "shared/locales/{zh-CN,en}.json:common.cancel"
     },
     "取消会停止后续检查，不会中断已发出的请求，也不会撤销已完成的登录。": {
       "callsites": [
@@ -3027,7 +3027,7 @@
       "callsites": [
         "Keyboard/KeyboardViewController.swift:323"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:lessComputer.voice.cancel"
+      "translationSource": "Native iOS translation"
     },
     "取消所选文件": {
       "callsites": [
@@ -3187,7 +3187,7 @@
         "App/SettingsView.swift:206",
         "App/SettingsView.swift:207"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:settings.permissions.networkOk"
+      "translationSource": "shared/locales/{zh-CN,en}.json:settings.permissions.networkOk"
     },
     "可用性": {
       "callsites": [
@@ -3199,7 +3199,7 @@
       "callsites": [
         "App/DeveloperSettingsView.swift:120"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:settings.channels.availableModels"
+      "translationSource": "shared/locales/{zh-CN,en}.json:settings.channels.availableModels"
     },
     "可直接在其他应用录音，停止后释放麦克风。": {
       "callsites": [
@@ -3438,7 +3438,7 @@
         "App/StyleLibraryView.swift:209",
         "App/DeveloperSettingsView.swift:107"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:style.pack.fieldName"
+      "translationSource": "shared/locales/{zh-CN,en}.json:style.pack.fieldName"
     },
     "名称（可选）": {
       "callsites": [
@@ -3895,7 +3895,7 @@
         "App/StyleLibraryView.swift:167",
         "App/StyleLibraryView.swift:213"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:style.pack.metaBaseMode"
+      "translationSource": "shared/locales/{zh-CN,en}.json:style.pack.metaBaseMode"
     },
     "增益": {
       "callsites": [
@@ -3919,7 +3919,7 @@
       "callsites": [
         "PlatformShared/SpeakButton.swift:157"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:overview.inAppDictation.processing",
+      "translationSource": "shared/locales/{zh-CN,en}.json:overview.inAppDictation.processing",
       "sourceSnapshot": "Main integration: Artifacts/execution-wave3/localization-new-keys.json"
     },
     "处理方式": {
@@ -3966,7 +3966,7 @@
         "App/HistoryView.swift:87",
         "App/HistoryView.swift:189"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:common.copy"
+      "translationSource": "shared/locales/{zh-CN,en}.json:common.copy"
     },
     "复制内容": {
       "callsites": [
@@ -4028,7 +4028,7 @@
         "App/SettingsView.swift:51",
         "App/InterfacePreferencesView.swift:42"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:settings.theme.title"
+      "translationSource": "shared/locales/{zh-CN,en}.json:settings.theme.title"
     },
     "外观主题": {
       "callsites": [
@@ -4155,7 +4155,7 @@
       "callsites": [
         "App/OverviewMetricsView.swift:10"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:overview.metricName.chars"
+      "translationSource": "shared/locales/{zh-CN,en}.json:overview.metricName.chars"
     },
     "字母": {
       "callsites": [
@@ -4265,7 +4265,7 @@
         "App/VocabularyView.swift:297",
         "Keyboard/KeyboardViewController.swift:585"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:lessComputer.done"
+      "translationSource": "Native iOS translation"
     },
     "完成以下三步，即可在任意应用中随时使用语音与拼音输入。": {
       "callsites": [
@@ -4425,7 +4425,7 @@
       "callsites": [
         "App/StyleLibraryView.swift:71"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:style.pack.importZip"
+      "translationSource": "shared/locales/{zh-CN,en}.json:style.pack.importZip"
     },
     "导入所选文件": {
       "callsites": [
@@ -4472,7 +4472,7 @@
       "callsites": [
         "App/HistoryView.swift:135"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:history.exportRecording"
+      "translationSource": "shared/locales/{zh-CN,en}.json:history.exportRecording"
     },
     "将主动录制的音频交给支持音频输入的模型，一次完成识别与处理。": {
       "callsites": [
@@ -4852,7 +4852,7 @@
         "App/VocabularyView.swift:170",
         "App/VocabularyView.swift:287"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:vocab.disabledWord"
+      "translationSource": "shared/locales/{zh-CN,en}.json:vocab.disabledWord"
     },
     "已停用词条": {
       "callsites": [
@@ -4978,7 +4978,7 @@
         "App/AppController.swift:346",
         "App/AppController.swift:492"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:voiceEdit.phase.cancelled"
+      "translationSource": "shared/locales/{zh-CN,en}.json:voiceEdit.phase.cancelled"
     },
     "已取消显示结果。Core 请求返回前，请等待；这不会中止底层网络传输。": {
       "callsites": [
@@ -5015,7 +5015,7 @@
       "callsites": [
         "App/VocabularyView.swift:287"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:translation.statusEnabled"
+      "translationSource": "shared/locales/{zh-CN,en}.json:translation.statusEnabled"
     },
     "已启用 · 8 类加密同步": {
       "key": "已启用 · 8 类加密同步",
@@ -5052,7 +5052,7 @@
       "callsites": [
         "App/HomeView.swift:133"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:common.copied"
+      "translationSource": "shared/locales/{zh-CN,en}.json:common.copied"
     },
     "已复制到剪贴板": {
       "callsites": [
@@ -5113,7 +5113,7 @@
       "callsites": [
         "App/HistoryModels.swift:29"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:lessComputer.activity.finished"
+      "translationSource": "Native iOS translation"
     },
     "已完成加密云同步": {
       "callsites": [
@@ -5662,7 +5662,7 @@
         "App/SettingsView.swift:70",
         "App/HelpView.swift:25"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:modal.sections.helpCenter"
+      "translationSource": "shared/locales/{zh-CN,en}.json:modal.sections.helpCenter"
     },
     "帮助中心 帮助 文档 help": {
       "callsites": [
@@ -5676,7 +5676,7 @@
         "Keyboard/KeyboardViewController.swift:1296",
         "Keyboard/KeyboardViewController.swift:1312"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:selectionVoiceIntent.compose",
+      "translationSource": "shared/locales/{zh-CN,en}.json:selectionVoiceIntent.compose",
       "sourceSnapshot": "Main integration: Artifacts/execution-wave3/localization-new-keys.json"
     },
     "帮我写不可用，请在 OpenLess 中配置": {
@@ -5696,7 +5696,7 @@
       "callsites": [
         "App/OverviewMetricsView.swift:34"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:overview.metricAvg"
+      "translationSource": "shared/locales/{zh-CN,en}.json:overview.metricAvg"
     },
     "平直": {
       "callsites": [
@@ -6606,7 +6606,7 @@
       "callsites": [
         "App/VocabularyModels.swift:10"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:vocab.filter.all"
+      "translationSource": "shared/locales/{zh-CN,en}.json:vocab.filter.all"
     },
     "所有云端密钥与端到端加密密钥均由系统钥匙串加密保护，绝不进入键盘扩展。": {
       "callsites": [
@@ -6657,7 +6657,7 @@
       "callsites": [
         "App/VocabularyModels.swift:12"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:vocab.filter.manual"
+      "translationSource": "shared/locales/{zh-CN,en}.json:vocab.filter.manual"
     },
     "打字": {
       "key": "打字",
@@ -6748,7 +6748,7 @@
         "App/SettingsView.swift:153",
         "App/SettingsView.swift:169"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:onboarding.actionOpenSystem"
+      "translationSource": "shared/locales/{zh-CN,en}.json:onboarding.actionOpenSystem"
     },
     "打开系统设置 → 通用 → 键盘": {
       "callsites": [
@@ -6969,7 +6969,7 @@
         "App/StyleLibraryView.swift:165",
         "App/StyleLibraryView.swift:210"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:style.pack.fieldDescription"
+      "translationSource": "shared/locales/{zh-CN,en}.json:style.pack.fieldDescription"
     },
     "描述要写的内容": {
       "callsites": [
@@ -7073,7 +7073,7 @@
         "Keyboard/KeyboardViewController.swift:500",
         "Keyboard/KeyboardViewController.swift:1319"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:history.stepInsert",
+      "translationSource": "shared/locales/{zh-CN,en}.json:history.stepInsert",
       "sourceSnapshot": "Main integration: Artifacts/execution-wave3/localization-new-keys.json"
     },
     "插入到输入框": {
@@ -7087,7 +7087,7 @@
       "callsites": [
         "Keyboard/KeyboardViewController.swift:583"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:lessComputer.activity.search"
+      "translationSource": "Native iOS translation"
     },
     "搜索剪贴板": {
       "callsites": [
@@ -7223,7 +7223,7 @@
       "callsites": [
         "App/HistoryView.swift:132"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:history.playRecording"
+      "translationSource": "shared/locales/{zh-CN,en}.json:history.playRecording"
     },
     "操作完成": {
       "key": "操作完成",
@@ -7850,7 +7850,7 @@
       "callsites": [
         "App/OverviewMetricsView.swift:10"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:overview.metricName.duration"
+      "translationSource": "shared/locales/{zh-CN,en}.json:overview.metricName.duration"
     },
     "时长（分钟）": {
       "callsites": [
@@ -8467,7 +8467,7 @@
       "callsites": [
         "App/AccountSettingsView.swift:128"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:marketplace.modal.notLoggedInLabel"
+      "translationSource": "shared/locales/{zh-CN,en}.json:marketplace.modal.notLoggedInLabel"
     },
     "未登录 GitHub": {
       "callsites": [
@@ -8873,7 +8873,7 @@
       "callsites": [
         "App/StyleLibraryView.swift:171"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:style.pack.fieldTags"
+      "translationSource": "shared/locales/{zh-CN,en}.json:style.pack.fieldTags"
     },
     "标签内容": {
       "callsites": [
@@ -8968,7 +8968,7 @@
         "App/OpenLessApp.swift:39",
         "App/OverviewMetricsView.swift:22"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:nav.overview"
+      "translationSource": "shared/locales/{zh-CN,en}.json:nav.overview"
     },
     "概览统计、词典管理与应用外观": {
       "callsites": [
@@ -8980,7 +8980,7 @@
       "callsites": [
         "App/StyleLibraryView.swift:29"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:settings.codingAgent.model"
+      "translationSource": "Native iOS translation"
     },
     "模型 ID": {
       "callsites": [
@@ -9484,7 +9484,7 @@
       "callsites": [
         "App/VocabularyView.swift:100"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:lessComputer.activity.readRunning"
+      "translationSource": "Native iOS translation"
     },
     "正在读取历史…": {
       "callsites": [
@@ -9837,7 +9837,7 @@
         "App/AppDesign.swift:6",
         "App/InterfacePreferencesView.swift:36"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:settings.theme.light"
+      "translationSource": "shared/locales/{zh-CN,en}.json:settings.theme.light"
     },
     "浅色背景底布": {
       "callsites": [
@@ -9952,7 +9952,7 @@
         "App/AppDesign.swift:6",
         "App/InterfacePreferencesView.swift:37"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:settings.theme.dark"
+      "translationSource": "shared/locales/{zh-CN,en}.json:settings.theme.dark"
     },
     "添加": {
       "callsites": [
@@ -10317,7 +10317,7 @@
       "callsites": [
         "App/DeveloperSettings.swift:36"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:overview.asrName"
+      "translationSource": "shared/locales/{zh-CN,en}.json:overview.asrName"
     },
     "点击 OpenLess 键盘 → 允许完全访问": {
       "key": "点击 OpenLess 键盘 → 允许完全访问",
@@ -10435,7 +10435,7 @@
         "App/StyleLibraryView.swift:166",
         "App/StyleLibraryView.swift:212"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:style.pack.fieldVersion"
+      "translationSource": "shared/locales/{zh-CN,en}.json:style.pack.fieldVersion"
     },
     "版本 OpenLess version": {
       "callsites": [
@@ -10466,7 +10466,7 @@
       "callsites": [
         "App/VocabularyView.swift:287"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:settings.codingConsole.status"
+      "translationSource": "Native iOS translation"
     },
     "用于语音输入与同步设置": {
       "callsites": [
@@ -10593,7 +10593,7 @@
         "App/InterfacePreferencesView.swift:25",
         "App/InterfacePreferencesView.swift:29"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:settings.language.title"
+      "translationSource": "shared/locales/{zh-CN,en}.json:settings.language.title"
     },
     "界面语言 外观 深色 浅色 主题 通用 appearance language theme dark light": {
       "callsites": [
@@ -10947,7 +10947,7 @@
         "App/StyleLibraryView.swift:123",
         "App/HistoryView.swift:89"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:settings.shortcuts.stylePackRemove"
+      "translationSource": "shared/locales/{zh-CN,en}.json:settings.shortcuts.stylePackRemove"
     },
     "移除后可在撤销条恢复。": {
       "callsites": [
@@ -11175,7 +11175,7 @@
       "callsites": [
         "App/InterfacePreferencesView.swift:23"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:settings.language.zh"
+      "translationSource": "shared/locales/{zh-CN,en}.json:settings.language.zh"
     },
     "管理": {
       "callsites": [
@@ -11374,7 +11374,7 @@
       "callsites": [
         "App/OverviewMetricsView.swift:35"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:overview.metricTotal"
+      "translationSource": "shared/locales/{zh-CN,en}.json:overview.metricTotal"
     },
     "繁体中文": {
       "callsites": [
@@ -11429,7 +11429,7 @@
       "callsites": [
         "PlatformShared/SpeakButton.swift:122"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:qa.micStop"
+      "translationSource": "shared/locales/{zh-CN,en}.json:qa.micStop"
     },
     "结束日期": {
       "callsites": [
@@ -11455,13 +11455,13 @@
       "callsites": [
         "App/OverviewMetricsView.swift:38"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:overview.period.ariaLabel"
+      "translationSource": "shared/locales/{zh-CN,en}.json:overview.period.ariaLabel"
     },
     "统计指标": {
       "callsites": [
         "App/OverviewMetricsView.swift:46"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:overview.metricName.ariaLabel"
+      "translationSource": "shared/locales/{zh-CN,en}.json:overview.metricName.ariaLabel"
     },
     "统计暂时无法载入。": {
       "callsites": [
@@ -11593,7 +11593,7 @@
       "callsites": [
         "Keyboard/KeyboardViewController.swift:1313"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:nav.translation",
+      "translationSource": "shared/locales/{zh-CN,en}.json:nav.translation",
       "sourceSnapshot": "Main integration: Artifacts/execution-wave3/localization-new-keys.json"
     },
     "翻译不可用，请在 OpenLess 中配置": {
@@ -12139,7 +12139,7 @@
         "App/SettingsView.swift:104",
         "App/OpenLessApp.swift:45"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:shell.footer.settings"
+      "translationSource": "shared/locales/{zh-CN,en}.json:shell.footer.settings"
     },
     "设置 → OpenLess 键盘 → 允许完全访问\n仅语音需要此权限": {
       "callsites": [
@@ -12287,7 +12287,7 @@
         "App/OpenLessApp.swift:43",
         "App/VocabularyView.swift:62"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:cloudSyncE2ee.categories.dictionary"
+      "translationSource": "shared/locales/{zh-CN,en}.json:cloudSyncE2ee.categories.dictionary"
     },
     "词典、风格包、历史与配置会在本机加密后上传，同步密码不会上传且无法找回。": {
       "callsites": [
@@ -12723,7 +12723,7 @@
       "callsites": [
         "App/SettingsView.swift:58"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:overview.asrKind"
+      "translationSource": "shared/locales/{zh-CN,en}.json:overview.asrKind"
     },
     "语音识别 ASR": {
       "callsites": [
@@ -13476,7 +13476,7 @@
         "App/InterfacePreferencesView.swift:22",
         "App/InterfacePreferencesView.swift:35"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:settings.language.followSystem"
+      "translationSource": "shared/locales/{zh-CN,en}.json:settings.language.followSystem"
     },
     "跨应用后台录音尚未开放。开启完全访问不会自动启用这项能力。": {
       "callsites": [
@@ -13781,19 +13781,19 @@
       "callsites": [
         "App/SettingsView.swift:205"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:lessComputer.desktop.inspectorStatus"
+      "translationSource": "Native iOS translation"
     },
     "近 30 天": {
       "callsites": [
         "App/OverviewMetricsView.swift:39"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:overview.period.last30Days"
+      "translationSource": "shared/locales/{zh-CN,en}.json:overview.period.last30Days"
     },
     "近 7 天": {
       "callsites": [
         "App/OverviewMetricsView.swift:39"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:overview.period.last7Days"
+      "translationSource": "shared/locales/{zh-CN,en}.json:overview.period.last7Days"
     },
     "近期趋势": {
       "callsites": [
@@ -14434,7 +14434,7 @@
       "callsites": [
         "App/HistoryView.swift:147"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:history.repolish.title"
+      "translationSource": "shared/locales/{zh-CN,en}.json:history.repolish.title"
     },
     "重新登录 GitHub": {
       "callsites": [
@@ -14503,7 +14503,7 @@
       "callsites": [
         "App/DeveloperSettingsView.swift:37"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:common.retry"
+      "translationSource": "shared/locales/{zh-CN,en}.json:common.retry"
     },
     "重试中…": {
       "callsites": [
@@ -15280,7 +15280,7 @@
       "callsites": [
         "App/StyleLibraryView.swift:84"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:nav.marketplace"
+      "translationSource": "shared/locales/{zh-CN,en}.json:nav.marketplace"
     },
     "风格市场暂无内容": {
       "callsites": [
@@ -15383,7 +15383,7 @@
       "callsites": [
         "App/DeveloperSettingsView.swift:137"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:settings.channels.passed"
+      "translationSource": "shared/locales/{zh-CN,en}.json:settings.channels.passed"
     },
     "高度": {
       "callsites": [
@@ -15554,7 +15554,7 @@
       "callsites": [
         "App/StyleLibraryView.swift:247"
       ],
-      "translationSource": "app/src/i18n/{zh-CN,en}.ts:history.rawEmpty"
+      "translationSource": "shared/locales/{zh-CN,en}.json:history.rawEmpty"
     },
     "未填写提示词": {
       "callsites": [

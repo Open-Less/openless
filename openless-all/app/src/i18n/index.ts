@@ -1,6 +1,6 @@
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
-import zhCN from '../../shared/locales/zh-CN.json' with { type: 'json' };
+import zhCN from '../../../../shared/locales/zh-CN.json' with { type: 'json' };
 import { setRemoteLocale } from '../lib/ipc';
 
 export const SUPPORTED_LOCALES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'es', 'fr', 'de'] as const;
@@ -38,13 +38,13 @@ function getStoredLocale(): SupportedLocale | null {
 const initialLng: SupportedLocale = getStoredLocale() ?? detectSystemLocale();
 
 const localeLoaders: Record<Exclude<SupportedLocale, 'zh-CN'>, () => Promise<typeof zhCN>> = {
-  'zh-TW': () => import('../../shared/locales/zh-TW.json', { with: { type: 'json' } }).then((module) => module.default),
-  en: () => import('../../shared/locales/en.json', { with: { type: 'json' } }).then((module) => module.default),
-  ja: () => import('../../shared/locales/ja.json', { with: { type: 'json' } }).then((module) => module.default),
-  ko: () => import('../../shared/locales/ko.json', { with: { type: 'json' } }).then((module) => module.default),
-  es: () => import('../../shared/locales/es.json', { with: { type: 'json' } }).then((module) => module.default),
-  fr: () => import('../../shared/locales/fr.json', { with: { type: 'json' } }).then((module) => module.default),
-  de: () => import('../../shared/locales/de.json', { with: { type: 'json' } }).then((module) => module.default),
+  'zh-TW': () => import('../../../../shared/locales/zh-TW.json', { with: { type: 'json' } }).then((module) => module.default),
+  en: () => import('../../../../shared/locales/en.json', { with: { type: 'json' } }).then((module) => module.default),
+  ja: () => import('../../../../shared/locales/ja.json', { with: { type: 'json' } }).then((module) => module.default),
+  ko: () => import('../../../../shared/locales/ko.json', { with: { type: 'json' } }).then((module) => module.default),
+  es: () => import('../../../../shared/locales/es.json', { with: { type: 'json' } }).then((module) => module.default),
+  fr: () => import('../../../../shared/locales/fr.json', { with: { type: 'json' } }).then((module) => module.default),
+  de: () => import('../../../../shared/locales/de.json', { with: { type: 'json' } }).then((module) => module.default),
 };
 
 export async function ensureLocaleLoaded(lng: SupportedLocale): Promise<void> {

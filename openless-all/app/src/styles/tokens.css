@@ -1,4 +1,4 @@
-@import '../../shared/motion.css';
+@import '../../../../shared/motion.css';
 
 :root {
   --ol-accent-solid-bg: var(--ol-blue);

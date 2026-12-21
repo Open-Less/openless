@@ -11,8 +11,8 @@ const buttonCss = fs.readFileSync(path.join(root, 'src/ui/controls/button.css'),
 const tooltipCss = fs.readFileSync(path.join(root, 'src/ui/styles/tooltip.css'), 'utf8');
 const startupJs = fs.readFileSync(path.join(root, 'public/startup.js'), 'utf8');
 const i18nTs = fs.readFileSync(path.join(root, 'src/i18n/index.ts'), 'utf8');
-const remoteCss = fs.readFileSync(path.join(root, 'assets/remote-input/style.css'), 'utf8');
-const remoteJs = fs.readFileSync(path.join(root, 'assets/remote-input/app.js'), 'utf8');
+const remoteCss = fs.readFileSync(path.join(repoRoot, 'shared/assets/remote-input/style.css'), 'utf8');
+const remoteJs = fs.readFileSync(path.join(repoRoot, 'shared/assets/remote-input/app.js'), 'utf8');
 const linuxRemoteRs = fs.readFileSync(
   path.join(repoRoot, 'openless-all/linux/host/src/remote_input.rs'),
   'utf8',
@@ -58,7 +58,7 @@ assert.match(remoteJs, /ZH_HEADING_CHUNKS/);
 assert.match(remoteJs, /createElement\('wbr'\)/);
 
 // Linux host remote input CSS bundles shared motion.css just like desktop.
-assert.match(linuxRemoteRs, /include_str!\("\.\.\/\.\.\/\.\.\/app\/shared\/motion\.css"\)/);
+assert.match(linuxRemoteRs, /include_str!\("(?:\.\.\/){4}shared\/motion\.css"\)/);
 
 // Rule 10: zero line-break: anywhere or word-break: break-all in shipped Web & Remote Input CSS.
 function collectCssFiles(dir, out = []) {
@@ -72,7 +72,7 @@ function collectCssFiles(dir, out = []) {
 
 const shippedCss = [
   ...collectCssFiles(path.join(root, 'src')),
-  ...collectCssFiles(path.join(root, 'assets/remote-input')),
+  ...collectCssFiles(path.join(repoRoot, 'shared/assets/remote-input')),
 ];
 for (const file of shippedCss) {
   const css = fs.readFileSync(file, 'utf8');

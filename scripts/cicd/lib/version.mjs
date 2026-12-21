@@ -6,10 +6,6 @@ import { REPO_ROOT } from './context.mjs';
 const SEMVER_RE =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 
-const MOBILE_HOST_SPECS = [
-  { id: 'app', relDir: ['openless-all', 'app', 'src-tauri'], crateName: 'openless' },
-];
-
 const DESKTOP_PACKAGES = [
   ['','openless-desktop'],
   ['linux/','openless-linux-desktop'],
@@ -36,33 +32,9 @@ function desktopVersions(repoRoot, version) {
 
 export function versionPaths(repoRoot = REPO_ROOT) {
   const allRoot = join(repoRoot, 'openless-all');
-  const appRoot = join(allRoot, 'app');
-  const hosts = Object.fromEntries(
-    MOBILE_HOST_SPECS.map((spec) => {
-      const dir = join(repoRoot, ...spec.relDir);
-      return [
-        spec.id,
-        {
-          id: spec.id,
-          crateName: spec.crateName,
-          labelPrefix: spec.relDir.join('/'),
-          tauriConf: join(dir, 'tauri.conf.json'),
-          cargoToml: join(dir, 'Cargo.toml'),
-          cargoLock: join(dir, 'Cargo.lock'),
-        },
-      ];
-    }),
-  );
-
   return {
     versionFile: join(repoRoot, 'VERSION'),
     versionState: join(repoRoot, 'version.json'),
-    packageJson: join(appRoot, 'package.json'),
-    packageLock: join(appRoot, 'package-lock.json'),
-    tauriConf: hosts.app.tauriConf,
-    cargoToml: hosts.app.cargoToml,
-    cargoLock: hosts.app.cargoLock,
-    hosts,
     packageRevision: join(allRoot, 'linux', 'host', 'package-revision'),
     runtimePackageRevision: join(allRoot, 'linux', 'runtime', 'package-revision'),
     iosVersionXcconfig: join(allRoot, 'ios', 'Config', 'Version.xcconfig'),
@@ -153,72 +125,20 @@ function validatePositiveInteger(value, label) {
   return text;
 }
 
-/**
- * Read the centralized version state.
- *
- * `version.json` is the single source of truth when present:
- *   { "version": "...", "revision": 244, "iosBuildNumber": 30 }
- *
- * Older checkouts without `version.json` fall back to the derived files so the
- * release tooling keeps working while migrating.
- */
+/** All generated product versions derive from the repository's version.json. */
 export function readVersionState(repoRoot = REPO_ROOT) {
-  const paths = versionPaths(repoRoot);
-  let fileState = null;
-  if (existsSync(paths.versionState)) {
-    let parsed;
-    try {
-      parsed = JSON.parse(readFileSync(paths.versionState, 'utf8'));
-    } catch (error) {
-      throw new Error(`Invalid version state file ${paths.versionState}: ${error.message}`);
-    }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new Error(`Invalid version state file ${paths.versionState}: expected a JSON object`);
-    }
-    if (typeof parsed.version !== 'string' || !parsed.version.trim()) {
-      throw new Error(`Invalid version state file ${paths.versionState}: missing "version"`);
-    }
-    if (parsed.revision === undefined || parsed.revision === null) {
-      throw new Error(`Invalid version state file ${paths.versionState}: missing "revision"`);
-    }
-    if (parsed.iosBuildNumber === undefined || parsed.iosBuildNumber === null) {
-      throw new Error(`Invalid version state file ${paths.versionState}: missing "iosBuildNumber"`);
-    }
-    fileState = {
-      version: parsed.version.trim(),
-      revision: validatePositiveInteger(parsed.revision, 'package revision in version.json'),
-      iosBuildNumber: validatePositiveInteger(parsed.iosBuildNumber, 'iOS build number in version.json'),
-    };
+  const { versionState } = versionPaths(repoRoot);
+  const state = JSON.parse(readFileSync(versionState, 'utf8'));
+  if (typeof state?.version !== 'string') {
+    throw new Error('Missing product version in version.json');
   }
-
-  const version = fileState
-    ? fileState.version
-    : existsSync(paths.versionFile)
-      ? readFileSync(paths.versionFile, 'utf8').trim()
-      : JSON.parse(readFileSync(paths.packageJson, 'utf8')).version;
-  const parsed = parseVersion(version);
-
-  let revision;
-  let iosBuildNumber;
-  if (fileState) {
-    revision = fileState.revision;
-    iosBuildNumber = fileState.iosBuildNumber;
-  } else {
-    revision = readRevisionFile(paths.packageRevision);
-    iosBuildNumber = '1';
-    if (existsSync(paths.iosVersionXcconfig)) {
-      const xcconfig = readFileSync(paths.iosVersionXcconfig, 'utf8');
-      const match = /^CURRENT_PROJECT_VERSION\s*=\s*(.+)$/m.exec(xcconfig);
-      if (match) iosBuildNumber = validatePositiveInteger(match[1], 'iOS build number');
-    }
-  }
-
+  const parsed = parseVersion(state.version);
   return {
     version: parsed.version,
     parsed,
-    revision,
-    iosBuildNumber,
-    source: fileState ? 'version.json' : 'VERSION',
+    revision: validatePositiveInteger(state.revision, 'package revision in version.json'),
+    iosBuildNumber: validatePositiveInteger(state.iosBuildNumber, 'iOS build number in version.json'),
+    source: 'version.json',
   };
 }
 
@@ -230,33 +150,9 @@ function escapeRegExp(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function readHostVersions(host) {
-  const tauri = JSON.parse(readFileSync(host.tauriConf, 'utf8'));
-  const cargoToml = readFileSync(host.cargoToml, 'utf8').replace(/\r\n/g, '\n');
-  const cargoLock = readFileSync(host.cargoLock, 'utf8').replace(/\r\n/g, '\n');
-
-  const cargoPkgMatch = /\[package\][\s\S]*?^version\s*=\s*"([^"]+)"/m.exec(cargoToml);
-  const cargoLockPattern = new RegExp(
-    `\\[\\[package\\]\\]\\nname = "${escapeRegExp(host.crateName)}"\\nversion = "([^"]+)"`,
-  );
-  const cargoLockMatch = cargoLockPattern.exec(cargoLock);
-
-  return {
-    tauriConf: tauri.version,
-    cargoToml: cargoPkgMatch?.[1] ?? null,
-    cargoLock: cargoLockMatch?.[1] ?? null,
-  };
-}
-
 export function readAllVersions(repoRoot = REPO_ROOT) {
   const paths = versionPaths(repoRoot);
-  const pkg = JSON.parse(readFileSync(paths.packageJson, 'utf8'));
-  const lock = JSON.parse(readFileSync(paths.packageLock, 'utf8'));
   const state = readVersionState(repoRoot);
-  const hosts = {
-    app: readHostVersions(paths.hosts.app),
-  };
-
   const versionFileValue = existsSync(paths.versionFile)
     ? readFileSync(paths.versionFile, 'utf8').trim()
     : null;
@@ -281,26 +177,14 @@ export function readAllVersions(repoRoot = REPO_ROOT) {
     harmonyVersionName = /"versionName"\s*:\s*"([^"]+)"/.exec(appJson)?.[1] ?? null;
     harmonyVersionCode = /"versionCode"\s*:\s*([0-9]+)/.exec(appJson)?.[1] ?? null;
   }
-  let versionJson = null;
-  if (existsSync(paths.versionState)) {
-    versionJson = {
+  return {
+    versionFile: versionFileValue,
+    versionJson: {
       version: state.version,
       revision: state.revision,
       iosBuildNumber: state.iosBuildNumber,
-    };
-  }
-
-  return {
-    versionFile: versionFileValue,
-    versionJson,
+    },
     versionSource: state.source,
-    packageJson: pkg.version,
-    packageLockRoot: lock.version,
-    packageLockNested: lock.packages?.['']?.version ?? null,
-    tauriConf: hosts.app.tauriConf,
-    cargoToml: hosts.app.cargoToml,
-    cargoLock: hosts.app.cargoLock,
-    hosts,
     packageRevision: state.revision,
     packageRevisionFile,
     revision: state.revision,
@@ -320,44 +204,10 @@ export function checkVersionConsistency({
 } = {}) {
   const paths = versionPaths(repoRoot);
   const state = readAllVersions(repoRoot);
-  const versionState = readVersionState(repoRoot);
-  const canonical =
-    expectedVersion ??
-    (existsSync(paths.versionState) ? versionState.version : state.versionFile);
-
+  const parsed = parseVersion(expectedVersion ?? state.versionJson.version);
   const mismatches = [];
-  if (!existsSync(paths.versionFile)) {
-    mismatches.push('VERSION: missing canonical root VERSION file');
-  }
-  if (!canonical) {
-    mismatches.push('VERSION: missing canonical root VERSION file');
-    return {
-      ok: false,
-      version: '',
-      parsed: null,
-      state,
-      mismatches: [...new Set(mismatches)],
-    };
-  }
-  const parsed = parseVersion(canonical);
-
-  const targets = {
-    VERSION: state.versionFile,
-    'openless-all/app/package.json': state.packageJson,
-    'openless-all/app/package-lock.json (root)': state.packageLockRoot,
-    'openless-all/app/package-lock.json (packages[""])': state.packageLockNested,
-  };
-  if (state.versionJson) {
-    targets['version.json (version)'] = state.versionJson.version;
-  }
-  for (const spec of MOBILE_HOST_SPECS) {
-    const host = paths.hosts[spec.id];
-    const hostState = state.hosts[spec.id];
-    targets[`${host.labelPrefix}/tauri.conf.json`] = hostState.tauriConf;
-    targets[`${host.labelPrefix}/Cargo.toml`] = hostState.cargoToml;
-    targets[`${host.labelPrefix}/Cargo.lock (${spec.crateName})`] = hostState.cargoLock;
-  }
-
+  if (state.versionFile === null) mismatches.push('VERSION: missing derived version file');
+  const targets = { VERSION: state.versionFile, 'version.json': state.versionJson.version };
   for (const [path, file] of desktopVersions(repoRoot, parsed.version)) {
     if (file.source !== file.expected) mismatches.push(`${path}: expected desktop version ${parsed.version}`);
   }
@@ -420,23 +270,6 @@ export function checkVersionConsistency({
     state,
     mismatches,
   };
-}
-
-function replaceJsonTopLevelVersion(rawText, newVersion) {
-  const eol = rawText.includes('\r\n') ? '\r\n' : '\n';
-  const data = JSON.parse(rawText);
-  data.version = newVersion;
-  return `${JSON.stringify(data, null, 2).replace(/\n/g, eol)}${eol}`;
-}
-
-function replacePackageLockVersion(rawText, newVersion) {
-  const eol = rawText.includes('\r\n') ? '\r\n' : '\n';
-  const data = JSON.parse(rawText);
-  data.version = newVersion;
-  if (data.packages && typeof data.packages[''] === 'object' && data.packages[''] !== null) {
-    data.packages[''].version = newVersion;
-  }
-  return `${JSON.stringify(data, null, 2).replace(/\n/g, eol)}${eol}`;
 }
 
 function replaceCargoTomlPackageVersion(rawText, newVersion) {
@@ -533,34 +366,7 @@ export function syncVersion({
 
   // Build every new file body before writing so invalid inputs cannot leave a
   // partially synchronized repository.
-  const nextPackageJson = replaceJsonTopLevelVersion(
-    readFileSync(paths.packageJson, 'utf8'),
-    parsed.version,
-  );
-  const nextPackageLock = replacePackageLockVersion(
-    readFileSync(paths.packageLock, 'utf8'),
-    parsed.version,
-  );
   const desktopUpdates = desktopVersions(repoRoot, parsed.version);
-  const hostUpdates = MOBILE_HOST_SPECS.map((spec) => {
-    const host = paths.hosts[spec.id];
-    return {
-      host,
-      nextTauriConf: replaceJsonTopLevelVersion(
-        readFileSync(host.tauriConf, 'utf8'),
-        parsed.version,
-      ),
-      nextCargoToml: replaceCargoTomlPackageVersion(
-        readFileSync(host.cargoToml, 'utf8'),
-        parsed.version,
-      ),
-      nextCargoLock: replaceCargoLockPackageVersion(
-        readFileSync(host.cargoLock, 'utf8'),
-        spec.crateName,
-        parsed.version,
-      ),
-    };
-  });
   const nextIosText = existsSync(paths.iosVersionXcconfig)
     ? replaceIosVersionConfig(
         readFileSync(paths.iosVersionXcconfig, 'utf8'),
@@ -587,15 +393,8 @@ export function syncVersion({
 
   writeFileSync(paths.versionState, nextVersionState, 'utf8');
   writeFileSync(paths.versionFile, `${parsed.version}\n`, 'utf8');
-  writeFileSync(paths.packageJson, nextPackageJson, 'utf8');
-  writeFileSync(paths.packageLock, nextPackageLock, 'utf8');
   for (const [path, file] of desktopUpdates) {
     if (file.source !== file.expected) writeFileSync(path, file.expected, 'utf8');
-  }
-  for (const update of hostUpdates) {
-    writeFileSync(update.host.tauriConf, update.nextTauriConf, 'utf8');
-    writeFileSync(update.host.cargoToml, update.nextCargoToml, 'utf8');
-    writeFileSync(update.host.cargoLock, update.nextCargoLock, 'utf8');
   }
   writeFileSync(paths.packageRevision, `${nextRevision}\n`, 'utf8');
   if (existsSync(paths.runtimePackageRevision)) {
@@ -621,7 +420,7 @@ export function syncVersion({
 }
 
 /** Compute a deterministic SHA-256 of npm dependencies in package-lock.json, ignoring the root app version. */
-export function computeNpmDependencyHash(repoRoot = REPO_ROOT, packageLock = versionPaths(repoRoot).packageLock) {
+export function computeNpmDependencyHash(repoRoot = REPO_ROOT, packageLock = join(repoRoot, "openless-all/desktop/packaging/package-lock.json")) {
   const lock = JSON.parse(readFileSync(packageLock, 'utf8'));
   const normalized = {
     lockfileVersion: lock.lockfileVersion,
