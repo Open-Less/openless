@@ -1,7 +1,6 @@
 //! Opt-in, on-device candidate fusion. Only the model's eight little-endian floats
 //! are written to disk; candidate text, context and undo history are never serialized.
 use std::{
-    fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
 };
@@ -79,7 +78,7 @@ impl Model {
     /// One writer per device-private path. Do not put this file under a sync root.
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
         let mut bytes = [0; DIMENSIONS * 4];
-        let weights = match fs::File::open(path) {
+        let weights = match crate::fs_ops::open_file(path) {
             Ok(mut file) => {
                 file.read_exact(&mut bytes)?;
                 if file.read(&mut [0])? != 0 {
@@ -140,7 +139,7 @@ impl Model {
     }
 
     pub(crate) fn reset(&mut self) -> io::Result<()> {
-        match fs::remove_file(&self.path) {
+        match crate::fs_ops::remove_file(&self.path) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
@@ -159,18 +158,12 @@ impl Model {
         let temporary = self
             .path
             .with_file_name(format!(".fusion-{}.tmp", uuid::Uuid::new_v4()));
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&temporary)?;
+        let mut file = crate::fs_ops::create_private_file(&temporary)?;
+        let result = file.write_all(&bytes).and_then(|()| file.sync_all());
         let result = file.write_all(&bytes).and_then(|()| file.sync_all());
         drop(file);
-        if let Err(error) = result.and_then(|()| fs::rename(&temporary, &self.path)) {
-            let _ = fs::remove_file(temporary);
+        if let Err(error) = result.and_then(|()| crate::fs_ops::rename(&temporary, &self.path)) {
+            let _ = crate::fs_ops::remove_file(temporary);
             return Err(error);
         }
         Ok(())
