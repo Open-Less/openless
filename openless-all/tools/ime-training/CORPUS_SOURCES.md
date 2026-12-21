@@ -1,47 +1,42 @@
-# IME 训练语料来源
+# IME 训练语料来源与审计缺口
 
-## 当前来源
+## 现有外部证据
 
-`fetch_wikipedia.py` 从中文 Wikipedia MediaWiki API 获取随机条目正文，按 JSONL 写入以下字段：
+本次只读取已有本地记录，未联网抓取，也未取得新的官方许可原文。
 
-```json
-{"text":"...","source":"zh-wikipedia","license":"CC-BY-SA-4.0","split":"train"}
-```
+- `/data-win/openless-cache/ime-model-training/r5-corpus/SOURCES.md` 记录实际下载来源、预处理及划分。
+- 同目录 `processed/`、`stats.json` 为外部原始证据，不能将其训练文本提交到仓库。
+- `/data-win/openless-cache/agent/scratch/ime-corpus/ime-tx-r5-expanded-model-20261221/model-manifest.json` 为现有外部模型记录，不能把模型提交进仓库。
 
-中文 Wikipedia 内容采用 CC BY-SA 4.0。模型发布时必须保留来源和许可证说明，并遵守署名、相同方式共享以及许可证文本要求。该语料适合训练和回归验证的 bootstrap 版本，不能单独代表手机输入法真实用户语言分布。
+以上路径是既有机器上的定位信息，不是可移植的版本标识。复现时用 README 的本地导入器绑定实际文件及来源 manifest 的完整 SHA-256 和记录数。
 
-## 推荐扩展来源
+## Wikipedia
 
-| 来源 | 许可证口径 | 用途 | 使用要求 |
-|---|---|---|---|
-| 中文 Wikipedia | CC BY-SA 4.0 | 通用长句和知识文本 | 发布模型保留署名和许可证 |
-| open-chinese/chinese-corpus | 以仓库当前 LICENSE 为准 | 通用中文训练和验证 | 下载时固化 commit、LICENSE 和来源字段 |
-| brightmart/nlp_chinese_corpus | 以仓库当前 LICENSE 为准 | 新闻和通用中文补充 | 商业发布前逐文件核对许可证 |
-| 自有合成语料 | 项目自有 | 边界、隐私和安全回归 | 标记为 synthetic，不能替代自然语料 |
+当前 source 记录声明 `CC BY-SA 4.0`，部分旧工具写作 `CC-BY-SA-4.0`。导入时保留实际 spelling，不能用它证明授权已经审定。真实 corpus artifact 的 `LICENSE_TEXT` 缺失。原始 dump 时间、不可变版本和对应许可版本尚未固定，不能把路径或模型生成日期当成 dump 日期。
 
-仓库数据集的许可证可能随版本或子目录变化。训练脚本必须保留每条记录的 `source`、`license` 和 `split`，不能只在 README 中写一个总许可证。
+既有 SOURCES 指向 `https://dumps.wikimedia.org/zhwiki/latest/zhwiki-latest-pages-articles.xml.bz2`。`latest` 可变，下载为 83,886,080 字节前缀，非完整 dump，不能用完整 dump 校验值认证该前缀。记录称解析完整页 16510，筛选封顶 300 篇，240/30/30 划分，每篇最多 6000 字，仍含模板标记。
 
-## 训练命令
+既有记录引用 Wikimedia 官方说明 `https://diff.wikimedia.org/2023/06/29/stepping-into-the-future-wikimedia-projects-transition-to-creative-commons-4-0-license/`，并引用 Creative Commons 的迁移说明。这只能定位待核验证据。当前收到的独立审阅还指出 Wikipedia 数据卡引用过 CC BY-SA 3.0 + GFDL，和现有 4.0 声明存在版本冲突。未将此冲突擅自改写为本语料确定采用 3.0 或 4.0。
 
-```sh
-python3 tools/ime-training/fetch_wikipedia.py \
-  /path/to/corpus/wiki.jsonl --pages 500
+发布前须从已核验的 Wikimedia 官方条款及许可文本补全下列记录，保留本地副本、官方 URL、取得日期及 SHA-256。
 
-python3 tools/ime-training/train_streaming_olzhng1.py \
-  --source local:/path/to/corpus/wiki.jsonl \
-  --out-dir /path/to/models/wiki \
-  --eval-corpus /path/to/corpus/eval.jsonl \
-  --vocab-min 2
-```
+- dump 的实际生成时间、不可变文件名、完整文件或前缀范围与完整 SHA-256，原始 HTTP 元数据如有也保留。
+- 对应时间有效的 Terms of Use 版本及生效日期，适用的 CC BY-SA 具体版本，以及是否涉及 GFDL 或其他导入内容例外。
+- 页面 URL、page/revision ID、标题与可追溯作者历史链。现有记录声称作者链在 dump 内，尚不能证明派生 JSONL 保留了完整链。
+- 署名方式、版权及许可声明、修改说明、许可文本或链接。对适用的改编和再分发落实 ShareAlike 要求，单列模型权重的适用性审查。
 
-模型发布前必须将以下信息写入 release manifest：
+这些项目目前是明确未完成的审计项，不得标记 `license_reviewed=true`，不得发布为确定许可的语料或模型。
 
-- 数据集 URL、commit 或抓取日期
-- 每个来源的许可证文本和版权声明位置
-- 训练、验证、测试划分规则
-- 文档去重规则
-- 记录数、字符数和词表大小
-- `char-3gram.olzhng1`、`word-3gram.olzhng1` 的 SHA-256
-- Recall@1/5/10、MRR、长句稳定性和 feature missingness
+## OpenAssistant OASST
 
-当前工作树只保留训练工具和来源说明。下载语料和生成模型放在外部 scratch 或发布资产目录，不直接提交到源码仓库。
+现有 OASST1/OASST2 数据卡声明 Apache-2.0，SOURCES 另记 OASST1 仓库 LICENSE 原文为 Apache License Version 2.0。发布仍需固定数据集 revision、数据卡及许可文件的本地副本和哈希，按实际适用要求保留版权、许可、修改说明及 NOTICE。
+
+数据卡许可声明不能消除 UGC 风险。用户内容可能包含个人信息、第三方粘贴片段或权利不明内容。现有正则和 labels.pii/toxicity 过滤不能保证清除全部隐私或第三方版权风险，仍需人工抽检、移除机制和第三方内容审查。
+
+既有记录称 OASST2 包含 OASST1 的 3448 条 zh-lang 消息，跨源去重后 OASST1 新增对话为 0，最终标 source=oasst2。653 个对话共 2299 条消息，309 个唯一作者哈希。按 message_tree_id 隔离后 train/val/test 为 518/69/66，对话树交集为 0，**train/test 作者哈希交集为 77**。这是 OASST 对话作者的重合，不能解释为 Wikipedia 作者重合。作者连通分量隔离尝试退化为 652/0/1，因此实际采用对话隔离，不能声称完全作者隔离。该限制必须随评测报告保留。
+
+## 其他扩充来源
+
+`open-chinese/chinese-corpus`、`brightmart/nlp_chinese_corpus` 等仓库的顶层许可不自动覆盖所有子语料。只在逐文件核验实际来源、版本和许可后纳入。研究用途限定或权利不明数据不得因旁置 manifest 自报审核通过而进入发布集合。合成语料也需保留生成来源与权利依据。
+
+所有来源在当前自动流程中保持 `release_ready=false`。完成数据来源、隐私、第三方内容、署名、ShareAlike 和评测审查后，发布审计才可单独作出决定。

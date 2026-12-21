@@ -213,8 +213,34 @@ mod tests {
     // or Harmony NAPI on a device.
     #[test]
     fn query_native_candidates_json_roundtrip_rejects_stale_revision() {
+        use sha2::Digest;
+        use std::io::Write;
+        let directory = tempfile::tempdir().unwrap();
+        // Current OLX1 format: magic, kind, row count, offsets, pool length, sorted rows.
+        let rows = [("ni hao", "你好", 900u32), ("ni", "你", 300u32)];
+        let mut pack = b"OLX1".to_vec();
+        pack.push(0); // Pinyin
+        pack.extend((rows.len() as u32).to_le_bytes());
+        let mut pool = Vec::new();
+        for (key, word, frequency) in rows {
+            pack.extend((pool.len() as u32).to_le_bytes());
+            pool.extend(key.as_bytes());
+            pool.push(0);
+            pool.extend(frequency.to_le_bytes());
+            pool.extend(word.as_bytes());
+        }
+        pack.extend((pool.len() as u32).to_le_bytes());
+        pack.extend(pool);
+        let digest: [u8; 32] = sha2::Sha256::digest(&pack).into();
+        openless_core::ime_native::Pack::load(pack.clone(), digest).unwrap();
+        std::fs::File::create(directory.path().join("base.olx"))
+            .unwrap()
+            .write_all(&pack)
+            .unwrap();
+        let config = serde_json::json!({"dataset":"93","replica":"94","asset_dir":directory.path()});
+        let actors = NativeImeActors::new(1).unwrap();
         let created: serde_json::Value =
-            serde_json::from_str(&ime_actor_create(r#"{"dataset":"93","replica":"94"}"#)).unwrap();
+            serde_json::from_str(&actors.create(&config.to_string())).unwrap();
         assert_eq!(created["ok"], true);
         let h = created["handle"].as_str().unwrap();
         let dispatch = |request: u64, command: serde_json::Value| {
@@ -268,13 +294,12 @@ mod tests {
         assert_eq!(queried_state["snapshot"]["raw"]["text"], "nihao");
         assert_eq!(queried_state["snapshot"]["raw"]["consume_end"], 5);
         let candidates = queried_state["snapshot"]["candidates"].as_array().unwrap();
-        assert!(!candidates.is_empty(), "{queried}");
-        assert!(candidates
-            .iter()
-            .any(|candidate| candidate["text"] == "nihao" && candidate["consume_end"] == 5));
-        assert!(candidates
-            .iter()
-            .any(|candidate| candidate["id"] == queried_state["snapshot"]["preferred"]));
+        assert_eq!(
+            candidates.iter().map(|candidate| candidate["text"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["你好", "你", "nihao"],
+            "{queried}"
+        );
+        assert_eq!(queried_state["snapshot"]["preferred"], candidates[0]["id"]);
         let refreshed = dispatch(
             4,
             serde_json::json!({"command":"refresh_context","document_revision":"2","selection":{"start":0,"end":0},"composition":"nihao","before":"","after":""}),
@@ -294,7 +319,7 @@ mod tests {
             "{rejected}"
         );
         assert_eq!(state(&rejected), current_state);
-        let destroyed: serde_json::Value = serde_json::from_str(&ime_actor_destroy(h)).unwrap();
+        let destroyed: serde_json::Value = serde_json::from_str(&actors.destroy(h)).unwrap();
         assert_eq!(destroyed["ok"], true);
     }
     #[test]
