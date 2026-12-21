@@ -160,13 +160,18 @@ impl Model {
             .with_file_name(format!(".fusion-{}.tmp", uuid::Uuid::new_v4()));
         let mut file = crate::fs_ops::create_private_file(&temporary)?;
         let result = file.write_all(&bytes).and_then(|()| file.sync_all());
-        let result = file.write_all(&bytes).and_then(|()| file.sync_all());
         drop(file);
-        if let Err(error) = result.and_then(|()| crate::fs_ops::rename(&temporary, &self.path)) {
-            let _ = crate::fs_ops::remove_file(temporary);
+        if let Err(error) = result {
+            let _ = crate::fs_ops::remove_file(&temporary);
             return Err(error);
         }
-        Ok(())
+        match crate::fs_ops::rename(&temporary, &self.path) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let _ = crate::fs_ops::remove_file(&temporary);
+                Err(error)
+            }
+        }
     }
 }
 

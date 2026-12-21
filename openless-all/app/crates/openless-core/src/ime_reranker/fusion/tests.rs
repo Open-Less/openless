@@ -1,6 +1,7 @@
 use super::*;
 use crate::ime_context_lexicon::{LexiconHit, Source};
 use crate::ime_learning::Semantics;
+use std::fs;
 use tx::{Candidate, CandidateSource, Dispatch, LearningSample, SessionId, Target, WriteResult};
 
 fn editor(field: FieldKind, personal: bool) -> ImeTransaction {

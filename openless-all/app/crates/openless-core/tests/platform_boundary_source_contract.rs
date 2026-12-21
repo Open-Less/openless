@@ -93,8 +93,16 @@ fn all_core_production_sources_forbid_platform_selectors_and_direct_fs() {
             "compile-time target_arch selector belongs in a Host",
         ),
         (
+            "cfg(unix)",
+            "compile-time cfg(unix) selector belongs in a Host",
+        ),
+        (
             "cfg(windows)",
             "compile-time cfg(windows) selector belongs in a Host",
+        ),
+        (
+            "std::os::",
+            "OS-specific std::os APIs belong in a Host adapter",
         ),
         (
             "std::fs::File::open(",
