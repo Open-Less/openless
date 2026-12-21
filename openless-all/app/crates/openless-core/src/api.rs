@@ -3889,6 +3889,9 @@ impl OpenLessBackend {
         deps.services
             .remote_input
             .bind_event_publisher(BackendEventPublisher::new(Arc::clone(&events)));
+        deps.services
+            .remote_input
+            .bind_task_spawner(Arc::clone(&deps.task_spawner));
         {
             let guard: crate::domains::RuntimeRestoreGuard = if let Some(guard) = restore_guard {
                 guard

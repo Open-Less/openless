@@ -6,12 +6,21 @@ use crate::{
 use gpui::{prelude::*, *};
 use openless_core::{RemoteInputConfig, credentials::SecretValue};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PairingCodeAction {
+    Load,
+    Sync,
+    Rotate,
+    Revoke,
+}
+
 #[derive(Default)]
 pub(super) struct Remote {
     config: Option<(bool, u16, &'static str)>,
     applying: bool,
     pin: Option<SecretValue>,
     pending: bool,
+    resync_needed: bool,
     generation: u64,
     pub(super) error: Option<String>,
     pin_error: Option<SharedString>,
@@ -21,6 +30,7 @@ impl Remote {
         self.pin = None;
         self.pin_error = None;
         self.pending = false;
+        self.resync_needed = false;
         self.generation += 1;
     }
 }
@@ -69,11 +79,11 @@ impl Workspace {
                     s.settings.remote.error = Some(e.to_string())
                 }
                 s.update_remote(cx);
-                s.load_pairing_code(false, cx);
+                s.pairing_code(PairingCodeAction::Load, cx);
             },
         );
     }
-    pub(super) fn load_pairing_code(&mut self, renew: bool, cx: &mut Context<Self>) {
+    pub(super) fn pairing_code(&mut self, action: PairingCodeAction, cx: &mut Context<Self>) {
         if self.page != Page::Settings
             || self.settings.sub != "phone"
             || !self.prefs.remote_input_enabled
@@ -90,7 +100,13 @@ impl Workspace {
             return;
         }
         let state = &mut self.settings.remote;
-        if state.pending || (!renew && state.pin.is_some()) {
+        if state.pending {
+            if action == PairingCodeAction::Sync {
+                state.resync_needed = true;
+            }
+            return;
+        }
+        if action == PairingCodeAction::Load && state.pin.is_some() {
             return;
         }
         state.pending = true;
@@ -99,8 +115,10 @@ impl Workspace {
             cx,
             async move {
                 let api = &core.services().remote_input;
-                if renew {
-                    api.regenerate_pairing_pin().await?
+                match action {
+                    PairingCodeAction::Load | PairingCodeAction::Sync => {}
+                    PairingCodeAction::Rotate => api.rotate_pairing_pin().await?,
+                    PairingCodeAction::Revoke => api.regenerate_pairing_pin().await?,
                 }
                 Ok(api.read_pairing_pin().await?)
             },
@@ -119,7 +137,9 @@ impl Workspace {
                         state.pin_error = Some(error.to_string().into());
                     }
                 }
-                let _ = cx;
+                if std::mem::take(&mut state.resync_needed) {
+                    s.pairing_code(PairingCodeAction::Sync, cx);
+                }
             },
         );
     }
@@ -335,7 +355,8 @@ impl Workspace {
                                 "settings.remoteInput.pinLabel",
                                 "",
                                 row()
-                                    .gap(dp(12.))
+                                    .gap(dp(8.))
+                                    .flex_wrap()
                                     .child(
                                         p.numeric(pin, 18., p.ink)
                                             .min_w(dp(72.))
@@ -345,11 +366,22 @@ impl Workspace {
                                     )
                                     .child(
                                         p.button(
-                                            "renew",
-                                            self.t("settings.remoteInput.regeneratePin"),
+                                            "refresh-pin",
+                                            self.t("settings.remoteInput.refreshPin"),
                                         )
                                         .on_press(self.click(cx, |s, _, cx| {
-                                            s.load_pairing_code(true, cx)
+                                            s.pairing_code(PairingCodeAction::Rotate, cx)
+                                        })),
+                                    )
+                                    .child(
+                                        p.button(
+                                            "revoke-pairings",
+                                            self.t("settings.remoteInput.revokePairings"),
+                                        )
+                                        .text_color(p.red)
+                                        .hover_label(self.t("settings.remoteInput.revokeHint"))
+                                        .on_press(self.click(cx, |s, _, cx| {
+                                            s.pairing_code(PairingCodeAction::Revoke, cx)
                                         })),
                                     ),
                             ),
@@ -365,11 +397,16 @@ impl Workspace {
                                     .child(
                                         p.button("retry-pin", self.t("emptyStates.tryAgain"))
                                             .on_press(self.click(cx, |s, _, cx| {
-                                                s.load_pairing_code(false, cx)
+                                                s.pairing_code(PairingCodeAction::Sync, cx)
                                             })),
                                     )
                             }),
                         })
+                        .child(paragraph(
+                            self.t("settings.remoteInput.pinRotationHint"),
+                            12.5,
+                            p.muted,
+                        ))
                         .child(paragraph(
                             self.t("settings.remoteInput.securityHint"),
                             13.,

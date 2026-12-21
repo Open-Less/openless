@@ -62,5 +62,6 @@ zip = { version = "9.0.0", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 openless-core = { path = ".", features = ["test-filesystem"] }
+tokio = { version = "1", features = ["test-util"] }
 rsa = "0.9.10"
 rand = "0.8.8"

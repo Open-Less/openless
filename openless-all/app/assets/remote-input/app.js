@@ -760,7 +760,8 @@
 
   var TARGET_SR = 16000;
   var MODE_KEY = 'ol_remote_mode';
-  var PIN_KEY = 'ol_remote_pin';
+  var PIN_KEY = 'ol_remote_pin'; // legacy PIN storage, removed after pairing
+  var RECONNECT_TOKEN_KEY = 'ol_remote_reconnect_token';
   var INSERT_KEY = 'ol_remote_insert';
   var WAKE_LOCK_KEY = 'ol_remote_wake_lock';
   var RECOVERY_KEY = 'ol_remote_recovery_session';
@@ -804,7 +805,7 @@
   var startSent = false;
   var busy = false;
   var mode = readMode();
-  var lastPin = '';
+  var reconnectToken = readReconnectToken();
   var remoteSessionId = '';
   var remoteSequence = 0;
   var finishAfterStarted = ''; // released/cancelled before ACK: 'stop' | 'cancel' | ''
@@ -830,24 +831,37 @@
   var audioGen = 0;
   var resampleState = { phase: 0, last: 0, hasLast: false };
 
-  function readPin() {
+  // Reconnection uses a per-phone credential; never save or replay a consumed PIN.
+  function readReconnectToken() {
     try {
-      var p = localStorage.getItem(PIN_KEY);
-      return /^\d{6}$/.test(p || '') ? p : '';
+      var token = localStorage.getItem(RECONNECT_TOKEN_KEY);
+      return /^[a-f0-9]{64}$/.test(token || '') ? token : '';
     } catch (e) {
       return '';
     }
   }
-  function writePin(p) {
+  function rememberReconnectToken(token) {
+    if (!/^[a-f0-9]{64}$/.test(token || '')) return;
+    reconnectToken = token; // still reconnect within this page if storage is unavailable
     try {
-      if (/^\d{6}$/.test(p)) localStorage.setItem(PIN_KEY, p);
-    } catch (e) {}
-  }
-  function clearPin() {
-    try {
+      localStorage.setItem(RECONNECT_TOKEN_KEY, token);
       localStorage.removeItem(PIN_KEY);
     } catch (e) {}
-    saveRecoverySession('');
+  }
+  function clearReconnectToken() {
+    reconnectToken = '';
+    try {
+      localStorage.removeItem(RECONNECT_TOKEN_KEY);
+      localStorage.removeItem(PIN_KEY);
+    } catch (e) {}
+  }
+  function reconnectPhone() {
+    var token = reconnectToken || readReconnectToken();
+    if (token) connect('', token);
+    else {
+      showScreen('pin');
+      resetConnectBtn();
+    }
   }
 
   function readRecoverySession() {
@@ -888,8 +902,7 @@
     recoveryTimer = setTimeout(function () {
       recoveryTimer = null;
       if (!recording && authed && !document.hidden) {
-        var pin = readPin();
-        if (pin) connect(pin);
+        reconnectPhone();
       }
     }, 8000);
   }
@@ -1151,8 +1164,7 @@
     }
   }
 
-  function connect(pin) {
-    lastPin = pin;
+  function connect(pin, token) {
     closeWS();
     authed = false;
     busy = false;
@@ -1170,7 +1182,10 @@
     armConnectTimeout();
 
     ws.onopen = function () {
-      wsSendJSON({ type: 'hello', pin: pin, prefer: mode });
+      var hello = { type: 'hello', prefer: mode };
+      if (token) hello.reconnectToken = token;
+      else hello.pin = pin;
+      wsSendJSON(hello);
     };
 
     ws.onmessage = function (ev) {
@@ -1247,12 +1262,14 @@
           authed = true;
           busy = false;
           clearConnectTimeout();
-          writePin(lastPin);
+          if (msg.reconnectToken) rememberReconnectToken(msg.reconnectToken);
+          pinInput.value = '';
           enterRecScreen();
           requestRecovery();
         } else {
           authed = false;
-          clearPin();
+          // Rate limiting is temporary; do not discard a valid reconnect credential.
+          if (msg.reason === 'bad-token') clearReconnectToken();
           var reason = msg.reason === 'locked' ? L.errPinLocked : L.errPinWrong;
           closeWS();
           showScreen('pin');
@@ -1415,11 +1432,7 @@
     showScreen('pin');
     showPinError('');
     resetConnectBtn();
-    var p = lastPin || readPin();
-    if (p) {
-      pinInput.value = p;
-      doConnect();
-    }
+    reconnectPhone();
   });
 
   function fallbackCopyText(text, cb) {
@@ -2118,8 +2131,7 @@
       if (recording) acquireWakeLock();
       if (authed) requestRecovery();
       else if (!ws || ws.readyState > 1) {
-        var pin = readPin();
-        if (pin) connect(pin);
+        reconnectPhone();
       }
     }
   });
@@ -2153,10 +2165,9 @@
     initWakeLockSwitch();
     showScreen('pin');
     showPinError('');
-    var saved = readPin();
-    if (saved) {
-      pinInput.value = saved;
-      doConnect();
+    // A saved credential survives page refreshes; an old PIN never grants reconnection.
+    if (reconnectToken) {
+      reconnectPhone();
     } else {
       setTimeout(function () {
         try {
