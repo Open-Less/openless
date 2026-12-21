@@ -136,7 +136,11 @@ int main() {
         assert(first.committed.back() == "after-switch-back");
         assert(plugin.captureFocusedDictationTarget("uncertain-target"));
         first.surroundingText().invalidate();
+        const auto committedBeforeInvalidTarget = first.committed.size();
         assert(!plugin.commitDictationTarget("uncertain-target", "must-not-write"));
+        assert(first.committed.size() == committedBeforeInvalidTarget);
+        assert(!plugin.commitDictationTarget("uncertain-target", "retry-must-not-write"));
+        assert(first.committed.size() == committedBeforeInvalidTarget);
         first.surroundingText().setText("", 0, 0);
         assert(plugin.captureFocusedDictationTarget("sensitive-later"));
         first.setCapabilityFlags(fcitx::CapabilityFlag::Sensitive);
