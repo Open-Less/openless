@@ -789,7 +789,7 @@ async fn settle_delivery<F: std::future::Future<Output = Result<InsertOutcome, B
     match result {
         Err(error)
             if error.code != BackendErrorCode::OutcomeUnknown
-                && (clipboard_fallback || error.is_target_unavailable())
+                && clipboard_fallback
                 && !(material && error.code == BackendErrorCode::Cancelled) => copy().await,
         result => result,
     }
@@ -1663,25 +1663,20 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn unavailable_captured_target_uses_safe_clipboard_recovery_even_when_optional_fallback_is_off() {
+    async fn unavailable_captured_target_preserves_route_fallback_when_clipboard_is_off() {
         let mut copied = false;
         let result = settle_delivery(
-            Err(BackendError::new(
-                BackendErrorCode::InvalidState,
-                "the captured dictation target is unavailable",
-            )
-            .target_unavailable()),
+            Err(BackendError::new(BackendErrorCode::InvalidState, "target unavailable")
+                .target_unavailable()),
             false,
             false,
             || async {
                 copied = true;
                 Ok(InsertOutcome::CopiedFallback)
             },
-        )
-        .await
-        .unwrap();
-        assert!(copied);
-        assert_eq!(result, InsertOutcome::CopiedFallback);
+        ).await;
+        assert!(!copied);
+        assert!(result.unwrap_err().is_target_unavailable());
     }
 
     #[cfg(target_os = "linux")]

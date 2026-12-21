@@ -136,7 +136,8 @@ impl TextInserter for LinuxTextInserter {
                 }
             }
         }
-        let targets = routes::probe_all(probes);
+        let mut targets = routes::probe_all(probes);
+        append_clipboard_fallback(&mut targets);
         if let Some(target) = routes::bind(targets, verify) {
             return Some(target);
         }
@@ -155,6 +156,15 @@ impl TextInserter for LinuxTextInserter {
         Box::pin(async {
             Ok(Arc::new(AccessibilitySession::new(None)) as Arc<dyn TextInsertionSession>)
         })
+    }
+}
+// Clipboard recovery belongs after every configured insertion API.
+fn append_clipboard_fallback(targets: &mut Vec<CapturedTextTarget>) {
+    if let Some(host_context) = targets.first().map(|target| target.host_context.clone()) {
+        targets.push(CapturedTextTarget {
+            inserter: Arc::new(FrozenInserter(None)),
+            host_context,
+        });
     }
 }
 struct ActiveAppFallbackContext(openless_core::app_style_routing::InputApp);
@@ -331,6 +341,23 @@ mod tests {
         ]);
         assert_eq!(handle.get()[0], Backend::SyntheticCtrlV);
         assert_eq!(handle.get().len(), 5);
+    }
+
+    #[test]
+    fn clipboard_is_appended_after_all_configured_routes() {
+        let first: Arc<dyn TextInserter> = Arc::new(FrozenInserter(None));
+        let second: Arc<dyn TextInserter> = Arc::new(FrozenInserter(None));
+        let context = Arc::new(openless_core::ports::NoopHostContextAdapter);
+        let mut targets = vec![
+            CapturedTextTarget { inserter: first.clone(), host_context: context.clone() },
+            CapturedTextTarget { inserter: second.clone(), host_context: context },
+        ];
+        append_clipboard_fallback(&mut targets);
+        assert_eq!(targets.len(), 3);
+        assert!(Arc::ptr_eq(&targets[0].inserter, &first));
+        assert!(Arc::ptr_eq(&targets[1].inserter, &second));
+        assert!(!Arc::ptr_eq(&targets[2].inserter, &first));
+        assert!(!Arc::ptr_eq(&targets[2].inserter, &second));
     }
 
     #[test]

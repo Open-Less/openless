@@ -122,6 +122,16 @@ mod lifecycle_tests {
         assert!(new.observe(1,&sequence)>prior);
     }
     #[test]
+    fn stale_receipt_cannot_authorize_a_replacement_worker_with_identical_native_receipt() {
+        let native = Receipt { revision: 7, token: "same-native-owner".into() };
+        let stale = acknowledged(Some(native.clone()), 41).unwrap().unwrap();
+        let current = acknowledged(Some(native), 42).unwrap().unwrap();
+        assert!(original(stale.clone(), 42).is_none());
+        assert!(original(current.clone(), 41).is_none());
+        assert_eq!(original(stale, 41).unwrap().revision, 7);
+        assert_eq!(original(current, 42).unwrap().revision, 7);
+    }
+    #[test]
     fn a_dispatched_clipboard_write_without_receipt_is_never_replayed() {
         assert_eq!(acknowledged(None,1).unwrap_err().code,openless_core::BackendErrorCode::OutcomeUnknown);
         let receipt = acknowledged(Some(Receipt { revision:3,token:"owned".into() }),4).unwrap().unwrap();

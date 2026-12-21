@@ -158,11 +158,12 @@ impl TextInsertionSession for Session {
                 let last_route = index + 1 == routes;
                 let streamed = this.streamed.load(Ordering::Acquire);
                 // Only a definite non-write may move to the next route: an
-                // explicit `Unsupported`, or a success whose read-back shows the
+                // explicit `Unsupported`, an unavailable captured target, or a success whose read-back shows the
                 // field is still untouched. Anything uncertain stops here so the
                 // text can never be inserted twice.
                 let unsupported =
-                    matches!(&result, Err(e) if e.code == BackendErrorCode::Unsupported);
+                    matches!(&result, Err(e) if e.code == BackendErrorCode::Unsupported
+                        || (e.code != BackendErrorCode::OutcomeUnknown && e.is_target_unavailable()));
                 let claimed_write = matches!(
                     &result,
                     Ok(InsertOutcome::Inserted | InsertOutcome::PasteSent)
@@ -173,7 +174,7 @@ impl TextInsertionSession for Session {
                 // original field, so a miss may only be reported, never retried.
                 let retry = missed && !streamed;
                 last = Some((result, missed));
-                if last_route || (!retry && !unsupported) {
+                if last_route || streamed || (!retry && !unsupported) {
                     break;
                 }
             }
@@ -474,6 +475,41 @@ mod tests {
             assert_eq!(session.finish("text".into()).await.is_ok(), expected == 2);
             assert_eq!(calls.load(Ordering::Relaxed), expected);
         }
+    }
+
+    #[tokio::test]
+    async fn unavailable_target_advances_but_unknown_target_never_does() {
+        struct Unavailable(BackendErrorCode);
+        impl TextInsertionSession for Unavailable {
+            fn write(&self, _: String) -> BoxFuture<'static, Result<InsertWriteResult, BackendError>> { unreachable!() }
+            fn copy(&self, _: String) -> BoxFuture<'static, Result<(), BackendError>> { unreachable!() }
+            fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> { Box::pin(async { Ok(()) }) }
+            fn finish(&self, _: String) -> BoxFuture<'static, Result<InsertOutcome, BackendError>> {
+                let code = self.0;
+                Box::pin(async move { Err(BackendError::new(code, "captured target unavailable").target_unavailable()) })
+            }
+        }
+        for code in [BackendErrorCode::InvalidState, BackendErrorCode::OutcomeUnknown] {
+            let (mut route, calls) = session(&[None], None, false);
+            route.sessions.insert(0, Arc::new(Unavailable(code)));
+            let result = route.finish("text".into()).await;
+            assert_eq!(result.is_ok(), code == BackendErrorCode::InvalidState);
+            assert_eq!(calls.load(Ordering::Relaxed), usize::from(code == BackendErrorCode::InvalidState));
+        }
+    }
+
+    #[tokio::test]
+    async fn focus_loss_stops_before_other_routes_and_clipboard() {
+        let (route, calls) = session(&[Some(BackendErrorCode::Cancelled), None, None], None, false);
+        assert_eq!(route.finish("text".into()).await.unwrap_err().code, BackendErrorCode::Cancelled);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn streamed_unsupported_never_moves_to_another_route() {
+        let (route, calls) = session(&[Some(BackendErrorCode::Unsupported), None], None, true);
+        assert_eq!(route.finish("tail".into()).await.unwrap_err().code, BackendErrorCode::Unsupported);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
 
     #[tokio::test]
