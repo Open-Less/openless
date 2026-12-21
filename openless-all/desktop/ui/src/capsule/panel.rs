@@ -767,20 +767,31 @@ impl Render for Panel {
         } else {
             self.meter.get()
         };
-        let has_text = self.frame.show_transcript && !self.frame.transcript.is_empty();
-        let has_badge = state.translation_active
-            || state.skip_auto_style
-            || state.reference_count > 0
-            || state.reference_notice.is_some();
-        let badge_y = if has_text { 132. } else { 72. };
-        let motion = self.motion.update(
-            &self.frame,
-            now,
-            target,
-            has_badge.then_some(badge_y),
-            self.reduced,
-        );
-        let caption = if has_text {
+        let aurora = self.frame.transcript_style == openless_capsule::TranscriptStyle::Aurora;
+        let has_text = self.frame.show_transcript
+            && !self.frame.transcript_hidden
+            && !self.frame.transcript.is_empty();
+        let caption = if aurora {
+            let present = super::rail::aurora_band_present(
+                self.frame.show_transcript,
+                self.frame.transcript_hidden,
+                state.selection_polish,
+                self.frame.leaving,
+                &state.phase,
+                state.warming,
+            );
+            let settled = matches!(state.phase.as_str(), "transcribing" | "polishing");
+            self.rail.update_aurora(
+                w,
+                present,
+                settled,
+                &self.frame.transcript,
+                self.frame.transcript_font_size,
+                now,
+                dt,
+                self.reduced,
+            )
+        } else if has_text {
             self.rail.update(
                 w,
                 &self.frame.transcript,
@@ -793,6 +804,28 @@ impl Render for Panel {
             self.rail.reset();
             false
         };
+        let has_badge = state.translation_active
+            || state.skip_auto_style
+            || state.reference_count > 0
+            || state.reference_notice.is_some();
+        let badge_y = if aurora {
+            if self.rail.aurora_visible(now) {
+                super::rail::AURORA_BADGE_Y
+            } else {
+                72.
+            }
+        } else if has_text {
+            132.
+        } else {
+            72.
+        };
+        let motion = self.motion.update(
+            &self.frame,
+            now,
+            target,
+            has_badge.then_some(badge_y),
+            self.reduced,
+        );
         let heights = self.motion.waveform.heights(
             now,
             level,
@@ -862,6 +895,9 @@ impl Render for Panel {
         } else {
             stage = stage.children(self.satellite.hide(w));
         }
+        if aurora {
+            stage = stage.children(self.rail.render_aurora(w, p, now, self.reduced));
+        }
         stage = stage.child(motion::project(
             self.pill(p, now, heights, cx),
             scale,
@@ -869,7 +905,7 @@ impl Render for Panel {
             opacity,
             true,
         ));
-        if has_text {
+        if !aurora && has_text {
             stage = stage.child(self.rail_surface.show(
                 (),
                 Effect::Badge,
