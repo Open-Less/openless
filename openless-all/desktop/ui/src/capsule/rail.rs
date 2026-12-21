@@ -20,7 +20,8 @@ pub(super) const AURORA_TAIL: usize = 160;
 pub(super) const AURORA_STAGE_HEIGHT: f32 = 188.;
 pub(super) const AURORA_BADGE_Y: f32 = 134.;
 const AURORA_MAX_STAGE_WIDTH: f32 = 880.;
-const AURORA_GLOW_BLEED: f32 = 24.;
+/// Transparent margin on each horizontal side of the Aurora strip so GPUI's `3σ` Gaussian shadow quad never clips.
+const AURORA_GLOW_BLEED: f32 = 44.;
 const AURORA_MIN_WIDTH: f32 = 152.;
 const AURORA_CLOSE_WIDTH: f32 = 60.;
 const AURORA_BAND_HEIGHT: f32 = 50.;
@@ -32,7 +33,6 @@ const AURORA_RISE_Y: f32 = 61.;
 const AURORA_OPEN_MS: f32 = 340.;
 const AURORA_CLOSE_MS: f32 = 300.;
 const AURORA_FOCUS_SECS: f64 = 0.36;
-const TYPEWRITER_MIN_STEP_MS: f32 = 40.;
 const TYPEWRITER_MAX_STEP_MS: f32 = 75.;
 const TYPEWRITER_CATCH_UP_MS: f32 = 380.;
 const AURORA_POLISH_BLUR_IN: f32 = 0.45;
@@ -85,23 +85,28 @@ pub(super) fn plan_aurora_birth_delays(born: &[bool]) -> Vec<f32> {
     if count == 0 {
         return vec![0.; born.len()];
     }
-    let step =
-        (TYPEWRITER_CATCH_UP_MS / count as f32).clamp(TYPEWRITER_MIN_STEP_MS, TYPEWRITER_MAX_STEP_MS);
+    let step = (TYPEWRITER_CATCH_UP_MS / count as f32).min(TYPEWRITER_MAX_STEP_MS);
     let mut order = 0usize;
     born.iter()
         .map(|&is_born| {
             if !is_born {
                 return 0.;
             }
-            let delay = order as f32 * step;
+            let delay = (order as f32 * step).min(TYPEWRITER_CATCH_UP_MS);
             order += 1;
             delay
         })
         .collect()
 }
 
-/// Returns `(alpha, scale)` for glyph `index` of `count` during Aurora polish sweep.
-pub(super) fn aurora_polish_focus(index: usize, count: usize, elapsed: f32) -> (f32, f32) {
+fn aurora_visible_progress(x_in_track: f32, bleed: f32, visible: f32) -> f32 {
+    ((x_in_track - bleed) / visible.max(1.)).clamp(0., 1.)
+}
+
+/// Returns `(alpha, scale)` for a glyph at normalized visible x-position `progress` (`0.0..=1.0`)
+/// during Aurora polish sweep.
+pub(super) fn aurora_polish_focus(progress: f32, elapsed: f32) -> (f32, f32) {
+    let progress = progress.clamp(0., 1.);
     let t = elapsed.rem_euclid(AURORA_POLISH_CYCLE);
     let blurred_at = AURORA_POLISH_BLUR_IN + AURORA_POLISH_BLUR_HOLD;
     let focus = if t < AURORA_POLISH_BLUR_IN {
@@ -109,12 +114,7 @@ pub(super) fn aurora_polish_focus(index: usize, count: usize, elapsed: f32) -> (
     } else if t < blurred_at {
         0.
     } else {
-        let step = if count > 1 {
-            (AURORA_POLISH_SWEEP - AURORA_POLISH_FOCUS) / (count - 1) as f32
-        } else {
-            0.
-        };
-        let start = blurred_at + index as f32 * step;
+        let start = blurred_at + progress * (AURORA_POLISH_SWEEP - AURORA_POLISH_FOCUS);
         if t <= start {
             0.
         } else if t >= start + AURORA_POLISH_FOCUS {
@@ -124,6 +124,21 @@ pub(super) fn aurora_polish_focus(index: usize, count: usize, elapsed: f32) -> (
         }
     };
     (0.54 + 0.46 * focus, 1. + 0.045 * (1. - focus))
+}
+
+fn step_aurora_center(
+    spring: &mut Spring,
+    target_center: f32,
+    first_caption: bool,
+    reduced: bool,
+    dt: f32,
+) {
+    if reduced || first_caption {
+        spring.jump(target_center);
+    } else {
+        spring.target = target_center;
+        spring.step(dt);
+    }
 }
 
 struct Glyph {
@@ -426,7 +441,6 @@ impl Caption {
         let offset = slide.max(deficit * 0.5).min(bleed);
         let right = track.right() - px(bleed - offset + center_offset);
         let overflow = self.advance + 2. * AURORA_PAD >= max_width - 0.5;
-        let cluster_count = self.clusters.len();
         let ink = white();
         let shadow_ink = black();
         for glyph in &self.glyphs {
@@ -452,8 +466,9 @@ impl Caption {
             let mut scale = if reduced { 1. } else { 1. + 0.14 * (1. - focus) };
             let lift = if reduced { 0. } else { 3. * (1. - focus) };
             if let Some(elapsed) = settled_elapsed.filter(|_| !reduced) {
-                let (polish_alpha, polish_scale) =
-                    aurora_polish_focus(glyph.cluster, cluster_count, elapsed);
+                let cluster_x = f32::from(right - track.left()) + c.target + self.font * 0.35;
+                let progress = aurora_visible_progress(cluster_x, bleed, visible);
+                let (polish_alpha, polish_scale) = aurora_polish_focus(progress, elapsed);
                 alpha *= polish_alpha;
                 scale *= polish_scale;
             }
@@ -531,19 +546,22 @@ pub(super) fn aurora_gradient_halves(dark: bool, half_w: f32) -> Div {
 }
 
 fn aurora_shadows(dark: bool) -> Vec<BoxShadow> {
+    // GPUI treats `blur_radius` as Gaussian `1σ` and expands the shadow quad by `3σ`.
+    // Keep `|offset.x| + spread + 3 * blur <= AURORA_GLOW_BLEED` so the glow never clips
+    // at the popup window edge in light or dark mode.
     let specs: [(f32, f32, f32, f32, u32, f32); 4] = if dark {
         [
-            (-12., 2., 18., -1., 0x3b82f6, 0.30),
-            (0., 3., 20., -1., 0x7c3aed, 0.30),
-            (12., 2., 18., -1., 0xdb2777, 0.26),
-            (0., 4., 14., 0., 0x000000, 0.36),
+            (-8., 2., 11., -1., 0x3b82f6, 0.34),
+            (0., 3., 12., -1., 0x7c3aed, 0.34),
+            (8., 2., 11., -1., 0xdb2777, 0.30),
+            (0., 4., 10., 0., 0x000000, 0.36),
         ]
     } else {
         [
-            (-10., 2., 16., -2., 0x2563eb, 0.20),
-            (0., 3., 18., -2., 0x6d28d9, 0.22),
-            (10., 2., 16., -2., 0xbe185d, 0.18),
-            (0., 4., 12., -1., 0x0f172a, 0.15),
+            (-7., 2., 10., -2., 0x2563eb, 0.22),
+            (0., 3., 11., -2., 0x6d28d9, 0.24),
+            (7., 2., 10., -2., 0xbe185d, 0.20),
+            (0., 4., 9., -1., 0x0f172a, 0.16),
         ]
     };
     specs
@@ -731,6 +749,7 @@ impl Rail {
                 }
             }
 
+            let had_caption = self.cached.is_some();
             if text.is_empty() {
                 self.cached = None;
             } else if self
@@ -742,6 +761,7 @@ impl Rail {
                 let caption = Caption::shape(w, text, font, old, now, true);
                 self.cached = Some(Rc::new(caption));
             }
+            let first_caption = !had_caption && self.cached.is_some();
 
             let target_w = self.cached.as_ref().map_or(min_w, |caption| {
                 (caption.advance + AURORA_PAD * 2. + font * 2.5).clamp(min_w, max_w)
@@ -754,13 +774,17 @@ impl Rail {
 
             if reduced {
                 self.width.jump(target_w);
-                self.aurora_center.jump(target_center);
             } else {
                 self.width.target = target_w;
-                self.aurora_center.target = target_center;
                 self.width.step(dt);
-                self.aurora_center.step(dt);
             }
+            step_aurora_center(
+                &mut self.aurora_center,
+                target_center,
+                first_caption,
+                reduced,
+                dt,
+            );
 
             if settled {
                 self.aurora_settled_at.get_or_insert(now);
@@ -789,12 +813,8 @@ impl Rail {
             return false;
         }
 
+        // While active (visible or closing), Aurora animates its sheen/transition unless reduced motion is enabled.
         !reduced
-            && (self.aurora_active
-                || self.aurora_presence.active(now)
-                || self.width.active()
-                || self.aurora_center.active()
-                || self.cached.as_ref().is_some_and(|c| now < c.until))
     }
 
     pub fn render_aurora(
@@ -908,9 +928,11 @@ impl Rail {
 #[cfg(test)]
 mod tests {
     use super::{
-        AURORA_POLISH_CYCLE, AURORA_TAIL, TAIL, TYPEWRITER_MAX_STEP_MS, TYPEWRITER_MIN_STEP_MS,
-        TranscriptStyle, aurora_band_present, aurora_polish_focus, aurora_stage_width,
-        plan_aurora_birth_delays, tail_limit,
+        AURORA_BAND_HEIGHT, AURORA_BOTTOM, AURORA_GLOW_BLEED, AURORA_POLISH_CYCLE,
+        AURORA_STAGE_HEIGHT, AURORA_TAIL, Spring, TAIL, TYPEWRITER_CATCH_UP_MS,
+        TYPEWRITER_MAX_STEP_MS, TranscriptStyle, aurora_band_present, aurora_max_strip_width,
+        aurora_polish_focus, aurora_shadows, aurora_stage_width, aurora_visible_progress,
+        plan_aurora_birth_delays, step_aurora_center, tail_limit,
     };
 
     #[test]
@@ -919,6 +941,45 @@ mod tests {
         assert!((aurora_stage_width(1920.) - 1920. / 2.7).abs() < 0.01);
         assert_eq!(aurora_stage_width(1024.), 460.);
         assert_eq!(aurora_stage_width(360.), 360.);
+    }
+
+    #[test]
+    fn aurora_shadows_fit_within_stage_bleed_in_light_and_dark() {
+        let top_clearance = AURORA_STAGE_HEIGHT - AURORA_BOTTOM - AURORA_BAND_HEIGHT;
+        let bottom_clearance = AURORA_BOTTOM;
+        for dark in [false, true] {
+            for shadow in aurora_shadows(dark) {
+                let blur = f32::from(shadow.blur_radius);
+                let spread = f32::from(shadow.spread_radius);
+                let dx = f32::from(shadow.offset.x).abs();
+                let dy = f32::from(shadow.offset.y);
+                // GPUI expands each shadow quad by 3σ around the spread-dilated bounds.
+                let horizontal_extent = dx + spread + 3.0 * blur;
+                let top_extent = -dy + spread + 3.0 * blur;
+                let bottom_extent = dy + spread + 3.0 * blur;
+                assert!(
+                    horizontal_extent <= AURORA_GLOW_BLEED,
+                    "dark={dark}: horizontal 3σ extent {horizontal_extent} exceeds bleed {AURORA_GLOW_BLEED}"
+                );
+                assert!(
+                    top_extent <= top_clearance,
+                    "dark={dark}: top 3σ extent {top_extent} exceeds clearance {top_clearance}"
+                );
+                assert!(
+                    bottom_extent <= bottom_clearance,
+                    "dark={dark}: bottom 3σ extent {bottom_extent} exceeds clearance {bottom_clearance}"
+                );
+                for screen_w in [2560., 1920., 1440., 1024., 360.] {
+                    let stage_w = aurora_stage_width(screen_w);
+                    let max_w = aurora_max_strip_width(stage_w);
+                    let side_margin = (stage_w - max_w) * 0.5;
+                    assert!(
+                        side_margin >= horizontal_extent,
+                        "dark={dark}, screen_w={screen_w}: side margin {side_margin} < {horizontal_extent}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -947,8 +1008,9 @@ mod tests {
         );
         let many = plan_aurora_birth_delays(&vec![true; 20]);
         assert_eq!(many[0], 0.);
-        assert_eq!(many[1], TYPEWRITER_MIN_STEP_MS);
+        assert!(many[1] > 0. && many[1] < TYPEWRITER_MAX_STEP_MS);
         assert!(many.windows(2).all(|pair| pair[1] > pair[0]));
+        assert!(*many.last().unwrap() <= TYPEWRITER_CATCH_UP_MS);
         let mixed = plan_aurora_birth_delays(&[true, false, true]);
         assert_eq!(mixed[0], 0.);
         assert_eq!(mixed[1], 0.);
@@ -956,24 +1018,91 @@ mod tests {
     }
 
     #[test]
+    fn aurora_birth_delays_cap_large_bursts_within_catch_up_budget() {
+        for count in [50usize, 160, 320] {
+            let delays = plan_aurora_birth_delays(&vec![true; count]);
+            assert_eq!(delays.len(), count);
+            assert_eq!(delays[0], 0.);
+            assert!(delays.windows(2).all(|pair| pair[1] > pair[0]));
+            let last = *delays.last().unwrap();
+            assert!(
+                last <= TYPEWRITER_CATCH_UP_MS,
+                "burst of {count} graphemes lasted {last}ms, exceeding {TYPEWRITER_CATCH_UP_MS}ms"
+            );
+        }
+
+        let mut mixed = vec![false; 40];
+        mixed.extend(std::iter::repeat_n(true, 160));
+        let delays = plan_aurora_birth_delays(&mixed);
+        assert!(delays[..40].iter().all(|&d| d == 0.));
+        assert_eq!(delays[40], 0.);
+        assert!(delays[40..].windows(2).all(|pair| pair[1] > pair[0]));
+        assert!(*delays.last().unwrap() <= TYPEWRITER_CATCH_UP_MS);
+    }
+
+    #[test]
     fn aurora_polish_focus_softens_then_sweeps_left_to_right() {
-        let (a0, s0) = aurora_polish_focus(0, 6, 0.0);
+        let (a0, s0) = aurora_polish_focus(0.0, 0.0);
         assert!((a0 - 1.0).abs() < 1e-4);
         assert!((s0 - 1.0).abs() < 1e-4);
 
-        let (a_soft, s_soft) = aurora_polish_focus(0, 6, 0.50);
+        let (a_soft, s_soft) = aurora_polish_focus(0.0, 0.50);
         assert!(a_soft < 0.60);
         assert!(s_soft > 1.04);
 
-        // During left-to-right sweep, earlier glyphs regain focus before later glyphs.
-        let (a_left, _) = aurora_polish_focus(0, 6, 0.90);
-        let (a_right, _) = aurora_polish_focus(5, 6, 0.90);
+        // During left-to-right sweep, earlier visible x-positions regain focus before later ones.
+        let (a_left, _) = aurora_polish_focus(0.0, 0.90);
+        let (a_right, _) = aurora_polish_focus(1.0, 0.90);
         assert!(a_left > a_right);
 
         // At end of cycle, all glyphs rest sharp again.
-        let (a_end, s_end) = aurora_polish_focus(5, 6, AURORA_POLISH_CYCLE - 0.05);
+        let (a_end, s_end) = aurora_polish_focus(1.0, AURORA_POLISH_CYCLE - 0.05);
         assert!((a_end - 1.0).abs() < 1e-4);
         assert!((s_end - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn aurora_visible_progress_syncs_overflowing_text_with_sheen() {
+        let bleed = 12.;
+        let visible = 500.;
+        // Even when long overflowing text pushes earlier clusters off-screen left,
+        // the leftmost visible glyph starts at progress 0.0 and focuses with the leading sheen.
+        let left_visible = aurora_visible_progress(bleed, bleed, visible);
+        let mid_visible = aurora_visible_progress(bleed + visible * 0.5, bleed, visible);
+        let right_visible = aurora_visible_progress(bleed + visible, bleed, visible);
+        assert_eq!(left_visible, 0.0);
+        assert!((mid_visible - 0.5).abs() < 1e-5);
+        assert_eq!(right_visible, 1.0);
+        assert_eq!(aurora_visible_progress(-120., bleed, visible), 0.0);
+        assert_eq!(aurora_visible_progress(bleed + visible + 40., bleed, visible), 1.0);
+
+        // Early in the sweep (t = 0.75s, just 0.20s after blurred_at = 0.55s),
+        // the leftmost visible glyph is already focusing while the midpoint and right edge lag behind.
+        let (a_left, _) = aurora_polish_focus(left_visible, 0.75);
+        let (a_mid, _) = aurora_polish_focus(mid_visible, 0.75);
+        let (a_right, _) = aurora_polish_focus(right_visible, 0.75);
+        assert!(a_left > a_mid);
+        assert!(a_mid >= a_right);
+        assert!(a_left > 0.70);
+    }
+
+    #[test]
+    fn aurora_center_snaps_on_first_caption_and_springs_on_updates() {
+        let mut center = Spring::new(0., 260., 34., 1.);
+        // Empty strip stays at 0.
+        step_aurora_center(&mut center, 0., false, false, 1. / 60.);
+        assert_eq!(center.value, 0.);
+
+        // First non-empty caption snaps straight to target_center instead of sliding from flush-right.
+        step_aurora_center(&mut center, 32., true, false, 1. / 60.);
+        assert_eq!(center.value, 32.);
+        assert_eq!(center.target, 32.);
+        assert!(!center.active());
+
+        // Subsequent caption updates spring smoothly toward the new center offset.
+        step_aurora_center(&mut center, 12., false, false, 1. / 60.);
+        assert!(center.value < 32. && center.value > 12.);
+        assert!(center.active());
     }
 
     #[test]

@@ -42,6 +42,10 @@ fn transcript_style(prefs: &UserPreferences) -> TranscriptStyle {
     }
 }
 
+fn uses_aurora_stage(frame: &Frame) -> bool {
+    frame.transcript_style == TranscriptStyle::Aurora && frame.show_transcript
+}
+
 fn theme(prefs: &UserPreferences) -> ThemeMode {
     use openless_core::shared_types::ThemeMode as Mode;
     match prefs.theme_mode {
@@ -64,7 +68,7 @@ pub struct Overlay {
     frame: Option<Rc<Frame>>,
     screens: Vec<(DisplayId, Bounds<Pixels>)>,
     display_mode: Option<CapsuleDisplayMode>,
-    transcript_style: Option<TranscriptStyle>,
+    aurora_stage: Option<bool>,
     language: &'static str,
     meter: Rc<Cell<f32>>,
     transcript: TranscriptAccumulator,
@@ -116,7 +120,7 @@ impl Overlay {
         self.frame = None;
         self.screens.clear();
         self.display_mode = None;
-        self.transcript_style = None;
+        self.aurora_stage = None;
         self.meter.set(0.);
         self.preview = false;
         self.transcript = TranscriptAccumulator::default();
@@ -135,10 +139,10 @@ impl Overlay {
             .frame
             .as_ref()
             .is_none_or(|old| old.session_id != frame.session_id);
-        let style = frame.transcript_style;
+        let aurora = uses_aurora_stage(&frame);
         let relocate = switched
             || self.display_mode != Some(mode)
-            || self.transcript_style != Some(style)
+            || self.aurora_stage != Some(aurora)
             || self.windows.len() != self.screens.len()
             || self.windows.is_empty();
         let screens = relocate.then(|| {
@@ -149,10 +153,10 @@ impl Overlay {
         });
         let redraw = self.windows.is_empty()
             || self.windows.len() != self.screens.len()
-            || self.transcript_style != Some(style)
+            || self.aurora_stage != Some(aurora)
             || screens.as_ref().is_some_and(|s| s != &self.screens);
         self.display_mode = Some(mode);
-        self.transcript_style = Some(style);
+        self.aurora_stage = Some(aurora);
         self.language = lang.code;
         self.meter.set(frame.state.audio_level.unwrap_or_default());
         let frame = Rc::new(frame);
@@ -163,7 +167,6 @@ impl Overlay {
             for handle in self.windows.drain(..) {
                 let _ = handle.update(cx, |_, w, _| w.remove_window());
             }
-            let aurora = style == TranscriptStyle::Aurora;
             let height = if aurora { rail::AURORA_STAGE_HEIGHT } else { 172. };
             for (display, screen) in self.screens.iter().copied() {
                 let width = if aurora {
@@ -1240,5 +1243,37 @@ impl Render for Preview {
                             ),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{make_frame, payload, uses_aurora_stage};
+    use openless_core::{CapsuleTranscriptStyle, DictationStateSnapshot as State, UserPreferences};
+
+    #[test]
+    fn aurora_stage_is_gated_on_aurora_style_and_enabled_transcript() {
+        let mut prefs = UserPreferences {
+            capsule_transcript_style: CapsuleTranscriptStyle::Aurora,
+            capsule_transcript_enabled: true,
+            ..Default::default()
+        };
+        let frame = make_frame(payload(&State::default()), 1, &prefs);
+        assert!(uses_aurora_stage(&frame));
+
+        let mut selection = payload(&State::default());
+        selection.selection_polish = true;
+        let selection_frame = make_frame(selection, 2, &prefs);
+        assert!(!selection_frame.show_transcript);
+        assert!(!uses_aurora_stage(&selection_frame));
+
+        prefs.capsule_transcript_enabled = false;
+        let disabled_frame = make_frame(payload(&State::default()), 3, &prefs);
+        assert!(!uses_aurora_stage(&disabled_frame));
+
+        prefs.capsule_transcript_enabled = true;
+        prefs.capsule_transcript_style = CapsuleTranscriptStyle::Default;
+        let default_frame = make_frame(payload(&State::default()), 4, &prefs);
+        assert!(!uses_aurora_stage(&default_frame));
     }
 }
