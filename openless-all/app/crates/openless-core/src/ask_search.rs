@@ -60,9 +60,13 @@ pub fn requires_live_search(query: &str) -> bool {
         "today's news", "todays news", "news today", "latest news", "breaking news", "current news",
         "current weather", "weather today", "today's weather", "todays weather",
         "live score", "live scores", "exchange rate today", "current exchange rate",
-        "live exchange rate", "stock price today", "current stock price", "latest stock price",
+        "live exchange rate", "today's exchange rate", "todays exchange rate",
+        "stock price today", "current stock price", "latest stock price",
+        "today's stock price", "todays stock price",
     ];
     REALTIME_CUES.iter().any(|cue| normalized.contains(cue))
+        || ((normalized.contains("今天") || normalized.contains("今日"))
+            && normalized.contains("天气"))
 }
 
 /// Clean a user question into a safe, bounded public search query.
@@ -85,7 +89,9 @@ pub fn clean_search_query(query: &str) -> String {
         "请联网查一下", "请联网搜索", "请联网查", "帮我联网搜索一下", "帮我联网查一下",
         "帮我联网查", "联网搜索一下", "联网查一下", "联网搜索", "联网查",
         "请上网查一下", "请上网查", "上网查一下", "上网查", "上网搜一下", "上网搜",
-        "网上查一下", "网上查", "网上搜一下", "网上搜", "帮我搜一下", "帮我搜", "搜索一下",
+        "网上查一下", "网上查", "网上搜一下", "网上搜", "请帮我搜一下", "请帮我搜",
+        "帮我搜一下", "帮我搜", "搜索一下", "请帮我查一下", "请帮我查", "帮我查一下",
+        "帮我查", "请查一下", "查一下", "请告诉我", "告诉我",
     ];
     for prefix in PREFIXES {
         if let Some(rest) = stripped.strip_prefix(prefix) {
@@ -101,9 +107,14 @@ pub fn clean_search_query(query: &str) -> String {
 
     let lower = stripped.to_lowercase();
     const EN_PREFIXES: &[&str] = &[
+        "could you please search online for ", "can you please search online for ",
         "please search online for ", "please search the web for ", "please look up online ",
-        "please google ", "search online for ", "search the web for ", "web search for ",
+        "please web search for ", "please web search ", "please search online ",
+        "could you search online for ", "can you search online for ", "help me search online for ",
+        "could you google ", "can you google ", "help me google ", "please google ",
+        "search online for ", "search the web for ", "web search for ",
         "look up online ", "search online ", "web search ", "google ",
+        "could you tell me ", "can you tell me ", "please tell me ", "tell me ",
     ];
     for prefix in EN_PREFIXES {
         if lower.starts_with(prefix) && stripped.len() > prefix.len() {
@@ -118,61 +129,150 @@ pub fn clean_search_query(query: &str) -> String {
     stripped.chars().take(MAX_PUBLIC_QUERY_CHARS).collect()
 }
 
-fn contains_private_or_sensitive_material(text: &str) -> bool {
+const MAX_PROACTIVE_QUERY_CHARS: usize = 160;
+
+fn is_bare_search_directive(text: &str) -> bool {
+    let lower = text
+        .trim()
+        .trim_matches(|c: char| matches!(c, '.' | ',' | ':' | ';' | '!' | '?' | '。' | '，' | '：' | '；' | '！' | '？'))
+        .to_lowercase();
+    matches!(
+        lower.as_str(),
+        "" | "联网" | "联网搜索" | "联网查" | "联网查一下" | "联网搜索一下"
+            | "请联网" | "请联网查" | "请联网查一下" | "请联网搜索" | "请联网搜索一下"
+            | "帮我联网查" | "帮我联网查一下" | "帮我联网搜索" | "帮我联网搜索一下"
+            | "请帮我联网查" | "请帮我联网查一下" | "请帮我联网搜索一下"
+            | "上网查" | "上网查一下" | "上网搜" | "上网搜一下" | "请上网查" | "请上网查一下"
+            | "网上查" | "网上查一下" | "网上搜" | "网上搜一下" | "帮我搜" | "帮我搜一下" | "搜索一下"
+            | "search online" | "please search online" | "search the web" | "please search the web"
+            | "web search" | "please web search" | "look up online" | "please look up online"
+            | "search google" | "google" | "please google"
+    )
+}
+
+fn contains_ascii_word(lower: &str, needle: &str) -> bool {
+    let (bytes, nbytes) = (lower.as_bytes(), needle.as_bytes());
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'\'';
+    bytes.windows(nbytes.len()).enumerate().any(|(i, w)| {
+        w == nbytes
+            && (i == 0 || !is_word(bytes[i - 1]))
+            && (i + nbytes.len() == bytes.len() || !is_word(bytes[i + nbytes.len()]))
+    })
+}
+
+fn contains_street_address(text: &str) -> bool {
+    const SUFFIXES: &[&str] = &[
+        "st", "street", "ave", "avenue", "rd", "road", "blvd", "boulevard", "dr", "drive",
+        "ln", "lane", "ct", "court", "pl", "place", "terrace", "ter", "way", "pkwy", "parkway",
+        "cir", "circle", "hwy", "highway",
+    ];
+    let tokens: Vec<String> = text
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| !c.is_ascii_alphanumeric()).to_ascii_lowercase())
+        .filter(|w| !w.is_empty())
+        .collect();
+    for i in 0..tokens.len() {
+        let is_num = tokens[i].len() <= 6 && tokens[i].chars().all(|c| c.is_ascii_digit());
+        if is_num && tokens[i + 1..(i + 5).min(tokens.len())].iter().any(|t| SUFFIXES.contains(&t.as_str())) {
+            return true;
+        }
+        if matches!(tokens[i].as_str(), "apt" | "suite" | "ste" | "unit")
+            && tokens.get(i + 1).is_some_and(|n| n.chars().any(|c| c.is_ascii_digit()))
+        {
+            return true;
+        }
+    }
+    let chars: Vec<char> = text.chars().collect();
+    chars.iter().enumerate().any(|(i, &ch)| {
+        (matches!(ch, '号' | '室' | '栋' | '幢' | '弄') && i > 0 && chars[i - 1].is_ascii_digit())
+            || (matches!(ch, '路' | '街' | '巷' | '道') && chars.get(i + 1).is_some_and(|c| c.is_ascii_digit()))
+    })
+}
+
+fn contains_long_numeric_identifier_or_amount(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.iter().enumerate().any(|(i, &ch)| {
+        (matches!(ch, '$' | '¥' | '￥' | '€' | '£') && chars.get(i + 1).is_some_and(|c| c.is_ascii_digit()))
+            || (matches!(ch, '万' | '元' | '块') && i > 0 && chars[i - 1].is_ascii_digit())
+    }) {
+        return true;
+    }
+    text.split_whitespace().any(|raw| {
+        let w = raw.trim_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '"' | '\'' | '(' | ')' | '[' | ']' | '#'));
+        let digits = w.chars().filter(|c| c.is_ascii_digit()).count();
+        (raw.starts_with('#') && digits >= 3)
+            || (!w.is_empty() && digits >= 7 && w.chars().all(|c| c.is_ascii_digit() || matches!(c, '-' | '+' | '(' | ')')))
+    })
+}
+
+fn contains_secret_or_identifier(text: &str) -> bool {
     let lower = text.to_lowercase();
     const SENSITIVE_TERMS: &[&str] = &[
         "token", "password", "passwd", "secret", "api_key", "api key", "apikey",
         "access_key", "access key", "private_key", "private key", "credential",
-        "authorization", "bearer ", "cookie", "session_id", "ssn", "my account", "my email",
-        "密码", "口令", "令牌", "密钥", "秘钥", "私钥", "账号", "账户", "卡号", "身份证",
-        "手机号", "验证码",
+        "authorization", "bearer ", "cookie", "session_id", "ssn", "social security",
+        "passport", "driver's license", "drivers license", "credit card", "bank account",
+        "routing number", "account number", "iban", "tax id", "my account", "my email",
+        "密码", "口令", "令牌", "密钥", "秘钥", "私钥", "账号", "账户", "卡号", "银行卡",
+        "身份证", "护照", "手机号", "电话号码", "验证码", "社保",
     ];
-    if SENSITIVE_TERMS.iter().any(|term| lower.contains(term)) {
+    if SENSITIVE_TERMS.iter().any(|t| lower.contains(t)) {
         return true;
     }
-    for raw_word in text.split_whitespace() {
-        let word = raw_word.trim_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '"' | '\'' | '(' | ')' | '[' | ']'));
-        if word.contains('@') && word.split('@').count() == 2 {
-            let mut parts = word.split('@');
-            if parts.next().is_some_and(|u| !u.is_empty())
-                && parts.next().is_some_and(|d| d.contains('.'))
-            {
-                return true;
-            }
-        }
-        let lower_word = word.to_ascii_lowercase();
-        if [
-            "sk-", "pk-", "rk-", "ghp_", "gho_", "ghu_", "ghs_", "xoxb-", "xoxp-", "aiza", "akia",
-        ]
-        .iter()
-        .any(|prefix| lower_word.starts_with(prefix) && word.len() >= 10)
-        {
-            return true;
-        }
-        if word.len() >= 8
-            && word.contains('_')
-            && word.chars().any(|c| c.is_ascii_digit())
-            && word
-                .chars()
-                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
-        {
-            return true;
-        }
+    text.split_whitespace().any(|raw| {
+        let w = raw.trim_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '"' | '\'' | '(' | ')' | '[' | ']'));
+        let is_email = w.split_once('@').is_some_and(|(u, d)| !u.is_empty() && !d.contains('@') && d.contains('.'));
+        let lw = w.to_ascii_lowercase();
+        let is_key = ["sk-", "pk-", "rk-", "ghp_", "gho_", "ghu_", "ghs_", "xoxb-", "xoxp-", "aiza", "akia"]
+            .iter()
+            .any(|p| lw.starts_with(p) && w.len() >= 10);
+        let is_const = w.len() >= 8
+            && w.contains('_')
+            && w.chars().any(|c| c.is_ascii_digit())
+            && w.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+        is_email || is_key || is_const
+    })
+}
+
+fn contains_private_or_personal_context(text: &str) -> bool {
+    if contains_secret_or_identifier(text)
+        || contains_street_address(text)
+        || contains_long_numeric_identifier_or_amount(text)
+    {
+        return true;
     }
-    false
+    let lower = text.to_lowercase().replace('’', "'");
+    const PERSONAL_WORDS: &[&str] = &[
+        "i", "i'm", "i've", "i'd", "i'll", "my", "mine", "myself", "me", "we", "we're",
+        "we've", "our", "ours", "ourselves", "patient", "diagnosis", "diagnosed", "prescription",
+        "biopsy", "medication", "dosage", "diabetes", "hypertension", "asthma", "allergy",
+        "allergies", "surgery", "hospitalized", "physician", "symptom", "symptoms", "mrn",
+        "client", "customer", "invoice", "contract", "salary", "payroll", "confidential",
+        "proprietary", "nda", "employee", "owes", "owed", "billing", "receipt", "address",
+        "birthday", "dob",
+    ];
+    const PERSONAL_PHRASES: &[&str] = &[
+        "live at", "living at", "reside at", "zip code", "postal code", "home address",
+        "medical record", "medical history", "blood test", "lab result", "health record",
+        "bank statement", "tax return", "order number", "tracking number", "license plate",
+        "date of birth", "phone number",
+        "我", "我们", "本人", "我家", "我司", "咱们", "住址", "地址", "家住", "住在", "门牌",
+        "小区", "住户", "病历", "病例", "诊断", "确诊", "处方", "化验", "体检", "病史", "患者",
+        "病人", "用药", "糖尿病", "高血压", "过敏", "手术", "住院", "病症", "客户", "发票",
+        "合同", "工资", "薪资", "欠款", "账单", "订单号", "快递单号", "车牌", "出生日期", "生日",
+        "机密", "保密", "员工", "隐私",
+    ];
+    PERSONAL_WORDS.iter().any(|w| contains_ascii_word(&lower, w))
+        || PERSONAL_PHRASES.iter().any(|p| lower.contains(p))
 }
 
 fn split_clauses(text: &str) -> Vec<&str> {
-    let mut clauses = Vec::new();
-    let mut start = 0usize;
-    let bytes = text.as_bytes();
-    let mut i = 0usize;
+    let (mut clauses, mut start, mut i) = (Vec::new(), 0usize, 0usize);
     while i < text.len() {
         let ch = text[i..].chars().next().unwrap();
         let next = i + ch.len_utf8();
         let boundary = matches!(ch, '\n' | '。' | '！' | '？' | '；' | ';')
-            || (matches!(ch, '.' | '!' | '?')
-                && (next == bytes.len() || text[next..].starts_with(char::is_whitespace)));
+            || (matches!(ch, '.' | '!' | '?') && (next == text.len() || text[next..].starts_with(char::is_whitespace)));
         if boundary {
             let slice = text[start..next].trim();
             if !slice.is_empty() {
@@ -190,40 +290,49 @@ fn split_clauses(text: &str) -> Vec<&str> {
 }
 
 /// Extract a strictly public-topic search query for proactive fallback search.
-/// Drops any clause carrying private/sensitive tokens or identifiers; returns
-/// `None` if no safe public topic remains.
+/// Isolates only explicit public/realtime search clauses free of personal,
+/// medical, address, client, or credential material, or returns `None`.
 pub fn extract_public_search_query(query: &str) -> Option<String> {
     let trimmed = query.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || !requires_live_search(trimmed) {
         return None;
     }
-    if !contains_private_or_sensitive_material(trimmed) {
-        let cleaned = clean_search_query(trimmed);
-        return (!cleaned.is_empty()).then_some(cleaned);
+    let mut candidates = Vec::new();
+    for clause in split_clauses(trimmed).into_iter().filter(|c| requires_live_search(c)) {
+        let subs: Vec<&str> = clause.split([',', '，', '—', '–']).map(str::trim).filter(|p| !p.is_empty()).collect();
+        if subs.len() <= 1 {
+            candidates.push(clause);
+            continue;
+        }
+        let explicit: Vec<&str> = subs.iter().copied().filter(|s| requires_live_search(s) && !is_bare_search_directive(s)).collect();
+        if !explicit.is_empty() {
+            candidates.extend(explicit);
+        } else if subs.len() == 2 && is_bare_search_directive(subs[0]) {
+            candidates.push(subs[1]);
+        } else {
+            candidates.push(clause);
+        }
     }
-    let safe_clauses: Vec<&str> = split_clauses(trimmed)
+    let safe: Vec<String> = candidates
         .into_iter()
-        .filter(|clause| !contains_private_or_sensitive_material(clause))
+        .filter_map(|c| {
+            if contains_secret_or_identifier(c) {
+                return None;
+            }
+            let cleaned = clean_search_query(c);
+            (!cleaned.is_empty()
+                && !is_bare_search_directive(&cleaned)
+                && cleaned.chars().count() <= MAX_PROACTIVE_QUERY_CHARS
+                && !contains_private_or_personal_context(&cleaned))
+                .then_some(cleaned)
+        })
         .collect();
-    if safe_clauses.is_empty() {
+    if safe.is_empty() {
         return None;
     }
-    let preferred: Vec<&str> = safe_clauses
-        .iter()
-        .copied()
-        .filter(|clause| requires_live_search(clause))
-        .collect();
-    let chosen = if preferred.is_empty() {
-        safe_clauses.join(" ")
-    } else {
-        preferred.join(" ")
-    };
-    let cleaned = clean_search_query(&chosen);
-    if cleaned.is_empty() || contains_private_or_sensitive_material(&cleaned) {
-        None
-    } else {
-        Some(cleaned)
-    }
+    let joined = safe.join(" ");
+    (joined.chars().count() <= MAX_PROACTIVE_QUERY_CHARS && !contains_private_or_personal_context(&joined))
+        .then_some(joined)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -1006,28 +1115,46 @@ mod tests {
 
     #[test]
     fn extract_public_search_query_strips_private_clauses_and_blocks_secrets() {
-        assert_eq!(
-            extract_public_search_query("请联网查今天的新闻").as_deref(),
-            Some("今天的新闻")
-        );
-        assert_eq!(
-            extract_public_search_query(
-                "My account token is PRIVATE_TOKEN_123. What is today's news?"
-            )
-            .as_deref(),
-            Some("What is today's news?")
-        );
-        assert_eq!(
-            extract_public_search_query("我的密码是 123456。今天天气怎么样？").as_deref(),
-            Some("今天天气怎么样？")
-        );
-        assert_eq!(
-            extract_public_search_query("请联网查我的 API key sk-1234567890abcdef"),
-            None
-        );
-        assert_eq!(
-            extract_public_search_query("Search online for user@example.com secret token"),
-            None
-        );
+        for (input, expected) in [
+            ("请联网查今天的新闻", Some("今天的新闻")),
+            ("实时汇率美元兑人民币", Some("实时汇率美元兑人民币")),
+            ("今天北京天气怎么样", Some("今天北京天气怎么样")),
+            ("Please search online for Rust 1.85 release notes", Some("Rust 1.85 release notes")),
+            ("My account token is PRIVATE_TOKEN_123. What is today's news?", Some("What is today's news?")),
+            ("我的密码是 123456。今天天气怎么样？", Some("今天天气怎么样？")),
+            ("请联网查我的 API key sk-1234567890abcdef", None),
+            ("Search online for user@example.com secret token", None),
+        ] {
+            assert_eq!(extract_public_search_query(input).as_deref(), expected, "input: {input}");
+        }
+    }
+
+    #[test]
+    fn extract_public_search_query_never_leaks_unrecognized_personal_medical_address_or_client_context() {
+        for (input, expected) in [
+            ("I live at 123 Main St and have diabetes. What is today's news?", Some("What is today's news?")),
+            ("I live at 123 Main St and have diabetes, what is today's news?", Some("what is today's news?")),
+            ("Acme Corp Q3 board deck shows 15% churn on Project Orion. What is today's stock price for AAPL?", Some("What is today's stock price for AAPL?")),
+            ("Client Acme Corp owes $45,000 on invoice #8821. What is the current exchange rate USD to EUR?", Some("What is the current exchange rate USD to EUR?")),
+            ("我住在北京市朝阳区建国路88号，最近确诊糖尿病。今天天气怎么样？", Some("今天天气怎么样？")),
+            ("我的客户张三欠款5万元，帮我联网查一下最新汇率", Some("最新汇率")),
+        ] {
+            assert_eq!(extract_public_search_query(input).as_deref(), expected, "input: {input}");
+        }
+        for blocked in [
+            "I live at 123 Main St and have diabetes and want today's news",
+            "What is the current weather at 123 Main St?",
+            "Please search online for my medical record",
+            "Please search online for my client Acme Corp invoice #8821",
+            "Search online for patient John Doe hypertension lab results",
+            "帮我联网查一下我在北京市朝阳区建国路88号的病历",
+            "请联网查客户张三的合同金额和发票",
+            "请联网查我的手机号 13800138000",
+            "I have diabetes and need today's news",
+            "I live at 123 Main St and have diabetes",
+            "Don't search online. What is today's news?",
+        ] {
+            assert_eq!(extract_public_search_query(blocked), None, "expected None: {blocked}");
+        }
     }
 }

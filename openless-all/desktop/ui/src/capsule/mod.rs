@@ -933,6 +933,11 @@ impl Workspace {
             }
             Event::RecordingControlRequested(request) => {
                 let cancelled = request.action == RecordingControlAction::Cancel;
+                if self.voice_qa_intercept_capsule_control(request.session_id, cancelled, cx)
+                    || self.voice_qa.recognizes_recording(request.session_id)
+                {
+                    return;
+                }
                 self.control_recording(request.session_id, cancelled, cx);
                 if self.prefs.show_capsule && !self.overlay.preview {
                     let mut notice = payload(&State::default());

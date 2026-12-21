@@ -13,8 +13,8 @@ use openless_core::{
     ask::{
         AskActivity, AskAttachment, AskCancellation, AskCompositionContext, AskContext,
         AskEventKind, AskIntentMode, AskOptions, AskPreparation, AskSearchStatus, AskSessionFence,
-        AskSource, AskSubmit, AskTurnKey, AskTurnStatus, AttachmentReader, ContextProvider,
-        ExternalSelection, StandaloneQaService,
+        AskSnapshot, AskSource, AskSubmit, AskTurnKey, AskTurnStatus, AttachmentReader,
+        ContextProvider, ExternalSelection, StandaloneQaService,
     },
     assistant_api::{AssistantContextProvider, AssistantContextQuery, AssistantContextResult},
 };
@@ -77,58 +77,33 @@ struct ActiveRecording {
 
 struct NoopContext;
 impl ContextProvider for NoopContext {
-    fn context(
-        &self,
-        _turn: AskTurnKey,
-        _cancellation: AskCancellation,
-    ) -> BoxFuture<'_, Result<AskContext, BackendError>> {
+    fn context(&self, _: AskTurnKey, _: AskCancellation) -> BoxFuture<'_, Result<AskContext, BackendError>> {
         Box::pin(async {
-            Ok(AskContext {
-                static_version: String::new(),
-                static_instructions: String::new(),
-                facts: Vec::new(),
-                missing: Vec::new(),
-            })
+            Ok(AskContext { static_version: String::new(), static_instructions: String::new(), facts: Vec::new(), missing: Vec::new() })
         })
     }
 }
 
 struct NoopAssistantContext;
 impl AssistantContextProvider for NoopAssistantContext {
-    fn read(
-        &self,
-        _key: AskTurnKey,
-        _query: AssistantContextQuery,
-        _cancellation: AskCancellation,
-    ) -> BoxFuture<'_, Result<AssistantContextResult, BackendError>> {
-        Box::pin(async {
-            Ok(AssistantContextResult::Unavailable {
-                reason: "voiceQaIsolated".into(),
-            })
-        })
+    fn read(&self, _: AskTurnKey, _: AssistantContextQuery, _: AskCancellation) -> BoxFuture<'_, Result<AssistantContextResult, BackendError>> {
+        Box::pin(async { Ok(AssistantContextResult::Unavailable { reason: "voiceQaIsolated".into() }) })
     }
 }
 
 struct NoopAttachments;
 impl AttachmentReader for NoopAttachments {
-    fn acquire(
-        &self,
-        _turn: AskTurnKey,
-        attachment_ids: &[Uuid],
-    ) -> Result<Vec<AskAttachment>, BackendError> {
+    fn acquire(&self, _: AskTurnKey, attachment_ids: &[Uuid]) -> Result<Vec<AskAttachment>, BackendError> {
         if attachment_ids.is_empty() {
             Ok(Vec::new())
         } else {
-            Err(BackendError::new(
-                BackendErrorCode::Unsupported,
-                "askAttachmentsUnsupported",
-            ))
+            Err(BackendError::new(BackendErrorCode::Unsupported, "askAttachmentsUnsupported"))
         }
     }
-
-    fn end_conversation(&self, _conversation_id: Uuid) {}
+    fn end_conversation(&self, _: Uuid) {}
 }
 
+#[derive(Default)]
 pub(crate) struct VoiceQa {
     service: Option<StandaloneQaService>,
     fence: Arc<AskSessionFence>,
@@ -142,25 +117,6 @@ pub(crate) struct VoiceQa {
     suppressed_capsules: VecDeque<SessionId>,
     known_recordings: VecDeque<SessionId>,
     event_task: Option<Task<()>>,
-}
-
-impl Default for VoiceQa {
-    fn default() -> Self {
-        Self {
-            service: None,
-            fence: Arc::new(AskSessionFence::default()),
-            epoch: Arc::new(AtomicU64::new(0)),
-            active_recording: None,
-            active_gesture_id: None,
-            window: None,
-            window_view: None,
-            state: None,
-            submitted_recordings: VecDeque::new(),
-            suppressed_capsules: VecDeque::new(),
-            known_recordings: VecDeque::new(),
-            event_task: None,
-        }
-    }
 }
 
 impl VoiceQa {
@@ -265,38 +221,23 @@ pub(crate) fn normalize_voice_qa_transcript(polished: &str, raw: &str) -> Option
 
 pub(crate) fn classify_voice_qa_error(code: BackendErrorCode, message: &str) -> &'static str {
     let lower = message.to_ascii_lowercase();
-    if lower.contains("empty_transcript") || lower.contains("empty transcript") {
-        return "empty_transcript";
-    }
-    if lower.contains("askmodelnotconfigured") || lower.contains("not configured") {
-        return "askModelNotConfigured";
-    }
-    if lower.contains("askmodelprotocolunsupported") {
-        return "askModelProtocolUnsupported";
-    }
-    if lower.contains("asksearchdisabled") {
-        return "askSearchDisabled";
-    }
-    if lower.contains("asksearchprivatequeryblocked") {
-        return "askSearchPrivateQueryBlocked";
-    }
-    if lower.contains("asksearchnoresults") {
-        return "askSearchNoResults";
-    }
-    if lower.contains("asksearchunverified") {
-        return "askSearchUnverified";
-    }
-    if lower.contains("401") || lower.contains("unauthorized") || lower.contains("invalid api key") {
-        return "unauthorized";
-    }
-    if lower.contains("429") || lower.contains("rate limit") {
-        return "rate_limited";
-    }
-    if lower.contains("timeout") || lower.contains("timed out") {
-        return "timeout";
-    }
-    if lower.contains("network") || lower.contains("connection") || lower.contains("dns") {
-        return "network";
+    const RULES: &[(&[&str], &str)] = &[
+        (&["empty_transcript", "empty transcript"], "empty_transcript"),
+        (&["askmodelnotconfigured", "not configured"], "askModelNotConfigured"),
+        (&["askmodelprotocolunsupported"], "askModelProtocolUnsupported"),
+        (&["asksearchdisabled"], "askSearchDisabled"),
+        (&["asksearchprivatequeryblocked"], "askSearchPrivateQueryBlocked"),
+        (&["asksearchnoresults"], "askSearchNoResults"),
+        (&["asksearchunverified"], "askSearchUnverified"),
+        (&["401", "unauthorized", "invalid api key"], "unauthorized"),
+        (&["429", "rate limit"], "rate_limited"),
+        (&["timeout", "timed out"], "timeout"),
+        (&["network", "connection", "dns"], "network"),
+    ];
+    for (needles, label) in RULES {
+        if needles.iter().any(|n| lower.contains(n)) {
+            return label;
+        }
     }
     match code {
         BackendErrorCode::Busy => "busy",
@@ -336,6 +277,61 @@ fn localized_error(lang: Language, code: &str, fallback: &str) -> SharedString {
 
 fn should_dismiss_gesture(active_gesture_id: Option<u64>, target_gesture_id: u64) -> bool {
     active_gesture_id == Some(target_gesture_id)
+}
+
+fn apply_terminal_to_turn(
+    state: &mut VoiceQaWindowState,
+    turn_index: usize,
+    status: &AskTurnStatus,
+    error: Option<&BackendError>,
+    final_text: Option<&str>,
+) {
+    let Some(turn) = state.turns.get_mut(turn_index) else { return };
+    turn.activity = None;
+    turn.completed = true;
+    if let Some(text) = final_text {
+        turn.answer = text.to_owned();
+    }
+    match status {
+        AskTurnStatus::Completed => {
+            turn.error = None;
+            state.phase = VoiceQaPhase::Done;
+        }
+        AskTurnStatus::Cancelled => {
+            turn.error = Some("askCancelled".into());
+            state.phase = VoiceQaPhase::Error { code: "ask-voice", message: "Cancelled".into(), retryable: true };
+        }
+        _ => {
+            let msg = error.map(|e| e.message.clone()).unwrap_or_default();
+            let code = error.map(|e| classify_voice_qa_error(e.code, &e.message)).unwrap_or("ask-voice");
+            turn.error = Some(msg.clone());
+            state.phase = VoiceQaPhase::Error { code, message: msg, retryable: true };
+        }
+    }
+}
+
+fn resync_turn_from_snapshot(
+    state: &mut VoiceQaWindowState,
+    turn_index: usize,
+    turn_id: Uuid,
+    snapshot: &AskSnapshot,
+) -> bool {
+    let Some(snap) = snapshot.turns.iter().find(|t| t.turn_id == turn_id) else { return true };
+    let text = snapshot.messages.iter().find(|m| m.message_id == snap.assistant_message_id).map(|m| m.text.as_str());
+    let Some(turn) = state.turns.get_mut(turn_index) else { return true };
+    if let Some(text) = text {
+        turn.answer = text.to_owned();
+    }
+    turn.activity = snap.activity;
+    turn.search_status = snap.search_status.clone();
+    turn.sources = snap.sources.clone();
+    if snap.status == AskTurnStatus::Running {
+        state.phase = VoiceQaPhase::Streaming;
+        false
+    } else {
+        apply_terminal_to_turn(state, turn_index, &snap.status, snap.error.as_ref(), text);
+        true
+    }
 }
 
 impl Workspace {
@@ -676,7 +672,7 @@ impl Workspace {
                 });
                 self.voice_qa_submit_question(
                     rec.gesture_id, rec.epoch, conversation_id,
-                    format!("voice-qa:{}", rec.id), question, Vec::new(), cx,
+                    format!("voice-qa:{}", rec.id), question, Vec::new(), false, cx,
                 );
                 true
             }
@@ -693,10 +689,16 @@ impl Workspace {
         client_request_id: String,
         question: String,
         attachment_ids: Vec<Uuid>,
+        replace_last_turn: bool,
         cx: &mut Context<Self>,
     ) {
         let trimmed = question.trim().to_string();
         if trimmed.is_empty() || self.voice_qa.current_epoch() != epoch {
+            return;
+        }
+        if self.voice_qa.state.as_ref().is_some_and(|s| {
+            matches!(s.phase, VoiceQaPhase::Submitting | VoiceQaPhase::Streaming)
+        }) {
             return;
         }
         let service = self.voice_qa.ensure_service(&self.desktop.core);
@@ -712,7 +714,7 @@ impl Workspace {
             });
         state.conversation_id = Some(conversation_id);
         state.phase = VoiceQaPhase::Submitting;
-        state.turns.push(VoiceQaTurnEntry {
+        let entry = VoiceQaTurnEntry {
             turn_id: None,
             question: trimmed.clone(),
             attachment_ids: attachment_ids.clone(),
@@ -722,7 +724,12 @@ impl Workspace {
             sources: Vec::new(),
             error: None,
             completed: false,
-        });
+        };
+        if replace_last_turn && let Some(last) = state.turns.last_mut() {
+            *last = entry;
+        } else {
+            state.turns.push(entry);
+        }
         let turn_index = state.turns.len() - 1;
         self.open_or_update_voice_qa_window(gesture_id, cx);
 
@@ -792,12 +799,17 @@ impl Workspace {
                 s.voice_qa.push_view_state(cx);
             });
 
+            let mut last_sequence = 0u64;
             loop {
                 match events.recv().await {
                     Ok(ev)
                         if ev.conversation_id == conversation_id
                             && ev.turn_id == Some(turn_id) =>
                     {
+                        if ev.sequence <= last_sequence {
+                            continue;
+                        }
+                        last_sequence = ev.sequence;
                         let mut finished = false;
                         let _ = view.update(cx, |s, cx| {
                             if s.voice_qa.current_epoch() != epoch {
@@ -836,42 +848,13 @@ impl Workspace {
                                 }
                                 AskEventKind::Terminal { status, error, text } => {
                                     finished = true;
-                                    turn.activity = None;
-                                    turn.completed = true;
-                                    if let Some(final_text) = text
-                                        && turn.answer.is_empty()
-                                    {
-                                        turn.answer = final_text.clone();
-                                    }
-                                    match status {
-                                        AskTurnStatus::Completed => {
-                                            state.phase = VoiceQaPhase::Done;
-                                        }
-                                        AskTurnStatus::Cancelled => {
-                                            turn.error = Some("askCancelled".into());
-                                            state.phase = VoiceQaPhase::Error {
-                                                code: "ask-voice",
-                                                message: "Cancelled".into(),
-                                                retryable: true,
-                                            };
-                                        }
-                                        _ => {
-                                            let msg = error
-                                                .as_ref()
-                                                .map(|e| e.message.clone())
-                                                .unwrap_or_default();
-                                            let code = error
-                                                .as_ref()
-                                                .map(|e| classify_voice_qa_error(e.code, &e.message))
-                                                .unwrap_or("ask-voice");
-                                            turn.error = Some(msg.clone());
-                                            state.phase = VoiceQaPhase::Error {
-                                                code,
-                                                message: msg,
-                                                retryable: true,
-                                            };
-                                        }
-                                    }
+                                    apply_terminal_to_turn(
+                                        state,
+                                        turn_index,
+                                        status,
+                                        error.as_ref(),
+                                        text.as_deref(),
+                                    );
                                 }
                                 _ => {}
                             }
@@ -881,7 +864,29 @@ impl Workspace {
                             break;
                         }
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let Ok(snapshot) = service.snapshot(conversation_id) else {
+                            break;
+                        };
+                        last_sequence = last_sequence.max(snapshot.sequence);
+                        let mut finished = false;
+                        let _ = view.update(cx, |s, cx| {
+                            if s.voice_qa.current_epoch() != epoch {
+                                finished = true;
+                                return;
+                            }
+                            let Some(state) = s.voice_qa.state.as_mut() else {
+                                finished = true;
+                                return;
+                            };
+                            finished =
+                                resync_turn_from_snapshot(state, turn_index, turn_id, &snapshot);
+                            s.voice_qa.push_view_state(cx);
+                        });
+                        if finished {
+                            break;
+                        }
+                    }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     _ => {}
                 }
@@ -1008,6 +1013,7 @@ impl VoiceQaView {
                     req_id,
                     text,
                     Vec::new(),
+                    false,
                     cx,
                 );
             });
@@ -1015,6 +1021,12 @@ impl VoiceQaView {
     }
 
     fn retry_last(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.state.phase,
+            VoiceQaPhase::Recognizing | VoiceQaPhase::Submitting | VoiceQaPhase::Streaming
+        ) {
+            return;
+        }
         let Some(conversation_id) = self.state.conversation_id else {
             return;
         };
@@ -1027,6 +1039,9 @@ impl VoiceQaView {
         let gesture_id = self.state.gesture_id;
         let epoch = self.state.epoch;
         let ws = self.workspace.clone();
+        // Guard immediately against rapid double-clicks before `cx.defer` executes.
+        self.state.phase = VoiceQaPhase::Submitting;
+        cx.notify();
         let req_id = format!("voice-qa-retry:{}", Uuid::new_v4());
         cx.defer(move |cx| {
             let _ = ws.update(cx, |s, cx| {
@@ -1037,6 +1052,7 @@ impl VoiceQaView {
                     req_id,
                     question,
                     attachment_ids,
+                    true,
                     cx,
                 );
             });
@@ -1059,9 +1075,7 @@ impl VoiceQaView {
         .detach();
     }
 
-    fn status_badge(&self) -> Option<(SharedString, Hsla)> {
-        let l = self.lang;
-        let p = self.p;
+    fn status_badge(&self, l: Language, p: Palette) -> Option<(SharedString, Hsla)> {
         if let Some(turn) = self.state.turns.last() {
             match turn.search_status {
                 AskSearchStatus::Searching => {
@@ -1085,9 +1099,11 @@ impl VoiceQaView {
 
 impl Render for VoiceQaView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.p;
-        let l = self.lang;
-        let status = self.status_badge();
+        let p = Palette::new(gpui_component::Theme::global(cx).is_dark());
+        let l = self.workspace.read_with(cx, |ws, _| ws.lang).unwrap_or(self.lang);
+        self.p = p;
+        self.lang = l;
+        let status = self.status_badge(l, p);
         let last_answer = self
             .state
             .turns
@@ -1102,82 +1118,35 @@ impl Render for VoiceQaView {
         let copied = self.copied_at.is_some();
 
         let header = row()
-            .justify_between()
-            .px(dp(18.))
-            .pt(dp(12.))
-            .pb(dp(10.))
-            .border_b_1()
-            .border_color(p.line)
+            .justify_between().px(dp(18.)).pt(dp(12.)).pb(dp(10.)).border_b_1().border_color(p.line)
             .child(
-                row()
-                    .gap(dp(8.))
-                    .child(
-                        label(l.t("desktop.voiceQaTitle"), 14., p.ink)
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
+                row().gap(dp(8.))
+                    .child(label(l.t("desktop.voiceQaTitle"), 14., p.ink).font_weight(FontWeight::SEMIBOLD))
                     .when_some(status, |d, (text, color)| {
-                        d.child(
-                            div()
-                                .px(dp(8.))
-                                .py(dp(2.))
-                                .rounded_full()
-                                .bg(color.opacity(0.14))
-                                .child(label(text, 11., color).font_weight(FontWeight::MEDIUM)),
-                        )
+                        d.child(div().px(dp(8.)).py(dp(2.)).rounded_full().bg(color.opacity(0.14))
+                            .child(label(text, 11., color).font_weight(FontWeight::MEDIUM)))
                     }),
             )
             .child(
-                row()
-                    .gap(dp(6.))
+                row().gap(dp(6.))
                     .when_some(last_answer, |d, answer| {
-                        d.child(
-                            p.button(
-                                "voice-qa-copy",
-                                if copied {
-                                    l.t("common.copied")
-                                } else {
-                                    l.t("common.copy")
-                                },
-                            )
-                            .on_press(cx.listener(move |v, _, _, cx| {
-                                v.copy_answer(answer.clone(), cx);
-                            })),
-                        )
+                        let copy_lbl = if copied { l.t("common.copied") } else { l.t("common.copy") };
+                        d.child(p.button("voice-qa-copy", copy_lbl).on_press(cx.listener(move |v, _, _, cx| v.copy_answer(answer.clone(), cx))))
                     })
                     .when(show_retry, |d| {
-                        d.child(
-                            p.button("voice-qa-retry", l.t("desktop.voiceQaRetry"))
-                                .on_press(cx.listener(|v, _, _, cx| v.retry_last(cx))),
-                        )
+                        d.child(p.button("voice-qa-retry", l.t("desktop.voiceQaRetry")).on_press(cx.listener(|v, _, _, cx| v.retry_last(cx))))
                     })
-                    .child(
-                        p.button("voice-qa-close", l.t("common.close"))
-                            .on_press(cx.listener(|v, _, w, cx| v.dismiss(w, cx))),
-                    ),
+                    .child(p.button("voice-qa-close", l.t("common.close")).on_press(cx.listener(|v, _, w, cx| v.dismiss(w, cx)))),
             );
 
-        let mut feed = col()
-            .id("voice-qa-feed")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .px(dp(18.))
-            .py(dp(14.))
-            .gap(dp(12.));
+        let mut feed = col().id("voice-qa-feed").flex_1().min_h_0().overflow_y_scroll().px(dp(18.)).py(dp(14.)).gap(dp(12.));
 
         if self.state.turns.is_empty() {
             match &self.state.phase {
-                VoiceQaPhase::Recognizing => {
-                    feed = feed.child(paragraph(l.t("desktop.voiceQaRecognizingHint"), 13., p.secondary));
-                }
+                VoiceQaPhase::Recognizing => feed = feed.child(paragraph(l.t("desktop.voiceQaRecognizingHint"), 13., p.secondary)),
                 VoiceQaPhase::Error { code, message, .. } => {
                     feed = feed.child(
-                        div()
-                            .p(dp(12.))
-                            .rounded(dp(10.))
-                            .bg(p.red.opacity(0.1))
-                            .border_1()
-                            .border_color(p.red.opacity(0.3))
+                        div().p(dp(12.)).rounded(dp(10.)).bg(p.red.opacity(0.1)).border_1().border_color(p.red.opacity(0.3))
                             .child(paragraph(localized_error(l, code, message), 13., p.red)),
                     );
                 }
@@ -1185,53 +1154,27 @@ impl Render for VoiceQaView {
             }
         } else {
             for (idx, turn) in self.state.turns.iter().enumerate() {
-                let q_box = div()
-                    .px(dp(12.))
-                    .py(dp(8.))
-                    .rounded(dp(10.))
-                    .bg(p.subtle)
-                    .child(paragraph(turn.question.clone(), 13., p.ink));
-                feed = feed.child(q_box);
-
+                feed = feed.child(div().px(dp(12.)).py(dp(8.)).rounded(dp(10.)).bg(p.subtle).child(paragraph(turn.question.clone(), 13., p.ink)));
                 if !turn.answer.is_empty() {
-                    feed = feed.child(
-                        div()
-                            .px(dp(2.))
-                            .child(paragraph(turn.answer.clone(), 14., p.text)),
-                    );
+                    feed = feed.child(div().px(dp(2.)).child(paragraph(turn.answer.clone(), 14., p.text)));
                 } else if !turn.completed {
                     feed = feed.child(paragraph(l.t("desktop.voiceQaThinking"), 13., p.muted));
                 }
-
                 if !turn.sources.is_empty() {
-                    let sources_row = row().flex_wrap().gap(dp(6.)).children(
-                        turn.sources.iter().enumerate().map(|(s_idx, src)| {
-                            let url = src.url.clone();
-                            let title = if src.title.trim().is_empty() {
-                                src.url.clone()
-                            } else {
-                                src.title.clone()
-                            };
-                            p.button(SharedString::from(format!("src-{idx}-{s_idx}")), title)
-                                .on_press(cx.listener(move |_, _, _, cx| {
-                                    cx.open_url(&url);
-                                }))
-                        }),
-                    );
+                    let sources_row = row().flex_wrap().gap(dp(6.)).children(turn.sources.iter().enumerate().map(|(s_idx, src)| {
+                        let url = src.url.clone();
+                        let title = if src.title.trim().is_empty() { src.url.clone() } else { src.title.clone() };
+                        p.button(SharedString::from(format!("src-{idx}-{s_idx}")), title)
+                            .on_press(cx.listener(move |_, _, _, cx| cx.open_url(&url)))
+                    }));
                     feed = feed.child(sources_row);
                 }
-
                 if let Some(err_msg) = &turn.error
                     && idx + 1 == self.state.turns.len()
                     && let VoiceQaPhase::Error { code, .. } = &self.state.phase
                 {
                     feed = feed.child(
-                        div()
-                            .p(dp(10.))
-                            .rounded(dp(10.))
-                            .bg(p.red.opacity(0.1))
-                            .border_1()
-                            .border_color(p.red.opacity(0.3))
+                        div().p(dp(10.)).rounded(dp(10.)).bg(p.red.opacity(0.1)).border_1().border_color(p.red.opacity(0.3))
                             .child(paragraph(localized_error(l, code, err_msg), 13., p.red)),
                     );
                 }
@@ -1239,17 +1182,9 @@ impl Render for VoiceQaView {
         }
 
         let footer = self.state.conversation_id.is_some().then(|| {
-            row()
-                .px(dp(18.))
-                .py(dp(10.))
-                .gap(dp(8.))
-                .border_t_1()
-                .border_color(p.line)
+            row().px(dp(18.)).py(dp(10.)).gap(dp(8.)).border_t_1().border_color(p.line)
                 .child(div().flex_1().child(Input::new(&self.input)))
-                .child(
-                    p.button("voice-qa-send", l.t("desktop.voiceQaSend"))
-                        .on_press(cx.listener(|v, _, w, cx| v.send_follow_up(w, cx))),
-                )
+                .child(p.button("voice-qa-send", l.t("desktop.voiceQaSend")).on_press(cx.listener(|v, _, w, cx| v.send_follow_up(w, cx))))
         });
 
         col()
@@ -1343,5 +1278,62 @@ mod tests {
             classify_voice_qa_error(BackendErrorCode::InvalidArgument, "askSearchPrivateQueryBlocked"),
             "askSearchPrivateQueryBlocked"
         );
+    }
+
+    #[test]
+    fn voice_qa_terminal_replaces_partial_answer_and_lagged_resync_recovers_state() {
+        use super::{
+            VoiceQaPhase, VoiceQaTurnEntry, VoiceQaWindowState, apply_terminal_to_turn,
+            resync_turn_from_snapshot,
+        };
+        use openless_core::ask::{
+            AskActivity, AskMessage, AskReadStatus, AskSearchStatus, AskSnapshot, AskSource,
+            AskTurn, AskTurnStatus,
+        };
+        use uuid::Uuid;
+
+        let (conv_id, turn_id, user_id, asst_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let mut state = VoiceQaWindowState {
+            gesture_id: 1, epoch: 1, conversation_id: Some(conv_id), phase: VoiceQaPhase::Streaming,
+            turns: vec![VoiceQaTurnEntry {
+                turn_id: Some(turn_id), question: "Today's news?".into(), attachment_ids: Vec::new(),
+                answer: "Partial ".into(), activity: Some(AskActivity::Generating),
+                search_status: AskSearchStatus::Searching, sources: Vec::new(), error: None, completed: false,
+            }],
+        };
+
+        apply_terminal_to_turn(&mut state, 0, &AskTurnStatus::Completed, None, Some("Complete authoritative answer"));
+        assert_eq!(state.turns[0].answer, "Complete authoritative answer");
+        assert_eq!(state.phase, VoiceQaPhase::Done);
+        assert!(state.turns[0].completed);
+
+        state.phase = VoiceQaPhase::Streaming;
+        state.turns[0].answer = "Truncated".into();
+        state.turns[0].completed = false;
+        let mut snap = AskSnapshot {
+            conversation_id: conv_id, sequence: 5, current_turn_id: Some(turn_id), submission: None,
+            messages: vec![AskMessage { message_id: asst_id, turn_id, role: "assistant", text: "Recovered streaming text".into(), attachment_ids: Vec::new() }],
+            turns: vec![AskTurn {
+                turn_id, client_request_id: "req-1".into(), user_message_id: user_id, assistant_message_id: asst_id,
+                deep_thinking: false, attachments: Vec::new(), status: AskTurnStatus::Running,
+                activity: Some(AskActivity::Generating), search_status: AskSearchStatus::Done, search_error: None,
+                tool_call_id: None,
+                sources: vec![AskSource { source_id: "s1".into(), url: "https://example.com".into(), title: "Ex".into(), snippet: None, providers: vec![], read_status: AskReadStatus::Read }],
+                tools: Vec::new(), error: None, usage: Vec::new(),
+            }],
+            attachments: Vec::new(), cache: Vec::new(),
+        };
+        assert!(!resync_turn_from_snapshot(&mut state, 0, turn_id, &snap));
+        assert_eq!(state.turns[0].answer, "Recovered streaming text");
+        assert_eq!(state.turns[0].sources.len(), 1);
+        assert_eq!(state.phase, VoiceQaPhase::Streaming);
+
+        snap.turns[0].status = AskTurnStatus::Completed;
+        snap.turns[0].activity = None;
+        snap.messages[0].text = "Final recovered text".into();
+        assert!(resync_turn_from_snapshot(&mut state, 0, turn_id, &snap));
+        assert_eq!(state.turns[0].answer, "Final recovered text");
+        assert_eq!(state.phase, VoiceQaPhase::Done);
+        assert!(state.turns[0].completed);
     }
 }

@@ -162,8 +162,8 @@ impl VoiceQaHotkeyMachine {
         }
     }
 
-    /// Marks the Ask window open for `gesture_id`. Accepts recording states as well as
-    /// `Finalizing`/`Idle` so UI-driven stops never leave the gesture stuck in `RecordingArmed`.
+    /// Marks the Ask window open for an active `gesture_id`. Never revives `Idle`
+    /// so invalidated or stale gestures cannot re-arm the hotkey state machine.
     pub fn mark_window_open(&mut self, gesture_id: u64) {
         match self.state {
             VoiceQaState::RecordingAwaitRelease {
@@ -179,9 +179,6 @@ impl VoiceQaHotkeyMachine {
             | VoiceQaState::WindowOpen {
                 gesture_id: current,
             } if current == gesture_id => {
-                self.state = VoiceQaState::WindowOpen { gesture_id };
-            }
-            VoiceQaState::Idle => {
                 self.state = VoiceQaState::WindowOpen { gesture_id };
             }
             _ => {}
@@ -211,6 +208,12 @@ impl VoiceQaHotkeyMachine {
         ordinary_dictation_active: bool,
     ) -> VoiceQaHotkeyOutcome {
         self.fn_down = down;
+        if disabled {
+            self.fn_only_down_clean = false;
+            self.fn_dismiss_armed = false;
+            self.fn_stop_consumed = false;
+            return VoiceQaHotkeyOutcome::PASS;
+        }
         match self.state {
             VoiceQaState::RecordingAwaitRelease {
                 gesture_id,
@@ -237,7 +240,7 @@ impl VoiceQaHotkeyMachine {
             }
             VoiceQaState::RecordingArmed { gesture_id } => {
                 self.fn_only_down_clean = false;
-                if down && !disabled && !other_modifiers {
+                if down && !other_modifiers {
                     self.state = VoiceQaState::Finalizing { gesture_id };
                     self.fn_stop_consumed = true;
                     return VoiceQaHotkeyOutcome {
@@ -258,7 +261,7 @@ impl VoiceQaHotkeyMachine {
             }
             VoiceQaState::WindowOpen { gesture_id } => {
                 self.fn_only_down_clean = false;
-                if down && !disabled && !other_modifiers {
+                if down && !other_modifiers {
                     self.state = VoiceQaState::Idle;
                     self.fn_stop_consumed = true;
                     self.fn_dismiss_armed = true;
@@ -287,7 +290,7 @@ impl VoiceQaHotkeyMachine {
                 } else {
                     self.fn_stop_consumed = false;
                     self.fn_dismiss_armed = false;
-                    self.fn_only_down_clean = !disabled && !other_modifiers;
+                    self.fn_only_down_clean = !other_modifiers;
                     self.fn_started_while_ordinary_active = ordinary_dictation_active;
                     VoiceQaHotkeyOutcome::PASS
                 }
@@ -307,6 +310,11 @@ impl VoiceQaHotkeyMachine {
         secure_input: bool,
         ordinary_dictation_active: bool,
     ) -> VoiceQaHotkeyOutcome {
+        if disabled {
+            self.fn_only_down_clean = false;
+            self.fn_dismiss_armed = false;
+            return VoiceQaHotkeyOutcome::PASS;
+        }
         if down && keycode != FN_KEYCODE && keycode != SPACE_KEYCODE {
             self.fn_only_down_clean = false;
             self.fn_dismiss_armed = false;
@@ -319,7 +327,7 @@ impl VoiceQaHotkeyMachine {
             if down && self.escape_captured {
                 return VoiceQaHotkeyOutcome::CONSUME;
             }
-            if down && !repeat && !disabled && self.state.is_capturing_or_finalizing() {
+            if down && !repeat && self.state.is_capturing_or_finalizing() {
                 if let Some(gesture_id) = self.state.gesture_id() {
                     self.state = VoiceQaState::Idle;
                     self.escape_captured = true;
@@ -344,7 +352,7 @@ impl VoiceQaHotkeyMachine {
             if down && repeat && self.enter_stop_consumed == Some(keycode) {
                 return VoiceQaHotkeyOutcome::CONSUME;
             }
-            if down && !repeat && !disabled && !fn_held && !other_modifiers {
+            if down && !repeat && !fn_held && !other_modifiers {
                 if let VoiceQaState::RecordingArmed { gesture_id } = self.state {
                     self.state = VoiceQaState::Finalizing { gesture_id };
                     self.enter_stop_consumed = Some(keycode);
@@ -391,13 +399,12 @@ impl VoiceQaHotkeyMachine {
                 return VoiceQaHotkeyOutcome::PASS;
             }
             if !repeat
-                && !disabled
                 && !secure_input
                 && fn_held
                 && !other_modifiers
+                && !ordinary_dictation_active
                 && !self.fn_started_while_ordinary_active
-                && (self.fn_only_down_clean
-                    || (self.fn_dismiss_armed && !ordinary_dictation_active))
+                && (self.fn_only_down_clean || self.fn_dismiss_armed)
             {
                 let gesture_id = next_gesture_id();
                 self.fn_only_down_clean = false;
@@ -544,16 +551,24 @@ mod tests {
     #[test]
     fn dismiss_then_immediate_space_starts_fresh_gesture_without_releasing_fn() {
         let mut m = VoiceQaHotkeyMachine::default();
-        m.mark_window_open(10);
+        m.on_fn_edge(true, false, false, false);
+        let start = m.on_key_edge(SPACE_KEYCODE, true, false, true, false, false, false, false);
+        let gid = match start.action {
+            Some(VoiceQaHotkeyAction::Start { gesture_id }) => gesture_id,
+            other => panic!("expected Start, got {other:?}"),
+        };
+        m.on_key_edge(SPACE_KEYCODE, false, false, true, false, false, false, false);
+        m.on_fn_edge(false, false, false, false);
+        m.mark_window_open(gid);
         let dismiss = m.on_fn_edge(true, false, false, false);
         assert_eq!(
             dismiss.action,
-            Some(VoiceQaHotkeyAction::Dismiss { gesture_id: 10 })
+            Some(VoiceQaHotkeyAction::Dismiss { gesture_id: gid })
         );
         let next = m.on_key_edge(SPACE_KEYCODE, true, false, true, false, false, false, false);
         assert_eq!(next.disposition, VoiceQaEventDisposition::Consume);
         match next.action {
-            Some(VoiceQaHotkeyAction::Start { gesture_id }) => assert_ne!(gesture_id, 10),
+            Some(VoiceQaHotkeyAction::Start { gesture_id }) => assert_ne!(gesture_id, gid),
             other => panic!("expected Start for follow-up gesture, got {other:?}"),
         }
     }
@@ -573,5 +588,42 @@ mod tests {
         let space2 = m2.on_key_edge(SPACE_KEYCODE, true, false, true, false, false, true, false);
         assert_eq!(space2, VoiceQaHotkeyOutcome::PASS);
         assert_eq!(m2.state(), VoiceQaState::Idle);
+    }
+
+    #[test]
+    fn fn_hold_ordinary_dictation_past_grace_is_not_hijacked_by_space() {
+        let mut m = VoiceQaHotkeyMachine::default();
+        assert_eq!(m.on_fn_edge(true, false, false, false), VoiceQaHotkeyOutcome::PASS);
+        let space = m.on_key_edge(SPACE_KEYCODE, true, false, true, false, false, false, true);
+        assert_eq!(space, VoiceQaHotkeyOutcome::PASS);
+        assert!(!space.abort_fn_dictation);
+        assert_eq!(m.state(), VoiceQaState::Idle);
+    }
+
+    #[test]
+    fn disabled_mode_passes_fn_and_keys_without_suppressing_and_stale_window_open_does_not_revive() {
+        let mut m = VoiceQaHotkeyMachine::default();
+        m.mark_window_open(42);
+        assert_eq!(m.state(), VoiceQaState::Idle);
+
+        m.on_fn_edge(true, false, false, false);
+        let start = m.on_key_edge(SPACE_KEYCODE, true, false, true, false, false, false, false);
+        let Some(VoiceQaHotkeyAction::Start { gesture_id: gid }) = start.action else {
+            panic!("expected Start, got {:?}", start.action);
+        };
+        m.on_key_edge(SPACE_KEYCODE, false, false, true, false, false, false, false);
+        m.on_fn_edge(false, false, false, false);
+        assert_eq!(m.state(), VoiceQaState::RecordingArmed { gesture_id: gid });
+
+        assert_eq!(m.on_fn_edge(true, false, true, false), VoiceQaHotkeyOutcome::PASS);
+        assert_eq!(m.on_fn_edge(false, false, true, false), VoiceQaHotkeyOutcome::PASS);
+        assert_eq!(m.on_key_edge(ESCAPE_KEYCODE, true, false, false, false, true, false, false), VoiceQaHotkeyOutcome::PASS);
+
+        assert_eq!(m.invalidate(), Some(VoiceQaHotkeyAction::Cancel { gesture_id: gid }));
+        assert_eq!(m.state(), VoiceQaState::Idle);
+        m.mark_window_open(gid);
+        assert_eq!(m.state(), VoiceQaState::Idle);
+        assert_eq!(m.on_fn_edge(true, false, true, false), VoiceQaHotkeyOutcome::PASS);
+        assert_eq!(m.on_fn_edge(false, false, true, false), VoiceQaHotkeyOutcome::PASS);
     }
 }

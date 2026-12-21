@@ -9,6 +9,12 @@ pub(super) struct VoiceQaModelSetting {
     deepseek_configured: bool,
 }
 
+impl VoiceQaModelSetting {
+    pub(super) fn set_deepseek_configured(&mut self, configured: bool) {
+        self.deepseek_configured = configured;
+    }
+}
+
 fn supports_ask_protocol(provider_type: &str) -> bool {
     !matches!(
         provider_type,
@@ -92,63 +98,64 @@ impl Workspace {
         }
         let p = self.p;
         let state = &self.settings.services.voice_qa;
+        let ready = state.loaded && self.settings.services.loaded;
         let mut choice_ids = vec![String::new()];
-        let mut options = vec![(
-            self.t("desktop.voiceQaModelFollowActive"),
-            state.provider_id.is_empty(),
-        )];
-        if state.deepseek_configured
-            || state.provider_id == openless_core::deepseek_suite::CHANNEL_ID
-        {
+        let mut options = vec![(self.t("desktop.voiceQaModelFollowActive"), state.provider_id.is_empty())];
+        let mut stale_override = false;
+        let disabled_tag = self.t("desktop.voiceQaModelDisabled");
+        if state.deepseek_configured || state.provider_id == openless_core::deepseek_suite::CHANNEL_ID {
             let id = openless_core::deepseek_suite::CHANNEL_ID.to_string();
             let active = state.provider_id == id;
+            let base = self.t("settings.providers.pipelineModeDeepseek");
+            let label = if active && !state.deepseek_configured && ready {
+                stale_override = true;
+                SharedString::from(format!("{base} ({disabled_tag})"))
+            } else {
+                base
+            };
             choice_ids.push(id);
-            options.push((self.t("settings.providers.pipelineModeDeepseek"), active));
+            options.push((label, active));
         }
         for row in &self.settings.services.directory.llm {
-            if !supports_ask_protocol(&row.value.provider_type) {
-                continue;
-            }
             let active = state.provider_id == row.value.id;
-            if !row.value.enabled && !active {
+            if !supports_ask_protocol(&row.value.provider_type) || (!row.value.enabled && !active) {
                 continue;
             }
-            let name = if row.value.name.trim().is_empty() {
+            let base = if row.value.name.trim().is_empty() {
                 self.provider_label(Provider::Llm, &row.value.provider_type)
             } else {
                 SharedString::from(row.value.name.clone())
             };
+            let name = if row.value.enabled {
+                base
+            } else {
+                stale_override = true;
+                SharedString::from(format!("{base} ({disabled_tag})"))
+            };
             choice_ids.push(row.value.id.clone());
             options.push((name, active));
         }
-        let selected = options
-            .iter()
-            .find(|(_, active)| *active)
-            .map(|(title, _)| title.clone())
-            .unwrap_or_else(|| self.t("desktop.voiceQaModelFollowActive"));
-        let picker = self.picker(
-            "voice-qa-dedicated-model",
-            selected,
-            options,
-            cx,
-            move |s, index, _, cx| {
-                if let Some(id) = choice_ids.get(index).cloned() {
-                    s.save_voice_qa_model(id, cx);
-                }
-            },
-        );
-        Some(
-            self.group_card("desktop.voiceQaSettingsTitle")
-                .child(paragraph(
-                    self.t("desktop.voiceQaShortcutHint"),
-                    12.,
-                    p.muted,
-                ))
-                .child(self.setting(
-                    "desktop.voiceQaModelLabel",
-                    "desktop.voiceQaModelDesc",
-                    picker,
-                )),
-        )
+        let selected = match options.iter().find(|(_, active)| *active).map(|(t, _)| t.clone()) {
+            Some(title) => title,
+            None if !state.provider_id.is_empty() && ready => {
+                stale_override = true;
+                let unavailable = self.t("desktop.voiceQaModelUnavailable");
+                choice_ids.push(state.provider_id.clone());
+                options.push((unavailable.clone(), true));
+                unavailable
+            }
+            None => self.t("desktop.voiceQaModelFollowActive"),
+        };
+        let picker = self.picker("voice-qa-dedicated-model", selected, options, cx, move |s, index, _, cx| {
+            if let Some(id) = choice_ids.get(index).cloned() {
+                s.save_voice_qa_model(id, cx);
+            }
+        });
+        let card = self
+            .group_card("desktop.voiceQaSettingsTitle")
+            .child(paragraph(self.t("desktop.voiceQaShortcutHint"), 12., p.muted))
+            .child(self.setting("desktop.voiceQaModelLabel", "desktop.voiceQaModelDesc", picker))
+            .when(stale_override, |c| c.child(paragraph(self.t("desktop.voiceQaModelStaleHint"), 12., p.red)));
+        Some(card)
     }
 }

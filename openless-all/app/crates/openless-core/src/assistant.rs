@@ -100,6 +100,12 @@ impl PersonalAssistant {
         for _ in 0..24 {
             self.compact(&mut plan, model.as_ref(), &cancellation, &events)
                 .await?;
+            if live_search_required && !search_attempted && !model.supports_tools() {
+                search_attempted = true;
+                self.proactive_live_search(key, &user_text, &mut plan, &cancellation, &events)
+                    .await?;
+                continue;
+            }
             events.emit(AssistantEvent::Activity(AssistantActivity::Thinking));
             let suppress_text = live_search_required && !search_attempted;
             let (completion, text) = call::run(
@@ -117,22 +123,14 @@ impl PersonalAssistant {
                 AskModelCompletion::Complete => {
                     if live_search_required && !search_attempted {
                         search_attempted = true;
-                        let Some(public_query) =
-                            crate::ask_search::extract_public_search_query(&user_text)
-                        else {
-                            return Err(error(
-                                BackendErrorCode::InvalidArgument,
-                                "askSearchPrivateQueryBlocked",
-                            ));
-                        };
-                        let search_tool = AskToolCall::WebSearch {
-                            public_query: public_query.clone(),
-                        };
-                        let outcome = self
-                            .run_tool(key, &search_tool, &cancellation, &events)
-                            .await?;
-                        enforce_live_search_outcome(&outcome)?;
-                        plan.push_search_evidence(&public_query, outcome.into_output())?;
+                        self.proactive_live_search(
+                            key,
+                            &user_text,
+                            &mut plan,
+                            &cancellation,
+                            &events,
+                        )
+                        .await?;
                         continue;
                     }
                     answer.push_str(&text);
@@ -165,6 +163,31 @@ impl PersonalAssistant {
             }
         }
         Err(error(BackendErrorCode::Provider, "askToolLimit"))
+    }
+
+    async fn proactive_live_search(
+        &self,
+        key: AskTurnKey,
+        user_text: &str,
+        plan: &mut budget::Plan,
+        cancellation: &AskCancellation,
+        events: &call::EventGuard,
+    ) -> Result<(), BackendError> {
+        let Some(public_query) = crate::ask_search::extract_public_search_query(user_text) else {
+            return Err(error(
+                BackendErrorCode::InvalidArgument,
+                "askSearchPrivateQueryBlocked",
+            ));
+        };
+        let search_tool = AskToolCall::WebSearch {
+            public_query: public_query.clone(),
+        };
+        let outcome = self
+            .run_tool(key, &search_tool, cancellation, events)
+            .await?;
+        enforce_live_search_outcome(&outcome)?;
+        plan.push_search_evidence(&public_query, outcome.into_output())?;
+        Ok(())
     }
 
     async fn run_tool(

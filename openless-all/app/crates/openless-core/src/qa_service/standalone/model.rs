@@ -59,7 +59,10 @@ async fn resolve_dedicated_ask_llm(
     channel_id: &str,
 ) -> Result<crate::dictation_context::ProviderInvocation, BackendError> {
     let (provider_id, provider_type) = match store.list_channels(ChannelKind::Llm).await {
-        Ok(channels) => match channels.into_iter().find(|channel| channel.id == channel_id) {
+        Ok(channels) => match channels
+            .into_iter()
+            .find(|channel| channel.id == channel_id && channel.enabled)
+        {
             Some(channel) => (channel.id, channel.provider_type),
             None => {
                 return Err(ask_error(

@@ -677,7 +677,16 @@ impl Workspace {
                         {
                             channel.name = value.expose_secret().to_owned();
                         }
+                        let suite_configured = values
+                            .get(deepseek_suite::CONFIG_ACCOUNT)
+                            .map(|raw| {
+                                deepseek_suite::DeepSeekSuiteConfig::parse(raw.expose_secret())
+                                    .is_ok_and(|config| config.configured())
+                            });
                         editor.saved.extend(values);
+                        if let Some(configured) = suite_configured {
+                            s.settings.services.voice_qa.set_deepseek_configured(configured);
+                        }
                         s.flush_channel(cx);
                     }
                     Err(_) => {

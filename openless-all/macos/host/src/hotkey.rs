@@ -556,6 +556,7 @@ pub(crate) mod platform {
         cancel_tx: Sender<()>,
         combo_tx: Sender<HotkeyCombinedEdge>,
     ) -> Result<Box<dyn HotkeyAdapter>, HotkeyInstallError> {
+        let tx_adapter = tx.clone();
         let listener = start_listener_thread(
             binding,
             tx,
@@ -568,6 +569,7 @@ pub(crate) mod platform {
         Ok(Box::new(MacHotkeyAdapter {
             shared: listener.shared,
             handles: listener.startup,
+            tx: tx_adapter,
         }))
     }
 
@@ -586,6 +588,7 @@ pub(crate) mod platform {
     struct MacHotkeyAdapter {
         shared: Arc<Shared>,
         handles: Arc<MacShutdownHandles>,
+        tx: Sender<HotkeyEvent>,
     }
 
     impl HotkeyAdapter for MacHotkeyAdapter {
@@ -649,7 +652,9 @@ pub(crate) mod platform {
             self.shared.shift_gesture.lock().reset();
             self.shared.skip_style_gesture.lock().reset();
             if active {
-                let _ = self.shared.voice_qa_machine.lock().invalidate();
+                if let Some(action) = self.shared.voice_qa_machine.lock().invalidate() {
+                    send_or_log(&self.tx, HotkeyEvent::VoiceQa(action));
+                }
             } else {
                 self.shared.recording_fn_held.store(false, Ordering::SeqCst);
             }

@@ -595,6 +595,18 @@ async fn configured_ask_models_supports_dedicated_override_and_deepseek_fallback
     assert_eq!(dedicated.label().channel, dedicated_id);
     assert_eq!(dedicated.label().model, "gpt-4o-mini");
 
+    // 2b. Disabling the dedicated channel returns askModelNotConfigured (no silent fallback)
+    credentials
+        .mutate_channel(ChannelMutation::SetEnabled {
+            kind: ChannelKind::Llm,
+            id: dedicated_id.clone(),
+            enabled: false,
+        })
+        .await
+        .unwrap();
+    let disabled_err = factory.prepare(false).await.err().unwrap();
+    assert_eq!(disabled_err.message, "askModelNotConfigured");
+
     // 3. Dedicated missing channel returns askModelNotConfigured honestly (no silent fallback)
     credentials
         .write(
