@@ -13,6 +13,7 @@ import androidx.core.content.ContextCompat
 import com.openless.app.MainActivity
 import com.openless.app.mainui.capture.*
 import com.openless.app.mainui.components.FloatingMainDock
+import com.openless.app.mainui.compose.host.HostModeResolver
 import com.openless.app.mainui.core.NativeUiGateway
 import com.openless.app.mainui.core.NativeUiGatewayOwner
 import com.openless.app.mainui.navigation.NativeEntryPoints
@@ -29,6 +30,7 @@ import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 class RecordingTestApplication : Application(), NativeUiGatewayOwner, MainRecordingOwner {
     val data = UiFixtureGateway()
@@ -56,17 +58,23 @@ class MainRecordingActivityTest {
         shadowOf(Looper.getMainLooper()).idle()
         Locale.setDefault(oldLocale)
     }
-    private fun start(): MainActivity {
+    private fun start(forceViews: Boolean = false): MainActivity {
         controller = Robolectric.buildActivity(MainActivity::class.java,
-            Intent(app, MainActivity::class.java)).setup().visible()
+            Intent(app, MainActivity::class.java).putExtra(HostModeResolver.EXTRA_FORCE_VIEWS, forceViews))
+            .setup().visible().windowFocusChanged(true)
         settle()
         return controller!!.get()
     }
     private fun settle() {
         repeat(10) { app.data.drainWorker(); shadowOf(Looper.getMainLooper()).idle() }
         controller?.get()?.let { activity ->
-            root(activity).measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY))
-            root(activity).layout(0, 0, 400, 800)
+            // A permission label can go from GONE to VISIBLE on the first traversal.
+            repeat(2) {
+                val view = root(activity)
+                view.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY))
+                view.layout(0, 0, 400, 800)
+                view.viewTreeObserver.dispatchOnPreDraw()
+            }
         }
         shadowOf(Looper.getMainLooper()).idle()
     }
@@ -74,6 +82,9 @@ class MainRecordingActivityTest {
     private fun all(view: View): List<View> = listOf(view) + if (view is ViewGroup)
         (0 until view.childCount).flatMap { all(view.getChildAt(it)) } else emptyList()
     private fun button(activity: MainActivity, label: String) = all(root(activity)).filterIsInstance<Button>().single { it.text.toString() == label }
+    private fun card(activity: MainActivity) = all(root(activity)).filterIsInstance<MainRecordingCard>().single()
+    private fun feedback(activity: MainActivity, text: String) = all(card(activity)).filterIsInstance<TextView>()
+        .any { it.isShown && it.width > 0 && it.height > 0 && it.text.contains(text) }
     private fun dock(activity: MainActivity) = all(root(activity)).filterIsInstance<FloatingMainDock>().single()
     private fun tapDock(activity: MainActivity, label: String) {
         all(dock(activity)).filterIsInstance<Button>().single { it.text.toString() == label }.performClick()
@@ -120,6 +131,134 @@ class MainRecordingActivityTest {
         assertEquals(0, app.capture.starts)
         assertTrue(all(root(activity)).filterIsInstance<TextView>().any { it.text.contains("start manually") })
         assertTrue(button(activity, "Enable microphone").isEnabled)
+    }
+    @Test fun pausedGrantSurvivesResumeAndVisibleRefreshButNotRevocation() {
+        val activity = start()
+        button(activity, "Enable microphone").performClick()
+        controller!!.pause()
+        grantPermissionResult(activity, true)
+        assertFalse(feedback(activity, "Tap Start recording again"))
+        controller!!.resume(); settle()
+        assertTrue(feedback(activity, "Tap Start recording again"))
+        val first = card(activity)
+        activity.onCoreEvent("backend:resync", "{}")
+        shadowOf(Looper.getMainLooper()).idleFor(250, TimeUnit.MILLISECONDS)
+        settle()
+        assertNotSame(first, card(activity))
+        assertTrue(feedback(activity, "Tap Start recording again"))
+        controller!!.pause()
+        shadowOf(app).denyPermissions(Manifest.permission.RECORD_AUDIO)
+        controller!!.resume(); settle()
+        assertFalse(feedback(activity, "Tap Start recording again"))
+        assertTrue(button(activity, "Enable microphone").isEnabled)
+        assertEquals(0, app.capture.starts)
+    }
+    @Test fun stoppedDenialWaitsForNewOverviewCardAndAllowsManualRetry() {
+        val activity = start()
+        val first = card(activity)
+        button(activity, "Enable microphone").performClick()
+        controller!!.pause().stop()
+        grantPermissionResult(activity, false)
+        controller!!.restart().start().resume().visible().windowFocusChanged(true)
+        // Startup has not drained the fixture gateway: even a resumed host has no receiver yet.
+        assertTrue(app.data.hasWork())
+        assertTrue(all(root(activity)).none { it is MainRecordingCard })
+        settle()
+        assertNotSame(first, card(activity))
+        assertTrue(feedback(activity, "start manually"))
+        assertTrue(button(activity, "Enable microphone").isEnabled)
+        button(activity, "Enable microphone").performClick()
+        grantPermissionResult(activity, true)
+        assertTrue(feedback(activity, "Tap Start recording again"))
+        assertEquals(0, app.capture.starts)
+    }
+    @Test fun anUnseenGrantIsDiscardedIfPermissionChangesBeforeDelivery() {
+        val activity = start()
+        button(activity, "Enable microphone").performClick()
+        controller!!.pause()
+        grantPermissionResult(activity, true)
+        shadowOf(app).denyPermissions(Manifest.permission.RECORD_AUDIO)
+        controller!!.resume(); settle()
+        assertTrue(button(activity, "Enable microphone").isEnabled)
+        assertFalse(feedback(activity, "Tap Start recording again"))
+        assertFalse(feedback(activity, "start manually"))
+        assertEquals(0, app.capture.starts)
+    }
+    @Test fun cancellationWaitsForUncoveredMountedCardAndIsNotPermanentDenial() {
+        val activity = start()
+        button(activity, "Enable microphone").performClick()
+        val request = shadowOf(activity).lastRequestedPermission
+        controller!!.windowFocusChanged(false)
+        activity.onRequestPermissionsResult(request.requestCode, emptyArray(), intArrayOf())
+        settle()
+        assertFalse(feedback(activity, "start manually"))
+        card(activity).visibility = View.INVISIBLE
+        controller!!.windowFocusChanged(true); settle()
+        assertFalse(all(card(activity)).filterIsInstance<TextView>().any { it.text.contains("start manually") })
+        card(activity).visibility = View.VISIBLE; settle()
+        assertTrue(feedback(activity, "start manually"))
+        assertTrue(button(activity, "Enable microphone").isEnabled)
+        assertEquals(0, app.capture.starts)
+    }
+    @Test fun oldAndDuplicateResultsCannotCompleteAnotherOverviewRequest() {
+        val activity = start()
+        button(activity, "Enable microphone").performClick()
+        val old = shadowOf(activity).lastRequestedPermission
+        tapDock(activity, "History")
+        tapDock(activity, "Home")
+        assertTrue(button(activity, "Enable microphone").isEnabled)
+        button(activity, "Enable microphone").performClick()
+        val current = shadowOf(activity).lastRequestedPermission
+        assertNotEquals(old.requestCode, current.requestCode)
+        activity.onRequestPermissionsResult(old.requestCode, old.requestedPermissions, intArrayOf(PackageManager.PERMISSION_DENIED))
+        settle()
+        assertFalse(button(activity, "Enable microphone").isEnabled)
+        assertFalse(feedback(activity, "start manually"))
+        grantPermissionResult(activity, true)
+        activity.onRequestPermissionsResult(current.requestCode, current.requestedPermissions, intArrayOf(PackageManager.PERMISSION_DENIED))
+        settle()
+        assertTrue(feedback(activity, "Tap Start recording again"))
+        assertTrue(button(activity, "Start recording").isEnabled)
+        assertEquals(0, app.capture.starts)
+    }
+    @Test fun recreatedHostReadsPermissionWithoutRestoringRequestOrDeliveringOldFeedback() {
+        val original = start()
+        button(original, "Enable microphone").performClick()
+        val old = shadowOf(original).lastRequestedPermission
+        controller!!.recreate()
+        controller!!.windowFocusChanged(true); settle()
+        val activity = controller!!.get()
+        assertTrue(button(activity, "Enable microphone").isEnabled)
+        assertNull(shadowOf(activity).lastRequestedPermission)
+        shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+        activity.onRequestPermissionsResult(old.requestCode, old.requestedPermissions, intArrayOf(PackageManager.PERMISSION_GRANTED))
+        settle()
+        assertTrue(button(activity, "Start recording").isEnabled)
+        assertFalse(feedback(activity, "Tap Start recording again"))
+        assertEquals(0, app.capture.starts)
+    }
+    @Test fun sameDestinationReplacementRetiresAnUnseenResult() {
+        val activity = start()
+        button(activity, "Enable microphone").performClick()
+        controller!!.pause()
+        grantPermissionResult(activity, false)
+        controller!!.newIntent(Intent(app, MainActivity::class.java)
+            .putExtra(NativeEntryPoints.EXTRA_DESTINATION, "overview"))
+        controller!!.resume(); settle()
+        assertTrue(button(activity, "Enable microphone").isEnabled)
+        assertFalse(feedback(activity, "start manually"))
+        assertEquals(0, app.capture.starts)
+    }
+    @Test fun forceViewsKeepsItsImmediateCallbackAndPlainResumeBinding() {
+        val activity = start(forceViews = true)
+        button(activity, "Enable microphone").performClick()
+        controller!!.pause()
+        grantPermissionResult(activity, true)
+        assertTrue(feedback(activity, "Tap Start recording again"))
+        controller!!.resume(); settle()
+        assertFalse(feedback(activity, "Tap Start recording again"))
+        assertTrue(button(activity, "Start recording").isEnabled)
+        assertEquals(0, app.capture.starts)
     }
     @Test fun unsupportedNativeCapabilityDoesNotLaunchPermissionOrStartCaptureEvenWithOwner() {
         app.data.voiceSupported = false
