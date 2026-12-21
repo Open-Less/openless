@@ -24,7 +24,7 @@
 | 开发者全平台构建指南（macOS / Windows / Linux / Android / HarmonyOS / iOS） | [中文全平台构建指南](../openless-all/README.zh.md) · [English Build Guide](../openless-all/README.md) |
 | 统一构建入口（`./build`）、单参数平台测试、全平台产物目录、版本集中管理、缓存策略与完整发布流程 | [构建、缓存与 CI/CD 工程指南](development/cicd-and-releasing.md) |
 | Linux CLI 模式、多协议回退与宿主说明 | [Linux CLI 与回退链路](linux-cli-and-fallbacks.md) |
-| iOS 架构索引、键盘规格与外部材料清单 | [iOS 架构与原型索引](design/ios-ui-architecture-redesign.md) · [键盘规格](../openless-all/ios/KEYBOARD.md) · [外部材料清单](../openless-all/ios/MATERIALS.md) |
+| 原生 iPhone 产品规范（Duo v2）、键盘与材料清单 | [iPhone Duo v2 设计规范（唯一入口）](design/ios-iphone-duo-design.md) · [交互展示稿](design/ios-iphone-duo-design.html) · [iOS 架构与旧稿索引](design/ios-ui-architecture-redesign.md) · [键盘规格](../openless-all/ios/KEYBOARD.md) · [外部材料清单](../openless-all/ios/MATERIALS.md) |
 | Android 构建与输入法说明 | [Android 中文说明](../openless-all/android/README.zh.md) · [Android English Guide](../openless-all/android/README.md) |
 | 移动端共享输入法核心（Android / HarmonyOS） | [Mobile IME 中文说明](../openless-all/app/mobile-ime/README.zh.md) · [Mobile IME English](../openless-all/app/mobile-ime/README.md) |
 

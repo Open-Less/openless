@@ -1,12 +1,16 @@
-# OpenLess iOS 新 UI 架构与核心链路设计文档
+# OpenLess iOS 新 UI 架构与核心链路索引
+
+> [!IMPORTANT]
+> **原生 iPhone 产品规范唯一入口已切换为 Duo v2**：[ios-iphone-duo-design.md](./ios-iphone-duo-design.md) · 独立交互展示稿 [ios-iphone-duo-design.html](./ios-iphone-duo-design.html)（展示稿仅作交互对照，不代表客户端已实现）。本文保留仓库外部链接兼容与 L0–L7 / 核心链路总览；凡导航形态、侧栏页面操作槽、无手动刷新、全宽键盘及 `#1680` 恢复与本文旧摘要冲突者，**一律以 Duo v2 为准**。
 
 - **适用范围**：OpenLess iOS 主应用（`openless-all/ios/App`）、键盘扩展（`openless-all/ios/Keyboard`，详见 [KEYBOARD.md](../../openless-all/ios/KEYBOARD.md)）、共享核心宿主（`openless-all/ios/CoreHost`）
-- **关联可视化原型**：
-  - 8 层等轴测 3D 分层视图：[ios-ui-exploded-view.html](./ios-ui-exploded-view.html)
-  - 交互与动效真源：[mobile-ui-wireframe.html](./mobile-ui-wireframe.html)
-  - [iPhone Duo 与 iPad 自适应布局提案](./ios-adaptive-layout.md) · [折叠、展开与分窗对照稿](./ios-adaptive-layout.html)
-  - 动态模块数据架构图：[ios-architecture-dataflow.html](./ios-architecture-dataflow.html)
-- **构建与验证**：遵循本地 `AGENTS.md` 构建规范；发布包与跨平台验证走项目 CI。
+- **主规范与关联可视化资料**：
+  - **现行唯一入口（Duo v2）**：[ios-iphone-duo-design.md](./ios-iphone-duo-design.md) · [独立交互展示稿](./ios-iphone-duo-design.html)
+  - 键盘离线引擎与物料参考：[ios-spec.md](./ios-spec.md)
+  - 历史参考原型（非唯一规范入口）：[mobile-ui-wireframe.html](./mobile-ui-wireframe.html)
+  - 已归档旧提案：[archive/ios-adaptive-layout.md](./archive/ios-adaptive-layout.md) · [archive/ios-adaptive-layout.html](./archive/ios-adaptive-layout.html)
+  - 辅助示意视图（含旧 `393×852` 基线参数；爆炸图依赖外部 CDN Three.js）：[ios-ui-exploded-view.html](./ios-ui-exploded-view.html) · [ios-architecture-dataflow.html](./ios-architecture-dataflow.html)
+- **构建与验证**：遵循本地 `AGENTS.md` 构建规范；发布包与跨平台验证走项目 CI，并以源码及真机/模拟器实测结果为准。
 
 ---
 
@@ -25,13 +29,13 @@
 
 ```mermaid
 flowchart BT
-  L0["L0 手机机身与 iOS 桌面底座\nSpringBoard / Display Root · 393×852pt"] --> L1
+  L0["L0 宿主窗口与系统底座\n当前窗口坐标系（直板基线示意 393×852pt）"] --> L1
   L1["L1 窗口基底与持久共享画布\nUIWindow Root Canvas · ignoresSafeArea(.all)"] --> L2
-  L2["L2 页面布局结构与滚动视口\n安全区网格 · 104pt 底栏净空"] --> L3
+  L2["L2 页面布局结构与滚动视口\n按导航形态避让（横栏实测净空 / 竖栏侧向避让）"] --> L3
   L3["L3 卡片固定容器与锁定文字\nRigid Composite Card · compositingGroup"] --> L4
-  L4["L4 原生导航栏与液态玻璃底栏\nUINavigationBar + Native UITabBar + 原位搜索"] --> L5
-  L5["L5 全视口暗遮与高斯模糊层\nRoot Scrim · 覆盖顶部 54pt 状态栏与底部安全区"] --> L6
-  L6["L6 浮层 / 原生菜单 / 居中浮起弹窗\n右下 + 飞出 · Native Menu · Center Lift · DialogAPI"] --> L7
+  L4["L4 原生导航栏与 Liquid Glass 导航\n原生 TabView + 侧栏页面操作槽 + 独立 '+'"] --> L5
+  L5["L5 全视口暗遮与高斯模糊层\nRoot Scrim · 覆盖所有面板与安全区"] --> L6
+  L6["L6 浮层 / 原生菜单 / 居中浮起弹窗\nLiquid Glass '+' 飞出 · Native Menu · Center Lift · DialogAPI"] --> L7
   L7["L7 系统状态栏 / 灵动岛与非阻塞提示\nStatus Bar · pointer-events:none Toast · 居中撤销"]
 ```
 
@@ -39,11 +43,11 @@ flowchart BT
 
 | 层级 | 名称 | iOS 原生承载载体 | 空间与安全区契约 | 承载元素 |
 | :--- | :--- | :--- | :--- | :--- |
-| **L0** | **手机机身与 iOS 桌面底座** | SpringBoard / Display Window Root | 全屏物理坐标系（逻辑 `393×852pt`） | 系统桌面壁纸、图标网格、系统 Dock；退后台时 PiP 窗口由系统合成于此基准之上 |
-| **L1** | **窗口基底与持久共享画布** | `UIWindow` Root Canvas（`ignoresSafeArea(.all)`） | 完整覆盖顶部 `54pt` 与底部 `34pt` 安全区，常驻不动 | 浅色 `#ECEEF2` 底色 + 顶部天蓝径向氛围；深色纯平 2D `#000000`；二级推入页自带同源不透明连续底板 |
-| **L2** | **页面布局结构与滚动视口** | Native `TabView` 子页 `ScrollView` / `List` | 左右统一 `16pt` 外边距；根页底部预留 `104pt` 底栏净空 | 概览（首次启动与使用态骨架一致）、词典、风格、设置根列表 |
-| **L3** | **卡片固定容器与锁定文字** | 刚体合成容器（`RigidCardContainer` + `.compositingGroup()`） | 每张卡片独立局部坐标系，文字、图标、底板、边框合为单一渲染单元 | 历史卡片、风格卡片、风格市场卡片、概览统计卡与快捷卡 |
-| **L4** | **导航栏与液态玻璃标签栏** | `UINavigationBar` + `UITabBar` / `TabView` | 顶部 `44×44pt` 按钮；四项标签与独立 `+` 同组收展；中央内容区镂空 | `[概览\|词典\|风格\|设置]`、官方 Kubai SVG 图标、设置页原位展开搜索与独立 `×` |
+| **L0** | **宿主窗口与系统底座** | 当前窗口场景与 `UITraitCollection` | 实时窗口坐标系（`393×852pt` 仅作直板基线示意；禁用 `UIScreen.main`） | 四边安全区、`verticalBarEdge`、`UIKeyboardLayoutGuide`、活动 `.occlusion`/`.division` |
+| **L1** | **窗口基底与持久共享画布** | `UIWindow` Root Canvas（`ignoresSafeArea(.all)`） | 完整覆盖物理边缘与安全区，常驻不动 | 浅色 `#ECEEF2` 底色 + 顶部天蓝径向氛围；深色纯平 2D `#000000`；二级推入页自带同源不透明连续底板 |
+| **L2** | **页面布局结构与滚动视口** | Native `TabView` 子页 `ScrollView` / `List` | 横栏态按实测底栏净空（基线 `80pt`）；Duo 竖栏态移除底部 `80/104pt` 净空并避让侧栏 | 概览（无刷新按钮）、词典（正文顶搜常驻）、风格、设置根列表；停靠键盘弹起时侧栏退让、键盘全宽 |
+| **L3** | **卡片固定容器与锁定文字** | 刚体合成容器（`RigidCardContainer` + `.compositingGroup()`） | 每张卡片独立局部坐标系，竖向折痕下整卡归属单侧面板 | 历史卡片、风格卡片、风格市场卡片、概览快捷卡 |
+| **L4** | **导航栏、侧栏槽位与液态玻璃标签栏** | 原生 Liquid Glass `TabView` + 侧栏页面操作槽位 + 独立 `+` | Duo 竖栏在 4 项上方 `8pt` 放 `+`，上部槽位收纳词典 `···`/风格双钮/设置 `⌕`/历史 `···`；横栏在右侧 `8pt` 放 `+` | `[概览\|词典\|风格\|设置]`、官方 Kubai SVG 图标、词典原位顶搜与设置联动搜索 |
 | **L5** | **全视口暗遮与高斯模糊层** | 根窗口最外层 Backdrop（`ignoresSafeArea(.all)`） | 覆盖 `y = 0..852pt`（包含顶部 `54pt` 状态栏与底部 `34pt` 安全区） | 展开右下 `+` 菜单、风格长按居中浮起预览、词典编辑面板时激活；点击空白收起 |
 | **L6** | **浮层 / 原生菜单 / 居中浮起弹窗** | `GlassEffectContainer` + 原生 `Menu` / `UIMenu` + `DialogAPI` | 挂载于 L5 之上；原生菜单由 UIKit 自动锚定防裁切 | 右下 `+` 液态飞出菜单、全站下拉与右上角 `···` 原生菜单、风格长按正中浮起预览、词典编辑面板、规范对齐的删除 Action Sheet |
 | **L7** | **系统状态栏 / 灵动岛与非阻塞提示** | System Status Bar + Non-Blocking Overlay | 状态栏 `0..54pt`；顶部 Toast 位于 `safeTop + 56pt`；撤销胶囊位于下半屏居中 | 灵动岛、时间/信号/电量、非阻塞顶部反馈条、居中纯蓝色撤销胶囊 |
@@ -85,7 +89,7 @@ sequenceDiagram
 
 ### 4.2 全局导航壳、底栏、右下 `+` 与二级页转场
 - **官方原生 4 项底栏**：左侧 `[概览 | 词典 | 风格 | 设置]` 使用 iOS 26 官方原生 `TabView` / `UITabBar` 液态玻璃底栏，搭配官方 Kubai SVG 图标。
-- **随动 `+` 与全视口暗遮**：L4 将按钮、命中区和胶囊一起布局，竖栏上方或横栏右侧保持 8pt。L6 飞出菜单锚定实际按钮，激活 L5 全视口暗遮。收缩尺寸与曲线见[自适应设计](./ios-adaptive-layout.md)。
+- **随动 `+` 与全视口暗遮**：独立 Liquid Glass `+` 位于竖栏上方或横栏右侧 `8pt`，点击旋转 45° 展开 Liquid Glass 飞出菜单（面板、滑动胶囊与拉起 Sheet 全部玻璃化，单侧连续区域内展开），激活 L5 全视口暗遮。尺寸、收缩曲线与展开边界见 [Duo v2 设计规范](./ios-iphone-duo-design.md) §2.3–§2.4。
 - **全站官方原生菜单**：语音设置、语音增强、键盘设置、打字设置的所有下拉选择，以及历史页/词典页右上角 `···` 菜单，均采用 iOS 官方原生 `Menu` / `UIMenu`（自动锚定与 Liquid Glass 液滴展开）。
 - **二级页连续不透明转场**：所有推入二级页（帮助中心与全部设置子页）自带与 L1 同源的不透明连续画布，推入与侧滑返回亮度与位移沿平滑曲线 1:1 过渡。
 
@@ -98,7 +102,7 @@ sequenceDiagram
 ### 4.4 历史页、词典页与 `DialogAPI` 弹窗体系
 - **历史页**：列表基于 `RigidCardContainer` 实现剥离上翻删除 + 刚体补位 + 居中纯蓝撤销胶囊；右上角 `···` 使用原生 `Menu`；点击卡片以原生 `.navigationTransition(.zoom)` 从原位展开全屏详情。
 - **词典页与全站 `DialogAPI`**：
-  - 固定搜索与管理菜单置于滚动列表之外；词典和来源切换、独立词卡与选择行为共用[竖屏标准](./ios-adaptive-layout.md)。
+  - 固定「搜索词条」输入框继续保留在词典正文顶部（全姿态不变）；右上 `···` 菜单在 Duo 竖栏态移入侧栏操作槽位，移除手动「同步至键盘」项（变更即自动同步）。详情见 [Duo v2 设计规范](./ios-iphone-duo-design.md) §2.2 与 §4。
   - 全站弹窗、编辑面板、确认框、选择器统一经 `DialogAPI` 编程式唤起并管理生命周期；
   - 词典「添加/编辑新词」弹层紧贴键盘顶部精准对齐，不引起背景页下浮；
   - 全站破坏性删除确认框统一采用规范居中对齐的官方 iOS Action Sheet。
@@ -141,7 +145,9 @@ flowchart LR
 
 ---
 
-## 6. 分阶段开发与模拟器验收路线
+## 6. 历史分阶段路线（现行验收以 Duo v2 为准）
+
+> 以下阶段表保留早期规划脉络，不表示当前已交付状态。原生 iPhone Duo v2（7 种姿态、零手动刷新、侧栏操作槽、100% 全宽键盘与 `#1680` 恢复）完整改造映射与实机/模拟器验收清单见 [ios-iphone-duo-design.md](./ios-iphone-duo-design.md) §6。
 
 每个阶段完成后必须在本机 `iPhone 18 Pro` 模拟器实机安装、操作并截图验证通过，方可进入下一阶段：
 

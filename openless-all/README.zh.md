@@ -87,7 +87,7 @@ bash ../harmony/scripts/build-harmony-frontend.sh
 
 ## iOS 构建
 
-`ios/` 下已集成原生 SwiftUI/UIKit 应用、键盘扩展与 Rust `CoreHost`。在安装 Xcode 的 macOS 上可运行 `./build test ios`（测试并构建）或 `./build ios` 构建未签名设备 IPA，或运行 `./build ios --cloud` 在 GitHub Actions 云端构建。入口索引、键盘说明与外部物料清单见 [iOS 架构索引](../docs/design/ios-ui-architecture-redesign.md)、[ios/KEYBOARD.md](ios/KEYBOARD.md) 与 [ios/MATERIALS.md](ios/MATERIALS.md)。
+`ios/` 下已集成原生 SwiftUI/UIKit 应用、键盘扩展与 Rust `CoreHost`。在安装 Xcode 的 macOS 上可运行 `./build test ios`（测试并构建）或 `./build ios` 构建未签名设备 IPA，或运行 `./build ios --cloud` 在 GitHub Actions 云端构建。入口索引、键盘说明与外部物料清单见 [iPhone Duo 设计规范](../docs/design/ios-iphone-duo-design.md)、[ios/KEYBOARD.md](ios/KEYBOARD.md) 与 [ios/MATERIALS.md](ios/MATERIALS.md)。
 
 ## 第三方组件署名
 

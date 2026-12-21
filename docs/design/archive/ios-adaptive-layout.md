@@ -1,12 +1,14 @@
-# OpenLess · iPhone Duo 与 iPad 自适应布局
+# OpenLess · iPhone Duo 与 iPad 自适应布局（已归档）
 
-**设计提案，待客户端实现** · [打开交互对照稿](./ios-adaptive-layout.html) · [既有移动端原型](./mobile-ui-wireframe.html) · [iOS 分层设计](./ios-ui-architecture-redesign.md)
+> **已归档 · 仅供历史溯源**：本提案及其交互稿已被 **Duo v2** 正式替代。原生 iPhone 产品规范与交互对照唯一入口请见 [ios-iphone-duo-design.md](../ios-iphone-duo-design.md) 与 [ios-iphone-duo-design.html](../ios-iphone-duo-design.html)。以下内容及关联网页预览仅保留用于对照旧稿与维护历史链接，不代表当前目标规范或已实现状态。
+
+**历史设计提案（已归档）** · [打开旧版交互对照稿](./ios-adaptive-layout.html) · [既有移动端原型](../mobile-ui-wireframe.html) · [iOS 分层设计](../ios-ui-architecture-redesign.md)
 
 **同一套竖屏内容，按窗口重排。** 仅 iPhone Duo 外屏与横向内屏使用侧边竖栏。四个根页的 `+` 紧贴竖栏上方，随导航一起缩小和移动。普通 iPhone、Duo 竖向内屏和 iPad 保持底部横栏，`+` 紧贴右侧。切换方向不替换页面数据。
 
 在[交互稿](./ios-adaptive-layout.html)先选「iPhone 竖屏」作为基线，再切换 Duo 和 iPad 窗口。点右上角「页面」直达子页。词典与历史默认展示首次使用状态，底部「示例数据」可切换到有内容的列表。原型的词条、模型下载、账户和同步操作仅在网页内模拟。
 
-画板复用[移动端原型](./mobile-ui-wireframe.html)的导航、Kubai SVG、菜单与动效引擎，并加载 [iOS 页面与交互](./ios-adaptive-preview.js)、[布局规则](./ios-adaptive-preview.css)以及 App 的 [OpenLessBrand](../../openless-all/ios/Resources/Brand.xcassets/OpenLessBrand.imageset/OpenLessBrand.png)。竖屏参考 iPhone 18 Pro 的 `01-home`、`02-vocabulary`、`03-styles`、`04-settings`、`06-keyboard-settings-preview`、`07-voice-settings` UI 测试截图。折叠与导航联动是新增设计目标。
+画板复用[移动端原型](../mobile-ui-wireframe.html)的导航、Kubai SVG、菜单与动效引擎，并加载 [iOS 页面与交互](./ios-adaptive-preview.js)、[布局规则](./ios-adaptive-preview.css)以及 App 的 [OpenLessBrand](../../../openless-all/ios/Resources/Brand.xcassets/OpenLessBrand.imageset/OpenLessBrand.png)。竖屏参考 iPhone 18 Pro 的 `01-home`、`02-vocabulary`、`03-styles`、`04-settings`、`06-keyboard-settings-preview`、`07-voice-settings` UI 测试截图。折叠与导航联动是新增设计目标。
 
 本稿补充现有原型的窗口尺寸规则。原图的 `393 × 852`、上下 `54 / 34`、底栏净空 `104` 都只代表特定画板；下文尺寸用 **pt**，是设计目标，不是从截图像素反推的设备常量。交互稿中的系统区和分隔带是测试输入，不能当作真机测量结果。
 
@@ -21,7 +23,7 @@
 | [Toolbars](https://developer.apple.com/design/human-interface-guidelines/toolbars) · [Design for iPhone Duo](https://developer.apple.com/videos/play/tech-talks/111466/?time=307) | 返回用于回到上一级，关闭用于结束模态。竖向栏优先使用合适的符号，空间不足由系统收纳。 | Duo 详情从 `×` 改为系统返回；竖栏示意按官方图展示图标，不把小字固定塞在图标下。始终提供标题、符号和辅助名称，最终显隐由系统决定。 |
 | [Search fields](https://developer.apple.com/design/human-interface-guidelines/search-fields) | 单页筛选可内联在相关内容旁。双栏中，目录工具留在目录，详情工具归详情。 | 「搜索设置项」只筛选设置目录。根页和标题同行，目录与详情并排时限制在左列；不设全局搜索标签。该位置是局部搜索方案，并非 Apple 要求所有搜索按钮都在顶部。 |
 | [Materials](https://developer.apple.com/design/human-interface-guidelines/materials) | Liquid Glass 用在导航和控制层，避免内容层玻璃化。优先用系统组件；高透明材质适合富媒体背景。 | Duo 的设置卡片使用不透明分组背景。普通菜单不叠整屏模糊；全局快捷入口按 OpenLess `FAB-01` 使用一次根层遮罩。 |
-| [Layout](https://developer.apple.com/design/human-interface-guidelines/layout) · [Lists and tables](https://developer.apple.com/design/human-interface-guidelines/lists-and-tables) | 用相同的边距、内容对齐和分组表达层级，减少列表重复装饰。 | 复用 [AppDesign](../../openless-all/ios/App/UI/Design/AppDesign.swift) 的浅灰画布 `#ECEEF2`、表面 `#F8F9FB`、24pt 连续圆角和 0.5pt 细边。仅根页顶部使用低强度强调色渐变。词卡与风格卡去投影，启停状态同时显示色点和文字。 |
+| [Layout](https://developer.apple.com/design/human-interface-guidelines/layout) · [Lists and tables](https://developer.apple.com/design/human-interface-guidelines/lists-and-tables) | 用相同的边距、内容对齐和分组表达层级，减少列表重复装饰。 | 复用 [AppDesign](../../../openless-all/ios/App/UI/Design/AppDesign.swift) 的浅灰画布 `#ECEEF2`、表面 `#F8F9FB`、24pt 连续圆角和 0.5pt 细边。仅根页顶部使用低强度强调色渐变。词卡与风格卡去投影，启停状态同时显示色点和文字。 |
 | [Icons](https://developer.apple.com/design/human-interface-guidelines/icons) · [Typography](https://developer.apple.com/design/human-interface-guidelines/typography) · [Accessibility](https://developer.apple.com/design/human-interface-guidelines/accessibility) | 使用可缩放符号、系统文字样式和语义色，适配动态字体、对比度与不同输入方式。 | 导航优先用 SF Symbols，品牌图标保留矢量。标题、行文和说明分别用 `.largeTitle`、`.body`、`.subheadline` 等语义样式；选中态同时有形状与色彩。44 × 44 是本项目常规触控目标。 |
 | [iPadOS · Tab bars](https://developer.apple.com/design/human-interface-guidelines/tab-bars#iPadOS) | iPadOS 标准标签栏靠近顶部，也可切为侧边栏。 | **保留差异**：按本次只调整 Duo 的范围，iPad 仍展示上版底栏，不能称为 iPadOS 默认导航。普通 iPhone 也不启用 Duo 竖栏。 |
 
@@ -45,10 +47,10 @@
 
 | 位置 | 检查结果 | 改动边界 |
 | --- | --- | --- |
-| 顶部搜索 | 截图中圆钮上缘紧贴屏幕，中心明显高于「设置」。[SettingsScreen](../../openless-all/ios/App/UI/Screens/Settings/SettingsScreen.swift) 用系统大标题；[RootShellView](../../openless-all/ios/App/UI/Shell/RootShellView.swift) 又将 `SettingsTopSearchOverlayHost` 顶对齐到根层，仅加横向边距。两个布局没有共享行。 | 让标题和搜索由同一导航容器排版。不能靠给放大镜加固定 `offset` 来追标题。 |
-| 系统区域 | 根层 `initialSafeAreaTop()` 遍历所有场景、以 54 兜底；更新只接收正数。[DialogAPI](../../openless-all/ios/App/UI/Dialog/DialogAPI.swift) 的提示也有 54 下限。零顶距与侧面有系统区域可以同时成立。 | 当前窗口的四边、局部遮挡和分隔分别处理。`0` 是有效值。这里影响提示定位，不能单独解释搜索错位。 |
-| 展开与分窗 | [工程配置](../../openless-all/ios/project.yml) 已声明 iPad 和方向。设置根页仍是一个 `VStack`，`slidingTabCapsule` 无宽度上限，四页共用固定底部留白。 | 以内容能否放下决定分栏；底栏和页面分别计算宽度。展开态风险来自代码检查，待设备验证。 |
-| 键盘 | [共享几何](../../openless-all/ios/PlatformShared/SharedKeyboardModels.swift) 默认读主屏；[扩展](../../openless-all/ios/Keyboard/KeyboardViewController.swift) 转场用屏幕短边加 40 推断横屏。 | 改用宿主分配的宽度及当前环境；不能把一块变宽的键盘当作整机旋转。 |
+| 顶部搜索 | 截图中圆钮上缘紧贴屏幕，中心明显高于「设置」。[SettingsScreen](../../../openless-all/ios/App/UI/Screens/Settings/SettingsScreen.swift) 用系统大标题；[RootShellView](../../../openless-all/ios/App/UI/Shell/RootShellView.swift) 又将 `SettingsTopSearchOverlayHost` 顶对齐到根层，仅加横向边距。两个布局没有共享行。 | 让标题和搜索由同一导航容器排版。不能靠给放大镜加固定 `offset` 来追标题。 |
+| 系统区域 | 根层 `initialSafeAreaTop()` 遍历所有场景、以 54 兜底；更新只接收正数。[DialogAPI](../../../openless-all/ios/App/UI/Dialog/DialogAPI.swift) 的提示也有 54 下限。零顶距与侧面有系统区域可以同时成立。 | 当前窗口的四边、局部遮挡和分隔分别处理。`0` 是有效值。这里影响提示定位，不能单独解释搜索错位。 |
+| 展开与分窗 | [工程配置](../../../openless-all/ios/project.yml) 已声明 iPad 和方向。设置根页仍是一个 `VStack`，`slidingTabCapsule` 无宽度上限，四页共用固定底部留白。 | 以内容能否放下决定分栏；底栏和页面分别计算宽度。展开态风险来自代码检查，待设备验证。 |
+| 键盘 | [共享几何](../../../openless-all/ios/PlatformShared/SharedKeyboardModels.swift) 默认读主屏；[扩展](../../../openless-all/ios/Keyboard/KeyboardViewController.swift) 转场用屏幕短边加 40 推断横屏。 | 改用宿主分配的宽度及当前环境；不能把一块变宽的键盘当作整机旋转。 |
 
 ### Duo 顶部的四个状态
 
@@ -149,11 +151,11 @@ Duo 竖向内屏只沿用下图的横向排列意图，由系统决定实际尺�
 
 | 竖屏参考 | 跨形态共用内容与行为 |
 | --- | --- |
-| [HomeScreen](../../openless-all/ios/App/UI/Screens/Home/HomeScreen.swift) | 三张画报为按住说话、风格与翻译、账户与同步；下方直接是 2 × 2 设置快捷卡。移除旧统计占位。 |
-| [VocabularyScreen](../../openless-all/ios/App/UI/Screens/Vocabulary/VocabularyScreen.swift) | 顶部常驻 44 高「搜索词条」，管理菜单包含切换 / 新建词典、来源（所有、自动添加、手动添加）、选择、同步与清空。每条独立成卡，最小高 60，间距 10，显示自动添加标记、非零使用次数、启停状态和停用删除线。长按进入选择，支持连续框选。自建词典可改名、批量编辑、逐行去重及删除。 |
-| [StylesScreen](../../openless-all/ios/App/UI/Screens/Styles/StylesScreen.swift) | 右上为选择和市场，导入放在 `+`。卡片显示名称、版本及可选作者，当前风格单独标识；多选排除内置风格，删除需确认。 |
-| [SettingsScreen](../../openless-all/ios/App/UI/Screens/Settings/SettingsScreen.swift) | 账户、输入与文字、界面语言与外观、关于。行图标为 22 线性 SVG，行最小高 52。语音识别、键盘、默认打字布局与开发者模式按当前状态显示摘要。 |
-| [KeyboardSettingsScreen](../../openless-all/ios/App/UI/Screens/Settings/KeyboardSettingsScreen.swift) · [TypingSettingsScreen](../../openless-all/ios/App/UI/Screens/Settings/TypingSettingsScreen.swift) | 高度为 90 / 100 / 110 / 120%，提供重置、三种语音入口、空格长按、反馈、添加与试用。打字设置包含默认布局、震动、句首大写、智能标点、英文联想与自动纠错和模糊拼音。 |
+| [HomeScreen](../../../openless-all/ios/App/UI/Screens/Home/HomeScreen.swift) | 三张画报为按住说话、风格与翻译、账户与同步；下方直接是 2 × 2 设置快捷卡。移除旧统计占位。 |
+| [VocabularyScreen](../../../openless-all/ios/App/UI/Screens/Vocabulary/VocabularyScreen.swift) | 顶部常驻 44 高「搜索词条」，管理菜单包含切换 / 新建词典、来源（所有、自动添加、手动添加）、选择、同步与清空。每条独立成卡，最小高 60，间距 10，显示自动添加标记、非零使用次数、启停状态和停用删除线。长按进入选择，支持连续框选。自建词典可改名、批量编辑、逐行去重及删除。 |
+| [StylesScreen](../../../openless-all/ios/App/UI/Screens/Styles/StylesScreen.swift) | 右上为选择和市场，导入放在 `+`。卡片显示名称、版本及可选作者，当前风格单独标识；多选排除内置风格，删除需确认。 |
+| [SettingsScreen](../../../openless-all/ios/App/UI/Screens/Settings/SettingsScreen.swift) | 账户、输入与文字、界面语言与外观、关于。行图标为 22 线性 SVG，行最小高 52。语音识别、键盘、默认打字布局与开发者模式按当前状态显示摘要。 |
+| [KeyboardSettingsScreen](../../../openless-all/ios/App/UI/Screens/Settings/KeyboardSettingsScreen.swift) · [TypingSettingsScreen](../../../openless-all/ios/App/UI/Screens/Settings/TypingSettingsScreen.swift) | 高度为 90 / 100 / 110 / 120%，提供重置、三种语音入口、空格长按、反馈、添加与试用。打字设置包含默认布局、震动、句首大写、智能标点、英文联想与自动纠错和模糊拼音。 |
 
 | 页面 | 收缩后 | 展开 / iPad |
 | --- | --- | --- |
@@ -174,7 +176,7 @@ Duo 竖向内屏只沿用下图的横向排列意图，由系统决定实际尺�
 | 录音、候选上屏 | 保留当前会话、输入上下文和候选序号；重排不触发再次录音、再次提交或清空。宿主实际销毁扩展时走现有生命周期恢复路径，单独验收。 |
 | 菜单、弹窗、删除 | 仅重算布局。编辑面板保留草稿；预览源消失则关闭预览。卡片与文字整体离场 → 腾出空间 → 其他卡片整体补位；尺寸中断时先结束旧几何动画，再按稳定 ID 排版，删除只提交一次。减弱动态效果时改淡入淡出。 |
 
-沿用 [L0–L7 分层图](./ios-ui-exploded-view.html)，边界调整如下：
+沿用 [L0–L7 分层图](../ios-ui-exploded-view.html)，边界调整如下：
 
 | 层 | 承载者与边界 |
 | --- | --- |

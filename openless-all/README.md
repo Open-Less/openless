@@ -161,7 +161,7 @@ Unsigned HAP output is placed under `${OPENLESS_CACHE_ROOT:-/data-win/openless-c
 
 ## iOS Build
 
-The native SwiftUI/UIKit app, keyboard extension, and Rust `CoreHost` live under [`openless-all/ios/`](ios/). Build an unsigned device `.ipa` locally (requires macOS with Xcode) via `./build ios`, or dispatch on GitHub Actions via `./build ios --cloud`. See [docs/design/ios-ui-architecture-redesign.md](../docs/design/ios-ui-architecture-redesign.md), [ios/KEYBOARD.md](ios/KEYBOARD.md), and [ios/MATERIALS.md](ios/MATERIALS.md) for entry points, keyboard notes, and external materials.
+The native SwiftUI/UIKit app, keyboard extension, and Rust `CoreHost` live under [`openless-all/ios/`](ios/). Build an unsigned device `.ipa` locally (requires macOS with Xcode) via `./build ios`, or dispatch on GitHub Actions via `./build ios --cloud`. See [docs/design/ios-iphone-duo-design.md](../docs/design/ios-iphone-duo-design.md), [ios/KEYBOARD.md](ios/KEYBOARD.md), and [ios/MATERIALS.md](ios/MATERIALS.md) for entry points, keyboard notes, and external materials.
 
 ## Third-Party Components
 

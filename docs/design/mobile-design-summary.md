@@ -1,9 +1,10 @@
-# OpenLess 移动端 UI 与动效设计规范
+# OpenLess 移动端 UI 与动效设计规范（多端参考摘要）
 
-> **唯一设计真源**：[mobile-ui-wireframe.html](./mobile-ui-wireframe.html)（单一最终交互原型 · 32 项实时元素动效标记 · 10 条全局铁律 · P01–P16 最终界面总览）
-> **覆盖平台**：iOS（SwiftUI / Liquid Glass）、Android（Kotlin Views）、HarmonyOS（ArkUI）
+> **原生 iPhone 产品规范与交互对照唯一入口（Duo v2）**：[ios-iphone-duo-design.md](./ios-iphone-duo-design.md) · [ios-iphone-duo-design.html](./ios-iphone-duo-design.html)（展示稿仅作交互对照，不代表客户端已实现）。
+> **多端历史动效原型参考**：[mobile-ui-wireframe.html](./mobile-ui-wireframe.html)（32 项历史元素动效标记 · 10 条全局铁律 · P01–P16 总览；仍供 Android / HarmonyOS 及 iOS 既有动效参考）。
+> **覆盖平台**：iOS（SwiftUI / Liquid Glass，以 Duo v2 为准）、Android（Kotlin Views）、HarmonyOS（ArkUI）
 >
-> **iOS 专项**：[竖屏、Duo、iPad 交互画板](./ios-adaptive-layout.html)复用上述动效与 SVG。iOS 的 `DOCK-01` / `FAB-01` 随动、`HOME-01` 四项快捷卡、`VOC-03` 固定搜索和菜单筛选、风格多选及设置分组以[自适应设计](./ios-adaptive-layout.md)为准。
+> **旧稿归档与冲突提示**：原自适应提案已归档至 [archive/ios-adaptive-layout.md](./archive/ios-adaptive-layout.md)（交互画板 [archive/ios-adaptive-layout.html](./archive/ios-adaptive-layout.html) 仍依赖 [mobile-ui-wireframe.html](./mobile-ui-wireframe.html)）。以下 §2–§3 中 `104pt` 净空、`56×56pt` 自绘 `+`、概览统计卡、`MKT-01` 下拉刷新等均为**旧原型历史标记**；按 Duo v2 全局准则，**桌面端与移动端一律禁止手动刷新按钮或下拉刷新（纯状态驱动更新）**，原生 iPhone 的导航、侧栏页面操作槽、词典正文顶搜与全宽键盘一律以 [ios-iphone-duo-design.md](./ios-iphone-duo-design.md) 为准。
 
 ---
 
@@ -24,7 +25,7 @@
 
 ---
 
-## 2. 导航架构与模块映射
+## 2. 导航架构与模块映射（历史原型基线）
 
 ```mermaid
 flowchart LR
@@ -49,7 +50,7 @@ flowchart LR
 
 ---
 
-## 3. 元素动效标记索引（对应交互原型 `元素动效标记`）
+## 3. 元素动效标记索引（对应历史交互原型 `mobile-ui-wireframe.html`）
 
 - **全局基础与导航**：`BG-01`（持久共享背景）、`BG-02`（天蓝氛围与纯平深色）、`NAV-01`（滚动联动大标题与渐进模糊顶栏）、`NAV-02`（左缘 1:1 交互滑返）、`TOAST-01`（导航栏下方非阻塞提示）、`ACT-01`（官方 iOS Action Sheet 与三轨重排）
 - **底栏与概览**：`DOCK-01`（`[概览|词典|风格|设置]` 4 项底栏弹性滑块与 104pt 净空）、`FAB-01`（`+` 液态 Metaball 飞出菜单：全根页统一含 风格市场 / 翻译 / 历史）、`HERO-01`（3 滑块画报原位切换）、`HOME-01`（统计卡直达历史与 2×2 设置快捷卡）
