@@ -44,7 +44,8 @@ fn definitions(available: AskToolSet) -> impl Iterator<Item = (&'static str, &'s
             schema("expression"),
         )),
     ].into_iter().flatten().chain(
-        crate::assistant::tools::definitions().filter(move |_| available.assistant)
+        crate::assistant::tools::definitions()
+            .filter(move |(name, _, _)| available.allows_assistant_tool(name))
     )
 }
 
@@ -468,7 +469,7 @@ fn finish_call(
                 edit_target: decision.edit_target,
             }
         }
-        Some(name) if available.assistant => {
+        Some(name) if available.allows_assistant_tool(name) => {
             crate::assistant::tools::parse_call(name, args).map_err(|_| invalid())?
         }
         _ => return Err(invalid()),
@@ -487,6 +488,24 @@ mod tests {
         AskEditTarget, AskIntentContinuation, AskModelMessage, AskModelRole, AskRoute,
     };
     use crate::llm_protocol::TextEventStream;
+
+    #[test]
+    fn offline_turn_advertises_and_accepts_only_local_tools() {
+        let available = AskToolSet {
+            assistant: true,
+            calculator: true,
+            local_tools_only: true,
+            ..Default::default()
+        };
+        let names: Vec<_> = definitions(available).map(|(name, _, _)| name).collect();
+        assert_eq!(names, ["calculator", "read_context"]);
+        for name in ["read_page", "github_releases"] {
+            assert!(!available.allows(&AskToolCall::Assistant {
+                name: name.into(),
+                arguments: json!({}),
+            }));
+        }
+    }
 
     #[test]
     fn assistant_read_tools_round_trip_on_all_four_protocols_without_granting_other_names() {

@@ -4966,7 +4966,6 @@ impl OpenLessBackend {
         &self.deps.services
     }
 
-    #[cfg(feature = "ask-attachments")]
     pub fn create_standalone_ask(
         &self,
         context: Arc<dyn crate::ask::ContextProvider>,
@@ -6231,6 +6230,23 @@ impl OpenLessBackend {
             text, offset: 0, is_final: false,
         }));
         drop(state);
+    }
+
+    /// Check capture ownership in a single nonblocking read for the native
+    /// Fn+Space hook. If the state is busy, leave the ordinary shortcut alone.
+    pub fn can_start_voice_qa_hotkey(&self) -> bool {
+        let Ok(state) = self.state.try_read() else {
+            return false;
+        };
+        !matches!(
+            state.dictation.phase,
+            DictationPhase::Starting | DictationPhase::Recording
+        ) || state
+            .dictation_context
+            .as_ref()
+            .map(|context| context.output_target)
+            .or(state.dictation_start_output_target)
+            == Some(DictationOutputTarget::AskComposer)
     }
 
     pub fn snapshot(&self) -> BackendSnapshot {
@@ -18334,6 +18350,68 @@ mod tests {
             assert_eq!(backend.list_history().unwrap(), original);
             backend.shutdown().await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn voice_qa_hotkey_defers_to_busy_state_and_ordinary_recordings() {
+        let (backend, _) = backend();
+        backend.start().await.unwrap();
+        assert!(backend.can_start_voice_qa_hotkey());
+        {
+            let _writer = backend.state.write().unwrap();
+            assert!(!backend.can_start_voice_qa_hotkey());
+        }
+        let id = backend.start_dictation().await.unwrap();
+        assert!(!backend.can_start_voice_qa_hotkey());
+        backend.cancel_dictation(Some(id)).await.unwrap();
+        assert!(backend.can_start_voice_qa_hotkey());
+        backend.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn ask_composer_voice_qa_never_inserts_or_pollutes_history_and_rejects_stale_starts() {
+        use crate::testing::{FixtureDictationEngine, FixtureTextInserter};
+
+        let data = TestDataDir::new("ask-composer-voice-qa-isolation");
+        let engine = Arc::new(FixtureDictationEngine::successful(
+            "原始语音",
+            "什么是 Rust 的所有权",
+        ));
+        let inserter = Arc::new(FixtureTextInserter::with_outcome(InsertOutcome::Inserted));
+        let backend = OpenLessBackend::new(
+            BackendConfig {
+                data_dir: data.path().to_owned(),
+                ..BackendConfig::default()
+            },
+            BackendDependencies {
+                host_actions: Arc::new(FakeHost::default()),
+                text_inserter: inserter.clone(),
+                dictation_engine: engine.clone(),
+                task_spawner: Arc::new(TokioTaskSpawner),
+                ..BackendDependencies::unsupported()
+            },
+        )
+        .unwrap();
+        backend.start().await.unwrap();
+
+        let stale = backend
+            .start_dictation_for_ask_composer(SessionId::new(), || false)
+            .await
+            .unwrap_err();
+        assert_eq!(stale.code, BackendErrorCode::Cancelled);
+
+        let id = SessionId::new();
+        backend
+            .start_dictation_for_ask_composer(id, || true)
+            .await
+            .unwrap();
+        let result = backend.stop_dictation_session(id).await.unwrap();
+        assert_eq!(result.polished_text, "什么是 Rust 的所有权");
+        assert_eq!(result.inserted, crate::types::InsertStatus::NotRequested);
+        assert!(!engine.contexts().last().unwrap().insertion.enabled);
+        assert!(inserter.actions().is_empty());
+        assert!(backend.list_history().unwrap().is_empty());
+        backend.shutdown().await.unwrap();
     }
 
     #[tokio::test]

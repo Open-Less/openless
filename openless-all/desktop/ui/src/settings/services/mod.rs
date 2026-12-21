@@ -2,6 +2,7 @@ mod account;
 mod editor;
 mod form;
 mod list;
+mod voice_qa;
 
 use crate::{
     shell::{Page, Workspace},
@@ -95,6 +96,7 @@ pub(crate) struct Services {
     opening_channel: Option<bool>,
     generation: u64,
     suite: bool,
+    voice_qa: voice_qa::VoiceQaModelSetting,
 }
 #[derive(Clone, Debug)]
 pub(crate) enum Next {
@@ -233,6 +235,7 @@ impl Workspace {
             _ => "llm",
         };
         self.refresh_channels(cx);
+        self.fetch_voice_qa_model(cx);
         match self.settings.sub {
             "deepseek" => self.open_suite(cx),
             "omni" => self.open_omni(cx),
@@ -484,7 +487,11 @@ impl Workspace {
             "models" => self.model_content(cx),
             _ => col(),
         };
-        body.child(content)
+        body = body.child(content);
+        if let Some(card) = self.voice_qa_settings_card(cx) {
+            body = body.child(card);
+        }
+        body
     }
 }
 

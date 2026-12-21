@@ -155,6 +155,11 @@ impl Plan {
         Ok(plan)
     }
 
+    pub(super) fn restrict_to_local_tools(&mut self) {
+        self.available.search = false;
+        self.available.local_tools_only = true;
+    }
+
     fn input_limit(&self, output: usize) -> Result<usize, BackendError> {
         self.caps
             .context_window
@@ -197,6 +202,38 @@ impl Plan {
             result.output = bounded_evidence(&result.output, budget)?;
         }
         self.results.push(result);
+        Ok(())
+    }
+
+    pub(super) fn push_search_evidence(
+        &mut self,
+        query: &str,
+        output: String,
+    ) -> Result<(), BackendError> {
+        let mut bounded = output;
+        let limit = self.input_limit(self.output)?;
+        let remaining = limit.saturating_sub(self.input_cost() + 512);
+        let budget = remaining.min(limit / 4);
+        if encoded_output_cost(&bounded) > budget {
+            bounded = bounded_evidence(&bounded, budget)?;
+        }
+        let payload = json!({
+            "proactiveWebSearch": {
+                "query": query,
+                "instruction": "Use only this verified web search evidence to answer the user's request and include traceable source URLs.",
+                "result": serde_json::from_str::<Value>(&bounded).unwrap_or(Value::String(bounded)),
+            }
+        })
+        .to_string();
+        if let Some(last) = self
+            .messages
+            .last_mut()
+            .filter(|message| message.role == AskModelRole::User)
+        {
+            last.parts.push(AskModelPart::Text(payload));
+        } else {
+            self.messages.push(text(AskModelRole::User, payload));
+        }
         Ok(())
     }
 
