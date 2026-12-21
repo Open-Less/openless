@@ -349,9 +349,6 @@ fn load_model(
     if content_hash.len() != 64 || !content_hash.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("compact LM content hash must be a SHA-256 hex digest".into());
     }
-    let ticket = registry
-        .optional_ticket(true, 200, false, true)
-        .ok_or_else(|| "compact LM disabled under memory pressure".to_string())?;
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     if file.metadata().map_err(|e| e.to_string())?.len() > MAX_MODEL_BYTES {
         return Err("compact LM exceeds 64 MiB size limit".into());

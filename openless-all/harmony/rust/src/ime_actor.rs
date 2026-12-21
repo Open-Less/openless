@@ -161,8 +161,10 @@ mod tests {
             std::thread::current().name().unwrap_or("test")
         ));
         std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(&directory.join("zh.tsv"), "nihao\\t你好\\t1\\n你\\t你\\t1\\n").unwrap();
+        std::fs::write(&directory.join("en.tsv"), "").unwrap();
         // Current OLX1 format: magic, kind, row count, offsets, pool length, sorted rows.
-        let rows = [("ni hao", "你好", 900u32), ("ni", "你", 300u32)];
+        let rows = [("ni", "你", 300u32), ("ni hao", "你好", 900u32)];
         let mut pack = b"OLX1".to_vec();
         pack.push(0); // Pinyin
         pack.extend((rows.len() as u32).to_le_bytes());
@@ -184,7 +186,7 @@ mod tests {
         let actors = NativeImeActors::new(1).unwrap();
         let created: serde_json::Value =
             serde_json::from_str(&actors.create(&config.to_string())).unwrap();
-        assert_eq!(created["ok"], true);
+        assert_eq!(created["ok"], true, "{created}");
         let h = created["handle"].as_str().unwrap();
         let dispatch = |request: u64, command: serde_json::Value| {
             let frame =

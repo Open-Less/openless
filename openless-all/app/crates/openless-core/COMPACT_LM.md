@@ -12,10 +12,10 @@ Both files are size-limited, SHA-256 checked, and fully parsed before one immuta
 Bundle generations increase on each successful publication. The legacy `install` and
 `snapshot` API remains available as a single-table compatibility path. New engine
 instances prefer the bundle and use the legacy table for both roles only when no bundle
-has been published. Word evidence can be disabled on an engine with
-`set_word_evidence_enabled(false)`. It is enabled by default to preserve current scores.
-The independent model tokenizers remain model-defined, so this API does not imply that
-the two vocabularies share token boundaries.
+has been published. `set_word_evidence_enabled(true)` explicitly opts into word-level evidence. It is disabled
+by default because the OLZHNG1 tokenizer is not guaranteed to match native lexicon
+edges. The independent model tokenizers remain model-defined, so this API does not
+imply that the two vocabularies share token boundaries.
 
 A missing file returns `Ok(false)` without replacing any already installed model.
 Invalid data returns an error without replacing it. Pressure disables publication
