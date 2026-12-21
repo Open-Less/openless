@@ -142,6 +142,9 @@ def stage_android_rime(opts, root, library, data):
         raise RuntimeError('Android libc++_shared.so missing')
     shutil.copy2(stl[0], libraries)
     shutil.copytree(data, destination / 'assets/rime', dirs_exist_ok=True)
+    # Always rebuild pinned OLX assets, including when the JNI/data cache was reused.
+    run(sys.executable, APP / 'scripts/build-mobile-ime-olx.py',
+        '--output', destination / 'assets/rime')
     deployer = shutil.which('rime_deployer')
     if deployer:
         pre_user = root / 'prebuilt-user'

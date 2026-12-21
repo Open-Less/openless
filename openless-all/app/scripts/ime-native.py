@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Offline compiler. Sources NOT cleared for redistribution. No mobile build hook.
+"""OLX1 compiler and source exploration utility. This CLI may download sources.
+
+The offline mobile build hook is build-mobile-ime-olx.py and only stages the
+SHA-pinned GPL Rime Ice base/characters/English allowlist with source and notices.
+Other sources below retain their individual license/review requirements.
 
 python3 scripts/ime-native.py /tmp/ime characters cjk --cjk-extra /tmp/reviewed.tsv
 Extra rows: character TAB toneless pinyin (comma-separated, ü as v). The pinned

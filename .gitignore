@@ -178,3 +178,6 @@ coverage/
 # AOCI agent host integration (machine-bound; do not commit)
 .pi/mcp.json
 .pi/mcp.json.backup.*
+
+# Offline mobile IME compiler outputs are packaging artifacts.
+*.olx
