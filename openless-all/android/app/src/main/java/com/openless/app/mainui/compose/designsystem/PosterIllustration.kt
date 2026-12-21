@@ -33,7 +33,8 @@ import com.openless.app.mainui.compose.designsystem.mochi.PosterGlyph
 
 private const val WaveStepMillis = 40
 private val microphoneBlue = Color(0xFF3D7EFF)
-private val returnBlue = Color(0xFF007AFF)
+// Darken the wireframe blue only on the return key for at least 4.5:1 contrast with its 9sp white label.
+private val returnBlue = Color(0xFF006EE6)
 private val minutesTeal = Color(0xFF30B0C7)
 // Keep the wireframe tint, but darken its light-mode ink for at least 4.5:1 contrast at 10.5sp.
 private val minutesLightInk = Color(0xFF007080)

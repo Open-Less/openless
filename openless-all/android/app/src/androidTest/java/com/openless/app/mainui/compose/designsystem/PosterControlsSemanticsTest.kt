@@ -51,8 +51,11 @@ class PosterControlsSemanticsTest {
                 val colors = tokens.colors
                 val forced = preferences.forcedColors
                 composeTestRule.runOnIdle { theme.value = tokens; page.intValue = 0 }
-                assertPaint("换行", if (forced) colors.accent else Color(0xFF007AFF),
-                    if (forced) colors.onAccent else Color.White)
+                assertPaint("换行",
+                    if (forced) colors.accent else Color(0xFF006EE6),
+                    if (forced) colors.onAccent else Color.White,
+                    minContrast = 4.5f,
+                )
                 assertPaint("空格", if (dark) colors.surfaceMuted else colors.surfaceElevated, colors.contentPrimary)
                 val pill = composeTestRule.onNodeWithTag("poster.keyboard.style", useUnmergedTree = true)
                     .captureToImage().toPixelMap()
