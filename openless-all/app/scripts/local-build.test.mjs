@@ -94,6 +94,7 @@ assert.match(artifactsAll.stdout, /gh workflow run build\.yml .* -f platform=all
 assert.match(artifactsAll.stdout, /gh run download <run-id>/);
 
 // Single-parameter platform tests run checks and build/stage that platform's artifact.
+const localEnv = { ...process.env, CI: 'false', GITHUB_ACTIONS: 'false' };
 for (const [platform, expectation] of [
   ['macos', /build-mac\.sh/],
   ['windows', /build --locked --timings --bin openless/],
@@ -101,11 +102,11 @@ for (const [platform, expectation] of [
   ['ios', /build\.sh device/],
   ['frontend', /frontend-test-runner\.mjs/],
 ]) {
-  const testRun = captureCli(['test', platform, '--dry-run']);
+  const testRun = captureCli(['test', platform, '--dry-run'], localEnv);
   assert.equal(testRun.status, 0, `${platform}: ${testRun.stderr}`);
   assert.match(testRun.stdout, expectation, platform);
   assert.match(testRun.stdout, new RegExp(`\\[artifacts\\] .*artifacts/${platform}`), platform);
-  const shorthand = captureCli([`test-${platform}`, '--dry-run']);
+  const shorthand = captureCli([`test-${platform}`, '--dry-run'], localEnv);
   assert.equal(shorthand.status, 0, `${platform} shorthand: ${shorthand.stderr}`);
   assert.match(shorthand.stdout, expectation, `${platform} shorthand`);
 }
