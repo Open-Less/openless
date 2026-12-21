@@ -68,6 +68,11 @@ impl Workspace {
         let core = &self.desktop.core;
         match &event.kind {
             Event::InsertFallback(payload) => {
+                // Linux keeps last-resort clipboard recovery silent. The backend
+                // still reports CopiedFallback so delivery is never overstated.
+                if cfg!(target_os = "linux") {
+                    return;
+                }
                 if core
                     .snapshot()
                     .dictation
