@@ -1,0 +1,275 @@
+#!/usr/bin/env bash
+# Exercise the shipped Linux desktop's microphone -> HTTP ASR -> editor path.
+# Private X11 display, D-Bus, Secret Service, PulseAudio, and temporary HOME.
+set -euo pipefail
+if (( $# != 1 )); then
+  echo "Usage: $0 <openless-desktop-bin>" >&2
+  exit 2
+fi
+app=$(realpath "$1")
+test -x "$app"
+for tool in dbus-run-session xvfb-run openbox xdotool xprop xclip xmessage gnome-keyring-daemon \
+    pulseaudio pactl pacat gdbus python3; do
+  command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 2; }
+done
+sandbox=$(mktemp -d)
+trap 'rm -rf -- "$sandbox"' EXIT
+env -i HOME="$sandbox" XDG_RUNTIME_DIR="$sandbox" PATH="$PATH" LANG=C.UTF-8 \
+  OPENLESS_DATA_DIR="$sandbox/data" PULSE_SERVER="unix:$sandbox/pulse/native" \
+  ALSA_CONFIG_PATH=/dev/null NO_PROXY=127.0.0.1 HTTPS_PROXY=http://127.0.0.1:1 \
+  HTTP_PROXY=http://127.0.0.1:1 \
+  timeout 100 dbus-run-session -- xvfb-run -a -s '-screen 0 1440x990x24' \
+  bash -euo pipefail -s -- "$app" <<'SESSION'
+cd "$HOME"
+app=$1
+cleanup() {
+  if (( $? )); then
+    grep -E "WARN|invalid|\[hotkey\]" app.log 2>/dev/null | tail -18 || true
+    for f in editor app.log editor.log status.json history.json access.json keyring.log; do
+      if [[ -f $f ]]; then echo "=== $f ==="; tail -c 1400 "$f"; echo; fi
+    done
+  fi
+  for child in "${wallet:-}" $(jobs -pr); do kill "$child" 2>/dev/null || true; done
+  wait || true
+}
+trap cleanup EXIT
+mkdir -m 700 pulse
+printf fixture | gnome-keyring-daemon --unlock --components=secrets --foreground >keyring.log 2>&1 &
+wallet=$!
+openbox >wm.log 2>&1 &
+pulseaudio -n --daemonize=no --exit-idle-time=-1 -L module-native-protocol-unix \
+  -L 'module-null-sink sink_name=ol_qa' >pulse.log 2>&1 &
+for i in {1..60}; do
+  if pactl info >/dev/null 2>&1 && xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id' &&
+     gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+       --method org.freedesktop.DBus.NameHasOwner org.freedesktop.secrets | grep -q true; then
+    break
+  fi
+  sleep .1
+done
+pactl load-module module-remap-source master=ol_qa.monitor source_name=ol_fixture \
+  source_properties=device.description=OpenLessFixture >/dev/null
+pactl set-default-source ol_fixture
+python3 - <<'PCM' | pacat --device=ol_qa --raw --format=s16le --rate=16000 --channels=1 --latency-msec=20 2>pacat.log &
+import array, math, sys
+samples = array.array("h", (int(8500 * math.sin(2 * math.pi * 440 * i / 16000)) for i in range(16000)))
+try:
+    for _ in range(100):
+        sys.stdout.buffer.write(samples)
+except BrokenPipeError:
+    pass
+PCM
+
+"$app" --minimized >app.log 2>&1 &
+pid=$!
+call() { timeout 6 "$app" ctl config call "$1"; }
+wait_phase() {
+  for i in {1..60}; do
+    kill -0 "$pid"
+    if timeout 3 "$app" ctl status --json >status.json 2>/dev/null &&
+       python3 -c 'import json,sys;s=json.load(open("status.json"));sys.exit(not(s["ok"] and s["dictationPhase"]==sys.argv[1]))' "$1"; then
+      return
+    fi
+    sleep .1
+  done
+  echo "Timed out waiting for $1" >&2
+  return 1
+}
+wait_phase Idle
+python3 -c 'import json;s=json.load(open("status.json"));assert s["keyring"]=="Ready" and not s["headless"]'
+# Re-open the persisted database, then prove the saved Auto mode by
+# exercising both a short latch and a held press on the new instance.
+call update_setting_fields <<<'{"edits":{"/hotkey/mode":"auto","/dictationHotkey":{"primary":"F9","modifiers":[]}}}' >/dev/null
+timeout 6 "$app" ctl quit
+wait "$pid"
+"$app" --minimized >>app.log 2>&1 &
+pid=$!
+wait_phase Idle
+call get_settings <<<'{}' | python3 -c 'import sys,json;s=json.load(sys.stdin);assert s["hotkey"]["mode"]=="auto" and s["dictationHotkey"]["primary"]=="F9"'
+call enable_linux_text_access <<<'{}' >access.json
+
+# A real GTK widget receives edits. Only the transcription endpoint is simulated.
+python3 -u - >editor.log 2>&1 <<'EDITOR' &
+import array, io, json, threading, wave
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from email.parser import BytesParser
+from email.policy import default
+from pathlib import Path
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk
+
+answers = [
+    "请检查 src/main.rs 的 foo_bar。\n    let ok = true;\n保留 UTF-8 🚀。",
+    "接着运行 cargo test --locked。",
+    "按住期间保留 snake_case。",
+    "Ctrl+K 用于测试长按。",
+    "切回原窗口也不能沿用旧目标。",
+    "不得送到刚切换的窗口。",
+]
+for i in range(len(answers)):
+    Path("expected" + str(i + 1)).write_text("".join(answers[:i + 1]))
+
+class Asr(BaseHTTPRequestHandler):
+    def do_POST(self):
+        assert self.path == "/v1/audio/transcriptions", self.path
+        assert self.headers.get("Authorization") == "Bearer fixture"
+        header = "Content-Type: " + self.headers["Content-Type"] + "\r\n\r\n"
+        message = BytesParser(policy=default).parsebytes(
+            header.encode() + self.rfile.read(int(self.headers["Content-Length"])))
+        payload = next(item.get_payload(decode=True) for item in message.iter_parts()
+                       if item.get_param("name", header="content-disposition") == "file")
+        with wave.open(io.BytesIO(payload), "rb") as audio:
+            assert audio.getsampwidth() == 2 and audio.getnchannels() == 1
+            samples = array.array("h", audio.readframes(audio.getnframes()))
+            assert len(samples) > audio.getframerate() // 4 and max(samples) > 1000
+        index = self.server.calls
+        self.server.calls += 1
+        Path("requests").write_text(str(self.server.calls))
+        reply = json.dumps({"text": answers[index]}, ensure_ascii=False).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(reply)))
+        self.end_headers()
+        self.wfile.write(reply)
+
+server = HTTPServer(("127.0.0.1", 0), Asr)
+server.calls = 0
+threading.Thread(target=server.serve_forever, daemon=True).start()
+other = Gtk.Window(title="OpenLess secondary fixture")
+secondary = Gtk.TextView()
+secondary.get_buffer().connect("changed", lambda *_: Path("misdirected").touch())
+other.add(secondary)
+other.show_all()
+window = Gtk.Window(title="OpenLess input fixture")
+view = Gtk.TextView()
+buffer = view.get_buffer()
+buffer.connect("changed", lambda buf: Path("editor").write_text(buf.get_text(*buf.get_bounds(), True)))
+window.add(view)
+window.set_default_size(800, 480)
+window.show_all()
+view.grab_focus()
+Path("port").write_text(str(server.server_port))
+Gtk.main()
+EDITOR
+editor_pid=$!
+for i in {1..50}; do kill -0 "$editor_pid"; if test -s port; then break; fi; sleep .1; done
+endpoint="http://127.0.0.1:$(cat port)/v1"
+credential() {
+  printf '{"account":"asr.%s","provider":"openai-compatible","value":"%s"}' "$1" "$2" | call set_credential >/dev/null
+}
+credential endpoint "$endpoint"
+credential api_key fixture
+credential model whisper-1
+call set_active_asr_provider <<<'{"provider":"openai-compatible"}' >/dev/null
+call update_setting_fields <<'SETTINGS' >/dev/null
+{"edits":{"/audioCueOnRecord":false,"/polishSkipMaxChars":256,"/multimodalPipelineEnabled":false,"/streamingInsert":false,"/cursorContextEnabled":true,"/translationHotkey":{"primary":"F10","modifiers":[]},"/skipAutoStyleHotkey":{"primary":"","modifiers":[]}}}
+SETTINGS
+
+editor=$(timeout 5 xdotool search --sync --onlyvisible --name '^OpenLess input fixture$' | head -1)
+timeout 5 xdotool windowactivate --sync "$editor"
+for i in {1..50}; do
+  if call get_linux_text_access_status <<<'{}' >access.json && grep -Eq '"targetAvailable": *true' access.json; then break; fi
+  sleep .1
+done
+grep -Eq '"targetAvailable": *true' access.json
+printf 'clipboard sentinel' | xclip -i -selection clipboard 2>clipboard.log
+stdbuf -oL xprop -spy -root _NET_ACTIVE_WINDOW >focus.log &
+for round in 1 2 3 4; do
+  test "$(xdotool getactivewindow)" = "$editor"
+  case $round in
+    1) xdotool key F9 ;;
+    2) timeout 5 "$app" --toggle-dictation ;;
+    3) xdotool keydown F9 ;;
+    4)
+      call update_setting_fields <<<'{"edits":{"/hotkey/mode":"hold","/dictationHotkey":{"primary":"K","modifiers":["ctrl"]}}}' >/dev/null
+      sleep .15
+      xdotool keydown Control_L keydown k
+      ;;
+  esac
+  wait_phase Recording
+  if (( round == 4 )); then
+    xdotool keyup Control_L
+    sleep .6
+  fi
+  sleep .72
+  case $round in
+    1) xdotool key F9 ;;
+    2) timeout 5 "$app" --toggle-dictation ;;
+    3) xdotool keyup F9 ;;
+    4) xdotool keyup k ;;
+  esac
+  wait_phase Idle
+  for i in {1..100}; do
+    if cmp -s "expected$round" editor; then break; fi
+    sleep .1
+  done
+  call list_history <<<'{}' >history.json
+  python3 - "$round" <<'CHECK'
+import json, sys
+entries = json.load(open("history.json"))
+assert len(entries) == int(sys.argv[1]) and all(e["insertStatus"] == "inserted" for e in entries)
+CHECK
+  cmp "expected$round" editor
+  test "$(cat requests)" = "$round"
+  test "$(xdotool getactivewindow)" = "$editor"
+  test "$(xclip -o -selection clipboard)" = "clipboard sentinel"
+  if grep -vF "$(printf '0x%x' "$editor")" focus.log | grep -q 'window id'; then
+    cat focus.log
+    exit 1
+  fi
+done
+# When a passive grab masks focus events, even an X client without
+# accessibility support must invalidate the original field.
+xmessage -title "OpenLess X11 fixture" "Window without AT-SPI" >/dev/null 2>&1 &
+other=$(timeout 5 xdotool search --sync --onlyvisible --name '^OpenLess X11 fixture$' | head -1)
+second=$(timeout 5 xdotool search --sync --onlyvisible --name '^OpenLess secondary fixture$' | head -1)
+call update_setting_fields <<<'{"edits":{"/dictationHotkey":{"primary":"F9","modifiers":[]}}}' >/dev/null
+timeout 5 xdotool windowactivate --sync "$editor"
+for round in 5 6; do
+  for i in {1..50}; do
+    if call get_linux_text_access_status <<<'{}' >access.json && grep -Eq '"targetAvailable": *true' access.json; then break; fi
+    sleep .1
+  done
+  grep -Eq '"targetAvailable": *true' access.json
+  sleep .15
+  xdotool keydown F9
+  wait_phase Recording
+  if (( round == 5 )); then
+    timeout 5 xdotool windowactivate --sync "$other"
+    sleep .2
+    timeout 5 xdotool windowactivate --sync "$editor"
+    expected_window=$editor
+  else
+    timeout 5 xdotool windowactivate --sync "$second"
+    expected_window=$second
+  fi
+  sleep .55
+  xdotool keyup F9
+  wait_phase Idle
+  for i in {1..100}; do
+    call list_history <<<'{}' >history.json
+    if python3 -c 'import sys,json;sys.exit(len(json.load(open("history.json")))!=int(sys.argv[1]))' "$round"; then break; fi
+    sleep .1
+  done
+  python3 - "$round" <<'CHECK'
+import json, sys
+from pathlib import Path
+n = int(sys.argv[1])
+entries = json.load(open("history.json"))
+answer = Path(f"expected{n}").read_text()[len(Path(f"expected{n-1}").read_text()):]
+assert len(entries) == n and entries[0]["finalText"] == answer
+assert entries[0]["insertStatus"] == "failed", entries[0]["insertStatus"]
+CHECK
+  test "$(xdotool getactivewindow)" = "$expected_window"
+  test "$(xclip -o -selection clipboard)" = "clipboard sentinel"
+  cmp expected4 editor
+  test ! -e misdirected
+  test "$(cat requests)" = "$round"
+done
+timeout 6 "$app" ctl quit
+wait "$pid"
+cmp expected4 editor
+test ! -e misdirected
+echo "PASS Linux desktop persisted Auto (tap and hold), CLI and chord Hold: isolated microphone, wallet and local ASR, four exact GTK edits, both focus switches rejected"
+SESSION

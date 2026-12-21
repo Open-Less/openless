@@ -49,7 +49,6 @@ chrono = { version = "0.4", features = ["serde"] }
 tempfile = "3"
 tar = "0.4"
 futures-util = "0.3"
-global-hotkey = "0.6"
 log = "0.4"
 env_logger = { version = "0.11", default-features = false, features = ["auto-color"] }
 parking_lot = "0.12"

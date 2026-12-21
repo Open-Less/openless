@@ -229,6 +229,12 @@ impl NativeQaRuntimeAdapter {
 }
 
 impl QaRuntimeAdapter for NativeQaRuntimeAdapter {
+    fn voice_questions_available(&self) -> bool {
+        // The desktop has no question panel to own or cancel a recording.
+        // Selection editing has its own visible surface and permission path.
+        false
+    }
+
     fn clear_pending_input(&self) {
         self.host_context.pending.lock().take();
     }

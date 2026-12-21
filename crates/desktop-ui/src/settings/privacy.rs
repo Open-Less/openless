@@ -54,39 +54,255 @@ impl Privacy {
     }
 
     pub(super) fn hotkey_failed(&self) -> bool {
-        self.hotkey
-            .as_ref()
-            .is_some_and(|v| v.state == HotkeyStatusState::Failed)
+        self.hotkey.as_ref().is_some_and(needs_permission_retry)
     }
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum HotkeyIssue {
+    RegistrationFailed {
+        partial: bool,
+        body: Option<SharedString>,
+    },
+    Unavailable {
+        body: Option<SharedString>,
+        input_monitoring: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HotkeyBadgeTone {
+    Success,
+    Neutral,
+    Warning,
+    Error,
+}
+
+fn non_empty_text(text: &str) -> Option<SharedString> {
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| SharedString::from(trimmed.to_owned()))
+}
+
+pub(super) fn classify_hotkey_status(status: &HotkeyStatus) -> Option<HotkeyIssue> {
+    let installed = status.state == HotkeyStatusState::Installed;
+    let status_msg = status.message.as_deref().and_then(non_empty_text);
+    match status.last_error.as_ref() {
+        Some(err) if err.code == "registration_failed" => Some(HotkeyIssue::RegistrationFailed {
+            partial: installed,
+            body: status_msg.or_else(|| non_empty_text(&err.message)),
+        }),
+        Some(err) => Some(HotkeyIssue::Unavailable {
+            body: status_msg.or_else(|| non_empty_text(&err.message)),
+            input_monitoring: err.code == "input_monitoring_unconfirmed",
+        }),
+        None if status.state == HotkeyStatusState::Failed => Some(HotkeyIssue::Unavailable {
+            body: status_msg,
+            input_monitoring: false,
+        }),
+        None => None,
+    }
+}
+
+fn needs_permission_retry(status: &HotkeyStatus) -> bool {
+    status.state == HotkeyStatusState::Failed
+        && status
+            .last_error
+            .as_ref()
+            .is_none_or(|err| err.code != "registration_failed")
+}
+
 impl Workspace {
+    fn hotkey_issue_copy(&self, issue: &HotkeyIssue) -> (SharedString, Vec<SharedString>, bool) {
+        let (title_key, raw_body, fallback_key, partial) = match issue {
+            HotkeyIssue::RegistrationFailed { partial, body } => (
+                if *partial {
+                    "desktop.hotkeyPartialFailedTitle"
+                } else {
+                    "desktop.hotkeyRegistrationFailedTitle"
+                },
+                body.as_ref(),
+                "desktop.hotkeyRegistrationFailedDesc",
+                *partial,
+            ),
+            HotkeyIssue::Unavailable { body, .. } => (
+                "desktop.hotkeyFailedTitle",
+                body.as_ref(),
+                "settings.permissions.hotkeyFailed",
+                false,
+            ),
+        };
+        let lines = raw_body
+            .map(|text| {
+                text.lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .map(|line| SharedString::from(line.to_owned()))
+                    .collect::<Vec<_>>()
+            })
+            .filter(|lines| !lines.is_empty())
+            .unwrap_or_else(|| vec![self.t(fallback_key)]);
+        (self.t(title_key), lines, partial)
+    }
+
+    pub(super) fn hotkey_issue_banner(
+        &self,
+        in_privacy: bool,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let issue = self
+            .settings
+            .privacy
+            .hotkey
+            .as_ref()
+            .and_then(classify_hotkey_status)?;
+        let (title, lines, partial) = self.hotkey_issue_copy(&issue);
+        let p = self.p;
+        let stacked = self.prefs.stacked_row_layout || self.size.width < 830.;
+        let (bg, border, accent) = if partial {
+            let amber_bg = Hsla::from(rgb(if p.dark { 0xfbbf24 } else { 0xd97706 }));
+            let amber_fg = Hsla::from(rgb(if p.dark { 0xfbbf24 } else { 0xb45309 }));
+            (
+                amber_bg.opacity(if p.dark { 0.16 } else { 0.10 }),
+                amber_bg.opacity(0.28),
+                amber_fg,
+            )
+        } else {
+            (
+                p.red.opacity(if p.dark { 0.14 } else { 0.08 }),
+                p.red.opacity(0.24),
+                p.red,
+            )
+        };
+        let action = match (&issue, in_privacy) {
+            (HotkeyIssue::RegistrationFailed { .. }, true) => Some((
+                "privacy-open-shortcuts",
+                "desktop.openShortcuts",
+                "shortcuts",
+            )),
+            (HotkeyIssue::Unavailable { .. }, false) => Some((
+                "shortcuts-host-open-perms",
+                "desktop.openPermissions",
+                "privacy",
+            )),
+            _ => None,
+        };
+        let live_id = if in_privacy {
+            "privacy-hotkey-live-region"
+        } else {
+            "shortcuts-hotkey-live-region"
+        };
+        let live_text = format!(
+            "{title} —\u{00A0}{}",
+            lines
+                .iter()
+                .map(|line| line.as_ref())
+                .collect::<Vec<&str>>()
+                .join(" ")
+        )
+        .into();
+        let body = col()
+            .gap(dp(4.))
+            .min_w_0()
+            .when_else(stacked, |d| d.w_full(), |d| d.flex_1())
+            .child(paragraph(title, 13., accent).font_weight(FontWeight::SEMIBOLD))
+            .child(
+                col()
+                    .gap(dp(2.))
+                    .w_full()
+                    .min_w_0()
+                    .children(lines.into_iter().map(|line| paragraph(line, 12.5, p.text))),
+            );
+        Some(
+            div()
+                .flex()
+                .relative()
+                .w_full()
+                .min_w_0()
+                .p(dp(12.))
+                .gap(dp(10.))
+                .rounded(radius::inner(radius::CARD, 16.))
+                .bg(bg)
+                .border_1()
+                .border_color(border)
+                .when_else(
+                    stacked,
+                    |d| d.flex_col().items_start(),
+                    |d| d.flex_row().items_start().justify_between(),
+                )
+                .child(crate::access::live_region(live_id, live_text, !partial))
+                .child(
+                    row()
+                        .items_start()
+                        .gap(dp(8.))
+                        .min_w_0()
+                        .when_else(stacked, |d| d.w_full(), |d| d.flex_1())
+                        .child(div().pt(dp(2.)).flex_shrink_0().child(icon("alert", 15., accent)))
+                        .child(body),
+                )
+                .when_some(action, |d, (id, label_key, section)| {
+                    d.child(
+                        p.button(id, self.t(label_key))
+                            .flex_shrink_0()
+                            .on_press(self.click(cx, move |s, _, cx| {
+                                s.route_settings(section, "", cx)
+                            })),
+                    )
+                }),
+        )
+    }
+
     pub(super) fn hotkey_status(&mut self, status: HotkeyStatus, cx: &mut Context<Self>) {
-        let failed = status.state == HotkeyStatusState::Failed;
         let installed = status.state == HotkeyStatusState::Installed;
-        let msg = status.message.clone();
+        let issue = classify_hotkey_status(&status);
         self.settings.privacy.hotkey = Some(status);
         if installed {
-            self.resolve_notification("hotkey-failed", cx);
             self.resolve_notification("platform-start-failed", cx);
-        } else if failed && !(self.page == Page::Settings && self.settings.section == "privacy") {
-            let body = msg
-                .map(SharedString::from)
-                .unwrap_or_else(|| self.t("settings.permissions.hotkeyFailed"));
-            let spec = crate::notifications::NotificationSpec::new(
-                self.t("desktop.hotkeyFailedTitle"),
-                body,
-                crate::notifications::NotifKind::Error,
-            )
-            .key("hotkey-failed")
-            .decision()
-            .action(crate::notifications::NotifAction::primary(
-                self.t("desktop.openPermissions"),
-                std::rc::Rc::new(|s, _, cx| {
-                    s.go(Page::Settings, cx);
-                    s.route_settings("privacy", "", cx);
-                }),
-            ));
-            self.notify(spec, cx);
+        }
+        match issue {
+            None => {
+                if installed {
+                    self.resolve_notification("hotkey-failed", cx);
+                }
+            }
+            Some(issue) => {
+                let on_hotkey_page = self.page == Page::Settings
+                    && matches!(self.settings.section, "shortcuts" | "privacy");
+                if !on_hotkey_page {
+                    let (title, lines, partial) = self.hotkey_issue_copy(&issue);
+                    let body = lines
+                        .iter()
+                        .map(|line| line.as_ref())
+                        .collect::<Vec<&str>>()
+                        .join("\n");
+                    let (kind, action_key, section) = match issue {
+                        HotkeyIssue::RegistrationFailed { .. } => (
+                            if partial {
+                                crate::notifications::NotifKind::Warning
+                            } else {
+                                crate::notifications::NotifKind::Error
+                            },
+                            "desktop.openShortcuts",
+                            "shortcuts",
+                        ),
+                        HotkeyIssue::Unavailable { .. } => (
+                            crate::notifications::NotifKind::Error,
+                            "desktop.openPermissions",
+                            "privacy",
+                        ),
+                    };
+                    let spec = crate::notifications::NotificationSpec::new(title, body, kind)
+                        .key("hotkey-failed")
+                        .decision()
+                        .action(crate::notifications::NotifAction::primary(
+                            self.t(action_key),
+                            std::rc::Rc::new(move |s, _, cx| {
+                                s.go(Page::Settings, cx);
+                                s.route_settings(section, "", cx);
+                            }),
+                        ));
+                    self.notify(spec, cx);
+                }
+            }
         }
         if self.page == Page::Settings || self.guide_open() {
             cx.notify()
@@ -157,10 +373,10 @@ impl Workspace {
                     Ok(values) => {
                         let retry = values.1 == Permission::Granted
                             && state.accessibility != Some(Permission::Granted)
-                            && values
-                                .2
-                                .as_ref()
-                                .is_some_and(|v| v.state == HotkeyStatusState::Failed);
+                            && values.2.as_ref().is_some_and(needs_permission_retry);
+                        let resolved = values.2.as_ref().is_some_and(|v| {
+                            v.state == HotkeyStatusState::Installed && v.last_error.is_none()
+                        });
                         state.microphone = Some(values.0);
                         state.accessibility = Some(values.1);
                         state.hotkey = values.2;
@@ -168,6 +384,10 @@ impl Workspace {
                         #[cfg(windows)]
                         {
                             state.ime = Some(values.3);
+                        }
+                        if resolved {
+                            s.resolve_notification("hotkey-failed", cx);
+                            s.resolve_notification("platform-start-failed", cx);
                         }
                         if retry {
                             s.retry_shortcuts(cx)
@@ -357,6 +577,51 @@ impl Workspace {
             morph
         }
     }
+    fn hotkey_status_badge(
+        &self,
+        title: impl Into<SharedString>,
+        tone: HotkeyBadgeTone,
+    ) -> MorphButton {
+        let p = self.p;
+        let title = title.into();
+        let amber_bg = Hsla::from(rgb(if p.dark { 0xfbbf24 } else { 0xd97706 }));
+        let amber_fg = Hsla::from(rgb(if p.dark { 0xfbbf24 } else { 0xb45309 }));
+        let (fg, bg, lead) = match tone {
+            HotkeyBadgeTone::Success => (p.green, p.green.opacity(0.12), Some(("check", p.green))),
+            HotkeyBadgeTone::Neutral => (p.secondary, p.surface, None),
+            HotkeyBadgeTone::Warning => (
+                amber_fg,
+                amber_bg.opacity(if p.dark { 0.18 } else { 0.14 }),
+                Some(("alert", amber_fg)),
+            ),
+            HotkeyBadgeTone::Error => (
+                p.red,
+                p.red.opacity(if p.dark { 0.18 } else { 0.12 }),
+                Some(("alert", p.red)),
+            ),
+        };
+        let id = ElementId::from("hotkey-status");
+        let shell = row()
+            .id(ElementId::NamedChild(
+                Box::new(id.clone()),
+                "pill".into(),
+            ))
+            .named(title.clone())
+            .flex_shrink_0()
+            .rounded_full()
+            .bg(bg);
+        let morph = p
+            .morph(id, shell, title, fg)
+            .font_size(12.)
+            .font_weight(FontWeight::NORMAL)
+            .pad_x(12.)
+            .height(26.)
+            .min_w(78.);
+        match lead {
+            Some((name, color)) => morph.leading(name, 12., color),
+            None => morph,
+        }
+    }
     pub(crate) fn permission_controls(&self, mic: bool, cx: &Context<Self>) -> Div {
         let state = &self.settings.privacy;
         let perm = if mic {
@@ -484,57 +749,100 @@ impl Workspace {
         }
         if !cfg!(target_os = "linux") {
             let status = state.hotkey.as_ref();
-            let installed = status.is_some_and(|s| s.state == HotkeyStatusState::Installed);
-            let trigger = match status.map(|s| s.state) {
-                Some(HotkeyStatusState::Installed) => "settings.permissions.hotkeyInstalled",
-                Some(HotkeyStatusState::Failed) => "settings.permissions.hotkeyFailed",
-                _ => "settings.permissions.hotkeyStarting",
+            let issue = status.and_then(classify_hotkey_status);
+            let healthy =
+                status.is_some_and(|s| s.state == HotkeyStatusState::Installed) && issue.is_none();
+            let (trigger, tone) = match &issue {
+                Some(HotkeyIssue::RegistrationFailed { partial: true, .. }) => {
+                    ("desktop.hotkeyPartialFailed", HotkeyBadgeTone::Warning)
+                }
+                Some(HotkeyIssue::RegistrationFailed { partial: false, .. }) => (
+                    "desktop.hotkeyRegistrationFailed",
+                    HotkeyBadgeTone::Error,
+                ),
+                Some(HotkeyIssue::Unavailable { .. }) => {
+                    ("settings.permissions.hotkeyFailed", HotkeyBadgeTone::Error)
+                }
+                None if healthy => (
+                    "settings.permissions.hotkeyInstalled",
+                    HotkeyBadgeTone::Success,
+                ),
+                None => (
+                    "settings.permissions.hotkeyStarting",
+                    HotkeyBadgeTone::Neutral,
+                ),
             };
             let adapter = match status.map(|s| &s.adapter) {
                 Some(HotkeyAdapterKind::MacEventTap) => "hotkey.adapter.macEventTap",
                 Some(HotkeyAdapterKind::WindowsLowLevel) => "hotkey.adapter.windowsLowLevel",
                 Some(HotkeyAdapterKind::Fcitx5) => "hotkey.adapter.fcitx5",
-                _ => "hotkey.adapter.unavailable",
+                Some(HotkeyAdapterKind::X11) => "hotkey.adapter.x11",
+                Some(HotkeyAdapterKind::XdgGlobalShortcuts) => "hotkey.adapter.xdgGlobalShortcuts",
+                Some(HotkeyAdapterKind::Unavailable) | None => "hotkey.adapter.unavailable",
             };
-            let hint = status
-                .and_then(|s| s.message.clone())
-                .unwrap_or_else(|| self.t(adapter).to_string());
-            card = card.child(
-                self.setting_label(
-                    self.t("settings.permissions.hotkeyLabel"),
-                    hint,
-                    row()
-                        .gap(dp(9.))
-                        .child(self.status_badge("hotkey-status", self.t(trigger), installed))
-                        .when(
-                            status
-                                .and_then(|s| s.last_error.as_ref())
-                                .is_some_and(|err| err.code == "input_monitoring_unconfirmed"),
-                            |d| {
+            let hint = if issue.is_some() {
+                self.t(adapter)
+            } else {
+                status
+                    .and_then(|s| s.message.as_deref())
+                    .and_then(non_empty_text)
+                    .unwrap_or_else(|| self.t(adapter))
+            };
+            let input_monitoring = matches!(
+                issue,
+                Some(HotkeyIssue::Unavailable {
+                    input_monitoring: true,
+                    ..
+                })
+            );
+            card = card
+                .child(
+                    self.setting_label(
+                        self.t("settings.permissions.hotkeyLabel"),
+                        hint,
+                        row()
+                            .flex_wrap()
+                            .justify_end()
+                            .gap(dp(9.))
+                            .child(self.hotkey_status_badge(self.t(trigger), tone))
+                            .when(input_monitoring, |d| {
                                 d.child(
                                     p.button(
                                         "input-monitoring",
                                         self.t("settings.permissions.openSystem"),
                                     )
-                                    .on_press(
-                                        self.click(cx, |s, _, cx| {
-                                            s.open_permission("input_monitoring", cx)
-                                        }),
-                                    ),
+                                    .on_press(self.click(cx, |s, _, cx| {
+                                        s.open_permission("input_monitoring", cx)
+                                    })),
                                 )
-                            },
-                        )
-                        .when(
-                            !installed || status.is_some_and(|s| s.last_error.is_some()),
-                            |d| {
+                            })
+                            .when(!healthy, |d| {
                                 d.child(
                                     p.button("retry-keys", self.t("common.retry"))
                                         .on_press(self.click(cx, |s, _, cx| s.retry_shortcuts(cx))),
                                 )
-                            },
-                        ),
-                ),
-            )
+                            }),
+                    ),
+                )
+                .child(crate::motion::Disclosure {
+                    id: "privacy-hotkey-issue".into(),
+                    body: self
+                        .hotkey_issue_banner(true, cx)
+                        .map(|banner| div().w_full().min_w_0().pb(dp(8.)).child(banner)),
+                });
+        }
+        #[cfg(target_os = "linux")]
+        if state
+            .hotkey
+            .as_ref()
+            .is_some_and(|s| s.last_error.is_some())
+        {
+            card = card.child(crate::motion::Disclosure {
+                id: "privacy-hotkey-issue".into(),
+                body: self
+                    .hotkey_issue_banner(true, cx)
+                    .map(|banner| div().w_full().min_w_0().pb(dp(8.)).child(banner)),
+            });
         }
         #[cfg(windows)]
         {
@@ -791,7 +1099,29 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::Privacy;
+    use super::{
+        HotkeyIssue, Privacy, classify_hotkey_status, needs_permission_retry,
+    };
+    use openless_core::{
+        HotkeyStatus,
+        shared_types::{HotkeyAdapterKind, HotkeyInstallError, HotkeyStatusState},
+    };
+
+    fn status(
+        state: HotkeyStatusState,
+        message: Option<&str>,
+        last_error: Option<(&str, &str)>,
+    ) -> HotkeyStatus {
+        HotkeyStatus {
+            adapter: HotkeyAdapterKind::WindowsLowLevel,
+            state,
+            message: message.map(str::to_owned),
+            last_error: last_error.map(|(code, msg)| HotkeyInstallError {
+                code: code.to_owned(),
+                message: msg.to_owned(),
+            }),
+        }
+    }
 
     #[test]
     fn activation_during_a_read_discards_the_stale_result_and_coalesces() {
@@ -816,5 +1146,99 @@ mod tests {
         p.requesting_mic = false;
         assert!(p.start_query());
         assert!(p.finish_query());
+    }
+
+    #[test]
+    fn installed_with_registration_failed_is_not_hidden_or_treated_as_permission_error() {
+        let s = status(
+            HotkeyStatusState::Installed,
+            Some("Ctrl+Shift+D: already registered"),
+            Some(("registration_failed", "Ctrl+Shift+D: already registered")),
+        );
+        assert_eq!(
+            classify_hotkey_status(&s),
+            Some(HotkeyIssue::RegistrationFailed {
+                partial: true,
+                body: Some("Ctrl+Shift+D: already registered".into()),
+            })
+        );
+        assert!(!needs_permission_retry(&s));
+    }
+
+    #[test]
+    fn installed_with_other_error_is_still_surfaced() {
+        let s = status(
+            HotkeyStatusState::Installed,
+            Some("Input Monitoring unconfirmed"),
+            Some(("input_monitoring_unconfirmed", "Input Monitoring unconfirmed")),
+        );
+        assert_eq!(
+            classify_hotkey_status(&s),
+            Some(HotkeyIssue::Unavailable {
+                body: Some("Input Monitoring unconfirmed".into()),
+                input_monitoring: true,
+            })
+        );
+        assert!(!needs_permission_retry(&s));
+    }
+
+    #[test]
+    fn failed_with_registration_failed_preserves_multiline_status_message() {
+        let s = status(
+            HotkeyStatusState::Failed,
+            Some("Ctrl+Shift+D: conflict\nAlt+Q: conflict"),
+            Some(("registration_failed", "Ctrl+Shift+D: conflict")),
+        );
+        assert_eq!(
+            classify_hotkey_status(&s),
+            Some(HotkeyIssue::RegistrationFailed {
+                partial: false,
+                body: Some("Ctrl+Shift+D: conflict\nAlt+Q: conflict".into()),
+            })
+        );
+        assert!(!needs_permission_retry(&s));
+    }
+
+    #[test]
+    fn blank_status_message_falls_back_to_last_error_message() {
+        let s = status(
+            HotkeyStatusState::Installed,
+            Some("   \n  "),
+            Some(("registration_failed", "Alt+Space: occupied")),
+        );
+        assert_eq!(
+            classify_hotkey_status(&s),
+            Some(HotkeyIssue::RegistrationFailed {
+                partial: true,
+                body: Some("Alt+Space: occupied".into()),
+            })
+        );
+    }
+
+    #[test]
+    fn failed_without_last_error_stays_unavailable_and_allows_permission_retry() {
+        let s = status(
+            HotkeyStatusState::Failed,
+            Some("Accessibility permission required"),
+            None,
+        );
+        assert_eq!(
+            classify_hotkey_status(&s),
+            Some(HotkeyIssue::Unavailable {
+                body: Some("Accessibility permission required".into()),
+                input_monitoring: false,
+            })
+        );
+        assert!(needs_permission_retry(&s));
+    }
+
+    #[test]
+    fn clean_installed_and_starting_have_no_issue() {
+        let installed = status(HotkeyStatusState::Installed, None, None);
+        let starting = status(HotkeyStatusState::Starting, Some("Installing"), None);
+        assert_eq!(classify_hotkey_status(&installed), None);
+        assert_eq!(classify_hotkey_status(&starting), None);
+        assert!(!needs_permission_retry(&installed));
+        assert!(!needs_permission_retry(&starting));
     }
 }

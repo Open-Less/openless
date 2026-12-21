@@ -1,9 +1,10 @@
-use crate::{
-    global_hotkey_runtime::RegisteredHotkey,
-    shortcut_binding::{parse_global_hotkey, ShortcutBindingError},
-    types::ShortcutBinding,
-};
-use global_hotkey::HotKeyState;
+use crate::types::ShortcutBinding;
+#[cfg(target_os = "macos")]
+use openless_macos::shortcuts::RegisteredHotkey;
+#[cfg(windows)]
+pub(crate) use openless_windows::shortcuts::dispatch_physical;
+#[cfg(windows)]
+use openless_windows::shortcuts::RegisteredHotkey;
 use std::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,27 +32,24 @@ impl ComboHotkeyMonitor {
         binding: &ShortcutBinding,
         mut route: impl FnMut(ComboHotkeyEvent) + Send + 'static,
     ) -> Result<Self, ComboHotkeyError> {
-        let key = parse_global_hotkey(binding).map_err(|error| match error {
-            ShortcutBindingError::UnsupportedModifier(m) => {
-                ComboHotkeyError::UnsupportedModifier(m)
-            }
-            ShortcutBindingError::UnsupportedKey(k) => ComboHotkeyError::UnsupportedKey(k),
-        })?;
-        let mut down = false;
-        let registration = RegisteredHotkey::register(key, move |state| {
-            let pressed = state == HotKeyState::Pressed;
-            if pressed == down {
-                return;
-            }
-            down = pressed;
+        // OS callbacks only submit physical edges. Each binding has one
+        // ordered receiver, so events from the same press cannot overtake.
+        let (tx, rx) = async_channel::unbounded();
+        let registration = RegisteredHotkey::register(binding, move |pressed| {
             let at = Instant::now();
-            route(if pressed {
+            let edge = if pressed {
                 ComboHotkeyEvent::Pressed { at }
             } else {
                 ComboHotkeyEvent::Released { at }
-            });
+            };
+            let _ = tx.try_send(edge);
         })
         .map_err(ComboHotkeyError::RegisterFailed)?;
+        crate::desktop_host::runtime::spawn(async move {
+            while let Ok(event) = rx.recv().await {
+                route(event);
+            }
+        });
         Ok(Self {
             _registration: registration,
         })

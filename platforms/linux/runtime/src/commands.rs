@@ -2077,10 +2077,7 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
             Ok(host.platform_state().shortcuts())
         }
         "enable_linux_global_shortcuts" => {
-            if host
-                .x11_hotkeys_active
-                .load(std::sync::atomic::Ordering::Acquire)
-            {
+            if host.platform_state().x11_hotkeys_active() {
                 return Err("X11 already owns the desktop shortcuts for this session".into());
             }
             let backend = backend.ok_or("Backend unavailable")?;
@@ -2275,7 +2272,8 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
             let active = arg_bool(_args, "active")?;
             let owner = uuid::Uuid::parse_str(required_str(_args, "owner")?)
                 .map_err(|_| "Invalid shortcut editor id")?;
-            host.shortcut_recording_active.set(active, owner)?;
+            host.shortcut_recording_active
+                .set(active, crate::shortcut_capture::Owner::Client(owner))?;
             Ok(json!({ "active": active }))
         }
 

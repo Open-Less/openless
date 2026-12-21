@@ -235,7 +235,7 @@
     "unassigned": "Non attribué",
     "assigned": "Attribué",
     "noResults": "Aucune commande trouvée",
-    "shortcutHint": "Appuyez sur les touches du raccourci. Échap annule la saisie. Les conflits sont vérifiés avant l’enregistrement.",
+    "shortcutHint": "Cliquez sur un raccourci pour l’enregistrer ; appuyez sur Échap pour annuler. Les conflits internes sont vérifiés automatiquement ; ceux avec d’autres apps ou extensions de navigateur ne peuvent pas tous être détectés.",
     "fontSize": "Taille de l’interface",
     "typography": "Typographie",
     "fontSearch": "Search local font families",
@@ -2771,6 +2771,8 @@
       "macEventTap": "Event Tap de macOS",
       "windowsLowLevel": "Détecteur clavier bas niveau de Windows",
       "fcitx5": "Complément de saisie fcitx5",
+      "x11": "Raccourcis globaux X11",
+      "xdgGlobalShortcuts": "Portail XDG des raccourcis globaux",
       "unavailable": "Indisponible"
     }
   },

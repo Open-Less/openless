@@ -12,6 +12,7 @@ use openless_core::{
 };
 
 struct FixtureQaRuntime {
+    voice_disabled: bool,
     selection: Mutex<Option<String>>,
     recorded_text: Mutex<String>,
     answer: Mutex<String>,
@@ -43,6 +44,7 @@ struct FixtureQaRuntime {
 impl Default for FixtureQaRuntime {
     fn default() -> Self {
         Self {
+            voice_disabled: false,
             selection: Mutex::new(None),
             recorded_text: Mutex::new(String::new()),
             answer: Mutex::new(String::new()),
@@ -89,6 +91,10 @@ impl FixtureQaRuntime {
 }
 
 impl QaRuntimeAdapter for FixtureQaRuntime {
+    fn voice_questions_available(&self) -> bool {
+        !self.voice_disabled
+    }
+
     fn prepare_text(
         &self,
         session_id: SessionId,
@@ -769,6 +775,26 @@ async fn a_failed_show_action_does_not_claim_a_turn_or_start_the_runtime() {
     assert!(runtime.prepared_sessions.lock().unwrap().is_empty());
     assert_eq!(backend.services().qa.start_question().await.unwrap_err().code, BackendErrorCode::Platform);
     assert_eq!(backend.services().qa.snapshot().await.unwrap(), QaSnapshot::default());
+    assert!(runtime.recording_sessions.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(data_dir);
+}
+
+#[tokio::test]
+async fn text_only_hosts_can_answer_without_claiming_the_microphone() {
+    let mut runtime = FixtureQaRuntime::responding("answer");
+    runtime.voice_disabled = true;
+    let runtime = Arc::new(runtime);
+    let (backend, data_dir) = backend(runtime.clone());
+    let qa = &backend.services().qa;
+    qa.show().await.unwrap();
+    for result in [qa.toggle_recording().await, qa.start_question().await] {
+        assert_eq!(result.unwrap_err().code, BackendErrorCode::Unsupported);
+    }
+    assert_eq!(qa.snapshot().await.unwrap().phase, QaPhase::Idle);
+    qa.submit_text("question".into()).await.unwrap();
+    let snapshot = qa.snapshot().await.unwrap();
+    assert_eq!(snapshot.phase, QaPhase::Completed);
+    assert_eq!(snapshot.messages.last().unwrap().content, "answer");
     assert!(runtime.recording_sessions.lock().unwrap().is_empty());
     let _ = std::fs::remove_dir_all(data_dir);
 }

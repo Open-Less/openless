@@ -2,7 +2,7 @@ use crate::{actions::MenuEntry, shell::Workspace, widgets::*};
 use gpui::{prelude::*, *};
 use openless_core::{ShortcutBinding as Binding, shared_types::StylePackHotkey};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, rc::{Rc, Weak}, sync::Arc};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Command {
@@ -88,6 +88,10 @@ pub(super) struct Shortcuts {
     category: usize,
     status: usize,
     capture: Option<Capture>,
+    // The dialog owns cancellation. On confirmation the queued settings
+    // write takes over until the platform has installed or rolled back the edit.
+    suspension: Weak<Suspended>,
+    pending_save: Option<Rc<Suspended>>,
     error: Option<(SharedString, bool)>,
 }
 struct Capture {
@@ -96,7 +100,7 @@ struct Capture {
     pending: Option<Binding>,
     primary_down: bool,
 }
-struct Suspended(Arc<dyn crate::Platform>);
+pub(crate) struct Suspended(Arc<dyn crate::Platform>);
 impl Drop for Suspended {
     fn drop(&mut self) {
         if let Err(error) = self.0.capture_shortcuts(false) {
@@ -260,6 +264,7 @@ impl Workspace {
             Ok(value) => {
                 self.settings.keys.error = None;
                 if self.capturing() {
+                    self.settings.keys.pending_save = self.settings.keys.suspension.upgrade();
                     self.confirmed(cx);
                     self.settings.keys.capture = None;
                 }
@@ -288,6 +293,10 @@ impl Workspace {
             }
         }
     }
+    pub(crate) fn take_shortcut_suspension(&mut self) -> Option<Rc<Suspended>> {
+        self.settings.keys.pending_save.take()
+    }
+
     fn capturing(&self) -> bool {
         self.has_dialog()
             && self
@@ -407,13 +416,17 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.settings.keys.suspension.strong_count() != 0 {
+            return;
+        }
         if let Err(e) = self.desktop.platform.capture_shortcuts(true) {
             self.settings.keys.error = Some((e.to_string().into(), true));
             cx.notify();
             return;
         }
         self.settings.keys.error = None;
-        let suspension = Suspended(self.desktop.platform.clone());
+        let suspension = Rc::new(Suspended(self.desktop.platform.clone()));
+        self.settings.keys.suspension = Rc::downgrade(&suspension);
         let title = command.title(self);
         self.dialog(
             crate::actions::DialogSpec::new(
@@ -479,7 +492,7 @@ impl Workspace {
                     12.,
                     p.muted,
                 ))
-                .when(v.command == Command::Record, |d| {
+                .when(cfg!(windows) && v.command == Command::Record, |d| {
                     d.child(paragraph(
                         s.t("settings.recording.mouseSideHint"),
                         12.,
@@ -968,21 +981,36 @@ impl Workspace {
             }
         }
         let right_column = col()
-            .when_else(stacked, |d| d.flex_none().w_full(), |d| d.flex_1())
+            .when_else(
+                stacked,
+                |d| d.flex_none().w_full(),
+                |d| d.flex_1().min_w_0(),
+            )
             .gap(dp(10.))
             .child(crate::motion::Disclosure {
                 id: "shortcuts-error".into(),
                 body: self.settings.keys.error.clone().map(|(err, perm)| {
-                    row()
+                    div()
+                        .flex()
                         .w_full()
+                        .min_w_0()
                         .p(dp(12.))
                         .gap(dp(10.))
                         .rounded(radius::inner(radius::CARD, 16.))
                         .bg(p.red.opacity(0.08))
-                        .child(paragraph(err, 13., p.red).flex_1())
+                        .when_else(
+                            stacked,
+                            |d| d.flex_col().items_start(),
+                            |d| d.flex_row().items_start().justify_between(),
+                        )
+                        .child(
+                            paragraph(err, 13., p.red)
+                                .when_else(stacked, |d| d.w_full(), |d| d.flex_1()),
+                        )
                         .when(perm, |d| {
                             d.child(
                                 p.button("shortcuts-open-perms", self.t("desktop.openPermissions"))
+                                    .flex_shrink_0()
                                     .on_press(self.click(cx, |s, _, cx| {
                                         s.route_settings("privacy", "", cx)
                                     })),
@@ -990,12 +1018,17 @@ impl Workspace {
                         })
                 }),
             })
+            .child(crate::motion::Disclosure {
+                id: "shortcuts-host-error".into(),
+                body: self.hotkey_issue_banner(false, cx),
+            })
             .child(list)
             .child(
-                row()
+                div()
+                    .w_full()
+                    .min_w_0()
                     .px(dp(12.))
-                    .justify_between()
-                    .child(label(self.t("desktop.shortcutHintShort"), 12., p.muted)),
+                    .child(paragraph(self.t("uiRefinement.shortcutHint"), 12., p.muted)),
             );
         col()
             .gap(dp(16.))

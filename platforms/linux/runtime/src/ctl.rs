@@ -275,6 +275,31 @@ pub(super) fn runtime_status(host: &crate::Host) -> Result<Value, String> {
     }
 }
 
+pub(super) fn dispatch_launch_intent(
+    host: &crate::Host,
+    intent: openless_core::CliIntent,
+) -> Value {
+    if host.shutdown.is_requested() {
+        return json!({"ok": false, "error": "Backend is shutting down"});
+    }
+    let Some(backend) = host.backend.as_ref() else {
+        return json!({ "ok": false, "error": "backend unavailable" });
+    };
+    let Some(runtime) = host.runtime.as_ref() else {
+        return json!({ "ok": false, "error": "runtime unavailable" });
+    };
+    if matches!(
+        intent,
+        openless_core::CliIntent::ToggleDictation | openless_core::CliIntent::ToggleQa
+    ) {
+        crate::hotkeys::stop_monitor(&host.mic_monitor);
+    }
+    match runtime.block_on(backend.dispatch_cli_intent(intent)) {
+        Ok(outcome) => json!({ "ok": true, "outcome": outcome }),
+        Err(error) => crate::control_error(error),
+    }
+}
+
 pub(super) fn handle_request(host: &crate::Host, request: &Value) -> Value {
     if host.shutdown.is_requested() {
         return json!({"ok":false,"error":"Backend is shutting down"});
@@ -290,19 +315,34 @@ pub(super) fn handle_request(host: &crate::Host, request: &Value) -> Value {
         return json!({ "ok": false, "error": "runtime unavailable" });
     };
     match cmd {
-        "desktop_launch" if !host.headless => {
+        "desktop_launch" => {
             let Ok(intent) =
                 serde_json::from_value::<openless_core::LaunchIntent>(request["intent"].clone())
             else {
                 return json!({"ok":false,"error":"Invalid launcher command"});
             };
+            if host.headless {
+                return match intent {
+                    openless_core::LaunchIntent::ShowMain => json!({
+                        "ok": false,
+                        "error": "Running OpenLess instance is headless and cannot show the main window"
+                    }),
+                    openless_core::LaunchIntent::Cli { intent } => {
+                        dispatch_launch_intent(host, intent)
+                    }
+                };
+            }
             let event = match intent {
                 openless_core::LaunchIntent::ShowMain => {
                     crate::DesktopEvent::Action(openless_core::HostAction::ShowMain)
                 }
                 openless_core::LaunchIntent::Cli { intent } => crate::DesktopEvent::Command(intent),
             };
-            json!({"ok":host.host_events.try_send(event).is_ok()})
+            if host.host_events.try_send(event).is_ok() {
+                json!({"ok": true})
+            } else {
+                json!({"ok": false, "error": "Desktop event queue is unavailable"})
+            }
         }
         "config_call" => {
             let Some(command) = request.get("command").and_then(Value::as_str) else {
@@ -363,7 +403,7 @@ pub(super) fn handle_request(host: &crate::Host, request: &Value) -> Value {
                 .into_iter()
                 .map(openless_linux_host::ClipboardBackend::as_str)
                 .collect();
-            let capabilities = platform.capabilities();
+            let (capabilities, hotkey_diagnostics) = platform.capabilities_with_hotkeys();
             let permissions = platform.permissions();
             let tray_ready = !host.headless && host.tray_active.load(std::sync::atomic::Ordering::Acquire);
             let ibus = if host.headless { Value::Null } else { openless_linux_host::ibus::status() };
@@ -379,6 +419,8 @@ pub(super) fn handle_request(host: &crate::Host, request: &Value) -> Value {
                     "microphone": crate::permission_status(permissions.microphone),
                     "accessibility": crate::permission_status(permissions.accessibility),
                 },
+                "hotkeyStatus": hotkey_diagnostics["effective"],
+                "hotkeys": hotkey_diagnostics,
                 "credentials": match runtime.block_on(backend.get_credentials_status()) {
                     Ok(status) => json!({"available": true, "status": status}),
                     Err(error) => json!({"available": false, "errorCode": format!("{:?}", error.code)}),
@@ -393,11 +435,12 @@ pub(super) fn handle_request(host: &crate::Host, request: &Value) -> Value {
                 "socket": ctl_socket_path().display().to_string(),
                 "adapters": {
                     "fcitx5": fcitx5,
+                    "fcitx5Hotkeys": hotkey_diagnostics["fcitx5"]["active"],
                     "ibus": ibus["registered"] == true,
                     "ibusSelected": ibus["selected"] == true,
-                    "globalShortcutsPortal": platform.shortcuts()["enabled"],
+                    "globalShortcutsPortal": hotkey_diagnostics["globalShortcuts"]["active"],
                     "remoteDesktop": remote_desktop["enabled"] == true,
-                    "x11Hotkeys": !host.headless && host.x11_hotkeys_active.load(std::sync::atomic::Ordering::Acquire),
+                    "x11Hotkeys": hotkey_diagnostics["x11"]["active"],
                     "atspiTextAccess": !host.headless && host.text_access.status()["enabled"] == true,
                     "tray": tray_ready,
                     "clipboardFallback": clipboard,
@@ -654,11 +697,12 @@ fn connect_ctl() -> Result<UnixStream, String> {
 }
 
 pub(super) fn forward_launch(args: &[String]) -> Result<(), String> {
-    if args.iter().any(|arg| arg == "--minimized") {
+    use openless_core::{parse_cli_intent, LaunchIntent};
+    let cli_intent = parse_cli_intent(args);
+    if cli_intent.is_none() && args.iter().skip(1).any(|arg| arg == "--minimized") {
         return Ok(());
     }
-    use openless_core::{parse_cli_intent, LaunchIntent};
-    let intent = parse_cli_intent(args).map_or(LaunchIntent::ShowMain, |intent| {
+    let intent = cli_intent.map_or(LaunchIntent::ShowMain, |intent| {
         LaunchIntent::Cli { intent }
     });
     let end = Instant::now() + Duration::from_secs(3);
@@ -669,6 +713,10 @@ pub(super) fn forward_launch(args: &[String]) -> Result<(), String> {
             Err(err) => return Err(err),
         }
     };
+    let budget = match intent {
+        LaunchIntent::ShowMain => Duration::from_secs(3),
+        LaunchIntent::Cli { .. } => Duration::from_secs(120),
+    };
     stream
         .set_write_timeout(Some(Duration::from_secs(1)))
         .map_err(|e| e.to_string())?;
@@ -677,12 +725,17 @@ pub(super) fn forward_launch(args: &[String]) -> Result<(), String> {
         &json!({"cmd":"desktop_launch", "intent":intent}),
     )
     .map_err(|e| e.to_string())?;
-    let reply =
-        transport::read_response(&mut stream, Duration::from_secs(3)).map_err(|e| e.to_string())?;
-    if serde_json::from_str::<Value>(&reply).is_ok_and(|v| v["ok"] == true) {
+    let reply = transport::read_response(&mut stream, budget).map_err(|e| e.to_string())?;
+    let parsed = serde_json::from_str::<Value>(&reply)
+        .map_err(|error| format!("Invalid reply from running OpenLess instance: {error}"))?;
+    if parsed["ok"] == true {
         Ok(())
     } else {
-        Err("The running OpenLess instance could not accept the desktop command".into())
+        Err(parsed["error"]
+            .as_str()
+            .filter(|message| !message.is_empty())
+            .unwrap_or("The running OpenLess instance could not accept the desktop command")
+            .to_owned())
     }
 }
 
@@ -925,6 +978,15 @@ fn print_human_status(reply: &Value) {
             permissions["microphone"].as_str().unwrap_or("unknown"),
             permissions["accessibility"].as_str().unwrap_or("unknown")
         );
+    }
+    if let Some(hotkey) = reply.get("hotkeyStatus").filter(|value| value.is_object()) {
+        let adapter = hotkey["adapter"].as_str().unwrap_or("unknown");
+        let state = hotkey["state"].as_str().unwrap_or("unknown");
+        if let Some(err) = hotkey["lastError"]["message"].as_str() {
+            println!("  Hotkeys   : {adapter} ({state}: {err})");
+        } else {
+            println!("  Hotkeys   : {adapter} ({state})");
+        }
     }
     println!("  Keyring   : {keyring}");
     println!("  Socket    : {sock}");

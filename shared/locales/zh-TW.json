@@ -235,7 +235,7 @@
     "unassigned": "未指派",
     "assigned": "已指派",
     "noResults": "沒有符合的命令",
-    "shortcutHint": "點選按鍵即可重新錄製。Esc 取消；儲存前會檢查快速鍵衝突。",
+    "shortcutHint": "點擊按鍵錄製，Esc 取消。會自動校驗應用程式內衝突；其他應用程式或瀏覽器擴充功能佔用無法完全偵測。",
     "fontSize": "介面大小",
     "typography": "字型與排版",
     "fontSearch": "搜索本地字体系列",
@@ -2771,6 +2771,8 @@
       "macEventTap": "macOS Event Tap",
       "windowsLowLevel": "Windows 低層鍵盤 hook",
       "fcitx5": "fcitx5 輸入法外掛",
+      "x11": "X11 全域快速鍵",
+      "xdgGlobalShortcuts": "XDG 全域快速鍵入口",
       "unavailable": "不可用"
     }
   },

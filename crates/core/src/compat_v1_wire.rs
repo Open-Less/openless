@@ -498,13 +498,16 @@ impl UserPreferencesWire {
             let occupied = [
                 Some(&dictation_hotkey),
                 wire.translation_hotkey.as_ref(),
-                qa_hotkey.as_ref(),
+                qa_hotkey.as_ref().filter(|_| profile.hotkeys.supports_qa_hotkey),
                 switch_style_hotkey.as_ref(),
                 open_app_hotkey.as_ref(),
                 wire.quick_note_hotkey.as_ref(),
-                wire.coding_agent_voice_hotkey.as_ref(),
-                wire.coding_agent_panel_hotkey.as_ref(),
-                wire.coding_agent_quick_hotkey.as_ref(),
+                wire.coding_agent_voice_hotkey.as_ref()
+                    .filter(|_| profile.hotkeys.supports_less_computer_hotkeys),
+                wire.coding_agent_panel_hotkey.as_ref()
+                    .filter(|_| profile.hotkeys.supports_less_computer_hotkeys),
+                wire.coding_agent_quick_hotkey.as_ref()
+                    .filter(|_| profile.hotkeys.supports_less_computer_hotkeys),
                 selection_polish_hotkey.as_ref(),
             ]
             .into_iter()
@@ -612,11 +615,9 @@ impl UserPreferencesWire {
             translation_target_languages: wire.translation_target_languages,
             chinese_script_preference: wire.chinese_script_preference,
             output_language_preference: wire.output_language_preference,
-            qa_hotkey: if profile.hotkeys.supports_qa_hotkey {
-                qa_hotkey
-            } else {
-                None
-            }, // retired desktop follow-up shortcut
+            // Capability gates affect registration only. An older or different
+            // host can still own this user's configured shortcut.
+            qa_hotkey,
             qa_companion_key: wire.qa_companion_key,
             dictation_references_enabled: wire.dictation_references_enabled,
             qa_shortcut_behavior: wire.qa_shortcut_behavior,

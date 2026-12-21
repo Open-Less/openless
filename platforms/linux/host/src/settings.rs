@@ -2,34 +2,60 @@ use std::sync::Arc;
 
 use openless_core::shared_types::{HotkeyTrigger, ShortcutBinding};
 use openless_core::{
-    legacy_modifier_trigger, BackendError, BackendErrorCode, HotkeyRuntimeTarget, ProviderSlot,
-    SettingsEffectFailure, SettingsEffectKind, SettingsEffectPlan, SettingsEffectReceipt,
-    SettingsRuntime,
+    is_side_specific_modifier_tag, legacy_modifier_trigger, BackendError, BackendErrorCode,
+    HotkeyRuntimeTarget, ProviderSlot, SettingsEffectFailure, SettingsEffectKind,
+    SettingsEffectPlan, SettingsEffectReceipt, SettingsRuntime,
 };
 
 use crate::LinuxCredentialStore;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fcitx5HotkeyApplyStatus {
+    Applied {
+        skipped_optional_methods: Vec<&'static str>,
+    },
+    NotReady {
+        daemon_running: bool,
+        loaded: bool,
+        missing_members: Vec<String>,
+    },
+}
+
+fn normalized_primary_key(primary: &str) -> String {
+    primary
+        .trim()
+        .chars()
+        .filter(|character| !matches!(character, ' ' | '-' | '_'))
+        .collect::<String>()
+        .to_ascii_lowercase()
+}
+
+fn bare_modifier_info(binding: &ShortcutBinding) -> Option<(u32, &'static str)> {
+    if !binding.modifiers.is_empty() {
+        return None;
+    }
+    match normalized_primary_key(&binding.primary).as_str() {
+        "rightcontrol" | "rightctrl" | "controlright" | "ctrlright" => Some((0xffe4, "Right Ctrl")),
+        "leftcontrol" | "leftctrl" | "controlleft" | "ctrlleft" => Some((0xffe3, "Left Ctrl")),
+        "rightoption" | "rightalt" | "optionright" | "altright" => Some((0xffea, "Right Alt")),
+        "leftoption" | "leftalt" | "optionleft" | "altleft" => Some((0xffe9, "Left Alt")),
+        "rightcommand" | "rightcmd" | "rightsuper" | "rightmeta" | "rightos" | "rightwin"
+        | "commandright" | "cmdright" | "superright" | "metaright" | "osright" | "winright" => {
+            Some((0xffec, "Right Super"))
+        }
+        "leftcommand" | "leftcmd" | "leftsuper" | "leftmeta" | "leftos" | "leftwin"
+        | "commandleft" | "cmdleft" | "superleft" | "metaleft" | "osleft" | "winleft" => {
+            Some((0xffeb, "Left Super"))
+        }
+        "leftshift" | "shiftleft" => Some((0xffe1, "Left Shift")),
+        "rightshift" | "shiftright" => Some((0xffe2, "Right Shift")),
+        _ => None,
+    }
+}
+
 pub fn shortcut_display_label(binding: &ShortcutBinding) -> String {
-    let primary = match legacy_modifier_trigger(binding) {
-        Some(HotkeyTrigger::RightOption | HotkeyTrigger::RightAlt) => "Right Alt",
-        Some(HotkeyTrigger::LeftOption) => "Left Alt",
-        Some(HotkeyTrigger::RightControl) => "Right Ctrl",
-        Some(HotkeyTrigger::LeftControl) => "Left Ctrl",
-        Some(HotkeyTrigger::RightCommand) => "Right Super",
-        Some(HotkeyTrigger::LeftCommand) => "Left Super",
-        Some(HotkeyTrigger::LeftShift) => "Left Shift",
-        Some(HotkeyTrigger::RightShift) => "Right Shift",
-        _ => match binding.primary.trim() {
-            "AltRight" => "Right Alt",
-            "AltLeft" => "Left Alt",
-            "ControlRight" => "Right Ctrl",
-            "ControlLeft" => "Left Ctrl",
-            "ShiftRight" => "Right Shift",
-            "ShiftLeft" => "Left Shift",
-            "MetaRight" | "OSRight" => "Right Super",
-            "MetaLeft" | "OSLeft" => "Left Super",
-            _ => return binding.display_label(&crate::default_linux_platform_profile()),
-        },
+    let Some((_, primary)) = bare_modifier_info(binding) else {
+        return binding.display_label(&crate::default_linux_platform_profile());
     };
     ShortcutBinding {
         primary: primary.to_string(),
@@ -63,10 +89,22 @@ impl LinuxSettingsRuntime {
         }))
     }
 
-    pub fn reapply_hotkeys(preferences:&openless_core::UserPreferences)->Result<(),BackendError>{
-        let effects=Fcitx5SettingsEffects{credentials:None,autostart:Err("not needed for hotkeys".into())};
-        effects.apply_hotkeys(&HotkeyRuntimeTarget::from_preferences(preferences,&crate::default_linux_platform_profile()))
+    pub fn reapply_hotkeys_status(
+        preferences: &openless_core::UserPreferences,
+    ) -> Result<Fcitx5HotkeyApplyStatus, BackendError> {
+        let target = HotkeyRuntimeTarget::from_preferences(
+            preferences,
+            &crate::default_linux_platform_profile(),
+        );
+        let diagnostics = crate::fcitx5::plugin_diagnostics();
+        apply_target_with_diagnostics(
+            &target,
+            &diagnostics,
+            crate::fcitx5::set_raw_hotkey,
+            crate::fcitx5::set_style_pack_hotkeys,
+        )
     }
+
     pub fn hotkeys_only() -> Self {
         Self::with_effects(Arc::new(Fcitx5SettingsEffects {
             credentials: None,
@@ -120,13 +158,6 @@ impl SettingsRuntime for LinuxSettingsRuntime {
         let Some(change) = &plan.hotkeys else {
             return Ok(());
         };
-        if change.previous.coding_agent_voice != change.next.coding_agent_voice {
-            let mut previous = change.previous.clone();
-            previous.coding_agent_voice = change.next.coding_agent_voice.clone();
-            if previous == change.next {
-                return Ok(());
-            }
-        }
         if !receipt.applied.contains(&SettingsEffectKind::Hotkeys) {
             receipt.applied.push(SettingsEffectKind::Hotkeys);
         }
@@ -190,60 +221,32 @@ fn production_autostart() -> Result<crate::AutostartManager, String> {
 
 impl LinuxSettingsEffects for Fcitx5SettingsEffects {
     fn apply_hotkeys(&self, target: &HotkeyRuntimeTarget) -> Result<(), BackendError> {
-        if !crate::fcitx5::available() {
-            log::info!("[fcitx] addon unavailable; desired hotkeys saved without Fcitx registration");
-            return Ok(());
-        }
-        log::info!(
-            "[fcitx] hotkey registration: {}",
-            registration_summary(target)
-        );
-        tolerate_optional_fcitx_method(apply_action_hotkey("SetLessComputerHotkeyRaw", None))?;
-        apply_dictation_hotkey(&target.dictation)?;
-        apply_action_hotkey("SetQaHotkeyRaw", target.qa.as_ref())?;
-        tolerate_optional_fcitx_method(apply_action_hotkey(
-            "SetQuickNoteHotkeyRaw",
-            target.quick_note.as_ref(),
-        ))?;
-        apply_action_hotkey(
-            "SetSelectionPolishHotkeyRaw",
-            target.selection_polish.as_ref(),
-        )?;
-        apply_action_hotkey("SetTranslationHotkeyRaw", Some(&target.translation))?;
-        tolerate_optional_fcitx_method(apply_action_hotkey(
-            "SetSwitchStyleHotkeyRaw",
-            target.switch_style.as_ref(),
-        ))?;
-        tolerate_optional_fcitx_method(apply_action_hotkey(
-            "SetSkipAutoStyleHotkeyRaw",
-            Some(&target.skip_auto_style),
-        ))?;
-        tolerate_optional_fcitx_method(apply_action_hotkey(
-            "SetOpenAppHotkeyRaw",
-            target.open_app.as_ref(),
-        ))?;
-        let mut style_pack_hotkeys = Vec::with_capacity(target.style_packs.len());
-        for hotkey in &target.style_packs {
-            let (symbol, states) = registerable_raw(&hotkey.binding)?;
-            if symbol == 0 {
-                continue;
-            }
-            style_pack_hotkeys.push((hotkey.pack_id.clone(), symbol, states));
-        }
-        if style_pack_hotkeys.is_empty() {
-            log::info!("[fcitx] registered SetStylePackHotkeys 0 entries");
-        } else {
-            for (pack_id, symbol, states) in &style_pack_hotkeys {
-                log::info!(
-                    "[fcitx] registered SetStylePackHotkeys pack={} sym=0x{:x} states=0x{:x}",
-                    pack_id,
-                    symbol,
-                    states
-                );
+        let diagnostics = crate::fcitx5::plugin_diagnostics();
+        match apply_target_with_diagnostics(
+            target,
+            &diagnostics,
+            crate::fcitx5::set_raw_hotkey,
+            crate::fcitx5::set_style_pack_hotkeys,
+        )? {
+            Fcitx5HotkeyApplyStatus::Applied { .. } => Ok(()),
+            Fcitx5HotkeyApplyStatus::NotReady {
+                daemon_running,
+                loaded,
+                missing_members,
+            } => {
+                if daemon_running && loaded {
+                    log::warn!(
+                        "[fcitx] addon is missing required hotkey DBus members ({}); desired hotkeys saved without claiming Fcitx registration",
+                        missing_members.join(", ")
+                    );
+                } else {
+                    log::info!(
+                        "[fcitx] addon unavailable; desired hotkeys saved without Fcitx registration"
+                    );
+                }
+                Ok(())
             }
         }
-        tolerate_optional_fcitx_method(crate::fcitx5::set_style_pack_hotkeys(style_pack_hotkeys))?;
-        Ok(())
     }
 
     fn set_active_asr_provider(&self, provider_id: &str) -> Result<(), BackendError> {
@@ -270,8 +273,161 @@ impl LinuxSettingsEffects for Fcitx5SettingsEffects {
     }
 }
 
-fn tolerate_optional_fcitx_method(result: Result<(), BackendError>) -> Result<(), BackendError> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PreparedFcitx5Hotkeys {
+    dictation: (u32, u32),
+    qa: (u32, u32),
+    quick_note: (u32, u32),
+    selection_polish: (u32, u32),
+    translation: (u32, u32),
+    switch_style: (u32, u32),
+    skip_auto_style: (u32, u32),
+    open_app: (u32, u32),
+    style_packs: Vec<(String, u32, u32)>,
+}
+
+impl PreparedFcitx5Hotkeys {
+    fn from_target(target: &HotkeyRuntimeTarget) -> Result<Self, BackendError> {
+        let resolve = |binding: Option<&ShortcutBinding>| -> Result<(u32, u32), BackendError> {
+            match binding {
+                None => Ok((0, 0)),
+                Some(binding) if binding.is_unassigned() => Ok((0, 0)),
+                Some(binding) => {
+                    let raw = shortcut_to_raw(binding)?;
+                    if raw.0 == 0 {
+                        return Err(unsupported_primary(&binding.primary));
+                    }
+                    Ok(raw)
+                }
+            }
+        };
+        let mut style_packs = Vec::with_capacity(target.style_packs.len());
+        for hotkey in &target.style_packs {
+            if hotkey.binding.is_unassigned() {
+                continue;
+            }
+            let (symbol, states) = shortcut_to_raw(&hotkey.binding)?;
+            if symbol == 0 {
+                return Err(unsupported_primary(&hotkey.binding.primary));
+            }
+            style_packs.push((hotkey.pack_id.clone(), symbol, states));
+        }
+        Ok(Self {
+            dictation: resolve(Some(&target.dictation))?,
+            qa: resolve(target.qa.as_ref())?,
+            quick_note: resolve(target.quick_note.as_ref())?,
+            selection_polish: resolve(target.selection_polish.as_ref())?,
+            translation: resolve(Some(&target.translation))?,
+            switch_style: resolve(target.switch_style.as_ref())?,
+            skip_auto_style: resolve(Some(&target.skip_auto_style))?,
+            open_app: resolve(target.open_app.as_ref())?,
+            style_packs,
+        })
+    }
+}
+
+fn apply_target_with_diagnostics(
+    target: &HotkeyRuntimeTarget,
+    diagnostics: &serde_json::Value,
+    set_raw: impl FnMut(&str, u32, u32) -> Result<(), BackendError>,
+    set_style_packs: impl FnMut(Vec<(String, u32, u32)>) -> Result<(), BackendError>,
+) -> Result<Fcitx5HotkeyApplyStatus, BackendError> {
+    let daemon_running = diagnostics["daemonRunning"].as_bool().unwrap_or(false);
+    let loaded = diagnostics["loaded"].as_bool().unwrap_or(false);
+    let hotkeys_ready = diagnostics["hotkeysReady"].as_bool().unwrap_or(false);
+    if !daemon_running || !loaded || !hotkeys_ready {
+        let missing_members = diagnostics["missingHotkeyMembers"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        return Ok(Fcitx5HotkeyApplyStatus::NotReady {
+            daemon_running,
+            loaded,
+            missing_members,
+        });
+    }
+    let prepared = PreparedFcitx5Hotkeys::from_target(target)?;
+    log::info!(
+        "[fcitx] hotkey registration: {}",
+        registration_summary(target)
+    );
+    let skipped_optional_methods = apply_prepared_hotkeys(&prepared, set_raw, set_style_packs)?;
+    Ok(Fcitx5HotkeyApplyStatus::Applied {
+        skipped_optional_methods,
+    })
+}
+
+fn apply_prepared_hotkeys(
+    prepared: &PreparedFcitx5Hotkeys,
+    mut set_raw: impl FnMut(&str, u32, u32) -> Result<(), BackendError>,
+    mut set_style_packs: impl FnMut(Vec<(String, u32, u32)>) -> Result<(), BackendError>,
+) -> Result<Vec<&'static str>, BackendError> {
+    let mut skipped_optional_methods = Vec::new();
+    for (method, raw, optional) in [
+        ("SetLessComputerHotkeyRaw", (0, 0), true),
+        ("SetHotkeyRaw", prepared.dictation, false),
+        ("SetQaHotkeyRaw", prepared.qa, false),
+        ("SetQuickNoteHotkeyRaw", prepared.quick_note, true),
+        (
+            "SetSelectionPolishHotkeyRaw",
+            prepared.selection_polish,
+            false,
+        ),
+        ("SetTranslationHotkeyRaw", prepared.translation, false),
+        ("SetSwitchStyleHotkeyRaw", prepared.switch_style, true),
+        ("SetSkipAutoStyleHotkeyRaw", prepared.skip_auto_style, false),
+        ("SetOpenAppHotkeyRaw", prepared.open_app, true),
+    ] {
+        let result = set_raw(method, raw.0, raw.1);
+        log_registration_result(method, raw, &result);
+        if optional {
+            if !tolerate_optional_fcitx_method_applied(result)? {
+                skipped_optional_methods.push(method);
+            }
+        } else {
+            result?;
+        }
+    }
+
+    let style_pack_count = prepared.style_packs.len();
+    let style_pack_result = set_style_packs(prepared.style_packs.clone());
+    match &style_pack_result {
+        Ok(()) => {
+            if style_pack_count == 0 {
+                log::info!("[fcitx] registered SetStylePackHotkeys 0 entries");
+            } else {
+                for (pack_id, symbol, states) in &prepared.style_packs {
+                    log::info!(
+                        "[fcitx] registered SetStylePackHotkeys pack={} sym=0x{:x} states=0x{:x}",
+                        pack_id,
+                        symbol,
+                        states
+                    );
+                }
+            }
+        }
+        Err(error) => log::warn!(
+            "[fcitx] registration FAILED SetStylePackHotkeys ({} entries): {}",
+            style_pack_count,
+            error.message
+        ),
+    }
+    if !tolerate_optional_fcitx_method_applied(style_pack_result)? {
+        skipped_optional_methods.push("SetStylePackHotkeys");
+    }
+    Ok(skipped_optional_methods)
+}
+
+fn tolerate_optional_fcitx_method_applied(
+    result: Result<(), BackendError>,
+) -> Result<bool, BackendError> {
     match result {
+        Ok(()) => Ok(true),
         Err(error)
             if error.message.contains("Unknown method")
                 || error.message.contains("UnknownMethod") =>
@@ -280,37 +436,15 @@ fn tolerate_optional_fcitx_method(result: Result<(), BackendError>) -> Result<()
                 "[fcitx] running addon lacks an optional extended hotkey method; continuing with the legacy interface: {}",
                 error.message
             );
-            Ok(())
+            Ok(false)
         }
-        result => result,
+        Err(error) => Err(error),
     }
 }
 
-fn apply_dictation_hotkey(binding: &ShortcutBinding) -> Result<(), BackendError> {
-    if binding.is_unassigned() || legacy_modifier_trigger(binding).is_some() {
-        let raw = registerable_raw(binding)?;
-        let result = crate::fcitx5::set_raw_hotkey("SetHotkeyRaw", raw.0, raw.1);
-        log_registration_result("SetHotkeyRaw", raw, &result);
-        return result;
-    }
-    let key = binding_to_fcitx_key(binding);
-    log::info!(
-        "[fcitx] registered SetCustomDictationTrigger key={} sym=0x{:x} states=0x{:x}",
-        key,
-        shortcut_to_raw(binding).map(|raw| raw.0).unwrap_or(0),
-        shortcut_to_raw(binding).map(|raw| raw.1).unwrap_or(0)
-    );
-    crate::fcitx5::set_custom_dictation_trigger(&key)
-}
-
-fn apply_action_hotkey(
-    method: &str,
-    binding: Option<&ShortcutBinding>,
-) -> Result<(), BackendError> {
-    let raw = binding.map(registerable_raw).transpose()?.unwrap_or((0, 0));
-    let result = crate::fcitx5::set_raw_hotkey(method, raw.0, raw.1);
-    log_registration_result(method, raw, &result);
-    result
+#[cfg(test)]
+fn tolerate_optional_fcitx_method(result: Result<(), BackendError>) -> Result<(), BackendError> {
+    tolerate_optional_fcitx_method_applied(result).map(|_| ())
 }
 
 fn log_registration_result(method: &str, raw: (u32, u32), result: &Result<(), BackendError>) {
@@ -331,19 +465,15 @@ fn log_registration_result(method: &str, raw: (u32, u32), result: &Result<(), Ba
     }
 }
 
-pub(crate) fn registerable_raw(binding: &ShortcutBinding) -> Result<(u32, u32), BackendError> {
-    shortcut_to_raw(binding)
-}
-
 pub fn is_bare_modifier_binding(binding: &ShortcutBinding) -> bool {
     if !binding.modifiers.is_empty() {
         return false;
     }
-    if legacy_modifier_trigger(binding).is_some() {
+    if bare_modifier_info(binding).is_some() || legacy_modifier_trigger(binding).is_some() {
         return true;
     }
     matches!(
-        binding.primary.trim().to_ascii_lowercase().as_str(),
+        normalized_primary_key(&binding.primary).as_str(),
         "shift"
             | "control"
             | "ctrl"
@@ -367,6 +497,7 @@ pub(crate) fn registration_summary(target: &HotkeyRuntimeTarget) -> String {
     fn describe(binding: Option<&ShortcutBinding>) -> String {
         match binding {
             None => "-".to_string(),
+            Some(binding) if binding.is_unassigned() => "-".to_string(),
             Some(binding) if is_bare_modifier_binding(binding) => {
                 format!("modifier({})", binding.primary)
             }
@@ -374,7 +505,11 @@ pub(crate) fn registration_summary(target: &HotkeyRuntimeTarget) -> String {
                 let mut parts: Vec<String> = binding
                     .modifiers
                     .iter()
-                    .map(|modifier| normalize_modifier_tag(modifier))
+                    .map(|modifier| {
+                        normalize_modifier_tag(modifier)
+                            .map(str::to_string)
+                            .unwrap_or_else(|| modifier.trim().to_string())
+                    })
                     .filter(|tag| !tag.is_empty())
                     .collect();
                 parts.push(binding.primary.clone());
@@ -394,44 +529,32 @@ pub(crate) fn registration_summary(target: &HotkeyRuntimeTarget) -> String {
     )
 }
 
-pub(crate) fn normalize_modifier_tag(modifier: &str) -> String {
+fn normalize_modifier_tag(modifier: &str) -> Option<&'static str> {
     match modifier.trim().to_ascii_lowercase().as_str() {
-        "ctrl" | "control" => "ctrl".to_string(),
-        "alt" | "option" | "opt" => "alt".to_string(),
-        "shift" => "shift".to_string(),
-        "cmd" | "command" | "super" | "meta" | "win" => "super".to_string(),
-        other => {
-            log::warn!("[fcitx] dropping unknown hotkey modifier '{other}'");
-            String::new()
-        }
+        "ctrl" | "control" => Some("ctrl"),
+        "alt" | "option" | "opt" => Some("alt"),
+        "shift" => Some("shift"),
+        "cmd" | "command" | "super" | "meta" | "win" => Some("super"),
+        _ => None,
     }
 }
 
-fn binding_to_fcitx_key(binding: &ShortcutBinding) -> String {
-    let mut parts = Vec::new();
-    for modifier in &binding.modifiers {
-        let normalized = match normalize_modifier_tag(modifier).as_str() {
-            "ctrl" => "Control".to_string(),
-            "alt" => "Alt".to_string(),
-            "shift" => "Shift".to_string(),
-            "super" => "Super".to_string(),
-            _ => continue,
-        };
-        if !parts.contains(&normalized) {
-            parts.push(normalized);
-        }
+fn modifier_state_bit(modifier: &str) -> Result<u32, BackendError> {
+    if is_side_specific_modifier_tag(modifier) {
+        return Err(BackendError::new(
+            BackendErrorCode::Unsupported,
+            format!("fcitx5 does not support side-specific hotkey modifier {modifier}"),
+        ));
     }
-    parts.push(normalize_fcitx_primary(&binding.primary));
-    parts.join("+")
-}
-
-fn normalize_fcitx_primary(primary: &str) -> String {
-    let trimmed = primary.trim();
-    let stripped = trimmed.strip_prefix("Key").unwrap_or(trimmed);
-    let lower = stripped.to_ascii_lowercase();
-    match lower.as_str() {
-        "menu" => "Menu".to_string(),
-        _ => lower,
+    match normalize_modifier_tag(modifier) {
+        Some("shift") => Ok(1),
+        Some("ctrl") => Ok(4),
+        Some("alt") => Ok(8),
+        Some("super") => Ok(64),
+        _ => Err(BackendError::new(
+            BackendErrorCode::Unsupported,
+            format!("fcitx5 does not support hotkey modifier {modifier}"),
+        )),
     }
 }
 
@@ -439,22 +562,19 @@ pub fn shortcut_to_raw(binding: &ShortcutBinding) -> Result<(u32, u32), BackendE
     if binding.is_unassigned() {
         return Ok((0, 0));
     }
+    if let Some((keysym, _)) = bare_modifier_info(binding) {
+        return Ok((keysym, 0));
+    }
     if let Some(trigger) = legacy_modifier_trigger(binding) {
         return Ok((modifier_trigger_keysym(trigger)?, 0));
     }
-    if binding.modifiers.is_empty() && binding.primary.eq_ignore_ascii_case("shift") {
+    if binding.modifiers.is_empty() && binding.primary.trim().eq_ignore_ascii_case("shift") {
         return Ok((0xffe1, 0));
     }
 
     let mut states = 0_u32;
     for modifier in &binding.modifiers {
-        states |= match normalize_modifier_tag(modifier).as_str() {
-            "shift" => 1,
-            "ctrl" => 4,
-            "alt" => 8,
-            "super" => 64,
-            _ => 0,
-        };
+        states |= modifier_state_bit(modifier)?;
     }
     let (symbol, implied_shift) = primary_keysym(&binding.primary)?;
     if implied_shift {
@@ -481,57 +601,46 @@ fn modifier_trigger_keysym(trigger: HotkeyTrigger) -> Result<u32, BackendError> 
 }
 
 fn primary_keysym(primary: &str) -> Result<(u32, bool), BackendError> {
-    let trimmed = primary.trim();
-    if trimmed.chars().count() == 1 {
-        let character = trimmed.chars().next().expect("single character");
-        let shifted = match character {
-            ':' => Some(';'),
-            '<' => Some(','),
-            '>' => Some('.'),
-            '?' => Some('/'),
-            '|' => Some('\\'),
-            '{' => Some('['),
-            '}' => Some(']'),
-            '"' => Some('\''),
-            '~' => Some('`'),
-            '_' => Some('-'),
-            '+' => Some('='),
-            '!' => Some('1'),
-            '@' => Some('2'),
-            '#' => Some('3'),
-            '$' => Some('4'),
-            '%' => Some('5'),
-            '^' => Some('6'),
-            '&' => Some('7'),
-            '*' => Some('8'),
-            '(' => Some('9'),
-            ')' => Some('0'),
-            _ => None,
-        };
-        let normalized = shifted.unwrap_or(character).to_ascii_lowercase();
-        return Ok((normalized as u32, shifted.is_some()));
+    if let Some(base) = openless_core::shifted_shortcut_base(primary) {
+        return Ok((base as u32, true));
+    }
+    let canonical = openless_core::canonical_shortcut_primary(primary);
+    let trimmed = canonical.as_str();
+    if let [character] = trimmed.as_bytes() {
+        if character.is_ascii_graphic() {
+            return Ok((u32::from(*character), false));
+        }
+        return Err(unsupported_primary(primary));
     }
 
     let upper = trimmed.to_ascii_uppercase();
     let symbol = match upper.as_str() {
-        "ENTER" | "RETURN" => 0xff0d,
+        "ENTER" => 0xff0d,
         "TAB" => 0xff09,
-        "ESC" | "ESCAPE" => 0xff1b,
+        "ESCAPE" => 0xff1b,
         "SPACE" => 0x20,
         "BACKSPACE" => 0xff08,
-        "DELETE" | "DEL" => 0xffff,
+        "DELETE" => 0xffff,
+        "INSERT" => 0xff63,
         "HOME" => 0xff50,
         "END" => 0xff57,
         "PAGEUP" => 0xff55,
         "PAGEDOWN" => 0xff56,
-        "ARROWUP" | "UP" => 0xff52,
-        "ARROWDOWN" | "DOWN" => 0xff54,
-        "ARROWLEFT" | "LEFT" => 0xff51,
-        "ARROWRIGHT" | "RIGHT" => 0xff53,
+        "ARROWUP" => 0xff52,
+        "ARROWDOWN" => 0xff54,
+        "ARROWLEFT" => 0xff51,
+        "ARROWRIGHT" => 0xff53,
+        "SCROLLLOCK" => 0xff14,
+        "MENU" => 0xff67,
         value if value.starts_with('F') => value
             .strip_prefix('F')
+            .filter(|number| {
+                !number.is_empty()
+                    && !number.starts_with('0')
+                    && number.bytes().all(|byte| byte.is_ascii_digit())
+            })
             .and_then(|number| number.parse::<u32>().ok())
-            .filter(|number| (1..=12).contains(number))
+            .filter(|number| (1..=20).contains(number))
             .map(|number| 0xffbd + number)
             .ok_or_else(|| unsupported_primary(trimmed))?,
         _ => return Err(unsupported_primary(trimmed)),
@@ -553,32 +662,68 @@ mod tests {
     #[test]
     fn unassigned_shortcuts_map_to_native_unregister_without_weakening_other_keys() {
         let binding = ShortcutBinding::unassigned();
-        assert_eq!(registerable_raw(&binding).unwrap(), (0, 0));
+        assert_eq!(shortcut_to_raw(&binding).unwrap(), (0, 0));
         assert!(!is_bare_modifier_binding(&binding));
-        assert!(registerable_raw(&ShortcutBinding {
+        assert!(shortcut_to_raw(&ShortcutBinding {
             primary: String::new(),
             modifiers: vec!["ctrl".into()],
         })
         .is_err());
+        assert_eq!(
+            shortcut_to_raw(&ShortcutBinding {
+                primary: " ".into(),
+                modifiers: Vec::new(),
+            })
+            .unwrap(),
+            (0x20, 0)
+        );
+        assert_eq!(
+            shortcut_to_raw(&ShortcutBinding {
+                primary: "   ".into(),
+                modifiers: Vec::new(),
+            })
+            .unwrap_err()
+            .code,
+            BackendErrorCode::Unsupported
+        );
     }
 
     #[test]
-    fn menu_primary_keeps_the_case_fcitx_expects() {
-        let binding = ShortcutBinding {
-            primary: "Menu".into(),
-            modifiers: Vec::new(),
-        };
-        assert_eq!(binding_to_fcitx_key(&binding), "Menu");
-        let key_cased = ShortcutBinding {
-            primary: "KeyMenu".into(),
-            modifiers: Vec::new(),
-        };
-        assert_eq!(binding_to_fcitx_key(&key_cased), "Menu");
-        let space = ShortcutBinding {
-            primary: "Space".into(),
-            modifiers: vec!["ctrl".into(), "alt".into()],
-        };
-        assert_eq!(binding_to_fcitx_key(&space), "Control+Alt+space");
+    fn extended_function_scroll_lock_and_menu_keys_map_to_x11_keysyms() {
+        for number in 1..=20_u32 {
+            let binding = ShortcutBinding {
+                primary: format!("F{number}"),
+                modifiers: Vec::new(),
+            };
+            assert_eq!(shortcut_to_raw(&binding).unwrap(), (0xffbd + number, 0));
+        }
+        for invalid in ["F0", "F01", "F+1", "F21", "中", "\n"] {
+            let binding = ShortcutBinding {
+                primary: invalid.into(),
+                modifiers: Vec::new(),
+            };
+            assert_eq!(
+                shortcut_to_raw(&binding).unwrap_err().code,
+                BackendErrorCode::Unsupported,
+                "{invalid} must be rejected"
+            );
+        }
+        for (primary, keysym) in [
+            ("ScrollLock", 0xff14_u32),
+            ("Scroll_Lock", 0xff14),
+            ("Menu", 0xff67),
+            ("KeyMenu", 0xff67),
+            ("ContextMenu", 0xff67),
+            ("Space", 0x20),
+            ("Page_Up", 0xff55),
+            ("Page_Down", 0xff56),
+        ] {
+            let binding = ShortcutBinding {
+                primary: primary.into(),
+                modifiers: vec!["ctrl".into(), "alt".into()],
+            };
+            assert_eq!(shortcut_to_raw(&binding).unwrap(), (keysym, 4 | 8));
+        }
     }
 
     #[test]
@@ -614,13 +759,35 @@ mod tests {
 
     #[test]
     fn modifier_only_bindings_register_the_modifier_keysym() {
-        for (primary, keysym) in [
-            ("LeftControl", 0xffe3_u32),
-            ("RightControl", 0xffe4),
-            ("LeftShift", 0xffe1),
-            ("RightShift", 0xffe2),
-            ("LeftAlt", 0xffe9),
-            ("LeftSuper", 0xffeb),
+        for (primary, keysym, label) in [
+            ("LeftControl", 0xffe3_u32, "Left Ctrl"),
+            ("ControlLeft", 0xffe3, "Left Ctrl"),
+            ("LeftCtrl", 0xffe3, "Left Ctrl"),
+            ("RightControl", 0xffe4, "Right Ctrl"),
+            ("ControlRight", 0xffe4, "Right Ctrl"),
+            ("RightCtrl", 0xffe4, "Right Ctrl"),
+            ("LeftShift", 0xffe1, "Left Shift"),
+            ("ShiftLeft", 0xffe1, "Left Shift"),
+            ("RightShift", 0xffe2, "Right Shift"),
+            ("ShiftRight", 0xffe2, "Right Shift"),
+            ("LeftAlt", 0xffe9, "Left Alt"),
+            ("AltLeft", 0xffe9, "Left Alt"),
+            ("LeftOption", 0xffe9, "Left Alt"),
+            ("RightAlt", 0xffea, "Right Alt"),
+            ("AltRight", 0xffea, "Right Alt"),
+            ("RightOption", 0xffea, "Right Alt"),
+            ("LeftSuper", 0xffeb, "Left Super"),
+            ("SuperLeft", 0xffeb, "Left Super"),
+            ("LeftMeta", 0xffeb, "Left Super"),
+            ("MetaLeft", 0xffeb, "Left Super"),
+            ("OSLeft", 0xffeb, "Left Super"),
+            ("LeftCommand", 0xffeb, "Left Super"),
+            ("RightSuper", 0xffec, "Right Super"),
+            ("SuperRight", 0xffec, "Right Super"),
+            ("RightMeta", 0xffec, "Right Super"),
+            ("MetaRight", 0xffec, "Right Super"),
+            ("OSRight", 0xffec, "Right Super"),
+            ("RightCommand", 0xffec, "Right Super"),
         ] {
             let binding = ShortcutBinding {
                 primary: primary.into(),
@@ -631,22 +798,43 @@ mod tests {
                 "{primary} must be recognised as modifier-only"
             );
             assert_eq!(
-                registerable_raw(&binding).unwrap(),
+                shortcut_to_raw(&binding).unwrap(),
                 (keysym, 0),
                 "{primary} must register its own keysym with no modifier bits"
             );
+            assert_eq!(shortcut_display_label(&binding), label);
         }
+        for ambiguous_or_unsupported in ["Control", "Ctrl", "Alt", "Super", "MediaPlayPause"] {
+            let binding = ShortcutBinding {
+                primary: ambiguous_or_unsupported.into(),
+                modifiers: Vec::new(),
+            };
+            assert_eq!(
+                shortcut_to_raw(&binding).unwrap_err().code,
+                BackendErrorCode::Unsupported,
+                "{ambiguous_or_unsupported} must not silently pick a side"
+            );
+        }
+        assert_eq!(
+            shortcut_to_raw(&ShortcutBinding {
+                primary: "ControlLeft".into(),
+                modifiers: vec!["alt".into()],
+            })
+            .unwrap_err()
+            .code,
+            BackendErrorCode::Unsupported
+        );
         let shift = ShortcutBinding {
             primary: "Shift".into(),
             modifiers: Vec::new(),
         };
-        assert_eq!(registerable_raw(&shift).unwrap(), (0xffe1, 0));
+        assert_eq!(shortcut_to_raw(&shift).unwrap(), (0xffe1, 0));
         let qa = ShortcutBinding {
             primary: ":".into(),
             modifiers: vec!["ctrl".into(), "shift".into()],
         };
         assert!(!is_bare_modifier_binding(&qa));
-        assert_eq!(registerable_raw(&qa).unwrap(), (b';' as u32, 5));
+        assert_eq!(shortcut_to_raw(&qa).unwrap(), (b';' as u32, 5));
         let dictation = ShortcutBinding {
             primary: "A".into(),
             modifiers: vec!["alt".into()],
@@ -655,13 +843,267 @@ mod tests {
     }
 
     #[test]
-    fn unknown_modifiers_are_dropped_instead_of_aborting() {
-        let binding = ShortcutBinding {
-            primary: "Enter".into(),
-            modifiers: vec!["cmd".into(), "shift".into(), "banana".into()],
+    fn side_specific_and_unknown_modifiers_fail_instead_of_registering_bare_keys() {
+        for binding in [
+            ShortcutBinding {
+                primary: "A".into(),
+                modifiers: vec!["ctrl-left".into()],
+            },
+            ShortcutBinding {
+                primary: "A".into(),
+                modifiers: vec!["ctrl-right".into()],
+            },
+            ShortcutBinding {
+                primary: "Space".into(),
+                modifiers: vec!["alt-left".into()],
+            },
+            ShortcutBinding {
+                primary: "Enter".into(),
+                modifiers: vec!["shift-right".into()],
+            },
+            ShortcutBinding {
+                primary: "S".into(),
+                modifiers: vec!["cmd-left".into()],
+            },
+            ShortcutBinding {
+                primary: "K".into(),
+                modifiers: vec!["super-right".into()],
+            },
+            ShortcutBinding {
+                primary: "ModifierChord".into(),
+                modifiers: vec!["ctrl-left".into(), "super-left".into()],
+            },
+            ShortcutBinding {
+                primary: "Enter".into(),
+                modifiers: vec!["cmd".into(), "shift".into(), "banana".into()],
+            },
+        ] {
+            assert_eq!(
+                shortcut_to_raw(&binding).unwrap_err().code,
+                BackendErrorCode::Unsupported,
+                "{binding:?} must fail instead of dropping modifiers"
+            );
+        }
+    }
+
+    #[test]
+    fn dictation_and_all_slots_register_exclusively_through_raw_methods() {
+        let target = HotkeyRuntimeTarget {
+            qa_companion_key: "Space".into(),
+            dictation: ShortcutBinding {
+                primary: "F13".into(),
+                modifiers: vec!["alt".into()],
+            },
+            dictation_mode: openless_core::shared_types::HotkeyMode::Toggle,
+            quick_note: Some(ShortcutBinding::unassigned()),
+            qa: Some(ShortcutBinding {
+                primary: ":".into(),
+                modifiers: vec!["ctrl".into(), "shift".into()],
+            }),
+            translation: ShortcutBinding {
+                primary: "Menu".into(),
+                modifiers: vec!["ctrl".into()],
+            },
+            switch_style: None,
+            skip_auto_style: ShortcutBinding {
+                primary: "ScrollLock".into(),
+                modifiers: Vec::new(),
+            },
+            open_app: None,
+            selection_polish: Some(ShortcutBinding {
+                primary: "X".into(),
+                modifiers: vec!["alt".into()],
+            }),
+            coding_agent_enabled: false,
+            coding_agent_voice: None,
+            coding_agent_panel: None,
+            coding_agent_quick: None,
+            style_packs: vec![
+                openless_core::shared_types::StylePackHotkey {
+                    pack_id: "unbound".into(),
+                    binding: ShortcutBinding::unassigned(),
+                },
+                openless_core::shared_types::StylePackHotkey {
+                    pack_id: "code".into(),
+                    binding: ShortcutBinding {
+                        primary: "F20".into(),
+                        modifiers: vec!["ctrl".into(), "alt".into()],
+                    },
+                },
+            ],
         };
-        assert_eq!(shortcut_to_raw(&binding).unwrap(), (0xff0d, 64 | 1));
-        assert_eq!(binding_to_fcitx_key(&binding), "Super+Shift+enter");
+        let ready = serde_json::json!({
+            "daemonRunning": true,
+            "loaded": true,
+            "hotkeysReady": true,
+            "missingHotkeyMembers": [],
+        });
+        let mut calls = Vec::new();
+        let mut packs = Vec::new();
+        let status = apply_target_with_diagnostics(
+            &target,
+            &ready,
+            |method, sym, states| {
+                calls.push((method.to_string(), sym, states));
+                if method == "SetSwitchStyleHotkeyRaw" {
+                    return Err(BackendError::new(
+                        BackendErrorCode::Platform,
+                        "Unknown method SetSwitchStyleHotkeyRaw",
+                    ));
+                }
+                Ok(())
+            },
+            |entries| {
+                packs = entries;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            status,
+            Fcitx5HotkeyApplyStatus::Applied {
+                skipped_optional_methods: vec!["SetSwitchStyleHotkeyRaw"],
+            }
+        );
+        assert_eq!(
+            calls,
+            vec![
+                ("SetLessComputerHotkeyRaw".into(), 0, 0),
+                ("SetHotkeyRaw".into(), 0xffca, 8),
+                ("SetQaHotkeyRaw".into(), b';' as u32, 5),
+                ("SetQuickNoteHotkeyRaw".into(), 0, 0),
+                ("SetSelectionPolishHotkeyRaw".into(), b'x' as u32, 8),
+                ("SetTranslationHotkeyRaw".into(), 0xff67, 4),
+                ("SetSwitchStyleHotkeyRaw".into(), 0, 0),
+                ("SetSkipAutoStyleHotkeyRaw".into(), 0xff14, 0),
+                ("SetOpenAppHotkeyRaw".into(), 0, 0),
+            ]
+        );
+        assert_eq!(packs, vec![("code".into(), 0xffd1, 4 | 8)]);
+
+        let required_missing = apply_target_with_diagnostics(
+            &target,
+            &ready,
+            |method, _, _| {
+                if method == "SetSkipAutoStyleHotkeyRaw" {
+                    return Err(BackendError::new(
+                        BackendErrorCode::Platform,
+                        "Unknown method SetSkipAutoStyleHotkeyRaw",
+                    ));
+                }
+                Ok(())
+            },
+            |_| Ok(()),
+        );
+        assert!(required_missing.is_err());
+    }
+
+    #[test]
+    fn unsupported_slot_fails_before_mutating_fcitx5() {
+        let target = HotkeyRuntimeTarget {
+            qa_companion_key: "Space".into(),
+            dictation: ShortcutBinding {
+                primary: "A".into(),
+                modifiers: vec!["alt".into()],
+            },
+            dictation_mode: openless_core::shared_types::HotkeyMode::Toggle,
+            quick_note: None,
+            qa: Some(ShortcutBinding {
+                primary: "D".into(),
+                modifiers: vec!["ctrl-left".into()],
+            }),
+            translation: ShortcutBinding {
+                primary: "Z".into(),
+                modifiers: vec!["alt".into()],
+            },
+            switch_style: None,
+            skip_auto_style: ShortcutBinding::unassigned(),
+            open_app: None,
+            selection_polish: None,
+            coding_agent_enabled: false,
+            coding_agent_voice: None,
+            coding_agent_panel: None,
+            coding_agent_quick: None,
+            style_packs: Vec::new(),
+        };
+        let ready = serde_json::json!({
+            "daemonRunning": true,
+            "loaded": true,
+            "hotkeysReady": true,
+            "missingHotkeyMembers": [],
+        });
+        let called = std::cell::Cell::new(false);
+        let error = apply_target_with_diagnostics(
+            &target,
+            &ready,
+            |_, _, _| {
+                called.set(true);
+                Ok(())
+            },
+            |_| {
+                called.set(true);
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.code, BackendErrorCode::Unsupported);
+        assert!(!called.get());
+    }
+
+    #[test]
+    fn not_ready_plugin_never_reports_registration_complete_or_calls_dbus() {
+        let target = HotkeyRuntimeTarget {
+            qa_companion_key: "Space".into(),
+            dictation: ShortcutBinding {
+                primary: "AltRight".into(),
+                modifiers: Vec::new(),
+            },
+            dictation_mode: openless_core::shared_types::HotkeyMode::Toggle,
+            quick_note: None,
+            qa: None,
+            translation: ShortcutBinding::unassigned(),
+            switch_style: None,
+            skip_auto_style: ShortcutBinding::unassigned(),
+            open_app: None,
+            selection_polish: None,
+            coding_agent_enabled: false,
+            coding_agent_voice: None,
+            coding_agent_panel: None,
+            coding_agent_quick: None,
+            style_packs: Vec::new(),
+        };
+        let incompatible = serde_json::json!({
+            "daemonRunning": true,
+            "loaded": true,
+            "hotkeysReady": false,
+            "missingHotkeyMembers": ["signal:DictationKeyEvent(uub)", "signal:DictationKeyCombined(uub)"],
+        });
+        let called = std::cell::Cell::new(false);
+        let status = apply_target_with_diagnostics(
+            &target,
+            &incompatible,
+            |_, _, _| {
+                called.set(true);
+                Ok(())
+            },
+            |_| {
+                called.set(true);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(!called.get());
+        assert_eq!(
+            status,
+            Fcitx5HotkeyApplyStatus::NotReady {
+                daemon_running: true,
+                loaded: true,
+                missing_members: vec![
+                    "signal:DictationKeyEvent(uub)".into(),
+                    "signal:DictationKeyCombined(uub)".into(),
+                ],
+            }
+        );
     }
 
     #[test]
@@ -670,7 +1112,7 @@ mod tests {
             qa_companion_key: "Space".into(),
             dictation: ShortcutBinding {
                 primary: "A".into(),
-                modifiers: vec!["alt".into()],
+                modifiers: vec!["ctrl-left".into()],
             },
             dictation_mode: openless_core::shared_types::HotkeyMode::Toggle,
             quick_note: None,
@@ -699,7 +1141,7 @@ mod tests {
             style_packs: Vec::new(),
         };
         let summary = registration_summary(&target);
-        assert!(summary.contains("dictation=alt+A"), "{summary}");
+        assert!(summary.contains("dictation=ctrl-left+A"), "{summary}");
         assert!(summary.contains("qa=ctrl+shift+:"), "{summary}");
     }
 

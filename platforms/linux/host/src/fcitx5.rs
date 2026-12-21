@@ -31,16 +31,155 @@ pub(crate) const CONTROLLER_INTERFACE: &str = "org.fcitx.Fcitx.Controller1";
 #[cfg(target_os = "linux")]
 const CONTROLLER_TIMEOUT: Duration = Duration::from_secs(2);
 
+const REQUIRED_HOTKEY_METHODS: &[(&str, &[&str], &[&str])] = &[
+    ("SetHotkeyRaw", &["u", "u"], &[]),
+    ("SetQaHotkeyRaw", &["u", "u"], &[]),
+    ("SetSelectionPolishHotkeyRaw", &["u", "u"], &[]),
+    ("SetTranslationHotkeyRaw", &["u", "u"], &[]),
+    ("SetSkipAutoStyleHotkeyRaw", &["u", "u"], &[]),
+];
+const REQUIRED_HOTKEY_SIGNALS: &[(&str, &[&str])] = &[
+    ("DictationKeyEvent", &["u", "u", "b"]),
+    ("DictationKeyCombined", &["u", "u", "b"]),
+    ("QaShortcutEvent", &["u", "u", "b"]),
+    ("SelectionPolishEvent", &["u", "u", "b"]),
+    ("TranslationModifierEvent", &["u", "u", "b"]),
+    ("SkipAutoStyleEvent", &["u", "u", "b"]),
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct IntrospectedPlugin {
+    loaded: bool,
+    insertion_ready: bool,
+    metadata_ready: bool,
+    missing_hotkey_members: Vec<String>,
+}
+
+impl IntrospectedPlugin {
+    fn hotkeys_ready(&self) -> bool {
+        self.loaded && self.missing_hotkey_members.is_empty()
+    }
+}
+
+fn missing_interface_plugin() -> IntrospectedPlugin {
+    IntrospectedPlugin {
+        loaded: false,
+        insertion_ready: false,
+        metadata_ready: false,
+        missing_hotkey_members: vec![format!("interface:{INTERFACE}")],
+    }
+}
+
+fn has_method(interface: roxmltree::Node<'_, '_>, name: &str) -> bool {
+    interface
+        .children()
+        .any(|node| node.has_tag_name("method") && node.attribute("name") == Some(name))
+}
+
+fn has_method_signature(
+    interface: roxmltree::Node<'_, '_>,
+    name: &str,
+    expected_in: &[&str],
+    expected_out: &[&str],
+) -> bool {
+    interface.children().any(|node| {
+        if !node.has_tag_name("method") || node.attribute("name") != Some(name) {
+            return false;
+        }
+        let mut actual_in = Vec::new();
+        let mut actual_out = Vec::new();
+        for arg in node.children().filter(|child| child.has_tag_name("arg")) {
+            let Some(arg_type) = arg.attribute("type") else {
+                return false;
+            };
+            match arg.attribute("direction") {
+                None | Some("in") => actual_in.push(arg_type),
+                Some("out") => actual_out.push(arg_type),
+                Some(_) => return false,
+            }
+        }
+        actual_in.as_slice() == expected_in && actual_out.as_slice() == expected_out
+    })
+}
+
+fn has_signal_signature(
+    interface: roxmltree::Node<'_, '_>,
+    name: &str,
+    expected_out: &[&str],
+) -> bool {
+    interface.children().any(|node| {
+        if !node.has_tag_name("signal") || node.attribute("name") != Some(name) {
+            return false;
+        }
+        let mut actual_out = Vec::new();
+        for arg in node.children().filter(|child| child.has_tag_name("arg")) {
+            let Some(arg_type) = arg.attribute("type") else {
+                return false;
+            };
+            match arg.attribute("direction") {
+                None | Some("out") => actual_out.push(arg_type),
+                Some(_) => return false,
+            }
+        }
+        actual_out.as_slice() == expected_out
+    })
+}
+
+fn inspect_plugin_xml(xml: Option<&str>, daemon_running: bool) -> IntrospectedPlugin {
+    let Some(xml) = xml.filter(|_| daemon_running) else {
+        return missing_interface_plugin();
+    };
+    let Ok(document) = roxmltree::Document::parse_with_options(
+        xml,
+        roxmltree::ParsingOptions {
+            allow_dtd: true,
+            ..Default::default()
+        },
+    ) else {
+        return missing_interface_plugin();
+    };
+    let root = document.root_element();
+    if !root.has_tag_name("node") {
+        return missing_interface_plugin();
+    }
+    let Some(interface) = root
+        .children()
+        .find(|node| node.has_tag_name("interface") && node.attribute("name") == Some(INTERFACE))
+    else {
+        return missing_interface_plugin();
+    };
+    let mut missing_hotkey_members = Vec::new();
+    for &(name, expected_in, expected_out) in REQUIRED_HOTKEY_METHODS {
+        if !has_method_signature(interface, name, expected_in, expected_out) {
+            missing_hotkey_members.push(format!("method:{name}({})", expected_in.concat()));
+        }
+    }
+    for &(name, expected_out) in REQUIRED_HOTKEY_SIGNALS {
+        if !has_signal_signature(interface, name, expected_out) {
+            missing_hotkey_members.push(format!("signal:{name}({})", expected_out.concat()));
+        }
+    }
+    IntrospectedPlugin {
+        loaded: true,
+        insertion_ready: has_method(interface, "CaptureFocusedDictationTarget")
+            && has_method(interface, "CommitDictationTarget"),
+        metadata_ready: has_method(interface, "DictationTargetProgram"),
+        missing_hotkey_members,
+    }
+}
+
 pub(crate) fn plugin_status(xml: Option<&str>, daemon_running: bool) -> serde_json::Value {
     let installed = system_plugin_available() || std::env::var("HOME").ok().is_some_and(|home|
         Path::new(&home).join(".local/lib/fcitx5/libopenless.so").is_file());
+    let introspected = inspect_plugin_xml(xml, daemon_running);
     serde_json::json!({
         "installed": installed,
         "daemonRunning": daemon_running,
-        "loaded": xml.is_some_and(|xml| xml.contains(INTERFACE)),
-        "insertionReady": xml.is_some_and(|xml| xml.contains(INTERFACE) && xml.contains("CaptureFocusedDictationTarget") && xml.contains("CommitDictationTarget")),
-        "hotkeysReady": xml.is_some_and(|xml| xml.contains(INTERFACE) && xml.contains("SetHotkeyRaw") && xml.contains("SetSkipAutoStyleHotkeyRaw") && xml.contains("HotkeyEvent")),
-        "metadataReady": xml.is_some_and(|xml| xml.contains(INTERFACE) && xml.contains("DictationTargetProgram")),
+        "loaded": introspected.loaded,
+        "insertionReady": introspected.insertion_ready,
+        "hotkeysReady": introspected.hotkeys_ready(),
+        "metadataReady": introspected.metadata_ready,
+        "missingHotkeyMembers": introspected.missing_hotkey_members,
     })
 }
 
@@ -110,10 +249,6 @@ pub fn ensure_plugin_installed(
 
 fn user_plugin_available(plan: &FcitxPluginInstallPlan) -> bool {
     plan.target_library.is_file() && plan.target_config.is_file()
-}
-
-pub fn plugin_available() -> bool {
-    system_plugin_available()
 }
 
 fn system_plugin_available() -> bool {
@@ -1005,19 +1140,6 @@ pub(crate) fn set_raw_hotkey(
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn set_custom_dictation_trigger(key: &str) -> Result<(), BackendError> {
-    send_message("SetCustomDictationTrigger", |message| message.append1(key))
-}
-
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn set_custom_dictation_trigger(_key: &str) -> Result<(), BackendError> {
-    Err(BackendError::new(
-        BackendErrorCode::Unsupported,
-        "fcitx5 hotkey settings are only available on Linux",
-    ))
-}
-
-#[cfg(target_os = "linux")]
 pub fn commit_text(text: &str) -> Result<(), BackendError> {
     if send_bool_message("CommitText", |message| message.append1(text)).map_err(unknown_write)? {
         Ok(())
@@ -1190,19 +1312,6 @@ pub(crate) fn parse_surrounding_text(raw: &str) -> Option<SurroundingText> {
 #[cfg(not(target_os = "linux"))]
 pub fn surrounding_text() -> Result<Option<SurroundingText>, BackendError> {
     Ok(None)
-}
-
-#[cfg(target_os = "linux")]
-pub fn set_hotkeys(keys: Vec<String>) -> Result<(), BackendError> {
-    send_message("SetHotkey", |message| message.append1(keys))
-}
-
-#[cfg(not(target_os = "linux"))]
-pub fn set_hotkeys(_: Vec<String>) -> Result<(), BackendError> {
-    Err(BackendError::new(
-        BackendErrorCode::Unsupported,
-        "fcitx5 is only available on Linux",
-    ))
 }
 
 #[cfg(target_os = "linux")]
@@ -1514,6 +1623,89 @@ fn platform_error(message: String) -> BackendError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn plugin_status_validates_exact_hotkey_interface_members_and_signatures() {
+        let full_xml = r#"<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<node>
+  <interface name="org.fcitx.Fcitx.OpenLess1">
+    <method name="CaptureFocusedDictationTarget"><arg type="s" direction="in"/><arg type="b" direction="out"/></method>
+    <method name="CommitDictationTarget"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="b" direction="out"/></method>
+    <method name="DictationTargetProgram"><arg type="s" direction="in"/><arg type="s" direction="out"/></method>
+    <method name="SetHotkeyRaw"><arg type="u" direction="in"/><arg type="u" direction="in"/></method>
+    <method name="SetQaHotkeyRaw"><arg type="u"/><arg type="u" direction="in"/></method>
+    <method name="SetSelectionPolishHotkeyRaw"><arg type="u" direction="in"/><arg type="u" direction="in"/></method>
+    <method name="SetTranslationHotkeyRaw"><arg type="u" direction="in"/><arg type="u" direction="in"/></method>
+    <method name="SetSkipAutoStyleHotkeyRaw"><arg type="u" direction="in"/><arg type="u" direction="in"/></method>
+    <signal name="DictationKeyEvent"><arg type="u"/><arg type="u"/><arg type="b"/></signal>
+    <signal name="DictationKeyCombined"><arg type="u" direction="out"/><arg type="u" direction="out"/><arg type="b" direction="out"/></signal>
+    <signal name="QaShortcutEvent"><arg type="u"/><arg type="u"/><arg type="b"/></signal>
+    <signal name="SelectionPolishEvent"><arg type="u"/><arg type="u"/><arg type="b"/></signal>
+    <signal name="TranslationModifierEvent"><arg type="u"/><arg type="u"/><arg type="b"/></signal>
+    <signal name="SkipAutoStyleEvent"><arg type="u"/><arg type="u"/><arg type="b"/></signal>
+  </interface>
+</node>"#;
+        let ready = plugin_status(Some(full_xml), true);
+        assert_eq!(ready["loaded"], true);
+        assert_eq!(ready["insertionReady"], true);
+        assert_eq!(ready["metadataReady"], true);
+        assert_eq!(ready["hotkeysReady"], true);
+        assert_eq!(ready["missingHotkeyMembers"], serde_json::json!([]));
+
+        let stopped = plugin_status(Some(full_xml), false);
+        assert_eq!(stopped["loaded"], false);
+        assert_eq!(stopped["insertionReady"], false);
+        assert_eq!(stopped["metadataReady"], false);
+        assert_eq!(stopped["hotkeysReady"], false);
+
+        let style_pack_only_xml = r#"<node>
+  <interface name="org.fcitx.Fcitx.OpenLess1">
+    <method name="SetHotkeyRaw"><arg type="u" direction="in"/><arg type="u" direction="in"/></method>
+    <method name="SetQaHotkeyRaw"><arg type="u" direction="in"/><arg type="u" direction="in"/></method>
+    <method name="SetSelectionPolishHotkeyRaw"><arg type="u" direction="in"/><arg type="u" direction="in"/></method>
+    <method name="SetTranslationHotkeyRaw"><arg type="u" direction="in"/><arg type="u" direction="in"/></method>
+    <method name="SetSkipAutoStyleHotkeyRaw"><arg type="u" direction="in"/><arg type="u" direction="in"/></method>
+    <signal name="QaShortcutEvent"><arg type="u"/><arg type="u"/><arg type="b"/></signal>
+    <signal name="SelectionPolishEvent"><arg type="u"/><arg type="u"/><arg type="b"/></signal>
+    <signal name="TranslationModifierEvent"><arg type="u"/><arg type="u"/><arg type="b"/></signal>
+    <signal name="SkipAutoStyleEvent"><arg type="u"/><arg type="u"/><arg type="b"/></signal>
+    <signal name="StylePackHotkeyEvent"><arg type="u"/><arg type="u"/><arg type="b"/></signal>
+  </interface>
+</node>"#;
+        let missing_dictation = plugin_status(Some(style_pack_only_xml), true);
+        assert_eq!(missing_dictation["loaded"], true);
+        assert_eq!(missing_dictation["hotkeysReady"], false);
+        let missing = missing_dictation["missingHotkeyMembers"]
+            .as_array()
+            .unwrap();
+        assert!(missing.contains(&serde_json::json!("signal:DictationKeyEvent(uub)")));
+        assert!(missing.contains(&serde_json::json!("signal:DictationKeyCombined(uub)")));
+
+        let wrong_kind = full_xml.replace(
+            r#"<signal name="DictationKeyEvent"><arg type="u"/><arg type="u"/><arg type="b"/></signal>"#,
+            r#"<method name="DictationKeyEvent"><arg type="u"/><arg type="u"/><arg type="b"/></method>"#,
+        );
+        assert_eq!(plugin_status(Some(&wrong_kind), true)["hotkeysReady"], false);
+
+        let wrong_sig = full_xml.replace(
+            r#"<method name="SetHotkeyRaw"><arg type="u" direction="in"/><arg type="u" direction="in"/></method>"#,
+            r#"<method name="SetHotkeyRaw"><arg type="s" direction="in"/></method>"#,
+        );
+        assert_eq!(plugin_status(Some(&wrong_sig), true)["hotkeysReady"], false);
+
+        let nested_and_comment = format!(
+            "<node><!-- {INTERFACE} SetHotkeyRaw DictationKeyEvent DictationKeyCombined -->\
+             <interface name=\"{INTERFACE}0\"><method name=\"SetHotkeyRaw\"/></interface>\
+             <node name=\"child\">{}</node></node>",
+            full_xml.split_once("<node>").unwrap().1.rsplit_once("</node>").unwrap().0
+        );
+        let nested_status = plugin_status(Some(&nested_and_comment), true);
+        assert_eq!(nested_status["loaded"], false);
+        assert_eq!(nested_status["hotkeysReady"], false);
+
+        assert_eq!(plugin_status(Some("<node><broken"), true)["hotkeysReady"], false);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn addon_calls_never_activate_an_absent_input_method() {

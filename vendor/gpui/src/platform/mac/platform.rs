@@ -493,10 +493,42 @@ impl Platform for MacPlatform {
 
             let pool = NSAutoreleasePool::new(nil);
             app.run();
+            // stop: returns control to the launcher without a willTerminate
+            // notification. Run the same cleanup while the delegate is live.
+            let quit = self.0.lock().quit.take();
+            if let Some(mut callback) = quit {
+                callback();
+            }
             pool.drain();
 
             (*app).set_ivar(MAC_PLATFORM_IVAR, null_mut::<c_void>());
             (*NSWindow::delegate(app)).set_ivar(MAC_PLATFORM_IVAR, null_mut::<c_void>());
+        }
+    }
+
+    fn stop_event_loop(&self) {
+        // The launcher owns the exit code. AppKit's terminate: exits the
+        // process directly. stop: checks its flag only after dispatching an
+        // event, so also wake the loop when called from a task or timer.
+        use cocoa::appkit::{NSEvent, NSEventSubtype, NSEventType};
+        use cocoa::foundation::NSPoint;
+
+        unsafe {
+            let app = NSApplication::sharedApplication(nil);
+            let wake = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2_(
+                nil,
+                NSEventType::NSApplicationDefined,
+                NSPoint::new(0., 0.),
+                NSEventModifierFlags::empty(),
+                0.,
+                0,
+                nil,
+                NSEventSubtype::NSWindowExposedEventType,
+                0,
+                0,
+            );
+            app.stop_(nil);
+            app.postEvent_atStart_(wake, YES);
         }
     }
 

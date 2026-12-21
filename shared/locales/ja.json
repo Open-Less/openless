@@ -235,7 +235,7 @@
     "unassigned": "未割り当て",
     "assigned": "割り当て済み",
     "noResults": "一致するコマンドがありません",
-    "shortcutHint": "キーを選択してショートカットを記録します。Esc でキャンセルします。保存前に競合を確認します。",
+    "shortcutHint": "キーをクリックして記録し、Esc でキャンセルします。アプリ内の競合は自動で検証されますが、他のアプリやブラウザ拡張機能との競合は完全には検出できません。",
     "fontSize": "インターフェースのサイズ",
     "typography": "フォントと組版",
     "fontSearch": "Search local font families",
@@ -2771,6 +2771,8 @@
       "macEventTap": "macOS Event Tap",
       "windowsLowLevel": "Windows 低レベルキーボードフック",
       "fcitx5": "fcitx5 インプットメソッドプラグイン",
+      "x11": "X11 グローバルショートカット",
+      "xdgGlobalShortcuts": "XDG グローバルショートカットポータル",
       "unavailable": "利用不可"
     }
   },

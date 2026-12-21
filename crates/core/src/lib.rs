@@ -124,6 +124,7 @@ mod voice_session;
 
 mod local_asr_catalog;
 mod local_asr_service;
+pub mod shift_translation;
 mod shortcut_types;
 
 /// Version of the public host-facing DTO/event/lifecycle contract.
@@ -390,27 +391,15 @@ pub use shared_types::{
 };
 pub use shortcut_types::{
     binding_from_legacy_trigger, binding_requires_mouse_hook, binding_requires_side_aware_hook,
-    bindings_overlap, bindings_overlap_with_rules, is_modifier_chord_binding,
-    is_mouse_button_primary, is_side_specific_modifier_tag, legacy_modifier_trigger,
-    normalize_side_modifier_tag, reconcile_hotkey_collisions,
-    reconcile_hotkey_collisions_with_rules, reject_bare_shift_dictation_shortcut,
-    reject_dictation_qa_hotkey_overlap, reject_dictation_qa_hotkey_overlap_with_rules,
-    reject_dictation_translation_hotkey_overlap,
-    reject_dictation_translation_hotkey_overlap_with_rules, reject_hotkey_collisions,
-    reject_hotkey_collisions_with_rules, reject_modifier_only_action_shortcut,
-    reject_non_dictation_side_specific_shortcuts,
-    reject_non_dictation_side_specific_shortcuts_with_rules,
-    reject_qa_less_computer_hotkey_overlap, reject_qa_less_computer_hotkey_overlap_with_rules,
-    reject_qa_open_app_hotkey_overlap, reject_qa_open_app_hotkey_overlap_with_rules,
-    reject_qa_switch_style_hotkey_overlap, reject_qa_switch_style_hotkey_overlap_with_rules,
-    reject_qa_translation_hotkey_overlap, reject_qa_translation_hotkey_overlap_with_rules,
-    reject_selection_polish_hotkey_collisions,
-    reject_selection_polish_hotkey_collisions_with_rules, reject_side_specific_non_dictation,
-    reject_style_pack_hotkey_conflicts, reject_style_pack_hotkey_conflicts_with_rules,
-    sync_dictation_hotkey_legacy_fields, validate_shortcut_binding,
+    bindings_overlap, bindings_overlap_with_rules, canonical_shortcut_primary,
+    is_modifier_chord_binding, is_mouse_button_primary, is_side_specific_modifier_tag,
+    legacy_modifier_trigger, normalize_side_modifier_tag, reconcile_hotkey_collisions,
+    reject_bare_shift_dictation_shortcut, reject_hotkey_collisions,
+    reject_modifier_only_action_shortcut, reject_side_specific_non_dictation,
+    shifted_shortcut_base, sync_dictation_hotkey_legacy_fields, validate_shortcut_binding,
     validate_shortcut_binding_with_rules, validate_skip_auto_style_hotkey,
-    validate_skip_auto_style_hotkey_with_rules, ShortcutBindingError, MOUSE_NON_DICTATION_MSG,
-    SIDE_SPECIFIC_NON_DICTATION_MSG,
+    validate_skip_auto_style_hotkey_with_rules, ShortcutBindingError, SideModifier,
+    MOUSE_NON_DICTATION_MSG, SIDE_SPECIFIC_NON_DICTATION_MSG,
 };
 pub use silence_auto_stop::{SilenceAutoStop, SilenceDecision};
 pub use streaming_insert::{

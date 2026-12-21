@@ -23,9 +23,9 @@ fi
 args=()
 while (($#)); do
   case "$1" in
-    --version) cat "$share/version"; exit 0 ;;
+    --version|-V) cat "$share/version"; exit 0 ;;
     --help|-h)
-      printf '%s\n' 'OpenLess' 'Usage: openless [--minimized] [--toggle-dictation | --cancel-dictation | --toggle-qa]' \
+      printf '%s\n' 'OpenLess' 'Usage: openless [--minimized] [--toggle-dictation | --cancel-dictation]' \
         '       openless --headless' '       openless ctl --help' 'Desktop renderer: GPUI'
       exit 0 ;;
     --frontend=*) frontend=${1#*=} ;;
@@ -42,5 +42,7 @@ while (($#)); do
   esac
   shift
 done
-if [[ ${OPENLESS_EDITION:-} == cli ]]; then exec "$app" --headless; fi
+if [[ ${OPENLESS_EDITION:-} == cli && " ${args[*]:-} " != *" --headless "* ]]; then
+  exec "$app" --headless "${args[@]+"${args[@]}"}"
+fi
 exec "$app" "${args[@]}"

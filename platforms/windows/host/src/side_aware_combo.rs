@@ -12,14 +12,12 @@ pub(crate) fn normalize_windows_vk(vk_code: u32, scan_code: u32, extended: bool)
 
 use super::*;
 
+use openless_windows::shortcuts::primary_from_vk;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VK_BACK, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F10, VK_F11, VK_F12, VK_F13, VK_F14,
-    VK_F15, VK_F16, VK_F17, VK_F18, VK_F19, VK_F2, VK_F20, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7,
-    VK_F8, VK_F9, VK_HOME, VK_INSERT, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_OEM_1,
-    VK_OEM_2, VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_OEM_7, VK_OEM_COMMA, VK_OEM_MINUS,
-    VK_OEM_PERIOD, VK_OEM_PLUS, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN,
-    VK_SCROLL, VK_SPACE, VK_TAB, VK_UP,
+    VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN,
 };
+#[cfg(test)]
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_SCROLL;
 
 pub fn dispatch_vk(vk_code: u32, pressed: bool) -> bool {
     if let Some(side) = side_from_vk(vk_code) {
@@ -44,64 +42,6 @@ fn side_from_vk(vk_code: u32) -> Option<SideModifier> {
         x if x == VK_RSHIFT.0 as u32 => Some(SideModifier::ShiftRight),
         _ => None,
     }
-}
-
-pub(crate) fn primary_from_vk(vk_code: u32) -> Option<String> {
-    if (0x41..=0x5A).contains(&vk_code) {
-        return Some(((vk_code as u8) as char).to_string());
-    }
-    if (0x30..=0x39).contains(&vk_code) {
-        return Some(((vk_code as u8) as char).to_string());
-    }
-    let named = match vk_code {
-        x if x == VK_SPACE.0 as u32 => "Space",
-        x if x == VK_SCROLL.0 as u32 => "ScrollLock",
-        x if x == VK_RETURN.0 as u32 => "Enter",
-        x if x == VK_TAB.0 as u32 => "Tab",
-        x if x == VK_BACK.0 as u32 => "Backspace",
-        x if x == VK_DELETE.0 as u32 => "Delete",
-        x if x == VK_ESCAPE.0 as u32 => "Escape",
-        x if x == VK_HOME.0 as u32 => "Home",
-        x if x == VK_END.0 as u32 => "End",
-        x if x == VK_INSERT.0 as u32 => "Insert",
-        x if x == VK_UP.0 as u32 => "ArrowUp",
-        x if x == VK_DOWN.0 as u32 => "ArrowDown",
-        x if x == VK_LEFT.0 as u32 => "ArrowLeft",
-        x if x == VK_RIGHT.0 as u32 => "ArrowRight",
-        x if x == VK_F1.0 as u32 => "F1",
-        x if x == VK_F2.0 as u32 => "F2",
-        x if x == VK_F3.0 as u32 => "F3",
-        x if x == VK_F4.0 as u32 => "F4",
-        x if x == VK_F5.0 as u32 => "F5",
-        x if x == VK_F6.0 as u32 => "F6",
-        x if x == VK_F7.0 as u32 => "F7",
-        x if x == VK_F8.0 as u32 => "F8",
-        x if x == VK_F9.0 as u32 => "F9",
-        x if x == VK_F10.0 as u32 => "F10",
-        x if x == VK_F11.0 as u32 => "F11",
-        x if x == VK_F12.0 as u32 => "F12",
-        x if x == VK_F13.0 as u32 => "F13",
-        x if x == VK_F14.0 as u32 => "F14",
-        x if x == VK_F15.0 as u32 => "F15",
-        x if x == VK_F16.0 as u32 => "F16",
-        x if x == VK_F17.0 as u32 => "F17",
-        x if x == VK_F18.0 as u32 => "F18",
-        x if x == VK_F19.0 as u32 => "F19",
-        x if x == VK_F20.0 as u32 => "F20",
-        x if x == VK_OEM_1.0 as u32 => ";",
-        x if x == VK_OEM_PLUS.0 as u32 => "=",
-        x if x == VK_OEM_COMMA.0 as u32 => ",",
-        x if x == VK_OEM_MINUS.0 as u32 => "-",
-        x if x == VK_OEM_PERIOD.0 as u32 => ".",
-        x if x == VK_OEM_2.0 as u32 => "/",
-        x if x == VK_OEM_3.0 as u32 => "`",
-        x if x == VK_OEM_4.0 as u32 => "[",
-        x if x == VK_OEM_5.0 as u32 => "\\",
-        x if x == VK_OEM_6.0 as u32 => "]",
-        x if x == VK_OEM_7.0 as u32 => "'",
-        _ => return None,
-    };
-    Some(named.to_string())
 }
 
 #[cfg(test)]

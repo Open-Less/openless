@@ -1,111 +1,63 @@
 use std::sync::mpsc::Sender;
-use std::sync::{OnceLock, RwLock};
 use std::time::Instant;
 
 use parking_lot::Mutex;
 
-use crate::hotkey::{HotkeyCombinedEdge, HotkeyEvent};
-use crate::shortcut_binding::{is_side_specific_modifier_tag, normalize_side_modifier_tag};
+use crate::hotkey::HotkeyEvent;
 use crate::types::ShortcutBinding;
 use openless_core::is_modifier_chord_binding;
+use openless_core::is_side_specific_modifier_tag;
+pub use openless_core::SideModifier;
 
 #[cfg(test)]
 pub(crate) static TEST_MONITOR_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-static ACTIVE_MONITOR: OnceLock<RwLock<Option<ActiveSideCombo>>> = OnceLock::new();
+static ACTIVE_MONITOR: Mutex<Option<ActiveSideCombo>> = Mutex::new(None);
 
 struct ActiveSideCombo {
     tx: Sender<HotkeyEvent>,
-    combo_tx: Sender<HotkeyCombinedEdge>,
-    state: Mutex<SideAwareComboState>,
-}
-
-#[derive(Default, Clone, Copy, Debug)]
-struct ModifierSideState {
-    cmd_left: bool,
-    cmd_right: bool,
-    ctrl_left: bool,
-    ctrl_right: bool,
-    alt_left: bool,
-    alt_right: bool,
-    shift_left: bool,
-    shift_right: bool,
+    state: SideAwareComboState,
 }
 
 #[derive(Debug)]
 struct SideAwareComboState {
-    binding: ShortcutBinding,
-    modifiers: ModifierSideState,
+    primary: String,
+    chord: bool,
+    required: u8,
+    modifiers: u8,
     active_press_id: Option<u64>,
     companion_seen: bool,
 }
 
 impl SideAwareComboState {
     fn new(binding: ShortcutBinding) -> Self {
+        // Resolve the stored tags once. The global hook compares two masks
+        // without allocating or sorting on every modifier transition.
+        let required = binding.modifiers.iter().fold(0, |mask, tag| {
+            mask | SideModifier::from_tag(tag)
+                .expect("validated side modifier")
+                .mask()
+        });
         Self {
-            binding,
-            modifiers: ModifierSideState::default(),
+            primary: openless_core::canonical_shortcut_primary(&binding.primary),
+            chord: is_modifier_chord_binding(&binding),
+            required,
+            modifiers: 0,
             active_press_id: None,
             companion_seen: false,
         }
     }
 
     fn set_side(&mut self, side: SideModifier, pressed: bool) {
-        match side {
-            SideModifier::CmdLeft => self.modifiers.cmd_left = pressed,
-            SideModifier::CmdRight => self.modifiers.cmd_right = pressed,
-            SideModifier::CtrlLeft => self.modifiers.ctrl_left = pressed,
-            SideModifier::CtrlRight => self.modifiers.ctrl_right = pressed,
-            SideModifier::AltLeft => self.modifiers.alt_left = pressed,
-            SideModifier::AltRight => self.modifiers.alt_right = pressed,
-            SideModifier::ShiftLeft => self.modifiers.shift_left = pressed,
-            SideModifier::ShiftRight => self.modifiers.shift_right = pressed,
+        if pressed {
+            self.modifiers |= side.mask();
+        } else {
+            self.modifiers &= !side.mask();
         }
-    }
-
-    fn expected_modifier_tags(&self) -> Vec<String> {
-        let mut tags: Vec<String> = self
-            .binding
-            .modifiers
-            .iter()
-            .map(|raw| normalize_side_modifier_tag(raw))
-            .collect();
-        tags.sort();
-        tags
-    }
-
-    fn pressed_modifier_tags(&self) -> Vec<String> {
-        let mut tags = Vec::new();
-        if self.modifiers.cmd_left {
-            tags.push("cmd-left".into());
-        }
-        if self.modifiers.cmd_right {
-            tags.push("cmd-right".into());
-        }
-        if self.modifiers.ctrl_left {
-            tags.push("ctrl-left".into());
-        }
-        if self.modifiers.ctrl_right {
-            tags.push("ctrl-right".into());
-        }
-        if self.modifiers.alt_left {
-            tags.push("alt-left".into());
-        }
-        if self.modifiers.alt_right {
-            tags.push("alt-right".into());
-        }
-        if self.modifiers.shift_left {
-            tags.push("shift-left".into());
-        }
-        if self.modifiers.shift_right {
-            tags.push("shift-right".into());
-        }
-        tags.sort();
-        tags
     }
 
     fn modifiers_match(&self) -> bool {
-        self.expected_modifier_tags() == self.pressed_modifier_tags()
+        self.modifiers == self.required
     }
 
     fn activate(&mut self) -> Option<HotkeyEvent> {
@@ -133,17 +85,27 @@ impl SideAwareComboState {
 
     fn on_modifier_press(&mut self, side: SideModifier) -> Option<HotkeyEvent> {
         self.set_side(side, true);
-        if is_modifier_chord_binding(&self.binding) && self.modifiers_match() {
-            return self.activate();
+        if self.chord {
+            if self.active_press_id.is_some() {
+                if !self.modifiers_match() {
+                    return self.on_companion_key_down();
+                }
+                return None;
+            }
+            if self.modifiers_match() {
+                return self.activate();
+            }
         }
         None
     }
 
     fn on_primary(&mut self, primary: &str, pressed: bool) -> Option<HotkeyEvent> {
-        if is_modifier_chord_binding(&self.binding) {
+        if self.chord {
             return None;
         }
-        if !primary_eq(&self.binding.primary, primary) {
+        if !self.primary.eq_ignore_ascii_case(primary)
+            && self.primary != openless_core::canonical_shortcut_primary(primary)
+        {
             return None;
         }
         if pressed {
@@ -160,35 +122,34 @@ impl SideAwareComboState {
 
     fn on_modifier_release(&mut self, side: SideModifier) -> Option<HotkeyEvent> {
         self.set_side(side, false);
-        if self.active_press_id.is_some() && !self.modifiers_match() {
+        if self.required & side.mask() != 0 {
             return self.release_active();
         }
         None
     }
 
-    fn on_companion_key_down(&mut self) -> Option<HotkeyCombinedEdge> {
-        if !is_modifier_chord_binding(&self.binding) || self.companion_seen {
+    fn on_companion_key_down(&mut self) -> Option<HotkeyEvent> {
+        if !self.chord || self.companion_seen {
             return None;
         }
         let press_id = self.active_press_id?;
         self.companion_seen = true;
-        Some(HotkeyCombinedEdge {
+        Some(HotkeyEvent::Combined {
             at: Instant::now(),
             press_id,
         })
     }
-}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SideModifier {
-    CmdLeft,
-    CmdRight,
-    CtrlLeft,
-    CtrlRight,
-    AltLeft,
-    AltRight,
-    ShiftLeft,
-    ShiftRight,
+    fn release_held_state(&mut self) -> (Option<HotkeyEvent>, Option<HotkeyEvent>) {
+        self.modifiers = 0;
+        if self.chord {
+            let combined = self.on_companion_key_down();
+            let released = self.release_active();
+            (combined, released)
+        } else {
+            (None, self.release_active())
+        }
+    }
 }
 
 pub struct SideAwareComboMonitor;
@@ -197,16 +158,18 @@ impl SideAwareComboMonitor {
     pub fn start(
         binding: ShortcutBinding,
         tx: Sender<HotkeyEvent>,
-        combo_tx: Sender<HotkeyCombinedEdge>,
     ) -> Result<Self, crate::combo_hotkey::ComboHotkeyError> {
         validate_side_binding(&binding)?;
 
-        let slot = ACTIVE_MONITOR.get_or_init(|| RwLock::new(None));
-        let mut guard = slot.write().expect("side combo monitor lock poisoned");
-        *guard = Some(ActiveSideCombo {
+        let mut slot = ACTIVE_MONITOR.lock();
+        if slot.is_some() {
+            return Err(crate::combo_hotkey::ComboHotkeyError::RegisterFailed(
+                "side-aware listener already installed".into(),
+            ));
+        }
+        *slot = Some(ActiveSideCombo {
             tx,
-            combo_tx,
-            state: Mutex::new(SideAwareComboState::new(binding)),
+            state: SideAwareComboState::new(binding),
         });
         Ok(Self)
     }
@@ -225,11 +188,7 @@ fn validate_side_binding(
             "binding is not side-specific".into(),
         ));
     }
-    if is_modifier_chord_binding(binding) {
-        return openless_core::validate_shortcut_binding(
-            binding,
-            &crate::build_identity::platform_profile(),
-        )
+    openless_core::validate_shortcut_binding(binding, &crate::build_identity::platform_profile())
         .map_err(|error| match error {
             openless_core::ShortcutBindingError::UnsupportedModifier(value) => {
                 crate::combo_hotkey::ComboHotkeyError::UnsupportedModifier(value)
@@ -237,13 +196,7 @@ fn validate_side_binding(
             openless_core::ShortcutBindingError::UnsupportedKey(value) => {
                 crate::combo_hotkey::ComboHotkeyError::UnsupportedKey(value)
             }
-        });
-    }
-
-    crate::shortcut_binding::parse_primary(&binding.primary)
-        .map_err(|e| crate::combo_hotkey::ComboHotkeyError::UnsupportedKey(e.to_string()))?;
-
-    Ok(())
+        })
 }
 
 #[cfg(test)]
@@ -253,90 +206,76 @@ impl SideAwareComboMonitor {
         binding: ShortcutBinding,
     ) -> Result<(), crate::combo_hotkey::ComboHotkeyError> {
         validate_side_binding(&binding)?;
-        let slot = ACTIVE_MONITOR.get().ok_or_else(|| {
+        let mut slot = ACTIVE_MONITOR.lock();
+        let active = slot.as_mut().ok_or_else(|| {
             crate::combo_hotkey::ComboHotkeyError::RegisterFailed(
                 "side-aware listener is unavailable".into(),
             )
         })?;
-        let active = slot.read().expect("side combo monitor lock poisoned");
-        let active = active.as_ref().ok_or_else(|| {
-            crate::combo_hotkey::ComboHotkeyError::RegisterFailed(
-                "side-aware listener is unavailable".into(),
-            )
-        })?;
-        *active.state.lock() = SideAwareComboState::new(binding);
+        active.state = SideAwareComboState::new(binding);
         Ok(())
     }
 }
 
 impl Drop for SideAwareComboMonitor {
     fn drop(&mut self) {
-        if let Some(slot) = ACTIVE_MONITOR.get() {
-            *slot.write().expect("side combo monitor lock poisoned") = None;
+        let Some(mut active) = ACTIVE_MONITOR.lock().take() else {
+            return;
+        };
+        if let Some(event) = active.state.release_active() {
+            let _ = active.tx.send(event);
         }
     }
 }
 
-fn with_active<F, R>(f: F) -> Option<R>
-where
-    F: FnOnce(&ActiveSideCombo) -> R,
-{
-    let slot = ACTIVE_MONITOR.get()?;
-    let guard = slot.read().ok()?;
-    guard.as_ref().map(f)
-}
-
-fn send_event(tx: &Sender<HotkeyEvent>, evt: HotkeyEvent) {
-    if let Err(err) = tx.send(evt) {
-        log::warn!("[side-aware-combo] event send failed: {err}");
-    }
-}
-
-fn send_combo_abort(tx: &Sender<HotkeyCombinedEdge>, edge: HotkeyCombinedEdge) {
-    if let Err(err) = tx.send(edge) {
-        log::warn!("[side-aware-combo] abort send failed: {err}");
+// Change the latch and send to its registration under the same lock. A rebind
+// cannot redirect the release to a different receiver between these steps.
+fn dispatch(update: impl FnOnce(&mut SideAwareComboState) -> Option<HotkeyEvent>) {
+    let mut slot = ACTIVE_MONITOR.lock();
+    let Some(active) = slot.as_mut() else { return };
+    if let Some(event) = update(&mut active.state) {
+        let _ = active.tx.send(event);
     }
 }
 
 pub fn handle_side_modifier(side: SideModifier, pressed: bool) {
-    if let Some(evt) = with_active(|active| {
-        let mut state = active.state.lock();
+    dispatch(|state| {
         if pressed {
             state.on_modifier_press(side)
         } else {
             state.on_modifier_release(side)
         }
-    })
-    .flatten()
-    {
-        with_active(|active| send_event(&active.tx, evt));
-    }
+    });
 }
 
 pub fn handle_primary_key(primary: &str, pressed: bool) {
-    if let Some(evt) = with_active(|active| {
-        let mut state = active.state.lock();
-        state.on_primary(primary, pressed)
-    })
-    .flatten()
-    {
-        with_active(|active| send_event(&active.tx, evt));
-    }
+    dispatch(|state| state.on_primary(primary, pressed));
 }
 
 pub fn handle_companion_key_down() {
-    if let Some(edge) = with_active(|active| active.state.lock().on_companion_key_down()).flatten()
-    {
-        with_active(|active| send_combo_abort(&active.combo_tx, edge));
+    dispatch(SideAwareComboState::on_companion_key_down);
+}
+
+pub fn release_held_state() {
+    let mut slot = ACTIVE_MONITOR.lock();
+    let Some(active) = slot.as_mut() else { return };
+    let (combined, released) = active.state.release_held_state();
+    if let Some(event) = combined {
+        let _ = active.tx.send(event);
+    }
+    if let Some(event) = released {
+        let _ = active.tx.send(event);
     }
 }
 
-fn primary_eq(expected: &str, actual: &str) -> bool {
-    expected.trim().eq_ignore_ascii_case(actual.trim())
-}
-
-#[cfg_attr(target_os = "macos", path = "../../../platforms/macos/host/src/side_aware_combo.rs")]
-#[cfg_attr(windows, path = "../../../platforms/windows/host/src/side_aware_combo.rs")]
+#[cfg_attr(
+    target_os = "macos",
+    path = "../../../platforms/macos/host/src/side_aware_combo.rs"
+)]
+#[cfg_attr(
+    windows,
+    path = "../../../platforms/windows/host/src/side_aware_combo.rs"
+)]
 pub mod platform;
 
 #[cfg(target_os = "macos")]
@@ -368,8 +307,7 @@ mod tests {
             modifiers: vec!["ctrl-right".into()],
         };
         let (tx, rx) = mpsc::channel();
-        let (combo_tx, _combo_rx) = mpsc::channel();
-        let monitor = SideAwareComboMonitor::start(binding.clone(), tx, combo_tx).unwrap();
+        let monitor = SideAwareComboMonitor::start(binding.clone(), tx).unwrap();
         let press_and_release = |primary: &str| {
             handle_side_modifier(SideModifier::CtrlRight, true);
             handle_primary_key(primary, true);
@@ -564,7 +502,7 @@ mod tests {
 
         assert!(matches!(
             state.on_companion_key_down(),
-            Some(HotkeyCombinedEdge { press_id: combined_id, .. }) if combined_id == press_id
+            Some(HotkeyEvent::Combined { press_id: combined_id, .. }) if combined_id == press_id
         ));
         assert_eq!(state.on_companion_key_down(), None);
         assert!(matches!(
@@ -584,6 +522,116 @@ mod tests {
         assert_eq!(state.on_modifier_press(SideModifier::CmdLeft), None);
         assert_eq!(state.on_modifier_release(SideModifier::ShiftLeft), None);
         assert!(state.active_press_id.is_none());
+    }
+
+    #[test]
+    fn modifier_chord_extra_modifier_after_activation_aborts_once_and_pairs_release() {
+        let mut state = SideAwareComboState::new(ShortcutBinding {
+            primary: "ModifierChord".into(),
+            modifiers: vec!["ctrl-left".into(), "cmd-left".into()],
+        });
+        assert_eq!(state.on_modifier_press(SideModifier::CtrlLeft), None);
+        let press_id = match state.on_modifier_press(SideModifier::CmdLeft) {
+            Some(HotkeyEvent::Pressed { press_id, .. }) => press_id,
+            other => panic!("expected modifier chord Pressed, got {other:?}"),
+        };
+        assert_eq!(state.on_modifier_press(SideModifier::CmdLeft), None);
+        assert!(matches!(
+            state.on_modifier_press(SideModifier::ShiftLeft),
+            Some(HotkeyEvent::Combined { press_id: combined_id, .. }) if combined_id == press_id
+        ));
+        assert_eq!(state.on_modifier_press(SideModifier::AltLeft), None);
+        assert_eq!(state.on_modifier_release(SideModifier::ShiftLeft), None);
+        assert_eq!(state.on_modifier_release(SideModifier::AltLeft), None);
+        assert!(matches!(
+            state.on_modifier_release(SideModifier::CmdLeft),
+            Some(HotkeyEvent::Released {
+                press_id: released_id,
+                combined: true,
+                ..
+            }) if released_id == press_id
+        ));
+        assert_eq!(state.on_modifier_release(SideModifier::CtrlLeft), None);
+
+        assert_eq!(state.on_modifier_press(SideModifier::CtrlLeft), None);
+        let next_id = match state.on_modifier_press(SideModifier::CmdLeft) {
+            Some(HotkeyEvent::Pressed { press_id, .. }) => press_id,
+            other => panic!("expected fresh modifier chord Pressed, got {other:?}"),
+        };
+        assert_ne!(next_id, press_id);
+        assert!(matches!(
+            state.on_modifier_release(SideModifier::CmdLeft),
+            Some(HotkeyEvent::Released {
+                press_id: released_id,
+                combined: false,
+                ..
+            }) if released_id == next_id
+        ));
+    }
+
+    #[test]
+    fn release_held_state_clears_modifiers_and_interrupts_once() {
+        let mut chord = SideAwareComboState::new(ShortcutBinding {
+            primary: "ModifierChord".into(),
+            modifiers: vec!["ctrl-left".into(), "cmd-left".into()],
+        });
+        assert_eq!(chord.on_modifier_press(SideModifier::CtrlLeft), None);
+        let press_id = match chord.on_modifier_press(SideModifier::CmdLeft) {
+            Some(HotkeyEvent::Pressed { press_id, .. }) => press_id,
+            other => panic!("expected chord Pressed, got {other:?}"),
+        };
+        let (combined, released) = chord.release_held_state();
+        assert!(matches!(
+            combined,
+            Some(HotkeyEvent::Combined { press_id: id, .. }) if id == press_id
+        ));
+        assert!(matches!(
+            released,
+            Some(HotkeyEvent::Released {
+                press_id: id,
+                combined: true,
+                ..
+            }) if id == press_id
+        ));
+        assert_eq!(chord.release_held_state(), (None, None));
+        assert_eq!(chord.on_modifier_press(SideModifier::CmdLeft), None);
+        let next_id = match chord.on_modifier_press(SideModifier::CtrlLeft) {
+            Some(HotkeyEvent::Pressed { press_id, .. }) => press_id,
+            other => panic!("expected fresh chord Pressed, got {other:?}"),
+        };
+        assert!(matches!(
+            chord.on_companion_key_down(),
+            Some(HotkeyEvent::Combined { press_id: id, .. }) if id == next_id
+        ));
+        let (combined, released) = chord.release_held_state();
+        assert_eq!(combined, None);
+        assert!(matches!(
+            released,
+            Some(HotkeyEvent::Released {
+                press_id: id,
+                combined: true,
+                ..
+            }) if id == next_id
+        ));
+
+        let mut combo = cmd_left_d_state();
+        combo.set_side(SideModifier::CmdLeft, true);
+        let combo_id = match combo.on_primary("D", true) {
+            Some(HotkeyEvent::Pressed { press_id, .. }) => press_id,
+            other => panic!("expected combo Pressed, got {other:?}"),
+        };
+        let (combined, released) = combo.release_held_state();
+        assert_eq!(combined, None);
+        assert!(matches!(
+            released,
+            Some(HotkeyEvent::Released {
+                press_id: id,
+                combined: false,
+                ..
+            }) if id == combo_id
+        ));
+        assert_eq!(combo.release_held_state(), (None, None));
+        assert_eq!(combo.on_primary("D", true), None);
     }
 
     #[cfg(target_os = "macos")]

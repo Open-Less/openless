@@ -1,6 +1,20 @@
-use openless_core::{DictationHotkeyEdge, OpenLessBackend};
-use openless_linux_host::{Fcitx5HotkeyListener, LinuxHotkeyEvent};
+mod dispatch;
+mod ownership;
+mod portal;
+mod reconnect;
+
+use self::dispatch::EventDispatcher;
+use self::ownership::{AdapterSource, HotkeyRouter};
+use self::portal::PortalRestore;
+use self::reconnect::{AdapterConnections, DrainStatus};
+use openless_core::shared_types::{ShortcutBinding, StylePackHotkey};
+use openless_core::{HotkeyRuntimeTarget, HotkeyStatus, OpenLessBackend, UserPreferences};
+use openless_linux_host::{LinuxDesktopSession, LinuxDiscovery, LinuxPlatformState};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const CAPTURE_PARK_TIMEOUT: Duration = Duration::from_millis(100);
 
 pub type MicMonitorSlot = Arc<Mutex<Option<openless_linux_host::MicrophoneMonitor>>>;
 
@@ -8,358 +22,497 @@ pub fn stop_monitor(slot: &MicMonitorSlot) {
     drop(slot.lock().unwrap().take());
 }
 
-fn dispatch_edge(
-    backend: &Arc<OpenLessBackend>,
-    runtime: &tokio::runtime::Runtime,
-    edge: DictationHotkeyEdge,
-    translation_requested: bool,
-) {
-    let backend = backend.clone();
-    let mut task = Box::pin(async move {
-        if let Err(error) = backend
-            .dispatch_dictation_hotkey_edge_with_options(
-                edge,
-                openless_core::DictationStartOptions {
-                    translation_requested,
-                    ..Default::default()
-                },
-            )
-            .await
-        {
-            log::warn!("[hotkey] dictation edge failed: {error}");
+pub(crate) struct HotkeyRuntimeDeps {
+    pub(crate) headless: bool,
+    pub(crate) backend: Arc<OpenLessBackend>,
+    pub(crate) runtime: Arc<tokio::runtime::Runtime>,
+    pub(crate) shutdown: Arc<crate::lifecycle::Shutdown>,
+    pub(crate) voice_edit: Arc<crate::voice_edit::VoiceEdit>,
+    pub(crate) host_events: tokio::sync::mpsc::Sender<crate::DesktopEvent>,
+    pub(crate) mic_monitor: MicMonitorSlot,
+    pub(crate) global: Arc<openless_linux_host::GlobalShortcuts>,
+    pub(crate) discovery: LinuxDiscovery,
+    pub(crate) text_access: Arc<openless_linux_host::TextAccess>,
+    pub(crate) capture: Arc<crate::shortcut_capture::Control>,
+}
+
+pub(crate) struct HotkeyWorker {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    wake_task: tokio::task::JoinHandle<()>,
+}
+
+impl HotkeyWorker {
+    pub(crate) fn stop(mut self) {
+        self.stop_inner();
+    }
+
+    fn stop_inner(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        self.wake_task.abort();
+        if let Some(handle) = self.thread.take() {
+            handle.thread().unpark();
+            let _ = handle.join();
         }
-    });
-    if runtime
-        .block_on(async { futures_util::poll!(&mut task) })
-        .is_pending()
-    {
-        runtime.spawn(task);
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn spawn(
-    headless: bool,
-    backend: Arc<OpenLessBackend>,
-    runtime: Arc<tokio::runtime::Runtime>,
-    voice_edit: Arc<crate::voice_edit::VoiceEdit>,
-    host_events: tokio::sync::mpsc::Sender<crate::DesktopEvent>,
-    mic_monitor: MicMonitorSlot,
-    global: Arc<openless_linux_host::GlobalShortcuts>,
-    x11_active: Arc<std::sync::atomic::AtomicBool>,
-    capture: Arc<crate::shortcut_capture::Control>,
-) {
-    std::thread::Builder::new()
+impl Drop for HotkeyWorker {
+    fn drop(&mut self) {
+        self.stop_inner();
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LinuxBindingSignature {
+    dictation: ShortcutBinding,
+    qa: Option<ShortcutBinding>,
+    quick_note: Option<ShortcutBinding>,
+    selection_polish: Option<ShortcutBinding>,
+    translation: ShortcutBinding,
+    switch_style: Option<ShortcutBinding>,
+    skip_auto_style: ShortcutBinding,
+    open_app: Option<ShortcutBinding>,
+    style_packs: Vec<StylePackHotkey>,
+}
+
+impl LinuxBindingSignature {
+    fn from_preferences(preferences: &UserPreferences) -> Self {
+        let target = HotkeyRuntimeTarget::from_preferences(
+            preferences,
+            &openless_linux_host::default_linux_platform_profile(),
+        );
+        Self {
+            dictation: target.dictation,
+            qa: target.qa,
+            quick_note: target.quick_note,
+            selection_polish: target.selection_polish,
+            translation: target.translation,
+            switch_style: target.switch_style,
+            skip_auto_style: target.skip_auto_style,
+            open_app: target.open_app,
+            style_packs: target.style_packs,
+        }
+    }
+
+    fn skipped_configured_methods(&self, skipped: &[&'static str]) -> Vec<String> {
+        let mut labels = Vec::new();
+        for &method in skipped {
+            let configured = match method {
+                "SetQuickNoteHotkeyRaw" => self
+                    .quick_note
+                    .as_ref()
+                    .is_some_and(|b| !b.is_unassigned())
+                    .then_some("quick_note"),
+                "SetSwitchStyleHotkeyRaw" => self
+                    .switch_style
+                    .as_ref()
+                    .is_some_and(|b| !b.is_unassigned())
+                    .then_some("switch_style"),
+                "SetOpenAppHotkeyRaw" => self
+                    .open_app
+                    .as_ref()
+                    .is_some_and(|b| !b.is_unassigned())
+                    .then_some("open_app"),
+                "SetStylePackHotkeys" => {
+                    labels.extend(
+                        self.style_packs
+                            .iter()
+                            .filter(|pack| !pack.binding.is_unassigned())
+                            .map(|pack| format!("pack:{}", pack.pack_id)),
+                    );
+                    None
+                }
+                _ => None,
+            };
+            if let Some(label) = configured {
+                labels.push(label.to_owned());
+            }
+        }
+        labels
+    }
+}
+
+pub(crate) fn spawn(deps: HotkeyRuntimeDeps) -> Option<HotkeyWorker> {
+    let dbus_available =
+        std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some_and(|value| !value.is_empty());
+    spawn_with_bus(deps, dbus_available)
+}
+
+fn spawn_with_bus(deps: HotkeyRuntimeDeps, dbus_available: bool) -> Option<HotkeyWorker> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let prefs_dirty = Arc::new(AtomicBool::new(false));
+    let mut pref_events = deps.backend.subscribe();
+    let runtime_for_wake = Arc::clone(&deps.runtime);
+    let stop_for_worker = Arc::clone(&stop);
+    let prefs_dirty_for_worker = Arc::clone(&prefs_dirty);
+
+    let thread = std::thread::Builder::new()
         .name("openless-hotkeys".into())
         .spawn(move || {
-                let requests = capture.attach();
-                let mut listener = match Fcitx5HotkeyListener::start() {
-                    Ok(listener) => { listener.set_waker(std::thread::current()); Some(listener) },
-                    Err(error) => { eprintln!("[linux] fcitx5 热键监听不可用：{error}"); None }
-                };
-                let fcitx5_ready = listener.is_some() && openless_linux_host::fcitx5_available();
-                let mut x11_listener = openless_linux_host::X11HotkeyListener::start_if_applicable(
-                    &backend.get_preferences(),
-                    fcitx5_ready,
-                );
-                let allow_fcitx_retry = x11_listener.is_none();
-                if !allow_fcitx_retry {
-                    drop(listener.take());
-                }
-                let mut next_fcitx_retry = std::time::Instant::now()
-                    + if listener.is_some() || !allow_fcitx_retry {
-                        std::time::Duration::from_secs(365 * 24 * 60 * 60)
-                    } else {
-                        std::time::Duration::from_secs(2)
-                    };
-                if let Some(x11) = &x11_listener {
-                    x11.set_waker(std::thread::current());
-                    x11_active.store(x11.is_active(), std::sync::atomic::Ordering::Release);
-                    println!("[linux] X11 全局快捷键回退已启用（XGrabKey）");
-                } else if !headless && !fcitx5_ready
-                    && openless_linux_host::LinuxDesktopSession::detect() == openless_linux_host::LinuxDesktopSession::Wayland
-                    && std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some()
-                {
-                    let marker = crate::input_adapter_marker(&backend, "global-shortcuts");
-                    if marker.is_file() {
-                        let portal = Arc::clone(&global);
-                        let initial_prefs = backend.get_preferences();
-                        let _ = std::thread::Builder::new().name("openless-portal-restore".into()).spawn(move || {
-                            if marker.is_file() {
-                                if let Err(error) = portal.restore(&initial_prefs) {
-                                    log::warn!("Desktop shortcuts need authorization: {error}");
-                                } else if !marker.is_file() {
-                                    portal.disable();
-                                }
-                            }
-                        });
-                    }
-                }
-                global.set_waker(std::thread::current());
-                println!("[linux] 热键监听已启动（听写 / QA）");
-                let mut translation_at: Option<std::time::Instant> = None;
-                let quick_note_gate = Arc::new(tokio::sync::Mutex::new(()));
-                let mut registered_owner=None;
-                let mut registration_at=std::time::Instant::now();
-                let mut lease = crate::shortcut_capture::Lease::default();
-                let mut fcitx_lease = None;
-                let mut resume_x11 = false;
-                loop {
-                    let prefs = backend.get_preferences();
-                    let mut release = None;
-                    while let Ok(request) = requests.try_recv() {
-                        let result = if request.active && lease.owner().is_none() {
-                            if backend.snapshot().dictation.session_id.is_some() {
-                                Err("Stop dictation before recording a shortcut".to_string())
-                            } else {
-                                openless_linux_host::shortcut_capture_lease().map_err(|e| e.to_string()).and_then(|guard| {
-                                    global.suspend_for_capture().map_err(|e| e.to_string())?;
-                                    fcitx_lease = guard;
-                                    resume_x11 = x11_listener.is_some();
-                                    drop(x11_listener.take());
-                                    x11_active.store(false, std::sync::atomic::Ordering::Release);
-                                    translation_at = None;
-                                    lease.renew(request.owner)
-                                })
-                            }
-                        } else if request.active { lease.renew(request.owner) }
-                        else if lease.release(request.owner) { release = Some(request.reply); break; }
-                        else { Ok(()) };
-                        let _ = request.reply.send(result);
-                    }
-                    let expired = lease.expired();
-                    if expired { lease.release(lease.owner().unwrap()); }
-                    if lease.owner().is_some() {
-                        global.drain();
-                        if let Some(listener) = &listener { listener.drain(|_| {}); }
-                        std::thread::park_timeout(std::time::Duration::from_millis(100));
-                        continue;
-                    }
-                    if release.is_some() || expired {
-                        global.drain();
-                        if let Some(listener) = &listener { listener.drain(|_| {}); }
-                        drop(fcitx_lease.take());
-                        if std::mem::take(&mut resume_x11) {
-                            x11_listener = openless_linux_host::X11HotkeyListener::start_if_applicable(&prefs, false);
-                            if let Some(x11) = &x11_listener { x11.set_waker(std::thread::current()); }
-                        }
-                        if global.finish_capture() {
-                            let portal = global.clone(); let next = prefs.clone();
-                            std::thread::spawn(move || { if let Err(e) = portal.enable(&next) { log::warn!("Could not restore desktop shortcuts: {e}"); } });
-                        }
-                        if let Some(reply) = release { let _ = reply.send(Ok(())); }
-                    }
-                    global.check_preferences(&prefs);
-                    if listener.is_some() && registration_at.elapsed()>=std::time::Duration::from_secs(2) {
-                        registration_at=std::time::Instant::now();
-                        let owner=openless_linux_host::fcitx5_owner();
-                        if owner!=registered_owner {
-                            registered_owner=None;
-                            if owner.is_some() {
-                                match openless_linux_host::LinuxSettingsRuntime::reapply_hotkeys(&prefs) {
-                                    Ok(())=>registered_owner=owner,
-                                    Err(error)=>log::warn!("[fcitx] deferred hotkey registration failed: {:?}",error.code),
-                                }
-                            }
-                        }
-                    }
-                    if allow_fcitx_retry
-                        && listener.is_none()
-                        && std::time::Instant::now() >= next_fcitx_retry
-                    {
-                        match Fcitx5HotkeyListener::start() {
-                            Ok(new_listener) => {
-                                new_listener.set_waker(std::thread::current());
-                                eprintln!("[linux] fcitx5 热键监听已重新连接");
-                                listener = Some(new_listener);
-                                next_fcitx_retry = std::time::Instant::now()
-                                    + std::time::Duration::from_secs(365 * 24 * 60 * 60);
-                            }
-                            Err(error) => {
-                                eprintln!("[linux] fcitx5 热键重连失败：{error}");
-                                next_fcitx_retry = std::time::Instant::now()
-                                    + std::time::Duration::from_secs(2);
-                            }
-                        }
-                    }
-                    let mut events = global.drain();
-                    if let Some(x11) = &x11_listener {
-                        x11.sync_preferences(&prefs);
-                        x11_active.store(x11.is_active(), std::sync::atomic::Ordering::Release);
-                        for event in x11.drain() {
-                            if !global.owns(&event) {
-                                events.push(event);
-                            }
-                        }
-                    }
-                    if let Some(listener) = &listener {
-                        listener.drain(|event| { if !global.owns(&event) { events.push(event); } });
-                    }
-                    for event in events { match event {
-                        LinuxHotkeyEvent::DictationPressed { press_id, at, .. } => {
-                            stop_monitor(&mic_monitor);
-                            dispatch_edge(
-                                &backend,
-                                &runtime,
-                                DictationHotkeyEdge::Pressed { press_id, at },
-                                translation_at.take().is_some_and(|armed| {
-                                    at.saturating_duration_since(armed)
-                                        < std::time::Duration::from_secs(1)
-                                }),
-                            );
-                        }
-                        LinuxHotkeyEvent::DictationReleased { press_id, at, .. } => dispatch_edge(
-                            &backend,
-                            &runtime,
-                            DictationHotkeyEdge::Released { press_id, at },
-                            false,
-                        ),
-                        LinuxHotkeyEvent::DictationCombined { press_id, at, .. } => dispatch_edge(
-                            &backend,
-                            &runtime,
-                            DictationHotkeyEdge::Combined { press_id, at },
-                            false,
-                        ),
-                        LinuxHotkeyEvent::SelectionPolishPressed => {
-                            if voice_edit.take_arm() && backend.get_preferences().voice_edit_enabled
-                            {
-                                let event = match runtime.block_on(voice_edit.capture()) {
-                                    Ok(()) => crate::DesktopEvent::VoiceEdit,
-                                    Err(error) => crate::DesktopEvent::Action(openless_core::HostAction::Notify(error)),
-                                };
-                                let _ = host_events.try_send(event);
-                                continue;
-                            }
-                            if !headless {
-                                let _ = host_events.try_send(crate::DesktopEvent::SelectionPressed(std::time::Instant::now()));
-                                continue;
-                            }
-                            let backend = Arc::clone(&backend);
-                            runtime.spawn(async move {
-                                match backend
-                                    .services()
-                                    .selection
-                                    .begin_polish(openless_core::SelectionPolishRequest {
-                                        selected_text: None,
-                                        mode: openless_core::PolishMode::Raw,
-                                        instruction: None,
-                                    })
-                                    .await
-                                {
-                                    Ok(session) => {
-                                        log::info!(
-                                            "[selection] polished selection session {session}"
-                                        );
-                                        if let Ok(snapshot) =
-                                            backend.services().selection.snapshot().await
-                                        {
-                                            if snapshot.session_id == Some(session)
-                                                && snapshot.phase
-                                                    == openless_core::SelectionPhase::Preview
-                                            {
-                                                if let Err(error) = backend
-                                                    .services()
-                                                    .selection
-                                                    .confirm(session, None)
-                                                    .await
-                                                {
-                                                    log::warn!(
-                                                        "[selection] headless preview auto-confirm failed: {error}"
-                                                    );
-                                                }
-                                            }
-                                        }
-                                    }
-                                    Err(error) => {
-                                        log::warn!("[selection] polish failed: {error}");
-                                    }
-                                }
-                            });
-                        }
-                        LinuxHotkeyEvent::QaPressed => {}
-                        LinuxHotkeyEvent::OpenAppPressed => {
-                            let _ =
-                                backend.request_host_action(openless_core::HostAction::ShowMain);
-                        }
-                        LinuxHotkeyEvent::SkipAutoStylePressed => {
-                            if let Some(target) = backend.dictation_style_target() {
-                                if let Err(error) = backend.toggle_dictation_style_for_session(target.session_id) {
-                                    log::warn!("[hotkey] {error}");
-                                }
-                            }
-                        }
-                        LinuxHotkeyEvent::SwitchStylePressed => {
-                            if let Err(error) = backend.activate_previous_style_pack() {
-                                log::warn!("[hotkey] {error}");
-                            }
-                        }
-                        LinuxHotkeyEvent::StylePackPressed { symbol, states } => {
-                            let prefs = backend.get_preferences();
-                            if let Some(binding) = prefs.style_pack_hotkeys.iter().find(|entry| {
-                                openless_linux_host::shortcut_to_raw(&entry.binding).ok()
-                                    == Some((symbol, states))
-                            }) {
-                                if let Err(error) = backend.activate_style_pack(&binding.pack_id) {
-                                    log::warn!("[hotkey] {error}");
-                                }
-                            }
-                        }
-                        LinuxHotkeyEvent::QuickNotePressed => {
-                            stop_monitor(&mic_monitor);
-                            let backend = backend.clone();
-                            let gate = quick_note_gate.clone();
-                            runtime.spawn(async move {
-                                let Ok(_guard) = gate.try_lock() else { return };
-                                let snapshot = backend.snapshot().dictation;
-                                let target = backend.dictation_output_target();
-                                let result = match snapshot.session_id {
-                                    Some(_) if matches!(snapshot.phase, openless_core::DictationPhase::Starting | openless_core::DictationPhase::Recording)
-                                        && matches!(target, Some(openless_core::DictationOutputTarget::QuickNote | openless_core::DictationOutputTarget::Undecided)) =>
-                                        backend.stop_dictation_with_options(openless_core::DictationStopOptions {
-                                            quick_note: Some(true),
-                                            ..Default::default()
-                                        }).await.map(|_| ()),
-                                    Some(_) => return,
-                                    None => backend.start_dictation_with_options(openless_core::DictationStartOptions {
-                                        output_target: openless_core::DictationOutputTarget::QuickNote,
-                                        ..Default::default()
-                                    }).await.map(|_| ()),
-                                };
-                                if let Err(error) = result {
-                                    log::warn!("[quick note] {error}");
-                                }
-                            });
-                        }
-                        LinuxHotkeyEvent::TranslationPressed { pressed: true, .. } => {
-                            if backend.snapshot().dictation.session_id.is_some() {
-                                let backend = backend.clone();
-                                runtime.spawn(async move {
-                                    let _ =
-                                        backend.update_dictation_translation_requested(true).await;
-                                });
-                            } else {
-                                translation_at = Some(std::time::Instant::now());
-                            }
-                        }
-                        LinuxHotkeyEvent::TranslationPressed { pressed: false, .. } => {}
-                    }}
-                    if listener.as_ref().is_some_and(|listener| listener.take_error().is_some()) {
-                        eprintln!("[linux] fcitx5 热键监听断开，保留桌面快捷键服务");
-                        listener = None;
-                        if allow_fcitx_retry {
-                            next_fcitx_retry = std::time::Instant::now()
-                                + std::time::Duration::from_secs(2);
-                        }
-                    }
-                    let wake_after = if listener.is_none() && allow_fcitx_retry {
-                        next_fcitx_retry
-                            .saturating_duration_since(std::time::Instant::now())
-                            .min(std::time::Duration::from_millis(250))
-                    } else {
-                        std::time::Duration::from_millis(250)
-                    };
-                    std::thread::park_timeout(wake_after);
-                }
+            run_hotkey_loop(
+                deps,
+                dbus_available,
+                stop_for_worker,
+                prefs_dirty_for_worker,
+            );
         })
-        .ok();
+        .ok()?;
+
+    let wake_thread = thread.thread().clone();
+    let wake_dirty = Arc::clone(&prefs_dirty);
+    let wake_stop = Arc::clone(&stop);
+    let wake_task = runtime_for_wake.spawn(async move {
+        loop {
+            match pref_events.recv().await {
+                Ok(event) => match event.kind {
+                    openless_core::BackendEventKind::PreferencesChanged(_)
+                    | openless_core::BackendEventKind::CloudSyncRestoreCompleted(_) => {
+                        wake_dirty.store(true, Ordering::Release);
+                        wake_thread.unpark();
+                    }
+                    openless_core::BackendEventKind::BackendStopping => {
+                        wake_stop.store(true, Ordering::Release);
+                        wake_thread.unpark();
+                        break;
+                    }
+                    _ => {}
+                },
+                Err(openless_core::EventRecvError::Lagged(_)) => {
+                    wake_dirty.store(true, Ordering::Release);
+                    wake_thread.unpark();
+                }
+                Err(openless_core::EventRecvError::Empty) => continue,
+                Err(openless_core::EventRecvError::Closed) => {
+                    wake_thread.unpark();
+                    break;
+                }
+            }
+        }
+    });
+
+    Some(HotkeyWorker {
+        stop,
+        thread: Some(thread),
+        wake_task,
+    })
+}
+
+fn run_hotkey_loop(
+    deps: HotkeyRuntimeDeps,
+    dbus_available: bool,
+    stop: Arc<AtomicBool>,
+    prefs_dirty: Arc<AtomicBool>,
+) {
+    let requests = deps.capture.attach();
+    deps.global.set_waker(std::thread::current());
+
+    let session = if deps.headless {
+        LinuxDesktopSession::Headless
+    } else {
+        LinuxDesktopSession::detect()
+    };
+    let can_use_x11 = !deps.headless && session == LinuxDesktopSession::X11;
+    let portal_marker = crate::input_adapter_marker(&deps.backend, "global-shortcuts");
+
+    let platform_state = LinuxPlatformState {
+        headless: deps.headless,
+        global_shortcuts: Some(Arc::clone(&deps.global)),
+        discovery: deps.discovery.clone(),
+        ..Default::default()
+    };
+
+    let mut prefs = deps.backend.get_preferences();
+    let mut bindings = LinuxBindingSignature::from_preferences(&prefs);
+    let mut router = HotkeyRouter::default();
+    let mut dispatcher = EventDispatcher::new(&deps);
+    let mut connections = AdapterConnections::start(
+        dbus_available,
+        can_use_x11,
+        &deps.discovery,
+        &deps.text_access,
+    );
+    let mut portal = PortalRestore::new(&deps, session, dbus_available, portal_marker, &stop);
+    portal.start_if_eligible(&prefs);
+
+    let mut lease = crate::shortcut_capture::Lease::default();
+    let mut fcitx_lease = None;
+    let mut capture_bindings: Option<LinuxBindingSignature> = None;
+    let mut capture_portal_was_restoring = false;
+    let mut last_published_status: Option<HotkeyStatus> = None;
+
+    println!("[linux] 热键监听已启动（听写 / QA）");
+
+    loop {
+        if stop.load(Ordering::Acquire) || deps.shutdown.is_requested() {
+            break;
+        }
+        let now = Instant::now();
+
+        portal.poll_done();
+
+        if prefs_dirty.swap(false, Ordering::AcqRel) {
+            let next_prefs = deps.backend.get_preferences();
+            let next_bindings = LinuxBindingSignature::from_preferences(&next_prefs);
+            prefs = next_prefs;
+            if next_bindings != bindings {
+                bindings = next_bindings;
+                if lease.owner().is_none() {
+                    portal.on_bindings_changed(&prefs);
+                    connections.sync_preferences(&prefs);
+                }
+            }
+        }
+        if lease.owner().is_none() && !deps.global.matches_preferences(&prefs) {
+            let next_prefs = deps.backend.get_preferences();
+            let next_bindings = LinuxBindingSignature::from_preferences(&next_prefs);
+            prefs = next_prefs;
+            if next_bindings != bindings {
+                bindings = next_bindings;
+                connections.sync_preferences(&prefs);
+            }
+            if !deps.global.matches_preferences(&prefs) {
+                portal.on_bindings_changed(&prefs);
+            }
+        }
+
+        let mut release_reply = None;
+        while let Ok(request) = requests.try_recv() {
+            if request.active && lease.owner().is_none() {
+                let result = if deps.backend.snapshot().dictation.session_id.is_some() {
+                    Err("Stop dictation before recording a shortcut".to_string())
+                } else {
+                    let lease_result = if connections.fcitx_has_owner() {
+                        openless_linux_host::shortcut_capture_lease().map_err(|e| e.to_string())
+                    } else {
+                        Ok(None)
+                    };
+                    lease_result.and_then(|guard| {
+                        let pre_capture = platform_state.hotkey_status();
+                        let was_restoring = portal.cancel_for_capture();
+                        deps.global
+                            .suspend_for_capture()
+                            .map_err(|e| e.to_string())?;
+                        dispatcher.dispatch_all(router.release_all_held(Instant::now()));
+                        deps.discovery.set_hotkey_capturing(true, Some(pre_capture));
+                        deps.global.drain();
+                        connections.release_fcitx_and_drain();
+                        connections.stop_x11_for_capture();
+                        dispatcher.clear_translation_arm();
+                        fcitx_lease = guard;
+                        capture_bindings = Some(bindings.clone());
+                        capture_portal_was_restoring = was_restoring;
+                        lease.renew(request.owner)
+                    })
+                };
+                if request.reply.send(result).is_err() && lease.release(request.owner) {
+                    // The UI timed out during the native handshake. Undo the
+                    // suspension now instead of keeping an unowned lease.
+                    release_reply = Some(request.reply);
+                    break;
+                }
+            } else if request.active {
+                if request.reply.send(lease.renew(request.owner)).is_err()
+                    && lease.release(request.owner)
+                {
+                    release_reply = Some(request.reply);
+                    break;
+                }
+            } else if lease.release(request.owner) {
+                release_reply = Some(request.reply);
+                break;
+            } else {
+                let _ = request.reply.send(Ok(()));
+            }
+        }
+        let expired = release_reply.is_none() && lease.expired();
+        if let Some(owner) = lease.owner().filter(|_| expired) {
+            lease.release(owner);
+        }
+        if release_reply.is_some() || expired {
+            deps.global.drain();
+            connections.release_fcitx_and_drain();
+            drop(fcitx_lease.take());
+            prefs = deps.backend.get_preferences();
+            let next_bindings = LinuxBindingSignature::from_preferences(&prefs);
+            let bindings_unchanged = capture_bindings
+                .take()
+                .is_some_and(|saved| saved == next_bindings);
+            bindings = next_bindings;
+            let was_portal_active =
+                deps.global.finish_capture() || std::mem::take(&mut capture_portal_was_restoring);
+            portal.resume_after_capture(was_portal_active, bindings_unchanged, &prefs);
+            deps.discovery.set_hotkey_capturing(false, None);
+            connections.finish_capture(!bindings_unchanged);
+            if let Some(reply) = release_reply {
+                let _ = reply.send(Ok(()));
+            }
+        }
+        if lease.owner().is_some() {
+            deps.global.drain();
+            connections.drain_fcitx_discard();
+            std::thread::park_timeout(CAPTURE_PARK_TIMEOUT);
+            continue;
+        }
+
+        portal.clear_stale_reauth();
+        connections.reconcile(now, &prefs, &bindings, &mut router, &mut dispatcher);
+
+        // Settle any held dictation or translation press whose owning adapter changed.
+        dispatcher.dispatch_all(router.reconcile_held(
+            deps.global.has_shortcut("dictation"),
+            deps.global.has_shortcut("translation"),
+            connections.fcitx_active(),
+            connections.x11_has_listener() && !connections.fcitx_active(),
+            now,
+        ));
+
+        // Admit events only after ownership changes and any resulting
+        // cancellations. Native senders tag queued input with the D-Bus owner.
+        let fcitx_active = connections.fcitx_active();
+        let x11_active = connections.x11_active();
+        let mut dispatch = |source, event| {
+            let portal_owns = deps.global.owns(&event);
+            dispatcher.dispatch_all(router.route(
+                source,
+                event,
+                portal_owns,
+                fcitx_active,
+                x11_active,
+            ));
+        };
+        for event in deps.global.drain() {
+            dispatch(AdapterSource::Portal, event);
+        }
+        if matches!(
+            connections.drain_events(dispatch),
+            DrainStatus::OwnerChanged
+        ) {
+            continue;
+        }
+
+        let current_status = platform_state.hotkey_status();
+        if last_published_status.as_ref() != Some(&current_status) {
+            last_published_status = Some(current_status.clone());
+            deps.backend.event_publisher().publish(
+                None,
+                openless_core::BackendEventKind::HotkeyStatusChanged(current_status),
+            );
+        }
+
+        if stop.load(Ordering::Acquire) || deps.shutdown.is_requested() {
+            break;
+        }
+
+        std::thread::park_timeout(connections.park_timeout(Instant::now()));
+    }
+
+    // Clean teardown: settle hanging keys if backend is still active and reap every worker thread.
+    if !deps.shutdown.is_requested() {
+        dispatcher.dispatch_all(router.release_all_held(Instant::now()));
+    }
+    drop(fcitx_lease.take());
+    connections.shutdown();
+    portal.cancel();
+    deps.discovery.set_hotkey_capturing(false, None);
+    deps.discovery.set_x11_inactive();
+    deps.discovery.set_fcitx5_inactive();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn binding(primary: &str, modifiers: &[&str]) -> ShortcutBinding {
+        ShortcutBinding {
+            primary: primary.to_owned(),
+            modifiers: modifiers.iter().map(|tag| (*tag).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn binding_changes_and_skipped_addon_methods_only_count_configured_chords() {
+        let profile = openless_linux_host::default_linux_platform_profile();
+        let mut prefs = UserPreferences::default_for_profile(&profile);
+        prefs.quick_note_hotkey = Some(binding("N", &["ctrl", "alt"]));
+        prefs.style_pack_hotkeys.push(StylePackHotkey {
+            pack_id: "code".into(),
+            binding: binding("1", &["ctrl", "alt"]),
+        });
+        let sig = LinuxBindingSignature::from_preferences(&prefs);
+
+        // Non-binding changes keep signature stable.
+        let mut mode_toggled = prefs.clone();
+        mode_toggled.hotkey.mode = openless_core::shared_types::HotkeyMode::Hold;
+        mode_toggled.auto_update_check = !prefs.auto_update_check;
+        assert_eq!(sig, LinuxBindingSignature::from_preferences(&mode_toggled));
+
+        // Optional Fcitx5 skips ignore legacy SetLessComputerHotkeyRaw and unconfigured slots.
+        let skipped = sig.skipped_configured_methods(&[
+            "SetLessComputerHotkeyRaw",
+            "SetQuickNoteHotkeyRaw",
+            "SetStylePackHotkeys",
+        ]);
+        assert_eq!(skipped, vec!["quick_note", "pack:code"]);
+
+        let mut minimal = prefs.clone();
+        minimal.quick_note_hotkey = None;
+        minimal.switch_style_hotkey = None;
+        minimal.open_app_hotkey = None;
+        minimal.style_pack_hotkeys.clear();
+        assert!(LinuxBindingSignature::from_preferences(&minimal)
+            .skipped_configured_methods(&[
+                "SetLessComputerHotkeyRaw",
+                "SetQuickNoteHotkeyRaw",
+                "SetSwitchStyleHotkeyRaw",
+                "SetOpenAppHotkeyRaw",
+                "SetStylePackHotkeys",
+            ])
+            .is_empty());
+    }
+
+    #[test]
+    fn hotkey_worker_stops_and_joins_cleanly_on_shutdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let backend = Arc::new(
+            OpenLessBackend::new(
+                openless_core::BackendConfig {
+                    data_dir: dir.path().to_owned(),
+                    ..openless_core::BackendConfig::for_profile(
+                        openless_linux_host::default_linux_platform_profile(),
+                    )
+                },
+                openless_core::BackendDependencies::unsupported(),
+            )
+            .unwrap(),
+        );
+        let shutdown = Arc::new(crate::lifecycle::Shutdown::default());
+        let (host_events, _rx) = tokio::sync::mpsc::channel(8);
+        let worker = spawn_with_bus(
+            HotkeyRuntimeDeps {
+                text_access: Arc::default(),
+                headless: true,
+                backend,
+                runtime,
+                shutdown: Arc::clone(&shutdown),
+                voice_edit: Default::default(),
+                host_events,
+                mic_monitor: Default::default(),
+                global: Default::default(),
+                discovery: Default::default(),
+                capture: Default::default(),
+            },
+            false,
+        )
+        .expect("spawn hotkey worker");
+
+        let started = Instant::now();
+        shutdown.request();
+        worker.stop();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "hotkey worker should stop and join promptly on shutdown"
+        );
+    }
 }

@@ -130,6 +130,7 @@ impl Workspace {
             return;
         }
         self.edits.writing = std::mem::take(&mut self.edits.next);
+        let suspension = self.take_shortcut_suspension();
         let patch = self.edits.writing.clone();
         let desktop = self.desktop.clone();
         let retry_patch = patch.clone();
@@ -160,6 +161,7 @@ impl Workspace {
             },
             move |s, result, cx| {
                 s.edits.writing.clear();
+                drop(suspension);
                 match result {
                     Ok(_) => s.resolve_notification("prefs-save-failed", cx),
                     Err(e) => {

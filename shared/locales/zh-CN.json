@@ -235,7 +235,7 @@
     "unassigned": "未分配",
     "assigned": "已分配",
     "noResults": "没有匹配的命令",
-    "shortcutHint": "点击按键即可重新录制。Esc 取消；保存前会检查快捷键冲突。",
+    "shortcutHint": "点击按键录制，Esc 取消。会自动校验应用内冲突；其他应用或浏览器扩展占用无法完全检测。",
     "fontSize": "界面大小",
     "typography": "字体与排版",
     "fontSearch": "搜索本地字体系列",
@@ -2771,6 +2771,8 @@
       "macEventTap": "macOS Event Tap",
       "windowsLowLevel": "Windows 低层键盘 hook",
       "fcitx5": "fcitx5 输入法插件",
+      "x11": "X11 全局快捷键",
+      "xdgGlobalShortcuts": "XDG 全局快捷键门户",
       "unavailable": "不可用"
     }
   },

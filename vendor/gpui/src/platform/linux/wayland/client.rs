@@ -391,7 +391,7 @@ impl WaylandClientStatePtr {
         {
             state.keyboard_focused_window = Some(window);
         }
-        if state.windows.is_empty() {
+        if state.common.quit_on_last_window && state.windows.is_empty() {
             state.common.signal.stop();
         }
     }

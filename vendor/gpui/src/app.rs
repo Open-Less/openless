@@ -745,9 +745,22 @@ impl App {
         subscription
     }
 
+    /// Controls whether closing the last X11 or Wayland window ends the event loop.
+    /// Background applications can opt out and quit explicitly when their service stops.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub fn set_quit_on_last_window(&self, quit: bool) {
+        self.platform.set_quit_on_last_window(quit);
+    }
+
     /// Gracefully quit the application via the platform's standard routine.
     pub fn quit(&self) {
         self.platform.quit();
+    }
+
+    /// Return from [Application::run] after shutdown hooks. Useful when the launcher
+    /// must release resources and report an error through its process exit status.
+    pub fn stop_event_loop(&self) {
+        self.platform.stop_event_loop();
     }
 
     /// Schedules all windows in the application to be redrawn. This can be called

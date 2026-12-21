@@ -5,7 +5,6 @@ use openless_core::{BackendError, BackendErrorCode};
 #[cfg(any(target_os = "linux", test))]
 static NEXT_PRESS_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-#[cfg(any(target_os = "linux", test))]
 #[derive(Default)]
 struct HotkeyPressIds {
     dictation: std::sync::atomic::AtomicU64,
@@ -14,6 +13,38 @@ struct HotkeyPressIds {
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn next_press_id() -> u64 {
     NEXT_PRESS_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+fn synthesize_held_release(
+    press_ids: &HotkeyPressIds,
+    at: std::time::Instant,
+) -> Vec<LinuxHotkeyEvent> {
+    let press_id = press_ids
+        .dictation
+        .swap(0, std::sync::atomic::Ordering::AcqRel);
+    if press_id == 0 {
+        return Vec::new();
+    }
+    vec![
+        LinuxHotkeyEvent::DictationCombined {
+            symbol: 0,
+            states: 0,
+            press_id,
+            at,
+        },
+        LinuxHotkeyEvent::DictationReleased {
+            symbol: 0,
+            states: 0,
+            press_id,
+            at,
+        },
+        LinuxHotkeyEvent::TranslationPressed {
+            at,
+            symbol: 0,
+            states: 0,
+            pressed: false,
+        },
+    ]
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,7 +70,10 @@ pub enum LinuxHotkeyEvent {
     QaPressed,
     QuickNotePressed,
     SelectionPolishPressed,
+    /// A zero symbol on release cancels a pending bare modifier tap
+    /// (companion key, adapter loss or focus change).
     TranslationPressed {
+        at: std::time::Instant,
         symbol: u32,
         states: u32,
         pressed: bool,
@@ -54,9 +88,12 @@ pub enum LinuxHotkeyEvent {
 }
 
 pub struct Fcitx5HotkeyListener {
-    receiver: Mutex<std::sync::mpsc::Receiver<LinuxHotkeyEvent>>,
+    receiver: Mutex<std::sync::mpsc::Receiver<(u64, LinuxHotkeyEvent)>>,
     error: Arc<Mutex<Option<BackendError>>>,
     waker: Arc<Mutex<Option<std::thread::Thread>>>,
+    owner: Arc<Mutex<Option<String>>>,
+    owner_generation: Arc<std::sync::atomic::AtomicU64>,
+    press_ids: Arc<HotkeyPressIds>,
     #[cfg(target_os = "linux")]
     stop: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(target_os = "linux")]
@@ -82,13 +119,32 @@ impl Fcitx5HotkeyListener {
         *self.waker.lock().expect("hotkey waker lock poisoned") = Some(thread);
     }
 
+    pub fn current_owner(&self) -> Option<String> {
+        self.owner
+            .lock()
+            .expect("fcitx5 owner lock poisoned")
+            .clone()
+    }
+
+    pub fn owner_generation(&self) -> u64 {
+        self.owner_generation
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn release_held(&self) -> Vec<LinuxHotkeyEvent> {
+        synthesize_held_release(&self.press_ids, std::time::Instant::now())
+    }
+
     pub fn drain(&self, mut apply: impl FnMut(LinuxHotkeyEvent)) -> usize {
         let receiver = self
             .receiver
             .lock()
             .expect("fcitx5 hotkey receiver lock poisoned");
         let mut count = 0;
-        while let Ok(event) = receiver.try_recv() {
+        while let Ok((generation, event)) = receiver.try_recv() {
+            if generation != self.owner_generation() {
+                continue;
+            }
             count += 1;
             apply(event);
         }
@@ -115,7 +171,7 @@ impl Drop for Fcitx5HotkeyListener {
 
 #[cfg(target_os = "linux")]
 fn start_linux_listener() -> Result<Fcitx5HotkeyListener, BackendError> {
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, AtomicU64};
 
     let (event_tx, event_rx) = std::sync::mpsc::channel();
     let (startup_tx, startup_rx) = std::sync::mpsc::sync_channel(1);
@@ -125,6 +181,12 @@ fn start_linux_listener() -> Result<Fcitx5HotkeyListener, BackendError> {
     let error_for_thread = Arc::clone(&error);
     let waker = Arc::new(Mutex::new(None));
     let waker_for_thread = Arc::clone(&waker);
+    let owner = Arc::new(Mutex::new(None));
+    let owner_for_thread = Arc::clone(&owner);
+    let owner_generation = Arc::new(AtomicU64::new(0));
+    let owner_generation_for_thread = Arc::clone(&owner_generation);
+    let press_ids = Arc::new(HotkeyPressIds::default());
+    let press_ids_for_thread = Arc::clone(&press_ids);
     let thread = std::thread::Builder::new()
         .name("openless-fcitx5-hotkeys".to_string())
         .spawn(move || {
@@ -134,6 +196,9 @@ fn start_linux_listener() -> Result<Fcitx5HotkeyListener, BackendError> {
                 stop_for_thread,
                 error_for_thread,
                 waker_for_thread,
+                owner_for_thread,
+                owner_generation_for_thread,
+                press_ids_for_thread,
             );
         })
         .map_err(|error| {
@@ -147,6 +212,9 @@ fn start_linux_listener() -> Result<Fcitx5HotkeyListener, BackendError> {
             receiver: Mutex::new(event_rx),
             error,
             waker,
+            owner,
+            owner_generation,
+            press_ids,
             stop,
             thread: Some(thread),
         }),
@@ -165,15 +233,24 @@ fn start_linux_listener() -> Result<Fcitx5HotkeyListener, BackendError> {
 }
 
 #[cfg(target_os = "linux")]
+#[allow(clippy::too_many_arguments)]
 fn run_listener(
-    events: std::sync::mpsc::Sender<LinuxHotkeyEvent>,
+    events: std::sync::mpsc::Sender<(u64, LinuxHotkeyEvent)>,
     startup: std::sync::mpsc::SyncSender<Result<(), BackendError>>,
     stop: Arc<std::sync::atomic::AtomicBool>,
     error: Arc<Mutex<Option<BackendError>>>,
     waker: Arc<Mutex<Option<std::thread::Thread>>>,
+    owner: Arc<Mutex<Option<String>>>,
+    owner_generation: Arc<std::sync::atomic::AtomicU64>,
+    press_ids: Arc<HotkeyPressIds>,
 ) {
+    use dbus::blocking::BlockingSender;
+
     let Ok(address) = std::env::var("DBUS_SESSION_BUS_ADDRESS") else {
-        let _ = startup.send(Err(BackendError::new(BackendErrorCode::Unsupported, "Desktop session bus unavailable")));
+        let _ = startup.send(Err(BackendError::new(
+            BackendErrorCode::Unsupported,
+            "Desktop session bus unavailable",
+        )));
         return;
     };
     let connection = match dbus::blocking::SyncConnection::new_address(&address) {
@@ -183,10 +260,11 @@ fn run_listener(
             return;
         }
     };
-    let press_ids = Arc::new(HotkeyPressIds::default());
     let owner_ids = Arc::clone(&press_ids);
     let owner_events = events.clone();
     let owner_waker = Arc::clone(&waker);
+    let owner_slot = Arc::clone(&owner);
+    let owner_gen_for_cb = Arc::clone(&owner_generation);
     let owner_rule =
         dbus::message::MatchRule::new_signal("org.freedesktop.DBus", "NameOwnerChanged")
             .with_sender("org.freedesktop.DBus")
@@ -195,19 +273,26 @@ fn run_listener(
         owner_rule,
         move |(name, old, new): (String, String, String), _, _| {
             if name == crate::fcitx5::DESTINATION && old != new {
-                let press_id = owner_ids
-                    .dictation
-                    .swap(0, std::sync::atomic::Ordering::AcqRel);
-                if press_id != 0 {
-                    let _=owner_events.send(LinuxHotkeyEvent::DictationCombined{symbol:0,states:0,press_id,at:std::time::Instant::now()});
-                    let _ = owner_events.send(LinuxHotkeyEvent::DictationReleased {
-                        symbol: 0,
-                        states: 0,
-                        press_id,
-                        at: std::time::Instant::now(),
-                    });
+                *owner_slot.lock().expect("fcitx5 owner lock poisoned") =
+                    (!new.is_empty()).then_some(new);
+                let generation =
+                    owner_gen_for_cb.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+                let released = synthesize_held_release(&owner_ids, std::time::Instant::now());
+                if released.is_empty() {
+                    let _ = owner_events.send((
+                        generation,
+                        LinuxHotkeyEvent::TranslationPressed {
+                            at: std::time::Instant::now(),
+                            symbol: 0,
+                            states: 0,
+                            pressed: false,
+                        },
+                    ));
+                } else {
+                    for event in released {
+                        let _ = owner_events.send((generation, event));
+                    }
                 }
-                let _=owner_events.send(LinuxHotkeyEvent::TranslationPressed{symbol:0,states:0,pressed:false});
                 if let Some(thread) = owner_waker
                     .lock()
                     .expect("hotkey waker lock poisoned")
@@ -225,6 +310,27 @@ fn run_listener(
             return;
         }
     };
+    if let Ok(mut query) = dbus::Message::new_method_call(
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "GetNameOwner",
+    ) {
+        query.set_auto_start(false);
+        let query = query.append1(crate::fcitx5::DESTINATION);
+        if let Ok(reply) =
+            connection.send_with_reply_and_block(query, std::time::Duration::from_millis(150))
+        {
+            if let Ok(initial_owner) = reply.read1::<String>() {
+                if !initial_owner.is_empty()
+                    && owner_generation.load(std::sync::atomic::Ordering::Acquire) == 0
+                {
+                    *owner.lock().expect("fcitx5 owner lock poisoned") = Some(initial_owner);
+                    owner_generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                }
+            }
+        }
+    }
     let rule = match dbus::message::MatchRule::parse(&format!(
         "type='signal',sender='{}',path='{}',interface='{}'",
         crate::fcitx5::DESTINATION,
@@ -242,6 +348,9 @@ fn run_listener(
     };
     let stop_for_match = Arc::clone(&stop);
     let waker_for_match = Arc::clone(&waker);
+    let events_for_loop = events.clone();
+    let event_generation = Arc::clone(&owner_generation);
+    let press_ids_for_loop = Arc::clone(&press_ids);
     let signal_match =
         match connection.add_match(rule, move |args: (u32, u32, bool), _, message| {
             let member = message
@@ -257,7 +366,8 @@ fn run_listener(
                 std::time::Instant::now(),
                 &press_ids,
             ) {
-                if events.send(event).is_err() {
+                let generation = event_generation.load(std::sync::atomic::Ordering::Acquire);
+                if events.send((generation, event)).is_err() {
                     stop_for_match.store(true, std::sync::atomic::Ordering::Release);
                     return false;
                 }
@@ -283,6 +393,11 @@ fn run_listener(
 
     while !stop.load(std::sync::atomic::Ordering::Acquire) {
         if let Err(dbus_error) = connection.process(std::time::Duration::from_millis(250)) {
+            *owner.lock().expect("fcitx5 owner lock poisoned") = None;
+            let generation = owner_generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+            for event in synthesize_held_release(&press_ids_for_loop, std::time::Instant::now()) {
+                let _ = events_for_loop.send((generation, event));
+            }
             *error.lock().expect("fcitx5 hotkey error lock poisoned") =
                 Some(dbus_backend_error(dbus_error));
             if let Some(thread) = waker.lock().expect("hotkey waker lock poisoned").as_ref() {
@@ -346,6 +461,7 @@ fn event_from_signal(
         ("QuickNoteEvent", true) => Some(LinuxHotkeyEvent::QuickNotePressed),
         ("SelectionPolishEvent", true) => Some(LinuxHotkeyEvent::SelectionPolishPressed),
         ("TranslationModifierEvent", pressed) => Some(LinuxHotkeyEvent::TranslationPressed {
+            at,
             symbol,
             states,
             pressed,
@@ -401,6 +517,10 @@ mod tests {
         let other = dbus::blocking::SyncConnection::new_session().unwrap();
         let listener = Fcitx5HotkeyListener::start().unwrap();
         listener.set_waker(std::thread::current());
+        let initial_owner = listener.current_owner();
+        assert_eq!(initial_owner.as_deref(), Some(owner.unique_name().as_ref()));
+        let initial_gen = listener.owner_generation();
+        assert!(initial_gen >= 1);
         let emit = |connection: &dbus::blocking::SyncConnection, path: &str, pressed| {
             connection
                 .send(
@@ -442,15 +562,31 @@ mod tests {
             panic!("expected trusted press")
         };
         owner.release_name(crate::fcitx5::DESTINATION).unwrap();
-        assert!(matches!(next(),LinuxHotkeyEvent::DictationCombined{press_id,..} if press_id==first));
+        assert!(
+            matches!(next(),LinuxHotkeyEvent::DictationCombined{press_id,..} if press_id==first)
+        );
         assert!(
             matches!(next(), LinuxHotkeyEvent::DictationReleased { press_id, .. } if press_id==first)
         );
-        assert!(matches!(next(),LinuxHotkeyEvent::TranslationPressed{pressed:false,..}));
+        assert!(matches!(
+            next(),
+            LinuxHotkeyEvent::TranslationPressed { pressed: false, .. }
+        ));
+        assert_eq!(listener.current_owner(), None);
+        let after_release_gen = listener.owner_generation();
+        assert!(after_release_gen > initial_gen);
         other
             .request_name(crate::fcitx5::DESTINATION, false, true, false)
             .unwrap();
-        assert!(matches!(next(),LinuxHotkeyEvent::TranslationPressed{pressed:false,..}));
+        assert!(matches!(
+            next(),
+            LinuxHotkeyEvent::TranslationPressed { pressed: false, .. }
+        ));
+        assert_eq!(
+            listener.current_owner().as_deref(),
+            Some(other.unique_name().as_ref())
+        );
+        assert!(listener.owner_generation() > after_release_gen);
         emit(&other, crate::fcitx5::OBJECT_PATH, true);
         assert!(
             matches!(next(), LinuxHotkeyEvent::DictationPressed { press_id, .. } if press_id!=0 && press_id!=first)
@@ -528,5 +664,32 @@ mod tests {
             event_from_signal("TranslationModifierEvent", 0xffe1, 0, false, at, &press_ids),
             Some(LinuxHotkeyEvent::TranslationPressed { pressed: false, .. })
         ));
+    }
+
+    #[test]
+    fn synthesize_held_release_emits_cancel_and_release_once() {
+        let at = std::time::Instant::now();
+        let press_ids = HotkeyPressIds::default();
+        assert!(synthesize_held_release(&press_ids, at).is_empty());
+        let LinuxHotkeyEvent::DictationPressed { press_id, .. } =
+            event_from_signal("DictationKeyEvent", 1, 2, true, at, &press_ids).unwrap()
+        else {
+            panic!("expected dictation press");
+        };
+        let events = synthesize_held_release(&press_ids, at);
+        assert_eq!(events.len(), 3);
+        assert!(matches!(
+            events[0],
+            LinuxHotkeyEvent::DictationCombined { press_id: id, .. } if id == press_id
+        ));
+        assert!(matches!(
+            events[1],
+            LinuxHotkeyEvent::DictationReleased { press_id: id, .. } if id == press_id
+        ));
+        assert!(matches!(
+            events[2],
+            LinuxHotkeyEvent::TranslationPressed { pressed: false, .. }
+        ));
+        assert!(synthesize_held_release(&press_ids, at).is_empty());
     }
 }

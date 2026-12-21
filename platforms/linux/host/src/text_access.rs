@@ -2,7 +2,7 @@ use dbus::blocking::{stdintf::org_freedesktop_dbus::Properties, SyncConnection};
 use openless_core::{BackendError, BackendErrorCode};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
-    Arc, Mutex,
+    Arc, Condvar, Mutex,
 };
 use std::time::{Duration, Instant};
 
@@ -21,11 +21,22 @@ fn outcome_unknown(message: &'static str) -> BackendError {
     BackendError::new(BackendErrorCode::OutcomeUnknown, message)
 }
 
-#[derive(Default)]
+// A passive X11 key grab briefly blurs a GTK widget. No other focus
+// transition is allowed to reuse a dictation destination.
+const GRAB_RETURN_LIMIT: Duration = Duration::from_millis(100);
+
+#[derive(Clone, Copy)]
+enum KeyboardGrab {
+    Held(u64),
+    Released(Instant),
+}
+
+#[derive(Default, Clone)]
 pub struct TextAccess {
     enabled: Arc<AtomicBool>,
     generation: Arc<AtomicU64>,
     target: Arc<Mutex<Option<NativeTarget>>>,
+    focus_changed: Arc<Condvar>,
 }
 #[derive(Clone)]
 struct NativeTarget {
@@ -39,9 +50,41 @@ struct NativeTarget {
     program: String,
     editable: bool,
     alive: Arc<AtomicBool>,
+    field: Arc<()>,
+    grab: Option<KeyboardGrab>,
+    blurred: Option<Instant>,
 }
 
 impl TextAccess {
+    pub(crate) fn note_x11_grab(&self, press_id: u64) {
+        let mut current = self.target.lock().unwrap();
+        if let Some(target) = current.as_mut() {
+            if target.blurred.is_none_or(|at| at.elapsed() <= GRAB_RETURN_LIMIT) {
+                target.grab = Some(KeyboardGrab::Held(press_id));
+            }
+        }
+    }
+
+    pub(crate) fn active_window_changed(&self) {
+        let mut current = self.target.lock().unwrap();
+        // The WM sees switches even if the other client has no AT-SPI
+        // support. A return to the same editor needs a fresh capture.
+        if current.as_ref().is_some_and(NativeTarget::grab_active) {
+            revoke(&mut current);
+            self.focus_changed.notify_all();
+        }
+    }
+
+    pub(crate) fn finish_x11_grab(&self, press_id: u64) {
+        let mut current = self.target.lock().unwrap();
+        if let Some(target) = current.as_mut() {
+            if matches!(target.grab, Some(KeyboardGrab::Held(id)) if id == press_id) {
+                target.grab = Some(KeyboardGrab::Released(Instant::now()));
+                self.focus_changed.notify_all();
+            }
+        }
+    }
+
     pub fn status(&self) -> serde_json::Value {
         let enabled = self.enabled.load(Ordering::Acquire);
         let available = enabled
@@ -54,44 +97,41 @@ impl TextAccess {
         serde_json::json!({ "enabled": enabled, "targetAvailable": available })
     }
     pub fn disable(&self) {
+        let mut current = self.target.lock().unwrap();
         self.enabled.store(false, Ordering::Release);
         self.generation.fetch_add(1, Ordering::AcqRel);
-        *self.target.lock().unwrap() = None;
+        revoke(&mut current);
     }
+
     pub fn enable(&self) -> Result<(), BackendError> {
-        if crate::session_lifecycle::capture_blocked() {
-            return Err(changed());
-        }
-        if self.enabled.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        *self.target.lock().unwrap() = None;
+        let epoch = {
+            let mut current = self.target.lock().unwrap();
+            if crate::session_lifecycle::capture_blocked() {
+                return Err(changed());
+            }
+            if self.enabled.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            revoke(&mut current);
+            self.generation.fetch_add(1, Ordering::AcqRel) + 1
+        };
+        // Only an explicit opt-in (or its saved restore) enters this path.
+        // Contact the well-known names directly so a cold session can start
+        // both services. Passive permission/status queries never activate them.
         let session = SyncConnection::new_session().map_err(|_| unavailable())?;
-        let bus = session.with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", TIMEOUT);
-        let (owner,): (String,) = bus
-            .method_call("org.freedesktop.DBus", "GetNameOwner", ("org.a11y.Bus",))
-            .map_err(|_| unavailable())?;
         let (address,): (String,) = session
-            .with_proxy(owner, "/org/a11y/bus", TIMEOUT)
+            .with_proxy("org.a11y.Bus", "/org/a11y/bus", TIMEOUT)
             .method_call("org.a11y.Bus", "GetAddress", ())
             .map_err(|_| unavailable())?;
         let events = SyncConnection::new_address(&address).map_err(|_| unavailable())?;
         let metadata = Arc::new(SyncConnection::new_address(&address).map_err(|_| unavailable())?);
-        let bus = metadata.with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", TIMEOUT);
-        let (registry,): (String,) = bus
-            .method_call(
-                "org.freedesktop.DBus",
-                "GetNameOwner",
-                ("org.a11y.atspi.Registry",),
-            )
-            .map_err(|_| unavailable())?;
-        let epoch = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         let target = self.target.clone();
         let generation = self.generation.clone();
         let enabled = self.enabled.clone();
         let gui_pid =
             std::env::var_os("OPENLESS_GUI_EXECUTABLE").map(|_| unsafe { libc::getppid() as u32 });
         let metadata_for_events = metadata.clone();
+        let focus_changed = self.focus_changed.clone();
         let enabled_for_events = enabled.clone();
         let generation_for_events = generation.clone();
         events
@@ -106,9 +146,6 @@ impl TextAccess {
                     let mut args = message.iter_init();
                     let detail = args.read::<String>().unwrap_or_default();
                     let focused = args.read::<i32>().unwrap_or(0);
-                    if std::env::var_os("OPENLESS_TEXT_TRACE").is_some() {
-                        eprintln!("[text-access] focus event detail={detail} state={focused}");
-                    }
                     let Some(owner) = message.sender().map(|owner| owner.to_string()) else {
                         return true;
                     };
@@ -117,24 +154,47 @@ impl TextAccess {
                     };
                     let same =
                         |current: &NativeTarget| current.owner == owner && current.path == path;
-                    if (detail == "defunct" && focused == 1)
-                        || (detail == "focused" && focused == 0)
-                    {
+                    if detail == "defunct" && focused == 1 {
                         let mut current = target.lock().unwrap();
                         if current.as_ref().is_some_and(same) {
                             revoke(&mut current);
+                            focus_changed.notify_all();
                         }
                         return true;
                     }
-                    if detail != "focused" || focused != 1 {
+                    if detail != "focused" {
                         return true;
                     }
                     {
                         let mut current = target.lock().unwrap();
-                        if current.as_ref().is_some_and(same) {
+                        if let Some(entry) = current.as_mut().filter(|item| same(item)) {
+                            if focused == 0 {
+                                // Revoke every outstanding capability immediately.
+                                // Only the insertion path can revalidate the same
+                                // field after our own keyboard grab.
+                                entry.alive.store(false, Ordering::Release);
+                                entry.blurred = Some(Instant::now());
+                                focus_changed.notify_all();
+                                return true;
+                            }
+                            if entry.blurred.is_none() {
+                                return true;
+                            }
+                            if entry.grab_return_pending() {
+                                entry.alive = Arc::new(AtomicBool::new(true));
+                                entry.blurred = None;
+                                if matches!(entry.grab, Some(KeyboardGrab::Released(_))) {
+                                    entry.grab = None;
+                                }
+                                focus_changed.notify_all();
+                                return true;
+                            }
+                        }
+                        if focused != 1 {
                             return true;
                         }
                         revoke(&mut current);
+                        focus_changed.notify_all();
                     }
                     let bus = metadata_for_events.with_proxy(
                         "org.freedesktop.DBus",
@@ -169,16 +229,24 @@ impl TextAccess {
                         program,
                         editable: false,
                         alive: Arc::new(AtomicBool::new(true)),
+                        field: Arc::new(()),
+                        grab: None,
+                        blurred: None,
                     };
-                    candidate.editable = candidate.validate().is_ok();
+                    // GTK can send focused=1 before its GetState reply includes
+                    // FOCUSED. Inspect editability here. Capture and every commit
+                    // still require live, independently verified focus.
+                    candidate.editable = candidate.validate_mode(false).is_ok();
+                    let mut current = target.lock().unwrap();
                     if candidate.ensure_live().is_ok() {
-                        *target.lock().unwrap() = Some(candidate);
+                        *current = Some(candidate);
+                        focus_changed.notify_all();
                     }
                     true
                 },
             )
             .map_err(|_| unavailable())?;
-        let registry = events.with_proxy(registry, "/org/a11y/atspi/registry", TIMEOUT);
+        let registry = events.with_proxy("org.a11y.atspi.Registry", "/org/a11y/atspi/registry", TIMEOUT);
         for event in [
             "object:state-changed:focused",
             "object:state-changed:defunct",
@@ -191,7 +259,14 @@ impl TextAccess {
                 )
                 .map_err(|_| unavailable())?;
         }
+        // A concurrent disable or a newer enable revokes this attempt even
+        // when it was still waiting on the registry.
+        let _guard = self.target.lock().unwrap();
+        if generation.load(Ordering::Acquire) != epoch || crate::session_lifecycle::capture_blocked() {
+            return Err(changed());
+        }
         self.enabled.store(true, Ordering::Release);
+        let target = self.target.clone();
         std::thread::Builder::new()
             .name("openless-text-focus".into())
             .spawn(move || {
@@ -201,18 +276,21 @@ impl TextAccess {
                         break;
                     }
                 }
+                let mut current = target.lock().unwrap();
                 if generation.load(Ordering::Acquire) == epoch {
                     enabled.store(false, Ordering::Release);
+                    revoke(&mut current);
                 }
             })
             .map_err(|_| {
-                self.disable();
+                self.enabled.store(false, Ordering::Release);
                 unavailable()
             })?;
         Ok(())
     }
     fn focused_target(&self) -> Result<NativeTarget, BackendError> {
-        self.target.lock().unwrap().clone().ok_or_else(unavailable)
+        self.target.lock().unwrap().as_ref()
+            .filter(|t| t.alive.load(Ordering::Acquire)).cloned().ok_or_else(unavailable)
     }
     pub fn capture_field(&self) -> Result<EditableField, BackendError> {
         EditableField::capture(Arc::new(self.focused_target()?))
@@ -236,15 +314,57 @@ impl TextAccess {
         Ok(KeyboardTarget{target,before})
     }
     pub(crate) fn capture_insertion(&self) -> Result<InsertionTarget, BackendError> {
-        let target = self.focused_target()?;
-        target.validate()?;
-        let position = target.position()?;
-        if position.selection.is_some() {
-            return Err(unavailable());
-        }
-        target.validate_focus()?;
-        Ok(InsertionTarget { target, position })
+        let initial = self.target.lock().unwrap().clone().ok_or_else(unavailable)?;
+        let (target, position) = if matches!(initial.grab, Some(KeyboardGrab::Held(_))) {
+            // A keyboard grab reports FocusOut even though the active editor
+            // did not change. Freeze offsets only; never read document content
+            // or perform a write through this unfocused metadata probe.
+            let mut metadata = initial.clone();
+            metadata.alive = Arc::new(AtomicBool::new(true));
+            metadata.validate_mode(false)?;
+            let position = metadata.position()?;
+            if position.selection.is_some() {
+                return Err(unavailable());
+            }
+            let current = self.target.lock().unwrap();
+            if !current.as_ref().is_some_and(|live| Arc::ptr_eq(&live.field, &initial.field)) {
+                return Err(changed());
+            }
+            (initial, position)
+        } else {
+            self.insertion_position(&initial.field)?
+        };
+        Ok(InsertionTarget { access: self.clone(), target, position })
     }
+
+    /// Read-only validation can be repeated across one grab. Once the editor
+    /// is asked to mutate text we never retry or follow focus to another field.
+    fn insertion_position(&self, field: &Arc<()>) -> Result<(NativeTarget, Position), BackendError> {
+        let deadline = Instant::now() + GRAB_RETURN_LIMIT;
+        loop {
+            let target = {
+                let current = self.target.lock().unwrap();
+                let (current, _) = self.focus_changed.wait_timeout_while(
+                    current,
+                    deadline.saturating_duration_since(Instant::now()),
+                    |entry| entry.as_ref().is_some_and(|t| {
+                        Arc::ptr_eq(&t.field, field) && t.grab_return_pending()
+                    }),
+                ).unwrap();
+                current.as_ref().filter(|t| Arc::ptr_eq(&t.field, field)
+                    && t.alive.load(Ordering::Acquire)).cloned().ok_or_else(changed)?
+            };
+            let read = target.validate().and_then(|_| target.position()).and_then(|position| {
+                if position.selection.is_some() { return Err(unavailable()); }
+                target.validate_focus()?;
+                Ok(position)
+            });
+            if target.alive.load(Ordering::Acquire) || Instant::now() >= deadline {
+                return read.map(|position| (target, position));
+            }
+        }
+    }
+
     pub(crate) fn focused_app(
         &self,
         include_title: bool,
@@ -298,6 +418,18 @@ fn permitted(role: u32, state: &[u32]) -> bool {
     matches!(role, 61 | 79) && has(7) && has(12) && (has(8) || has(24)) && !has(6) && !has(43)
 }
 impl NativeTarget {
+    fn grab_return_pending(&self) -> bool {
+        self.blurred.is_some() && self.grab_active()
+    }
+
+    fn grab_active(&self) -> bool {
+        match self.grab {
+            Some(KeyboardGrab::Held(_)) => true,
+            Some(KeyboardGrab::Released(at)) => at.elapsed() <= GRAB_RETURN_LIMIT,
+            None => false,
+        }
+    }
+
     fn proxy(&self) -> dbus::blocking::Proxy<'_, &SyncConnection> {
         self.connection
             .with_proxy(self.owner.as_str(), self.path.clone(), TIMEOUT)
@@ -408,9 +540,6 @@ impl NativeTarget {
         let (interfaces,): (Vec<String>,) = proxy
             .method_call(ACCESSIBLE, "GetInterfaces", ())
             .map_err(|_| unavailable())?;
-        if std::env::var_os("OPENLESS_TEXT_TRACE").is_some() {
-            eprintln!("[text-access] role={role} state={states:?} interfaces={interfaces:?}");
-        }
         if require_focus && !states.first().is_some_and(|word| word & (1 << 12) != 0) {
             return Err(changed());
         }
@@ -890,6 +1019,7 @@ impl EditableSelection {
 }
 #[derive(Clone)]
 pub(crate) struct InsertionTarget {
+    access: TextAccess,
     target: NativeTarget,
     position: Position,
 }
@@ -914,7 +1044,16 @@ impl openless_core::ports::HostContextAdapter for InsertionTarget {
                 });
             }
             let cursor_context = tokio::task::spawn_blocking(move || {
-                let snapshot = target.target.snapshot()?;
+                // Context is optional. Never fetch text from a blurred
+                // control or follow a replacement control to get context.
+                let current = target.access.target.lock().unwrap().clone();
+                let Some(current) = current.filter(|live| Arc::ptr_eq(&live.field, &target.target.field)) else {
+                    return Err(changed());
+                };
+                if matches!(current.grab, Some(KeyboardGrab::Held(_))) && current.validate_focus().is_err() {
+                    return Ok(None);
+                }
+                let snapshot = current.snapshot()?;
                 if snapshot.position != target.position {
                     return Err(changed());
                 }
@@ -940,8 +1079,8 @@ impl openless_core::ports::HostContextAdapter for InsertionTarget {
 
 impl InsertionTarget {
     pub(crate) fn insert(&self, text: &str, cancelled: &AtomicBool) -> Result<(), BackendError> {
-        self.target.validate()?;
-        if self.target.position()? != self.position {
+        let (target, position) = self.access.insertion_position(&self.target.field)?;
+        if position != self.position {
             return Err(changed());
         }
         let bytes = i32::try_from(text.len()).map_err(|_| unavailable())?;
@@ -959,17 +1098,17 @@ impl InsertionTarget {
         if text.contains('\0') || next_count > MAX_CHARS {
             return Err(unavailable());
         }
-        self.target.validate_focus()?;
+        target.validate_focus()?;
         if cancelled.load(Ordering::Acquire) {
             return Err(BackendError::new(
                 BackendErrorCode::Cancelled,
                 "Insertion was cancelled before writeback",
             ));
         }
-        if !EditableTarget::insert(&self.target, self.position.caret, text, bytes)? {
+        if !EditableTarget::insert(&target, self.position.caret, text, bytes)? {
             return Err(unavailable());
         }
-        let proxy = self.target.proxy();
+        let proxy = target.proxy();
         let count: i32 = proxy
             .get(TEXT, "CharacterCount")
             .map_err(|_| write_unknown())?;
@@ -979,7 +1118,7 @@ impl InsertionTarget {
         if count != next_count || inserted != text {
             return Err(write_unknown());
         }
-        self.target.validate_focus().map_err(|_| write_unknown())
+        target.validate_focus().map_err(|_| write_unknown())
     }
 }
 #[cfg(test)]

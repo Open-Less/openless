@@ -11,9 +11,7 @@
  *                                    安全性：本接口在会话总线(session bus)上对同用户
  *                                    所有进程开放，此为 fcitx5/IBus 体系的标准安全模型
  *                                    （非特权进程隔离）。
- *    SetHotkey(as: keys)           — 设置听写触发快捷键 (Key::parse 格式)
  *    SetHotkeyRaw(uu: sym, states) — 直接设听写触发 sym+states (不走 parse)
- *    SetCustomDictationTrigger(s: keyString) — 设置自定义组合键 (Key::parse 格式)
  *    SetQaHotkeyRaw(uu: sym, states)     — 直接设 QA 面板触发 sym+states
  *    SetTranslationHotkeyRaw(uu: sym, states) — 直接设翻译模式触发 sym+states
  *    GetSelectionText() -> s             — 读取**当前** PRIMARY 选区文本：探针可用时以合成器为准，
@@ -114,7 +112,6 @@ public:
           skipAutoStyleRawStates_(0),
           openAppRawSym_(0),
           openAppRawStates_(0),
-          hasCustomDictationKey_(false),
           dictationTriggerHeld_(false),
           dictationTriggerCombined_(false),
           savedIc_(nullptr),
@@ -129,17 +126,13 @@ public:
         auto *dbusMod = instance_->addonManager().addon("dbus", true);
         if (dbusMod) {
             auto *bus = dbusMod->call<IDBusModule::bus>();
-            if (bus) {
+            if (bus && bus->addObjectVTable(
+                           "/openless", "org.fcitx.Fcitx.OpenLess1", *this)) {
                 captureWatcher_ = std::make_unique<dbus::ServiceWatcher>(*bus);
-                bus->addObjectVTable(
-                    "/openless",
-                    "org.fcitx.Fcitx.OpenLess1",
-                    *this);
                 FCITX_LOGC(openless, Info)
                     << "DBus interface registered at /openless";
             } else {
-                FCITX_LOGC(openless, Warn)
-                    << "Failed to get DBus bus";
+                FCITX_LOGC(openless, Warn) << "Failed to register the OpenLess DBus interface";
             }
         } else {
             FCITX_LOGC(openless, Warn)
@@ -154,33 +147,114 @@ public:
                 EventType::InputContextKeyEvent,
                 EventWatcherPhase::PreInputMethod,
                 [this](Event &event) {
+                    // Fcitx can load the addon without its D-Bus module. In that
+                    // state a signal has no destination and creating it can crash
+                    // the input method. Leave every key with the normal engine.
+                    if (!isRegistered()) {
+                        return;
+                    }
                     auto &keyEvent = static_cast<KeyEvent &>(event);
+                    const auto origStates = static_cast<uint32_t>(keyEvent.origKey().states());
                     const auto keyId = keyEvent.origKey().code() ? static_cast<uint32_t>(keyEvent.origKey().code())
                         : 0x80000000u | static_cast<uint32_t>(keyEvent.origKey().sym());
-                    const bool repeat = !openless_hotkeys::shouldNotifyAction(true, static_cast<uint32_t>(keyEvent.origKey().states()));
-                    if (captureKeys_.passThrough(!captureOwner_.empty(), keyId, keyEvent.isRelease(), repeat)) return;
-                    if (!keyEvent.isRelease()) {
+                    const bool isPress = !keyEvent.isRelease();
+                    const bool repeat = !openless_hotkeys::shouldNotifyAction(
+                        isPress, origStates);
+                    if (captureKeys_.passThrough(!captureOwner_.empty(), keyId, !isPress, repeat)) return;
+                    if (isPress) {
                         savedIc_ = keyEvent.inputContext();
                     }
                     auto sym = static_cast<uint32_t>(keyEvent.key().sym());
-                    // 只保留 ctrl/alt/shift/super（与 fcitx 的 Key::normalize() 一致）。
-                    // CapsLock 开着时每个事件都会多带 0x02，下面那些直接比较 states 的
-                    // 分支（自定义组合键 / triggerKeyList_ / 合并键）会全部失效。
-                    auto states = static_cast<uint32_t>(keyEvent.key().states()) &
-                                  openless_hotkeys::kModifierMask;
-                    bool isPress = !keyEvent.isRelease();
-                    if (!isPress && physicalDictation_.release(keyId)) {
-                        dictationTriggerHeld_ = dictationTriggerCombined_ = false;
-                        dictationKeyEvent(physicalDictation_.sym, physicalDictation_.states, false);
-                        consumeReleasedKey(keyEvent, physicalDictation_.sym);
-                        return;
+                    // 只保留 ctrl/alt/shift/super/mod5；同时从 origKey 保留 Mod5/AltGr，
+                    // 防止 Key::normalize() 丢掉 Mod5 后把普通 AltGr 组合误判成裸键。
+                    // CapsLock 开着时每个事件都会多带 0x02，不参与快捷键身份比较。
+                    auto states = (static_cast<uint32_t>(keyEvent.key().states()) &
+                                   openless_hotkeys::kModifierMask) |
+                                  (origStates & openless_hotkeys::kMod5Bit);
+                    if (!isPress) {
+                        if (physicalTranslation_.release(keyId)) {
+                            translationModifierEvent(physicalTranslation_.sym, physicalTranslation_.states, false);
+                        }
+                        if (physicalDictation_.release(keyId)) {
+                            dictationTriggerHeld_ = dictationTriggerCombined_ = false;
+                            dictationKeyEvent(physicalDictation_.sym, physicalDictation_.states, false);
+                            consumeReleasedKey(keyEvent, physicalDictation_.sym);
+                            return;
+                        }
+                        if (physicalSwitchStyle_.release(keyId)) {
+                            if (!switchStyleCombined_) {
+                                switchStyleEvent(physicalSwitchStyle_.sym, physicalSwitchStyle_.states, true);
+                            }
+                            switchStyleCombined_ = false;
+                            consumeReleasedKey(keyEvent, physicalSwitchStyle_.sym);
+                            return;
+                        }
+                        if (physicalSkipAutoStyle_.release(keyId)) {
+                            if (!skipAutoStyleCombined_) {
+                                skipAutoStyleEvent(physicalSkipAutoStyle_.sym, physicalSkipAutoStyle_.states, true);
+                            }
+                            skipAutoStyleCombined_ = false;
+                            consumeReleasedKey(keyEvent, physicalSkipAutoStyle_.sym);
+                            return;
+                        }
+                        if (physicalQa_.release(keyId)) {
+                            qaShortcutEvent(physicalQa_.sym, physicalQa_.states, false);
+                            consumeReleasedKey(keyEvent, physicalQa_.sym);
+                            return;
+                        }
+                        if (physicalQuickNote_.release(keyId)) {
+                            quickNoteEvent(physicalQuickNote_.sym, physicalQuickNote_.states, false);
+                            consumeReleasedKey(keyEvent, physicalQuickNote_.sym);
+                            return;
+                        }
+                        if (physicalSelectionPolish_.release(keyId)) {
+                            selectionPolishEvent(physicalSelectionPolish_.sym, physicalSelectionPolish_.states, false);
+                            consumeReleasedKey(keyEvent, physicalSelectionPolish_.sym);
+                            return;
+                        }
+                        if (physicalOpenApp_.release(keyId)) {
+                            openAppEvent(physicalOpenApp_.sym, physicalOpenApp_.states, false);
+                            consumeReleasedKey(keyEvent, physicalOpenApp_.sym);
+                            return;
+                        }
+                        if (physicalStylePack_.release(keyId)) {
+                            stylePackHotkeyEvent(physicalStylePack_.sym, physicalStylePack_.states, false);
+                            consumeReleasedKey(keyEvent, physicalStylePack_.sym);
+                            return;
+                        }
                     }
-                    if (!isPress && physicalTranslation_.release(keyId)) {
-                        translationModifierEvent(physicalTranslation_.sym, physicalTranslation_.states, false);
+                    if (isPress && repeat) {
+                        if (physicalDictation_.holds(keyId)) {
+                            consumeReleasedKey(keyEvent, physicalDictation_.sym);
+                            return;
+                        }
+                        if (physicalTranslation_.holds(keyId)) {
+                            return;
+                        }
+                        for (const auto *latch : {
+                                 &physicalSwitchStyle_, &physicalSkipAutoStyle_,
+                                 &physicalQa_, &physicalQuickNote_,
+                                 &physicalSelectionPolish_, &physicalOpenApp_,
+                                 &physicalStylePack_}) {
+                            if (latch->holds(keyId)) {
+                                consumeReleasedKey(keyEvent, latch->sym);
+                                return;
+                            }
+                        }
                     }
-                    if (isPress) {
-                        if (switchStyleHeld_ && sym != switchStyleRawSym_) switchStyleCombined_ = true;
-                        if (skipAutoStyleHeld_ && sym != skipAutoStyleRawSym_) skipAutoStyleCombined_ = true;
+                    if (isPress && !repeat) {
+                        if (physicalTranslation_.held && !physicalTranslation_.holds(keyId) &&
+                            isModifierKeySym(physicalTranslation_.sym)) {
+                            releaseTranslationLatch();
+                        }
+                        if (physicalSwitchStyle_.held && !physicalSwitchStyle_.holds(keyId) &&
+                            sym != switchStyleRawSym_) {
+                            switchStyleCombined_ = true;
+                        }
+                        if (physicalSkipAutoStyle_.held && !physicalSkipAutoStyle_.holds(keyId) &&
+                            sym != skipAutoStyleRawSym_) {
+                            skipAutoStyleCombined_ = true;
+                        }
                     }
 
                     // 命中判定统一走 hotkey_match.h：字母大小写折叠 + US 布局
@@ -208,165 +282,169 @@ public:
                     }
 
 
-                    // 自定义组合键：Alt 状态下字母 sym 可能大写（A vs a），归一化比较
-                    if (hasCustomDictationKey_ &&
-                        hit(static_cast<uint32_t>(customDictationKey_.sym()),
-                            static_cast<uint32_t>(customDictationKey_.states()))) {
-                        FCITX_LOGC(openless, Debug)
-                            << "Custom dictation: sym=" << sym << " states=" << states;
-                        if (isModifierKeySym(
-                                static_cast<uint32_t>(customDictationKey_.sym()))) {
-                            dictationTriggerHeld_ = isPress;
-                            if (isPress) {
-                                dictationTriggerCombined_ = false;
+                    uint32_t dsym = 0;
+                    uint32_t dstates = 0;
+                    if (triggerRawSym_ != 0) {
+                        if (hit(triggerRawSym_, triggerRawStates_)) {
+                            dsym = triggerRawSym_;
+                            dstates = triggerRawStates_;
+                        }
+                    } else {
+                        for (const auto &hk : triggerKeyList_) {
+                            const auto hkSym = static_cast<uint32_t>(hk.sym());
+                            const auto hkStates = static_cast<uint32_t>(hk.states());
+                            if (hit(hkSym, hkStates)) {
+                                dsym = hkSym;
+                                dstates = hkStates;
+                                break;
                             }
                         }
-                        if (isPress) physicalDictation_.down(keyId, static_cast<uint32_t>(customDictationKey_.sym()), static_cast<uint32_t>(customDictationKey_.states()));
-                        dictationKeyEvent(
-                            static_cast<uint32_t>(customDictationKey_.sym()),
-                            static_cast<uint32_t>(customDictationKey_.states()),
-                            isPress);
-                        consume(static_cast<uint32_t>(customDictationKey_.sym()));
-                        return;
                     }
-                    if ((triggerRawSym_ != 0 &&
-                         hit(triggerRawSym_, triggerRawStates_)) ||
-                        (triggerRawSym_ == 0 && [&]() {
-                            for (const auto &hk : triggerKeyList_) {
-                                if (hit(static_cast<uint32_t>(hk.sym()),
-                                        static_cast<uint32_t>(hk.states())))
-                                    return true;
-                            }
-                            return false;
-                        }())) {
-                        // 修复崩溃: raw 路径(SetHotkeyRaw)匹配时若 triggerRawStates_==0,
-                        // 原代码会无条件取 triggerKeyList_[0];而 raw 模式常伴随空 KeyList
-                        // (见 openless.conf: TriggerKey= 为空), 对空 vector 取下标 [0]
-                        // 是未定义行为, 直接导致 fcitx5 段错误 (Key::states 读野指针)。
-                        // 修正: 只有 KeyList 路径匹配时才访问列表, raw 路径直接用 raw 值。
-                        uint32_t dsym = triggerRawSym_;
-                        uint32_t dstates = triggerRawStates_;
-                        if (triggerRawSym_ == 0 && !triggerKeyList_.empty()) {
-                            dsym = static_cast<uint32_t>(triggerKeyList_[0].sym());
-                            dstates = static_cast<uint32_t>(triggerKeyList_[0].states());
-                        }
-                        if (dsym == 0) {
+                    if (dsym != 0) {
+                        if (!isPress) {
                             return;
                         }
-                        if (!hasCustomDictationKey_ && isModifierKeySym(dsym)) {
-                            dictationTriggerHeld_ = isPress;
-                            if (isPress) {
-                                dictationTriggerCombined_ = false;
-                            }
+                        if (repeat) {
+                            consume(dsym);
+                            return;
                         }
+                        // A lost release must never finish a clean tap.
+                        interruptDictation();
+                        dictationTriggerHeld_ = isModifierKeySym(dsym);
+                        dictationTriggerCombined_ = false;
                         FCITX_LOGC(openless, Debug)
                             << "Dictation hotkey sym=" << dsym;
-                        if (isPress) physicalDictation_.down(keyId, dsym, dstates);
-                        dictationKeyEvent(dsym, dstates, isPress);
+                        physicalDictation_.down(keyId, dsym, dstates);
+                        dictationKeyEvent(dsym, dstates, true);
                         consume(dsym);
                         return;
                     }
-                    if (isPress && dictationTriggerHeld_ && !isModifierKeySym(sym) &&
-                        !dictationTriggerCombined_) {
+                    const bool translationMatched = openless_hotkeys::translationMatches(
+                        sym, states, translationRawSym_, translationRawStates_,
+                        dictationTriggerHeld_ ? physicalDictation_.sym : 0);
+                    if (isPress && !repeat && dictationTriggerHeld_ &&
+                        !physicalDictation_.holds(keyId) && !dictationTriggerCombined_ &&
+                        !openless_hotkeys::lockKey(sym) && !translationMatched) {
                         FCITX_LOGC(openless, Debug)
-                            << "Dictation hotkey combined with sym=" << sym;
+                            << "Dictation hotkey combined";
                         dictationTriggerCombined_ = true;
-                        dictationKeyCombined(sym, states, true);
+                        dictationKeyCombined(0u, 0u, true);
                     }
-                    if (qaRawSym_ != 0 && hit(qaRawSym_, qaRawStates_)) {
-                        if (isPress) selectionIc_ = keyEvent.inputContext();
-                        FCITX_LOGC(openless, Debug)
-                            << "QA shortcut sym=0x" << std::hex << sym << std::dec
-                            << " states=0x" << std::hex << states;
-                        if (openless_hotkeys::shouldNotifyAction(isPress,
-                                static_cast<uint32_t>(keyEvent.origKey().states()))) {
-                            qaShortcutEvent(qaRawSym_, qaRawStates_, isPress);
+                    if (isPress && qaRawSym_ != 0 && hit(qaRawSym_, qaRawStates_)) {
+                        if (!repeat) {
+                            selectionIc_ = keyEvent.inputContext();
+                            FCITX_LOGC(openless, Debug)
+                                << "QA shortcut sym=0x" << std::hex << sym << std::dec
+                                << " states=0x" << std::hex << states;
                         }
-                        consume(qaRawSym_);
+                        triggerLatchedAction(
+                            physicalQa_, keyId, qaRawSym_, qaRawStates_, repeat,
+                            keyEvent, qaRawSym_,
+                            [this](uint32_t s, uint32_t st, bool p) {
+                                qaShortcutEvent(s, st, p);
+                            });
                         return;
                     }
-                    if (quickNoteRawSym_ != 0 && hit(quickNoteRawSym_, quickNoteRawStates_)) {
-                        if (openless_hotkeys::shouldNotifyAction(isPress,
-                                static_cast<uint32_t>(keyEvent.origKey().states()))) {
-                            quickNoteEvent(quickNoteRawSym_, quickNoteRawStates_, isPress);
-                        }
-                        consume(quickNoteRawSym_);
+                    if (isPress && quickNoteRawSym_ != 0 &&
+                        hit(quickNoteRawSym_, quickNoteRawStates_)) {
+                        triggerLatchedAction(
+                            physicalQuickNote_, keyId, quickNoteRawSym_,
+                            quickNoteRawStates_, repeat, keyEvent,
+                            quickNoteRawSym_,
+                            [this](uint32_t s, uint32_t st, bool p) {
+                                quickNoteEvent(s, st, p);
+                            });
                         return;
                     }
-                    if (selectionPolishRawSym_ != 0 &&
+                    if (isPress && selectionPolishRawSym_ != 0 &&
                         hit(selectionPolishRawSym_, selectionPolishRawStates_)) {
-                        if (isPress) selectionIc_ = keyEvent.inputContext();
-                        FCITX_LOGC(openless, Debug)
-                            << "Selection polish shortcut";
-                        if (openless_hotkeys::shouldNotifyAction(isPress,
-                                static_cast<uint32_t>(keyEvent.origKey().states()))) {
-                            selectionPolishEvent(selectionPolishRawSym_, selectionPolishRawStates_, isPress);
+                        if (!repeat) {
+                            selectionIc_ = keyEvent.inputContext();
+                            FCITX_LOGC(openless, Debug)
+                                << "Selection polish shortcut";
                         }
-                        consume(selectionPolishRawSym_);
+                        triggerLatchedAction(
+                            physicalSelectionPolish_, keyId,
+                            selectionPolishRawSym_, selectionPolishRawStates_,
+                            repeat, keyEvent, selectionPolishRawSym_,
+                            [this](uint32_t s, uint32_t st, bool p) {
+                                selectionPolishEvent(s, st, p);
+                            });
                         return;
                     }
-                    bool translationMatched = false;
-                    if (translationRawSym_ != 0 &&
-                        hit(translationRawSym_, translationRawStates_))
-                        translationMatched = true;
-                    if (translationRawSym_ != 0 &&
-                        (sym == 0xffe1 || sym == 0xffe2))
-                        translationMatched = true;
-                    if (translationMatched) {
+                    if (isPress && translationMatched && !repeat) {
+                        releaseTranslationLatch();
+                        const auto translationStates =
+                            translationRawStates_ & openless_hotkeys::kModifierMask;
                         FCITX_LOGC(openless, Debug)
-                            << "Translation modifier: sym=" << sym;
-                        if (isPress) physicalTranslation_.down(keyId,sym,states);
-                        translationModifierEvent(sym, states, isPress);
+                            << "Translation modifier: sym=" << translationRawSym_
+                            << " states=" << translationStates;
+                        physicalTranslation_.down(
+                            keyId, translationRawSym_, translationStates);
+                        translationModifierEvent(
+                            translationRawSym_, translationStates, true);
                     }
-                    if (switchStyleRawSym_ != 0 &&
+                    if (isPress && switchStyleRawSym_ != 0 &&
                         hit(switchStyleRawSym_, switchStyleRawStates_)) {
-                        const bool repeat = !openless_hotkeys::shouldNotifyAction(isPress, static_cast<uint32_t>(keyEvent.origKey().states())) && isPress;
+                        if (repeat) {
+                            consume(switchStyleRawSym_);
+                            return;
+                        }
+                        physicalSwitchStyle_.down(keyId, sym, states);
                         if (isModifierKeySym(switchStyleRawSym_) && switchStyleRawStates_ == 0) {
-                            if (isPress && !repeat) { switchStyleHeld_ = true; switchStyleCombined_ = false; }
-                            if (!isPress) {
-                                if (switchStyleHeld_ && !switchStyleCombined_) switchStyleEvent(sym, states, true);
-                                switchStyleHeld_ = false;
-                            }
-                        } else if (isPress && !repeat) switchStyleEvent(sym, states, true);
+                            switchStyleCombined_ = false;
+                        } else {
+                            // Combo fires on press; keep combined true so release never re-emits.
+                            switchStyleCombined_ = true;
+                            switchStyleEvent(sym, states, true);
+                        }
                         consume(switchStyleRawSym_);
                         return;
                     }
-                    if (skipAutoStyleRawSym_ != 0 && hit(skipAutoStyleRawSym_, skipAutoStyleRawStates_)) {
-                        const bool repeat = !openless_hotkeys::shouldNotifyAction(isPress, static_cast<uint32_t>(keyEvent.origKey().states())) && isPress;
+                    if (isPress && skipAutoStyleRawSym_ != 0 &&
+                        hit(skipAutoStyleRawSym_, skipAutoStyleRawStates_)) {
+                        if (repeat) {
+                            consume(skipAutoStyleRawSym_);
+                            return;
+                        }
+                        physicalSkipAutoStyle_.down(keyId, sym, states);
                         if (isModifierKeySym(skipAutoStyleRawSym_) && skipAutoStyleRawStates_ == 0) {
-                            if (isPress && !repeat) { skipAutoStyleHeld_ = true; skipAutoStyleCombined_ = false; }
-                            if (!isPress) {
-                                if (skipAutoStyleHeld_ && !skipAutoStyleCombined_) skipAutoStyleEvent(sym, states, true);
-                                skipAutoStyleHeld_ = false;
-                            }
-                        } else if (isPress && !repeat) skipAutoStyleEvent(sym, states, true);
+                            skipAutoStyleCombined_ = false;
+                        } else {
+                            skipAutoStyleCombined_ = true;
+                            skipAutoStyleEvent(sym, states, true);
+                        }
                         consume(skipAutoStyleRawSym_);
                         return;
                     }
-                    if (openAppRawSym_ != 0 &&
+                    if (isPress && openAppRawSym_ != 0 &&
                         hit(openAppRawSym_, openAppRawStates_)) {
-                        openAppEvent(sym, states, isPress);
-                        consume(openAppRawSym_);
+                        triggerLatchedAction(
+                            physicalOpenApp_, keyId, sym, states, repeat,
+                            keyEvent, openAppRawSym_,
+                            [this](uint32_t s, uint32_t st, bool p) {
+                                openAppEvent(s, st, p);
+                            });
                         return;
                     }
-                    for (const auto &[packId, packSym, packStates] : stylePackHotkeys_) {
-                        if (packSym != 0 && hit(packSym, packStates)) {
-                            stylePackHotkeyEvent(sym, states, isPress);
-                            consume(packSym);
-                            return;
+                    if (isPress) {
+                        for (const auto &[packId, packSym, packStates] : stylePackHotkeys_) {
+                            if (packSym != 0 && hit(packSym, packStates)) {
+                                triggerLatchedAction(
+                                    physicalStylePack_, keyId, sym, states,
+                                    repeat, keyEvent, packSym,
+                                    [this](uint32_t s, uint32_t st, bool p) {
+                                        stylePackHotkeyEvent(s, st, p);
+                                    });
+                                return;
+                            }
                         }
                     }
                 }));
 
         eventHandlers_.push_back(instance_->watchEvent(EventType::InputContextFocusOut,
             EventWatcherPhase::PreInputMethod, [this](Event &) {
-                if (physicalDictation_.held) {
-                    dictationKeyCombined(physicalDictation_.sym,physicalDictation_.states,true);
-                    dictationKeyEvent(physicalDictation_.sym,physicalDictation_.states,false);
-                }
-                if (physicalTranslation_.held) translationModifierEvent(physicalTranslation_.sym,physicalTranslation_.states,false);
-                resetDictationTriggerState();
-                switchStyleHeld_ = skipAutoStyleHeld_ = false;
+                releaseLatchedHotkeys();
                 ++focusEpoch_;
             }));
         // 4. 监听 InputContext 销毁事件，自动清空 savedIc_ 避免野指针
@@ -410,8 +488,8 @@ public:
     // Let the focused shortcut editor receive the physical events unchanged.
     // Unique-name lifetime, not a sticky global boolean, handles a crashed UI backend.
     void beginShortcutCapture() {
+        releaseLatchedHotkeys();
         captureOwner_ = currentMessage()->sender();
-        dictationTriggerHeld_ = switchStyleHeld_ = skipAutoStyleHeld_ = false;
         captureWatch_ = captureWatcher_->watchService(captureOwner_,
             [this](const std::string &name, const std::string &, const std::string &owner) {
                 if (name == captureOwner_ && owner.empty()) captureOwner_.clear();
@@ -812,156 +890,80 @@ public:
         return true;
     }
 
-    void setHotkey(const std::vector<std::string> &keys) {
-        // 切换预设修饰键时清空自定义组合键，避免双发
-        hasCustomDictationKey_ = false;
-        resetDictationTriggerState();
-        KeyList keyList;
-        for (const auto &s : keys) {
-            Key key(s);
-            if (key.isValid()) {
-                keyList.push_back(key);
-            } else {
-                FCITX_LOGC(openless, Warn)
-                    << "SetHotkey: invalid key '" << s << "'";
-            }
-        }
-        config_.triggerKey.setValue(keyList);
-        // KeyList 路径激活时清空 raw 路径，避免优先级冲突
-        triggerRawSym_ = 0;
-        triggerRawStates_ = 0;
-        safeSaveAsIni(config_, configFile());
-        // 同时清除磁盘上残留的 TriggerRawSym/TriggerRawStates（旧 raw 模式的持久化值），
-        // 防止下次 fcitx5 重启 reloadConfig 重新加载旧 raw 热键覆盖新配置。
-        {
-            RawConfig raw;
-            readAsIni(raw, configFile());
-            raw.setValueByPath("TriggerRawSym", "0");
-            raw.setValueByPath("TriggerRawStates", "0");
-            safeSaveAsIni(raw, configFile());
-        }
-        rebuildTriggerKeys();
-    }
-
     void setHotkeyRaw(uint32_t sym, uint32_t states) {
-        // 切换预设修饰键时清空自定义组合键，避免双发
-        hasCustomDictationKey_ = false;
-        resetDictationTriggerState();
+        releaseLatchedHotkeys();
         triggerRawSym_ = sym;
         triggerRawStates_ = states;
-        // 同时尝试维护 KeyList（如果 sym 可转为有效 key）
         Key key(static_cast<KeySym>(sym),
                 static_cast<KeyStates>(states));
-        if (key.isValid()) {
-            KeyList keys = {key};
-            config_.triggerKey.setValue(keys);
-        } else {
-            // 修饰键无法用 KeyList 表达，清空 KeyList 避免误匹配
-            config_.triggerKey.setValue(KeyList{});
-        }
-        // 合并写入 config 和 raw sym/states
-        RawConfig raw;
-        raw.setValueByPath("TriggerRawSym", std::to_string(sym));
-        raw.setValueByPath("TriggerRawStates", std::to_string(states));
-        raw.setValueByPath("CustomDictationKey", "");
-        config_.save(raw);
-        safeSaveAsIni(raw, configFile());
-        rebuildTriggerKeys();
-    }
-
-    void setCustomDictationTrigger(const std::string &keyString) {
-        Key key(keyString);
-        if (!key.isValid()) {
-            FCITX_LOGC(openless, Warn)
-                << "SetCustomDictationTrigger: invalid key '" << keyString << "'";
-            hasCustomDictationKey_ = false;
-            resetDictationTriggerState();
-            return;
-        }
-        customDictationKey_ = key;
-        hasCustomDictationKey_ = true;
-        resetDictationTriggerState();
-        // 有自定义键时清空已有 raw+keylist 路径，避免双发
-        triggerRawSym_ = 0;
-        triggerRawStates_ = 0;
-        config_.triggerKey.setValue(KeyList{});
-        // 同时持久化清空 TriggerRawSym/TriggerRawStates，防止 fcitx5 重启后从 INI 加载旧值
-        {
-            RawConfig raw;
-            readAsIni(raw, configFile());
+        config_.triggerKey.setValue(key.isValid() ? KeyList{key} : KeyList{});
+        updateConfigFile([&](RawConfig &raw) {
             config_.save(raw);
-            raw.setValueByPath("TriggerRawSym", "0");
-            raw.setValueByPath("TriggerRawStates", "0");
-            // Persist the actual custom binding, not only removal of the old
-            // raw binding, so an independent fcitx5 restart retains the key.
-            raw.setValueByPath("CustomDictationKey", keyString);
-            safeSaveAsIni(raw, configFile());
-        }
-        FCITX_LOGC(openless, Info)
-            << "SetCustomDictationTrigger: '" << keyString << "'"
-            << " sym=" << static_cast<uint32_t>(key.sym())
-            << " states=" << static_cast<uint32_t>(key.states());
+            openless_hotkeys::setDictationRawFields(raw, sym, states);
+        });
+        rebuildTriggerKeys();
     }
 
     void setQuickNoteHotkeyRaw(uint32_t sym, uint32_t states) {
+        releaseLatch(physicalQuickNote_, [this](uint32_t s, uint32_t st, bool p) {
+            quickNoteEvent(s, st, p);
+        });
         quickNoteRawSym_ = sym;
         quickNoteRawStates_ = states;
-        RawConfig raw;
-        readAsIni(raw, configFile());
-        raw.setValueByPath("QuickNoteRawSym", std::to_string(sym));
-        raw.setValueByPath("QuickNoteRawStates", std::to_string(states));
-        safeSaveAsIni(raw, configFile());
+        persistRawHotkey("QuickNote", sym, states);
     }
 
     void setQaHotkeyRaw(uint32_t sym, uint32_t states) {
+        releaseLatch(physicalQa_, [this](uint32_t s, uint32_t st, bool p) {
+            qaShortcutEvent(s, st, p);
+        });
         qaRawSym_ = sym;
         qaRawStates_ = states;
-        RawConfig raw;
-        readAsIni(raw, configFile());
-        raw.setValueByPath("QaRawSym", std::to_string(sym));
-        raw.setValueByPath("QaRawStates", std::to_string(states));
-        safeSaveAsIni(raw, configFile());
+        persistRawHotkey("Qa", sym, states);
         FCITX_LOGC(openless, Info)
             << "SetQaHotkeyRaw: sym=" << sym << " states=" << states;
     }
 
     void setSelectionPolishHotkeyRaw(uint32_t sym, uint32_t states) {
+        releaseLatch(physicalSelectionPolish_, [this](uint32_t s, uint32_t st, bool p) {
+            selectionPolishEvent(s, st, p);
+        });
         selectionPolishRawSym_ = sym;
         selectionPolishRawStates_ = states;
-        RawConfig raw;
-        readAsIni(raw, configFile());
-        raw.setValueByPath("SelectionPolishRawSym", std::to_string(sym));
-        raw.setValueByPath("SelectionPolishRawStates", std::to_string(states));
-        safeSaveAsIni(raw, configFile());
+        persistRawHotkey("SelectionPolish", sym, states);
         FCITX_LOGC(openless, Info)
             << "SetSelectionPolishHotkeyRaw: sym=" << sym << " states=" << states;
     }
 
     void setTranslationHotkeyRaw(uint32_t sym, uint32_t states) {
+        releaseTranslationLatch();
         translationRawSym_ = sym;
         translationRawStates_ = states;
-        RawConfig raw;
-        readAsIni(raw, configFile());
-        raw.setValueByPath("TranslationRawSym", std::to_string(sym));
-        raw.setValueByPath("TranslationRawStates", std::to_string(states));
-        safeSaveAsIni(raw, configFile());
+        persistRawHotkey("Translation", sym, states);
         FCITX_LOGC(openless, Info)
             << "SetTranslationHotkeyRaw: sym=" << sym << " states=" << states;
     }
 
     void setSwitchStyleHotkeyRaw(uint32_t sym, uint32_t states) {
+        physicalSwitchStyle_.clear();
+        switchStyleCombined_ = false;
         switchStyleRawSym_ = sym;
         switchStyleRawStates_ = states;
         persistRawHotkey("SwitchStyle", sym, states);
     }
 
     void setSkipAutoStyleHotkeyRaw(uint32_t sym, uint32_t states) {
+        physicalSkipAutoStyle_.clear();
+        skipAutoStyleCombined_ = false;
         skipAutoStyleRawSym_ = sym;
         skipAutoStyleRawStates_ = states;
         persistRawHotkey("SkipAutoStyle", sym, states);
     }
 
     void setOpenAppHotkeyRaw(uint32_t sym, uint32_t states) {
+        releaseLatch(physicalOpenApp_, [this](uint32_t s, uint32_t st, bool p) {
+            openAppEvent(s, st, p);
+        });
         openAppRawSym_ = sym;
         openAppRawStates_ = states;
         persistRawHotkey("OpenApp", sym, states);
@@ -969,6 +971,9 @@ public:
 
     void setStylePackHotkeys(
         const std::vector<dbus::DBusStruct<std::string, uint32_t, uint32_t>> &bindings) {
+        releaseLatch(physicalStylePack_, [this](uint32_t s, uint32_t st, bool p) {
+            stylePackHotkeyEvent(s, st, p);
+        });
         stylePackHotkeys_.clear();
         stylePackHotkeys_.reserve(std::min<size_t>(bindings.size(),128));
         for (const auto &binding : bindings) {
@@ -976,16 +981,15 @@ public:
             if (std::get<0>(binding.data()).size() > 256) continue;
             stylePackHotkeys_.push_back(binding.data());
         }
-        RawConfig raw;
-        readAsIni(raw, configFile());
-        raw.setValueByPath("StylePackHotkeyCount", std::to_string(bindings.size()));
-        for (size_t index = 0; index < stylePackHotkeys_.size(); ++index) {
-            const auto prefix = "StylePackHotkey" + std::to_string(index);
-            raw.setValueByPath(prefix + "Id", std::get<0>(stylePackHotkeys_[index]));
-            raw.setValueByPath(prefix + "Sym", std::to_string(std::get<1>(stylePackHotkeys_[index])));
-            raw.setValueByPath(prefix + "States", std::to_string(std::get<2>(stylePackHotkeys_[index])));
-        }
-        safeSaveAsIni(raw, configFile());
+        updateConfigFile([&](RawConfig &raw) {
+            raw.setValueByPath("StylePackHotkeyCount", std::to_string(stylePackHotkeys_.size()));
+            for (size_t index = 0; index < stylePackHotkeys_.size(); ++index) {
+                const auto prefix = "StylePackHotkey" + std::to_string(index);
+                raw.setValueByPath(prefix + "Id", std::get<0>(stylePackHotkeys_[index]));
+                raw.setValueByPath(prefix + "Sym", std::to_string(std::get<1>(stylePackHotkeys_[index])));
+                raw.setValueByPath(prefix + "States", std::to_string(std::get<2>(stylePackHotkeys_[index])));
+            }
+        });
     }
 
     /// 读当前 PRIMARY 选区文本。空字符串表示“没有可用的文本选区”。
@@ -1151,9 +1155,7 @@ public:
     FCITX_OBJECT_VTABLE_METHOD(rekeySelectionTarget, "RekeySelectionTarget", "ss", "b");
     FCITX_OBJECT_VTABLE_METHOD(cancelSelectionTarget, "CancelSelectionTarget", "s", "b");
     FCITX_OBJECT_VTABLE_METHOD(beginShortcutCapture, "BeginShortcutCapture", "", "");
-    FCITX_OBJECT_VTABLE_METHOD(setHotkey, "SetHotkey", "as", "");
     FCITX_OBJECT_VTABLE_METHOD(setHotkeyRaw, "SetHotkeyRaw", "uu", "");
-    FCITX_OBJECT_VTABLE_METHOD(setCustomDictationTrigger, "SetCustomDictationTrigger", "s", "");
     FCITX_OBJECT_VTABLE_METHOD(setQaHotkeyRaw, "SetQaHotkeyRaw", "uu", "");
     FCITX_OBJECT_VTABLE_METHOD(setQuickNoteHotkeyRaw, "SetQuickNoteHotkeyRaw", "uu", "");
     FCITX_OBJECT_VTABLE_METHOD(setSelectionPolishHotkeyRaw, "SetSelectionPolishHotkeyRaw", "uu", "");
@@ -1180,9 +1182,9 @@ public:
     Instance *instance() { return instance_; }
 
     void reloadConfig() override {
-        resetDictationTriggerState();
+        releaseLatchedHotkeys();
         readAsIni(config_, configFile());
-        // 加载原始 sym/states（由 SetHotkeyRaw / SetQaHotkeyRaw / SetTranslationHotkeyRaw 写入的持久化键值）
+        // 加载原始 sym/states（含既有 CustomDictationKey 配置升级读取）
         RawConfig raw;
         readAsIni(raw, configFile());
         {
@@ -1245,15 +1247,18 @@ public:
             }
         }
         rebuildTriggerKeys();
-        hasCustomDictationKey_ = false;
-        if (auto *value = raw.valueByPath("CustomDictationKey"); value && !value->empty()) {
-            Key key(*value);
-            if (key.isValid()) {
-                customDictationKey_ = key;
-                hasCustomDictationKey_ = true;
-                triggerRawSym_ = 0;
-                triggerKeyList_.clear();
-            }
+        if (openless_hotkeys::applyLegacyDictationKey(
+                raw, triggerRawSym_, triggerRawStates_,
+                [](const std::string &text, uint32_t &sym, uint32_t &states) {
+                    Key key(text);
+                    if (!key.isValid()) {
+                        return false;
+                    }
+                    sym = static_cast<uint32_t>(key.sym());
+                    states = static_cast<uint32_t>(key.states());
+                    return true;
+                })) {
+            triggerKeyList_.clear();
         }
     }
 
@@ -1262,8 +1267,11 @@ public:
     }
 
     void setConfig(const RawConfig &rawConfig) override {
+        releaseLatchedHotkeys();
         config_.load(rawConfig, true);
-        safeSaveAsIni(config_, configFile());
+        updateConfigFile([&](RawConfig &raw) {
+            config_.save(raw);
+        });
         rebuildTriggerKeys();
     }
 
@@ -1412,11 +1420,6 @@ private:
             {"skip_auto_style", skipAutoStyleRawSym_, skipAutoStyleRawStates_},
             {"open_app", openAppRawSym_, openAppRawStates_},
         };
-        if (hasCustomDictationKey_) {
-            entries.push_back({"dictation_custom",
-                               static_cast<uint32_t>(customDictationKey_.sym()),
-                               static_cast<uint32_t>(customDictationKey_.states())});
-        }
         for (const auto &[packId, packSym, packStates] : stylePackHotkeys_) {
             entries.push_back({"style_pack", packSym, packStates});
         }
@@ -1491,11 +1494,86 @@ private:
         return enabled;
     }
 
-    static void consumeReleasedKey(KeyEvent &event,uint32_t sym) { if (openless_hotkeys::shouldConsume(sym)) event.filterAndAccept(); }
-    void resetDictationTriggerState() {
-        physicalDictation_.held = physicalTranslation_.held = false;
+    static void consumeReleasedKey(KeyEvent &event, uint32_t sym) {
+        if (openless_hotkeys::shouldConsume(sym)) {
+            event.filterAndAccept();
+        }
+    }
+    template <typename EmitFn>
+    void releaseLatch(openless_hotkeys::PressLatch &latch, EmitFn &&emit) {
+        if (latch.clear() && isRegistered()) {
+            emit(latch.sym, latch.states, false);
+        }
+    }
+
+    template <typename EmitFn>
+    void triggerLatchedAction(openless_hotkeys::PressLatch &latch,
+                                     uint32_t keyId,
+                                     uint32_t sym,
+                                     uint32_t states,
+                                     bool repeat,
+                                     KeyEvent &event,
+                                     uint32_t consumeSym,
+                                     EmitFn &&emit) {
+        if (repeat) {
+            consumeReleasedKey(event, consumeSym);
+            return;
+        }
+        releaseLatch(latch, emit);
+        latch.down(keyId, sym, states);
+        emit(sym, states, true);
+        consumeReleasedKey(event, consumeSym);
+    }
+
+    void releaseTranslationLatch() {
+        // A synthetic release must not complete an independent Shift tap.
+        if (physicalTranslation_.clear() && isRegistered()) {
+            translationModifierEvent(0, 0, false);
+        }
+    }
+
+    void interruptDictation() {
+        if (physicalDictation_.clear() && isRegistered()) {
+            if (!dictationTriggerCombined_) {
+                dictationKeyCombined(0u, 0u, true);
+            }
+            dictationKeyEvent(
+                physicalDictation_.sym, physicalDictation_.states, false);
+        }
         dictationTriggerHeld_ = false;
         dictationTriggerCombined_ = false;
+    }
+
+    void releaseLatchedHotkeys() {
+        interruptDictation();
+        releaseTranslationLatch();
+        releaseLatch(physicalQa_, [this](uint32_t s, uint32_t st, bool p) {
+            qaShortcutEvent(s, st, p);
+        });
+        releaseLatch(physicalQuickNote_, [this](uint32_t s, uint32_t st, bool p) {
+            quickNoteEvent(s, st, p);
+        });
+        releaseLatch(physicalSelectionPolish_, [this](uint32_t s, uint32_t st, bool p) {
+            selectionPolishEvent(s, st, p);
+        });
+        releaseLatch(physicalOpenApp_, [this](uint32_t s, uint32_t st, bool p) {
+            openAppEvent(s, st, p);
+        });
+        releaseLatch(physicalStylePack_, [this](uint32_t s, uint32_t st, bool p) {
+            stylePackHotkeyEvent(s, st, p);
+        });
+        physicalSwitchStyle_.clear();
+        physicalSkipAutoStyle_.clear();
+        switchStyleCombined_ = false;
+        skipAutoStyleCombined_ = false;
+    }
+
+    template <typename MutateFn>
+    void updateConfigFile(MutateFn &&mutate) {
+        openless_hotkeys::updateConfig<RawConfig>(
+            [this](RawConfig &raw) { readAsIni(raw, configFile()); },
+            [this](RawConfig &raw) { safeSaveAsIni(raw, configFile()); },
+            std::forward<MutateFn>(mutate));
     }
 
     void rebuildTriggerKeys() {
@@ -1504,11 +1582,10 @@ private:
 
     void persistRawHotkey(const std::string &name, uint32_t sym,
                           uint32_t states) {
-        RawConfig raw;
-        readAsIni(raw, configFile());
-        raw.setValueByPath(name + "RawSym", std::to_string(sym));
-        raw.setValueByPath(name + "RawStates", std::to_string(states));
-        safeSaveAsIni(raw, configFile());
+        updateConfigFile([&](RawConfig &raw) {
+            raw.setValueByPath(name + "RawSym", std::to_string(sym));
+            raw.setValueByPath(name + "RawStates", std::to_string(states));
+        });
     }
 
     static void loadRawHotkey(RawConfig &raw, const std::string &name,
@@ -1536,20 +1613,19 @@ private:
     uint32_t switchStyleRawStates_;
     uint32_t skipAutoStyleRawSym_;
     uint32_t skipAutoStyleRawStates_;
-    bool switchStyleHeld_ = false;
     bool switchStyleCombined_ = false;
-    bool skipAutoStyleHeld_ = false;
     bool skipAutoStyleCombined_ = false;
     uint32_t openAppRawSym_;
     uint32_t openAppRawStates_;
     std::vector<std::tuple<std::string, uint32_t, uint32_t>> stylePackHotkeys_;
-    Key customDictationKey_;
-    bool hasCustomDictationKey_;
     std::unique_ptr<dbus::ServiceWatcher> captureWatcher_;
     std::unique_ptr<dbus::ServiceWatcherEntry> captureWatch_;
     std::string captureOwner_;
     openless_hotkeys::CaptureKeys captureKeys_;
-    openless_hotkeys::PressLatch physicalDictation_, physicalTranslation_;
+    openless_hotkeys::PressLatch physicalDictation_, physicalTranslation_,
+        physicalSwitchStyle_, physicalSkipAutoStyle_, physicalQa_,
+        physicalQuickNote_, physicalSelectionPolish_, physicalOpenApp_,
+        physicalStylePack_;
     uint64_t focusEpoch_ = 0;
     std::unordered_map<std::string,uint64_t> dictationEpoch_;
     bool dictationTriggerHeld_;

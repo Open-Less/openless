@@ -235,7 +235,7 @@
     "unassigned": "미지정",
     "assigned": "지정됨",
     "noResults": "일치하는 명령이 없습니다",
-    "shortcutHint": "키를 선택해 단축키를 기록하세요. Esc 키로 취소하며, 저장 전에 충돌을 확인합니다.",
+    "shortcutHint": "키를 클릭해 기록하고 Esc로 취소합니다. 앱 내 충돌은 자동으로 검사하지만, 다른 앱이나 브라우저 확장 프로그램과의 충돌은 완전히 감지할 수 없습니다.",
     "fontSize": "인터페이스 크기",
     "typography": "글꼴 및 조판",
     "fontSearch": "Search local font families",
@@ -2771,6 +2771,8 @@
       "macEventTap": "macOS Event Tap",
       "windowsLowLevel": "Windows 저수준 키보드 후크",
       "fcitx5": "fcitx5 입력기 플러그인",
+      "x11": "X11 전역 단축키",
+      "xdgGlobalShortcuts": "XDG 전역 단축키 포털",
       "unavailable": "사용 불가"
     }
   },

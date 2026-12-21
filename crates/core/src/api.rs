@@ -6369,7 +6369,7 @@ impl OpenLessBackend {
             },
             crate::cli::CliIntent::ToggleQa => {
                 let qa = &self.deps.services.qa;
-                qa.ensure_questions_available()?;
+                qa.ensure_voice_questions_available()?;
                 let snapshot = qa.snapshot().await?;
                 match (snapshot.phase, snapshot.session_id) {
                     (crate::QaPhase::Recording, Some(session_id)) => {
@@ -6498,7 +6498,7 @@ impl OpenLessBackend {
     /// with physical dictation edges so a delayed prefix release cannot restart
     /// dictation after QA has acquired the microphone.
     pub async fn start_voice_question_from_recording_key(&self) -> Result<(), BackendError> {
-        self.deps.services.qa.ensure_questions_available()?;
+        self.deps.services.qa.ensure_voice_questions_available()?;
         let _dispatch = self.hotkey_dispatch_gate.lock().await;
         let snapshot = self.snapshot().dictation;
         if let Some(session_id) = snapshot.session_id {
@@ -7980,10 +7980,7 @@ impl OpenLessBackend {
         mut preferences: UserPreferences,
     ) -> Result<(), BackendError> {
         crate::sync_dictation_hotkey_legacy_fields(&mut preferences);
-        crate::reject_hotkey_collisions_with_rules(
-            &preferences,
-            self.platform_profile().shortcut_rules.as_ref(),
-        )
+        crate::reject_hotkey_collisions(&preferences, self.platform_profile())
         .map_err(|message| BackendError::new(crate::BackendErrorCode::InvalidArgument, message))?;
         self.set_preferences(preferences)
     }
@@ -8009,10 +8006,7 @@ impl OpenLessBackend {
         mut preferences: UserPreferences,
     ) -> Result<(), BackendError> {
         crate::sync_dictation_hotkey_legacy_fields(&mut preferences);
-        crate::reject_hotkey_collisions_with_rules(
-            &preferences,
-            self.platform_profile().shortcut_rules.as_ref(),
-        )
+        crate::reject_hotkey_collisions(&preferences, self.platform_profile())
         .map_err(|message| BackendError::new(crate::BackendErrorCode::InvalidArgument, message))?;
         self.set_preferences_preserving_style(preferences)
     }
@@ -8071,18 +8065,18 @@ impl OpenLessBackend {
         }
         sync_style_pack_preferences(&mut preferences, &self.style_packs.list()?);
 
-        let rules = self.platform_profile().shortcut_rules.as_ref();
-        let reconciled_hotkey_count = match crate::reject_hotkey_collisions_with_rules(&preferences, rules) {
+        let profile = self.platform_profile();
+        let reconciled_hotkey_count = match crate::reject_hotkey_collisions(&preferences, profile) {
             Ok(()) => 0,
             Err(message)
                 if options.collision_policy == crate::SettingsCollisionPolicy::Reconcile =>
             {
-                let adjusted = crate::reconcile_hotkey_collisions_with_rules(
+                let adjusted = crate::reconcile_hotkey_collisions(
                     &mut preferences,
                     &previous,
-                    rules,
+                    profile,
                 );
-                crate::reject_hotkey_collisions_with_rules(&preferences, rules).map_err(|leftover| {
+                crate::reject_hotkey_collisions(&preferences, profile).map_err(|leftover| {
                     BackendError::new(
                         BackendErrorCode::InvalidArgument,
                         format!(

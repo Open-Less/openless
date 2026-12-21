@@ -90,9 +90,175 @@ impl LinuxCapabilitySnapshot {
 #[derive(Clone, Default)]
 pub struct LinuxDiscovery(Arc<RwLock<Discovery>>);
 
+impl LinuxDiscovery {
+    pub fn plugin_generation(&self) -> u64 {
+        self.0.read().unwrap().plugin_generation
+    }
+
+    pub fn plugin_hotkeys_ready(&self) -> Option<bool> {
+        self.0
+            .read()
+            .unwrap()
+            .plugin
+            .get("hotkeysReady")
+            .and_then(Value::as_bool)
+    }
+
+    pub fn set_hotkey_capturing(&self, capturing: bool, pre_capture: Option<HotkeyStatus>) {
+        let mut current = self.0.write().unwrap();
+        current.hotkeys.capturing = capturing;
+        current.hotkeys.pre_capture = if capturing { pre_capture } else { None };
+    }
+
+    pub fn set_portal_restoring(&self, restoring: bool) {
+        let mut current = self.0.write().unwrap();
+        current.hotkeys.reported = true;
+        current.hotkeys.portal_restoring = restoring;
+    }
+
+    pub fn set_portal_reauth_required(&self, required: bool) {
+        let mut current = self.0.write().unwrap();
+        current.hotkeys.reported = true;
+        current.hotkeys.portal_reauth_required = required;
+    }
+
+    pub fn set_fcitx5_inactive(&self) {
+        let mut current = self.0.write().unwrap();
+        current.hotkeys.reported = true;
+        current.hotkeys.fcitx5 = Fcitx5RuntimeState::Inactive;
+    }
+
+    pub fn set_fcitx5_starting(&self) {
+        let mut current = self.0.write().unwrap();
+        current.hotkeys.reported = true;
+        current.hotkeys.fcitx5 = Fcitx5RuntimeState::Starting;
+    }
+
+    pub fn set_fcitx5_applied(&self, skipped_configured: Vec<String>) {
+        let mut current = self.0.write().unwrap();
+        current.hotkeys.reported = true;
+        current.hotkeys.fcitx5 = Fcitx5RuntimeState::Applied { skipped_configured };
+    }
+
+    pub fn set_fcitx5_not_ready(
+        &self,
+        daemon_running: bool,
+        loaded: bool,
+        missing_members: Vec<String>,
+    ) {
+        let mut current = self.0.write().unwrap();
+        current.hotkeys.reported = true;
+        current.hotkeys.fcitx5 = Fcitx5RuntimeState::NotReady {
+            daemon_running,
+            loaded,
+            missing_members,
+        };
+    }
+
+    pub fn set_fcitx5_failed(&self, code: impl Into<String>, message: impl Into<String>) {
+        let mut current = self.0.write().unwrap();
+        current.hotkeys.reported = true;
+        current.hotkeys.fcitx5 = Fcitx5RuntimeState::Failed {
+            code: code.into(),
+            message: message.into(),
+        };
+    }
+
+    pub fn set_x11_inactive(&self) {
+        let mut current = self.0.write().unwrap();
+        current.hotkeys.reported = true;
+        current.hotkeys.x11 = X11RuntimeState::Inactive;
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn observe_x11(&self, listener: &crate::X11HotkeyListener) -> bool {
+        let state = listener.registration();
+        let mut current = self.0.write().unwrap();
+        current.hotkeys.reported = true;
+        current.hotkeys.x11 = match (state.registered_count, state.last_error) {
+            (0, Some(error)) => X11RuntimeState::Failed {
+                code: error.code,
+                message: error.message,
+                registration_error: !state.disconnected,
+            },
+            (0, None) => X11RuntimeState::Inactive,
+            (_, Some(error)) => X11RuntimeState::Partial {
+                code: error.code,
+                message: error.message,
+                dictation_registered: state.dictation_registered,
+            },
+            (_, None) => X11RuntimeState::Active,
+        };
+        !state.disconnected
+    }
+
+    pub fn set_x11_failed(
+        &self,
+        code: impl Into<String>,
+        message: impl Into<String>,
+        registration_error: bool,
+    ) {
+        let mut current = self.0.write().unwrap();
+        current.hotkeys.reported = true;
+        current.hotkeys.x11 = X11RuntimeState::Failed {
+            code: code.into(),
+            message: message.into(),
+            registration_error,
+        };
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum Fcitx5RuntimeState {
+    #[default]
+    Inactive,
+    Starting,
+    Applied {
+        skipped_configured: Vec<String>,
+    },
+    NotReady {
+        daemon_running: bool,
+        loaded: bool,
+        missing_members: Vec<String>,
+    },
+    Failed {
+        code: String,
+        message: String,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum X11RuntimeState {
+    #[default]
+    Inactive,
+    Active,
+    Partial {
+        dictation_registered: bool,
+        code: String,
+        message: String,
+    },
+    Failed {
+        code: String,
+        message: String,
+        registration_error: bool,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct HotkeyRuntimeState {
+    reported: bool,
+    capturing: bool,
+    pre_capture: Option<HotkeyStatus>,
+    portal_restoring: bool,
+    portal_reauth_required: bool,
+    fcitx5: Fcitx5RuntimeState,
+    x11: X11RuntimeState,
+}
+
 #[derive(Clone, Default)]
 struct Discovery {
     plugin: Value,
+    plugin_generation: u64,
     atspi_discoverable: Option<bool>,
     atspi_enabled: Option<bool>,
     shortcut_portal: Option<bool>,
@@ -102,6 +268,7 @@ struct Discovery {
     toplevel: Option<bool>,
     activation: Option<bool>,
     microphones: Vec<MicrophoneDevice>,
+    hotkeys: HotkeyRuntimeState,
 }
 
 #[derive(Clone, Default)]
@@ -111,7 +278,6 @@ pub struct LinuxPlatformState {
     pub text_access: Option<Arc<crate::TextAccess>>,
     #[cfg(target_os = "linux")]
     pub global_shortcuts: Option<Arc<crate::GlobalShortcuts>>,
-    pub x11_hotkeys_active: Option<Arc<AtomicBool>>,
     pub tray_active: Option<Arc<AtomicBool>>,
     pub discovery: LinuxDiscovery,
 }
@@ -193,19 +359,48 @@ impl LinuxPlatformState {
     }
 
     pub fn capabilities(&self) -> PlatformCapabilities {
+        let probe = self.discovery.0.read().unwrap().clone();
         let session = self.session();
-        let probe = self.discovery.0.read().unwrap();
-        let desktop = self.desktop();
+        let resolved = resolve_hotkeys(session, &probe.plugin, &self.shortcuts(), &probe.hotkeys);
+        self.capabilities_for(&probe, session, &resolved)
+    }
+
+    fn capabilities_for(
+        &self,
+        probe: &Discovery,
+        session: LinuxDesktopSession,
+        resolved: &ResolvedHotkeys,
+    ) -> PlatformCapabilities {
+        let desktop = session != LinuxDesktopSession::Headless;
         let mut caps = LinuxCapabilitySnapshot::baseline(session, false, false).capabilities;
-        caps.supports_desktop_hotkey = desktop
-            && (probe.plugin["hotkeysReady"] == true
-                || self.shortcuts()["enabled"] == true
-                || self.flag(&self.x11_hotkeys_active));
+        caps.supports_desktop_hotkey = desktop && resolved.desktop_hotkey_ready;
         caps.supports_ime_input =
             desktop && (probe.plugin["insertionReady"] == true || self.ibus()["selected"] == true);
         caps.supports_tray =
             desktop && (self.flag(&self.tray_active) || probe.tray_host == Some(true));
         caps
+    }
+
+    pub fn x11_hotkeys_active(&self) -> bool {
+        self.resolved_hotkeys().x11_active
+    }
+
+    fn resolved_hotkeys(&self) -> ResolvedHotkeys {
+        let portal = self.shortcuts();
+        let probe = self.discovery.0.read().unwrap();
+        resolve_hotkeys(self.session(), &probe.plugin, &portal, &probe.hotkeys)
+    }
+
+    /// Project both CLI views from the same listener and portal state.
+    pub fn capabilities_with_hotkeys(&self) -> (PlatformCapabilities, Value) {
+        let session = self.session();
+        let probe = self.discovery.0.read().unwrap().clone();
+        let portal = self.shortcuts();
+        let resolved = resolve_hotkeys(session, &probe.plugin, &portal, &probe.hotkeys);
+        (
+            self.capabilities_for(&probe, session, &resolved),
+            hotkey_diagnostics_value(&resolved, &probe.hotkeys, &portal),
+        )
     }
 
     pub fn microphones(&self) -> Vec<MicrophoneDevice> {
@@ -242,6 +437,8 @@ impl LinuxPlatformState {
                 }
                 let mut current = self.discovery.0.write().unwrap();
                 probe.microphones = std::mem::take(&mut current.microphones);
+                probe.hotkeys = std::mem::take(&mut current.hotkeys);
+                probe.plugin_generation = current.plugin_generation.wrapping_add(1);
                 *current = probe;
             }
         }
@@ -271,13 +468,16 @@ impl LinuxPlatformState {
             json!({ "compiled": true, "discoverable": discoverable, "authorized": authorized,
                 "available": ready && discoverable != Some(false) && authorized != Some(false) })
         }
+        let session = self.session();
+        let desktop = session != LinuxDesktopSession::Headless;
         let probe = self.discovery.0.read().unwrap().clone();
-        let desktop = self.desktop();
         let text = self.text();
         let portal = self.shortcuts();
         let remote = self.remote_desktop();
         let ibus = self.ibus();
         let permissions = self.permissions();
+        let resolved = resolve_hotkeys(session, &probe.plugin, &portal, &probe.hotkeys);
+        let hotkeys = hotkey_diagnostics_value(&resolved, &probe.hotkeys, &portal);
         let shown = |value| if desktop { value } else { Some(false) };
         let flatpak = crate::sandbox_secret::sandboxed();
         #[cfg(target_os = "linux")]
@@ -286,12 +486,13 @@ impl LinuxPlatformState {
         let secret = false;
         let microphone_present = (!probe.microphones.is_empty()).then_some(true);
         json!({
-            "session": self.session().as_str(),
+            "session": session.as_str(),
             "desktop": crate::permissions::desktop_environment(),
             "permissions": permissions,
+            "hotkeys": hotkeys,
             "fcitx5": feature(shown(probe.plugin["daemonRunning"].as_bool()), None, desktop && probe.plugin["insertionReady"] == true),
             "atspi": feature(shown(probe.atspi_discoverable), probe.atspi_enabled, desktop && text["enabled"] == true && text["targetAvailable"] == true),
-            "globalShortcuts": feature(shown(probe.shortcut_portal), portal["enabled"].as_bool(), desktop && portal["enabled"] == true),
+            "globalShortcuts": feature(shown(probe.shortcut_portal), portal["enabled"].as_bool(), desktop && resolved.portal_active),
             "remoteDesktopKeyboard": feature(shown(probe.keyboard_portal), remote["enabled"].as_bool(), desktop && remote["enabled"] == true && text["targetAvailable"] == true),
             "ibusEngine": feature(shown(if ibus["registered"] == true { Some(true) } else { probe.ibus_daemon }), None, desktop && ibus["selected"] == true),
             "extForeignToplevelList": feature(shown(probe.toplevel), None, desktop && probe.toplevel == Some(true)),
@@ -299,60 +500,283 @@ impl LinuxPlatformState {
             "sandboxSecrets": feature(Some(flatpak), Some(secret), secret),
             "microphone": feature(microphone_present, None, microphone_present == Some(true)),
             "statusNotifierTray": feature(shown(probe.tray_host), None, self.flag(&self.tray_active) || (desktop && probe.tray_host == Some(true))),
-            "x11Hotkeys": feature(Some(self.session() == LinuxDesktopSession::X11), None, self.flag(&self.x11_hotkeys_active)),
+            "x11Hotkeys": feature(Some(session == LinuxDesktopSession::X11), None, resolved.x11_active),
             "unknownMeansNotProbed": true
         })
     }
 
     pub fn hotkey_status(&self) -> HotkeyStatus {
-        let portal = self.shortcuts();
-        let (adapter, state, message) = if !self.desktop() {
-            (
-                HotkeyAdapterKind::Unavailable,
-                HotkeyStatusState::Failed,
-                Some("Desktop shortcuts are unavailable in a headless session"),
-            )
-        } else if self.plugin()["hotkeysReady"] == true && !self.flag(&self.x11_hotkeys_active) {
-            (
-                HotkeyAdapterKind::Fcitx5,
-                HotkeyStatusState::Installed,
-                None,
-            )
-        } else if self.flag(&self.x11_hotkeys_active) {
-            (
-                HotkeyAdapterKind::Unavailable,
-                HotkeyStatusState::Installed,
-                Some("X11 global shortcuts are active"),
-            )
-        } else if portal["enabled"] == true {
-            (
-                HotkeyAdapterKind::Unavailable,
-                HotkeyStatusState::Installed,
-                Some("XDG GlobalShortcuts portal is active"),
-            )
-        } else if portal["authorizing"] == true {
-            (
-                HotkeyAdapterKind::Unavailable,
-                HotkeyStatusState::Starting,
-                Some("Waiting for XDG GlobalShortcuts authorization"),
-            )
-        } else {
-            (
-                HotkeyAdapterKind::Unavailable,
-                HotkeyStatusState::Failed,
-                Some("Enable a Linux global shortcut adapter in OpenLess settings"),
-            )
-        };
-        HotkeyStatus {
-            adapter,
-            state,
-            message: message.map(str::to_owned),
-            last_error: portal["error"].as_str().map(|message| HotkeyInstallError {
-                code: "portal_global_shortcuts".into(),
-                message: message.into(),
-            }),
-        }
+        self.resolved_hotkeys().status
     }
+}
+
+struct ResolvedHotkeys {
+    status: HotkeyStatus,
+    desktop_hotkey_ready: bool,
+    fcitx5_active: bool,
+    fcitx5_partial: bool,
+    x11_active: bool,
+    x11_partial: bool,
+    portal_active: bool,
+    portal_partial: bool,
+}
+
+fn status(adapter: HotkeyAdapterKind, state: HotkeyStatusState) -> HotkeyStatus {
+    HotkeyStatus {
+        adapter,
+        state,
+        message: None,
+        last_error: None,
+    }
+}
+
+fn issue(
+    adapter: HotkeyAdapterKind,
+    state: HotkeyStatusState,
+    code: &str,
+    reason: impl Into<String>,
+) -> HotkeyStatus {
+    let message = reason.into();
+    HotkeyStatus {
+        adapter,
+        state,
+        message: Some(message.clone()),
+        last_error: Some(HotkeyInstallError {
+            code: code.into(),
+            message,
+        }),
+    }
+}
+
+fn registration(adapter: HotkeyAdapterKind, missing: &[&str]) -> HotkeyStatus {
+    if missing.is_empty() {
+        status(adapter, HotkeyStatusState::Installed)
+    } else {
+        issue(
+            adapter,
+            HotkeyStatusState::Installed,
+            "registration_failed",
+            format!("Unavailable shortcuts: {}", missing.join(", ")),
+        )
+    }
+}
+
+fn resolve_hotkeys(
+    session: LinuxDesktopSession,
+    plugin: &Value,
+    portal: &Value,
+    runtime: &HotkeyRuntimeState,
+) -> ResolvedHotkeys {
+    use HotkeyAdapterKind::{Fcitx5, Unavailable, XdgGlobalShortcuts as Portal, X11};
+    use HotkeyStatusState::{Failed, Installed, Starting};
+
+    let inactive = |status, desktop_hotkey_ready| ResolvedHotkeys {
+        status,
+        desktop_hotkey_ready,
+        fcitx5_active: false,
+        fcitx5_partial: false,
+        x11_active: false,
+        x11_partial: false,
+        portal_active: false,
+        portal_partial: false,
+    };
+    if session == LinuxDesktopSession::Headless {
+        return inactive(status(Unavailable, Failed), false);
+    }
+    if runtime.capturing {
+        let before = runtime.pre_capture.as_ref();
+        return inactive(
+            status(before.map_or(Unavailable, |s| s.adapter), Starting),
+            before.is_some_and(|s| s.state == Installed),
+        );
+    }
+    let portal_active = portal["enabled"] == true;
+    let owns = |id: &str| {
+        portal_active
+            && portal["shortcuts"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| item["id"] == id))
+    };
+    let missing = portal["missingShortcuts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>();
+    let portal_partial = portal_active && (portal["partial"] == true || !missing.is_empty());
+    let fcitx5_active = matches!(runtime.fcitx5, Fcitx5RuntimeState::Applied { .. });
+    let skipped = match &runtime.fcitx5 {
+        Fcitx5RuntimeState::Applied { skipped_configured } => skipped_configured.as_slice(),
+        _ => &[],
+    };
+    let x11_active = matches!(
+        runtime.x11,
+        X11RuntimeState::Active | X11RuntimeState::Partial { .. }
+    );
+    let x11_partial = matches!(runtime.x11, X11RuntimeState::Partial { .. });
+
+    // Follow event ownership. A portal that only granted a secondary
+    // shortcut cannot displace the active dictation listener.
+    let status = if owns("dictation") || fcitx5_active {
+        let adapter = if owns("dictation") { Portal } else { Fcitx5 };
+        let uncovered = if fcitx5_active {
+            skipped
+                .iter()
+                .map(String::as_str)
+                .filter(|id| !owns(id))
+                .collect::<Vec<_>>()
+        } else {
+            missing
+        };
+        registration(adapter, &uncovered)
+    } else if x11_active {
+        match &runtime.x11 {
+            X11RuntimeState::Partial {
+                message,
+                dictation_registered,
+                ..
+            } => {
+                let state = if *dictation_registered {
+                    Installed
+                } else {
+                    Failed
+                };
+                issue(X11, state, "registration_failed", message.clone())
+            }
+            _ => status(X11, Installed),
+        }
+    } else if portal_active {
+        issue(
+            Portal,
+            Failed,
+            "registration_failed",
+            "The desktop has not authorized the dictation shortcut",
+        )
+    } else if portal["authorizing"] == true || runtime.portal_restoring {
+        status(Portal, Starting)
+    } else if matches!(runtime.fcitx5, Fcitx5RuntimeState::Starting)
+        || (!runtime.reported && plugin["hotkeysReady"] == true)
+    {
+        status(Fcitx5, Starting)
+    } else if let X11RuntimeState::Failed {
+        code,
+        message,
+        registration_error,
+    } = &runtime.x11
+    {
+        issue(
+            X11,
+            Failed,
+            if *registration_error {
+                "registration_failed"
+            } else {
+                code
+            },
+            message.clone(),
+        )
+    } else if let Some(message) = portal_failure_message(portal, runtime) {
+        issue(Portal, Failed, "portal_global_shortcuts", message)
+    } else {
+        match &runtime.fcitx5 {
+            Fcitx5RuntimeState::Failed { code, message } => {
+                issue(Fcitx5, Failed, code, message.clone())
+            }
+            Fcitx5RuntimeState::NotReady {
+                daemon_running: true,
+                loaded,
+                missing_members,
+            } => {
+                let reason = if !loaded {
+                    "Fcitx5 is running, but the OpenLess addon is not loaded".into()
+                } else {
+                    format!(
+                        "Fcitx5 addon missing required interface: {}",
+                        missing_members.join(", ")
+                    )
+                };
+                issue(Fcitx5, Failed, "fcitx5_not_ready", reason)
+            }
+            _ => status(Unavailable, Failed),
+        }
+    };
+    ResolvedHotkeys {
+        desktop_hotkey_ready: status.state == Installed,
+        status,
+        fcitx5_active,
+        fcitx5_partial: !skipped.is_empty(),
+        x11_active,
+        x11_partial,
+        portal_active,
+        portal_partial,
+    }
+}
+
+fn portal_failure_message(portal: &Value, runtime: &HotkeyRuntimeState) -> Option<String> {
+    if let Some(error) = portal["error"].as_str().filter(|s| !s.is_empty()) {
+        return Some(error.to_owned());
+    }
+    if portal["reauthorizationRequired"] == true || runtime.portal_reauth_required {
+        return Some("Shortcut settings changed; authorize desktop shortcuts again".into());
+    }
+    None
+}
+
+fn hotkey_diagnostics_value(
+    resolved: &ResolvedHotkeys,
+    runtime: &HotkeyRuntimeState,
+    portal: &Value,
+) -> Value {
+    let (fcitx_skipped, fcitx_error) = match &runtime.fcitx5 {
+        Fcitx5RuntimeState::Applied { skipped_configured } => {
+            (json!(skipped_configured), Value::Null)
+        }
+        Fcitx5RuntimeState::NotReady {
+            daemon_running,
+            loaded,
+            missing_members,
+        } => (
+            json!([]),
+            json!({
+                "code": "fcitx5_not_ready",
+                "daemonRunning": daemon_running,
+                "loaded": loaded,
+                "missingMembers": missing_members,
+            }),
+        ),
+        Fcitx5RuntimeState::Failed { code, message } => {
+            (json!([]), json!({ "code": code, "message": message }))
+        }
+        _ => (json!([]), Value::Null),
+    };
+    let (x11_error_code, x11_error) = match &runtime.x11 {
+        X11RuntimeState::Partial { code, message, .. }
+        | X11RuntimeState::Failed { code, message, .. } => (json!(code), json!(message)),
+        _ => (Value::Null, Value::Null),
+    };
+    json!({
+        "effective": resolved.status,
+        "capturing": runtime.capturing,
+        "fcitx5": {
+            "active": resolved.fcitx5_active,
+            "partial": resolved.fcitx5_partial,
+            "skippedConfigured": fcitx_skipped,
+            "error": fcitx_error,
+        },
+        "x11": {
+            "active": resolved.x11_active,
+            "partial": resolved.x11_partial,
+            "errorCode": x11_error_code,
+            "error": x11_error,
+        },
+        "globalShortcuts": {
+            "active": resolved.portal_active,
+            "partial": resolved.portal_partial,
+            "restoring": runtime.portal_restoring,
+            "reauthorizationRequired": portal["reauthorizationRequired"] == true || runtime.portal_reauth_required,
+            "missingShortcuts": portal.get("missingShortcuts").cloned().unwrap_or_else(|| json!([])),
+            "error": portal.get("error").cloned().unwrap_or(Value::Null),
+        }
+    })
 }
 
 #[derive(Clone, Default)]
@@ -407,13 +831,10 @@ impl PlatformApi for LinuxPlatformApi {
         Box::pin(async move { Ok(microphones) })
     }
 
-    fn permission_snapshot(
-        &self,
-    ) -> BoxFuture<'static, Result<PermissionSnapshot, BackendError>> {
+    fn permission_snapshot(&self) -> BoxFuture<'static, Result<PermissionSnapshot, BackendError>> {
         let snapshot = self.state.clone().unwrap_or_default().permissions();
         Box::pin(async move { Ok(snapshot) })
     }
-
 
     fn request_microphone_permission(&self) -> BoxFuture<'static, Result<(), BackendError>> {
         self.request_settings("microphone")
@@ -820,6 +1241,344 @@ fn pipewire_microphones(graph: &[Value], default: Option<&str>) -> Vec<Microphon
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod hotkey_status_tests {
+    use super::*;
+
+    fn portal_disabled() -> Value {
+        json!({
+            "enabled": false,
+            "authorizing": false,
+            "reauthorizationRequired": false,
+            "partial": false,
+            "shortcuts": [],
+            "missingShortcuts": [],
+            "error": Value::Null,
+        })
+    }
+
+    #[test]
+    fn headless_never_claims_installed_or_desktop_hotkey_capability() {
+        let runtime = HotkeyRuntimeState {
+            reported: true,
+            fcitx5: Fcitx5RuntimeState::Applied {
+                skipped_configured: Vec::new(),
+            },
+            ..Default::default()
+        };
+        let resolved = resolve_hotkeys(
+            LinuxDesktopSession::Headless,
+            &json!({"hotkeysReady": true}),
+            &portal_disabled(),
+            &runtime,
+        );
+        assert_eq!(resolved.status.adapter, HotkeyAdapterKind::Unavailable);
+        assert_eq!(resolved.status.state, HotkeyStatusState::Failed);
+        assert!(!resolved.desktop_hotkey_ready);
+        assert!(!resolved.x11_active);
+        assert!(!resolved.fcitx5_active);
+    }
+
+    #[test]
+    fn fcitx5_distinguishes_unreported_starting_full_partial_and_failed() {
+        let plugin_ready = json!({"daemonRunning": true, "loaded": true, "hotkeysReady": true});
+
+        // Introspection alone before runtime registers must not claim Installed.
+        let starting = resolve_hotkeys(
+            LinuxDesktopSession::X11,
+            &plugin_ready,
+            &portal_disabled(),
+            &HotkeyRuntimeState::default(),
+        );
+        assert_eq!(starting.status.adapter, HotkeyAdapterKind::Fcitx5);
+        assert_eq!(starting.status.state, HotkeyStatusState::Starting);
+        assert!(!starting.desktop_hotkey_ready);
+
+        // Full applied with stale portal error must NOT leak portal error.
+        let stale_portal = json!({
+            "enabled": false,
+            "authorizing": false,
+            "reauthorizationRequired": true,
+            "error": "No previously authorized shortcuts were returned",
+        });
+        let full = resolve_hotkeys(
+            LinuxDesktopSession::Wayland,
+            &plugin_ready,
+            &stale_portal,
+            &HotkeyRuntimeState {
+                reported: true,
+                fcitx5: Fcitx5RuntimeState::Applied {
+                    skipped_configured: Vec::new(),
+                },
+                ..Default::default()
+            },
+        );
+        assert_eq!(full.status.adapter, HotkeyAdapterKind::Fcitx5);
+        assert_eq!(full.status.state, HotkeyStatusState::Installed);
+        assert_eq!(full.status.last_error, None);
+        assert!(full.desktop_hotkey_ready);
+        assert!(full.fcitx5_active);
+        assert!(!full.fcitx5_partial);
+
+        // Partial applied reports Installed + registration_failed.
+        let partial = resolve_hotkeys(
+            LinuxDesktopSession::X11,
+            &plugin_ready,
+            &portal_disabled(),
+            &HotkeyRuntimeState {
+                reported: true,
+                fcitx5: Fcitx5RuntimeState::Applied {
+                    skipped_configured: vec!["quick_note".into()],
+                },
+                ..Default::default()
+            },
+        );
+        assert_eq!(partial.status.adapter, HotkeyAdapterKind::Fcitx5);
+        assert_eq!(partial.status.state, HotkeyStatusState::Installed);
+        assert_eq!(
+            partial.status.last_error.as_ref().map(|e| e.code.as_str()),
+            Some("registration_failed")
+        );
+        assert!(partial.fcitx5_partial);
+
+        // Listener failure must NOT claim Installed even if D-Bus XML says hotkeysReady.
+        let failed = resolve_hotkeys(
+            LinuxDesktopSession::Wayland,
+            &plugin_ready,
+            &portal_disabled(),
+            &HotkeyRuntimeState {
+                reported: true,
+                fcitx5: Fcitx5RuntimeState::Failed {
+                    code: "fcitx5_listener_lost".into(),
+                    message: "session bus disconnected".into(),
+                },
+                ..Default::default()
+            },
+        );
+        assert_eq!(failed.status.adapter, HotkeyAdapterKind::Fcitx5);
+        assert_eq!(failed.status.state, HotkeyStatusState::Failed);
+        assert!(!failed.desktop_hotkey_ready);
+        assert_eq!(
+            failed.status.last_error.as_ref().map(|e| e.code.as_str()),
+            Some("fcitx5_listener_lost")
+        );
+    }
+
+    #[test]
+    fn x11_distinguishes_active_partial_conflict_and_disconnected_without_fake_unavailable() {
+        let active = resolve_hotkeys(
+            LinuxDesktopSession::X11,
+            &Value::Null,
+            &portal_disabled(),
+            &HotkeyRuntimeState {
+                reported: true,
+                x11: X11RuntimeState::Active,
+                ..Default::default()
+            },
+        );
+        assert_eq!(active.status.adapter, HotkeyAdapterKind::X11);
+        assert_eq!(active.status.state, HotkeyStatusState::Installed);
+        assert_eq!(active.status.last_error, None);
+        assert!(active.desktop_hotkey_ready);
+        assert!(active.x11_active);
+
+        let partial = resolve_hotkeys(
+            LinuxDesktopSession::X11,
+            &Value::Null,
+            &portal_disabled(),
+            &HotkeyRuntimeState {
+                reported: true,
+                x11: X11RuntimeState::Partial {
+                    dictation_registered: true,
+                    code: "x11_grab_conflict".into(),
+                    message:
+                        "X11 shortcut already grabbed by another application: qa (Ctrl+Shift+;)"
+                            .into(),
+                },
+                ..Default::default()
+            },
+        );
+        assert_eq!(partial.status.adapter, HotkeyAdapterKind::X11);
+        assert_eq!(partial.status.state, HotkeyStatusState::Installed);
+        assert_eq!(
+            partial.status.last_error.as_ref().map(|e| e.code.as_str()),
+            Some("registration_failed")
+        );
+        assert!(partial.x11_active);
+        assert!(partial.x11_partial);
+
+        let conflict = resolve_hotkeys(
+            LinuxDesktopSession::X11,
+            &Value::Null,
+            &portal_disabled(),
+            &HotkeyRuntimeState {
+                reported: true,
+                x11: X11RuntimeState::Failed {
+                    code: "x11_grab_conflict".into(),
+                    message: "X11 shortcut already grabbed by another application: dictation (Ctrl+Alt+Space)".into(),
+                    registration_error: true,
+                },
+                ..Default::default()
+            },
+        );
+        assert_eq!(conflict.status.adapter, HotkeyAdapterKind::X11);
+        assert_eq!(conflict.status.state, HotkeyStatusState::Failed);
+        assert!(!conflict.desktop_hotkey_ready);
+        assert!(!conflict.x11_active);
+        assert_eq!(
+            conflict.status.last_error.as_ref().map(|e| e.code.as_str()),
+            Some("registration_failed")
+        );
+
+        let disconnected = resolve_hotkeys(
+            LinuxDesktopSession::X11,
+            &Value::Null,
+            &portal_disabled(),
+            &HotkeyRuntimeState {
+                reported: true,
+                x11: X11RuntimeState::Failed {
+                    code: "x11_disconnected".into(),
+                    message: "X11 hotkey connection disconnected".into(),
+                    registration_error: false,
+                },
+                ..Default::default()
+            },
+        );
+        assert_eq!(disconnected.status.adapter, HotkeyAdapterKind::X11);
+        assert_eq!(disconnected.status.state, HotkeyStatusState::Failed);
+        assert_eq!(
+            disconnected
+                .status
+                .last_error
+                .as_ref()
+                .map(|e| e.code.as_str()),
+            Some("x11_disconnected")
+        );
+    }
+
+    #[test]
+    fn portal_distinguishes_full_partial_dictation_missing_hybrid_and_restoring() {
+        let partial_dictation = json!({
+            "enabled": true,
+            "authorizing": false,
+            "reauthorizationRequired": false,
+            "partial": true,
+            "shortcuts": [{"id": "dictation", "trigger": "Ctrl+Alt+Space"}],
+            "missingShortcuts": ["qa", "open_app"],
+            "error": Value::Null,
+        });
+        let portal_only = resolve_hotkeys(
+            LinuxDesktopSession::Wayland,
+            &Value::Null,
+            &partial_dictation,
+            &HotkeyRuntimeState {
+                reported: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            portal_only.status.adapter,
+            HotkeyAdapterKind::XdgGlobalShortcuts
+        );
+        assert_eq!(portal_only.status.state, HotkeyStatusState::Installed);
+        assert_eq!(
+            portal_only
+                .status
+                .last_error
+                .as_ref()
+                .map(|e| e.code.as_str()),
+            Some("registration_failed")
+        );
+        assert!(portal_only.portal_partial);
+
+        // When Fcitx5 is also active and covers remaining actions, hybrid is healthy.
+        let hybrid = resolve_hotkeys(
+            LinuxDesktopSession::Wayland,
+            &Value::Null,
+            &partial_dictation,
+            &HotkeyRuntimeState {
+                reported: true,
+                fcitx5: Fcitx5RuntimeState::Applied {
+                    skipped_configured: Vec::new(),
+                },
+                ..Default::default()
+            },
+        );
+        assert_eq!(hybrid.status.adapter, HotkeyAdapterKind::XdgGlobalShortcuts);
+        assert_eq!(hybrid.status.state, HotkeyStatusState::Installed);
+        assert_eq!(hybrid.status.last_error, None);
+
+        // Portal bound only a secondary shortcut without dictation and without Fcitx5 -> Failed.
+        let missing_dictation = json!({
+            "enabled": true,
+            "authorizing": false,
+            "reauthorizationRequired": false,
+            "partial": true,
+            "shortcuts": [{"id": "qa", "trigger": "Ctrl+Shift+;"}],
+            "missingShortcuts": ["dictation"],
+            "error": Value::Null,
+        });
+        let no_dictation = resolve_hotkeys(
+            LinuxDesktopSession::Wayland,
+            &Value::Null,
+            &missing_dictation,
+            &HotkeyRuntimeState {
+                reported: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            no_dictation.status.adapter,
+            HotkeyAdapterKind::XdgGlobalShortcuts
+        );
+        assert_eq!(no_dictation.status.state, HotkeyStatusState::Failed);
+        assert!(!no_dictation.desktop_hotkey_ready);
+
+        // Passive startup/capture restore reports Starting instead of Failed.
+        let restoring = resolve_hotkeys(
+            LinuxDesktopSession::Wayland,
+            &Value::Null,
+            &portal_disabled(),
+            &HotkeyRuntimeState {
+                reported: true,
+                portal_restoring: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            restoring.status.adapter,
+            HotkeyAdapterKind::XdgGlobalShortcuts
+        );
+        assert_eq!(restoring.status.state, HotkeyStatusState::Starting);
+        assert_eq!(restoring.status.last_error, None);
+    }
+
+    #[test]
+    fn capturing_preserves_pre_capture_readiness_without_flashing_failure() {
+        let discovery = LinuxDiscovery::default();
+        discovery.0.write().unwrap().hotkeys.x11 = X11RuntimeState::Active;
+        let pre = HotkeyStatus {
+            adapter: HotkeyAdapterKind::X11,
+            state: HotkeyStatusState::Installed,
+            message: Some("X11 global shortcuts are active".into()),
+            last_error: None,
+        };
+        discovery.set_hotkey_capturing(true, Some(pre));
+        discovery.set_x11_inactive();
+        let runtime = discovery.0.read().unwrap().hotkeys.clone();
+        let paused = resolve_hotkeys(
+            LinuxDesktopSession::X11,
+            &Value::Null,
+            &portal_disabled(),
+            &runtime,
+        );
+        assert_eq!(paused.status.adapter, HotkeyAdapterKind::X11);
+        assert_eq!(paused.status.state, HotkeyStatusState::Starting);
+        assert_eq!(paused.status.last_error, None);
+        assert!(paused.desktop_hotkey_ready);
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]

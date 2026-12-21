@@ -228,7 +228,8 @@ try {
   foreach ($method in $methods) {
     $pressedBefore = Get-LogCount $logPath "\[hotkey\] Windows trigger pressed"
     $releasedBefore = Get-LogCount $logPath "\[hotkey\] Windows trigger released"
-    Write-Host "Testing $method with $Iterations complete down/up cycles..."
+    $coordPressedBefore = Get-LogCount $logPath "\[coord\] hotkey pressed"
+    Write-Host "Testing injected $method does not trigger ($Iterations down/up cycles)..."
 
     for ($iteration = 1; $iteration -le $Iterations; $iteration++) {
       Send-KeyEdge $VirtualKey $false $method
@@ -237,19 +238,89 @@ try {
       Start-Sleep -Milliseconds 35
     }
 
-    if (-not (Wait-LogCount $logPath "\[hotkey\] Windows trigger pressed" ($pressedBefore + $Iterations) $TimeoutSeconds)) {
-      throw "$method did not produce $Iterations Windows trigger pressed events."
+    Start-Sleep -Milliseconds 500
+    if ((Get-LogCount $logPath "\[hotkey\] Windows trigger pressed") -ne $pressedBefore) {
+      throw "$method unexpectedly triggered Windows hotkey pressed events for injected input."
     }
-    if (-not (Wait-LogCount $logPath "\[hotkey\] Windows trigger released" ($releasedBefore + $Iterations) $TimeoutSeconds)) {
-      throw "$method did not produce $Iterations Windows trigger released events."
+    if ((Get-LogCount $logPath "\[hotkey\] Windows trigger released") -ne $releasedBefore) {
+      throw "$method unexpectedly triggered Windows hotkey released events for injected input."
     }
-    Write-Host "[ok] $method produced $Iterations complete hotkey cycles."
+    if ((Get-LogCount $logPath "\[coord\] hotkey pressed") -ne $coordPressedBefore) {
+      throw "$method unexpectedly triggered coordinator hotkey pressed events for injected input."
+    }
+    Write-Host "[ok] $method injected input did not trigger hotkey events."
   }
 
-  if (-not (Wait-LogPattern $logPath "\[coord\] hotkey pressed" $TimeoutSeconds)) {
-    throw "Coordinator did not observe OS hook hotkey press."
+  $previousClipboard = $null
+  $clipboardSaved = $false
+  try {
+    $previousClipboard = Get-Clipboard -Raw -ErrorAction SilentlyContinue
+    $clipboardSaved = $true
+  } catch {
+    $clipboardSaved = $false
   }
-  Write-Host "[ok] Windows low-level hook accepted keybd_event and SendInput for vk=$VirtualKey."
+
+  try {
+    $sentinel = "openless-hook-probe-$([guid]::NewGuid().ToString('N'))"
+    Set-Clipboard -Value $sentinel
+    if (-not (Focus-Window $notepad)) {
+      throw "Notepad window could not be focused for Ctrl+V passthrough probe."
+    }
+    Send-KeyEdge 0xA3 $false "SendInput"
+    Start-Sleep -Milliseconds 25
+    Send-KeyEdge 0x56 $false "SendInput"
+    Start-Sleep -Milliseconds 25
+    Send-KeyEdge 0x56 $true "SendInput"
+    Start-Sleep -Milliseconds 25
+    Send-KeyEdge 0xA3 $true "SendInput"
+    Start-Sleep -Milliseconds 250
+
+    Set-Clipboard -Value "openless-hook-cleared"
+    Send-KeyEdge 0xA2 $false "SendInput"
+    Start-Sleep -Milliseconds 25
+    Send-KeyEdge 0x41 $false "SendInput"
+    Start-Sleep -Milliseconds 25
+    Send-KeyEdge 0x41 $true "SendInput"
+    Start-Sleep -Milliseconds 25
+    Send-KeyEdge 0xA2 $true "SendInput"
+    Start-Sleep -Milliseconds 150
+
+    Send-KeyEdge 0xA2 $false "SendInput"
+    Start-Sleep -Milliseconds 25
+    Send-KeyEdge 0x43 $false "SendInput"
+    Start-Sleep -Milliseconds 25
+    Send-KeyEdge 0x43 $true "SendInput"
+    Start-Sleep -Milliseconds 25
+    Send-KeyEdge 0xA2 $true "SendInput"
+
+    $deadline = (Get-Date).AddSeconds(3)
+    $pasted = ""
+    while ((Get-Date) -lt $deadline) {
+      try {
+        $pasted = Get-Clipboard -Raw -ErrorAction SilentlyContinue
+      } catch {
+        $pasted = ""
+      }
+      if ($pasted -eq $sentinel) {
+        break
+      }
+      Start-Sleep -Milliseconds 100
+    }
+    if ($pasted -ne $sentinel) {
+      throw "Injected RightControl+V was swallowed or altered (expected sentinel, got '$pasted')."
+    }
+    Write-Host "[ok] Injected RightControl+V passed through unswallowed."
+  } finally {
+    if ($clipboardSaved) {
+      if ([string]::IsNullOrEmpty($previousClipboard)) {
+        cmd.exe /c "echo off | clip" | Out-Null
+      } else {
+        Set-Clipboard -Value $previousClipboard
+      }
+    }
+  }
+
+  Write-Host "[ok] Windows low-level hook ignored injected keybd_event/SendInput for vk=$VirtualKey and did not swallow Ctrl+V. Physical state machine is verified by unit tests."
 } finally {
   Release-AllModifiers
   if ($null -ne $notepad) {

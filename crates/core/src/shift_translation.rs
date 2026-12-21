@@ -3,10 +3,30 @@ use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ShiftTranslationContext {
-    pub session_id: openless_core::SessionId,
+    pub session_id: crate::SessionId,
     pub preferences_revision: u64,
     pub tap_count: u8,
     pub held_recording_key: Option<u16>,
+}
+
+impl ShiftTranslationContext {
+    /// Bind both edges to the same capture and preference revision. The
+    /// recording key, if any, is filled in by the native listener.
+    pub fn for_recording(core: &crate::OpenLessBackend) -> Option<Self> {
+        let state = core.snapshot();
+        if !matches!(
+            state.dictation.phase,
+            crate::DictationPhase::Starting | crate::DictationPhase::Recording
+        ) {
+            return None;
+        }
+        Some(Self {
+            session_id: state.dictation.session_id?,
+            preferences_revision: state.preferences_revision,
+            tap_count: core.get_preferences().translation_shift_tap_count(),
+            held_recording_key: None,
+        })
+    }
 }
 
 pub type ShiftTranslationSource =
@@ -92,5 +112,50 @@ impl ShiftTranslationGesture {
         self.press = None;
         self.taps = 0;
         self.last_release = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn taps_never_cross_a_recording_or_settings_change() {
+        let mut keys = ShiftTranslationGesture::default();
+        let first = ShiftTranslationContext {
+            session_id: crate::SessionId::new(),
+            preferences_revision: 7,
+            tap_count: 2,
+            held_recording_key: None,
+        };
+        let next = ShiftTranslationContext {
+            session_id: crate::SessionId::new(),
+            ..first
+        };
+        let changed = ShiftTranslationContext {
+            preferences_revision: 8,
+            ..next
+        };
+        let now = Instant::now();
+        let mut edge = |context, down, at| {
+            keys.observe(
+                Some(context),
+                50,
+                true,
+                down,
+                false,
+                now + Duration::from_millis(at),
+            )
+        };
+        for (context, start) in [(first, 0), (next, 80), (changed, 160)] {
+            assert_eq!(edge(context, true, start), None);
+            assert_eq!(edge(context, false, start + 40), None);
+        }
+        assert_eq!(edge(changed, true, 230), None);
+        assert_eq!(edge(changed, false, 265), Some(changed));
+        assert_eq!(edge(changed, true, 300), None);
+        assert_eq!(edge(changed, false, 735), None);
+        assert_eq!(edge(changed, true, 750), None);
+        assert_eq!(edge(changed, false, 780), None);
     }
 }

@@ -107,7 +107,6 @@ extern "C" {
         source: CfRunLoopSourceRef,
         mode: CfStringRef,
     );
-    pub(crate) fn CFRunLoopRun();
     pub(crate) fn CFRunLoopRunInMode(
         mode: CfStringRef,
         seconds: f64,

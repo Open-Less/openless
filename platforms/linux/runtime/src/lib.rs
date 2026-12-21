@@ -41,7 +41,6 @@ struct Host {
     voice_edit: std::sync::Arc<voice_edit::VoiceEdit>,
     text_access: std::sync::Arc<openless_linux_host::TextAccess>,
     global_shortcuts: std::sync::Arc<openless_linux_host::GlobalShortcuts>,
-    x11_hotkeys_active: std::sync::Arc<std::sync::atomic::AtomicBool>,
     tray_active: std::sync::Arc<std::sync::atomic::AtomicBool>,
     discovery: openless_linux_host::LinuxDiscovery,
     mic_monitor: hotkeys::MicMonitorSlot,
@@ -92,7 +91,7 @@ pub fn run(renderer: Option<Renderer>) {
         }
         Some("--help" | "-h") => {
             let binary = if renderer.is_some() { "openless" } else { "openless-cli" };
-            println!("Usage: {binary} [--minimized | --headless | --toggle-dictation | --cancel-dictation | --toggle-qa]\n       {binary} ctl --help");
+            println!("Usage: {binary} [--minimized | --headless | --toggle-dictation | --cancel-dictation]\n       {binary} ctl --help");
             return;
         }
         _ => {}
@@ -116,11 +115,16 @@ pub fn run(renderer: Option<Renderer>) {
                 .or(option_env!("OPENLESS_EDITION")),
         );
 
+    let requested_intent = openless_core::parse_cli_intent(&args);
+    if requested_intent == Some(openless_core::CliIntent::ToggleQa) {
+        eprintln!("OpenLess: {}", openless_core::qa_service::VOICE_QUESTIONS_UNAVAILABLE);
+        std::process::exit(2);
+    }
+
     let _instance_guard = match host::claim_single_instance(&data_dir()) {
         Ok(guard) => guard,
         Err(error)
-            if renderer.is_some()
-                && !cli_headless
+            if (requested_intent.is_some() || (renderer.is_some() && !cli_headless))
                 && error.kind() == std::io::ErrorKind::AddrInUse =>
         {
             if let Err(error) = ctl::forward_launch(&args) {
@@ -138,10 +142,32 @@ pub fn run(renderer: Option<Renderer>) {
             });
         }
     };
+    if requested_intent == Some(openless_core::CliIntent::CancelDictation) {
+        return;
+    }
     initialize_logging(&data_dir());
     let (sender, inbox) = mpsc::channel(256);
     let host = std::sync::Arc::new(init_host(cli_headless, sender));
-    lifecycle::watch_login(host.clone());
+    let startup_failed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let service_error = if cli_headless && requested_intent.is_some() {
+        if host.runtime.is_none() {
+            Some("runtime unavailable".to_owned())
+        } else if let Some(backend) = host.backend.as_ref() {
+            backend
+                .ensure_runtime_ready()
+                .err()
+                .map(|error| error.to_string())
+        } else {
+            Some("backend unavailable".to_owned())
+        }
+    } else {
+        None
+    };
+    let login_probe = if service_error.is_none() {
+        Some(lifecycle::watch_login(host.clone()))
+    } else {
+        None
+    };
     let lifecycle_runtime = host.runtime.clone().unwrap_or_else(|| {
         std::sync::Arc::new(tokio::runtime::Runtime::new().expect("lifecycle runtime"))
     });
@@ -149,9 +175,22 @@ pub fn run(renderer: Option<Renderer>) {
         let _entered = lifecycle_runtime.enter();
         lifecycle::Signals::install().ok()
     };
-    let control_lease = ctl::spawn_server(host.clone());
+    let control_lease = if service_error.is_none() {
+        ctl::spawn_server(host.clone())
+    } else {
+        None
+    };
+    if let Some(reason) = service_error {
+        eprintln!("OpenLess: {reason}");
+        startup_failed.store(true, std::sync::atomic::Ordering::Release);
+        host.shutdown.request();
+    } else if cli_headless && requested_intent.is_some() && control_lease.is_none() {
+        eprintln!("OpenLess: control socket unavailable");
+        startup_failed.store(true, std::sync::atomic::Ordering::Release);
+        host.shutdown.request();
+    }
 
-    if !cli_headless {
+    if !cli_headless && !host.shutdown.is_requested() {
         if let Some(backend) = &host.backend {
             let marker = input_adapter_marker(backend, "text-access");
             if marker.is_file() {
@@ -168,63 +207,122 @@ pub fn run(renderer: Option<Renderer>) {
         }
     }
 
-    if let (Some(backend), Some(runtime)) = (host.backend.clone(), host.runtime.clone()) {
-        hotkeys::spawn(
-            cli_headless,
-            backend,
-            runtime,
-            host.voice_edit.clone(),
-            host.host_events.clone(),
-            host.mic_monitor.clone(),
-            host.global_shortcuts.clone(),
-            host.x11_hotkeys_active.clone(),
-            host.shortcut_recording_active.clone(),
-        );
-    }
+    let mut hotkey_worker = None;
+    if !host.shutdown.is_requested() {
+        if let (Some(backend), Some(runtime)) = (host.backend.clone(), host.runtime.clone()) {
+            hotkey_worker = hotkeys::spawn(hotkeys::HotkeyRuntimeDeps {
+                text_access: host.text_access.clone(),
+                headless: cli_headless,
+                backend,
+                runtime,
+                shutdown: host.shutdown.clone(),
+                voice_edit: host.voice_edit.clone(),
+                host_events: host.host_events.clone(),
+                mic_monitor: host.mic_monitor.clone(),
+                global: host.global_shortcuts.clone(),
+                discovery: host.discovery.clone(),
+                capture: host.shortcut_recording_active.clone(),
+            });
+        }
 
-    if !cli_headless {
-        spawn_tray(host.clone());
-    }
-    if let (Some(backend), Some(runtime)) = (host.backend.clone(), host.runtime.as_ref()) {
-        runtime.spawn(async move {
-            let prefs = backend.get_preferences();
-            if !prefs.auto_update_check {
-                return;
-            }
-            let beta = if prefs.update_channel_explicit {
-                prefs.update_channel == openless_core::shared_types::UpdateChannel::Beta
-            } else {
-                openless_linux_host::update_check::app_version()
-                    .to_ascii_lowercase()
-                    .contains("beta")
-            };
-            use openless_linux_host::update_check::UpdateChannel;
-            if let Ok(Some(update)) = fetch_update_manifest(if beta {
-                UpdateChannel::Beta
-            } else {
-                UpdateChannel::Stable
-            })
-            .await
-            {
-                if update["newer"] == true {
-                    if let Some(version) = update["version"].as_str() {
-                        log::info!("Linux update available: {version}");
+        if !cli_headless {
+            spawn_tray(host.clone());
+        }
+        if let (Some(backend), Some(runtime)) = (host.backend.clone(), host.runtime.as_ref()) {
+            runtime.spawn(async move {
+                let prefs = backend.get_preferences();
+                if !prefs.auto_update_check {
+                    return;
+                }
+                let beta = if prefs.update_channel_explicit {
+                    prefs.update_channel == openless_core::shared_types::UpdateChannel::Beta
+                } else {
+                    openless_linux_host::update_check::app_version()
+                        .to_ascii_lowercase()
+                        .contains("beta")
+                };
+                use openless_linux_host::update_check::UpdateChannel;
+                if let Ok(Some(update)) = fetch_update_manifest(if beta {
+                    UpdateChannel::Beta
+                } else {
+                    UpdateChannel::Stable
+                })
+                .await
+                {
+                    if update["newer"] == true {
+                        if let Some(version) = update["version"].as_str() {
+                            log::info!("Linux update available: {version}");
+                        }
                     }
                 }
-            }
-        });
+            });
+        }
+        spawn_platform_watchers(&host);
     }
-    spawn_platform_watchers(&host);
+    if let Some(intent) = requested_intent
+        .filter(|_| cli_headless && !host.shutdown.is_requested() && signals.is_some())
+    {
+        let host_for_intent = host.clone();
+        let failed = startup_failed.clone();
+        let intent_runtime = lifecycle_runtime.clone();
+        if let Err(error) = std::thread::Builder::new()
+            .name("openless-cli-intent".into())
+            .spawn(move || {
+                let needs_login = intent == openless_core::CliIntent::ToggleDictation;
+                if let Some(probe) = login_probe.filter(|_| needs_login) {
+                    let ready = intent_runtime.block_on(lifecycle::wait_for_initial_login(
+                        probe,
+                        &host_for_intent.shutdown,
+                    ));
+                    if !ready {
+                        return;
+                    }
+                }
+                if host_for_intent.shutdown.is_requested() {
+                    return;
+                }
+                let reply = ctl::dispatch_launch_intent(&host_for_intent, intent);
+                if reply["ok"] != true {
+                    if host_for_intent.shutdown.is_requested()
+                        && reply["error"] == "Backend is shutting down"
+                    {
+                        return;
+                    }
+                    let error = reply["error"]
+                        .as_str()
+                        .filter(|message| !message.is_empty())
+                        .unwrap_or("CLI intent failed");
+                    eprintln!("OpenLess: {error}");
+                    failed.store(true, std::sync::atomic::Ordering::Release);
+                    host_for_intent.shutdown.request();
+                    return;
+                }
+                if matches!(
+                    reply["outcome"]["type"].as_str(),
+                    Some("noop" | "dictation_cancelled")
+                ) {
+                    host_for_intent.shutdown.request();
+                }
+            })
+        {
+            eprintln!("OpenLess: failed to start CLI intent worker: {error}");
+            startup_failed.store(true, std::sync::atomic::Ordering::Release);
+            host.shutdown.request();
+        }
+    }
     let clean = if let Some(render) = renderer.filter(|_| !cli_headless) {
-        desktop::run(host.clone(), &lifecycle_runtime, signals, render, inbox)
+        desktop::run(host.clone(), &lifecycle_runtime, signals, requested_intent, render, inbox)
     } else {
         lifecycle_runtime.block_on(lifecycle::wait_and_shutdown(host.clone(), signals))
     };
+    if let Some(worker) = hotkey_worker.take() {
+        worker.stop();
+    }
     if let Some(lease) = control_lease {
         lease.cleanup();
     }
     drop(_instance_guard);
-    if !clean {
+    if !clean || startup_failed.load(std::sync::atomic::Ordering::Acquire) {
         std::process::exit(1);
     }
 }
@@ -391,7 +489,6 @@ fn spawn_platform_watchers(host: &std::sync::Arc<Host>) {
     let desktop_shutdown = shutdown.clone();
     runtime.spawn(async move {
         let mut permissions = desktop.permissions();
-        let mut hotkey = desktop.hotkey_status();
         let mut refresh = tokio::time::interval(std::time::Duration::from_secs(2));
         while !desktop_shutdown.is_requested() {
             refresh.tick().await;
@@ -404,14 +501,7 @@ fn spawn_platform_watchers(host: &std::sync::Arc<Host>) {
                     openless_core::BackendEventKind::PermissionChanged(permissions.clone()),
                 );
             }
-            let next_hotkey = desktop.hotkey_status();
-            if next_hotkey != hotkey {
-                hotkey = next_hotkey;
-                desktop_events.publish(
-                    None,
-                    openless_core::BackendEventKind::HotkeyStatusChanged(hotkey.clone()),
-                );
-            }
+
         }
     });
     let _ = std::thread::Builder::new()
@@ -469,7 +559,6 @@ fn init_host(headless: bool, host_events: mpsc::Sender<DesktopEvent>) -> Host {
         )),
         text_access,
         global_shortcuts: Default::default(),
-        x11_hotkeys_active: Default::default(),
         tray_active: Default::default(),
         discovery: Default::default(),
         mic_monitor: Default::default(),
@@ -918,7 +1007,6 @@ impl Host {
             text_access: Some(self.text_access.clone()),
             #[cfg(target_os = "linux")]
             global_shortcuts: Some(self.global_shortcuts.clone()),
-            x11_hotkeys_active: Some(self.x11_hotkeys_active.clone()),
             tray_active: Some(self.tray_active.clone()),
             discovery: self.discovery.clone(),
         }
@@ -1000,7 +1088,6 @@ mod runtime_tests {
             voice_edit: Default::default(),
             text_access: Default::default(),
             global_shortcuts: Default::default(),
-            x11_hotkeys_active: Default::default(),
             tray_active: Default::default(),
             discovery: Default::default(),
             mic_monitor: Default::default(),
@@ -1372,7 +1459,6 @@ mod runtime_tests {
             voice_edit: Default::default(),
             text_access: Default::default(),
             global_shortcuts: Default::default(),
-            x11_hotkeys_active: Default::default(),
             tray_active: Default::default(),
             discovery: Default::default(),
             mic_monitor: Default::default(),
@@ -1411,8 +1497,108 @@ mod runtime_tests {
         assert_eq!(status["capabilities"]["supportsTray"], false);
         assert_eq!(status["capabilities"]["supportsDesktopHotkey"], false);
         assert_eq!(status["permissions"]["accessibility"], "notApplicable");
+        assert_eq!(
+            status["hotkeyStatus"],
+            dispatch(&host, "get_hotkey_status", &json!({})).unwrap()
+        );
+        assert_eq!(status["hotkeyStatus"]["adapter"], "unavailable");
+        assert_eq!(status["hotkeyStatus"]["state"], "failed");
+        assert_eq!(status["adapters"]["x11Hotkeys"], false);
+        assert_eq!(status["adapters"]["fcitx5Hotkeys"], false);
 
         drop(host);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn desktop_launch_routes_headless_and_gui_intents_explicitly() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = test_host(dir.path());
+        host.runtime = Some(Arc::new(tokio::runtime::Runtime::new().unwrap()));
+
+        let show_main = ctl::handle_request(
+            &host,
+            &json!({"cmd": "desktop_launch", "intent": {"kind": "show_main"}}),
+        );
+        assert_eq!(show_main["ok"], false, "{show_main}");
+        assert!(
+            show_main["error"]
+                .as_str()
+                .is_some_and(|message| message.contains("headless")),
+            "{show_main}"
+        );
+
+        let cancel = ctl::handle_request(
+            &host,
+            &json!({"cmd": "desktop_launch", "intent": {"kind": "cli", "intent": "cancel_dictation"}}),
+        );
+        assert_eq!(cancel, json!({"ok": true, "outcome": {"type": "noop"}}));
+
+        for intent in ["toggle_dictation", "toggle_qa"] {
+            let reply = ctl::handle_request(
+                &host,
+                &json!({"cmd": "desktop_launch", "intent": {"kind": "cli", "intent": intent}}),
+            );
+            assert_eq!(reply["ok"], false, "{intent}: {reply}");
+            assert!(
+                reply["error"]
+                    .as_str()
+                    .is_some_and(|message| !message.is_empty() && !message.contains("unknown control command")),
+                "{intent}: {reply}"
+            );
+            assert!(reply.get("errorCode").is_some(), "{intent}: {reply}");
+        }
+
+        let invalid = ctl::handle_request(
+            &host,
+            &json!({"cmd": "desktop_launch", "intent": {"kind": "bogus"}}),
+        );
+        assert_eq!(invalid["ok"], false);
+        assert_eq!(invalid["error"], "Invalid launcher command");
+
+        let (tx, mut rx) = mpsc::channel(8);
+        host.headless = false;
+        host.host_events = tx;
+
+        assert_eq!(
+            ctl::handle_request(
+                &host,
+                &json!({"cmd": "desktop_launch", "intent": {"kind": "show_main"}}),
+            ),
+            json!({"ok": true})
+        );
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(DesktopEvent::Action(HostAction::ShowMain))
+        ));
+
+        for (wire, expected) in [
+            ("toggle_dictation", openless_core::CliIntent::ToggleDictation),
+            ("toggle_qa", openless_core::CliIntent::ToggleQa),
+            ("cancel_dictation", openless_core::CliIntent::CancelDictation),
+        ] {
+            let reply = ctl::handle_request(
+                &host,
+                &json!({"cmd": "desktop_launch", "intent": {"kind": "cli", "intent": wire}}),
+            );
+            assert_eq!(reply, json!({"ok": true}), "{wire}");
+            assert!(
+                matches!(rx.try_recv(), Ok(DesktopEvent::Command(actual)) if actual == expected),
+                "{wire}"
+            );
+        }
+
+        drop(rx);
+        let closed = ctl::handle_request(
+            &host,
+            &json!({"cmd": "desktop_launch", "intent": {"kind": "show_main"}}),
+        );
+        assert_eq!(closed["ok"], false, "{closed}");
+        assert!(
+            closed["error"]
+                .as_str()
+                .is_some_and(|message| !message.is_empty()),
+            "{closed}"
+        );
     }
 }

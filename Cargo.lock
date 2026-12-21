@@ -6459,7 +6459,6 @@ dependencies = [
  "flate2",
  "foundry-local-sdk",
  "futures-util",
- "global-hotkey",
  "hound",
  "hyper-util",
  "image",
@@ -6530,7 +6529,6 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "futures-util",
- "global-hotkey",
  "log",
  "openless-ask-host",
  "openless-capsule",
@@ -6675,9 +6673,12 @@ version = "0.1.0"
 dependencies = [
  "block2 0.5.1",
  "dispatch2",
+ "global-hotkey",
+ "log",
  "objc2 0.5.3",
  "objc2-foundation 0.2.2",
  "openless-core",
+ "parking_lot",
  "tokio",
 ]
 

@@ -8,17 +8,19 @@ use std::sync::Arc;
 
 pub trait ShortcutPlatformRules: Send + Sync + std::fmt::Debug {
     fn cmd_maps_to_ctrl(&self) -> bool;
+    fn symbol_implies_shift(&self) -> bool {
+        false
+    }
     /// Whether the host accepts an additional opaque trigger identifier.
     /// Legacy wire identifiers are interpreted by the host, not by Core.
     fn supports_trigger(&self, trigger: &str) -> bool;
     fn rejects_single_modifier_skip_auto_style(&self) -> bool;
+    /// Physical key code that legacy `HotkeyTrigger::Fn` resolves to for both
+    /// `effective_codes` and physical conflict equivalence.
     fn legacy_fn_key_code(&self) -> &'static str;
     fn cmd_display_label(&self) -> &'static str;
     fn alt_display_label(&self) -> &'static str;
     fn app_shortcut_modifiers(&self) -> Vec<String>;
-    fn supports_less_computer_hotkeys(&self) -> bool {
-        true
-    }
 }
 
 /// Context-free wire defaults, not a native platform implementation.
@@ -54,7 +56,9 @@ pub struct HotkeyPlatformProfile {
     pub default_legacy_trigger: HotkeyTrigger,
     pub default_selection_polish_hotkey: Option<ShortcutBinding>,
     pub default_skip_auto_style_hotkey: ShortcutBinding,
+    /// A saved binding can outlive the host surface that handled it.
     pub supports_qa_hotkey: bool,
+    pub supports_less_computer_hotkeys: bool,
     pub fn_auto_toggle_uses_native_release_arbitration: bool,
     pub fn_tap_needs_grace: bool,
     pub migrate_legacy_default_right_control_on_empty_selection: bool,
@@ -158,6 +162,7 @@ impl PlatformProfile {
                     modifiers: Vec::new(),
                 },
                 supports_qa_hotkey: false,
+                supports_less_computer_hotkeys: false,
                 fn_auto_toggle_uses_native_release_arbitration: false,
                 fn_tap_needs_grace: true,
                 migrate_legacy_default_right_control_on_empty_selection: false,

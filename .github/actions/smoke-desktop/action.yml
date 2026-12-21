@@ -9,7 +9,32 @@ runs:
       run: |
         sudo apt-get install --no-install-recommends -y mesa-vulkan-drivers \
           xvfb xauth openbox dbus-x11 pulseaudio fonts-noto-cjk fonts-noto-core xdotool imagemagick xcompmgr x11-utils sway grim \
-          at-spi2-core python3-pyatspi libglib2.0-bin
+          at-spi2-core python3-pyatspi libglib2.0-bin python3-gi gir1.2-gtk-3.0 \
+          python3-dbus fcitx5 gnome-keyring xclip pulseaudio-utils
+    - name: Verify native launcher errors and shutdown
+      shell: bash
+      run: |
+        set -euo pipefail
+        work=apps/desktop
+        runner=(cargo run)
+        if [[ "$RUNNER_OS" == Linux ]]; then
+          work=apps/desktop/linux
+          runner=(dbus-run-session -- xvfb-run -a cargo run)
+        fi
+        "${runner[@]}" --locked --target-dir "$work/target" -p openless-ui --example startup_failure
+    - name: Verify Linux input ownership and continuous dictation in private sessions
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        set -euo pipefail
+        app="$PWD/apps/desktop/linux/target/debug/openless"
+        addon="$PWD/platforms/linux/fcitx5-plugin/build"
+        # Ubuntu installs the D-Bus and GTK bindings for its system interpreter.
+        export PATH="/usr/bin:$PATH"
+        bash platforms/linux/scripts/test-fcitx5-hotkeys.sh "$addon"
+        bash platforms/linux/scripts/test-hotkey-ownership.sh "$app" "$addon"
+        timeout 90 bash platforms/linux/scripts/test-launch-focus.sh "$app"
+        bash platforms/linux/scripts/test-desktop-dictation.sh "$app"
     - name: Package the Linux binary and verify installed files
       if: runner.os == 'Linux'
       shell: bash

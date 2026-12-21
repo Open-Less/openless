@@ -35,7 +35,7 @@ parking_lot = { version = "0.12", optional = true }
 default = ["x11-clipboard", "local-asr"]
 # Dynamic CPU inference; no GUI, GPU SDK or link-time ONNX dependency.
 local-asr = ["dep:openless-sherpa-engine", "dep:parking_lot"]
-x11-clipboard = ["dep:x11rb"]
+x11-clipboard = []
 
 [target.'cfg(target_os = "linux")'.dependencies]
 openless-linux-native = { path = "../native" }
@@ -48,7 +48,7 @@ cpal = { workspace = true, features = ["pipewire", "pulseaudio"] }
 libc = "0.2"
 roxmltree = "0.21.1"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
-x11rb = { version = "0.14.0", optional = true, features = ["randr", "xfixes"] }
+x11rb = { version = "0.14.0", features = ["randr", "xfixes", "xinput", "xkb"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
 oo7 = { version = "0.5", default-features = false, features = ["native_crypto", "async-std"] }

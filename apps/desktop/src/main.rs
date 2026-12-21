@@ -16,7 +16,6 @@ mod persistence;
 mod qa_adapter;
 mod recorder;
 mod remote_server;
-mod shortcut_binding;
 mod shortcuts;
 mod side_aware_combo;
 mod startup;
@@ -146,9 +145,7 @@ use openless_core::polish::CodexOAuthCredentials;
 use openless_core::{
     net, shared_types as types, BackendConfig, BackendRepositories, HotkeyStatus, OpenLessBackend,
 };
-use openless_desktop_host::{
-    capsule::capsule_style_menu, global_hotkey_runtime, vocab_card_placement,
-};
+use openless_desktop_host::{capsule::capsule_style_menu, vocab_card_placement};
 use openless_ui::{Desktop, HostMessage};
 use parking_lot::Mutex;
 use persistence::{CredentialAccount, CredentialsSnapshot, CredentialsVault};
@@ -158,6 +155,10 @@ use types::{CredentialsStatus, UserPreferences};
 const FOUNDRY_LOCAL_PROVIDER_ID: &str = "foundry-local-whisper";
 
 fn main() -> anyhow::Result<()> {
+    let requested = openless_core::parse_cli_intent(&std::env::args().collect::<Vec<_>>());
+    if requested == Some(openless_core::CliIntent::ToggleQa) {
+        anyhow::bail!(openless_core::qa_service::VOICE_QUESTIONS_UNAVAILABLE);
+    }
     openless_ui::startup::begin();
     diagnostics::init()?;
     filesystem::install();
@@ -171,13 +172,16 @@ fn main() -> anyhow::Result<()> {
     let _enter = runtime.enter();
     desktop_host::runtime::install(runtime.handle().clone());
     let (messages, inbox) = async_channel::bounded(256);
-    let requested = openless_core::parse_cli_intent(&std::env::args().collect::<Vec<_>>());
     let Some(_instance) = instance::own(&root, messages.clone(), requested)? else {
         return Ok(());
     };
+    // The instance lock has established there is no live session to cancel.
+    if requested == Some(openless_core::CliIntent::CancelDictation) {
+        return Ok(());
+    }
     let main_thread = std::thread::current().id();
     let sender = messages.clone();
-    let result = openless_ui::bootstrap(messages, move || {
+    let result = openless_ui::bootstrap(messages, requested, move || {
         let _entered = desktop_host::runtime::handle().enter();
         connect(root, main_thread, sender, inbox)
     });

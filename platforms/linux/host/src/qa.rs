@@ -228,6 +228,12 @@ impl LinuxQaRuntime {
 }
 
 impl QaRuntimeAdapter for LinuxQaRuntime {
+    fn voice_questions_available(&self) -> bool {
+        // The desktop has no question panel to own or cancel a recording.
+        // Selection editing has its own visible surface and permission path.
+        false
+    }
+
     fn prepare_text(
         &self,
         session_id: SessionId,

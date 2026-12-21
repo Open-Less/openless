@@ -52,6 +52,60 @@ struct OpenLessInputTargetContract {
     static void setSelectionCacheReader(OpenLess &plugin, std::string text) {
         plugin.selectionCacheReader_ = [text = std::move(text)]() { return text; };
     }
+    static void verifySetHotkeyRawPreservesConfig(OpenLess &plugin) {
+        fcitx::RawConfig seed;
+        seed.setValueByPath("CustomDictationKey", "Control+Alt+space");
+        seed.setValueByPath("QaRawSym", "59");
+        seed.setValueByPath("QaRawStates", "5");
+        seed.setValueByPath("QuickNoteRawSym", "110");
+        seed.setValueByPath("QuickNoteRawStates", "12");
+        seed.setValueByPath("SelectionPolishRawSym", "120");
+        seed.setValueByPath("SelectionPolishRawStates", "8");
+        seed.setValueByPath("TranslationRawSym", "65505");
+        seed.setValueByPath("TranslationRawStates", "0");
+        seed.setValueByPath("SwitchStyleRawSym", "115");
+        seed.setValueByPath("SwitchStyleRawStates", "12");
+        seed.setValueByPath("SkipAutoStyleRawSym", "32");
+        seed.setValueByPath("SkipAutoStyleRawStates", "8");
+        seed.setValueByPath("OpenAppRawSym", "111");
+        seed.setValueByPath("OpenAppRawStates", "12");
+        seed.setValueByPath("StylePackHotkeyCount", "1");
+        seed.setValueByPath("StylePackHotkey0Id", "pack-a");
+        seed.setValueByPath("StylePackHotkey0Sym", "97");
+        seed.setValueByPath("StylePackHotkey0States", "8");
+        fcitx::safeSaveAsIni(seed, "conf/openless.conf");
+        plugin.reloadConfig();
+        assert(plugin.triggerRawSym_ == 0x20 && plugin.triggerRawStates_ == 0x0c);
+        plugin.setHotkeyRaw(0xffe4, 0);
+        plugin.reloadConfig();
+        assert(plugin.triggerRawSym_ == 0xffe4 && plugin.triggerRawStates_ == 0);
+        assert(plugin.qaRawSym_ == 59 && plugin.qaRawStates_ == 5);
+        assert(plugin.quickNoteRawSym_ == 110 && plugin.quickNoteRawStates_ == 12);
+        assert(plugin.selectionPolishRawSym_ == 120 && plugin.selectionPolishRawStates_ == 8);
+        assert(plugin.translationRawSym_ == 65505 && plugin.translationRawStates_ == 0);
+        assert(plugin.switchStyleRawSym_ == 115 && plugin.switchStyleRawStates_ == 12);
+        assert(plugin.skipAutoStyleRawSym_ == 32 && plugin.skipAutoStyleRawStates_ == 8);
+        assert(plugin.openAppRawSym_ == 111 && plugin.openAppRawStates_ == 12);
+        assert(plugin.stylePackHotkeys_.size() == 1 &&
+               std::get<0>(plugin.stylePackHotkeys_[0]) == "pack-a" &&
+               std::get<1>(plugin.stylePackHotkeys_[0]) == 97 &&
+               std::get<2>(plugin.stylePackHotkeys_[0]) == 8);
+    }
+    static void verifyOfflineKeysPassThrough(OpenLess &plugin, RecordingInputContext &ic) {
+        assert(!plugin.isRegistered());
+        ic.focusIn();
+        // These could be persisted shortcuts even when the D-Bus addon is disabled.
+        for (const auto sym : {0xffcau, 0xffeau, 0xfe03u}) {
+            plugin.setHotkeyRaw(sym, 0);
+            for (bool release : {false, true}) {
+                KeyEvent event(&ic, Key(static_cast<KeySym>(sym)), release);
+                ic.keyEvent(event);
+                assert(!event.accepted());
+                assert(!plugin.physicalDictation_.held);
+            }
+        }
+        ic.focusOut();
+    }
 };
 }
 
@@ -80,6 +134,11 @@ int main() {
         { fcitx::RawConfig malformed; malformed.setValueByPath("TriggerRawSym","not-a-number");
           malformed.setValueByPath("StylePackHotkeyCount","999999999999999999999999");
           fcitx::safeSaveAsIni(malformed,"conf/openless.conf"); plugin.reloadConfig(); }
+        fcitx::OpenLessInputTargetContract::verifySetHotkeyRawPreservesConfig(plugin);
+        {
+            RecordingInputContext hotkeyIc(instance.inputContextManager());
+            fcitx::OpenLessInputTargetContract::verifyOfflineKeysPassThrough(plugin, hotkeyIc);
+        }
         assert(plugin.copySelectionFromClient("gedit").empty());
         // 选区读取只走 fcitx5 clipboard addon 的 PRIMARY（见 captureSelectionTarget
         // 的注释）。契约用例不接触真实剪贴板，用注入值代替 addon 的返回。

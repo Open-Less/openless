@@ -4,7 +4,8 @@ use gpui::Context;
 #[cfg(target_os = "linux")]
 impl Workspace {
     pub fn install_tray(&mut self, _: &mut Context<Self>) -> bool {
-        true
+        // The Linux host owns its StatusNotifierItem independently of GPUI.
+        false
     }
     pub fn tray_action(&mut self, _: &str, _: &mut Context<Self>) {}
     pub fn sync_tray(&self) {}

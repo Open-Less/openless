@@ -461,7 +461,7 @@ mod tests {
                     assert!(!profile.capabilities.supports_auto_update);
                     assert_eq!(profile.capabilities.supports_voice_edit, desktop);
                     assert_eq!(profile.hotkeys, baseline.hotkeys);
-                    assert!(profile.hotkeys.supports_qa_hotkey);
+                    assert!(!profile.hotkeys.supports_qa_hotkey);
                     assert_eq!(profile.default_asr_provider, baseline.default_asr_provider);
                     assert_eq!(
                         profile.supports_sherpa_fallback,
@@ -514,7 +514,7 @@ mod tests {
     }
 
     #[test]
-    fn qa_binding_survives_repository_reopen_sync_and_runtime_target_in_every_session() {
+    fn saved_question_binding_survives_reopen_and_sync_without_registration() {
         use openless_core::cloud_sync_e2ee_documents::{
             export_snapshot, ui_preferences, DeviceProfileRecord, DocumentKind, ExportSnapshot,
             Revision, SecretJson, SourceDevice,
@@ -543,10 +543,7 @@ mod tests {
                     BackendRepositories::open_with_profile(&data_dir, &profile).unwrap();
                 let preferences = Arc::clone(&repositories.preferences);
                 let mut saved = preferences.get();
-                assert!(
-                    saved.qa_hotkey.is_some(),
-                    "Linux defaults apply on every build target"
-                );
+                assert!(saved.qa_hotkey.is_none());
                 saved.qa_hotkey = Some(binding.clone());
                 preferences.set(saved).unwrap();
                 let reopened =
@@ -571,11 +568,13 @@ mod tests {
                     assert_eq!(selected.hotkeys, profile.hotkeys);
                     assert_eq!(
                         HotkeyRuntimeTarget::from_preferences(&loaded, selected).qa,
-                        Some(binding.clone())
+                        None
                     );
                 }
                 assert_eq!(
-                    crate::patch_preferences(&loaded, &Default::default())
+                    openless_core::preference_patch::patch_preferences_with_profile(
+                        &loaded, &Default::default(), &profile,
+                    )
                         .unwrap()
                         .qa_hotkey,
                     loaded.qa_hotkey
@@ -894,7 +893,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn production_builder_wires_qa_and_https_remote_input() -> Result<(), BackendError> {
+    async fn production_builder_blocks_invisible_questions_and_wires_https_remote_input() -> Result<(), BackendError> {
         let data_dir = std::env::temp_dir().join(format!(
             "openless-linux-domain-builder-{}-{}",
             std::process::id(),
@@ -922,13 +921,13 @@ mod tests {
         runtime.backend.start().await?;
 
         let qa = &runtime.backend.services().qa;
-        qa.show().await?;
-        qa.toggle_recording().await?;
-        assert_eq!(
-            runtime.backend.services().qa.snapshot().await?.phase,
-            openless_core::QaPhase::Recording
-        );
-        runtime.backend.services().qa.cancel(None).await?;
+        for outcome in [qa.toggle_recording().await, qa.start_question().await] {
+            assert_eq!(outcome.unwrap_err().code, BackendErrorCode::Unsupported);
+        }
+        let rejected = runtime.backend.dispatch_cli_intent(openless_core::CliIntent::ToggleQa).await;
+        assert_eq!(rejected.unwrap_err().code, BackendErrorCode::Unsupported);
+        assert_eq!(qa.snapshot().await?.phase, openless_core::QaPhase::Idle);
+        assert!(runtime.backend.snapshot().dictation.session_id.is_none());
 
         let probe = std::net::TcpListener::bind(("127.0.0.1", 0))
             .map_err(|error| BackendError::new(BackendErrorCode::Platform, error.to_string()))?;

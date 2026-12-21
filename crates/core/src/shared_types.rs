@@ -1503,6 +1503,8 @@ pub enum HotkeyAdapterKind {
     MacEventTap,
     WindowsLowLevel,
     Fcitx5,
+    X11,
+    XdgGlobalShortcuts,
     /// Mobile platforms do not expose desktop global hotkey adapters.
     Unavailable,
 }
@@ -1513,6 +1515,8 @@ impl HotkeyAdapterKind {
             HotkeyAdapterKind::MacEventTap => "macOS Event Tap",
             HotkeyAdapterKind::WindowsLowLevel => "Windows 低层键盘 hook",
             HotkeyAdapterKind::Fcitx5 => "fcitx5 输入法插件",
+            HotkeyAdapterKind::X11 => "X11 全局快捷键",
+            HotkeyAdapterKind::XdgGlobalShortcuts => "XDG GlobalShortcuts 门户",
             HotkeyAdapterKind::Unavailable => "不可用",
         }
     }
@@ -2159,7 +2163,7 @@ mod tests {
         value["qaHotkey"] = serde_json::json!({"primary":";", "modifiers":["cmd","shift"]});
         let migrated: UserPreferences = serde_json::from_value(value).unwrap();
         assert_eq!(migrated.qa_companion_key, "Space");
-        assert!(migrated.qa_hotkey.is_none());
+        assert_eq!(migrated.qa_hotkey.as_ref().unwrap().primary, ";");
         for profile in [
             PlatformProfile::linux(),
             PlatformProfile::windows(),
@@ -2170,10 +2174,8 @@ mod tests {
                 &profile,
             )
             .unwrap();
-            assert_eq!(
-                resolved.qa_hotkey.is_some(),
-                profile.hotkeys.supports_qa_hotkey
-            );
+            assert_eq!(resolved.qa_hotkey, migrated.qa_hotkey);
+            assert!(crate::HotkeyRuntimeTarget::from_preferences(&resolved, &profile).qa.is_none());
         }
         for key in ["F9", ""] {
             let mut prefs = migrated.clone();

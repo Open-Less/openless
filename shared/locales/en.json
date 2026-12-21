@@ -235,7 +235,7 @@
     "unassigned": "Unassigned",
     "assigned": "Assigned",
     "noResults": "No matching commands",
-    "shortcutHint": "Select the keys to record a shortcut. Escape cancels; conflicts are checked before saving.",
+    "shortcutHint": "Click a shortcut to record; press Esc to cancel. In-app conflicts are checked automatically; conflicts with other apps or browser extensions cannot be fully detected.",
     "fontSize": "Interface size",
     "typography": "Typography",
     "fontSearch": "Search local font families",
@@ -2771,6 +2771,8 @@
       "macEventTap": "macOS Event Tap",
       "windowsLowLevel": "Windows low-level keyboard hook",
       "fcitx5": "fcitx5 input method plugin",
+      "x11": "X11 global shortcuts",
+      "xdgGlobalShortcuts": "XDG global shortcuts portal",
       "unavailable": "Unavailable"
     }
   },

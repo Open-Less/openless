@@ -3,8 +3,13 @@ use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, PeekMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx,
-    HC_ACTION, HHOOK, MSLLHOOKSTRUCT, PM_NOREMOVE, WH_MOUSE_LL, WM_QUIT, WM_XBUTTONDOWN,
-    WM_XBUTTONUP, XBUTTON1, XBUTTON2,
+    HC_ACTION, HHOOK, LLMHF_INJECTED, LLMHF_LOWER_IL_INJECTED, MSLLHOOKSTRUCT, PM_NOREMOVE,
+    WH_MOUSE_LL, WM_QUIT, WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1, XBUTTON2,
+};
+
+const _: () = {
+    assert!(openless_windows::input_events::LLMHF_INJECTED == LLMHF_INJECTED);
+    assert!(openless_windows::input_events::LLMHF_LOWER_IL_INJECTED == LLMHF_LOWER_IL_INJECTED);
 };
 
 pub struct HookThread {
@@ -83,8 +88,11 @@ unsafe extern "system" fn low_level_mouse_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     if code == HC_ACTION as i32 && lparam.0 != 0 {
-        let msg = wparam.0 as u32;
         let mouse = std::ptr::read(lparam.0 as *const MSLLHOOKSTRUCT);
+        if openless_windows::input_events::is_injected_mouse_flags(mouse.flags) {
+            return CallNextHookEx(None, code, wparam, lparam);
+        }
+        let msg = wparam.0 as u32;
         if matches!(msg, WM_XBUTTONDOWN | WM_XBUTTONUP) {
             let hi = ((mouse.mouseData >> 16) & 0xFFFF) as u16;
             let button = if hi == XBUTTON1 {

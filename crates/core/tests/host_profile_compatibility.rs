@@ -5,7 +5,7 @@ mod host_profiles;
 use host_profiles::HostProfiles as P;
 
 #[test]
-fn host_profiles_preserve_legacy_policies_and_enable_desktop_ask() {
+fn host_profiles_preserve_legacy_policies_without_binding_unavailable_actions() {
     let rows = [
         P::macos(false),
         P::macos(true),
@@ -54,10 +54,17 @@ fn host_profiles_preserve_legacy_policies_and_enable_desktop_ask() {
         .collect();
     let mut baseline: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/host-profiles-v1.json")).unwrap();
-    // The new desktop supports the Ask shortcut on both Mac profiles and Windows.
-    for profile in &mut baseline.as_array_mut().unwrap()[..3] {
-        profile["hotkeys"]["qa"] = true.into();
+    // GPUI has no Ask window. Old bindings stay on disk without an active grab.
+    for profile in baseline.as_array_mut().unwrap() {
+        profile["hotkeys"]["qa"] = false.into();
     }
+    // Linux maps legacy Fn to RightControl (XK_Control_R / 0xffe4), matching its host adapter.
+    baseline[3]["rules"]["legacyFn"] = "ControlRight".into();
+    // Discovery reports installed adapters. Do not instruct users to grant device-wide input access.
+    let hint = &values[3]["hotkeys"]["capability"]["statusHint"];
+    assert!(hint.as_str().unwrap().contains("X11"));
+    assert!(!hint.as_str().unwrap().contains("sudo"));
+    baseline[3]["hotkeys"]["capability"]["statusHint"] = hint.clone();
     assert_eq!(serde_json::json!(values), baseline);
 }
 
@@ -102,4 +109,94 @@ fn native_trigger_validation_is_host_defined_not_a_core_platform_switch() {
         ..binding
     };
     assert!(openless_core::validate_shortcut_binding(&modified, &profile).is_err());
+}
+
+#[test]
+fn fn_right_control_equivalence_follows_each_profile_rule() {
+    use openless_core::{
+        bindings_overlap, PlatformProfile, ShortcutBinding, ShortcutPlatformRules,
+    };
+    #[derive(Debug)]
+    struct FnRules(&'static str);
+    impl ShortcutPlatformRules for FnRules {
+        fn cmd_maps_to_ctrl(&self) -> bool {
+            false
+        }
+        fn supports_trigger(&self, _trigger: &str) -> bool {
+            false
+        }
+        fn rejects_single_modifier_skip_auto_style(&self) -> bool {
+            false
+        }
+        fn legacy_fn_key_code(&self) -> &'static str {
+            self.0
+        }
+        fn cmd_display_label(&self) -> &'static str {
+            "Super"
+        }
+        fn alt_display_label(&self) -> &'static str {
+            "Alt"
+        }
+        fn app_shortcut_modifiers(&self) -> Vec<String> {
+            vec!["ctrl".into(), "shift".into()]
+        }
+    }
+
+    let fn_key = ShortcutBinding {
+        primary: "Fn".into(),
+        modifiers: vec![],
+    };
+    let right_control = ShortcutBinding {
+        primary: "ControlRight".into(),
+        modifiers: vec![],
+    };
+    for profile in [P::windows(), P::linux()] {
+        assert!(bindings_overlap(&fn_key, &right_control, &profile));
+    }
+    for profile in [
+        P::macos(false),
+        P::macos(true),
+        P::android(false),
+        P::android(true),
+        P::ios(),
+        P::harmony(),
+        PlatformProfile::portable(),
+    ] {
+        assert!(!bindings_overlap(&fn_key, &right_control, &profile));
+    }
+
+    let mut custom = PlatformProfile::portable();
+    custom.shortcut_rules = std::sync::Arc::new(FnRules("Fn"));
+    assert!(!bindings_overlap(&fn_key, &right_control, &custom));
+    custom.shortcut_rules = std::sync::Arc::new(FnRules("ControlRight"));
+    assert!(bindings_overlap(&fn_key, &right_control, &custom));
+}
+
+#[test]
+fn punctuation_collisions_match_each_hosts_stored_shortcut_policy() {
+    use openless_core::{bindings_overlap, ShortcutBinding};
+    let chord = |key: &str, shifted| ShortcutBinding {
+        primary: key.into(),
+        modifiers: if shifted {
+            vec!["ctrl".into(), "shift".into()]
+        } else {
+            vec!["ctrl".into()]
+        },
+    };
+    for (symbol, key) in [("?", "/"), ("!", "1"), (":", ";"), ("_", "-"), ("+", "=")] {
+        let stored = chord(symbol, false);
+        for (host, implied) in [
+            (P::linux(), true),
+            (P::macos(false), false),
+            (P::windows(), false),
+        ] {
+            assert!(bindings_overlap(&stored, &chord(key, implied), &host));
+            assert!(!bindings_overlap(&stored, &chord(key, !implied), &host));
+            assert!(bindings_overlap(
+                &chord(symbol, true),
+                &chord(key, true),
+                &host
+            ));
+        }
+    }
 }

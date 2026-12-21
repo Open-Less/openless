@@ -3,4 +3,7 @@
 #[cfg(any(windows, test))]
 pub mod ime_profile;
 pub mod ime_protocol;
+pub mod input_events;
 pub mod permissions;
+#[cfg(any(windows, test))]
+pub mod shortcuts;

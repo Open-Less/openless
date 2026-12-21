@@ -1,5 +1,5 @@
+use openless_core::shift_translation::*;
 use std::time::{Duration, Instant};
-use openless_desktop_host::shift_translation::*;
 fn context(count: u8) -> ShiftTranslationContext {
     ShiftTranslationContext {
         session_id: openless_core::SessionId::new(),

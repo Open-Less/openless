@@ -45,7 +45,7 @@ pub use playback::Transport;
 use anyhow::Result;
 use gpui::{prelude::*, *};
 use gpui_component::Root;
-use openless_core::{BackendEvent, EventRecvError, HostAction, OpenLessBackend, SettingsRuntime};
+use openless_core::{BackendEvent, CliIntent, EventRecvError, HostAction, OpenLessBackend, SettingsRuntime};
 use shell::{MainShell, Page, Workspace};
 use std::sync::Arc;
 
@@ -474,15 +474,30 @@ fn menus(messages: async_channel::Sender<HostMessage>, cx: &mut App) {
     ]);
 }
 
-fn awake(desktop: Arc<Desktop>, mut main: Option<WindowHandle<Root>>, cx: &mut App) -> Result<()> {
+fn awake(
+    desktop: Arc<Desktop>,
+    initial: Option<CliIntent>,
+    startup_failure: std::sync::mpsc::SyncSender<anyhow::Error>,
+    mut main: Option<WindowHandle<Root>>,
+    cx: &mut App,
+) -> Result<()> {
+    // Linux has a persistent service and a launcher socket. A caption or a
+    // transient capsule must never be responsible for keeping it alive.
+    #[cfg(target_os = "linux")]
+    cx.set_quit_on_last_window(false);
     menus(desktop.messages.clone(), cx);
     let view = cx.new(|cx| Workspace::new(desktop.clone(), cx));
     main_window::set_app_appearance(view.read(cx).prefs.theme_mode);
     let tray = view.update(cx, |s, cx| s.install_tray(cx));
-    let silent = tray && desktop.platform.silent_start(&view.read(cx).prefs);
-    view.update(cx, |s, _| {
-        s.hidden = silent && !cfg!(target_os = "macos");
+    let silent = initial.is_some()
+        || ((tray || cfg!(target_os = "linux")) && desktop.platform.silent_start(&view.read(cx).prefs));
+    let needs_window = !silent || cfg!(windows);
+    view.update(cx, |s, cx| {
+        s.hidden = silent && cfg!(windows);
         s.tray_active = tray;
+        if let Some(intent) = initial {
+            s.dispatch_command(intent, cx);
+        }
     });
     if let Some(window) = main.take()
         && window
@@ -505,14 +520,14 @@ fn awake(desktop: Arc<Desktop>, mut main: Option<WindowHandle<Root>>, cx: &mut A
                 }
             })
             .is_ok()
-        && (!silent || !cfg!(target_os = "macos"))
+        && needs_window
     {
         main = Some(window);
     }
     if silent && cfg!(target_os = "macos") {
         main_window::set_dock_visible(false);
     }
-    if (!silent || !cfg!(target_os = "macos")) && main.is_none() {
+    if needs_window && main.is_none() {
         main = Some(open_main(&view, silent, cx)?);
     }
     let send = desktop.messages.clone();
@@ -593,6 +608,16 @@ fn awake(desktop: Arc<Desktop>, mut main: Option<WindowHandle<Root>>, cx: &mut A
                 }
                 view.update(cx, |s, cx| match message {
                     HostMessage::Started(result) => {
+                        // A command-only launch has no visible error panel. Return
+                        // the startup error to main after the GPUI cleanup hooks run.
+                        let result = match result {
+                            Err(error) if initial.is_some() => {
+                                let _ = startup_failure.try_send(error);
+                                cx.stop_event_loop();
+                                return;
+                            }
+                            result => result,
+                        };
                         if result.is_ok()
                             && let Err(error) = platform.start(&s.desktop.core)
                         {
@@ -715,21 +740,35 @@ fn application(sender: async_channel::Sender<HostMessage>) -> Application {
     app
 }
 
-pub fn run(desktop: Desktop) -> Result<()> {
-    startup::mark(startup::Step::Host);
-    application(desktop.messages.clone()).run(move |cx| {
+fn launch(
+    messages: async_channel::Sender<HostMessage>,
+    start: impl FnOnce(&mut App, std::sync::mpsc::SyncSender<anyhow::Error>) + 'static,
+) -> Result<()> {
+    let (failure, error) = std::sync::mpsc::sync_channel(1);
+    application(messages).run(move |cx| {
         startup::mark(startup::Step::Window);
         gpui_component::init(cx);
-        if let Err(e) = awake(Arc::new(desktop), None, cx) {
-            eprintln!("OpenLess startup: {e:#}");
-            cx.quit();
-        }
+        start(cx, failure);
     });
-    Ok(())
+    match error.try_recv() {
+        Ok(error) => Err(error),
+        Err(_) => Ok(()),
+    }
+}
+
+pub fn run(desktop: Desktop, initial: Option<CliIntent>) -> Result<()> {
+    startup::mark(startup::Step::Host);
+    launch(desktop.messages.clone(), move |cx, failure| {
+        if let Err(error) = awake(Arc::new(desktop), initial, failure.clone(), None, cx) {
+            let _ = failure.try_send(error);
+            cx.stop_event_loop();
+        }
+    })
 }
 
 pub fn bootstrap(
     messages: async_channel::Sender<HostMessage>,
+    initial: Option<CliIntent>,
     connect: impl FnOnce() -> Result<Desktop> + Send + 'static,
 ) -> Result<()> {
     let (send, inbox) = async_channel::bounded(1);
@@ -740,9 +779,7 @@ pub fn bootstrap(
             startup::mark(startup::Step::Host);
             let _ = send.send_blocking(result);
         })?;
-    application(messages).run(move |cx| {
-        startup::mark(startup::Step::Window);
-        gpui_component::init(cx);
+    launch(messages, move |cx, failure| {
         cx.spawn(async move |cx| {
             use futures_util::future::{Either, select};
             let receive = Box::pin(inbox.recv());
@@ -755,10 +792,12 @@ pub fn bootstrap(
             {
                 Either::Left((result, _)) => result,
                 Either::Right((_, wait)) => {
-                    screen = cx
-                        .update(|cx| startup::window(None, false, cx))
-                        .ok()
-                        .and_then(Result::ok);
+                    if initial.is_none() {
+                        screen = cx
+                            .update(|cx| startup::window(None, false, cx))
+                            .ok()
+                            .and_then(Result::ok);
+                    }
                     wait.await
                 }
             };
@@ -766,17 +805,19 @@ pub fn bootstrap(
                 let result = result
                     .map_err(anyhow::Error::from)
                     .and_then(|value| value)
-                    .and_then(|desktop| awake(Arc::new(desktop), screen, cx));
+                    .and_then(|desktop| awake(Arc::new(desktop), initial, failure.clone(), screen, cx));
                 if let Err(e) = result {
                     log::error!("Startup: {e:#}");
-                    if let Err(error) = startup::window(screen, true, cx) {
-                        eprintln!("OpenLess startup failed: {error}");
-                        cx.quit();
+                    if initial.is_some() {
+                        let _ = failure.try_send(e);
+                        cx.stop_event_loop();
+                    } else if let Err(error) = startup::window(screen, true, cx) {
+                        let _ = failure.try_send(error);
+                        cx.stop_event_loop();
                     }
                 }
             });
         })
         .detach();
-    });
-    Ok(())
+    })
 }

@@ -54,6 +54,7 @@ impl HostProfileFactories for PlatformProfile {}
 pub enum HostShortcutRules {
     Macos,
     Windows,
+    Linux,
     Generic,
 }
 
@@ -61,8 +62,8 @@ impl openless_core::ShortcutPlatformRules for HostShortcutRules {
     fn cmd_maps_to_ctrl(&self) -> bool {
         matches!(self, Self::Windows)
     }
-    fn supports_less_computer_hotkeys(&self) -> bool {
-        !matches!(self, Self::Macos)
+    fn symbol_implies_shift(&self) -> bool {
+        matches!(self, Self::Linux)
     }
     fn supports_trigger(&self, trigger: &str) -> bool {
         matches!(self, Self::Macos) && trigger == "MacDictationKey"
@@ -71,17 +72,16 @@ impl openless_core::ShortcutPlatformRules for HostShortcutRules {
         matches!(self, Self::Windows)
     }
     fn legacy_fn_key_code(&self) -> &'static str {
-        if matches!(self, Self::Windows) {
-            "ControlRight"
-        } else {
-            "Fn"
+        match self {
+            Self::Windows | Self::Linux => "ControlRight",
+            Self::Macos | Self::Generic => "Fn",
         }
     }
     fn cmd_display_label(&self) -> &'static str {
         match self {
             Self::Macos => "Cmd",
             Self::Windows => "Ctrl",
-            Self::Generic => "Super",
+            Self::Linux | Self::Generic => "Super",
         }
     }
     fn alt_display_label(&self) -> &'static str {
@@ -158,7 +158,6 @@ fn desktop_hotkeys(
     hint: &str,
 ) -> HotkeyPlatformProfile {
     HotkeyPlatformProfile {
-        supports_qa_hotkey: true,
         capability: HotkeyCapability {
             adapter,
             available_triggers,

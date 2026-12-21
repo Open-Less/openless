@@ -303,9 +303,10 @@ fn injected_profiles_control_partial_hotkeys_selection_defaults_and_qa_migration
         }
         let qa = json!({"primary":"F9","modifiers":["ctrl"]});
         let mut input = json!({});
-        input[concat!("qa", "Hotkey")] = qa;
+        input[concat!("qa", "Hotkey")] = qa.clone();
         let decoded = decode(input, &profile);
-        assert_eq!(decoded.qa_hotkey.is_some(), profile.hotkeys.supports_qa_hotkey);
+        assert_eq!(serde_json::to_value(&decoded).unwrap()["qaHotkey"], qa);
+        assert!(openless_core::HotkeyRuntimeTarget::from_preferences(&decoded, &profile).qa.is_none());
     }
     // Exercise overlap independently of Windows' legacy-user special case.
     let mut profile = PlatformProfile::macos(false);

@@ -13,6 +13,9 @@ workspace = true
 openless-core = { path = "../../crates/core" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+global-hotkey = "0.6"
+log = "0.4"
+parking_lot = "0.12"
 block2 = "0.5"
 dispatch2 = "0.3"
 objc2 = { version = "0.5", features = ["exception"] }

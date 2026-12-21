@@ -40,6 +40,8 @@ enum QaSubmission {
     },
 }
 
+pub const VOICE_QUESTIONS_UNAVAILABLE: &str = "Voice questions are unavailable in this build.";
+
 #[derive(Clone)]
 pub struct QaService {
     runtime: Arc<dyn QaRuntimeAdapter>,
@@ -95,14 +97,6 @@ impl QaService {
             .expect("QA responder lock poisoned")
             .as_ref()
             .and_then(Weak::upgrade)
-    }
-
-    fn ensure_mode_available(&self, edit_instruction_mode: bool) -> Result<(), BackendError> {
-        if edit_instruction_mode {
-            Ok(())
-        } else {
-            self.ensure_questions_available()
-        }
     }
 
     pub fn standalone_history_sink(&self) -> Arc<standalone::AskHistorySink> {
@@ -248,7 +242,9 @@ impl QaService {
                 .expect("QA presentation lock poisoned");
             let previous = {
                 let mut state = self.state.lock().expect("QA state lock poisoned");
-                self.ensure_mode_available(state.snapshot.edit_instruction_mode)?;
+                if !state.snapshot.edit_instruction_mode {
+                    self.ensure_voice_questions_available()?;
+                }
                 ensure_qa_idle(&state.snapshot)?;
                 self.voice_sessions
                     .acquire(session_id, crate::voice_session::VoiceSessionKind::Qa)?;
@@ -336,9 +332,6 @@ impl QaService {
     }
 
     async fn submit_inner(&self, submission: QaSubmission) -> Result<(), BackendError> {
-        if matches!(&submission, QaSubmission::Captured(_)) {
-            self.ensure_questions_available()?;
-        }
         let _runtime = self.begin_runtime_work()?;
         let options = match &submission {
             QaSubmission::ScopedText { options, .. } => options.clone(),
@@ -375,7 +368,6 @@ impl QaService {
                 .expect("QA presentation lock poisoned");
             let previous = {
                 let mut state = self.state.lock().expect("QA state lock poisoned");
-                self.ensure_mode_available(state.snapshot.edit_instruction_mode)?;
                 ensure_qa_idle(&state.snapshot)?;
                 if state.snapshot.edit_instruction_mode && options != QaTextOptions::default() {
                     return Err(BackendError::new(
@@ -980,13 +972,13 @@ impl QaApi for QaService {
         *self.responder.lock().expect("QA responder lock poisoned") = Some(responder);
     }
 
-    fn ensure_questions_available(&self) -> Result<(), BackendError> {
-        if self.runtime.questions_available() {
+    fn ensure_voice_questions_available(&self) -> Result<(), BackendError> {
+        if self.runtime.voice_questions_available() {
             Ok(())
         } else {
             Err(BackendError::new(
                 BackendErrorCode::Unsupported,
-                "Ask is unavailable in this build.",
+                VOICE_QUESTIONS_UNAVAILABLE,
             ))
         }
     }
@@ -1026,13 +1018,6 @@ impl QaApi for QaService {
                 .presentation
                 .lock()
                 .expect("QA presentation lock poisoned");
-            let edit = service
-                .state
-                .lock()
-                .expect("QA state lock poisoned")
-                .snapshot
-                .edit_instruction_mode;
-            service.ensure_mode_available(edit)?;
             service.host_actions.request(HostAction::ShowQa)?;
             let mut state = service.state.lock().expect("QA state lock poisoned");
             state.snapshot.panel_open = true;
@@ -1058,7 +1043,7 @@ impl QaApi for QaService {
     fn start_question(&self) -> BoxFuture<'static, Result<(), BackendError>> {
         let service = self.clone();
         Box::pin(async move {
-            service.ensure_questions_available()?;
+            service.ensure_voice_questions_available()?;
             service.begin_recording().await
         })
     }
@@ -1168,7 +1153,6 @@ impl QaApi for QaService {
     ) -> BoxFuture<'static, Result<(), BackendError>> {
         let service = self.clone();
         Box::pin(async move {
-            service.ensure_mode_available(enabled)?;
             let _presentation = service
                 .presentation
                 .lock()

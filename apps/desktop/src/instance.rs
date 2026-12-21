@@ -30,9 +30,6 @@ pub fn own(
     let Some(endpoint) = platform::connect(&events, requested, acquired)? else {
         return Ok(None);
     };
-    if let Some(intent) = requested {
-        let _ = events.try_send(HostMessage::Command(intent));
-    }
     Ok(Some(Owner {
         _endpoint: endpoint,
         _lease: lease,

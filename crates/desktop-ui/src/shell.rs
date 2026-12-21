@@ -433,9 +433,6 @@ impl Workspace {
         self.reload(cx);
     }
     pub fn dispatch_command(&mut self, intent: openless_core::CliIntent, cx: &mut Context<Self>) {
-        if matches!(intent, openless_core::CliIntent::ToggleQa) {
-            return;
-        }
         if !self.ready {
             if self.commands.len() < 32 {
                 self.commands.push_back(intent)

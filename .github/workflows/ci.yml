@@ -376,6 +376,7 @@ jobs:
           # The server must stay ready between tests when the last X11 client disconnects.
           xvfb-run -a --server-args='-screen 0 1280x1024x24 -noreset' \
             cargo test --locked -p openless-linux-host --lib references_x11_ -- --ignored --test-threads=1
+          xvfb-run -a cargo test --locked -p openless-linux-host --lib x11_hotkeys::tests::xvfb:: -- --ignored --test-threads=1
 
       - uses: ./.github/actions/save-rust-target-cache
         with:

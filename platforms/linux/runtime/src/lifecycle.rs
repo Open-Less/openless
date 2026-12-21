@@ -17,13 +17,15 @@ impl Shutdown {
     pub fn request(&self) -> bool {
         let first = !self.requested.swap(true, Ordering::AcqRel);
         if first {
-            self.wake.notify_one();
+            self.wake.notify_waiters();
         }
         first
     }
     async fn wait(&self) {
         loop {
             let notified = self.wake.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if self.is_requested() {
                 return;
             }
@@ -104,11 +106,26 @@ pub(super) async fn wait_and_shutdown(host: Arc<crate::Host>, signals: Option<Si
     }
 }
 
-pub(super) fn watch_login(host: Arc<crate::Host>) {
+pub(super) async fn wait_for_initial_login(
+    probe: tokio::sync::oneshot::Receiver<()>,
+    shutdown: &Shutdown,
+) -> bool {
+    if shutdown.is_requested() {
+        return false;
+    }
+    tokio::select! {
+        _ = probe => !shutdown.is_requested(),
+        _ = shutdown.wait() => false,
+    }
+}
+
+pub(super) fn watch_login(host: Arc<crate::Host>) -> tokio::sync::oneshot::Receiver<()> {
     use openless_linux_host::session_lifecycle as login;
     let headless = host.headless;
     login::fence_capture(true);
     let (ready, initial) = std::sync::mpsc::sync_channel(1);
+    let (probe_tx, probe_rx) = tokio::sync::oneshot::channel();
+    let mut probe_tx = Some(probe_tx);
     let started = std::thread::Builder::new()
         .name("openless-login1".into())
         .spawn(move || {
@@ -223,6 +240,9 @@ pub(super) fn watch_login(host: Arc<crate::Host>) {
                     restore_access = false;
                 }
                 let _ = ready.try_send(());
+                if let Some(tx) = probe_tx.take() {
+                    let _ = tx.send(());
+                }
                 if blocked {
                     let _ = host
                         .host_events
@@ -240,6 +260,7 @@ pub(super) fn watch_login(host: Arc<crate::Host>) {
     } else if !headless && initial.recv_timeout(Duration::from_secs(8)).is_err() {
         log::warn!("[login1] initial probe delayed; capture remains fenced until it completes");
     }
+    probe_rx
 }
 
 #[cfg(test)]
@@ -273,6 +294,60 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
+        });
+    }
+    #[test]
+    fn request_wakes_all_waiters() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let shutdown = Arc::new(Shutdown::default());
+            let first_waiter = shutdown.clone();
+            let second_waiter = shutdown.clone();
+            let first = tokio::spawn(async move {
+                first_waiter.wait().await;
+            });
+            let second = tokio::spawn(async move {
+                second_waiter.wait().await;
+            });
+            tokio::task::yield_now().await;
+            shutdown.request();
+            tokio::time::timeout(Duration::from_millis(100), async {
+                first.await.unwrap();
+                second.await.unwrap();
+            })
+            .await
+            .unwrap();
+        });
+    }
+    #[test]
+    fn initial_login_wait_completes_on_probe_drop_or_shutdown() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let shutdown = Arc::new(Shutdown::default());
+            let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+            let _ = ready_tx.send(());
+            assert!(wait_for_initial_login(ready_rx, &shutdown).await);
+
+            let (dropped_tx, dropped_rx) = tokio::sync::oneshot::channel::<()>();
+            drop(dropped_tx);
+            assert!(wait_for_initial_login(dropped_rx, &shutdown).await);
+
+            let (_pending_tx, pending_rx) = tokio::sync::oneshot::channel::<()>();
+            let waiting = shutdown.clone();
+            let task = tokio::spawn(async move {
+                wait_for_initial_login(pending_rx, &waiting).await
+            });
+            tokio::task::yield_now().await;
+            shutdown.request();
+            let continued = tokio::time::timeout(Duration::from_millis(100), task)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!continued);
+
+            let (late_tx, late_rx) = tokio::sync::oneshot::channel();
+            let _ = late_tx.send(());
+            assert!(!wait_for_initial_login(late_rx, &shutdown).await);
         });
     }
 }

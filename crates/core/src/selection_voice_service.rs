@@ -1411,7 +1411,6 @@ impl SelectionVoiceApi for SelectionVoiceService {
                         ..
                     } => {
                         let qa = service.qa()?;
-                        qa.ensure_questions_available()?;
                         qa.show().await?;
                         qa.set_edit_instruction_mode(false).await?;
                         qa.submit_captured_text(crate::QaInput {

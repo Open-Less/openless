@@ -19,6 +19,7 @@ pub type Renderer = fn(DesktopSession, mpsc::Receiver<DesktopEvent>) -> anyhow::
 
 #[derive(Clone)]
 pub struct DesktopSession {
+    pub initial_intent: Option<openless_core::CliIntent>,
     pub core: Arc<OpenLessBackend>,
     pub settings: Arc<dyn SettingsRuntime>,
     host: Arc<Host>,
@@ -153,7 +154,8 @@ impl DesktopSession {
         Ok(())
     }
     pub fn capture_shortcuts(&self, active: bool, owner: uuid::Uuid) -> Result<(), String> {
-        self.host.shortcut_recording_active.set(active, owner)
+        self.host.shortcut_recording_active
+            .set(active, crate::shortcut_capture::Owner::Desktop(owner))
     }
 
     pub fn quit(&self) {
@@ -165,16 +167,18 @@ pub(super) fn run(
     host: Arc<Host>,
     runtime: &Runtime,
     signals: Option<lifecycle::Signals>,
+    initial_intent: Option<openless_core::CliIntent>,
     render: Renderer,
     events: mpsc::Receiver<DesktopEvent>,
 ) -> bool {
     let (Some(core), Some(settings)) = (&host.backend, &host.settings_runtime) else {
-        log::error!("Desktop could not open the Linux application services");
+        eprintln!("OpenLess: could not open the Linux application services");
         host.shutdown.request();
         runtime.block_on(lifecycle::wait_and_shutdown(host, signals));
         return false;
     };
     let session = DesktopSession {
+        initial_intent,
         core: core.clone(),
         settings: settings.clone(),
         host: host.clone(),
@@ -186,7 +190,7 @@ pub(super) fn run(
     };
     host.shutdown.request();
     if let Err(error) = &launched {
-        log::error!("Desktop: {error:#}");
+        eprintln!("OpenLess: desktop startup failed: {error:#}");
     }
     runtime.block_on(cleanup).unwrap_or(false) && launched.is_ok()
 }

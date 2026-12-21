@@ -1127,8 +1127,9 @@ pub trait QaRuntimeAdapter: Send + Sync {
     /// Discard selection data captured for a previous Ask window invocation.
     fn clear_pending_input(&self) {}
 
-    /// Whether this adapter supports questions in addition to selection editing.
-    fn questions_available(&self) -> bool {
+    /// Whether a voice question can be recorded and stopped by the user.
+    /// Text requests and selection editing do not require a recording surface.
+    fn voice_questions_available(&self) -> bool {
         true
     }
 
@@ -1254,8 +1255,8 @@ pub trait QaApi: Send + Sync {
             "askReferenceUnavailable",
         ))
     }
-    /// Reject an explicitly requested question before a host changes state.
-    fn ensure_questions_available(&self) -> Result<(), BackendError> {
+    /// Reject a voice question before acquiring a recording session.
+    fn ensure_voice_questions_available(&self) -> Result<(), BackendError> {
         Ok(())
     }
 

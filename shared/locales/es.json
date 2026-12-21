@@ -235,7 +235,7 @@
     "unassigned": "Sin asignar",
     "assigned": "Asignado",
     "noResults": "No hay comandos coincidentes",
-    "shortcutHint": "Elige las teclas del atajo. Esc cancela la captura. Se comprobarán los conflictos antes de guardar.",
+    "shortcutHint": "Haz clic en un atajo para grabarlo; pulsa Esc para cancelar. Los conflictos dentro de la app se comprueban automáticamente; los de otras apps o extensiones del navegador no siempre se pueden detectar.",
     "fontSize": "Tamaño de la interfaz",
     "typography": "Tipografía",
     "fontSearch": "Search local font families",
@@ -2771,6 +2771,8 @@
       "macEventTap": "Event Tap de macOS",
       "windowsLowLevel": "Detector de teclado de bajo nivel de Windows",
       "fcitx5": "Complemento de entrada fcitx5",
+      "x11": "Atajos globales de X11",
+      "xdgGlobalShortcuts": "Portal XDG de atajos globales",
       "unavailable": "No disponible"
     }
   },

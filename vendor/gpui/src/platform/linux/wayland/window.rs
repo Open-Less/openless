@@ -308,8 +308,14 @@ impl WaylandWindow {
         parent: Option<XdgToplevel>,
         output: Option<Output>,
     ) -> anyhow::Result<(Self, ObjectId)> {
-        let surface = globals.compositor.create_surface(&globals.qh, ());
         let overlay = params.kind == WindowKind::PopUp && !params.focus;
+        // An xdg_toplevel cannot opt out of keyboard focus. The compositor
+        // may activate it, moving the caret away from the dictation target.
+        anyhow::ensure!(
+            !overlay || globals.layer_shell.is_some(),
+            "Non-activating overlays require Wayland layer-shell"
+        );
+        let surface = globals.compositor.create_surface(&globals.qh, ());
         let role = if let Some(manager) = globals.layer_shell.as_ref().filter(|_| overlay) {
             let layer = manager.get_layer_surface(
                 &surface,

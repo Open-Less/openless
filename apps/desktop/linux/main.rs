@@ -127,11 +127,7 @@ fn render(
     mut events: tokio::sync::mpsc::Receiver<DesktopEvent>,
 ) -> anyhow::Result<()> {
     let (messages, inbox) = async_channel::bounded(256);
-    if let Some(intent) = openless_core::parse_cli_intent(&std::env::args().collect::<Vec<_>>()) {
-        messages
-            .try_send(HostMessage::Command(intent))
-            .map_err(|_| anyhow::anyhow!("Desktop inbox closed"))?;
-    }
+    let initial = session.initial_intent;
     let send = messages.clone();
     let session_headless = session.is_headless();
     let bridge = tokio::spawn(async move {
@@ -172,12 +168,15 @@ fn render(
             }
         }
     });
-    let result = openless_ui::run(Desktop {
-        core: session.core.clone(),
-        platform: Arc::new(Linux(session, uuid::Uuid::new_v4())),
-        messages,
-        inbox,
-    });
+    let result = openless_ui::run(
+        Desktop {
+            core: session.core.clone(),
+            platform: Arc::new(Linux(session, uuid::Uuid::new_v4())),
+            messages,
+            inbox,
+        },
+        initial,
+    );
     bridge.abort();
     result
 }

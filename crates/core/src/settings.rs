@@ -163,7 +163,11 @@ impl HotkeyRuntimeTarget {
             } else {
                 None
             },
-            qa_companion_key: preferences.qa_companion_key.clone(),
+            qa_companion_key: if profile.hotkeys.supports_qa_hotkey {
+                preferences.qa_companion_key.clone()
+            } else {
+                String::new()
+            },
             quick_note: preferences.quick_note_hotkey.clone(),
             translation: preferences.translation_hotkey.clone(),
             skip_auto_style: preferences.skip_auto_style_hotkey.clone(),
@@ -171,9 +175,12 @@ impl HotkeyRuntimeTarget {
             open_app: preferences.open_app_hotkey.clone(),
             selection_polish: preferences.selection_polish_hotkey.clone(),
             coding_agent_enabled: preferences.less_computer_available(),
-            coding_agent_voice: preferences.coding_agent_voice_hotkey.clone(),
-            coding_agent_panel: preferences.coding_agent_panel_hotkey.clone(),
-            coding_agent_quick: preferences.coding_agent_quick_hotkey.clone(),
+            coding_agent_voice: profile.hotkeys.supports_less_computer_hotkeys
+                .then(|| preferences.coding_agent_voice_hotkey.clone()).flatten(),
+            coding_agent_panel: profile.hotkeys.supports_less_computer_hotkeys
+                .then(|| preferences.coding_agent_panel_hotkey.clone()).flatten(),
+            coding_agent_quick: profile.hotkeys.supports_less_computer_hotkeys
+                .then(|| preferences.coding_agent_quick_hotkey.clone()).flatten(),
             style_packs: preferences.style_pack_hotkeys.clone(),
         }
     }
@@ -451,10 +458,13 @@ mod tests {
             )),
             ..previous.clone()
         };
+        let mut with_panel = PlatformProfile::linux();
+        with_panel.hotkeys.supports_qa_hotkey = true;
         for (profile, registers) in [
-            (PlatformProfile::linux(), true),
-            (PlatformProfile::macos(false), true),
-            (PlatformProfile::windows(), true),
+            (with_panel, true),
+            (PlatformProfile::linux(), false),
+            (PlatformProfile::macos(false), false),
+            (PlatformProfile::windows(), false),
             (PlatformProfile::android(true), false),
             (PlatformProfile::harmony(), false),
         ] {

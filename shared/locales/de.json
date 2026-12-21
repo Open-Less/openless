@@ -235,7 +235,7 @@
     "unassigned": "Nicht zugewiesen",
     "assigned": "Zugewiesen",
     "noResults": "Keine passenden Befehle",
-    "shortcutHint": "Tasten für den Kurzbefehl drücken. Esc bricht die Eingabe ab. Konflikte werden vor dem Speichern geprüft.",
+    "shortcutHint": "Zum Aufnehmen klicken, mit Esc abbrechen. App-interne Konflikte werden automatisch geprüft; Belegungen durch andere Apps oder Browsererweiterungen lassen sich nicht vollständig erkennen.",
     "fontSize": "Oberflächengröße",
     "typography": "Typografie",
     "fontSearch": "Search local font families",
@@ -2771,6 +2771,8 @@
       "macEventTap": "macOS Event Tap",
       "windowsLowLevel": "Windows-Tastaturüberwachung (Low-Level-Hook)",
       "fcitx5": "fcitx5-Eingabemethoden-Plugin",
+      "x11": "Globale X11-Tastenkürzel",
+      "xdgGlobalShortcuts": "XDG-Portal für globale Tastenkürzel",
       "unavailable": "Nicht verfügbar"
     }
   },

@@ -81,10 +81,14 @@ pub(crate) fn handle_button(button: u8, down: bool, modifiers: [bool; 4]) -> boo
     let Some(binding) = state.as_mut().filter(|b| b.button == button) else {
         return false;
     };
+    if binding.muted.load(Ordering::Acquire) {
+        release_held(binding);
+        return false;
+    }
     if binding.held == down {
         return binding.held;
     }
-    if down && (binding.muted.load(Ordering::Acquire) || binding.modifiers != modifiers) {
+    if down && binding.modifiers != modifiers {
         return false;
     }
     let at = Instant::now();
@@ -104,7 +108,6 @@ fn release_held(binding: &mut Binding) {
     }
 }
 
-#[cfg(target_os = "macos")]
 pub(crate) fn release() {
     if let Some(binding) = ACTIVE.lock().as_mut() {
         release_held(binding);
@@ -116,5 +119,54 @@ impl Drop for MouseDictationMonitor {
         if let Some(mut binding) = ACTIVE.lock().take() {
             release_held(&mut binding);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    struct ClearActive;
+
+    impl Drop for ClearActive {
+        fn drop(&mut self) {
+            *ACTIVE.lock() = None;
+        }
+    }
+
+    #[test]
+    fn release_and_muted_edges_interrupt_once_without_swallowing() {
+        let _monitor_guard = crate::side_aware_combo::TEST_MONITOR_LOCK.blocking_lock();
+        let _clear = ClearActive;
+        let muted = Arc::new(AtomicBool::new(false));
+        let (send, rx) = mpsc::channel();
+        *ACTIVE.lock() = Some(Binding {
+            button: 4,
+            modifiers: [false; 4],
+            held: false,
+            muted: Arc::clone(&muted),
+            send,
+        });
+
+        assert!(handle_button(4, true, [false; 4]));
+        assert!(matches!(rx.try_recv(), Ok(Edge::Pressed { .. })));
+
+        muted.store(true, Ordering::Release);
+        release();
+        assert!(matches!(rx.try_recv(), Ok(Edge::Released { .. })));
+        release();
+        assert!(!handle_button(4, false, [false; 4]));
+        assert!(!handle_button(4, true, [false; 4]));
+        assert!(rx.try_recv().is_err());
+
+        muted.store(false, Ordering::Release);
+        assert!(handle_button(4, true, [false; 4]));
+        assert!(matches!(rx.try_recv(), Ok(Edge::Pressed { .. })));
+        muted.store(true, Ordering::Release);
+        assert!(!handle_button(4, false, [false; 4]));
+        assert!(matches!(rx.try_recv(), Ok(Edge::Released { .. })));
+        release();
+        assert!(rx.try_recv().is_err());
     }
 }

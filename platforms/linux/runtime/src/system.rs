@@ -405,7 +405,6 @@ mod tests {
             voice_edit: Arc::new(crate::voice_edit::VoiceEdit::default()),
             text_access: Default::default(),
             global_shortcuts: Default::default(),
-            x11_hotkeys_active: Default::default(),
             tray_active: Default::default(),
             discovery: Default::default(),
             mic_monitor: Arc::new(Mutex::new(None)),

@@ -3,14 +3,12 @@ use crate::{
     desktop_host::{self, runtime, AppHandle},
     hotkey::{self, HotkeyEvent, HotkeyMonitor, ShiftTranslationContext},
     mouse_dictation::MouseDictationMonitor,
-    shortcut_binding::{
-        binding_requires_mouse_hook, binding_requires_side_aware_hook, legacy_modifier_trigger,
-    },
     side_aware_combo::SideAwareComboMonitor,
     types::{HotkeyBinding, HotkeyInstallError, HotkeyStatusState, HotkeyTrigger, ShortcutBinding},
 };
 use openless_core::SelectionVoiceHotkeyEdge as SelectionEdge;
 use openless_core::{
+    binding_requires_mouse_hook, binding_requires_side_aware_hook, legacy_modifier_trigger,
     BackendError, BackendErrorCode, DictationHotkeyEdge as Edge, DictationOutputTarget,
     DictationPhase, DictationStartOptions, DictationStopOptions, HostAction,
     HotkeyRuntimeTarget as Target, HotkeyStatus, OpenLessBackend, SettingsEffectFailure as Failure,
@@ -31,6 +29,12 @@ use std::{
 
 #[derive(Default)]
 struct Registration {
+    // The only strong reference. Dropped before any native monitor emits its
+    // final release, so queued work cannot outlive a registration.
+    lifetime: Arc<()>,
+    // Cleared when capture unregisters OS combinations. If the settings
+    // transaction installs a target, keep the validated handles on resume.
+    installed: Option<Target>,
     modifier: Option<HotkeyMonitor>,
     picker_conflicts: [bool; 4],
     side: Option<SideAwareComboMonitor>,
@@ -38,14 +42,62 @@ struct Registration {
     #[cfg(target_os = "macos")]
     dictation_key: Option<crate::macos_dictation_key::Monitor>,
     combos: Vec<ComboHotkeyMonitor>,
-    combo_specs: Vec<(Shortcut, ShortcutBinding)>,
-    dictation_tx: Option<mpsc::Sender<HotkeyEvent>>,
-    combos_suspended: bool,
-    conflicts: Vec<(ShortcutBinding, String)>,
+    conflicts: Vec<(Shortcut, ShortcutBinding, String)>,
 }
 
 impl Registration {
-    fn conflict(&mut self, binding: ShortcutBinding, error: impl std::fmt::Display) {
+    fn suspend(&mut self) {
+        self.installed = None;
+        if let Some(monitor) = &self.modifier {
+            monitor.set_recording_active(true);
+            monitor.reset_held_state();
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(monitor) = &self.dictation_key {
+            monitor.release_held();
+        }
+        self.combos.clear();
+    }
+
+    fn resume_if_installed(&self, target: &Target) -> bool {
+        if self.installed.as_ref() != Some(target) {
+            return false;
+        }
+        if let Some(monitor) = &self.modifier {
+            monitor.set_recording_active(false);
+        }
+        true
+    }
+
+    // Keep reporting previously unavailable bindings without trapping the
+    // user in a configuration they can no longer edit.
+    fn check_edits(
+        &self,
+        previous: &[(Shortcut, ShortcutBinding, String)],
+    ) -> Result<(), BackendError> {
+        let errors = self
+            .conflicts
+            .iter()
+            .filter(|(action, key, _)| {
+                !previous
+                    .iter()
+                    .any(|(old, binding, _)| old == action && key == binding)
+            })
+            .map(|(_, _, message)| message.as_str())
+            .collect::<Vec<_>>();
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(invalid(errors.join("\n")))
+        }
+    }
+
+    fn conflict(
+        &mut self,
+        action: Shortcut,
+        binding: ShortcutBinding,
+        error: impl std::fmt::Display,
+    ) {
         let keys = binding
             .modifiers
             .iter()
@@ -53,11 +105,12 @@ impl Registration {
             .map(String::as_str)
             .collect::<Vec<_>>()
             .join("+");
-        self.conflicts.push((binding, format!("{keys}: {error}")));
+        self.conflicts
+            .push((action, binding, format!("{keys}: {error}")));
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 enum Shortcut {
     Dictate,
     Note,
@@ -90,23 +143,11 @@ fn active_context(
     translation: bool,
 ) -> Option<ShiftTranslationContext> {
     let core = weak.upgrade()?;
-    let state = core.snapshot();
-    if !matches!(
-        state.dictation.phase,
-        DictationPhase::Starting | DictationPhase::Recording
-    ) {
-        return None;
+    let mut context = ShiftTranslationContext::for_recording(&core)?;
+    if !translation {
+        context.tap_count = 1;
     }
-    Some(ShiftTranslationContext {
-        session_id: state.dictation.session_id?,
-        preferences_revision: state.preferences_revision,
-        tap_count: if translation {
-            core.get_preferences().translation_shift_tap_count()
-        } else {
-            1
-        },
-        held_recording_key: None,
-    })
+    Some(context)
 }
 
 fn relay<T: Send + 'static>(
@@ -124,39 +165,25 @@ fn relay<T: Send + 'static>(
     Ok(())
 }
 
-async fn dispatch(
-    core: Arc<OpenLessBackend>,
-    edge: Edge,
-    activation: Arc<Mutex<VoiceActivationFeedback>>,
-) {
-    if let Some(changed) = core.accept_voice_activation_hotkey_edge(edge) {
-        if changed {
-            activation
-                .lock()
-                .request(core.voice_activation_hotkey_intent());
-            report(&core, core.reconcile_voice_activation_hotkey().await);
-        }
-        return;
-    }
-    report(&core, core.dispatch_dictation_hotkey_edge(edge).await);
-}
-
-// Enter Core's synchronous edge arbitration in FIFO order, but let the
-// runtime drive every subsequent await. A start cue, network preparation or
-// transcription must never hold a physical key release behind it.
 fn submit_edge(
     core: Arc<OpenLessBackend>,
     edge: Edge,
     activation: Arc<Mutex<VoiceActivationFeedback>>,
 ) {
-    let runtime = runtime::handle();
-    let _entered = runtime.enter();
-    let mut task = Box::pin(dispatch(core, edge, activation));
-    let waker = futures_util::task::noop_waker();
-    let mut cx = std::task::Context::from_waker(&waker);
-    if std::future::Future::poll(task.as_mut(), &mut cx).is_pending() {
-        runtime.spawn(task);
+    let _entered = runtime::handle().enter();
+    if let Some(changed) = core.accept_voice_activation_hotkey_edge(edge) {
+        if changed {
+            activation
+                .lock()
+                .request(core.voice_activation_hotkey_intent());
+            runtime::spawn(async move {
+                report(&core, core.reconcile_voice_activation_hotkey().await);
+            });
+        }
+        return;
     }
+    let pending = core.submit_dictation_hotkey_edge(edge, DictationStartOptions::default());
+    runtime::spawn(async move { report(&core, pending.await) });
 }
 
 fn report<T>(core: &OpenLessBackend, result: Result<T, BackendError>) {
@@ -261,14 +288,16 @@ impl Platform {
         core: &Arc<OpenLessBackend>,
         keys: mpsc::Sender<HotkeyEvent>,
         command: Shortcut,
+        registration: Weak<()>,
     ) -> impl FnMut(Combo) + Send + 'static {
         let muted = self.capturing.clone();
         let weak = Arc::downgrade(core);
         let send = self.host.messages.clone();
         let mut held = None;
         move |edge| {
-            if muted.load(Ordering::Acquire) {
-                held = None;
+            if (registration.strong_count() == 0 || muted.load(Ordering::Acquire))
+                && matches!(edge, Combo::Pressed { .. })
+            {
                 return;
             }
             match (&command, edge) {
@@ -311,6 +340,7 @@ impl Platform {
             anyhow::bail!("Core is shutting down");
         };
         let mut bindings = Registration {
+            installed: Some(target.clone()),
             picker_conflicts: crate::capsule_style_menu::blocked_keys(&target),
             ..Default::default()
         };
@@ -322,7 +352,6 @@ impl Platform {
         };
         let (tx, events) = mpsc::channel();
         let (cancel, esc) = mpsc::channel();
-        let (combined, aborts) = mpsc::channel();
         let shift = target.translation.modifiers.is_empty()
             && target.translation.primary.eq_ignore_ascii_case("shift");
         let translation = (!shift)
@@ -333,17 +362,18 @@ impl Platform {
             .as_ref()
             .and_then(legacy_modifier_trigger);
         let skip = legacy_modifier_trigger(&target.skip_auto_style);
-        let result = HotkeyMonitor::start(binding, tx.clone(), cancel, combined.clone());
+        let result = HotkeyMonitor::start(binding, tx.clone(), cancel);
         let mut status = HotkeyStatus::for_profile(core.platform_profile());
         match result {
             Ok(monitor) => {
                 monitor.update_modifier_shortcuts(None, selection, translation);
                 monitor.set_recording_active(self.capturing.load(Ordering::Acquire));
-                if shift
-                    && !matches!(
-                        modifier,
-                        Some(HotkeyTrigger::LeftShift | HotkeyTrigger::RightShift)
-                    )
+                if (cfg!(windows) && translation.is_some())
+                    || (shift
+                        && !matches!(
+                            modifier,
+                            Some(HotkeyTrigger::LeftShift | HotkeyTrigger::RightShift)
+                        ))
                 {
                     let weak = Arc::downgrade(&core);
                     monitor.set_shift_translation_source(Arc::new(move || {
@@ -361,6 +391,24 @@ impl Platform {
                 bindings.modifier = Some(monitor);
             }
             Err(err) => {
+                // Each modifier-only shortcut depends on this listener. Report
+                // failures with its binding so an edit can be rolled back.
+                for (action, key) in [
+                    (Shortcut::Dictate, modifier.map(|_| &target.dictation)),
+                    (
+                        Shortcut::Translate,
+                        (shift || translation.is_some()).then_some(&target.translation),
+                    ),
+                    (Shortcut::Skip, skip.map(|_| &target.skip_auto_style)),
+                    (
+                        Shortcut::Select,
+                        selection.and(target.selection_polish.as_ref()),
+                    ),
+                ] {
+                    if let Some(key) = key {
+                        bindings.conflict(action, key.clone(), &err);
+                    }
+                }
                 status.state = HotkeyStatusState::Failed;
                 status.message = Some(err.to_string());
                 status.last_error = Some(err);
@@ -370,34 +418,84 @@ impl Platform {
         let weak = Arc::downgrade(&core);
         let send = self.host.messages.clone();
         let activation = self.activation.clone();
+        let registration = Arc::downgrade(&bindings.lifetime);
+        #[cfg(target_os = "macos")]
+        let (owner, status_slot) = (Arc::downgrade(&self.registered), self.status.clone());
+        let mut held = None;
         relay("dictation-edges", events, move |event| {
-            if muted.load(Ordering::Acquire) {
+            let current = registration.strong_count() != 0;
+            let recording = muted.load(Ordering::Acquire);
+            #[cfg(target_os = "macos")]
+            if let HotkeyEvent::ListenerFailed { code, message } = event {
+                if !current {
+                    return;
+                }
+                // Carbon registrations must be unregistered on their owner thread.
+                let (owner, weak, registration, status) = (
+                    owner.clone(),
+                    weak.clone(),
+                    registration.clone(),
+                    status_slot.clone(),
+                );
+                let _ = send.send_blocking(HostMessage::OnMain(Box::new(move || {
+                    let (Some(owner), Some(core)) = (owner.upgrade(), weak.upgrade()) else {
+                        return;
+                    };
+                    let mut installed = owner.lock();
+                    if !registration.ptr_eq(&Arc::downgrade(&installed.lifetime)) {
+                        return;
+                    }
+                    *installed = Registration::default();
+                    drop(installed);
+                    let failed = HotkeyStatus {
+                        adapter: crate::types::HotkeyAdapterKind::MacEventTap,
+                        state: HotkeyStatusState::Failed,
+                        message: Some(message.clone()),
+                        last_error: Some(HotkeyInstallError { code, message }),
+                    };
+                    *status.lock() = failed.clone();
+                    core.event_publisher().publish(
+                        None,
+                        openless_core::BackendEventKind::HotkeyStatusChanged(failed),
+                    );
+                })));
+                return;
+            }
+            if (!current || recording) && !matches!(event, HotkeyEvent::Released { .. }) {
                 #[cfg(target_os = "macos")]
-                if matches!(event, HotkeyEvent::FnRecordingPressed) {
+                if current && matches!(event, HotkeyEvent::FnRecordingPressed) {
                     let _ = send.try_send(HostMessage::FnPressed);
                 }
                 return;
             }
             let Some(core) = weak.upgrade() else { return };
             match event {
-                HotkeyEvent::Pressed { press_id, at } => submit_edge(
-                    core,
-                    Edge::Pressed { press_id, at },
-                    activation.clone(),
-                ),
+                HotkeyEvent::Pressed { press_id, at } => {
+                    held = Some((press_id, false));
+                    submit_edge(core, Edge::Pressed { press_id, at }, activation.clone())
+                }
+                HotkeyEvent::Combined { press_id, at } => {
+                    if held == Some((press_id, false)) {
+                        held = Some((press_id, true));
+                        submit_edge(core, Edge::Combined { press_id, at }, activation.clone());
+                    }
+                }
                 HotkeyEvent::Released {
                     press_id,
                     at,
                     combined,
                 } => {
-                    if combined {
-                        core.accept_voice_activation_hotkey_edge(Edge::Combined { press_id, at });
+                    let Some((_, interrupted)) = held.take_if(|(id, _)| *id == press_id) else {
+                        return;
+                    };
+                    if !interrupted && (combined || recording || !current) {
+                        submit_edge(
+                            core.clone(),
+                            Edge::Combined { press_id, at },
+                            activation.clone(),
+                        );
                     }
-                    submit_edge(
-                        core,
-                        Edge::Released { press_id, at },
-                        activation.clone(),
-                    );
+                    submit_edge(core, Edge::Released { press_id, at }, activation.clone());
                 }
                 HotkeyEvent::TranslationShiftTapped(c) => report(
                     &core,
@@ -421,40 +519,31 @@ impl Platform {
                     }));
                 }
                 #[cfg(target_os = "macos")]
-                HotkeyEvent::FnRecordingPressed => {}
+                HotkeyEvent::FnRecordingPressed | HotkeyEvent::ListenerFailed { .. } => {}
             }
         })?;
         let weak = Arc::downgrade(&core);
         let send = self.host.messages.clone();
+        let registration = Arc::downgrade(&bindings.lifetime);
+        let muted = self.capturing.clone();
         relay("cancel", esc, move |()| {
+            if registration.strong_count() == 0 || muted.load(Ordering::Acquire) {
+                return;
+            }
             if let Some(core) = weak.upgrade() {
                 if let Some(id) = core.dictation_cancel_target() {
                     let _ = send.try_send(HostMessage::RecordingEscape(id));
                 }
             }
         })?;
-        let weak = Arc::downgrade(&core);
-        let activation = self.activation.clone();
-        relay("abort", aborts, move |edge| {
-            if let Some(core) = weak.upgrade() {
-                submit_edge(
-                    core,
-                    Edge::Combined {
-                        at: edge.at,
-                        press_id: edge.press_id,
-                    },
-                    activation.clone(),
-                );
-            }
-        })?;
         let mut combos = vec![];
         if !target.dictation.is_unassigned() && modifier.is_none() {
             if binding_requires_side_aware_hook(&target.dictation) {
-                match SideAwareComboMonitor::start(target.dictation.clone(), tx.clone(), combined) {
+                match SideAwareComboMonitor::start(target.dictation.clone(), tx.clone()) {
                     Ok(monitor) => bindings.side = Some(monitor),
                     Err(e) => {
                         status.state = HotkeyStatusState::Failed;
-                        bindings.conflict(target.dictation, e)
+                        bindings.conflict(Shortcut::Dictate, target.dictation, e)
                     }
                 }
             } else {
@@ -479,15 +568,19 @@ impl Platform {
                 .into_iter()
                 .map(|v| (Shortcut::Style(v.pack_id), v.binding)),
         );
-        bindings.dictation_tx = Some(tx.clone());
-        let capturing = self.capturing.load(Ordering::Acquire);
-        bindings.combos_suspended = capturing;
+        // A capture lease mutes delivery, never validation. Acquiring the
+        // native handles here is part of the settings transaction.
         for (command, binding) in combos {
             if binding.is_unassigned() {
                 continue;
             }
             let dictation = matches!(command, Shortcut::Dictate);
-            let route = self.make_combo_route(&core, tx.clone(), command.clone());
+            let route = self.make_combo_route(
+                &core,
+                tx.clone(),
+                command.clone(),
+                Arc::downgrade(&bindings.lifetime),
+            );
             let install = || {
                 if binding_requires_mouse_hook(&binding) {
                     #[cfg(target_os = "macos")]
@@ -505,31 +598,47 @@ impl Platform {
                 #[cfg(target_os = "macos")]
                 if binding.primary == crate::macos_dictation_key::PRIMARY {
                     let (key, receiver) = mpsc::channel();
-                    let monitor = crate::macos_dictation_key::Monitor::start(key)?;
+                    let monitor = crate::macos_dictation_key::Monitor::start(
+                        key,
+                        tx.clone(),
+                        self.capturing.clone(),
+                    )
+                    .map_err(|_| {
+                        let (code, message) = hotkey::platform::listener_failure_details();
+                        status.last_error.get_or_insert_with(|| HotkeyInstallError {
+                            code: code.into(),
+                            message: message.into(),
+                        });
+                        message.to_owned()
+                    })?;
                     relay("native-key", receiver, route).map_err(|e| e.to_string())?;
                     bindings.dictation_key = Some(monitor);
                     return Ok(());
                 }
-                bindings
-                    .combo_specs
-                    .push((command.clone(), binding.clone()));
-                if !capturing {
-                    let monitor =
-                        ComboHotkeyMonitor::start(&binding, route).map_err(|e| e.to_string())?;
-                    bindings.combos.push(monitor);
+                #[cfg(windows)]
+                if bindings.modifier.is_none() {
+                    return Err("Physical shortcut listener is unavailable".to_owned());
                 }
+                let monitor =
+                    ComboHotkeyMonitor::start(&binding, route).map_err(|e| e.to_string())?;
+                bindings.combos.push(monitor);
                 Ok::<_, String>(())
             };
             if let Err(error) = install() {
                 if dictation {
                     status.state = HotkeyStatusState::Failed;
                 }
-                bindings.conflict(binding, error);
+                bindings.conflict(command, binding, error);
             }
         }
         if !bindings.conflicts.is_empty() {
             let mut replies: Vec<_> = status.message.take().into_iter().collect();
-            replies.extend(bindings.conflicts.iter().map(|(_, reason)| reason.clone()));
+            replies.extend(
+                bindings
+                    .conflicts
+                    .iter()
+                    .map(|(_, _, reason)| reason.clone()),
+            );
             let message = replies.join("\n");
             status.message = Some(message.clone());
             status.last_error.get_or_insert(HotkeyInstallError {
@@ -575,14 +684,8 @@ impl Platform {
         let previous = std::mem::take(&mut current.conflicts);
         *current = Registration::default();
         *current = self.monitors(target).map_err(invalid)?;
-        let errors = current
-            .conflicts
-            .iter()
-            .filter(|(key, _)| !editing || !previous.iter().any(|(old, _)| old == key))
-            .map(|(_, message)| message.as_str())
-            .collect::<Vec<_>>();
-        if !errors.is_empty() && editing {
-            return Err(invalid(errors.join("\n")));
+        if editing {
+            current.check_edits(&previous)?;
         }
         Ok(())
     }
@@ -756,18 +859,6 @@ impl openless_ui::Platform for Platform {
             Target::from_preferences(&core.get_preferences(), core.platform_profile()),
             false,
         )?;
-        let active = self.registered.lock();
-        if !active.conflicts.is_empty() {
-            anyhow::bail!(
-                "{}",
-                active
-                    .conflicts
-                    .iter()
-                    .map(|(_, e)| e.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            )
-        }
         Ok(())
     }
     fn silent_start(&self, _: &UserPreferences) -> bool {
@@ -858,29 +949,25 @@ impl openless_ui::Platform for Platform {
         crate::dictation_references::feedback(id)
     }
     fn capture_shortcuts(&self, active: bool) -> anyhow::Result<()> {
-        self.capturing.store(active, Ordering::Release);
+        if self.capturing.swap(active, Ordering::AcqRel) == active {
+            return Ok(());
+        }
         let apply = move |this: &Self| {
-            let mut reg = this.registered.lock();
-            if let Some(monitor) = reg.modifier.as_ref() {
-                monitor.set_recording_active(active);
-                monitor.reset_held_state();
+            if this.capturing.load(Ordering::Acquire) != active {
+                return;
             }
             if active {
-                reg.combos.clear();
-                reg.combos_suspended = true;
-            } else if reg.combos_suspended {
-                reg.combos_suspended = false;
-                if let (Some(core), Some(keys)) =
-                    (desktop_host::backend(&this.host), reg.dictation_tx.clone())
-                {
-                    let specs = reg.combo_specs.clone();
-                    for (command, binding) in specs {
-                        let route = this.make_combo_route(&core, keys.clone(), command);
-                        match ComboHotkeyMonitor::start(&binding, route) {
-                            Ok(monitor) => reg.combos.push(monitor),
-                            Err(error) => log::warn!("Restore combo shortcut: {error}"),
-                        }
-                    }
+                this.registered.lock().suspend();
+            } else if let Some(core) = desktop_host::backend(&this.host) {
+                // A cancelled capture never installed a replacement. A
+                // successful edit or rollback already owns its registrations.
+                let target =
+                    Target::from_preferences(&core.get_preferences(), core.platform_profile());
+                if this.registered.lock().resume_if_installed(&target) {
+                    return;
+                }
+                if let Err(error) = this.replace(target, false) {
+                    report::<()>(&core, Err(error));
                 }
             }
         };
@@ -888,10 +975,10 @@ impl openless_ui::Platform for Platform {
             apply(self);
         } else {
             let this = self.clone();
-            let _ = self
-                .host
+            self.host
                 .messages
-                .try_send(HostMessage::OnMain(Box::new(move || apply(&this))));
+                .try_send(HostMessage::OnMain(Box::new(move || apply(&this))))
+                .map_err(|_| invalid("Main window unavailable"))?;
         }
         Ok(())
     }
@@ -904,5 +991,54 @@ impl openless_ui::Platform for Platform {
     }
     fn set_recording_escape(&self, active: bool) {
         hotkey::set_esc_exclusive(active);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capture_retains_only_the_handles_for_the_committed_target() {
+        let profile = crate::build_identity::platform_profile();
+        let original =
+            Target::from_preferences(&UserPreferences::default_for_profile(&profile), &profile);
+        let mut edited = original.clone();
+        edited.open_app = Some(ShortcutBinding {
+            primary: "F12".into(),
+            modifiers: vec!["ctrl".into()],
+        });
+        let mut current = Registration {
+            installed: Some(original.clone()),
+            ..Default::default()
+        };
+        current.suspend();
+        assert!(!current.resume_if_installed(&original));
+        current.installed = Some(edited.clone());
+        assert!(current.resume_if_installed(&edited));
+        assert!(!current.resume_if_installed(&original));
+        current.installed = Some(original.clone());
+        assert!(current.resume_if_installed(&original));
+        assert!(!current.resume_if_installed(&edited));
+    }
+
+    #[test]
+    fn fixing_one_conflict_is_not_blocked_by_an_unrelated_existing_conflict() {
+        let key = |name: &str| ShortcutBinding {
+            primary: name.into(),
+            modifiers: vec!["ctrl".into()],
+        };
+        let mut old = Registration::default();
+        old.conflict(Shortcut::Open, key("A"), "occupied");
+        old.conflict(Shortcut::Note, key("B"), "occupied");
+        let mut new = Registration::default();
+        new.conflict(Shortcut::Note, key("B"), "busy");
+        assert!(new.check_edits(&old.conflicts).is_ok());
+        new.conflict(Shortcut::Open, key("C"), "occupied");
+        let error = new.check_edits(&old.conflicts).unwrap_err();
+        assert_eq!(error.message, "ctrl+C: occupied");
+        let mut reassigned = Registration::default();
+        reassigned.conflict(Shortcut::Select, key("B"), "occupied");
+        assert!(reassigned.check_edits(&old.conflicts).is_err());
     }
 }
