@@ -508,12 +508,14 @@ async fn websocket_session(mut socket: WebSocket, state: Arc<WebState>, peer: Ip
     let Ok(reply) = auth else { return };
     let accepted = reply["ok"] == true;
     if socket.send(json_message(reply)).await.is_err() {
-        let _ = state
-            .backend
-            .services()
-            .remote_input
-            .disconnect(connection_id)
-            .await;
+        if accepted {
+            let _ = state
+                .backend
+                .services()
+                .remote_input
+                .disconnect(connection_id)
+                .await;
+        }
         return;
     }
     if !accepted {

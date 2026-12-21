@@ -63,9 +63,20 @@ pub async fn authenticate_remote_input_hello(
                 .unwrap_or_default(),
         )),
     };
-    let authentication = remote
+    let authentication = match remote
         .authenticate_connection(connection_id, peer, credential)
-        .await?;
+        .await
+    {
+        Ok(authentication) => authentication,
+        Err(error) if error.code == BackendErrorCode::Busy => {
+            return Ok(serde_json::json!({
+                "type": "auth",
+                "ok": false,
+                "reason": "busy",
+            }));
+        }
+        Err(error) => return Err(error),
+    };
     let mut reply = serde_json::json!({
         "type": "auth",
         "ok": authentication.result == RemoteAuthResult::Ok,
@@ -560,12 +571,12 @@ impl RemoteInputService {
                 // Compare, authorize and consume under one lock: a PIN admits only one phone.
                 replace_pairing_pin(&mut state, credential_now);
                 state.total_pin_fails = 0;
+                state.pin_fails.remove(&peer);
+                state.global_pin_fails.0 = 0;
                 Some(token)
             } else {
                 None
             };
-            state.pin_fails.remove(&peer);
-            state.global_pin_fails.0 = 0;
             state.connections.insert(
                 connection_id,
                 RemoteConnectionState {
@@ -1437,5 +1448,208 @@ mod protocol_tests {
                 .result,
             RemoteAuthResult::Ok
         );
+    }
+
+    #[tokio::test]
+    async fn token_reconnect_does_not_reset_pin_rate_limits() {
+        let service = RemoteInputService::new(
+            Arc::new(crate::testing::RecordingRemoteInputRuntime::default()),
+            8443,
+            "zh-CN",
+        )
+        .unwrap();
+        service.bind_event_publisher(BackendEventPublisher::new(Arc::new(
+            crate::events::EventBus::new(32),
+        )));
+        service
+            .configure(RemoteInputConfig {
+                enabled: true,
+                port: 8443,
+            })
+            .await
+            .unwrap();
+
+        let pin = service.read_pairing_pin().await.unwrap();
+        let paired = service
+            .authenticate_inner(
+                SessionId::new(),
+                "192.168.1.10".into(),
+                RemoteInputCredential::PairingPin(pin),
+            )
+            .await
+            .unwrap();
+        let reconnect_token = paired.reconnect_token.expect("reconnect token issued");
+
+        // Accumulate PIN_MAX_FAILS - 1 wrong PINs on the same peer.
+        for _ in 0..(PIN_MAX_FAILS - 1) {
+            assert_eq!(
+                service
+                    .authenticate_inner(
+                        SessionId::new(),
+                        "192.168.1.10".into(),
+                        RemoteInputCredential::PairingPin(SecretValue::new("000000")),
+                    )
+                    .await
+                    .unwrap()
+                    .result,
+                RemoteAuthResult::BadPin
+            );
+        }
+
+        // Valid token reconnect from the same peer must succeed without resetting pin_fails or global_pin_fails.
+        assert_eq!(
+            service
+                .authenticate_inner(
+                    SessionId::new(),
+                    "192.168.1.10".into(),
+                    RemoteInputCredential::ReconnectToken(reconnect_token.clone()),
+                )
+                .await
+                .unwrap()
+                .result,
+            RemoteAuthResult::Ok
+        );
+        {
+            let state = service.state.lock().unwrap();
+            assert_eq!(
+                state.pin_fails.get("192.168.1.10").map(|(c, _)| *c),
+                Some(PIN_MAX_FAILS - 1)
+            );
+            assert_eq!(state.global_pin_fails.0, PIN_MAX_FAILS - 1);
+        }
+
+        // One more wrong PIN hits the per-peer lockout, locking subsequent attempts from that peer.
+        assert_eq!(
+            service
+                .authenticate_inner(
+                    SessionId::new(),
+                    "192.168.1.10".into(),
+                    RemoteInputCredential::PairingPin(SecretValue::new("000000")),
+                )
+                .await
+                .unwrap()
+                .result,
+            RemoteAuthResult::BadPin
+        );
+        let current_pin = service.read_pairing_pin().await.unwrap();
+        assert_eq!(
+            service
+                .authenticate_inner(
+                    SessionId::new(),
+                    "192.168.1.10".into(),
+                    RemoteInputCredential::PairingPin(current_pin),
+                )
+                .await
+                .unwrap()
+                .result,
+            RemoteAuthResult::Locked
+        );
+
+        // Global counter also survives token reconnect from another peer.
+        service.state.lock().unwrap().global_pin_fails.0 = PIN_GLOBAL_MAX_FAILS - 1;
+        assert_eq!(
+            service
+                .authenticate_inner(
+                    SessionId::new(),
+                    "192.168.1.11".into(),
+                    RemoteInputCredential::ReconnectToken(reconnect_token),
+                )
+                .await
+                .unwrap()
+                .result,
+            RemoteAuthResult::Ok
+        );
+        assert_eq!(
+            service.state.lock().unwrap().global_pin_fails.0,
+            PIN_GLOBAL_MAX_FAILS - 1
+        );
+        assert_eq!(
+            service
+                .authenticate_inner(
+                    SessionId::new(),
+                    "192.168.1.12".into(),
+                    RemoteInputCredential::PairingPin(SecretValue::new("000000")),
+                )
+                .await
+                .unwrap()
+                .result,
+            RemoteAuthResult::Locked
+        );
+    }
+
+    #[tokio::test]
+    async fn pin_refresh_timer_exits_on_disable_and_service_drop() {
+        struct TrackingSpawner {
+            handles: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+        }
+        impl TaskSpawner for TrackingSpawner {
+            fn spawn(&self, task: BoxFuture<'static, ()>) {
+                self.handles.lock().unwrap().push(tokio::spawn(task));
+            }
+        }
+
+        let spawner = Arc::new(TrackingSpawner {
+            handles: Mutex::new(Vec::new()),
+        });
+        let service = RemoteInputService::new(
+            Arc::new(crate::testing::RecordingRemoteInputRuntime::default()),
+            8443,
+            "zh-CN",
+        )
+        .unwrap();
+        service.bind_event_publisher(BackendEventPublisher::new(Arc::new(
+            crate::events::EventBus::new(16),
+        )));
+        service.bind_task_spawner(spawner.clone());
+
+        // Case 1: configure(enabled: false) stops the timer task cleanly.
+        service
+            .configure(RemoteInputConfig {
+                enabled: true,
+                port: 8443,
+            })
+            .await
+            .unwrap();
+        let first_timer = spawner
+            .handles
+            .lock()
+            .unwrap()
+            .pop()
+            .expect("timer spawned on start");
+        assert!(!first_timer.is_finished());
+
+        service
+            .configure(RemoteInputConfig {
+                enabled: false,
+                port: 8443,
+            })
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(1), first_timer)
+            .await
+            .expect("timer must exit promptly when disabled")
+            .unwrap();
+
+        // Case 2: dropping the service stops the timer task without retaining strong refs.
+        service
+            .configure(RemoteInputConfig {
+                enabled: true,
+                port: 8443,
+            })
+            .await
+            .unwrap();
+        let second_timer = spawner
+            .handles
+            .lock()
+            .unwrap()
+            .pop()
+            .expect("timer spawned on restart");
+        assert!(!second_timer.is_finished());
+
+        drop(service);
+        tokio::time::timeout(std::time::Duration::from_secs(1), second_timer)
+            .await
+            .expect("timer must exit promptly when service is dropped")
+            .unwrap();
     }
 }

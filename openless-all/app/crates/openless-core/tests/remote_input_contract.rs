@@ -513,10 +513,21 @@ async fn reconnect_token_capacity_rejects_excess_pairings_without_evicting_exist
     }
     let pin = remote.read_pairing_pin().await.unwrap();
     let err = remote
-        .authenticate(SessionId::new(), "192.168.1.9".into(), pin)
+        .authenticate(SessionId::new(), "192.168.1.9".into(), pin.clone())
         .await
         .unwrap_err();
     assert_eq!(err.code, BackendErrorCode::Busy);
+    let busy_reply = openless_core::authenticate_remote_input_hello(
+        remote.as_ref(),
+        SessionId::new(),
+        "192.168.1.9".into(),
+        &serde_json::json!({"type": "hello", "pin": pin.expose_secret()}).to_string(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(busy_reply["type"], "auth");
+    assert_eq!(busy_reply["ok"], false);
+    assert_eq!(busy_reply["reason"], "busy");
     assert_eq!(
         reconnect_phone(remote.as_ref(), SessionId::new(), &tokens[0]).await["ok"],
         true

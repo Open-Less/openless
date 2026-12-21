@@ -9,8 +9,12 @@ const names = [
   'rememberReconnectToken',
   'clearReconnectToken',
   'reconnectPhone',
+  'validSessionId',
+  'saveRecoverySession',
   'connect',
   'handleMessage',
+  'retryReconnect',
+  'resetConnectBtn',
 ];
 const production = names
   .map((name) => {
@@ -24,19 +28,32 @@ const production = names
 function phone({ storageAvailable = true } = {}) {
   const storage = new Map([['ol_remote_pin', '123456']]);
   const sent = [];
-  const calls = { closed: 0, recordingScreen: 0, recovery: 0 };
+  const calls = { closed: 0, recordingScreen: 0, recovery: 0, lastPinError: '', lastScreen: '' };
   const state = {
     PIN_KEY: 'ol_remote_pin',
     RECONNECT_TOKEN_KEY: 'ol_remote_reconnect_token',
+    RECOVERY_KEY: 'ol_remote_recovery_session',
+    ws: null,
     reconnectToken: '',
+    recoverySessionId: '',
+    recoveryKey: '',
     authed: false,
     recording: false,
     awaitingResult: false,
     busy: false,
     mode: 'toggle',
     pinInput: { value: '123456' },
+    btnConnect: { disabled: false, textContent: 'connect' },
+    btnRetryReconnect: { disabled: false, textContent: 'reconnect', hidden: true },
     location: { host: '192.168.1.2:8443' },
-    L: { errPinLocked: 'locked', errPinWrong: 'wrong' },
+    L: {
+      errPinLocked: 'locked',
+      errPinWrong: 'wrong',
+      errPairingFull: 'pairing-full',
+      btnConnect: 'connect',
+      btnReconnect: 'reconnect',
+      btnConnecting: 'connecting',
+    },
     localStorage: {
       getItem: (key) => storage.get(key) ?? null,
       setItem(key, value) {
@@ -53,6 +70,7 @@ function phone({ storageAvailable = true } = {}) {
     wsSendJSON: (message) => sent.push(JSON.parse(JSON.stringify(message))),
     closeWS() {
       calls.closed++;
+      state.ws = null;
     },
     enterRecScreen() {
       calls.recordingScreen++;
@@ -60,9 +78,12 @@ function phone({ storageAvailable = true } = {}) {
     requestRecovery() {
       calls.recovery++;
     },
-    showScreen() {},
-    showPinError() {},
-    resetConnectBtn() {},
+    showScreen(screen) {
+      calls.lastScreen = screen;
+    },
+    showPinError(message) {
+      calls.lastPinError = message;
+    },
     armConnectTimeout() {},
     clearConnectTimeout() {},
   };
@@ -106,14 +127,56 @@ test('page reload reads a token while a legacy PIN alone cannot reconnect', () =
   assert.equal(calls.closed, 1);
 });
 
-test('temporary lockout retains the token; explicit invalidation clears it', () => {
-  const { state, storage } = phone();
+test('temporary lockout retains token and exposes retry reconnect; bad-token clears stale recovery', () => {
+  const { state, storage, sent, calls } = phone();
+  const sid = '11111111-2222-3333-4444-555555555555';
+  const rkey = '66666666-7777-8888-9999-aaaaaaaaaaaa';
   state.rememberReconnectToken('d'.repeat(64));
+  state.saveRecoverySession(sid, rkey);
+  assert.equal(storage.has('ol_remote_recovery_session'), true);
+
   state.handleMessage({ type: 'auth', ok: false, reason: 'locked' });
+  assert.equal(calls.lastScreen, 'pin');
+  assert.equal(calls.lastPinError, 'locked');
   assert.equal(storage.get('ol_remote_reconnect_token'), 'd'.repeat(64));
+  assert.equal(state.btnRetryReconnect.hidden, false);
+  assert.equal(state.btnRetryReconnect.disabled, false);
+
+  // User can tap the retry reconnect button to reconnect with the preserved token.
+  state.retryReconnect();
+  state.ws.onopen();
+  assert.deepEqual(sent, [{ type: 'hello', prefer: 'toggle', reconnectToken: 'd'.repeat(64) }]);
+
+  // Explicit revocation clears both reconnect token and stale recovery session and hides retry button.
   state.handleMessage({ type: 'auth', ok: false, reason: 'bad-token' });
   assert.equal(state.reconnectToken, '');
   assert.equal(storage.has('ol_remote_reconnect_token'), false);
+  assert.equal(state.recoverySessionId, '');
+  assert.equal(state.recoveryKey, '');
+  assert.equal(storage.has('ol_remote_recovery_session'), false);
+  assert.equal(state.btnRetryReconnect.hidden, true);
+});
+
+test('pairing capacity busy auth error surfaces dedicated error without clearing token', () => {
+  const { state, storage, calls } = phone();
+  state.rememberReconnectToken('9'.repeat(64));
+  state.handleMessage({ type: 'auth', ok: false, reason: 'busy' });
+  assert.equal(calls.lastScreen, 'pin');
+  assert.equal(calls.lastPinError, 'pairing-full');
+  assert.equal(storage.get('ol_remote_reconnect_token'), '9'.repeat(64));
+  assert.equal(state.btnRetryReconnect.hidden, false);
+});
+
+test('reconnectPhone closes open authenticated socket when no reconnect token exists', () => {
+  const { state, calls } = phone();
+  state.authed = true;
+  state.ws = { readyState: 1 };
+  state.reconnectPhone();
+  assert.equal(calls.closed, 1);
+  assert.equal(state.authed, false);
+  assert.equal(state.ws, null);
+  assert.equal(calls.lastScreen, 'pin');
+  assert.equal(state.btnRetryReconnect.hidden, true);
 });
 
 test('blocked browser storage still permits reconnection for the current page', () => {

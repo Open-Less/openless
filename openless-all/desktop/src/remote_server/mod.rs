@@ -425,13 +425,15 @@ async fn handle_ws(mut socket: WebSocket, state: Arc<WsState>, peer_ip: IpAddr) 
     };
     let accepted = reply["ok"] == true;
     if socket.send(send_json(&reply)).await.is_err() {
-        // Admission may have succeeded before the phone disappeared.
-        let _ = state
-            .backend
-            .services()
-            .remote_input
-            .disconnect(connection_id)
-            .await;
+        if accepted {
+            // Admission succeeded before the phone disappeared.
+            let _ = state
+                .backend
+                .services()
+                .remote_input
+                .disconnect(connection_id)
+                .await;
+        }
         return;
     }
     if !accepted {
