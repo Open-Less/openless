@@ -2606,34 +2606,29 @@ impl ActiveTextInsertion {
     }
 
     async fn finish_streamed(&self, text: String) -> Result<InsertOutcome, BackendError> {
+        let outcome = self.finish_platform(String::new()).await?;
         if self.save_streamed_text_to_clipboard {
             if let Err(error) = self.platform.copy(text).await {
                 if error.code == BackendErrorCode::OutcomeUnknown {
-                    let _ = self.platform.cancel().await;
                     return Err(error);
                 }
-                log::warn!("failed to preserve streamed text on clipboard: {error}");
+                log::warn!("failed to preserve streamed text on clipboard: {:?}", error.code);
             }
         }
-        self.finish_platform(String::new()).await
+        Ok(outcome)
     }
 
     async fn finish_with_fallback(&self, text: String) -> Result<InsertOutcome, BackendError> {
+        // A failed stream can have a real prefix, even when its bytes equal
+        // the final text. Do not touch the clipboard if rollback is uncertain.
+        self.platform.cancel().await?;
         let copied = self.platform.copy(text).await;
         log::info!(
             "[insert-diagnostics] session_id={} operation=copy_fallback result={:?}",
             self.session_id,
             copied.as_ref().map_err(|error| error.code),
         );
-        if let Err(error) = &copied {
-            if error.code == BackendErrorCode::OutcomeUnknown {
-                let _ = self.platform.cancel().await;
-                return Err(error.clone());
-            }
-        }
-        let closed = self.finish_platform(String::new()).await;
         copied?;
-        closed?;
         Ok(InsertOutcome::CopiedFallback)
     }
 
@@ -2659,6 +2654,7 @@ impl ActiveTextInsertion {
                         .compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire)
                         .is_ok()
                     {
+                        self.platform.request_cancel();
                         let insertion = Arc::clone(self);
                         self.task_spawner.spawn(Box::pin(async move {
                             insertion.wait_for_stream_drain().await;
@@ -21396,6 +21392,103 @@ mod tests {
             native.cancel_fails.store(false, Ordering::Release);
             let next = backend.start_dictation().await.unwrap();
             backend.cancel_dictation(Some(next)).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn identical_clipboard_text_does_not_turn_a_failed_stream_into_a_commit() {
+        use crate::testing::{FixtureInsertionAction as Action, FixtureTextInserter};
+        for failed in [true, false] {
+            let id = SessionId::new();
+            let gate = Arc::new(crate::voice_session::VoiceSessionGate::default());
+            gate.acquire(id, crate::voice_session::VoiceSessionKind::Dictation).unwrap();
+            let mut context = DictationContext::default();
+            context.insertion.save_streamed_text_to_clipboard = true;
+            let target = FixtureTextInserter::with_outcome(InsertOutcome::Inserted);
+            let native = crate::ports::TextInserter::begin(&target, id, Arc::new(context.clone()))
+                .await.unwrap();
+            let insertion = ActiveTextInsertion::new(
+                id, native, &context, Arc::new(TokioTaskSpawner), gate.hold_resources(id).unwrap(),
+            );
+            let text = "fn main() { /* 示例 */ }".to_owned();
+            {
+                let mut state = insertion.state.lock().unwrap();
+                state.stream.typed_text.clone_from(&text);
+                if failed {
+                    state.stream.failed = Some("missing delta".into());
+                }
+            }
+            let outcome = insertion.finish(text.clone()).await.unwrap();
+            let terminal = if failed {
+                assert_eq!(outcome, InsertOutcome::CopiedFallback);
+                Action::Cancel(id)
+            } else {
+                assert_eq!(outcome, InsertOutcome::Inserted);
+                Action::Insert { session_id: id, text: String::new() }
+            };
+            assert_eq!(target.actions(), [
+                Action::Prepare(id), terminal, Action::Copy { session_id: id, text },
+            ]);
+        }
+    }
+
+    #[tokio::test]
+    async fn cancellation_interrupts_a_native_write_and_unconfirmed_rollback_never_copies() {
+        use std::time::Duration;
+        #[derive(Default)]
+        struct PendingEdit {
+            writing: tokio::sync::Notify,
+            stop: Arc<tokio::sync::Notify>,
+            drained: Arc<AtomicBool>,
+        }
+        impl TextInsertionSession for PendingEdit {
+            fn write(&self, _: String) -> BoxFuture<'static, Result<InsertWriteResult, BackendError>> {
+                self.writing.notify_one();
+                let stop = Arc::clone(&self.stop);
+                let drained = Arc::clone(&self.drained);
+                boxed(async move {
+                    stop.notified().await;
+                    drained.store(true, Ordering::Release);
+                    Ok(InsertWriteResult { written_chars: 1 })
+                })
+            }
+            fn request_cancel(&self) { self.stop.notify_one(); }
+            fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+                assert!(self.drained.load(Ordering::Acquire));
+                boxed(async { Err(BackendError::new(BackendErrorCode::OutcomeUnknown, "focus moved")) })
+            }
+            fn copy(&self, _: String) -> BoxFuture<'static, Result<(), BackendError>> {
+                panic!("unconfirmed rollback must not overwrite a user copy")
+            }
+            fn finish(&self, _: String) -> BoxFuture<'static, Result<InsertOutcome, BackendError>> {
+                panic!("unconfirmed rollback must not commit a prefix")
+            }
+        }
+        for cancel in [true, false] {
+            let id = SessionId::new();
+            let gate = Arc::new(crate::voice_session::VoiceSessionGate::default());
+            gate.acquire(id, crate::voice_session::VoiceSessionKind::Dictation).unwrap();
+            let edit = Arc::new(PendingEdit::default());
+            let insertion = ActiveTextInsertion::new(id, edit.clone(), &DictationContext::default(),
+                Arc::new(TokioTaskSpawner), gate.hold_resources(id).unwrap());
+            let result = if cancel {
+                {
+                    let mut state = insertion.state.lock().unwrap();
+                    state.stream.push_delta(0, "prefix");
+                    state.scheduled = true;
+                }
+                let worker = tokio::spawn(insertion.clone().flush_loop());
+                tokio::time::timeout(Duration::from_secs(2), edit.writing.notified()).await.unwrap();
+                let result = tokio::time::timeout(Duration::from_secs(2), insertion.cancel()).await.unwrap();
+                worker.await.unwrap();
+                result
+            } else {
+                edit.drained.store(true, Ordering::Release);
+                insertion.state.lock().unwrap().stream.typed_text = "prefix".into();
+                insertion.finish("different final".into()).await.map(drop)
+            };
+            assert_eq!(result.unwrap_err().code, BackendErrorCode::OutcomeUnknown);
+            assert_eq!(insertion.cancel().await.unwrap_err().code, BackendErrorCode::OutcomeUnknown);
         }
     }
 

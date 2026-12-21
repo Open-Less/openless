@@ -11,7 +11,7 @@ use openless_core::{
 #[path = "../windows/host/src/keyboard_policy.rs"]
 mod keyboard_policy;
 #[path = "../macos/host/src/newline_policy.rs"]
-mod newline_policy;
+pub(crate) mod newline_policy;
 
 pub struct HostPlatformPolicy;
 impl PlatformPolicy for HostPlatformPolicy {

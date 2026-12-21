@@ -319,7 +319,12 @@ pub(crate) fn selection_insertion_target_is_captured(target: &SelectionInsertion
 }
 
 pub(crate) fn dictation_destination_is_current(target: &SelectionInsertionTarget) -> bool {
-    if selection_insertion_target_is_cancelled(target) {
+    if selection_insertion_target_is_cancelled(target)
+        || !target_position::matches_if_captured(
+            target.dictation_position,
+            crate::host_document::focused_input_position,
+        )
+    {
         return false;
     }
     if target.dictation_control.is_some() {
@@ -344,9 +349,10 @@ fn window_target_is_current(target: &SelectionInsertionTarget) -> bool {
 pub(crate) fn capture_is_current(target: &SelectionInsertionTarget) -> bool {
     if target.is_native_bound() {
         native_input_target_is_current(target)
-            && target
-                .dictation_position
-                .is_none_or(|position| crate::host_document::focused_input_position() == Some(position))
+            && target_position::matches_if_captured(
+                target.dictation_position,
+                crate::host_document::focused_input_position,
+            )
     } else {
         window_target_is_current(target)
     }

@@ -1,5 +1,7 @@
 #[path = "../../../platforms/shared/profiles/mod.rs"]
 mod host_profiles;
+#[cfg(target_os = "macos")]
+pub(crate) use host_profiles::platform_policy::newline_policy;
 use host_profiles::HostProfileFactories as _;
 pub(crate) const DIRECTORY: &str = env!("OPENLESS_BUILD_DIRECTORY");
 pub(crate) const BUNDLE_ID: &str = env!("OPENLESS_BUILD_BUNDLE_ID");

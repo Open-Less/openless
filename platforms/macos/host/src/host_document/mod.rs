@@ -2,7 +2,7 @@ pub(crate) mod macos;
 
 pub(crate) use macos::focused_input_position;
 
-pub(crate) use macos::{KeyboardDelivery, KeyboardDeliveryOutcome, LiveComposition};
+pub(crate) use macos::{KeyboardDelivery, KeyboardDeliveryOutcome};
 
 #[allow(unused_imports)]
 pub use openless_core::host_document::{
@@ -173,28 +173,12 @@ const SENSITIVE_BUNDLE_PREFIXES: &[&str] = &[
     "com.apple.passwords",
 ];
 
-const TERMINAL_BUNDLE_PREFIXES: &[&str] = &[
-    "com.apple.terminal",
-    "com.googlecode.iterm2",
-    "dev.warp.warp",
-    "com.github.wez.wezterm",
-    "io.alacritty",
-    "org.alacritty",
-    "net.kovidgoyal.kitty",
-    "co.zeit.hyper",
-    "org.tabby",
-    "com.tabby",
-    "com.mitchellh.ghostty",
-];
-
 fn bundle_id_starts_with_any(bundle_id: &str, prefixes: &[&str]) -> bool {
     let lowered = bundle_id.to_ascii_lowercase();
     prefixes.iter().any(|prefix| lowered.starts_with(prefix))
 }
 
-pub(crate) fn is_terminal_bundle_id(bundle_id: &str) -> bool {
-    bundle_id_starts_with_any(bundle_id, TERMINAL_BUNDLE_PREFIXES)
-}
+pub(crate) use crate::build_identity::newline_policy::is_terminal_bundle_id;
 
 pub fn evaluate_gate(inputs: &GateInputs) -> Option<BlockReason> {
     if inputs.secure_input {

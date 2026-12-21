@@ -15,12 +15,14 @@ use super::{
     EditPair, GateInputs, ReadOutcome, AX_MESSAGING_TIMEOUT_SECS,
 };
 
+mod streaming;
+pub(crate) use streaming::{
+    KeyboardDelivery, KeyboardDeliveryOutcome, RollbackOutcome, RollbackSkipReason,
+};
 mod context;
 pub(crate) use context::capture as capture_document_context;
 mod edit_observation;
-pub(crate) use edit_observation::{
-    record_key as record_learning_key, spawn as spawn_edit_watcher,
-};
+pub(crate) use edit_observation::{record_key as record_learning_key, spawn as spawn_edit_watcher};
 
 const FULL_TEXT_MAX_UTF16: usize = 20_000;
 
@@ -413,16 +415,21 @@ struct FrozenSelectionNative<'a, 'owner> {
     lease: &'a crate::selection::FrozenMacosTarget<'owner>,
 }
 
-impl crate::selection::bound_native::Native for FrozenSelectionNative<'_, '_> {
-    type Control = *mut c_void;
-    type Window = *mut c_void;
-
-    fn guard(
+impl FrozenSelectionNative<'_, '_> {
+    fn guard_with_cancel_policy(
         &self,
-        control: &Self::Control,
-        window: &Self::Window,
+        control: &*mut c_void,
+        window: &*mut c_void,
+        require_not_cancelled: bool,
     ) -> Result<(), crate::selection::bound_native::Failure> {
         use crate::selection::bound_native::Failure;
+        let current = || {
+            if require_not_cancelled {
+                self.lease.is_current()
+            } else {
+                self.lease.is_os_target_current()
+            }
+        };
         unsafe {
             if crate::permissions::check_accessibility()
                 != crate::permissions::PermissionStatus::Granted
@@ -438,7 +445,7 @@ impl crate::selection::bound_native::Native for FrozenSelectionNative<'_, '_> {
             }
             if CFEqual((*control).cast(), owned_control.cast()) == 0
                 || CFEqual((*window).cast(), owned_window.cast()) == 0
-                || !self.lease.is_current()
+                || !current()
             {
                 return Err(Failure::TargetChanged);
             }
@@ -472,11 +479,34 @@ impl crate::selection::bound_native::Native for FrozenSelectionNative<'_, '_> {
             if evaluate_gate(&gate).is_some() {
                 return Err(Failure::Unavailable);
             }
-            if !self.lease.is_current() {
+            if !current() {
                 return Err(Failure::TargetChanged);
             }
             Ok(())
         }
+    }
+}
+
+unsafe fn is_ax_attr_settable(element: AxUiElementRef, attribute: &[u8]) -> bool {
+    let Some(attr) = cfstring_from_static(attribute) else {
+        return false;
+    };
+    let mut settable = 0u8;
+    let result = AXUIElementIsAttributeSettable(element, attr, &mut settable);
+    CFRelease(attr);
+    result == AX_ERROR_SUCCESS && settable != 0
+}
+
+impl crate::selection::bound_native::Native for FrozenSelectionNative<'_, '_> {
+    type Control = *mut c_void;
+    type Window = *mut c_void;
+
+    fn guard(
+        &self,
+        control: &Self::Control,
+        window: &Self::Window,
+    ) -> Result<(), crate::selection::bound_native::Failure> {
+        self.guard_with_cancel_policy(control, window, true)
     }
 
     fn selected_range(
@@ -538,17 +568,10 @@ impl crate::selection::bound_native::Native for FrozenSelectionNative<'_, '_> {
         control: &Self::Control,
     ) -> Result<(), crate::selection::bound_native::Failure> {
         use crate::selection::bound_native::Failure;
-        unsafe {
-            let attribute =
-                cfstring_from_static(b"AXSelectedText\0").ok_or(Failure::Unavailable)?;
-            let mut settable = 0u8;
-            let result =
-                AXUIElementIsAttributeSettable((*control).cast(), attribute, &mut settable);
-            CFRelease(attribute);
-            if result != AX_ERROR_SUCCESS || settable == 0 {
-                return Err(Failure::Unavailable);
-            }
+        if unsafe { is_ax_attr_settable((*control).cast(), b"AXSelectedText\0") } {
             Ok(())
+        } else {
+            Err(Failure::Unavailable)
         }
     }
 
@@ -639,403 +662,6 @@ pub(crate) fn selection_replacement_confirmed(
             .map_err(|error| error.message().to_string())
     })
     .is_ok()
-}
-
-pub(crate) struct KeyboardDelivery {
-    element: AxUiElementRef,
-    pid: i32,
-    window: Option<AxUiElementRef>,
-    progress: KeyboardDeliveryProgress,
-}
-
-impl KeyboardDelivery {
-    pub(crate) fn capture() -> Option<Self> {
-        let gate = GateInputs {
-            secure_input: crate::unicode_keystroke::is_secure_input_enabled(),
-            bundle_id: crate::selection::current_front_app_parts().1,
-            ..GateInputs::default()
-        };
-        // SAFETY: the shared gate returns a retained AX element with a messaging
-        // timeout. This thread owns it until Drop, including failed caret reads.
-        unsafe {
-            let GatedElement::Ready(element) = focused_element_passing_the_gate(gate) else {
-                return None;
-            };
-            let mut pid: i32 = 0;
-            let pid = if AXUIElementGetPid(element, &mut pid) == AX_ERROR_SUCCESS && pid > 0 {
-                pid
-            } else {
-                0
-            };
-            let window = copy_element_attr(element, b"AXWindow\0");
-            Some(Self {
-                element,
-                pid,
-                window,
-                progress: KeyboardDeliveryProgress::new(copy_caret_offset(element)),
-            })
-        }
-    }
-
-    pub(crate) fn is_focused(&self) -> bool {
-        unsafe {
-            let GatedElement::Ready(focused) = focused_element_passing_the_gate(voice_edit_gate())
-            else {
-                return false;
-            };
-            let same = CFEqual(focused as CFTypeRef, self.element as CFTypeRef) != 0;
-            CFRelease(focused as CFTypeRef);
-            same
-        }
-    }
-
-    pub(crate) fn reanchor_if_same_window(&mut self, no_user_input: bool) -> bool {
-        unsafe {
-            let GatedElement::Ready(focused) = focused_element_passing_the_gate(voice_edit_gate())
-            else {
-                return false;
-            };
-            if CFEqual(focused as CFTypeRef, self.element as CFTypeRef) != 0 {
-                CFRelease(focused as CFTypeRef);
-                return true;
-            }
-            if !no_user_input || self.pid <= 0 {
-                CFRelease(focused as CFTypeRef);
-                return false;
-            }
-            let mut focused_pid: i32 = 0;
-            if AXUIElementGetPid(focused, &mut focused_pid) != AX_ERROR_SUCCESS
-                || focused_pid != self.pid
-            {
-                CFRelease(focused as CFTypeRef);
-                return false;
-            }
-            let focused_window = copy_element_attr(focused, b"AXWindow\0");
-            let same_window = match (self.window, focused_window) {
-                (Some(old_window), Some(new_window)) => {
-                    CFEqual(old_window as CFTypeRef, new_window as CFTypeRef) != 0
-                }
-                (None, _) | (_, None) => true,
-            };
-            if same_window {
-                log::info!(
-                    "[insertion] re-anchored macOS streaming focus within same window pid={}",
-                    self.pid
-                );
-                CFRelease(self.element as CFTypeRef);
-                self.element = focused;
-                if let Some(new_window) = focused_window {
-                    if let Some(old_window) = self.window.replace(new_window) {
-                        CFRelease(old_window as CFTypeRef);
-                    }
-                }
-                self.progress.expected = None;
-                true
-            } else {
-                if let Some(new_window) = focused_window {
-                    CFRelease(new_window as CFTypeRef);
-                }
-                CFRelease(focused as CFTypeRef);
-                false
-            }
-        }
-    }
-
-    pub(crate) fn record_posted(
-        &mut self,
-        posted_text: &str,
-        newline_mode: crate::types::MacosNewlineMode,
-    ) {
-        self.progress.record_posted(posted_text, newline_mode);
-    }
-
-    pub(crate) fn finish(self) -> KeyboardDeliveryOutcome {
-        let started = Instant::now();
-        let outcome = match self.progress.expected() {
-            DeliveryExpectation::NothingPosted => KeyboardDeliveryOutcome::Delivered,
-            DeliveryExpectation::Unavailable => KeyboardDeliveryOutcome::Unavailable,
-            DeliveryExpectation::Caret { start, expected } => wait_for_caret_delivery(
-                start,
-                expected,
-                || {
-                    if crate::unicode_keystroke::is_secure_input_enabled() {
-                        return None;
-                    }
-                    // SAFETY: self retains the original control on this worker.
-                    unsafe { copy_selected_range(self.element) }.and_then(|range| {
-                        if range.length < 0 {
-                            return None;
-                        }
-                        caret_offset_from_location(range.location)
-                            .map(|offset| (offset, range.length))
-                    })
-                },
-                || started.elapsed(),
-                || std::thread::sleep(Duration::from_millis(10)),
-            ),
-        };
-        log::info!(
-            "[insertion] final keyboard delivery outcome={outcome:?} elapsed_ms={}",
-            started.elapsed().as_millis()
-        );
-        outcome
-    }
-}
-
-impl Drop for KeyboardDelivery {
-    fn drop(&mut self) {
-        // SAFETY: capture/reanchor owns exactly one retained reference per field.
-        unsafe {
-            CFRelease(self.element as CFTypeRef);
-            if let Some(window) = self.window.take() {
-                CFRelease(window as CFTypeRef);
-            }
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum KeyboardDeliveryOutcome {
-    Delivered,
-    Unavailable,
-    NoProgress,
-    TimedOut,
-}
-
-const DELIVERY_NO_PROGRESS_BUDGET: Duration = Duration::from_millis(250);
-const DELIVERY_TOTAL_BUDGET: Duration = Duration::from_secs(10);
-
-#[derive(Debug, PartialEq, Eq)]
-enum DeliveryExpectation {
-    NothingPosted,
-    Unavailable,
-    Caret { start: usize, expected: usize },
-}
-
-#[derive(Debug)]
-struct KeyboardDeliveryProgress {
-    start: Option<usize>,
-    expected: Option<usize>,
-    posted: bool,
-}
-
-impl KeyboardDeliveryProgress {
-    fn new(start: Option<usize>) -> Self {
-        Self {
-            start,
-            expected: start,
-            posted: false,
-        }
-    }
-
-    fn record_posted(&mut self, text: &str, newline_mode: crate::types::MacosNewlineMode) {
-        let mut units = 0usize;
-        for ch in text.chars().filter(|ch| *ch != '\r') {
-            self.posted = true;
-            units = units.saturating_add(ch.len_utf16());
-            if ch == '\n' && newline_mode == crate::types::MacosNewlineMode::Return {
-                self.expected = None;
-            }
-        }
-        self.expected = self.expected.and_then(|offset| offset.checked_add(units));
-    }
-
-    fn expected(&self) -> DeliveryExpectation {
-        if !self.posted {
-            return DeliveryExpectation::NothingPosted;
-        }
-        match (self.start, self.expected) {
-            (Some(start), Some(expected)) => DeliveryExpectation::Caret { start, expected },
-            _ => DeliveryExpectation::Unavailable,
-        }
-    }
-}
-
-fn wait_for_caret_delivery(
-    start: usize,
-    expected: usize,
-    mut read: impl FnMut() -> Option<(usize, isize)>,
-    mut elapsed: impl FnMut() -> Duration,
-    mut pause: impl FnMut(),
-) -> KeyboardDeliveryOutcome {
-    let mut high_water = start;
-    let mut last_progress = Duration::ZERO;
-    loop {
-        let now = elapsed();
-        if now >= DELIVERY_TOTAL_BUDGET {
-            return KeyboardDeliveryOutcome::TimedOut;
-        }
-        if now.saturating_sub(last_progress) >= DELIVERY_NO_PROGRESS_BUDGET {
-            return KeyboardDeliveryOutcome::NoProgress;
-        }
-        let Some((offset, selected_length)) = read() else {
-            return KeyboardDeliveryOutcome::Unavailable;
-        };
-        let now = elapsed();
-        if now >= DELIVERY_TOTAL_BUDGET {
-            return KeyboardDeliveryOutcome::TimedOut;
-        }
-        if selected_length == 0 && offset >= expected {
-            return KeyboardDeliveryOutcome::Delivered;
-        }
-        if offset > high_water {
-            high_water = offset;
-            last_progress = now;
-        }
-        if now.saturating_sub(last_progress) >= DELIVERY_NO_PROGRESS_BUDGET {
-            return KeyboardDeliveryOutcome::NoProgress;
-        }
-        pause();
-    }
-}
-
-#[cfg(test)]
-mod keyboard_delivery_tests {
-    use super::*;
-    use crate::types::MacosNewlineMode;
-    use std::cell::Cell;
-
-    #[test]
-    fn cumulative_receipt_counts_only_posted_unicode_and_ignores_swallowed_cr() {
-        let mut progress = KeyboardDeliveryProgress::new(Some(7));
-        assert_eq!(progress.expected(), DeliveryExpectation::NothingPosted);
-        progress.record_posted("A🙂\r", MacosNewlineMode::ShiftReturn);
-        progress.record_posted("\n界", MacosNewlineMode::ShiftReturn);
-        assert_eq!(
-            progress.expected(),
-            DeliveryExpectation::Caret {
-                start: 7,
-                expected: 12
-            }
-        );
-    }
-
-    #[test]
-    fn submitting_return_and_unknown_offsets_keep_posted_input_fallback() {
-        let mut progress = KeyboardDeliveryProgress::new(Some(5));
-        progress.record_posted("first", MacosNewlineMode::Return);
-        progress.record_posted("\nsecond", MacosNewlineMode::Return);
-        progress.record_posted("more", MacosNewlineMode::Return);
-        assert_eq!(progress.expected(), DeliveryExpectation::Unavailable);
-        let mut unknown = KeyboardDeliveryProgress::new(None);
-        unknown.record_posted("text", MacosNewlineMode::ShiftReturn);
-        assert_eq!(unknown.expected(), DeliveryExpectation::Unavailable);
-        let mut cr = KeyboardDeliveryProgress::new(None);
-        cr.record_posted("\r", MacosNewlineMode::Return);
-        assert_eq!(cr.expected(), DeliveryExpectation::NothingPosted);
-    }
-
-    #[test]
-    fn delivery_offset_overflow_does_not_wrap_into_a_false_receipt() {
-        let mut progress = KeyboardDeliveryProgress::new(Some(usize::MAX));
-        progress.record_posted("x", MacosNewlineMode::ShiftReturn);
-        assert_eq!(progress.expected(), DeliveryExpectation::Unavailable);
-    }
-
-    #[test]
-    fn final_delivery_waits_for_the_cumulative_end_not_a_selected_range() {
-        let mut samples = [(120, 20), (101, 0), (119, 0), (120, 0)].into_iter();
-        let clock = Cell::new(Duration::ZERO);
-        assert_eq!(
-            wait_for_caret_delivery(
-                100,
-                120,
-                || samples.next(),
-                || clock.get(),
-                || clock.set(clock.get() + Duration::from_millis(10))
-            ),
-            KeyboardDeliveryOutcome::Delivered
-        );
-        assert_eq!(clock.get(), Duration::from_millis(30));
-    }
-
-    #[test]
-    fn stale_readable_caret_stops_after_short_no_progress_budget() {
-        let clock = Cell::new(Duration::ZERO);
-        assert_eq!(
-            wait_for_caret_delivery(
-                100,
-                120,
-                || Some((100, 0)),
-                || clock.get(),
-                || clock.set(clock.get() + Duration::from_millis(10))
-            ),
-            KeyboardDeliveryOutcome::NoProgress
-        );
-        assert_eq!(clock.get(), DELIVERY_NO_PROGRESS_BUDGET);
-    }
-
-    #[test]
-    fn progressing_target_can_take_longer_than_one_no_progress_budget() {
-        let clock = Cell::new(Duration::ZERO);
-        let offset = Cell::new(0);
-        assert_eq!(
-            wait_for_caret_delivery(
-                0,
-                5,
-                || {
-                    offset.set(offset.get() + 1);
-                    Some((offset.get(), 0))
-                },
-                || clock.get(),
-                || clock.set(clock.get() + Duration::from_millis(200))
-            ),
-            KeyboardDeliveryOutcome::Delivered
-        );
-        assert_eq!(clock.get(), Duration::from_millis(800));
-    }
-
-    #[test]
-    fn even_progressing_targets_have_a_hard_deadline() {
-        let clock = Cell::new(Duration::ZERO);
-        let offset = Cell::new(0);
-        assert_eq!(
-            wait_for_caret_delivery(
-                0,
-                usize::MAX,
-                || {
-                    offset.set(offset.get() + 1);
-                    Some((offset.get(), 0))
-                },
-                || clock.get(),
-                || clock.set(clock.get() + Duration::from_millis(100))
-            ),
-            KeyboardDeliveryOutcome::TimedOut
-        );
-        assert_eq!(clock.get(), DELIVERY_TOTAL_BUDGET);
-    }
-
-    #[test]
-    fn unavailable_range_never_waits() {
-        assert_eq!(
-            wait_for_caret_delivery(
-                0,
-                5,
-                || None,
-                || Duration::ZERO,
-                || panic!("unavailable target must not wait")
-            ),
-            KeyboardDeliveryOutcome::Unavailable
-        );
-    }
-
-    #[test]
-    fn a_slow_ax_read_cannot_extend_the_total_deadline() {
-        let clock = Cell::new(Duration::ZERO);
-        assert_eq!(
-            wait_for_caret_delivery(
-                0,
-                5,
-                || {
-                    clock.set(DELIVERY_TOTAL_BUDGET);
-                    Some((5, 0))
-                },
-                || clock.get(),
-                || panic!("deadline already elapsed"),
-            ),
-            KeyboardDeliveryOutcome::TimedOut
-        );
-    }
 }
 
 unsafe fn copy_string_for_range(
@@ -1223,196 +849,5 @@ mod tests {
             "kCFNotFound：没有光标"
         );
         assert_eq!(caret_offset_from_location(isize::MIN), None);
-    }
-}
-
-pub(crate) struct LiveComposition {
-    target: VoiceEditTarget,
-    #[allow(dead_code)]
-    original: String,
-    #[allow(dead_code)]
-    original_selection: CFRange,
-    start: usize,
-    end: usize,
-    wrote: bool,
-}
-
-impl LiveComposition {
-    pub(crate) fn has_written(&self) -> bool {
-        self.wrote
-    }
-
-    pub(crate) fn capture() -> Result<Self, String> {
-        match crate::selection::current_front_app_pid() {
-            Some(pid) if pid != std::process::id() as i32 => {}
-            _ => return Err("liveInputTargetUnavailable".into()),
-        }
-        let (_, _, target) = capture_voice_edit_target()?;
-        let mut owner_pid = 0;
-        if unsafe { AXUIElementGetPid(target.element.as_ref(), &mut owner_pid) } != AX_ERROR_SUCCESS
-            || owner_pid <= 0
-            || owner_pid == std::process::id() as i32
-        {
-            return Err("liveInputTargetUnavailable".into());
-        }
-        let start =
-            utf16_offset_to_char_offset(&target.text, target.selection_utf16.location as usize);
-        let end = utf16_offset_to_char_offset(
-            &target.text,
-            (target.selection_utf16.location + target.selection_utf16.length) as usize,
-        );
-        let original = target.text.chars().skip(start).take(end - start).collect();
-        let original_selection = target.selection_utf16;
-        Ok(Self {
-            target,
-            original,
-            original_selection,
-            start,
-            end,
-            wrote: false,
-        })
-    }
-
-    pub(crate) fn replace(&mut self, text: &str) -> Result<(), String> {
-        unsafe {
-            let GatedElement::Ready(current) = focused_element_passing_the_gate(voice_edit_gate())
-            else {
-                return Err("liveInputTargetUnavailable".into());
-            };
-            let same = CFEqual(
-                current as CFTypeRef,
-                self.target.element.as_ref() as CFTypeRef,
-            ) != 0;
-            CFRelease(current as CFTypeRef);
-            if !same
-                || voice_edit_text(self.target.element.as_ref()).as_deref()
-                    != Some(&self.target.text)
-                || copy_selected_range(self.target.element.as_ref())
-                    != Some(self.target.selection_utf16)
-            {
-                return Err("liveInputTargetChanged".into());
-            }
-            let start = self
-                .target
-                .text
-                .chars()
-                .take(self.start)
-                .collect::<String>();
-            let suffix = self.target.text.chars().skip(self.end).collect::<String>();
-            let range = CFRange {
-                location: start.encode_utf16().count() as isize,
-                length: self
-                    .target
-                    .text
-                    .chars()
-                    .skip(self.start)
-                    .take(self.end - self.start)
-                    .collect::<String>()
-                    .encode_utf16()
-                    .count() as isize,
-            };
-            set_voice_edit_selection(self.target.element.as_ref(), range)?;
-            let value = std::ffi::CString::new(text).map_err(|_| "liveInputInvalidText")?;
-            let value = CFStringCreateWithCString(
-                std::ptr::null(),
-                value.as_ptr(),
-                K_CF_STRING_ENCODING_UTF8,
-            );
-            let attr = cfstring_from_static(b"AXSelectedText\0").ok_or("liveInputUnavailable")?;
-            self.wrote = true;
-            let result = AXUIElementSetAttributeValue(self.target.element.as_ref(), attr, value);
-            CFRelease(attr);
-            CFRelease(value);
-            if result != AX_ERROR_SUCCESS {
-                return Err("liveInputUnsupportedEditor".into());
-            }
-            let expected = format!("{start}{text}{suffix}");
-            if voice_edit_text(self.target.element.as_ref()).as_deref() != Some(&expected) {
-                return Err("liveInputEditorTransformedText".into());
-            }
-            self.end = self.start + text.chars().count();
-            self.target.text = expected;
-            self.target.selection_utf16 = copy_selected_range(self.target.element.as_ref())
-                .ok_or("liveInputCaretUnavailable")?;
-            Ok(())
-        }
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn cancel(&mut self) -> Result<(), String> {
-        if !self.wrote {
-            return Ok(());
-        }
-        self.replace(&self.original.clone())?;
-        unsafe { set_voice_edit_selection(self.target.element.as_ref(), self.original_selection) }
-    }
-}
-
-#[cfg(test)]
-mod live_composition_acceptance {
-    use super::*;
-
-    #[test]
-    #[ignore = "requires the foreground disposable native-live-input-fixture app"]
-    fn live_original_translation_cancel_and_user_caret_changes() {
-        assert!(
-            unsafe { AXIsProcessTrusted() },
-            "native acceptance executable needs Accessibility permission"
-        );
-        println!(
-            "fixture_front={:?}",
-            crate::selection::current_front_app_parts()
-        );
-        unsafe {
-            match focused_element_passing_the_gate(voice_edit_gate()) {
-                GatedElement::Ready(element) => {
-                    println!(
-                        "fixture_role={:?} chars={:?} range={:?}",
-                        copy_string_attr(element, b"AXRole\0"),
-                        copy_index_attr(element, b"AXNumberOfCharacters\0"),
-                        copy_selected_range(element)
-                    );
-                    CFRelease(element as CFTypeRef);
-                }
-                GatedElement::Blocked(reason) => println!("fixture_gate_blocked={reason:?}"),
-                GatedElement::Unavailable(reason) => println!("fixture_unavailable={reason}"),
-            }
-        }
-        let (baseline, _, _) = capture_voice_edit_target().expect("fixture accessibility");
-        assert_eq!(
-            baseline, "before 原文 after",
-            "refuse to modify a non-fixture editor"
-        );
-        let delivery = KeyboardDelivery::capture().expect("fixture keyboard delivery target");
-        assert!(delivery.is_focused());
-        let mut live = LiveComposition::capture().unwrap();
-        live.replace("这是一段实时原文").unwrap();
-        assert_eq!(
-            capture_voice_edit_target().unwrap().0,
-            "before 这是一段实时原文 after"
-        );
-        live.replace("This is the final translation.").unwrap();
-        assert_eq!(
-            capture_voice_edit_target().unwrap().0,
-            "before This is the final translation. after"
-        );
-        live.cancel().unwrap();
-        assert_eq!(capture_voice_edit_target().unwrap().0, baseline);
-        let mut live = LiveComposition::capture().unwrap();
-        unsafe {
-            set_voice_edit_selection(
-                live.target.element.as_ref(),
-                CFRange {
-                    location: 0,
-                    length: 0,
-                },
-            )
-            .unwrap();
-        }
-        assert!(live
-            .replace("must not overwrite manual cursor changes")
-            .is_err());
-        assert_eq!(capture_voice_edit_target().unwrap().0, baseline);
-        println!("NATIVE_LIVE_INPUT=PASS partial=replace final=translation cancel=baseline caret_change=refused");
     }
 }

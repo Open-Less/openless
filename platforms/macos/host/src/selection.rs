@@ -1,3 +1,4 @@
+pub(crate) use crate::build_identity::newline_policy::is_terminal_target_metadata;
 pub(crate) use openless_desktop_host::selection::bound_native;
 use openless_desktop_host::selection::{direct_delivery, target_position};
 use std::time::Duration;
@@ -442,6 +443,24 @@ impl FrozenMacosTarget<'_> {
     pub(crate) fn is_current(&self) -> bool {
         native_input_target_is_current(self.owner)
     }
+    /// The full binding has already passed preflight. Check the live AX
+    /// control, its window and the foreground process just before each event.
+    /// Avoid enumerating every window on the display for each small chunk.
+    pub(crate) fn owns_keyboard_focus(&self) -> bool {
+        !selection_insertion_target_is_cancelled(self.owner)
+            && self.control.belongs_to_window(self.window)
+            && self.window.is_focused_window(self.pid)
+            && self.control.is_current()
+            && current_front_app_pid() == Some(self.pid)
+    }
+
+    pub(crate) fn is_os_target_current(&self) -> bool {
+        self.owner.macos.as_ref().is_some_and(|captured| {
+            captured
+                .front_app_pid
+                .is_some_and(|pid| macos_target_is_current(captured, pid))
+        })
+    }
 }
 
 pub(crate) fn borrow_frozen_macos_target<R>(
@@ -481,6 +500,14 @@ pub(crate) fn selection_insertion_target_is_captured(target: &SelectionInsertion
 }
 
 pub(crate) fn dictation_destination_is_current(target: &SelectionInsertionTarget) -> bool {
+    if selection_insertion_target_is_cancelled(target)
+        || !target_position::matches_if_captured(
+            target.dictation_position,
+            crate::host_document::focused_input_position,
+        )
+    {
+        return false;
+    }
     let Some(app) = target.macos.as_ref() else {
         return false;
     };
@@ -494,9 +521,10 @@ pub(crate) fn dictation_destination_is_current(target: &SelectionInsertionTarget
 pub(crate) fn capture_is_current(target: &SelectionInsertionTarget) -> bool {
     if target.is_native_bound() {
         native_input_target_is_current(target)
-            && target
-                .dictation_position
-                .is_none_or(|position| crate::host_document::focused_input_position() == Some(position))
+            && target_position::matches_if_captured(
+                target.dictation_position,
+                crate::host_document::focused_input_position,
+            )
     } else {
         material_insertion_target_is_current(target)
     }
@@ -731,10 +759,6 @@ pub(crate) fn read_selection_for_validation() -> Option<String> {
 
 pub(crate) fn reactivate_selection_insertion_target(target: &SelectionInsertionTarget) -> bool {
     reactivate_insertion_target(target, target.is_native_bound())
-}
-
-pub(crate) fn reactivate_dictation_insertion_target(target: &SelectionInsertionTarget) -> bool {
-    reactivate_insertion_target(target, false)
 }
 
 fn reactivate_insertion_target(target: &SelectionInsertionTarget, strict_control: bool) -> bool {
@@ -1437,6 +1461,18 @@ pub(crate) fn bundle_id_for_target(target: &SelectionInsertionTarget) -> Option<
         .and_then(|captured| captured.bundle_id.clone())
 }
 
+pub(crate) fn is_read_only_target(target: &SelectionInsertionTarget) -> bool {
+    target.read_only_target
+}
+
+pub(crate) fn has_non_empty_captured_selection(target: &SelectionInsertionTarget) -> bool {
+    target.dictation_position.is_some_and(|(_, len)| len > 0)
+}
+
+pub(crate) fn has_frozen_ax_binding(target: &SelectionInsertionTarget) -> bool {
+    !target.read_only_target && target.is_native_bound()
+}
+
 pub(crate) fn input_app_for_target(
     target: &SelectionInsertionTarget,
 ) -> Option<openless_core::app_style_routing::InputApp> {
@@ -1695,5 +1731,49 @@ mod tests {
             false,
             Some("com.apple.Terminal"),
         ));
+    }
+
+    #[test]
+    fn terminal_target_metadata_matches_bundle_id_and_front_app_label() {
+        assert!(is_terminal_target_metadata(
+            Some("com.apple.Terminal"),
+            Some("Notes (com.apple.Notes)"),
+        ));
+        assert!(is_terminal_target_metadata(
+            None,
+            Some("iTerm2 (com.googlecode.iterm2)"),
+        ));
+        assert!(is_terminal_target_metadata(
+            None,
+            Some("Ghostty (com.mitchellh.ghostty)"),
+        ));
+        assert!(!is_terminal_target_metadata(
+            Some("com.apple.Notes"),
+            Some("Notes (com.apple.Notes)"),
+        ));
+        assert!(is_terminal_target_metadata(None, Some("Terminal")));
+        assert!(!is_terminal_target_metadata(
+            None,
+            Some("Terminal Settings")
+        ));
+        assert!(!is_terminal_target_metadata(None, None));
+    }
+
+    #[test]
+    fn transactional_streaming_target_metadata_checks_readonly_selection_and_binding() {
+        let mut target = SelectionInsertionTarget {
+            dictation_position: Some((4, 3)),
+            read_only_target: true,
+            ..Default::default()
+        };
+        assert!(is_read_only_target(&target));
+        assert!(has_non_empty_captured_selection(&target));
+        assert!(!has_frozen_ax_binding(&target));
+
+        target.dictation_position = Some((4, 0));
+        target.read_only_target = false;
+        assert!(!is_read_only_target(&target));
+        assert!(!has_non_empty_captured_selection(&target));
+        assert!(!has_frozen_ax_binding(&target));
     }
 }

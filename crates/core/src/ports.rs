@@ -1125,9 +1125,15 @@ pub trait TextInsertionSession: Send + Sync {
             ))
         })
     }
+    /// A clipboard transfer is independent of any native composition. Core
+    /// settles the edit first and never copies after an uncertain edit.
     fn copy(&self, text: String) -> BoxFuture<'static, Result<(), BackendError>>;
     fn finish(&self, final_text: String)
         -> BoxFuture<'static, Result<InsertOutcome, BackendError>>;
+    /// Signal a pending native write to stop at its next safe boundary.
+    /// This method must not block, restore state or claim finalization.
+    fn request_cancel(&self) {}
+    /// Drain and, where supported, roll back only this session's output.
     fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>>;
 }
 

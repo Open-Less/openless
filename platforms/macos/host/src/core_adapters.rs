@@ -242,27 +242,15 @@ fn foundry_unavailable(target: &openless_core::LocalAsrTarget) -> BackendError {
     )
 }
 
-type MacLiveCapture =
-    Arc<Mutex<Option<runtime::JoinHandle<Result<crate::host_document::LiveComposition, String>>>>>;
-
-#[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct FrozenNativeInsertionParams {
     macos_newline_mode: openless_core::shared_types::MacosNewlineMode,
-    windows_insertion_mode: openless_core::shared_types::WindowsInsertionMode,
-    windows_sendinput_newline_mode: openless_core::shared_types::WindowsSendInputNewlineMode,
-    windows_composition_input: bool,
     insert_at_current_cursor: bool,
-    allow_non_tsf_fallback: bool,
     restore_clipboard_after_paste: bool,
     paste_shortcut: openless_core::shared_types::PasteShortcut,
 }
 
 impl FrozenNativeInsertionParams {
-    fn retains_cleanup_on_terminal_error(&self) -> bool {
-        false
-    }
-
     fn from_preferences(
         preferences: &crate::types::UserPreferences,
         front_app: Option<&str>,
@@ -272,11 +260,7 @@ impl FrozenNativeInsertionParams {
                 preferences.macos_newline_mode,
                 front_app,
             ),
-            windows_insertion_mode: preferences.windows_insertion_mode,
-            windows_sendinput_newline_mode: preferences.windows_sendinput_newline_mode,
-            windows_composition_input: preferences.windows_composition_input,
             insert_at_current_cursor: preferences.insert_at_current_cursor,
-            allow_non_tsf_fallback: preferences.allow_non_tsf_insertion_fallback,
             restore_clipboard_after_paste: preferences.restore_clipboard_after_paste,
             paste_shortcut: preferences.paste_shortcut,
         }
@@ -285,11 +269,7 @@ impl FrozenNativeInsertionParams {
     fn from_context(context: &DictationContext) -> Self {
         Self {
             macos_newline_mode: context.insertion.macos_newline_mode,
-            windows_insertion_mode: context.insertion.windows_insertion_mode,
-            windows_sendinput_newline_mode: context.insertion.windows_sendinput_newline_mode,
-            windows_composition_input: context.insertion.composition_input,
             insert_at_current_cursor: context.insertion.insert_at_current_cursor,
-            allow_non_tsf_fallback: context.insertion.allow_non_tsf_fallback,
             restore_clipboard_after_paste: context.insertion.restore_clipboard_after_paste,
             paste_shortcut: context.insertion.paste_shortcut,
         }
@@ -303,8 +283,6 @@ pub(crate) struct NativeTextInserter {
     backend: BackendSlot,
     insertion_target: Option<crate::selection::SelectionInsertionTarget>,
     frozen_params: Option<FrozenNativeInsertionParams>,
-
-    live_capture: Option<MacLiveCapture>,
 }
 
 #[derive(Default)]
@@ -419,8 +397,6 @@ impl NativeTextInserter {
             insertion_target: None,
             references: None,
             frozen_params: None,
-
-            live_capture: None,
         }
     }
 
@@ -439,26 +415,7 @@ mod frozen_native_insertion_tests {
     };
 
     #[test]
-    fn cleanup_retention_covers_all_native_insertion_modes() {
-        for mode in [
-            WindowsInsertionMode::Tsf,
-            WindowsInsertionMode::SendInput,
-            WindowsInsertionMode::Paste,
-        ] {
-            let mut context = DictationContext::default();
-            context.insertion.windows_insertion_mode = mode;
-            let params = FrozenNativeInsertionParams::from_context(&context);
-            let expected = false;
-            assert_eq!(
-                params.retains_cleanup_on_terminal_error(),
-                expected,
-                "{mode:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn session_policy_keeps_the_captured_windows_mode_after_preferences_change() {
+    fn windows_preferences_do_not_enable_macos_live_composition() {
         for mode in [
             WindowsInsertionMode::Tsf,
             WindowsInsertionMode::SendInput,
@@ -537,23 +494,23 @@ mod frozen_native_insertion_tests {
     }
 }
 
-async fn prepare_streaming_input_source<T: Default, E: std::fmt::Display, F>(
+async fn prepare_streaming_input_source<T, E: std::fmt::Display, F>(
     streaming: bool,
-    switch: impl FnOnce() -> F,
-) -> (T, bool)
+    acquire: impl FnOnce() -> F,
+) -> (Option<T>, bool)
 where
     F: std::future::Future<Output = Result<T, E>>,
 {
     if !streaming {
-        return (T::default(), false);
+        return (None, false);
     }
-    match switch().await {
-        Ok(previous) => (previous, true),
+    match acquire().await {
+        Ok(lease) => (Some(lease), true),
         Err(error) => {
             log::warn!(
                 "[core-adapter] ASCII input source unavailable; use one-shot insertion: {error}"
             );
-            (T::default(), false)
+            (None, false)
         }
     }
 }
@@ -577,6 +534,31 @@ where
     }
 }
 
+struct MacosStreamingPolicyInputs<'a> {
+    newline_mode: openless_core::shared_types::MacosNewlineMode,
+    insert_at_current_cursor: bool,
+    bundle_id: Option<&'a str>,
+    front_app: Option<&'a str>,
+    read_only_target: bool,
+    has_non_empty_selection: bool,
+}
+
+fn macos_streaming_policy_allows(inputs: MacosStreamingPolicyInputs<'_>) -> bool {
+    use openless_core::shared_types::MacosNewlineMode;
+    if inputs.insert_at_current_cursor || inputs.read_only_target || inputs.has_non_empty_selection
+    {
+        return false;
+    }
+    if crate::selection::is_terminal_target_metadata(inputs.bundle_id, inputs.front_app) {
+        return false;
+    }
+    let resolved_newline = openless_core::streaming_insert::resolve_macos_newline_mode(
+        inputs.newline_mode,
+        inputs.front_app,
+    );
+    matches!(resolved_newline, MacosNewlineMode::ShiftReturn)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MacInsertionCompletion {
     Finished(InsertOutcome),
@@ -597,8 +579,23 @@ impl MacInsertionTerminal {
         }
     }
 
+    #[cfg(test)]
     async fn join_or_spawn<F>(
         self: &Arc<Self>,
+        effect: impl FnOnce() -> F + Send + 'static,
+        spawn: impl FnOnce(BoxFuture<'static, ()>),
+    ) -> Result<MacInsertionCompletion, BackendError>
+    where
+        F: std::future::Future<Output = Result<MacInsertionCompletion, BackendError>>
+            + Send
+            + 'static,
+    {
+        self.join_or_spawn_on_claim(|| {}, effect, spawn).await
+    }
+
+    async fn join_or_spawn_on_claim<F>(
+        self: &Arc<Self>,
+        on_claim: impl FnOnce(),
         effect: impl FnOnce() -> F + Send + 'static,
         spawn: impl FnOnce(BoxFuture<'static, ()>),
     ) -> Result<MacInsertionCompletion, BackendError>
@@ -612,6 +609,7 @@ impl MacInsertionTerminal {
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
         {
+            on_claim();
             let guard = MacInsertionTerminalGuard(Arc::clone(self));
             spawn(Box::pin(async move {
                 guard.settle(effect().await);
@@ -644,6 +642,7 @@ impl Drop for MacInsertionTerminalGuard {
     }
 }
 
+#[cfg(test)]
 async fn finish_mac_insertion_after_barrier<B, E, R>(
     barrier: B,
     effect: impl FnOnce() -> E,
@@ -654,8 +653,21 @@ where
     E: std::future::Future<Output = Result<MacInsertionCompletion, BackendError>>,
     R: std::future::Future<Output = Result<(), BackendError>>,
 {
+    finish_mac_insertion_with_barrier(barrier, |()| effect(), restore).await
+}
+
+async fn finish_mac_insertion_with_barrier<T, B, E, R>(
+    barrier: B,
+    effect: impl FnOnce(T) -> E,
+    restore: impl FnOnce() -> R,
+) -> Result<MacInsertionCompletion, BackendError>
+where
+    B: std::future::Future<Output = Result<T, BackendError>>,
+    E: std::future::Future<Output = Result<MacInsertionCompletion, BackendError>>,
+    R: std::future::Future<Output = Result<(), BackendError>>,
+{
     let result = match barrier.await {
-        Ok(()) => effect().await,
+        Ok(summary) => effect(summary).await,
         Err(error) => Err(error),
     };
     if let Err(error) = restore().await {
@@ -694,8 +706,6 @@ impl NativeTextInserter {
                 references,
                 frozen_params: frozen,
 
-                live_capture: None,
-
                 ..self.clone()
             }),
             host_context: Arc::new(NativeHostContextAdapter::for_target(
@@ -709,14 +719,68 @@ impl CoreTextInserter for NativeTextInserter {
     fn resolve_session_policy(
         &self,
         preferences: &crate::types::UserPreferences,
-        _front_app: Option<&str>,
+        front_app: Option<&str>,
     ) -> openless_core::InsertionSessionPolicy {
-        {
-            let _ = preferences;
-            openless_core::InsertionSessionPolicy {
-                allow_streaming: true,
-                composition_input: false,
+        let (
+            newline_mode,
+            insert_at_current_cursor,
+            bundle_id,
+            effective_front_app,
+            read_only_target,
+            has_non_empty_selection,
+        ) = match (&self.frozen_params, &self.insertion_target) {
+            (Some(frozen), Some(target)) => (
+                frozen.macos_newline_mode,
+                frozen.insert_at_current_cursor,
+                crate::selection::bundle_id_for_target(target),
+                crate::selection::front_app_for_target(target),
+                crate::selection::is_read_only_target(target),
+                crate::selection::has_non_empty_captured_selection(target),
+            ),
+            (Some(frozen), None) => (
+                frozen.macos_newline_mode,
+                frozen.insert_at_current_cursor,
+                None,
+                None,
+                false,
+                false,
+            ),
+            (None, Some(target)) => {
+                let target_front = crate::selection::front_app_for_target(target);
+                (
+                    openless_core::streaming_insert::resolve_macos_newline_mode(
+                        preferences.macos_newline_mode,
+                        target_front.as_deref().or(front_app),
+                    ),
+                    preferences.insert_at_current_cursor,
+                    crate::selection::bundle_id_for_target(target),
+                    target_front.or_else(|| front_app.map(str::to_owned)),
+                    crate::selection::is_read_only_target(target),
+                    crate::selection::has_non_empty_captured_selection(target),
+                )
             }
+            (None, None) => (
+                openless_core::streaming_insert::resolve_macos_newline_mode(
+                    preferences.macos_newline_mode,
+                    front_app,
+                ),
+                preferences.insert_at_current_cursor,
+                None,
+                front_app.map(str::to_owned),
+                false,
+                false,
+            ),
+        };
+        openless_core::InsertionSessionPolicy {
+            allow_streaming: macos_streaming_policy_allows(MacosStreamingPolicyInputs {
+                newline_mode,
+                insert_at_current_cursor,
+                bundle_id: bundle_id.as_deref(),
+                front_app: effective_front_app.as_deref(),
+                read_only_target,
+                has_non_empty_selection,
+            }),
+            composition_input: false,
         }
     }
 
@@ -757,106 +821,115 @@ impl CoreTextInserter for NativeTextInserter {
         context: Arc<DictationContext>,
     ) -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>> {
         let app = Arc::clone(&self.app);
-        let backend = Arc::clone(&self.backend);
         let insertion_target = self.insertion_target.clone();
         let references = self.references.clone();
         let frozen_params = self.native_params(&context);
 
-        let live_capture = self.live_capture.clone();
-
         Box::pin(async move {
             let insertion_target = insertion_target
                 .unwrap_or_else(crate::selection::capture_selection_insertion_target);
-            let (app_handle, mut previous_input_source, streaming_ready) = {
-                let app_handle = app.lock().clone().ok_or_else(|| {
-                    BackendError::new(
-                        BackendErrorCode::InvalidState,
-                        "Desktop host is not bound yet",
-                    )
-                })?;
-                let (previous, streaming_ready) = prepare_streaming_input_source(
-                    context.insertion.streaming
-                        && !crate::dictation_references::active(session_id)
-                        && context.uses_llm_polisher()
-                        && !context.insertion.composition_input
-                        && openless_core::streaming_insert::streaming_insert_eligible(
-                        context.insertion.streaming,
-                        context.polish.translation_active,
-                        context.polish.chinese_script_preference
-                            == openless_core::shared_types::ChineseScriptPreference::Traditional,
-                        !context.insertion.allow_streaming,
-                    ),
-                    || crate::unicode_keystroke::switch_to_ascii(&app_handle),
+            let app_handle = app.lock().clone().ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorCode::InvalidState,
+                    "Desktop host is not bound yet",
                 )
-                .await;
-                (app_handle, previous, streaming_ready)
-            };
-
-            let cancel_requested = Arc::new(AtomicBool::new(false));
-
-            let streaming_worker = if streaming_ready {
-                let (previous, worker) = start_worker_restoring_on_error(
-                    previous_input_source,
-                    || {
-                        crate::macos_streaming_input::MacStreamingInput::spawn(
-                            insertion_target.clone(),
-                            frozen_params.macos_newline_mode,
-                            frozen_params.insert_at_current_cursor,
-                            Arc::clone(&cancel_requested),
-                        )
-                    },
-                    |previous| {
-                        let app_handle = &app_handle;
-                        async move {
-                            crate::unicode_keystroke::restore_input_source(app_handle, previous)
-                                .await
-                                .map_err(|error| {
-                                    BackendError::new(BackendErrorCode::Platform, error.to_string())
-                                })
-                        }
-                    },
-                )
-                .await?;
-                previous_input_source = previous;
-                crate::unicode_keystroke::set_streaming_ascii_guard(Some(app_handle.clone()));
-                Some(worker)
-            } else {
-                None
-            };
-
-            let live_composition = if context.insertion.composition_input
-                && context.insertion.enabled
+            })?;
+            let streaming_policy_ok = context.insertion.streaming
                 && !crate::dictation_references::active(session_id)
-            {
-                let capture = live_capture.and_then(|capture| capture.lock().take());
-                match capture {
-                    Some(capture) => capture.await.ok().and_then(Result::ok),
-                    None => None,
+                && context.uses_llm_polisher()
+                && !context.insertion.composition_input
+                && openless_core::streaming_insert::streaming_insert_eligible(
+                    context.insertion.streaming,
+                    context.polish.translation_active,
+                    context.polish.chinese_script_preference
+                        == openless_core::shared_types::ChineseScriptPreference::Traditional,
+                    !context.insertion.allow_streaming,
+                )
+                && macos_streaming_policy_allows(MacosStreamingPolicyInputs {
+                    newline_mode: frozen_params.macos_newline_mode,
+                    insert_at_current_cursor: frozen_params.insert_at_current_cursor,
+                    bundle_id: crate::selection::bundle_id_for_target(&insertion_target).as_deref(),
+                    front_app: crate::selection::front_app_for_target(&insertion_target).as_deref(),
+                    read_only_target: crate::selection::is_read_only_target(&insertion_target),
+                    has_non_empty_selection: crate::selection::has_non_empty_captured_selection(
+                        &insertion_target,
+                    ),
+                })
+                && crate::selection::has_frozen_ax_binding(&insertion_target);
+
+            let transactional_delivery = if streaming_policy_ok {
+                let probe_target = insertion_target.clone();
+                match runtime::spawn_blocking(move || {
+                    crate::host_document::KeyboardDelivery::capture_transactional(probe_target)
+                })
+                .await
+                {
+                    Ok(Some(delivery)) => Some(delivery),
+                    Ok(None) => {
+                        log::info!(
+                            "[core-adapter] target cannot guarantee transactional macOS streaming rollback; degrading to whole-text write"
+                        );
+                        None
+                    }
+                    Err(error) => {
+                        log::warn!(
+                            "[core-adapter] macOS transactional streaming preflight failed; degrading to whole-text write: {error}"
+                        );
+                        None
+                    }
                 }
             } else {
                 None
             };
+
+            let (mut input_source_lease, streaming_ready) =
+                prepare_streaming_input_source(transactional_delivery.is_some(), || {
+                    crate::unicode_keystroke::InputSourceLease::acquire_ascii(&app_handle)
+                })
+                .await;
+
+            let cancel_requested = Arc::new(AtomicBool::new(false));
+
+            let streaming_worker =
+                if let Some(delivery) = transactional_delivery.filter(|_| streaming_ready) {
+                    let (lease, worker) = start_worker_restoring_on_error(
+                        input_source_lease,
+                        || {
+                            crate::macos_streaming_input::MacStreamingInput::spawn(
+                                delivery,
+                                frozen_params.macos_newline_mode,
+                                Arc::clone(&cancel_requested),
+                            )
+                        },
+                        |lease| async move {
+                            if let Some(lease) = lease {
+                                lease.restore().await.map_err(|error| {
+                                    BackendError::new(BackendErrorCode::Platform, error.to_string())
+                                })?;
+                            }
+                            Ok(())
+                        },
+                    )
+                    .await?;
+                    input_source_lease = lease;
+                    Some(worker)
+                } else {
+                    None
+                };
+
             let session = Arc::new(NativeTextInsertionSession {
                 session_id,
                 _references: references,
-                backend,
-                context,
                 insertion_target,
                 frozen_params,
                 finished: Arc::new(AtomicBool::new(false)),
-                app: app_handle,
-
-                previous_input_source: Arc::new(Mutex::new(previous_input_source)),
-
+                input_source_lease: Arc::new(Mutex::new(input_source_lease)),
                 streaming_ready,
 
                 streaming_worker,
-
                 cancel_requested,
 
                 terminal: Arc::new(MacInsertionTerminal::default()),
-
-                live_composition: Arc::new(Mutex::new(live_composition)),
             });
 
             Ok(session as Arc<dyn TextInsertionSession>)
@@ -868,31 +941,19 @@ impl CoreTextInserter for NativeTextInserter {
 struct NativeTextInsertionSession {
     _references: Option<Arc<crate::dictation_references::TargetLease>>,
     session_id: SessionId,
-    #[allow(dead_code)]
-    backend: BackendSlot,
-    #[allow(dead_code)]
-    context: Arc<DictationContext>,
     insertion_target: crate::selection::SelectionInsertionTarget,
     frozen_params: FrozenNativeInsertionParams,
     finished: Arc<AtomicBool>,
-
-    app: AppHandle,
-
-    previous_input_source: Arc<Mutex<Option<crate::unicode_keystroke::PreviousInputSource>>>,
-
+    input_source_lease: Arc<Mutex<Option<crate::unicode_keystroke::InputSourceLease>>>,
     streaming_ready: bool,
-
     streaming_worker: Option<crate::macos_streaming_input::MacStreamingInput>,
-
     cancel_requested: Arc<AtomicBool>,
 
     terminal: Arc<MacInsertionTerminal>,
-
-    live_composition: Arc<Mutex<Option<crate::host_document::LiveComposition>>>,
 }
 
 impl NativeTextInsertionSession {
-    fn restore_insertion_target(&self) -> Result<(), BackendError> {
+    fn verify_insertion_target(&self) -> Result<(), BackendError> {
         if self.frozen_params.insert_at_current_cursor {
             if crate::selection::selection_insertion_target_is_cancelled(&self.insertion_target) {
                 return Err(BackendError::new(
@@ -902,7 +963,7 @@ impl NativeTextInsertionSession {
             }
             return Ok(());
         }
-        crate::selection::reactivate_dictation_insertion_target(&self.insertion_target)
+        crate::selection::dictation_destination_is_current(&self.insertion_target)
             .then_some(())
             .ok_or_else(|| {
                 BackendError::new(
@@ -941,7 +1002,7 @@ impl NativeTextInsertionSession {
         {
             let parts = crate::dictation_references::delivery_plan(self.session_id, &text);
             if let Some(parts) = crate::insertion::material_delivery::prepare(parts, || {
-                self.restore_insertion_target()
+                self.verify_insertion_target()
             })? {
                 let target = self.insertion_target.clone();
                 let restore = self.frozen_params.restore_clipboard_after_paste;
@@ -992,12 +1053,16 @@ impl NativeTextInsertionSession {
             }
         }
 
-        if let Err(error) = self.restore_insertion_target() {
-
+        if let Err(error) = self.verify_insertion_target() {
+            if error.code == BackendErrorCode::Cancelled
+                || crate::selection::selection_insertion_target_is_cancelled(&self.insertion_target)
             {
-                log::warn!("[core-adapter] copying transcript to clipboard: {error}");
-                return self.copy_fallback(text).await;
+                return Err(BackendError::new(
+                    BackendErrorCode::Cancelled,
+                    "Dictation cancelled",
+                ));
             }
+            return self.copy_fallback(text).await;
         }
 
         {
@@ -1045,14 +1110,11 @@ impl NativeTextInsertionSession {
     }
 
     async fn restore_platform_state(&self) -> Result<(), BackendError> {
-        {
-            crate::unicode_keystroke::set_streaming_ascii_guard(None);
-            let previous_input_source = self.previous_input_source.lock().take();
-            crate::unicode_keystroke::restore_input_source(&self.app, previous_input_source)
-                .await
-                .map_err(|error| {
-                    BackendError::new(BackendErrorCode::Platform, error.to_string())
-                })?;
+        let input_source_lease = self.input_source_lease.lock().take();
+        if let Some(lease) = input_source_lease {
+            lease.restore().await.map_err(|error| {
+                BackendError::new(BackendErrorCode::Platform, error.to_string())
+            })?;
         }
         Ok(())
     }
@@ -1061,29 +1123,40 @@ impl NativeTextInsertionSession {
         self,
         final_text: Option<String>,
     ) -> Result<MacInsertionCompletion, BackendError> {
+        let is_cancel = final_text.is_none();
         self.finished.store(true, Ordering::Release);
-        if final_text.is_none() {
-            self.cancel_requested.store(true, Ordering::Release);
-        }
         let terminal = Arc::clone(&self.terminal);
+        let cancel_requested = Arc::clone(&self.cancel_requested);
         terminal
-            .join_or_spawn(
+            .join_or_spawn_on_claim(
+                || {
+                    if is_cancel {
+                        cancel_requested.store(true, Ordering::Release);
+                    }
+                },
                 move || async move {
                     let worker = self.streaming_worker.clone();
                     let session = &self;
-                    finish_mac_insertion_after_barrier(
+                    let should_abort =
+                        is_cancel || final_text.as_deref().is_some_and(|text| !text.is_empty());
+                    if should_abort {
+                        session.cancel_requested.store(true, Ordering::Release);
+                    }
+                    finish_mac_insertion_with_barrier(
                         async move {
                             match worker {
-                                Some(worker) => worker.finish().await,
-                                None => Ok(()),
+                                Some(worker) if should_abort => worker.abort().await,
+                                Some(worker) => worker.commit().await,
+                                None => Ok(
+                                    crate::macos_streaming_input::StreamingFinishSummary::default(),
+                                ),
                             }
                         },
-                        move || async move {
-                            if session.cancel_requested.load(Ordering::Acquire) {
-                                return Ok(MacInsertionCompletion::Cancelled);
-                            }
-                            finish_mac_final_text(final_text, |text| session.insert_final(text))
-                                .await
+                        move |summary| async move {
+                            finish_mac_final_text_with_summary(final_text, summary, |text| {
+                                session.insert_final(text)
+                            })
+                            .await
                         },
                         || session.restore_platform_state(),
                     )
@@ -1097,6 +1170,7 @@ impl NativeTextInsertionSession {
     }
 }
 
+#[cfg(test)]
 async fn finish_mac_final_text<F>(
     text: Option<String>,
     insert: impl FnOnce(String) -> F,
@@ -1104,55 +1178,42 @@ async fn finish_mac_final_text<F>(
 where
     F: std::future::Future<Output = Result<InsertOutcome, BackendError>>,
 {
+    finish_mac_final_text_with_summary(
+        text,
+        crate::macos_streaming_input::StreamingFinishSummary::default(),
+        insert,
+    )
+    .await
+}
+
+async fn finish_mac_final_text_with_summary<F>(
+    text: Option<String>,
+    summary: crate::macos_streaming_input::StreamingFinishSummary,
+    insert: impl FnOnce(String) -> F,
+) -> Result<MacInsertionCompletion, BackendError>
+where
+    F: std::future::Future<Output = Result<InsertOutcome, BackendError>>,
+{
+    // An empty final payload confirms the streamed write. All other terminal
+    // paths request rollback first. Never replay or copy an uncertain prefix.
+    if text.as_deref() == Some("") {
+        return Ok(MacInsertionCompletion::Finished(InsertOutcome::Inserted));
+    }
+    if summary.has_unreverted_output() {
+        return Err(BackendError::new(
+            BackendErrorCode::OutcomeUnknown,
+            "The editor no longer matches the streamed text. Check for a partial insertion before retrying.",
+        ));
+    }
     match text {
-        Some(text) if !text.is_empty() => insert(text).await.map(MacInsertionCompletion::Finished),
-        Some(_) => Ok(MacInsertionCompletion::Finished(InsertOutcome::Inserted)),
+        Some(text) => insert(text).await.map(MacInsertionCompletion::Finished),
         None => Ok(MacInsertionCompletion::Cancelled),
     }
 }
 
-fn replace_live_composition(
-    slot: &mut Option<crate::host_document::LiveComposition>,
-    text: &str,
-) -> Result<(), String> {
-    replace_unwritten_target(
-        slot,
-        text,
-        crate::host_document::LiveComposition::capture,
-        |live, value| live.replace(value),
-        |live| live.has_written(),
-    )
-}
-
-fn replace_unwritten_target<T>(
-    slot: &mut Option<T>,
-    text: &str,
-    capture: impl FnOnce() -> Result<T, String>,
-    mut replace: impl FnMut(&mut T, &str) -> Result<(), String>,
-    written: impl Fn(&T) -> bool,
-) -> Result<(), String> {
-    if let Some(live) = slot.as_mut() {
-        match replace(live, text) {
-            Ok(()) => return Ok(()),
-            Err(error) if written(live) => return Err(error),
-            Err(_) => *slot = None,
-        }
-    }
-    let mut live = capture()?;
-    let result = replace(&mut live, text);
-    *slot = Some(live);
-    result
-}
-
 impl TextInsertionSession for NativeTextInsertionSession {
-    fn retains_cleanup_on_terminal_error(&self) -> bool {
-        self.frozen_params.retains_cleanup_on_terminal_error()
-    }
-
     fn supports_streaming(&self) -> bool {
-        {
-            self.streaming_ready
-        }
+        self.streaming_ready
     }
 
     fn supports_zero_typed_final_fallback(&self) -> bool {
@@ -1170,28 +1231,6 @@ impl TextInsertionSession for NativeTextInsertionSession {
         }
         let session = self.clone();
         Box::pin(async move { session.write_chunk(text).await })
-    }
-
-    fn update_composition(&self, text: String) -> BoxFuture<'static, Result<(), BackendError>> {
-        let session = self.clone();
-        Box::pin(async move {
-            if session.finished.load(Ordering::Acquire) {
-                return Err(BackendError::new(
-                    BackendErrorCode::Cancelled,
-                    "live input is closed",
-                ));
-            }
-            runtime::spawn_blocking(move || {
-                let mut live = session.live_composition.lock();
-                match replace_live_composition(&mut live, &text) {
-                    Err(_) if live.as_ref().is_none_or(|target| !target.has_written()) => Ok(()),
-                    result => result,
-                }
-            })
-            .await
-            .map_err(|e| BackendError::new(BackendErrorCode::Platform, e.to_string()))?
-            .map_err(|e| BackendError::new(BackendErrorCode::Platform, e))
-        })
     }
 
     fn copy(&self, text: String) -> BoxFuture<'static, Result<(), BackendError>> {
@@ -1215,6 +1254,10 @@ impl TextInsertionSession for NativeTextInsertionSession {
                 }
             }
         })
+    }
+
+    fn request_cancel(&self) {
+        self.cancel_requested.store(true, Ordering::Release);
     }
 
     fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
@@ -1506,6 +1549,230 @@ mod mac_insertion_lifecycle_tests {
         ] {
             assert_terminal_join(completion, true).await;
         }
+    }
+
+    #[tokio::test]
+    async fn late_cancel_cannot_flip_cancel_flag_after_commit_claims_terminal() {
+        let terminal = Arc::new(MacInsertionTerminal::default());
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let entered = Arc::new(tokio::sync::Semaphore::new(0));
+        let release = Arc::new(tokio::sync::Semaphore::new(0));
+        let start = Arc::clone(&entered);
+        let gate = Arc::clone(&release);
+        let seen_cancel = Arc::clone(&cancel_flag);
+        let mut commit = Box::pin(terminal.join_or_spawn_on_claim(
+            || {},
+            move || async move {
+                start.add_permits(1);
+                gate.acquire().await.unwrap().forget();
+                assert!(!seen_cancel.load(Ordering::Acquire));
+                Ok(MacInsertionCompletion::Finished(InsertOutcome::Inserted))
+            },
+            spawn,
+        ));
+        assert!(futures_util::poll!(commit.as_mut()).is_pending());
+        entered.acquire().await.unwrap().forget();
+
+        let flag_for_cancel = Arc::clone(&cancel_flag);
+        let mut cancel = std::pin::pin!(terminal.join_or_spawn_on_claim(
+            move || {
+                flag_for_cancel.store(true, Ordering::Release);
+            },
+            || async { panic!("cancel after commit must not run") },
+            spawn,
+        ));
+        assert!(futures_util::poll!(cancel.as_mut()).is_pending());
+        assert!(
+            !cancel_flag.load(Ordering::Acquire),
+            "losing cancel must not mutate cancel_requested of a committed finish"
+        );
+        release.add_permits(1);
+        assert_eq!(
+            commit.await.unwrap(),
+            MacInsertionCompletion::Finished(InsertOutcome::Inserted)
+        );
+        assert_eq!(
+            cancel.await.unwrap(),
+            MacInsertionCompletion::Finished(InsertOutcome::Inserted)
+        );
+    }
+
+    #[tokio::test]
+    async fn interrupted_stream_reports_unconfirmed_rollback_without_replaying_text() {
+        use crate::host_document::macos::{RollbackOutcome, RollbackSkipReason};
+        use crate::macos_streaming_input::StreamingFinishSummary;
+        for rollback in [
+            RollbackOutcome::Unconfirmed,
+            RollbackOutcome::Skipped(RollbackSkipReason::TargetUnavailable),
+        ] {
+            let result = finish_mac_final_text_with_summary(
+                None,
+                StreamingFinishSummary {
+                    emitted_chars: 3,
+                    rollback: Some(rollback),
+                },
+                |_| async { panic!("cancellation cannot reinsert") },
+            )
+            .await;
+            assert_eq!(result.unwrap_err().code, BackendErrorCode::OutcomeUnknown);
+        }
+    }
+
+    #[tokio::test]
+    async fn unreverted_streamed_prefix_refuses_duplicate_whole_text_insertion() {
+        use crate::host_document::macos::{RollbackOutcome, RollbackSkipReason};
+        use crate::macos_streaming_input::StreamingFinishSummary;
+
+        let unreverted = StreamingFinishSummary {
+            emitted_chars: 4,
+            rollback: Some(RollbackOutcome::Skipped(
+                RollbackSkipReason::DocumentModified,
+            )),
+        };
+        let error = finish_mac_final_text_with_summary(
+            Some("full text".to_string()),
+            unreverted,
+            |_| async { panic!("uncertain native output cannot be replayed") },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, BackendErrorCode::OutcomeUnknown);
+
+        let rolled_back = StreamingFinishSummary {
+            emitted_chars: 4,
+            rollback: Some(RollbackOutcome::RolledBack),
+        };
+        let inserted = Mutex::new(Vec::new());
+        let result = finish_mac_final_text_with_summary(
+            Some("full text".to_string()),
+            rolled_back,
+            |text| async {
+                inserted.lock().push(text);
+                Ok(InsertOutcome::Inserted)
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            result,
+            MacInsertionCompletion::Finished(InsertOutcome::Inserted)
+        );
+        assert_eq!(*inserted.lock(), ["full text"]);
+    }
+
+    #[test]
+    fn streaming_policy_degrades_terminals_irreversible_newlines_and_unsafe_targets() {
+        use openless_core::shared_types::MacosNewlineMode;
+
+        // Safe editor with Auto -> ShiftReturn
+        assert!(macos_streaming_policy_allows(MacosStreamingPolicyInputs {
+            newline_mode: MacosNewlineMode::Auto,
+            insert_at_current_cursor: false,
+            bundle_id: Some("com.apple.Notes"),
+            front_app: Some("Notes (com.apple.Notes)"),
+            read_only_target: false,
+            has_non_empty_selection: false,
+        }));
+
+        // Terminals must degrade even if newline_mode is explicitly ShiftReturn
+        for (bundle, label) in [
+            (
+                Some("com.apple.Terminal"),
+                Some("Terminal (com.apple.Terminal)"),
+            ),
+            (
+                Some("com.googlecode.iterm2"),
+                Some("iTerm2 (com.googlecode.iterm2)"),
+            ),
+            (None, Some("Ghostty (com.mitchellh.ghostty)")),
+        ] {
+            assert!(!macos_streaming_policy_allows(MacosStreamingPolicyInputs {
+                newline_mode: MacosNewlineMode::ShiftReturn,
+                insert_at_current_cursor: false,
+                bundle_id: bundle,
+                front_app: label,
+                read_only_target: false,
+                has_non_empty_selection: false,
+            }));
+        }
+
+        // Multiline irreversible Return and terminal LineFeed degrade before start
+        for mode in [MacosNewlineMode::Return, MacosNewlineMode::LineFeed] {
+            assert!(!macos_streaming_policy_allows(MacosStreamingPolicyInputs {
+                newline_mode: mode,
+                insert_at_current_cursor: false,
+                bundle_id: Some("com.apple.Notes"),
+                front_app: Some("Notes (com.apple.Notes)"),
+                read_only_target: false,
+                has_non_empty_selection: false,
+            }));
+        }
+
+        // Unbound current-cursor mode, read-only, and non-empty selection degrade before start
+        assert!(!macos_streaming_policy_allows(MacosStreamingPolicyInputs {
+            newline_mode: MacosNewlineMode::ShiftReturn,
+            insert_at_current_cursor: true,
+            bundle_id: Some("com.apple.Notes"),
+            front_app: Some("Notes (com.apple.Notes)"),
+            read_only_target: false,
+            has_non_empty_selection: false,
+        }));
+        assert!(!macos_streaming_policy_allows(MacosStreamingPolicyInputs {
+            newline_mode: MacosNewlineMode::ShiftReturn,
+            insert_at_current_cursor: false,
+            bundle_id: Some("com.apple.Notes"),
+            front_app: Some("Notes (com.apple.Notes)"),
+            read_only_target: true,
+            has_non_empty_selection: false,
+        }));
+        assert!(!macos_streaming_policy_allows(MacosStreamingPolicyInputs {
+            newline_mode: MacosNewlineMode::ShiftReturn,
+            insert_at_current_cursor: false,
+            bundle_id: Some("com.apple.Notes"),
+            front_app: Some("Notes (com.apple.Notes)"),
+            read_only_target: false,
+            has_non_empty_selection: true,
+        }));
+    }
+
+    #[test]
+    fn resolve_session_policy_degrades_terminal_return_and_current_cursor_targets() {
+        use openless_core::shared_types::MacosNewlineMode;
+
+        let base = openless_core::UserPreferences::default_for_profile(
+            &crate::build_identity::platform_profile(),
+        );
+        let inserter = NativeTextInserter::new(app_handle_slot(), backend_slot());
+        assert!(
+            inserter
+                .resolve_session_policy(&base, Some("Notes (com.apple.Notes)"))
+                .allow_streaming
+        );
+        assert!(
+            !inserter
+                .resolve_session_policy(&base, Some("Terminal (com.apple.Terminal)"))
+                .allow_streaming
+        );
+
+        let return_prefs = crate::types::UserPreferences {
+            macos_newline_mode: MacosNewlineMode::Return,
+            ..base.clone()
+        };
+        assert!(
+            !inserter
+                .resolve_session_policy(&return_prefs, Some("Notes (com.apple.Notes)"))
+                .allow_streaming
+        );
+
+        let follow_cursor_prefs = crate::types::UserPreferences {
+            insert_at_current_cursor: true,
+            ..base
+        };
+        assert!(
+            !inserter
+                .resolve_session_policy(&follow_cursor_prefs, Some("Notes (com.apple.Notes)"))
+                .allow_streaming
+        );
     }
 }
 
