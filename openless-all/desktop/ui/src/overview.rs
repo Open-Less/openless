@@ -374,9 +374,11 @@ impl Workspace {
             self.overview.upper_key = key;
             w.mark_view_dirty_now(upper_view.entity_id());
         }
-        let mut upper_style = StyleRefinement::default();
-        upper_style.flex_grow = Some(1.);
-        upper_style.flex_shrink = Some(1.);
+        let mut upper_style = StyleRefinement {
+            flex_grow: Some(1.),
+            flex_shrink: Some(1.),
+            ..Default::default()
+        };
         upper_style.size.width = Some(relative(1.).into());
         upper_style.min_size.height = Some(px(0.).into());
         col()

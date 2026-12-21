@@ -406,8 +406,7 @@ impl Workspace {
                         "settings.recording.voiceActivationTimeoutSeconds",
                         "",
                         v.voice_activation_timeout_seconds,
-                        5,
-                        300,
+                        5..=300,
                         cx,
                     )
                 }),

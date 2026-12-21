@@ -485,8 +485,8 @@ fn awake(desktop: Arc<Desktop>, mut main: Option<WindowHandle<Root>>, cx: &mut A
         s.hidden = silent && !cfg!(target_os = "macos");
         s.tray_active = tray;
     });
-    if let Some(window) = main.take() {
-        if window
+    if let Some(window) = main.take()
+        && window
             .update(cx, |_, w, cx| {
                 if silent {
                     #[cfg(target_os = "macos")]
@@ -506,10 +506,9 @@ fn awake(desktop: Arc<Desktop>, mut main: Option<WindowHandle<Root>>, cx: &mut A
                 }
             })
             .is_ok()
-            && (!silent || !cfg!(target_os = "macos"))
-        {
-            main = Some(window);
-        }
+        && (!silent || !cfg!(target_os = "macos"))
+    {
+        main = Some(window);
     }
     if silent && cfg!(target_os = "macos") {
         main_window::set_dock_visible(false);

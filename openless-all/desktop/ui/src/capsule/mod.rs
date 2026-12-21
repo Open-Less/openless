@@ -1050,10 +1050,12 @@ impl Workspace {
         if self.overlay.audio.is_some() || !self.overlay.jobs.is_empty() {
             return;
         }
-        let mut state = State::default();
-        state.phase = D::Recording;
-        state.recording_ready = true;
-        state.session_id = Some(SessionId::new());
+        let state = State {
+            phase: D::Recording,
+            recording_ready: true,
+            session_id: Some(SessionId::new()),
+            ..Default::default()
+        };
         self.overlay.preview = true;
         let mut frame = make_frame(payload(&state), 0, &self.prefs);
         frame.interactive = false;

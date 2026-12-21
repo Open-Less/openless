@@ -183,17 +183,19 @@ impl Workspace {
             phrases: vec![],
         });
         self.dialog(
-            self.t(if new {
-                "vocabGroups.create"
-            } else {
-                "vocabGroups.edit"
-            }),
-            "",
-            self.t("vocab.editSave"),
-            vec![
+            crate::actions::DialogSpec::new(
+                self.t(if new {
+                    "vocabGroups.create"
+                } else {
+                    "vocabGroups.edit"
+                }),
+                "",
+                self.t("vocab.editSave"),
+            )
+            .fields(vec![
                 Field::new(self.t("vocabGroups.name"), group.name),
                 Field::new(self.t("vocabGroups.lines"), group.phrases.join("\n")).lines(8),
-            ],
+            ]),
             w,
             cx,
             move |s, values, _, cx| {
@@ -249,11 +251,13 @@ impl Workspace {
             .current()
             .map_or_else(|| self.t("vocabGroups.default"), |g| g.name.clone().into());
         self.dialog(
-            self.t("vocab.newWordTitle"),
-            self.lang
-                .fmt("vocabGroups.importTarget", &[("name", name.to_string())]),
-            self.t("common.add"),
-            vec![Field::new(self.t("vocab.newWordInputPlaceholder"), "")],
+            crate::actions::DialogSpec::new(
+                self.t("vocab.newWordTitle"),
+                self.lang
+                    .fmt("vocabGroups.importTarget", &[("name", name.to_string())]),
+                self.t("common.add"),
+            )
+            .fields(vec![Field::new(self.t("vocab.newWordInputPlaceholder"), "")]),
             w,
             cx,
             move |s, values, _, cx| {
@@ -356,10 +360,15 @@ impl Workspace {
         };
         let group = self.vocabulary.data.current().cloned();
         self.dialog(
-            self.t("vocab.editTitle"),
-            "",
-            self.t("vocab.editSave"),
-            vec![Field::new(self.t("vocab.newWord"), entry.phrase.clone())],
+            crate::actions::DialogSpec::new(
+                self.t("vocab.editTitle"),
+                "",
+                self.t("vocab.editSave"),
+            )
+            .fields(vec![Field::new(
+                self.t("vocab.newWord"),
+                entry.phrase.clone(),
+            )]),
             w,
             cx,
             move |s, values, _, cx| {

@@ -193,11 +193,13 @@ impl Render for CalendarHeatmap {
                     crate::hover::enter_cell(
                         w,
                         cx,
-                        "overview-heatmap",
-                        id,
-                        hint,
-                        cell_bounds(rect, i, weeks),
-                        Placement::Top,
+                        crate::hover::CellLabel {
+                            group: "overview-heatmap".into(),
+                            id,
+                            text: hint,
+                            anchor: cell_bounds(rect, i, weeks),
+                            placement: Placement::Top,
+                        },
                         event.position,
                     );
                 } else {
@@ -381,9 +383,11 @@ impl Workspace {
         {
             w.mark_view_dirty_now(view.entity_id());
         }
-        let mut style = StyleRefinement::default();
-        style.flex_grow = Some(1.);
-        style.flex_shrink = Some(1.);
+        let mut style = StyleRefinement {
+            flex_grow: Some(1.),
+            flex_shrink: Some(1.),
+            ..Default::default()
+        };
         style.size.width = Some(relative(1.).into());
         style.min_size.height = Some(px(0.).into());
         AnyView::from(view).cached(style).into_any_element()

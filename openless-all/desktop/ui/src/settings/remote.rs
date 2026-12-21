@@ -132,10 +132,15 @@ impl Workspace {
             .on_press(self.click(cx, |s, w, cx| {
                 let name = s.t("settings.remoteInput.portLabel");
                 s.dialog(
-                    name.clone(),
-                    "1024\u{00A0}–\u{00A0}65535",
-                    s.t("channelEditor.save"),
-                    vec![Field::new(name, s.prefs.remote_input_port.to_string())],
+                    crate::actions::DialogSpec::new(
+                        name.clone(),
+                        "1024\u{00A0}–\u{00A0}65535",
+                        s.t("channelEditor.save"),
+                    )
+                    .fields(vec![Field::new(
+                        name,
+                        s.prefs.remote_input_port.to_string(),
+                    )]),
                     w,
                     cx,
                     |s, fields, _, cx| {
@@ -218,7 +223,9 @@ impl Workspace {
                     if let Some(hash) = fingerprint {
                         let formatted = hash
                             .as_bytes()
-                            .chunks_exact(2)
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
                             .map(|b| String::from_utf8_lossy(b).to_uppercase())
                             .collect::<Vec<_>>()
                             .join(" ");

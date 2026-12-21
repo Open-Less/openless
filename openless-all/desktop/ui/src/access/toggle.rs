@@ -6,13 +6,15 @@ use crate::{
 use gpui::{BoxShadow, div, point, px, rgb, rgba};
 use gpui_component::{Disableable, Theme};
 
+pub type ToggleCallback = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
+
 #[derive(gpui::IntoElement)]
 pub struct Toggle {
     pub id: ElementId,
     pub name: SharedString,
     pub checked: bool,
     pub disabled: bool,
-    pub change: Rc<dyn Fn(&bool, &mut Window, &mut App)>,
+    pub change: ToggleCallback,
 }
 
 impl Disableable for Toggle {

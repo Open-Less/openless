@@ -665,10 +665,11 @@ pub fn run() {
                     .update(cx, |_, w, cx| {
                         view.update(cx, |ws, cx| {
                             ws.dialog(
-                                "Editing vocab",
-                                "Keep this open",
-                                "Save",
-                                vec![],
+                                crate::actions::DialogSpec::new(
+                                    "Editing vocab",
+                                    "Keep this open",
+                                    "Save",
+                                ),
                                 w,
                                 cx,
                                 move |s, _, _, cx| {

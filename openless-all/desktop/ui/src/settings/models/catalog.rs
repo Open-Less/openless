@@ -188,10 +188,7 @@ impl Workspace {
             )],
         );
         self.dialog(
-            title,
-            desc,
-            self.t("common.confirmAction"),
-            vec![],
+            crate::actions::DialogSpec::new(title, desc, self.t("common.confirmAction")),
             w,
             cx,
             move |s, _, _, cx| {

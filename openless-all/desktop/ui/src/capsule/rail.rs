@@ -1006,7 +1006,7 @@ mod tests {
             plan_aurora_birth_delays(&[false, true, true, true]),
             vec![0., 0., TYPEWRITER_MAX_STEP_MS, TYPEWRITER_MAX_STEP_MS * 2.]
         );
-        let many = plan_aurora_birth_delays(&vec![true; 20]);
+        let many = plan_aurora_birth_delays(&[true; 20]);
         assert_eq!(many[0], 0.);
         assert!(many[1] > 0. && many[1] < TYPEWRITER_MAX_STEP_MS);
         assert!(many.windows(2).all(|pair| pair[1] > pair[0]));
@@ -1109,6 +1109,6 @@ mod tests {
     fn tail_limit_preserves_default_and_widens_aurora() {
         assert_eq!(tail_limit(TranscriptStyle::Default), TAIL);
         assert_eq!(tail_limit(TranscriptStyle::Aurora), AURORA_TAIL);
-        assert!(AURORA_TAIL > TAIL);
+        const { assert!(AURORA_TAIL > TAIL) };
     }
 }

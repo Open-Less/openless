@@ -278,7 +278,11 @@ impl Workspace {
             "settings.about.openReleases"
         });
         let notes = release.notes;
-        self.dialog(title, message, action, vec![], w, cx, move |s, _, w, cx| {
+        self.dialog(
+            crate::actions::DialogSpec::new(title, message, action),
+            w,
+            cx,
+            move |s, _, w, cx| {
             if let Some(package) = &release.package {
                 s.stage_update(package.clone(), release.version.clone(), w, cx)
             } else {
@@ -403,10 +407,7 @@ impl Workspace {
             action.clone(),
         );
         self.dialog(
-            ready_title,
-            ready_body,
-            restart_label,
-            vec![],
+            crate::actions::DialogSpec::new(ready_title, ready_body, restart_label),
             w,
             cx,
             move |s, _, _, cx| {

@@ -3,10 +3,11 @@ use crate::actions::Field;
 use std::time::Duration;
 
 pub(super) fn evict_oldest_cache_entry<V>(map: &mut std::collections::HashMap<String, V>, key: &str) {
-    if !map.contains_key(key) && map.len() >= 32 {
-        if let Some(evict) = map.keys().next().cloned() {
-            map.remove(&evict);
-        }
+    if !map.contains_key(key)
+        && map.len() >= 32
+        && let Some(evict) = map.keys().next().cloned()
+    {
+        map.remove(&evict);
     }
 }
 
@@ -112,11 +113,10 @@ impl Workspace {
                             s.save_background_polish(&open_id, polished.clone());
                             let done_msg = s.t("desktop.repolishDone");
                             let text_preview: String = text.chars().take(120).collect();
-                            let open_cb: std::rc::Rc<
-                                dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
-                            > = std::rc::Rc::new(move |s, _, cx| {
-                                s.open_polished_record(&open_id, polished.clone(), cx);
-                            });
+                            let open_cb: crate::toast::ToastCallback =
+                                std::rc::Rc::new(move |s, _, cx| {
+                                    s.open_polished_record(&open_id, polished.clone(), cx);
+                                });
                             let _ = s.finish_progress_toast(
                                 progress_id,
                                 done_msg.clone(),
@@ -313,10 +313,14 @@ impl Workspace {
         let token = source.token.clone();
         let id = id.to_owned();
         self.dialog(
-            self.t("historyLearning.title"),
-            self.t("historyLearning.original"),
-            self.t("historyLearning.review"),
-            vec![Field::new(self.t("historyLearning.corrected"), source.original_text).lines(7)],
+            crate::actions::DialogSpec::new(
+                self.t("historyLearning.title"),
+                self.t("historyLearning.original"),
+                self.t("historyLearning.review"),
+            )
+            .fields(vec![
+                Field::new(self.t("historyLearning.corrected"), source.original_text).lines(7),
+            ]),
             w,
             cx,
             move |s, content, _, cx| {

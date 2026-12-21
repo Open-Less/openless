@@ -566,13 +566,15 @@ impl Workspace {
             .on_press(self.click(cx, move |s, w, cx| {
                 let title = s.t("settings.recording.historyMaxEntriesLabel");
                 s.dialog(
-                    title.clone(),
-                    "5 – 200",
-                    s.t("channelEditor.save"),
-                    vec![crate::actions::Field::new(
+                    crate::actions::DialogSpec::new(
+                        title.clone(),
+                        "5 – 200",
+                        s.t("channelEditor.save"),
+                    )
+                    .fields(vec![crate::actions::Field::new(
                         title,
                         max.map(|v| v.to_string()).unwrap_or_default(),
-                    )],
+                    )]),
                     w,
                     cx,
                     |s, values, _, cx| {
@@ -611,8 +613,7 @@ impl Workspace {
                     "settings.recording.historyRetentionLabel",
                     "",
                     v.history_retention_days,
-                    0,
-                    365,
+                    0..=365,
                     cx,
                 ))
                 .child(self.setting("settings.recording.historyMaxEntriesLabel", "", limit))
@@ -621,8 +622,7 @@ impl Workspace {
                     "settings.recording.polishContextWindowLabel",
                     "",
                     v.polish_context_window_minutes,
-                    0,
-                    60,
+                    0..=60,
                     cx,
                 )),
         )

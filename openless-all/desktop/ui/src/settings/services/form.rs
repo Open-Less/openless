@@ -5,6 +5,22 @@ use super::{
 use gpui_component::{Disableable, input::Input};
 use serde_json::{Value, json};
 
+struct ToggleOption {
+    account: &'static str,
+    key: &'static str,
+    default: bool,
+    label: &'static str,
+    hint: &'static str,
+}
+
+struct SelectOption {
+    account: &'static str,
+    key: &'static str,
+    label: &'static str,
+    items: &'static [&'static str],
+    prefix: &'static str,
+}
+
 impl Workspace {
     fn provider_input(
         &self,
@@ -132,13 +148,16 @@ impl Workspace {
     fn advanced_toggle(
         &self,
         editor: &Editor,
-        account: &'static str,
-        key: &'static str,
-        default: bool,
-        label: &str,
-        hint: &str,
+        opt: ToggleOption,
         cx: &Context<Self>,
     ) -> Div {
+        let ToggleOption {
+            account,
+            key,
+            default,
+            label,
+            hint,
+        } = opt;
         let checked = editor.json(account, cx)[key].as_bool().unwrap_or(default);
         self.setting(
             label,
@@ -184,13 +203,16 @@ impl Workspace {
     fn option_pick(
         &self,
         editor: &Editor,
-        account: &'static str,
-        key: &'static str,
-        label: &str,
-        items: &'static [&'static str],
-        prefix: &str,
+        opt: SelectOption,
         cx: &Context<Self>,
     ) -> Div {
+        let SelectOption {
+            account,
+            key,
+            label,
+            items,
+            prefix,
+        } = opt;
         let config = editor.json(account, cx);
         let selected = config[key].as_str().unwrap_or(items[0]);
         let options: Vec<_> = items
@@ -452,20 +474,24 @@ impl Workspace {
                     })
                     .child(div().pt(dp(12.)).child(self.advanced_toggle(
                         editor,
-                        "asr.advanced_config",
-                        "enableDdc",
-                        false,
-                        "settings.providers.asrAdvancedEnableDdcLabel",
-                        "settings.providers.asrAdvancedEnableDdcHint",
+                        ToggleOption {
+                            account: "asr.advanced_config",
+                            key: "enableDdc",
+                            default: false,
+                            label: "settings.providers.asrAdvancedEnableDdcLabel",
+                            hint: "settings.providers.asrAdvancedEnableDdcHint",
+                        },
                         cx,
                     )))
                     .child(div().pt(dp(12.)).child(self.advanced_toggle(
                         editor,
-                        "asr.advanced_config",
-                        "enableNonstream",
-                        false,
-                        "settings.providers.asrAdvancedEnableNonstreamLabel",
-                        "settings.providers.asrAdvancedEnableNonstreamHint",
+                        ToggleOption {
+                            account: "asr.advanced_config",
+                            key: "enableNonstream",
+                            default: false,
+                            label: "settings.providers.asrAdvancedEnableNonstreamLabel",
+                            hint: "settings.providers.asrAdvancedEnableNonstreamHint",
+                        },
                         cx,
                     )))
             }
@@ -569,18 +595,20 @@ impl Workspace {
                     form = form
                         .child(self.option_pick(
                             editor,
-                            "asr.advanced_config",
-                            "bailianProtocol",
-                            "settings.providers.bailianProtocolLabel",
-                            &[
-                                "auto",
-                                "dashscope-realtime",
-                                "qwen-realtime",
-                                "multimodal",
-                                "qwen-multimodal",
-                                "async-transcription",
-                            ],
-                            "settings.providers.bailianProtocolOptions",
+                            SelectOption {
+                                account: "asr.advanced_config",
+                                key: "bailianProtocol",
+                                label: "settings.providers.bailianProtocolLabel",
+                                items: &[
+                                    "auto",
+                                    "dashscope-realtime",
+                                    "qwen-realtime",
+                                    "multimodal",
+                                    "qwen-multimodal",
+                                    "async-transcription",
+                                ],
+                                prefix: "settings.providers.bailianProtocolOptions",
+                            },
                             cx,
                         ))
                         .child(self.provider_input(
@@ -594,11 +622,13 @@ impl Workspace {
                 if id == "zenmux" {
                     form = form.child(self.advanced_toggle(
                         editor,
-                        "asr.advanced_config",
-                        "enableItn",
-                        true,
-                        "settings.providers.asrAdvancedEnableItnLabel",
-                        "settings.providers.asrAdvancedEnableItnHint",
+                        ToggleOption {
+                            account: "asr.advanced_config",
+                            key: "enableItn",
+                            default: true,
+                            label: "settings.providers.asrAdvancedEnableItnLabel",
+                            hint: "settings.providers.asrAdvancedEnableItnHint",
+                        },
                         cx,
                     ))
                 }
@@ -610,11 +640,13 @@ impl Workspace {
                     form = form
                         .child(self.advanced_toggle(
                             editor,
-                            "asr.advanced_config",
-                            "verboseJson",
-                            false,
-                            "settings.providers.asrAdvancedVerboseJsonLabel",
-                            "settings.providers.asrAdvancedVerboseJsonHint",
+                            ToggleOption {
+                                account: "asr.advanced_config",
+                                key: "verboseJson",
+                                default: false,
+                                label: "settings.providers.asrAdvancedVerboseJsonLabel",
+                                hint: "settings.providers.asrAdvancedVerboseJsonHint",
+                            },
                             cx,
                         ))
                         .child(
@@ -634,10 +666,15 @@ impl Workspace {
                                     move |s, w, cx| {
                                         let title = s.t("settings.providers.asrAdvancedChunkLabel");
                                         s.dialog(
-                                            title.clone(),
-                                            s.t("settings.providers.asrAdvancedChunkHint"),
-                                            s.t("channelEditor.save"),
-                                            vec![crate::actions::Field::new(title, chunk.clone())],
+                                            crate::actions::DialogSpec::new(
+                                                title.clone(),
+                                                s.t("settings.providers.asrAdvancedChunkHint"),
+                                                s.t("channelEditor.save"),
+                                            )
+                                            .fields(vec![crate::actions::Field::new(
+                                                title,
+                                                chunk.clone(),
+                                            )]),
                                             w,
                                             cx,
                                             |s, v, w, cx| {
@@ -709,32 +746,38 @@ impl Workspace {
                 .child(paragraph(self.t(title), 13., self.p.muted))
                 .child(self.option_pick(
                     editor,
-                    account,
-                    "authMode",
-                    "settings.providers.realtimeOptions.authLabel",
-                    &["bearer", "api-key", "headers"],
-                    "settings.providers.realtimeOptions",
+                    SelectOption {
+                        account,
+                        key: "authMode",
+                        label: "settings.providers.realtimeOptions.authLabel",
+                        items: &["bearer", "api-key", "headers"],
+                        prefix: "settings.providers.realtimeOptions",
+                    },
                     cx,
                 ))
                 .when(scope.provider_id() == "openai-realtime", |d| {
                     d.child(self.option_pick(
                         editor,
-                        account,
-                        "reasoningEffort",
-                        "settings.providers.realtimeOptions.effortLabel",
-                        &[
-                            "auto", "omit", "none", "minimal", "low", "medium", "high", "xhigh",
-                        ],
-                        "settings.providers.realtimeOptions",
+                        SelectOption {
+                            account,
+                            key: "reasoningEffort",
+                            label: "settings.providers.realtimeOptions.effortLabel",
+                            items: &[
+                                "auto", "omit", "none", "minimal", "low", "medium", "high", "xhigh",
+                            ],
+                            prefix: "settings.providers.realtimeOptions",
+                        },
                         cx,
                     ))
                     .child(self.advanced_toggle(
                         editor,
-                        account,
-                        "reasoningFallback",
-                        true,
-                        "settings.providers.realtimeOptions.fallbackLabel",
-                        "settings.providers.realtimeOptions.fallbackHint",
+                        ToggleOption {
+                            account,
+                            key: "reasoningFallback",
+                            default: true,
+                            label: "settings.providers.realtimeOptions.fallbackLabel",
+                            hint: "settings.providers.realtimeOptions.fallbackHint",
+                        },
                         cx,
                     ))
                 })

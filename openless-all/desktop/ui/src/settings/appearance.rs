@@ -321,7 +321,7 @@ impl Workspace {
             ("light", "settings.theme.light"),
             ("dark", "settings.theme.dark"),
         ];
-        let current = serde_json::to_value(&prefs.theme_mode).unwrap_or_default();
+        let current = serde_json::to_value(prefs.theme_mode).unwrap_or_default();
         let segments = p.segments();
         let mode = segments
             .track()

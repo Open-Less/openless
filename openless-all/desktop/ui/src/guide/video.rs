@@ -184,7 +184,7 @@ fn decode(
         );
         let mut pixels = ::image::RgbaImage::new(width as u32, height as u32);
         image.write_rgba8(pixels.as_mut());
-        for pixel in pixels.as_flat_samples_mut().samples.chunks_exact_mut(4) {
+        for pixel in pixels.as_flat_samples_mut().samples.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2)
         }
         let image = Arc::new(RenderImage::new(vec![::image::Frame::new(pixels)]));

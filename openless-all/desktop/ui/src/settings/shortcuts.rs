@@ -360,15 +360,13 @@ impl Workspace {
             }
         } else if !state.primary_down
             && let Some(binding) = modifier_binding(m, &state.command)
-        {
-            if state
+            && state
                 .pending
                 .as_ref()
                 .is_none_or(|v| v.modifiers.len() <= binding.modifiers.len())
-            {
-                state.pending = Some(binding);
-                cx.notify()
-            }
+        {
+            state.pending = Some(binding);
+            cx.notify()
         }
     }
     pub fn capture_released(&mut self, event: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -418,10 +416,11 @@ impl Workspace {
         let suspension = Suspended(self.desktop.platform.clone());
         let title = command.title(self);
         self.dialog(
-            title,
-            self.t("settings.recording.comboRecordHint"),
-            self.t("channelEditor.save"),
-            vec![],
+            crate::actions::DialogSpec::new(
+                title,
+                self.t("settings.recording.comboRecordHint"),
+                self.t("channelEditor.save"),
+            ),
             w,
             cx,
             |s, _, _, cx| s.finish_binding(cx),

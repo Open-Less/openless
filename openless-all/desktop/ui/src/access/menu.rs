@@ -14,6 +14,8 @@ use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 const SEARCH_THRESHOLD: usize = 8;
 
+pub(crate) type SelectCallback = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
 pub(crate) struct Choice {
     pub title: SharedString,
     pub search_text: Option<String>,
@@ -44,7 +46,7 @@ pub(crate) struct Menu {
     pub empty_label: SharedString,
     pub empty_query_label: SharedString,
     pub choices: Vec<Choice>,
-    pub select: Rc<dyn Fn(usize, &mut Window, &mut App)>,
+    pub select: SelectCallback,
 }
 
 struct State {
@@ -59,7 +61,7 @@ struct State {
     surface: Surface,
     previous: Option<FocusHandle>,
     disabled: Vec<bool>,
-    select: Option<Rc<dyn Fn(usize, &mut Window, &mut App)>>,
+    select: Option<SelectCallback>,
     width_hash: u64,
     width_target: f32,
     width_motion: Option<Scalar>,

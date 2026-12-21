@@ -72,10 +72,11 @@ impl Workspace {
         });
         self.settings.cloud.checked = false;
         self.dialog(
-            self.t("cloudSyncE2ee.restoreTitle"),
-            self.t("cloudSyncE2ee.restoreDescription"),
-            self.t("cloudSyncE2ee.applyRestore"),
-            vec![],
+            crate::actions::DialogSpec::new(
+                self.t("cloudSyncE2ee.restoreTitle"),
+                self.t("cloudSyncE2ee.restoreDescription"),
+                self.t("cloudSyncE2ee.applyRestore"),
+            ),
             w,
             cx,
             |s, _, _, cx| {

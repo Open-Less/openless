@@ -112,6 +112,7 @@ pub const MORPH_WIDTH_MS: f32 = 240.0;
 pub const DURATION_MD_MS: f32 = 300.0;
 pub const DURATION_MD_EXIT_MS: f32 = 200.0;
 pub const DURATION_LG_MS: f32 = 380.0;
+#[cfg(not(windows))]
 pub const DURATION_LG_EXIT_MS: f32 = 240.0;
 
 pub const SM: f32 = DURATION_SM_MS;
@@ -590,20 +591,20 @@ mod tests {
         assert_eq!(EASE_IN_OUT, Ease(0.42, 0.0, 0.58, 1.0));
         assert_eq!(EASE_OVERSHOOT, Ease(0.34, 1.56, 0.64, 1.0));
 
-        assert!(MENU_EXIT_MS < MENU_DURATION_MS);
-        assert!(PANEL_EXIT_MS < PANEL_DURATION_MS);
-        assert!(PREVIEW_EXIT_MS < PREVIEW_DURATION_MS);
-        assert!(DRAWER_EXIT_MS < DRAWER_DURATION_MS);
-        assert!(TOAST_EXIT_MS < TOAST_DURATION_MS);
+        const { assert!(MENU_EXIT_MS < MENU_DURATION_MS) };
+        const { assert!(PANEL_EXIT_MS < PANEL_DURATION_MS) };
+        const { assert!(PREVIEW_EXIT_MS < PREVIEW_DURATION_MS) };
+        const { assert!(DRAWER_EXIT_MS < DRAWER_DURATION_MS) };
+        const { assert!(TOAST_EXIT_MS < TOAST_DURATION_MS) };
         assert_eq!(TOAST_DURATION_MS, 500.0);
         assert_eq!(TOAST_EXIT_MS, 220.0);
         assert_eq!(NOTIF_ENTER_MS, 560.0);
         assert_eq!(NOTIF_EXPAND_MS, 380.0);
         assert_eq!(NOTIF_DISMISS_MS, 260.0);
         assert_eq!(NOTIF_CLOSE_GAP_MS, 400.0);
-        assert!(TOOLTIP_EXIT_MS < TOOLTIP_DURATION_MS);
-        assert!(PAGE_EXIT_MS < PAGE_DURATION_MS);
-        assert!(SECTION_EXIT_MS < SECTION_DURATION_MS);
+        const { assert!(TOOLTIP_EXIT_MS < TOOLTIP_DURATION_MS) };
+        const { assert!(PAGE_EXIT_MS < PAGE_DURATION_MS) };
+        const { assert!(SECTION_EXIT_MS < SECTION_DURATION_MS) };
         assert_eq!(MORPH_WIDTH_MS, 240.0);
         assert_eq!(REDUCED, 150.0);
 

@@ -71,10 +71,12 @@ impl Workspace {
         }
         match Draft::open_with_error(
             self.desktop.clone(),
-            id,
-            source.to_string(),
-            text,
-            Some(error),
+            DraftPayload {
+                id,
+                source: source.to_string(),
+                result: text,
+                error: Some(error),
+            },
             self.lang,
             self.p,
             cx,
@@ -166,6 +168,13 @@ impl Drop for Draft {
         }
     }
 }
+struct DraftPayload {
+    id: SessionId,
+    source: String,
+    result: String,
+    error: Option<SharedString>,
+}
+
 impl Draft {
     pub(crate) fn open(
         desktop: Arc<Desktop>,
@@ -176,19 +185,33 @@ impl Draft {
         p: Palette,
         cx: &mut App,
     ) -> anyhow::Result<ToolWindow<Self>> {
-        Self::open_with_error(desktop, id, source, result, None, lang, p, cx)
+        Self::open_with_error(
+            desktop,
+            DraftPayload {
+                id,
+                source,
+                result,
+                error: None,
+            },
+            lang,
+            p,
+            cx,
+        )
     }
 
-    pub(crate) fn open_with_error(
+    fn open_with_error(
         desktop: Arc<Desktop>,
-        id: SessionId,
-        source: String,
-        result: String,
-        error: Option<SharedString>,
+        payload: DraftPayload,
         lang: Language,
         p: Palette,
         cx: &mut App,
     ) -> anyhow::Result<ToolWindow<Self>> {
+        let DraftPayload {
+            id,
+            source,
+            result,
+            error,
+        } = payload;
         ToolWindow::open(
             lang.t("selectionPolishPreview.title"),
             [605., 462.],

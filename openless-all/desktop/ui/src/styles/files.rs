@@ -188,10 +188,12 @@ fn rasterize(path: PathBuf) -> Result<Vec<u8>> {
             );
         }
     }
-    let mut options = usvg::Options::default();
-    options.image_href_resolver = usvg::ImageHrefResolver {
-        resolve_data: Box::new(|_, _, _| None),
-        resolve_string: Box::new(|_, _| None),
+    let options = usvg::Options {
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _| None),
+            resolve_string: Box::new(|_, _| None),
+        },
+        ..Default::default()
     };
     let tree = usvg::Tree::from_str(&source, &options)?;
     let mut pixmap = tiny_skia::Pixmap::new(128, 128).unwrap();

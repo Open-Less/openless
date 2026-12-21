@@ -548,10 +548,11 @@ impl Workspace {
         let epoch = self.packs.market.auth_generation;
         let service = self.desktop.core.services().marketplace.clone();
         self.dialog(
-            self.t("marketplace.oauth.title"),
-            "",
-            self.t("marketplace.oauth.openBrowserBtn"),
-            vec![],
+            crate::actions::DialogSpec::new(
+                self.t("marketplace.oauth.title"),
+                "",
+                self.t("marketplace.oauth.openBrowserBtn"),
+            ),
             w,
             cx,
             |s, _, w, cx| {
@@ -788,10 +789,11 @@ impl Workspace {
                 .clone(),
         );
         self.dialog(
-            self.t("marketplace.uploadTitle"),
-            self.lang.fmt("marketplace.uploadHint", &[("login", login)]),
-            self.t("marketplace.upload.confirmBtn"),
-            vec![],
+            crate::actions::DialogSpec::new(
+                self.t("marketplace.uploadTitle"),
+                self.lang.fmt("marketplace.uploadHint", &[("login", login)]),
+                self.t("marketplace.upload.confirmBtn"),
+            ),
             w,
             cx,
             move |s, _, _, cx| {
@@ -1589,8 +1591,10 @@ mod tests {
 
     #[test]
     fn marketplace_detail_expands_optimistically_then_uses_cache() {
-        let mut market = Market::default();
-        market.items = vec![pack("p1", "智能分项作业", "2026-03-01T00:00:00Z", 12)];
+        let mut market = Market {
+            items: vec![pack("p1", "智能分项作业", "2026-03-01T00:00:00Z", 12)],
+            ..Default::default()
+        };
         market.sync_view("");
 
         // First open: immediately populates preview summary from list and marks detail_loading

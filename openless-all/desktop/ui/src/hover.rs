@@ -801,21 +801,30 @@ fn on_mouse_down_bubble(button: MouseButton, window: &mut Window, cx: &mut App) 
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct CellLabel {
+    pub group: SharedString,
+    pub id: SharedString,
+    pub text: SharedString,
+    pub anchor: Bounds<Pixels>,
+    pub placement: Placement,
+}
+
 pub fn enter_cell(
     window: &mut Window,
     cx: &mut App,
-    group: impl Into<SharedString>,
-    id: impl Into<SharedString>,
-    text: impl Into<SharedString>,
-    anchor: Bounds<Pixels>,
-    placement: Placement,
+    cell: CellLabel,
     pointer: Point<Pixels>,
 ) {
     let host = host_for(window, cx);
     let now = Instant::now();
-    let group: SharedString = group.into();
-    let id: SharedString = id.into();
-    let text: SharedString = text.into();
+    let CellLabel {
+        group,
+        id,
+        text,
+        anchor,
+        placement,
+    } = cell;
     let (changed, cmd) = {
         let mut h = host.borrow_mut();
         h.frame_cell = true;
@@ -942,9 +951,11 @@ impl Element for GroupSensor {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        let mut style = Style::default();
-        style.position = Position::Absolute;
-        style.inset = Edges::all(px(0.).into());
+        let style = Style {
+            position: Position::Absolute,
+            inset: Edges::all(px(0.).into()),
+            ..Default::default()
+        };
         (window.request_layout(style, [], cx), ())
     }
     fn prepaint(
@@ -1025,9 +1036,11 @@ impl Element for TriggerSensor {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        let mut style = Style::default();
-        style.position = Position::Absolute;
-        style.inset = Edges::all(px(0.).into());
+        let style = Style {
+            position: Position::Absolute,
+            inset: Edges::all(px(0.).into()),
+            ..Default::default()
+        };
         (window.request_layout(style, [], cx), ())
     }
     fn prepaint(
@@ -1500,9 +1513,11 @@ impl Element for RootSensor {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        let mut style = Style::default();
-        style.position = Position::Absolute;
-        style.size = Size::default();
+        let style = Style {
+            position: Position::Absolute,
+            size: Size::default(),
+            ..Default::default()
+        };
         (window.request_layout(style, [], cx), ())
     }
     fn prepaint(
@@ -1659,7 +1674,7 @@ pub fn layer(p: Palette, window: &Window, cx: &mut App) -> Option<AnyElement> {
     })
     .min((viewport_dp - 16.).max(120.));
     let pad_x = if spec.wrap { 12. } else { 8. };
-    let text_color: Hsla = if p.dark { p.ink } else { white().into() };
+    let text_color: Hsla = if p.dark { p.ink } else { white() };
     let limit_bits = limit.to_bits();
     let rem_bits = f32::from(window.rem_size()).to_bits();
     let multiline = if let Some((ref t, lb, rb, font, cached)) = host.borrow().measured_multiline
@@ -1773,9 +1788,11 @@ impl Element for AnchoredBubble {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        let mut style = Style::default();
-        style.position = Position::Absolute;
-        style.inset = Edges::all(px(0.).into());
+        let style = Style {
+            position: Position::Absolute,
+            inset: Edges::all(px(0.).into()),
+            ..Default::default()
+        };
         (window.request_layout(style, [], cx), ())
     }
     fn prepaint(

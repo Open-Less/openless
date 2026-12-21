@@ -234,14 +234,16 @@ impl Workspace {
                 .child(icon("pencil", 14., p.secondary))
                 .on_press(self.click(cx, move |s, w, cx| {
                     s.dialog(
-                        s.t(name),
-                        if description.is_empty() {
-                            SharedString::default()
-                        } else {
-                            s.t(description)
-                        },
-                        s.t("channelEditor.save"),
-                        vec![Field::new(s.t(name), text.clone()).lines(lines)],
+                        crate::actions::DialogSpec::new(
+                            s.t(name),
+                            if description.is_empty() {
+                                SharedString::default()
+                            } else {
+                                s.t(description)
+                            },
+                            s.t("channelEditor.save"),
+                        )
+                        .fields(vec![Field::new(s.t(name), text.clone()).lines(lines)]),
                         w,
                         cx,
                         move |s, v, _, cx| {
@@ -261,10 +263,11 @@ impl Workspace {
         name: &str,
         description: &str,
         value: u32,
-        min: u32,
-        max: u32,
+        bounds: std::ops::RangeInclusive<u32>,
         cx: &Context<Self>,
     ) -> Div {
+        let min = *bounds.start();
+        let max = *bounds.end();
         let title = self.t(name);
         let range = format!("{min}\u{00A0}–\u{00A0}{max}");
         self.setting(
@@ -275,10 +278,12 @@ impl Workspace {
                 .on_press(self.click(cx, move |s, w, cx| {
                     let range = range.clone();
                     s.dialog(
-                        title.clone(),
-                        range.clone(),
-                        s.t("channelEditor.save"),
-                        vec![Field::new(title.clone(), value.to_string())],
+                        crate::actions::DialogSpec::new(
+                            title.clone(),
+                            range.clone(),
+                            s.t("channelEditor.save"),
+                        )
+                        .fields(vec![Field::new(title.clone(), value.to_string())]),
                         w,
                         cx,
                         move |s, v, _, cx| {

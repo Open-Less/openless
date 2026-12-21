@@ -229,7 +229,7 @@ fn image_label(l: Language, n: u32) -> SharedString {
                 } else {
                     digit(n / 10).to_string()
                 },
-                if n % 10 == 0 {
+                if n.is_multiple_of(10) {
                     String::new()
                 } else {
                     digit(n % 10).to_string()

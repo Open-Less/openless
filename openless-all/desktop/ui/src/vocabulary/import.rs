@@ -400,11 +400,13 @@ impl Workspace {
             ..Default::default()
         };
         self.dialog(
-            self.t("vocabGroups.import"),
-            self.lang
-                .fmt("vocabGroups.importTarget", &[("name", name.to_string())]),
-            self.t("vocabGroups.confirmImport"),
-            vec![Field::new(self.t("vocabGroups.lines"), "").lines(5)],
+            crate::actions::DialogSpec::new(
+                self.t("vocabGroups.import"),
+                self.lang
+                    .fmt("vocabGroups.importTarget", &[("name", name.to_string())]),
+                self.t("vocabGroups.confirmImport"),
+            )
+            .fields(vec![Field::new(self.t("vocabGroups.lines"), "").lines(5)]),
             w,
             cx,
             move |s, values, _, cx| {

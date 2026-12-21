@@ -42,6 +42,7 @@ impl MenuOrigin {
 pub enum Effect {
     Direct,
     Fade,
+    #[cfg(not(windows))]
     Window,
     Accordion,
     Page(i8),
@@ -81,7 +82,9 @@ impl Effect {
         let raw = match (self, leaving) {
             (Direct, _) => return 0.,
             (Fade, _) => REDUCED,
+            #[cfg(not(windows))]
             (Window, false) => DURATION_LG_MS,
+            #[cfg(not(windows))]
             (Window, true) => DURATION_LG_EXIT_MS,
             (Accordion, false) => cfg.accordion_duration_ms + cfg.accordion_delay_ms,
             (Accordion, true) => cfg.accordion_collapse_ms(),
@@ -193,6 +196,7 @@ impl Effect {
         let mut scale = size(1., 1.);
         let uniform = |v| size(v, v);
         match self {
+            #[cfg(not(windows))]
             Self::Window => {
                 y = unit * (8. * t);
                 scale = uniform(1. - 0.008 * t);

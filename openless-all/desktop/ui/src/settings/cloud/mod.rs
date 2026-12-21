@@ -53,7 +53,7 @@ struct Pending {
 enum Sheet {
     Create(String),
     Unlock(Intent),
-    Review(RestorePreview, bool),
+    Review(Box<RestorePreview>, bool),
     Password,
 }
 #[derive(Clone, PartialEq, Eq)]
@@ -132,7 +132,7 @@ async fn preview(core: &OpenLessBackend, status: &Status, enable: bool) -> anyho
     anyhow::ensure!(review::matches(&current, &view), "stale_preview");
     Ok(Pending {
         scope: Scope::new(status),
-        sheet: Sheet::Review(view, enable),
+        sheet: Sheet::Review(Box::new(view), enable),
     })
 }
 async fn prepare(
@@ -358,7 +358,7 @@ impl Workspace {
                     {
                         self.settings.cloud.next = Some(Pending {
                             scope: Scope::new(&status),
-                            sheet: Sheet::Review(e.preview.clone(), false),
+                            sheet: Sheet::Review(Box::new(e.preview.clone()), false),
                         });
                         cx.notify()
                     }

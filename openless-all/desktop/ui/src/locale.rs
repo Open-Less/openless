@@ -94,7 +94,7 @@ impl Language {
         }
         let mut output = String::with_capacity(s.len() + 3);
         for (i, c) in s.chars().enumerate() {
-            if i > 0 && (s.len() - i) % 3 == 0 {
+            if i > 0 && (s.len() - i).is_multiple_of(3) {
                 output.push(separator);
             }
             output.push(c);

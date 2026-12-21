@@ -19,10 +19,12 @@ impl Workspace {
             .map(|field| Field::new(self.t(&format!("cloudSyncE2ee.{field}")), "").secret())
             .collect();
         self.dialog(
-            self.t(&format!("cloudSyncE2ee.{title}")),
-            self.t("cloudSyncE2ee.passwordWarning"),
-            self.t(&format!("cloudSyncE2ee.{submit}")),
-            inputs,
+            crate::actions::DialogSpec::new(
+                self.t(&format!("cloudSyncE2ee.{title}")),
+                self.t("cloudSyncE2ee.passwordWarning"),
+                self.t(&format!("cloudSyncE2ee.{submit}")),
+            )
+            .fields(inputs),
             w,
             cx,
             move |s, values, _, cx| {
@@ -100,10 +102,11 @@ impl Workspace {
         }
         self.settings.cloud.checked = false;
         self.dialog(
-            self.t("cloudSyncE2ee.deleteTitle"),
-            warning,
-            self.t("cloudSyncE2ee.confirmDelete"),
-            vec![],
+            crate::actions::DialogSpec::new(
+                self.t("cloudSyncE2ee.deleteTitle"),
+                warning,
+                self.t("cloudSyncE2ee.confirmDelete"),
+            ),
             w,
             cx,
             move |s, _, _, cx| {
@@ -154,13 +157,15 @@ impl Workspace {
             .clone()
             .unwrap_or_default();
         self.dialog(
-            self.t("cloudSyncE2ee.customServerTitle"),
-            self.t("cloudSyncE2ee.customServerHint"),
-            self.t("cloudSyncE2ee.customServerSave"),
-            vec![
+            crate::actions::DialogSpec::new(
+                self.t("cloudSyncE2ee.customServerTitle"),
+                self.t("cloudSyncE2ee.customServerHint"),
+                self.t("cloudSyncE2ee.customServerSave"),
+            )
+            .fields(vec![
                 Field::new(self.t("cloudSyncE2ee.customServerOrigin"), origin.clone()),
                 Field::new(self.t("cloudSyncE2ee.customServerToken"), "").secret(),
-            ],
+            ]),
             w,
             cx,
             move |s, values, _, cx| {
@@ -377,7 +382,7 @@ impl Workspace {
                     self.settings.cloud.error = Some(self.t("cloudSyncE2ee.errors.changed"))
                 }
                 Sheet::Review(preview, enable) => {
-                    self.restore_review(pending.scope, preview, enable, w, cx)
+                    self.restore_review(pending.scope, *preview, enable, w, cx)
                 }
                 other => self.sync_password(other, pending.scope, w, cx),
             }

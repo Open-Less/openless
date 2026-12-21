@@ -255,8 +255,7 @@ impl Workspace {
                 "settings.recording.audioRecordingMaxEntriesLabel",
                 "settings.recording.audioRecordingMaxEntriesDesc",
                 v.audio_recording_max_entries.unwrap_or(200),
-                1,
-                200,
+                1..=200,
                 cx,
             ));
         let countdown = debug

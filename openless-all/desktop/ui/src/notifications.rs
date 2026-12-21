@@ -227,6 +227,7 @@ impl NotificationOverlay {
         self.items.iter().filter(|i| i.in_inbox).count()
     }
 
+    #[cfg(not(target_os = "linux"))]
     pub(crate) fn id_for_key(&self, key: &str) -> Option<u64> {
         self.items
             .iter()
@@ -1077,7 +1078,7 @@ impl Render for NotificationOverlay {
         }
 
         // Paint back-to-front so slot 0 (newest) is always rendered on top of older cards.
-        rendered_cards.sort_by(|a, b| b.0.cmp(&a.0));
+        rendered_cards.sort_by_key(|a| std::cmp::Reverse(a.0));
 
         let show_clear_all = expanded && active_rank > 0;
         let container_h = if show_clear_all {

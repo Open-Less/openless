@@ -859,6 +859,7 @@ impl MorphButton {
         self
     }
 
+    #[cfg(not(target_os = "linux"))]
     pub fn compact(mut self, compact: bool) -> Self {
         self.compact = compact;
         self
@@ -1078,8 +1079,8 @@ mod tests {
     fn superellipse_125_sdf_matches_css_curve_and_unit_gradient() {
         // Mirrors the exact shader formula in vendor/gpui/src/platform/*/shaders.*
         fn superellipse_unit_sdf(ux: f32, uy: f32) -> f32 {
-            const N_MINUS_1: f32 = 1.37841423; // 2^1.25 - 1
-            const ONE_MINUS_INV_N: f32 = 0.57955179; // 1 - 2^-1.25
+            const N_MINUS_1: f32 = 1.378_414_3; // 2^1.25 - 1
+            const ONE_MINUS_INV_N: f32 = 0.579_551_8; // 1 - 2^-1.25
             let m = ux.max(uy);
             let qx = (ux / m).max(1e-6);
             let qy = (uy / m).max(1e-6);

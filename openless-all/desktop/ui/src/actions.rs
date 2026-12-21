@@ -28,6 +28,31 @@ impl Field {
     }
 }
 
+pub struct DialogSpec {
+    pub title: SharedString,
+    pub message: SharedString,
+    pub accept: SharedString,
+    pub fields: Vec<Field>,
+}
+impl DialogSpec {
+    pub fn new(
+        title: impl Into<SharedString>,
+        message: impl Into<SharedString>,
+        accept: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            message: message.into(),
+            accept: accept.into(),
+            fields: Vec::new(),
+        }
+    }
+    pub fn fields(mut self, fields: Vec<Field>) -> Self {
+        self.fields = fields;
+        self
+    }
+}
+
 type DialogContent = Rc<dyn Fn(&Workspace, &Context<Workspace>) -> Div>;
 type Submit = Rc<dyn Fn(&mut Workspace, Vec<String>, &mut Window, &mut Context<Workspace>)>;
 struct Discard {
@@ -261,10 +286,7 @@ impl Workspace {
         submit: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
         self.dialog(
-            title,
-            message,
-            accept,
-            vec![],
+            DialogSpec::new(title, message, accept),
             window,
             cx,
             move |s, _, w, cx| submit(s, w, cx),
@@ -276,14 +298,17 @@ impl Workspace {
 
     pub fn dialog(
         &mut self,
-        title: impl Into<SharedString>,
-        message: impl Into<SharedString>,
-        accept: impl Into<SharedString>,
-        fields: Vec<Field>,
+        spec: DialogSpec,
         window: &mut Window,
         cx: &mut Context<Self>,
         submit: impl Fn(&mut Self, Vec<String>, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        let DialogSpec {
+            title,
+            message,
+            accept,
+            fields,
+        } = spec;
         let return_focus = window.focused(cx);
         let mut inputs = Vec::with_capacity(fields.len());
         let protect = fields.iter().any(|f| f.lines > 1 && !f.secret);
@@ -329,9 +354,9 @@ impl Workspace {
             at.elapsed().as_secs_f32() * 1000. > crate::motion::PANEL_SKIP_DELAY_MS
         });
         self.ui.dialog = Some(Dialog {
-            title: title.into(),
-            message: message.into(),
-            accept: accept.into(),
+            title,
+            message,
+            accept,
             dismiss: None,
             fields: inputs,
             submit: Rc::new(submit),

@@ -702,9 +702,11 @@ impl Workspace {
                 self.history.doc_key = key;
                 w.mark_view_dirty_now(doc_view.entity_id());
             }
-            let mut doc_style = StyleRefinement::default();
-            doc_style.flex_grow = Some(1.);
-            doc_style.flex_shrink = Some(1.);
+            let mut doc_style = StyleRefinement {
+                flex_grow: Some(1.),
+                flex_shrink: Some(1.),
+                ..Default::default()
+            };
             doc_style.size.width = Some(relative(1.).into());
             doc_style.min_size.height = Some(px(0.).into());
             AnyView::from(doc_view).cached(doc_style).into_any_element()

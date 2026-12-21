@@ -261,6 +261,7 @@ pub struct Workspace {
     pub ui: crate::actions::Interaction,
     pub motion: motion::Motion,
     pub(crate) tuning: motion::tuning::TuningPanel,
+    #[cfg(any(windows, target_os = "macos"))]
     pub tray: crate::tray::Tray,
     commands: std::collections::VecDeque<openless_core::CliIntent>,
     pub focus: FocusHandle,
@@ -363,6 +364,7 @@ impl Workspace {
             revision: None,
             p: palette,
             page: Page::Overview,
+            #[cfg(any(windows, target_os = "macos"))]
             tray: Default::default(),
             commands: Default::default(),
             focus: cx.focus_handle(),

@@ -269,10 +269,9 @@ pub fn run(snapshot: fn() -> AllocSnapshot) {
         println!("=== GPUI OpenLess-UI Frame & Allocation Profile (Release, 1280x800) ===");
 
         // Helper to benchmark N forced frames on the main window
-        let bench_page = |label: &str,
-                          frames: usize,
-                          mut before_frame: Box<dyn FnMut(usize, &mut Workspace, &mut Window, &mut Context<Workspace>)>,
-                          cx: &mut App| {
+        type FrameHook =
+            Box<dyn FnMut(usize, &mut Workspace, &mut Window, &mut Context<Workspace>)>;
+        let bench_page = |label: &str, frames: usize, mut before_frame: FrameHook, cx: &mut App| {
             // Warmup 5 frames
             for i in 0..5 {
                 let _ = win.update(cx, |_, window, cx| {
@@ -453,11 +452,13 @@ pub fn run(snapshot: fn() -> AllocSnapshot) {
             crate::hover::enter_cell(
                 window,
                 cx,
-                "bench-group",
-                "bench-tip",
-                "Tooltip description for hover fade benchmark testing",
-                Bounds::new(point(px(200.), px(200.)), size(px(32.), px(32.))),
-                crate::widgets::Placement::Top,
+                crate::hover::CellLabel {
+                    group: "bench-group".into(),
+                    id: "bench-tip".into(),
+                    text: "Tooltip description for hover fade benchmark testing".into(),
+                    anchor: Bounds::new(point(px(200.), px(200.)), size(px(32.), px(32.))),
+                    placement: crate::widgets::Placement::Top,
+                },
                 point(px(210.), px(210.)),
             );
             crate::hover::focus_cell(
@@ -476,11 +477,13 @@ pub fn run(snapshot: fn() -> AllocSnapshot) {
                     crate::hover::enter_cell(
                         window,
                         cx,
-                        "bench-group",
-                        "bench-tip-a",
-                        "Tooltip description for hover fade benchmark testing",
-                        Bounds::new(point(px(200.), px(200.)), size(px(32.), px(32.))),
-                        crate::widgets::Placement::Top,
+                        crate::hover::CellLabel {
+                            group: "bench-group".into(),
+                            id: "bench-tip-a".into(),
+                            text: "Tooltip description for hover fade benchmark testing".into(),
+                            anchor: Bounds::new(point(px(200.), px(200.)), size(px(32.), px(32.))),
+                            placement: crate::widgets::Placement::Top,
+                        },
                         point(px(210.), px(210.)),
                     );
                     window.draw(cx).clear();
@@ -494,14 +497,21 @@ pub fn run(snapshot: fn() -> AllocSnapshot) {
                     crate::hover::enter_cell(
                         window,
                         cx,
-                        "bench-group",
-                        if i % 2 == 0 { "bench-tip-a" } else { "bench-tip-b" },
-                        "Tooltip description for hover fade benchmark testing",
-                        Bounds::new(
-                            point(px(200. + (i % 10) as f32 * 4.), px(200.)),
-                            size(px(32.), px(32.)),
-                        ),
-                        crate::widgets::Placement::Top,
+                        crate::hover::CellLabel {
+                            group: "bench-group".into(),
+                            id: if i % 2 == 0 {
+                                "bench-tip-a"
+                            } else {
+                                "bench-tip-b"
+                            }
+                            .into(),
+                            text: "Tooltip description for hover fade benchmark testing".into(),
+                            anchor: Bounds::new(
+                                point(px(200. + (i % 10) as f32 * 4.), px(200.)),
+                                size(px(32.), px(32.)),
+                            ),
+                            placement: crate::widgets::Placement::Top,
+                        },
                         point(px(210.), px(210.)),
                     );
                     window.draw(cx).clear();

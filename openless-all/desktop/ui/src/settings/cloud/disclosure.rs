@@ -42,28 +42,27 @@ impl Workspace {
         {
             return;
         }
-        if let Some(scope) = self.settings.cloud.prompt.invitation.take() {
-            if scope
+        if let Some(scope) = self.settings.cloud.prompt.invitation.take()
+            && scope
                 .check(&self.desktop.core)
                 .is_ok_and(|v| !v.enabled && !v.recovery_required)
-            {
-                let spec = crate::notifications::NotificationSpec::new(
-                    self.t("cloudSyncE2ee.setupPromptTitle"),
-                    self.t("cloudSyncE2ee.setupPromptBody"),
-                    crate::notifications::NotifKind::Sync,
-                )
-                .key("cloud-sync-setup")
-                .action(crate::notifications::NotifAction::secondary(
-                    self.t("cloudSyncE2ee.setupPromptLater"),
-                    std::rc::Rc::new(|_, _, _| {}),
-                ))
-                .action(crate::notifications::NotifAction::primary(
-                    self.t("cloudSyncE2ee.setupPromptOpen"),
-                    std::rc::Rc::new(|s, _, cx| s.open_settings("cloudServices", "", cx)),
-                ));
-                self.notify(spec, cx);
-                return;
-            }
+        {
+            let spec = crate::notifications::NotificationSpec::new(
+                self.t("cloudSyncE2ee.setupPromptTitle"),
+                self.t("cloudSyncE2ee.setupPromptBody"),
+                crate::notifications::NotifKind::Sync,
+            )
+            .key("cloud-sync-setup")
+            .action(crate::notifications::NotifAction::secondary(
+                self.t("cloudSyncE2ee.setupPromptLater"),
+                std::rc::Rc::new(|_, _, _| {}),
+            ))
+            .action(crate::notifications::NotifAction::primary(
+                self.t("cloudSyncE2ee.setupPromptOpen"),
+                std::rc::Rc::new(|s, _, cx| s.open_settings("cloudServices", "", cx)),
+            ));
+            self.notify(spec, cx);
+            return;
         }
         self.settings.cloud.prompt.checking = true;
         self.settings.cloud.prompt.due = false;
@@ -120,22 +119,23 @@ impl Workspace {
     ) {
         self.settings.cloud.checked = false;
         self.dialog(
-            self.t(if updated {
-                "syncDisclosure.updatedTitle"
-            } else {
-                "syncDisclosure.firstTimeTitle"
-            }),
-            if updated {
-                self.t("syncDisclosure.updatedDescription")
-            } else {
-                SharedString::default()
-            },
-            self.t(if updated {
-                "syncDisclosure.confirm"
-            } else {
-                "syncDisclosure.firstTimeConfirm"
-            }),
-            vec![],
+            crate::actions::DialogSpec::new(
+                self.t(if updated {
+                    "syncDisclosure.updatedTitle"
+                } else {
+                    "syncDisclosure.firstTimeTitle"
+                }),
+                if updated {
+                    self.t("syncDisclosure.updatedDescription")
+                } else {
+                    SharedString::default()
+                },
+                self.t(if updated {
+                    "syncDisclosure.confirm"
+                } else {
+                    "syncDisclosure.firstTimeConfirm"
+                }),
+            ),
             w,
             cx,
             move |s, _, _, cx| {

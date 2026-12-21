@@ -2,10 +2,6 @@ use crate::shell::Workspace;
 use gpui::Context;
 
 #[cfg(target_os = "linux")]
-#[derive(Default)]
-pub(crate) struct Tray;
-
-#[cfg(target_os = "linux")]
 impl Workspace {
     pub fn install_tray(&mut self, _: &mut Context<Self>) -> bool {
         true

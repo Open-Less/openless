@@ -46,10 +46,12 @@ pub enum ActionStyle {
     Ghost,
 }
 
+pub type EmptyActionHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
 pub struct EmptyAction {
     pub id: ElementId,
     pub label: SharedString,
-    pub on_press: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
+    pub on_press: EmptyActionHandler,
     pub icon: Option<&'static str>,
     pub retry: bool,
     pub busy: bool,

@@ -133,8 +133,7 @@ impl Workspace {
                 "settings.recording.polishSkipMaxCharsLabel",
                 "settings.recording.polishSkipMaxCharsDesc",
                 v.polish_skip_max_chars,
-                0,
-                50,
+                0..=50,
                 cx,
             ));
         let settings = &v.vocabulary_learning_settings;
@@ -215,7 +214,7 @@ impl Workspace {
                     self.t("settings.vocabularyLearning.reset"),
                 )
                 .on_press(self.click(cx, |s, _, cx| {
-                    let previous = s.prefs.vocabulary_learning_settings.clone();
+                    let previous = s.prefs.vocabulary_learning_settings;
                     s.edit(
                         "/vocabularyLearningSettings",
                         json!(VocabularyLearningSettings::default()),
@@ -224,7 +223,7 @@ impl Workspace {
                     s.toast_undo(
                         s.t("desktop.vocabLearningReset"),
                         std::rc::Rc::new(move |s, _, cx| {
-                            s.edit("/vocabularyLearningSettings", json!(previous.clone()), cx);
+                            s.edit("/vocabularyLearningSettings", json!(previous), cx);
                         }),
                         cx,
                     );
@@ -312,22 +311,24 @@ impl Workspace {
                         2,
                     )),
             )
-        } else if let Some(err) = self.settings.advanced.directions_error.clone() {
-            Some(
-                row()
-                    .w_full()
-                    .p(dp(12.))
-                    .gap(dp(10.))
-                    .rounded(radius::inner(radius::CARD, 16.))
-                    .bg(p.red.opacity(0.08))
-                    .child(paragraph(err, 13., p.red).flex_1())
-                    .child(
-                        p.button("retry-expression", self.t("emptyStates.tryAgain"))
-                            .on_press(self.click(cx, |s, _, cx| s.read_expression(cx))),
-                    ),
-            )
         } else {
-            None
+            self.settings
+                .advanced
+                .directions_error
+                .clone()
+                .map(|err| {
+                    row()
+                        .w_full()
+                        .p(dp(12.))
+                        .gap(dp(10.))
+                        .rounded(radius::inner(radius::CARD, 16.))
+                        .bg(p.red.opacity(0.08))
+                        .child(paragraph(err, 13., p.red).flex_1())
+                        .child(
+                            p.button("retry-expression", self.t("emptyStates.tryAgain"))
+                                .on_press(self.click(cx, |s, _, cx| s.read_expression(cx))),
+                        )
+                })
         };
         expression = expression.child(crate::motion::Disclosure {
             id: "expression-learning-body".into(),
@@ -363,10 +364,12 @@ impl Workspace {
                                 )
                                 .lines(16);
                                 s.dialog(
-                                    s.t("settings.recording.polishStrategyEditorTitle"),
-                                    "",
-                                    s.t("channelEditor.save"),
-                                    vec![field],
+                                    crate::actions::DialogSpec::new(
+                                        s.t("settings.recording.polishStrategyEditorTitle"),
+                                        "",
+                                        s.t("channelEditor.save"),
+                                    )
+                                    .fields(vec![field]),
                                     w,
                                     cx,
                                     |s, values, _, cx| {

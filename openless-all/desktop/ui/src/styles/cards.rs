@@ -389,13 +389,15 @@ struct ExpandClipState {
     height: crate::motion::Scalar,
 }
 
+type OverflowCallback = std::rc::Rc<dyn Fn(bool, &mut Window, &mut App)>;
+
 #[derive(IntoElement)]
 struct ExpandClip {
     id: ElementId,
     expanded: bool,
     collapsed_dp: f32,
     content: Div,
-    on_overflow: std::rc::Rc<dyn Fn(bool, &mut Window, &mut App)>,
+    on_overflow: OverflowCallback,
 }
 
 impl RenderOnce for ExpandClip {

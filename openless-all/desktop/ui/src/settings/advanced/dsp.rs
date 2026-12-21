@@ -13,18 +13,30 @@ static EQUALIZER: LazyLock<Equalizer> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../../assets/equalizer.json"))
         .expect("audio presets")
 });
+struct DspSlider<'a> {
+    field: &'a str,
+    title: SharedString,
+    value: i32,
+    range: std::ops::RangeInclusive<i32>,
+    unit: &'a str,
+}
+
 impl Workspace {
     fn dsp_control(
         &mut self,
-        field: &str,
-        title: SharedString,
-        value: i32,
-        min: i32,
-        max: i32,
-        unit: &str,
+        spec: DspSlider<'_>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let DspSlider {
+            field,
+            title,
+            value,
+            range,
+            unit,
+        } = spec;
+        let min = *range.start();
+        let max = *range.end();
         let key = format!("/audioDsp/{field}");
         let slider = if let Some(model) = self.settings.advanced.sliders.get(&key) {
             if model.read(cx).value().start().round() as i32 != value {
@@ -161,12 +173,13 @@ impl Workspace {
         macro_rules! slider {
             ($field:literal,$label:literal,$value:expr,$min:expr,$max:expr,$unit:literal) => {
                 self.dsp_control(
-                    $field,
-                    t($label),
-                    i32::from($value),
-                    $min,
-                    $max,
-                    $unit,
+                    DspSlider {
+                        field: $field,
+                        title: t($label),
+                        value: i32::from($value),
+                        range: $min..=$max,
+                        unit: $unit,
+                    },
                     w,
                     cx,
                 )
@@ -272,12 +285,13 @@ impl Workspace {
                 .enumerate()
             {
                 bands.push(self.dsp_control(
-                    &format!("equalizerBandsDb/{i}"),
-                    name.clone().into(),
-                    (*value).into(),
-                    -15,
-                    15,
-                    " dB",
+                    DspSlider {
+                        field: &format!("equalizerBandsDb/{i}"),
+                        title: name.clone().into(),
+                        value: (*value).into(),
+                        range: -15..=15,
+                        unit: " dB",
+                    },
                     w,
                     cx,
                 ));
@@ -374,12 +388,12 @@ impl Workspace {
         let reset = p
             .button("reset-dsp", t("reset"))
             .on_press(self.click(cx, |s, _, cx| {
-                let previous = s.prefs.audio_dsp.clone();
+                let previous = s.prefs.audio_dsp;
                 s.edit("/audioDsp", json!(AudioDspConfig::default()), cx);
                 s.toast_undo(
                     s.t("desktop.dspReset"),
                     std::rc::Rc::new(move |s, _, cx| {
-                        s.edit("/audioDsp", json!(previous.clone()), cx);
+                        s.edit("/audioDsp", json!(previous), cx);
                     }),
                     cx,
                 );

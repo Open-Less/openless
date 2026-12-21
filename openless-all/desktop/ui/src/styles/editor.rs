@@ -733,10 +733,12 @@ impl Workspace {
         );
     }
 
+    #[cfg(not(target_os = "linux"))]
     pub(crate) fn style_editor_dirty(&self) -> bool {
         self.packs.editor.as_ref().is_some_and(|e| e.dirty())
     }
 
+    #[cfg(not(target_os = "linux"))]
     pub(crate) fn has_unsaved_style_draft(&self) -> bool {
         self.packs
             .editor
@@ -746,14 +748,14 @@ impl Workspace {
     }
 
     pub(crate) fn guard_style_quit(&mut self, cx: &mut Context<Self>) -> bool {
-        if let Some(e) = &mut self.packs.editor {
-            if e.dirty() || e.saving || self.ui.dialog_visible() {
-                if !self.ui.dialog_visible() {
-                    e.quit = true;
-                    cx.notify();
-                }
-                return true;
+        if let Some(e) = &mut self.packs.editor
+            && (e.dirty() || e.saving || self.ui.dialog_visible())
+        {
+            if !self.ui.dialog_visible() {
+                e.quit = true;
+                cx.notify();
             }
+            return true;
         }
         false
     }
