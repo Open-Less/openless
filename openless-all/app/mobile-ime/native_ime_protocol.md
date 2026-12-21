@@ -4,7 +4,7 @@
 
 ## Implemented Core boundary
 
-The authoritative wire definitions are Rust `Envelope`, `Command`, `Response` and `Reply` in `app/crates/openless-core/src/ime_host_bridge.rs`, together with `ime_transaction`. `QueryNativeCandidates { scope, revision }` uses the current transaction composition and checks its scope and candidate revision before querying. The controller calls `NativeImeEngine::query_ranked` and publishes the result through the transaction. The command is synchronous and uses the existing transaction protocol.
+The authoritative wire definitions are Rust `Envelope`, `Command` and `Response` in `app/crates/openless-core/src/ime_host_bridge.rs`, together with `ime_transaction`. The native engine's internal `Reply` is defined in `app/crates/openless-core/src/ime_native.rs:71` and is distinct from the wire `Response`. `QueryNativeCandidates { scope, revision }` uses the current transaction composition and checks its scope and candidate revision before querying. The controller calls `NativeImeEngine::query_ranked` and publishes the result through the transaction. The command is synchronous and uses the existing transaction protocol.
 
 The test `native_query_protocol_uses_ranked_engine_and_rejects_stale_revision` in `ime_host_bridge/tests.rs` exercises ranked native candidates and stale-revision rejection for Android and Harmony platform variants with fixture packs and a simulated host. This provides basic Core coverage. It does not establish execution through Android JNI or Harmony N-API on a platform.
 
