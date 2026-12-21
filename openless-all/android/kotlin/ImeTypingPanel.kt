@@ -1257,6 +1257,9 @@ internal class ImeTypingPanel(
             t9Panel.addView(
                 HorizontalScrollView(context).apply {
                     isHorizontalScrollBarEnabled = false
+                    fillViewport = false
+                    isSmoothScrollingEnabled = true
+                    descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
                     tag = "ime-t9-syllables"
                     addView(syllableRow)
                 },
@@ -1451,7 +1454,7 @@ internal class ImeTypingPanel(
                     timerOffset=android.os.SystemClock.uptimeMillis()-event.eventTime
                     arbiter.down(activePointerId,ImeTouchArbiter.Behavior(ImeTouchArbiter.Kind.DELETE),
                         ImeTouchArbiter.Policy(ViewConfiguration.get(context).scaledTouchSlop.toFloat(),dpf(26f),dpf(18f),dpf(20f),dpf(30f),dpf(20f),
-                            uxPrefs.getInt("ime_hold_delay",500).coerceIn(200,1000).toLong(),policy.repeatIntervalMs),event.x,event.y,event.eventTime)
+                            uxPrefs.getInt("ime_hold_delay",500).coerceIn(200,1000).toLong(),policy.repeatIntervalMs, clearMax=dpf(96f)),event.x,event.y,event.eventTime)
                     handler.postDelayed(pulse,16);view.parent?.requestDisallowInterceptTouchEvent(true)
                 }
                 MotionEvent.ACTION_POINTER_DOWN,MotionEvent.ACTION_CANCEL->cancelGesture()
@@ -2197,7 +2200,7 @@ internal class ImeTypingPanel(
         compactHeader?.setTopLeftHidden(symbolQuickRow.visibility == VISIBLE)
         liveSuggestionStrip.visibility = if (liveSuggestionStrip.childCount > 0 && !quickChipVisible && !math) VISIBLE else GONE
         candidateStrip.visibility = if ((!coversCandidates() || showMath) && strip) VISIBLE else GONE
-        compactHeader?.setCandidatesActive(candidateStrip.visibility == VISIBLE)
+        compactHeader?.setCandidatesActive(candidateStrip.visibility == VISIBLE && currentLayer != ImeKeyboardLayer.NUMBERS)
     }
     fun setClipboardSuggestion(label: String?, onPaste: () -> Unit, onDismiss: () -> Unit, equation: String? = null) {
         val revision = ++chipRevision
@@ -2697,6 +2700,17 @@ internal class ImeTypingPanel(
                 else -> Unit
             }
 
+            val functionIcon = when (spec.id) {
+                "mode_numbers", "mode_numbers_row3" -> "numbers"
+                "mode_symbols" -> "symbols"
+                "language" -> "language"
+                else -> null
+            }
+            if (functionIcon != null && spec.auxiliary && !numeric) {
+                iconPaint.color = palette.text
+                ImeIcons.tool(canvas, iconPaint, functionIcon, cx, cy, minOf(w, h) * .52f)
+                return
+            }
             val displayText = when {
                 cursorSlideActive && spec.action == ImeKeyAction.Space -> if (english) "◀ Cursor ▶" else "◀ 移动光标 ▶"
                 activeOverride != null -> activeOverride!!
@@ -3650,7 +3664,8 @@ internal class ImeTypingPanel(
                 maxOf(touchSlop*1.4f,dpf(if (letter) 23f else 18f)),dpf(20f),if (kind == ImeTouchArbiter.Kind.DELETE) dpf(30f) else dpf(48f),if (kind == ImeTouchArbiter.Kind.DELETE) dpf(20f) else dpf(14f),
                 if (kind == ImeTouchArbiter.Kind.SPACE) spaceVoiceHoldMs(uxPrefs) else holdDelay(),
                 this@ImeTypingPanel.policy.repeatIntervalMs,
-                uxPrefs.getInt("ime_swipe_delay",0).coerceIn(0,300).toLong())
+                uxPrefs.getInt("ime_swipe_delay",0).coerceIn(0,300).toLong(),
+                clearMax = if (kind == ImeTouchArbiter.Kind.DELETE) dpf(96f) else Float.POSITIVE_INFINITY)
             arbiter.down(pointerId,behavior,policy,x,y,time,physicalMulti=physicalPointerCount>1)
             parent?.requestDisallowInterceptTouchEvent(true)
             handler.removeCallbacks(pulse); handler.postDelayed(pulse,16)

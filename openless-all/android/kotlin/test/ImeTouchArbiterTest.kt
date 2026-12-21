@@ -65,7 +65,16 @@ class ImeTouchArbiterTest {
         assertTrue(effects.none { it.action in setOf(ImeTouchArbiter.Action.CLEAR, ImeTouchArbiter.Action.TAP,
             ImeTouchArbiter.Action.DELETE_ONE, ImeTouchArbiter.Action.DELETE_FINISH) })
     }
-    @Test fun clearReturnsToKey() {
+    @Test fun clearGestureHasBoundedUpwardRegion() {
+        val bounded = ImeTouchArbiter.Policy(8f,26f,18f,38f,48f,14f,500,40,clearMax = 96f)
+        val owner = ImeTouchArbiter { effects.add(it) }
+        owner.down(7, ImeTouchArbiter.Behavior(ImeTouchArbiter.Kind.DELETE), bounded, 100f, 100f, 0)
+        owner.move(7, 100f, 0f, 10)
+        assertEquals(ImeTouchArbiter.State.SUPPRESSED, owner.session(7)?.state)
+        owner.up(7)
+        assertTrue(effects.none { it.action == ImeTouchArbiter.Action.CLEAR })
+    }
+
         armClear(); arbiter.move(7, 100f, 100f, 20)
         assertEquals(ImeTouchArbiter.State.SUPPRESSED, arbiter.session(7)?.state)
         arbiter.up(7); assertNoDelete()

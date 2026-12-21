@@ -11,7 +11,9 @@ internal class ImeTouchArbiter(private val autoAckRepeat: Boolean = true, privat
         /** Popup keys that tolerate drift before the hold fires (merged language key only). */
         val lenientHold: Boolean = false)
     data class Policy(val slop: Float, val swipe: Float, val cursorEnter: Float, val deleteEnter: Float,
-        val clearEnter: Float, val step: Float, val holdMs: Long, val repeatMs: Long, val swipeDelay: Long = 0)
+        val clearEnter: Float, val step: Float, val holdMs: Long, val repeatMs: Long, val swipeDelay: Long = 0,
+        /** Maximum upward travel accepted by the clear-all gesture. */
+        val clearMax: Float = Float.POSITIVE_INFINITY)
     enum class Action { PRESS, RELEASE, TAP, SECONDARY, POPUP, CHOICE, CURSOR, DELETE_PREVIEW, DELETE_FINISH,
         DELETE_CANCEL, DELETE_ONE, CLEAR_PREVIEW, CLEAR, VOICE_START, VOICE_END, FEEDBACK }
     data class Effect(val pointer: Int, val token: Long, val action: Action, val value: Int = 0)
@@ -54,7 +56,7 @@ internal class ImeTouchArbiter(private val autoAckRepeat: Boolean = true, privat
     }
     private fun Session.inClearZone(x: Float, y: Float): Boolean {
         val rise = this.y - y
-        return rise > policy.clearEnter && rise > abs(x - this.x) * 1.3f
+        return rise > policy.clearEnter && rise <= policy.clearMax && rise > abs(x - this.x) * 1.3f
     }
     fun move(pointer: Int, x: Float, y: Float, at: Long, inside: Boolean = true, choice: Int = 0, sameKey: Boolean = true) {
         val s = sessions[pointer] ?: return
