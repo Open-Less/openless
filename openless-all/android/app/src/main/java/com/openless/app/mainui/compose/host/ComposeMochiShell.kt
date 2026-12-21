@@ -21,9 +21,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -224,6 +226,7 @@ private fun ComposeMochiShellContent(
     }
     var words by wordState
     var preferences by preferencesState
+    val latestPreferences by rememberUpdatedState(preferencesState)
     val section = preferences
     val info = aboutState.value
     val entry = words
@@ -249,7 +252,7 @@ private fun ComposeMochiShellContent(
                 Box(sourceModifier) {
                     if (primary) PrimaryBack(state, onIntent)
                     val interactive = primary && !state.primaryNavigation.fabMenuOpen
-                    PrimaryContent(source, { if (interactive) onIntent(it) }, primary, detail,
+                    PrimaryContent(source, { if (interactive) forwardPrimaryIntent(it, latestPreferences, onIntent) }, primary, detail,
                         { if (interactive) aboutState.value = it },
                         { if (interactive) words = it }, { if (interactive) preferences = it }, wordList)
                 }
@@ -337,6 +340,19 @@ private fun ComposeMochiShellContent(
     }
 }
 
+// A Home shortcut covers the source without changing the host route. Read its live slot
+// at release, even if the shortcut opened before the shell could recompose.
+internal fun forwardPrimaryIntent(
+    intent: ComposeHostIntent,
+    preferences: State<SettingsEntry?>,
+    onIntent: (ComposeHostIntent) -> Unit,
+) {
+    if (intent is ComposeHostIntent.Overview && intent.value == OverviewIntent.RetryStartup &&
+        preferences.value != null
+    ) return
+    onIntent(intent)
+}
+
 @Composable
 private fun PrimaryContent(
     state: ComposeHostState,
@@ -407,7 +423,7 @@ private fun PrimaryContent(
                     PrimaryRouteId.HOME -> key(state.bridge.route) {
                         HomeRoute(
                             reserveDockClearance = false,
-                            state = overviewUiStateForHost(state.bridge, state.history),
+                            state = overviewUiStateForHost(state, primary),
                             onIntent = { value -> onIntent(ComposeHostIntent.Overview(value)) },
                             onShortcut = { destination -> openSettings(settingsEntryForShortcut(destination)) },
                             initialScrollPosition = scrollPositionForRoute(state.bridge),

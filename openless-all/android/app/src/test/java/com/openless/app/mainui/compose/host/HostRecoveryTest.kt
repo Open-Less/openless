@@ -1,15 +1,31 @@
 package com.openless.app.mainui.compose.host
 
+import android.content.Context
+import android.os.Looper
 import com.openless.app.mainui.compose.bridge.ConnectionState
+import com.openless.app.mainui.compose.bridge.Issue14Restoration
 import com.openless.app.mainui.compose.bridge.Issue14UiError
 import com.openless.app.mainui.compose.bridge.Issue14UiState
 import com.openless.app.mainui.compose.bridge.LifecycleState
 import com.openless.app.mainui.compose.bridge.MutationState
+import com.openless.app.mainui.compose.navigation.PrimaryNavigationIntent
+import com.openless.app.mainui.compose.overview.OverviewIntent
+import com.openless.app.mainui.compose.routes.home.homeStartupRetryIntent
+import com.openless.app.mainui.core.NativeCommandQueue
+import com.openless.app.mainui.core.NativeUiGateway
+import com.openless.app.mainui.screens.UiFixtureGateway
 import java.io.File
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.LooperMode
 
 class HostRecoveryTest {
     @Test fun onlyLiveRecoverableFailuresOfferRestart() {
@@ -49,5 +65,90 @@ class HostRecoveryTest {
         assertTrue(shared.contains("dialog.setOnCancelListener { complete(false) }"))
         assertTrue(shared.contains("if (openManager) OpenLessShizukuBridge.openShizukuApp(this)"))
         assertTrue(shared.contains("explanation?.dismiss()"))
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [29], application = android.app.Application::class, manifest = Config.NONE)
+@LooperMode(LooperMode.Mode.PAUSED)
+class HomeStartupDispatchTest {
+    private val fixture = UiFixtureGateway()
+    private var starts = 0
+    private var failure: Throwable? = LinkageError("binding")
+    private var throwOnStart = false
+    private val gateway = object : NativeUiGateway by fixture {
+        override fun initialize(context: Context, scope: NativeCommandQueue.Scope,
+            onResult: (Result<JSONObject>) -> Unit): NativeCommandQueue.Call {
+            starts++
+            check(!throwOnStart)
+            val error = failure
+            return fixture.initialize(context, scope) { result ->
+                onResult(if (error == null) result else Result.failure(error))
+            }
+        }
+    }
+
+    private fun startHost(): ComposeMainHost {
+        val host = ComposeMainHost(RuntimeEnvironment.getApplication(), gateway,
+            Issue14Restoration("overview", "my-styles", emptyMap(), emptyList(), false), onReturnToViews = {})
+        host.onStart()
+        settle()
+        return host
+    }
+
+    private fun settle() {
+        repeat(6) { fixture.drainWorker(); shadowOf(Looper.getMainLooper()).idle() }
+    }
+
+    @Test fun onlyOneForegroundRetryAndNoReplayAfterRecoveryOrStop() {
+        startHost().use { host ->
+            val backend = overviewUiStateForHost(host.state, primary = true).backend
+            val retry = ComposeHostIntent.Overview(requireNotNull(homeStartupRetryIntent(backend)))
+            host.dispatch(ComposeHostIntent.Overview(OverviewIntent.RetryHistory))
+            host.dispatch(ComposeHostIntent.PrimaryNavigation(PrimaryNavigationIntent.ToggleFab))
+            assertTrue(host.state.primaryNavigation.fabMenuOpen)
+            host.dispatch(retry)
+            host.dispatch(ComposeHostIntent.PrimaryNavigation(PrimaryNavigationIntent.CloseFab))
+            host.dispatch(ComposeHostIntent.Overview(OverviewIntent.OpenHistory))
+            assertTrue(host.state.historySecondary != null)
+            host.dispatch(retry)
+            host.replaceRoute("vocabulary", "my-styles")
+            host.dispatch(retry)
+            assertEquals(1, starts)
+            host.replaceRoute("overview", "my-styles")
+            failure = null
+            host.dispatch(retry)
+            assertEquals(ConnectionState.CONNECTING, host.state.bridge.connection)
+            host.dispatch(retry)
+            settle()
+            assertEquals(ConnectionState.READY, host.state.bridge.connection)
+            host.dispatch(retry)
+            host.onStop()
+            assertEquals(LifecycleState.STOPPED, host.state.bridge.lifecycle)
+            host.dispatch(retry)
+            assertEquals(2, starts)
+        }
+    }
+
+    @Test fun incompatibleFailureCannotRestartFromHome() {
+        failure = IllegalStateException("diagnostic-sentinel")
+        startHost().use { host ->
+            assertEquals(HostConnectionNotice.INCOMPATIBLE, host.state.connectionNotice)
+            host.dispatch(ComposeHostIntent.Overview(OverviewIntent.RetryStartup))
+            assertEquals(1, starts)
+        }
+    }
+
+    @Test fun stoppedStartFailureIsRecoverableOnlyByHost() {
+        throwOnStart = true
+        startHost().use { host ->
+            assertTrue(host.state.hostError != null && host.state.canRetryConnection)
+            throwOnStart = false
+            host.dispatch(ComposeHostIntent.Overview(OverviewIntent.RetryStartup))
+            assertEquals(1, starts)
+            host.dispatch(ComposeHostIntent.Retry)
+            assertEquals(2, starts)
+            assertEquals(ConnectionState.CONNECTING, host.state.bridge.connection)
+        }
     }
 }
