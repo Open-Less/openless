@@ -355,9 +355,33 @@ pub fn segment(
 mod tests {
     use super::*;
     use crate::ime_transaction::FieldKind;
-    use std::sync::Mutex;
+    fn active_test_lock() -> std::sync::MutexGuard<'static, ()> {
+        crate::ime_compact_lm::tests::ACTIVE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 
-    static PREDICTION_TEST_LOCK: Mutex<()> = Mutex::new(());
+    struct ActiveRestore(Option<std::sync::Arc<crate::ime_compact_lm::CompactLm>>);
+
+    impl ActiveRestore {
+        fn take() -> Self {
+            let mut active = crate::ime_compact_lm::active_guard();
+            Self(active.take())
+        }
+
+        fn install_fixture() -> Self {
+            let mut active = crate::ime_compact_lm::active_guard();
+            Self(active.replace(std::sync::Arc::new(
+                crate::ime_compact_lm::tests::composition_model(),
+            )))
+        }
+    }
+
+    impl Drop for ActiveRestore {
+        fn drop(&mut self) {
+            *crate::ime_compact_lm::active_guard() = self.0.take();
+        }
+    }
 
     fn predict_without_active(
         policy: PrivacyPolicy,
@@ -366,17 +390,9 @@ mod tests {
         learning: &LearningStore,
         limit: usize,
     ) -> Result<Vec<Prediction>, Error> {
-        let _lock = PREDICTION_TEST_LOCK.lock().unwrap();
-        let previous = {
-            let mut active = crate::ime_compact_lm::active_guard();
-            active.take()
-        };
-        let result = predict(policy, before, dictionary, learning, limit);
-        {
-            let mut active = crate::ime_compact_lm::active_guard();
-            *active = previous;
-        }
-        result
+        let _lock = active_test_lock();
+        let _restore = ActiveRestore::take();
+        predict(policy, before, dictionary, learning, limit)
     }
 
     fn predict_with_active_fixture(
@@ -386,19 +402,9 @@ mod tests {
         learning: &LearningStore,
         limit: usize,
     ) -> Result<Vec<Prediction>, Error> {
-        let _lock = PREDICTION_TEST_LOCK.lock().unwrap();
-        let previous = {
-            let mut active = crate::ime_compact_lm::active_guard();
-            active.replace(std::sync::Arc::new(
-                crate::ime_compact_lm::tests::composition_model(),
-            ))
-        };
-        let result = predict(policy, before, dictionary, learning, limit);
-        {
-            let mut active = crate::ime_compact_lm::active_guard();
-            *active = previous;
-        }
-        result
+        let _lock = active_test_lock();
+        let _restore = ActiveRestore::install_fixture();
+        predict(policy, before, dictionary, learning, limit)
     }
     fn p() -> PrivacyPolicy {
         PrivacyPolicy {

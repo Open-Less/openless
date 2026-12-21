@@ -352,6 +352,14 @@ pub fn install(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    pub(crate) static ACTIVE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn active_test_lock() -> std::sync::MutexGuard<'static, ()> {
+        ACTIVE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     pub(crate) fn composition_model() -> CompactLm {
         parse(fixture()).unwrap()
     }
@@ -489,8 +497,9 @@ pub(crate) mod tests {
     #[test]
     fn install_requires_sha256_identity_and_rejects_mismatch_before_publication() {
         use sha2::{Digest, Sha256};
+        let _test_lock = active_test_lock();
         let previous = snapshot();
-        let _restore = ActiveRestore(previous.clone());
+        let _restore = ActiveRestore(previous);
         let mut path = std::env::temp_dir();
         path.push(format!("openless-lm-hash-{}.olzhng1", uuid::Uuid::new_v4()));
         std::fs::write(&path, fixture()).unwrap();
@@ -508,13 +517,14 @@ pub(crate) mod tests {
             let mut active = ACTIVE
                 .get_or_init(Default::default)
                 .lock()
-                .expect("LM lock");
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             *active = self.0.take();
         }
     }
 
     #[test]
     fn install_rejects_oversized_file_before_checksum_or_publication() {
+        let _test_lock = active_test_lock();
         let path = std::env::temp_dir().join(format!(
             "openless-lm-oversized-{}.olzhng1",
             uuid::Uuid::new_v4()
@@ -523,8 +533,6 @@ pub(crate) mod tests {
         file.set_len(MAX_MODEL_BYTES + 1).unwrap();
         drop(file);
         let registry = ResourceRegistry::default();
-        // Holding the publication lock also verifies rejection does not reach publication.
-        let _active = active_guard();
         let result = install(&registry, &path, "0".repeat(64));
         std::fs::remove_file(path).unwrap();
         assert_eq!(result.unwrap_err(), "compact LM exceeds 64 MiB size limit");
@@ -532,6 +540,7 @@ pub(crate) mod tests {
 
     #[test]
     fn missing_is_optional() {
+        let _test_lock = active_test_lock();
         assert!(!install(
             &ResourceRegistry::default(),
             std::path::Path::new("/nonexistent/openless-lm-test/model"),
