@@ -73,7 +73,12 @@ class PosterControlsSemanticsTest {
                 )
 
                 composeTestRule.runOnIdle { page.intValue = 2 }
-                assertPaint("E2EE 同步", colors.success, colors.onSuccess)
+                val green = Color(0xFF34C759)
+                assertPaint("E2EE 同步",
+                    if (forced) colors.accent else green.copy(alpha = 0.14f).compositeOver(colors.surface),
+                    if (forced) colors.onAccent else if (dark) colors.success else Color(0xFF106636),
+                    minContrast = 4.5f,
+                )
                 assertPaint("OpenLess", colors.accentContainer.compositeOver(colors.surfaceElevated), colors.onAccentContainer)
             }
         }

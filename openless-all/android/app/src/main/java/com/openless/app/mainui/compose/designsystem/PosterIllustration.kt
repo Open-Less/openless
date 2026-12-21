@@ -39,6 +39,9 @@ private val minutesTeal = Color(0xFF30B0C7)
 // Keep the wireframe tint, but darken its light-mode ink for at least 4.5:1 contrast at 10.5sp.
 private val minutesLightInk = Color(0xFF007080)
 private val minutesTealDark = Color(0xFF40CBE0)
+private val syncGreen = Color(0xFF34C759)
+// The light success ink falls below 4.5:1 on the wireframe's green tint at 10.5sp.
+private val syncLightInk = Color(0xFF106636)
 private val skies = listOf(
     listOf(Color(0xFF7AB8FF), Color(0xFFACD4FF), Color(0xFFE3F0FF)),
     listOf(Color(0xFF86A8FF), Color(0xFFB8CAFF), Color(0xFFEAEFFF)),
@@ -221,13 +224,17 @@ private fun Chip(label: String, modifier: Modifier, role: ChipRole = ChipRole.St
     val forced = tokens.appearance.accessibility.forcedColors
     val fill = when (role) {
         ChipRole.Standard -> colors.accentContainer
-        ChipRole.Sync -> colors.success
+        ChipRole.Sync -> if (forced) colors.accent else syncGreen.copy(alpha = 0.14f).compositeOver(colors.surface)
         // The pad underneath is solid, so bake in the wireframe tint even without sampling.
         ChipRole.Minutes -> if (forced) colors.accent else minutesTeal.copy(alpha = 0.14f).compositeOver(colors.surfaceElevated)
     }
     val ink = when (role) {
         ChipRole.Standard -> colors.onAccentContainer
-        ChipRole.Sync -> colors.onSuccess
+        ChipRole.Sync -> when {
+            forced -> colors.onAccent
+            colors.isDark -> colors.success
+            else -> syncLightInk
+        }
         ChipRole.Minutes -> when {
             forced -> colors.onAccent
             colors.isDark -> minutesTealDark
