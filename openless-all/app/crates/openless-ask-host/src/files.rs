@@ -337,11 +337,12 @@ mod tests {
 
     #[tokio::test]
     async fn load_selected_rejects_control_characters_and_unsupported_extensions() {
-        let scope = AttachmentScope::new();
+        let registry = openless_core::ask_attachment::AttachmentRegistry::default();
+        let scope = registry.open_conversation("invalid-selection");
         let bad_name = load_selected(&scope, PathBuf::from("bad\nname.pdf")).await;
         assert_eq!(bad_name.unwrap_err(), AttachmentError::UnsupportedFile);
         let bad_ext = load_selected(&scope, PathBuf::from("archive.zip")).await;
         assert_eq!(bad_ext.unwrap_err(), AttachmentError::UnsupportedFile);
-        assert!(scope.list().is_empty());
+        assert!(scope.list().unwrap().is_empty());
     }
 }
