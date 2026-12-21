@@ -23,6 +23,7 @@ Resources/Rime/build/
 Resources/Rime/pinyin_simp.dict.yaml
 Resources/Rime/user.yaml
 Resources/Prediction/*.sqlite3
+Resources/Prediction/manifest.json
 Resources/Prediction/*.building.sqlite3
 # Generated from project.yml via XcodeGen (scripts/build.sh, scripts/test.sh, scripts/preview.sh).
 OpenLess.xcodeproj/

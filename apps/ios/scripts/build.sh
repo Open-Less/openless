@@ -22,7 +22,7 @@ for library in libOpenLessCore.a libOpenLessRime.a; do
 done
 python3 "$ROOT/scripts/validate-deployment.py" "$ROOT/Frameworks/$PLATFORM/libOpenLessCore.a" "$ROOT/Frameworks/$PLATFORM/libOpenLessRime.a"
 [ -f "$ROOT/Resources/Rime/build/pinyin_simp.table.bin" ] || { echo 'Build the Rime data with scripts/build-rime.sh host.' >&2; exit 1; }
-[ -f "$ROOT/Resources/Rime/pinyin_simp.dict.yaml" ] && [ -f "$ROOT/Resources/Prediction/lexicon.sqlite3" ] || {
+[ -f "$ROOT/Resources/Rime/pinyin_simp.dict.yaml" ] && [ -f "$ROOT/Resources/Prediction/lexicon.sqlite3" ] && [ -f "$ROOT/Resources/Prediction/manifest.json" ] || {
   echo 'Build the Rime dictionary and offline predictions with scripts/build-predictions.py.' >&2
   exit 1
 }

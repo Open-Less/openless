@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Static delivery boundaries; not a substitute for iPhone runtime tests."""
+import hashlib
 import json
 import os
 import plistlib
@@ -112,5 +113,11 @@ while offset < len(icon):
     assert icon[offset + 4:offset + 8] != b"tRNS", "App icons cannot contain a transparency chunk"
     offset += length + 12
 assert (root / "Resources/Rime/build/pinyin_simp.table.bin").is_file(), "Build licensed Rime assets first"
+# The SQLite header depends on the build host's SQLite version. Pair the
+# generated manifest with the actual lexicon instead of a source-tree hash.
+predictions = root / "Resources/Prediction"
+manifest = json.loads((predictions / "manifest.json").read_text())
+lexicon = predictions / "lexicon.sqlite3"
+assert hashlib.sha256(lexicon.read_bytes()).hexdigest() == manifest["database_sha256"], "Rebuild the offline prediction lexicon and manifest together"
 assert not (root / "Config/Local.xcconfig").exists() or "YOUR_TEAM_ID" not in (root / "Config/Local.xcconfig").read_text()
 print("App/keyboard iOS 16, AppStore configuration, voice privacy, transparent brand and App Groups boundaries passed.")

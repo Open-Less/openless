@@ -10,7 +10,7 @@ checkout() {
 }
 if ! command -v xcodegen >/dev/null 2>&1; then
   checkout https://github.com/yonaskolb/XcodeGen.git "$ROOT/.build-tools/XcodeGen" 21ac9944b0ab546a07422dbed86f33dd2ebd76f8
-  swift build --package-path "$ROOT/.build-tools/XcodeGen" -c release
+  swift build --package-path "$ROOT/.build-tools/XcodeGen" -c release --product xcodegen
 fi
 checkout https://github.com/rime/librime.git "$ROOT/.vendor/librime" 1c23358157934bd6e6d6981f0c0164f05393b497
 git -C "$ROOT/.vendor/librime" submodule update --init --recursive --depth 1
