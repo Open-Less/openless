@@ -626,17 +626,24 @@ internal object ImeOcrPolish {
         }
     }
 
-    fun polish(text: String, layout: ImeOcrLayout, onDone: (String?) -> Unit) {
+    internal class Request internal constructor(private val cancelAction: () -> Unit) {
+        fun cancel() = cancelAction()
+    }
+
+    fun polish(text: String, layout: ImeOcrLayout, onDone: (String?) -> Unit): Request {
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val request = Request { cancelled.set(true) }
         val prompt = buildPrompt(text, layout)
-        runnerForTest?.let { runner ->
-            runCatching { runner(text, prompt, onDone) }.onFailure { onDone(null) }
-            return
-        }
-        if (prompt.toByteArray(Charsets.UTF_8).size > MAX_PROMPT_BYTES) {
-            onDone(null)
-            return
-        }
-        java.util.concurrent.CompletableFuture.supplyAsync {
+            runnerForTest?.let { runner ->
+                runCatching { runner(text, prompt) { if (!cancelled.get()) onDone(it) } }
+                    .onFailure { if (!cancelled.get()) onDone(null) }
+                return request
+            }
+            if (prompt.toByteArray(Charsets.UTF_8).size > MAX_PROMPT_BYTES) {
+                onDone(null)
+                return request
+            }
+            java.util.concurrent.CompletableFuture.supplyAsync {
             val id = java.util.UUID.randomUUID().toString()
             fun control(action: String, args: org.json.JSONObject = org.json.JSONObject()): String? {
                 args.put("id", id).put("action", action)
@@ -649,7 +656,7 @@ internal object ImeOcrPolish {
                 var polished: String? = null
                 val deadline = System.nanoTime() + TIMEOUT_MS * 1_000_000L
                 while (polished == null) {
-                    if (Thread.currentThread().isInterrupted) break
+                    if (cancelled.get() || Thread.currentThread().isInterrupted) break
                     if (System.nanoTime() >= deadline) break
                     val polled = control("poll")
                     if (polled.isNullOrBlank()) Thread.sleep(POLL_MS) else polished = polled
@@ -661,8 +668,9 @@ internal object ImeOcrPolish {
                 runCatching { control("cancel") }
             }
         }.whenComplete { result, error ->
-            onDone(if (error == null) result else null)
+            if (!cancelled.get()) onDone(if (error == null) result else null)
         }
+        return request
     }
 
     /** Strips any echoed prompt scaffolding so only the polished body remains. */

@@ -89,6 +89,8 @@ class ImeCameraCaptureActivity : ComponentActivity() {
     @Volatile private var ocrEngine: ImeOcrEngine? = null
     @Volatile private var ocrWarmStarted = false
     @Volatile private var destroyed = false
+    private var resultGeneration = 0L
+    private var polishRequest: ImeOcrPolish.Request? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -584,7 +586,7 @@ class ImeCameraCaptureActivity : ComponentActivity() {
      * selection, summary and the bottom 「润色 / 直接上屏 / 取消」 actions.
      */
     internal fun showResult(bitmap: Bitmap, blocks: List<ImeOcrBlock>) {
-        if (finished) { bitmap.recycle(); return }
+        resultGeneration++
         runCatching { cameraProvider?.unbindAll() }
         imageCapture = null
         cameraStarting = false
@@ -631,6 +633,7 @@ class ImeCameraCaptureActivity : ComponentActivity() {
     /** Returns from the result view to the live camera inside the same card. */
     internal fun retakeFromResult() {
         if (finished) return
+        invalidatePolishResult()
         resultPanel?.clear()
         resultBitmap?.recycle()
         resultBitmap = null
@@ -669,10 +672,12 @@ class ImeCameraCaptureActivity : ComponentActivity() {
             return
         }
         val panel = resultPanel ?: return
+        val generation = resultGeneration
         panel.setBusy(true, polishing = true)
-        ImeOcrPolish.polish(text, layout) { result ->
+        polishRequest = ImeOcrPolish.polish(text, layout) { result ->
             window.decorView.post {
-                if (finished) return@post
+                if (finished || generation != resultGeneration || resultPanel !== panel) return@post
+                polishRequest = null
                 panel.setBusy(false)
                 val polishedText = result?.trim().orEmpty()
                 if (polishedText.isEmpty()) {
@@ -752,6 +757,7 @@ class ImeCameraCaptureActivity : ComponentActivity() {
     internal fun deliver(outcome: ImePhotoCaptureBus.Outcome) {
         if (finished) return
         finished = true
+        invalidatePolishResult()
         ImePhotoCapture.onOutcomeConsumed()
         if (ImePhotoCaptureBus.deliver(outcome)) return
         val text = when (outcome) {
@@ -775,8 +781,16 @@ class ImeCameraCaptureActivity : ComponentActivity() {
 
     internal fun cancel() {
         if (finished) return
+        invalidatePolishResult()
         deliver(ImePhotoCaptureBus.Outcome.Cancelled)
         closeAndFinish()
+    }
+
+    private fun invalidatePolishResult() {
+        resultGeneration++
+        polishRequest?.cancel()
+        polishRequest = null
+        resultPanel?.setBusy(false)
     }
 
     private fun closeAndFinish() {
@@ -796,6 +810,7 @@ class ImeCameraCaptureActivity : ComponentActivity() {
     override fun onDestroy() {
         // If the system destroyed the card before the user committed or
         // cancelled, still release the IME-side in-flight guard/listener.
+        invalidatePolishResult()
         if (!finished) deliver(ImePhotoCaptureBus.Outcome.Cancelled)
         window.decorView.removeCallbacks(systemCameraPoll)
         boundPreview = null

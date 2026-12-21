@@ -335,6 +335,24 @@ class ImeCameraOcrTest {
         assertEquals(null, ImeOcrPolish.cleanPolished("  "))
     }
 
+    @Test fun clippedOutOfBoundsQuadFallsBackToBoxAndKeepsHitTesting() {
+        val outside = ImeOcrQuad.fromRect(-30f, -20f, -10f, -5f)
+        val outsideBlock = ImeOcrBlock("outside", -30f, -20f, -10f, -5f, outside)
+        val fallback = ImeOcrSelectionGeometry.resolvedQuads(listOf(outsideBlock), 100, 80).single()
+        assertTrue(fallback.isValid())
+        assertTrue(fallback.width > 0f && fallback.height > 0f)
+        assertEquals(0f, fallback.left, .01f)
+        assertTrue(ImeOcrSelectionGeometry.blockAtPolygon(listOf(fallback), 25f, 20f) == 0)
+
+        val partial = ImeOcrQuad.fromRect(-10f, 10f, 30f, 30f)
+        val partialBlock = ImeOcrBlock("partial", -10f, 10f, 30f, 30f, partial)
+        val clipped = ImeOcrSelectionGeometry.resolvedQuads(listOf(partialBlock), 100, 80).single()
+        assertEquals(0f, clipped.left, .01f)
+        assertEquals(30f, clipped.right, .01f)
+        assertEquals(20f, clipped.width, .01f)
+        assertTrue(ImeOcrSelectionGeometry.blockAtPolygon(listOf(clipped), 10f, 20f) == 0)
+    }
+
     @Test fun payloadParsingKeepsTiltedQuadCornerPoints() {
         val json = """
             {"blocks":[

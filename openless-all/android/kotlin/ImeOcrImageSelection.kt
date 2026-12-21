@@ -128,8 +128,10 @@ internal object ImeOcrSelectionGeometry {
         val width = imageWidth.toFloat().coerceAtLeast(1f)
         val height = imageHeight.toFloat().coerceAtLeast(1f)
         return blocks.mapIndexed { index, block ->
-            val quad = block.quad?.takeIf { it.isValid() }?.clamped(width, height)
-            quad ?: ImeOcrQuad.fromRect(boxes[index].left, boxes[index].top, boxes[index].right, boxes[index].bottom)
+            val validQuad = block.quad?.takeIf { it.isValid() }
+            val clippedQuad = validQuad?.clamped(width, height)
+                ?.takeIf { it.isValid() && it.width > .5f && it.height > .5f }
+            clippedQuad ?: ImeOcrQuad.fromRect(boxes[index].left, boxes[index].top, boxes[index].right, boxes[index].bottom)
         }
     }
 

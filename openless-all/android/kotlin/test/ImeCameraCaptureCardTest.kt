@@ -392,6 +392,38 @@ class ImeCameraCaptureCardTest {
         ImePhotoCaptureBus.resetForTest()
     }
 
+    @Test fun polishCallbackAfterRetakeOrCancelCannotCommitOldPhoto() {
+        ImePhotoCaptureBus.resetForTest()
+        ImePhotoCapture.onOutcomeConsumed()
+        val outcomes = mutableListOf<ImePhotoCaptureBus.Outcome>()
+        ImePhotoCaptureBus.setListener { outcomes.add(it) }
+        val callbacks = mutableListOf<(String?) -> Unit>()
+        ImeOcrPolish.runnerForTest = { _, _, done -> callbacks.add(done) }
+
+        val controller = Robolectric.buildActivity(ImeCameraCaptureActivity::class.java).setup()
+        val activity = controller.get()
+        val content = activity.findViewById<View>(android.R.id.content)
+        layout(content, 1080, 1920)
+        activity.showResult(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888), blocks())
+        activity.commitSelection("旧照片", true, ImeOcrLayout.Empty)
+        activity.retakeFromResult()
+        callbacks.single().invoke("过期润色")
+        ShadowLooper.idleMainLooper()
+        assertTrue(outcomes.isEmpty())
+
+        activity.showResult(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888), blocks())
+        activity.commitSelection("待取消", true, ImeOcrLayout.Empty)
+        activity.cancel()
+        callbacks.last().invoke("取消后的润色")
+        ShadowLooper.idleMainLooper()
+        assertEquals(1, outcomes.size)
+        assertTrue(outcomes.single() is ImePhotoCaptureBus.Outcome.Cancelled)
+
+        controller.destroy()
+        ImeOcrPolish.runnerForTest = null
+        ImePhotoCaptureBus.resetForTest()
+    }
+
     @Test fun polishFailureKeepsCardOpenWithoutCommit() {
         ImePhotoCaptureBus.resetForTest()
         ImePhotoCapture.onOutcomeConsumed()
