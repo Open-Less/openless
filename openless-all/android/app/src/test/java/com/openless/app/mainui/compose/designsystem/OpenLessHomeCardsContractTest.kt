@@ -79,4 +79,26 @@ class OpenLessHomeCardsContractTest {
             "BasicText(statistic.unit",
         )
     }
+
+    @Test
+    fun statisticsUseLocalWireframeStylesAndNeverBorrowTheCommaBaseline() {
+        val cards = compose.resolve("designsystem/OpenLessHomeCards.kt").readText()
+        val styles = cards.substringAfter("private fun statisticValueStyle(")
+            .substringBefore("fun OpenLessStatisticsCard(")
+        styles.requireParts(
+            "fontSize = 24.sp", "fontWeight = FontWeight.Bold", "lineHeight = 1.1.em",
+            "letterSpacing = (-0.025).em", "fontFeatureSettings = \"tnum\"", "textMotion = TextMotion.Animated",
+            "fontSize = 12.5.sp", "fontWeight = FontWeight.Medium", "tokens.colors.contentSecondary",
+        )
+        val column = cards.substringAfter("private fun StatisticColumn(").substringBefore("private object ShortcutBounce")
+        column.requireParts(
+            "rememberTextMeasurer().measure(\"0\", valueStyle, maxLines = 1)",
+            "digit.firstBaseline.roundToInt()", "digit.size.height", "unit[FirstBaseline]",
+            "value[FirstBaseline]", "style = valueStyle.copy(color = tokens.colors.contentTertiary)",
+            "style = caption", "maxLines = 1, softWrap = false", "3.dp.roundToPx()",
+        )
+        assertFalse(column.contains("Alignment.Bottom"))
+        assertFalse(column.contains(".clickable("))
+        assertFalse(column.contains("pointerInput("))
+    }
 }

@@ -25,20 +25,31 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.FirstBaseline
+import androidx.compose.ui.layout.HorizontalAlignmentLine
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextMotion
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.openless.app.mainui.compose.designsystem.mochi.HomeCounterText
 import com.openless.app.mainui.compose.designsystem.mochi.HomeEmptyState
 import com.openless.app.mainui.compose.designsystem.mochi.HomeGlyph
 import com.openless.app.mainui.compose.designsystem.mochi.HomeListCard
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
  * One P01 lower-half statistic. A null value means the pinned presentation contract
@@ -58,14 +69,23 @@ internal fun formatOpenLessStatistic(value: Long): String =
 
 private fun statisticValueStyle(tokens: OpenLessTokens): TextStyle = tokens.typography.title.copy(
     fontSize = 24.sp,
-    lineHeight = 27.sp,
+    lineHeight = 1.1.em,
     fontWeight = FontWeight.Bold,
-    letterSpacing = (-0.6).sp,
+    letterSpacing = (-0.025).em,
+    fontFeatureSettings = "tnum",
+    textMotion = TextMotion.Animated,
     color = tokens.colors.contentPrimary,
 )
 
-private fun statisticUnitStyle(tokens: OpenLessTokens): TextStyle =
-    tokens.typography.caption.copy(color = tokens.colors.contentSecondary, fontWeight = FontWeight.Medium)
+private fun statisticCaptionStyle(tokens: OpenLessTokens): TextStyle = tokens.typography.caption.copy(
+    fontSize = 12.5.sp,
+    fontWeight = FontWeight.Medium,
+    color = tokens.colors.contentSecondary,
+    textAlign = TextAlign.Center,
+)
+
+// Align the value rows across columns even when only one label wraps.
+private val StatisticBaseline = HorizontalAlignmentLine { a, b -> minOf(a, b) }
 
 /** P01 lower half: three equal columns on one card; the product owns navigation. */
 @Composable
@@ -86,7 +106,7 @@ fun OpenLessStatisticsCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 statistics.forEach { statistic ->
-                    StatisticColumn(statistic, Modifier.weight(1f))
+                    StatisticColumn(statistic, Modifier.weight(1f).alignBy(StatisticBaseline))
                 }
             }
         }
@@ -96,42 +116,77 @@ fun OpenLessStatisticsCard(
 @Composable
 private fun StatisticColumn(statistic: OpenLessStatistic, modifier: Modifier) {
     val tokens = OpenLessTheme.tokens
-    Column(
+    val caption = statisticCaptionStyle(tokens)
+    val valueStyle = statisticValueStyle(tokens)
+    // The fork draws each digit on a Spacer whose height comes from the glyph “0”. Measure
+    // with the current font resolver, density, font scale and direction, not the count.
+    val digit = if (!statistic.loading && statistic.value != null) {
+        rememberTextMeasurer().measure("0", valueStyle, maxLines = 1)
+    } else null
+    Layout(
         modifier = modifier,
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        BasicText(
-            statistic.label,
-            style = tokens.typography.caption.copy(
-                color = tokens.colors.contentSecondary,
-                fontWeight = FontWeight.Medium,
-            ),
-        )
-        Row(
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
+        content = {
+            BasicText(statistic.label, style = caption)
             val value = statistic.value
             when {
                 statistic.loading -> BasicText(
                     "…",
                     modifier = Modifier.clearAndSetSemantics { contentDescription = "正在加载" },
-                    style = statisticValueStyle(tokens),
+                    style = valueStyle,
                 )
                 value != null -> HomeCounterText(
                     value = value,
-                    style = statisticValueStyle(tokens),
+                    style = valueStyle,
                     color = tokens.colors.contentPrimary,
                     format = ::formatOpenLessStatistic,
                 )
                 else -> BasicText(
                     "—",
                     modifier = Modifier.clearAndSetSemantics { contentDescription = "暂无数据" },
-                    style = statisticValueStyle(tokens).copy(color = tokens.colors.contentTertiary),
+                    style = valueStyle.copy(color = tokens.colors.contentTertiary),
                 )
             }
-            BasicText(statistic.unit, style = statisticUnitStyle(tokens))
+            BasicText(statistic.unit, style = caption, maxLines = 1, softWrap = false)
+        },
+    ) { children, constraints ->
+        val width = constraints.maxWidth
+        val label = children[0].measure(Constraints.fixedWidth(width))
+        val unit = children[2].measure(Constraints())
+        // Measure the live slots at natural width, including separators and retiring digits.
+        val value = children[1].measure(Constraints())
+        val gap = 3.dp.roundToPx()
+        val available = (width - unit.width - gap).coerceAtLeast(0)
+        // Reserve the whole unit. Never shrink a long count below two thirds of its
+        // font-scaled size just to force it into a single column.
+        val scale = if (value.width > available) {
+            (available.toFloat() / value.width).coerceAtLeast(2f / 3f)
+        } else 1f
+        val fittedWidth = (value.width * scale).roundToInt()
+        val start = (width - fittedWidth - gap - unit.width) / 2
+        val x = if (layoutDirection == LayoutDirection.Ltr) start else width - start - fittedWidth
+
+        // Only real text has a usable FirstBaseline. A grouped counter may inherit
+        // the comma's line instead; its digit slots are centered in the actual Row.
+        val valueLine = if (digit == null) value[FirstBaseline] else {
+            Alignment.CenterVertically.align(digit.size.height, value.height) + digit.firstBaseline.roundToInt()
+        }
+        val unitLine = unit[FirstBaseline]
+        val baseline = label.height + 6.dp.roundToPx() + maxOf(valueLine, unitLine)
+        val height = baseline + maxOf(value.height - valueLine, unit.height - unitLine)
+        layout(width, height, mapOf(StatisticBaseline to baseline)) {
+            label.place(0, 0)
+            val y = baseline - valueLine
+            if (scale == 1f) {
+                value.place(x, y)
+            } else {
+                // Keep the line box and baseline stable while the available slot width changes.
+                value.placeWithLayer(x, y) {
+                    transformOrigin = TransformOrigin(0f, valueLine.toFloat() / value.height)
+                    scaleX = scale
+                    scaleY = scale
+                }
+            }
+            unit.placeRelative(start + fittedWidth + gap, baseline - unitLine)
         }
     }
 }
