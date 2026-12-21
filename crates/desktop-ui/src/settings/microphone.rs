@@ -146,28 +146,19 @@ impl Workspace {
             .into_any_element()
         };
 
-        let mut actions = row().gap(dp(6.)).child(control);
+        let actions = row().gap(dp(6.)).child(control);
         #[cfg(target_os = "macos")]
-        {
-            actions = actions.child(
-                p.button("mic-modes", self.t("desktop.micModes"))
-                    .when_else(
-                        permitted,
-                        |d| {
-                            d.on_press(self.click(cx, |s, _, cx| {
-                                if s.desktop.platform.microphone_modes().is_err() {
-                                    s.toast(s.t("common.operationFailed"), true, cx);
-                                }
-                            }))
-                        },
-                        |d| d.opacity(0.45).cursor_default(),
-                    ),
-            );
-        }
-        actions = actions.child(
-            p.tool("refresh-devices", "refresh", self.t("emptyStates.tryAgain"))
-                .on_press(self.click(cx, |s, _, cx| s.load_devices(cx))),
-        );
+        let actions = actions.child(p.button("mic-modes", self.t("desktop.micModes")).when_else(
+            permitted,
+            |d| {
+                d.on_press(self.click(cx, |s, _, cx| {
+                    if s.desktop.platform.microphone_modes().is_err() {
+                        s.toast(s.t("common.operationFailed"), true, cx);
+                    }
+                }))
+            },
+            |d| d.opacity(0.45).cursor_default(),
+        ));
         col()
             .w_full()
             .child(self.setting(

@@ -24,7 +24,10 @@ mod startup;
 /// Stable lowercase keys keep existing app-icon cache entries and instance names usable.
 fn cache_key(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 mod update_source;
 mod updates;
@@ -45,11 +48,23 @@ mod live_settings;
     path = "../../../platforms/windows/host/src/activity_app_icons.rs"
 )]
 mod activity_app_icons;
-#[cfg_attr(target_os = "macos", path = "../../../platforms/macos/host/src/asr/mod.rs")]
-#[cfg_attr(target_os = "windows", path = "../../../platforms/windows/host/src/asr/mod.rs")]
+#[cfg_attr(
+    target_os = "macos",
+    path = "../../../platforms/macos/host/src/asr/mod.rs"
+)]
+#[cfg_attr(
+    target_os = "windows",
+    path = "../../../platforms/windows/host/src/asr/mod.rs"
+)]
 mod asr;
-#[cfg_attr(target_os = "macos", path = "../../../platforms/macos/host/src/audio_mute.rs")]
-#[cfg_attr(target_os = "windows", path = "../../../platforms/windows/host/src/audio_mute.rs")]
+#[cfg_attr(
+    target_os = "macos",
+    path = "../../../platforms/macos/host/src/audio_mute.rs"
+)]
+#[cfg_attr(
+    target_os = "windows",
+    path = "../../../platforms/windows/host/src/audio_mute.rs"
+)]
 mod audio_mute;
 #[cfg_attr(
     target_os = "macos",
@@ -60,23 +75,45 @@ mod audio_mute;
     path = "../../../platforms/windows/host/src/host_document/mod.rs"
 )]
 mod host_document;
-#[cfg_attr(target_os = "macos", path = "../../../platforms/macos/host/src/hotkey.rs")]
-#[cfg_attr(target_os = "windows", path = "../../../platforms/windows/host/src/hotkey.rs")]
+#[cfg_attr(
+    target_os = "macos",
+    path = "../../../platforms/macos/host/src/hotkey.rs"
+)]
+#[cfg_attr(
+    target_os = "windows",
+    path = "../../../platforms/windows/host/src/hotkey.rs"
+)]
 mod hotkey;
-#[cfg_attr(target_os = "macos", path = "../../../platforms/macos/host/src/insertion.rs")]
-#[cfg_attr(target_os = "windows", path = "../../../platforms/windows/host/src/insertion.rs")]
+#[cfg_attr(
+    target_os = "macos",
+    path = "../../../platforms/macos/host/src/insertion.rs"
+)]
+#[cfg_attr(
+    target_os = "windows",
+    path = "../../../platforms/windows/host/src/insertion.rs"
+)]
 mod insertion;
-#[cfg_attr(target_os = "macos", path = "../../../platforms/macos/host/src/issue1266_debug.rs")]
+#[cfg_attr(
+    target_os = "macos",
+    path = "../../../platforms/macos/host/src/issue1266_debug.rs"
+)]
 #[cfg_attr(
     target_os = "windows",
     path = "../../../platforms/windows/host/src/issue1266_debug.rs"
 )]
 mod issue1266_debug;
-#[cfg_attr(target_os = "macos", path = "../../../platforms/macos/host/src/permissions.rs")]
-#[cfg_attr(target_os = "windows", path = "../../../platforms/windows/host/src/permissions.rs")]
-mod permissions;
-#[cfg_attr(target_os = "macos", path = "../../../platforms/macos/host/src/selection.rs")]
-#[cfg_attr(target_os = "windows", path = "../../../platforms/windows/host/src/selection.rs")]
+#[cfg(target_os = "macos")]
+use openless_macos::permissions;
+#[cfg(windows)]
+use openless_windows::permissions;
+#[cfg_attr(
+    target_os = "macos",
+    path = "../../../platforms/macos/host/src/selection.rs"
+)]
+#[cfg_attr(
+    target_os = "windows",
+    path = "../../../platforms/windows/host/src/selection.rs"
+)]
 mod selection;
 #[cfg_attr(
     target_os = "macos",
@@ -122,8 +159,7 @@ mod windows_ime_session;
 
 use openless_core::polish::CodexOAuthCredentials;
 use openless_core::{
-    BackendConfig, BackendRepositories, HotkeyStatus, OpenLessBackend, net,
-    shared_types as types,
+    net, shared_types as types, BackendConfig, BackendRepositories, HotkeyStatus, OpenLessBackend,
 };
 use openless_desktop_host::{
     capsule::capsule_style_menu, global_hotkey_runtime, vocab_card_placement,
@@ -135,27 +171,6 @@ use std::sync::Arc;
 use types::{CredentialsStatus, UserPreferences};
 
 const FOUNDRY_LOCAL_PROVIDER_ID: &str = "foundry-local-whisper";
-
-fn request_microphone_from_foreground(
-    app: &desktop_host::AppHandle,
-) -> permissions::PermissionStatus {
-    #[cfg(target_os = "macos")]
-    {
-        if permissions::check_microphone() == permissions::PermissionStatus::Granted {
-            return permissions::PermissionStatus::Granted;
-        }
-        if permissions::check_microphone() == permissions::PermissionStatus::Denied {
-            clear_bundle_quarantine();
-            reset_tcc_service("Microphone", "guided authorization retry");
-        }
-    }
-    let _ = app
-        .messages
-        .try_send(HostMessage::Action(openless_core::HostAction::FocusMain));
-    #[cfg(target_os = "macos")]
-    std::thread::sleep(std::time::Duration::from_millis(120));
-    permissions::request_microphone()
-}
 
 fn main() -> anyhow::Result<()> {
     openless_ui::startup::begin();
@@ -184,39 +199,6 @@ fn main() -> anyhow::Result<()> {
     drop(_enter);
     runtime.shutdown_timeout(std::time::Duration::from_secs(3));
     result
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn clear_bundle_quarantine() {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(bundle) = exe
-            .ancestors()
-            .find(|path| path.extension().is_some_and(|ext| ext == "app"))
-        {
-            let _ = std::process::Command::new("/usr/bin/xattr")
-                .arg("-cr")
-                .arg(bundle)
-                .status();
-        }
-    }
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn reset_tcc_service(service: &str, reason: &str) {
-    match std::process::Command::new("/usr/bin/tccutil")
-        .args(["reset", service, build_identity::BUNDLE_ID])
-        .status()
-    {
-        Ok(status) if status.success() => {
-            log::info!("[tcc] reset {service} ({reason})");
-        }
-        Ok(status) => {
-            log::warn!("[tcc] reset {service} ({reason}) exited with {status}");
-        }
-        Err(err) => {
-            log::warn!("[tcc] reset {service} ({reason}) failed: {err}");
-        }
-    }
 }
 
 fn connect(

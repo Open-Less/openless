@@ -210,6 +210,25 @@ impl NativePlatformApi {
     }
 }
 
+async fn permission_snapshot() -> Result<openless_core::PermissionSnapshot, BackendError> {
+    runtime::spawn_blocking(|| openless_core::PermissionSnapshot {
+        microphone: crate::permissions::check_microphone(),
+        accessibility: crate::permissions::check_accessibility(),
+    })
+    .await
+    .map_err(platform_error)
+}
+
+fn publish_permissions(backend: &BackendSlot, snapshot: openless_core::PermissionSnapshot) {
+    let core = backend.lock().as_ref().and_then(std::sync::Weak::upgrade);
+    if let Some(core) = core {
+        core.event_publisher().publish(
+            None,
+            openless_core::BackendEventKind::PermissionChanged(snapshot),
+        );
+    }
+}
+
 impl openless_core::PlatformApi for NativePlatformApi {
     fn capabilities(
         &self,
@@ -248,25 +267,13 @@ impl openless_core::PlatformApi for NativePlatformApi {
     fn microphone_permission(
         &self,
     ) -> BoxFuture<'static, Result<openless_core::PermissionSnapshot, BackendError>> {
-        Box::pin(async {
-            runtime::spawn_blocking(|| openless_core::PermissionSnapshot {
-                microphone: crate::permissions::check_microphone(),
-                accessibility: crate::permissions::check_accessibility(),
-            })
-            .await
-            .map_err(platform_error)
-        })
+        Box::pin(async { permission_snapshot().await })
     }
 
     fn accessibility_permission(
         &self,
     ) -> BoxFuture<'static, Result<openless_core::PermissionSnapshot, BackendError>> {
-        Box::pin(async {
-            Ok(openless_core::PermissionSnapshot {
-                microphone: openless_core::PermissionState::Unknown,
-                accessibility: crate::permissions::check_accessibility(),
-            })
-        })
+        self.microphone_permission()
     }
 
     fn request_microphone_permission(&self) -> BoxFuture<'static, Result<(), BackendError>> {
@@ -274,52 +281,62 @@ impl openless_core::PlatformApi for NativePlatformApi {
         let backend = self.backend.clone();
         Box::pin(async move {
             let app = app?;
-            let snapshot = runtime::spawn_blocking(move || {
-                let microphone = crate::request_microphone_from_foreground(&app);
-                openless_core::PermissionSnapshot {
-                    microphone,
-                    accessibility: crate::permissions::check_accessibility(),
-                }
-            })
-            .await
-            .map_err(platform_error)?;
-            if let Some(core) = backend.lock().as_ref().and_then(std::sync::Weak::upgrade) {
-                core.event_publisher().publish(
-                    None,
-                    openless_core::BackendEventKind::PermissionChanged(snapshot),
+            #[cfg(target_os = "macos")]
+            {
+                let _ = app.messages.try_send(openless_ui::HostMessage::Action(
+                    openless_core::HostAction::FocusMain,
+                ));
+                let microphone = crate::permissions::request_microphone().await;
+                let accessibility =
+                    runtime::spawn_blocking(crate::permissions::check_accessibility)
+                        .await
+                        .map_err(platform_error)?;
+                publish_permissions(
+                    &backend,
+                    openless_core::PermissionSnapshot {
+                        microphone,
+                        accessibility,
+                    },
                 );
+            }
+            #[cfg(windows)]
+            {
+                let snapshot = permission_snapshot().await?;
+                if snapshot.microphone != openless_core::PermissionState::Granted {
+                    app.messages
+                        .try_send(openless_ui::HostMessage::Action(
+                            openless_core::HostAction::OpenSystemSettings("microphone".into()),
+                        ))
+                        .map_err(platform_error)?;
+                }
+                publish_permissions(&backend, snapshot);
             }
             Ok(())
         })
     }
 
     fn request_accessibility_permission(&self) -> BoxFuture<'static, Result<(), BackendError>> {
-        let backend = self.backend.clone();
-        Box::pin(async move {
-            let snapshot = runtime::spawn_blocking(|| {
-                #[cfg(target_os = "macos")]
-                if crate::permissions::check_accessibility()
-                    != openless_core::PermissionState::Granted
-                {
-                    crate::clear_bundle_quarantine();
-                    crate::reset_tcc_service("Accessibility", "guided authorization retry");
-                }
-                let accessibility = crate::permissions::request_accessibility();
-                openless_core::PermissionSnapshot {
+        #[cfg(windows)]
+        return Box::pin(async {
+            Err(BackendError::new(
+                BackendErrorCode::Unsupported,
+                "Windows has no global accessibility permission",
+            ))
+        });
+        #[cfg(target_os = "macos")]
+        {
+            let backend = self.backend.clone();
+            Box::pin(async move {
+                let snapshot = runtime::spawn_blocking(|| openless_core::PermissionSnapshot {
+                    accessibility: crate::permissions::request_accessibility(),
                     microphone: crate::permissions::check_microphone(),
-                    accessibility,
-                }
+                })
+                .await
+                .map_err(platform_error)?;
+                publish_permissions(&backend, snapshot);
+                Ok(())
             })
-            .await
-            .map_err(platform_error)?;
-            if let Some(core) = backend.lock().as_ref().and_then(std::sync::Weak::upgrade) {
-                core.event_publisher().publish(
-                    None,
-                    openless_core::BackendEventKind::PermissionChanged(snapshot),
-                );
-            }
-            Ok(())
-        })
+        }
     }
 
     fn hotkey_status(

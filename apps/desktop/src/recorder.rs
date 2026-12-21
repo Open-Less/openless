@@ -2132,7 +2132,7 @@ pub fn list_input_devices() -> Result<Vec<MicrophoneDevice>, RecorderError> {
         .and_then(|device| device_name(&device).ok());
     let devices = host
         .input_devices()
-        .map_err(|e| RecorderError::EngineFailed(format!("input_devices: {e}")))?;
+        .map_err(|e| classify_input_error("input_devices", e))?;
 
     let mut result = Vec::new();
     for device in devices {
@@ -2161,7 +2161,8 @@ fn start_reference_stream(
     let device = host
         .default_output_device()
         .ok_or_else(|| RecorderError::EngineFailed("no default output device".into()))?;
-    let device = openless_desktop_audio::session_device(device).map_err(classify_build_stream_err)?;
+    let device =
+        openless_desktop_audio::session_device(device).map_err(classify_build_stream_err)?;
     let supported = device
         .default_output_config()
         .map_err(|error| RecorderError::EngineFailed(format!("default output config: {error}")))?;
@@ -2427,7 +2428,8 @@ fn build_input_stream(
         Err(error) => error,
     };
     log::warn!("[recorder] selected microphone failed: {initial_error}; trying other inputs");
-    let default = host.default_input_device()
+    let default = host
+        .default_input_device()
         .and_then(|device| openless_desktop_audio::session_device(device).ok());
     let default_name = default.as_ref().and_then(|device| device_name(device).ok());
     let mut candidates = Vec::new();
@@ -2467,7 +2469,6 @@ fn start_device_stream(
     stop_flag: &Arc<AtomicBool>,
     runtime_error_tx: &Sender<RecorderError>,
 ) -> Result<cpal::Stream, RecorderError> {
-
     let mut default = None;
     let initial_error = match device.default_input_config() {
         Ok(config) => {
@@ -2488,13 +2489,19 @@ fn start_device_stream(
                 Err(error) => error,
             }
         }
-        Err(error) => classify_default_config_err(error.to_string()),
+        Err(error) => classify_input_error("default_input_config", error),
     };
-    if matches!(initial_error, RecorderError::PermissionDenied) {
+    if matches!(
+        initial_error,
+        RecorderError::PermissionDenied | RecorderError::NoInputDevice
+    ) {
         return Err(initial_error);
     }
     let ranges = match device.supported_input_configs() {
         Ok(ranges) => ranges,
+        Err(error) if error.kind() == cpal::ErrorKind::PermissionDenied => {
+            return Err(RecorderError::PermissionDenied);
+        }
         Err(_) => return Err(initial_error),
     };
     let configs = native_input_alternatives(default.as_ref(), ranges);
@@ -2571,7 +2578,9 @@ fn start_native_config(
     if initial_open {
         // A backend may synchronously notify a failure or produce a first frame
         // as soon as play is requested. Publish this generation before that.
-        state.current_stream_generation.store(generation, Ordering::Release);
+        state
+            .current_stream_generation
+            .store(generation, Ordering::Release);
         state.accepting_audio.store(true, Ordering::Release);
     }
     if let Err(error) = stream.play() {
@@ -2639,7 +2648,8 @@ fn select_input_device(
     let preferred = microphone_device_name
         .map(str::trim)
         .filter(|name| !name.is_empty());
-    if let Some(device) = host.default_input_device()
+    if let Some(device) = host
+        .default_input_device()
         .and_then(|device| openless_desktop_audio::session_device(device).ok())
     {
         if default_input_matches_preference(preferred, device_name(&device).ok().as_deref()) {
@@ -2647,7 +2657,7 @@ fn select_input_device(
         }
         let devices = host
             .input_devices()
-            .map_err(|e| RecorderError::EngineFailed(format!("input_devices: {e}")))?;
+            .map_err(|e| classify_input_error("input_devices", e))?;
         for candidate in devices {
             if device_name(&candidate).ok().as_deref() == preferred {
                 return Ok(candidate);
@@ -2663,7 +2673,7 @@ fn select_input_device(
     if let Some(preferred) = preferred {
         let devices = host
             .input_devices()
-            .map_err(|e| RecorderError::EngineFailed(format!("input_devices: {e}")))?;
+            .map_err(|e| classify_input_error("input_devices", e))?;
         for device in devices {
             if device_name(&device).ok().as_deref() == Some(preferred) {
                 return Ok(device);
@@ -2674,42 +2684,39 @@ fn select_input_device(
         );
     }
     host.input_devices()
-        .map_err(|error| RecorderError::EngineFailed(format!("input_devices: {error}")))?
+        .map_err(|error| classify_input_error("input_devices", error))?
         .next()
         .ok_or(RecorderError::NoInputDevice)
 }
 
-fn classify_default_config_err(msg: String) -> RecorderError {
-    let lower = msg.to_lowercase();
-    if is_no_device_error(&lower) {
-        RecorderError::NoInputDevice
-    } else if lower.contains("permission") || lower.contains("denied") || lower.contains("authoriz")
-    {
-        RecorderError::PermissionDenied
-    } else {
-        RecorderError::EngineFailed(format!("default_input_config: {msg}"))
-    }
-}
-
-fn classify_build_stream_err(err: cpal::Error) -> RecorderError {
-    match err.kind() {
+/// CPAL wraps native errors with localized messages. Prefer the stable kind
+/// and use driver text only for otherwise unclassified backend failures.
+fn classify_input_error(operation: &str, error: cpal::Error) -> RecorderError {
+    match error.kind() {
         cpal::ErrorKind::DeviceNotAvailable => return RecorderError::NoInputDevice,
         cpal::ErrorKind::PermissionDenied => return RecorderError::PermissionDenied,
+        cpal::ErrorKind::BackendError | cpal::ErrorKind::Other => {
+            let message = error.to_string().to_lowercase();
+            if is_no_device_error(&message) {
+                return RecorderError::NoInputDevice;
+            }
+            if ["permission", "denied", "authoriz"]
+                .iter()
+                .any(|word| message.contains(word))
+            {
+                return RecorderError::PermissionDenied;
+            }
+        }
         _ => {}
     }
-    let msg = err.to_string();
-    let lower = msg.to_lowercase();
-    if is_no_device_error(&lower) {
-        RecorderError::NoInputDevice
-    } else if lower.contains("permission") || lower.contains("denied") || lower.contains("authoriz")
-    {
-        RecorderError::PermissionDenied
-    } else {
-        RecorderError::EngineFailed(format!("build_input_stream: {msg}"))
-    }
+    RecorderError::EngineFailed(format!("{operation}: {error}"))
 }
 
-pub(crate) fn is_no_device_error(lower: &str) -> bool {
+fn classify_build_stream_err(error: cpal::Error) -> RecorderError {
+    classify_input_error("build_input_stream", error)
+}
+
+fn is_no_device_error(lower: &str) -> bool {
     [
         "no default input device",
         "no default input",
@@ -3086,7 +3093,7 @@ fn reopen_same_input_stream(
     let name = device_name(device).unwrap_or_else(|_| "<unknown>".into());
     let supported = device
         .default_input_config()
-        .map_err(|error| classify_default_config_err(error.to_string()))?;
+        .map_err(|error| classify_input_error("default_input_config", error))?;
     let detail = format!(
         "device={name} sampleRate={} channels={} fmt={:?}",
         supported.sample_rate(),

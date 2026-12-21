@@ -72,6 +72,7 @@ axum = { version = "0.7", default-features = false, features = ["ws", "http1", "
 hyper-util = { version = "0.1", features = ["tokio", "server-auto", "server", "http1"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+openless-macos = { path = "../../platforms/macos" }
 libc = "0.2"
 keyring = { version = "3.6.3", default-features = false, features = ["apple-native"] }
 security-framework = "=3.7.0"
@@ -87,6 +88,7 @@ objc2-foundation = {version = "0.2",features = ["NSString"]}
 embed-resource = "3"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+openless-windows = { path = "../../platforms/windows" }
 enigo = "0.3"
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }

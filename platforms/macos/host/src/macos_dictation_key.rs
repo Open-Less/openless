@@ -140,9 +140,7 @@ impl Monitor {
                     stop: thread_stop.clone(),
                     tap: std::ptr::null_mut(),
                 };
-                let tap = CGEventTapCreate(
-                    0,
-                    0,
+                let tap = create_active_tap(
                     0,
                     (1 << 10) | (1 << 11),
                     callback,

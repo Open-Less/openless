@@ -45,12 +45,29 @@ pub(crate) type CgEventTapCallBack = extern "C" fn(
     user_info: *mut c_void,
 ) -> CgEventRef;
 
+/// Do not invoke the event-tap authorization path during passive startup.
+/// The caller owns the context until it invalidates the returned port.
+pub(crate) unsafe fn create_active_tap(
+    location: CgEventTapLocation,
+    mask: CgEventMask,
+    callback: CgEventTapCallBack,
+    context: *mut c_void,
+) -> CfMachPortRef {
+    if openless_macos::permissions::check_accessibility() != openless_core::PermissionState::Granted
+    {
+        return std::ptr::null_mut();
+    }
+    // SAFETY: caller keeps context alive for the tap's lifetime. Active
+    // taps use the head insertion point and the default (modifiable) option.
+    unsafe { CGEventTapCreate(location, 0, 0, mask, callback, context) }
+}
+
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
     pub(crate) fn CGEventSourceCreate(state_id: CgEventSourceStateId) -> CgEventSourceRef;
     pub(crate) fn CGEventSourceFlagsState(state_id: CgEventSourceStateId) -> CgEventFlags;
     pub(crate) fn CGEventSourceKeyState(state: CgEventSourceStateId, key: CgKeyCode) -> bool;
-    pub(crate) fn CGEventTapCreate(
+    fn CGEventTapCreate(
         tap: CgEventTapLocation,
         place: CgEventTapPlacement,
         options: CgEventTapOptions,

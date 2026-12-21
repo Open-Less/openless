@@ -383,14 +383,23 @@ fn transient_audio_callbacks_keep_live_and_reopening_streams_usable() {
     let live = state.current_stream_generation.load(Ordering::Acquire);
     let candidate = Mutex::new(InputReopenCandidate::Waiting);
     let (sender, receiver) = channel();
-    for kind in [cpal::ErrorKind::Xrun, cpal::ErrorKind::DeviceChanged, cpal::ErrorKind::RealtimeDenied] {
+    for kind in [
+        cpal::ErrorKind::Xrun,
+        cpal::ErrorKind::DeviceChanged,
+        cpal::ErrorKind::RealtimeDenied,
+    ] {
         handle_microphone_stream_error(&state, live, None, kind.into(), &sender);
         handle_microphone_stream_error(&state, live + 1, Some(&candidate), kind.into(), &sender);
         assert!(matches!(*candidate.lock(), InputReopenCandidate::Waiting));
         assert!(receiver.try_recv().is_err());
     }
-    handle_microphone_stream_error(&state, live + 1, Some(&candidate),
-        cpal::ErrorKind::DeviceNotAvailable.into(), &sender);
+    handle_microphone_stream_error(
+        &state,
+        live + 1,
+        Some(&candidate),
+        cpal::ErrorKind::DeviceNotAvailable.into(),
+        &sender,
+    );
     assert!(matches!(*candidate.lock(), InputReopenCandidate::Failed(_)));
     assert!(receiver.try_recv().is_err());
 }
@@ -1926,4 +1935,56 @@ fn wav_archive_writer_drop_finishes_and_backfills_wav_header() {
     assert_eq!(&wav[44..], &[11, 22, 33, 44, 55, 66]);
     assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()), 6);
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn no_device_errors_are_recognized() {
+    for message in [
+        "no default input device",
+        "No input device is available",
+        "device not found",
+        "default device is not connected",
+        "unplugged microphone",
+    ] {
+        assert!(
+            super::is_no_device_error(&message.to_lowercase()),
+            "should classify as no-device: {message}"
+        );
+    }
+}
+
+#[test]
+fn permission_errors_are_not_no_device() {
+    for message in ["access denied", "permission denied", "not authorized"] {
+        assert!(
+            !super::is_no_device_error(&message.to_lowercase()),
+            "should NOT classify as no-device: {message}"
+        );
+    }
+}
+
+#[test]
+fn localized_native_input_errors_keep_their_kind_at_every_stage() {
+    use cpal::ErrorKind::*;
+    for operation in [
+        "default_input_config",
+        "input_devices",
+        "build_input_stream",
+    ] {
+        let denied = cpal::Error::with_message(PermissionDenied, "拒绝访问");
+        let missing = cpal::Error::with_message(DeviceNotAvailable, "デバイスが見つかりません");
+        let unrelated = cpal::Error::with_message(DeviceBusy, "access denied by another stream");
+        assert!(matches!(
+            classify_input_error(operation, denied),
+            RecorderError::PermissionDenied
+        ));
+        assert!(matches!(
+            classify_input_error(operation, missing),
+            RecorderError::NoInputDevice
+        ));
+        assert!(matches!(
+            classify_input_error(operation, unrelated),
+            RecorderError::EngineFailed(_)
+        ));
+    }
 }

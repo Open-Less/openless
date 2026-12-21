@@ -74,6 +74,7 @@ pub(crate) struct Platform {
     pub host: AppHandle,
     status: Arc<Mutex<HotkeyStatus>>,
     registered: Arc<Mutex<Registration>>,
+    silent_start: bool,
     activation: Arc<Mutex<VoiceActivationFeedback>>,
     capturing: Arc<AtomicBool>,
     main: thread::ThreadId,
@@ -212,7 +213,18 @@ async fn action(core: Arc<OpenLessBackend>, action: Shortcut) {
 }
 
 impl Platform {
+    // Startup visibility is a saved preference. The guide observes actual
+    // permissions asynchronously after the shell is ready.
+    fn can_start_silently(prefs: &UserPreferences) -> bool {
+        prefs.start_minimized
+            && std::env::var("OPENLESS_SHOW_MAIN_ON_START").as_deref() != Ok("1")
+            && crate::persistence::data_dir()
+                .is_ok_and(|root| openless_ui::onboarding_complete(&root))
+    }
+
     pub fn new(host: AppHandle, status: Arc<Mutex<HotkeyStatus>>, main: thread::ThreadId) -> Self {
+        let silent_start = desktop_host::backend(&host)
+            .is_some_and(|core| Self::can_start_silently(&core.get_preferences()));
         let (settings, updates) = async_channel::bounded(1);
         let backend = desktop_host::backend(&host).map(|core| Arc::downgrade(&core));
         runtime::spawn(async move {
@@ -231,6 +243,7 @@ impl Platform {
             host,
             status,
             registered: Arc::default(),
+            silent_start,
             activation: Arc::default(),
             capturing: Arc::default(),
             main,
@@ -491,7 +504,9 @@ impl Platform {
                     bindings.dictation_key = Some(monitor);
                     return Ok(());
                 }
-                bindings.combo_specs.push((command.clone(), binding.clone()));
+                bindings
+                    .combo_specs
+                    .push((command.clone(), binding.clone()));
                 if !capturing {
                     let monitor =
                         ComboHotkeyMonitor::start(&binding, route).map_err(|e| e.to_string())?;
@@ -747,22 +762,8 @@ impl openless_ui::Platform for Platform {
         }
         Ok(())
     }
-    fn silent_start(&self, prefs: &UserPreferences) -> bool {
-        use crate::permissions::{self, PermissionStatus};
-        prefs.start_minimized
-            && std::env::var("OPENLESS_SHOW_MAIN_ON_START").as_deref() != Ok("1")
-            && crate::persistence::data_dir()
-                .is_ok_and(|root| openless_ui::onboarding_complete(&root))
-            && matches!(
-                permissions::check_accessibility(),
-                PermissionStatus::Granted | PermissionStatus::Unsupported
-            )
-            && matches!(
-                permissions::check_microphone(),
-                PermissionStatus::Granted
-                    | PermissionStatus::Unsupported
-                    | PermissionStatus::NoDevice
-            )
+    fn silent_start(&self, _: &UserPreferences) -> bool {
+        self.silent_start
     }
     #[cfg(windows)]
     fn windows_ime(&self) -> openless_core::shared_types::WindowsImeStatus {
@@ -779,11 +780,6 @@ impl openless_ui::Platform for Platform {
             fn openless_show_accessibility_guide();
         }
         unsafe { openless_show_accessibility_guide() }
-    }
-    #[cfg(target_os = "macos")]
-    fn reset_accessibility_permission(&self) {
-        crate::clear_bundle_quarantine();
-        crate::reset_tcc_service("Accessibility", "accessibility recovery");
     }
     fn cursor_context(
         &self,

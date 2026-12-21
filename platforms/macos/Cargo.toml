@@ -1,0 +1,23 @@
+[package]
+name = "openless-macos"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99"
+license = "AGPL-3.0-only"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+openless-core = { path = "../../crates/core" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.5"
+dispatch2 = "0.3"
+objc2 = { version = "0.5", features = ["exception"] }
+objc2-foundation = { version = "0.2", features = ["NSString"] }
+tokio = { version = "1", features = ["sync", "rt", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }

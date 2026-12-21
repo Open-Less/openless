@@ -93,7 +93,11 @@ export function rustInputPaths(workspaces, repoRoot = REPO_ROOT) {
       'apps/desktop/updater.pub',
       'apps/desktop/examples',
       'platforms/macos/host',
+      'platforms/macos/src',
+      'platforms/macos/Cargo.toml',
       'platforms/windows/host',
+      'platforms/windows/src',
+      'platforms/windows/Cargo.toml',
       'platforms/macos/speech_build.rs',
       'platforms/macos/scripts/rustc-macos-proc-macro-wrapper.sh',
     ]) paths.add(path);

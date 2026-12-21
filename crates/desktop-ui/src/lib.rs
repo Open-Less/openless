@@ -76,7 +76,6 @@ pub trait Platform: SettingsRuntime {
     #[cfg(target_os = "macos")]
     fn microphone_modes(&self) -> Result<()>;
     fn permission_guide(&self) {}
-    fn reset_accessibility_permission(&self) {}
     #[cfg(not(target_os = "linux"))]
     fn check_release(
         &self,
@@ -605,13 +604,15 @@ fn awake(desktop: Arc<Desktop>, mut main: Option<WindowHandle<Root>>, cx: &mut A
                             )
                             .key("platform-start-failed")
                             .decision()
-                            .action(crate::notifications::NotifAction::primary(
-                                s.t("desktop.openPermissions"),
-                                std::rc::Rc::new(|s, _, cx| {
-                                    s.go(Page::Settings, cx);
-                                    s.route_settings("privacy", "", cx);
-                                }),
-                            ));
+                            .action(
+                                crate::notifications::NotifAction::primary(
+                                    s.t("desktop.openPermissions"),
+                                    std::rc::Rc::new(|s, _, cx| {
+                                        s.go(Page::Settings, cx);
+                                        s.route_settings("privacy", "", cx);
+                                    }),
+                                ),
+                            );
                             s.notify(spec, cx);
                         }
                         s.started(result, cx);

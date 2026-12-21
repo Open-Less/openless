@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 pub(crate) struct Privacy {
     pub(crate) microphone: Option<Permission>,
     pub(crate) accessibility: Option<Permission>,
-    pub(crate) checking: bool,
+    checking: bool,
+    invalidated: bool,
     pub(crate) requesting_mic: bool,
     pub(crate) requesting_access: bool,
     hotkey: Option<HotkeyStatus>,
@@ -31,6 +32,27 @@ impl Privacy {
     pub(crate) fn requesting(&self) -> bool {
         self.requesting_mic || self.requesting_access
     }
+    fn start_query(&mut self) -> bool {
+        if self.requesting() || self.checking {
+            self.invalidated = true;
+            return false;
+        }
+        self.invalidated = false;
+        self.checking = true;
+        true
+    }
+
+    // A lifecycle or Core event that arrived during a read supersedes that
+    // snapshot. Coalesce the burst into one follow-up, including after a prompt.
+    pub(super) fn permission_event(&mut self) {
+        self.invalidated |= self.checking;
+    }
+
+    fn finish_query(&mut self) -> bool {
+        self.checking = false;
+        !self.invalidated && !self.requesting()
+    }
+
     pub(super) fn hotkey_failed(&self) -> bool {
         self.hotkey
             .as_ref()
@@ -100,10 +122,9 @@ impl Workspace {
     }
     pub(crate) fn check_permissions(&mut self, cx: &mut Context<Self>) {
         let state = &mut self.settings.privacy;
-        if state.checking || state.requesting() {
+        if !state.start_query() {
             return;
         }
-        state.checking = true;
         let core = self.desktop.core.clone();
         #[cfg(windows)]
         let platform = self.desktop.platform.clone();
@@ -111,8 +132,10 @@ impl Workspace {
             cx,
             async move {
                 let api = &core.services().platform;
-                let microphone = api.microphone_permission().await?.microphone;
-                let accessibility = api.accessibility_permission().await?.accessibility;
+                let openless_core::PermissionSnapshot {
+                    microphone,
+                    accessibility,
+                } = api.microphone_permission().await?;
                 let hotkey = api.hotkey_status().await.ok();
                 #[cfg(windows)]
                 let ime = tokio::task::spawn_blocking(move || platform.windows_ime()).await?;
@@ -126,7 +149,10 @@ impl Workspace {
             },
             |s, result, cx| {
                 let state = &mut s.settings.privacy;
-                state.checking = false;
+                if !state.finish_query() {
+                    s.check_permissions(cx);
+                    return;
+                }
                 match result {
                     Ok(values) => {
                         let retry = values.1 == Permission::Granted
@@ -165,6 +191,12 @@ impl Workspace {
                 "accessibility" => {
                     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
                 }
+                "input_monitoring" => {
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
+                }
+                "speech" => {
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition"
+                }
                 _ => "x-apple.systempreferences:com.apple.preference.security?Privacy",
             };
             cx.open_url(url);
@@ -198,23 +230,14 @@ impl Workspace {
             state.accessibility
         };
         if prior == Some(Permission::NoDevice) {
-            self.check_permissions(cx);
             return;
         }
-        if mic
-            && !cfg!(target_os = "macos")
-            && !cfg!(target_os = "linux")
-            && matches!(prior, Some(Permission::Denied | Permission::Restricted))
+        if cfg!(windows)
+            || (cfg!(target_os = "macos")
+                && mic
+                && matches!(prior, Some(Permission::Denied | Permission::Restricted)))
         {
-            self.open_permission("microphone", cx);
-            return;
-        }
-        if !mic
-            && !cfg!(target_os = "macos")
-            && !cfg!(target_os = "linux")
-            && matches!(prior, Some(Permission::Denied | Permission::Restricted))
-        {
-            self.open_permission("accessibility", cx);
+            self.open_permission(if mic { "microphone" } else { "accessibility" }, cx);
             return;
         }
         if mic {
@@ -227,14 +250,14 @@ impl Workspace {
             cx,
             async move {
                 let platform = &core.services().platform;
-                let granted = if mic {
+                let decision = if mic {
                     platform.request_microphone_permission().await?;
-                    platform.microphone_permission().await?.microphone == Permission::Granted
+                    platform.microphone_permission().await?.microphone
                 } else {
                     platform.request_accessibility_permission().await?;
-                    platform.accessibility_permission().await?.accessibility == Permission::Granted
+                    platform.accessibility_permission().await?.accessibility
                 };
-                Ok(granted)
+                Ok(decision)
             },
             move |s, result, cx| {
                 if mic {
@@ -243,13 +266,12 @@ impl Workspace {
                     s.settings.privacy.requesting_access = false;
                 }
                 match result {
-                    Ok(granted) => {
+                    Ok(decision) => {
                         s.settings.privacy.error = None;
-                        if cfg!(target_os = "macos") && !granted {
-                            s.open_permission(
-                                if mic { "microphone" } else { "accessibility" },
-                                cx,
-                            );
+                        if cfg!(target_os = "macos")
+                            && matches!(decision, Permission::Denied | Permission::Restricted)
+                        {
+                            s.open_permission(if mic { "microphone" } else { "accessibility" }, cx);
                         }
                     }
                     Err(e) => {
@@ -343,7 +365,7 @@ impl Workspace {
         let (text, button) = match perm {
             Some(Permission::Granted) => ("granted", None),
             Some(Permission::Unsupported) => ("notApplicable", None),
-            Some(Permission::NoDevice) => ("micNoDevice", Some("common.retry")),
+            Some(Permission::NoDevice) => ("micNoDevice", None),
             Some(Permission::Denied | Permission::Restricted) => (
                 "denied",
                 Some(if cfg!(target_os = "linux") {
@@ -357,7 +379,7 @@ impl Workspace {
             None => ("indeterminate", Some("common.retry")),
         };
         let p = self.p;
-        let show_reset = cfg!(target_os = "macos")
+        let show_restart = cfg!(target_os = "macos")
             && !mic
             && matches!(perm, Some(Permission::Denied | Permission::Restricted))
             && self.can_restart();
@@ -393,31 +415,30 @@ impl Workspace {
                 d.child(
                     p.morph(
                         morph_id,
-                        p.control(btn_id)
-                            .bg(p.surface)
-                            .named(btn_name)
-                            .when_else(
-                                requesting,
-                                |d| d.opacity(0.6).cursor_default(),
-                                |d| {
-                                    d.on_press(
-                                        self.click(cx, move |s, _, cx| s.request_permission(mic, cx)),
-                                    )
-                                },
-                            ),
+                        p.control(btn_id).bg(p.surface).named(btn_name).when_else(
+                            requesting,
+                            |d| d.opacity(0.6).cursor_default(),
+                            |d| {
+                                d.on_press(
+                                    self.click(cx, move |s, _, cx| s.request_permission(mic, cx)),
+                                )
+                            },
+                        ),
                         settled,
                         p.text,
                     )
                     .busy(requesting),
                 )
             })
-            .when(show_reset, |d| {
+            .when(show_restart, |d| {
                 d.child(
-                    p.button("reset-access", self.t("settings.permissions.restart"))
-                        .on_press(self.click(cx, |s, _, cx| {
-                            s.desktop.platform.reset_accessibility_permission();
-                            s.request_restart(cx);
-                        })),
+                    p.button(
+                        "restart-app",
+                        self.t("settings.about.updateDialog.restartNow"),
+                    )
+                    .on_press(self.click(cx, |s, _, cx| {
+                        s.request_restart(cx);
+                    })),
                 )
             })
     }
@@ -434,19 +455,8 @@ impl Workspace {
                     .font_weight(FontWeight::SEMIBOLD),
             )
             .child(
-                row()
-                    .gap(dp(8.))
-                    .child(
-                        p.button("guide", self.t("desktopGuide.reopen"))
-                            .on_press(self.click(cx, |s, _, cx| s.show_guide(true, cx))),
-                    )
-                    .child(
-                        p.tool("recheck", "refresh", self.t("common.refresh"))
-                            .on_press(self.click(cx, |s, _, cx| {
-                                s.check_permissions(cx);
-                                s.check_network(cx)
-                            })),
-                    ),
+                p.button("guide", self.t("desktopGuide.reopen"))
+                    .on_press(self.click(cx, |s, _, cx| s.show_guide(true, cx))),
             );
         let mut card = self
             .group_card("")
@@ -495,6 +505,24 @@ impl Workspace {
                         .gap(dp(9.))
                         .child(self.status_badge("hotkey-status", self.t(trigger), installed))
                         .when(
+                            status
+                                .and_then(|s| s.last_error.as_ref())
+                                .is_some_and(|err| err.code == "input_monitoring_unconfirmed"),
+                            |d| {
+                                d.child(
+                                    p.button(
+                                        "input-monitoring",
+                                        self.t("settings.permissions.openSystem"),
+                                    )
+                                    .on_press(
+                                        self.click(cx, |s, _, cx| {
+                                            s.open_permission("input_monitoring", cx)
+                                        }),
+                                    ),
+                                )
+                            },
+                        )
+                        .when(
                             !installed || status.is_some_and(|s| s.last_error.is_some()),
                             |d| {
                                 d.child(
@@ -521,7 +549,11 @@ impl Workspace {
                 self.setting_label(
                     self.t("settings.permissions.windowsImeLabel"),
                     ime.message.clone(),
-                    self.status_badge("win-ime-status", self.t(key), ime.state == Install::Installed),
+                    self.status_badge(
+                        "win-ime-status",
+                        self.t(key),
+                        ime.state == Install::Installed,
+                    ),
                 )
             });
             card = card.child(crate::motion::Disclosure {
@@ -545,7 +577,9 @@ impl Workspace {
                     .gap(dp(8.))
                     .child(
                         p.numeric(
-                            latency.map(|ms| format!("{ms}\u{00A0}ms")).unwrap_or_default(),
+                            latency
+                                .map(|ms| format!("{ms}\u{00A0}ms"))
+                                .unwrap_or_default(),
                             12.,
                             p.muted,
                         )
@@ -553,11 +587,11 @@ impl Workspace {
                         .justify_end()
                         .flex_shrink_0(),
                     )
-                    .child(self.status_badge("network-status", net, !state.testing && latency.is_some()))
-                    .child(
-                        p.tool("network", "refresh", self.t("common.refresh"))
-                            .on_press(self.click(cx, |s, _, cx| s.check_network(cx))),
-                    ),
+                    .child(self.status_badge(
+                        "network-status",
+                        net,
+                        !state.testing && latency.is_some(),
+                    )),
             ),
         );
         let max = v.history_max_entries;
@@ -599,12 +633,10 @@ impl Workspace {
             }));
         card = card.child(crate::motion::Disclosure {
             id: "privacy-inline-error".into(),
-            body: state.error.clone().map(|err| {
-                div()
-                    .w_full()
-                    .pt(dp(8.))
-                    .child(paragraph(err, 12.5, p.red))
-            }),
+            body: state
+                .error
+                .clone()
+                .map(|err| div().w_full().pt(dp(8.)).child(paragraph(err, 12.5, p.red))),
         });
         col().gap(dp(14.)).child(card).child(
             self.group_card("settings.dataStorage.title")
@@ -681,11 +713,7 @@ impl Workspace {
                 "",
                 row()
                     .gap(dp(7.))
-                    .child(self.status_badge("fcitx-status", self.t(status), ready))
-                    .child(
-                        p.tool("fcitx-recheck", "refresh", self.t("common.retry"))
-                            .on_press(self.click(cx, |s, _, cx| s.update_linux_input(None, cx))),
-                    ),
+                    .child(self.status_badge("fcitx-status", self.t(status), ready)),
             ),
         );
         for (id, key, hint) in [
@@ -719,7 +747,11 @@ impl Workspace {
             };
             let row_controls = row()
                 .gap(dp(7.))
-                .child(self.status_badge(SharedString::from(format!("linux-status-{id}")), self.t(title), active))
+                .child(self.status_badge(
+                    SharedString::from(format!("linux-status-{id}")),
+                    self.t(title),
+                    active,
+                ))
                 .when(!(id == "portal" && active), |d| {
                     d.child(p.button(id, self.t(button)).when_else(
                         !state.updating,
@@ -752,5 +784,35 @@ impl Workspace {
             body = body.child(self.setting(key, hint, row_controls));
         }
         body
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Privacy;
+
+    #[test]
+    fn activation_during_a_read_discards_the_stale_result_and_coalesces() {
+        let mut p = Privacy::default();
+        assert!(p.start_query());
+        for _ in 0..10 {
+            assert!(!p.start_query());
+        }
+        assert!(!p.finish_query());
+        assert!(p.start_query());
+        assert!(p.finish_query());
+    }
+
+    #[test]
+    fn prompt_and_external_authorization_events_supersede_a_pending_read() {
+        let mut p = Privacy::default();
+        assert!(p.start_query());
+        p.permission_event();
+        assert!(!p.finish_query());
+        p.requesting_mic = true;
+        assert!(!p.start_query());
+        p.requesting_mic = false;
+        assert!(p.start_query());
+        assert!(p.finish_query());
     }
 }

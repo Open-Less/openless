@@ -95,7 +95,9 @@ impl Workspace {
                                             .size(dp(15.))
                                             .justify_center()
                                             .flex_shrink_0()
-                                            .when(selected, |d| d.child(icon("check", 15., p.blue))),
+                                            .when(selected, |d| {
+                                                d.child(icon("check", 15., p.blue))
+                                            }),
                                     ),
                             )
                             .child(paragraph(
@@ -496,13 +498,6 @@ impl Workspace {
                     p.button("back", self.t("desktopGuide.back"))
                         .bg(p.bg)
                         .on_press(self.click(cx, |s, _, cx| s.guide_move(-1, None, cx))),
-                )
-            })
-            .when(permission.is_some(), |d| {
-                d.child(
-                    p.button("recheck", self.t("desktopGuide.recheck"))
-                        .bg(p.bg)
-                        .on_press(self.click(cx, |s, _, cx| s.check_permissions(cx))),
                 )
             })
             .child(div().flex_1())

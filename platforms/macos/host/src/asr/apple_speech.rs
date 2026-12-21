@@ -1,5 +1,4 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -22,17 +21,11 @@ use crate::asr::RawTranscript;
 #[path = "apple_speech_analyzer.rs"]
 mod analyzer;
 
-const SF_AUTH_NOT_DETERMINED: i64 = 0;
-const SF_AUTH_DENIED: i64 = 1;
-const SF_AUTH_RESTRICTED: i64 = 2;
-const SF_AUTH_AUTHORIZED: i64 = 3;
-
 const RECOGNITION_WAIT: Duration = Duration::from_secs(60);
 const RECOGNITION_POLL: Duration = Duration::from_millis(100);
 const SF_TASK_STATE_COMPLETED: i64 = 4;
 const COMPLETION_GRACE: Duration = Duration::from_millis(250);
 const FINAL_QUIESCENCE: Duration = Duration::from_secs(5);
-const AUTHORIZATION_WAIT: Duration = Duration::from_secs(30);
 const AVAILABILITY_WAIT: Duration = Duration::from_secs(3);
 const AVAILABILITY_POLL: Duration = Duration::from_millis(100);
 const NO_SPEECH_ERROR_DOMAIN: &str = "kAFAssistantErrorDomain";
@@ -189,7 +182,7 @@ fn transcribe_pcm_blocking(
     }
     log::info!("[apple-speech] using SFSpeechRecognizer");
 
-    ensure_authorized()?;
+    require_speech_permission(openless_macos::permissions::speech_authorization())?;
     let wav = encode_wav_16k_mono(&samples);
 
     use std::io::Write;
@@ -254,51 +247,16 @@ fn install_model(locale: Option<&str>, report: ModelProgress) {
     });
 }
 
-fn ensure_authorized() -> Result<()> {
-    let cls = speech_recognizer_class()?;
-
-    // SFSpeechRecognizer.authorizationStatus (class method).
-    // SAFETY: `cls` is the resolved `SFSpeechRecognizer` class object;
-    // `authorizationStatus` is a no-argument class method returning NSInteger
-    // (i64).
-    let status: i64 = unsafe { msg_send![cls, authorizationStatus] };
-    if status == SF_AUTH_AUTHORIZED {
-        return Ok(());
-    }
-    if status == SF_AUTH_DENIED {
-        bail!("语音识别权限被拒绝，请在 系统设置 → 隐私与安全性 → 语音识别 中允许 OpenLess");
-    }
-    if status == SF_AUTH_RESTRICTED {
-        bail!("此设备的语音识别功能受限（可能由家长控制或 MDM 策略禁用）");
-    }
-    if status != SF_AUTH_NOT_DETERMINED {
-        bail!("语音识别授权状态未知: {status}");
-    }
-
-    let (tx, rx) = mpsc::channel();
-    let block = RcBlock::new(move |granted_status: i64| {
-        let _ = tx.send(granted_status);
-    });
-    log::info!("[apple-speech] requesting SFSpeechRecognizer authorization");
-    // SAFETY: `requestAuthorization:` takes a
-    // `void(^)(SFSpeechRecognizerAuthorizationStatus)` block whose callback
-    // argument is NSInteger (i64). `&*block` is a stable block2 pointer and
-    // the block is owned by `block` until end of scope — the callback fires
-    // after the user answers the system prompt, before `rx.recv_timeout`
-    // returns, so the block outlives the callback.
-    let _: () = unsafe { msg_send![cls, requestAuthorization: &*block] };
-
-    let granted = match rx.recv_timeout(AUTHORIZATION_WAIT) {
-        Ok(s) => s,
-        Err(err) => bail!("等待语音识别授权超时或失败: {err}"),
-    };
-    match granted {
-        SF_AUTH_AUTHORIZED => Ok(()),
-        SF_AUTH_DENIED => {
-            bail!("语音识别权限被拒绝，请在 系统设置 → 隐私与安全性 → 语音识别 中允许 OpenLess")
+fn require_speech_permission(status: openless_core::PermissionState) -> Result<()> {
+    use openless_core::PermissionState::*;
+    match status {
+        Granted => Ok(()),
+        Denied => {
+            bail!("语音识别权限被拒绝，请在系统设置 → 隐私与安全性 → 语音识别中允许 OpenLess")
         }
-        SF_AUTH_RESTRICTED => bail!("此设备的语音识别功能受限"),
-        other => bail!("语音识别未获授权（状态 {other}）"),
+        Restricted => bail!("此设备的语音识别功能受限"),
+        Unsupported => bail!("当前系统不支持 Apple 语音识别"),
+        _ => bail!("尚未获得语音识别权限，请完成授权后重试"),
     }
 }
 
@@ -1022,9 +980,7 @@ impl TranscriptionEngine for AppleSpeechTranscriptionEngine {
                     })
                 })
                 .transpose()?;
-            crate::desktop_host::runtime::spawn_blocking(|| autoreleasepool(|_| ensure_authorized()))
-                .await
-                .map_err(speech_error)?
+            require_speech_permission(openless_macos::permissions::request_speech().await)
                 .map_err(speech_error)?;
             Ok(Arc::new(AppleSpeechSession {
                 provider: Arc::new(AppleSpeechAsr::new(locale, model_progress)),
@@ -1261,7 +1217,6 @@ mod tests {
 
     #[test]
     fn silent_reset_without_metadata_is_salvaged() {
-
         let mut acc = SegmentAccumulator::default();
         acc.fold("这是停顿之前说的很长一段话啊", false, false);
         acc.fold("后", false, false);

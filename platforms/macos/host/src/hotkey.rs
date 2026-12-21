@@ -620,8 +620,6 @@ pub(crate) mod platform {
     use crate::event_tap::*;
 
     const SESSION_EVENT_TAP: CgEventTapLocation = 1;
-    const HEAD_INSERT: CgEventTapPlacement = 0;
-    const TAP_OPTION_DEFAULT: CgEventTapOptions = 0;
 
     const KEY_DOWN: CgEventType = 10;
     const KEY_UP: CgEventType = 11;
@@ -651,7 +649,6 @@ pub(crate) mod platform {
         combo_tx: Sender<HotkeyCombinedEdge>,
         fn_pressed_at: parking_lot::Mutex<Option<std::time::Instant>>,
         handles: Arc<MacShutdownHandles>,
-
     }
 
     fn run_listen_loop(
@@ -686,27 +683,23 @@ pub(crate) mod platform {
             combo_tx,
             fn_pressed_at: parking_lot::Mutex::new(None),
             handles: Arc::clone(&handles),
-
         }));
 
         unsafe {
-            let tap = CGEventTapCreate(
+            let tap = create_active_tap(
                 SESSION_EVENT_TAP,
-                HEAD_INSERT,
-                TAP_OPTION_DEFAULT,
                 mask,
                 tap_callback,
                 context as *mut c_void,
             );
             if tap.is_null() {
-                log::warn!(
-                    "[hotkey] CGEventTapCreate 失败 — Accessibility 权限未授予。Coordinator 会重试。"
-                );
                 let _ = Box::from_raw(context);
-                let _ = status_tx.send(Err(install_error(
-                    "accessibility_denied",
-                    "hotkey hook 安装失败（辅助功能权限未授予）",
-                )));
+                let (code, message) = openless_macos::permissions::event_tap_failure(
+                    openless_macos::permissions::check_accessibility(),
+                    openless_macos::permissions::input_monitoring(),
+                );
+                log::warn!("[hotkey] active keyboard tap unavailable: {code}");
+                let _ = status_tx.send(Err(install_error(code, message)));
                 return;
             }
             *handles.tap.lock().unwrap() = Some(tap);
@@ -719,7 +712,10 @@ pub(crate) mod platform {
                 CFMachPortInvalidate(tap);
                 CFRelease(tap.cast());
                 let _ = Box::from_raw(context);
-                let _ = status_tx.send(Err(install_error("initialization_failed", "Could not attach the keyboard event source")));
+                let _ = status_tx.send(Err(install_error(
+                    "initialization_failed",
+                    "Could not attach the keyboard event source",
+                )));
                 return;
             }
             *handles.runloop.lock().unwrap() = Some(runloop);
@@ -783,11 +779,19 @@ pub(crate) mod platform {
         }
         if hardware && matches!(event_type, 25 | 26) {
             let button = unsafe { CGEventGetIntegerValueField(event, 3) };
-            if matches!(button, 3 | 4) && crate::mouse_dictation::handle_button(
-                (button + 1) as u8, event_type == 25,
-                [FLAG_MASK_CONTROL, FLAG_MASK_ALTERNATE, FLAG_MASK_SHIFT, FLAG_MASK_COMMAND]
+            if matches!(button, 3 | 4)
+                && crate::mouse_dictation::handle_button(
+                    (button + 1) as u8,
+                    event_type == 25,
+                    [
+                        FLAG_MASK_CONTROL,
+                        FLAG_MASK_ALTERNATE,
+                        FLAG_MASK_SHIFT,
+                        FLAG_MASK_COMMAND,
+                    ]
                     .map(|mask| flags & mask != 0),
-            ) {
+                )
+            {
                 return std::ptr::null_mut();
             }
         }
@@ -1781,7 +1785,6 @@ pub(crate) mod platform {
                         tap: std::sync::Mutex::new(None),
                         runloop: std::sync::Mutex::new(None),
                     }),
-
                 },
                 rx,
                 combo_rx,
@@ -2054,4 +2057,3 @@ pub(crate) mod platform {
         }
     }
 }
-

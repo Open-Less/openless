@@ -14,6 +14,8 @@ members = [
     "apps/desktop",
     "crates/desktop-ui",
     "apps/desktop/linux",
+    "platforms/macos",
+    "platforms/windows",
     "platforms/linux/host",
     "platforms/linux/runtime",
     "platforms/ios-host",

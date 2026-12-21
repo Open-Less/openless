@@ -324,16 +324,8 @@ fn stage(package: &Candidate, mut archive: tempfile::NamedTempFile) -> Result<Fi
         if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_SWAP) } != 0 {
             return Err(std::io::Error::last_os_error().into());
         }
-        let _ = Command::new("/usr/bin/xattr")
-            .arg("-cr")
-            .arg(&installed)
-            .status();
-        if env!("CARGO_PKG_VERSION").contains('-') {
-            crate::reset_tcc_service("Accessibility", "beta ad-hoc identity refresh");
-            if crate::permissions::check_microphone() != openless_core::PermissionState::Granted {
-                crate::reset_tcc_service("Microphone", "beta ad-hoc identity refresh");
-            }
-        }
+        // The installed app keeps the OS-managed trust and quarantine state.
+        // Updating the bundle is never a request to reset a TCC decision.
         std::thread::spawn(move || drop(staging));
         Ok(())
     }))

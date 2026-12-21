@@ -6466,9 +6466,11 @@ dependencies = [
  "openless-core",
  "openless-desktop-audio",
  "openless-desktop-host",
+ "openless-macos",
  "openless-remote-tls",
  "openless-sherpa-engine",
  "openless-ui",
+ "openless-windows",
  "parking_lot",
  "reqwest",
  "security-framework 3.7.0",
@@ -6634,6 +6636,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "openless-macos"
+version = "0.1.0"
+dependencies = [
+ "block2 0.5.1",
+ "dispatch2",
+ "objc2 0.5.3",
+ "objc2-foundation 0.2.2",
+ "openless-core",
+ "tokio",
+]
+
+[[package]]
 name = "openless-remote-tls"
 version = "0.1.0"
 dependencies = [
@@ -6712,6 +6726,15 @@ dependencies = [
  "windows 0.62.2",
  "x11rb 0.13.2",
  "zip",
+]
+
+[[package]]
+name = "openless-windows"
+version = "0.1.0"
+dependencies = [
+ "openless-core",
+ "windows 0.58.0",
+ "winreg",
 ]
 
 [[package]]

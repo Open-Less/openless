@@ -15,6 +15,8 @@ const inward = new Map([
   ['openless-ui', ['openless-core', 'openless-capsule', 'openless-domain', 'openless-application']],
   ['openless-sync-protocol', []],
   ['openless-sync-client', ['openless-application', 'openless-domain', 'openless-sync-protocol']],
+  ['openless-macos', ['openless-core', 'openless-domain', 'openless-application']],
+  ['openless-windows', ['openless-core', 'openless-domain', 'openless-application']],
   ['openless-remote-tls', []],
   ['openless-desktop-audio', ['cpal']],
   ['openless-sherpa-engine', ['openless-core', 'openless-domain', 'openless-application']],
@@ -95,9 +97,12 @@ function checkRepository(files) {
     if (paths.length && !/^(apps\/desktop|crates\/(core|adapters-desktop|desktop-ui)|platforms)\//.test(file)) {
       throw new Error('Cross-directory Rust module in ' + file);
     }
+    if (file.endsWith('/permissions.rs') && /(?:\bbuild_input_stream(?:_raw)?\s*(?:::\s*<|\()|\bprobe_input_stream\s*\(|\btccutil\b)/.test(source)) {
+      throw new Error('Permission queries must not record audio or reset user choices: ' + file);
+    }
     legacyPaths += paths.length;
   }
-  if (legacyPaths > 138) throw new Error('Legacy Rust module references grew to ' + legacyPaths);
+  if (legacyPaths > 136) throw new Error('Legacy Rust module references grew to ' + legacyPaths);
   process.stdout.write('[arch] Legacy path references remaining: ' + legacyPaths + '\n');
 }
 
@@ -121,6 +126,7 @@ export function runArchitectureChecks({ dryRun = false, structuralOnly = false }
   const packages = ['openless-core', 'openless-ask-host', 'openless-capsule',
     'openless-desktop-audio', 'openless-sherpa-engine', 'openless-remote-tls'];
   if (host === 'macos' || host === 'windows') {
+    packages.push('openless-' + host);
     packages.push('openless-desktop-host', 'openless-desktop', 'openless-ui');
     if (host === 'macos') packages.push('openless-ios-host');
   } else if (host === 'linux') {

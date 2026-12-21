@@ -156,11 +156,17 @@ impl Workspace {
         use openless_core::BackendEventKind::*;
         match event {
             MicrophoneDevicesChanged => {
+                if self.guide_open()
+                    || (self.page == Page::Settings && self.settings.section == "privacy")
+                {
+                    self.check_permissions(cx);
+                }
                 if self.page == Page::Settings && self.settings.sub == "recording" {
                     self.load_devices(cx)
                 }
             }
             PermissionChanged(permissions) => {
+                self.settings.privacy.permission_event();
                 let retry = permissions.accessibility == openless_core::PermissionState::Granted
                     && self.settings.privacy.accessibility
                         != Some(openless_core::PermissionState::Granted)

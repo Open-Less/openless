@@ -126,15 +126,14 @@ impl Startup {
                 .hotkey_status()
                 .await
                 .is_ok_and(|v| v.state == openless_core::shared_types::HotkeyStatusState::Failed);
-        } else {
-            self.permissions = tokio::time::timeout(
-                std::time::Duration::from_secs(4),
-                api.microphone_permission(),
-            )
-            .await
-            .ok()
-            .and_then(Result::ok);
         }
+        self.permissions = tokio::time::timeout(
+            std::time::Duration::from_secs(4),
+            api.microphone_permission(),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok);
     }
 }
 
@@ -185,7 +184,6 @@ pub(crate) struct Guide {
     setup_overlay: crate::motion::Overlay,
     direction: i8,
     checking: bool,
-    mic_auto_prompted: bool,
 }
 impl Workspace {
     pub(crate) fn stop_guide_video(&mut self) {
@@ -239,6 +237,14 @@ impl Workspace {
                 return;
             }
         }
+        if self.prefs.start_minimized
+            && !new
+            && matches!(progress.step.as_str(), "accessibility" | "microphone")
+        {
+            let _ = self.desktop.messages.try_send(crate::HostMessage::Action(
+                openless_core::HostAction::ShowMain,
+            ));
+        }
         progress.finished = false;
         self.guide.progress = progress;
         self.guide.tutorial_only = tutorial;
@@ -261,7 +267,6 @@ impl Workspace {
             self.guide.progress = Progress::default();
         }
         self.guide.error = None;
-        self.guide.mic_auto_prompted = false;
         self.guide.direction = 1;
         if !self
             .guide_steps()
@@ -271,23 +276,6 @@ impl Workspace {
         }
         self.go(Page::Guide, cx);
         self.check_permissions(cx);
-        self.maybe_auto_prompt_microphone(cx);
-    }
-    fn maybe_auto_prompt_microphone(&mut self, cx: &mut Context<Self>) {
-        if !cfg!(target_os = "macos")
-            || self.guide.mic_auto_prompted
-            || self.guide.progress.step != "microphone"
-        {
-            return;
-        }
-        if matches!(
-            self.settings.privacy.microphone,
-            Some(Permission::Granted | Permission::Unsupported | Permission::NoDevice)
-        ) {
-            return;
-        }
-        self.guide.mic_auto_prompted = true;
-        self.request_permission(true, cx);
     }
     fn guide_steps(&self) -> Vec<&'static str> {
         let multi = self.multimodal();
@@ -363,7 +351,6 @@ impl Workspace {
         self.guide.direction = if direction >= 0 { 1 } else { -1 };
         self.ui.refocus = true;
         self.write_guide(None, cx);
-        self.maybe_auto_prompt_microphone(cx);
         cx.notify();
     }
     fn leave_guide(&mut self, finished: bool, cx: &mut Context<Self>) {
