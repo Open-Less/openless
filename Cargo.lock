@@ -6299,6 +6299,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "openless-asr-supervisor"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "windows 0.58.0",
+]
+
+[[package]]
 name = "openless-build-support"
 version = "0.1.0"
 
@@ -6394,6 +6408,7 @@ dependencies = [
  "minisign-verify",
  "objc2 0.5.3",
  "objc2-foundation 0.2.2",
+ "openless-asr-supervisor",
  "openless-build-support",
  "openless-core",
  "openless-desktop-audio",
@@ -6539,6 +6554,7 @@ dependencies = [
  "local-ip-address",
  "log",
  "oo7",
+ "openless-asr-supervisor",
  "openless-build-support",
  "openless-core",
  "openless-desktop-audio",
@@ -6581,8 +6597,10 @@ dependencies = [
  "libc",
  "log",
  "openless-ask-host",
+ "openless-asr-supervisor",
  "openless-core",
  "openless-linux-host",
+ "openless-sherpa-engine",
  "parking_lot",
  "serde",
  "serde_json",
@@ -6630,6 +6648,7 @@ dependencies = [
  "bzip2 0.6.1",
  "futures-util",
  "libloading 0.8.9",
+ "openless-asr-supervisor",
  "openless-core",
  "parking_lot",
  "reqwest",

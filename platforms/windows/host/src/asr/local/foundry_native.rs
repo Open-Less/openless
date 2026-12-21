@@ -139,15 +139,15 @@ mod imp {
         let parent = target_dir
             .parent()
             .context("resolve Foundry native runtime parent")?;
-        fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+        fs::create_dir_all(parent).context("create Foundry native runtime directory")?;
 
         let staging_dir = parent.join(".runtime-download");
         if staging_dir.exists() {
             fs::remove_dir_all(&staging_dir)
-                .with_context(|| format!("remove stale {}", staging_dir.display()))?;
+                .context("remove stale Foundry native runtime staging directory")?;
         }
         fs::create_dir_all(&staging_dir)
-            .with_context(|| format!("create {}", staging_dir.display()))?;
+            .context("create Foundry native runtime staging directory")?;
 
         let client = crate::net::http();
         let (native_start, native_end) = native_runtime_progress_range();
@@ -195,38 +195,30 @@ mod imp {
         if backup_dir.exists() {
             if required_libraries_present(target_dir) {
                 fs::remove_dir_all(&backup_dir)
-                    .with_context(|| format!("remove stale {}", backup_dir.display()))?;
+                    .context("remove stale Foundry runtime backup directory")?;
             } else {
                 if target_dir.exists() {
                     fs::remove_dir_all(target_dir)
-                        .with_context(|| format!("remove incomplete {}", target_dir.display()))?;
+                        .context("remove incomplete Foundry runtime directory")?;
                 }
                 fs::rename(&backup_dir, target_dir)
                     .context("recover interrupted Foundry runtime replacement")?;
             }
         }
         if target_dir.exists() {
-            fs::rename(target_dir, &backup_dir).with_context(|| {
-                format!(
-                    "back up Foundry runtime {} to {}",
-                    target_dir.display(),
-                    backup_dir.display()
-                )
-            })?;
+            fs::rename(target_dir, &backup_dir)
+                .context("back up existing Foundry native runtime directory")?;
         }
 
         if let Err(replace_error) = fs::rename(staging_dir, target_dir) {
             if backup_dir.exists() {
                 fs::rename(&backup_dir, target_dir).with_context(|| {
                     format!(
-                        "restore Foundry runtime {} after replacement failed: {replace_error}",
-                        target_dir.display()
+                        "restore Foundry runtime after replacement failed: {replace_error}"
                     )
                 })?;
             }
-            return Err(replace_error).with_context(|| {
-                format!("move {} to {}", staging_dir.display(), target_dir.display())
-            });
+            return Err(replace_error).context("promote staged Foundry native runtime directory");
         }
 
         if backup_dir.exists() {
@@ -308,12 +300,20 @@ mod imp {
             package.name.to_lowercase(),
             package.version
         ));
-        fs::write(&nupkg_path, &bytes)
-            .with_context(|| format!("write {}", nupkg_path.display()))?;
+        fs::write(&nupkg_path, &bytes).with_context(|| {
+            format!(
+                "write downloaded Foundry runtime package {} {}",
+                package.name, package.version
+            )
+        })?;
         let extracted = extract_native_libraries_from_nupkg(&nupkg_path, out_dir)?;
         fs::remove_file(&nupkg_path).ok();
         if extracted == 0 {
-            anyhow::bail!("NuGet 包里没有找到 win-x64 native DLL: {url}");
+            anyhow::bail!(
+                "NuGet 包里没有找到 win-x64 native DLL: {} {}",
+                package.name,
+                package.version
+            );
         }
         Ok(())
     }
@@ -338,7 +338,7 @@ mod imp {
         );
         let installer_dir = crate::persistence::foundry_local_root()?.join("windows-app-runtime");
         fs::create_dir_all(&installer_dir)
-            .with_context(|| format!("create {}", installer_dir.display()))?;
+            .context("create Windows App Runtime installer directory")?;
         let installer_path = installer_dir.join(WINDOWS_APP_RUNTIME_INSTALLER_FILE);
 
         let bytes = crate::net::http()
@@ -351,8 +351,7 @@ mod imp {
             .bytes()
             .await
             .context("read Windows App Runtime installer")?;
-        fs::write(&installer_path, &bytes)
-            .with_context(|| format!("write {}", installer_path.display()))?;
+        fs::write(&installer_path, &bytes).context("write Windows App Runtime installer")?;
 
         progress(
             "安装 Windows App Runtime 1.8",
@@ -367,7 +366,7 @@ mod imp {
         })
         .await
         .context("join Windows App Runtime installer task")?
-        .with_context(|| format!("run {}", installer_path.display()))?;
+        .context("run Windows App Runtime installer")?;
         fs::remove_file(&installer_path).ok();
 
         let install_capture = CommandCapture {
@@ -594,7 +593,7 @@ if ($readyForFoundryX64) { exit 0 } else { exit 1 }
     }
 
     pub fn extract_native_libraries_from_nupkg(nupkg: &Path, out_dir: &Path) -> Result<usize> {
-        let bytes = fs::read(nupkg).with_context(|| format!("read {}", nupkg.display()))?;
+        let bytes = fs::read(nupkg).context("read downloaded Foundry runtime package")?;
         extract_native_libraries(io::Cursor::new(bytes), out_dir)
     }
 
@@ -613,11 +612,12 @@ if ($readyForFoundryX64) { exit 0 } else { exit 1 }
             let Some(file_name) = Path::new(&name).file_name() else {
                 continue;
             };
+            let file_label = file_name.to_string_lossy();
             let dest = out_dir.join(file_name);
-            let mut out_file =
-                fs::File::create(&dest).with_context(|| format!("create {}", dest.display()))?;
+            let mut out_file = fs::File::create(&dest)
+                .with_context(|| format!("create Foundry native library {file_label}"))?;
             io::copy(&mut file, &mut out_file)
-                .with_context(|| format!("write {}", dest.display()))?;
+                .with_context(|| format!("write Foundry native library {file_label}"))?;
             extracted += 1;
         }
         Ok(extracted)

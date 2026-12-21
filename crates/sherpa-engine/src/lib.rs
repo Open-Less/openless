@@ -1,5 +1,6 @@
 mod assets;
 pub mod native;
+pub mod worker;
 
 use anyhow::{ensure, Context, Result};
 use assets::{Asset, REPOSITORY, VERSION};
@@ -61,7 +62,7 @@ impl SherpaLibrary for Library {
 
     fn prepare(&self) -> BoxFuture<'static, Result<(), BackendError>> {
         let root = self.0.clone();
-        Box::pin(async move { prepare_in(root, true).await.map_err(platform_error) })
+        Box::pin(async move { ensure_installed(root, true).await.map_err(platform_error) })
     }
 
     fn cancel(&self) {
@@ -144,7 +145,7 @@ fn update_status(phase: Phase, bytes: u64, error: Option<String>) {
 
 pub fn cancel() {
     let state = STATE.lock();
-    // Loading commits verified files and opens the libraries as one non-cancellable step.
+    // Installing the verified files is the non-cancellable commit point.
     if state.status.phase != Phase::Loading {
         if let Some(job) = &state.job {
             job.cancel.send_replace(true);
@@ -204,13 +205,10 @@ async fn remove_in(data_dir: PathBuf) -> Result<()> {
 
 /// All UI windows and backend model requests await the same job and terminal result.
 /// Closing a view does not interrupt another consumer.
-pub async fn prepare_in(data_dir: PathBuf, allow_download: bool) -> Result<()> {
+pub async fn ensure_installed(data_dir: PathBuf, allow_download: bool) -> Result<()> {
     let (mut done, initial_status) = {
         let _transition = TRANSITION.lock().await;
         let mut state = STATE.lock();
-        if state.status.phase == Phase::Ready && native::loaded() {
-            return Ok(());
-        }
         if let Some(job) = &state.job {
             (job.done.clone(), None)
         } else {
@@ -258,6 +256,19 @@ pub async fn prepare_in(data_dir: PathBuf, allow_download: bool) -> Result<()> {
         .context("Sherpa installation interrupted")?
         .clone();
     result.unwrap().map_err(anyhow::Error::msg)
+}
+
+/// Map only a verified installation. The worker holds the same file lock
+/// as the installer so a concurrent update cannot swap libraries mid-load.
+pub fn load_installed(data_dir: &Path) -> Result<()> {
+    if native::loaded() {
+        return Ok(());
+    }
+    let root = data_dir.join("runtimes/sherpa-onnx");
+    let _lock = installation_lock(&root)?;
+    let dir = root.join(VERSION);
+    verify_libraries(&dir, assets::current()?)?;
+    native::load(&dir)
 }
 
 fn check_cancel(cancel: &watch::Receiver<bool>) -> Result<()> {
@@ -337,7 +348,7 @@ async fn install(
     let existing = dir.clone();
     if tokio::task::spawn_blocking(move || verify_libraries(&existing, asset).is_ok()).await? {
         begin_load(&cancel, asset.bytes)?;
-        return tokio::task::spawn_blocking(move || native::load(&dir)).await?;
+        return Ok(());
     }
     ensure!(
         allow_download,
@@ -429,7 +440,7 @@ async fn install(
             }
             return Err(e.into());
         }
-        native::load(&dir)
+        Ok(())
     })
     .await?
 }

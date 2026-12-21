@@ -24,10 +24,10 @@ pub(super) fn install(
     backend: &BackendSlot,
     transcription: &openless_core::TranscriptionRouter,
     model_store: Option<Arc<openless_core::ModelStore>>,
-    _preferences: Arc<openless_core::PreferencesStore>,
+    preferences: Arc<openless_core::PreferencesStore>,
 ) {
     dependencies.services.experimental_asr = model_store.as_ref().and_then(|store| {
-        let runtime = crate::asr::local::experimental::ExperimentalNativeRuntime::new();
+        let runtime = crate::asr::local::experimental::ExperimentalNativeRuntime::new(preferences);
         let path = crate::persistence::data_dir()
             .ok()?
             .join("experimental-asr.json");

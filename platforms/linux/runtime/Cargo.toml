@@ -10,6 +10,8 @@ name = "openless-cli"
 path = "src/cli.rs"
 
 [dependencies]
+openless-asr-supervisor = { path = "../../../crates/asr-supervisor" }
+openless-sherpa-engine = { path = "../../../crates/sherpa-engine", optional = true }
 openless-ask-host = { path = "../../../crates/ask-host", features = ["attachments"] }
 serde_json = "1"
 base64 = "0.23.1"
@@ -32,4 +34,4 @@ openless-core = { path = "../../../crates/core", features = ["test-filesystem"] 
 [features]
 default = ["x11-clipboard", "local-asr"]
 x11-clipboard = ["openless-linux-host/x11-clipboard"]
-local-asr = ["openless-linux-host/local-asr"]
+local-asr = ["openless-linux-host/local-asr", "dep:openless-sherpa-engine"]

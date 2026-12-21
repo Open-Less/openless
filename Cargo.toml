@@ -11,6 +11,7 @@ members = [
     "crates/adapters-desktop",
     "crates/remote-tls",
     "crates/desktop-audio",
+    "crates/asr-supervisor",
     "crates/sherpa-engine",
     "vendor/cpal",
     "apps/desktop",

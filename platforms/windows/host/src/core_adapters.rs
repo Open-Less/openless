@@ -88,15 +88,11 @@ fn local_asr_backend_error(code: BackendErrorCode, error: impl std::fmt::Display
 
 struct NativeLocalAsrRuntimeAdapter {
     native: NativeAsrDependencies,
-    foundry_rebind_pending: Arc<AtomicBool>,
 }
 
 impl NativeLocalAsrRuntimeAdapter {
     fn new(native: NativeAsrDependencies) -> Self {
-        Self {
-            native,
-            foundry_rebind_pending: Arc::new(AtomicBool::new(false)),
-        }
+        Self { native }
     }
 }
 
@@ -128,7 +124,7 @@ impl openless_core::ModelRuntimeAdapter for NativeLocalAsrRuntimeAdapter {
                 let data_dir = crate::persistence::data_dir().map_err(|error| {
                     local_asr_backend_error(BackendErrorCode::Platform, format!("{error:#}"))
                 })?;
-                openless_sherpa_engine::prepare_in(data_dir, true)
+                openless_sherpa_engine::ensure_installed(data_dir, true)
                     .await
                     .map_err(|e| {
                         local_asr_backend_error(BackendErrorCode::Platform, format!("{e:#}"))
@@ -178,8 +174,7 @@ impl openless_core::ModelRuntimeAdapter for NativeLocalAsrRuntimeAdapter {
 
     fn restart_required(&self, runtime: openless_core::LocalAsrRuntime) -> bool {
         if runtime == openless_core::LocalAsrRuntime::Foundry {
-            return self.native.foundry.restart_required()
-                || self.foundry_rebind_pending.load(Ordering::Acquire);
+            return self.native.foundry.restart_required();
         }
         let _ = runtime;
         false
@@ -192,50 +187,43 @@ impl openless_core::ModelRuntimeAdapter for NativeLocalAsrRuntimeAdapter {
         progress: openless_core::ModelPrepareProgressSink,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
         let foundry = Arc::clone(&self.native.foundry);
-        let rebind_pending = Arc::clone(&self.foundry_rebind_pending);
         Box::pin(async move {
-                if target.runtime != openless_core::LocalAsrRuntime::Foundry {
-                    return Err(BackendError::new(
-                        BackendErrorCode::Unsupported,
-                        "native download is only available for Foundry",
-                    ));
-                }
-                if rebind_pending.load(Ordering::Acquire) {
-                    return Err(BackendError::new(
-                        BackendErrorCode::InvalidState,
-                        "Foundry storage changed; restart is required",
-                    ));
-                }
-                foundry
-                    .download_with_progress(target.model_id(), source.as_str(), move |payload| {
-                        let phase = match payload.phase {
-                            crate::asr::local::foundry::FoundryPreparePhase::Runtime => {
-                                openless_core::LocalAsrPreparePhase::Runtime
-                            }
-                            crate::asr::local::foundry::FoundryPreparePhase::Model => {
-                                openless_core::LocalAsrPreparePhase::Model
-                            }
-                            crate::asr::local::foundry::FoundryPreparePhase::Load => {
-                                openless_core::LocalAsrPreparePhase::Load
-                            }
-                            crate::asr::local::foundry::FoundryPreparePhase::Finished => {
-                                openless_core::LocalAsrPreparePhase::Finished
-                            }
-                            crate::asr::local::foundry::FoundryPreparePhase::Failed => {
-                                openless_core::LocalAsrPreparePhase::Failed
-                            }
-                        };
-                        progress(openless_core::LocalAsrPrepareProgress {
-                            runtime: openless_core::LocalAsrRuntimeKind::Foundry,
-                            phase,
-                            model_alias: payload.model_alias,
-                            label: payload.label,
-                            percent: payload.percent,
-                            error: payload.error,
-                        });
-                    })
-                    .await
-                    .map_err(map_native_asr_error)
+            if target.runtime != openless_core::LocalAsrRuntime::Foundry {
+                return Err(BackendError::new(
+                    BackendErrorCode::Unsupported,
+                    "native download is only available for Foundry",
+                ));
+            }
+            foundry
+                .download_with_progress(target.model_id(), source.as_str(), move |payload| {
+                    let phase = match payload.phase {
+                        crate::asr::local::foundry::FoundryPreparePhase::Runtime => {
+                            openless_core::LocalAsrPreparePhase::Runtime
+                        }
+                        crate::asr::local::foundry::FoundryPreparePhase::Model => {
+                            openless_core::LocalAsrPreparePhase::Model
+                        }
+                        crate::asr::local::foundry::FoundryPreparePhase::Load => {
+                            openless_core::LocalAsrPreparePhase::Load
+                        }
+                        crate::asr::local::foundry::FoundryPreparePhase::Finished => {
+                            openless_core::LocalAsrPreparePhase::Finished
+                        }
+                        crate::asr::local::foundry::FoundryPreparePhase::Failed => {
+                            openless_core::LocalAsrPreparePhase::Failed
+                        }
+                    };
+                    progress(openless_core::LocalAsrPrepareProgress {
+                        runtime: openless_core::LocalAsrRuntimeKind::Foundry,
+                        phase,
+                        model_alias: payload.model_alias,
+                        label: payload.label,
+                        percent: payload.percent,
+                        error: payload.error,
+                    });
+                })
+                .await
+                .map_err(map_native_asr_error)
         })
     }
 
@@ -283,16 +271,8 @@ impl openless_core::ModelRuntimeAdapter for NativeLocalAsrRuntimeAdapter {
         &self,
         _models_root: PathBuf,
     ) -> BoxFuture<'static, Result<openless_core::StorageRebind, BackendError>> {
-        let restart_required = self.native.foundry.storage_configuration_locked();
-        self.foundry_rebind_pending
-            .store(restart_required, Ordering::Release);
-        Box::pin(async move {
-            Ok(if restart_required {
-                openless_core::StorageRebind::RestartRequired
-            } else {
-                openless_core::StorageRebind::Applied
-            })
-        })
+        self.native.foundry.rebind_storage();
+        Box::pin(async move { Ok(openless_core::StorageRebind::Applied) })
     }
 
     fn runtime_status(
@@ -388,16 +368,9 @@ impl openless_core::ModelRuntimeAdapter for NativeLocalAsrRuntimeAdapter {
         self.invalidate_scheduled_release(target.runtime);
         let foundry = Arc::clone(&self.native.foundry);
         let sherpa = Arc::clone(&self.native.sherpa);
-        let foundry_rebind_pending = Arc::clone(&self.foundry_rebind_pending);
         Box::pin(async move {
             let loaded = match target.runtime {
                 openless_core::LocalAsrRuntime::Foundry => {
-                    if foundry_rebind_pending.load(Ordering::Acquire) {
-                        return Err(BackendError::new(
-                            BackendErrorCode::InvalidState,
-                            "Foundry storage changed; restart is required",
-                        ));
-                    }
                     let progress = Arc::clone(&progress);
                     foundry
                         .ensure_loaded_with_progress(
@@ -3351,5 +3324,21 @@ mod tests {
         adapter.invalidate_scheduled_release(LocalAsrRuntime::SherpaOnnx);
         assert_eq!(adapter.native.foundry_generation.load(Ordering::Acquire), 1);
         assert_eq!(adapter.native.sherpa_generation.load(Ordering::Acquire), 1);
+    }
+
+    #[tokio::test]
+    async fn windows_foundry_storage_rebind_applies_without_restart() {
+        use openless_core::{LocalAsrRuntime, ModelRuntimeAdapter, StorageRebind};
+
+        let adapter = NativeLocalAsrRuntimeAdapter::new(NativeAsrDependencies::new(
+            Arc::new(crate::asr::local::FoundryLocalRuntime::new()),
+            Arc::new(crate::asr::local::SherpaOnnxRuntime::new()),
+        ));
+        let rebind = adapter
+            .rebind_storage(PathBuf::from("models"))
+            .await
+            .unwrap();
+        assert_eq!(rebind, StorageRebind::Applied);
+        assert!(!adapter.restart_required(LocalAsrRuntime::Foundry));
     }
 }

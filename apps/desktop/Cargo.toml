@@ -27,7 +27,11 @@ required-features = ["perf-bench"]
 cc = "1"
 openless-build-support = { path = "../../crates/build-support" }
 
+[dev-dependencies]
+openless-asr-supervisor = { path = "../../crates/asr-supervisor", features = ["host-tests"] }
+
 [dependencies]
+openless-asr-supervisor = { path = "../../crates/asr-supervisor" }
 openless-desktop-audio = { path = "../../crates/desktop-audio" }
 openless-remote-tls = { path = "../../crates/remote-tls" }
 openless-sherpa-engine = { path = "../../crates/sherpa-engine" }

@@ -214,24 +214,25 @@ struct TempWavFile {
 impl TempWavFile {
     fn create(pcm: &[u8]) -> Result<Self> {
         let dir = foundry_temp_dir();
-        fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
+        fs::create_dir_all(&dir).context("create Foundry temporary audio directory")?;
+        prune_stale_temp_wavs(&dir);
         let path = dir.join(format!("foundry-whisper-{}.wav", Uuid::new_v4()));
         let wav = pcm_to_wav(pcm);
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&path)
-            .with_context(|| format!("create {}", path.display()))?;
+            .context("create Foundry temporary audio file")?;
 
         if let Err(err) = file.write_all(&wav) {
             drop(file);
             remove_partial_temp_wav(&path);
-            return Err(err).with_context(|| format!("write {}", path.display()));
+            return Err(err).context("write Foundry temporary audio file");
         }
         if let Err(err) = file.sync_all() {
             drop(file);
             remove_partial_temp_wav(&path);
-            return Err(err).with_context(|| format!("sync {}", path.display()));
+            return Err(err).context("sync Foundry temporary audio file");
         }
 
         Ok(Self { path })
@@ -248,10 +249,7 @@ impl Drop for TempWavFile {
             Ok(()) => {}
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => {
-                log::warn!(
-                    "[foundry-asr] 清理临时 WAV 失败 {}: {err}",
-                    self.path.display()
-                );
+                log::warn!("[foundry-asr] 清理临时 WAV 失败: {err}");
             }
         }
     }
@@ -262,10 +260,33 @@ fn remove_partial_temp_wav(path: &Path) {
         Ok(()) => {}
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
         Err(err) => {
-            log::warn!(
-                "[foundry-asr] 清理未完成的临时 WAV 失败 {}: {err}",
-                path.display()
-            );
+            log::warn!("[foundry-asr] 清理未完成的临时 WAV 失败: {err}");
+        }
+    }
+}
+
+fn prune_stale_temp_wavs(dir: &Path) {
+    const STALE_TEMP_WAV_AGE: std::time::Duration = std::time::Duration::from_secs(3600);
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        if !name.starts_with("foundry-whisper-") || !name.ends_with(".wav") {
+            continue;
+        }
+        let is_stale = entry
+            .metadata()
+            .ok()
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age >= STALE_TEMP_WAV_AGE);
+        if is_stale {
+            let _ = fs::remove_file(&path);
         }
     }
 }

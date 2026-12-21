@@ -1,6 +1,6 @@
 # OpenLess 当前进度
 
-**Phase 1 文本写入、凭据与本地推理。** 目标见 [GOAL](GOAL.md)，剩余工作见 [任务池](TASK_POOL.md)。从远端核过的 Beta 基线为 `2179aa270`。主仓分支 `refactor/openless-clean-architecture`，两个服务各用本地 `refactor/openless-v2`。没有推送或操作生产数据。
+**Phase 1 收尾，Phase 2 推进原生 iPhone 与 GPUI。** 目标见 [GOAL](GOAL.md)，剩余工作见 [任务池](TASK_POOL.md)。从远端核过的 Beta 基线为 `2179aa270`。主仓分支 `refactor/openless-clean-architecture`，两个服务各用本地 `refactor/openless-v2`。没有推送或操作生产数据。
 
 ## 续接方式
 
@@ -34,7 +34,11 @@
 
 - macOS 和 Windows 的普通粘贴、选区读取、素材及显式复制共用剪贴板租约。等待目标读取时不占用写入锁，恢复前核对原生修订号和剪贴板身份，外部复制优先。应用退出尝试回收未完成的临时写入。
 
+- [桌面本地推理](ADR/0009-local-inference.md)已迁至独立子进程。Windows Foundry、桌面 Sherpa 和 macOS 原生推理按引擎隔离。空闲、取消和进程崩溃各有释放路径。
+
 ## 当前验证
+
+- macOS 和 Ubuntu ARM64 分别在真实子进程验证超时、崩溃、取消与重用。SenseVoice 收到普通话音频后同进程复用并识别英语，卸载成功。Apple Silicon 实跑 Gemma 默认配置和禁用 GPU 路径，均正确返回整句英文。Windows GNU 交叉检查通过，Foundry 与真实驱动挂起尚未实测。Ubuntu 该批宿主 308 项通过、14 项忽略。
 
 - macOS 主程序通过 385 项、忽略 6 项，剪贴板、素材、选区与语音编辑 47 项及 GPUI 复制 3 项通过。AppKit 使用私有粘贴板，验证同板多次取用和外部覆盖。Windows GNU 目标通过严格 Clippy，真实桌面仍待验证。
 

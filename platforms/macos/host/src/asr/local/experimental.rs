@@ -9,10 +9,14 @@ use openless_core::{
 mod compute_policy;
 
 use std::path::PathBuf;
+use std::time::Duration;
+use tokio::sync::watch;
+mod worker;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Arc, Mutex,
 };
+pub(crate) use worker::run_worker;
 
 #[cfg(any(target_arch = "aarch64", test))]
 mod textstream;
@@ -20,39 +24,38 @@ mod textstream;
 fn failure(e: impl std::fmt::Display) -> BackendError {
     BackendError::new(BackendErrorCode::Provider, e.to_string())
 }
-struct Loaded {
-    directory: PathBuf,
-    engine: Engine,
-}
-enum Engine {
-    Sense(openless_sherpa_engine::native::OfflineRecognizer),
-    #[cfg(target_arch = "aarch64")]
-    Gemma(gemma::Handle),
-}
 pub struct ExperimentalNativeRuntime {
-    work: Arc<Mutex<()>>,
-    loaded: [Arc<Mutex<Option<Loaded>>>; Model::ALL.len()],
-    generation: [Arc<AtomicU64>; Model::ALL.len()],
+    sense: Arc<worker::Engine>,
+    #[cfg(target_arch = "aarch64")]
+    gemma: Arc<worker::Engine>,
     #[cfg(target_arch = "aarch64")]
     textstream: textstream::Runtime,
 }
-fn index(model: Model) -> usize {
-    match model {
-        Model::SenseVoice => 0,
-        Model::EmbeddingGemma => 1,
-        Model::TextStream => 2,
-    }
-}
 impl ExperimentalNativeRuntime {
-    pub fn new() -> Arc<Self> {
+    pub fn new(preferences: Arc<openless_core::PreferencesStore>) -> Arc<Self> {
+        Self::with_idle_limit(move || preferences.get().local_asr_keep_loaded_secs)
+    }
+
+    fn with_idle_limit(idle: impl Fn() -> u32 + Send + Sync + 'static) -> Arc<Self> {
+        let idle: Arc<dyn Fn() -> u32 + Send + Sync> = Arc::new(idle);
         Arc::new(Self {
-            work: Arc::new(Mutex::new(())),
-            loaded: std::array::from_fn(|_| Arc::new(Mutex::new(None))),
-            generation: std::array::from_fn(|_| Arc::new(AtomicU64::new(0))),
+            sense: worker::Engine::new(Model::SenseVoice, Arc::clone(&idle)),
+            #[cfg(target_arch = "aarch64")]
+            gemma: worker::Engine::new(Model::EmbeddingGemma, idle),
             #[cfg(target_arch = "aarch64")]
             textstream: textstream::Runtime::default(),
         })
     }
+
+    fn engine(&self, model: Model) -> Option<Arc<worker::Engine>> {
+        match model {
+            Model::SenseVoice => Some(Arc::clone(&self.sense)),
+            #[cfg(target_arch = "aarch64")]
+            Model::EmbeddingGemma => Some(Arc::clone(&self.gemma)),
+            _ => None,
+        }
+    }
+
     pub fn unavailable(model: Model) -> Option<String> {
         match model {
             Model::TextStream if cfg!(target_arch = "aarch64") => None,
@@ -80,91 +83,23 @@ impl ExperimentalNativeRuntime {
             }
         }
     }
-    fn transcribe(
+    async fn transcribe(
         &self,
         model: Model,
         directory: PathBuf,
         pcm: Vec<u8>,
         sample: compute_policy::Sample,
-        cancelled: Arc<AtomicBool>,
-    ) -> BoxFuture<'static, Result<String, BackendError>> {
-        let loaded = Arc::clone(&self.loaded[index(model)]);
-        let generation = Arc::clone(&self.generation[index(model)]);
-        let expected = generation.load(Ordering::Acquire);
-        let work = Arc::clone(&self.work);
-        Box::pin(async move {
-            let timeout_cancelled = Arc::clone(&cancelled);
-            let task = tokio::task::spawn_blocking(move || {
-                let _background = compute_policy::BackgroundScope::enter();
-                let _work = work.lock().map_err(failure)?;
-                let mut guard = loaded.lock().map_err(failure)?;
-                let ready = guard
-                    .as_mut()
-                    .filter(|m| m.directory == directory)
-                    .ok_or_else(|| failure("Experimental model was unloaded; enable it again"))?;
-                let check = || {
-                    if cancelled.load(Ordering::Acquire)
-                        || generation.load(Ordering::Acquire) != expected
-                    {
-                        Err(BackendError::new(
-                            BackendErrorCode::Cancelled,
-                            "Experimental transcription cancelled",
-                        ))
-                    } else {
-                        Ok(())
-                    }
-                };
-                check()?;
-                let budget = sample.budget();
-                let pacer = compute_policy::Pacer::new(budget);
-                if !pcm.len().is_multiple_of(2) {
-                    return Err(failure("Invalid PCM length"));
-                }
-                let samples = pcm
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|b| i16::from_le_bytes(*b) as f32 / 32768.0)
-                    .collect::<Vec<_>>();
-                let text = match &mut ready.engine {
-                    Engine::Sense(recognizer) => {
-                        let mut parts = Vec::new();
-                        for chunk in samples.chunks(16_000 * 20) {
-                            check()?;
-                            let stream = recognizer.create_stream().map_err(failure)?;
-                            stream.accept_waveform(16_000, chunk);
-                            let decode_started = std::time::Instant::now();
-                            recognizer.decode(&stream);
-                            log::info!("[experimental-asr] model=sensevoice stage=decode audio_ms={} elapsed_ms={}", chunk.len() / 16, decode_started.elapsed().as_millis());
-                            let text = stream
-                                .get_result()
-                                .ok_or_else(|| failure("SenseVoice returned no result"))?
-                                .text;
-                            parts.push(text);
-                            if !pacer.checkpoint(|| check().is_err()) {
-                                check()?;
-                            }
-                        }
-                        openless_core::asr::whisper::join_transcript_chunks(&parts)
-                    }
-                    #[cfg(target_arch = "aarch64")]
-                    Engine::Gemma(handle) => {
-                        let result = handle.transcribe(&samples, budget, &|| check().is_err());
-                        check()?;
-                        result?
-                    }
-                };
-                check()?;
-                Ok(text)
-            });
-            tokio::time::timeout(std::time::Duration::from_secs(180), task)
-                .await
-                .map_err(|_| {
-                    timeout_cancelled.store(true, Ordering::Release);
-                    failure("Experimental transcription timed out")
-                })?
-                .map_err(failure)?
-        })
+        cancelled: watch::Sender<bool>,
+    ) -> Result<String, BackendError> {
+        let engine = self
+            .engine(model)
+            .ok_or_else(|| failure("Unsupported local model"))?;
+        let mut stop = cancelled.subscribe();
+        tokio::select! {
+            biased;
+            _ = stop.wait_for(|stopped| *stopped) => Err(worker::cancelled()),
+            value = engine.infer(directory, &pcm, sample.budget()) => value,
+        }
     }
 }
 impl ExperimentalAsrRuntime for ExperimentalNativeRuntime {
@@ -175,7 +110,7 @@ impl ExperimentalAsrRuntime for ExperimentalNativeRuntime {
         Box::pin(async move {
             if model == Model::SenseVoice {
                 let data_dir = crate::persistence::data_dir().map_err(failure)?;
-                openless_sherpa_engine::prepare_in(data_dir, true)
+                openless_sherpa_engine::ensure_installed(data_dir, true)
                     .await
                     .map_err(failure)?;
             }
@@ -210,78 +145,37 @@ impl ExperimentalAsrRuntime for ExperimentalNativeRuntime {
         model: Model,
         directory: PathBuf,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
-        let loaded = Arc::clone(&self.loaded[index(model)]);
-        let generation = Arc::clone(&self.generation[index(model)]);
-        let expected = generation.load(Ordering::Acquire);
-        let work = Arc::clone(&self.work);
-        let engine_ready = self.ensure_engine(model);
+        let engine = self.engine(model);
+        let generation = engine.as_ref().map(|engine| engine.epoch());
+        let ready = self.ensure_engine(model);
         Box::pin(async move {
             if let Some(reason) = Self::unavailable(model) {
                 return Err(failure(reason));
             }
-            engine_ready.await?;
-            tokio::task::spawn_blocking(move || {
-                let _background = compute_policy::BackgroundScope::enter();
-                let _work = work.lock().map_err(failure)?;
-                let mut slot = loaded.lock().map_err(failure)?;
-                if generation.load(Ordering::Acquire) != expected {
-                    return Err(failure("Experimental model was disabled while loading"));
-                }
-                if slot.as_ref().is_some_and(|v| v.directory == directory) {
-                    return Ok(());
-                }
-                #[cfg(target_arch = "aarch64")]
-                let sample = compute_policy::Sample::begin();
-                openless_core::experimental_asr::verify_package(model, &directory)?;
-                *slot = None;
-                let loading = std::time::Instant::now();
-                let engine = match model {
-                    Model::SenseVoice => {
-                        Engine::Sense(
-                            openless_sherpa_engine::native::OfflineRecognizer::create(
-                                openless_core::SherpaModelFamily::SenseVoice,
-                                &directory,
-                            ).map_err(failure)?,
-                        )
-                    }
-                    #[cfg(target_arch = "aarch64")]
-                    Model::EmbeddingGemma => {
-                        Engine::Gemma(gemma::Handle::load(&directory, sample.budget(), &|| {
-                            generation.load(Ordering::Acquire) != expected
-                        })?)
-                    }
-                    #[allow(unreachable_patterns)]
-                    _ => return Err(failure("Unsupported experimental runtime")),
-                };
-                if generation.load(Ordering::Acquire) != expected {
-                    return Err(failure("Experimental model was disabled while loading"));
-                }
-                log::info!(
-                    "[experimental-asr] model={model:?} stage=load elapsed_ms={}",
-                    loading.elapsed().as_millis()
-                );
-                *slot = Some(Loaded { directory, engine });
-                Ok(())
-            })
-            .await
-            .map_err(failure)?
+            let Some(engine) = engine else { return Ok(()) };
+            let sample = compute_policy::Sample::begin();
+            if !engine.running() {
+                ready.await?;
+            }
+            if generation != Some(engine.epoch()) {
+                return Err(worker::cancelled());
+            }
+            engine
+                .infer(directory, &[], sample.budget())
+                .await
+                .map(|_| ())
         })
     }
+
     fn release(&self, model: Model) -> BoxFuture<'static, Result<(), BackendError>> {
         #[cfg(target_arch = "aarch64")]
         if model == Model::TextStream {
             return self.textstream.stop();
         }
-        self.generation[index(model)].fetch_add(1, Ordering::AcqRel);
-        let loaded = Arc::clone(&self.loaded[index(model)]);
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || {
-                loaded.lock().map_err(failure)?.take();
-                Ok(())
-            })
-            .await
-            .map_err(failure)?
-        })
+        if let Some(engine) = self.engine(model) {
+            engine.stop();
+        }
+        Box::pin(async { Ok(()) })
     }
 }
 
@@ -319,7 +213,7 @@ impl TranscriptionEngine for ExperimentalTranscriptionEngine {
                 runtime,
                 sample: compute_policy::Sample::begin(),
                 pcm: Mutex::new(Vec::new()),
-                cancelled: Arc::new(AtomicBool::new(false)),
+                cancelled: watch::channel(false).0,
                 overflowed: AtomicBool::new(false),
                 finished: AtomicBool::new(false),
             }) as Arc<dyn TranscriptionSession>)
@@ -334,13 +228,13 @@ struct ExperimentalSession {
     runtime: Arc<ExperimentalNativeRuntime>,
     sample: compute_policy::Sample,
     pcm: Mutex<Vec<u8>>,
-    cancelled: Arc<AtomicBool>,
+    cancelled: watch::Sender<bool>,
     overflowed: AtomicBool,
     finished: AtomicBool,
 }
 impl AudioConsumer for ExperimentalSession {
     fn consume_pcm_chunk(&self, pcm: &[u8]) {
-        if self.cancelled.load(Ordering::Acquire) || self.finished.load(Ordering::Acquire) {
+        if *self.cancelled.borrow() || self.finished.load(Ordering::Acquire) {
             return;
         }
         let mut buffer = self.pcm.lock().unwrap();
@@ -362,7 +256,7 @@ impl TranscriptionSession for ExperimentalSession {
         let invalid =
             self.finished.swap(true, Ordering::AcqRel) || self.overflowed.load(Ordering::Acquire);
         let pcm = std::mem::take(&mut *self.pcm.lock().unwrap());
-        let cancelled = Arc::clone(&self.cancelled);
+        let cancelled = self.cancelled.clone();
         let models = Arc::clone(&self.models);
         let runtime = Arc::clone(&self.runtime);
         let model = self.model;
@@ -375,7 +269,7 @@ impl TranscriptionSession for ExperimentalSession {
                     "Recording already finalized or exceeds the experimental ten-minute limit",
                 ));
             }
-            if cancelled.load(Ordering::Acquire) {
+            if *cancelled.borrow() {
                 return Err(failure("Transcription cancelled"));
             }
             models.check_lease(model, generation)?;
@@ -387,9 +281,9 @@ impl TranscriptionSession for ExperimentalSession {
                 });
             }
             let text = runtime
-                .transcribe(model, directory, pcm, sample, Arc::clone(&cancelled))
+                .transcribe(model, directory, pcm, sample, cancelled.clone())
                 .await?;
-            if cancelled.load(Ordering::Acquire) {
+            if *cancelled.borrow() {
                 return Err(BackendError::new(
                     BackendErrorCode::Cancelled,
                     "Transcription cancelled",
@@ -400,7 +294,7 @@ impl TranscriptionSession for ExperimentalSession {
         })
     }
     fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
-        self.cancelled.store(true, Ordering::Release);
+        self.cancelled.send_replace(true);
         self.pcm.lock().unwrap().clear();
         Box::pin(async { Ok(()) })
     }
@@ -411,15 +305,18 @@ mod tests {
     use super::*;
     async fn smoke(model: Model, variable: &str) {
         if model == Model::SenseVoice {
-            openless_sherpa_engine::prepare_in(crate::persistence::data_dir().unwrap(), false)
-                .await
-                .unwrap();
+            openless_sherpa_engine::ensure_installed(
+                crate::persistence::data_dir().unwrap(),
+                false,
+            )
+            .await
+            .unwrap();
         }
         let directory = PathBuf::from(
             std::env::var_os(variable)
                 .expect("set the model-directory environment variable for this ignored smoke test"),
         );
-        let runtime = ExperimentalNativeRuntime::new();
+        let runtime = ExperimentalNativeRuntime::with_idle_limit(|| 300);
         let started = std::time::Instant::now();
         runtime.prepare(model, directory.clone()).await.unwrap();
         let load = started.elapsed();
@@ -443,7 +340,7 @@ mod tests {
                 directory,
                 pcm,
                 compute_policy::Sample::begin(),
-                Arc::new(AtomicBool::new(false)),
+                watch::channel(false).0,
             )
             .await
             .unwrap();
@@ -469,7 +366,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires the pinned SenseVoice package and a 16 kHz Mandarin fixture"]
     async fn sensevoice_recognizes_mandarin() {
-        openless_sherpa_engine::prepare_in(crate::persistence::data_dir().unwrap(), false)
+        openless_sherpa_engine::ensure_installed(crate::persistence::data_dir().unwrap(), false)
             .await
             .unwrap();
         let directory = PathBuf::from(
@@ -484,7 +381,7 @@ mod tests {
             .iter()
             .flat_map(|s| ((s * 32768.0).clamp(-32768.0, 32767.0) as i16).to_le_bytes())
             .collect();
-        let runtime = ExperimentalNativeRuntime::new();
+        let runtime = ExperimentalNativeRuntime::with_idle_limit(|| 300);
         runtime
             .prepare(Model::SenseVoice, directory.clone())
             .await
@@ -495,7 +392,7 @@ mod tests {
                 directory,
                 pcm,
                 compute_policy::Sample::begin(),
-                Arc::new(AtomicBool::new(false)),
+                watch::channel(false).0,
             )
             .await
             .unwrap();

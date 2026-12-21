@@ -21,7 +21,8 @@ const inward = new Map([
   ['openless-remote-tls', []],
   ['openless-linux-native', []],
   ['openless-desktop-audio', ['cpal', 'openless-domain', 'openless-linux-native']],
-  ['openless-sherpa-engine', ['openless-core', 'openless-domain', 'openless-application']],
+  ['openless-asr-supervisor', []],
+  ['openless-sherpa-engine', ['openless-asr-supervisor', 'openless-core', 'openless-domain', 'openless-application']],
 ]);
 const domainTech = new Set([
   'tokio', 'reqwest', 'rusqlite', 'rustls', 'cpal', 'gpui', 'windows', 'windows-sys',
@@ -104,7 +105,7 @@ function checkRepository(files) {
     }
     legacyPaths += paths.length;
   }
-  if (legacyPaths > 112) throw new Error('Legacy Rust module references grew to ' + legacyPaths);
+  if (legacyPaths > 108) throw new Error('Legacy Rust module references grew to ' + legacyPaths);
   process.stdout.write('[arch] Legacy path references remaining: ' + legacyPaths + '\n');
 }
 
@@ -126,7 +127,7 @@ export function runArchitectureChecks({ dryRun = false, structuralOnly = false }
   run('cargo', ['deny', '--locked', 'check', '--warn', 'unmaintained']);
   const host = detectHostPlatform();
   const packages = ['openless-build-support', 'openless-domain', 'openless-core', 'openless-ask-host', 'openless-capsule',
-    'openless-desktop-audio', 'openless-sherpa-engine', 'openless-remote-tls'];
+    'openless-desktop-audio', 'openless-asr-supervisor', 'openless-sherpa-engine', 'openless-remote-tls'];
   if (host === 'macos' || host === 'windows') {
     packages.push('openless-' + host);
     packages.push('openless-desktop-host', 'openless-desktop', 'openless-ui');

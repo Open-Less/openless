@@ -18,7 +18,7 @@ fn main() -> anyhow::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(openless_sherpa_engine::prepare_in(root.clone(), true))?;
+    runtime.block_on(openless_sherpa_engine::ensure_installed(root.clone(), true))?;
     println!(
         "{}",
         openless_sherpa_engine::Library(root).install_dir().display()

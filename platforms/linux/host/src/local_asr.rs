@@ -5,58 +5,127 @@ use openless_core::ports::{
 use openless_core::*;
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
 };
 
 #[cfg(all(target_os = "linux", feature = "local-asr"))]
-use openless_sherpa_engine::{self as engine, native};
+use openless_sherpa_engine::{
+    self as engine,
+    worker::{
+        offline_pcm_chunks, LoadedModelSpec, OnlineStreamMode, SherpaWorkerClient, WorkerProgress,
+        LINUX_ONLINE_TAIL_SAMPLES, LOAD_TIMEOUT, ONLINE_ACCEPT_TIMEOUT, ONLINE_CANCEL_GRACE,
+        ONLINE_CLOSE_TIMEOUT, ONLINE_OPEN_TIMEOUT,
+    },
+};
+
+#[cfg(all(target_os = "linux", feature = "local-asr"))]
+const ONLINE_COALESCE_MAX_BYTES: usize = 64 * 1024;
 
 pub const AVAILABLE: bool = cfg!(all(
     target_os = "linux",
     feature = "local-asr",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ));
+
 fn unsupported() -> BackendError {
-    BackendError::new(BackendErrorCode::Unsupported, "This build supports only Linux Sherpa CPU ASR; Foundry and Apple/MLX engines are platform-specific")
+    BackendError::new(
+        BackendErrorCode::Unsupported,
+        "This build supports only Linux Sherpa CPU ASR; Foundry and Apple/MLX engines are platform-specific",
+    )
 }
+
 fn failure(e: impl std::fmt::Display) -> BackendError {
     BackendError::new(BackendErrorCode::Platform, e.to_string())
 }
-#[cfg(all(target_os = "linux", feature = "local-asr"))]
-enum Recognizer {
-    Offline(native::OfflineRecognizer),
-    Online(Arc<native::OnlineRecognizer>),
+
+fn cancelled_error(message: &str) -> BackendError {
+    BackendError::new(BackendErrorCode::Cancelled, message)
 }
+
+async fn wait_cancelled(cancelled: &AtomicBool, notify: &tokio::sync::Notify) {
+    loop {
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if cancelled.load(Ordering::Acquire) {
+            return;
+        }
+        notified.await;
+    }
+}
+
 #[derive(Default, Clone)]
 struct State {
     model: Option<String>,
+    #[cfg(all(target_os = "linux", feature = "local-asr"))]
+    model_dir: Option<PathBuf>,
     lease: Option<u64>,
     generation: u64,
-    #[cfg(all(target_os = "linux", feature = "local-asr"))]
-    recognizer: Option<Arc<Mutex<Recognizer>>>,
 }
+
 #[derive(Clone)]
 pub struct LinuxLocalAsrRuntime {
     #[allow(dead_code)]
     data_dir: PathBuf,
     root: Arc<Mutex<PathBuf>>,
     state: Arc<Mutex<State>>,
-    generation: Arc<std::sync::atomic::AtomicU64>,
-    prepare_epoch: Arc<std::sync::atomic::AtomicU64>,
+    generation: Arc<AtomicU64>,
+    prepare_epoch: Arc<AtomicU64>,
+    prepare_cancel: Arc<tokio::sync::watch::Sender<u64>>,
+    #[cfg(all(target_os = "linux", feature = "local-asr"))]
+    worker: SherpaWorkerClient,
+    #[cfg(all(target_os = "linux", feature = "local-asr"))]
+    load_lock: Arc<tokio::sync::Mutex<()>>,
 }
+
 impl LinuxLocalAsrRuntime {
     pub fn new(data_dir: PathBuf, models_root: PathBuf) -> Self {
+        let (prepare_cancel, _) = tokio::sync::watch::channel(0u64);
         Self {
             data_dir,
             root: Arc::new(Mutex::new(models_root)),
             state: Arc::default(),
             generation: Arc::default(),
             prepare_epoch: Arc::default(),
+            prepare_cancel: Arc::new(prepare_cancel),
+            #[cfg(all(target_os = "linux", feature = "local-asr", not(test)))]
+            worker: SherpaWorkerClient::new(),
+            #[cfg(all(target_os = "linux", feature = "local-asr", test))]
+            worker: SherpaWorkerClient::from_supervisor(
+                openless_asr_supervisor::LocalAsrSupervisor::for_desktop_test("sherpa"),
+            ),
+            #[cfg(all(target_os = "linux", feature = "local-asr"))]
+            load_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
+
     pub(crate) fn set_initial_models_root(&self, root: PathBuf) {
         *self.root.lock().unwrap() = root;
     }
+
+    fn stop_worker_and_clear(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            *state = State::default();
+        }
+        #[cfg(all(target_os = "linux", feature = "local-asr"))]
+        self.worker.stop();
+    }
+
+    fn reconcile_worker_state(&self, state: &mut State) {
+        #[cfg(all(target_os = "linux", feature = "local-asr"))]
+        if !self.worker.is_running() && state.model.is_some() {
+            state.model = None;
+            state.model_dir = None;
+            state.lease = None;
+        }
+        #[cfg(not(all(target_os = "linux", feature = "local-asr")))]
+        let _ = state;
+    }
+
     async fn load(
         &self,
         target: LocalAsrTarget,
@@ -67,6 +136,7 @@ impl LinuxLocalAsrRuntime {
             .await
             .map(|_| ())
     }
+
     async fn load_snapshot(
         &self,
         target: LocalAsrTarget,
@@ -78,60 +148,81 @@ impl LinuxLocalAsrRuntime {
             return Err(unsupported());
         }
         #[cfg(all(target_os = "linux", feature = "local-asr"))]
-        engine::prepare_in(self.data_dir.clone(), false)
-            .await
-            .map_err(failure)?;
-        let this = self.clone();
-        tokio::task::spawn_blocking(move || {
-            #[cfg(all(target_os = "linux", feature = "local-asr"))]
-            {
-                let check_cancelled = || {
-                    if prepare_epoch.is_some_and(|epoch| {
-                        this.prepare_epoch
-                            .load(std::sync::atomic::Ordering::Acquire)
-                            != epoch
-                    }) {
-                        Err(BackendError::new(
-                            BackendErrorCode::InvalidState,
-                            "Sherpa preparation cancelled",
-                        ))
-                    } else {
-                        Ok(())
-                    }
-                };
-                let mut state = this.state.lock().map_err(failure)?;
-                check_cancelled()?;
-                if state.model.as_deref() != Some(target.model_id()) {
-                    let family = target.sherpa_family().ok_or_else(unsupported)?;
-                    let recognizer = if family == SherpaModelFamily::Zipformer {
-                        Recognizer::Online(Arc::new(
-                            native::OnlineRecognizer::create(&dir).map_err(failure)?,
-                        ))
-                    } else {
-                        Recognizer::Offline(
-                            native::OfflineRecognizer::create(family, &dir).map_err(failure)?,
-                        )
-                    };
-                    check_cancelled()?;
-                    state.recognizer = Some(Arc::new(Mutex::new(recognizer)));
-                    state.model = Some(target.model_id().into());
+        {
+            let _load_guard = self.load_lock.lock().await;
+            let check_cancelled = || {
+                if prepare_epoch
+                    .is_some_and(|epoch| self.prepare_epoch.load(Ordering::Acquire) != epoch)
+                {
+                    Err(cancelled_error("Sherpa preparation cancelled"))
+                } else {
+                    Ok(())
                 }
-                state.lease = lease;
-                state.generation = this
-                    .generation
-                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
-                    + 1;
-                Ok(state.clone())
+            };
+            check_cancelled()?;
+            let family = target.sherpa_family().ok_or_else(unsupported)?;
+            let spec = LoadedModelSpec {
+                data_dir: self.data_dir.clone(),
+                model_id: target.model_id().to_string(),
+                family,
+                model_dir: dir.clone(),
+            };
+            if !self.worker.is_loaded_for(&spec) {
+                if !dir.is_dir() {
+                    return Err(failure(format!(
+                        "Sherpa model directory not found: {}",
+                        dir.display()
+                    )));
+                }
+                let runtime_dir = engine::Library(self.data_dir.clone()).install_dir();
+                if !runtime_dir.is_dir() {
+                    return Err(failure(format!(
+                        "Verified Sherpa runtime missing at {}",
+                        runtime_dir.display()
+                    )));
+                }
+                let mut cancel_rx = self.prepare_cancel.subscribe();
+                check_cancelled()?;
+                let load_result = if prepare_epoch.is_some() {
+                    tokio::select! {
+                        biased;
+                        _ = cancel_rx.changed() => {
+                            return Err(cancelled_error("Sherpa preparation cancelled"));
+                        }
+                        result = self.worker.load(spec.clone(), LOAD_TIMEOUT) => result,
+                    }
+                } else {
+                    self.worker.load(spec.clone(), LOAD_TIMEOUT).await
+                };
+                if let Err(error) = load_result {
+                    if error.is_process_failure() {
+                        if let Ok(mut state) = self.state.lock() {
+                            state.model = None;
+                            state.model_dir = None;
+                            state.lease = None;
+                        }
+                    }
+                    return Err(failure(error));
+                }
+                if let Err(cancelled) = check_cancelled() {
+                    self.stop_worker_and_clear();
+                    return Err(cancelled);
+                }
             }
-            #[cfg(not(all(target_os = "linux", feature = "local-asr")))]
-            {
-                let _ = (this, target, dir, lease, prepare_epoch);
-                Err(unsupported())
-            }
-        })
-        .await
-        .map_err(failure)?
+            let mut state = self.state.lock().map_err(failure)?;
+            state.model = Some(target.model_id().to_string());
+            state.model_dir = Some(dir);
+            state.lease = lease;
+            state.generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+            Ok(state.clone())
+        }
+        #[cfg(not(all(target_os = "linux", feature = "local-asr")))]
+        {
+            let _ = (dir, lease, prepare_epoch);
+            Err(unsupported())
+        }
     }
+
     fn schedule_release(&self, generation: u64, seconds: u32) {
         if seconds == openless_core::LOCAL_ASR_KEEP_LOADED_FOREVER_SECS {
             return;
@@ -139,87 +230,102 @@ impl LinuxLocalAsrRuntime {
         let this = self.clone();
         if let Ok(executor) = tokio::runtime::Handle::try_current() {
             executor.spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_secs(seconds.into())).await;
-                let _ = tokio::task::spawn_blocking(move || {
+                if seconds > 0 {
+                    tokio::time::sleep(Duration::from_secs(seconds.into())).await;
+                }
+                let should_stop = {
                     let mut state = this.state.lock().unwrap();
-                    if this.generation.load(std::sync::atomic::Ordering::Acquire) == generation {
+                    if this.generation.load(Ordering::Acquire) == generation {
                         *state = State::default();
+                        true
+                    } else {
+                        false
                     }
-                })
-                .await;
+                };
+                if should_stop {
+                    #[cfg(all(target_os = "linux", feature = "local-asr"))]
+                    this.worker.stop();
+                }
             });
         }
     }
-    async fn decode(
+
+    async fn decode_pcm(
         &self,
-        pcm: Vec<f32>,
+        target: &LocalAsrTarget,
+        pcm: &[u8],
         language: Option<String>,
+        timeout: Duration,
     ) -> Result<String, BackendError> {
-        let this = self.clone();
-        tokio::task::spawn_blocking(move || {
-            #[cfg(all(target_os = "linux", feature = "local-asr"))]
-            {
-                let state = this.state.lock().map_err(failure)?;
-                let recognizer = state
-                    .recognizer
-                    .as_ref()
-                    .ok_or_else(unsupported)?
-                    .lock()
-                    .map_err(failure)?;
-                match &*recognizer {
-                    Recognizer::Offline(r) => {
-                        let mut texts = Vec::new();
-                        let chunk_size = if state
-                            .model
-                            .as_deref()
-                            .is_some_and(|m| m.starts_with("qwen3"))
-                        {
-                            480_000
-                        } else {
-                            pcm.len().max(1)
-                        };
-                        for samples in pcm.chunks(chunk_size) {
-                            let stream = r.create_stream().map_err(failure)?;
-                            if let Some(language) = language.as_deref().filter(|s| !s.is_empty()) {
-                                if stream.has_option("language") {
-                                    stream.set_option("language", language);
-                                }
-                            }
-                            stream.accept_waveform(16_000, samples);
-                            r.decode(&stream);
-                            texts.push(
-                                stream
-                                    .get_result()
-                                    .map(|r| r.text)
-                                    .ok_or_else(|| failure("Sherpa returned no transcript"))?,
-                            );
+        #[cfg(all(target_os = "linux", feature = "local-asr"))]
+        {
+            let even_pcm = &pcm[..pcm.len() & !1];
+            if even_pcm.is_empty() {
+                return Ok(String::new());
+            }
+            let family = target.sherpa_family().ok_or_else(unsupported)?;
+            if family == SherpaModelFamily::Zipformer {
+                let result = self
+                    .worker
+                    .online_decode_oneshot(
+                        target.model_id(),
+                        even_pcm,
+                        Some(LINUX_ONLINE_TAIL_SAMPLES),
+                        timeout,
+                    )
+                    .await;
+                return result.map_err(|error| {
+                    if error.is_process_failure() {
+                        if let Ok(mut state) = self.state.lock() {
+                            state.model = None;
+                            state.model_dir = None;
+                            state.lease = None;
                         }
-                        Ok(openless_core::asr::whisper::join_transcript_chunks(&texts))
                     }
-                    Recognizer::Online(r) => {
-                        let stream = r.create_stream().map_err(failure)?;
-                        stream.accept_waveform(16_000, &pcm);
-                        stream.accept_waveform(16_000, &vec![0.0; 8_000]);
-                        stream.input_finished();
-                        while r.is_ready(&stream) {
-                            r.decode(&stream);
-                        }
-                        r.get_result(&stream)
-                            .map(|r| r.text)
-                            .ok_or_else(|| failure("Sherpa returned no transcript"))
-                    }
+                    failure(error)
+                });
+            }
+            let chunks = offline_pcm_chunks(target, even_pcm);
+            let deadline = Instant::now() + timeout;
+            let mut texts = Vec::with_capacity(chunks.len());
+            for chunk in chunks {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    self.stop_worker_and_clear();
+                    return Err(failure("Sherpa transcription timed out"));
                 }
+                let text = self
+                    .worker
+                    .offline_decode(
+                        target.model_id(),
+                        chunk,
+                        language.as_deref(),
+                        &[],
+                        remaining,
+                    )
+                    .await
+                    .map_err(|error| {
+                        if error.is_process_failure() {
+                            if let Ok(mut state) = self.state.lock() {
+                                state.model = None;
+                                state.model_dir = None;
+                                state.lease = None;
+                            }
+                        }
+                        failure(error)
+                    })?;
+                texts.push(text);
             }
-            #[cfg(not(all(target_os = "linux", feature = "local-asr")))]
-            {
-                let _ = (this, pcm, language);
-                Err(unsupported())
-            }
-        })
-        .await
-        .map_err(failure)?
+            Ok(openless_core::asr::whisper::join_transcript_chunks(&texts))
+        }
+        #[cfg(not(all(target_os = "linux", feature = "local-asr")))]
+        {
+            let _ = (target, pcm, language, timeout);
+            Err(unsupported())
+        }
     }
 }
+
 impl ModelRuntimeAdapter for LinuxLocalAsrRuntime {
     #[cfg(all(target_os = "linux", feature = "local-asr"))]
     fn sherpa_library(&self) -> Option<Arc<dyn SherpaLibrary>> {
@@ -229,6 +335,7 @@ impl ModelRuntimeAdapter for LinuxLocalAsrRuntime {
     fn engine_available(&self, runtime: LocalAsrRuntime) -> bool {
         AVAILABLE && runtime == LocalAsrRuntime::SherpaOnnx
     }
+
     fn ensure_engine(
         &self,
         runtime: LocalAsrRuntime,
@@ -240,7 +347,7 @@ impl ModelRuntimeAdapter for LinuxLocalAsrRuntime {
             }
             #[cfg(all(target_os = "linux", feature = "local-asr"))]
             {
-                engine::prepare_in(this.data_dir, true)
+                engine::ensure_installed(this.data_dir, true)
                     .await
                     .map_err(failure)
             }
@@ -250,22 +357,25 @@ impl ModelRuntimeAdapter for LinuxLocalAsrRuntime {
             }
         })
     }
+
     fn invalidate_scheduled_release(&self, _: LocalAsrRuntime) {
-        self.generation
-            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        self.generation.fetch_add(1, Ordering::AcqRel);
     }
+
     fn cancel_prepare(
         &self,
         runtime: LocalAsrRuntime,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
         if runtime == LocalAsrRuntime::SherpaOnnx {
-            self.prepare_epoch
-                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            self.prepare_epoch.fetch_add(1, Ordering::AcqRel);
+            self.prepare_cancel
+                .send_modify(|epoch| *epoch = epoch.wrapping_add(1));
             #[cfg(all(target_os = "linux", feature = "local-asr"))]
             engine::cancel();
         }
         Box::pin(async { Ok(()) })
     }
+
     fn rebind_storage(
         &self,
         root: PathBuf,
@@ -273,10 +383,12 @@ impl ModelRuntimeAdapter for LinuxLocalAsrRuntime {
         let this = self.clone();
         Box::pin(async move {
             *this.root.lock().map_err(failure)? = root;
-            *this.state.lock().map_err(failure)? = State::default();
+            this.generation.fetch_add(1, Ordering::AcqRel);
+            this.stop_worker_and_clear();
             Ok(StorageRebind::Applied)
         })
     }
+
     fn runtime_status(
         &self,
         settings: LocalAsrSettings,
@@ -284,7 +396,8 @@ impl ModelRuntimeAdapter for LinuxLocalAsrRuntime {
     ) -> BoxFuture<'static, Result<LocalAsrRuntimeStatus, BackendError>> {
         let this = self.clone();
         Box::pin(async move {
-            let state = this.state.lock().map_err(failure)?;
+            let mut state = this.state.lock().map_err(failure)?;
+            this.reconcile_worker_state(&mut state);
             let available = this.engine_available(settings.runtime);
             Ok(LocalAsrRuntimeStatus {
                 restart_required: false,
@@ -306,6 +419,7 @@ impl ModelRuntimeAdapter for LinuxLocalAsrRuntime {
             })
         })
     }
+
     fn prepare(
         &self,
         target: LocalAsrTarget,
@@ -316,9 +430,7 @@ impl ModelRuntimeAdapter for LinuxLocalAsrRuntime {
         let this = self.clone();
         Box::pin(async move {
             let id = target.model_id().to_owned();
-            let epoch = this
-                .prepare_epoch
-                .load(std::sync::atomic::Ordering::Acquire);
+            let epoch = this.prepare_epoch.load(Ordering::Acquire);
             let emit = |phase, label: &str, percent, error| {
                 progress(LocalAsrPrepareProgress {
                     runtime: LocalAsrRuntimeKind::SherpaOnnx,
@@ -364,6 +476,7 @@ impl ModelRuntimeAdapter for LinuxLocalAsrRuntime {
             result.map(|_| id)
         })
     }
+
     fn preload(
         &self,
         target: LocalAsrTarget,
@@ -373,6 +486,7 @@ impl ModelRuntimeAdapter for LinuxLocalAsrRuntime {
         let this = self.clone();
         Box::pin(async move { this.load(target, dir, None).await })
     }
+
     fn preload_lease(
         &self,
         lease: LocalAsrRuntimeLease,
@@ -382,36 +496,52 @@ impl ModelRuntimeAdapter for LinuxLocalAsrRuntime {
         let this = self.clone();
         Box::pin(async move { this.load(lease.target, dir, Some(lease.generation)).await })
     }
+
     fn claim_lease(&self, lease: LocalAsrRuntimeLease) {
         let mut state = self.state.lock().unwrap();
+        self.reconcile_worker_state(&mut state);
         if state.model.as_deref() == Some(lease.target.model_id()) {
             state.lease = Some(lease.generation);
         }
     }
+
     fn release_lease(
         &self,
         lease: LocalAsrRuntimeLease,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
         let this = self.clone();
         Box::pin(async move {
-            let mut state = this.state.lock().map_err(failure)?;
-            if state.lease == Some(lease.generation)
-                && state.model.as_deref() == Some(lease.target.model_id())
-            {
-                *state = State::default();
+            let should_stop = {
+                let mut state = this.state.lock().map_err(failure)?;
+                if state.lease == Some(lease.generation)
+                    && state.model.as_deref() == Some(lease.target.model_id())
+                {
+                    *state = State::default();
+                    true
+                } else {
+                    false
+                }
+            };
+            if should_stop {
+                this.generation.fetch_add(1, Ordering::AcqRel);
+                #[cfg(all(target_os = "linux", feature = "local-asr"))]
+                this.worker.stop();
             }
             Ok(())
         })
     }
+
     fn release(&self, runtime: LocalAsrRuntime) -> BoxFuture<'static, Result<(), BackendError>> {
         let this = self.clone();
         Box::pin(async move {
             if runtime == LocalAsrRuntime::SherpaOnnx {
-                *this.state.lock().map_err(failure)? = State::default();
+                this.generation.fetch_add(1, Ordering::AcqRel);
+                this.stop_worker_and_clear();
             }
             Ok(())
         })
     }
+
     fn test_model(
         &self,
         target: LocalAsrTarget,
@@ -420,25 +550,19 @@ impl ModelRuntimeAdapter for LinuxLocalAsrRuntime {
         let this = self.clone();
         Box::pin(async move {
             this.ensure_engine(target.runtime).await?;
-            let start = std::time::Instant::now();
-            let frozen = this.load_snapshot(target.clone(), dir, None, None).await?;
-            let this = Self {
-                state: Arc::new(Mutex::new(frozen)),
-                ..this
-            };
+            let start = Instant::now();
+            let _ = this.load_snapshot(target.clone(), dir, None, None).await?;
             let load_ms = start.elapsed().as_millis() as u64;
             let pcm = openless_core::audio::decode_dictation_wav(include_bytes!(
                 "../../../../shared/assets/local-asr-test.wav"
             ))?;
-            let pcm: Vec<f32> = pcm
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|s| i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0)
-                .collect();
-            let audio_ms = pcm.len() as u64 / 16;
-            let start = std::time::Instant::now();
-            let text = this.decode(pcm, None).await?;
+            let audio_ms = pcm.len() as u64 / 32;
+            let timeout = openless_core::provider_rules::native_transcribe_timeout(
+                "sherpa-onnx-local",
+                audio_ms,
+            );
+            let start = Instant::now();
+            let text = this.decode_pcm(&target, pcm, None, timeout).await?;
             Ok(LocalAsrTestResult {
                 target,
                 backend: "sherpa-onnx".into(),
@@ -452,6 +576,7 @@ impl ModelRuntimeAdapter for LinuxLocalAsrRuntime {
         })
     }
 }
+
 impl TranscriptionEngine for LinuxLocalAsrRuntime {
     fn start(
         &self,
@@ -477,125 +602,221 @@ impl TranscriptionEngine for LinuxLocalAsrRuntime {
                 .map_err(failure)?
                 .join("sherpa-onnx")
                 .join(target.model_id());
-            let frozen = this.load_snapshot(target, dir, None, None).await?;
+            let frozen = this.load_snapshot(target.clone(), dir, None, None).await?;
             let generation = frozen.generation;
-            let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let cancel_notify = Arc::new(tokio::sync::Notify::new());
             #[cfg(all(target_os = "linux", feature = "local-asr"))]
-            let online = frozen.recognizer.as_ref().and_then(|recognizer| {
-                if matches!(*recognizer.lock().unwrap(), Recognizer::Online(_)) {
-                    Some(OnlineSession::start(
-                        recognizer.clone(),
-                        cancelled.clone(),
-                        partials,
-                    ))
-                } else {
-                    None
-                }
-            });
-            let owner = this.clone();
-            let runtime = Self {
-                state: Arc::new(Mutex::new(frozen)),
-                ..this
+            let online = if target.sherpa_execution_mode() == Some(LocalAsrExecutionMode::Online) {
+                let session_id = this
+                    .worker
+                    .online_open(
+                        target.model_id(),
+                        OnlineStreamMode::Cumulative,
+                        LINUX_ONLINE_TAIL_SAMPLES,
+                        &[],
+                        ONLINE_OPEN_TIMEOUT,
+                    )
+                    .await
+                    .map_err(|error| {
+                        if error.is_process_failure() {
+                            if let Ok(mut state) = this.state.lock() {
+                                state.model = None;
+                                state.model_dir = None;
+                                state.lease = None;
+                            }
+                        }
+                        failure(error)
+                    })?;
+                Some(OnlineSession::start(
+                    this.clone(),
+                    session_id,
+                    Arc::clone(&cancelled),
+                    Arc::clone(&cancel_notify),
+                    partials,
+                ))
+            } else {
+                None
             };
             Ok(Arc::new(Session {
-                runtime,
-                owner,
+                owner: this,
+                target,
                 generation,
                 keep_loaded_secs: context.asr.keep_loaded_secs.unwrap_or(0),
                 pcm: Arc::default(),
                 language: context.asr.language.clone(),
                 cancelled,
+                cancel_notify,
                 #[cfg(all(target_os = "linux", feature = "local-asr"))]
                 online,
             }) as Arc<dyn TranscriptionSession>)
         })
     }
 }
+
 struct Session {
-    runtime: LinuxLocalAsrRuntime,
     owner: LinuxLocalAsrRuntime,
+    target: LocalAsrTarget,
     generation: u64,
     keep_loaded_secs: u32,
     pcm: Arc<CapturedPcm>,
     language: Option<String>,
-    cancelled: Arc<std::sync::atomic::AtomicBool>,
+    cancelled: Arc<AtomicBool>,
+    cancel_notify: Arc<tokio::sync::Notify>,
     #[cfg(all(target_os = "linux", feature = "local-asr"))]
     online: Option<OnlineSession>,
 }
+
 impl Drop for Session {
     fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+        self.cancel_notify.notify_waiters();
+        #[cfg(all(target_os = "linux", feature = "local-asr"))]
+        if let Some(online) = &self.online {
+            online.input.lock().unwrap().take();
+            online.finish_tx.lock().unwrap().take();
+        }
         self.owner
             .schedule_release(self.generation, self.keep_loaded_secs);
     }
 }
+
 impl AudioConsumer for Session {
     fn consume_pcm_chunk(&self, pcm: &[u8]) {
-        if !self.cancelled.load(std::sync::atomic::Ordering::Acquire) {
-            #[cfg(all(target_os = "linux", feature = "local-asr"))]
-            if let Some(online) = &self.online {
+        if self.cancelled.load(Ordering::Acquire) {
+            return;
+        }
+        #[cfg(all(target_os = "linux", feature = "local-asr"))]
+        if let Some(online) = &self.online {
+            if !pcm.is_empty() {
+                online
+                    .audio_bytes
+                    .fetch_add((pcm.len() & !1) as u64, Ordering::AcqRel);
                 if let Some(send) = online.input.lock().unwrap().as_ref() {
                     if matches!(
                         send.try_send(pcm.to_vec()),
                         Err(tokio::sync::mpsc::error::TrySendError::Full(_))
                     ) {
-                        online
-                            .overflow
-                            .store(true, std::sync::atomic::Ordering::Release);
+                        online.overflow.store(true, Ordering::Release);
                     }
                 }
-                return;
             }
-            self.pcm.consume_pcm_chunk(pcm);
+            return;
         }
+        self.pcm.consume_pcm_chunk(pcm);
     }
 }
+
 impl TranscriptionSession for Session {
     fn finish(&self) -> BoxFuture<'static, Result<TranscriptOutput, BackendError>> {
         #[cfg(all(target_os = "linux", feature = "local-asr"))]
         if let Some(online) = &self.online {
+            let duration_ms = online.audio_bytes.load(Ordering::Acquire) / 32;
+            let timeout = openless_core::provider_rules::native_transcribe_timeout(
+                "sherpa-onnx-local",
+                duration_ms,
+            );
+            if let Some(finish_tx) = online.finish_tx.lock().unwrap().take() {
+                let _ = finish_tx.send(timeout);
+            }
             online.input.lock().unwrap().take();
-            let worker = online.worker.lock().unwrap().take();
+            let result_rx = online.result_rx.lock().unwrap().take();
+            let task = online.task.lock().unwrap().take();
+            let cancelled = Arc::clone(&self.cancelled);
+            let cancel_notify = Arc::clone(&self.cancel_notify);
+            let owner = self.owner.clone();
             return Box::pin(async move {
-                worker
-                    .ok_or_else(|| failure("Online session already finished"))?
-                    .await
-                    .map_err(failure)?
+                struct AbortOnDrop(Option<tokio::task::JoinHandle<()>>);
+                impl Drop for AbortOnDrop {
+                    fn drop(&mut self) {
+                        if let Some(task) = self.0.take() {
+                            task.abort();
+                        }
+                    }
+                }
+                let mut abort_guard = AbortOnDrop(task);
+                let result_rx =
+                    result_rx.ok_or_else(|| failure("Online session already finished"))?;
+                let outcome = tokio::select! {
+                    biased;
+                    _ = wait_cancelled(&cancelled, &cancel_notify) => {
+                        return Err(cancelled_error("Local ASR session cancelled"));
+                    }
+                    timed = tokio::time::timeout(timeout, result_rx) => timed,
+                };
+                match outcome {
+                    Ok(Ok(Ok(output))) => {
+                        if let Some(handle) = abort_guard.0.take() {
+                            let _ = handle.await;
+                        }
+                        if cancelled.load(Ordering::Acquire) {
+                            return Err(cancelled_error("Local ASR session cancelled"));
+                        }
+                        Ok(output)
+                    }
+                    Ok(Ok(Err(error))) => {
+                        if let Some(handle) = abort_guard.0.take() {
+                            let _ = handle.await;
+                        }
+                        Err(error)
+                    }
+                    Ok(Err(_)) => Err(failure("Online session closed unexpectedly")),
+                    Err(_) => {
+                        cancelled.store(true, Ordering::Release);
+                        cancel_notify.notify_waiters();
+                        if let Some(handle) = abort_guard.0.take() {
+                            handle.abort();
+                        }
+                        owner.stop_worker_and_clear();
+                        Err(failure("Sherpa online transcription timed out"))
+                    }
+                }
             });
         }
-        let this = self.runtime.clone();
+        let owner = self.owner.clone();
+        let target = self.target.clone();
         let pcm = self.pcm.snapshot();
         let language = self.language.clone();
-        let cancelled = self.cancelled.clone();
+        let cancelled = Arc::clone(&self.cancelled);
+        let cancel_notify = Arc::clone(&self.cancel_notify);
         Box::pin(async move {
             let check = || {
-                if cancelled.load(std::sync::atomic::Ordering::Acquire) {
-                    Err(BackendError::new(
-                        BackendErrorCode::InvalidState,
-                        "Local ASR session cancelled",
-                    ))
+                if cancelled.load(Ordering::Acquire) {
+                    Err(cancelled_error("Local ASR session cancelled"))
                 } else {
                     Ok(())
                 }
             };
             check()?;
-            let duration_ms = pcm.len() as u64 / 32;
-            let samples = pcm
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|s| i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0)
-                .collect();
-            let text = this.decode(samples, language).await?;
+            let duration_ms = (pcm.len() & !1) as u64 / 32;
+            let timeout = openless_core::provider_rules::native_transcribe_timeout(
+                "sherpa-onnx-local",
+                duration_ms,
+            );
+            let outcome = tokio::select! {
+                biased;
+                _ = wait_cancelled(&cancelled, &cancel_notify) => None,
+                result = owner.decode_pcm(&target, &pcm, language, timeout) => Some(result),
+            };
+            let Some(result) = outcome else {
+                if let Ok(mut state) = owner.state.lock() {
+                    owner.reconcile_worker_state(&mut state);
+                }
+                return Err(cancelled_error("Local ASR session cancelled"));
+            };
+            let text = result?;
             check()?;
             Ok(TranscriptOutput { text, duration_ms })
         })
     }
+
     fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
-        self.cancelled
-            .store(true, std::sync::atomic::Ordering::Release);
+        self.cancelled.store(true, Ordering::Release);
+        self.cancel_notify.notify_waiters();
         #[cfg(all(target_os = "linux", feature = "local-asr"))]
         if let Some(online) = &self.online {
             online.input.lock().unwrap().take();
+            online.finish_tx.lock().unwrap().take();
         }
         Box::pin(async { Ok(()) })
     }
@@ -604,100 +825,164 @@ impl TranscriptionSession for Session {
 #[cfg(all(target_os = "linux", feature = "local-asr"))]
 struct OnlineSession {
     input: Mutex<Option<tokio::sync::mpsc::Sender<Vec<u8>>>>,
-    overflow: Arc<std::sync::atomic::AtomicBool>,
-    worker: Mutex<Option<tokio::task::JoinHandle<Result<TranscriptOutput, BackendError>>>>,
+    finish_tx: Mutex<Option<tokio::sync::oneshot::Sender<Duration>>>,
+    result_rx:
+        Mutex<Option<tokio::sync::oneshot::Receiver<Result<TranscriptOutput, BackendError>>>>,
+    task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    audio_bytes: Arc<AtomicU64>,
+    overflow: Arc<AtomicBool>,
 }
+
+#[cfg(all(target_os = "linux", feature = "local-asr"))]
+async fn run_online_cancellable<T>(
+    cancelled: &AtomicBool,
+    cancel_notify: &tokio::sync::Notify,
+    fut: impl std::future::Future<Output = Result<T, openless_sherpa_engine::worker::ClientError>>,
+) -> Result<T, BackendError> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err(cancelled_error("Local ASR session cancelled"));
+    }
+    tokio::pin!(fut);
+    tokio::select! {
+        biased;
+        res = &mut fut => res.map_err(failure),
+        _ = wait_cancelled(cancelled, cancel_notify) => {
+            // Brief grace window lets a fast in-flight chunk finish cleanly;
+            // a wedged C++ call is dropped after ONLINE_CANCEL_GRACE, which
+            // causes LocalAsrSupervisor to kill the worker process.
+            let _ = tokio::time::timeout(ONLINE_CANCEL_GRACE, &mut fut).await;
+            Err(cancelled_error("Local ASR session cancelled"))
+        }
+    }
+}
+
 #[cfg(all(target_os = "linux", feature = "local-asr"))]
 impl OnlineSession {
     fn start(
-        recognizer: Arc<Mutex<Recognizer>>,
-        cancelled: Arc<std::sync::atomic::AtomicBool>,
+        owner: LinuxLocalAsrRuntime,
+        session_id: u64,
+        cancelled: Arc<AtomicBool>,
+        cancel_notify: Arc<tokio::sync::Notify>,
         partials: Arc<dyn TextStreamSink>,
     ) -> Self {
         use openless_core::ports::TextStreamChunk;
+
         let (input, mut receiver) = tokio::sync::mpsc::channel::<Vec<u8>>(512);
-        let overflow = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let worker_overflow = overflow.clone();
-        let worker = tokio::task::spawn_blocking(move || {
-            let stream = {
-                let lease = recognizer.lock().map_err(failure)?;
-                let Recognizer::Online(r) = &*lease else {
-                    return Err(unsupported());
+        let (finish_tx, mut finish_rx) = tokio::sync::oneshot::channel::<Duration>();
+        let (result_tx, result_rx) =
+            tokio::sync::oneshot::channel::<Result<TranscriptOutput, BackendError>>();
+        let audio_bytes = Arc::new(AtomicU64::new(0));
+        let overflow = Arc::new(AtomicBool::new(false));
+        let worker_overflow = Arc::clone(&overflow);
+        let worker_bytes = Arc::clone(&audio_bytes);
+
+        let task = tokio::spawn(async move {
+            let mut finished = false;
+            let result = loop {
+                if cancelled.load(Ordering::Acquire) {
+                    break Err(cancelled_error("Local ASR session cancelled"));
+                }
+                if worker_overflow.load(Ordering::Acquire) {
+                    break Err(failure("Local ASR fell behind microphone capture"));
+                }
+                let packet = tokio::select! {
+                    biased;
+                    _ = wait_cancelled(&cancelled, &cancel_notify) => {
+                        break Err(cancelled_error("Local ASR session cancelled"));
+                    }
+                    msg = receiver.recv() => msg,
                 };
-                r.create_stream().map_err(failure)?
+                match packet {
+                    Some(mut pcm) => {
+                        while pcm.len() < ONLINE_COALESCE_MAX_BYTES {
+                            match receiver.try_recv() {
+                                Ok(more) => pcm.extend_from_slice(&more),
+                                Err(_) => break,
+                            }
+                        }
+                        if worker_overflow.load(Ordering::Acquire) {
+                            break Err(failure("Local ASR fell behind microphone capture"));
+                        }
+                        let even_len = pcm.len() & !1;
+                        if even_len == 0 {
+                            continue;
+                        }
+                        let partials_ref = Arc::clone(&partials);
+                        let cancelled_ref = Arc::clone(&cancelled);
+                        let accept = owner.worker.online_accept(
+                            session_id,
+                            &pcm[..even_len],
+                            ONLINE_ACCEPT_TIMEOUT,
+                            move |event| {
+                                if cancelled_ref.load(Ordering::Acquire) {
+                                    return;
+                                }
+                                if let WorkerProgress::Cumulative { text } = event {
+                                    let _ =
+                                        partials_ref.publish(TextStreamChunk { text, offset: 0 });
+                                }
+                            },
+                        );
+                        if let Err(error) =
+                            run_online_cancellable(&cancelled, &cancel_notify, accept).await
+                        {
+                            if !owner.worker.is_running() {
+                                if let Ok(mut state) = owner.state.lock() {
+                                    state.model = None;
+                                    state.model_dir = None;
+                                    state.lease = None;
+                                }
+                            }
+                            break Err(error);
+                        }
+                    }
+                    None => {
+                        if cancelled.load(Ordering::Acquire) {
+                            break Err(cancelled_error("Local ASR session cancelled"));
+                        }
+                        let Ok(timeout) = finish_rx.try_recv() else {
+                            break Err(cancelled_error("Local ASR session cancelled"));
+                        };
+                        finished = true;
+                        let finish_call = owner.worker.online_finish(session_id, timeout, |_| {});
+                        match run_online_cancellable(&cancelled, &cancel_notify, finish_call).await
+                        {
+                            Ok(text) => {
+                                break Ok(TranscriptOutput {
+                                    text,
+                                    duration_ms: worker_bytes.load(Ordering::Acquire) / 32,
+                                });
+                            }
+                            Err(error) => {
+                                if !owner.worker.is_running() {
+                                    if let Ok(mut state) = owner.state.lock() {
+                                        state.model = None;
+                                        state.model_dir = None;
+                                        state.lease = None;
+                                    }
+                                }
+                                break Err(error);
+                            }
+                        }
+                    }
+                }
             };
-            let mut samples_seen = 0u64;
-            let mut last_text = String::new();
-            let mut segments = Vec::new();
-            loop {
-                let packet = receiver.blocking_recv();
-                let mut lease = recognizer.lock().map_err(failure)?;
-                let Recognizer::Online(r) = &mut *lease else {
-                    unreachable!();
-                };
-                if cancelled.load(std::sync::atomic::Ordering::Acquire) {
-                    drop(stream);
-                    return Err(BackendError::new(
-                        BackendErrorCode::InvalidState,
-                        "Local ASR session cancelled",
-                    ));
-                }
-                if worker_overflow.load(std::sync::atomic::Ordering::Acquire) {
-                    drop(stream);
-                    return Err(failure("Local ASR fell behind microphone capture"));
-                }
-                if let Some(pcm) = packet.as_ref() {
-                    let samples: Vec<_> = pcm
-                        .as_chunks::<2>()
-                        .0
-                        .iter()
-                        .map(|s| i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0)
-                        .collect();
-                    samples_seen += samples.len() as u64;
-                    stream.accept_waveform(16_000, &samples);
-                } else {
-                    stream.accept_waveform(16_000, &[0.0; 8000]);
-                    stream.input_finished();
-                }
-                while r.is_ready(&stream) {
-                    r.decode(&stream);
-                }
-                let latest = r.get_result(&stream).map(|r| r.text).unwrap_or_default();
-                let terminal = packet.is_none();
-                let endpoint = !terminal && r.is_endpoint(&stream);
-                let text = if terminal || endpoint {
-                    segments.push(latest);
-                    openless_core::asr::whisper::join_transcript_chunks(&segments)
-                } else {
-                    segments.push(latest);
-                    let text = openless_core::asr::whisper::join_transcript_chunks(&segments);
-                    segments.pop();
-                    text
-                };
-                if terminal {
-                    drop(stream);
-                    return Ok(TranscriptOutput {
-                        text,
-                        duration_ms: samples_seen / 16,
-                    });
-                }
-                if endpoint {
-                    r.reset(&stream);
-                }
-                drop(lease);
-                if text != last_text {
-                    let _ = partials.publish(TextStreamChunk {
-                        text: text.clone(),
-                        offset: 0,
-                    });
-                    last_text = text;
-                }
+            if !finished {
+                let _ = owner
+                    .worker
+                    .online_close(session_id, ONLINE_CLOSE_TIMEOUT)
+                    .await;
             }
+            let _ = result_tx.send(result);
         });
+
         Self {
             input: Mutex::new(Some(input)),
+            finish_tx: Mutex::new(Some(finish_tx)),
+            result_rx: Mutex::new(Some(result_rx)),
+            task: Mutex::new(Some(task)),
+            audio_bytes,
             overflow,
-            worker: Mutex::new(Some(worker)),
         }
     }
 }
@@ -705,6 +990,7 @@ impl OnlineSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn verification_sample_matches_canonical_dictation_pcm() {
         let pcm = openless_core::audio::decode_dictation_wav(include_bytes!(
@@ -724,6 +1010,7 @@ mod tests {
         assert!(!runtime.engine_available(LocalAsrRuntime::Foundry));
         assert!(!runtime.engine_available(LocalAsrRuntime::Generic));
     }
+
     #[cfg(all(target_os = "linux", feature = "local-asr"))]
     #[tokio::test]
     #[ignore = "downloads the official pinned Sherpa and ONNX runtime"]
@@ -749,6 +1036,7 @@ mod tests {
             );
         }
     }
+
     #[tokio::test]
     async fn failed_load_does_not_fabricate_a_loaded_model() {
         let temp = tempfile::tempdir().unwrap();
@@ -760,5 +1048,72 @@ mod tests {
             .await
             .is_err());
         assert!(runtime.state.lock().unwrap().model.is_none());
+    }
+
+    #[tokio::test]
+    async fn cancel_prepare_notifies_waiters_and_release_clears_state() {
+        let runtime = LinuxLocalAsrRuntime::new("/nonexistent".into(), "/models".into());
+        let cancel_rx = runtime.prepare_cancel.subscribe();
+        runtime
+            .cancel_prepare(LocalAsrRuntime::SherpaOnnx)
+            .await
+            .unwrap();
+        assert!(cancel_rx.has_changed().unwrap());
+        assert_eq!(runtime.prepare_epoch.load(Ordering::Acquire), 1);
+
+        runtime.state.lock().unwrap().model = Some("sense-voice-small-zh".into());
+        runtime.state.lock().unwrap().lease = Some(42);
+        let target =
+            LocalAsrTarget::parse(LocalAsrRuntime::SherpaOnnx, "sense-voice-small-zh").unwrap();
+        runtime
+            .release_lease(LocalAsrRuntimeLease {
+                target,
+                generation: 42,
+            })
+            .await
+            .unwrap();
+        assert!(runtime.state.lock().unwrap().model.is_none());
+        assert!(runtime.state.lock().unwrap().lease.is_none());
+    }
+
+    #[cfg(all(target_os = "linux", feature = "local-asr"))]
+    #[tokio::test]
+    async fn runtime_status_and_claim_lease_clear_stale_model_when_worker_is_dead() {
+        let runtime = LinuxLocalAsrRuntime::new("/nonexistent".into(), "/models".into());
+        {
+            let mut state = runtime.state.lock().unwrap();
+            state.model = Some("sense-voice-small-zh".into());
+            state.lease = None;
+        }
+        let target =
+            LocalAsrTarget::parse(LocalAsrRuntime::SherpaOnnx, "sense-voice-small-zh").unwrap();
+        runtime.claim_lease(LocalAsrRuntimeLease {
+            target,
+            generation: 7,
+        });
+        assert!(runtime.state.lock().unwrap().model.is_none());
+        assert!(runtime.state.lock().unwrap().lease.is_none());
+
+        runtime.state.lock().unwrap().model = Some("sense-voice-small-zh".into());
+        let status = runtime
+            .runtime_status(
+                LocalAsrSettings {
+                    runtime: LocalAsrRuntime::SherpaOnnx,
+                    provider_id: "sherpa-onnx-local".into(),
+                    active_model: "sense-voice-small-zh".into(),
+                    mirror: LocalAsrMirror::default(),
+                    models_base_dir: None,
+                    models_root_dir: "/models".into(),
+                    engine_available: AVAILABLE,
+                    language_hint: None,
+                    runtime_source: None,
+                    keep_loaded_secs: 0,
+                },
+                "/models".into(),
+            )
+            .await
+            .unwrap();
+        assert!(!status.loaded);
+        assert!(status.model_id.is_none());
     }
 }

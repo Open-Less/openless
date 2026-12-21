@@ -1,50 +1,52 @@
 #![allow(dead_code, unused_imports, unused_variables)]
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use openless_core::{LocalAsrExecutionMode, LocalAsrRuntime, LocalAsrTarget};
+use openless_sherpa_engine::worker::{
+    append_segment, finish_online_segment_input, offline_pcm_chunks, pcm_s16le_to_f32,
+    LoadedModelSpec, OnlineStreamMode, SherpaWorkerClient, TokenEmission, WorkerProgress,
+    LOAD_TIMEOUT, ONLINE_ACCEPT_TIMEOUT, ONLINE_CLOSE_TIMEOUT, ONLINE_FLUSH_TIMEOUT,
+    ONLINE_OPEN_TIMEOUT, ONLINE_OPTION_TIMEOUT, WINDOWS_ONLINE_TAIL_SAMPLES,
+};
 use parking_lot::Mutex;
-use tokio::sync::Mutex as AsyncMutex;
-
-use super::blocking_decode::run_serialized_decode;
+use tokio::sync::{watch, Mutex as AsyncMutex};
 
 use crate::asr::local::sherpa::{
     SherpaPreparePhase, SherpaPrepareProgressPayload, SherpaRuntimeStatus, PROVIDER_ID,
 };
 
-const QWEN3_ASR_CHUNK_LIMIT_MS: u64 = 30_000;
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SherpaTokenEmission {
     pub text: String,
     pub is_delta: bool,
     pub is_new_segment: bool,
 }
 
-const QWEN3_ASR_MAX_NEW_TOKENS: i32 = 256;
-
-use openless_sherpa_engine::native::{OfflineRecognizer, OnlineRecognizer, OnlineStream};
-
-#[derive(Clone)]
-struct LoadedOfflineModel {
-    alias: String,
-    recognizer: Arc<OfflineRecognizer>,
-    decode_gate: Arc<tokio::sync::Semaphore>,
+impl From<TokenEmission> for SherpaTokenEmission {
+    fn from(emission: TokenEmission) -> Self {
+        Self {
+            text: emission.text,
+            is_delta: emission.is_delta,
+            is_new_segment: emission.is_new_segment,
+        }
+    }
 }
 
 #[derive(Clone)]
-struct LoadedOnlineModel {
-    execution: Arc<Mutex<()>>,
+struct LoadedModelRecord {
     alias: String,
-    recognizer: Arc<OnlineRecognizer>,
+    model_dir: PathBuf,
 }
 
 #[derive(Default)]
 struct RuntimeState {
-    offline_loaded: Option<LoadedOfflineModel>,
-    online_loaded: Option<LoadedOnlineModel>,
+    offline_loaded: Option<LoadedModelRecord>,
+    online_loaded: Option<LoadedModelRecord>,
     diagnostics: RuntimeDiagnostics,
 }
 
@@ -59,7 +61,14 @@ struct RuntimeDiagnostics {
 pub struct SherpaOnnxRuntime {
     lifecycle: AsyncMutex<()>,
     cancel_prepare: AtomicBool,
-    state: Mutex<RuntimeState>,
+    cancel_prepare_tx: watch::Sender<u64>,
+    /// Separate worker processes keep offline batch dictation isolated from
+    /// concurrent online streaming / voice-activation (`wake_asr` / `finish_asr`).
+    offline: SherpaWorkerClient,
+    online: SherpaWorkerClient,
+    active_online_sessions: Arc<AtomicUsize>,
+    online_release_when_idle: Arc<AtomicBool>,
+    state: Arc<Mutex<RuntimeState>>,
 }
 
 impl Default for SherpaOnnxRuntime {
@@ -70,10 +79,24 @@ impl Default for SherpaOnnxRuntime {
 
 impl SherpaOnnxRuntime {
     pub fn new() -> Self {
+        let (cancel_prepare_tx, _) = watch::channel(0u64);
+        #[cfg(not(test))]
+        let new_client = SherpaWorkerClient::new;
+        #[cfg(test)]
+        let new_client = || {
+            SherpaWorkerClient::from_supervisor(
+                openless_asr_supervisor::LocalAsrSupervisor::for_desktop_test("sherpa"),
+            )
+        };
         Self {
             lifecycle: AsyncMutex::new(()),
             cancel_prepare: AtomicBool::new(false),
-            state: Mutex::new(RuntimeState::default()),
+            cancel_prepare_tx,
+            offline: new_client(),
+            online: new_client(),
+            active_online_sessions: Arc::new(AtomicUsize::new(0)),
+            online_release_when_idle: Arc::new(AtomicBool::new(false)),
+            state: Arc::new(Mutex::new(RuntimeState::default())),
         }
     }
 
@@ -82,8 +105,18 @@ impl SherpaOnnxRuntime {
         true
     }
 
+    fn reconcile_workers(&self, state: &mut RuntimeState) {
+        if !self.offline.is_running() && state.offline_loaded.is_some() {
+            state.offline_loaded = None;
+        }
+        if !self.online.is_running() && state.online_loaded.is_some() {
+            state.online_loaded = None;
+        }
+    }
+
     pub async fn status_snapshot(&self, active_model: &str) -> SherpaRuntimeStatus {
-        let state = self.state.lock();
+        let mut state = self.state.lock();
+        self.reconcile_workers(&mut state);
         let loaded_model_id = active_loaded_model_id(&state, active_model);
         let diagnostics = state.diagnostics.clone();
         SherpaRuntimeStatus {
@@ -153,8 +186,19 @@ impl SherpaOnnxRuntime {
     {
         let _lifecycle = self.lifecycle.lock().await;
         self.cancel_prepare.store(false, Ordering::SeqCst);
-        validate_alias(alias)?;
-        if let Some(loaded_alias) = self.cached_loaded_alias(alias) {
+        let mut cancel_rx = self.cancel_prepare_tx.subscribe();
+        let target = sherpa_target(alias)?;
+        let mode = target
+            .sherpa_execution_mode()
+            .with_context(|| format!("unknown sherpa-onnx execution mode: {alias}"))?;
+        let family = target
+            .sherpa_family()
+            .context("Unknown Sherpa model family")?;
+
+        if let Some(loaded_alias) = self.cached_loaded_alias(alias, &dir, mode) {
+            if mode == LocalAsrExecutionMode::Online {
+                self.online_release_when_idle.store(false, Ordering::SeqCst);
+            }
             progress(SherpaPrepareProgressPayload::new(
                 SherpaPreparePhase::Finished,
                 alias,
@@ -164,11 +208,17 @@ impl SherpaOnnxRuntime {
             ));
             return Ok(loaded_alias);
         }
+
+        anyhow::ensure!(
+            dir.is_dir(),
+            "Sherpa model directory does not exist: {}",
+            dir.display()
+        );
         self.check_prepare_cancelled()?;
-        {
-            openless_sherpa_engine::prepare_in(crate::persistence::data_dir()?, true).await?;
-            self.check_prepare_cancelled()?;
-        }
+        let data_dir = crate::persistence::data_dir()?;
+        ensure_sherpa_runtime_files(&data_dir, &mut cancel_rx).await?;
+        self.check_prepare_cancelled()?;
+
         progress(SherpaPrepareProgressPayload::new(
             SherpaPreparePhase::Model,
             alias,
@@ -184,8 +234,46 @@ impl SherpaOnnxRuntime {
             Some(0.0),
             None,
         ));
-        let loaded = load_model(alias, &dir).await?;
-        self.check_prepare_cancelled()?;
+
+        let client = match mode {
+            LocalAsrExecutionMode::Offline => &self.offline,
+            LocalAsrExecutionMode::Online => {
+                self.online_release_when_idle.store(false, Ordering::SeqCst);
+                &self.online
+            }
+        };
+        let spec = LoadedModelSpec {
+            data_dir,
+            model_id: alias.to_string(),
+            family,
+            model_dir: dir.clone(),
+        };
+        let load_result = tokio::select! {
+            biased;
+            _ = cancel_rx.changed() => {
+                anyhow::bail!("sherpa-onnx prepare cancelled");
+            }
+            result = client.load(spec, LOAD_TIMEOUT) => result,
+        };
+        if let Err(error) = load_result {
+            if error.is_process_failure() {
+                let mut state = self.state.lock();
+                match mode {
+                    LocalAsrExecutionMode::Offline => state.offline_loaded = None,
+                    LocalAsrExecutionMode::Online => state.online_loaded = None,
+                }
+            }
+            return Err(error.into());
+        }
+        if let Err(cancelled) = self.check_prepare_cancelled() {
+            if mode == LocalAsrExecutionMode::Offline
+                || self.active_online_sessions.load(Ordering::SeqCst) == 0
+            {
+                client.stop();
+            }
+            return Err(cancelled);
+        }
+
         progress(SherpaPrepareProgressPayload::new(
             SherpaPreparePhase::Load,
             alias,
@@ -193,9 +281,16 @@ impl SherpaOnnxRuntime {
             Some(100.0),
             None,
         ));
-        match loaded {
-            LoadedModel::Offline(loaded) => self.state.lock().offline_loaded = Some(loaded),
-            LoadedModel::Online(loaded) => self.state.lock().online_loaded = Some(loaded),
+        {
+            let mut state = self.state.lock();
+            let record = LoadedModelRecord {
+                alias: alias.to_string(),
+                model_dir: dir,
+            };
+            match mode {
+                LocalAsrExecutionMode::Offline => state.offline_loaded = Some(record),
+                LocalAsrExecutionMode::Online => state.online_loaded = Some(record),
+            }
         }
         progress(SherpaPrepareProgressPayload::new(
             SherpaPreparePhase::Finished,
@@ -214,37 +309,65 @@ impl SherpaOnnxRuntime {
         model_dir: &Path,
         pcm: &[u8],
         language_hint: Option<&str>,
-        audio_timeout: std::time::Duration,
+        audio_timeout: Duration,
     ) -> Result<String> {
         if pcm.is_empty() {
             return Ok(String::new());
         }
         let target = sherpa_target(alias)?;
-        if target.sherpa_execution_mode() != Some(openless_core::LocalAsrExecutionMode::Offline) {
+        if target.sherpa_execution_mode() != Some(LocalAsrExecutionMode::Offline) {
             anyhow::bail!("sherpa-onnx model {alias} is online-only; use streaming API");
         }
+        anyhow::ensure!(
+            pcm.len().is_multiple_of(2),
+            "PCM buffer length is not aligned to i16 samples"
+        );
         let audio_ms = pcm_duration_ms(pcm);
-        let pcm_chunks = sherpa_offline_chunks(&target, pcm)
-            .into_iter()
-            .map(|chunk| chunk.to_vec())
-            .collect::<Vec<_>>();
+        let pcm_chunks = sherpa_offline_chunks(&target, pcm);
         let chunk_count = pcm_chunks.len();
         let loaded_alias = self.ensure_loaded(alias, model_dir).await?;
-        let loaded = self
-            .state
-            .lock()
-            .offline_loaded
-            .clone()
-            .filter(|loaded| loaded.alias == loaded_alias)
-            .context("sherpa-onnx offline model not loaded")?;
         let started = Instant::now();
-        let result = transcribe_loaded_model(
-            loaded,
-            pcm_chunks,
-            language_hint.map(str::to_string),
-            audio_timeout,
-        )
+        let deadline = started + audio_timeout;
+        log::info!(
+            "[sherpa-asr] worker decode begin model={} chunks={}",
+            loaded_alias,
+            chunk_count
+        );
+
+        let result: Result<String> = async {
+            let mut texts = Vec::with_capacity(chunk_count);
+            for (chunk_index, chunk) in pcm_chunks.into_iter().enumerate() {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    self.offline.stop();
+                    self.state.lock().offline_loaded = None;
+                    anyhow::bail!("sherpa-onnx transcribe timeout");
+                }
+                let chunk_number = chunk_index + 1;
+                let chunk_audio_ms = pcm_duration_ms(chunk);
+                log::info!(
+                    "[sherpa-asr] worker decode chunk model={} chunk={}/{} audio_ms={}",
+                    loaded_alias,
+                    chunk_number,
+                    chunk_count,
+                    chunk_audio_ms
+                );
+                let text = self
+                    .offline
+                    .offline_decode(&loaded_alias, chunk, language_hint, &[], remaining)
+                    .await
+                    .map_err(|error| {
+                        if error.is_process_failure() {
+                            self.state.lock().offline_loaded = None;
+                        }
+                        anyhow::Error::from(error)
+                    })?;
+                texts.push(text);
+            }
+            Ok(openless_core::asr::whisper::join_transcript_chunks(&texts))
+        }
         .await;
+
         let elapsed_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
         match &result {
             Ok(text) => {
@@ -279,26 +402,44 @@ impl SherpaOnnxRuntime {
         alias: &str,
         model_dir: &Path,
     ) -> Result<SherpaOnlineSession> {
-        if sherpa_target(alias)?.sherpa_execution_mode()
-            != Some(openless_core::LocalAsrExecutionMode::Online)
-        {
+        if sherpa_target(alias)?.sherpa_execution_mode() != Some(LocalAsrExecutionMode::Online) {
             anyhow::bail!("sherpa-onnx model {alias} is not an online streaming model");
         }
         let loaded_alias = self.ensure_loaded(alias, model_dir).await?;
-        let loaded = self
-            .state
-            .lock()
-            .online_loaded
-            .clone()
-            .filter(|loaded| loaded.alias == loaded_alias)
-            .context("sherpa-onnx online model not loaded")?;
-        tokio::task::spawn_blocking(move || create_online_session_from_loaded(loaded))
+        let session_id = self
+            .online
+            .online_open(
+                &loaded_alias,
+                OnlineStreamMode::Incremental,
+                WINDOWS_ONLINE_TAIL_SAMPLES,
+                &[],
+                ONLINE_OPEN_TIMEOUT,
+            )
             .await
-            .context("sherpa-onnx online stream creation worker failed")?
+            .map_err(|error| {
+                if error.is_process_failure() {
+                    self.state.lock().online_loaded = None;
+                }
+                anyhow::Error::from(error)
+            })?;
+        self.active_online_sessions.fetch_add(1, Ordering::SeqCst);
+        Ok(SherpaOnlineSession {
+            alias: loaded_alias,
+            online: self.online.clone(),
+            session_id,
+            active_online_sessions: Arc::clone(&self.active_online_sessions),
+            online_release_when_idle: Arc::clone(&self.online_release_when_idle),
+            runtime_state: Arc::clone(&self.state),
+            final_text: String::new(),
+            closed: false,
+            worker_failed: false,
+        })
     }
 
     pub fn request_cancel_prepare(&self) {
         self.cancel_prepare.store(true, Ordering::SeqCst);
+        self.cancel_prepare_tx
+            .send_modify(|epoch| *epoch = epoch.wrapping_add(1));
     }
 
     #[cfg(test)]
@@ -308,10 +449,7 @@ impl SherpaOnnxRuntime {
 
     pub async fn release_now(&self) -> Result<()> {
         let _lifecycle = self.lifecycle.lock().await;
-        let mut state = self.state.lock();
-        state.offline_loaded = None;
-
-        state.online_loaded = None;
+        self.release_locked();
         Ok(())
     }
 
@@ -324,32 +462,41 @@ impl SherpaOnnxRuntime {
         if generation.load(Ordering::Acquire) != expected {
             return Ok(false);
         }
-        let mut state = self.state.lock();
-        state.offline_loaded = None;
-
-        state.online_loaded = None;
+        self.release_locked();
         Ok(true)
     }
 
-    fn cached_loaded_alias(&self, alias: &str) -> Option<String> {
-        let state = self.state.lock();
-        if state
-            .offline_loaded
-            .as_ref()
-            .filter(|loaded| loaded.alias == alias)
-            .is_some()
+    fn release_locked(&self) {
         {
-            return Some(alias.to_string());
+            let mut state = self.state.lock();
+            state.offline_loaded = None;
+            state.online_loaded = None;
         }
-        if state
-            .online_loaded
-            .as_ref()
-            .filter(|loaded| loaded.alias == alias)
-            .is_some()
+        self.offline.stop();
+        // Preserve active online sessions (e.g. voice-activation wake/finish listeners)
+        // when dictation finishes with TTL=0 or during model tests; reclaim the online
+        // worker immediately once the last online session closes.
+        self.online_release_when_idle.store(true, Ordering::SeqCst);
+        if self.active_online_sessions.load(Ordering::SeqCst) == 0
+            && self.online_release_when_idle.swap(false, Ordering::SeqCst)
         {
-            return Some(alias.to_string());
+            self.online.stop();
         }
-        None
+    }
+
+    fn cached_loaded_alias(
+        &self,
+        alias: &str,
+        model_dir: &Path,
+        mode: LocalAsrExecutionMode,
+    ) -> Option<String> {
+        let mut state = self.state.lock();
+        self.reconcile_workers(&mut state);
+        let record = match mode {
+            LocalAsrExecutionMode::Offline => state.offline_loaded.as_ref(),
+            LocalAsrExecutionMode::Online => state.online_loaded.as_ref(),
+        }?;
+        (record.alias == alias && record.model_dir == model_dir).then(|| alias.to_string())
     }
 
     fn check_prepare_cancelled(&self) -> Result<()> {
@@ -398,6 +545,19 @@ impl SherpaOnnxRuntime {
     }
 }
 
+async fn ensure_sherpa_runtime_files(
+    data_dir: &Path,
+    cancel_rx: &mut watch::Receiver<u64>,
+) -> Result<()> {
+    tokio::select! {
+        biased;
+        _ = cancel_rx.changed() => {
+            anyhow::bail!("sherpa-onnx prepare cancelled");
+        }
+        result = openless_sherpa_engine::ensure_installed(data_dir.to_path_buf(), true) => result,
+    }
+}
+
 fn active_loaded_model_id(state: &RuntimeState, active_model: &str) -> Option<String> {
     state
         .offline_loaded
@@ -413,12 +573,8 @@ fn active_loaded_model_id(state: &RuntimeState, active_model: &str) -> Option<St
         })
 }
 
-fn validate_alias(alias: &str) -> Result<()> {
-    sherpa_target(alias).map(|_| ())
-}
-
-fn sherpa_target(alias: &str) -> Result<openless_core::LocalAsrTarget> {
-    openless_core::LocalAsrTarget::parse(openless_core::LocalAsrRuntime::SherpaOnnx, alias)
+fn sherpa_target(alias: &str) -> Result<LocalAsrTarget> {
+    LocalAsrTarget::parse(LocalAsrRuntime::SherpaOnnx, alias)
         .map_err(|error| anyhow::anyhow!(error.to_string()))
 }
 
@@ -426,382 +582,205 @@ fn pcm_duration_ms(pcm: &[u8]) -> u64 {
     crate::asr::pcm::pcm_duration_ms(pcm)
 }
 
-fn sherpa_offline_chunks<'a>(
-    target: &openless_core::LocalAsrTarget,
-    pcm: &'a [u8],
-) -> Vec<&'a [u8]> {
-    let limit = (target.sherpa_family() == Some(openless_core::SherpaModelFamily::Qwen3Asr))
-        .then_some(QWEN3_ASR_CHUNK_LIMIT_MS);
-    openless_core::asr::whisper::split_pcm_by_duration(pcm, limit)
-}
-
-enum LoadedModel {
-    Offline(LoadedOfflineModel),
-    Online(LoadedOnlineModel),
-}
-
-async fn load_model(alias: &str, dir: &Path) -> Result<LoadedModel> {
-    let alias = alias.to_string();
-    let dir = dir.to_path_buf();
-    tokio::task::spawn_blocking(
-        move || match sherpa_target(&alias)?.sherpa_execution_mode() {
-            Some(openless_core::LocalAsrExecutionMode::Offline) => {
-                let recognizer = create_offline_recognizer(&alias, &dir)?;
-                Ok(LoadedModel::Offline(LoadedOfflineModel {
-                    alias,
-                    recognizer: Arc::new(recognizer),
-                    decode_gate: Arc::new(tokio::sync::Semaphore::new(1)),
-                }))
-            }
-            Some(openless_core::LocalAsrExecutionMode::Online) => {
-                let recognizer = create_online_recognizer(&alias, &dir)?;
-                Ok(LoadedModel::Online(LoadedOnlineModel {
-                    execution: Arc::new(Mutex::new(())),
-                    alias,
-                    recognizer: Arc::new(recognizer),
-                }))
-            }
-            None => anyhow::bail!("unknown sherpa-onnx execution mode: {alias}"),
-        },
-    )
-    .await
-    .map_err(|e| anyhow::anyhow!("sherpa-onnx load join failed: {e:#}"))?
-}
-
-fn create_offline_recognizer(alias: &str, dir: &Path) -> Result<OfflineRecognizer> {
-    let family = sherpa_target(alias)?
-        .sherpa_family()
-        .context("Unknown Sherpa model family")?;
-    OfflineRecognizer::create(family, dir)
-}
-
-fn create_online_recognizer(alias: &str, dir: &Path) -> Result<OnlineRecognizer> {
-    anyhow::ensure!(
-        sherpa_target(alias)?.sherpa_family() == Some(openless_core::SherpaModelFamily::Zipformer),
-        "Unsupported online ASR family"
-    );
-    OnlineRecognizer::create(dir)
-}
-
-async fn transcribe_loaded_model(
-    loaded: LoadedOfflineModel,
-    pcm_chunks: Vec<Vec<u8>>,
-    language_hint: Option<String>,
-    audio_timeout: std::time::Duration,
-) -> Result<String> {
-    let model_alias = loaded.alias.clone();
-    let chunk_count = pcm_chunks.len();
-    let decode_model_alias = model_alias.clone();
-    log::info!(
-        "[sherpa-asr] native decode begin model={} chunks={}",
-        model_alias,
-        chunk_count
-    );
-    let result = run_serialized_decode(
-        Arc::clone(&loaded.decode_gate),
-        audio_timeout,
-        move |cancelled| {
-            let mut texts = Vec::with_capacity(pcm_chunks.len());
-            for (chunk_index, pcm) in pcm_chunks.into_iter().enumerate() {
-                if cancelled.load(Ordering::Acquire) {
-                    anyhow::bail!("sherpa-onnx transcribe cancelled");
-                }
-                let chunk_number = chunk_index + 1;
-                let chunk_audio_ms = pcm_duration_ms(&pcm);
-                log::info!(
-                    "[sherpa-asr] native decode chunk model={} chunk={}/{} audio_ms={} stage=chunk_begin",
-                    decode_model_alias,
-                    chunk_number,
-                    chunk_count,
-                    chunk_audio_ms
-                );
-                let samples = pcm_s16le_to_f32(&pcm)?;
-                log::info!(
-                    "[sherpa-asr] native decode chunk model={} chunk={}/{} samples={} stage=stream_create",
-                    decode_model_alias,
-                    chunk_number,
-                    chunk_count,
-                    samples.len()
-                );
-                let stream = loaded.recognizer.create_stream();
-                let stream = stream?;
-                log::info!(
-                    "[sherpa-asr] native decode chunk model={} chunk={}/{} stage=stream_created",
-                    decode_model_alias,
-                    chunk_number,
-                    chunk_count
-                );
-                if let Some(language) = language_hint.as_deref().filter(|value| !value.is_empty()) {
-                    if stream.has_option("language") {
-                        stream.set_option("language", language);
-                    }
-                }
-                stream.accept_waveform(16_000, &samples);
-                log::info!(
-                    "[sherpa-asr] native decode chunk model={} chunk={}/{} stage=waveform_accepted",
-                    decode_model_alias,
-                    chunk_number,
-                    chunk_count
-                );
-                loaded.recognizer.decode(&stream);
-                log::info!(
-                    "[sherpa-asr] native decode chunk model={} chunk={}/{} stage=decoded",
-                    decode_model_alias,
-                    chunk_number,
-                    chunk_count
-                );
-                let result = stream
-                    .get_result()
-                    .ok_or_else(|| anyhow::anyhow!("sherpa-onnx returned no result"))?;
-                log::info!(
-                    "[sherpa-asr] native decode chunk model={} chunk={}/{} text_chars={} stage=result_received",
-                    decode_model_alias,
-                    chunk_number,
-                    chunk_count,
-                    result.text.chars().count()
-                );
-                texts.push(result.text);
-            }
-            let text = openless_core::asr::whisper::join_transcript_chunks(&texts);
-            log::info!(
-                "[sherpa-asr] native decode complete model={} chunks={} text_chars={}",
-                decode_model_alias,
-                chunk_count,
-                text.chars().count()
-            );
-            Ok(text)
-        },
-    )
-    .await;
-    match &result {
-        Ok(text) => log::info!(
-            "[sherpa-asr] native decode returned model={} text_chars={}",
-            model_alias,
-            text.chars().count()
-        ),
-        Err(error) => log::warn!(
-            "[sherpa-asr] native decode failed model={} error={:#}",
-            model_alias,
-            error
-        ),
-    }
-    result
+fn sherpa_offline_chunks<'a>(target: &LocalAsrTarget, pcm: &'a [u8]) -> Vec<&'a [u8]> {
+    offline_pcm_chunks(target, pcm)
 }
 
 pub struct SherpaOnlineSession {
-    execution: Arc<Mutex<()>>,
     alias: String,
-    recognizer: Arc<OnlineRecognizer>,
-    stream: Option<OnlineStream>,
-    committed_text: String,
-    last_partial_text: String,
-    last_emitted_text: String,
-    pending_new_segment: bool,
+    online: SherpaWorkerClient,
+    session_id: u64,
+    active_online_sessions: Arc<AtomicUsize>,
+    online_release_when_idle: Arc<AtomicBool>,
+    runtime_state: Arc<Mutex<RuntimeState>>,
+    final_text: String,
+    closed: bool,
+    worker_failed: bool,
+}
+
+fn release_online_session_slot(
+    active_online_sessions: &AtomicUsize,
+    online_release_when_idle: &AtomicBool,
+    online: &SherpaWorkerClient,
+) {
+    if active_online_sessions.fetch_sub(1, Ordering::SeqCst) == 1
+        && online_release_when_idle.swap(false, Ordering::SeqCst)
+    {
+        online.stop();
+    }
 }
 
 impl Drop for SherpaOnlineSession {
     fn drop(&mut self) {
-        let _execution = self.execution.lock();
-        self.stream.take();
+        if self.closed {
+            return;
+        }
+        self.closed = true;
+        if !self.worker_failed && self.online.is_running() {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let online = self.online.clone();
+                let session_id = self.session_id;
+                let active = Arc::clone(&self.active_online_sessions);
+                let release_when_idle = Arc::clone(&self.online_release_when_idle);
+                handle.spawn(async move {
+                    let _ = online.online_close(session_id, ONLINE_CLOSE_TIMEOUT).await;
+                    release_online_session_slot(&active, &release_when_idle, &online);
+                });
+                return;
+            }
+        }
+        release_online_session_slot(
+            &self.active_online_sessions,
+            &self.online_release_when_idle,
+            &self.online,
+        );
     }
 }
 
 impl SherpaOnlineSession {
-    fn stream(&self) -> &OnlineStream {
-        self.stream.as_ref().expect("online stream lives until session drop")
-    }
-
     pub fn alias(&self) -> &str {
         &self.alias
     }
 
-    pub fn accept_pcm_chunk<F>(&mut self, pcm: &[u8], on_token: &F) -> Result<()>
+    pub fn final_text(&self) -> String {
+        self.final_text.clone()
+    }
+
+    pub async fn accept_pcm_chunk<F>(&mut self, pcm: &[u8], on_token: &F) -> Result<()>
     where
-        F: Fn(&SherpaTokenEmission),
+        F: Fn(&SherpaTokenEmission) + Send + Sync,
     {
         if pcm.is_empty() {
             return Ok(());
         }
-        let execution = Arc::clone(&self.execution);
-        let _execution = execution.lock();
-        let samples = pcm_s16le_to_f32(pcm)?;
-        self.accept_samples(&samples, on_token)
-    }
-
-    pub fn finish<F>(&mut self, on_token: &F) -> Result<String>
-    where
-        F: Fn(&SherpaTokenEmission),
-    {
-        let execution = Arc::clone(&self.execution);
-        let _execution = execution.lock();
-        self.finish_inner(on_token)
-    }
-
-    pub fn flush_segment<F>(&mut self, on_token: &F) -> Result<()>
-    where
-        F: Fn(&SherpaTokenEmission),
-    {
-        let execution = Arc::clone(&self.execution);
-        let _execution = execution.lock();
-        self.flush_segment_inner(on_token)
-    }
-
-    fn accept_samples<F>(&mut self, samples: &[f32], on_token: &F) -> Result<()>
-    where
-        F: Fn(&SherpaTokenEmission),
-    {
-        self.stream().accept_waveform(16_000, samples);
-        self.drain_ready(on_token, true);
-        Ok(())
-    }
-
-    fn finish_inner<F>(&mut self, on_token: &F) -> Result<String>
-    where
-        F: Fn(&SherpaTokenEmission),
-    {
-        finish_online_segment_input(
-            |tail| self.stream().accept_waveform(16_000, tail),
-            || self.stream().input_finished(),
+        anyhow::ensure!(!self.closed, "sherpa-onnx online session already closed");
+        anyhow::ensure!(
+            pcm.len().is_multiple_of(2),
+            "PCM buffer length is not aligned to i16 samples"
         );
-        self.drain_ready(on_token, true);
-        self.capture_result(on_token, false);
-        Ok(self.final_text())
-    }
-
-    fn flush_segment_inner<F>(&mut self, on_token: &F) -> Result<()>
-    where
-        F: Fn(&SherpaTokenEmission),
-    {
-        finish_online_segment_input(
-            |tail| self.stream().accept_waveform(16_000, tail),
-            || self.stream().input_finished(),
-        );
-        self.drain_ready(on_token, false);
-        self.capture_result(on_token, false);
-        if !self.last_partial_text.is_empty() {
-            append_segment(&mut self.committed_text, &self.last_partial_text);
-        }
-        self.last_partial_text.clear();
-        self.last_emitted_text.clear();
-        self.pending_new_segment = true;
-        self.stream = Some(create_online_stream(&self.recognizer)?);
-        Ok(())
-    }
-
-    fn drain_ready<F>(&mut self, on_token: &F, allow_endpoint_reset: bool)
-    where
-        F: Fn(&SherpaTokenEmission),
-    {
-        while self.recognizer.is_ready(self.stream()) {
-            self.recognizer.decode(self.stream());
-            self.capture_result(on_token, allow_endpoint_reset);
-        }
-    }
-
-    fn capture_result<F>(&mut self, on_token: &F, allow_endpoint_reset: bool)
-    where
-        F: Fn(&SherpaTokenEmission),
-    {
-        let Some(result) = self.recognizer.get_result(self.stream()) else {
-            return;
-        };
-        let text = result.text.trim().to_string();
-        if text.is_empty() {
-            return;
-        }
-        self.emit_delta(&text, on_token);
-        self.last_partial_text = text.clone();
-        if allow_endpoint_reset && self.recognizer.is_endpoint(self.stream()) {
-            append_segment(&mut self.committed_text, &text);
-            self.last_partial_text.clear();
-            self.last_emitted_text.clear();
-            self.pending_new_segment = true;
-            self.recognizer.reset(self.stream());
-        }
-    }
-
-    fn emit_delta<F>(&mut self, text: &str, on_token: &F)
-    where
-        F: Fn(&SherpaTokenEmission),
-    {
-        if text == self.last_emitted_text {
-            return;
-        }
-        let is_new_segment = self.pending_new_segment;
-        if let Some(delta) = text.strip_prefix(&self.last_emitted_text) {
-            if !delta.is_empty() {
-                on_token(&SherpaTokenEmission {
-                    text: delta.to_string(),
-                    is_delta: true,
-                    is_new_segment,
-                });
+        let result = self
+            .online
+            .online_accept(self.session_id, pcm, ONLINE_ACCEPT_TIMEOUT, |event| {
+                if let WorkerProgress::Token(emission) = event {
+                    on_token(&emission.into());
+                }
+            })
+            .await;
+        match result {
+            Ok((final_text, _endpoint)) => {
+                self.final_text = final_text;
+                Ok(())
             }
-        } else {
-            on_token(&SherpaTokenEmission {
-                text: text.to_string(),
-                is_delta: false,
-                is_new_segment,
-            });
+            Err(error) => {
+                if error.is_process_failure() {
+                    self.worker_failed = true;
+                    self.runtime_state.lock().online_loaded = None;
+                }
+                Err(error.into())
+            }
         }
-        self.pending_new_segment = false;
-        self.last_emitted_text = text.to_string();
     }
 
-    fn final_text(&self) -> String {
-        let mut text = self.committed_text.clone();
-        if !self.last_partial_text.is_empty() {
-            append_segment(&mut text, &self.last_partial_text);
+    pub async fn flush_segment<F>(&mut self, on_token: &F) -> Result<()>
+    where
+        F: Fn(&SherpaTokenEmission) + Send + Sync,
+    {
+        anyhow::ensure!(!self.closed, "sherpa-onnx online session already closed");
+        let result = self
+            .online
+            .online_flush_segment(self.session_id, ONLINE_FLUSH_TIMEOUT, |event| {
+                if let WorkerProgress::Token(emission) = event {
+                    on_token(&emission.into());
+                }
+            })
+            .await;
+        match result {
+            Ok(final_text) => {
+                self.final_text = final_text;
+                Ok(())
+            }
+            Err(error) => {
+                if error.is_process_failure() {
+                    self.worker_failed = true;
+                    self.runtime_state.lock().online_loaded = None;
+                }
+                Err(error.into())
+            }
         }
-        text.trim().to_string()
     }
-}
 
-fn finish_online_segment_input(accept_tail: impl FnOnce(&[f32]), input_finished: impl FnOnce()) {
-    static TAIL: [f32; 16_000 * 66 / 100] = [0.0; 16_000 * 66 / 100];
-    accept_tail(&TAIL);
-    input_finished();
-}
-
-fn append_segment(text: &mut String, segment: &str) {
-    let segment = segment.trim();
-    if segment.is_empty() {
-        return;
+    pub async fn finish<F>(&mut self, audio_timeout: Duration, on_token: &F) -> Result<String>
+    where
+        F: Fn(&SherpaTokenEmission) + Send + Sync,
+    {
+        anyhow::ensure!(!self.closed, "sherpa-onnx online session already closed");
+        let result = self
+            .online
+            .online_finish(self.session_id, audio_timeout, |event| {
+                if let WorkerProgress::Token(emission) = event {
+                    on_token(&emission.into());
+                }
+            })
+            .await;
+        self.closed = true;
+        match result {
+            Ok(text) => {
+                self.final_text = text.clone();
+                release_online_session_slot(
+                    &self.active_online_sessions,
+                    &self.online_release_when_idle,
+                    &self.online,
+                );
+                Ok(text)
+            }
+            Err(error) => {
+                if error.is_process_failure() {
+                    self.worker_failed = true;
+                    self.runtime_state.lock().online_loaded = None;
+                }
+                release_online_session_slot(
+                    &self.active_online_sessions,
+                    &self.online_release_when_idle,
+                    &self.online,
+                );
+                Err(error.into())
+            }
+        }
     }
-    if !text.is_empty() && !text.ends_with(char::is_whitespace) {
-        text.push(' ');
+
+    pub async fn close(&mut self) {
+        if self.closed {
+            return;
+        }
+        self.closed = true;
+        if !self.worker_failed && self.online.is_running() {
+            let _ = self
+                .online
+                .online_close(self.session_id, ONLINE_CLOSE_TIMEOUT)
+                .await;
+        }
+        release_online_session_slot(
+            &self.active_online_sessions,
+            &self.online_release_when_idle,
+            &self.online,
+        );
     }
-    text.push_str(segment);
-}
 
-fn create_online_stream(recognizer: &Arc<OnlineRecognizer>) -> Result<OnlineStream> {
-    recognizer.create_stream()
-}
-
-fn create_online_session_from_loaded(loaded: LoadedOnlineModel) -> Result<SherpaOnlineSession> {
-    let _execution = loaded.execution.lock();
-    let stream = create_online_stream(&loaded.recognizer)?;
-    Ok(SherpaOnlineSession {
-        execution: Arc::clone(&loaded.execution),
-        alias: loaded.alias,
-        recognizer: loaded.recognizer,
-        stream: Some(stream),
-        committed_text: String::new(),
-        last_partial_text: String::new(),
-        last_emitted_text: String::new(),
-        pending_new_segment: false,
-    })
-}
-
-fn pcm_s16le_to_f32(pcm: &[u8]) -> Result<Vec<f32>> {
-    if !pcm.len().is_multiple_of(2) {
-        anyhow::bail!("PCM buffer length is not aligned to i16 samples");
+    #[cfg(test)]
+    pub async fn set_option(&mut self, key: &str, value: &str) -> Result<()> {
+        self.online
+            .online_set_option(self.session_id, key, value, ONLINE_OPTION_TIMEOUT)
+            .await
+            .map_err(Into::into)
     }
-    Ok(pcm
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|&bytes| i16::from_le_bytes(bytes) as f32 / 32768.0)
-        .collect())
+
+    #[cfg(test)]
+    pub async fn has_option(&mut self, key: &str) -> Result<bool> {
+        self.online
+            .online_has_option(self.session_id, key, ONLINE_OPTION_TIMEOUT)
+            .await
+            .map_err(Into::into)
+    }
 }
 
 #[cfg(test)]
@@ -815,11 +794,9 @@ mod tests {
         let guard = runtime.lifecycle.lock().await;
         let release = runtime.release_if_generation(&generation, 1);
         tokio::pin!(release);
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(1), &mut release)
-                .await
-                .is_err()
-        );
+        assert!(tokio::time::timeout(Duration::from_millis(1), &mut release)
+            .await
+            .is_err());
         generation.store(2, Ordering::Release);
         drop(guard);
         assert!(
@@ -878,12 +855,35 @@ mod tests {
         assert_eq!(status.last_error.as_deref(), Some("decode failed"));
     }
 
-    #[test]
-    fn request_cancel_prepare_marks_runtime_cancelled() {
+    #[tokio::test]
+    async fn status_snapshot_clears_stale_models_when_workers_are_not_running() {
         let runtime = SherpaOnnxRuntime::new();
+        {
+            let mut state = runtime.state.lock();
+            state.offline_loaded = Some(LoadedModelRecord {
+                alias: "sense-voice-small-zh".into(),
+                model_dir: PathBuf::from("unused"),
+            });
+            state.online_loaded = Some(LoadedModelRecord {
+                alias: "zipformer-bilingual-zh-en-streaming".into(),
+                model_dir: PathBuf::from("unused"),
+            });
+        }
+        let status = runtime.status_snapshot("sense-voice-small-zh").await;
+        assert!(!status.runtime_ready);
+        assert_eq!(status.loaded_model_id, None);
+        assert!(runtime.state.lock().offline_loaded.is_none());
+        assert!(runtime.state.lock().online_loaded.is_none());
+    }
+
+    #[test]
+    fn request_cancel_prepare_marks_runtime_cancelled_and_notifies_waiters() {
+        let runtime = SherpaOnnxRuntime::new();
+        let cancel_rx = runtime.cancel_prepare_tx.subscribe();
         assert!(!runtime.cancel_prepare_requested_for_tests());
         runtime.request_cancel_prepare();
         assert!(runtime.cancel_prepare_requested_for_tests());
+        assert!(cancel_rx.has_changed().unwrap());
     }
 
     #[tokio::test]
@@ -899,6 +899,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn release_defers_online_worker_stop_until_active_online_sessions_finish() {
+        let runtime = SherpaOnnxRuntime::new();
+        runtime.active_online_sessions.store(1, Ordering::SeqCst);
+        runtime.release_now().await.unwrap();
+        assert!(runtime.online_release_when_idle.load(Ordering::SeqCst));
+
+        release_online_session_slot(
+            &runtime.active_online_sessions,
+            &runtime.online_release_when_idle,
+            &runtime.online,
+        );
+        assert_eq!(runtime.active_online_sessions.load(Ordering::SeqCst), 0);
+        assert!(!runtime.online_release_when_idle.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
     async fn transcribe_pcm_returns_empty_for_empty_input() {
         let runtime = SherpaOnnxRuntime::new();
         let text = runtime
@@ -907,7 +923,7 @@ mod tests {
                 Path::new("unused"),
                 &[],
                 Some("zh"),
-                std::time::Duration::from_secs(5),
+                Duration::from_secs(5),
             )
             .await
             .unwrap();
@@ -923,7 +939,7 @@ mod tests {
                 Path::new("unused"),
                 &[0, 0],
                 None,
-                std::time::Duration::from_secs(5),
+                Duration::from_secs(5),
             )
             .await;
 
@@ -984,6 +1000,7 @@ mod tests {
     fn segment_input_supplies_bounded_silent_context_before_eof() {
         let events = std::cell::RefCell::new(Vec::new());
         finish_online_segment_input(
+            WINDOWS_ONLINE_TAIL_SAMPLES,
             |tail| {
                 assert_eq!(tail.len(), 10_560);
                 assert!(tail.iter().all(|sample| *sample == 0.0));
@@ -1000,6 +1017,7 @@ mod tests {
         let boundaries = std::cell::Cell::new(0);
         for _ in 0..2 {
             finish_online_segment_input(
+                WINDOWS_ONLINE_TAIL_SAMPLES,
                 |tail| samples.set(samples.get() + tail.len()),
                 || boundaries.set(boundaries.get() + 1),
             );
@@ -1011,7 +1029,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires explicit OPENLESS_SHERPA_TEST_MODEL_DIR and OPENLESS_SHERPA_TEST_WAV; never downloads"]
     async fn voice_activation_decodes_a_second_segment_after_eof() {
-        openless_sherpa_engine::prepare_in(crate::persistence::data_dir().unwrap(), false)
+        openless_sherpa_engine::ensure_installed(crate::persistence::data_dir().unwrap(), false)
             .await
             .unwrap();
         let model_dir = std::env::var_os("OPENLESS_SHERPA_TEST_MODEL_DIR")
@@ -1026,24 +1044,30 @@ mod tests {
             .create_online_session("zipformer-bilingual-zh-en-streaming", Path::new(&model_dir))
             .await
             .unwrap();
-        session.stream().set_option("openless-test-segment", "first");
+        session
+            .set_option("openless-test-segment", "first")
+            .await
+            .unwrap();
         for chunk in pcm.chunks(640) {
-            session.accept_pcm_chunk(chunk, &|_| {}).unwrap();
+            session.accept_pcm_chunk(chunk, &|_| {}).await.unwrap();
         }
-        session.flush_segment(&|_| {}).unwrap();
+        session.flush_segment(&|_| {}).await.unwrap();
         let first = session.final_text();
         assert!(
             !first.is_empty(),
             "the fixture must contain recognizable speech"
         );
         assert!(
-            !session.stream().has_option("openless-test-segment"),
+            !session.has_option("openless-test-segment").await.unwrap(),
             "EOF must replace the feature stream"
         );
         for chunk in pcm.chunks(640) {
-            session.accept_pcm_chunk(chunk, &|_| {}).unwrap();
+            session.accept_pcm_chunk(chunk, &|_| {}).await.unwrap();
         }
-        let result = session.finish(&|_| {}).unwrap();
+        let result = session
+            .finish(Duration::from_secs(30), &|_| {})
+            .await
+            .unwrap();
         assert_eq!(result, format!("{first} {first}"));
     }
 
@@ -1054,5 +1078,4 @@ mod tests {
         append_segment(&mut text, "world");
         assert_eq!(text, "你好 world");
     }
-
 }

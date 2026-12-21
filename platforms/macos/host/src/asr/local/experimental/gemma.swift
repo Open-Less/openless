@@ -22,12 +22,16 @@ private final class GemmaRecognizer {
     let bias: Float
     let fft: vDSP_DFT_Setup
 
-    init(folder: URL, checkpoint: () throws -> Void) throws {
+    init(folder: URL, avoidGPU: Bool, checkpoint: () throws -> Void) throws {
         let config = MLModelConfiguration()
-        // Core ML chooses supported ANE/GPU/CPU partitions. Never claim ANE-only.
-        config.computeUnits = .all
         func load(_ name: String) throws -> MLModel {
             try checkpoint()
+            // On Apple Silicon, Core ML's CPU-only execution of this pinned
+            // FP16 reader can produce entirely non-finite logits. Allow ANE
+            // for the reader only when restarting without GPU execution.
+            if avoidGPU {
+                config.computeUnits = name == "reader_P6.mlmodelc" ? .cpuAndNeuralEngine : .cpuOnly
+            }
             let model = try MLModel(contentsOf: folder.appendingPathComponent(name), configuration: config)
             try checkpoint()
             return model
@@ -140,7 +144,11 @@ private final class GemmaRecognizer {
                         if score > best { best = score; bestID = id }
                     }
                 }
-                if best * scale + bias > blanks[frame].floatValue { result[frame] = bestID }
+                let blank = blanks[frame].floatValue
+                guard best.isFinite, blank.isFinite else {
+                    throw GemmaError.invalid("Non-finite Core ML reader output")
+                }
+                if best * scale + bias > blank { result[frame] = bestID }
             }
             return result
         }
@@ -180,8 +188,7 @@ private final class GemmaRecognizer {
         return text
     }
     func transcribe(_ samples: [Float], checkpoint: () throws -> Void) throws -> String {
-        // Limit only this caller's CPU BLAS work, never the whole app. Core ML
-        // remains .all so supported GPU/ANE partitions are still available.
+        // Limit only this caller's CPU BLAS work.
         let threading = BLASGetThreading()
         BLASSetThreading(BLAS_THREADING_SINGLE_THREADED)
         defer { BLASSetThreading(threading) }
@@ -210,7 +217,7 @@ private final class GemmaRecognizer {
 }
 
 @_cdecl("openless_gemma_load")
-public func gemmaLoad(_ path: UnsafePointer<CChar>, _ checkpointContext: UnsafeMutableRawPointer,
+public func gemmaLoad(_ path: UnsafePointer<CChar>, _ avoidGPU: Bool, _ checkpointContext: UnsafeMutableRawPointer,
                       _ checkpoint: @convention(c) (UnsafeMutableRawPointer) -> Bool,
                       _ error: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>) -> UnsafeMutableRawPointer? {
     guard #available(macOS 15.0, *) else { error.pointee = strdup("Gemma requires macOS 15 or later"); return nil }
@@ -218,7 +225,7 @@ public func gemmaLoad(_ path: UnsafePointer<CChar>, _ checkpointContext: UnsafeM
         let step = {
             guard checkpoint(checkpointContext) else { throw GemmaError.cancelled }
         }
-        return Unmanaged.passRetained(try GemmaRecognizer(folder: URL(fileURLWithPath: String(cString: path)), checkpoint: step)).toOpaque()
+        return Unmanaged.passRetained(try GemmaRecognizer(folder: URL(fileURLWithPath: String(cString: path)), avoidGPU: avoidGPU, checkpoint: step)).toOpaque()
     }
     catch let failure { error.pointee = strdup(String(describing: failure)); return nil }
 }

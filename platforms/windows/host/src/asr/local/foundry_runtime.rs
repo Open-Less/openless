@@ -1,5 +1,8 @@
 use std::sync::Arc;
 
+mod protocol;
+mod worker;
+
 #[derive(Debug, Clone)]
 pub struct FoundryNativeModelState {
     pub alias: String,
@@ -77,10 +80,10 @@ impl FoundryPrimaryRecoveryToken {
 pub(crate) struct FoundryTemporaryCpuFallbackLease(u64);
 
 #[derive(Debug, thiserror::Error)]
-#[error("Foundry CUDA CPU fallback failed; gpu_error={gpu_error}; cpu_error={cpu_error}")]
+#[error("Foundry GPU CPU fallback failed; gpu_error={gpu_error}; cpu_error={cpu_error}")]
 pub(crate) struct FoundryCpuFallbackTerminalError {
-    gpu_error: String,
-    cpu_error: String,
+    pub(super) gpu_error: String,
+    pub(super) cpu_error: String,
 }
 
 pub(crate) fn is_terminal_foundry_fallback_error(error: &anyhow::Error) -> bool {
@@ -94,9 +97,13 @@ pub(crate) fn is_terminal_foundry_fallback_error(error: &anyhow::Error) -> bool 
 pub(crate) const FOUNDRY_FALLBACK_TERMINAL_USER_MESSAGE: &str =
     "本地识别失败: GPU 识别异常，且 CPU 回退未能完成（详情见日志）";
 
+/// Worker entry point dispatched before GUI startup for backend `"foundry"`.
+pub(crate) fn run_worker() -> i32 {
+    worker::run_worker()
+}
+
 #[allow(dead_code)]
 mod imp {
-    use super::{FoundryPrimaryRecoveryToken, FoundryRouteEpoch};
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
     use std::sync::{
@@ -105,103 +112,40 @@ mod imp {
     };
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-    const PROGRESS_EMIT_MIN_INTERVAL_MS: u64 = 100;
-
-    fn now_millis() -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_millis() as u64)
-            .unwrap_or_default()
-    }
-
     use anyhow::{Context, Result};
-    use foundry_local_sdk::{
-        AudioTranscriptionResponse, DeviceType, FoundryLocalConfig, FoundryLocalManager, Model,
-    };
-    use futures_util::{Stream, StreamExt};
+    use openless_asr_supervisor::LocalAsrSupervisor;
     use parking_lot::Mutex;
-    use tokio::sync::{Mutex as AsyncMutex, OnceCell};
+    use tokio::sync::{Mutex as AsyncMutex, Notify};
 
+    use super::protocol::{
+        is_cuda_fallback_candidate, model_display_label, normalized_language_hint,
+        redact_sensitive_paths, sanitize_error, FoundryExecutionDevice, PreparedModelInfo,
+        WorkerConfigPaths, WorkerFailureKind, WorkerProgress, WorkerReply, WorkerRequest,
+    };
     use super::{
         FoundryCpuFallbackTerminalError, FoundryFallbackNotice, FoundryFallbackNoticeCallback,
-        FoundryTemporaryCpuFallbackLease, FoundryTranscribeRequest, FoundryTranscriptionOutcome,
+        FoundryPrimaryRecoveryToken, FoundryRouteEpoch, FoundryTemporaryCpuFallbackLease,
+        FoundryTranscribeRequest, FoundryTranscriptionOutcome,
     };
     use crate::asr::local::foundry::{
         FoundryPrepareProgressPayload, FoundryRuntimeStatus, PROVIDER_ID,
     };
     use crate::asr::local::foundry_native::{self, RuntimeSource};
 
+    const PROGRESS_EMIT_MIN_INTERVAL_MS: u64 = 100;
+    const FOUNDRY_WORKER_BACKEND: &str = "foundry";
+    const FOUNDRY_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+    const FOUNDRY_LOAD_TIMEOUT: Duration = Duration::from_secs(120);
+    const FOUNDRY_METADATA_TIMEOUT: Duration = Duration::from_secs(30);
+
     type FoundryPrepareProgressCallback =
         Arc<dyn Fn(FoundryPrepareProgressPayload) + Send + Sync + 'static>;
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum FoundryExecutionDevice {
-        Cpu,
-        Gpu,
-        Other,
-    }
-
-    impl FoundryExecutionDevice {
-        fn from_model(model: &Model) -> Self {
-            match model
-                .info()
-                .runtime
-                .as_ref()
-                .map(|runtime| &runtime.device_type)
-            {
-                Some(DeviceType::CPU) => Self::Cpu,
-                Some(DeviceType::GPU) => Self::Gpu,
-                _ => Self::Other,
-            }
-        }
-    }
-
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    struct FoundryVariantDescriptor {
-        id: String,
-        version: u64,
-        device: FoundryExecutionDevice,
-    }
-
-    impl FoundryVariantDescriptor {
-        fn new(id: impl Into<String>, version: u64, device: FoundryExecutionDevice) -> Self {
-            Self {
-                id: id.into(),
-                version,
-                device,
-            }
-        }
-    }
-
-    fn select_cpu_variant_id(variants: &[FoundryVariantDescriptor]) -> Option<String> {
-        variants
-            .iter()
-            .filter(|variant| variant.device == FoundryExecutionDevice::Cpu)
-            .max_by(|left, right| {
-                left.version
-                    .cmp(&right.version)
-                    .then_with(|| left.id.cmp(&right.id))
-            })
-            .map(|variant| variant.id.clone())
-    }
-
-    fn is_cuda_cudnn_failure(error: &str) -> bool {
-        let error = error.to_ascii_lowercase();
-        error.contains("cudnn_fe")
-            || error.contains("cudnn_backend_api_failed")
-            || error.contains("failed to initialize cudnn frontend")
-            || error.contains("cudnn_engines_precompiled64_9.dll")
-    }
-
-    fn is_cuda_fallback_candidate(
-        device: FoundryExecutionDevice,
-        execution_provider: Option<&str>,
-        error: &str,
-    ) -> bool {
-        device == FoundryExecutionDevice::Gpu
-            && execution_provider
-                .is_some_and(|provider| provider.eq_ignore_ascii_case("CUDAExecutionProvider"))
-            && is_cuda_cudnn_failure(error)
+    fn now_millis() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_millis() as u64)
+            .unwrap_or_default()
     }
 
     fn may_reuse_loaded_model(
@@ -239,33 +183,74 @@ mod imp {
         }
     }
 
-    #[derive(Clone)]
-    struct LoadedModel {
+    #[derive(Debug)]
+    enum FoundryTranscribeError {
+        Cancelled(anyhow::Error),
+        ProcessFailure(anyhow::Error),
+        Sdk(anyhow::Error),
+    }
+
+    impl FoundryTranscribeError {
+        fn into_anyhow(self) -> anyhow::Error {
+            match self {
+                Self::Cancelled(error) | Self::ProcessFailure(error) | Self::Sdk(error) => error,
+            }
+        }
+
+        fn category(&self) -> &'static str {
+            match self {
+                Self::Cancelled(_) => "cancelled",
+                Self::ProcessFailure(_) => "process_failure",
+                Self::Sdk(_) => "cudnn_cuda",
+            }
+        }
+
+        fn display_text(&self) -> String {
+            match self {
+                Self::Cancelled(error) | Self::ProcessFailure(error) | Self::Sdk(error) => {
+                    redact_sensitive_paths(&format!("{error:#}"))
+                }
+            }
+        }
+    }
+
+    fn should_trigger_cpu_fallback(
+        already_used_cpu_fallback: bool,
+        device: FoundryExecutionDevice,
+        execution_provider: Option<&str>,
+        error: &FoundryTranscribeError,
+    ) -> bool {
+        if already_used_cpu_fallback || device != FoundryExecutionDevice::Gpu {
+            return false;
+        }
+        match error {
+            FoundryTranscribeError::Cancelled(_) => false,
+            FoundryTranscribeError::ProcessFailure(_) => true,
+            FoundryTranscribeError::Sdk(err) => {
+                is_cuda_fallback_candidate(device, execution_provider, &format!("{err:#}"))
+            }
+        }
+    }
+
+    #[derive(Debug, Clone)]
+    struct LoadedModelInfo {
         alias: String,
         model_id: String,
-        model: Arc<Model>,
         device: FoundryExecutionDevice,
         execution_provider: Option<String>,
         temporary_cpu_fallback_lease: Option<FoundryTemporaryCpuFallbackLease>,
     }
 
-    impl LoadedModel {
-        fn new(
-            alias: impl Into<String>,
-            model: Arc<Model>,
+    impl LoadedModelInfo {
+        fn from_prepared(
+            info: PreparedModelInfo,
             temporary_cpu_fallback_lease: Option<FoundryTemporaryCpuFallbackLease>,
         ) -> Self {
-            let execution_provider = model
-                .info()
-                .runtime
-                .as_ref()
-                .map(|runtime| runtime.execution_provider.clone());
             Self {
-                alias: alias.into(),
-                model_id: model.id().to_string(),
-                device: FoundryExecutionDevice::from_model(&model),
-                execution_provider,
-                model,
+                alias: info.alias,
+                model_id: info.model_id,
+                device: info.device,
+                execution_provider: info.execution_provider,
                 temporary_cpu_fallback_lease,
             }
         }
@@ -275,32 +260,199 @@ mod imp {
         }
     }
 
-    #[derive(Clone)]
-    struct PrimaryModel {
+    #[derive(Debug, Clone)]
+    struct PrimaryModelInfo {
         alias: String,
         model_id: String,
-        model: Arc<Model>,
         device: FoundryExecutionDevice,
         execution_provider: Option<String>,
     }
 
-    impl PrimaryModel {
-        fn from_loaded(loaded: &LoadedModel) -> Self {
+    impl PrimaryModelInfo {
+        fn from_loaded(loaded: &LoadedModelInfo) -> Self {
             Self {
                 alias: loaded.alias.clone(),
                 model_id: loaded.model_id.clone(),
-                model: Arc::clone(&loaded.model),
                 device: loaded.device,
                 execution_provider: loaded.execution_provider.clone(),
             }
         }
     }
 
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum ActiveOpKind {
+        Prepare,
+        Transcribe,
+        PrimaryRecovery,
+    }
+
+    #[derive(Clone)]
+    struct ActiveOperation {
+        id: u64,
+        kind: ActiveOpKind,
+        route_epoch: Option<FoundryRouteEpoch>,
+        cancelled: Arc<AtomicBool>,
+        cancel_notify: Arc<Notify>,
+        temp_cpu_supervisor: Option<(FoundryTemporaryCpuFallbackLease, LocalAsrSupervisor)>,
+    }
+
     #[derive(Default)]
     struct RuntimeState {
-        manager: Option<&'static FoundryLocalManager>,
-        loaded: Option<LoadedModel>,
-        primary_by_alias: HashMap<String, PrimaryModel>,
+        worker_epoch: u64,
+        loaded: Option<LoadedModelInfo>,
+        primary_by_alias: HashMap<String, PrimaryModelInfo>,
+        active_op: Option<ActiveOperation>,
+    }
+
+    struct ActiveOpGuard<'a> {
+        runtime: &'a FoundryLocalRuntime,
+        id: u64,
+        cancelled: Arc<AtomicBool>,
+        cancel_notify: Arc<Notify>,
+    }
+
+    impl ActiveOpGuard<'_> {
+        fn is_cancelled(&self) -> bool {
+            self.cancelled.load(Ordering::SeqCst)
+        }
+
+        fn check_cancelled(&self, message: &'static str) -> Result<()> {
+            if self.is_cancelled() {
+                anyhow::bail!("{message}");
+            }
+            Ok(())
+        }
+
+        fn set_temp_cpu_supervisor(
+            &self,
+            lease: FoundryTemporaryCpuFallbackLease,
+            supervisor: LocalAsrSupervisor,
+        ) {
+            let mut state = self.runtime.state.lock();
+            if let Some(op) = state.active_op.as_mut().filter(|op| op.id == self.id) {
+                op.temp_cpu_supervisor = Some((lease, supervisor));
+            }
+        }
+
+        fn clear_temp_cpu_supervisor(&self) {
+            let mut state = self.runtime.state.lock();
+            if let Some(op) = state.active_op.as_mut().filter(|op| op.id == self.id) {
+                op.temp_cpu_supervisor = None;
+            }
+        }
+    }
+
+    impl Drop for ActiveOpGuard<'_> {
+        fn drop(&mut self) {
+            let mut temp_cpu_to_stop = None;
+            {
+                let mut state = self.runtime.state.lock();
+                if let Some(op) = state.active_op.take_if(|op| op.id == self.id) {
+                    if let Some((lease, cpu_sup)) = op.temp_cpu_supervisor {
+                        state.loaded.take_if(|loaded| {
+                            loaded.temporary_cpu_fallback_lease == Some(lease)
+                        });
+                        temp_cpu_to_stop = Some(cpu_sup);
+                    }
+                }
+                if !self.runtime.supervisor.is_running() {
+                    state
+                        .loaded
+                        .take_if(|loaded| !loaded.is_temporary_cpu_fallback());
+                }
+            }
+            if let Some(cpu_sup) = temp_cpu_to_stop {
+                cpu_sup.stop();
+            }
+        }
+    }
+
+    enum WorkerCallOutcome {
+        Reply(WorkerReply),
+        Cancelled,
+        ProcessFailure(String),
+        TransportError(String),
+    }
+
+    async fn call_worker_with_progress<F>(
+        supervisor: &LocalAsrSupervisor,
+        request: &WorkerRequest,
+        timeout: Duration,
+        cancelled: &AtomicBool,
+        cancel_notify: &Notify,
+        mut on_progress: F,
+    ) -> WorkerCallOutcome
+    where
+        F: FnMut(WorkerProgress) + Send,
+    {
+        if cancelled.load(Ordering::SeqCst) {
+            return WorkerCallOutcome::Cancelled;
+        }
+        let result = tokio::select! {
+            biased;
+            _ = cancel_notify.notified() => {
+                supervisor.stop();
+                return WorkerCallOutcome::Cancelled;
+            }
+            res = supervisor.call_with_progress(
+                request,
+                &[],
+                timeout,
+                move |value: serde_json::Value| {
+                    if let Ok(event) = serde_json::from_value::<WorkerProgress>(value) {
+                        on_progress(event);
+                    }
+                },
+            ) => res
+        };
+        if cancelled.load(Ordering::SeqCst) {
+            return WorkerCallOutcome::Cancelled;
+        }
+        match result {
+            Ok(reply) => WorkerCallOutcome::Reply(reply),
+            Err(error) => {
+                let message = redact_sensitive_paths(&error.to_string());
+                if error.is_process_failure() {
+                    WorkerCallOutcome::ProcessFailure(message)
+                } else {
+                    WorkerCallOutcome::TransportError(message)
+                }
+            }
+        }
+    }
+
+    async fn call_worker(
+        supervisor: &LocalAsrSupervisor,
+        request: &WorkerRequest,
+        timeout: Duration,
+        cancelled: &AtomicBool,
+        cancel_notify: &Notify,
+    ) -> WorkerCallOutcome {
+        if cancelled.load(Ordering::SeqCst) {
+            return WorkerCallOutcome::Cancelled;
+        }
+        let result = tokio::select! {
+            biased;
+            _ = cancel_notify.notified() => {
+                supervisor.stop();
+                return WorkerCallOutcome::Cancelled;
+            }
+            res = supervisor.call(request, &[], timeout) => res
+        };
+        if cancelled.load(Ordering::SeqCst) {
+            return WorkerCallOutcome::Cancelled;
+        }
+        match result {
+            Ok(reply) => WorkerCallOutcome::Reply(reply),
+            Err(error) => {
+                let message = redact_sensitive_paths(&error.to_string());
+                if error.is_process_failure() {
+                    WorkerCallOutcome::ProcessFailure(message)
+                } else {
+                    WorkerCallOutcome::TransportError(message)
+                }
+            }
+        }
     }
 
     #[derive(Debug, Clone)]
@@ -309,13 +461,24 @@ mod imp {
         cache_hit: bool,
     }
 
+    #[derive(Debug, Clone)]
+    struct GpuFailureContext {
+        gpu_model_id: String,
+        gpu_error: String,
+        error_category: &'static str,
+    }
+
     #[allow(async_fn_in_trait)]
     trait FoundryExecutionAdapter {
         fn alias(&self) -> &str;
         fn execution_device(&self) -> FoundryExecutionDevice;
         fn execution_provider(&self) -> Option<&str>;
         fn model_id(&self) -> &str;
-        async fn transcribe(&mut self, audio_path: &Path, timeout: Duration) -> Result<String>;
+        async fn transcribe(
+            &mut self,
+            audio_path: &Path,
+            timeout: Duration,
+        ) -> std::result::Result<String, FoundryTranscribeError>;
         async fn switch_to_cpu(
             &mut self,
             notices: &FoundryFallbackNoticeCallback,
@@ -329,12 +492,32 @@ mod imp {
         audio_timeout: Duration,
         notices: &FoundryFallbackNoticeCallback,
     ) -> Result<FoundryTranscriptionOutcome> {
+        transcribe_recording_with_initial_failure(adapter, audio_paths, audio_timeout, notices, None)
+            .await
+    }
+
+    async fn transcribe_recording_with_initial_failure<A: FoundryExecutionAdapter>(
+        adapter: &mut A,
+        audio_paths: &[PathBuf],
+        audio_timeout: Duration,
+        notices: &FoundryFallbackNoticeCallback,
+        initial_gpu_failure: Option<GpuFailureContext>,
+    ) -> Result<FoundryTranscriptionOutcome> {
         let result = async {
+            if audio_paths.is_empty() {
+                return Ok(FoundryTranscriptionOutcome::default());
+            }
+
             let mut outcome = FoundryTranscriptionOutcome {
                 texts: Vec::with_capacity(audio_paths.len()),
                 used_cpu_fallback: false,
-                gpu_model_id: (adapter.execution_device() == FoundryExecutionDevice::Gpu)
-                    .then(|| adapter.model_id().to_string()),
+                gpu_model_id: initial_gpu_failure
+                    .as_ref()
+                    .map(|failure| failure.gpu_model_id.clone())
+                    .or_else(|| {
+                        (adapter.execution_device() == FoundryExecutionDevice::Gpu)
+                            .then(|| adapter.model_id().to_string())
+                    }),
                 cpu_model_id: None,
                 primary_recovery: None,
             };
@@ -344,31 +527,65 @@ mod imp {
                 .checked_add(audio_timeout)
                 .context("Foundry Local Whisper transcription timeout is too large")?;
 
+            if let Some(initial) = initial_gpu_failure {
+                let fallback_started = Instant::now();
+                let alias = adapter.alias().to_string();
+                log::warn!(
+                    "[foundry-asr] event=gpu_fallback_detected alias={} gpu_model={} stage=load error_category={}",
+                    alias,
+                    initial.gpu_model_id,
+                    initial.error_category
+                );
+                notices(FoundryFallbackNotice::SwitchingToCpu);
+                let cpu = match adapter.switch_to_cpu(notices).await {
+                    Ok(cpu) => cpu,
+                    Err(cpu_error) => {
+                        log::error!(
+                            "[foundry-asr] event=gpu_fallback_failed alias={} gpu_model={} fallback_stage=cpu_prepare duration_ms={} error_category=cpu_prepare",
+                            alias,
+                            initial.gpu_model_id,
+                            fallback_started.elapsed().as_millis()
+                        );
+                        return Err(anyhow::Error::new(FoundryCpuFallbackTerminalError {
+                            gpu_error: redact_sensitive_paths(&initial.gpu_error),
+                            cpu_error: redact_sensitive_paths(&format!("{cpu_error:#}")),
+                        }));
+                    }
+                };
+                log::warn!(
+                    "[foundry-asr] event=gpu_fallback_cpu_ready alias={} gpu_model={} cpu_model={} cpu_cache_hit={} duration_ms={}",
+                    alias,
+                    initial.gpu_model_id,
+                    cpu.model_id,
+                    cpu.cache_hit,
+                    fallback_started.elapsed().as_millis()
+                );
+                outcome.used_cpu_fallback = true;
+                outcome.cpu_model_id = Some(cpu.model_id);
+                fallback_gpu_error = Some(redact_sensitive_paths(&initial.gpu_error));
+                fallback_started_at = Some(fallback_started);
+                deadline = Instant::now()
+                    .checked_add(audio_timeout)
+                    .context("Foundry CPU fallback timeout is too large")?;
+            }
+
             for (index, audio_path) in audio_paths.iter().enumerate() {
-                let timeout = remaining_transcription_timeout(deadline, Instant::now())
-                    .with_context(|| {
-                        format!(
-                            "Foundry Local Whisper total timeout exhausted before chunk {}/{}",
+                let timeout = match remaining_transcription_timeout(deadline, Instant::now()) {
+                    Ok(timeout) => timeout,
+                    Err(timeout_error)
+                        if !outcome.used_cpu_fallback
+                            && adapter.execution_device() == FoundryExecutionDevice::Gpu =>
+                    {
+                        let gpu_error = format!(
+                            "Foundry Local Whisper total timeout exhausted before chunk {}/{}: {timeout_error:#}",
                             index + 1,
                             audio_paths.len()
-                        )
-                    })?;
-                match adapter.transcribe(audio_path, timeout).await {
-                    Ok(text) => outcome.texts.push(text),
-                    Err(error)
-                        if !outcome.used_cpu_fallback
-                            && is_cuda_fallback_candidate(
-                                adapter.execution_device(),
-                                adapter.execution_provider(),
-                                &format!("{error:#}"),
-                            ) =>
-                    {
-                        let gpu_error = format!("{error:#}");
+                        );
                         let fallback_started = Instant::now();
                         let alias = adapter.alias().to_string();
                         let gpu_model_id = adapter.model_id().to_string();
                         log::warn!(
-                            "[foundry-asr] event=cuda_fallback_detected alias={} gpu_model={} chunk={}/{} error_category=cudnn_cuda",
+                            "[foundry-asr] event=gpu_fallback_detected alias={} gpu_model={} chunk={}/{} error_category=process_failure",
                             alias,
                             gpu_model_id,
                             index + 1,
@@ -378,20 +595,85 @@ mod imp {
                         let cpu = match adapter.switch_to_cpu(notices).await {
                             Ok(cpu) => cpu,
                             Err(cpu_error) => {
+                                return Err(anyhow::Error::new(FoundryCpuFallbackTerminalError {
+                                    gpu_error: redact_sensitive_paths(&gpu_error),
+                                    cpu_error: redact_sensitive_paths(&format!("{cpu_error:#}")),
+                                }));
+                            }
+                        };
+                        outcome.used_cpu_fallback = true;
+                        outcome.cpu_model_id = Some(cpu.model_id);
+                        fallback_gpu_error = Some(redact_sensitive_paths(&gpu_error));
+                        fallback_started_at = Some(fallback_started);
+                        deadline = Instant::now()
+                            .checked_add(audio_timeout)
+                            .context("Foundry CPU fallback timeout is too large")?;
+                        remaining_transcription_timeout(deadline, Instant::now())?
+                    }
+                    Err(timeout_error) if outcome.used_cpu_fallback => {
+                        return Err(anyhow::Error::new(FoundryCpuFallbackTerminalError {
+                            gpu_error: fallback_gpu_error
+                                .clone()
+                                .unwrap_or_else(|| "unknown GPU error".to_string()),
+                            cpu_error: redact_sensitive_paths(&format!(
+                                "Foundry Local Whisper total timeout exhausted before chunk {}/{}: {timeout_error:#}",
+                                index + 1,
+                                audio_paths.len()
+                            )),
+                        }));
+                    }
+                    Err(timeout_error) => {
+                        return Err(timeout_error).with_context(|| {
+                            format!(
+                                "Foundry Local Whisper total timeout exhausted before chunk {}/{}",
+                                index + 1,
+                                audio_paths.len()
+                            )
+                        });
+                    }
+                };
+
+                match adapter.transcribe(audio_path, timeout).await {
+                    Ok(text) => outcome.texts.push(text),
+                    Err(error)
+                        if should_trigger_cpu_fallback(
+                            outcome.used_cpu_fallback,
+                            adapter.execution_device(),
+                            adapter.execution_provider(),
+                            &error,
+                        ) =>
+                    {
+                        let gpu_error = error.display_text();
+                        let error_category = error.category();
+                        let fallback_started = Instant::now();
+                        let alias = adapter.alias().to_string();
+                        let gpu_model_id = adapter.model_id().to_string();
+                        log::warn!(
+                            "[foundry-asr] event=gpu_fallback_detected alias={} gpu_model={} chunk={}/{} error_category={}",
+                            alias,
+                            gpu_model_id,
+                            index + 1,
+                            audio_paths.len(),
+                            error_category
+                        );
+                        notices(FoundryFallbackNotice::SwitchingToCpu);
+                        let cpu = match adapter.switch_to_cpu(notices).await {
+                            Ok(cpu) => cpu,
+                            Err(cpu_error) => {
                                 log::error!(
-                                    "[foundry-asr] event=cuda_fallback_failed alias={} gpu_model={} fallback_stage=cpu_prepare duration_ms={} error_category=cpu_prepare",
+                                    "[foundry-asr] event=gpu_fallback_failed alias={} gpu_model={} fallback_stage=cpu_prepare duration_ms={} error_category=cpu_prepare",
                                     alias,
                                     gpu_model_id,
                                     fallback_started.elapsed().as_millis()
                                 );
                                 return Err(anyhow::Error::new(FoundryCpuFallbackTerminalError {
-                                    gpu_error: gpu_error.clone(),
-                                    cpu_error: format!("{cpu_error:#}"),
+                                    gpu_error: redact_sensitive_paths(&gpu_error),
+                                    cpu_error: redact_sensitive_paths(&format!("{cpu_error:#}")),
                                 }));
                             }
                         };
                         log::warn!(
-                            "[foundry-asr] event=cuda_fallback_cpu_ready alias={} gpu_model={} cpu_model={} cpu_cache_hit={} duration_ms={}",
+                            "[foundry-asr] event=gpu_fallback_cpu_ready alias={} gpu_model={} cpu_model={} cpu_cache_hit={} duration_ms={}",
                             alias,
                             gpu_model_id,
                             cpu.model_id,
@@ -400,7 +682,7 @@ mod imp {
                         );
                         outcome.used_cpu_fallback = true;
                         outcome.cpu_model_id = Some(cpu.model_id);
-                        fallback_gpu_error = Some(gpu_error);
+                        fallback_gpu_error = Some(redact_sensitive_paths(&gpu_error));
                         fallback_started_at = Some(fallback_started);
                         deadline = Instant::now()
                             .checked_add(audio_timeout)
@@ -411,7 +693,7 @@ mod imp {
                             Ok(text) => text,
                             Err(cpu_error) => {
                                 log::error!(
-                                    "[foundry-asr] event=cuda_fallback_failed alias={} gpu_model={} cpu_model={} fallback_stage=cpu_inference duration_ms={} error_category=cpu_inference",
+                                    "[foundry-asr] event=gpu_fallback_failed alias={} gpu_model={} cpu_model={} fallback_stage=cpu_inference duration_ms={} error_category=cpu_inference",
                                     alias,
                                     gpu_model_id,
                                     outcome.cpu_model_id.as_deref().unwrap_or("unknown"),
@@ -420,8 +702,8 @@ mod imp {
                                 return Err(anyhow::Error::new(FoundryCpuFallbackTerminalError {
                                     gpu_error: fallback_gpu_error
                                         .clone()
-                                        .unwrap_or_else(|| "unknown CUDA error".to_string()),
-                                    cpu_error: format!("{cpu_error:#}"),
+                                        .unwrap_or_else(|| "unknown GPU error".to_string()),
+                                    cpu_error: cpu_error.display_text(),
                                 }));
                             }
                         };
@@ -429,7 +711,7 @@ mod imp {
                     }
                     Err(error) if outcome.used_cpu_fallback => {
                         log::error!(
-                            "[foundry-asr] event=cuda_fallback_failed alias={} gpu_model={} cpu_model={} fallback_stage=cpu_inference duration_ms={} error_category=cpu_inference",
+                            "[foundry-asr] event=gpu_fallback_failed alias={} gpu_model={} cpu_model={} fallback_stage=cpu_inference duration_ms={} error_category=cpu_inference",
                             adapter.alias(),
                             outcome.gpu_model_id.as_deref().unwrap_or("unknown"),
                             outcome.cpu_model_id.as_deref().unwrap_or("unknown"),
@@ -440,16 +722,16 @@ mod imp {
                         return Err(anyhow::Error::new(FoundryCpuFallbackTerminalError {
                             gpu_error: fallback_gpu_error
                                 .clone()
-                                .unwrap_or_else(|| "unknown CUDA error".to_string()),
-                            cpu_error: format!("{error:#}"),
+                                .unwrap_or_else(|| "unknown GPU error".to_string()),
+                            cpu_error: error.display_text(),
                         }));
                     }
-                    Err(error) => return Err(error),
+                    Err(error) => return Err(error.into_anyhow()),
                 }
             }
             if outcome.used_cpu_fallback {
                 log::info!(
-                    "[foundry-asr] event=cuda_fallback_completed alias={} gpu_model={} cpu_model={} duration_ms={}",
+                    "[foundry-asr] event=gpu_fallback_completed alias={} gpu_model={} cpu_model={} duration_ms={}",
                     adapter.alias(),
                     outcome.gpu_model_id.as_deref().unwrap_or("unknown"),
                     outcome.cpu_model_id.as_deref().unwrap_or("unknown"),
@@ -475,214 +757,310 @@ mod imp {
             .ok_or_else(|| anyhow::anyhow!("Foundry Local Whisper total timeout exhausted"))
     }
 
-    async fn collect_foundry_transcription_text<S, E>(
-        mut stream: S,
-    ) -> std::result::Result<String, E>
-    where
-        S: Stream<Item = std::result::Result<AudioTranscriptionResponse, E>> + Unpin,
-    {
-        let mut text = String::new();
-        while let Some(chunk) = stream.next().await {
-            text.push_str(&chunk?.text);
-        }
-        Ok(text)
+    enum InitialLoadOutcome {
+        Loaded(LoadedModelInfo),
+        GpuFallback {
+            primary: PrimaryModelInfo,
+            failure: GpuFailureContext,
+        },
     }
 
-    struct FoundrySdkExecution<'a> {
+    struct FoundrySupervisedExecution<'a> {
         runtime: &'a FoundryLocalRuntime,
-        manager: &'static FoundryLocalManager,
         alias: &'a str,
+        paths: WorkerConfigPaths,
         language_hint: Option<String>,
-        primary: PrimaryModel,
-        loaded: LoadedModel,
+        op: &'a ActiveOpGuard<'a>,
+        primary: PrimaryModelInfo,
+        loaded: Option<LoadedModelInfo>,
+        cpu_supervisor: Option<(FoundryTemporaryCpuFallbackLease, LocalAsrSupervisor)>,
         using_temporary_cpu_fallback: bool,
     }
 
-    impl FoundrySdkExecution<'_> {
-        async fn restore_after_failed_cpu_switch(
-            &self,
-            previous: &LoadedModel,
-            error: anyhow::Error,
-        ) -> Result<FoundryCpuSwitch> {
-            if let Err(restore_error) = self
-                .runtime
-                .restore_loaded_model(self.manager, previous)
-                .await
-            {
-                return Err(error.context(format!(
-                    "CPU fallback also failed to restore GPU model {}: {restore_error:#}",
-                    previous.model_id
-                )));
-            }
-            Err(error)
-        }
-    }
-
-    impl FoundryExecutionAdapter for FoundrySdkExecution<'_> {
+    impl FoundryExecutionAdapter for FoundrySupervisedExecution<'_> {
         fn alias(&self) -> &str {
             self.alias
         }
 
         fn execution_device(&self) -> FoundryExecutionDevice {
-            self.loaded.device
+            self.loaded
+                .as_ref()
+                .map_or(self.primary.device, |loaded| loaded.device)
         }
 
         fn execution_provider(&self) -> Option<&str> {
-            self.loaded.execution_provider.as_deref()
+            self.loaded
+                .as_ref()
+                .and_then(|loaded| loaded.execution_provider.as_deref())
+                .or(self.primary.execution_provider.as_deref())
         }
 
         fn model_id(&self) -> &str {
-            &self.loaded.model_id
+            self.loaded
+                .as_ref()
+                .map_or(self.primary.model_id.as_str(), |loaded| {
+                    loaded.model_id.as_str()
+                })
         }
 
-        async fn transcribe(&mut self, audio_path: &Path, timeout: Duration) -> Result<String> {
-            let mut client = self.loaded.model.create_audio_client();
-            if let Some(language_hint) = self.language_hint.as_deref() {
-                client = client.language(language_hint);
+        async fn transcribe(
+            &mut self,
+            audio_path: &Path,
+            timeout: Duration,
+        ) -> std::result::Result<String, FoundryTranscribeError> {
+            if self.op.is_cancelled() {
+                return Err(FoundryTranscribeError::Cancelled(anyhow::anyhow!(
+                    "Foundry Local Whisper transcription cancelled"
+                )));
             }
-            let model_id = self.loaded.model_id.clone();
-            let result = tokio::time::timeout(timeout, async {
-                let stream = client.transcribe_streaming(audio_path).await?;
-                collect_foundry_transcription_text(stream).await
-            })
+            let Some(loaded) = self.loaded.as_ref() else {
+                return Err(FoundryTranscribeError::Sdk(anyhow::anyhow!(
+                    "Foundry model is not loaded for transcription"
+                )));
+            };
+            let Some(audio_path_str) = audio_path.to_str() else {
+                return Err(FoundryTranscribeError::Sdk(anyhow::anyhow!(
+                    "Foundry audio file path is not valid UTF-8"
+                )));
+            };
+            let model_id = loaded.model_id.clone();
+            let request = WorkerRequest::TranscribeChunk {
+                expected_model_id: model_id.clone(),
+                audio_path: audio_path_str.to_string(),
+                language_hint: self.language_hint.clone(),
+            };
+            let supervisor = if self.using_temporary_cpu_fallback {
+                self.cpu_supervisor
+                    .as_ref()
+                    .map(|(_, supervisor)| supervisor)
+                    .ok_or_else(|| {
+                        FoundryTranscribeError::Sdk(anyhow::anyhow!(
+                            "Foundry CPU fallback worker is not active"
+                        ))
+                    })?
+            } else {
+                &self.runtime.supervisor
+            };
+
+            match call_worker(
+                supervisor,
+                &request,
+                timeout,
+                &self.op.cancelled,
+                &self.op.cancel_notify,
+            )
             .await
-            .with_context(|| {
-                format!(
-                    "transcribe audio with Foundry model {model_id} timed out after {} seconds",
-                    timeout.as_secs()
-                )
-            })?
-            .with_context(|| format!("transcribe audio with Foundry model {model_id}"))?;
-            Ok(result)
+            {
+                WorkerCallOutcome::Reply(WorkerReply::Transcribed { text }) => Ok(text),
+                WorkerCallOutcome::Reply(WorkerReply::Error(failure)) => {
+                    if failure.kind == WorkerFailureKind::ModelNotLoaded && !self.using_temporary_cpu_fallback {
+                        self.runtime.stop_primary_worker();
+                        return Err(FoundryTranscribeError::ProcessFailure(anyhow::anyhow!(
+                            "{}",
+                            failure.message
+                        )));
+                    }
+                    Err(FoundryTranscribeError::Sdk(anyhow::anyhow!(
+                        "{}",
+                        failure.message
+                    )))
+                }
+                WorkerCallOutcome::Reply(_) => Err(FoundryTranscribeError::Sdk(anyhow::anyhow!(
+                    "unexpected Foundry worker reply during transcription"
+                ))),
+                WorkerCallOutcome::Cancelled => Err(FoundryTranscribeError::Cancelled(
+                    anyhow::anyhow!("Foundry Local Whisper transcription cancelled"),
+                )),
+                WorkerCallOutcome::ProcessFailure(message) => {
+                    if self.using_temporary_cpu_fallback {
+                        self.stop_temp_cpu();
+                    } else {
+                        self.runtime.stop_primary_worker();
+                    }
+                    Err(FoundryTranscribeError::ProcessFailure(anyhow::anyhow!(
+                        "transcribe audio with Foundry model {model_id} failed: {message}"
+                    )))
+                }
+                WorkerCallOutcome::TransportError(message) => Err(FoundryTranscribeError::Sdk(
+                    anyhow::anyhow!("Foundry worker error for model {model_id}: {message}"),
+                )),
+            }
         }
 
         async fn switch_to_cpu(
             &mut self,
             notices: &FoundryFallbackNoticeCallback,
         ) -> Result<FoundryCpuSwitch> {
+            self.op
+                .check_cancelled("Foundry Local Whisper prepare cancelled")?;
+
+            // Tear down the failed/tainted GPU worker so VRAM is freed immediately
+            // and the CPU retry always runs inside an independent clean process.
+            self.runtime.stop_primary_worker();
+            self.loaded = None;
+
             let lease = self.runtime.next_temporary_cpu_fallback_lease();
-            self.runtime.check_prepare_cancelled()?;
-            let cpu_model = self
-                .runtime
-                .cpu_variant_model(self.manager, self.alias)
-                .await?;
-            self.runtime.check_prepare_cancelled()?;
-            let cpu_model_id = cpu_model.id().to_string();
-            let cached = cpu_model
-                .is_cached()
-                .await
-                .with_context(|| format!("check Foundry CPU model cache {cpu_model_id}"))?;
+            let cpu_supervisor = LocalAsrSupervisor::new(FOUNDRY_WORKER_BACKEND);
+            self.op
+                .set_temp_cpu_supervisor(lease, cpu_supervisor.clone());
+            self.cpu_supervisor = Some((lease, cpu_supervisor.clone()));
+
+            let download_request = WorkerRequest::DownloadModel {
+                paths: self.paths.clone(),
+                alias: self.alias.to_string(),
+                preferred_model_id: None,
+                force_cpu: true,
+            };
+            let notices_for_download = Arc::clone(notices);
+            let cancelled_for_download = Arc::clone(&self.op.cancelled);
+            let download_outcome = call_worker_with_progress(
+                &cpu_supervisor,
+                &download_request,
+                FOUNDRY_DOWNLOAD_TIMEOUT,
+                &self.op.cancelled,
+                &self.op.cancel_notify,
+                move |event| {
+                    if cancelled_for_download.load(Ordering::Acquire) {
+                        return;
+                    }
+                    if matches!(event, WorkerProgress::DownloadingCpu) {
+                        notices_for_download(FoundryFallbackNotice::DownloadingCpu);
+                    }
+                },
+            )
+            .await;
+
+            let downloaded = match download_outcome {
+                WorkerCallOutcome::Reply(WorkerReply::Downloaded(info)) => info,
+                WorkerCallOutcome::Reply(WorkerReply::Error(failure)) => {
+                    self.stop_temp_cpu();
+                    anyhow::bail!("{}", failure.message);
+                }
+                WorkerCallOutcome::Reply(_) => {
+                    self.stop_temp_cpu();
+                    anyhow::bail!("unexpected Foundry worker reply during CPU model preparation");
+                }
+                WorkerCallOutcome::Cancelled => {
+                    self.stop_temp_cpu();
+                    anyhow::bail!("Foundry Local Whisper prepare cancelled during CPU download");
+                }
+                WorkerCallOutcome::ProcessFailure(message)
+                | WorkerCallOutcome::TransportError(message) => {
+                    self.stop_temp_cpu();
+                    anyhow::bail!("prepare Foundry CPU model failed: {message}");
+                }
+            };
+
+            if self.op.is_cancelled() {
+                self.stop_temp_cpu();
+                anyhow::bail!("Foundry Local Whisper prepare cancelled during CPU download");
+            }
+
+            let cpu_model_id = downloaded.model_id.clone();
             log::info!(
                 "[foundry-asr] event=cpu_variant_selected alias={} gpu_model={} cpu_model={} cpu_cache_hit={}",
                 self.alias,
-                self.loaded.model_id,
+                self.primary.model_id,
                 cpu_model_id,
-                cached
+                downloaded.cache_hit
             );
-            if !cached {
-                notices(FoundryFallbackNotice::DownloadingCpu);
-                log::info!(
-                    "[foundry-asr] event=cpu_download_started alias={} cpu_model={}",
-                    self.alias,
-                    cpu_model_id
-                );
-                cpu_model
-                    .download_builder()
-                    .cancel(Arc::clone(&self.runtime.cancel_prepare))
-                    .run()
-                    .await
-                    .with_context(|| format!("download Foundry CPU model {cpu_model_id}"))?;
-                log::info!(
-                    "[foundry-asr] event=cpu_download_completed alias={} cpu_model={}",
-                    self.alias,
-                    cpu_model_id
-                );
-            }
-            self.runtime.check_prepare_cancelled()?;
 
-            let previous = self.loaded.clone();
-            if let Err(error) = FoundryLocalRuntime::unload_model(&previous).await {
-                return Err(error.context(format!(
-                    "unload GPU model {} before CPU fallback",
-                    previous.model_id
-                )));
-            }
-            self.runtime.clear_loaded_if_model_id(&previous.model_id);
+            let pending_loaded = LoadedModelInfo {
+                alias: self.alias.to_string(),
+                model_id: cpu_model_id.clone(),
+                device: FoundryExecutionDevice::Cpu,
+                execution_provider: downloaded.execution_provider.clone(),
+                temporary_cpu_fallback_lease: Some(lease),
+            };
+            self.runtime.set_temporary_cpu_loaded(pending_loaded);
 
-            let loaded = LoadedModel::new(self.alias, Arc::clone(&cpu_model), Some(lease));
+            let load_request = WorkerRequest::LoadModel {
+                paths: self.paths.clone(),
+                alias: self.alias.to_string(),
+                preferred_model_id: Some(cpu_model_id.clone()),
+                force_cpu: true,
+            };
+            let load_result = match call_worker(
+                &cpu_supervisor,
+                &load_request,
+                FOUNDRY_LOAD_TIMEOUT,
+                &self.op.cancelled,
+                &self.op.cancel_notify,
+            )
+            .await
             {
-                let mut state = self.runtime.state.lock();
-                state.manager = Some(self.manager);
-                state.loaded = Some(loaded.clone());
-            }
+                WorkerCallOutcome::Reply(WorkerReply::Prepared(info)) => Ok(info),
+                WorkerCallOutcome::Reply(WorkerReply::Error(failure)) => {
+                    Err(anyhow::anyhow!("{}", failure.message))
+                }
+                WorkerCallOutcome::Reply(_) => Err(anyhow::anyhow!(
+                    "unexpected Foundry worker reply during CPU load"
+                )),
+                WorkerCallOutcome::Cancelled => Err(anyhow::anyhow!(
+                    "Foundry Local Whisper prepare cancelled during CPU load"
+                )),
+                WorkerCallOutcome::ProcessFailure(message)
+                | WorkerCallOutcome::TransportError(message) => Err(anyhow::anyhow!(
+                    "load Foundry CPU model {cpu_model_id} failed: {message}"
+                )),
+            };
 
-            log::info!(
-                "[foundry-asr] event=cpu_load_started alias={} cpu_model={}",
-                self.alias,
-                cpu_model_id
-            );
-            let load_result = cpu_model
-                .load()
-                .await
-                .with_context(|| format!("load Foundry CPU model {cpu_model_id}"));
-            let cancellation_error = self.runtime.check_prepare_cancelled().err();
-            match cpu_load_completion(load_result.is_ok(), cancellation_error.is_some()) {
-                FoundryCpuLoadCompletion::UseCpu => {}
+            match cpu_load_completion(load_result.is_ok(), self.op.is_cancelled()) {
+                FoundryCpuLoadCompletion::UseCpu => {
+                    let prepared = load_result.expect("UseCpu requires Ok load result");
+                    let loaded = LoadedModelInfo::from_prepared(prepared, Some(lease));
+                    self.runtime.set_temporary_cpu_loaded(loaded.clone());
+                    self.loaded = Some(loaded);
+                    self.using_temporary_cpu_fallback = true;
+                    log::warn!(
+                        "[foundry-asr] event=cpu_load_completed alias={} gpu_model={} cpu_model={} cpu_cache_hit={}",
+                        self.alias,
+                        self.primary.model_id,
+                        cpu_model_id,
+                        downloaded.cache_hit
+                    );
+                    Ok(FoundryCpuSwitch {
+                        model_id: cpu_model_id,
+                        cache_hit: downloaded.cache_hit,
+                    })
+                }
                 FoundryCpuLoadCompletion::RestorePrimary => {
                     let error = load_result.expect_err("failed CPU load must carry an error");
-                    if let Err(cleanup_error) = FoundryLocalRuntime::unload_model(&loaded).await {
-                        return Err(error.context(format!(
-                            "temporary CPU model {cpu_model_id} also failed to unload; preserving temporary runtime state: {cleanup_error:#}"
-                        )));
-                    }
-                    self.runtime.clear_loaded_if_model_id(&loaded.model_id);
-                    return self.restore_after_failed_cpu_switch(&previous, error).await;
+                    self.stop_temp_cpu();
+                    Err(error)
                 }
                 FoundryCpuLoadCompletion::Cancelled => {
-                    let error = cancellation_error
-                        .expect("cancelled CPU load completion must carry a cancellation error");
-                    if let Err(cleanup_error) = FoundryLocalRuntime::unload_model(&loaded).await {
-                        return Err(error.context(format!(
-                            "cancelled temporary CPU model {cpu_model_id} also failed to unload; preserving temporary runtime state: {cleanup_error:#}"
-                        )));
-                    }
-                    self.runtime.clear_loaded_if_model_id(&loaded.model_id);
-                    return Err(error);
+                    self.stop_temp_cpu();
+                    anyhow::bail!("Foundry Local Whisper prepare cancelled during CPU load");
                 }
             }
-
-            self.loaded = loaded;
-            self.using_temporary_cpu_fallback = true;
-            log::warn!(
-                "[foundry-asr] event=cpu_load_completed alias={} gpu_model={} cpu_model={} cpu_cache_hit={}",
-                self.alias,
-                previous.model_id,
-                self.loaded.model_id,
-                cached
-            );
-            Ok(FoundryCpuSwitch {
-                model_id: cpu_model_id,
-                cache_hit: cached,
-            })
         }
 
         async fn finish(&mut self) -> Result<()> {
-            if self.using_temporary_cpu_fallback {
-                FoundryLocalRuntime::unload_model(&self.loaded).await?;
-                self.runtime.clear_loaded_if_model_id(&self.loaded.model_id);
-                self.using_temporary_cpu_fallback = false;
-            }
+            self.stop_temp_cpu();
+            self.using_temporary_cpu_fallback = false;
             Ok(())
+        }
+    }
+
+    impl FoundrySupervisedExecution<'_> {
+        fn stop_temp_cpu(&mut self) {
+            if let Some((lease, cpu_sup)) = self.cpu_supervisor.take() {
+                cpu_sup.stop();
+                self.runtime.clear_temporary_cpu_loaded(lease);
+                self.op.clear_temp_cpu_supervisor();
+            }
         }
     }
 
     pub struct FoundryLocalRuntime {
         lifecycle: AsyncMutex<()>,
-        execution_providers_ready: OnceCell<()>,
-        restart_after_download: AtomicBool,
+        supervisor: LocalAsrSupervisor,
         cancel_prepare: Arc<AtomicBool>,
         temporary_cpu_fallback_sequence: AtomicU64,
         route_epoch: AtomicU64,
+        last_cancelled_route: AtomicU64,
+        op_sequence: AtomicU64,
         state: Mutex<RuntimeState>,
     }
 
@@ -696,11 +1074,12 @@ mod imp {
         pub fn new() -> Self {
             Self {
                 lifecycle: AsyncMutex::new(()),
-                execution_providers_ready: OnceCell::new(),
-                restart_after_download: AtomicBool::new(false),
+                supervisor: LocalAsrSupervisor::new(FOUNDRY_WORKER_BACKEND),
                 cancel_prepare: Arc::new(AtomicBool::new(false)),
                 temporary_cpu_fallback_sequence: AtomicU64::new(0),
                 route_epoch: AtomicU64::new(0),
+                last_cancelled_route: AtomicU64::new(u64::MAX),
+                op_sequence: AtomicU64::new(0),
                 state: Mutex::new(RuntimeState::default()),
             }
         }
@@ -711,11 +1090,8 @@ mod imp {
             runtime_source: &str,
         ) -> FoundryRuntimeStatus {
             let loaded_model_id = self
-                .state
-                .lock()
-                .loaded
-                .as_ref()
-                .map(|loaded| loaded.model_id.clone());
+                .reconcile_loaded_snapshot()
+                .map(|loaded| loaded.model_id);
             let native_ready = loaded_model_id.is_some();
             FoundryRuntimeStatus {
                 provider_id: PROVIDER_ID.into(),
@@ -730,15 +1106,42 @@ mod imp {
         }
 
         pub(crate) fn is_loaded_for(&self, alias: &str) -> bool {
-            self.state
-                .lock()
-                .loaded
-                .as_ref()
+            self.reconcile_loaded_snapshot()
                 .is_some_and(|loaded| loaded.alias == alias)
         }
 
+        /// Process isolation tears down the Foundry SDK singleton with the worker process,
+        /// so downloads and storage rebinds never require restarting OpenLess.
         pub fn restart_required(&self) -> bool {
-            self.restart_after_download.load(Ordering::Acquire)
+            false
+        }
+
+        pub fn storage_configuration_locked(&self) -> bool {
+            false
+        }
+
+        /// Immediately tears down any running worker so the next call binds the new storage root.
+        pub fn rebind_storage(&self) {
+            self.advance_route_epoch();
+            let temp_cpu = {
+                let mut state = self.state.lock();
+                state.worker_epoch = state.worker_epoch.wrapping_add(1);
+                state.loaded = None;
+                state.primary_by_alias.clear();
+                let mut temp = None;
+                if let Some(op) = state.active_op.as_mut() {
+                    op.cancelled.store(true, Ordering::SeqCst);
+                    op.cancel_notify.notify_one();
+                    if let Some((_, cpu_sup)) = op.temp_cpu_supervisor.take() {
+                        temp = Some(cpu_sup);
+                    }
+                }
+                temp
+            };
+            self.supervisor.stop();
+            if let Some(cpu_sup) = temp_cpu {
+                cpu_sup.stop();
+            }
         }
 
         pub async fn download_with_progress<F>(
@@ -750,36 +1153,98 @@ mod imp {
         where
             F: Fn(FoundryPrepareProgressPayload) + Send + Sync + 'static,
         {
-            self.restart_after_download.store(true, Ordering::Release);
+            self.download_with_progress_inner(alias, runtime_source, progress)
+                .await
+                .map_err(sanitize_error)
+        }
+
+        async fn download_with_progress_inner<F>(
+            &self,
+            alias: &str,
+            runtime_source: &str,
+            progress: F,
+        ) -> Result<()>
+        where
+            F: Fn(FoundryPrepareProgressPayload) + Send + Sync + 'static,
+        {
             self.advance_route_epoch();
             let _lifecycle = self.lifecycle.lock().await;
             self.cancel_prepare.store(false, Ordering::SeqCst);
+            let op = self.begin_active_op(ActiveOpKind::Prepare, None);
             let source = foundry_native::normalize_runtime_source(runtime_source);
+            let progress: FoundryPrepareProgressCallback = Arc::new(progress);
+
+            if !foundry_native::runtime_ready() {
+                self.stop_primary_worker();
+            }
+
             let result = async {
-                let loaded = self
-                    .ensure_loaded_locked(alias, source, Arc::new(progress), true)
+                self.ensure_native_runtime_cancellable(alias, source, &progress, &op)
                     .await?;
-                let path = loaded
-                    .model
-                    .path()
-                    .await
+                op.check_cancelled("Foundry Local Whisper prepare cancelled")?;
+
+                let paths = resolve_worker_config_paths();
+                let request = WorkerRequest::DownloadModel {
+                    paths,
+                    alias: alias.to_string(),
+                    preferred_model_id: None,
+                    force_cpu: false,
+                };
+                let progress_cb = Arc::clone(&progress);
+                let cancelled_for_cb = Arc::clone(&op.cancelled);
+                let outcome = call_worker_with_progress(
+                    &self.supervisor,
+                    &request,
+                    FOUNDRY_DOWNLOAD_TIMEOUT,
+                    &op.cancelled,
+                    &op.cancel_notify,
+                    move |event| {
+                        if cancelled_for_cb.load(Ordering::Acquire) {
+                            return;
+                        }
+                        if let WorkerProgress::Prepare(payload) = event {
+                            progress_cb(payload);
+                        }
+                    },
+                )
+                .await;
+
+                let downloaded = match outcome {
+                    WorkerCallOutcome::Reply(WorkerReply::Downloaded(info)) => info,
+                    WorkerCallOutcome::Reply(WorkerReply::Error(failure)) => {
+                        anyhow::bail!("{}", failure.message);
+                    }
+                    WorkerCallOutcome::Reply(_) => {
+                        anyhow::bail!("unexpected Foundry worker reply during download");
+                    }
+                    WorkerCallOutcome::Cancelled => {
+                        anyhow::bail!("Foundry Local Whisper prepare cancelled");
+                    }
+                    WorkerCallOutcome::ProcessFailure(message)
+                    | WorkerCallOutcome::TransportError(message) => {
+                        anyhow::bail!("download Foundry model {alias} failed: {message}");
+                    }
+                };
+                op.check_cancelled("Foundry Local Whisper prepare cancelled")?;
+
+                let path = downloaded
+                    .model_path
                     .context("get downloaded Foundry model path")?;
-                super::super::native_model_receipt::record(
-                    &crate::persistence::foundry_model_cache_root()?,
+                let cache_root = crate::persistence::foundry_model_cache_root()
+                    .context("resolve Foundry model cache directory")?;
+                super::super::native_model_receipt::record(&cache_root, alias, &path)
+                    .context("record downloaded Foundry model receipt")?;
+                progress(FoundryPrepareProgressPayload::finished(
                     alias,
-                    &path,
-                )?;
+                    format!("{} ready", model_display_label(alias)),
+                ));
                 Ok::<(), anyhow::Error>(())
             }
             .await;
-            let released = self.release_now_locked().await;
-            match (result, released) {
-                (Err(error), Err(release)) => {
-                    Err(error.context(format!("also failed to unload: {release:#}")))
-                }
-                (Err(error), _) | (_, Err(error)) => Err(error),
-                _ => Ok(()),
-            }
+
+            // Stop the download worker so resources and DLL handles are released cleanly.
+            self.stop_primary_worker();
+            result
         }
 
         pub async fn ensure_loaded(&self, alias: &str, runtime_source: &str) -> Result<String> {
@@ -796,58 +1261,214 @@ mod imp {
         where
             F: Fn(FoundryPrepareProgressPayload) + Send + Sync + 'static,
         {
+            self.ensure_loaded_with_progress_inner(alias, runtime_source, progress)
+                .await
+                .map_err(sanitize_error)
+        }
+
+        async fn ensure_loaded_with_progress_inner<F>(
+            &self,
+            alias: &str,
+            runtime_source: &str,
+            progress: F,
+        ) -> Result<String>
+        where
+            F: Fn(FoundryPrepareProgressPayload) + Send + Sync + 'static,
+        {
             self.advance_route_epoch();
             let _lifecycle = self.lifecycle.lock().await;
             self.cancel_prepare.store(false, Ordering::SeqCst);
-            let progress: FoundryPrepareProgressCallback = Arc::new(progress);
-            let raw = Arc::clone(&progress);
+            let op = self.begin_active_op(ActiveOpKind::Prepare, None);
+            let raw: FoundryPrepareProgressCallback = Arc::new(progress);
             let last_emit = Arc::new(AtomicU64::new(0));
             let progress: FoundryPrepareProgressCallback = Arc::new(move |payload| {
-                if payload.percent.is_some() {
+                let is_boundary = payload
+                    .percent
+                    .is_none_or(|percent| percent <= 0.0 || percent >= 100.0);
+                if !is_boundary {
                     let now = now_millis();
-                    if now - last_emit.load(Ordering::Relaxed) < PROGRESS_EMIT_MIN_INTERVAL_MS {
+                    if now.saturating_sub(last_emit.load(Ordering::Relaxed))
+                        < PROGRESS_EMIT_MIN_INTERVAL_MS
+                    {
                         return;
                     }
                     last_emit.store(now, Ordering::Relaxed);
                 }
                 raw(payload);
             });
-            let runtime_source = foundry_native::normalize_runtime_source(runtime_source);
-            Ok(self
-                .ensure_loaded_locked(alias, runtime_source, progress, false)
-                .await?
-                .model_id)
+
+            self.ensure_model_downloaded(alias)?;
+            if let Some(loaded) = self.cached_loaded_model(alias) {
+                progress(FoundryPrepareProgressPayload::finished(
+                    alias,
+                    "Foundry model already loaded",
+                ));
+                return Ok(loaded.model_id);
+            }
+
+            let source = foundry_native::normalize_runtime_source(runtime_source);
+            self.ensure_native_runtime_cancellable(alias, source, &progress, &op)
+                .await?;
+            op.check_cancelled("Foundry Local Whisper prepare cancelled")?;
+
+            let paths = resolve_worker_config_paths();
+            let preferred_model_id = self
+                .primary_model_snapshot(alias)
+                .map(|primary| primary.model_id);
+            let started_worker_epoch = self.worker_epoch_snapshot();
+            let request = WorkerRequest::LoadModel {
+                paths,
+                alias: alias.to_string(),
+                preferred_model_id,
+                force_cpu: false,
+            };
+
+            let progress_cb = Arc::clone(&progress);
+            let cancelled_for_cb = Arc::clone(&op.cancelled);
+            let outcome = call_worker_with_progress(
+                &self.supervisor,
+                &request,
+                FOUNDRY_LOAD_TIMEOUT,
+                &op.cancelled,
+                &op.cancel_notify,
+                move |event| {
+                    if cancelled_for_cb.load(Ordering::Acquire) {
+                        return;
+                    }
+                    if let WorkerProgress::Prepare(payload) = event {
+                        progress_cb(payload);
+                    }
+                },
+            )
+            .await;
+
+            match outcome {
+                WorkerCallOutcome::Reply(WorkerReply::Prepared(info)) => {
+                    if let Some(cleared) = info.cleared_primary_model_id.as_deref() {
+                        self.clear_primary_if_model_id(alias, cleared);
+                    }
+                    if op.is_cancelled() || self.worker_epoch_snapshot() != started_worker_epoch {
+                        self.stop_primary_worker();
+                        anyhow::bail!("Foundry Local Whisper prepare cancelled");
+                    }
+                    let model_id = info.model_id.clone();
+                    let loaded = LoadedModelInfo::from_prepared(info, None);
+                    if !self.set_primary_loaded_if_epoch(started_worker_epoch, loaded) {
+                        self.stop_primary_worker();
+                        anyhow::bail!("Foundry Local Whisper prepare cancelled");
+                    }
+                    Ok(model_id)
+                }
+                WorkerCallOutcome::Reply(WorkerReply::Error(failure)) => {
+                    if let Some(cleared) = failure.cleared_primary_model_id.as_deref() {
+                        self.clear_primary_if_model_id(alias, cleared);
+                    }
+                    if failure.kind == WorkerFailureKind::PrimaryLoadFailed {
+                        self.stop_primary_worker();
+                    }
+                    anyhow::bail!("{}", failure.message)
+                }
+                WorkerCallOutcome::Reply(_) => {
+                    self.stop_primary_worker();
+                    anyhow::bail!("unexpected Foundry worker reply during load")
+                }
+                WorkerCallOutcome::Cancelled => {
+                    self.stop_primary_worker();
+                    anyhow::bail!("Foundry Local Whisper prepare cancelled")
+                }
+                WorkerCallOutcome::ProcessFailure(message)
+                | WorkerCallOutcome::TransportError(message) => {
+                    self.stop_primary_worker();
+                    anyhow::bail!("load Foundry model {alias} failed: {message}")
+                }
+            }
         }
 
         pub fn request_cancel_prepare(&self) {
             self.advance_route_epoch();
             self.cancel_prepare.store(true, Ordering::SeqCst);
+            let temp_cpu = {
+                let mut state = self.state.lock();
+                state.worker_epoch = state.worker_epoch.wrapping_add(1);
+                state.loaded = None;
+                let mut temp = None;
+                if let Some(op) = state.active_op.as_mut() {
+                    op.cancelled.store(true, Ordering::SeqCst);
+                    op.cancel_notify.notify_one();
+                    if let Some((_, cpu_sup)) = op.temp_cpu_supervisor.take() {
+                        temp = Some(cpu_sup);
+                    }
+                }
+                temp
+            };
+            self.supervisor.stop();
+            if let Some(cpu_sup) = temp_cpu {
+                cpu_sup.stop();
+            }
         }
 
         pub(crate) fn request_cancel_transcription(
             &self,
             expected_epoch: FoundryRouteEpoch,
         ) -> Option<FoundryTemporaryCpuFallbackLease> {
-            let state = self.state.lock();
-            let current = self.route_epoch.load(Ordering::SeqCst);
-            if current != expected_epoch.0
-                || self
-                    .route_epoch
-                    .compare_exchange(
-                        current,
-                        current.wrapping_add(1),
-                        Ordering::SeqCst,
-                        Ordering::SeqCst,
-                    )
-                    .is_err()
-            {
-                return None;
+            let (lease, stop_primary, stop_cpu) = {
+                let mut state = self.state.lock();
+                let current = self.route_epoch.load(Ordering::SeqCst);
+                if current != expected_epoch.0
+                    || self
+                        .route_epoch
+                        .compare_exchange(
+                            current,
+                            current.wrapping_add(1),
+                            Ordering::SeqCst,
+                            Ordering::SeqCst,
+                        )
+                        .is_err()
+                {
+                    return None;
+                }
+                self.last_cancelled_route
+                    .store(expected_epoch.0, Ordering::SeqCst);
+                self.cancel_prepare.store(true, Ordering::SeqCst);
+
+                let mut lease = state
+                    .loaded
+                    .as_ref()
+                    .and_then(|loaded| loaded.temporary_cpu_fallback_lease);
+                let mut stop_primary = false;
+                let mut stop_cpu = None;
+
+                if let Some(op) = state
+                    .active_op
+                    .as_mut()
+                    .filter(|op| op.route_epoch == Some(expected_epoch))
+                {
+                    op.cancelled.store(true, Ordering::SeqCst);
+                    op.cancel_notify.notify_one();
+                    if let Some((temp_lease, cpu_sup)) = op.temp_cpu_supervisor.take() {
+                        lease = lease.or(Some(temp_lease));
+                        stop_cpu = Some(cpu_sup);
+                        if state.loaded.as_ref().is_some_and(|loaded| {
+                            loaded.temporary_cpu_fallback_lease == Some(temp_lease)
+                        }) {
+                            state.loaded.take();
+                        }
+                    } else {
+                        stop_primary = true;
+                        state.worker_epoch = state.worker_epoch.wrapping_add(1);
+                        state.loaded = None;
+                    }
+                }
+                (lease, stop_primary, stop_cpu)
+            };
+
+            if stop_primary {
+                self.supervisor.stop();
             }
-            self.cancel_prepare.store(true, Ordering::SeqCst);
-            state
-                .loaded
-                .as_ref()
-                .and_then(|loaded| loaded.temporary_cpu_fallback_lease)
+            if let Some(cpu_sup) = stop_cpu {
+                cpu_sup.stop();
+            }
+            lease
         }
 
         #[cfg(test)]
@@ -856,6 +1477,15 @@ mod imp {
         }
 
         pub(crate) async fn transcribe_audio_files(
+            &self,
+            request: FoundryTranscribeRequest<'_>,
+        ) -> Result<FoundryTranscriptionOutcome> {
+            self.transcribe_audio_files_inner(request)
+                .await
+                .map_err(sanitize_error)
+        }
+
+        async fn transcribe_audio_files_inner(
             &self,
             request: FoundryTranscribeRequest<'_>,
         ) -> Result<FoundryTranscriptionOutcome> {
@@ -868,38 +1498,220 @@ mod imp {
                 audio_timeout,
                 notices,
             } = request;
+
             let _lifecycle = self.lifecycle.lock().await;
+            if self.last_cancelled_route.load(Ordering::SeqCst) == route_epoch.0 {
+                anyhow::bail!("Foundry Local Whisper transcription cancelled");
+            }
             self.cancel_prepare.store(false, Ordering::SeqCst);
-            let runtime_source = foundry_native::normalize_runtime_source(runtime_source);
-            let loaded = self
-                .ensure_loaded_locked(alias, runtime_source, Arc::new(|_| {}), false)
+            let op = self.begin_active_op(ActiveOpKind::Transcribe, Some(route_epoch));
+            let source = foundry_native::normalize_runtime_source(runtime_source);
+            let paths = resolve_worker_config_paths();
+
+            let initial = self
+                .load_primary_for_transcribe(alias, source, &paths, &op)
                 .await?;
-            let manager = self.manager()?;
-            let primary = PrimaryModel::from_loaded(&loaded);
-            let mut execution = FoundrySdkExecution {
+
+            let (primary, loaded, initial_gpu_failure) = match initial {
+                InitialLoadOutcome::Loaded(loaded) => {
+                    let primary = PrimaryModelInfo::from_loaded(&loaded);
+                    (primary, Some(loaded), None)
+                }
+                InitialLoadOutcome::GpuFallback { primary, failure } => {
+                    (primary, None, Some(failure))
+                }
+            };
+
+            let mut execution = FoundrySupervisedExecution {
                 runtime: self,
-                manager,
                 alias,
+                paths,
                 language_hint: normalized_language_hint(language_hint),
-                primary,
+                op: &op,
+                primary: primary.clone(),
                 loaded,
+                cpu_supervisor: None,
                 using_temporary_cpu_fallback: false,
             };
-            let mut outcome = transcribe_recording_with_adapter(
+
+            let mut outcome = transcribe_recording_with_initial_failure(
                 &mut execution,
                 audio_paths,
                 audio_timeout,
                 &notices,
+                initial_gpu_failure,
             )
             .await?;
+
+            if op.is_cancelled() {
+                anyhow::bail!("Foundry Local Whisper transcription cancelled");
+            }
+
             if outcome.used_cpu_fallback {
                 outcome.primary_recovery = Some(FoundryPrimaryRecoveryToken::new(
                     alias,
-                    execution.primary.model_id.clone(),
+                    primary.model_id,
                     route_epoch,
                 ));
             }
             Ok(outcome)
+        }
+
+        async fn load_primary_for_transcribe(
+            &self,
+            alias: &str,
+            runtime_source: RuntimeSource,
+            paths: &WorkerConfigPaths,
+            op: &ActiveOpGuard<'_>,
+        ) -> Result<InitialLoadOutcome> {
+            self.ensure_model_downloaded(alias)?;
+            if let Some(loaded) = self.cached_loaded_model(alias) {
+                return Ok(InitialLoadOutcome::Loaded(loaded));
+            }
+
+            let noop_progress: FoundryPrepareProgressCallback = Arc::new(|_| {});
+            self.ensure_native_runtime_cancellable(alias, runtime_source, &noop_progress, op)
+                .await?;
+            op.check_cancelled("Foundry Local Whisper transcription cancelled")?;
+
+            let prior_primary = self.primary_model_snapshot(alias);
+            let preferred_model_id = prior_primary.as_ref().map(|primary| primary.model_id.clone());
+            let started_worker_epoch = self.worker_epoch_snapshot();
+            let request = WorkerRequest::LoadModel {
+                paths: paths.clone(),
+                alias: alias.to_string(),
+                preferred_model_id,
+                force_cpu: false,
+            };
+
+            let selected_primary: Arc<Mutex<Option<PrimaryModelInfo>>> = Arc::new(Mutex::new(None));
+            let selected_for_cb = Arc::clone(&selected_primary);
+            let outcome = call_worker_with_progress(
+                &self.supervisor,
+                &request,
+                FOUNDRY_LOAD_TIMEOUT,
+                &op.cancelled,
+                &op.cancel_notify,
+                move |event| {
+                    if let WorkerProgress::SelectedPrimary {
+                        alias,
+                        model_id,
+                        device,
+                        execution_provider,
+                    } = event
+                    {
+                        *selected_for_cb.lock() = Some(PrimaryModelInfo {
+                            alias,
+                            model_id,
+                            device,
+                            execution_provider,
+                        });
+                    }
+                },
+            )
+            .await;
+
+            match outcome {
+                WorkerCallOutcome::Reply(WorkerReply::Prepared(info)) => {
+                    if let Some(cleared) = info.cleared_primary_model_id.as_deref() {
+                        self.clear_primary_if_model_id(alias, cleared);
+                    }
+                    if op.is_cancelled() || self.worker_epoch_snapshot() != started_worker_epoch {
+                        self.stop_primary_worker();
+                        anyhow::bail!("Foundry Local Whisper transcription cancelled");
+                    }
+                    let loaded = LoadedModelInfo::from_prepared(info, None);
+                    if !self.set_primary_loaded_if_epoch(started_worker_epoch, loaded.clone()) {
+                        self.stop_primary_worker();
+                        anyhow::bail!("Foundry Local Whisper transcription cancelled");
+                    }
+                    Ok(InitialLoadOutcome::Loaded(loaded))
+                }
+                WorkerCallOutcome::Reply(WorkerReply::Error(failure)) => {
+                    if let Some(cleared) = failure.cleared_primary_model_id.as_deref() {
+                        self.clear_primary_if_model_id(alias, cleared);
+                    }
+                    if failure.kind == WorkerFailureKind::PrimaryLoadFailed {
+                        self.stop_primary_worker();
+                    }
+                    let device = failure
+                        .device
+                        .or_else(|| selected_primary.lock().as_ref().map(|p| p.device))
+                        .or_else(|| prior_primary.as_ref().map(|p| p.device))
+                        .unwrap_or(FoundryExecutionDevice::Other);
+                    let execution_provider = failure
+                        .execution_provider
+                        .clone()
+                        .or_else(|| {
+                            selected_primary
+                                .lock()
+                                .as_ref()
+                                .and_then(|p| p.execution_provider.clone())
+                        })
+                        .or_else(|| {
+                            prior_primary
+                                .as_ref()
+                                .and_then(|p| p.execution_provider.clone())
+                        });
+                    if failure.kind == WorkerFailureKind::PrimaryLoadFailed
+                        && is_cuda_fallback_candidate(
+                            device,
+                            execution_provider.as_deref(),
+                            &failure.message,
+                        )
+                    {
+                        let model_id = failure
+                            .model_id
+                            .or_else(|| selected_primary.lock().as_ref().map(|p| p.model_id.clone()))
+                            .or_else(|| prior_primary.as_ref().map(|p| p.model_id.clone()))
+                            .unwrap_or_else(|| alias.to_string());
+                        return Ok(InitialLoadOutcome::GpuFallback {
+                            primary: PrimaryModelInfo {
+                                alias: alias.to_string(),
+                                model_id: model_id.clone(),
+                                device,
+                                execution_provider,
+                            },
+                            failure: GpuFailureContext {
+                                gpu_model_id: model_id,
+                                gpu_error: failure.message,
+                                error_category: "cudnn_cuda",
+                            },
+                        });
+                    }
+                    anyhow::bail!("{}", failure.message)
+                }
+                WorkerCallOutcome::Reply(_) => {
+                    self.stop_primary_worker();
+                    anyhow::bail!("unexpected Foundry worker reply during load")
+                }
+                WorkerCallOutcome::Cancelled => {
+                    self.stop_primary_worker();
+                    anyhow::bail!("Foundry Local Whisper transcription cancelled")
+                }
+                WorkerCallOutcome::ProcessFailure(message) => {
+                    self.stop_primary_worker();
+                    let candidate = selected_primary.lock().clone().or(prior_primary);
+                    if let Some(primary) =
+                        candidate.filter(|info| info.device == FoundryExecutionDevice::Gpu)
+                    {
+                        let gpu_model_id = primary.model_id.clone();
+                        return Ok(InitialLoadOutcome::GpuFallback {
+                            primary,
+                            failure: GpuFailureContext {
+                                gpu_model_id,
+                                gpu_error: format!("load Foundry model {alias} failed: {message}"),
+                                error_category: "process_failure",
+                            },
+                        });
+                    }
+                    anyhow::bail!("load Foundry model {alias} failed: {message}")
+                }
+                WorkerCallOutcome::TransportError(message) => {
+                    self.stop_primary_worker();
+                    anyhow::bail!("load Foundry model {alias} failed: {message}")
+                }
+            }
         }
 
         pub async fn release_now(&self) -> Result<()> {
@@ -912,10 +1724,12 @@ mod imp {
                     "[foundry-asr] release_now waited {waited_ms} ms for lifecycle lock (in-flight transcribe/download)"
                 );
             }
-            self.release_now_locked().await
+            self.stop_primary_worker();
+            Ok(())
         }
 
         pub(crate) fn begin_route(&self) -> FoundryRouteEpoch {
+            self.cancel_background_primary_recovery();
             self.advance_route_epoch()
         }
 
@@ -924,6 +1738,7 @@ mod imp {
         }
 
         pub fn invalidate_route(&self) {
+            self.cancel_background_primary_recovery();
             self.advance_route_epoch();
         }
 
@@ -935,7 +1750,7 @@ mod imp {
             if self.route_epoch_snapshot() != expected_epoch {
                 return Ok(false);
             }
-            self.release_now_locked().await?;
+            self.stop_primary_worker();
             self.advance_route_epoch();
             Ok(true)
         }
@@ -949,7 +1764,7 @@ mod imp {
             if generation.load(Ordering::Acquire) != expected {
                 return Ok(false);
             }
-            self.release_now_locked().await?;
+            self.stop_primary_worker();
             self.advance_route_epoch();
             Ok(true)
         }
@@ -959,15 +1774,29 @@ mod imp {
             cancelled_lease: FoundryTemporaryCpuFallbackLease,
         ) -> Result<()> {
             let _lifecycle = self.lifecycle.lock().await;
-            let temporary_cpu = self.loaded_model_snapshot().filter(|loaded| {
-                should_release_temporary_cpu_fallback(
-                    loaded.temporary_cpu_fallback_lease,
-                    cancelled_lease,
-                )
-            });
-            if let Some(loaded) = temporary_cpu {
-                Self::unload_model(&loaded).await?;
-                self.clear_loaded_if_model_id(&loaded.model_id);
+            let mut stop_cpu = None;
+            let released_info;
+            {
+                let mut state = self.state.lock();
+                if let Some(op) = state.active_op.as_mut() {
+                    if let Some((_, cpu_sup)) = op
+                        .temp_cpu_supervisor
+                        .take_if(|(lease, _)| *lease == cancelled_lease)
+                    {
+                        stop_cpu = Some(cpu_sup);
+                    }
+                }
+                released_info = state.loaded.take_if(|loaded| {
+                    should_release_temporary_cpu_fallback(
+                        loaded.temporary_cpu_fallback_lease,
+                        cancelled_lease,
+                    )
+                });
+            }
+            if let Some(cpu_sup) = stop_cpu {
+                cpu_sup.stop();
+            }
+            if let Some(loaded) = released_info {
                 log::info!(
                     "[foundry-asr] event=cpu_fallback_released alias={} cpu_model={}",
                     loaded.alias,
@@ -977,35 +1806,62 @@ mod imp {
             Ok(())
         }
 
-        pub fn storage_configuration_locked(&self) -> bool {
-            self.state.lock().manager.is_some()
+        pub async fn model_dir_for_alias(&self, alias: &str) -> Result<PathBuf> {
+            self.model_dir_for_alias_inner(alias)
+                .await
+                .map_err(sanitize_error)
         }
 
-        pub async fn model_dir_for_alias(&self, alias: &str) -> Result<PathBuf> {
+        async fn model_dir_for_alias_inner(&self, alias: &str) -> Result<PathBuf> {
             let _lifecycle = self.lifecycle.lock().await;
-            if self.state.lock().manager.is_none() {
-                let root = crate::persistence::foundry_model_cache_root()?;
-                return Ok(
-                    super::super::native_model_receipt::installed_dir(&root, alias).unwrap_or(root),
-                );
+            let root = crate::persistence::foundry_model_cache_root()
+                .context("resolve Foundry model cache directory")?;
+            if let Some(installed) = super::super::native_model_receipt::installed_dir(&root, alias)
+            {
+                return Ok(installed);
             }
-            let manager = self.manager()?;
-            let model = manager
-                .catalog()
-                .get_model(alias)
-                .await
-                .with_context(|| format!("get Foundry model {alias}"))?;
-            model
-                .path()
-                .await
-                .with_context(|| format!("get Foundry model path {alias}"))
+            if !self.supervisor.is_running() {
+                return Ok(root);
+            }
+            let op = self.begin_active_op(ActiveOpKind::Prepare, None);
+            let request = WorkerRequest::ModelPath {
+                paths: resolve_worker_config_paths(),
+                alias: alias.to_string(),
+            };
+            match call_worker(
+                &self.supervisor,
+                &request,
+                FOUNDRY_METADATA_TIMEOUT,
+                &op.cancelled,
+                &op.cancel_notify,
+            )
+            .await
+            {
+                WorkerCallOutcome::Reply(WorkerReply::ModelPath { path }) => Ok(path),
+                WorkerCallOutcome::Reply(WorkerReply::Error(failure)) => {
+                    anyhow::bail!("{}", failure.message)
+                }
+                WorkerCallOutcome::ProcessFailure(_) => {
+                    self.stop_primary_worker();
+                    Ok(root)
+                }
+                WorkerCallOutcome::Cancelled => {
+                    anyhow::bail!("Foundry Local Whisper prepare cancelled")
+                }
+                WorkerCallOutcome::TransportError(message) => {
+                    anyhow::bail!("get Foundry model path {alias} failed: {message}")
+                }
+                WorkerCallOutcome::Reply(_) => Ok(root),
+            }
         }
 
         pub async fn inspect_models(
             &self,
             aliases: &[String],
         ) -> Result<Vec<super::FoundryNativeModelState>> {
-            let root = crate::persistence::foundry_model_cache_root()?;
+            let root = crate::persistence::foundry_model_cache_root()
+                .context("resolve Foundry model cache directory")
+                .map_err(sanitize_error)?;
             Ok(aliases
                 .iter()
                 .map(|alias| super::FoundryNativeModelState {
@@ -1019,308 +1875,79 @@ mod imp {
         }
 
         pub async fn delete_model(&self, alias: &str) -> Result<()> {
+            self.delete_model_inner(alias).await.map_err(sanitize_error)
+        }
+
+        async fn delete_model_inner(&self, alias: &str) -> Result<()> {
             self.advance_route_epoch();
             let _lifecycle = self.lifecycle.lock().await;
-            let root = crate::persistence::foundry_model_cache_root()?;
-            if self.state.lock().manager.is_none() {
-                return super::super::native_model_receipt::remove(&root, alias);
-            }
-            let manager = self.manager()?;
-            let model = manager
-                .catalog()
-                .get_model(alias)
-                .await
-                .with_context(|| format!("get Foundry model {alias}"))?;
-            let loaded = self
-                .loaded_model_snapshot()
-                .filter(|loaded| loaded.alias == alias);
-            if let Some(loaded) = loaded.as_ref() {
-                Self::unload_model(loaded).await?;
-                self.clear_loaded_if_model_id(&loaded.model_id);
-            }
-            model
-                .remove_from_cache()
-                .await
-                .with_context(|| format!("remove Foundry model cache {alias}"))?;
+            let root = crate::persistence::foundry_model_cache_root()
+                .context("resolve Foundry model cache directory")?;
             self.state.lock().primary_by_alias.remove(alias);
-            super::super::native_model_receipt::forget(&root, alias)?;
-            Ok(())
-        }
 
-        async fn ensure_loaded_locked(
-            &self,
-            alias: &str,
-            runtime_source: RuntimeSource,
-            progress: FoundryPrepareProgressCallback,
-            allow_download: bool,
-        ) -> Result<LoadedModel> {
-            if !allow_download {
-                anyhow::ensure!(
-                    !self.restart_required(),
-                    "Restart OpenLess after downloading Foundry components"
-                );
-                let root = crate::persistence::foundry_model_cache_root()?;
-                anyhow::ensure!(
-                    foundry_native::runtime_ready()
-                        && super::super::native_model_receipt::installed_dir(&root, alias)
-                            .is_some(),
-                    "Foundry model is not downloaded; download it explicitly first"
-                );
-            }
-            if let Some(loaded) = self.cached_loaded_model(alias) {
-                progress.as_ref()(FoundryPrepareProgressPayload::finished(
-                    alias,
-                    "Foundry model already loaded",
-                ));
-                return Ok(loaded);
+            if !self.supervisor.is_running() {
+                return super::super::native_model_receipt::remove(&root, alias)
+                    .context("remove Foundry model files");
             }
 
-            let previous_loaded = self.loaded_for_replacement(alias);
-
-            self.check_prepare_cancelled()?;
-            foundry_native::ensure_runtime(runtime_source, {
-                let progress = Arc::clone(&progress);
-                let alias = alias.to_string();
-                move |label, percent| {
-                    progress.as_ref()(FoundryPrepareProgressPayload::runtime(
-                        alias.clone(),
-                        label.to_string(),
-                        percent,
-                    ));
-                }
-            })
+            let op = self.begin_active_op(ActiveOpKind::Prepare, None);
+            let request = WorkerRequest::DeleteModel {
+                paths: resolve_worker_config_paths(),
+                alias: alias.to_string(),
+            };
+            match call_worker(
+                &self.supervisor,
+                &request,
+                FOUNDRY_METADATA_TIMEOUT,
+                &op.cancelled,
+                &op.cancel_notify,
+            )
             .await
-            .context("download Foundry Local native runtime")?;
-            self.check_prepare_cancelled()?;
-            let manager = self.manager()?;
-            progress.as_ref()(FoundryPrepareProgressPayload::runtime(
-                alias,
-                "Foundry Local runtime components",
-                0.0,
-            ));
-            let runtime_progress = Arc::clone(&progress);
-            let runtime_alias = alias.to_string();
-            let cancel_prepare = Arc::clone(&self.cancel_prepare);
-            self.execution_providers_ready
-                .get_or_try_init(|| async move {
-                    manager
-                        .download_and_register_eps_with_progress(
-                            None,
-                            move |ep_name: &str, percent: f64| {
-                                let label = if ep_name.trim().is_empty() {
-                                    "Foundry Local runtime components".to_string()
-                                } else {
-                                    format!("Foundry Local runtime component: {ep_name}")
-                                };
-                                runtime_progress.as_ref()(FoundryPrepareProgressPayload::runtime(
-                                    runtime_alias.clone(),
-                                    label,
-                                    percent,
-                                ));
-                            },
-                        )
-                        .await
-                        .context("download/register Foundry execution providers")?;
-                    if cancel_prepare.load(Ordering::SeqCst) {
-                        anyhow::bail!("Foundry Local Whisper prepare cancelled");
-                    }
-                    Ok::<(), anyhow::Error>(())
-                })
-                .await?;
-            progress.as_ref()(FoundryPrepareProgressPayload::runtime(
-                alias,
-                "Foundry Local runtime components",
-                100.0,
-            ));
-            self.check_prepare_cancelled()?;
-
-            let preferred_primary = self.preferred_primary_model(manager, alias).await;
-            let mut model = match preferred_primary {
-                Some(model) => model,
-                None => manager
-                    .catalog()
-                    .get_model(alias)
-                    .await
-                    .with_context(|| format!("get Foundry model {alias}"))?,
-            };
-            let using_recorded_primary = self
-                .primary_model_snapshot(alias)
-                .is_some_and(|primary| primary.model_id == model.id());
-
-            let model_label = model_display_label(alias);
-            if !model
-                .is_cached()
-                .await
-                .context("check Foundry model cache")?
             {
-                anyhow::ensure!(
-                    allow_download,
-                    "Foundry model variant is not downloaded; download it explicitly first"
-                );
-                progress.as_ref()(FoundryPrepareProgressPayload::model(
-                    alias,
-                    model_label.clone(),
-                    0.0,
-                ));
-                let model_progress = Arc::clone(&progress);
-                let model_alias = alias.to_string();
-                let model_label_for_progress = model_label.clone();
-                model
-                    .download(Some(move |percent: f64| {
-                        model_progress.as_ref()(FoundryPrepareProgressPayload::model(
-                            model_alias.clone(),
-                            model_label_for_progress.clone(),
-                            percent,
-                        ));
-                    }))
-                    .await
-                    .with_context(|| format!("download Foundry model {alias}"))?;
-                progress.as_ref()(FoundryPrepareProgressPayload::model(
-                    alias,
-                    model_label.clone(),
-                    100.0,
-                ));
-            } else {
-                progress.as_ref()(FoundryPrepareProgressPayload::model(
-                    alias,
-                    format!("{model_label} already downloaded"),
-                    100.0,
-                ));
-            }
-
-            self.check_prepare_cancelled()?;
-            progress.as_ref()(FoundryPrepareProgressPayload::load(
-                alias,
-                model_label.clone(),
-                0.0,
-            ));
-            let model_id = model.id().to_string();
-            if previous_loaded
-                .as_ref()
-                .is_some_and(|previous| previous.model_id == model_id)
-            {
-                progress.as_ref()(FoundryPrepareProgressPayload::load(
-                    alias,
-                    model_label.clone(),
-                    100.0,
-                ));
-                let loaded = LoadedModel::new(alias, model, None);
-                self.set_primary_loaded(manager, loaded.clone());
-                progress.as_ref()(FoundryPrepareProgressPayload::finished(
-                    alias,
-                    format!("{model_label} ready"),
-                ));
-                return Ok(loaded);
-            }
-
-            let unloaded_previous = if let Some(previous) = previous_loaded.as_ref() {
-                Self::unload_model(previous).await?;
-                self.clear_loaded_if_model_id(&previous.model_id);
-                Some(previous.clone())
-            } else {
-                None
-            };
-            if let Err(error) = self.check_prepare_cancelled() {
-                self.rollback_prepare_error(manager, unloaded_previous.as_ref(), alias, error)
-                    .await?;
-            }
-            if let Err(error) = model
-                .load()
-                .await
-                .with_context(|| format!("load Foundry model {alias}"))
-            {
-                if using_recorded_primary {
-                    let failed_primary_id = model.id().to_string();
-                    self.clear_primary_if_model_id(alias, &failed_primary_id);
-                    let alias_model = manager
-                        .catalog()
-                        .get_model(alias)
-                        .await
-                        .with_context(|| format!("reselect Foundry model {alias}"))?;
-                    if alias_model.id() == failed_primary_id {
-                        self.rollback_prepare_error(
-                            manager,
-                            unloaded_previous.as_ref(),
-                            alias,
-                            error,
-                        )
-                        .await?;
-                    }
-                    log::warn!(
-                        "[foundry-asr] recorded primary {} failed to load; reselected {} for alias {}",
-                        failed_primary_id,
-                        alias_model.id(),
-                        alias
-                    );
-                    model = alias_model;
-                    if !model
-                        .is_cached()
-                        .await
-                        .context("check reselected Foundry model cache")?
+                WorkerCallOutcome::Reply(WorkerReply::Deleted) => {
+                    let mut state = self.state.lock();
+                    if state
+                        .loaded
+                        .as_ref()
+                        .is_some_and(|loaded| loaded.alias == alias)
                     {
-                        model.download(None::<fn(f64)>).await.with_context(|| {
-                            format!("download reselected Foundry model {alias}")
-                        })?;
+                        state.loaded.take();
                     }
-                    if let Err(reselect_error) = model
-                        .load()
-                        .await
-                        .with_context(|| format!("load reselected Foundry model {alias}"))
-                    {
-                        self.rollback_prepare_error(
-                            manager,
-                            unloaded_previous.as_ref(),
-                            alias,
-                            reselect_error,
-                        )
-                        .await?;
-                    }
-                } else {
-                    self.rollback_prepare_error(manager, unloaded_previous.as_ref(), alias, error)
-                        .await?;
+                    drop(state);
+                    super::super::native_model_receipt::forget(&root, alias)
+                        .context("forget Foundry model receipt")?;
+                    Ok(())
+                }
+                WorkerCallOutcome::Reply(WorkerReply::Error(failure)) => {
+                    anyhow::bail!("{}", failure.message)
+                }
+                WorkerCallOutcome::ProcessFailure(_) => {
+                    self.stop_primary_worker();
+                    super::super::native_model_receipt::remove(&root, alias)
+                        .context("remove Foundry model files")
+                }
+                WorkerCallOutcome::Cancelled => {
+                    anyhow::bail!("Foundry Local Whisper prepare cancelled")
+                }
+                WorkerCallOutcome::TransportError(message) => {
+                    anyhow::bail!("remove Foundry model cache {alias} failed: {message}")
+                }
+                WorkerCallOutcome::Reply(_) => {
+                    anyhow::bail!("unexpected Foundry worker reply during model deletion")
                 }
             }
-            if self.cancel_prepare.load(Ordering::SeqCst) {
-                if let Err(error) = model
-                    .unload()
-                    .await
-                    .with_context(|| format!("unload cancelled Foundry model {alias}"))
-                {
-                    self.rollback_prepare_error(manager, unloaded_previous.as_ref(), alias, error)
-                        .await?;
-                }
-                self.rollback_prepare_error(
-                    manager,
-                    unloaded_previous.as_ref(),
-                    alias,
-                    anyhow::anyhow!("Foundry Local Whisper prepare cancelled"),
-                )
-                .await?;
-            }
-            progress.as_ref()(FoundryPrepareProgressPayload::load(
-                alias,
-                model_label.clone(),
-                100.0,
-            ));
-
-            let loaded = LoadedModel::new(alias, model, None);
-            self.set_primary_loaded(manager, loaded.clone());
-            progress.as_ref()(FoundryPrepareProgressPayload::finished(
-                alias,
-                format!("{model_label} ready"),
-            ));
-            Ok(loaded)
-        }
-
-        async fn release_now_locked(&self) -> Result<()> {
-            if let Some(loaded) = self.loaded_model_snapshot() {
-                Self::unload_model(&loaded).await?;
-                self.clear_loaded_if_model_id(&loaded.model_id);
-            }
-            Ok(())
         }
 
         pub async fn restore_primary_for_keep_alive(
+            &self,
+            token: &FoundryPrimaryRecoveryToken,
+        ) -> Result<bool> {
+            self.restore_primary_for_keep_alive_inner(token)
+                .await
+                .map_err(sanitize_error)
+        }
+
+        async fn restore_primary_for_keep_alive_inner(
             &self,
             token: &FoundryPrimaryRecoveryToken,
         ) -> Result<bool> {
@@ -1329,15 +1956,12 @@ mod imp {
                 return Ok(false);
             }
 
-            if let Some(loaded) = self.loaded_model_snapshot() {
+            if let Some(loaded) = self.reconcile_loaded_snapshot() {
                 if loaded.model_id == token.primary_model_id && !loaded.is_temporary_cpu_fallback()
                 {
                     return Ok(true);
                 }
-                if loaded.is_temporary_cpu_fallback() {
-                    Self::unload_model(&loaded).await?;
-                    self.clear_loaded_if_model_id(&loaded.model_id);
-                } else {
+                if !loaded.is_temporary_cpu_fallback() {
                     return Ok(false);
                 }
             }
@@ -1348,48 +1972,79 @@ mod imp {
             else {
                 return Ok(false);
             };
-            let manager = self.manager()?;
-            if primary.device != FoundryExecutionDevice::Gpu
-                || primary
-                    .execution_provider
-                    .as_deref()
-                    .is_none_or(|provider| !provider.eq_ignore_ascii_case("CUDAExecutionProvider"))
-            {
+            if primary.device != FoundryExecutionDevice::Gpu {
                 self.clear_primary_if_model_id(&token.alias, &token.primary_model_id);
                 return Ok(false);
             }
-            if let Err(error) = manager
-                .catalog()
-                .get_model_variant(&token.primary_model_id)
-                .await
+
+            let op = self.begin_active_op(ActiveOpKind::PrimaryRecovery, Some(token.route_epoch));
+            let started_worker_epoch = self.worker_epoch_snapshot();
+            let request = WorkerRequest::LoadModel {
+                paths: resolve_worker_config_paths(),
+                alias: primary.alias.clone(),
+                preferred_model_id: Some(token.primary_model_id.clone()),
+                force_cpu: false,
+            };
+
+            match call_worker(
+                &self.supervisor,
+                &request,
+                FOUNDRY_LOAD_TIMEOUT,
+                &op.cancelled,
+                &op.cancel_notify,
+            )
+            .await
             {
-                self.clear_primary_if_model_id(&token.alias, &token.primary_model_id);
-                log::warn!(
-                    "[foundry-asr] primary recovery variant disappeared alias={} model={}: {error:#}",
-                    token.alias,
-                    token.primary_model_id
-                );
-                return Ok(false);
-            }
-            let model = Arc::clone(&primary.model);
-            if let Err(error) = model.load().await.with_context(|| {
-                format!("restore Foundry primary model {}", token.primary_model_id)
-            }) {
-                self.clear_primary_if_model_id(&token.alias, &token.primary_model_id);
-                return Err(error);
-            }
-            let loaded = LoadedModel::new(&primary.alias, model, None);
-            if !self.route_is_current(token) {
-                if let Err(error) = Self::unload_model(&loaded).await {
-                    let mut state = self.state.lock();
-                    state.manager = Some(manager);
-                    state.loaded = Some(loaded);
-                    return Err(error.context("unload stale restored Foundry primary model"));
+                WorkerCallOutcome::Reply(WorkerReply::Prepared(info)) => {
+                    if !self.route_is_current(token)
+                        || op.is_cancelled()
+                        || self.worker_epoch_snapshot() != started_worker_epoch
+                    {
+                        self.stop_primary_worker();
+                        return Ok(false);
+                    }
+                    if info.model_id != token.primary_model_id {
+                        self.clear_primary_if_model_id(&token.alias, &token.primary_model_id);
+                        self.stop_primary_worker();
+                        return Ok(false);
+                    }
+                    let loaded = LoadedModelInfo::from_prepared(info, None);
+                    if !self.set_primary_loaded_if_epoch(started_worker_epoch, loaded) {
+                        self.stop_primary_worker();
+                        return Ok(false);
+                    }
+                    Ok(true)
                 }
-                return Ok(false);
+                WorkerCallOutcome::Reply(WorkerReply::Error(failure)) => {
+                    self.clear_primary_if_model_id(&token.alias, &token.primary_model_id);
+                    self.stop_primary_worker();
+                    if failure.kind == WorkerFailureKind::NotDownloaded {
+                        return Ok(false);
+                    }
+                    anyhow::bail!(
+                        "restore Foundry primary model {} failed: {}",
+                        token.primary_model_id,
+                        failure.message
+                    )
+                }
+                WorkerCallOutcome::Cancelled => {
+                    self.stop_primary_worker();
+                    Ok(false)
+                }
+                WorkerCallOutcome::ProcessFailure(message)
+                | WorkerCallOutcome::TransportError(message) => {
+                    self.clear_primary_if_model_id(&token.alias, &token.primary_model_id);
+                    self.stop_primary_worker();
+                    anyhow::bail!(
+                        "restore Foundry primary model {} failed: {message}",
+                        token.primary_model_id
+                    )
+                }
+                WorkerCallOutcome::Reply(_) => {
+                    self.stop_primary_worker();
+                    Ok(false)
+                }
             }
-            self.set_primary_loaded(manager, loaded);
-            Ok(true)
         }
 
         pub async fn release_primary_if_current(
@@ -1400,166 +2055,197 @@ mod imp {
             if !self.route_is_current(token) {
                 return Ok(false);
             }
-            let Some(loaded) = self.loaded_model_snapshot().filter(|loaded| {
+            let Some(_loaded) = self.reconcile_loaded_snapshot().filter(|loaded| {
                 loaded.model_id == token.primary_model_id && !loaded.is_temporary_cpu_fallback()
             }) else {
                 return Ok(false);
             };
-            Self::unload_model(&loaded).await?;
-            self.clear_loaded_if_model_id(&loaded.model_id);
+            self.stop_primary_worker();
             self.advance_route_epoch();
             Ok(true)
         }
 
-        async fn restore_loaded_model(
-            &self,
-            manager: &'static FoundryLocalManager,
-            loaded: &LoadedModel,
-        ) -> Result<()> {
-            loaded
-                .model
-                .load()
-                .await
-                .with_context(|| format!("restore Foundry model {}", loaded.model_id))?;
-            if loaded.is_temporary_cpu_fallback() {
-                let mut state = self.state.lock();
-                state.manager = Some(manager);
-                state.loaded = Some(loaded.clone());
-            } else {
-                self.set_primary_loaded(manager, loaded.clone());
-            }
+        fn ensure_model_downloaded(&self, alias: &str) -> Result<()> {
+            let root = crate::persistence::foundry_model_cache_root()
+                .context("resolve Foundry model cache directory")?;
+            anyhow::ensure!(
+                foundry_native::runtime_ready()
+                    && super::super::native_model_receipt::installed_dir(&root, alias).is_some(),
+                "Foundry model is not downloaded; download it explicitly first"
+            );
             Ok(())
         }
 
-        async fn rollback_prepare_error(
+        async fn ensure_native_runtime_cancellable(
             &self,
-            manager: &'static FoundryLocalManager,
-            previous: Option<&LoadedModel>,
             alias: &str,
-            error: anyhow::Error,
+            runtime_source: RuntimeSource,
+            progress: &FoundryPrepareProgressCallback,
+            op: &ActiveOpGuard<'_>,
         ) -> Result<()> {
-            if let Some(previous) = previous {
-                if let Err(restore_error) = self.restore_loaded_model(manager, previous).await {
-                    return Err(error).with_context(|| {
-                        format!(
-                            "prepare Foundry model {alias} failed; also failed to restore previous Foundry model {}: {restore_error:#}",
-                            previous.model_id
-                        )
+            op.check_cancelled("Foundry Local Whisper prepare cancelled")?;
+            let progress_cb = Arc::clone(progress);
+            let alias_owned = alias.to_string();
+            let cancelled_flag = Arc::clone(&op.cancelled);
+            tokio::select! {
+                biased;
+                _ = op.cancel_notify.notified() => {
+                    anyhow::bail!("Foundry Local Whisper prepare cancelled");
+                }
+                result = foundry_native::ensure_runtime(runtime_source, move |label, percent| {
+                    if cancelled_flag.load(Ordering::Acquire) {
+                        return;
+                    }
+                    progress_cb(FoundryPrepareProgressPayload::runtime(
+                        alias_owned.clone(),
+                        label.to_string(),
+                        percent,
+                    ));
+                }) => {
+                    result.context("download Foundry Local native runtime")?;
+                }
+            }
+            op.check_cancelled("Foundry Local Whisper prepare cancelled")
+        }
+
+        fn begin_active_op(
+            &self,
+            kind: ActiveOpKind,
+            route_epoch: Option<FoundryRouteEpoch>,
+        ) -> ActiveOpGuard<'_> {
+            let id = self
+                .op_sequence
+                .fetch_add(1, Ordering::SeqCst)
+                .wrapping_add(1);
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let cancel_notify = Arc::new(Notify::new());
+            let mut state = self.state.lock();
+            state.active_op = Some(ActiveOperation {
+                id,
+                kind,
+                route_epoch,
+                cancelled: Arc::clone(&cancelled),
+                cancel_notify: Arc::clone(&cancel_notify),
+                temp_cpu_supervisor: None,
+            });
+            ActiveOpGuard {
+                runtime: self,
+                id,
+                cancelled,
+                cancel_notify,
+            }
+        }
+
+        fn cancel_background_primary_recovery(&self) {
+            let stop_primary = {
+                let mut state = self.state.lock();
+                if let Some(op) = state
+                    .active_op
+                    .as_mut()
+                    .filter(|op| op.kind == ActiveOpKind::PrimaryRecovery)
+                {
+                    op.cancelled.store(true, Ordering::SeqCst);
+                    op.cancel_notify.notify_one();
+                    state.worker_epoch = state.worker_epoch.wrapping_add(1);
+                    state.loaded = None;
+                    true
+                } else {
+                    false
+                }
+            };
+            if stop_primary {
+                self.supervisor.stop();
+            }
+        }
+
+        fn stop_primary_worker(&self) {
+            {
+                let mut state = self.state.lock();
+                state.worker_epoch = state.worker_epoch.wrapping_add(1);
+                if state
+                    .loaded
+                    .as_ref()
+                    .is_some_and(|loaded| !loaded.is_temporary_cpu_fallback())
+                {
+                    state.loaded.take();
+                }
+            }
+            self.supervisor.stop();
+        }
+
+        fn worker_epoch_snapshot(&self) -> u64 {
+            self.state.lock().worker_epoch
+        }
+
+        fn reconcile_loaded_snapshot(&self) -> Option<LoadedModelInfo> {
+            let mut state = self.state.lock();
+            let loaded = state.loaded.as_ref()?;
+            if loaded.is_temporary_cpu_fallback() {
+                let cpu_alive = state
+                    .active_op
+                    .as_ref()
+                    .and_then(|op| op.temp_cpu_supervisor.as_ref())
+                    .is_some_and(|(lease, sup)| {
+                        Some(*lease) == loaded.temporary_cpu_fallback_lease && sup.is_running()
                     });
+                if cpu_alive {
+                    return Some(loaded.clone());
                 }
+                state.loaded.take();
+                return None;
             }
-            Err(error)
+            if !self.supervisor.is_running() {
+                state.loaded.take();
+                return None;
+            }
+            Some(loaded.clone())
         }
 
-        async fn cpu_variant_model(
-            &self,
-            manager: &'static FoundryLocalManager,
-            alias: &str,
-        ) -> Result<Arc<Model>> {
-            let catalog = manager.catalog();
-            let model = catalog
-                .get_model(alias)
-                .await
-                .with_context(|| format!("get Foundry model variants for {alias}"))?;
-            let variants = model
-                .variants()
-                .into_iter()
-                .map(|variant| {
-                    FoundryVariantDescriptor::new(
-                        variant.id(),
-                        variant.info().version,
-                        FoundryExecutionDevice::from_model(&variant),
-                    )
-                })
-                .collect::<Vec<_>>();
-            let cpu_variant_id = select_cpu_variant_id(&variants).with_context(|| {
-                format!("Foundry model {alias} has no CPU variant for CUDA fallback")
-            })?;
-            catalog
-                .get_model_variant(&cpu_variant_id)
-                .await
-                .with_context(|| format!("get Foundry CPU model variant {cpu_variant_id}"))
+        fn cached_loaded_model(&self, alias: &str) -> Option<LoadedModelInfo> {
+            self.reconcile_loaded_snapshot().filter(|loaded| {
+                may_reuse_loaded_model(&loaded.alias, alias, loaded.is_temporary_cpu_fallback())
+            })
         }
 
-        async fn preferred_primary_model(
-            &self,
-            manager: &'static FoundryLocalManager,
-            alias: &str,
-        ) -> Option<Arc<Model>> {
-            let primary = self.primary_model_snapshot(alias)?;
-            match manager.catalog().get_model_variant(&primary.model_id).await {
-                Ok(model) => Some(model),
-                Err(error) => {
-                    log::warn!(
-                        "[foundry-asr] recorded primary variant unavailable alias={} model={}: {error:#}",
-                        alias,
-                        primary.model_id
-                    );
-                    self.clear_primary_if_model_id(alias, &primary.model_id);
-                    None
-                }
-            }
-        }
-
-        fn cached_loaded_model(&self, alias: &str) -> Option<LoadedModel> {
-            self.state
-                .lock()
-                .loaded
-                .as_ref()
-                .filter(|loaded| {
-                    may_reuse_loaded_model(&loaded.alias, alias, loaded.is_temporary_cpu_fallback())
-                })
-                .cloned()
-        }
-
-        fn manager(&self) -> Result<&'static FoundryLocalManager> {
-            if let Some(manager) = self.state.lock().manager {
-                return Ok(manager);
-            }
-
-            let manager = FoundryLocalManager::create(self.manager_config())
-                .context("initialize Foundry Local manager")?;
-            self.state.lock().manager = Some(manager);
-            Ok(manager)
-        }
-
-        fn manager_config(&self) -> FoundryLocalConfig {
-            let mut config =
-                FoundryLocalConfig::new("openless").additional_setting("Bootstrap", "false");
-            if let Ok(dir) = crate::persistence::foundry_app_data_root() {
-                config = config.app_data_dir(dir.to_string_lossy().to_string());
-            }
-            if let Ok(dir) = crate::persistence::foundry_model_cache_root() {
-                config = config.model_cache_dir(dir.to_string_lossy().to_string());
-            }
-            if let Ok(dir) = crate::persistence::foundry_logs_root() {
-                config = config.logs_dir(dir.to_string_lossy().to_string());
-            }
-            let runtime_dir = foundry_native::runtime_dir().ok();
-            let candidates = foundry_native_dir_candidates(runtime_dir.as_deref());
-            if let Some(native_dir) = select_foundry_native_dir(candidates) {
-                config = config.library_path(native_dir.to_string_lossy().to_string());
-            }
-            config
-        }
-
-        fn loaded_model_snapshot(&self) -> Option<LoadedModel> {
-            self.state.lock().loaded.clone()
-        }
-
-        fn primary_model_snapshot(&self, alias: &str) -> Option<PrimaryModel> {
+        fn primary_model_snapshot(&self, alias: &str) -> Option<PrimaryModelInfo> {
             self.state.lock().primary_by_alias.get(alias).cloned()
         }
 
-        fn set_primary_loaded(&self, manager: &'static FoundryLocalManager, loaded: LoadedModel) {
+        fn set_primary_loaded_if_epoch(
+            &self,
+            expected_worker_epoch: u64,
+            loaded: LoadedModelInfo,
+        ) -> bool {
             debug_assert!(!loaded.is_temporary_cpu_fallback());
-            let primary = PrimaryModel::from_loaded(&loaded);
+            if !self.supervisor.is_running() {
+                return false;
+            }
+            let primary = PrimaryModelInfo::from_loaded(&loaded);
             let mut state = self.state.lock();
-            state.manager = Some(manager);
+            if state.worker_epoch != expected_worker_epoch {
+                return false;
+            }
             state
                 .primary_by_alias
                 .insert(primary.alias.clone(), primary);
             state.loaded = Some(loaded);
+            true
+        }
+
+        fn set_temporary_cpu_loaded(&self, loaded: LoadedModelInfo) {
+            debug_assert!(loaded.is_temporary_cpu_fallback());
+            self.state.lock().loaded = Some(loaded);
+        }
+
+        fn clear_temporary_cpu_loaded(&self, lease: FoundryTemporaryCpuFallbackLease) {
+            let mut state = self.state.lock();
+            if state
+                .loaded
+                .as_ref()
+                .is_some_and(|loaded| loaded.temporary_cpu_fallback_lease == Some(lease))
+            {
+                state.loaded.take();
+            }
         }
 
         fn clear_primary_if_model_id(&self, alias: &str, model_id: &str) {
@@ -1571,48 +2257,6 @@ mod imp {
             {
                 state.primary_by_alias.remove(alias);
             }
-        }
-
-        fn loaded_for_replacement(&self, alias: &str) -> Option<LoadedModel> {
-            self.state
-                .lock()
-                .loaded
-                .as_ref()
-                .filter(|loaded| {
-                    !may_reuse_loaded_model(
-                        &loaded.alias,
-                        alias,
-                        loaded.is_temporary_cpu_fallback(),
-                    )
-                })
-                .cloned()
-        }
-
-        fn clear_loaded_if_model_id(&self, model_id: &str) {
-            let mut state = self.state.lock();
-            if state
-                .loaded
-                .as_ref()
-                .is_some_and(|loaded| loaded.model_id == model_id)
-            {
-                state.loaded.take();
-            }
-        }
-
-        async fn unload_model(loaded: &LoadedModel) -> Result<()> {
-            loaded
-                .model
-                .unload()
-                .await
-                .with_context(|| format!("unload Foundry model {}", loaded.model_id))?;
-            Ok(())
-        }
-
-        fn check_prepare_cancelled(&self) -> Result<()> {
-            if self.cancel_prepare.load(Ordering::SeqCst) {
-                anyhow::bail!("Foundry Local Whisper prepare cancelled");
-            }
-            Ok(())
         }
 
         fn next_temporary_cpu_fallback_lease(&self) -> FoundryTemporaryCpuFallbackLease {
@@ -1636,24 +2280,23 @@ mod imp {
         }
     }
 
-    fn model_display_label(alias: &str) -> String {
-        alias.to_string()
-    }
-
-    fn normalized_language_hint(language_hint: Option<&str>) -> Option<String> {
-        language_hint
-            .map(str::trim)
-            .filter(|hint| !hint.is_empty())
-            .map(str::to_string)
+    fn resolve_worker_config_paths() -> WorkerConfigPaths {
+        let runtime_dir = foundry_native::runtime_dir().ok();
+        let candidates = foundry_native_dir_candidates(runtime_dir.as_deref());
+        let library_path = select_foundry_native_dir(candidates);
+        WorkerConfigPaths {
+            app_data_dir: crate::persistence::foundry_app_data_root().ok(),
+            model_cache_dir: crate::persistence::foundry_model_cache_root().ok(),
+            logs_dir: crate::persistence::foundry_logs_root().ok(),
+            library_path,
+        }
     }
 
     fn foundry_native_dir_candidates(runtime_dir: Option<&Path>) -> Vec<PathBuf> {
         let mut candidates = Vec::new();
-
         if let Some(runtime_dir) = runtime_dir {
             candidates.push(runtime_dir.to_path_buf());
         }
-
         candidates
     }
 
@@ -1665,15 +2308,43 @@ mod imp {
 
     #[cfg(test)]
     mod lifecycle_tests {
+        use std::{
+            collections::VecDeque,
+            fs,
+            path::{Path, PathBuf},
+            sync::Arc,
+            time::Duration,
+        };
+
+        use anyhow::Result;
+        use foundry_local_sdk::AudioTranscriptionResponse;
+
+        use super::super::protocol::{
+            is_cuda_cudnn_failure, is_cuda_fallback_candidate, normalized_language_hint,
+            redact_sensitive_paths_with_roots, sanitize_error, select_cpu_variant_id,
+            FoundryExecutionDevice, FoundryVariantDescriptor, WorkerConfigPaths, WorkerProgress,
+            WorkerReply, WorkerRequest,
+        };
+        use super::super::worker::collect_foundry_transcription_text;
+        use super::{
+            cpu_load_completion, foundry_native_dir_candidates, may_reuse_loaded_model,
+            select_foundry_native_dir, should_release_temporary_cpu_fallback,
+            transcribe_recording_with_adapter, transcribe_recording_with_initial_failure,
+            FoundryCpuLoadCompletion, FoundryCpuSwitch, FoundryExecutionAdapter,
+            FoundryFallbackNotice, FoundryFallbackNoticeCallback, FoundryLocalRuntime,
+            FoundryTranscribeError, GpuFailureContext, LoadedModelInfo, PrimaryModelInfo,
+        };
+        use crate::asr::local::foundry::FoundryPrepareProgressPayload;
+
         #[tokio::test]
         async fn release_generation_is_rechecked_after_waiting_for_native_lifecycle() {
-            let runtime = super::FoundryLocalRuntime::new();
+            let runtime = FoundryLocalRuntime::new();
             let generation = std::sync::atomic::AtomicU64::new(1);
             let guard = runtime.lifecycle.lock().await;
             let release = runtime.release_if_generation(&generation, 1);
             tokio::pin!(release);
             assert!(
-                tokio::time::timeout(std::time::Duration::from_millis(1), &mut release)
+                tokio::time::timeout(Duration::from_millis(1), &mut release)
                     .await
                     .is_err()
             );
@@ -1685,28 +2356,11 @@ mod imp {
             );
         }
 
-        use super::{
-            collect_foundry_transcription_text, cpu_load_completion, foundry_native_dir_candidates,
-            is_cuda_cudnn_failure, is_cuda_fallback_candidate, may_reuse_loaded_model,
-            normalized_language_hint, select_cpu_variant_id, select_foundry_native_dir,
-            should_release_temporary_cpu_fallback, transcribe_recording_with_adapter,
-            FoundryCpuLoadCompletion, FoundryCpuSwitch, FoundryExecutionAdapter,
-            FoundryExecutionDevice, FoundryFallbackNotice, FoundryFallbackNoticeCallback,
-            FoundryLocalRuntime, FoundryVariantDescriptor,
-        };
-        use anyhow::Result;
-        use foundry_local_sdk::AudioTranscriptionResponse;
-        use std::{
-            collections::VecDeque,
-            fs,
-            path::{Path, PathBuf},
-            sync::Arc,
-            time::Duration,
-        };
-
         enum ScriptedTranscription {
             Text(&'static str),
-            Error(&'static str),
+            SdkError(&'static str),
+            ProcessFailure(&'static str),
+            Cancelled(&'static str),
         }
 
         enum ScriptedCpuSwitch {
@@ -1778,7 +2432,7 @@ mod imp {
                 &mut self,
                 _audio_path: &Path,
                 timeout: Duration,
-            ) -> Result<String> {
+            ) -> std::result::Result<String, FoundryTranscribeError> {
                 self.transcribe_devices.push(self.device);
                 self.transcribe_timeouts.push(timeout);
                 match self
@@ -1787,7 +2441,15 @@ mod imp {
                     .expect("test script must provide every transcription result")
                 {
                     ScriptedTranscription::Text(text) => Ok(text.to_string()),
-                    ScriptedTranscription::Error(error) => anyhow::bail!("{error}"),
+                    ScriptedTranscription::SdkError(error) => {
+                        Err(FoundryTranscribeError::Sdk(anyhow::anyhow!("{error}")))
+                    }
+                    ScriptedTranscription::ProcessFailure(error) => Err(
+                        FoundryTranscribeError::ProcessFailure(anyhow::anyhow!("{error}")),
+                    ),
+                    ScriptedTranscription::Cancelled(error) => Err(
+                        FoundryTranscribeError::Cancelled(anyhow::anyhow!("{error}")),
+                    ),
                 }
             }
 
@@ -1893,7 +2555,9 @@ mod imp {
             let mut execution = ScriptedExecution::gpu(
                 [
                     ScriptedTranscription::Text("first"),
-                    ScriptedTranscription::Error("CUDNN_FE failure 11: CUDNN_BACKEND_API_FAILED"),
+                    ScriptedTranscription::SdkError(
+                        "CUDNN_FE failure 11: CUDNN_BACKEND_API_FAILED",
+                    ),
                     ScriptedTranscription::Text("second"),
                     ScriptedTranscription::Text("third"),
                 ],
@@ -1945,10 +2609,134 @@ mod imp {
         }
 
         #[tokio::test]
+        async fn gpu_process_timeout_or_crash_retries_once_on_clean_cpu_worker() {
+            let mut execution = ScriptedExecution::gpu(
+                [
+                    ScriptedTranscription::Text("first"),
+                    ScriptedTranscription::ProcessFailure("worker timed out after 30s"),
+                    ScriptedTranscription::Text("second"),
+                    ScriptedTranscription::Text("third"),
+                ],
+                ScriptedCpuSwitch::Success {
+                    model_id: "whisper-medium-cpu:4",
+                    download_required: false,
+                },
+            );
+            // Works for any GPU provider (e.g. DirectML/WebGPU), not only CUDA.
+            execution.execution_provider = Some("WebGpuExecutionProvider");
+            let (callback, received) = notices();
+
+            let outcome = transcribe_recording_with_adapter(
+                &mut execution,
+                &audio_paths(3),
+                Duration::from_secs(30),
+                &callback,
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(outcome.texts, ["first", "second", "third"]);
+            assert!(outcome.used_cpu_fallback);
+            assert_eq!(execution.switch_count, 1);
+            assert_eq!(
+                execution.transcribe_devices,
+                [
+                    FoundryExecutionDevice::Gpu,
+                    FoundryExecutionDevice::Gpu,
+                    FoundryExecutionDevice::Cpu,
+                    FoundryExecutionDevice::Cpu,
+                ]
+            );
+            assert_eq!(execution.finish_count, 1);
+            assert!(execution.released_temporary_cpu);
+            assert_eq!(
+                *received.lock().unwrap(),
+                [FoundryFallbackNotice::SwitchingToCpu]
+            );
+        }
+
+        #[tokio::test]
+        async fn gpu_load_process_failure_recovers_on_cpu_once() {
+            let mut execution = ScriptedExecution::gpu(
+                [
+                    ScriptedTranscription::Text("chunk-1"),
+                    ScriptedTranscription::Text("chunk-2"),
+                ],
+                ScriptedCpuSwitch::Success {
+                    model_id: "whisper-medium-cpu:4",
+                    download_required: false,
+                },
+            );
+            let (callback, received) = notices();
+
+            let outcome = transcribe_recording_with_initial_failure(
+                &mut execution,
+                &audio_paths(2),
+                Duration::from_secs(30),
+                &callback,
+                Some(GpuFailureContext {
+                    gpu_model_id: "whisper-medium-gpu:4".to_string(),
+                    gpu_error: "load Foundry model whisper-medium failed: worker timed out"
+                        .to_string(),
+                    error_category: "process_failure",
+                }),
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(outcome.texts, ["chunk-1", "chunk-2"]);
+            assert!(outcome.used_cpu_fallback);
+            assert_eq!(execution.switch_count, 1);
+            assert_eq!(
+                execution.transcribe_devices,
+                [FoundryExecutionDevice::Cpu, FoundryExecutionDevice::Cpu]
+            );
+            assert_eq!(execution.finish_count, 1);
+            assert!(execution.released_temporary_cpu);
+            assert_eq!(
+                *received.lock().unwrap(),
+                [FoundryFallbackNotice::SwitchingToCpu]
+            );
+        }
+
+        #[tokio::test]
+        async fn gpu_timeout_followed_by_cpu_timeout_is_terminal_without_second_retry() {
+            let mut execution = ScriptedExecution::gpu(
+                [
+                    ScriptedTranscription::ProcessFailure("GPU worker hung and was killed"),
+                    ScriptedTranscription::ProcessFailure("CPU worker timed out"),
+                ],
+                ScriptedCpuSwitch::Success {
+                    model_id: "whisper-medium-cpu:4",
+                    download_required: false,
+                },
+            );
+            let (callback, _) = notices();
+
+            let error = transcribe_recording_with_adapter(
+                &mut execution,
+                &audio_paths(1),
+                Duration::from_secs(30),
+                &callback,
+            )
+            .await
+            .unwrap_err();
+
+            assert!(super::super::is_terminal_foundry_fallback_error(&error));
+            assert_eq!(execution.switch_count, 1);
+            assert_eq!(
+                execution.transcribe_devices,
+                [FoundryExecutionDevice::Gpu, FoundryExecutionDevice::Cpu]
+            );
+            assert_eq!(execution.finish_count, 1);
+            assert!(execution.released_temporary_cpu);
+        }
+
+        #[tokio::test]
         async fn cpu_retry_receives_a_fresh_inference_budget_after_model_preparation() {
             let mut execution = ScriptedExecution::gpu(
                 [
-                    ScriptedTranscription::Error("CUDNN_BACKEND_API_FAILED during GPU inference"),
+                    ScriptedTranscription::SdkError("CUDNN_BACKEND_API_FAILED during GPU inference"),
                     ScriptedTranscription::Text("recovered"),
                 ],
                 ScriptedCpuSwitch::Success {
@@ -1977,9 +2765,38 @@ mod imp {
         }
 
         #[tokio::test]
+        async fn cancelled_gpu_transcription_does_not_trigger_cpu_fallback() {
+            let mut execution = ScriptedExecution::gpu(
+                [ScriptedTranscription::Cancelled(
+                    "Foundry Local Whisper transcription cancelled",
+                )],
+                ScriptedCpuSwitch::Success {
+                    model_id: "whisper-medium-cpu:4",
+                    download_required: false,
+                },
+            );
+            let (callback, received) = notices();
+
+            let error = transcribe_recording_with_adapter(
+                &mut execution,
+                &audio_paths(1),
+                Duration::from_secs(30),
+                &callback,
+            )
+            .await
+            .unwrap_err();
+
+            assert!(error.to_string().contains("transcription cancelled"));
+            assert!(!super::super::is_terminal_foundry_fallback_error(&error));
+            assert_eq!(execution.switch_count, 0);
+            assert_eq!(execution.finish_count, 1);
+            assert!(received.lock().unwrap().is_empty());
+        }
+
+        #[tokio::test]
         async fn non_cuda_failure_keeps_the_existing_error_path_without_cpu_fallback() {
             let mut execution = ScriptedExecution::gpu(
-                [ScriptedTranscription::Error("network request timed out")],
+                [ScriptedTranscription::SdkError("network request timed out")],
                 ScriptedCpuSwitch::Success {
                     model_id: "whisper-medium-cpu:4",
                     download_required: false,
@@ -2005,10 +2822,10 @@ mod imp {
         }
 
         #[tokio::test]
-        async fn cuda_signature_on_a_non_gpu_variant_does_not_trigger_cpu_fallback() {
+        async fn process_failure_on_cpu_variant_does_not_trigger_cpu_fallback() {
             let mut execution = ScriptedExecution::gpu(
-                [ScriptedTranscription::Error(
-                    "CUDNN_FE failure 11: CUDNN_BACKEND_API_FAILED",
+                [ScriptedTranscription::ProcessFailure(
+                    "CPU worker timed out",
                 )],
                 ScriptedCpuSwitch::Success {
                     model_id: "whisper-medium-cpu:4",
@@ -2016,8 +2833,9 @@ mod imp {
                 },
             );
             execution.device = FoundryExecutionDevice::Cpu;
+            execution.execution_provider = Some("CPUExecutionProvider");
             execution.model_id = "whisper-medium-cpu:4".to_string();
-            let (callback, _) = notices();
+            let (callback, received) = notices();
 
             let error = transcribe_recording_with_adapter(
                 &mut execution,
@@ -2031,41 +2849,14 @@ mod imp {
             assert!(!super::super::is_terminal_foundry_fallback_error(&error));
             assert_eq!(execution.switch_count, 0);
             assert_eq!(execution.finish_count, 1);
-        }
-
-        #[tokio::test]
-        async fn cudnn_signature_on_a_non_cuda_gpu_does_not_trigger_cpu_fallback() {
-            let mut execution = ScriptedExecution::gpu(
-                [ScriptedTranscription::Error(
-                    "CUDNN_FE failure 11: CUDNN_BACKEND_API_FAILED",
-                )],
-                ScriptedCpuSwitch::Success {
-                    model_id: "whisper-medium-cpu:4",
-                    download_required: false,
-                },
-            );
-            execution.execution_provider = Some("WebGpuExecutionProvider");
-            let (callback, _) = notices();
-
-            let error = transcribe_recording_with_adapter(
-                &mut execution,
-                &audio_paths(1),
-                Duration::from_secs(30),
-                &callback,
-            )
-            .await
-            .unwrap_err();
-
-            assert!(error.to_string().contains("CUDNN_FE failure"));
-            assert_eq!(execution.switch_count, 0);
-            assert_eq!(execution.finish_count, 1);
+            assert!(received.lock().unwrap().is_empty());
         }
 
         #[tokio::test]
         async fn unavailable_cpu_variant_is_a_terminal_fallback_error_without_a_second_gpu_attempt()
         {
             let mut execution = ScriptedExecution::gpu(
-                [ScriptedTranscription::Error(
+                [ScriptedTranscription::SdkError(
                     "Failed to initialize CUDNN Frontend",
                 )],
                 ScriptedCpuSwitch::Error("Foundry model whisper-medium has no CPU variant"),
@@ -2092,39 +2883,13 @@ mod imp {
         }
 
         #[tokio::test]
-        async fn cpu_download_failure_is_terminal_and_does_not_retry_the_gpu_chunk() {
-            let mut execution = ScriptedExecution::gpu(
-                [ScriptedTranscription::Error(
-                    "CUDNN_BACKEND_API_FAILED during GPU inference",
-                )],
-                ScriptedCpuSwitch::Error("download Foundry CPU model whisper-medium-cpu:4 failed"),
-            );
-            let (callback, _) = notices();
-
-            let error = transcribe_recording_with_adapter(
-                &mut execution,
-                &audio_paths(1),
-                Duration::from_secs(30),
-                &callback,
-            )
-            .await
-            .unwrap_err();
-
-            assert!(super::super::is_terminal_foundry_fallback_error(&error));
-            assert!(error.to_string().contains("download Foundry CPU model"));
-            assert_eq!(execution.switch_count, 1);
-            assert_eq!(execution.transcribe_devices, [FoundryExecutionDevice::Gpu]);
-            assert_eq!(execution.finish_count, 1);
-        }
-
-        #[tokio::test]
         async fn cpu_transcription_failure_is_terminal_and_still_releases_the_cpu_model() {
             let mut execution = ScriptedExecution::gpu(
                 [
-                    ScriptedTranscription::Error(
+                    ScriptedTranscription::SdkError(
                         "Could not locate cudnn_engines_precompiled64_9.dll",
                     ),
-                    ScriptedTranscription::Error("CPU model inference failed"),
+                    ScriptedTranscription::SdkError("CPU model inference failed"),
                 ],
                 ScriptedCpuSwitch::Success {
                     model_id: "whisper-medium-cpu:4",
@@ -2153,39 +2918,6 @@ mod imp {
             assert!(execution.released_temporary_cpu);
         }
 
-        #[tokio::test]
-        async fn cpu_download_or_load_cancellation_is_terminal_and_leaves_no_cpu_route() {
-            for stage in ["CPU download", "CPU load"] {
-                let mut execution = ScriptedExecution::gpu(
-                    [ScriptedTranscription::Error(
-                        "CUDNN_BACKEND_API_FAILED during GPU inference",
-                    )],
-                    ScriptedCpuSwitch::Error(match stage {
-                        "CPU download" => {
-                            "Foundry Local Whisper prepare cancelled during CPU download"
-                        }
-                        "CPU load" => "Foundry Local Whisper prepare cancelled during CPU load",
-                        _ => unreachable!(),
-                    }),
-                );
-                let (callback, _) = notices();
-
-                let error = transcribe_recording_with_adapter(
-                    &mut execution,
-                    &audio_paths(1),
-                    Duration::from_secs(30),
-                    &callback,
-                )
-                .await
-                .unwrap_err();
-
-                assert!(super::super::is_terminal_foundry_fallback_error(&error));
-                assert!(error.to_string().contains(stage));
-                assert_eq!(execution.finish_count, 1);
-                assert!(!execution.released_temporary_cpu);
-            }
-        }
-
         #[test]
         fn cpu_load_completion_never_restores_primary_after_cancellation() {
             assert_eq!(
@@ -2206,52 +2938,11 @@ mod imp {
             );
         }
 
-        #[tokio::test]
-        async fn cpu_inference_cancellation_releases_the_temporary_cpu_route_without_text() {
-            let mut execution = ScriptedExecution::gpu(
-                [
-                    ScriptedTranscription::Error("CUDNN_BACKEND_API_FAILED during GPU inference"),
-                    ScriptedTranscription::Error("Foundry Local Whisper transcription cancelled"),
-                ],
-                ScriptedCpuSwitch::Success {
-                    model_id: "whisper-medium-cpu:4",
-                    download_required: false,
-                },
-            );
-            let (callback, _) = notices();
-
-            let error = transcribe_recording_with_adapter(
-                &mut execution,
-                &audio_paths(1),
-                Duration::from_secs(30),
-                &callback,
-            )
-            .await
-            .unwrap_err();
-
-            assert!(super::super::is_terminal_foundry_fallback_error(&error));
-            assert!(error.to_string().contains("transcription cancelled"));
-            assert_eq!(execution.finish_count, 1);
-            assert!(execution.released_temporary_cpu);
-        }
-
-        #[test]
-        fn cuda_cudnn_failure_classifier_requires_a_stable_cuda_signature() {
-            assert!(is_cuda_cudnn_failure(
-                "CUDNN_FE failure 11: CUDNN_BACKEND_API_FAILED"
-            ));
-            assert!(is_cuda_cudnn_failure("Failed to initialize CUDNN Frontend"));
-            assert!(is_cuda_cudnn_failure(
-                "Could not locate cudnn_engines_precompiled64_9.dll"
-            ));
-            assert!(!is_cuda_cudnn_failure("audio file could not be decoded"));
-            assert!(!is_cuda_cudnn_failure("request timed out"));
-        }
-
         #[test]
         fn cuda_fallback_requires_the_cuda_execution_provider() {
             let cudnn_error = "CUDNN_FE failure 11: CUDNN_BACKEND_API_FAILED";
 
+            assert!(is_cuda_cudnn_failure(cudnn_error));
             assert!(is_cuda_fallback_candidate(
                 FoundryExecutionDevice::Gpu,
                 Some("CUDAExecutionProvider"),
@@ -2263,18 +2954,8 @@ mod imp {
                 cudnn_error,
             ));
             assert!(!is_cuda_fallback_candidate(
-                FoundryExecutionDevice::Gpu,
-                Some("OpenVINOExecutionProvider"),
-                cudnn_error,
-            ));
-            assert!(!is_cuda_fallback_candidate(
                 FoundryExecutionDevice::Cpu,
                 Some("CPUExecutionProvider"),
-                cudnn_error,
-            ));
-            assert!(!is_cuda_fallback_candidate(
-                FoundryExecutionDevice::Other,
-                None,
                 cudnn_error,
             ));
         }
@@ -2381,10 +3062,154 @@ mod imp {
         }
 
         #[test]
-        fn runtime_has_async_lifecycle_gate() {
+        fn rebind_storage_clears_state_without_requiring_restart() {
             let runtime = FoundryLocalRuntime::new();
+            let initial_route = runtime.begin_route();
+            let initial_worker_epoch = runtime.worker_epoch_snapshot();
+            {
+                let mut state = runtime.state.lock();
+                state.primary_by_alias.insert(
+                    "whisper-small".to_string(),
+                    PrimaryModelInfo {
+                        alias: "whisper-small".to_string(),
+                        model_id: "whisper-small-gpu:1".to_string(),
+                        device: FoundryExecutionDevice::Gpu,
+                        execution_provider: Some("CUDAExecutionProvider".to_string()),
+                    },
+                );
+                state.loaded = Some(LoadedModelInfo {
+                    alias: "whisper-small".to_string(),
+                    model_id: "whisper-small-gpu:1".to_string(),
+                    device: FoundryExecutionDevice::Gpu,
+                    execution_provider: Some("CUDAExecutionProvider".to_string()),
+                    temporary_cpu_fallback_lease: None,
+                });
+            }
 
-            assert!(runtime.lifecycle.try_lock().is_ok());
+            assert!(!runtime.restart_required());
+            assert!(!runtime.storage_configuration_locked());
+
+            runtime.rebind_storage();
+
+            assert!(!runtime.restart_required());
+            assert!(!runtime.storage_configuration_locked());
+            assert_ne!(runtime.route_epoch_snapshot(), initial_route);
+            assert_ne!(runtime.worker_epoch_snapshot(), initial_worker_epoch);
+            assert!(runtime.state.lock().loaded.is_none());
+            assert!(runtime.state.lock().primary_by_alias.is_empty());
+        }
+
+        #[test]
+        fn stale_worker_epoch_or_dead_worker_cannot_pollute_loaded_state() {
+            let runtime = FoundryLocalRuntime::new();
+            let stale_epoch = runtime.worker_epoch_snapshot();
+            runtime.stop_primary_worker();
+
+            let loaded = LoadedModelInfo {
+                alias: "whisper-small".to_string(),
+                model_id: "whisper-small-gpu:1".to_string(),
+                device: FoundryExecutionDevice::Gpu,
+                execution_provider: Some("CUDAExecutionProvider".to_string()),
+                temporary_cpu_fallback_lease: None,
+            };
+
+            assert!(!runtime.set_primary_loaded_if_epoch(stale_epoch, loaded));
+            assert!(!runtime.is_loaded_for("whisper-small"));
+        }
+
+        #[test]
+        fn sensitive_path_redactor_scrubs_paths_and_preserves_diagnostics() {
+            let roots = vec![
+                r"C:\Users\Mary Jane Watson\AppData\Roaming".to_string(),
+                r"C:\Users\Mary Jane Watson".to_string(),
+            ];
+
+            assert_eq!(
+                redact_sensitive_paths_with_roots(
+                    r"create C:\Users\Mary Jane Watson\AppData\Roaming\OpenLess\models failed: access denied",
+                    &roots,
+                ),
+                "create <path> failed: access denied"
+            );
+            assert_eq!(
+                redact_sensitive_paths_with_roots(
+                    r#"open "C:\Users\Alice Smith\AppData\Local\Temp\OpenLess\foundry-whisper-1.wav" failed"#,
+                    &roots,
+                ),
+                r#"open "<path>" failed"#
+            );
+            assert_eq!(
+                redact_sensitive_paths_with_roots(
+                    r"open \\fileserver\users\alice\secret.wav: permission denied",
+                    &roots,
+                ),
+                "open <path>: permission denied"
+            );
+            assert_eq!(
+                redact_sensitive_paths_with_roots(
+                    "open /Users/alice/Library/Application Support/OpenLess/model.onnx: No such file",
+                    &roots,
+                ),
+                "open <path>: No such file"
+            );
+            assert_eq!(
+                redact_sensitive_paths_with_roots(
+                    "Could not locate cudnn_engines_precompiled64_9.dll for whisper-medium-gpu:4",
+                    &roots,
+                ),
+                "Could not locate cudnn_engines_precompiled64_9.dll for whisper-medium-gpu:4"
+            );
+            assert_eq!(
+                redact_sensitive_paths_with_roots(
+                    "Install from https://aka.ms/windowsappsdk/1.8/windowsappruntimeinstall-x64.exe",
+                    &roots,
+                ),
+                "Install from https://aka.ms/windowsappsdk/1.8/windowsappruntimeinstall-x64.exe"
+            );
+
+            let terminal = sanitize_error(anyhow::Error::new(
+                super::super::FoundryCpuFallbackTerminalError {
+                    gpu_error: r"failed at C:\Users\Alice\AppData\Local\Temp\a.wav".to_string(),
+                    cpu_error: r"failed at C:\Users\Alice\AppData\Local\Temp\b.wav".to_string(),
+                },
+            ));
+            assert!(super::super::is_terminal_foundry_fallback_error(&terminal));
+            assert!(!terminal.to_string().contains(r"C:\Users"));
+            assert!(terminal.to_string().contains("<path>"));
+        }
+
+        #[test]
+        fn worker_protocol_round_trips_requests_progress_and_replies() {
+            let request = WorkerRequest::LoadModel {
+                paths: WorkerConfigPaths {
+                    app_data_dir: Some(PathBuf::from("app-data")),
+                    model_cache_dir: Some(PathBuf::from("cache")),
+                    logs_dir: Some(PathBuf::from("logs")),
+                    library_path: Some(PathBuf::from("runtime")),
+                },
+                alias: "whisper-small".to_string(),
+                preferred_model_id: Some("whisper-small-gpu:1".to_string()),
+                force_cpu: false,
+            };
+            let encoded = serde_json::to_value(&request).unwrap();
+            let decoded: WorkerRequest = serde_json::from_value(encoded).unwrap();
+            assert_eq!(decoded, request);
+
+            let progress = WorkerProgress::Prepare(FoundryPrepareProgressPayload::load(
+                "whisper-small",
+                "whisper-small",
+                50.0,
+            ));
+            let encoded = serde_json::to_value(&progress).unwrap();
+            let decoded: WorkerProgress = serde_json::from_value(encoded).unwrap();
+            assert_eq!(decoded, progress);
+
+            let reply = WorkerReply::Transcribed {
+                text: "hello".to_string(),
+            };
+            let encoded = serde_json::to_value(&reply).unwrap();
+            let decoded: WorkerReply = serde_json::from_value(encoded).unwrap();
+            assert_eq!(decoded, reply);
         }
 
         #[test]
@@ -2412,7 +3237,6 @@ mod imp {
             .unwrap();
 
             let candidates = foundry_native_dir_candidates(Some(native_dir.as_path()));
-
             assert_eq!(select_foundry_native_dir(candidates).unwrap(), native_dir);
 
             fs::remove_dir_all(root).unwrap();

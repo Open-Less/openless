@@ -2,18 +2,21 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
-use std::thread::JoinHandle;
-use std::time::Duration;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use openless_sherpa_engine::worker::ONLINE_CANCEL_GRACE;
 use parking_lot::Mutex;
+use tokio::sync::{mpsc, oneshot, Notify};
+use tokio::task::JoinHandle;
 
 use crate::asr::RawTranscript;
 
 use super::sherpa_runtime::{SherpaOnlineSession, SherpaOnnxRuntime, SherpaTokenEmission};
+
+const ONLINE_QUEUE_CAPACITY: usize = 1024;
+const ONLINE_COALESCE_MAX_BYTES: usize = 64 * 1024;
 
 pub struct SherpaOnnxAsr {
     runtime: Arc<SherpaOnnxRuntime>,
@@ -22,6 +25,7 @@ pub struct SherpaOnnxAsr {
     language_hint: Option<String>,
     mode: SherpaProviderMode,
     cancel_generation: AtomicU64,
+    cancel_notify: Arc<Notify>,
 }
 
 enum SherpaProviderMode {
@@ -30,21 +34,71 @@ enum SherpaProviderMode {
 }
 
 struct OnlineWorker {
-    tx: Sender<OnlineWorkerMessage>,
-    result_rx: Mutex<Option<Receiver<Result<String>>>>,
-    join_handle: Mutex<Option<JoinHandle<()>>>,
+    tx: Mutex<Option<mpsc::Sender<OnlineWorkerMessage>>>,
+    finish_tx: Mutex<Option<oneshot::Sender<Duration>>>,
+    result_rx: Mutex<Option<oneshot::Receiver<Result<String>>>>,
+    task: Mutex<Option<JoinHandle<()>>>,
     audio_bytes: AtomicU64,
+    overflow: Arc<AtomicBool>,
     cancelled: Arc<AtomicBool>,
+    cancel_notify: Arc<Notify>,
 }
 
 enum OnlineWorkerMessage {
     Pcm(Vec<u8>),
     FlushSegment,
-    Finish,
-    Cancel,
 }
 
-pub type SherpaTokenHandler = Arc<dyn Fn(super::sherpa_runtime::SherpaTokenEmission) + Send + Sync + 'static>;
+pub type SherpaTokenHandler =
+    Arc<dyn Fn(super::sherpa_runtime::SherpaTokenEmission) + Send + Sync + 'static>;
+
+async fn wait_cancelled(cancelled: &AtomicBool, notify: &Notify) {
+    loop {
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if cancelled.load(Ordering::Acquire) {
+            return;
+        }
+        notified.await;
+    }
+}
+
+async fn wait_generation_changed(generation: &AtomicU64, expected: u64, notify: &Notify) {
+    loop {
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if generation.load(Ordering::SeqCst) != expected {
+            return;
+        }
+        notified.await;
+    }
+}
+
+async fn run_online_cancellable<T>(
+    cancelled: &AtomicBool,
+    cancel_notify: &Notify,
+    fut: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    if cancelled.load(Ordering::Acquire) {
+        anyhow::bail!("sherpa-onnx streaming cancelled");
+    }
+    tokio::pin!(fut);
+    tokio::select! {
+        biased;
+        res = &mut fut => res,
+        _ = wait_cancelled(cancelled, cancel_notify) => {
+            // Brief grace window lets a normal fast chunk finish and close only
+            // its own session_id without disrupting sibling online sessions
+            // (e.g. voice-activation listeners). If C++ is hung, the future is
+            // dropped after ONLINE_CANCEL_GRACE and LocalAsrSupervisor kills
+            // the worker process immediately.
+            let _ = tokio::time::timeout(ONLINE_CANCEL_GRACE, &mut fut).await;
+            anyhow::bail!("sherpa-onnx streaming cancelled");
+        }
+    }
+}
 
 impl SherpaOnnxAsr {
     pub fn new(
@@ -62,6 +116,7 @@ impl SherpaOnnxAsr {
                 buffer: Mutex::new(Vec::new()),
             },
             cancel_generation: AtomicU64::new(0),
+            cancel_notify: Arc::new(Notify::new()),
         }
     }
 
@@ -90,6 +145,7 @@ impl SherpaOnnxAsr {
                     worker: Mutex::new(Some(OnlineWorker::spawn(session, token_handler))),
                 },
                 cancel_generation: AtomicU64::new(0),
+                cancel_notify: Arc::new(Notify::new()),
             })
         } else {
             Ok(Self::new(runtime, model_alias, model_dir, language_hint))
@@ -143,16 +199,23 @@ impl SherpaOnnxAsr {
         }
 
         let duration_ms = pcm_duration_ms(&pcm);
-        let result = self
-            .runtime
-            .transcribe_pcm(
+        let outcome = tokio::select! {
+            biased;
+            _ = wait_generation_changed(&self.cancel_generation, cancel_generation, &self.cancel_notify) => {
+                None
+            }
+            result = self.runtime.transcribe_pcm(
                 &self.model_alias,
                 &self.model_dir,
                 &pcm,
                 self.language_hint(),
                 audio_timeout,
-            )
-            .await;
+            ) => Some(result),
+        };
+
+        let Some(result) = outcome else {
+            anyhow::bail!("sherpa-onnx transcription cancelled");
+        };
 
         if self.cancel_generation.load(Ordering::SeqCst) != cancel_generation {
             anyhow::bail!("sherpa-onnx transcription cancelled");
@@ -181,8 +244,23 @@ impl SherpaOnnxAsr {
         };
         let duration_ms = pcm_duration_ms_from_bytes(worker.audio_bytes.load(Ordering::SeqCst));
         let started = Instant::now();
-        let result = worker.finish(audio_timeout).await;
+        let outcome = tokio::select! {
+            biased;
+            _ = wait_generation_changed(&self.cancel_generation, cancel_generation, &self.cancel_notify) => {
+                None
+            }
+            result = worker.finish(audio_timeout) => Some(result),
+        };
         let elapsed_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+        let Some(result) = outcome else {
+            self.runtime.record_streaming_result(
+                &self.model_alias,
+                duration_ms,
+                elapsed_ms,
+                Some("sherpa-onnx streaming transcription cancelled".into()),
+            );
+            anyhow::bail!("sherpa-onnx streaming transcription cancelled");
+        };
         if self.cancel_generation.load(Ordering::SeqCst) != cancel_generation {
             self.runtime.record_streaming_result(
                 &self.model_alias,
@@ -215,6 +293,7 @@ impl SherpaOnnxAsr {
 
     pub fn cancel(&self) {
         self.cancel_generation.fetch_add(1, Ordering::SeqCst);
+        self.cancel_notify.notify_waiters();
         match &self.mode {
             SherpaProviderMode::Offline { buffer } => buffer.lock().clear(),
             SherpaProviderMode::Online { worker } => {
@@ -264,67 +343,128 @@ fn normalize_language_hint(raw: Option<String>) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+impl Drop for OnlineWorker {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.cancel_notify.notify_waiters();
+        self.tx.lock().take();
+        self.finish_tx.lock().take();
+    }
+}
+
 impl OnlineWorker {
     fn spawn(mut session: SherpaOnlineSession, token_handler: Option<SherpaTokenHandler>) -> Self {
-        let alias = session.alias().to_string();
-        let (tx, rx) = mpsc::channel::<OnlineWorkerMessage>();
-        let (result_tx, result_rx) = mpsc::channel::<Result<String>>();
+        let (tx, mut rx) = mpsc::channel::<OnlineWorkerMessage>(ONLINE_QUEUE_CAPACITY);
+        let (finish_tx, mut finish_rx) = oneshot::channel::<Duration>();
+        let (result_tx, result_rx) = oneshot::channel::<Result<String>>();
+        let overflow = Arc::new(AtomicBool::new(false));
+        let worker_overflow = Arc::clone(&overflow);
         let cancelled = Arc::new(AtomicBool::new(false));
         let worker_cancelled = Arc::clone(&cancelled);
-        let join_handle = std::thread::Builder::new()
-            .name(format!("openless-sherpa-online-{alias}"))
-            .spawn(move || {
-                let emit = |emission: &SherpaTokenEmission| {
-                    if emission.text.is_empty() || worker_cancelled.load(Ordering::SeqCst) {
-                        return;
-                    }
-                    if let Some(handler) = token_handler.as_ref() {
-                        handler(emission.clone());
+        let cancel_notify = Arc::new(Notify::new());
+        let worker_cancel_notify = Arc::clone(&cancel_notify);
+
+        let task = tokio::spawn(async move {
+            let emit_cancelled = Arc::clone(&worker_cancelled);
+            let emit = move |emission: &SherpaTokenEmission| {
+                if emission.text.is_empty() || emit_cancelled.load(Ordering::SeqCst) {
+                    return;
+                }
+                if let Some(handler) = token_handler.as_ref() {
+                    handler(emission.clone());
+                }
+            };
+            let mut pending: Option<OnlineWorkerMessage> = None;
+            let result = loop {
+                if worker_cancelled.load(Ordering::Acquire) {
+                    break Err(anyhow::anyhow!("sherpa-onnx streaming cancelled"));
+                }
+                if worker_overflow.load(Ordering::Acquire) {
+                    break Err(anyhow::anyhow!(
+                        "sherpa-onnx streaming fell behind microphone capture"
+                    ));
+                }
+                let next = if let Some(message) = pending.take() {
+                    Some(message)
+                } else {
+                    tokio::select! {
+                        biased;
+                        _ = wait_cancelled(&worker_cancelled, &worker_cancel_notify) => {
+                            break Err(anyhow::anyhow!("sherpa-onnx streaming cancelled"));
+                        }
+                        message = rx.recv() => message,
                     }
                 };
-                let result = loop {
-                    match rx.recv() {
-                        Ok(OnlineWorkerMessage::Pcm(pcm)) => {
-                            if worker_cancelled.load(Ordering::SeqCst) {
-                                break Err(anyhow::anyhow!("sherpa-onnx streaming cancelled"));
-                            }
-                            if let Err(error) = session.accept_pcm_chunk(&pcm, &emit) {
-                                break Err(error);
-                            }
-                            if worker_cancelled.load(Ordering::SeqCst) {
-                                break Err(anyhow::anyhow!("sherpa-onnx streaming cancelled"));
-                            }
-                        }
-                        Ok(OnlineWorkerMessage::FlushSegment) => {
-                            if worker_cancelled.load(Ordering::SeqCst) {
-                                break Err(anyhow::anyhow!("sherpa-onnx streaming cancelled"));
-                            }
-                            if let Err(error) = session.flush_segment(&emit) {
-                                break Err(error);
+                match next {
+                    Some(OnlineWorkerMessage::Pcm(mut pcm)) => {
+                        while pcm.len() < ONLINE_COALESCE_MAX_BYTES {
+                            match rx.try_recv() {
+                                Ok(OnlineWorkerMessage::Pcm(more)) => pcm.extend_from_slice(&more),
+                                Ok(other) => {
+                                    pending = Some(other);
+                                    break;
+                                }
+                                Err(_) => break,
                             }
                         }
-                        Ok(OnlineWorkerMessage::Finish) => {
-                            if worker_cancelled.load(Ordering::SeqCst) {
-                                break Err(anyhow::anyhow!("sherpa-onnx streaming cancelled"));
-                            }
-                            break session.finish(&emit);
+                        if worker_overflow.load(Ordering::Acquire) {
+                            break Err(anyhow::anyhow!(
+                                "sherpa-onnx streaming fell behind microphone capture"
+                            ));
                         }
-                        Ok(OnlineWorkerMessage::Cancel) | Err(_) => {
-                            worker_cancelled.store(true, Ordering::SeqCst);
+                        if let Err(error) = run_online_cancellable(
+                            &worker_cancelled,
+                            &worker_cancel_notify,
+                            session.accept_pcm_chunk(&pcm, &emit),
+                        )
+                        .await
+                        {
+                            break Err(error);
+                        }
+                        if worker_cancelled.load(Ordering::Acquire) {
                             break Err(anyhow::anyhow!("sherpa-onnx streaming cancelled"));
                         }
                     }
-                };
-                let _ = result_tx.send(result);
-            })
-            .expect("spawn sherpa online worker");
+                    Some(OnlineWorkerMessage::FlushSegment) => {
+                        if let Err(error) = run_online_cancellable(
+                            &worker_cancelled,
+                            &worker_cancel_notify,
+                            session.flush_segment(&emit),
+                        )
+                        .await
+                        {
+                            break Err(error);
+                        }
+                    }
+                    None => {
+                        if worker_cancelled.load(Ordering::Acquire) {
+                            break Err(anyhow::anyhow!("sherpa-onnx streaming cancelled"));
+                        }
+                        let Ok(timeout) = finish_rx.try_recv() else {
+                            break Err(anyhow::anyhow!("sherpa-onnx streaming cancelled"));
+                        };
+                        break run_online_cancellable(
+                            &worker_cancelled,
+                            &worker_cancel_notify,
+                            session.finish(timeout, &emit),
+                        )
+                        .await;
+                    }
+                }
+            };
+            session.close().await;
+            let _ = result_tx.send(result);
+        });
 
         Self {
-            tx,
+            tx: Mutex::new(Some(tx)),
+            finish_tx: Mutex::new(Some(finish_tx)),
             result_rx: Mutex::new(Some(result_rx)),
-            join_handle: Mutex::new(Some(join_handle)),
+            task: Mutex::new(Some(task)),
             audio_bytes: AtomicU64::new(0),
+            overflow,
             cancelled,
+            cancel_notify,
         }
     }
 
@@ -334,12 +474,19 @@ impl OnlineWorker {
         }
         self.audio_bytes
             .fetch_add(pcm.len() as u64, Ordering::SeqCst);
-        if self
-            .tx
-            .send(OnlineWorkerMessage::Pcm(pcm.to_vec()))
-            .is_err()
-        {
-            log::warn!("[sherpa-asr] online worker is not accepting PCM");
+        let guard = self.tx.lock();
+        let Some(tx) = guard.as_ref() else {
+            return;
+        };
+        match tx.try_send(OnlineWorkerMessage::Pcm(pcm.to_vec())) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                self.overflow.store(true, Ordering::Release);
+                log::warn!("[sherpa-asr] online worker queue full; dropping PCM");
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                log::warn!("[sherpa-asr] online worker is not accepting PCM");
+            }
         }
     }
 
@@ -347,39 +494,50 @@ impl OnlineWorker {
         if self.cancelled.load(Ordering::SeqCst) {
             return;
         }
-        if self.tx.send(OnlineWorkerMessage::FlushSegment).is_err() {
+        let guard = self.tx.lock();
+        let Some(tx) = guard.as_ref() else {
+            return;
+        };
+        if tx.try_send(OnlineWorkerMessage::FlushSegment).is_err() {
             log::warn!("[sherpa-asr] online worker is not accepting segment flush");
         }
     }
 
     async fn finish(self, audio_timeout: Duration) -> Result<String> {
-        let _ = self.tx.send(OnlineWorkerMessage::Finish);
+        struct AbortOnDrop(Option<JoinHandle<()>>);
+        impl Drop for AbortOnDrop {
+            fn drop(&mut self) {
+                if let Some(task) = self.0.take() {
+                    task.abort();
+                }
+            }
+        }
+        if let Some(finish_tx) = self.finish_tx.lock().take() {
+            let _ = finish_tx.send(audio_timeout);
+        }
+        self.tx.lock().take();
         let result_rx = self
             .result_rx
             .lock()
             .take()
             .ok_or_else(|| anyhow::anyhow!("sherpa-onnx streaming result already taken"))?;
-        let join_handle = self.join_handle.lock().take();
-        let result = tokio::time::timeout(audio_timeout, async move {
-            tokio::task::spawn_blocking(move || {
-                result_rx.recv().map_err(|error| {
-                    anyhow::anyhow!("sherpa-onnx streaming worker closed: {error}")
-                })?
-            })
-            .await
-            .map_err(|error| anyhow::anyhow!("sherpa-onnx streaming join failed: {error:#}"))?
-        })
-        .await;
-        let result = match result {
-            Ok(result) => result,
+        let mut abort_guard = AbortOnDrop(self.task.lock().take());
+        let result = match tokio::time::timeout(audio_timeout, result_rx).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(error)) => {
+                anyhow::bail!("sherpa-onnx streaming worker closed: {error}");
+            }
             Err(_) => {
                 self.cancelled.store(true, Ordering::SeqCst);
-                let _ = self.tx.send(OnlineWorkerMessage::Cancel);
+                self.cancel_notify.notify_waiters();
+                if let Some(task) = abort_guard.0.take() {
+                    task.abort();
+                }
                 anyhow::bail!("sherpa-onnx streaming transcribe timeout");
             }
         };
-        if let Some(join_handle) = join_handle {
-            let _ = join_handle.join();
+        if let Some(task) = abort_guard.0.take() {
+            let _ = task.await;
         }
         result
     }
@@ -388,10 +546,13 @@ impl OnlineWorker {
         #[cfg(feature = "issue-1266-diagnostics")]
         crate::issue1266_debug::legacy("cancel", "entered");
         self.cancelled.store(true, Ordering::SeqCst);
-        let _ = self.tx.send(OnlineWorkerMessage::Cancel);
-        if let Some(join_handle) = self.join_handle.lock().take() {
-            let _ = join_handle.join();
-        }
+        self.cancel_notify.notify_waiters();
+        self.tx.lock().take();
+        self.finish_tx.lock().take();
+        // Never block the caller with a synchronous thread join: the async task
+        // observes cancellation immediately and closes or kills the worker
+        // within ONLINE_CANCEL_GRACE.
+        let _ = self.task.lock().take();
         #[cfg(feature = "issue-1266-diagnostics")]
         crate::issue1266_debug::legacy("cancel", "returned");
     }
@@ -495,5 +656,26 @@ mod tests {
             SherpaProviderMode::Offline { buffer } => assert!(buffer.lock().is_empty()),
             SherpaProviderMode::Online { .. } => panic!("expected offline provider"),
         }
+    }
+
+    #[tokio::test]
+    async fn cancel_wakes_generation_waiters_without_blocking() {
+        let provider = Arc::new(make_provider());
+        let generation = provider.cancel_generation.load(Ordering::SeqCst);
+        let waiter_provider = Arc::clone(&provider);
+        let waiter = tokio::spawn(async move {
+            wait_generation_changed(
+                &waiter_provider.cancel_generation,
+                generation,
+                &waiter_provider.cancel_notify,
+            )
+            .await;
+        });
+        tokio::task::yield_now().await;
+        provider.cancel();
+        tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .unwrap()
+            .unwrap();
     }
 }

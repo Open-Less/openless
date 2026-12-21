@@ -81,6 +81,13 @@ impl log::Log for StderrLogger {
 }
 
 pub fn run(renderer: Option<Renderer>) {
+    if let Some(engine) = openless_asr_supervisor::requested_worker() {
+        std::process::exit(match engine.as_str() {
+            #[cfg(feature = "local-asr")]
+            "sherpa" => openless_sherpa_engine::worker::run_worker(),
+            _ => 2,
+        });
+    }
     let args: Vec<String> = std::env::args().collect();
     // Informational commands must finish before the instance guard, DBus,
     // credential store or any input hook is opened.

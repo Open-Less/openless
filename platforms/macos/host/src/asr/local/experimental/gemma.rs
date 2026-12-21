@@ -3,6 +3,7 @@ use std::ffi::{c_char, c_void, CStr, CString};
 unsafe extern "C" {
     fn openless_gemma_load(
         path: *const c_char,
+        avoid_gpu: bool,
         checkpoint_context: *mut c_void,
         checkpoint: extern "C" fn(*mut c_void) -> bool,
         error: *mut *mut c_char,
@@ -30,6 +31,7 @@ unsafe fn take_string(value: *mut c_char) -> String {
 impl Handle {
     pub fn load(
         path: &std::path::Path,
+        avoid_gpu: bool,
         budget: compute_policy::Budget,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Self, BackendError> {
@@ -44,6 +46,7 @@ impl Handle {
         let handle = unsafe {
             openless_gemma_load(
                 path.as_ptr(),
+                avoid_gpu,
                 (&mut checkpoint as *mut Checkpoint<'_>).cast(),
                 checkpoint_cpu,
                 &mut error,
@@ -109,6 +112,7 @@ mod tests {
         }
         let result = Handle::load(
             std::path::Path::new("/not-an-openless-model"),
+            false,
             compute_policy::Sample::begin().budget(),
             &|| true,
         );

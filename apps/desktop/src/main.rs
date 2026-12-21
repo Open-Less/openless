@@ -156,6 +156,19 @@ use types::{CredentialsStatus, UserPreferences};
 const FOUNDRY_LOCAL_PROVIDER_ID: &str = "foundry-local-whisper";
 
 fn main() -> anyhow::Result<()> {
+    if let Some(engine) = openless_asr_supervisor::requested_worker() {
+        filesystem::install();
+        openless_remote_tls::install_tls_crypto_provider();
+        std::process::exit(match engine.as_str() {
+            #[cfg(windows)]
+            "sherpa" => openless_sherpa_engine::worker::run_worker(),
+            #[cfg(windows)]
+            "foundry" => asr::local::foundry_runtime::run_worker(),
+            #[cfg(target_os = "macos")]
+            "mac-local" => asr::local::experimental::run_worker(),
+            _ => 2,
+        });
+    }
     let requested = openless_core::parse_cli_intent(&std::env::args().collect::<Vec<_>>());
     if requested == Some(openless_core::CliIntent::ToggleQa) {
         anyhow::bail!(openless_core::qa_service::VOICE_QUESTIONS_UNAVAILABLE);
