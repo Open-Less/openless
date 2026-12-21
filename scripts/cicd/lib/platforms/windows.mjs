@@ -1,7 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import {
-  APP_ROOT,
   REPO_ROOT,
   WINDOWS_ROOT,
   DESKTOP_ROOT,
@@ -54,10 +53,11 @@ export function prepareWixOverlay({
   windowsRoot = WINDOWS_ROOT,
   imeDllX64,
   imeDllX86,
+  version,
 } = {}) {
   const confPath = join(bundleRoot, 'tauri.conf.json');
   const conf = JSON.parse(readFileSync(confPath, 'utf8'));
-  const parsed = parseVersion(readVersionState().version);
+  const parsed = parseVersion(version ?? readVersionState().version);
 
   const overlay = {
     bundle: {
@@ -74,9 +74,11 @@ export function prepareWixOverlay({
   const fragmentIndex = baseFragments.findIndex(
     (entry) => entry.replace(/\\/g, '/').endsWith('/openless-ime.wxs') || entry === 'openless-ime.wxs',
   );
+  const configuredFragment =
+    fragmentIndex >= 0 ? resolve(bundleRoot, baseFragments[fragmentIndex]) : '';
   const fragmentSource =
-    fragmentIndex >= 0
-      ? resolve(bundleRoot, baseFragments[fragmentIndex])
+    configuredFragment && existsSync(configuredFragment)
+      ? configuredFragment
       : join(windowsRoot, 'wix', 'openless-ime.wxs');
 
   if (parsed.msiSupported && existsSync(fragmentSource) && imeDllX64 && imeDllX86) {
@@ -142,7 +144,7 @@ export function buildWindowsImeDlls({ dryRun = false, env = process.env } = {}) 
         objDir,
       ],
       {
-        cwd: APP_ROOT,
+        cwd: REPO_ROOT,
         env,
         dryRun,
         title: `Build Windows TSF IME (${t.platform})`,
@@ -374,7 +376,7 @@ export function buildWindows({
       cwd: DESKTOP_ROOT, env: { ...compile, ...imeEnv }, dryRun,
       allowFailure: kind === 'msi', title: `Package the native Windows ${kind.toUpperCase()} installer`,
     });
-    if (kind === 'msi') repairMsiWithLight({ version: parsed.version, releaseRoot, env: compile, dryRun });
+    if (kind === 'msi') repairMsiWithLight({ version: parsed.version, releaseRoot, env: { ...compile, ...imeEnv }, dryRun });
     if (!dryRun) {
       const file = readdirSync(dir).find(name => name.startsWith('OpenLess_') && name.endsWith(suffix));
       if (!file) throw new Error(`Missing ${kind} installer`);
@@ -418,14 +420,14 @@ export function checkWindows({
       '-Toolchain',
       'msvc',
     ],
-    { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Check Windows build prerequisites' },
+    { cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Check Windows build prerequisites' },
   );
 
   checkNativeExecutable('windows', cargoEnv, dryRun);
   runCommand('cargo', [
-    'test', '--locked', '--manifest-path', 'crates/openless-desktop-host/Cargo.toml', '--timings',
+    'test', '--locked', '--manifest-path', 'crates/adapters-desktop/Cargo.toml', '--timings',
   ], {
-    cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Verify shared Windows host contracts',
+    cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Verify shared Windows host contracts',
   });
 
   const py = dryRun ? { command: 'python', prefixArgs: [] } : resolvePythonCommand(cargoEnv);
@@ -433,12 +435,12 @@ export function checkWindows({
   runCommand(
     py.command,
     [...py.prefixArgs, join(WINDOWS_ROOT, 'scripts', 'test-windows-hang-diagnostics.py')],
-    { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Run Windows hang diagnostics tests' },
+    { cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Run Windows hang diagnostics tests' },
   );
   runCommand(
     py.command,
-    [...py.prefixArgs, join(APP_ROOT, 'scripts', 'test-recorder-module.py')],
-    { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Run Windows native recorder module tests' },
+    [...py.prefixArgs, join(REPO_ROOT, 'scripts', 'test-recorder-module.py')],
+    { cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Run Windows native recorder module tests' },
   );
   runCommand(
     'pwsh',
@@ -458,12 +460,12 @@ export function checkWindows({
       'test',
       '--locked',
       '--manifest-path',
-      '../../vendor/cpal/Cargo.toml',
+      'vendor/cpal/Cargo.toml',
       '--lib',
       '--test',
       'windows_lifecycle',
     ],
-    { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Run Windows audio COM lifecycle tests' },
+    { cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Run Windows audio COM lifecycle tests' },
   );
 
   buildWindowsImeDlls({ dryRun, env: cargoEnv });

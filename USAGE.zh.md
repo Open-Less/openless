@@ -32,13 +32,13 @@ brew update && brew upgrade openless
 
 ### Linux
 
-1. 按[构建指南](openless-all/README.md#packages)选择 GPUI 桌面版或命令行版的 DEB、RPM 包。两个版本共用本地数据。
+1. 按[构建指南](docs/development/building.md#packages)选择 GPUI 桌面版或命令行版的 DEB、RPM 包。两个版本共用本地数据。
 2. 在设置中检查快捷键状态。使用 Fcitx5 时，启用 OpenLess 插件。
 3. 使用系统包管理器更新。命令行用法见 [Linux CLI 指南](docs/linux-cli-and-fallbacks.md)。
 
 ### Android（8.0 及以上，待原生接入）
 
-> Android（`com.openless.app`）当前与四端默认构建隔离，原生宿主 `readyForDistribution=false`（见 [`openless-all/android/rust/src/lib.rs`](openless-all/android/rust/src/lib.rs)），源码暂不能直接打包为可安装的成品 APK。SDK、签名、门禁与无损升级说明见 [`openless-all/android/README.zh.md`](openless-all/android/README.zh.md) 与 [`docs/development/future-platforms.md`](docs/development/future-platforms.md)。
+> Android（`com.openless.app`）当前与四端默认构建隔离，原生宿主 `readyForDistribution=false`（见 [`platforms/android/rust/src/lib.rs`](platforms/android/rust/src/lib.rs)），源码暂不能直接打包为可安装的成品 APK。SDK、签名、门禁与无损升级说明见 [`platforms/android/README.zh.md`](platforms/android/README.zh.md) 与 [`docs/development/future-platforms.md`](docs/development/future-platforms.md)。
 
 针对已发布的既有 Release APK：
 1. 前往 [GitHub Releases](https://github.com/Open-Less/openless/releases/latest) 下载 `OpenLess_<version>_arm64-v8a.apk`（老款 32 位设备选择 `armeabi-v7a`）。
@@ -48,12 +48,12 @@ brew update && brew upgrade openless
 
 ### iOS（16 及以上）
 
-1. 原生 iOS 应用、键盘扩展与 Rust `CoreHost` 位于 [`openless-all/ios/`](openless-all/ios/)（可通过 `./build ios` 或 `./build ios --cloud` 构建未签名设备 IPA，真机安装需通过 Xcode / AltStore / SideStore / Sideloadly 签名）。
-2. 架构入口、键盘说明与外部物料清单见 [iPhone Duo 设计规范](docs/design/ios-iphone-duo-design.md)、[openless-all/ios/KEYBOARD.md](openless-all/ios/KEYBOARD.md) 与 [openless-all/ios/MATERIALS.md](openless-all/ios/MATERIALS.md)。
+1. 原生 iOS 应用与键盘扩展位于 [`apps/ios/`](apps/ios/)，Rust `CoreHost` 位于 [`platforms/ios-host/`](platforms/ios-host/)（可通过 `./build ios` 或 `./build ios --cloud` 构建未签名设备 IPA，真机安装需通过 Xcode / AltStore / SideStore / Sideloadly 签名）。
+2. 架构入口、键盘说明与外部物料清单见 [iPhone Duo 设计规范](docs/design/ios-iphone-duo-design.md)、[apps/ios/KEYBOARD.md](apps/ios/KEYBOARD.md) 与 [apps/ios/MATERIALS.md](apps/ios/MATERIALS.md)。
 
 ### HarmonyOS（待原生接入）
 
-> HarmonyOS（`openless.hm.com`）与四端默认构建隔离，原生 ArkUI 主界面仍在迁移中；打包强制要求显式提供已校验的独立 `OPENLESS_HARMONY_WEB_DIST`，禁止生成伪成功状态页。详见 [`openless-all/harmony/README.zh.md`](openless-all/harmony/README.zh.md) 与 [`docs/development/future-platforms.md`](docs/development/future-platforms.md)。
+> HarmonyOS（`openless.hm.com`）与四端默认构建隔离，原生 ArkUI 主界面仍在迁移中；打包强制要求显式提供已校验的独立 `OPENLESS_HARMONY_WEB_DIST`，禁止生成伪成功状态页。详见 [`platforms/harmony/README.zh.md`](platforms/harmony/README.zh.md) 与 [`docs/development/future-platforms.md`](docs/development/future-platforms.md)。
 
 1. 真机拒绝安装未签名 HAP。侧载需使用匹配包名 `openless.hm.com` 且包含本机 UDID 的签名 `.hap`（`OPENLESS_HARMONY_SIGNING_DIR`）；上架 AppGallery 需签名 `.app`。
 2. 通过 DevEco Studio 或 `hdc`/`bm` 安装（保持一致签名并递增 `versionCode` 可保留本地数据）；首次请先打开主应用完成语音服务配置再切换输入法。

@@ -7,10 +7,7 @@ const entryPoints = new Set([
   'openless-ios-host', 'openless-android-host', 'openless-harmony-host',
 ]);
 const futureHosts = new Set(['openless-android-host', 'openless-harmony-host']);
-const retired = [
-  'openless-all/app/src', 'openless-all/app/src-tauri', 'openless-all/app/package.json',
-  'openless-all/android/frontend', 'openless-all/app/vendor', 'openless-all/desktop/vendor',
-];
+const retired = ['openless-all', 'apps/desktop/src-tauri', 'platforms/android/frontend'];
 const inward = new Map([
   ['openless-domain', []],
   ['openless-application', ['openless-domain']],
@@ -75,7 +72,7 @@ export function checkDependencyGraph(metadata) {
 
 function checkRepository(files) {
   for (const path of retired) {
-    if (existsSync(join(REPO_ROOT, path))) throw new Error('Retired product path: ' + path);
+    if (files.some(file => file === path || file.startsWith(path + '/'))) throw new Error('Retired product path: ' + path);
   }
   const locks = files.filter(file => /(^|\/)Cargo\.lock$/.test(file) && !file.startsWith('services/'));
   if (locks.length !== 1 || locks[0] !== 'Cargo.lock') {
@@ -95,7 +92,7 @@ function checkRepository(files) {
     if (!file.endsWith('.rs') || /^(vendor|services)\//.test(file)) continue;
     const source = readFileSync(join(REPO_ROOT, file), 'utf8');
     const paths = [...source.matchAll(/\bpath\s*=\s*"([^"]+\.rs)"/g)];
-    if (paths.length && !file.startsWith('openless-all/')) {
+    if (paths.length && !/^(apps\/desktop|crates\/(core|adapters-desktop|desktop-ui)|platforms)\//.test(file)) {
       throw new Error('Cross-directory Rust module in ' + file);
     }
     legacyPaths += paths.length;
@@ -116,7 +113,7 @@ export function runArchitectureChecks({ dryRun = false, structuralOnly = false }
     process.stdout.write('[arch] Checked ' + workspace.workspace_members.length + ' workspace packages\n');
   }
   run('python3', ['scripts/check-vendor.py']);
-  run('python3', ['openless-all/app/scripts/sync-micyou.py', '--verify']);
+  run('python3', ['scripts/sync-micyou.py', '--verify']);
   if (structuralOnly) return;
   // Keep end-of-maintenance notices visible without downgrading vulnerabilities.
   run('cargo', ['deny', '--locked', 'check', '--warn', 'unmaintained']);

@@ -45,66 +45,66 @@ const pkg = (name, relDir, deps = []) => ({
 
 const syntheticMetadata = {
   packages: [
-    pkg('openless-core', 'openless-all/app/crates/openless-core', [
-      ['micyou-dsp', 'openless-all/app/crates/micyou-dsp'],
+    pkg('openless-core', 'crates/core', [
+      ['micyou-dsp', 'crates/micyou-dsp'],
     ]),
-    pkg('micyou-dsp', 'openless-all/app/crates/micyou-dsp'),
-    pkg('openless-capsule', 'openless-all/app/crates/openless-capsule', [
-      ['openless-core', 'openless-all/app/crates/openless-core'],
+    pkg('micyou-dsp', 'crates/micyou-dsp'),
+    pkg('openless-capsule', 'crates/capsule-core', [
+      ['openless-core', 'crates/core'],
     ]),
-    pkg('openless-ask-host', 'openless-all/app/crates/openless-ask-host', [
-      ['openless-core', 'openless-all/app/crates/openless-core'],
+    pkg('openless-ask-host', 'crates/ask-host', [
+      ['openless-core', 'crates/core'],
     ]),
-    pkg('openless-desktop-host', 'openless-all/app/crates/openless-desktop-host', [
-      ['openless-core', 'openless-all/app/crates/openless-core'],
-      ['openless-capsule', 'openless-all/app/crates/openless-capsule'],
+    pkg('openless-desktop-host', 'crates/adapters-desktop', [
+      ['openless-core', 'crates/core'],
+      ['openless-capsule', 'crates/capsule-core'],
       ['cpal', 'vendor/cpal'],
-      ['openless-ask-host', 'openless-all/app/crates/openless-ask-host', null, 'dev'],
+      ['openless-ask-host', 'crates/ask-host', null, 'dev'],
     ]),
     pkg('openless-remote-tls', 'crates/remote-tls'),
     pkg('openless-sherpa-engine', 'crates/sherpa-engine', [
-      ['openless-core', 'openless-all/app/crates/openless-core'],
+      ['openless-core', 'crates/core'],
     ]),
-    pkg('openless-ui', 'openless-all/desktop/ui', [
-      ['openless-core', 'openless-all/app/crates/openless-core'],
-      ['openless-capsule', 'openless-all/app/crates/openless-capsule'],
+    pkg('openless-ui', 'crates/desktop-ui', [
+      ['openless-core', 'crates/core'],
+      ['openless-capsule', 'crates/capsule-core'],
     ]),
-    pkg('openless-desktop', 'openless-all/desktop', [
-      ['openless-core', 'openless-all/app/crates/openless-core'],
-      ['openless-ui', 'openless-all/desktop/ui'],
-      ['openless-desktop-host', 'openless-all/app/crates/openless-desktop-host'],
+    pkg('openless-desktop', 'apps/desktop', [
+      ['openless-core', 'crates/core'],
+      ['openless-ui', 'crates/desktop-ui'],
+      ['openless-desktop-host', 'crates/adapters-desktop'],
       ['openless-remote-tls', 'crates/remote-tls'],
       ['openless-sherpa-engine', 'crates/sherpa-engine'],
       ['cpal', 'vendor/cpal'],
       ['mac-only-helper', 'crates/mac-only-helper', 'cfg(target_os = "macos")'],
     ]),
     pkg('mac-only-helper', 'crates/mac-only-helper'),
-    pkg('openless-linux-desktop', 'openless-all/desktop/linux', [
-      ['openless-core', 'openless-all/app/crates/openless-core'],
-      ['openless-ui', 'openless-all/desktop/ui'],
-      ['openless-linux-host', 'openless-all/linux/host'],
-      ['openless-linux-runtime', 'openless-all/linux/runtime'],
+    pkg('openless-linux-desktop', 'apps/desktop/linux', [
+      ['openless-core', 'crates/core'],
+      ['openless-ui', 'crates/desktop-ui'],
+      ['openless-linux-host', 'platforms/linux/host'],
+      ['openless-linux-runtime', 'platforms/linux/runtime'],
       ['cpal', 'vendor/cpal'],
     ]),
-    pkg('openless-linux-host', 'openless-all/linux/host', [
-      ['openless-core', 'openless-all/app/crates/openless-core'],
+    pkg('openless-linux-host', 'platforms/linux/host', [
+      ['openless-core', 'crates/core'],
       ['cpal', 'vendor/cpal', 'cfg(target_os = "linux")'],
       ['openless-remote-tls', 'crates/remote-tls', 'cfg(target_os = "linux")'],
       ['openless-sherpa-engine', 'crates/sherpa-engine', 'cfg(target_os = "linux")'],
     ]),
-    pkg('openless-linux-runtime', 'openless-all/linux/runtime', [
-      ['openless-core', 'openless-all/app/crates/openless-core'],
-      ['openless-linux-host', 'openless-all/linux/host'],
-      ['openless-ask-host', 'openless-all/app/crates/openless-ask-host'],
+    pkg('openless-linux-runtime', 'platforms/linux/runtime', [
+      ['openless-core', 'crates/core'],
+      ['openless-linux-host', 'platforms/linux/host'],
+      ['openless-ask-host', 'crates/ask-host'],
     ]),
-    pkg('openless-ios-host', 'openless-all/ios/CoreHost', [
-      ['openless-core', 'openless-all/app/crates/openless-core'],
+    pkg('openless-ios-host', 'platforms/ios-host', [
+      ['openless-core', 'crates/core'],
     ]),
-    pkg('openless-android-host', 'openless-all/android/rust', [
-      ['openless-core', 'openless-all/app/crates/openless-core'],
+    pkg('openless-android-host', 'platforms/android/rust', [
+      ['openless-core', 'crates/core'],
     ]),
-    pkg('openless-harmony-host', 'openless-all/harmony/rust', [
-      ['openless-core', 'openless-all/app/crates/openless-core'],
+    pkg('openless-harmony-host', 'platforms/harmony/rust', [
+      ['openless-core', 'crates/core'],
     ]),
   ],
 };
@@ -196,7 +196,7 @@ for (const area of ['contracts', 'arch', 'macos', 'windows', 'linux', 'ios', 'ca
 
 // 6. Incremental impact isolation (using active workspace graph)
 const iosOnly = computeImpact({
-  changedFiles: ['openless-all/ios/App/HomeView.swift'],
+  changedFiles: ['apps/ios/App/HomeView.swift'],
   env: { PATH: '' },
   run: failIfCargoInvoked,
 });
@@ -208,7 +208,7 @@ assert.deepEqual(
 );
 
 const iosCoreHost = computeImpact({
-  changedFiles: ['openless-all/ios/CoreHost/src/lib.rs'],
+  changedFiles: ['platforms/ios-host/src/lib.rs'],
   graph: activeGraph,
 });
 assert.equal(iosCoreHost.ios, true);
@@ -223,17 +223,17 @@ assert.equal(iosExplicit.contracts, false);
 // Host source inclusion is outside Cargo's dependency graph. Every policy or
 // catalog change must rerun all consumers and cross-host contract fixtures.
 for (const file of [
-  'openless-all/app/hosts/profiles/mod.rs',
-  'openless-all/app/hosts/profiles/ios.rs',
-  'openless-all/app/hosts/platform_policy.rs',
-  'openless-all/app/hosts/filesystem.rs',
-  'openless-all/macos/host/src/newline_policy.rs',
-  'openless-all/windows/host/src/keyboard_policy.rs',
+  'platforms/shared/profiles/mod.rs',
+  'platforms/shared/profiles/ios.rs',
+  'platforms/shared/platform_policy.rs',
+  'platforms/shared/filesystem.rs',
+  'platforms/macos/host/src/newline_policy.rs',
+  'platforms/windows/host/src/keyboard_policy.rs',
   ...['macos/host', 'windows/host', 'linux/host', 'android/rust', 'harmony/rust'].map(
-    (host) => `openless-all/${host}/src/platform_profile.rs`,
+    (host) => `platforms/${host}/src/platform_profile.rs`,
   ),
-  'openless-all/linux/host/src/app_catalog.rs',
-  'openless-all/linux/host/src/app_catalog_tests.rs',
+  'platforms/linux/host/src/app_catalog.rs',
+  'platforms/linux/host/src/app_catalog_tests.rs',
 ]) {
   const impact = computeImpact({ changedFiles: [file], graph: activeGraph });
   assert.equal(impact.android_emulator, true, `${file} must check Android runtime contracts`);
@@ -243,7 +243,7 @@ for (const file of [
 }
 
 const macosOnly = computeImpact({
-  changedFiles: ['openless-all/macos/host/src/core_adapters.rs'],
+  changedFiles: ['platforms/macos/host/src/core_adapters.rs'],
   graph: activeGraph,
 });
 assert.equal(macosOnly.macos, true);
@@ -255,7 +255,7 @@ assert.equal(macosOnly.linux, false);
 assert.equal(macosOnly.harmony, false);
 
 const windowsOnly = computeImpact({
-  changedFiles: ['openless-all/windows/host/src/core_adapters.rs'],
+  changedFiles: ['platforms/windows/host/src/core_adapters.rs'],
   graph: activeGraph,
 });
 assert.equal(windowsOnly.windows, true);
@@ -267,7 +267,7 @@ assert.equal(windowsOnly.linux, false);
 assert.equal(windowsOnly.harmony, false);
 
 const sharedHostChange = computeImpact({
-  changedFiles: ['openless-all/app/crates/openless-desktop-host/src/lib.rs'],
+  changedFiles: ['crates/adapters-desktop/src/lib.rs'],
   graph: activeGraph,
 });
 assert.equal(sharedHostChange.macos, true);
@@ -319,7 +319,7 @@ assert.equal(gpuiChange.arch, true);
 assert.equal(gpuiChange.ios, false);
 
 const coreChange = computeImpact({
-  changedFiles: ['openless-all/app/crates/openless-core/src/api.rs'],
+  changedFiles: ['crates/core/src/api.rs'],
   graph: activeGraph,
 });
 assert.equal(coreChange.macos, true);
@@ -337,7 +337,7 @@ assert.equal(coreChange.arch, true);
 assert.equal(coreChange.capsule, false);
 
 const capsuleChange = computeImpact({
-  changedFiles: ['openless-all/app/crates/openless-capsule/src/lib.rs'],
+  changedFiles: ['crates/capsule-core/src/lib.rs'],
   graph: activeGraph,
 });
 assert.equal(capsuleChange.capsule, true);
@@ -347,7 +347,7 @@ assert.equal(capsuleChange.arch, true);
 assert.equal(capsuleChange.ios, false);
 
 const nativeCapsuleChange = computeImpact({
-  changedFiles: ['openless-all/desktop/ui/src/capsule/panel.rs'],
+  changedFiles: ['crates/desktop-ui/src/capsule/panel.rs'],
   graph: activeGraph,
 });
 assert.deepEqual(
@@ -366,7 +366,7 @@ assert.deepEqual(
 );
 
 const harmonyEts = computeImpact({
-  changedFiles: ['openless-all/harmony/entry/src/main/ets/HarmonyApi.ets'],
+  changedFiles: ['platforms/harmony/entry/src/main/ets/HarmonyApi.ets'],
   pausedPlatforms: new Set(['android', 'harmony']),
   env: { PATH: '' },
   run: failIfCargoInvoked,

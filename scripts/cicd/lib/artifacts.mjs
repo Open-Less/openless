@@ -8,7 +8,7 @@ import {
   statSync,
 } from 'node:fs';
 import { basename, join, relative, resolve } from 'node:path';
-import { APP_ROOT, DESKTOP_ROOT, IOS_ROOT, REPO_ROOT } from './context.mjs';
+import { DESKTOP_ROOT, IOS_ROOT, REPO_ROOT } from './context.mjs';
 
 export const DEFAULT_ARTIFACTS_DIR = join(REPO_ROOT, 'artifacts');
 
@@ -280,11 +280,11 @@ export function platformOutputEntries(platform, { mode = 'debug' } = {}) {
   if (normalized === 'linux') {
     const base = join(DESKTOP_ROOT, 'linux', 'target', profile);
     return [
-      outputEntry(join(APP_ROOT, 'target', 'linux-host-packages', '*.deb')),
-      outputEntry(join(APP_ROOT, 'target', 'linux-host-packages', '*.rpm')),
-      outputEntry(join(APP_ROOT, 'target', 'linux-host-packages', 'SHA256SUMS')),
-      outputEntry(join(APP_ROOT, 'target', 'linux-host-packages', 'SHA256SUMS-linux')),
-      outputEntry(join(APP_ROOT, 'target', 'linux-host-packages', 'direct-download', '*'), 'direct-download/'),
+      outputEntry(join(REPO_ROOT, 'target', 'linux-host-packages', '*.deb')),
+      outputEntry(join(REPO_ROOT, 'target', 'linux-host-packages', '*.rpm')),
+      outputEntry(join(REPO_ROOT, 'target', 'linux-host-packages', 'SHA256SUMS')),
+      outputEntry(join(REPO_ROOT, 'target', 'linux-host-packages', 'SHA256SUMS-linux')),
+      outputEntry(join(REPO_ROOT, 'target', 'linux-host-packages', 'direct-download', '*'), 'direct-download/'),
       outputEntry(join(base, 'openless'), 'bin/openless'),
     ];
   }

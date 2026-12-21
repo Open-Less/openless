@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { DESKTOP_ROOT, PACKAGING_ROOT, WINDOWS_ROOT } from '../cicd/lib/context.mjs';
-import { prepareWixOverlay } from '../cicd/lib/platforms/windows.mjs';
+import { join, resolve } from 'node:path';
+import { DESKTOP_ROOT, PACKAGING_ROOT, REPO_ROOT, WINDOWS_ROOT } from '../cicd/lib/context.mjs';
+import { buildWindows, checkWindows, prepareWixOverlay } from '../cicd/lib/platforms/windows.mjs';
 
 if (process.platform === 'win32') {
   const runtime = spawnSync(
@@ -22,14 +22,14 @@ if (process.platform === 'win32') {
   console.log(runtime.stdout.trim());
 }
 
-// Verify installer tooling locks @tauri-apps/cli 2.x cleanly in desktop/packaging.
+// Verify installer tooling locks @tauri-apps/cli 2.x cleanly in packaging/desktop.
 const pkg = JSON.parse(readFileSync(join(PACKAGING_ROOT, 'package.json'), 'utf8'));
 const lock = JSON.parse(readFileSync(join(PACKAGING_ROOT, 'package-lock.json'), 'utf8'));
 assert.match(String(pkg.dependencies?.['@tauri-apps/cli'] ?? ''), /^2\./);
 assert.equal(
   lock.packages?.['node_modules/@tauri-apps/cli']?.version,
   pkg.dependencies['@tauri-apps/cli'],
-  'desktop/packaging/package-lock.json must lock the exact @tauri-apps/cli version',
+  'packaging/desktop/package-lock.json must lock the exact @tauri-apps/cli version',
 );
 
 // Verify WiX schema contract when installer node_modules is materialized.
@@ -39,8 +39,27 @@ if (existsSync(schemaPath)) {
   assert.ok(schema.definitions.WixConfig.properties.version.type.includes('string'));
 }
 
-// Verify prepareWixOverlay renders a string 4-part WiX version against desktop/tauri.conf.json.
-assert.ok(existsSync(join(WINDOWS_ROOT, 'wix', 'openless-ime.wxs')));
+// Verify apps/desktop/tauri.conf.json Windows packaging hooks, WiX fragments, and resources resolve cleanly.
+const conf = JSON.parse(readFileSync(join(DESKTOP_ROOT, 'tauri.conf.json'), 'utf8'));
+const nsisHooks = resolve(DESKTOP_ROOT, conf.bundle.windows.nsis.installerHooks);
+assert.equal(nsisHooks, join(WINDOWS_ROOT, 'nsis', 'openless-ime-hooks.nsh'));
+assert.ok(existsSync(nsisHooks), `Missing NSIS installer hooks: ${nsisHooks}`);
+
+const wixFragments = (conf.bundle.windows.wix.fragmentPaths ?? []).map((entry) =>
+  resolve(DESKTOP_ROOT, entry),
+);
+const imeWxs = join(WINDOWS_ROOT, 'wix', 'openless-ime.wxs');
+assert.ok(wixFragments.includes(imeWxs), `WiX fragmentPaths must resolve to ${imeWxs}`);
+for (const fragment of wixFragments) {
+  assert.ok(existsSync(fragment), `Missing WiX fragment: ${fragment}`);
+}
+
+for (const resourceSource of Object.keys(conf.bundle.resources ?? {})) {
+  const resolvedResource = resolve(DESKTOP_ROOT, resourceSource);
+  assert.ok(existsSync(resolvedResource), `Missing bundle resource referenced by tauri.conf.json: ${resourceSource}`);
+}
+
+// Verify prepareWixOverlay renders a string 4-part WiX version and resolves IME fragments against apps/desktop/tauri.conf.json.
 const sandbox = mkdtempSync(join(tmpdir(), 'openless-wix-contract-'));
 try {
   copyFileSync(join(DESKTOP_ROOT, 'tauri.conf.json'), join(sandbox, 'tauri.conf.json'));
@@ -49,8 +68,92 @@ try {
   assert.equal(typeof overlay.bundle.windows.wix.version, 'string');
   assert.equal(overlay.bundle.windows.wix.version, parsed.wixVersion);
   assert.match(overlay.bundle.windows.wix.version, /^\d+\.\d+\.\d+\.0$/);
+  assert.equal(overlay.bundle.resources['target/native-licenses/LICENSE'], 'licenses/LICENSE');
+  assert.equal(overlay.bundle.resources['target/native-licenses/THIRD-PARTY.txt'], 'licenses/THIRD-PARTY.txt');
+
+  // Verify MSI-supported stable version materializes target/openless-ime.wxs with XML-escaped DLL paths.
+  const msiSandbox = mkdtempSync(join(tmpdir(), 'openless-wix-msi-contract-'));
+  try {
+    copyFileSync(join(DESKTOP_ROOT, 'tauri.conf.json'), join(msiSandbox, 'tauri.conf.json'));
+    const dllX64 = 'C:\\Build & Test\\x64\\OpenLessIme.dll';
+    const dllX86 = 'C:\\Build & Test\\x86\\OpenLessIme.dll';
+    const stable = prepareWixOverlay({
+      bundleRoot: msiSandbox,
+      imeDllX64: dllX64,
+      imeDllX86: dllX86,
+      version: '2.0.5',
+    });
+    const stableOverlay = JSON.parse(readFileSync(stable.overlayPath, 'utf8'));
+    assert.equal(stableOverlay.bundle.windows.wix.version, '2.0.5.0');
+    assert.deepEqual(stableOverlay.bundle.windows.wix.fragmentPaths, ['target/openless-ime.wxs']);
+    const renderedWxs = readFileSync(join(msiSandbox, 'target', 'openless-ime.wxs'), 'utf8');
+    assert.match(renderedWxs, /Name="OpenLessIme-2\.0\.5\.dll"/);
+    assert.ok(renderedWxs.includes('Source="C:\\Build &amp; Test\\x64\\OpenLessIme.dll"'));
+    assert.ok(renderedWxs.includes('Source="C:\\Build &amp; Test\\x86\\OpenLessIme.dll"'));
+    assert.doesNotMatch(renderedWxs, /\$\(env\.OPENLESS_IME_DLL_|\{\{version\}\}/);
+  } finally {
+    rmSync(msiSandbox, { recursive: true, force: true });
+  }
 } finally {
   rmSync(sandbox, { recursive: true, force: true });
 }
+
+// Verify dry-run Windows build & check pipelines use migrated workspace paths.
+function captureDryRun(fn) {
+  const chunks = [];
+  const originalWrite = process.stdout.write;
+  process.stdout.write = (chunk) => {
+    chunks.push(String(chunk));
+    return true;
+  };
+  try {
+    fn();
+  } finally {
+    process.stdout.write = originalWrite;
+  }
+  return chunks.join('');
+}
+
+const checkPlan = captureDryRun(() => checkWindows({ dryRun: true }));
+assert.match(checkPlan, /--manifest-path crates\/adapters-desktop\/Cargo\.toml/);
+assert.match(checkPlan, /--manifest-path vendor\/cpal\/Cargo\.toml --lib --test windows_lifecycle/);
+assert.match(checkPlan, /platforms[\\/]windows[\\/]scripts[\\/]windows-preflight\.ps1/);
+assert.match(checkPlan, /platforms[\\/]windows[\\/]scripts[\\/]test-windows-hang-diagnostics\.py/);
+assert.match(checkPlan, /platforms[\\/]windows[\\/]scripts[\\/]windows-ime-install-smoke\.test\.ps1/);
+assert.match(checkPlan, /platforms[\\/]windows[\\/]scripts[\\/]windows-ime-build\.ps1/);
+assert.doesNotMatch(checkPlan, /openless-desktop-host\/Cargo\.toml|\.\.\/\.\.\/vendor\/cpal|openless-all/);
+
+const gnuBuildPlan = captureDryRun(() => buildWindows({ toolchain: 'gnu', mode: 'release', dryRun: true }));
+assert.match(
+  gnuBuildPlan,
+  /(cwd=.*packaging[\\/]desktop\) npm(\.cmd)? ci|\[installer\] dependencies up to date)/,
+);
+assert.match(gnuBuildPlan, /cwd=.*apps[\\/]desktop\) cargo build --locked --timings --bin openless --target x86_64-pc-windows-gnu --release/);
+assert.match(gnuBuildPlan, /packaging[\\/]desktop[\\/]node_modules[\\/].*tauri/);
+assert.match(gnuBuildPlan, /apps[\\/]desktop[\\/]target[\\/]windows-ime-msvc[\\/]x64[\\/]Release/);
+assert.match(gnuBuildPlan, /apps[\\/]desktop[\\/]target[\\/]windows-ime-msvc[\\/]x86[\\/]Release/);
+assert.doesNotMatch(gnuBuildPlan, /openless-all/);
+
+// Verify Windows PowerShell scripts do not retain pre-migration relative paths.
+const windowsScriptsDir = join(WINDOWS_ROOT, 'scripts');
+const staleScriptPathPatterns = [
+  /\\\.\.\\desktop\b|\.\.\\desktop\b|\.\.\/desktop\b/,
+  /\.\.\\\.\.\\app\b|\.\.\/\.\.\/app\b/,
+  /\.\.\\\.\.\\desktop\\packaging\b/,
+  /\.\.\/windows\/scripts\//,
+];
+for (const entry of readdirSync(windowsScriptsDir).filter((name) => name.endsWith('.ps1')).sort()) {
+  const source = readFileSync(join(windowsScriptsDir, entry), 'utf8');
+  for (const pattern of staleScriptPathPatterns) {
+    assert.doesNotMatch(
+      source,
+      pattern,
+      `platforms/windows/scripts/${entry} still references a pre-migration path (${pattern})`,
+    );
+  }
+}
+
+assert.ok(existsSync(join(REPO_ROOT, 'crates', 'adapters-desktop', 'Cargo.toml')));
+assert.ok(existsSync(join(REPO_ROOT, 'vendor', 'cpal', 'Cargo.toml')));
 
 console.log('windows-msi-release-contract.test.mjs passed');

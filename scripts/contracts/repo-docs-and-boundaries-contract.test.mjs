@@ -25,11 +25,11 @@ const SKIP_DIRS = new Set(['.git', 'node_modules', 'target', 'vendor', '.build',
 // 1. Host composition roots must explicitly install the native filesystem port
 // ---------------------------------------------------------------------------
 const hostRoots = [
-  { file: 'openless-all/desktop/src/main.rs', call: 'filesystem::install()', before: 'UsageLedger::at_data_dir' },
-  { file: 'openless-all/android/rust/src/lib.rs', call: 'filesystem::install()' },
-  { file: 'openless-all/harmony/rust/src/lib.rs', call: 'filesystem::install()' },
-  { file: 'openless-all/linux/host/src/backend.rs', call: 'filesystem::install()', before: 'UsageLedger::at_data_dir' },
-  { file: 'openless-all/ios/CoreHost/src/lib.rs', call: 'host_filesystem::install()' },
+  { file: 'apps/desktop/src/main.rs', call: 'filesystem::install()', before: 'UsageLedger::at_data_dir' },
+  { file: 'platforms/android/rust/src/lib.rs', call: 'filesystem::install()' },
+  { file: 'platforms/harmony/rust/src/lib.rs', call: 'filesystem::install()' },
+  { file: 'platforms/linux/host/src/backend.rs', call: 'filesystem::install()', before: 'UsageLedger::at_data_dir' },
+  { file: 'platforms/ios-host/src/lib.rs', call: 'host_filesystem::install()' },
 ];
 
 for (const root of hostRoots) {
@@ -52,7 +52,7 @@ for (const root of hostRoots) {
 // ---------------------------------------------------------------------------
 const cargoTomls = [
   ...(existsSync(join(REPO_ROOT, 'Cargo.toml')) ? [join(REPO_ROOT, 'Cargo.toml')] : []),
-  ...['crates', 'apps', 'platforms', 'openless-all'].flatMap((dir) =>
+  ...['crates', 'apps', 'platforms'].flatMap((dir) =>
     walkFiles(join(REPO_ROOT, dir), {
       excludeDirs: SKIP_DIRS,
       filter: (p) => p.endsWith('/Cargo.toml') || p.endsWith('\\Cargo.toml'),
@@ -75,7 +75,7 @@ for (const manifestPath of cargoTomls) {
     }
     if (!line.includes('test-filesystem')) continue;
     const isCoreFeatureDef =
-      rel.endsWith('openless-core/Cargo.toml') &&
+      rel === 'crates/core/Cargo.toml' &&
       section === 'features' &&
       line.startsWith('test-filesystem');
     const isDevDep = section.includes('dev-dependencies');
@@ -92,10 +92,10 @@ for (const manifestPath of cargoTomls) {
 const BANNED_CRATES = ['wry', 'tauri', 'webkit2gtk', 'webview2-com', 'egui', 'eframe', 'candle', 'whisper-rs', 'cudarc'];
 for (const rel of [
   'Cargo.toml',
-  'openless-all/app/crates/openless-core/Cargo.toml',
-  'openless-all/desktop/Cargo.toml',
-  'openless-all/desktop/linux/Cargo.toml',
-  'openless-all/desktop/ui/Cargo.toml',
+  'crates/core/Cargo.toml',
+  'apps/desktop/Cargo.toml',
+  'apps/desktop/linux/Cargo.toml',
+  'crates/desktop-ui/Cargo.toml',
 ]) {
   const full = join(REPO_ROOT, rel);
   assert.ok(existsSync(full), `expected manifest ${rel}`);
@@ -109,7 +109,7 @@ for (const rel of [
 // ---------------------------------------------------------------------------
 // 4. Android manifest & capture admission invariants
 // ---------------------------------------------------------------------------
-const androidManifest = readFileSync(join(REPO_ROOT, 'openless-all/android/app/src/main/AndroidManifest.xml'), 'utf8');
+const androidManifest = readFileSync(join(REPO_ROOT, 'platforms/android/app/src/main/AndroidManifest.xml'), 'utf8');
 const receiverMatch = androidManifest.match(
   /<receiver\b[^>]*android:name="\.mainui\.capture\.NativeCapturedInsertionReceiver"[^>]*(\/>|>[\s\S]*?<\/receiver>)/,
 );
@@ -119,7 +119,7 @@ assert.ok(receiverMatch[0].includes('android:process=":accessibility"'), 'Native
 assert.ok(!receiverMatch[0].includes('<intent-filter'), 'NativeCapturedInsertionReceiver must declare zero <intent-filter> children');
 
 const androidCaptureFiles = walkFiles(
-  join(REPO_ROOT, 'openless-all/android/app/src/main/java/com/openless/app/mainui/capture'),
+  join(REPO_ROOT, 'platforms/android/app/src/main/java/com/openless/app/mainui/capture'),
   { excludeDirs: SKIP_DIRS, filter: (p) => p.endsWith('.kt') || p.endsWith('.java') },
 );
 assert.ok(androidCaptureFiles.length > 0, 'expected Android capture Kotlin sources');
@@ -135,13 +135,13 @@ for (const file of androidCaptureFiles) {
 // 5. Binary test fixture & vendored Wayland protocol checksum integrity
 // ---------------------------------------------------------------------------
 // Every native desktop package embeds the same brand files as the GUI.
-const installer = JSON.parse(readFileSync(join(REPO_ROOT, 'openless-all/desktop/tauri.conf.json'), 'utf8'));
+const installer = JSON.parse(readFileSync(join(REPO_ROOT, 'apps/desktop/tauri.conf.json'), 'utf8'));
 for (const icon of installer.bundle.icon) {
-  const asset = join(REPO_ROOT, 'openless-all/desktop', icon);
+  const asset = join(REPO_ROOT, 'apps/desktop', icon);
   assert.equal(dirname(asset), join(REPO_ROOT, 'shared/assets/desktop'));
   assert.ok(statSync(asset).isFile(), icon);
 }
-assert.ok(!existsSync(join(REPO_ROOT, 'openless-all/linux/host/packaging/icons')));
+assert.ok(!existsSync(join(REPO_ROOT, 'platforms/linux/host/packaging/icons')));
 function hashFile(rel, algo) {
   return createHash(algo).update(readFileSync(join(REPO_ROOT, rel))).digest('hex');
 }
@@ -150,17 +150,17 @@ assert.equal(
   '9d10e65c03be8cb3c4236f3f33fd6a76d9d341093aaec9e4423c132b44e09a38',
   'shared/assets/local-asr-test.wav must preserve its canonical test WAV checksum',
 );
-const duplicateWavs = walkFiles(join(REPO_ROOT, 'openless-all'), {
+const duplicateWavs = ['apps', 'crates', 'platforms'].flatMap(dir => walkFiles(join(REPO_ROOT, dir), {
   excludeDirs: SKIP_DIRS,
   filter: (p) => p.endsWith('/local-asr-test.wav') || p.endsWith('\\local-asr-test.wav'),
-}).map((p) => relative(REPO_ROOT, p).replaceAll('\\', '/'));
+})).map((p) => relative(REPO_ROOT, p).replaceAll('\\', '/'));
 assert.deepEqual(
   duplicateWavs,
   [],
   `Unexpected duplicate local-asr-test.wav copy outside shared/assets/: ${duplicateWavs.join(', ')}`,
 );
 assert.equal(
-  hashFile('openless-all/linux/fcitx5-plugin/protocols/ext-data-control-v1.xml', 'md5'),
+  hashFile('platforms/linux/fcitx5-plugin/protocols/ext-data-control-v1.xml', 'md5'),
   'dbce6a71086f0a2eb675db5b84d9fd43',
   'vendored ext-data-control-v1.xml must match upstream wayland-protocols 1.49 checksum',
 );
@@ -259,7 +259,7 @@ const STALE_DOC_PATTERNS = [
   [/real_browser_scene_uses_the_frozen_input/, 'deleted browser-scene test'],
   [/\/data-win\/openless-cache\/agent\/scratch\//, 'machine-local agent scratch path'],
   [/\bRootObservedRecorder\b/, 'misnamed struct (actual: ObservedRecorder)'],
-  [/\.\.\/src-tauri\/tauri\.conf\.json/, 'broken relative path (actual: ../../desktop/tauri.conf.json)'],
+  [/\.\.\/src-tauri\/tauri\.conf\.json/, 'broken relative path (actual: ../../apps/desktop/tauri.conf.json)'],
 ];
 
 const linkErrors = [];
@@ -276,7 +276,7 @@ for (const mdPath of mdFiles) {
       inFence = !inFence;
       continue;
     }
-    if (!rel.startsWith('openless-all/app/crates/openless-core/src/')) {
+    if (!rel.startsWith('crates/core/src/')) {
       for (const [re, reason] of STALE_DOC_PATTERNS) {
         if (re.test(line)) {
           staleErrors.push(`${rel}:${i + 1}: ${reason}`);

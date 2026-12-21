@@ -16,7 +16,7 @@ const read = (rel) => readFileSync(join(REPO_ROOT, rel), 'utf8');
 }
 
 const runtimePaths = [
-  'openless-all/android/rust/src/asr/sherpa_runtime.rs',
+  'platforms/android/rust/src/asr/sherpa_runtime.rs',
 ];
 
 for (const path of runtimePaths) {

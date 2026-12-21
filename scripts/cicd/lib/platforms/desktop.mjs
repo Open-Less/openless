@@ -1,15 +1,24 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { APP_ROOT, DESKTOP_ROOT, REPO_ROOT, detectHostPlatform, runCommand } from '../context.mjs';
+import { DESKTOP_ROOT, REPO_ROOT, detectHostPlatform, runCommand } from '../context.mjs';
 import { buildCargoEnv } from '../toolchain.mjs';
 
-function workspace(platform) {
-  return platform === 'linux' ? join(DESKTOP_ROOT, 'linux') : DESKTOP_ROOT;
+export function desktopLayout(platform, env = process.env) {
+  if (!['linux', 'windows', 'macos'].includes(platform)) {
+    throw new Error('Unsupported local build platform "' + platform + '". Expected macos, windows, linux, or ios.');
+  }
+  const workspace = platform === 'linux' ? join(DESKTOP_ROOT, 'linux') : DESKTOP_ROOT;
+  return {
+    workspace,
+    manifest: join(workspace, 'Cargo.toml'),
+    targetDir: resolve(env.CARGO_TARGET_DIR || join(workspace, 'target')),
+    binaryName: platform === 'windows' ? 'openless.exe' : 'openless',
+  };
 }
 
 export function desktopCheckEnv(platform, env) {
   const result = buildCargoEnv({ baseEnv: env, platform, mode: 'test' });
-  result.CARGO_TARGET_DIR = resolve(env.CARGO_TARGET_DIR || join(workspace(platform), 'target'));
+  result.CARGO_TARGET_DIR = desktopLayout(platform, env).targetDir;
   if (platform === 'macos') result.MACOSX_DEPLOYMENT_TARGET ||= '14.0';
   return result;
 }
@@ -26,7 +35,7 @@ function lockfileRuntimeIsClean() {
 }
 
 export function checkRuntime(platform, env, dryRun) {
-  const cwd = workspace(platform);
+  const cwd = desktopLayout(platform, env).workspace;
   if (!dryRun && lockfileRuntimeIsClean()) {
     process.stdout.write('[runtime] Cargo.lock includes GPUI and excludes legacy renderers\n');
     return;
@@ -47,7 +56,7 @@ export function checkRuntime(platform, env, dryRun) {
 export function checkNativeExecutable(platform, env, dryRun) {
   checkRuntime(platform, env, dryRun);
   runCommand('cargo', ['build', '--locked', '--bin', 'openless', '--timings'], {
-    cwd: workspace(platform),
+    cwd: desktopLayout(platform, env).workspace,
     env,
     dryRun,
     title: `Build the ${platform} GPUI executable`,
@@ -60,14 +69,14 @@ export function checkCapsule({ dryRun = false, sharedOnly = false, env = process
   if (!sharedOnly) {
     checkRuntime(platform, cargoEnv, dryRun);
     runCommand('cargo', ['check', '--locked', '-p', 'openless-ui', '--lib'], {
-      cwd: workspace(platform),
+      cwd: desktopLayout(platform, env).workspace,
       env: cargoEnv,
       dryRun,
       title: 'Check the in-process GPUI renderer',
     });
   }
   const args = ['--locked', '-p', 'openless-capsule'];
-  const options = { cwd: APP_ROOT, env: cargoEnv, dryRun };
+  const options = { cwd: REPO_ROOT, env: cargoEnv, dryRun };
   runCommand('cargo', ['test', ...args], { ...options, title: 'Check shared capsule behavior' });
   runCommand('cargo', ['clippy', ...args, '--no-deps', '--', '-D', 'warnings'], {
     ...options,

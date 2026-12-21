@@ -14,20 +14,17 @@ export const LOCAL_CACHE_LIMIT_BYTES = DEFAULT_LOCAL_CACHE_LIMIT_GB * 1024 * 102
 // bootstrapped iOS dependencies (.vendor/.build-tools) and global tool caches
 // are intentionally excluded.
 const CHILD_CACHE_ROOTS = [
-  'openless-all/desktop/target',
-  'openless-all/desktop/linux/target',
-  'openless-all/app/target',
+  'apps/desktop/target',
+  'apps/desktop/linux/target',
   'target',
-  'openless-all/ios/CoreHost/target',
-  'openless-all/ios/.build',
+  'apps/ios/.build',
 ];
 
 const DIRECTORY_CACHE_ROOTS = [
   'scripts/node_modules',
-  'openless-all/desktop/packaging/node_modules',
-  'openless-all/app/.cache',
-  'openless-all/linux/fcitx5-plugin/build',
-  'openless-all/ios/Frameworks',
+  'packaging/desktop/node_modules',
+  'platforms/linux/fcitx5-plugin/build',
+  'apps/ios/Frameworks',
 ];
 
 function formatGib(bytes) {
@@ -133,7 +130,7 @@ export function collectLocalCacheEntries({ repoRoot = REPO_ROOT } = {}) {
     add(join(root, rel));
   }
 
-  const iosRoot = join(root, 'openless-all', 'ios');
+  const iosRoot = join(root, 'apps', 'ios');
   if (existsSync(iosRoot)) {
     for (const child of readdirSync(iosRoot, { withFileTypes: true })) {
       if (child.isDirectory() && child.name.startsWith('DerivedData')) {

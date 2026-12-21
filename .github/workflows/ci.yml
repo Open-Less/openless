@@ -116,7 +116,6 @@ jobs:
           components: clippy
           cache-key: arch-gate
           registry-key: linux-cargo-registry
-          registry-workspaces: . -> target
           profile: check
           cache-on-failure: 'false'
           workspaces: . -> target
@@ -185,19 +184,18 @@ jobs:
           components: clippy
           cache-key: ios-host-${{ steps.xcode.outputs.version }}
           profile: check
-          workspaces: |
-            openless-all/app -> target
-            openless-all/ios/CoreHost -> target
+          workspaces: . -> target
+          source-workspaces: platforms/ios-host -> target
 
       - uses: ./.github/actions/cache-ios-native
         with:
           xcode-version: ${{ steps.xcode.outputs.version }}
 
       - name: Prepare LocalSpeech xcframeworks
-        run: bash openless-all/ios/scripts/bootstrap-local-speech.sh
+        run: bash apps/ios/scripts/bootstrap-local-speech.sh
 
       - name: Test LocalSpeech SwiftPM package
-        run: swift test --package-path openless-all/ios/Packages/LocalSpeech
+        run: swift test --package-path apps/ios/Packages/LocalSpeech
 
       - name: Run iOS host, SwiftPM, prediction and audio checks
         run: node scripts/cicd/cli.mjs check ios --skip-core-tests
@@ -232,19 +230,19 @@ jobs:
         run: >-
           python3 -m pip install --quiet --disable-pip-version-check
           --target "$RUNNER_TEMP/macos-dmg-python" --require-hashes
-          -r openless-all/macos/scripts/macos-dmg-requirements.txt
+          -r platforms/macos/scripts/macos-dmg-requirements.txt
 
       - name: Test macOS DMG layout script
         env:
           PYTHONPATH: ${{ runner.temp }}/macos-dmg-python
-        run: python3 openless-all/macos/scripts/macos-dmg-layout.test.py
+        run: python3 platforms/macos/scripts/macos-dmg-layout.test.py
 
       - uses: ./.github/actions/setup-rust
         id: rust
         with:
           cache-key: gpui-macos-${{ runner.arch }}
           profile: check
-          workspaces: openless-all/desktop -> target
+          workspaces: apps/desktop -> target
 
       - name: Build GPUI and check macOS delivery and selection
         run: node scripts/cicd/cli.mjs check macos
@@ -287,7 +285,7 @@ jobs:
         with:
           cache-key: gpui-windows-x64
           profile: check
-          workspaces: openless-all/desktop -> target
+          workspaces: apps/desktop -> target
 
       - name: Run Windows Rust, COM, runtime & TSF IME checks
         run: node scripts/cicd/cli.mjs check windows
@@ -316,11 +314,8 @@ jobs:
           components: clippy
           cache-key: capsule
           registry-key: linux-cargo-registry
-          registry-workspaces: |
-            openless-all/app -> target
-            openless-all/desktop/linux -> target
           profile: check
-          workspaces: openless-all/app -> ../desktop/linux/target
+          workspaces: . -> apps/desktop/linux/target
       - run: node scripts/cicd/cli.mjs check capsule --shared-only
 
       - uses: ./.github/actions/save-rust-target-cache
@@ -355,12 +350,9 @@ jobs:
         with:
           cache-key: linux-checks
           registry-key: linux-cargo-registry
-          registry-workspaces: |
-            openless-all/app -> target
-            openless-all/desktop/linux -> target
           profile: check
           cache-on-failure: 'false'
-          workspaces: openless-all/desktop/linux -> target
+          workspaces: apps/desktop/linux -> target
 
       - name: Build GPUI and check the Linux host
         if: inputs.platform != 'linux-x11'
@@ -371,7 +363,7 @@ jobs:
 
       - name: Exercise real X11 clipboard transfers
         if: contains(github.event.pull_request.labels.*.name, 'ci:validate-linux') || inputs.platform == 'linux' || inputs.platform == 'linux-x11'
-        working-directory: openless-all/app
+        working-directory: .
         run: |
           sudo apt-get install -y --no-install-recommends xvfb xauth xclip
           # The server must stay ready between tests when the last X11 client disconnects.
@@ -409,12 +401,9 @@ jobs:
           components: clippy
           cache-key: linux-contracts
           registry-key: linux-cargo-registry
-          registry-workspaces: |
-            openless-all/app -> target
-            openless-all/desktop/linux -> target
           profile: check
           cache-on-failure: 'false'
-          workspaces: openless-all/app -> target
+          workspaces: . -> target
 
       - name: Test and lint the Linux host and runtime contracts
         run: node scripts/cicd/cli.mjs check linux --contracts-only
@@ -450,15 +439,12 @@ jobs:
         with:
           cache-key: core-tests
           registry-key: linux-cargo-registry
-          registry-workspaces: |
-            openless-all/app -> target
-            openless-all/desktop/linux -> target
           profile: check
           cache-on-failure: 'false'
-          workspaces: openless-all/app -> target
+          workspaces: . -> target
 
       - name: Test shared Core and ask host
-        working-directory: openless-all/app
+        working-directory: .
         run: cargo test --locked -p openless-core -p openless-ask-host
 
       - uses: ./.github/actions/save-rust-target-cache
@@ -495,21 +481,18 @@ jobs:
           components: clippy
           cache-key: core-lints
           registry-key: linux-cargo-registry
-          registry-workspaces: |
-            openless-all/app -> target
-            openless-all/desktop/linux -> target
           profile: check
           cache-on-failure: 'false'
-          workspaces: openless-all/app -> target
+          workspaces: . -> target
 
       - name: Lint shared Core and test desktop host TLS contracts
-        working-directory: openless-all/app
+        working-directory: .
         run: |
           cargo clippy --locked -p openless-core --all-targets -- -D warnings
           cargo test --locked -p openless-remote-tls --target-dir target
 
       - name: Verify shared core and Linux host boundaries
-        working-directory: openless-all/app
+        working-directory: .
         run: |
           node scripts/filesystem-native-crosscheck.mjs --host-only
           pwsh -NoProfile -File scripts/check-core-deps.ps1
@@ -517,7 +500,7 @@ jobs:
           pwsh -NoProfile -File scripts/check-core-secret-surface.ps1
           pwsh -NoProfile -File scripts/check-core-test-isolation.ps1
           pwsh -NoProfile -File scripts/check-core-runtime-seam.ps1
-          pwsh -NoProfile -File ../linux/scripts/check-linux-public-surface.ps1
+          pwsh -NoProfile -File platforms/linux/scripts/check-linux-public-surface.ps1
 
       - uses: ./.github/actions/save-rust-target-cache
         with:

@@ -614,21 +614,20 @@ function localCachePreservePaths({ command, platformArg, flags, result }) {
     return paths;
   }
   if (platform === 'ios') {
-    add('openless-all/ios/.build/DerivedData');
-    add('openless-all/ios/.build/core-ios16');
-    add('openless-all/ios/.build/artifacts');
-    add('openless-all/ios/CoreHost/target');
-    add('openless-all/ios/Frameworks');
-    add('openless-all/app/target');
+    add('apps/ios/.build/DerivedData');
+    add('apps/ios/.build/core-ios16');
+    add('apps/ios/.build/artifacts');
+    add('apps/ios/Frameworks');
+    add('target');
     return paths;
   }
   if (platform === 'capsule') {
-    add(`openless-all/desktop/${process.platform === 'linux' ? 'linux/' : ''}target/debug`);
+    add(`apps/desktop/${process.platform === 'linux' ? 'linux/' : ''}target/debug`);
     return paths;
   }
   if (isDesktop) {
-    if (platform === 'linux') add(`openless-all/desktop/linux/target/${profileDir}`);
-    else add(`openless-all/desktop/target/${profileDir}`);
+    if (platform === 'linux') add(`apps/desktop/linux/target/${profileDir}`);
+    else add(`apps/desktop/target/${profileDir}`);
   }
   return paths;
 }

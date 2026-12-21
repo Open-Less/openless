@@ -4,11 +4,11 @@ import { join } from 'node:path';
 import { REPO_ROOT } from '../cicd/lib/context.mjs';
 
 const core = readFileSync(
-  join(REPO_ROOT, 'openless-all/app/crates/openless-core/src/style_packs.rs'),
+  join(REPO_ROOT, 'crates/core/src/style_packs.rs'),
   'utf8',
 );
 const desktopStyles = JSON.parse(
-  readFileSync(join(REPO_ROOT, 'openless-all/desktop/ui/assets/styles.json'), 'utf8'),
+  readFileSync(join(REPO_ROOT, 'crates/desktop-ui/assets/styles.json'), 'utf8'),
 );
 
 const coreDefaults = [

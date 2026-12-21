@@ -59,12 +59,12 @@ function sha256(buf) {
     },
   );
   assert.deepEqual(
-    parseCargoTreeLine('openless-desktop v2.0.5-Beta.2 (C:\\work\\openless\\openless-all\\desktop)'),
+    parseCargoTreeLine('openless-desktop v2.0.5-Beta.2 (C:\\work\\openless\\apps\\desktop)'),
     {
       name: 'openless-desktop',
       version: '2.0.5-Beta.2',
       procMacro: false,
-      sourceDisplay: 'C:\\work\\openless\\openless-all\\desktop',
+      sourceDisplay: 'C:\\work\\openless\\apps\\desktop',
     },
   );
   assert.deepEqual(
@@ -391,7 +391,7 @@ if (sub === 'tree') {
 
 // 4. Static script contracts & committed iOS Rust license bundle integrity.
 {
-  const noticesSrc = readFileSync(join(REPO_ROOT, 'openless-all/desktop/scripts/notices.mjs'), 'utf8');
+  const noticesSrc = readFileSync(join(REPO_ROOT, 'apps/desktop/scripts/notices.mjs'), 'utf8');
   assert.match(noticesSrc, /resolveRustDependencies/);
   assert.match(noticesSrc, /edges:\s*'normal'/);
   assert.ok(
@@ -400,7 +400,7 @@ if (sub === 'tree') {
   );
 
   const iosScriptSrc = readFileSync(
-    join(REPO_ROOT, 'openless-all/ios/scripts/collect-rust-licenses.py'),
+    join(REPO_ROOT, 'apps/ios/scripts/collect-rust-licenses.py'),
     'utf8',
   );
   assert.match(iosScriptSrc, /scripts\/rust-deps\.mjs/);
@@ -409,7 +409,7 @@ if (sub === 'tree') {
   assert.match(iosScriptSrc, /prepare-core\.py/);
   assert.match(iosScriptSrc, /raise SystemExit\("Missing license text for: "/);
 
-  const iosRustDir = join(REPO_ROOT, 'openless-all/ios/Resources/Licenses/Rust');
+  const iosRustDir = join(REPO_ROOT, 'apps/ios/Resources/Licenses/Rust');
   const manifestPath = join(iosRustDir, 'manifest.json');
   assert.ok(existsSync(manifestPath), 'iOS Rust license manifest.json must exist');
   const manifestRaw = readFileSync(manifestPath, 'utf8');
@@ -479,7 +479,7 @@ if (process.env.OPENLESS_TEST_LIVE_CARGO === '1') {
       }
     }
     const env = { ...process.env, CARGO_HOME: cargoHome, CARGO_NET_OFFLINE: 'true' };
-    const noticesScript = join(REPO_ROOT, 'openless-all/desktop/scripts/notices.mjs');
+    const noticesScript = join(REPO_ROOT, 'apps/desktop/scripts/notices.mjs');
     const notice = (target, outDir) => {
       execFileSync(process.execPath, [noticesScript, outDir, target, '--offline'], {
         cwd: REPO_ROOT, env, stdio: 'pipe',
@@ -504,7 +504,7 @@ if (process.env.OPENLESS_TEST_LIVE_CARGO === '1') {
     const py = resolvePythonCommand(env);
     const iosOut = join(liveTemp, 'ios');
     execFileSync(py.command, [
-      ...py.prefixArgs, join(REPO_ROOT, 'openless-all/ios/scripts/collect-rust-licenses.py'),
+      ...py.prefixArgs, join(REPO_ROOT, 'apps/ios/scripts/collect-rust-licenses.py'),
       '--offline', '--output', iosOut,
     ], { cwd: REPO_ROOT, env, stdio: 'pipe' });
     const iosManifest = readFileSync(join(iosOut, 'manifest.json'), 'utf8');

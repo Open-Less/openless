@@ -16,7 +16,7 @@ Root [`version.json`](../../version.json) is the single source of truth for vers
 }
 ```
 
-| Field | Android (`openless-all/android/app/build.gradle.kts`) | HarmonyOS (`openless-all/harmony/AppScope/app.json5` & `package-harmony-hap.sh`) |
+| Field | Android (`platforms/android/app/build.gradle.kts`) | HarmonyOS (`platforms/harmony/AppScope/app.json5` & `package-harmony-hap.sh`) |
 | --- | --- | --- |
 | **App Identifier** | `applicationId` / `namespace` = `com.openless.app` | `bundleName` = `openless.hm.com`, `vendor` = `OpenLess` |
 | **Version Name** | `versionName` = `version.json#version` (e.g. `2.0.5-Beta.2`), overridable via `-PopenlessVersionName=...` | `versionName` = base `X.Y.Z` stripped of `-prerelease`/`+build` (e.g. `2.0.5`), overridable via `OPENLESS_HARMONY_VERSION` |
@@ -33,30 +33,30 @@ Root [`version.json`](../../version.json) is the single source of truth for vers
 
 | Path | Role |
 | --- | --- |
-| [`openless-all/android/app/`](../../openless-all/android/app/) | Standalone native Android Gradle module (`MainActivity.kt`, `NativeApplication.kt`, `NativeBackendWarmupActivity.kt`, `mainui/*`, `AndroidManifest.xml`, `proguard-rules.pro`, unit tests) |
-| [`openless-all/android/rust/`](../../openless-all/android/rust/) | Standalone native Rust JNI host (`openless-android-host` -> `libopenless_lib.so`): `asr/`, `audio/`, `capture_host/`, `capture_lease/`, `credentials/`, `insertion/`, `host_graph.rs` ([`PORTING.md`](../../openless-all/android/rust/PORTING.md), [`NATIVE_CAPTURE_ADMISSION.md`](../../openless-all/android/NATIVE_CAPTURE_ADMISSION.md)) |
-| [`openless-all/android/kotlin/`](../../openless-all/android/kotlin/) | Native Kotlin IME (`OpenLessImeService`), Rime/stroke/English controllers, `OpenLessRuntimeService`, `OpenLessOverlayService`, `OpenLessAccessibilityService`, Shizuku bridge/service, `OpenLessCredentialVault`, `OpenLessUpdateInstaller`, `OpenLessLocalMigrationActivity`, JVM tests (`kotlin/test/`), instrumented tests (`kotlin/androidTest/`) |
-| [`openless-all/android/aidl/`](../../openless-all/android/aidl/) & [`openless-all/android/assets/`](../../openless-all/android/assets/) | `IOpenLessShizukuUserService.aidl` and static wordmark assets |
-| [`openless-all/android/scripts/`](../../openless-all/android/scripts/) | `android-abi-matrix.mjs`, `sherpa-onnx-android.mjs`, `prepare-compact-apk.mjs`, `build-android-local.sh` |
-| [`openless-all/android/gradle/`](../../openless-all/android/gradle/) | Gradle Wrapper `9.6.1` (`gradlew`, `gradlew.bat`, `gradle-wrapper.jar`) and `native-host-metadata-fixtures.{py,kt}` |
+| [`platforms/android/app/`](../../platforms/android/app/) | Standalone native Android Gradle module (`MainActivity.kt`, `NativeApplication.kt`, `NativeBackendWarmupActivity.kt`, `mainui/*`, `AndroidManifest.xml`, `proguard-rules.pro`, unit tests) |
+| [`platforms/android/rust/`](../../platforms/android/rust/) | Standalone native Rust JNI host (`openless-android-host` -> `libopenless_lib.so`): `asr/`, `audio/`, `capture_host/`, `capture_lease/`, `credentials/`, `insertion/`, `host_graph.rs` ([`PORTING.md`](../../platforms/android/rust/PORTING.md), [`NATIVE_CAPTURE_ADMISSION.md`](../../platforms/android/NATIVE_CAPTURE_ADMISSION.md)) |
+| [`platforms/android/kotlin/`](../../platforms/android/kotlin/) | Native Kotlin IME (`OpenLessImeService`), Rime/stroke/English controllers, `OpenLessRuntimeService`, `OpenLessOverlayService`, `OpenLessAccessibilityService`, Shizuku bridge/service, `OpenLessCredentialVault`, `OpenLessUpdateInstaller`, `OpenLessLocalMigrationActivity`, JVM tests (`kotlin/test/`), instrumented tests (`kotlin/androidTest/`) |
+| [`platforms/android/aidl/`](../../platforms/android/aidl/) & [`platforms/android/assets/`](../../platforms/android/assets/) | `IOpenLessShizukuUserService.aidl` and static wordmark assets |
+| [`platforms/android/scripts/`](../../platforms/android/scripts/) | `android-abi-matrix.mjs`, `sherpa-onnx-android.mjs`, `prepare-compact-apk.mjs`, `build-android-local.sh` |
+| [`platforms/android/gradle/`](../../platforms/android/gradle/) | Gradle Wrapper `9.6.1` (`gradlew`, `gradlew.bat`, `gradle-wrapper.jar`) and `native-host-metadata-fixtures.{py,kt}` |
 
 ### 2.2 SDK, Toolchain & ABI Matrix
 
 | Component | Pinned Version / Config | Source of Truth |
 | --- | --- | --- |
-| Gradle Wrapper | `9.6.1` | `openless-all/android/gradle/wrapper/gradle-wrapper.properties` |
-| Android Gradle Plugin (AGP) | `9.3.1` (`android.builtInKotlin=false`, `android.newDsl=false`) | `openless-all/android/build.gradle.kts`, `gradle.properties` |
-| Kotlin Gradle Plugin | `2.2.10` (`JvmTarget.JVM_1_8`) | `openless-all/android/build.gradle.kts`, `app/build.gradle.kts` |
+| Gradle Wrapper | `9.6.1` | `platforms/android/gradle/wrapper/gradle-wrapper.properties` |
+| Android Gradle Plugin (AGP) | `9.3.1` (`android.builtInKotlin=false`, `android.newDsl=false`) | `platforms/android/build.gradle.kts`, `gradle.properties` |
+| Kotlin Gradle Plugin | `2.2.10` (`JvmTarget.JVM_1_8`) | `platforms/android/build.gradle.kts`, `app/build.gradle.kts` |
 | JDK | JDK 21 (host Gradle runtime; `sourceCompatibility`/`targetCompatibility = 1.8`) | `gradle.properties`, `app/build.gradle.kts` |
-| Android SDK | `minSdk = 26`, `compileSdk = 37`, `targetSdk = 37` | `openless-all/android/app/build.gradle.kts` |
-| Android NDK | `26.1.10909125` | `openless-all/android/app/build.gradle.kts` |
-| Rust Toolchain | `1.99.0` (`rust-version = "1.99"`) | `openless-all/android/rust/Cargo.toml` |
-| Sherpa-ONNX (arm64 only) | `1.13.8` (`sherpa-onnx-v1.13.8-android.tar.bz2`, `46,093,321` bytes, SHA-256 verified) | `openless-all/android/scripts/sherpa-onnx-android.mjs`, `rust/Cargo.toml` |
+| Android SDK | `minSdk = 26`, `compileSdk = 37`, `targetSdk = 37` | `platforms/android/app/build.gradle.kts` |
+| Android NDK | `26.1.10909125` | `platforms/android/app/build.gradle.kts` |
+| Rust Toolchain | `1.99.0` (`rust-version = "1.99"`) | `platforms/android/rust/Cargo.toml` |
+| Sherpa-ONNX (arm64 only) | `1.13.8` (`sherpa-onnx-v1.13.8-android.tar.bz2`, `46,093,321` bytes, SHA-256 verified) | `platforms/android/scripts/sherpa-onnx-android.mjs`, `rust/Cargo.toml` |
 | Mobile Rime | `librime 1.17.0`, `librime-predict`, `yaml-cpp 0.8.0`, `leveldb 1.23`, `OpenCC 1.1.9`, `Boost 1.85.0`, `rime-ice` (`da1fbe60...`), `rime-pinyin-simp`, `rime-essay`, `rime-prelude`, `vendor/rime-stroke` | `scripts/mobile/build-mobile-rime.py` |
 
 > **SDK/AGP note**: `app/build.gradle.kts` targets `compileSdk = 37` / `targetSdk = 37` with AGP `9.3.1` (while legacy `scripts/cicd/lib/context.mjs` still lists `PINNED_ANDROID_API = 36`, and AGP 9.4+ expands full API 37 support). When re-enabling Android CI, verify Android SDK Platform 37 + Build-Tools on the Android runner or align `compileSdk`/`AGP` together and verify with `:app:testDebugUnitTest`.
 
-Supported ABIs (`openless-all/android/scripts/android-abi-matrix.mjs`):
+Supported ABIs (`platforms/android/scripts/android-abi-matrix.mjs`):
 
 | CLI ABI | Rust Target | Gradle ABI | Required `jniLibs/<abi>/` Payloads |
 | --- | --- | --- | --- |
@@ -91,33 +91,33 @@ Supported ABIs (`openless-all/android/scripts/android-abi-matrix.mjs`):
 - **Commands (no `app/package.json` or Tauri required)**:
   ```bash
   # 1. Host Rust unit tests (no Android SDK required)
-  cargo test --locked --manifest-path openless-all/android/rust/Cargo.toml
+  cargo test --locked --manifest-path platforms/android/rust/Cargo.toml
 
   # 2. Fetch & SHA-256 verify arm64 Sherpa-ONNX libs into external cache
-  SHERPA_ONNX_LIB_DIR="$(node openless-all/android/scripts/sherpa-onnx-android.mjs)"
+  SHERPA_ONNX_LIB_DIR="$(node platforms/android/scripts/sherpa-onnx-android.mjs)"
 
   # 3. Build Rime JNI + offline data (--stage requires an absolute path and rime_deployer)
   python3 scripts/mobile/build-mobile-rime.py android --ndk "$ANDROID_NDK_HOME" --abi arm64-v8a --stage /abs/path/to/stage
 
   # 4. Run native Gradle JVM unit tests (requires JDK 21 + Android SDK)
-  openless-all/android/gradlew --project-dir openless-all/android :app:testDebugUnitTest --no-daemon
+  platforms/android/gradlew --project-dir platforms/android :app:testDebugUnitTest --no-daemon
 
   # 5. Optional: strip native .so files in an isolated staging copy before assembly
   scratch="$(mktemp -d)"
-  cp openless-all/android/app/build.gradle.kts "$scratch/"
-  node openless-all/android/scripts/prepare-compact-apk.mjs \
+  cp platforms/android/app/build.gradle.kts "$scratch/"
+  node platforms/android/scripts/prepare-compact-apk.mjs \
     --gradle "$scratch/build.gradle.kts" \
     --source "$RAW_JNI_LIBS" --stage "$STRIPPED_JNI_LIBS" --strip "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$NDK_HOST/bin/llvm-strip"
 
   # 6. Assemble APK from a verified native stage (requires readyForDistribution=true in libopenless_lib.so;
   #    --assemble-release also requires all four ANDROID_KEYSTORE_*/ANDROID_KEY_* env vars)
-  bash openless-all/android/scripts/build-android-local.sh --assemble-debug --stage /abs/path/to/stage --abis arm64-v8a
+  bash platforms/android/scripts/build-android-local.sh --assemble-debug --stage /abs/path/to/stage --abis arm64-v8a
   ```
 
 ### 2.4 Signing, Installation & Lossless Upgrade Path
 
 - **Release signing (env-var only; never commit keystores or passwords)**:
-  - `openless-all/android/app/build.gradle.kts` enables the `openlessRelease` signingConfig automatically when **all four** environment variables are set (partial configuration fails closed). `openless-all/android/scripts/build-android-local.sh --assemble-release` requires all four variables upfront and verifies the keystore file exists:
+  - `platforms/android/app/build.gradle.kts` enables the `openlessRelease` signingConfig automatically when **all four** environment variables are set (partial configuration fails closed). `platforms/android/scripts/build-android-local.sh --assemble-release` requires all four variables upfront and verifies the keystore file exists:
     - `ANDROID_KEYSTORE_PATH` (absolute path to JKS/PKCS12 keystore file outside the repo)
     - `ANDROID_KEYSTORE_PASSWORD`
     - `ANDROID_KEY_ALIAS`
@@ -155,24 +155,24 @@ Supported ABIs (`openless-all/android/scripts/android-abi-matrix.mjs`):
 
 | Path | Role |
 | --- | --- |
-| [`openless-all/harmony/AppScope/app.json5`](../../openless-all/harmony/AppScope/app.json5) & [`build-profile.json5`](../../openless-all/harmony/build-profile.json5) | App identity (`openless.hm.com`), HarmonyOS SDK compatibility (`5.0.0(12)` .. `6.0.0(20)`), and synced version metadata |
-| [`openless-all/harmony/entry/src/main/ets/inputmethod/`](../../openless-all/harmony/entry/src/main/ets/inputmethod/) & [`pages/InputMethodPanel.ets`](../../openless-all/harmony/entry/src/main/ets/pages/InputMethodPanel.ets) | 100% native ArkUI `OpenLessInputMethod` (`InputMethodExtensionAbility`), Rime client (`RimeClient.ets`), voice dictation (`VoiceClient.ets`), clipboard history, panel layout, symbol gestures, key sound |
-| [`openless-all/harmony/entry/src/main/ets/`](../../openless-all/harmony/entry/src/main/ets/) | `EntryAbility.ets`, `pages/Index.ets`, `HarmonyApi.ets`, `CredentialVault.ets`, `VoiceConfiguration.ets` |
-| [`openless-all/harmony/entry/src/main/cpp/`](../../openless-all/harmony/entry/src/main/cpp/) | N-API C++ bridge (`bridge.cpp` -> `libopenless_harmony.so`) linking `libopenless_harmony_host.so` + `openless_rime_engine` (`CMakeLists.txt`) |
-| [`openless-all/harmony/rust/`](../../openless-all/harmony/rust/) | Native HarmonyOS Rust host (`openless-harmony-host` -> `libopenless_harmony_host.so`): `credentials.rs`, `history.rs`, `siwc.rs` (`libasset_ndk.z`), `voice_configuration.rs`, `self_test.rs` |
-| [`openless-all/harmony/scripts/`](../../openless-all/harmony/scripts/) | `harmony-common.sh`, `harmony-web-dist.py`, `prepare-harmony-sdk.sh`, `build-harmony-backend.sh`, `build-harmony-frontend.sh`, `package-harmony-hap.sh`, `check-harmony-signing.sh`, `harmony-signing-report.py`, `harmony-profile-report.py`, `sign-harmony-hap.py`, `verify-harmony-hap.sh`, `test-harmony-packaging.py`, `audit-harmony-ipc.mjs` |
+| [`platforms/harmony/AppScope/app.json5`](../../platforms/harmony/AppScope/app.json5) & [`build-profile.json5`](../../platforms/harmony/build-profile.json5) | App identity (`openless.hm.com`), HarmonyOS SDK compatibility (`5.0.0(12)` .. `6.0.0(20)`), and synced version metadata |
+| [`platforms/harmony/entry/src/main/ets/inputmethod/`](../../platforms/harmony/entry/src/main/ets/inputmethod/) & [`pages/InputMethodPanel.ets`](../../platforms/harmony/entry/src/main/ets/pages/InputMethodPanel.ets) | 100% native ArkUI `OpenLessInputMethod` (`InputMethodExtensionAbility`), Rime client (`RimeClient.ets`), voice dictation (`VoiceClient.ets`), clipboard history, panel layout, symbol gestures, key sound |
+| [`platforms/harmony/entry/src/main/ets/`](../../platforms/harmony/entry/src/main/ets/) | `EntryAbility.ets`, `pages/Index.ets`, `HarmonyApi.ets`, `CredentialVault.ets`, `VoiceConfiguration.ets` |
+| [`platforms/harmony/entry/src/main/cpp/`](../../platforms/harmony/entry/src/main/cpp/) | N-API C++ bridge (`bridge.cpp` -> `libopenless_harmony.so`) linking `libopenless_harmony_host.so` + `openless_rime_engine` (`CMakeLists.txt`) |
+| [`platforms/harmony/rust/`](../../platforms/harmony/rust/) | Native HarmonyOS Rust host (`openless-harmony-host` -> `libopenless_harmony_host.so`): `credentials.rs`, `history.rs`, `siwc.rs` (`libasset_ndk.z`), `voice_configuration.rs`, `self_test.rs` |
+| [`platforms/harmony/scripts/`](../../platforms/harmony/scripts/) | `harmony-common.sh`, `harmony-web-dist.py`, `prepare-harmony-sdk.sh`, `build-harmony-backend.sh`, `build-harmony-frontend.sh`, `package-harmony-hap.sh`, `check-harmony-signing.sh`, `harmony-signing-report.py`, `harmony-profile-report.py`, `sign-harmony-hap.py`, `verify-harmony-hap.sh`, `test-harmony-packaging.py`, `audit-harmony-ipc.mjs` |
 
 ### 3.2 SDK, Toolchain & ABI Matrix
 
 | Component | Pinned Version / Config | Source of Truth |
 | --- | --- | --- |
-| HarmonyOS Command Line Tools | `commandline-tools-linux-x64-6.0.1.251.zip` (SHA-256 verified; MUST be HarmonyOS SDK with `sdk-pkg.json`, **not** OpenHarmony `oh-uni-package.json`) | `openless-all/harmony/scripts/prepare-harmony-sdk.sh` |
+| HarmonyOS Command Line Tools | `commandline-tools-linux-x64-6.0.1.251.zip` (SHA-256 verified; MUST be HarmonyOS SDK with `sdk-pkg.json`, **not** OpenHarmony `oh-uni-package.json`) | `platforms/harmony/scripts/prepare-harmony-sdk.sh` |
 | Hvigor / Model Version | Hvigor `6.26.8`, `modelVersion = "6.0.0"`, `apiType = "stageMode"`, `runtimeOS = "HarmonyOS"` | `hvigor-config.json5`, `oh-package.json5`, `build-profile.json5`, `prepare-harmony-sdk.sh` |
-| HarmonyOS SDK Levels | `compatibleSdkVersion = "5.0.0(12)"`, `targetSdkVersion = "6.0.0(20)"` (`compatibleSdkVersion <= targetSdkVersion <= compileSdkVersion`) | `openless-all/harmony/build-profile.json5` |
-| Device Types | `phone`, `tablet` | `openless-all/harmony/entry/src/main/module.json5` |
+| HarmonyOS SDK Levels | `compatibleSdkVersion = "5.0.0(12)"`, `targetSdkVersion = "6.0.0(20)"` (`compatibleSdkVersion <= targetSdkVersion <= compileSdkVersion`) | `platforms/harmony/build-profile.json5` |
+| Device Types | `phone`, `tablet` | `platforms/harmony/entry/src/main/module.json5` |
 | ABI & Rust Target | `arm64-v8a` only / `aarch64-unknown-linux-ohos` (`aarch64-unknown-linux-ohos-clang`, `llvm-ar`) | `entry/build-profile.json5`, `scripts/build-harmony-backend.sh` |
 | Native Libraries in HAP | `libs/arm64-v8a/libopenless_harmony.so` (N-API + Rime), `libs/arm64-v8a/libopenless_harmony_host.so` (Rust Core host) | `entry/src/main/cpp/CMakeLists.txt`, `scripts/verify-harmony-hap.sh` |
-| Host Utilities | `ohpm`, `hvigorw` (or standalone hvigor), `python3`, `java` + `keytool` (for `hap-sign-tool.jar`), `openssl` (CMS profile inspection), `unzip` | `openless-all/harmony/scripts/*` |
+| Host Utilities | `ohpm`, `hvigorw` (or standalone hvigor), `python3`, `java` + `keytool` (for `hap-sign-tool.jar`), `openssl` (CMS profile inspection), `unzip` | `platforms/harmony/scripts/*` |
 
 ### 3.3 Native build and main UI handoff
 
@@ -191,7 +191,7 @@ git archive 2179aa2707638d6ea0ca70c218e8b34dbc72065c \
     VITE_OPENLESS_PLATFORM=harmony npm run build:app -- --base=./ --outDir="$snapshot/dist"
 )
 export OPENLESS_HARMONY_WEB_DIST="$snapshot/dist"
-python3 openless-all/harmony/scripts/harmony-web-dist.py validate-dist "$OPENLESS_HARMONY_WEB_DIST" --forbid-probes
+python3 platforms/harmony/scripts/harmony-web-dist.py validate-dist "$OPENLESS_HARMONY_WEB_DIST" --forbid-probes
 ```
 
 The validator checks the entry point, local resources, bridge and diagnostic flags. It does not certify that native calls work on a device. Verify sign-in, dictation, vocabulary and history against disposable test data before any upgrade trial.
@@ -204,7 +204,7 @@ The validator checks the entry point, local resources, bridge and diagnostic fla
     1. Build or obtain a verified standalone ArkWeb frontend artifact compiled for HarmonyOS `$rawfile` loading (relative base `./`, IIFE single-bundle output, `inlineDynamicImports: true`, `cssCodeSplit: false`, `modulePreload: false`, mounting `#root` and calling `window.OpenLessHarmonyApi`).
     2. Pre-validate the standalone artifact directory (read-only) with:
        ```bash
-       python3 openless-all/harmony/scripts/harmony-web-dist.py validate-dist /abs/path/to/verified-web-dist --forbid-probes
+       python3 platforms/harmony/scripts/harmony-web-dist.py validate-dist /abs/path/to/verified-web-dist --forbid-probes
        ```
        `harmony-web-dist.py` checks `index.html`, `#root`, local relative `<script src>` / `<link rel="stylesheet|preload" href>` existence and non-empty contents, rejects root-absolute `/...`, remote URLs, `<link rel="modulepreload">`, escaping symlinks, status-page placeholders, missing/empty JS, or bundles that do not reference `OpenLessHarmonyApi`.
     3. Pass `OPENLESS_HARMONY_WEB_DIST=/abs/path/to/verified-web-dist` to `package-harmony-hap.sh` (or `build-harmony-frontend.sh`). Packaging copies into an isolated staging dir and adapts only the staged `index.html` (`type="module"` / `crossorigin` stripped, `defer` ensured) without ever mutating the input directory.
@@ -226,15 +226,15 @@ The validator checks the entry point, local resources, bridge and diagnostic fla
   ```bash
   # 1. Host-only Rust unit tests + packaging/verification fixture regression suite (no HarmonyOS SDK/JDK required)
   cargo test --locked -p openless-harmony-host
-  python3 openless-all/harmony/scripts/test-harmony-packaging.py
+  python3 platforms/harmony/scripts/test-harmony-packaging.py
 
   # 2. Install & verify pinned HarmonyOS Command Line Tools (Linux x64 CI/build host;
   #    on macOS, point OPENLESS_HARMONY_TOOLCHAIN at DevEco Studio's installed toolchain + JDK)
-  bash openless-all/harmony/scripts/prepare-harmony-sdk.sh
+  bash platforms/harmony/scripts/prepare-harmony-sdk.sh
   rustup target add aarch64-unknown-linux-ohos
 
   # 3. Validate signing material before packaging (channel: release | test | debug)
-  bash openless-all/harmony/scripts/check-harmony-signing.sh /path/to/signing-dir release
+  bash platforms/harmony/scripts/check-harmony-signing.sh /path/to/signing-dir release
 
   # 4. Build & package (requires verified standalone OPENLESS_HARMONY_WEB_DIST;
   #    pass explicit manifest/Rime overrides until HarmonyOS shell defaults are updated)
@@ -246,10 +246,10 @@ The validator checks the entry point, local resources, bridge and diagnostic fla
     OPENLESS_HARMONY_CHANNEL=release \
     OPENLESS_HARMONY_SIGNING_DIR=/path/to/signing-dir \
     OPENLESS_HARMONY_WEB_DIST=/abs/path/to/verified-web-dist \
-    bash openless-all/harmony/scripts/package-harmony-hap.sh
+    bash platforms/harmony/scripts/package-harmony-hap.sh
 
   # 5. Standalone verification (fails closed on signed packages if hap-sign-tool.jar or java is missing)
-  bash openless-all/harmony/scripts/verify-harmony-hap.sh \
+  bash platforms/harmony/scripts/verify-harmony-hap.sh \
     /path/to/OpenLess_harmony_arm64-signed.app "$OPENLESS_HARMONY_TOOLCHAIN" 2.0.5 244 --channel release
   ```
 
@@ -282,7 +282,7 @@ The validator checks the entry point, local resources, bridge and diagnostic fla
   - Cross-sandbox secure storage (`@kit.AssetStoreKit` / `libasset_ndk.z`, scoped to `bundleName` + signing certificate):
     - `DATA_LABEL_NORMAL_1 = 'openless.credentials'` (`CredentialVault.ets` / `HarmonyApi.ets`)
     - `DATA_LABEL_NORMAL_1 = 'openless.voice.configuration.v1'` (chunked 1024 B snapshots + `.manifest`, max 64 KiB, `VoiceConfiguration.ets`)
-    - Native SIWC OAuth vault via `OH_Asset_*` (`openless-all/harmony/rust/src/siwc.rs`)
+    - Native SIWC OAuth vault via `OH_Asset_*` (`platforms/harmony/rust/src/siwc.rs`)
 
 ---
 
@@ -294,7 +294,7 @@ The validator checks the entry point, local resources, bridge and diagnostic fla
   - `vendor/rime-stroke/` — pinned stroke dictionary & license copied into generated Rime resources.
   - `shared/assets/local-asr-test.wav` — single canonical test WAV fixture (SHA-256 enforced by `scripts/contracts/repo-docs-and-boundaries-contract.test.mjs`).
 - **Contract tests**: `scripts/contracts/android-{abi-matrix,compact-apk-contract}.test.mjs`, 9 `scripts/contracts/harmony-*.test.mjs` files, and `scripts/contracts/repo-docs-and-boundaries-contract.test.mjs` run via `./build check contracts` using `scripts/package-lock.json`.
-- **Temporarily retained `openless-all/app/` paths**: `openless-all/android/rust/Cargo.toml` and `openless-all/harmony/rust/Cargo.toml` belong to the unified root `Cargo.toml` workspace while still referencing `openless-all/app/crates/openless-core`; both `src/lib.rs` files still `#[path]`-include `openless-all/app/hosts/{profiles/mod.rs,filesystem.rs}` pending workspace relocation.
+- **Shared Rust inputs.** The two explicit mobile members use the root Cargo workspace and lock. Shared platform profiles and the filesystem adapter live under `platforms/shared/`. The native mobile build no longer reads application Web sources.
 - **Script default overrides**: Until HarmonyOS shell defaults are updated, pass `OPENLESS_HARMONY_CARGO_MANIFEST="$PWD/Cargo.toml"`, `OPENLESS_MOBILE_RIME_SCRIPT="$PWD/scripts/mobile/build-mobile-rime.py"`, and `OPENLESS_MOBILE_IME_DIR="$PWD/platforms/mobile-ime"` when invoking HarmonyOS build/packaging scripts.
 
 ---
@@ -302,13 +302,13 @@ The validator checks the entry point, local resources, bridge and diagnostic fla
 ## 5. Missing Conditions Before Re-Integration
 
 ### Android
-1. **Unported native Rust host capabilities**: Flip `readyForDistribution` and `supports_overlay` in `openless-all/android/rust/src/lib.rs` ONLY after porting and verifying Shizuku/clipboard fallbacks, Voice Edit, local migration bundle JNI export/import, archive retention pruning, named audio device selection, playback mute guard, and far-end AEC.
+1. **Unported native Rust host capabilities**: Flip `readyForDistribution` and `supports_overlay` in `platforms/android/rust/src/lib.rs` ONLY after porting and verifying Shizuku/clipboard fallbacks, Voice Edit, local migration bundle JNI export/import, archive retention pruning, named audio device selection, playback mute guard, and far-end AEC.
 2. **Core V2 migration**: Rebind `openless-android-host` to the new `crates/{domain,application,adapters-storage,adapters-ai,sync-client}` workspace crates and V2 post-quantum cloud sync (replacing `openless-core` and V1 sync write-gate assumptions).
 3. **SDK / AGP alignment & runner setup**: Provide JDK 21, Android SDK Platform 37 (or aligned API/AGP), NDK `26.1.10909125`, CMake, `rime_deployer`, and Android Rust targets (`aarch64-linux-android`, etc.).
 4. **Physical hardware validation**: OEM testing for `MicrophoneCaptureService` FGS promotion receipts, `OpenLessImeService` gestures + Rime, `OpenLessOverlayService`, `:accessibility` captured insertion, Shizuku recovery, and arm64 Sherpa-ONNX on-device inference.
 
 ### HarmonyOS
-1. **Native ArkUI main UI (or verified standalone `OPENLESS_HARMONY_WEB_DIST`)**: Replace the ArkWeb `<Web>` container in `openless-all/harmony/entry/src/main/ets/pages/Index.ets` with native ArkUI screens bound directly to `libopenless_harmony.so` / `HarmonyApi` (retaining `AssetStoreKit` vault and `VoiceConfiguration` cross-sandbox sync). Until then, packaging requires an explicitly supplied, verified standalone HarmonyOS ArkWeb dist via `OPENLESS_HARMONY_WEB_DIST`; without it, no installable package can be built.
+1. **Native ArkUI main UI (or verified standalone `OPENLESS_HARMONY_WEB_DIST`)**: Replace the ArkWeb `<Web>` container in `platforms/harmony/entry/src/main/ets/pages/Index.ets` with native ArkUI screens bound directly to `libopenless_harmony.so` / `HarmonyApi` (retaining `AssetStoreKit` vault and `VoiceConfiguration` cross-sandbox sync). Until then, packaging requires an explicitly supplied, verified standalone HarmonyOS ArkWeb dist via `OPENLESS_HARMONY_WEB_DIST`; without it, no installable package can be built.
 2. **Core V2 migration**: Rebind `openless-harmony-host` to the new workspace crates and V2 cloud sync while preserving `openless.sqlite3`, `channels.json`, and `AssetStoreKit` compatibility.
 3. **HarmonyOS script defaults**: Update `build-harmony-backend.sh` and `build-harmony-frontend.sh` defaults to the root `Cargo.toml`, `scripts/mobile/build-mobile-rime.py`, and `platforms/mobile-ime/` (removing the need for env overrides).
 4. **SDK, JDK, Rust OHOS target & physical device validation**: Linux x64 (or macOS DevEco Studio) HarmonyOS SDK 6.0.0(20), JDK (`java` + `keytool`), `aarch64-unknown-linux-ohos` Rust target, valid `debug`/`test`/`release` signing profiles, and physical HarmonyOS 5/6 device testing (`OpenLessInputMethod`, Rime, voice capture, `AssetStoreKit` persistence, SIWC background suspend delay, and AppGallery `.app` upload).
@@ -321,6 +321,6 @@ Do not treat compile-only checks as release acceptance. Re-integration must clea
 
 | Tier | Scope | Android Verification | HarmonyOS Verification |
 | --- | --- | --- | --- |
-| **Tier 1 (Host-only)** | No mobile SDK required | `cargo test --locked --manifest-path openless-all/android/rust/Cargo.toml`; `node scripts/contracts/android-abi-matrix.test.mjs`; `node scripts/contracts/android-compact-apk-contract.test.mjs`; `node scripts/contracts/repo-docs-and-boundaries-contract.test.mjs` | `cargo test --locked -p openless-harmony-host`; `python3 openless-all/harmony/scripts/test-harmony-packaging.py` (fixture regression for web dist gate, isolated staging/delivery, signing rules, HAP/`.app` fail-closed verification); 9 `scripts/contracts/harmony-*.test.mjs` contract tests |
+| **Tier 1 (Host-only)** | No mobile SDK required | `cargo test --locked --manifest-path platforms/android/rust/Cargo.toml`; `node scripts/contracts/android-abi-matrix.test.mjs`; `node scripts/contracts/android-compact-apk-contract.test.mjs`; `node scripts/contracts/repo-docs-and-boundaries-contract.test.mjs` | `cargo test --locked -p openless-harmony-host`; `python3 platforms/harmony/scripts/test-harmony-packaging.py` (fixture regression for web dist gate, isolated staging/delivery, signing rules, HAP/`.app` fail-closed verification); 9 `scripts/contracts/harmony-*.test.mjs` contract tests |
 | **Tier 2 (SDK & Packaging)** | Requires platform SDK/NDK/JDK | `./gradlew :app:testDebugUnitTest --no-daemon`; `native-host-metadata-fixtures.py` (verifies `requireDistributionReadyHost` rejection & acceptance); staged `:app:assembleRelease` passing `verifyNativePayload` | `prepare-harmony-sdk.sh`; `aarch64-unknown-linux-ohos` Rust build + Rime cross-build; verified `OPENLESS_HARMONY_WEB_DIST` passed to `package-harmony-hap.sh` (`none`/`debug`/`test`/`release`); `verify-harmony-hap.sh` verifying `bundleName=openless.hm.com`, `versionName`/`versionCode`, AArch64 `.so` payloads, Rime `manifest.json` + data files, ArkWeb product bundle, probe prohibition, and `hap-sign-tool.jar verify-app` (requires real JDK + `hap-sign-tool.jar`) |
 | **Tier 3 (Real Device & Upgrade)** | Physical Android / HarmonyOS devices | `:app:connectedDebugAndroidTest` (`kotlin/androidTest/*`); `adb install -r` over an older signed `com.openless.app` verifying `openless.sqlite3`, `credentials.enc.json` + AndroidKeyStore `v2`/`v3`, `rime-user/`, IME typing/dictation, FGS mic admission, overlay, Accessibility, Shizuku, and arm64 local ASR | `hdc`/`bm install` of signed `debug` HAP (never unsigned `none` or probe-less/status-page stub) over an older signed `openless.hm.com` verifying `openless.sqlite3`, `channels.json`, `AssetStoreKit` credentials + voice config sync, `rime-user/`, `OpenLessInputMethod` typing/gestures/voice dictation, debug `OPENLESS_HARMONY_STARTUP_PROBES=1` diagnostics, and signed AppGallery `.app` upload |

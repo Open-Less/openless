@@ -15,9 +15,9 @@ function captureCli(args, env = cliEnv) {
 }
 
 for (const [platform, expected] of [
-  ['macos', ['openless-all/desktop/Cargo.toml', 'openless-all/desktop/target/debug/openless']],
-  ['windows', ['openless-all/desktop/Cargo.toml', 'openless-all/desktop/target/debug/openless.exe']],
-  ['linux', ['openless-all/desktop/linux/Cargo.toml', 'openless-all/desktop/linux/target/debug/openless']],
+  ['macos', ['apps/desktop/Cargo.toml', 'apps/desktop/target/debug/openless']],
+  ['windows', ['apps/desktop/Cargo.toml', 'apps/desktop/target/debug/openless.exe']],
+  ['linux', ['apps/desktop/linux/Cargo.toml', 'apps/desktop/linux/target/debug/openless']],
 ]) {
   const plan = resolveLocalBuild({ platform, env: { HOME: '/tmp/home', PATH: '/usr/bin' } });
   const relWorkspace = plan.workspace.replaceAll('\\', '/').slice(REPO_ROOT.replaceAll('\\', '/').length + 1);
@@ -61,11 +61,11 @@ assert.equal(desktopDryRun.status, 0, desktopDryRun.stderr);
 assert.match(desktopDryRun.stdout, /Fast macos build \(debug, no packaging or signing\)/);
 assert.match(desktopDryRun.stdout, /cargo build --locked --bin openless$/m);
 assert.doesNotMatch(desktopDryRun.stdout, /tauri|bundle|dmg|notices|npm|build-mac\.sh|sign-update/);
-assert.match(desktopDryRun.stdout, /Binary: .*openless-all\/desktop\/target\/debug\/openless$/m);
+assert.match(desktopDryRun.stdout, /Binary: .*apps\/desktop\/target\/debug\/openless$/m);
 
 const runDryRun = captureCli(['local', 'macos', '--run', '--dry-run']);
 assert.equal(runDryRun.status, 0, runDryRun.stderr);
-assert.match(runDryRun.stdout, /\[local\] Run: .*openless-all\/desktop\/target\/debug\/openless$/m);
+assert.match(runDryRun.stdout, /\[local\] Run: .*apps\/desktop\/target\/debug\/openless$/m);
 
 const iosDryRun = captureCli(['local', 'ios', '--dry-run']);
 assert.equal(iosDryRun.status, 0, iosDryRun.stderr);

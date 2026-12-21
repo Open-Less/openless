@@ -1,15 +1,15 @@
 # OpenLess iOS 新 UI 架构与核心链路索引
 
 > [!IMPORTANT]
-> **原生 iPhone 产品规范唯一入口已切换为 Duo v2**：[ios-iphone-duo-design.md](./ios-iphone-duo-design.md) · 独立交互展示稿 [ios-iphone-duo-design.html](./ios-iphone-duo-design.html)（展示稿仅作交互对照，不代表客户端已实现）。本文保留仓库外部链接兼容与 L0–L7 / 核心链路总览；凡导航形态、侧栏页面操作槽、无手动刷新、全宽键盘及 `#1680` 恢复与本文旧摘要冲突者，**一律以 Duo v2 为准**。
+> **原生 iPhone 产品规范唯一入口已切换为 Duo v2**：[ios-iphone-duo-design.md](ios-iphone-duo-design.md) · 独立交互展示稿 [ios-iphone-duo-design.html](ios-iphone-duo-design.html)（展示稿仅作交互对照，不代表客户端已实现）。本文保留仓库外部链接兼容与 L0–L7 / 核心链路总览；凡导航形态、侧栏页面操作槽、无手动刷新、全宽键盘及 `#1680` 恢复与本文旧摘要冲突者，**一律以 Duo v2 为准**。
 
-- **适用范围**：OpenLess iOS 主应用（`openless-all/ios/App`）、键盘扩展（`openless-all/ios/Keyboard`，详见 [KEYBOARD.md](../../openless-all/ios/KEYBOARD.md)）、共享核心宿主（`openless-all/ios/CoreHost`）
+- **适用范围**：OpenLess iOS 主应用（`apps/ios/App`）、键盘扩展（`apps/ios/Keyboard`，详见 [KEYBOARD.md](../../apps/ios/KEYBOARD.md)）、共享核心宿主（`platforms/ios-host`）
 - **主规范与关联可视化资料**：
-  - **现行唯一入口（Duo v2）**：[ios-iphone-duo-design.md](./ios-iphone-duo-design.md) · [独立交互展示稿](./ios-iphone-duo-design.html)
-  - 键盘离线引擎与物料参考：[ios-spec.md](./ios-spec.md)
-  - 历史参考原型（非唯一规范入口）：[mobile-ui-wireframe.html](./mobile-ui-wireframe.html)
-  - 已归档旧提案：[archive/ios-adaptive-layout.md](./archive/ios-adaptive-layout.md) · [archive/ios-adaptive-layout.html](./archive/ios-adaptive-layout.html)
-  - 辅助示意视图（含旧 `393×852` 基线参数；爆炸图依赖外部 CDN Three.js）：[ios-ui-exploded-view.html](./ios-ui-exploded-view.html) · [ios-architecture-dataflow.html](./ios-architecture-dataflow.html)
+  - **现行唯一入口（Duo v2）**：[ios-iphone-duo-design.md](ios-iphone-duo-design.md) · [独立交互展示稿](ios-iphone-duo-design.html)
+  - 键盘离线引擎与物料参考：[ios-spec.md](ios-spec.md)
+  - 历史参考原型（非唯一规范入口）：[mobile-ui-wireframe.html](mobile-ui-wireframe.html)
+  - 已归档旧提案：[archive/ios-adaptive-layout.md](archive/ios-adaptive-layout.md) · [archive/ios-adaptive-layout.html](archive/ios-adaptive-layout.html)
+  - 辅助示意视图（含旧 `393×852` 基线参数；爆炸图依赖外部 CDN Three.js）：[ios-ui-exploded-view.html](ios-ui-exploded-view.html) · [ios-architecture-dataflow.html](ios-architecture-dataflow.html)
 - **构建与验证**：遵循本地 `AGENTS.md` 构建规范；发布包与跨平台验证走项目 CI，并以源码及真机/模拟器实测结果为准。
 
 ---
@@ -89,7 +89,7 @@ sequenceDiagram
 
 ### 4.2 全局导航壳、底栏、右下 `+` 与二级页转场
 - **官方原生 4 项底栏**：左侧 `[概览 | 词典 | 风格 | 设置]` 使用 iOS 26 官方原生 `TabView` / `UITabBar` 液态玻璃底栏，搭配官方 Kubai SVG 图标。
-- **随动 `+` 与全视口暗遮**：独立 Liquid Glass `+` 位于竖栏上方或横栏右侧 `8pt`，点击旋转 45° 展开 Liquid Glass 飞出菜单（面板、滑动胶囊与拉起 Sheet 全部玻璃化，单侧连续区域内展开），激活 L5 全视口暗遮。尺寸、收缩曲线与展开边界见 [Duo v2 设计规范](./ios-iphone-duo-design.md) §2.3–§2.4。
+- **随动 `+` 与全视口暗遮**：独立 Liquid Glass `+` 位于竖栏上方或横栏右侧 `8pt`，点击旋转 45° 展开 Liquid Glass 飞出菜单（面板、滑动胶囊与拉起 Sheet 全部玻璃化，单侧连续区域内展开），激活 L5 全视口暗遮。尺寸、收缩曲线与展开边界见 [Duo v2 设计规范](ios-iphone-duo-design.md) §2.3–§2.4。
 - **全站官方原生菜单**：语音设置、语音增强、键盘设置、打字设置的所有下拉选择，以及历史页/词典页右上角 `···` 菜单，均采用 iOS 官方原生 `Menu` / `UIMenu`（自动锚定与 Liquid Glass 液滴展开）。
 - **二级页连续不透明转场**：所有推入二级页（帮助中心与全部设置子页）自带与 L1 同源的不透明连续画布，推入与侧滑返回亮度与位移沿平滑曲线 1:1 过渡。
 
@@ -102,7 +102,7 @@ sequenceDiagram
 ### 4.4 历史页、词典页与 `DialogAPI` 弹窗体系
 - **历史页**：列表基于 `RigidCardContainer` 实现剥离上翻删除 + 刚体补位 + 居中纯蓝撤销胶囊；右上角 `···` 使用原生 `Menu`；点击卡片以原生 `.navigationTransition(.zoom)` 从原位展开全屏详情。
 - **词典页与全站 `DialogAPI`**：
-  - 固定「搜索词条」输入框继续保留在词典正文顶部（全姿态不变）；右上 `···` 菜单在 Duo 竖栏态移入侧栏操作槽位，移除手动「同步至键盘」项（变更即自动同步）。详情见 [Duo v2 设计规范](./ios-iphone-duo-design.md) §2.2 与 §4。
+  - 固定「搜索词条」输入框继续保留在词典正文顶部（全姿态不变）；右上 `···` 菜单在 Duo 竖栏态移入侧栏操作槽位，移除手动「同步至键盘」项（变更即自动同步）。详情见 [Duo v2 设计规范](ios-iphone-duo-design.md) §2.2 与 §4。
   - 全站弹窗、编辑面板、确认框、选择器统一经 `DialogAPI` 编程式唤起并管理生命周期；
   - 词典「添加/编辑新词」弹层紧贴键盘顶部精准对齐，不引起背景页下浮；
   - 全站破坏性删除确认框统一采用规范居中对齐的官方 iOS Action Sheet。
@@ -147,7 +147,7 @@ flowchart LR
 
 ## 6. 历史分阶段路线（现行验收以 Duo v2 为准）
 
-> 以下阶段表保留早期规划脉络，不表示当前已交付状态。原生 iPhone Duo v2（7 种姿态、零手动刷新、侧栏操作槽、100% 全宽键盘与 `#1680` 恢复）完整改造映射与实机/模拟器验收清单见 [ios-iphone-duo-design.md](./ios-iphone-duo-design.md) §6。
+> 以下阶段表保留早期规划脉络，不表示当前已交付状态。原生 iPhone Duo v2（7 种姿态、零手动刷新、侧栏操作槽、100% 全宽键盘与 `#1680` 恢复）完整改造映射与实机/模拟器验收清单见 [ios-iphone-duo-design.md](ios-iphone-duo-design.md) §6。
 
 每个阶段完成后必须在本机 `iPhone 18 Pro` 模拟器实机安装、操作并截图验证通过，方可进入下一阶段：
 
@@ -156,5 +156,5 @@ flowchart LR
 | **Phase 1** | **底层骨架与导航壳（L1 / L4 / L5 / L6 / L7）** | 持久不透明画布、官方原生 4 项液态玻璃底栏、右下 `+` 与覆盖状态栏的全视口暗遮、全站原生 `Menu`、统一 `DialogAPI` 对齐弹窗 |
 | **Phase 2** | **卡片刚体容器与核心列表页（L2 / L3）** | `RigidCardContainer`、历史页剥离删除与刚体补位、精简风格页 & 风格市场（编辑右移勾选、居中长按浮起）、词典页与键盘贴合编辑弹层 |
 | **Phase 3** | **概览页、官方 SVG、设置搜索与键盘 1:1 预览** | 统一概览页（四项设置快捷卡 + 官方 SVG 轮播）、设置页原位展开搜索与 `×`、键盘设置页 Swift 1:1 真实键盘预览 |
-| **Phase 4** | **键盘扩展（Dictus + Rime + SymSpell）与语音互补链路** | 按 [KEYBOARD.md](../../openless-all/ios/KEYBOARD.md) 重建键盘与低内存语音交接、提供商切换全链路生效、双路径润色/翻译上屏零崩溃 |
+| **Phase 4** | **键盘扩展（Dictus + Rime + SymSpell）与语音互补链路** | 按 [KEYBOARD.md](../../apps/ios/KEYBOARD.md) 重建键盘与低内存语音交接、提供商切换全链路生效、双路径润色/翻译上屏零崩溃 |
 | **Phase 5** | **8 类白名单 E2EE 云同步与全量验证** | 双向加密同步与本机设置隔离透传验证；本机模拟器全路径回归 + 云端 CI 测试与 IPA 打包验收 |

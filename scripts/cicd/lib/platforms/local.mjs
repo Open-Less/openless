@@ -1,40 +1,17 @@
 import { existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import {
-  DESKTOP_ROOT,
   REPO_ROOT,
   detectHostPlatform,
   formatDuration,
   runCommand,
 } from '../context.mjs';
 import { buildCargoEnv } from '../toolchain.mjs';
-import { checkRuntime } from './desktop.mjs';
+import { checkRuntime, desktopLayout } from './desktop.mjs';
 import { buildIos } from './ios.mjs';
 
 const LOCAL_MODES = new Set(['debug', 'fast', 'release']);
 const DESKTOP_PLATFORMS = new Set(['macos', 'windows', 'linux']);
-
-function localWorkspace(platform) {
-  if (platform === 'linux') {
-    return {
-      workspace: join(DESKTOP_ROOT, 'linux'),
-      manifest: join(DESKTOP_ROOT, 'linux', 'Cargo.toml'),
-      targetDir: join(DESKTOP_ROOT, 'linux', 'target'),
-      binaryName: 'openless',
-    };
-  }
-  if (platform === 'macos' || platform === 'windows') {
-    return {
-      workspace: DESKTOP_ROOT,
-      manifest: join(DESKTOP_ROOT, 'Cargo.toml'),
-      targetDir: join(DESKTOP_ROOT, 'target'),
-      binaryName: platform === 'windows' ? 'openless.exe' : 'openless',
-    };
-  }
-  throw new Error(
-    `Unsupported local build platform "${platform}". Expected macos, windows, linux, or ios.`,
-  );
-}
 
 /**
  * Resolve the fast local desktop build without executing anything.
@@ -55,13 +32,13 @@ export function resolveLocalBuild({
     throw new Error(`Local build resolution requires a desktop platform, got "${platform}".`);
   }
 
-  const workspace = localWorkspace(platform);
+  const workspace = desktopLayout(platform, env);
   const cargoEnv = buildCargoEnv({
     baseEnv: env,
     platform,
     mode: mode === 'debug' ? 'test' : mode,
   });
-  cargoEnv.CARGO_TARGET_DIR = resolve(env.CARGO_TARGET_DIR || workspace.targetDir);
+  cargoEnv.CARGO_TARGET_DIR = workspace.targetDir;
 
   if (platform === 'macos') {
     cargoEnv.MACOSX_DEPLOYMENT_TARGET ||= '14.0';

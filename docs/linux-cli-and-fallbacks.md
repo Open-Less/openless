@@ -48,12 +48,12 @@ Headless startup disables tray and GUI presentation. The CLI package still requi
 
 ### Building packages
 
-Run `./build test linux` from the repository root to run the Linux checks and stage the DEB/RPM outputs in `artifacts/linux/`, or `./build linux` to build packages only. Version values come from the centralized [version.json](../version.json) (`version` + `revision`); `VERSION` and `openless-all/linux/host/package-revision` are generated mirrors. For individual editions on a host with DEB and RPM tools, use the underlying package scripts:
+Run `./build test linux` from the repository root to run the Linux checks and stage the DEB/RPM outputs in `artifacts/linux/`, or `./build linux` to build packages only. Version values come from the centralized [version.json](../version.json) (`version` + `revision`); `VERSION` and `platforms/linux/host/package-revision` are generated mirrors. For individual editions on a host with DEB and RPM tools, use the underlying package scripts:
 
 ```sh
 export OPENLESS_LINUX_VERSION="$(node --input-type=module -e 'import {readLinuxPackageVersion} from "./scripts/cicd/lib/platforms/linux.mjs"; console.log(readLinuxPackageVersion())')"
-bash openless-all/linux/scripts/package-linux.sh --edition all
-bash openless-all/linux/scripts/verify-linux-host-packages.sh
+bash platforms/linux/scripts/package-linux.sh --edition all
+bash platforms/linux/scripts/verify-linux-host-packages.sh
 ```
 
 Choose `--edition cli` or `--edition ui` for one package set. The UI edition uses `OPENLESS_DESKTOP_BINARY` for a prebuilt executable. The CLI edition uses `OPENLESS_HOST_BINARY` and skips GUI and Fcitx5 builds. `OPENLESS_PACKAGE_OUTPUT` selects the artifact output directory (staging uses a temporary `.stage.*` subdirectory inside it). The package verifier checks metadata, payloads and dependencies for both editions.

@@ -10,7 +10,7 @@ if (process.platform !== 'darwin') {
 }
 
 const scriptsDir = fileURLToPath(new URL('.', import.meta.url));
-const checker = join(scriptsDir, '../../openless-all/macos/scripts/check-macos-audio-usage-description.sh');
+const checker = join(scriptsDir, '../../platforms/macos/scripts/check-macos-audio-usage-description.sh');
 const fixtureDir = mkdtempSync(join(tmpdir(), 'openless-audio-usage-'));
 
 function plist(value) {
@@ -53,6 +53,10 @@ function expectFailure(name, path, env = {}) {
 }
 
 try {
+  expectSuccessSilent(
+    'repository Info.plist',
+    join(scriptsDir, '../../platforms/macos/Info.plist'),
+  );
   expectSuccessSilent(
     'valid string',
     writeFixture(

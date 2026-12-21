@@ -7,10 +7,10 @@ import {
   entryForAbi,
   entryForGradleAbi,
   parseAndroidAbis,
-} from '../../openless-all/android/scripts/android-abi-matrix.mjs';
+} from '../../platforms/android/scripts/android-abi-matrix.mjs';
 
 const scriptDir = fileURLToPath(new URL('.', import.meta.url));
-const matrixScript = join(scriptDir, '../../openless-all/android/scripts/android-abi-matrix.mjs');
+const matrixScript = join(scriptDir, '../../platforms/android/scripts/android-abi-matrix.mjs');
 
 assert.equal(ANDROID_ABI_MATRIX.length, 4);
 assert.equal(

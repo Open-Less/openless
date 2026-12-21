@@ -53,69 +53,63 @@ export function parseWorkspaces(input, repoRoot = REPO_ROOT) {
 export function rustInputPaths(workspaces, repoRoot = REPO_ROOT) {
   const roots = new Set(workspaces.map((workspace) => normalizeRelative(repoRoot, workspace.root)));
   const paths = new Set([
-    'openless-all/app/crates',
-    'openless-all/app/hosts',
     'crates',
+    'platforms/shared',
     'vendor',
     'shared',
     'Cargo.toml',
     'Cargo.lock',
     '.cargo',
     'version.json',
-    'shared/assets/desktop',
     // #[path] and include_str! references from the shared host profiles and
     // policy adapters; they are real Cargo inputs even though they live
     // outside the workspace member directories.
-    'openless-all/macos/host/src/platform_profile.rs',
-    'openless-all/macos/host/src/newline_policy.rs',
-    'openless-all/windows/host/src/platform_profile.rs',
-    'openless-all/windows/host/src/keyboard_policy.rs',
-    'openless-all/android/rust/src/platform_profile.rs',
-    'openless-all/harmony/rust/src/platform_profile.rs',
-    'openless-all/linux/host/src/platform_profile.rs',
-    'openless-all/linux/host/src/app_catalog.rs',
+    'platforms/macos/host/src/platform_profile.rs',
+    'platforms/macos/host/src/newline_policy.rs',
+    'platforms/windows/host/src/platform_profile.rs',
+    'platforms/windows/host/src/keyboard_policy.rs',
+    'platforms/android/rust/src/platform_profile.rs',
+    'platforms/harmony/rust/src/platform_profile.rs',
+    'platforms/linux/host/src/platform_profile.rs',
+    'platforms/linux/host/src/app_catalog.rs',
   ]);
 
-  if (roots.has('openless-all/app')) {
+  if (roots.has('')) {
     for (const path of [
-      'openless-all/linux/host',
-      'openless-all/linux/runtime',
-      'openless-all/harmony/rust',
-      'openless-all/linux/scripts/package-linux.sh',
-      'openless-all/linux/scripts/check-system-libs.sh',
+      'platforms/linux/host',
+      'platforms/linux/runtime',
+      'platforms/harmony/rust',
+      'platforms/linux/scripts/package-linux.sh',
+      'platforms/linux/scripts/check-system-libs.sh',
     ]) paths.add(path);
   }
 
-  if (roots.has('openless-all/desktop')) {
+  if (roots.has('apps/desktop')) {
     for (const path of [
-      'openless-all/desktop/Cargo.toml',
-      'openless-all/desktop/build.rs',
-      'openless-all/desktop/src',
-      'openless-all/desktop/ui',
-      'shared/assets/desktop',
-      'openless-all/desktop/app.rc',
-      'openless-all/desktop/updater.pub',
-      'openless-all/desktop/examples',
-      'openless-all/macos/host',
-      'openless-all/windows/host',
-      'openless-all/macos/speech_build.rs',
-      'openless-all/macos/scripts/rustc-macos-proc-macro-wrapper.sh',
+      'apps/desktop/Cargo.toml',
+      'apps/desktop/build.rs',
+      'apps/desktop/src',
+      'apps/desktop/app.rc',
+      'apps/desktop/updater.pub',
+      'apps/desktop/examples',
+      'platforms/macos/host',
+      'platforms/windows/host',
+      'platforms/macos/speech_build.rs',
+      'platforms/macos/scripts/rustc-macos-proc-macro-wrapper.sh',
     ]) paths.add(path);
   }
 
-  if (roots.has('openless-all/desktop/linux')) {
+  if (roots.has('apps/desktop/linux')) {
     for (const path of [
-      'openless-all/desktop/linux',
-      'openless-all/desktop/ui',
-      'shared/assets/desktop',
-      'openless-all/linux/host',
-      'openless-all/linux/runtime',
-      'openless-all/desktop/src/output.rs',
+      'apps/desktop/linux',
+      'platforms/linux/host',
+      'platforms/linux/runtime',
+      'apps/desktop/src/output.rs',
     ]) paths.add(path);
   }
 
-  if (roots.has('openless-all/ios/CoreHost')) {
-    paths.add('openless-all/ios/CoreHost');
+  if (roots.has('platforms/ios-host')) {
+    paths.add('platforms/ios-host');
   }
 
   return [...paths].filter((path) => existsSync(join(repoRoot, path))).sort();

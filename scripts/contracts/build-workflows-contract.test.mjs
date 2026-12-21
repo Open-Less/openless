@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import yaml from 'js-yaml';
+import { parseWorkspaces } from '../cicd/lib/rust-cache.mjs';
 import { REPO_ROOT } from '../cicd/lib/context.mjs';
 
 const workflowsDir = join(REPO_ROOT, '.github', 'workflows');
@@ -34,6 +35,20 @@ for (const wfName of workflowFiles) {
     'read',
     `${wfName} must default to top-level permissions.contents = read`,
   );
+
+  for (const job of Object.values(doc.jobs)) {
+    for (const step of job.steps ?? []) {
+      if (step.uses !== './.github/actions/setup-rust') continue;
+      assert.ok(!('registry-workspaces' in step.with), 'All jobs use the root Cargo.lock');
+      const workspaces = parseWorkspaces(step.with.workspaces);
+      for (const { root } of workspaces) {
+        assert.ok(existsSync(join(root, 'Cargo.toml')), 'Missing manifest for ' + root);
+      }
+      if (step.with.targets === 'aarch64-apple-ios') {
+        assert.deepEqual(workspaces.map(entry => entry.target), [join(REPO_ROOT, 'apps/ios/.build/core-ios16')]);
+      }
+    }
+  }
 
   if (wfName === 'ios-dev-ipa.yml') {
     assert.deepEqual(Object.keys(doc.on).sort(), ['push', 'workflow_dispatch']);
@@ -68,7 +83,7 @@ for (const wfName of workflowFiles) {
     };
     for (const plan of [
       impact('--platform', 'all'),
-      impact('--files', 'openless-all/android/rust/src/platform_profile.rs'),
+      impact('--files', 'platforms/android/rust/src/platform_profile.rs'),
     ]) {
       for (const area of ['contracts', 'arch', 'macos', 'windows', 'linux', 'ios', 'capsule']) {
         assert.equal(plan[area], true, area);
@@ -78,14 +93,14 @@ for (const wfName of workflowFiles) {
       }
     }
     for (const platform of ['android', 'harmony']) {
-      const plan = impact('--files', `openless-all/${platform}/rust/src/lib.rs`);
+      const plan = impact('--files', `platforms/${platform}/rust/src/lib.rs`);
       assert.ok(!Object.values(plan).includes(true), platform);
       assert.ok(!Object.hasOwn(jobs, platform), `${platform} routine CI job must stay removed`);
       assert.ok(!jobs['ci-gate'].needs.includes(platform), platform);
     }
-    const iosPlan = impact('--files', 'openless-all/ios/App/HomeView.swift');
+    const iosPlan = impact('--files', 'apps/ios/App/HomeView.swift');
     assert.deepEqual(Object.keys(iosPlan).filter((key) => iosPlan[key] === true), ['ios']);
-    const iosCorePlan = impact('--files', 'openless-all/ios/CoreHost/src/lib.rs');
+    const iosCorePlan = impact('--files', 'platforms/ios-host/src/lib.rs');
     assert.equal(iosCorePlan.ios, true);
     assert.equal(iosCorePlan.macos, false);
 

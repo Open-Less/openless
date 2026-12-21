@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import ts from 'typescript';
 
 const source = readFileSync(
-  new URL('../../openless-all/harmony/entry/src/main/ets/entryability/EntryAbility.ets', import.meta.url),
+  new URL('../../platforms/harmony/entry/src/main/ets/entryability/EntryAbility.ets', import.meta.url),
   'utf8',
 )
   .replace(/\r\n/g, '\n')

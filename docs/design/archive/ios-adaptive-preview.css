@@ -83,7 +83,7 @@ body:not([data-theme=dark]) .phone:not(.canvas-plain) .nav2-shared-bg {
 .nav2-sticky-nav .nav2-tb-btn[data-nav2-corner].nav2-morph-hidden { visibility: hidden }
 .nav2-root-body .home-brand-left::before {
   content: ''; display: block; width: 44px; height: 44px; border: .5px solid var(--glass-border); border-radius: 50%;
-  background: url('../../../openless-all/ios/Resources/Brand.xcassets/OpenLessBrand.imageset/OpenLessBrand.png') center / 26px no-repeat, var(--glass-sheen), var(--glass-bg);
+  background: url('../../../apps/ios/Resources/Brand.xcassets/OpenLessBrand.imageset/OpenLessBrand.png') center / 26px no-repeat, var(--glass-sheen), var(--glass-bg);
   box-shadow: var(--glass-shadow);
 }
 .nav2-root-body .home-brand-left > svg { display: none !important }

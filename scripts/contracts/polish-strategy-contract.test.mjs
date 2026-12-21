@@ -3,9 +3,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { REPO_ROOT } from '../cicd/lib/context.mjs';
 
-const corePath = join(REPO_ROOT, 'openless-all/app/crates/openless-core/src/polish_strategy.rs');
-const desktopSkillPath = join(REPO_ROOT, 'openless-all/desktop/ui/assets/strategy.txt');
-const desktopUiPath = join(REPO_ROOT, 'openless-all/desktop/ui/src/settings/advanced/mod.rs');
+const corePath = join(REPO_ROOT, 'crates/core/src/polish_strategy.rs');
+const desktopSkillPath = join(REPO_ROOT, 'crates/desktop-ui/assets/strategy.txt');
+const desktopUiPath = join(REPO_ROOT, 'crates/desktop-ui/src/settings/advanced/mod.rs');
 
 const coreSrc = readFileSync(corePath, 'utf8');
 const desktopSkill = readFileSync(desktopSkillPath, 'utf8').trimEnd();
@@ -16,7 +16,7 @@ assert.ok(
   desktopSkill.includes(
     '~~~rhai\n__OPENLESS_EDITOR_DRAFT__\n~~~\n\nWrite the complete replacement Rhai script now. Do not silently broaden the contract.',
   ),
-  'desktop/ui/assets/strategy.txt must preserve the Rhai draft placeholder contract',
+  'crates/desktop-ui/assets/strategy.txt must preserve the Rhai draft placeholder contract',
 );
 
 // 2. Contract constants & fields in skill text must match live openless-core/src/polish_strategy.rs.

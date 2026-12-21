@@ -40,34 +40,34 @@ function writeSizedFile(filePath, sizeBytes, mtimeSeconds) {
 try {
   const repoRoot = join(sandbox, 'repo');
   // Fake tracked cache roots with distinct ages and sizes.
-  writeSizedFile(join(repoRoot, 'openless-all/desktop/target/debug/deps/a.bin'), 4 * MiB, 1000);
-  writeSizedFile(join(repoRoot, 'openless-all/desktop/target/release/deps/b.bin'), 6 * MiB, 3000);
-  writeSizedFile(join(repoRoot, 'openless-all/desktop/linux/target/debug/c.bin'), 3 * MiB, 2000);
+  writeSizedFile(join(repoRoot, 'apps/desktop/target/debug/deps/a.bin'), 4 * MiB, 1000);
+  writeSizedFile(join(repoRoot, 'apps/desktop/target/release/deps/b.bin'), 6 * MiB, 3000);
+  writeSizedFile(join(repoRoot, 'apps/desktop/linux/target/debug/c.bin'), 3 * MiB, 2000);
   writeSizedFile(join(repoRoot, 'scripts/node_modules/pkg/index.js'), 2 * MiB, 2500);
   writeSizedFile(join(repoRoot, 'target/debug/deps/core.rlib'), 1 * MiB, 3500);
-  writeSizedFile(join(repoRoot, 'openless-all/ios/Packages/OpenLessShared/.build/out/x.bin'), 5 * MiB, 1500);
-  writeSizedFile(join(repoRoot, 'openless-all/ios/DerivedData/Build/Products/x.bin'), 7 * MiB, 500);
+  writeSizedFile(join(repoRoot, 'apps/ios/Packages/OpenLessShared/.build/out/x.bin'), 5 * MiB, 1500);
+  writeSizedFile(join(repoRoot, 'apps/ios/DerivedData/Build/Products/x.bin'), 7 * MiB, 500);
   // Excluded trees: bootstrapped iOS dependencies and user-facing artifacts.
-  writeSizedFile(join(repoRoot, 'openless-all/ios/.vendor/librime/src/x.c'), 9 * MiB, 100);
-  writeSizedFile(join(repoRoot, 'openless-all/ios/.build-tools/XcodeGen/x.bin'), 9 * MiB, 100);
+  writeSizedFile(join(repoRoot, 'apps/ios/.vendor/librime/src/x.c'), 9 * MiB, 100);
+  writeSizedFile(join(repoRoot, 'apps/ios/.build-tools/XcodeGen/x.bin'), 9 * MiB, 100);
   writeSizedFile(join(repoRoot, 'artifacts/macos/OpenLess.dmg'), 9 * MiB, 100);
   // Normalize each cache root timestamp after creating nested files/directories.
-  touchTree(join(repoRoot, 'openless-all/desktop/target/debug'), 1000);
-  touchTree(join(repoRoot, 'openless-all/ios/Packages/OpenLessShared/.build'), 1500);
-  touchTree(join(repoRoot, 'openless-all/desktop/linux/target/debug'), 2000);
+  touchTree(join(repoRoot, 'apps/desktop/target/debug'), 1000);
+  touchTree(join(repoRoot, 'apps/ios/Packages/OpenLessShared/.build'), 1500);
+  touchTree(join(repoRoot, 'apps/desktop/linux/target/debug'), 2000);
   touchTree(join(repoRoot, 'scripts/node_modules'), 2500);
-  touchTree(join(repoRoot, 'openless-all/desktop/target/release'), 3000);
+  touchTree(join(repoRoot, 'apps/desktop/target/release'), 3000);
   touchTree(join(repoRoot, 'target/debug'), 3500);
-  touchTree(join(repoRoot, 'openless-all/ios/DerivedData'), 500);
+  touchTree(join(repoRoot, 'apps/ios/DerivedData'), 500);
 
   const entries = collectLocalCacheEntries({ repoRoot });
   const relativePaths = entries.map((entry) => entry.relativePath).sort();
   assert.deepEqual(relativePaths, [
-    'openless-all/desktop/linux/target/debug',
-    'openless-all/desktop/target/debug',
-    'openless-all/desktop/target/release',
-    'openless-all/ios/DerivedData',
-    'openless-all/ios/Packages/OpenLessShared/.build',
+    'apps/desktop/linux/target/debug',
+    'apps/desktop/target/debug',
+    'apps/desktop/target/release',
+    'apps/ios/DerivedData',
+    'apps/ios/Packages/OpenLessShared/.build',
     'scripts/node_modules',
     'target/debug',
   ]);
@@ -84,8 +84,8 @@ try {
   assert.deepEqual(
     oldestFirst.toDelete.map(({ entry }) => entry.relativePath),
     [
-      'openless-all/ios/DerivedData',
-      'openless-all/desktop/target/debug',
+      'apps/ios/DerivedData',
+      'apps/desktop/target/debug',
     ],
   );
   assert.equal(oldestFirst.retainedBytes, 17 * MiB);
@@ -93,14 +93,14 @@ try {
   // The active/just-built cache can be preserved even when it is oldest.
   const preserved = planLocalCachePruning(entries, {
     limitBytes: 10 * MiB,
-    preservePaths: [join(repoRoot, 'openless-all/desktop/target/debug')],
+    preservePaths: [join(repoRoot, 'apps/desktop/target/debug')],
   });
   assert.equal(
-    preserved.toDelete.some(({ entry }) => entry.relativePath === 'openless-all/desktop/target/debug'),
+    preserved.toDelete.some(({ entry }) => entry.relativePath === 'apps/desktop/target/debug'),
     false,
   );
   assert.ok(preserved.retainedBytes <= 10 * MiB);
-  assert.ok(preserved.retained.some((entry) => entry.relativePath === 'openless-all/desktop/target/debug'));
+  assert.ok(preserved.retained.some((entry) => entry.relativePath === 'apps/desktop/target/debug'));
 
   // Prune executor removes selected directories and reports the result.
   const messages = [];
@@ -112,9 +112,9 @@ try {
   });
   assert.equal(pruned.deletedCount, 2);
   assert.equal(pruned.failedCount, 0);
-  assert.equal(existsSync(join(repoRoot, 'openless-all/ios/DerivedData')), false);
-  assert.equal(existsSync(join(repoRoot, 'openless-all/desktop/target/debug')), false);
-  assert.equal(existsSync(join(repoRoot, 'openless-all/desktop/target/release')), true);
+  assert.equal(existsSync(join(repoRoot, 'apps/ios/DerivedData')), false);
+  assert.equal(existsSync(join(repoRoot, 'apps/desktop/target/debug')), false);
+  assert.equal(existsSync(join(repoRoot, 'apps/desktop/target/release')), true);
   assert.equal(existsSync(join(repoRoot, 'scripts/node_modules')), true);
   assert.match(messages.join(''), /Local Build Cache Report/);
   assert.match(messages.join(''), /removed local cache/);
@@ -129,7 +129,7 @@ try {
     write: (text) => dryRunMessages.push(text),
   });
   assert.ok(dryRun.deletedCount > 0);
-  assert.equal(existsSync(join(repoRoot, 'openless-all/desktop/target/release')), true);
+  assert.equal(existsSync(join(repoRoot, 'apps/desktop/target/release')), true);
   assert.match(dryRunMessages.join(''), /would remove local cache/);
   assert.match(dryRunMessages.join(''), /\(dry-run\)/);
 

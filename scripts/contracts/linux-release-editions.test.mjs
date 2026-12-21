@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const scripts = join(root, 'openless-all/linux/scripts');
+const scripts = join(root, 'platforms/linux/scripts');
 const temp = mkdtempSync(join(tmpdir(), 'openless-editions-'));
 const run = (command, args, env = {}) =>
   spawnSync(command, args, {
@@ -100,7 +100,7 @@ try {
     const arch = run('uname', ['-m']).stdout.trim();
     const { deb: debArch, other } = archContracts[arch];
     const revision = readFileSync(
-      join(root, 'openless-all/linux/host/package-revision'),
+      join(root, 'platforms/linux/host/package-revision'),
       'utf8',
     ).trim();
     const version = `2.0.2-Beta.3-${revision}`;

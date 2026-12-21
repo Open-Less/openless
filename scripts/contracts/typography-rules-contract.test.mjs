@@ -6,7 +6,7 @@ import { REPO_ROOT } from '../cicd/lib/context.mjs';
 const remoteCss = fs.readFileSync(path.join(REPO_ROOT, 'shared/assets/remote-input/style.css'), 'utf8');
 const remoteJs = fs.readFileSync(path.join(REPO_ROOT, 'shared/assets/remote-input/app.js'), 'utf8');
 const linuxRemoteRs = fs.readFileSync(
-  path.join(REPO_ROOT, 'openless-all/linux/host/src/remote_input.rs'),
+  path.join(REPO_ROOT, 'platforms/linux/host/src/remote_input.rs'),
   'utf8',
 );
 

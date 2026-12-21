@@ -7,19 +7,18 @@ const SEMVER_RE =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 
 const DESKTOP_PACKAGES = [
-  ['','openless-desktop'],
-  ['linux/','openless-linux-desktop'],
-  ['ui/','openless-ui'],
+  ['apps/desktop', 'openless-desktop'],
+  ['apps/desktop/linux', 'openless-linux-desktop'],
+  ['crates/desktop-ui', 'openless-ui'],
 ];
 
 function desktopVersions(repoRoot, version) {
   const files = new Map();
-  const root = join(repoRoot, 'openless-all/desktop');
   const lockfile = join(repoRoot, 'Cargo.lock');
   const source = readFileSync(lockfile, 'utf8');
   let expected = source;
   for (const [subdirectory, crate] of DESKTOP_PACKAGES) {
-    const manifest = join(root, subdirectory, 'Cargo.toml');
+    const manifest = join(repoRoot, subdirectory, 'Cargo.toml');
     const toml = readFileSync(manifest, 'utf8');
     files.set(manifest, { source: toml, expected: replaceCargoTomlPackageVersion(toml, version) });
     expected = replaceCargoLockPackageVersion(expected, crate, version);
@@ -29,14 +28,13 @@ function desktopVersions(repoRoot, version) {
 }
 
 export function versionPaths(repoRoot = REPO_ROOT) {
-  const allRoot = join(repoRoot, 'openless-all');
   return {
     versionFile: join(repoRoot, 'VERSION'),
     versionState: join(repoRoot, 'version.json'),
-    packageRevision: join(allRoot, 'linux', 'host', 'package-revision'),
-    runtimePackageRevision: join(allRoot, 'linux', 'runtime', 'package-revision'),
-    iosVersionXcconfig: join(allRoot, 'ios', 'Config', 'Version.xcconfig'),
-    harmonyAppJson: join(allRoot, 'harmony', 'AppScope', 'app.json5'),
+    packageRevision: join(repoRoot, 'platforms', 'linux', 'host', 'package-revision'),
+    runtimePackageRevision: join(repoRoot, 'platforms', 'linux', 'runtime', 'package-revision'),
+    iosVersionXcconfig: join(repoRoot, 'apps', 'ios', 'Config', 'Version.xcconfig'),
+    harmonyAppJson: join(repoRoot, 'platforms', 'harmony', 'AppScope', 'app.json5'),
   };
 }
 
@@ -216,38 +214,38 @@ export function checkVersionConsistency({
   }
 
   if (state.packageRevisionFile === null) {
-    mismatches.push('openless-all/linux/host/package-revision: missing package revision file');
+    mismatches.push('platforms/linux/host/package-revision: missing package revision file');
   } else if (state.packageRevisionFile !== state.revision) {
     mismatches.push(
-      `openless-all/linux/host/package-revision: expected "${state.revision}", got "${state.packageRevisionFile}"`,
+      `platforms/linux/host/package-revision: expected "${state.revision}", got "${state.packageRevisionFile}"`,
     );
   }
   if (state.runtimePackageRevision !== null && state.runtimePackageRevision !== state.revision) {
     mismatches.push(
-      `openless-all/linux/runtime/package-revision: expected "${state.revision}", got "${state.runtimePackageRevision}"`,
+      `platforms/linux/runtime/package-revision: expected "${state.revision}", got "${state.runtimePackageRevision}"`,
     );
   }
   if (existsSync(paths.iosVersionXcconfig)) {
     if (state.iosMarketing !== parsed.baseVersion) {
       mismatches.push(
-        `openless-all/ios/Config/Version.xcconfig MARKETING_VERSION: expected "${parsed.baseVersion}", got "${state.iosMarketing}"`,
+        `apps/ios/Config/Version.xcconfig MARKETING_VERSION: expected "${parsed.baseVersion}", got "${state.iosMarketing}"`,
       );
     }
     if (state.iosBuild !== state.iosBuildNumber) {
       mismatches.push(
-        `openless-all/ios/Config/Version.xcconfig CURRENT_PROJECT_VERSION: expected "${state.iosBuildNumber}", got "${state.iosBuild}"`,
+        `apps/ios/Config/Version.xcconfig CURRENT_PROJECT_VERSION: expected "${state.iosBuildNumber}", got "${state.iosBuild}"`,
       );
     }
   }
   if (existsSync(paths.harmonyAppJson)) {
     if (state.harmonyVersionName !== parsed.baseVersion) {
       mismatches.push(
-        `openless-all/harmony/AppScope/app.json5 versionName: expected "${parsed.baseVersion}", got "${state.harmonyVersionName}"`,
+        `platforms/harmony/AppScope/app.json5 versionName: expected "${parsed.baseVersion}", got "${state.harmonyVersionName}"`,
       );
     }
     if (state.harmonyVersionCode !== state.revision) {
       mismatches.push(
-        `openless-all/harmony/AppScope/app.json5 versionCode: expected "${state.revision}", got "${state.harmonyVersionCode}"`,
+        `platforms/harmony/AppScope/app.json5 versionCode: expected "${state.revision}", got "${state.harmonyVersionCode}"`,
       );
     }
   }
@@ -418,7 +416,7 @@ export function syncVersion({
 }
 
 /** Compute a deterministic SHA-256 of npm dependencies in package-lock.json, ignoring the root app version. */
-export function computeNpmDependencyHash(repoRoot = REPO_ROOT, packageLock = join(repoRoot, "openless-all/desktop/packaging/package-lock.json")) {
+export function computeNpmDependencyHash(repoRoot = REPO_ROOT, packageLock = join(repoRoot, "packaging/desktop/package-lock.json")) {
   const lock = JSON.parse(readFileSync(packageLock, 'utf8'));
   const normalized = {
     lockfileVersion: lock.lockfileVersion,

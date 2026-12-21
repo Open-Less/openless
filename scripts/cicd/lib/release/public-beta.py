@@ -36,7 +36,7 @@ def source_version(sha):
             return str(state['version']).strip(), str(state['revision']).strip()
     except (subprocess.CalledProcessError, ValueError, json.JSONDecodeError):
         pass
-    return git('show', f'{sha}:VERSION'), git('show', f'{sha}:openless-all/linux/host/package-revision')
+    return git('show', f'{sha}:VERSION'), git('show', f'{sha}:platforms/linux/host/package-revision')
 
 
 def source_release(sha):
@@ -78,7 +78,7 @@ def verify_public_tag(tag, sha):
 
 
 def public_key(sha, path):
-    encoded = git('show', f'{sha}:openless-all/desktop/updater.pub')
+    encoded = git('show', f'{sha}:apps/desktop/updater.pub')
     path.write_bytes(base64.b64decode(encoded, validate=True))
 
 
@@ -305,7 +305,7 @@ if __name__ == '__main__':
         if not cmd:
             parser.error('Provide the command that delivers HEAD to the release branch and pushes its Beta tag')
         before = git('rev-parse', 'HEAD')
-        edits = git('diff', '--cached', '--name-only', before, '--', 'openless-all').splitlines()
+        edits = git('diff', '--cached', '--name-only', before, '--', 'apps', 'crates', 'platforms', 'shared', 'packaging').splitlines()
         if not any(not name.endswith('.md') for name in edits):
             parser.error('Stage a product source change before starting the measurement')
         start = time.monotonic()

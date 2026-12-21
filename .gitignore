@@ -10,6 +10,7 @@ ChatGPT Image*.jpg
 .cursor
 # Local config / secrets
 *.env
+*.local
 config.local.json
 .local-secrets/
 # Tauri updater 签名私钥（绝不上传 — 公钥在 tauri.conf.json，私钥放 GitHub Secret）
@@ -38,7 +39,7 @@ ci-artifacts/
 *.apk
 
 # UI smoke / Playwright 截图与报告（本地校验用，非源码）
-openless-all/ui-check-screenshots/
+ui-check-screenshots/
 test-results/
 playwright-report/
 playwright/.cache/
@@ -66,11 +67,11 @@ tmp-run*/
 .cargo/git/
 
 # Windows TSF IME local build outputs
-openless-all/windows/ime/OpenLessIme/
-openless-all/windows/ime/x64/
-openless-all/windows/ime/Win32/
-openless-all/windows/ime/Release/
-openless-all/windows/ime/obj/
+platforms/windows/ime/OpenLessIme/
+platforms/windows/ime/x64/
+platforms/windows/ime/Win32/
+platforms/windows/ime/Release/
+platforms/windows/ime/obj/
 
 # Planning docs are kept local only, not published to the public repo.
 docs/plans/
@@ -134,8 +135,7 @@ CapsWriter
 
 # Local Linux toolchains, build logs and packaging workspaces.
 # Legacy in-source Qt build output must never become a packaging input again.
-/openless-all/linux/qt/openless-qt
-openless-all/app/.cache/
+/platforms/linux/qt/openless-qt
 __pycache__/
 
 # Generated builds, dependency caches and test evidence are never source inputs.
@@ -163,7 +163,7 @@ coverage/
 # Test screenshots and exported evidence stay out of Beta; keep README and active plans.
 /docs/test-captures/
 /docs/test-results/
-/openless-all/ios/docs/screenshots/
+/apps/ios/docs/screenshots/
 
 # AOCI agent host integration (machine-bound; do not commit)
 .pi/mcp.json

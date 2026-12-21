@@ -38,31 +38,30 @@ assert.throws(() => parseReleaseTag('v2.0.4'), /Invalid Tauri release tag/);
 // 3. Isolated sandbox test of atomic multi-file sync + version-independent npm hash
 const sandbox = mkdtempSync(join(tmpdir(), 'openless-version-sync-'));
 try {
-  const allDir = join(sandbox, 'openless-all');
-  mkdirSync(join(allDir, 'linux', 'host'), { recursive: true });
-  mkdirSync(join(allDir, 'ios', 'Config'), { recursive: true });
+  mkdirSync(join(sandbox, 'platforms', 'linux', 'host'), { recursive: true });
+  mkdirSync(join(sandbox, 'apps', 'ios', 'Config'), { recursive: true });
 
   writeFileSync(join(sandbox, 'VERSION'), '2.0.3\n');
   writeFileSync(join(sandbox, 'version.json'), JSON.stringify({
     version: '2.0.3', revision: 94, iosBuildNumber: 16,
   }));
-  const tools = join(allDir, 'desktop', 'packaging');
+  const tools = join(sandbox, 'packaging', 'desktop');
   mkdirSync(tools, { recursive: true });
   writeFileSync(join(tools, 'package-lock.json'), JSON.stringify({
     lockfileVersion: 3, packages: { '': { name: 'openless-installer-tools' } },
   }));
-  writeFileSync(join(allDir, 'linux', 'host', 'package-revision'), '94\n');
+  writeFileSync(join(sandbox, 'platforms', 'linux', 'host', 'package-revision'), '94\n');
   writeFileSync(
-    join(allDir, 'ios', 'Config', 'Version.xcconfig'),
+    join(sandbox, 'apps', 'ios', 'Config', 'Version.xcconfig'),
     'MARKETING_VERSION = 0.1.0\nCURRENT_PROJECT_VERSION = 16\n',
   );
 
   for (const [directory, name] of [
-    ['', 'openless-desktop'],
-    ['linux', 'openless-linux-desktop'],
-    ['ui', 'openless-ui'],
+    ['apps/desktop', 'openless-desktop'],
+    ['apps/desktop/linux', 'openless-linux-desktop'],
+    ['crates/desktop-ui', 'openless-ui'],
   ]) {
-    const path = join(allDir, 'desktop', directory);
+    const path = join(sandbox, directory);
     mkdirSync(path, { recursive: true });
     writeFileSync(
       join(path, 'Cargo.toml'),
@@ -96,7 +95,7 @@ try {
   );
 
   // Keyring dependency version in Cargo.toml and root Cargo.lock must NOT be touched!
-  for (const dir of [join(allDir, 'desktop'), join(allDir, 'desktop/linux'), join(allDir, 'desktop/ui')]) {
+  for (const dir of [join(sandbox, 'apps/desktop'), join(sandbox, 'apps/desktop/linux'), join(sandbox, 'crates/desktop-ui')]) {
     const cargoTomlAfter = readFileSync(join(dir, 'Cargo.toml'), 'utf8');
     assert.match(cargoTomlAfter, /\[dependencies\.keyring\]\nversion = "3\.6\.3"/);
   }
@@ -122,7 +121,7 @@ try {
 
   // Changing only version.json + sync updates every derived platform file.
   assert.equal(
-    readFileSync(join(allDir, 'linux', 'host', 'package-revision'), 'utf8').trim(),
+    readFileSync(join(sandbox, 'platforms', 'linux', 'host', 'package-revision'), 'utf8').trim(),
     '95',
   );
 

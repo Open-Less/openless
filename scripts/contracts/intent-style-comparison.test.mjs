@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { comparisonTemplate, renderComparison } from '../../openless-all/app/scripts/intent-style-comparison.mjs';
+import { comparisonTemplate, renderComparison } from '../../scripts/intent-style-comparison.mjs';
 
 const report = comparisonTemplate();
 assert.equal(report.cases.length, 16);
@@ -29,7 +29,7 @@ assert.ok(!rendered.includes('ark.api_key'));
 report.cases[0].old = { errorCode: 'Provider' };
 assert.ok(renderComparison(report).includes('Request failed: Provider'));
 assert.throws(() => renderComparison({ schemaVersion: 2, cases: [] }));
-const root = new URL('../../openless-all/app/crates/openless-core/src/builtin_styles/', import.meta.url);
+const root = new URL('../../crates/core/src/builtin_styles/', import.meta.url);
 const pack = JSON.parse(readFileSync(new URL('intent-reconstruction-v1.json', root), 'utf8'));
 const shared = readFileSync(new URL('intent-reconstruction-shared-v1.md', root), 'utf8').trimEnd();
 assert.equal(pack.version, report.candidateVersion);

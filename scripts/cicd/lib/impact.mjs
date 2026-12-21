@@ -345,11 +345,11 @@ function isRustSourceOrManifest(file) {
 function isContractCheckedCrateFile(file) {
   return (
     file === 'crates/sherpa-engine/src/native.rs' ||
-    file === 'openless-all/app/crates/openless-core/src/polish_strategy.rs' ||
-    file === 'openless-all/app/crates/openless-core/src/style_packs.rs' ||
-    file.startsWith('openless-all/app/crates/openless-core/src/builtin_styles/') ||
-    file === 'openless-all/app/crates/openless-core/tests/fixtures/intent-reconstruction-evaluation.json' ||
-    file === 'openless-all/linux/host/src/remote_input.rs'
+    file === 'crates/core/src/polish_strategy.rs' ||
+    file === 'crates/core/src/style_packs.rs' ||
+    file.startsWith('crates/core/src/builtin_styles/') ||
+    file === 'crates/core/tests/fixtures/intent-reconstruction-evaluation.json' ||
+    file === 'platforms/linux/host/src/remote_input.rs'
   );
 }
 
@@ -407,11 +407,11 @@ function classifyWithLazyGraph(rawFile, getGraph) {
   // These source modules are shared through Host assembly (including Core's
   // cross-platform compatibility tests), not represented by Cargo path deps.
   if (
-    file.startsWith('openless-all/app/hosts/') ||
-    /^openless-all\/(macos\/host|windows\/host|linux\/host|android\/rust|harmony\/rust)\/src\/platform_profile\.rs$/.test(file) ||
-    /^openless-all\/linux\/host\/src\/app_catalog(?:_tests)?\.rs$/.test(file) ||
-    file === 'openless-all/macos/host/src/newline_policy.rs' ||
-    file === 'openless-all/windows/host/src/keyboard_policy.rs'
+    file.startsWith('platforms/shared/') ||
+    /^platforms\/(macos\/host|windows\/host|linux\/host|android\/rust|harmony\/rust)\/src\/platform_profile\.rs$/.test(file) ||
+    /^platforms\/linux\/host\/src\/app_catalog(?:_tests)?\.rs$/.test(file) ||
+    file === 'platforms/macos/host/src/newline_policy.rs' ||
+    file === 'platforms/windows/host/src/keyboard_policy.rs'
   ) {
     return new Set([...ALL_CORE_AREAS, 'android_emulator']);
   }
@@ -421,87 +421,87 @@ function classifyWithLazyGraph(rawFile, getGraph) {
     return new Set(['macos', 'windows', 'linux', 'arch']);
   }
 
-  if (file.startsWith('openless-all/desktop/linux/')) {
+  if (file.startsWith('apps/desktop/linux/')) {
     return new Set(['linux', 'arch']);
   }
-  if (file.startsWith('openless-all/desktop/')) {
+  if (file.startsWith('apps/desktop/') || file.startsWith('crates/desktop-ui/') || file.startsWith('packaging/desktop/')) {
     const targets = new Set(['macos', 'windows', 'linux', 'arch']);
-    if (file.startsWith('openless-all/desktop/ui/src/capsule/')) targets.add('capsule');
+    if (file.startsWith('crates/desktop-ui/src/capsule/')) targets.add('capsule');
     if (
-      file.startsWith('openless-all/desktop/ui/assets/') ||
-      file.startsWith('openless-all/desktop/packaging/') ||
-      file === 'openless-all/desktop/tauri.conf.json' ||
-      file === 'openless-all/desktop/updater.pub'
+      file.startsWith('crates/desktop-ui/assets/') ||
+      file.startsWith('packaging/desktop/') ||
+      file === 'apps/desktop/tauri.conf.json' ||
+      file === 'apps/desktop/updater.pub'
     ) {
       targets.add('contracts');
     }
     return targets;
   }
 
-  if (file.startsWith('openless-all/ios/CoreHost/')) {
+  if (file.startsWith('platforms/ios-host/')) {
     return new Set(['ios', 'arch']);
   }
-  if (file.startsWith('openless-all/ios/')) {
+  if (file.startsWith('apps/ios/')) {
     return new Set(['ios']);
   }
 
-  if (file.startsWith('openless-all/macos/')) {
+  if (file.startsWith('platforms/macos/')) {
     const targets = new Set(['macos']);
     if (isRustSourceOrManifest(file)) targets.add('arch');
     if (
-      file.startsWith('openless-all/macos/scripts/') ||
-      file === 'openless-all/macos/host/tests/accessibility-guide.m'
+      file.startsWith('platforms/macos/scripts/') ||
+      file === 'platforms/macos/host/tests/accessibility-guide.m'
     ) {
       targets.add('contracts');
     }
     return targets;
   }
 
-  if (file.startsWith('openless-all/windows/')) {
+  if (file.startsWith('platforms/windows/')) {
     const targets = new Set(['windows']);
     if (isRustSourceOrManifest(file)) targets.add('arch');
     if (
-      file.startsWith('openless-all/windows/scripts/') ||
-      file.startsWith('openless-all/windows/wix/')
+      file.startsWith('platforms/windows/scripts/') ||
+      file.startsWith('platforms/windows/wix/')
     ) {
       targets.add('contracts');
     }
     return targets;
   }
 
-  if (file === 'openless-all/linux/host/package-revision') {
+  if (file === 'platforms/linux/host/package-revision') {
     return new Set(['linux', 'harmony', 'android', 'contracts']);
   }
   if (
-    file.startsWith('openless-all/linux/scripts/') ||
-    file.startsWith('openless-all/linux/fcitx5-plugin/protocols/')
+    file.startsWith('platforms/linux/scripts/') ||
+    file.startsWith('platforms/linux/fcitx5-plugin/protocols/')
   ) {
     return new Set(['linux', 'contracts']);
   }
   if (
-    file.startsWith('openless-all/linux/') &&
-    !file.startsWith('openless-all/linux/host/') &&
-    !file.startsWith('openless-all/linux/runtime/')
+    file.startsWith('platforms/linux/') &&
+    !file.startsWith('platforms/linux/host/') &&
+    !file.startsWith('platforms/linux/runtime/')
   ) {
     return new Set(['linux']);
   }
 
-  if (file.startsWith('openless-all/harmony/entry/src/main/ets/')) {
+  if (file.startsWith('platforms/harmony/entry/src/main/ets/')) {
     return new Set(['harmony', 'contracts']);
   }
-  if (file.startsWith('openless-all/harmony/')) {
+  if (file.startsWith('platforms/harmony/')) {
     return new Set(['harmony']);
   }
 
   if (
-    file === 'openless-all/android/scripts/android-abi-matrix.mjs' ||
-    file === 'openless-all/android/scripts/prepare-compact-apk.mjs' ||
-    file === 'openless-all/android/app/src/main/AndroidManifest.xml' ||
-    file.startsWith('openless-all/android/app/src/main/java/com/openless/app/mainui/capture/')
+    file === 'platforms/android/scripts/android-abi-matrix.mjs' ||
+    file === 'platforms/android/scripts/prepare-compact-apk.mjs' ||
+    file === 'platforms/android/app/src/main/AndroidManifest.xml' ||
+    file.startsWith('platforms/android/app/src/main/java/com/openless/app/mainui/capture/')
   ) {
     return new Set(['android', 'android_emulator', 'contracts']);
   }
-  if (file.startsWith('openless-all/android/')) {
+  if (file.startsWith('platforms/android/')) {
     return new Set(['android', 'android_emulator']);
   }
 

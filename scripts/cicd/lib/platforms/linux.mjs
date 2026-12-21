@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { APP_ROOT, LINUX_ROOT, REPO_ROOT, isCi, runCommand } from '../context.mjs';
+import { LINUX_ROOT, REPO_ROOT, isCi, runCommand } from '../context.mjs';
 import { buildCargoEnv } from '../toolchain.mjs';
-import { checkRuntime } from './desktop.mjs';
+import { checkRuntime, desktopLayout } from './desktop.mjs';
 import { readPackageRevision, readVersionState } from '../version.mjs';
 import { stageExistingPlatformOutputs } from '../artifacts.mjs';
 
@@ -34,11 +34,13 @@ export function buildLinux({
 
   checkRuntime('linux', cargoEnv, dryRun);
   if (!packageArtifacts || mode === 'debug') {
+    const { manifest, targetDir } = desktopLayout('linux', env);
+    cargoEnv.CARGO_TARGET_DIR = targetDir;
     runCommand(
       'cargo',
-      ['build', '--locked', '--manifest-path', '../desktop/linux/Cargo.toml', '--bin', 'openless',
+      ['build', '--locked', '--manifest-path', manifest, '--bin', 'openless',
         ...(mode === 'debug' ? [] : ['--release'])],
-      { cwd: APP_ROOT, env: cargoEnv, dryRun, title: `Build Linux GPUI desktop (${mode})` },
+      { cwd: REPO_ROOT, env: cargoEnv, dryRun, title: `Build Linux GPUI desktop (${mode})` },
     );
   }
 
@@ -48,19 +50,19 @@ export function buildLinux({
     const pluginBuildDir = join(pluginDir, 'build');
     const config = packageArtifacts && mode !== 'debug' ? ['-DCMAKE_BUILD_TYPE=Release'] : [];
     runCommand('cmake', ['-S', pluginDir, '-B', pluginBuildDir, ...config], {
-      cwd: APP_ROOT,
+      cwd: REPO_ROOT,
       env: cargoEnv,
       dryRun,
       title: 'Configure Linux Fcitx5 plugin (CMake)',
     });
     runCommand('cmake', ['--build', pluginBuildDir, '--parallel'], {
-      cwd: APP_ROOT,
+      cwd: REPO_ROOT,
       env: cargoEnv,
       dryRun,
       title: 'Build Linux Fcitx5 plugin',
     });
     runCommand('ctest', ['--test-dir', pluginBuildDir, '--output-on-failure'], {
-      cwd: APP_ROOT,
+      cwd: REPO_ROOT,
       env: cargoEnv,
       dryRun,
       title: 'Run Linux Fcitx5 plugin contract tests',
@@ -76,7 +78,7 @@ export function buildLinux({
     if (mode === 'fast' || ciFast) pkgEnv.OPENLESS_LINUX_FAST = '1';
     if (format !== 'rpm') pkgEnv.OPENLESS_SKIP_FCITX5_PLUGIN = '1';
     runCommand('bash', [join(LINUX_ROOT, 'scripts', 'build-linux-packages.sh'), format], {
-      cwd: APP_ROOT,
+      cwd: REPO_ROOT,
       env: pkgEnv,
       dryRun,
       title: `Build and verify Ubuntu deb and Fedora RPM (${linuxVersion})`,
@@ -113,23 +115,23 @@ export function checkLinux({
   if (!buildOnly) {
     runCommand(
       'cargo',
-      ['metadata', '--no-deps', '--locked', '--offline', '--format-version', '1', '--manifest-path', '../../Cargo.toml'],
-      { cwd: APP_ROOT, env: cargoEnv, dryRun, capture: true, title: 'Validate app workspace metadata' },
+      ['metadata', '--no-deps', '--locked', '--offline', '--format-version', '1'],
+      { cwd: REPO_ROOT, env: cargoEnv, dryRun, capture: true, title: 'Validate root workspace metadata' },
     );
     runCommand(
       'cargo',
       ['test', '--locked', '-p', 'openless-linux-host', '-p', 'openless-linux-runtime', '--all-targets'],
-      { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Test Linux host and runtime' },
+      { cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Test Linux host and runtime' },
     );
     runCommand(
       'cargo',
       ['clippy', '--locked', '-p', 'openless-linux-host', '--all-targets', '--', '-D', 'warnings'],
-      { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Lint Linux host with clippy' },
+      { cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Lint Linux host with clippy' },
     );
     runCommand(
       'cargo',
       ['check', '--locked', '-p', 'openless-linux-runtime', '--no-default-features'],
-      { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Check Linux runtime without optional features' },
+      { cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Check Linux runtime without optional features' },
     );
     runCommand(
       'cargo',
@@ -142,7 +144,7 @@ export function checkLinux({
         '--features',
         'x11-clipboard',
       ],
-      { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Check Linux runtime with x11-clipboard only' },
+      { cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Check Linux runtime with x11-clipboard only' },
     );
   }
 

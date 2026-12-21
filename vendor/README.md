@@ -12,4 +12,4 @@
 
 Run `python3 scripts/check-vendor.py` from the repository root to check local snapshots. For an upstream update, download the selected release archive, verify its checksum and revision, and compare the imported files with the existing patch notes. Review every changed file and update the lock with the new upstream and local digests. Run `python3 scripts/check-vendor.py --upstream` to compare the local subset with the release archives, then run the relevant native tests. The check never writes into the source tree.
 
-MicYou has a separate reproducible import that verifies the DSP, inference models, license texts and patch together. See its [upstream guide](../openless-all/app/crates/micyou-dsp/UPSTREAM.md).
+MicYou has a separate reproducible import that verifies the DSP, inference models, license texts and patch together. See its [upstream guide](../crates/micyou-dsp/UPSTREAM.md).

@@ -21,7 +21,7 @@ if (process.platform !== 'darwin' || process.env.OPENLESS_SKIP_NATIVE_COMPILATIO
         'AppKit',
         '-framework',
         'ApplicationServices',
-        join(repoRoot, 'openless-all/macos/host/tests/accessibility-guide.m'),
+        join(repoRoot, 'platforms/macos/host/tests/accessibility-guide.m'),
         '-o',
         output,
       ],

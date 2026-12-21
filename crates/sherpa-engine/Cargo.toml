@@ -7,7 +7,7 @@ license = "AGPL-3.0-only"
 publish = false
 
 [dependencies]
-openless-core = { path = "../../openless-all/app/crates/openless-core" }
+openless-core = { path = "../core" }
 anyhow = "1"
 bzip2 = "0.6"
 futures-util = "0.3"

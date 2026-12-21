@@ -7,9 +7,9 @@ import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
-import { patchCompactPackaging, patchCompactPackagingDetailed, stageStrippedNativeLibs } from '../../openless-all/android/scripts/prepare-compact-apk.mjs';
+import { patchCompactPackaging, patchCompactPackagingDetailed, stageStrippedNativeLibs } from '../../platforms/android/scripts/prepare-compact-apk.mjs';
 
-const HELPER = fileURLToPath(new URL('../../openless-all/android/scripts/prepare-compact-apk.mjs', import.meta.url));
+const HELPER = fileURLToPath(new URL('../../platforms/android/scripts/prepare-compact-apk.mjs', import.meta.url));
 const TMP = mkdtempSync(join(tmpdir(), 'openless-compact-apk-'));
 const sha256 = (buffer) => createHash('sha256').update(buffer).digest('hex');
 const readText = (path) => readFileSync(path, 'utf8');

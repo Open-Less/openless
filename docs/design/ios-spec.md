@@ -1,10 +1,10 @@
 # OpenLess iOS 架构、前后端与键盘参考规格书
 
 > [!IMPORTANT]
-> **原生 iPhone 产品规范唯一入口已切换为 Duo v2**：[ios-iphone-duo-design.md](./ios-iphone-duo-design.md) · 独立交互展示稿 [ios-iphone-duo-design.html](./ios-iphone-duo-design.html)（展示稿仅作交互对照，不代表客户端已实现）。本文保留键盘离线引擎、上游物料、许可风险与历史分层基线参考；凡导航、侧栏页面操作槽、独立 `+` 展开、无手动刷新（纯状态驱动）、全宽键盘几何、`#1680` 恢复与验收条款与 Duo v2 冲突者，**一律以 Duo v2 为准**。
+> **原生 iPhone 产品规范唯一入口已切换为 Duo v2**：[ios-iphone-duo-design.md](ios-iphone-duo-design.md) · 独立交互展示稿 [ios-iphone-duo-design.html](ios-iphone-duo-design.html)（展示稿仅作交互对照，不代表客户端已实现）。本文保留键盘离线引擎、上游物料、许可风险与历史分层基线参考；凡导航、侧栏页面操作槽、独立 `+` 展开、无手动刷新（纯状态驱动）、全宽键盘几何、`#1680` 恢复与验收条款与 Duo v2 冲突者，**一律以 Duo v2 为准**。
 
-- **覆盖范围**：主应用（`openless-all/ios/App`）、键盘扩展（`openless-all/ios/Keyboard`）、共享领域包（`openless-all/ios/Packages/OpenLessShared`）、Rust 核心宿主（`openless-all/ios/CoreHost`）。
-- **历史交互原型参考**：[mobile-ui-wireframe.html](./mobile-ui-wireframe.html)（保留旧版 32 项动效标记与 P01–P16 基线示意，非当前产品唯一规范入口；旧自适应提案已归档至 [archive/ios-adaptive-layout.md](./archive/ios-adaptive-layout.md)）。
+- **覆盖范围**：主应用（`apps/ios/App`）、键盘扩展（`apps/ios/Keyboard`）、共享领域包（`apps/ios/Packages/OpenLessShared`）、Rust 核心宿主（`platforms/ios-host`）。
+- **历史交互原型参考**：[mobile-ui-wireframe.html](mobile-ui-wireframe.html)（保留旧版 32 项动效标记与 P01–P16 基线示意，非当前产品唯一规范入口；旧自适应提案已归档至 [archive/ios-adaptive-layout.md](archive/ios-adaptive-layout.md)）。
 - **构建与验证边界**：跨平台发布与模拟器测试走 GitHub Actions（`ios-dev-ipa.yml` / `build.yml`）；严格保持 `openless-all/app/**` 桌面共享源码零回归。
 
 ---
@@ -23,7 +23,7 @@ flowchart BT
   L7["L7 状态栏 / 灵动岛 + 非阻塞 Toast + 居中撤销胶囊"]
 ```
 
-> 注：旧图中的 `393×852pt`、`54/34pt`、`104pt` 净空与 `56×56pt '+'` 仅代表历史竖屏原型基线；多形态坐标求解、侧边竖栏与键盘停靠退让以 [ios-iphone-duo-design.md](./ios-iphone-duo-design.md) §2–§3 为准。
+> 注：旧图中的 `393×852pt`、`54/34pt`、`104pt` 净空与 `56×56pt '+'` 仅代表历史竖屏原型基线；多形态坐标求解、侧边竖栏与键盘停靠退让以 [ios-iphone-duo-design.md](ios-iphone-duo-design.md) §2–§3 为准。
 
 ### 1.1 逐层空间契约与全局铁律
 
@@ -44,14 +44,14 @@ flowchart BT
 
 ### 1.2 设计冲突闭环结论（已由 Duo v2 裁定）
 
-1. **概览页统计项数量（已替代）**：[ios-iphone-duo-design.md](./ios-iphone-duo-design.md) §4 已定稿概览页为品牌标 + `OpenLess` 标题（无刷新按钮）+ 3 张轮播画报 + 2×2 设置快捷卡，移除旧统计卡占位；[mobile-ui-wireframe.html](./mobile-ui-wireframe.html) 中 `DESIGN_SPEC.copy.home.stats` 仅保留作历史原型参考。
-2. **L4 底栏实现形态（已闭环）**：[ios-iphone-duo-design.md](./ios-iphone-duo-design.md) §1–§2 已定稿统一采用 Apple 官方原生 Liquid Glass `TabView` / `UITabBar` 承载 4 项真实导航（`概览 / 词典 / 风格 / 设置`），搭配独立 Liquid Glass `+` 按钮（45° 旋转为 `×`；竖栏置于 4 项上方 `8pt`，横栏置于右侧 `8pt`），且 `+` 展开菜单与侧栏浮层全部升级为 Liquid Glass。原自绘 `.nav2-capsule` 方案不再作为原生 iPhone 产品规范。
+1. **概览页统计项数量（已替代）**：[ios-iphone-duo-design.md](ios-iphone-duo-design.md) §4 已定稿概览页为品牌标 + `OpenLess` 标题（无刷新按钮）+ 3 张轮播画报 + 2×2 设置快捷卡，移除旧统计卡占位；[mobile-ui-wireframe.html](mobile-ui-wireframe.html) 中 `DESIGN_SPEC.copy.home.stats` 仅保留作历史原型参考。
+2. **L4 底栏实现形态（已闭环）**：[ios-iphone-duo-design.md](ios-iphone-duo-design.md) §1–§2 已定稿统一采用 Apple 官方原生 Liquid Glass `TabView` / `UITabBar` 承载 4 项真实导航（`概览 / 词典 / 风格 / 设置`），搭配独立 Liquid Glass `+` 按钮（45° 旋转为 `×`；竖栏置于 4 项上方 `8pt`，横栏置于右侧 `8pt`），且 `+` 展开菜单与侧栏浮层全部升级为 Liquid Glass。原自绘 `.nav2-capsule` 方案不再作为原生 iPhone 产品规范。
 
 ---
 
 ## 2. 主应用逐页 UI 规范（历史基线摘要 · 现行以 Duo v2 为准）
 
-> 以下为早期竖屏原型基线摘要。与 [ios-iphone-duo-design.md](./ios-iphone-duo-design.md) §1.1 / §2 / §4 差异处按 Duo v2 执行：**全局禁止任何手动刷新按钮或下拉刷新（含概览、词典「同步至键盘」、账户与云同步、开发者模式、风格市场、历史与翻译）**；Duo 竖栏态将词典 `···`、风格「选择 + 市场」、设置 `⌕`、历史 `···` 移入侧边竖栏页面操作槽位（**词典「搜索词条」输入框继续保留在正文顶部原位置**）；原生 Liquid Glass 四标签与独立 `+` 替代旧 `56×56pt` 自绘底栏口径。
+> 以下为早期竖屏原型基线摘要。与 [ios-iphone-duo-design.md](ios-iphone-duo-design.md) §1.1 / §2 / §4 差异处按 Duo v2 执行：**全局禁止任何手动刷新按钮或下拉刷新（含概览、词典「同步至键盘」、账户与云同步、开发者模式、风格市场、历史与翻译）**；Duo 竖栏态将词典 `···`、风格「选择 + 市场」、设置 `⌕`、历史 `···` 移入侧边竖栏页面操作槽位（**词典「搜索词条」输入框继续保留在正文顶部原位置**）；原生 Liquid Glass 四标签与独立 `+` 替代旧 `56×56pt` 自绘底栏口径。
 
 - **图标体系**：常规导航/操作用官方 `kubai-icons` `line` 动效 SVG；设置行左侧用 `duotone` 双色动效 SVG（对齐 iOS 26 原生设置 `29×29pt`）。全面适配中英文、Dynamic Type、不同屏宽与减弱动效。
 - **概览页（`HomeScreen`）**：首次启动与日常态骨架一致；3 张官方矢量 SVG 轮播画报 + 2×2 设置快捷卡（语音设置 / 键盘设置 / 打字设置 / 添加键盘）；无手动刷新按钮，键盘授权态与市场缓存由状态流自动更新（历史统计卡仅存在于旧原型）。
@@ -99,15 +99,15 @@ flowchart LR
 
 - **四层结构**：`KeyboardViewController`（`UIInputViewController` 唯一总控）管理 ① **纯 UIKit 键面层**（`KeyPlaneView` 基于 `UICollectionView` + 直接 `UITouch`、`KeyCell`/`KeyPopupOverlay`、`TrackpadCursor`）；② **52pt 顶栏与状态覆层**（`ToolbarView`、`RecordingOverlay`、`ClipboardPanel`、`TranslationArcView`）；③ **零网络离线引擎层**（`RimeSession` ObjC++ → `libOpenLessRime.a` + `rime-ice`、`PredictionEngine` 只读 SQLite `lexicon.sqlite3`、`UILexiconBridge` 仅内存上限 2048 条）；④ **语音与宿主协同层**（App Group Mailbox 事务认领）。
 - **只读 Git 历史算法参考**：旧代码已清空，需要参考纯算法或构建脚本时按只读快照 **`3c61552c`**（清理前最终状态；早于此的基线为 `1f3418ae`）查阅，切勿整块复制旧 UI/状态机：
-  - `git show 3c61552c:openless-all/ios/scripts/{bootstrap.sh,build-rime.sh,build-predictions.py}`
-  - `git show 3c61552c:openless-all/ios/RimeBridge/OLRimeSession.mm`
-  - `git show 3c61552c:openless-all/ios/PlatformShared/SharedKeyboardModels.swift`
-  - `git show 3c61552c:openless-all/ios/Keyboard/DictusEngine/TrackpadCursor.swift`
+  - `git show 3c61552c:apps/ios/scripts/{bootstrap.sh,build-rime.sh,build-predictions.py}`
+  - `git show 3c61552c:apps/ios/RimeBridge/OLRimeSession.mm`
+  - `git show 3c61552c:apps/ios/PlatformShared/SharedKeyboardModels.swift`
+  - `git show 3c61552c:apps/ios/Keyboard/DictusEngine/TrackpadCursor.swift`
 
 ### 4.2 实测几何、配色与 4 页键位基准（Dictus iOS 26）
 
 - **键面高度（`KeyPlaneGeometry`）**：4 行主键盘左右对称，`keyGap = 6pt`，顶栏固定 **`52pt`**（不随候选词跳动）；支持 `KeyboardSizing` 合法区间缩放取整。
-  > **Duo v2 覆盖说明（关键修正）**：旧版「小屏横屏 `sideInset = 72pt`」与读取 `UIScreen.main` 的假设已废止。按 [ios-iphone-duo-design.md](./ios-iphone-duo-design.md) §5.1–§5.2，停靠键盘弹起时宿主侧边竖栏自动退让，键盘按实际分配 `inputView.bounds.width` **100% 贴边全宽铺满**（外屏/分屏对称 `6.5pt`、内屏竖屏 `8pt`、内屏横屏 `10pt`），竖向折痕态沿活动 `.division` 对称分体避让，维持轻量单栏 `52pt` 听写覆层与 `50–70 MB` 内存上限；`polishFailed` 恢复状态机见 Duo v2 §5.3。
+  > **Duo v2 覆盖说明（关键修正）**：旧版「小屏横屏 `sideInset = 72pt`」与读取 `UIScreen.main` 的假设已废止。按 [ios-iphone-duo-design.md](ios-iphone-duo-design.md) §5.1–§5.2，停靠键盘弹起时宿主侧边竖栏自动退让，键盘按实际分配 `inputView.bounds.width` **100% 贴边全宽铺满**（外屏/分屏对称 `6.5pt`、内屏竖屏 `8pt`、内屏横屏 `10pt`），竖向折痕态沿活动 `.division` 对称分体避让，维持轻量单栏 `52pt` 听写覆层与 `50–70 MB` 内存上限；`polishFailed` 恢复状态机见 Duo v2 §5.3。
   - 以下为历史基线高度参考（待按 Duo v2 全姿态实测复核）：
   - Small Portrait（长边 `< 700pt`）：`keyHeight 42 / rowPitch 54 / bottomInset 4` → 总高 `216pt`
   - Standard Portrait（`700..900pt`，含 iPhone 18 Pro）：`43 / 54 / 3` → `216pt`
@@ -161,7 +161,7 @@ flowchart LR
 
 ## 6. 历史分阶段验收基线（Duo v2 验收见主规范）
 
-> 以下为早期直板基线阶段划分，不代表已完成验收。现行原生 iPhone（含 7 种姿态、零手动刷新、侧栏页面操作槽、100% 全宽键盘、`#1680` 恢复与实测内存/PiP 共存）验收清单以 [ios-iphone-duo-design.md](./ios-iphone-duo-design.md) §6.2 为准；任何 HTML 展示稿均不得视作已实现或验收通过的证据。
+> 以下为早期直板基线阶段划分，不代表已完成验收。现行原生 iPhone（含 7 种姿态、零手动刷新、侧栏页面操作槽、100% 全宽键盘、`#1680` 恢复与实测内存/PiP 共存）验收清单以 [ios-iphone-duo-design.md](ios-iphone-duo-design.md) §6.2 为准；任何 HTML 展示稿均不得视作已实现或验收通过的证据。
 
 | 阶段 | 范围 | 核心验收门禁 |
 | :--- | :--- | :--- |

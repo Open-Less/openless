@@ -21,7 +21,7 @@ Use `--dry-run` with any build, test, or release command to inspect the resolved
 
 ## Local workflow
 
-See [the build guide](../../openless-all/README.md) for dependencies, isolated profiles and output paths.
+See [the build guide](building.md) for dependencies, isolated profiles and output paths.
 
 ```sh
 ./build local                    # fast host desktop build (debug, no packaging)
@@ -42,7 +42,7 @@ Run platform checks on the corresponding OS. All active Rust crates share the un
 
 ### Local build cache
 
-Local builds keep a project-local cache budget of **30 GiB** managed by [local.mjs](../../scripts/cicd/lib/cache/local.mjs) (currently tracking `openless-all/desktop/target`, `openless-all/desktop/linux/target`, `openless-all/desktop/packaging/node_modules`, `openless-all/ios/.build`, `openless-all/ios/DerivedData*`, `openless-all/ios/CoreHost/target`, `openless-all/ios/Packages/*/.build`, `openless-all/linux/fcitx5-plugin/build`, and legacy path entries pending cleanup). Source trees, `artifacts/` deliverables, and bootstrapped iOS dependencies (`.vendor`, `.build-tools`) are never pruned.
+Local builds keep a project-local cache budget of **30 GiB** managed by [local.mjs](../../scripts/cicd/lib/cache/local.mjs) (currently tracking `apps/desktop/target`, `apps/desktop/linux/target`, `packaging/desktop/node_modules`, `apps/ios/.build`, `apps/ios/DerivedData*`, `platforms/ios-host/target`, `apps/ios/Packages/*/.build`, `platforms/linux/fcitx5-plugin/build`, and legacy path entries pending cleanup). Source trees, `artifacts/` deliverables, and bootstrapped iOS dependencies (`.vendor`, `.build-tools`) are never pruned.
 
 After a successful local `./build local`, `./build test`, `./build check`, or `./build <platform>` run, the CLI measures this cache and automatically removes the least-recently-used entries when the total exceeds 30 GiB; the cache just built is preserved. `--dry-run` and CI runs skip cleanup, and `--no-cache-cleanup` disables it for one command. Set `OPENLESS_LOCAL_CACHE_LIMIT_GB` or pass `--limit-gb <n>` to override the limit.
 
@@ -178,7 +178,7 @@ The [native acceptance action](../../.github/actions/smoke-desktop/action.yml) u
 - `revision`: Linux/Android/Harmony package revision and Windows/Linux package revision suffix.
 - `iosBuildNumber`: iOS `CURRENT_PROJECT_VERSION`.
 
-[Version tooling](../../scripts/cicd/lib/version.mjs) derives and verifies every remaining version file: [VERSION](../../VERSION), the desktop Cargo manifests (`openless-all/desktop/{,linux/,ui/}Cargo.toml`) and root `Cargo.lock`, [package-revision](../../openless-all/linux/host/package-revision), the runtime revision mirror (`openless-all/linux/runtime/package-revision`), [Version.xcconfig](../../openless-all/ios/Config/Version.xcconfig), and the Harmony `app.json5` version fields.
+[Version tooling](../../scripts/cicd/lib/version.mjs) derives and verifies every remaining version file: [VERSION](../../VERSION), the desktop Cargo manifests (`apps/desktop/{,linux/,ui/}Cargo.toml`) and root `Cargo.lock`, [package-revision](../../platforms/linux/host/package-revision), the runtime revision mirror (`platforms/linux/runtime/package-revision`), [Version.xcconfig](../../apps/ios/Config/Version.xcconfig), and the Harmony `app.json5` version fields.
 
 ```sh
 ./build version check             # verify every derived copy matches version.json
@@ -203,7 +203,7 @@ Edit only `version.json` (or use `version set`), then run `version sync`; do not
 ## Integrity and caching
 
 - The [Rust action](../../.github/actions/setup-rust/action.yml) caches the unified root Cargo workspace and iOS targets. Contract-suite npm dependencies use `scripts/package-lock.json`. Signing credentials remain outside dependency caches.
-- Desktop installers keep the existing bundle identifiers, installer metadata, standalone `openless-all/desktop/packaging/` CLI (`@tauri-apps/cli`), and `-tauri` release tag contract. The [native notice generator](../../openless-all/desktop/scripts/notices.mjs) collects licenses from the selected target's locked runtime graph.
+- Desktop installers keep the existing bundle identifiers, installer metadata, standalone `packaging/desktop/` CLI (`@tauri-apps/cli`), and `-tauri` release tag contract. The [native notice generator](../../apps/desktop/scripts/notices.mjs) collects licenses from the selected target's locked runtime graph.
 - Local macOS bundles may use ad hoc signing. A successful local signature check does not establish Developer ID notarization. Distribution uses the release signing configuration and verifies the app and disk image.
 - Windows builds include the x64 and x86 TSF libraries. NSIS carries desktop updates. Eligible stable versions also produce MSI packages. Keep executable provenance and matching symbols with the build.
 - iOS sideload builds validate deployment floors, App Group alignment, extension boundaries, SenseVoice SHA-256 and ZIP permissions before packaging the unsigned `.ipa`.

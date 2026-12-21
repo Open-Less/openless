@@ -19,17 +19,13 @@ inputs:
   workspaces:
     description: Cargo workspace -> target directory specification used by the target cache
     required: false
-    default: 'openless-all/desktop -> target'
+    default: 'apps/desktop -> target'
   source-workspaces:
     description: Optional workspace specification whose source files hash into the target cache key (defaults to workspaces)
     required: false
     default: ''
   registry-key:
     description: Optional shared partition for the Cargo registry/dependency cache (defaults to cache-key)
-    required: false
-    default: ''
-  registry-workspaces:
-    description: Optional workspace specification for the registry cache lockfile hash (defaults to workspaces)
     required: false
     default: ''
   profile:
@@ -114,7 +110,7 @@ runs:
         fi
 
         if [ "${RUNNER_OS:-}" = "macOS" ]; then
-          wrapper="$GITHUB_WORKSPACE/openless-all/macos/scripts/rustc-macos-proc-macro-wrapper.sh"
+          wrapper="$GITHUB_WORKSPACE/platforms/macos/scripts/rustc-macos-proc-macro-wrapper.sh"
           if [ "$INPUT_PROFILE" != "check" ]; then
             echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16" >> "$GITHUB_ENV"
             echo "CARGO_PROFILE_RELEASE_STRIP=debuginfo" >> "$GITHUB_ENV"
@@ -155,7 +151,7 @@ runs:
       with:
         prefix-key: ${{ inputs.prefix-key }}
         shared-key: ${{ inputs.registry-key != '' && inputs.registry-key || inputs.cache-key }}
-        workspaces: ${{ inputs.registry-workspaces != '' && inputs.registry-workspaces || inputs.workspaces }}
+        workspaces: . -> target
         cache-targets: false
         cache-on-failure: ${{ inputs.desktop-package != 'true' && inputs.cache-on-failure == 'true' }}
         save-if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')) }}

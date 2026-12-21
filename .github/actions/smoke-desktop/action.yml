@@ -18,14 +18,14 @@ runs:
         export OPENLESS_LINUX_FAST=1
         export OPENLESS_SKIP_FCITX5_PLUGIN=1
         export OPENLESS_LINUX_VERSION="$(node --input-type=module -e 'import {readLinuxPackageVersion} from "./scripts/cicd/lib/platforms/linux.mjs"; console.log(readLinuxPackageVersion())')"
-        export OPENLESS_DESKTOP_BINARY="$PWD/openless-all/desktop/linux/target/debug/openless"
+        export OPENLESS_DESKTOP_BINARY="$PWD/apps/desktop/linux/target/debug/openless"
         export OPENLESS_PACKAGE_OUTPUT="$RUNNER_TEMP/packages"
-        bash openless-all/linux/scripts/package-linux.sh --formats deb
-        bash openless-all/linux/scripts/verify-linux-host-packages.sh --formats deb
+        bash platforms/linux/scripts/package-linux.sh --formats deb
+        bash platforms/linux/scripts/verify-linux-host-packages.sh --formats deb
         dpkg-deb -x "$OPENLESS_PACKAGE_OUTPUT"/*.deb "$RUNNER_TEMP/installed"
     - name: Launch with a private Linux session
       if: runner.os == 'Linux'
-      working-directory: openless-all/desktop
+      working-directory: apps/desktop
       shell: bash
       run: |
         set -euo pipefail
@@ -164,13 +164,13 @@ runs:
         SH
     - name: Verify the macOS bundle
       if: runner.os == 'macOS'
-      working-directory: openless-all/desktop
+      working-directory: apps/desktop
       shell: bash
       run: ./scripts/bundle-macos.sh "$PWD/target/debug/openless" "$RUNNER_TEMP"
     - name: Launch the Windows executable
       if: runner.os == 'Windows'
       shell: powershell
-      working-directory: openless-all/desktop
+      working-directory: apps/desktop
       run: |
         Add-Type -AssemblyName System.Drawing,System.Windows.Forms,UIAutomationClient,UIAutomationTypes
         Add-Type @'

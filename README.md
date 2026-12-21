@@ -231,7 +231,7 @@ Get running in three steps:
 | Dictate from phone browser into PC | [Remote Input Guide](docs/guides/remote-input.md) |
 | Enable update checks for macOS Homebrew | [Homebrew Update Guide](docs/guides/homebrew.md) |
 | Architecture, platform clients, readiness & module/sub-doc index | [Architecture, Platforms & Module Index](docs/architecture.md) |
-| Build from source & browse all repo docs | [All-Platform Build Guide](openless-all/README.md) · [Full Repo Docs Index](docs/index.md) |
+| Build from source & browse all repo docs | [All-Platform Build Guide](docs/development/building.md) · [Full Repo Docs Index](docs/index.md) |
 
 ---
 
@@ -243,7 +243,7 @@ Get running in three steps:
 
 ## Contributing
 
-Pull requests are welcome — please target the `beta` branch (`main` tracks stable releases). Rust crates share the unified root [`Cargo.toml`](Cargo.toml) and `Cargo.lock` (default builds require no private credentials; `services/cloud-sync` and `services/marketplace` keep their own build boundaries). The desktop GPUI clients ([`openless-all/desktop/`](openless-all/desktop/)) and native iOS ([`openless-all/ios/`](openless-all/ios/)) live under `openless-all/`, alongside shared resources in [`shared/`](shared/) (`assets`, `locales`, `contract`, `licenses`), vendored deps in [`vendor/`](vendor/) (`gpui`, `cpal`, `rime-stroke`), shared crates in [`crates/`](crates/) (`remote-tls`, `sherpa-engine`, `xattr-compat`), and mobile Rime in [`platforms/mobile-ime/`](platforms/mobile-ime/). Core crates and shared hosts under `openless-all/app/{crates,hosts}/` are temporarily retained pending workspace relocation, and Android/HarmonyOS remain isolated from default four-platform builds. See [docs/architecture.md](docs/architecture.md) for the module map and [openless-all/README.md](openless-all/README.md) to build locally.
+Pull requests are welcome — please target the `beta` branch (`main` tracks stable releases). Rust crates share the unified root [`Cargo.toml`](Cargo.toml) and `Cargo.lock` (default builds require no private credentials; `services/cloud-sync` and `services/marketplace` keep their own build boundaries). Application entry points live under [`apps/`](apps/) (`desktop`, `ios`), platform primitives and shared host helpers under [`platforms/`](platforms/) (`macos`, `windows`, `linux`, `ios-host`, `shared`, `mobile-ime`), desktop packaging under [`packaging/desktop/`](packaging/desktop/), core/UI/shared crates under [`crates/`](crates/) (`core`, `adapters-desktop`, `capsule-core`, `ask-host`, `desktop-ui`, `desktop-audio`, `micyou-dsp`, `micyou-infer`, `remote-tls`, `sherpa-engine`, `xattr-compat`), shared resources under [`shared/`](shared/) (`assets`, `locales`, `contract`, `licenses`), and vendored deps under [`vendor/`](vendor/) (`gpui`, `cpal`, `rime-stroke`, `foundry-local-sdk`, `sherpa-onnx-sys`). Android (`platforms/android/`) and HarmonyOS (`platforms/harmony/`) remain isolated from default four-platform builds. See [docs/architecture.md](docs/architecture.md) for the module map and [docs/development/building.md](docs/development/building.md) to build locally.
 
 ## Acknowledgements & Credits
 

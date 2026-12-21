@@ -1,7 +1,6 @@
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import {
-  APP_ROOT,
   MACOS_ROOT,
   DESKTOP_ROOT,
   PACKAGING_ROOT,
@@ -171,8 +170,10 @@ export function buildMacos({
   const signing = setupAppleSigningKeychain(cargoEnv, dryRun);
 
   try {
+    const targetDir = resolve(signing.env.CARGO_TARGET_DIR || join(DESKTOP_ROOT, 'target'));
     const buildEnv = {
       ...signing.env,
+      CARGO_TARGET_DIR: targetDir,
       INSTALL: install && !isCi(env) ? '1' : '0',
       OPENLESS_BUILD_MODE: mode,
       OPENLESS_TARGET_ARCH: arch === 'x86_64' || arch === 'x64' ? 'x86_64' : 'aarch64',
@@ -187,10 +188,9 @@ export function buildMacos({
 
     if (smoke) {
       const updaterArch = buildEnv.OPENLESS_TARGET_ARCH;
-      const target = buildEnv.CARGO_TARGET_DIR || join(DESKTOP_ROOT, 'target');
       const profile = mode === 'debug' ? 'debug' : 'release';
       const product = buildEnv.OPENLESS_APP_DIR_NAME || 'OpenLess';
-      const appPath = join(target, profile, 'bundle', 'macos', `${product}.app`);
+      const appPath = join(targetDir, profile, 'bundle', 'macos', `${product}.app`);
       runMacosBundleSmoke({
         appPath,
         expectedVersion: readVersionState().version,
@@ -228,11 +228,11 @@ export function checkMacos({
   try {
     const contracts = ['prompt_contract', 'dictation_target_capture', 'settings_field_updates', 'selection_contract'];
     runCommand('cargo', [
-      'test', '--locked', '-p', 'openless-core',
+      'test', '--locked', '--package', 'openless-core',
       ...contracts.flatMap((name) => ['--test', name]),
       '--', '--test-threads=1',
     ], {
-      cwd: APP_ROOT, env: { ...cargoEnv, TMPDIR: scratch }, dryRun,
+      cwd: REPO_ROOT, env: { ...cargoEnv, TMPDIR: scratch }, dryRun,
       title: 'Verify Core settings, selection and dictation contracts',
     });
   } finally {
@@ -249,11 +249,11 @@ export function checkMacos({
     'selection_direct_delivery', 'selection_recovery_notice', 'vocab_card_anchor',
   ];
   runCommand('cargo', [
-    'test', '--locked', '--manifest-path', 'crates/openless-desktop-host/Cargo.toml',
+    'test', '--locked', '--manifest-path', 'crates/adapters-desktop/Cargo.toml',
     ...delivery.flatMap((name) => ['--test', name]),
     '--', '--test-threads=1',
   ], {
-    cwd: APP_ROOT, env: cargoEnv, dryRun,
+    cwd: REPO_ROOT, env: cargoEnv, dryRun,
     title: 'Verify host delivery, selection and suggestion positioning',
   });
 }
