@@ -385,16 +385,15 @@ pub use remote_input_service::{
 pub use selection_voice_intent::SelectionVoiceIntent;
 pub use settings::*;
 pub use shared_types::{
+    CapsuleDisplayMode, CapsulePayload, CapsuleState, CapsuleStyle, CapsuleTranscriptStyle,
+    CredentialsStatus, HotkeyMode, HotkeyStatus, PendingCorrection, PlatformCapabilities,
+    SelectionPolishOutputMode, ShortcutBinding, UserPreferences,
+    LOCAL_ASR_KEEP_LOADED_FOREVER_SECS,
     default_linux_active_app_backend_priority, default_linux_insertion_backend_priority,
     default_linux_overlay_backend_priority, default_linux_selection_backend_priority,
     normalize_linux_active_app_backend_priority, normalize_linux_insertion_backend_priority,
     normalize_linux_overlay_backend_priority, normalize_linux_selection_backend_priority,
     LinuxActiveAppBackend, LinuxInsertionBackend, LinuxOverlayBackend, LinuxSelectionBackend,
-};
-pub use shared_types::{
-    CapsuleDisplayMode, CapsulePayload, CapsuleState, CapsuleStyle, CredentialsStatus, HotkeyMode,
-    HotkeyStatus, PendingCorrection, PlatformCapabilities, SelectionPolishOutputMode,
-    ShortcutBinding, UserPreferences, LOCAL_ASR_KEEP_LOADED_FOREVER_SECS,
 };
 pub use shortcut_types::{
     binding_from_legacy_trigger, binding_requires_mouse_hook, binding_requires_side_aware_hook,

@@ -1,6 +1,8 @@
 use crate::{capsule::Preview, shell::Workspace, widgets::*};
 use gpui::{prelude::*, *};
-use openless_core::shared_types::{HotkeyMode, PasteShortcut, WindowsInsertionMode};
+use openless_core::shared_types::{
+    CapsuleTranscriptStyle, HotkeyMode, PasteShortcut, WindowsInsertionMode,
+};
 use openless_core::{
     normalize_linux_active_app_backend_priority, normalize_linux_insertion_backend_priority,
     normalize_linux_overlay_backend_priority, normalize_linux_selection_backend_priority,
@@ -192,6 +194,10 @@ impl Workspace {
             .preview
             .get_or_insert_with(|| cx.new(|_| Preview::new()))
             .clone();
+        preview.read(cx).set_aurora(
+            v.capsule_transcript_enabled
+                && v.capsule_transcript_style == CapsuleTranscriptStyle::Aurora,
+        );
         let display = if cfg!(windows) {
             &[
                 (
@@ -259,19 +265,48 @@ impl Workspace {
             .child(crate::motion::Disclosure {
                 id: "capsule-transcript-font-size".into(),
                 body: v.capsule_transcript_enabled.then(|| {
-                    self.setting(
-                        "settings.recording.capsuleTranscriptFontSize",
-                        "",
-                        self.select_number(
-                            "/capsuleTranscriptFontSize",
-                            v.capsule_transcript_font_size,
-                            [12, 14, 16, 18, 20]
-                                .into_iter()
-                                .map(|n| (n.into(), format!("{n}px").into()))
-                                .collect(),
-                            cx,
-                        ),
-                    )
+                    let segments = self.p.segments();
+                    let style_control = segments.track().children(
+                        [
+                            (
+                                "default",
+                                "settings.recording.capsuleTranscriptStyleDefault",
+                                CapsuleTranscriptStyle::Default,
+                            ),
+                            (
+                                "aurora",
+                                "settings.recording.capsuleTranscriptStyleAurora",
+                                CapsuleTranscriptStyle::Aurora,
+                            ),
+                        ]
+                        .into_iter()
+                        .map(|(id, key, style)| {
+                            segments
+                                .item(key, self.t(key), style == v.capsule_transcript_style)
+                                .on_press(self.click(cx, move |s, _, cx| {
+                                    s.edit("/capsuleTranscriptStyle", id, cx)
+                                }))
+                        }),
+                    );
+                    col()
+                        .child(self.setting(
+                            "settings.recording.capsuleTranscriptStyleLabel",
+                            "settings.recording.capsuleTranscriptStyleDesc",
+                            style_control,
+                        ))
+                        .child(self.setting(
+                            "settings.recording.capsuleTranscriptFontSize",
+                            "",
+                            self.select_number(
+                                "/capsuleTranscriptFontSize",
+                                v.capsule_transcript_font_size,
+                                [12, 14, 16, 18, 20]
+                                    .into_iter()
+                                    .map(|n| (n.into(), format!("{n}px").into()))
+                                    .collect(),
+                                cx,
+                            ),
+                        ))
                 }),
             })
     }

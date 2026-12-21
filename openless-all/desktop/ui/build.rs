@@ -138,6 +138,8 @@ fn settings(out: &Path, catalogs: &[Catalog], os: &str) {
         }
         if item["id"] == "capsule" {
             keys.push("settings.recording.capsuleTranscriptLabel".into());
+            keys.push("settings.recording.capsuleTranscriptStyleLabel".into());
+            keys.push("settings.recording.capsuleTranscriptStyleAurora".into());
             keys.push("settings.recording.capsuleTranscriptFontSize".into());
             if os != "linux" {
                 keys.push("settings.recording.capsuleDisplayModeLabel".into());

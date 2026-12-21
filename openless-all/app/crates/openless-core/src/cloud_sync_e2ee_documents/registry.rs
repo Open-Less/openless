@@ -138,6 +138,13 @@ pub const PREFERENCE_FIELDS: &[PreferenceField] = &[
         reason: "portable_setting",
     },
     PreferenceField {
+        rust_name: "capsule_transcript_style",
+        key: "capsuleTranscriptStyle",
+        class: PreferenceClass::Excluded,
+        shape: PreferenceShape::Text,
+        reason: "local_only_visual_effect",
+    },
+    PreferenceField {
         rust_name: "mute_during_recording",
         key: "muteDuringRecording",
         class: PreferenceClass::Portable,
@@ -1148,6 +1155,7 @@ pub fn validate_preference_value(field: &PreferenceField, value: &Value) -> Docu
     let choices: &[&str] = match field.key {
         "defaultMode" => &["raw", "light", "structured", "formal"],
         "capsuleStyle" => &["siri", "classic", "typeless"],
+        "capsuleTranscriptStyle" => &["default", "aurora"],
         "capsuleDisplayMode" | "capsuleDisplayModeV2" => &[
             "cursorScreen",
             "primaryScreen",
