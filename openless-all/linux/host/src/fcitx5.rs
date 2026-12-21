@@ -1406,6 +1406,187 @@ pub fn available() -> bool {
 }
 
 #[cfg(any(target_os = "linux", test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InputMethodSelection {
+    group: String,
+    method: Option<String>,
+}
+
+#[cfg(target_os = "linux")]
+fn input_method_selection() -> Option<InputMethodSelection> {
+    let connection = dbus::blocking::Connection::new_session().ok()?;
+    input_method_selection_on(&connection)
+}
+
+#[cfg(target_os = "linux")]
+fn input_method_selection_on(
+    connection: &dbus::blocking::Connection,
+) -> Option<InputMethodSelection> {
+    let controller = connection.with_proxy(DESTINATION, CONTROLLER_PATH, CONTROLLER_TIMEOUT);
+    let (group,): (String,) = controller
+        .method_call(CONTROLLER_INTERFACE, "CurrentInputMethodGroup", ())
+        .ok()?;
+    let (method,): (String,) = controller
+        .method_call(CONTROLLER_INTERFACE, "CurrentInputMethod", ())
+        .ok()?;
+    Some(InputMethodSelection {
+        group,
+        method: (!method.trim().is_empty()).then_some(method),
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn restore_input_method_selection(selection: &InputMethodSelection) -> bool {
+    let Ok(connection) = dbus::blocking::Connection::new_session() else {
+        return false;
+    };
+    let controller = connection.with_proxy(DESTINATION, CONTROLLER_PATH, CONTROLLER_TIMEOUT);
+    let Some(current) = input_method_selection_on(&connection) else {
+        return false;
+    };
+    if current.group != selection.group {
+        let switched: Result<(), _> = controller.method_call(
+            CONTROLLER_INTERFACE,
+            "SwitchInputMethodGroup",
+            (selection.group.as_str(),),
+        );
+        if switched.is_err() {
+            return false;
+        }
+    }
+    if let Some(method) = selection.method.as_deref() {
+        let current = input_method_selection_on(&connection);
+        if current.as_ref().and_then(|current| current.method.as_deref()) != Some(method) {
+            let switched: Result<(), _> =
+                controller.method_call(CONTROLLER_INTERFACE, "SetCurrentIM", (method,));
+            if switched.is_err() {
+                return false;
+            }
+        }
+    }
+    input_method_selection_on(&connection).is_some_and(|current| {
+        current.group == selection.group
+            && selection
+                .method
+                .as_deref()
+                .map_or(true, |method| current.method.as_deref() == Some(method))
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn addon_interface_ready(connection: &dbus::blocking::Connection) -> bool {
+    use dbus::blocking::BlockingSender;
+    let Ok(message) = dbus::Message::new_method_call(
+        DESTINATION,
+        OBJECT_PATH,
+        "org.freedesktop.DBus.Introspectable",
+        "Introspect",
+    ) else {
+        return false;
+    };
+    connection
+        .send_with_reply_and_block(message, CONTROLLER_TIMEOUT)
+        .ok()
+        .and_then(|reply| reply.read1::<String>().ok())
+        .is_some_and(|xml| xml.contains(INTERFACE))
+}
+
+#[cfg(target_os = "linux")]
+fn set_openless_addon_enabled(connection: &dbus::blocking::Connection, enabled: bool) -> bool {
+    use dbus::blocking::BlockingSender;
+    let Ok(message) = dbus::Message::new_method_call(
+        DESTINATION,
+        CONTROLLER_PATH,
+        CONTROLLER_INTERFACE,
+        "SetAddonsState",
+    ) else {
+        return false;
+    };
+    connection
+        .send_with_reply_and_block(
+            message.append1(vec![("openless".to_string(), enabled)]),
+            CONTROLLER_TIMEOUT,
+        )
+        .is_ok()
+}
+
+#[cfg(target_os = "linux")]
+fn wait_for_addon_interface(
+    connection: &dbus::blocking::Connection,
+    expected: bool,
+    timeout: Duration,
+) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if addon_interface_ready(connection) == expected {
+            return true;
+        }
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        std::thread::sleep(POLL_INTERVAL.min(remaining));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn reload_openless_addon() -> bool {
+    let Ok(connection) = dbus::blocking::Connection::new_session() else {
+        return false;
+    };
+    if !addon_interface_ready(&connection) {
+        return false;
+    }
+    if !set_openless_addon_enabled(&connection, false)
+        || !wait_for_addon_interface(&connection, false, Duration::from_secs(2))
+    {
+        let _ = set_openless_addon_enabled(&connection, true);
+        return false;
+    }
+    if !set_openless_addon_enabled(&connection, true)
+        || !wait_for_addon_interface(&connection, true, Duration::from_secs(2))
+    {
+        log::warn!("[fcitx] OpenLess addon did not return after its in-place reload");
+        let _ = set_openless_addon_enabled(&connection, true);
+        return false;
+    }
+    true
+}
+
+#[cfg(target_os = "linux")]
+fn restore_selection_after_restart(previous_owner: Option<String>, selection: Option<InputMethodSelection>) {
+    let (Some(previous_owner), Some(selection)) = (previous_owner, selection) else {
+        return;
+    };
+    let deadline = std::time::Instant::now() + READY_TIMEOUT;
+    loop {
+        if fcitx5_name_owner().is_some_and(|current| current != previous_owner) {
+            break;
+        }
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return;
+        }
+        std::thread::sleep(POLL_INTERVAL.min(remaining));
+    }
+    let deadline = std::time::Instant::now() + READY_TIMEOUT;
+    loop {
+        if let Some(current) = input_method_selection() {
+            if current != selection && !restore_input_method_selection(&selection) {
+                log::warn!("[fcitx] could not restore the input method selected before the addon update");
+            }
+            return;
+        }
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            log::warn!("[fcitx] could not read the input method after restarting fcitx5");
+            return;
+        }
+        std::thread::sleep(POLL_INTERVAL.min(remaining));
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReloadPlan {
     Replaced,
@@ -1426,14 +1607,21 @@ pub(crate) fn reload_plan(can_restart: Option<bool>, dispatched: bool) -> Reload
 
 #[cfg(target_os = "linux")]
 pub fn reload_running_fcitx5() -> bool {
-    if !fcitx5_name_has_owner() {
+    let previous_owner = fcitx5_name_owner();
+    if previous_owner.is_none() {
         return false;
     }
+    let selection = input_method_selection();
+    if reload_openless_addon() {
+        log::info!("[fcitx] reloaded only the OpenLess addon");
+        return true;
+    }
+    log::warn!("[fcitx] OpenLess addon-only reload failed; trying a graceful fcitx5 restart");
     let can_restart = fcitx5_can_restart();
     let dispatched = can_restart != Some(false) && dispatch_fcitx5_restart();
-    match reload_plan(can_restart, dispatched) {
+    let restarted = match reload_plan(can_restart, dispatched) {
         ReloadPlan::Replaced => {
-            log::info!("[fcitx] reloaded fcitx5 after addon update");
+            log::info!("[fcitx] requested a graceful fcitx5 restart after addon reload failure");
             true
         }
         ReloadPlan::KeepRunningCopy => {
@@ -1444,7 +1632,11 @@ pub fn reload_running_fcitx5() -> bool {
             false
         }
         ReloadPlan::CliFallback => spawn_detached_fcitx5_restart(),
+    };
+    if restarted {
+        restore_selection_after_restart(previous_owner, selection);
     }
+    restarted
 }
 
 #[cfg(target_os = "linux")]
@@ -1519,23 +1711,22 @@ pub fn reload_running_fcitx5() -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn fcitx5_name_has_owner() -> bool {
+fn fcitx5_name_owner() -> Option<String> {
     use dbus::blocking::BlockingSender;
-    let Ok(connection) = dbus::blocking::Connection::new_session() else {
-        return false;
-    };
-    let Ok(message) = dbus::Message::new_method_call(
+    let connection = dbus::blocking::Connection::new_session().ok()?;
+    let message = dbus::Message::new_method_call(
         "org.freedesktop.DBus",
         "/org/freedesktop/DBus",
         "org.freedesktop.DBus",
-        "NameHasOwner",
-    ) else {
-        return false;
-    };
+        "GetNameOwner",
+    )
+    .ok()?
+    .append1(DESTINATION);
     connection
-        .send_with_reply_and_block(message.append1(DESTINATION), Duration::from_millis(1000))
-        .map(|reply| reply.read1::<bool>().unwrap_or(false))
-        .unwrap_or(false)
+        .send_with_reply_and_block(message, Duration::from_millis(1000))
+        .ok()?
+        .read1::<String>()
+        .ok()
 }
 
 #[cfg(target_os = "linux")]
