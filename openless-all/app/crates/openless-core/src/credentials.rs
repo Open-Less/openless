@@ -587,9 +587,9 @@ impl CredentialMetadata {
         let active = self.active_provider(ProviderSlot::Asr);
         let channels = self.channels.entry(ChannelKind::Asr).or_default();
         let retiring_active = is_retired_asr_provider(&active, retired_types)
-            || channels
-                .iter()
-                .any(|c| c.id == active && is_retired_asr_provider(&c.provider_type, retired_types));
+            || channels.iter().any(|c| {
+                c.id == active && is_retired_asr_provider(&c.provider_type, retired_types)
+            });
         let mut changed = false;
         for channel in channels
             .iter_mut()
@@ -639,6 +639,8 @@ impl CredentialMetadata {
     /// during restore verification (portable channels can have order gaps).
     pub fn sync_channels(&self, kind: ChannelKind) -> Vec<ChannelSummary> {
         self.channels.get(&kind).cloned().unwrap_or_default()
+    }
+
     /// Returns persisted channels verbatim without renumbering `order`, so
     /// sync export/restore verification stays lossless.
     pub fn raw_channels(&self, kind: ChannelKind) -> &[ChannelSummary] {

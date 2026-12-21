@@ -39,8 +39,10 @@ pub(crate) fn is_optional_portable_preference(id: &str) -> bool {
     // before image may predate the first V2 capsule mode. Rebuilding that image
     // must clear a V2 value partially written by the failed target, not retain
     // it from the receiver's current preferences and fail strict verification.
-    matches!(id, "translationShiftTapCount" | "capsuleDisplayModeV2" | "translationTargetLanguages")
-    matches!(id, "translationShiftTapCount" | "translationTargetLanguages")
+    matches!(
+        id,
+        "translationShiftTapCount" | "capsuleDisplayModeV2" | "translationTargetLanguages"
+    )
 }
 
 fn is_legacy_leaked_device_asr_provider(provider: &str) -> bool {
