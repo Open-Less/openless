@@ -4,6 +4,7 @@
 /.github/actions/build-frontend/
 /.github/actions/setup-node-deps/
 /scripts/cicd/lib/context.mjs
+/scripts/cicd/lib/artifacts.mjs
 /scripts/cicd/lib/version.mjs
 /scripts/cicd/lib/toolchain.mjs
 /scripts/cicd/lib/platforms/frontend.mjs
