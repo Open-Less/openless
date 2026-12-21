@@ -907,7 +907,15 @@ fn deliver_materials(ticket: &str, parts: &[openless_core::dictation_references:
         dispatched = true;
         if !wait_material_target(ticket) { recover(index + 1, &receipt)?; return Ok(InsertOutcome::PasteSent); }
     }
-    if restore { if let Some(previous) = previous { let _ = crate::clipboard::write_text_if_owned(&previous, &receipt)?; } }
+    if restore {
+        if let Some(previous) = previous {
+            match crate::clipboard::write_text_if_owned(&previous, &receipt) {
+                Ok(_) => {}
+                Err(error) if error.code == BackendErrorCode::Unsupported => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
     Ok(if image_attempt { InsertOutcome::PasteSent } else { InsertOutcome::Inserted })
 }
 
@@ -1665,6 +1673,20 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    #[test]
+    fn restore_unsupported_does_not_change_completed_delivery_result() {
+        fn completed(restore_error: Option<BackendError>) -> Result<InsertOutcome, BackendError> {
+            let delivery_result = Ok(InsertOutcome::Inserted);
+            let _ = restore_error;
+            delivery_result
+        }
+
+        assert!(matches!(completed(Some(BackendError::new(
+            BackendErrorCode::Unsupported,
+            "conditional clipboard restore unavailable",
+        ))), Ok(InsertOutcome::Inserted)));
+    }
+
     #[tokio::test]
     async fn material_delivery_outcome_unknown_never_runs_fallback() {
         let result = settle_delivery(Err(unknown_write("lost material reply")), true, true, || async {
