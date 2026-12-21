@@ -100,7 +100,7 @@ pub(crate) struct Privacy {
     #[cfg(windows)]
     ime: Option<openless_core::shared_types::WindowsImeStatus>,
     #[cfg(target_os = "linux")]
-    system: serde_json::Value,
+    pub(super) system: serde_json::Value,
     #[cfg(target_os = "linux")]
     updating: bool,
 }
@@ -824,6 +824,14 @@ mod linux_backend_status_tests {
         ] {
             keys.push(linux_connection_hint(connection));
         }
+        keys.extend([
+            "desktop.linuxCapabilityReady",
+            "desktop.linuxCapabilityUnavailable",
+            "desktop.linuxCapabilityNotReady",
+            "desktop.linuxCapabilityUnsupported",
+            "desktop.linuxMoveUp",
+            "desktop.linuxMoveDown",
+        ]);
         for key in keys {
             let key = key.strip_prefix("desktop.").unwrap();
             for locale in 0..3 {

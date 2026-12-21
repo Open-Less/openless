@@ -2,8 +2,15 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 fn fact(discoverable: Option<bool>, authorized: Option<bool>, ready: bool) -> Value {
+    let probe_state = if ready {
+        "verified"
+    } else if discoverable == Some(false) || authorized == Some(false) {
+        "unavailable"
+    } else {
+        "failed"
+    };
     json!({"compiled": true, "discoverable": discoverable, "authorized": authorized,
-        "available": ready && discoverable != Some(false) && authorized != Some(false)})
+        "available": ready && discoverable != Some(false) && authorized != Some(false), "probeState": probe_state})
 }
 
 // A live target is still captured
@@ -206,6 +213,13 @@ pub fn matrix(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn insertion_probe_states_distinguish_verified_unavailable_and_failed() {
+        assert_eq!(fact(Some(true), Some(true), true)["probeState"], "verified");
+        assert_eq!(fact(Some(false), None, false)["probeState"], "unavailable");
+        assert_eq!(fact(None, None, false)["probeState"], "failed");
+    }
 
     #[test]
     fn recommendations_skip_unavailable_and_unauthorized_routes() {

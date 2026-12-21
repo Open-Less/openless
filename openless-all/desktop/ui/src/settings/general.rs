@@ -59,6 +59,32 @@ impl BackendGroup {
     }
 }
 
+fn insertion_probe_id(id: &str) -> Option<&'static str> {
+    match id {
+        "fcitx5" => Some("fcitx5"),
+        "atSpi" => Some("atspi"),
+        "ibus" => Some("ibusEngine"),
+        "remoteDesktop" => Some("remoteDesktopKeyboard"),
+        "syntheticCtrlV" => Some("syntheticCtrlV"),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux_insertion_tests {
+    use super::insertion_probe_id;
+
+    #[test]
+    fn insertion_priority_rows_map_only_to_real_insertion_probes() {
+        for id in ["fcitx5", "atSpi", "ibus", "remoteDesktop", "syntheticCtrlV"] {
+            assert!(insertion_probe_id(id).is_some(), "{id}");
+        }
+        for id in ["waylandLayerShell", "foreignToplevel", "primary"] {
+            assert!(insertion_probe_id(id).is_none(), "{id}");
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct General {
     insertion_open: bool,
@@ -469,38 +495,30 @@ impl Workspace {
 
     fn linux_priority_ids(&self, group: BackendGroup) -> Vec<String> {
         match group {
-            BackendGroup::Insertion => {
-                normalize_linux_insertion_backend_priority(
-                    &self.prefs.linux_insertion_backend_priority,
-                )
-                .into_iter()
-                .map(|backend| backend.id().to_owned())
-                .collect()
-            }
+            BackendGroup::Insertion => normalize_linux_insertion_backend_priority(
+                &self.prefs.linux_insertion_backend_priority,
+            )
+            .into_iter()
+            .map(|backend| backend.id().to_owned())
+            .collect(),
             BackendGroup::Overlay => {
-                normalize_linux_overlay_backend_priority(
-                    &self.prefs.linux_overlay_backend_priority,
-                )
-                .into_iter()
-                .map(|backend| backend.id().to_owned())
-                .collect()
+                normalize_linux_overlay_backend_priority(&self.prefs.linux_overlay_backend_priority)
+                    .into_iter()
+                    .map(|backend| backend.id().to_owned())
+                    .collect()
             }
-            BackendGroup::ActiveApp => {
-                normalize_linux_active_app_backend_priority(
-                    &self.prefs.linux_active_app_backend_priority,
-                )
-                .into_iter()
-                .map(|backend| backend.id().to_owned())
-                .collect()
-            }
-            BackendGroup::Selection => {
-                normalize_linux_selection_backend_priority(
-                    &self.prefs.linux_selection_backend_priority,
-                )
-                .into_iter()
-                .map(|backend| backend.id().to_owned())
-                .collect()
-            }
+            BackendGroup::ActiveApp => normalize_linux_active_app_backend_priority(
+                &self.prefs.linux_active_app_backend_priority,
+            )
+            .into_iter()
+            .map(|backend| backend.id().to_owned())
+            .collect(),
+            BackendGroup::Selection => normalize_linux_selection_backend_priority(
+                &self.prefs.linux_selection_backend_priority,
+            )
+            .into_iter()
+            .map(|backend| backend.id().to_owned())
+            .collect(),
         }
     }
     pub(super) fn linux_backend_label(&self, id: &str) -> SharedString {
@@ -519,6 +537,21 @@ impl Workspace {
             other => return SharedString::from(other.to_owned()),
         };
         self.t(key)
+    }
+    fn move_linux_priority(
+        &mut self,
+        group: BackendGroup,
+        index: usize,
+        delta: isize,
+        cx: &mut Context<Self>,
+    ) {
+        let mut next = self.linux_priority_ids(group);
+        let target = index as isize + delta;
+        if index >= next.len() || target < 0 || target >= next.len() as isize {
+            return;
+        }
+        next.swap(index, target as usize);
+        self.edit(group.edit_path(), json!(next), cx);
     }
     /// One collapsible Linux backend priority group (collapsed by default).
     /// Expanding shows drag-reorderable rows via the right-hand grip handle;
@@ -551,13 +584,11 @@ impl Workspace {
             }));
         let body = open.then(|| {
             let ids = self.linux_priority_ids(group);
-            let labels: Vec<_> = ids
-                .iter()
-                .map(|id| self.linux_backend_label(id))
-                .collect();
-            let mut body = col()
-                .gap(dp(2.))
-                .child(paragraph(self.t(group.desc_key()), 12., p.muted));
+            let labels: Vec<_> = ids.iter().map(|id| self.linux_backend_label(id)).collect();
+            let mut body =
+                col()
+                    .gap(dp(2.))
+                    .child(paragraph(self.t(group.desc_key()), 12., p.muted));
             for gap in 0..=ids.len() {
                 let gap_p = p;
                 body = body.child(
@@ -577,9 +608,7 @@ impl Workspace {
                             }
                         })
                         .on_drop(cx.listener(move |s, drag: &BackendDrag, _, cx| {
-                            if drag.group != group_id
-                                || drag.index == gap
-                                || drag.index + 1 == gap
+                            if drag.group != group_id || drag.index == gap || drag.index + 1 == gap
                             {
                                 return;
                             }
@@ -614,6 +643,36 @@ impl Workspace {
                     .hover_label(self.t("desktop.linuxBackendReorderHint"))
                     .child(icon("grip", 15., p.muted))
                     .on_drag(drag, |item, _, _, cx| cx.new(|_| item.clone()));
+                let probe = insertion_probe_id(&ids[i])
+                    .map(|id| self.settings.privacy.system["capabilities"][id].clone())
+                    .filter(|capability| !capability.is_null());
+                let status = probe.as_ref().map(|capability| {
+                    let key = match capability["probeState"].as_str().unwrap_or("unavailable") {
+                        "verified" => "desktop.linuxCapabilityReady",
+                        "failed" => "desktop.linuxCapabilityNotReady",
+                        "unsupported" => "desktop.linuxCapabilityUnsupported",
+                        _ => "desktop.linuxCapabilityUnavailable",
+                    };
+                    self.t(key)
+                });
+                let reorder = row()
+                    .gap(dp(3.))
+                    .when(i > 0, |d| {
+                        d.child(
+                            p.tool("priority-up", "chevUp", self.t("desktop.linuxMoveUp"))
+                                .on_press(self.click(cx, move |s, _, cx| {
+                                    s.move_linux_priority(group, i, -1, cx)
+                                })),
+                        )
+                    })
+                    .when(i + 1 < ids.len(), |d| {
+                        d.child(
+                            p.tool("priority-down", "chevDown", self.t("desktop.linuxMoveDown"))
+                                .on_press(self.click(cx, move |s, _, cx| {
+                                    s.move_linux_priority(group, i, 1, cx)
+                                })),
+                        )
+                    });
                 body = body.child(
                     row()
                         .id(SharedString::from(format!(
@@ -626,6 +685,8 @@ impl Workspace {
                         .items_center()
                         .child(p.badge((i + 1).to_string()))
                         .child(label(name, 14., p.text).flex_1())
+                        .when_some(status, |d, status| d.child(label(status, 11., p.muted)))
+                        .child(reorder)
                         .child(handle),
                 );
             }
