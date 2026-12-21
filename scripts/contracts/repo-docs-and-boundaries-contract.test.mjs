@@ -134,6 +134,14 @@ for (const file of androidCaptureFiles) {
 // ---------------------------------------------------------------------------
 // 5. Binary test fixture & vendored Wayland protocol checksum integrity
 // ---------------------------------------------------------------------------
+// Every native desktop package embeds the same brand files as the GUI.
+const installer = JSON.parse(readFileSync(join(REPO_ROOT, 'openless-all/desktop/tauri.conf.json'), 'utf8'));
+for (const icon of installer.bundle.icon) {
+  const asset = join(REPO_ROOT, 'openless-all/desktop', icon);
+  assert.equal(dirname(asset), join(REPO_ROOT, 'shared/assets/desktop'));
+  assert.ok(statSync(asset).isFile(), icon);
+}
+assert.ok(!existsSync(join(REPO_ROOT, 'openless-all/linux/host/packaging/icons')));
 function hashFile(rel, algo) {
   return createHash(algo).update(readFileSync(join(REPO_ROOT, rel))).digest('hex');
 }

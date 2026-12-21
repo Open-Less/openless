@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="openless-all/desktop/icons/128x128@2x.png" alt="OpenLess" width="128" height="128" />
+  <img src="shared/assets/desktop/128x128@2x.png" alt="OpenLess" width="128" height="128" />
 </p>
 
 <h1 align="center">OpenLess</h1>

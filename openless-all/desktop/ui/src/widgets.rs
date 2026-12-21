@@ -86,7 +86,7 @@ impl AssetSource for Artwork {
                 .or_else(|| Self::component_icon(name).map(Cow::Borrowed)));
         }
         if path == "app/logo.png" {
-            return Ok(Some(Cow::Borrowed(include_bytes!("../../icons/icon.png"))));
+            return Ok(Some(Cow::Borrowed(include_bytes!("../../../../shared/assets/desktop/icon.png"))));
         }
         Ok(None)
     }

@@ -1,6 +1,6 @@
 #include <winver.h>
 
-1 ICON "icons/icon.ico"
+1 ICON "../../shared/assets/desktop/icon.ico"
 
 1 VERSIONINFO
  FILEVERSION OL_MAJOR,OL_MINOR,OL_PATCH,0

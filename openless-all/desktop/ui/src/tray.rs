@@ -36,9 +36,9 @@ mod desktop {
         pub fn install_tray(&mut self, cx: &mut Context<Self>) -> bool {
             let build = || -> anyhow::Result<TrayIcon> {
                 #[cfg(target_os = "macos")]
-                let bytes: &[u8] = include_bytes!("../../icons/tray-template.png");
+                let bytes: &[u8] = include_bytes!("../../../../shared/assets/desktop/tray-template.png");
                 #[cfg(not(target_os = "macos"))]
-                let bytes: &[u8] = include_bytes!("../../icons/32x32.png");
+                let bytes: &[u8] = include_bytes!("../../../../shared/assets/desktop/32x32.png");
                 let pixels = image::load_from_memory(bytes)?.into_rgba8();
                 let (width, height) = pixels.dimensions();
                 let icon = Icon::from_rgba(pixels.into_raw(), width, height)?;

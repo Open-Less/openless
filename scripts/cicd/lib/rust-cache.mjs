@@ -62,7 +62,7 @@ export function rustInputPaths(workspaces, repoRoot = REPO_ROOT) {
     'Cargo.lock',
     '.cargo',
     'version.json',
-    'openless-all/desktop/icons',
+    'shared/assets/desktop',
     // #[path] and include_str! references from the shared host profiles and
     // policy adapters; they are real Cargo inputs even though they live
     // outside the workspace member directories.
@@ -92,7 +92,7 @@ export function rustInputPaths(workspaces, repoRoot = REPO_ROOT) {
       'openless-all/desktop/build.rs',
       'openless-all/desktop/src',
       'openless-all/desktop/ui',
-      'openless-all/desktop/icons',
+      'shared/assets/desktop',
       'openless-all/desktop/app.rc',
       'openless-all/desktop/updater.pub',
       'openless-all/desktop/examples',
@@ -107,7 +107,7 @@ export function rustInputPaths(workspaces, repoRoot = REPO_ROOT) {
     for (const path of [
       'openless-all/desktop/linux',
       'openless-all/desktop/ui',
-      'openless-all/desktop/icons',
+      'shared/assets/desktop',
       'openless-all/linux/host',
       'openless-all/linux/runtime',
       'openless-all/desktop/src/output.rs',

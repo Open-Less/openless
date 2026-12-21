@@ -372,7 +372,7 @@ type IconPixmaps = Vec<(i32, i32, Vec<u8>)>;
 
 #[cfg(target_os = "linux")]
 fn tray_icon_pixmaps() -> Result<IconPixmaps, TrayError> {
-    let source = image::load_from_memory(include_bytes!("../../../desktop/icons/icon.png"))
+    let source = image::load_from_memory(include_bytes!("../../../../shared/assets/desktop/icon.png"))
         .map_err(|error| TrayError::Worker(format!("tray icon decoding failed: {error}")))?
         .into_rgba8();
     Ok([16, 22, 24, 32, 48, 64, 96, 128]

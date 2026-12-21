@@ -30,7 +30,7 @@ pub(super) fn install_icon(w: &Window, cx: &App) {
             .ok()?
             .atom;
         let image =
-            image::load_from_memory(include_bytes!("../../icons/64x64.png"))
+            image::load_from_memory(include_bytes!("../../../../shared/assets/desktop/64x64.png"))
                 .ok()?
                 .into_rgba8();
         let mut data = vec![image.width(), image.height()];

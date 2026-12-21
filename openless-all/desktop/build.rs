@@ -58,7 +58,7 @@ fn main() {
             #[cfg(windows)]
             {
                 println!("cargo:rerun-if-changed=app.rc");
-                println!("cargo:rerun-if-changed=icons/icon.ico");
+                println!("cargo:rerun-if-changed=../../shared/assets/desktop/icon.ico");
                 let flags = [
                     concat!("OL_MAJOR=", env!("CARGO_PKG_VERSION_MAJOR")),
                     concat!("OL_MINOR=", env!("CARGO_PKG_VERSION_MINOR")),

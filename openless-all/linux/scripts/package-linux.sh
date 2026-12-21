@@ -58,7 +58,7 @@ if [[ $EDITION != cli && -z ${OPENLESS_DESKTOP_BINARY:-} ]]; then
 fi
 PLUGIN_ROOT=${OPENLESS_FCITX5_PLUGIN_ROOT:-"$APP_ROOT/../linux/fcitx5-plugin/build"}
 PACKAGING="$APP_ROOT/../linux/host/packaging"
-ICON_DIR="$APP_ROOT/../linux/host/packaging/icons"
+ICON_DIR="$APP_ROOT/../../shared/assets/desktop"
 OUTPUT=${OPENLESS_PACKAGE_OUTPUT:-${CARGO_TARGET_DIR:-$APP_ROOT/target}/linux-host-packages}
 
 require_file() {

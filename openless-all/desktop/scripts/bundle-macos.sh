@@ -8,7 +8,7 @@ id=${OPENLESS_BUNDLE_ID:-com.openless.app}
 version=$(cat ../../VERSION)
 bundle="$out/$name.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
-cp icons/icon.icns "$bundle/Contents/Resources/icon.icns"
+cp ../../shared/assets/desktop/icon.icns "$bundle/Contents/Resources/icon.icns"
 install -m755 "$binary" "$bundle/Contents/MacOS/openless"
 python3 - "$bundle" "$id" "$name" "$version" <<'PY'
 import plistlib, sys

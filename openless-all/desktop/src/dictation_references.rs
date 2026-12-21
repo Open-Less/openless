@@ -751,7 +751,7 @@ mod tests {
         collect(&mut s, 11, Content::Text("menu copy".into()));
         collect(&mut s, 12, Content::Text("menu copy".into()));
         assert_eq!(s.collector.references.len(), 1);
-        let image = include_bytes!("../icons/32x32.png").to_vec();
+        let image = include_bytes!("../../../shared/assets/desktop/32x32.png").to_vec();
         collect(&mut s, 13, Content::Image(image.clone(), "png"));
         assert_eq!(
             std::fs::read(&s.collector.references[1].path).unwrap(),

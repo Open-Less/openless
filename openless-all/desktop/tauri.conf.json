@@ -13,11 +13,11 @@
       "../app/crates/micyou-dsp/UPSTREAM.md": "licenses/micyou/UPSTREAM.md"
     },
     "icon": [
-      "icons/32x32.png",
-      "icons/128x128.png",
-      "icons/128x128@2x.png",
-      "icons/icon.icns",
-      "icons/icon.ico"
+      "../../shared/assets/desktop/32x32.png",
+      "../../shared/assets/desktop/128x128.png",
+      "../../shared/assets/desktop/128x128@2x.png",
+      "../../shared/assets/desktop/icon.icns",
+      "../../shared/assets/desktop/icon.ico"
     ],
     "macOS": {
       "minimumSystemVersion": "14.0",
