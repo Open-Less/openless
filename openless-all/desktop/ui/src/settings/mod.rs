@@ -1,7 +1,7 @@
 mod about;
 mod advanced;
 mod appearance;
-pub(crate) use appearance::Typography;
+pub(crate) use appearance::{InterfaceBoot, Typography};
 mod cloud;
 mod controls;
 mod general;
@@ -181,6 +181,7 @@ impl Workspace {
             RemoteInputStatusChanged(status) => {
                 if status.running {
                     self.settings.remote.error = None;
+                    self.resolve_notification("remote-input-failed", cx);
                     self.load_pairing_code(false, cx)
                 } else {
                     self.settings.remote.leave()
@@ -193,6 +194,21 @@ impl Workspace {
                 self.settings.remote.error = Some(e.reason.clone());
                 if self.page == Page::Settings && self.settings.sub == "phone" {
                     cx.notify()
+                } else {
+                    let spec = crate::notifications::NotificationSpec::new(
+                        self.t("desktop.remoteFailedTitle"),
+                        e.reason.clone(),
+                        crate::notifications::NotifKind::Error,
+                    )
+                    .key("remote-input-failed")
+                    .action(crate::notifications::NotifAction::primary(
+                        self.t("desktop.openRemote"),
+                        std::rc::Rc::new(|s, _, cx| {
+                            s.go(Page::Settings, cx);
+                            s.route_settings("general", "phone", cx);
+                        }),
+                    ));
+                    self.notify(spec, cx);
                 }
             }
             _ => {}
@@ -259,7 +275,9 @@ impl Workspace {
             return self.add_service_channel(cx);
         }
         if cmd && key == "s" && self.channel_header().is_some() {
-            self.before_channel_change(services::Next::List, cx);
+            if self.channel_editor_ready() {
+                self.before_channel_change(services::Next::List, cx);
+            }
             return true;
         }
         if !cmd && matches!(key, "down" | "up") {
@@ -338,17 +356,15 @@ impl Workspace {
                     .flex_shrink_0()
                     .py(dp(8.))
                     .px(dp(12.))
-                    .rounded(dp(11.))
-                    .gap(dp(11.))
+                    .rounded(radius::md())
+                    .gap(dp(12.))
                     .cursor_pointer()
                     .when(active, |d| d.bg(p.active))
                     .when(!active, |d| d.hover(move |s| s.bg(p.hover)))
                     .child(icon(item.icon, 16., color))
                     .child(
-                        paragraph(self.t(item.title_key), 14., color)
-                            .flex_1()
-                            .font_weight(FontWeight::MEDIUM)
-                            .overflow_hidden(),
+                        p.truncated(self.t(item.title_key), 14., FontWeight::MEDIUM, color)
+                            .flex_1(),
                     )
                     .on_press(self.click(cx, move |s, w, cx| {
                         w.focus(&s.focus);
@@ -395,19 +411,25 @@ impl Workspace {
             .pb(dp(16.))
             .gap(dp(12.))
             .child(
-                p.control("return")
-                    .px(dp(9.))
-                    .h(dp(34.))
-                    .justify_start()
-                    .child(icon("chevLeft", 15., p.ink))
+                row()
+                    .w_full()
+                    .justify_between()
                     .child(
-                        label(self.t("uiRefinement.back"), 14., p.ink)
-                            .font_weight(FontWeight::SEMIBOLD),
+                        p.control("return")
+                            .px(dp(9.))
+                            .h(dp(34.))
+                            .justify_start()
+                            .child(icon("chevLeft", 15., p.ink))
+                            .child(
+                                label(self.t("uiRefinement.back"), 14., p.ink)
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .on_press(self.click(cx, |s, w, cx| {
+                                w.focus(&s.focus);
+                                s.go(s.settings.previous, cx)
+                            })),
                     )
-                    .on_press(self.click(cx, |s, w, cx| {
-                        w.focus(&s.focus);
-                        s.go(s.settings.previous, cx)
-                    })),
+                    .child(self.bell_button(&cx.entity(), "settings-bell", cx)),
             )
             .child(search)
             .child(
@@ -438,8 +460,8 @@ impl Workspace {
         let elapsed = self.changed.elapsed().as_secs_f32() * 1000.;
         col()
             .bg(p.card)
-            .rounded(dp(21.))
-            .p(dp(6.))
+            .rounded(radius::card())
+            .p(dp(12.))
             .flex_shrink_0()
             .children(pages.into_iter().enumerate().map(|(i, item)| {
                 let desc = item.description_key.map(|key| self.t(key));
@@ -448,10 +470,10 @@ impl Workspace {
                         "category-{}-{}",
                         item.section, item.id
                     )))
-                    .rounded(dp(15.))
-                    .gap(dp(14.))
-                    .py(dp(16.))
-                    .px(dp(15.))
+                    .rounded(radius::inner(radius::CARD, 12.))
+                    .gap(dp(12.))
+                    .py(dp(12.))
+                    .px(dp(8.))
                     .min_h(dp(77.))
                     .when(searching && i == self.settings.result_index, |d| {
                         d.bg(p.surface)
@@ -464,7 +486,7 @@ impl Workspace {
                         row()
                             .size(dp(35.))
                             .flex_shrink_0()
-                            .rounded(dp(11.))
+                            .rounded(radius::inner(radius::LG, 8.))
                             .justify_center()
                             .bg(p.bg)
                             .child(icon(item.icon, 18., p.text)),
@@ -591,11 +613,17 @@ impl Workspace {
         } else {
             (title, desc)
         };
+        let auto_save_hint = self.t("modal.autoSaveHint");
+        let saving_hint = self.t("common.saving");
         let hint = if self.saving() {
-            self.t("common.saving")
+            saving_hint.clone()
         } else {
-            self.t("modal.autoSaveHint")
+            auto_save_hint.clone()
         };
+        let hint_w = p
+            .text_width(w, auto_save_hint, 12., FontWeight::NORMAL)
+            .max(p.text_width(w, saving_hint, 12., FontWeight::NORMAL))
+            .ceil();
         let scroll_id = if searching {
             "settings-results".to_owned()
         } else {
@@ -630,7 +658,14 @@ impl Workspace {
                             .when(!desc.is_empty(), |d| d.child(paragraph(desc, 13., p.muted))),
                     )
                     .when(!searching && self.size.width > 950., |d| {
-                        d.child(label(hint, 12., p.muted).pt(dp(6.)))
+                        d.child(
+                            row()
+                                .w(dp(hint_w))
+                                .flex_shrink_0()
+                                .justify_end()
+                                .pt(dp(6.))
+                                .child(label(hint, 12., p.muted)),
+                        )
                     }),
             )
             .child(

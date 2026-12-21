@@ -78,6 +78,7 @@ pub struct Vocabulary {
     data: Store,
     loading: bool,
     error: Option<SharedString>,
+    rule_error: Option<SharedString>,
     dirty: bool,
     loaded: bool,
     selecting: bool,
@@ -90,7 +91,7 @@ pub struct Vocabulary {
     columns: usize,
     scroll: UniformListScrollHandle,
     selected_templates: HashSet<usize>,
-    batch: import::Import,
+    pub(crate) batch: import::Import,
 }
 
 impl Workspace {
@@ -132,8 +133,21 @@ impl Workspace {
                     Err(error) => {
                         let raw = error.to_string();
                         v.error = Some(raw.clone().into());
-                        let msg = crate::error_map::map_toast(&s.lang, ErrorScope::Vocab, &raw);
-                        s.toast(msg, true, cx);
+                        let is_corrections = s.page == crate::shell::Page::Corrections;
+                        let has_existing = if is_corrections {
+                            !v.data.rules.is_empty()
+                        } else {
+                            !v.data.words.is_empty()
+                        };
+                        if has_existing {
+                            let scope = if is_corrections {
+                                ErrorScope::Corrections
+                            } else {
+                                ErrorScope::Vocab
+                            };
+                            let msg = crate::error_map::map_toast(&s.lang, scope, &raw);
+                            s.toast(msg, true, cx);
+                        }
                     }
                 }
                 if std::mem::take(&mut s.vocabulary.dirty) {
@@ -276,16 +290,16 @@ impl Workspace {
                                 row()
                                     .id(("template", i))
                                     .checkbox(name.clone(), selected)
-                                    .gap(dp(9.))
+                                    .gap(dp(8.))
                                     .h(dp(36.))
                                     .flex_shrink_0()
-                                    .px(dp(10.))
-                                    .rounded(dp(11.))
+                                    .px(dp(12.))
+                                    .rounded(radius::inner(radius::DIALOG, 20.))
                                     .cursor_pointer()
                                     .hover(move |d| d.bg(p.surface))
                                     .child(p.check(selected))
-                                    .child(label(name, 13., p.text).flex_1().overflow_hidden())
-                                    .child(label(
+                                    .child(p.truncated(name, 13., FontWeight::NORMAL, p.text).flex_1())
+                                    .child(p.numeric(
                                         s.lang.count(
                                             "vocab.newWordTemplateCount",
                                             item.phrases.len(),
@@ -501,10 +515,10 @@ impl Workspace {
             .w_0()
             .flex_1()
             .min_w_0()
-            .gap(dp(7.))
-            .rounded(dp(12.))
+            .gap(dp(8.))
+            .rounded(radius::md())
             .h(dp(42.))
-            .px(dp(11.))
+            .px(dp(12.))
             .cursor_pointer()
             .border_1()
             .border_color(if selected {
@@ -523,16 +537,22 @@ impl Workspace {
                 d.bg(if selected { p.subtle } else { p.surface })
                     .border_color(if selected { p.blue } else { p.line })
             })
-            .when_else(
-                v.selecting,
-                |d| d.child(p.check(selected)),
-                |d| {
-                    d.child(icon(
-                        if learned { "sparkle" } else { "feather" },
-                        13.,
-                        if word.enabled { p.muted } else { p.muted.opacity(0.6) },
-                    ))
-                },
+            .child(
+                row()
+                    .size(dp(16.))
+                    .justify_center()
+                    .flex_shrink_0()
+                    .when_else(
+                        v.selecting,
+                        |d| d.child(p.check(selected)),
+                        |d| {
+                            d.child(icon(
+                                if learned { "sparkle" } else { "feather" },
+                                13.,
+                                if word.enabled { p.muted } else { p.muted.opacity(0.6) },
+                            ))
+                        },
+                    ),
             )
             .child(
                 div()
@@ -741,8 +761,7 @@ impl Workspace {
             .primary("add-word", self.t("vocab.newWord"))
             .h(dp(34.))
             .px(dp(12.))
-            .gap(dp(5.))
-            .rounded(dp(10.))
+            .gap(dp(4.))
             .child(icon("plus", 14., white()))
             .on_press(self.click(cx, |s, w, cx| s.add_word(w, cx)));
         let toolbar = col()
@@ -751,7 +770,7 @@ impl Workspace {
             .child(
                 row()
                     .gap(dp(10.))
-                    .flex_wrap()
+                    .when(wrap_filters, |d| d.flex_wrap())
                     .justify_between()
                     .child(
                         row()
@@ -788,10 +807,10 @@ impl Workspace {
                 row()
                     .justify_between()
                     .flex_wrap()
-                    .gap(dp(10.))
+                    .gap(dp(8.))
                     .px(dp(12.))
                     .py(dp(8.))
-                    .rounded(dp(12.))
+                    .rounded(radius::md())
                     .bg(p.subtle)
                     .border_1()
                     .border_color(p.blue.opacity(0.28))
@@ -843,10 +862,10 @@ impl Workspace {
             div().pt(dp(12.)).child(
                 row()
                     .justify_between()
-                    .gap(dp(10.))
+                    .gap(dp(8.))
                     .px(dp(12.))
                     .py(dp(8.))
-                    .rounded(dp(12.))
+                    .rounded(radius::md())
                     .bg(p.surface)
                     .child(p.numeric(
                         self.lang.count("vocab.learnedSection", v.visible.len()),
@@ -886,7 +905,7 @@ impl Workspace {
                         row()
                             .gap(dp(8.))
                             .flex_shrink_0()
-                            .child(p.badge(count_text))
+                            .child(p.numeric_badge(count_text, 66.))
                             .child(add)
                             .child(tools),
                     ),
@@ -905,17 +924,27 @@ impl Workspace {
                     }),
             );
         if v.visible.is_empty() {
-            if v.loading && v.error.is_none() {
+            if v.loading && !v.loaded && v.error.is_none() {
+                let skel_rows = crate::skeleton::fill_rows(
+                    (self.size.height - 200.).max(300.),
+                    50.,
+                    6,
+                    24,
+                );
                 return page.child(
                     div()
                         .flex_1()
+                        .min_h_0()
+                        .overflow_hidden()
                         .pt(dp(4.))
-                        .child(crate::skeleton::card_grid(
+                        .child(crate::skeleton::card_grid_gapped(
                             "vocab-skel",
                             p,
                             columns,
-                            columns * 3,
+                            columns * skel_rows,
                             42.,
+                            10.,
+                            8.,
                         )),
                 );
             }

@@ -815,6 +815,7 @@
 }
 
 .ol-vocab-preset-item-name {
+  min-width: 0;
   font-size: 13px;
   font-weight: var(--ol-font-weight-semibold);
   color: var(--ol-ink);

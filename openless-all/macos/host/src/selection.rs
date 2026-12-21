@@ -9,6 +9,21 @@ pub(crate) struct SelectionInsertionTarget {
     pub(crate) original_clipboard: std::sync::Arc<parking_lot::Mutex<Option<u64>>>,
 
     macos: Option<MacosSelectionTarget>,
+    captured_via_clipboard: bool,
+    read_only_target: bool,
+}
+
+impl SelectionInsertionTarget {
+    fn is_native_bound(&self) -> bool {
+        !self.captured_via_clipboard
+            && self.dictation_position.is_some()
+            && self.macos.as_ref().is_some_and(|captured| {
+                captured.front_app_pid.is_some()
+                    && captured.dictation_window.is_some()
+                    && captured.dictation_element.is_some()
+                    && captured.dictation_ax_window.is_some()
+            })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -50,9 +65,25 @@ pub(crate) fn capture_selection_insertion_target() -> SelectionInsertionTarget {
             (None, Some(bundle)) => Some(bundle.to_string()),
             (None, None) => None,
         };
-        let element = macos_ax::capture_focused_element();
+        let mut newly_enabled_ax = false;
+        if let Some(pid) = front_app_pid {
+            if pid as u32 != std::process::id() && macos_ax::is_accessibility_trusted() {
+                newly_enabled_ax = macos_ax::ensure_app_accessibility(pid);
+            }
+        }
+        let mut element = macos_ax::capture_focused_element();
+        if newly_enabled_ax
+            && (element.is_none()
+                || element
+                    .as_ref()
+                    .is_some_and(|el| el.role().as_deref() == Some("AXWindow")))
+        {
+            std::thread::sleep(Duration::from_millis(40));
+            element = macos_ax::capture_focused_element();
+        }
         let ax_window = element.as_ref().and_then(|element| element.window());
-        return SelectionInsertionTarget {
+        let (_is_password, read_only_target) = macos_ax::focused_is_password_or_readonly();
+        SelectionInsertionTarget {
             dictation_position: crate::host_document::focused_input_position(),
             macos: Some(MacosSelectionTarget {
                 front_app,
@@ -63,8 +94,65 @@ pub(crate) fn capture_selection_insertion_target() -> SelectionInsertionTarget {
                 dictation_element: element,
                 dictation_ax_window: ax_window,
             }),
+            read_only_target,
             ..Default::default()
-        };
+        }
+    }
+}
+
+pub(crate) fn capture_selection_text(
+    target: &mut SelectionInsertionTarget,
+) -> Result<Option<String>, openless_core::BackendError> {
+    if !macos_ax::is_accessibility_trusted() {
+        return Err(openless_core::BackendError::new(
+            openless_core::BackendErrorCode::Platform,
+            "selectionPolishAccessibilityRequired",
+        ));
+    }
+    if crate::unicode_keystroke::is_secure_input_enabled() {
+        return Err(openless_core::BackendError::new(
+            openless_core::BackendErrorCode::InvalidArgument,
+            "selectionPolishSecureInputBlocked",
+        ));
+    }
+    let (is_password, is_read_only) = macos_ax::focused_is_password_or_readonly();
+    target.read_only_target = is_read_only;
+    if is_password {
+        return Err(openless_core::BackendError::new(
+            openless_core::BackendErrorCode::InvalidArgument,
+            "selectionPolishSecureInputBlocked",
+        ));
+    }
+
+    if let Some(text) = read_selection_for_validation() {
+        if !text.is_empty() {
+            return Ok(Some(text));
+        }
+    }
+
+    // If AX explicitly reported a 0-length caret, do not send Cmd+C
+    // (editors like VS Code copy the whole current line when nothing is selected).
+    if target.dictation_position.is_some_and(|(_, len)| len == 0) {
+        return Ok(None);
+    }
+
+    if !material_insertion_target_is_current(target) {
+        return Err(openless_core::BackendError::new(
+            openless_core::BackendErrorCode::Cancelled,
+            "selectionPolishTargetChanged",
+        ));
+    }
+
+    match crate::insertion::capture_selection_via_clipboard() {
+        Ok(Some(text)) if !text.is_empty() => {
+            target.captured_via_clipboard = true;
+            Ok(Some(text))
+        }
+        Ok(_) => Ok(None),
+        Err(error) => {
+            log::warn!("[selection] macOS clipboard selection capture failed: {error}");
+            Ok(None)
+        }
     }
 }
 
@@ -112,11 +200,41 @@ pub(crate) fn selection_result_fallback(
     }
 }
 
+fn map_selection_paste_status(
+    status: crate::types::InsertStatus,
+    fallback: impl FnOnce() -> Result<openless_core::InsertOutcome, openless_core::BackendError>,
+) -> Result<openless_core::InsertOutcome, openless_core::BackendError> {
+    match status {
+        crate::types::InsertStatus::Inserted => Ok(openless_core::InsertOutcome::Inserted),
+        crate::types::InsertStatus::PasteSent => Ok(openless_core::InsertOutcome::PasteSent),
+        crate::types::InsertStatus::CopiedFallback => {
+            Ok(openless_core::InsertOutcome::CopiedFallback)
+        }
+        crate::types::InsertStatus::Failed | crate::types::InsertStatus::NotRequested => fallback(),
+    }
+}
+
 pub(crate) fn insert_selection_result(
     target: &SelectionInsertionTarget,
     source_text: &str,
     text: &str,
 ) -> Result<openless_core::InsertOutcome, openless_core::BackendError> {
+    if target.read_only_target {
+        return selection_result_fallback(target, text);
+    }
+
+    if !target.is_native_bound() {
+        let expected = *target.original_clipboard.lock();
+        let status = crate::insertion::TextInserter::new().insert_guarded(
+            text,
+            false,
+            crate::types::PasteShortcut::CtrlV,
+            expected,
+            || non_native_paste_is_current(target),
+        );
+        return map_selection_paste_status(status, || selection_result_fallback(target, text));
+    }
+
     direct_delivery::deliver(
         || {
             let _delivery = crate::insertion::clipboard_delivery::lock();
@@ -128,8 +246,8 @@ pub(crate) fn insert_selection_result(
             ))
         },
         |error| {
-            {
-                direct_delivery::recover_with_paste(
+            if error.code == openless_core::BackendErrorCode::OutcomeUnknown {
+                return direct_delivery::recover_with_paste(
                     error,
                     || crate::host_document::selection_replacement_confirmed(target, text),
                     || {
@@ -142,8 +260,24 @@ pub(crate) fn insert_selection_result(
                         )
                     },
                     || selection_result_fallback(target, text),
-                )
+                );
             }
+            if matches!(
+                error.message.as_str(),
+                "selectionPolishTargetChanged" | "selectionPolishSelectionChanged"
+            ) {
+                return selection_result_fallback(target, text);
+            }
+            // Pre-mutation rejection (e.g. AXSelectedText is not settable or AXValue is
+            // unavailable in Chromium/Electron/WebKit): fall back to a single guarded Cmd+V.
+            let expected = *target.original_clipboard.lock();
+            let status = crate::insertion::TextInserter::new().insert_selection_guarded(
+                text,
+                expected,
+                || selection_insertion_target_is_current(target),
+                || crate::host_document::selection_replacement_confirmed(target, text),
+            );
+            map_selection_paste_status(status, || selection_result_fallback(target, text))
         },
     )
 }
@@ -217,6 +351,22 @@ pub(crate) fn validate_target(
     }
 }
 
+fn select_macos_front_window_id(entries: &[(i32, i32, u32)], pid: i32) -> Option<u32> {
+    let mut fallback = None;
+    for &(owner, layer, id) in entries {
+        if owner != pid || id == 0 {
+            continue;
+        }
+        if layer == 0 {
+            return Some(id);
+        }
+        if fallback.is_none() && (0..24).contains(&layer) {
+            fallback = Some(id);
+        }
+    }
+    fallback
+}
+
 pub(crate) fn macos_front_window_id(pid: i32) -> Option<u32> {
     use core_foundation::base::{CFType, TCFType};
     use core_foundation::dictionary::CFDictionary;
@@ -231,16 +381,21 @@ pub(crate) fn macos_front_window_id(pid: i32) -> Option<u32> {
     let owner = CFString::from_static_string("kCGWindowOwnerPID");
     let layer = CFString::from_static_string("kCGWindowLayer");
     let number = CFString::from_static_string("kCGWindowNumber");
+    let mut candidates = Vec::new();
     for window in windows.iter() {
         // SAFETY: CGWindowListCopyWindowInfo returns an array of CFDictionaries.
         let window =
             unsafe { CFDictionary::<CFString, CFType>::wrap_under_get_rule((*window).cast()) };
         let value = |key: &CFString| window.find(key)?.downcast::<CFNumber>()?.to_i32();
-        if value(&owner) == Some(pid) && value(&layer) == Some(0) {
-            return u32::try_from(value(&number)?).ok().filter(|id| *id != 0);
+        if let (Some(owner_pid), Some(win_layer), Some(win_num)) =
+            (value(&owner), value(&layer), value(&number))
+        {
+            if let Ok(id) = u32::try_from(win_num) {
+                candidates.push((owner_pid, win_layer, id));
+            }
         }
     }
-    None
+    select_macos_front_window_id(&candidates, pid)
 }
 
 fn macos_target_is_current(target: &MacosSelectionTarget, pid: i32) -> bool {
@@ -262,6 +417,7 @@ pub(crate) struct FrozenMacosTarget<'a> {
     control: &'a macos_ax::FocusedElement,
     window: &'a macos_ax::FocusedElement,
     pid: i32,
+    #[allow(dead_code)]
     window_id: u32,
     range: Option<(u64, u64)>,
     _thread_bound: std::marker::PhantomData<std::rc::Rc<()>>,
@@ -276,6 +432,7 @@ impl FrozenMacosTarget<'_> {
     pub(crate) fn process_id(&self) -> i32 {
         self.pid
     }
+    #[allow(dead_code)]
     pub(crate) fn window_id(&self) -> u32 {
         self.window_id
     }
@@ -335,10 +492,14 @@ pub(crate) fn dictation_destination_is_current(target: &SelectionInsertionTarget
 }
 
 pub(crate) fn capture_is_current(target: &SelectionInsertionTarget) -> bool {
-    native_input_target_is_current(target)
-        && target
-            .dictation_position
-            .is_none_or(|position| crate::host_document::focused_input_position() == Some(position))
+    if target.is_native_bound() {
+        native_input_target_is_current(target)
+            && target
+                .dictation_position
+                .is_none_or(|position| crate::host_document::focused_input_position() == Some(position))
+    } else {
+        material_insertion_target_is_current(target)
+    }
 }
 
 pub(crate) fn verified_caret(target: &SelectionInsertionTarget) -> bool {
@@ -403,7 +564,7 @@ pub(crate) fn material_insertion_target_is_current(target: &SelectionInsertionTa
     }
 
     {
-        return target.macos.as_ref().is_some_and(|captured| {
+        target.macos.as_ref().is_some_and(|captured| {
             let has_window_or_element =
                 captured.dictation_window.is_some() || captured.dictation_element.is_some();
             if !macos_material_target_is_usable(
@@ -421,7 +582,7 @@ pub(crate) fn material_insertion_target_is_current(target: &SelectionInsertionTa
                 current_pid,
                 current_window,
             )
-        });
+        })
     }
 }
 
@@ -431,43 +592,135 @@ pub(crate) fn native_input_target_is_current(target: &SelectionInsertionTarget) 
     }
 
     {
-        return target.macos.as_ref().is_some_and(|captured| {
+        target.macos.as_ref().is_some_and(|captured| {
             captured
                 .front_app_pid
                 .is_some_and(|pid| macos_target_is_current(captured, pid))
-        });
+        })
     }
+}
+
+fn non_native_paste_flags_allowed(
+    cancelled: bool,
+    read_only_target: bool,
+    secure_input: bool,
+    is_password: bool,
+    is_read_only: bool,
+    bundle_id: Option<&str>,
+) -> bool {
+    !cancelled
+        && !read_only_target
+        && !secure_input
+        && !is_password
+        && !is_read_only
+        && !bundle_id.is_some_and(crate::host_document::is_terminal_bundle_id)
+}
+
+fn non_native_paste_is_current(target: &SelectionInsertionTarget) -> bool {
+    let Some(captured) = target.macos.as_ref() else {
+        return false;
+    };
+    if !non_native_paste_flags_allowed(
+        target.cancelled.load(std::sync::atomic::Ordering::Acquire),
+        target.read_only_target,
+        crate::unicode_keystroke::is_secure_input_enabled(),
+        false,
+        false,
+        captured.bundle_id.as_deref(),
+    ) {
+        return false;
+    }
+    if !material_insertion_target_is_current(target) {
+        return false;
+    }
+    if captured
+        .front_app
+        .as_deref()
+        .is_some_and(|name| current_front_app().as_deref() != Some(name))
+    {
+        return false;
+    }
+    let Some(pid) = captured.front_app_pid else {
+        return false;
+    };
+    if let Some(window) = captured.dictation_ax_window.as_ref() {
+        if !window.is_focused_window(pid) {
+            return false;
+        }
+    }
+    if let Some(element) = captured.dictation_element.as_ref() {
+        if !element.is_current() {
+            return false;
+        }
+        if let Some(window) = captured.dictation_ax_window.as_ref() {
+            if !element.belongs_to_window(window) {
+                return false;
+            }
+        }
+    }
+    if target.dictation_position.is_some()
+        && !target_position::unchanged(
+            target.dictation_position,
+            crate::host_document::focused_input_position(),
+        )
+    {
+        return false;
+    }
+    let (is_password, is_read_only) = macos_ax::focused_is_password_or_readonly();
+    !is_password && !is_read_only
 }
 
 pub(crate) fn validate_selection_insertion_target(
     target: &SelectionInsertionTarget,
     expected_selection: &str,
 ) -> SelectionInsertionTargetValidation {
+    use openless_desktop_host::selection::non_native::{self, NonNativeOutcome};
+
+    if target.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+        return SelectionInsertionTargetValidation::TargetChanged;
+    }
+    let Some(captured) = target.macos.as_ref() else {
+        return SelectionInsertionTargetValidation::TargetUnavailable;
+    };
+
+    if !target.is_native_bound() {
+        return match non_native::revalidate(
+            expected_selection,
+            target.captured_via_clipboard,
+            &target.original_clipboard,
+            || non_native_paste_is_current(target),
+            read_selection_for_validation,
+            crate::insertion::clipboard_sequence,
+            crate::insertion::capture_selection_via_clipboard_with_receipt,
+        ) {
+            NonNativeOutcome::Valid => SelectionInsertionTargetValidation::Valid,
+            NonNativeOutcome::TargetChanged => SelectionInsertionTargetValidation::TargetChanged,
+            NonNativeOutcome::SelectionChanged => {
+                SelectionInsertionTargetValidation::SelectionChanged
+            }
+        };
+    }
+
     if !selection_insertion_target_is_current(target) {
         return SelectionInsertionTargetValidation::TargetChanged;
     }
 
+    let front_now = current_front_app();
+    if captured
+        .front_app
+        .as_deref()
+        .is_some_and(|name| front_now.as_deref() != Some(name))
     {
-        let Some(captured) = target.macos.as_ref() else {
-            return SelectionInsertionTargetValidation::TargetUnavailable;
-        };
-        let front_now = current_front_app();
-        if captured
-            .front_app
-            .as_deref()
-            .is_some_and(|name| front_now.as_deref() != Some(name))
-        {
-            return SelectionInsertionTargetValidation::TargetChanged;
-        }
-        let current_selection = read_selection_for_validation();
-        if !selection_text_matches(expected_selection, current_selection.as_deref()) {
-            return SelectionInsertionTargetValidation::SelectionChanged;
-        }
-        if !selection_insertion_target_is_current(target) {
-            return SelectionInsertionTargetValidation::TargetChanged;
-        }
-        return SelectionInsertionTargetValidation::Valid;
+        return SelectionInsertionTargetValidation::TargetChanged;
     }
+    let current_selection = read_selection_for_validation();
+    if !selection_text_matches(expected_selection, current_selection.as_deref()) {
+        return SelectionInsertionTargetValidation::SelectionChanged;
+    }
+    if !selection_insertion_target_is_current(target) {
+        return SelectionInsertionTargetValidation::TargetChanged;
+    }
+    SelectionInsertionTargetValidation::Valid
 }
 
 pub(crate) fn read_selection_for_validation() -> Option<String> {
@@ -477,7 +730,7 @@ pub(crate) fn read_selection_for_validation() -> Option<String> {
 }
 
 pub(crate) fn reactivate_selection_insertion_target(target: &SelectionInsertionTarget) -> bool {
-    reactivate_insertion_target(target, true)
+    reactivate_insertion_target(target, target.is_native_bound())
 }
 
 pub(crate) fn reactivate_dictation_insertion_target(target: &SelectionInsertionTarget) -> bool {
@@ -533,6 +786,7 @@ fn activate_app_by_pid_with_window(pid: i32, window: Option<&macos_ax::FocusedEl
     macos_ax::raise_app_and_window(pid, window);
 }
 
+#[allow(dead_code)]
 pub(crate) fn capture_explicit_qa_selection() -> Option<openless_core::SelectionCapture> {
     if current_front_app_pid().is_none_or(|pid| pid as u32 == std::process::id()) {
         return None;
@@ -596,14 +850,133 @@ mod macos_ax {
             }
         }
     }
+    const AX_VALUE_CF_RANGE_TYPE: i32 = 4;
+
+    pub(super) fn is_accessibility_trusted() -> bool {
+        unsafe { AXIsProcessTrusted() }
+    }
+
+    pub(super) fn ensure_app_accessibility(pid: i32) -> bool {
+        use parking_lot::Mutex;
+        use std::collections::HashSet;
+        use std::sync::OnceLock;
+
+        static ENABLED_PIDS: OnceLock<Mutex<HashSet<i32>>> = OnceLock::new();
+        let set = ENABLED_PIDS.get_or_init(|| Mutex::new(HashSet::new()));
+        {
+            let mut guard = set.lock();
+            if guard.contains(&pid) {
+                return false;
+            }
+            if guard.len() >= 128 {
+                guard.clear();
+            }
+            guard.insert(pid);
+        }
+
+        unsafe {
+            let application = AXUIElementCreateApplication(pid);
+            if application.is_null() {
+                return false;
+            }
+            let _ = AXUIElementSetMessagingTimeout(application, 0.15);
+            for attr_name in [
+                b"AXManualAccessibility\0".as_slice(),
+                b"AXEnhancedUserInterface\0".as_slice(),
+            ] {
+                if let Some(attr) = cfstring_from_static(attr_name) {
+                    let _ = AXUIElementSetAttributeValue(application, attr, kCFBooleanTrue);
+                    CFRelease(attr);
+                }
+            }
+            CFRelease(application as CFTypeRef);
+        }
+        true
+    }
+
+    unsafe fn is_attribute_settable(element: AxUiElementRef, name: &'static [u8]) -> bool {
+        let Some(key) = cfstring_from_static(name) else {
+            return false;
+        };
+        let mut settable = 0u8;
+        let result = AXUIElementIsAttributeSettable(element, key, &mut settable);
+        CFRelease(key);
+        result == AX_ERROR_SUCCESS && settable != 0
+    }
+
+    pub(super) fn focused_is_password_or_readonly() -> (bool, bool) {
+        if crate::unicode_keystroke::is_secure_input_enabled() {
+            return (true, false);
+        }
+        let Some(focused) = capture_focused_element() else {
+            return (false, false);
+        };
+        unsafe {
+            let raw = focused.raw() as AxUiElementRef;
+            let role = string_attribute(raw, b"AXRole\0");
+            let subrole = string_attribute(raw, b"AXSubrole\0");
+            if role.as_deref() == Some("AXSecureTextField")
+                || subrole.as_deref() == Some("AXSecureTextField")
+            {
+                return (true, false);
+            }
+            let read_only_role = matches!(
+                role.as_deref(),
+                Some("AXStaticText" | "AXHeading" | "AXLink" | "AXImage")
+            );
+            if read_only_role
+                && !is_attribute_settable(raw, b"AXSelectedText\0")
+                && !is_attribute_settable(raw, b"AXValue\0")
+            {
+                return (false, true);
+            }
+        }
+        (false, false)
+    }
+
     impl FocusedElement {
         pub(super) fn raw(&self) -> *mut c_void {
             self.0 as *mut c_void
         }
+        pub(super) fn role(&self) -> Option<String> {
+            unsafe { string_attribute(self.0 as AxUiElementRef, b"AXRole\0") }
+        }
         pub(super) fn window(&self) -> Option<std::sync::Arc<Self>> {
             unsafe {
-                let value = element_attribute(self.0 as AxUiElementRef, b"AXWindow\0")?;
-                Some(std::sync::Arc::new(Self(value as usize)))
+                if let Some(value) = element_attribute(self.0 as AxUiElementRef, b"AXWindow\0") {
+                    return Some(std::sync::Arc::new(Self(value as usize)));
+                }
+                if string_attribute(self.0 as AxUiElementRef, b"AXRole\0").as_deref()
+                    == Some("AXWindow")
+                {
+                    let retained = CFRetain(self.0 as CFTypeRef);
+                    return Some(std::sync::Arc::new(Self(retained as usize)));
+                }
+                let mut current = element_attribute(self.0 as AxUiElementRef, b"AXParent\0")?;
+                for _ in 0..12 {
+                    if let Some(value) = element_attribute(current as AxUiElementRef, b"AXWindow\0")
+                    {
+                        CFRelease(current);
+                        return Some(std::sync::Arc::new(Self(value as usize)));
+                    }
+                    if string_attribute(current as AxUiElementRef, b"AXRole\0").as_deref()
+                        == Some("AXWindow")
+                    {
+                        return Some(std::sync::Arc::new(Self(current as usize)));
+                    }
+                    let Some(parent) = element_attribute(current as AxUiElementRef, b"AXParent\0")
+                    else {
+                        break;
+                    };
+                    if CFEqual(parent, current) != 0 {
+                        CFRelease(parent);
+                        break;
+                    }
+                    CFRelease(current);
+                    current = parent;
+                }
+                CFRelease(current);
+                None
             }
         }
         pub(super) fn belongs_to_window(&self, window: &Self) -> bool {
@@ -720,7 +1093,7 @@ mod macos_ax {
             if [b"AXRole\0".as_slice(), b"AXSubrole\0".as_slice()]
                 .iter()
                 .any(|name| {
-                    string_attribute(focused as AxUiElementRef, *name).as_deref()
+                    string_attribute(focused as AxUiElementRef, name).as_deref()
                         == Some("AXSecureTextField")
                 })
             {
@@ -735,20 +1108,75 @@ mod macos_ax {
                 selected_attr,
                 &mut selected,
             );
-            CFRelease(focused);
             CFRelease(selected_attr);
-            if err2 != AX_ERROR_SUCCESS || selected.is_null() {
-                return None;
+            if err2 == AX_ERROR_SUCCESS && !selected.is_null() {
+                let result = if CFGetTypeID(selected) == CFStringGetTypeID() {
+                    cfstring_to_rust(selected)
+                } else {
+                    None
+                };
+                CFRelease(selected);
+                if result.as_deref().is_some_and(|text| !text.is_empty()) {
+                    CFRelease(focused);
+                    return result;
+                }
             }
 
-            let result = if CFGetTypeID(selected) == CFStringGetTypeID() {
-                cfstring_to_rust(selected)
-            } else {
-                None
-            };
-            CFRelease(selected);
-            result
+            let range_result = read_selected_text_via_range(focused as AxUiElementRef);
+            CFRelease(focused);
+            range_result
         }
+    }
+
+    unsafe fn read_selected_text_via_range(focused: AxUiElementRef) -> Option<String> {
+        let range_val = attribute(focused, b"AXSelectedTextRange\0")?;
+        if CFGetTypeID(range_val) != AXValueGetTypeID()
+            || AXValueGetType(range_val) != AX_VALUE_CF_RANGE_TYPE
+        {
+            CFRelease(range_val);
+            return None;
+        }
+        let mut cf_range = CfRange {
+            location: 0,
+            length: 0,
+        };
+        let decoded = AXValueGetValue(
+            range_val,
+            AX_VALUE_CF_RANGE_TYPE,
+            (&mut cf_range as *mut CfRange).cast(),
+        ) != 0;
+        if !decoded || cf_range.location < 0 || cf_range.length <= 0 {
+            CFRelease(range_val);
+            return None;
+        }
+
+        if let Some(key) = cfstring_from_static(b"AXStringForRange\0") {
+            let mut out: CFTypeRef = std::ptr::null();
+            let status =
+                AXUIElementCopyParameterizedAttributeValue(focused, key, range_val, &mut out);
+            CFRelease(key);
+            if status == AX_ERROR_SUCCESS && !out.is_null() {
+                let text = if CFGetTypeID(out) == CFStringGetTypeID() {
+                    cfstring_to_rust(out)
+                } else {
+                    None
+                };
+                CFRelease(out);
+                if text.as_deref().is_some_and(|text| !text.is_empty()) {
+                    CFRelease(range_val);
+                    return text;
+                }
+            }
+        }
+        CFRelease(range_val);
+
+        let full_value = string_attribute(focused, b"AXValue\0")?;
+        let units: Vec<u16> = full_value.encode_utf16().collect();
+        let start = usize::try_from(cf_range.location).ok()?;
+        let len = usize::try_from(cf_range.length).ok()?;
+        let end = start.checked_add(len)?;
+        let slice = units.get(start..end)?;
+        String::from_utf16(slice).ok().filter(|s| !s.is_empty())
     }
 
     unsafe fn attribute(element: AxUiElementRef, name: &'static [u8]) -> Option<CFTypeRef> {
@@ -1132,5 +1560,140 @@ mod tests {
             self_pid
         ));
         assert!(macos_should_reactivate_target(1156, Some(9999), self_pid));
+    }
+
+    #[test]
+    fn macos_front_window_id_prefers_normal_layer_and_falls_back_to_floating_panel() {
+        assert_eq!(
+            select_macos_front_window_id(&[(42, 8, 200), (42, 0, 100)], 42),
+            Some(100)
+        );
+        assert_eq!(
+            select_macos_front_window_id(&[(42, 24, 300), (42, 8, 200), (42, 0, 0)], 42),
+            Some(200)
+        );
+        assert_eq!(
+            select_macos_front_window_id(&[(99, 0, 100), (42, 24, 300)], 42),
+            None
+        );
+    }
+
+    #[test]
+    fn macos_tiered_target_binding_distinguishes_native_vs_clipboard_fallback() {
+        let mut target = SelectionInsertionTarget {
+            dictation_position: Some((0, 5)),
+            macos: Some(MacosSelectionTarget {
+                front_app: Some("Chrome".into()),
+                name: Some("Chrome".into()),
+                bundle_id: Some("com.google.Chrome".into()),
+                front_app_pid: Some(4242),
+                dictation_window: Some(1001),
+                dictation_element: None,
+                dictation_ax_window: None,
+            }),
+            ..Default::default()
+        };
+        assert!(!target.is_native_bound());
+        target.captured_via_clipboard = true;
+        assert!(!target.is_native_bound());
+    }
+
+    #[test]
+    fn macos_paste_status_mapping_handles_inserted_paste_sent_copied_and_fallback() {
+        let mut fallback_calls = 0usize;
+        assert_eq!(
+            map_selection_paste_status(crate::types::InsertStatus::Inserted, || {
+                fallback_calls += 1;
+                Ok(openless_core::InsertOutcome::CopiedFallback)
+            })
+            .unwrap(),
+            openless_core::InsertOutcome::Inserted
+        );
+        assert_eq!(
+            map_selection_paste_status(crate::types::InsertStatus::PasteSent, || {
+                fallback_calls += 1;
+                Ok(openless_core::InsertOutcome::CopiedFallback)
+            })
+            .unwrap(),
+            openless_core::InsertOutcome::PasteSent
+        );
+        assert_eq!(
+            map_selection_paste_status(crate::types::InsertStatus::CopiedFallback, || {
+                fallback_calls += 1;
+                Ok(openless_core::InsertOutcome::CopiedFallback)
+            })
+            .unwrap(),
+            openless_core::InsertOutcome::CopiedFallback
+        );
+        assert_eq!(fallback_calls, 0);
+        assert_eq!(
+            map_selection_paste_status(crate::types::InsertStatus::NotRequested, || {
+                fallback_calls += 1;
+                Ok(openless_core::InsertOutcome::CopiedFallback)
+            })
+            .unwrap(),
+            openless_core::InsertOutcome::CopiedFallback
+        );
+        assert_eq!(fallback_calls, 1);
+    }
+
+    #[test]
+    fn macos_non_native_paste_flags_block_terminals_readonly_and_secure_input() {
+        assert!(non_native_paste_flags_allowed(
+            false,
+            false,
+            false,
+            false,
+            false,
+            Some("com.google.Chrome"),
+        ));
+        assert!(!non_native_paste_flags_allowed(
+            true,
+            false,
+            false,
+            false,
+            false,
+            Some("com.google.Chrome"),
+        ));
+        assert!(!non_native_paste_flags_allowed(
+            false,
+            true,
+            false,
+            false,
+            false,
+            Some("com.google.Chrome"),
+        ));
+        assert!(!non_native_paste_flags_allowed(
+            false,
+            false,
+            true,
+            false,
+            false,
+            Some("com.google.Chrome"),
+        ));
+        assert!(!non_native_paste_flags_allowed(
+            false,
+            false,
+            false,
+            true,
+            false,
+            Some("com.google.Chrome"),
+        ));
+        assert!(!non_native_paste_flags_allowed(
+            false,
+            false,
+            false,
+            false,
+            true,
+            Some("com.google.Chrome"),
+        ));
+        assert!(!non_native_paste_flags_allowed(
+            false,
+            false,
+            false,
+            false,
+            false,
+            Some("com.apple.Terminal"),
+        ));
     }
 }

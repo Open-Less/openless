@@ -17,7 +17,7 @@
       title: 'OpenLess 远程输入',
       brandTitle: 'OpenLess 远程输入',
       brandSub: '在手机上录音，实时输入到电脑',
-      pinFieldLabel: '配对码（电脑上显示的 6 位数字）',
+      pinFieldLabel: '配对码（电脑上显示的 6\u00A0位数字）',
       btnConnect: '连接',
       btnConnecting: '连接中…',
       modeToggle: '点按',
@@ -40,10 +40,10 @@
       statusRecording: '🎤 录音中',
       statusTranscribing: '🔄 识别中',
       statusPolishing: '✨ 润色中',
-      statusDone: '✅ 已输入 {n} 字',
+      statusDone: '✅ 已输入 {n}\u00A0字',
       cancelled: '已取消',
       connLost: '连接已断开',
-      errPinFormat: '请输入 6 位数字配对码。',
+      errPinFormat: '请输入 6\u00A0位数字配对码。',
       errPinWrong: '配对码错误，请重试。',
       errPinLocked: '配对已锁定，请在电脑上重新生成配对码。',
       errConnFail: '连接失败。多半是手机未信任电脑证书，请先信任证书后重试。',
@@ -62,7 +62,7 @@
       helpAndroid:
         '安卓：下载 CA 证书，在系统证书预览中核对完整 SHA-256 后再安装。若系统无法在信任前显示指纹，请勿从此页面安装，改用已有的可信文件传输渠道。菜单名称因设备而异。',
       helpVerify:
-        '先打开电脑上的 OpenLess 远程输入设置，保留“本机根证书 SHA-256”。在手机系统证书详情中核对全部 64 个字符；不要使用本网页、描述文件名称或标识里的值作为证明。不一致或无法查看时，请停止并移除描述文件。描述文件必须只含一张根证书，不得有其他证书、VPN 或管理配置。',
+        '先打开电脑上的 OpenLess 远程输入设置，保留“本机根证书 SHA-256”。在手机系统证书详情中核对全部 64\u00A0个字符；不要使用本网页、描述文件名称或标识里的值作为证明。不一致或无法查看时，请停止并移除描述文件。描述文件必须只含一张根证书，不得有其他证书、VPN 或管理配置。',
       helpIos:
         'iPhone / iPad：下载描述文件，在“设置 → 通用 → VPN 与设备管理”中打开它，选择“更多详细信息”中的证书并核对指纹。确认一致且没有额外配置后再安装，并到“通用 → 关于本机 → 证书信任设置”开启完全信任。若只能在安装后查看详情，先保持完全信任关闭，核对后再开启。完成后返回 Safari 刷新。',
       helpDownloadCert: '↓ iPhone：下载描述文件',
@@ -88,7 +88,7 @@
       title: 'OpenLess 遠端輸入',
       brandTitle: 'OpenLess 遠端輸入',
       brandSub: '在手機上錄音，即時輸入到電腦',
-      pinFieldLabel: '配對碼（電腦上顯示的 6 位數字）',
+      pinFieldLabel: '配對碼（電腦上顯示的 6\u00A0位數字）',
       btnConnect: '連線',
       btnConnecting: '連線中…',
       modeToggle: '點按',
@@ -111,10 +111,10 @@
       statusRecording: '🎤 錄音中',
       statusTranscribing: '🔄 辨識中',
       statusPolishing: '✨ 潤飾中',
-      statusDone: '✅ 已輸入 {n} 字',
+      statusDone: '✅ 已輸入 {n}\u00A0字',
       cancelled: '已取消',
       connLost: '連線已中斷',
-      errPinFormat: '請輸入 6 位數字配對碼。',
+      errPinFormat: '請輸入 6\u00A0位數字配對碼。',
       errPinWrong: '配對碼錯誤，請重試。',
       errPinLocked: '配對已鎖定，請在電腦上重新產生配對碼。',
       errConnFail: '連線失敗。多半是手機未信任電腦憑證，請先信任憑證後重試。',
@@ -133,7 +133,7 @@
       helpAndroid:
         'Android：下載 CA 憑證，在系統憑證預覽中核對完整 SHA-256 後再安裝。若系統無法在信任前顯示指紋，請勿從此頁安裝，改用既有的可信任檔案傳輸管道。選單名稱依裝置而異。',
       helpVerify:
-        '先開啟電腦的 OpenLess 遠端輸入設定，保留「本機根憑證 SHA-256」。在手機系統憑證詳細資訊中核對全部 64 個字元；不要使用本網頁、描述檔名稱或識別碼中的值作為證明。不一致或無法查看時，請停止並移除描述檔。描述檔必須只含一張根憑證，不得有其他憑證、VPN 或管理設定。',
+        '先開啟電腦的 OpenLess 遠端輸入設定，保留「本機根憑證 SHA-256」。在手機系統憑證詳細資訊中核對全部 64\u00A0個字元；不要使用本網頁、描述檔名稱或識別碼中的值作為證明。不一致或無法查看時，請停止並移除描述檔。描述檔必須只含一張根憑證，不得有其他憑證、VPN 或管理設定。',
       helpIos:
         'iPhone / iPad：下載描述檔，在「設定 → 一般 → VPN 與裝置管理」中開啟，選擇「更多詳細資訊」中的憑證並核對指紋。確認一致且沒有額外設定後再安裝，並到「一般 → 關於本機 → 憑證信任設定」開啟完全信任。若只能在安裝後查看詳細資訊，請先保持完全信任關閉，核對後再開啟。完成後返回 Safari 重新整理。',
       helpDownloadCert: '↓ iPhone：下載描述檔',
@@ -163,7 +163,7 @@
       title: 'OpenLess Remote Input',
       brandTitle: 'OpenLess Remote Input',
       brandSub: 'Record on your phone, type to your computer in real time',
-      pinFieldLabel: 'Pairing code (6 digits shown on your computer)',
+      pinFieldLabel: 'Pairing code (6\u00A0digits shown on your computer)',
       btnConnect: 'Connect',
       btnConnecting: 'Connecting…',
       modeToggle: 'Tap',
@@ -186,17 +186,17 @@
       statusRecording: '🎤 Recording',
       statusTranscribing: '🔄 Transcribing',
       statusPolishing: '✨ Polishing',
-      statusDone: '✅ Inserted {n} chars',
+      statusDone: '✅ Inserted {n}\u00A0chars',
       cancelled: 'Cancelled',
       connLost: 'Connection lost',
       errPinFormat: 'Please enter the 6-digit pairing code.',
       errPinWrong: 'Wrong pairing code, please try again.',
       errPinLocked: 'Pairing locked. Please regenerate the code on your computer.',
       errConnFail:
-        'Connection failed — usually the phone does not trust the computer certificate. Trust it, then retry.',
+        'Connection failed —\u00A0usually the phone does not trust the computer certificate. Trust it, then retry.',
       errConnCreate: 'Could not connect. Please check your network.',
       errConnTimeout:
-        'Connection timed out — the phone likely does not trust the certificate. Follow the steps below to trust it, then retry.',
+        'Connection timed out —\u00A0the phone likely does not trust the certificate. Follow the steps below to trust it, then retry.',
       busy: 'Computer busy: {reason}',
       busyDefault: 'please wait',
       micDenied: '❌ Microphone permission denied. Please allow it in browser settings.',
@@ -210,7 +210,7 @@
       helpAndroid:
         'Android: download the CA and verify its full SHA-256 in the system certificate preview before installing it. If your device cannot show the fingerprint before trust, do not install from this page; use an existing authenticated file-transfer channel instead. Menu names vary by device.',
       helpVerify:
-        "Open Remote Input settings in OpenLess on the computer and keep its root CA SHA-256 visible. Compare all 64 characters in the phone's system certificate details; do not use a value from this page, a profile name or identifier as proof. If it differs or cannot be viewed, stop and remove the profile. Expect only one root certificate, with no additional certificates, VPN or management settings.",
+        "Open Remote Input settings in OpenLess on the computer and keep its root CA SHA-256 visible. Compare all 64\u00A0characters in the phone's system certificate details; do not use a value from this page, a profile name or identifier as proof. If it differs or cannot be viewed, stop and remove the profile. Expect only one root certificate, with no additional certificates, VPN or management settings.",
       helpIos:
         'iPhone / iPad: download the profile, open it in Settings → General → VPN & Device Management, then open More Details → certificate and verify its fingerprint. Only after it matches and no extra settings are present, install and enable full trust in General → About → Certificate Trust Settings. If details are available only after installation, leave full trust off until verified. Reload Safari afterwards.',
       helpDownloadCert: '↓ iPhone: download profile',
@@ -637,16 +637,125 @@
     });
   }
 
+  // Pre-segmented with BudouX zh-Hans / zh-Hant models so Chinese headings wrap between words.
+  var ZH_HEADING_CHUNKS = {
+    'zh-CN': {
+      brandTitle: ['OpenLess ', '远程输入'],
+      offlineTitle: ['连接', '已', '断开'],
+      helpTitle: ['首次', '设置：', '信任此', '电脑'],
+    },
+    'zh-TW': {
+      brandTitle: ['OpenLess ', '遠端輸入'],
+      offlineTitle: ['連線', '已', '中', '斷'],
+      helpTitle: ['首次', '設定：', '信任', '這', '台', '電腦'],
+    },
+  };
+
   function applyStaticI18n() {
     if (document.documentElement) document.documentElement.lang = LANG;
     try {
       document.title = L.title;
     } catch (e) {}
+    var zhChunks = ZH_HEADING_CHUNKS[LANG] || null;
     var nodes = document.querySelectorAll('[data-i18n]');
     for (var i = 0; i < nodes.length; i++) {
-      var key = nodes[i].getAttribute('data-i18n');
-      if (L[key] != null) nodes[i].textContent = L[key];
+      var el = nodes[i];
+      var key = el.getAttribute('data-i18n');
+      if (L[key] == null) continue;
+      var parts = zhChunks && zhChunks[key];
+      if (
+        parts &&
+        parts.length > 1 &&
+        typeof document.createElement === 'function' &&
+        typeof document.createTextNode === 'function' &&
+        typeof el.appendChild === 'function'
+      ) {
+        el.textContent = '';
+        if (el.classList && typeof el.classList.add === 'function') {
+          el.classList.add('ol-heading-words');
+        }
+        for (var j = 0; j < parts.length; j++) {
+          if (j > 0) el.appendChild(document.createElement('wbr'));
+          el.appendChild(document.createTextNode(parts[j]));
+        }
+      } else {
+        if (el.classList && typeof el.classList.remove === 'function') {
+          el.classList.remove('ol-heading-words');
+        }
+        el.textContent = L[key];
+      }
     }
+  }
+
+  function installTruncationTooltips() {
+    if (
+      typeof document === 'undefined' ||
+      typeof document.addEventListener !== 'function' ||
+      typeof getComputedStyle !== 'function' ||
+      !document.body ||
+      typeof document.createElement !== 'function'
+    ) {
+      return;
+    }
+    var tip = null;
+    var active = null;
+    function ensureTip() {
+      if (tip) return tip;
+      tip = document.createElement('div');
+      tip.className = 'ol-trunc-tip';
+      tip.setAttribute('role', 'tooltip');
+      document.body.appendChild(tip);
+      return tip;
+    }
+    function hide() {
+      active = null;
+      if (!tip) return;
+      tip.style.opacity = '0';
+      tip.style.visibility = 'hidden';
+    }
+    function showFor(el) {
+      if (!el || el.hasAttribute('title')) return false;
+      var style = getComputedStyle(el);
+      if (style.textOverflow !== 'ellipsis' || el.scrollWidth <= el.clientWidth + 1) return false;
+      var text = (el.textContent || '').trim();
+      if (!text) return false;
+      var node = ensureTip();
+      node.textContent = text;
+      node.style.visibility = 'visible';
+      node.style.left = '0px';
+      node.style.top = '0px';
+      var rect = el.getBoundingClientRect();
+      var b = node.getBoundingClientRect();
+      var pad = 8;
+      var left = Math.max(pad, Math.min(window.innerWidth - b.width - pad, rect.left + (rect.width - b.width) / 2));
+      var top = rect.top - b.height - 8;
+      if (top < pad) top = Math.min(window.innerHeight - b.height - pad, rect.bottom + 8);
+      node.style.left = Math.round(left) + 'px';
+      node.style.top = Math.round(top) + 'px';
+      node.style.opacity = '1';
+      active = el;
+      return true;
+    }
+    function findClipped(target) {
+      for (var n = target; n && n.nodeType === 1; n = n.parentElement) {
+        if (showFor(n)) return n;
+      }
+      return null;
+    }
+    document.addEventListener('pointerover', function (e) {
+      if (e.pointerType === 'touch') return;
+      if (!findClipped(e.target) && active && !active.contains(e.target)) hide();
+    });
+    document.addEventListener('pointerout', function (e) {
+      if (active && (!e.relatedTarget || !active.contains(e.relatedTarget))) hide();
+    });
+    document.addEventListener('focusin', function (e) {
+      findClipped(e.target);
+    });
+    document.addEventListener('focusout', hide);
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') hide();
+    });
   }
 
   var TARGET_SR = 16000;
@@ -2038,6 +2147,7 @@
     }
 
     applyStaticI18n();
+    installTruncationTooltips();
     syncModeUI();
     initInsertSwitch();
     initWakeLockSwitch();

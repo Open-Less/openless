@@ -64,6 +64,11 @@ struct State {
     width_target: f32,
     width_motion: Option<Scalar>,
     last_replay: u64,
+    folded_choices_hash: u64,
+    folded_choices: Vec<(String, Option<String>)>,
+    filter_query: String,
+    filter_choices_hash: u64,
+    locked_layout: Rc<Cell<Option<(bool, Pixels, Pixels)>>>,
 }
 
 impl Default for State {
@@ -85,6 +90,11 @@ impl Default for State {
             width_target: 140.,
             width_motion: None,
             last_replay: 0,
+            folded_choices_hash: 0,
+            folded_choices: Vec::new(),
+            filter_query: String::new(),
+            filter_choices_hash: 0,
+            locked_layout: Rc::new(Cell::new(None)),
         }
     }
 }
@@ -96,17 +106,13 @@ fn fold_query(s: &str) -> String {
         .collect()
 }
 
-fn matches_choice(choice: &Choice, tokens: &[String]) -> bool {
+fn matches_folded(title_folded: &str, extra_folded: Option<&str>, tokens: &[String]) -> bool {
     if tokens.is_empty() {
         return true;
     }
-    let title_folded = fold_query(choice.title.as_ref());
-    let extra_folded = choice.search_text.as_deref().map(fold_query);
     tokens.iter().all(|token| {
         title_folded.contains(token.as_str())
-            || extra_folded
-                .as_deref()
-                .is_some_and(|text| text.contains(token.as_str()))
+            || extra_folded.is_some_and(|text| text.contains(token.as_str()))
     })
 }
 
@@ -114,6 +120,7 @@ impl State {
     fn close(&mut self, w: &mut Window, cx: &mut App) {
         self.open = false;
         self.highlighted = None;
+        self.locked_layout.set(None);
         if let Some(input) = self.search_input.clone() {
             input.update(cx, |i, cx| {
                 if !i.value().is_empty() {
@@ -426,36 +433,62 @@ impl Menu {
         } else {
             String::new()
         };
-        let tokens: Vec<String> = fold_query(&query)
-            .split_whitespace()
-            .map(ToOwned::to_owned)
-            .collect();
         let visible_indices: Vec<usize> = if shown {
-            choices
-                .iter()
-                .enumerate()
-                .filter_map(|(i, c)| matches_choice(c, &tokens).then_some(i))
-                .collect()
-        } else {
-            Vec::new()
-        };
-
-        if shown {
+            let mut ch_hasher = DefaultHasher::new();
+            choices.len().hash(&mut ch_hasher);
+            for c in &choices {
+                c.title.hash(&mut ch_hasher);
+                c.search_text.hash(&mut ch_hasher);
+            }
+            let choices_hash = ch_hasher.finish();
             let disabled: Vec<bool> = choices.iter().map(|c| c.disabled).collect();
             let select_cb = select.clone();
-            let vis = visible_indices.clone();
             state.update(cx, |s, _| {
                 s.searchable = searchable;
                 s.disabled = disabled;
-                s.visible = vis;
                 s.select = Some(select_cb);
+                if s.filter_choices_hash != choices_hash || s.filter_query != query {
+                    if query.is_empty() {
+                        s.visible = (0..choices.len()).collect();
+                    } else {
+                        if s.folded_choices_hash != choices_hash {
+                            s.folded_choices = choices
+                                .iter()
+                                .map(|c| {
+                                    (
+                                        fold_query(c.title.as_ref()),
+                                        c.search_text.as_deref().map(fold_query),
+                                    )
+                                })
+                                .collect();
+                            s.folded_choices_hash = choices_hash;
+                        }
+                        let tokens: Vec<String> = fold_query(&query)
+                            .split_whitespace()
+                            .map(ToOwned::to_owned)
+                            .collect();
+                        s.visible = s
+                            .folded_choices
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, (t, e))| {
+                                matches_folded(t, e.as_deref(), &tokens).then_some(i)
+                            })
+                            .collect();
+                    }
+                    s.filter_choices_hash = choices_hash;
+                    s.filter_query = query.clone();
+                }
                 if s.highlighted
                     .is_none_or(|h| !s.visible.contains(&h) || s.disabled.get(h).copied().unwrap_or(true))
                 {
                     s.highlighted = s.first_enabled();
                 }
-            });
-        }
+                s.visible.clone()
+            })
+        } else {
+            Vec::new()
+        };
         let highlighted = state.read(cx).highlighted;
         let search_entity = state.read(cx).search_input.clone();
 
@@ -532,7 +565,7 @@ impl Menu {
                     .px(dp(12.))
                     .gap(dp(8.))
                     .justify_between()
-                    .rounded(dp(10.))
+                    .rounded(crate::widgets::radius::md())
                     .bg(idle_bg)
                     .border_1()
                     .border_color(if shown {
@@ -544,16 +577,20 @@ impl Menu {
                     })
                     .cursor_pointer()
                     .hover(move |d| d.bg(hover_bg))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(dp(13.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(p.ink)
-                            .child(label),
-                    )
+                    .child({
+                        use crate::hover::HoverExt as _;
+                        p.tabular(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(dp(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.ink)
+                                .hover_if_truncated(p, 13., FontWeight::MEDIUM, label.clone())
+                                .child(label),
+                        )
+                    })
                     .child(chevron(
                         keyed("chev"),
                         "chevDown",
@@ -620,15 +657,6 @@ impl Menu {
             };
             let space_below = (viewport.height - bounds.bottom() - gap - margin).max(px(0.));
             let space_above = (bounds.top() - gap - margin).max(px(0.));
-            let desired_total = (search_h + natural_list_h + pad_v)
-                .min(dp(if searchable { 332. } else { 296. }).to_pixels(rem));
-            let open_above = space_below < desired_total && space_above > space_below;
-            let avail_h = if open_above { space_above } else { space_below };
-            let max_list_h = (avail_h - search_h - pad_v)
-                .min(dp(276.).to_pixels(rem))
-                .max(dp(112.).to_pixels(rem));
-            let scrollable = natural_list_h > max_list_h;
-
             let viewport_max_w = (viewport.width - margin * 2.).max(dp(160.).to_pixels(rem));
             let min_w = if is_select {
                 bounds
@@ -647,9 +675,60 @@ impl Menu {
                     .min(viewport_max_w)
             };
 
+            let (open_above, max_list_h, scrollable, locked_w) = if searchable {
+                let locked_slot = state.read(cx).locked_layout.clone();
+                let (open_above, locked_list_h, locked_w) =
+                    if let Some(locked) = locked_slot.get() {
+                        locked
+                    } else {
+                        let full_dividers = choices.iter().filter(|c| c.divider).count();
+                        let full_natural_h = if choices.is_empty() {
+                            dp(52.).to_pixels(rem)
+                        } else {
+                            dp(choices.len() as f32 * 34. + full_dividers as f32 * 7. + 2.)
+                                .to_pixels(rem)
+                        };
+                        let desired_total =
+                            (search_h + full_natural_h + pad_v).min(dp(332.).to_pixels(rem));
+                        let open_above =
+                            space_below < desired_total && space_above > space_below;
+                        let avail_h = if open_above { space_above } else { space_below };
+                        let list_cap = (avail_h - search_h - pad_v)
+                            .min(dp(276.).to_pixels(rem))
+                            .max(dp(112.).to_pixels(rem));
+                        let locked_list_h = full_natural_h.min(list_cap);
+                        let locked_w = if trigger_fill {
+                            min_w
+                        } else {
+                            let widest_dp = choices.iter().fold(0.0_f32, |acc, c| {
+                                let text_w =
+                                    p.text_width(w, c.title.clone(), 13., FontWeight::MEDIUM);
+                                let icon_w = if c.icon.is_some() { 22. } else { 0. };
+                                let check_w = if is_select { 22. } else { 0. };
+                                acc.max(text_w + icon_w + check_w + 36.)
+                            });
+                            dp(widest_dp).to_pixels(rem).clamp(min_w, max_w)
+                        };
+                        let locked = (open_above, locked_list_h, locked_w);
+                        locked_slot.set(Some(locked));
+                        locked
+                    };
+                (open_above, locked_list_h, true, Some(locked_w))
+            } else {
+                let desired_total =
+                    (search_h + natural_list_h + pad_v).min(dp(296.).to_pixels(rem));
+                let open_above = space_below < desired_total && space_above > space_below;
+                let avail_h = if open_above { space_above } else { space_below };
+                let max_list_h = (avail_h - search_h - pad_v)
+                    .min(dp(276.).to_pixels(rem))
+                    .max(dp(112.).to_pixels(rem));
+                let scrollable = natural_list_h > max_list_h;
+                (open_above, max_list_h, scrollable, None)
+            };
+
             let prefer_right =
                 !trigger_fill && matches!(anchor, Corner::TopRight | Corner::BottomRight);
-            let right_aligned = prefer_right && bounds.right() >= min_w + margin;
+            let right_aligned = prefer_right && bounds.right() >= locked_w.unwrap_or(min_w) + margin;
             let (popup_anchor, anchor_pos) = match (open_above, right_aligned) {
                 (false, true) => (Corner::TopRight, point(bounds.right(), bounds.bottom() + gap)),
                 (false, false) => (Corner::TopLeft, point(bounds.left(), bounds.bottom() + gap)),
@@ -700,7 +779,7 @@ impl Menu {
             } else {
                 for &i in &visible_indices {
                     let choice = &choices[i];
-                    if choice.divider && tokens.is_empty() {
+                    if choice.divider && query.trim().is_empty() {
                         list = list.child(
                             div()
                                 .w_full()
@@ -736,10 +815,13 @@ impl Menu {
                         ))
                         .w_full()
                         .min_h(dp(32.))
-                        .px(dp(10.))
-                        .py(dp(6.))
+                        .px(dp(12.))
+                        .py(dp(8.))
                         .gap(dp(8.))
-                        .rounded(dp(9.))
+                        .rounded(crate::widgets::radius::inner(
+                            crate::widgets::radius::LG,
+                            4.,
+                        ))
                         .flex_shrink_0()
                         .when(is_highlighted, |d| d.bg(item_hover))
                         .when_else(
@@ -824,6 +906,7 @@ impl Menu {
                             };
                             s.items.push(Item {
                                 id: Some(("menu-item", i).into()),
+                                stable_id: false,
                                 bounds,
                                 node,
                                 callback,
@@ -844,10 +927,16 @@ impl Menu {
                 .when_else(
                     trigger_fill,
                     |d| d.w(min_w),
-                    |d| d.min_w(min_w).max_w(max_w),
+                    |d| {
+                        if let Some(w_px) = locked_w {
+                            d.w(w_px)
+                        } else {
+                            d.min_w(min_w).max_w(max_w)
+                        }
+                    },
                 )
-                .p(dp(5.))
-                .rounded(dp(14.))
+                .p(dp(4.))
+                .rounded(crate::widgets::radius::lg())
                 .bg(popover_bg)
                 .border_1()
                 .border_color(popover_border)
@@ -869,7 +958,7 @@ impl Menu {
                 panel = panel.child(
                     div()
                         .w_full()
-                        .pb(dp(5.))
+                        .pb(dp(4.))
                         .mb(dp(4.))
                         .border_b_1()
                         .border_color(p.line.opacity(0.75))
@@ -877,7 +966,10 @@ impl Menu {
                             Input::new(&input_state)
                                 .prefix(icon("search", 13., p.muted))
                                 .cleanable(true)
-                                .rounded(dp(9.))
+                                .rounded(crate::widgets::radius::inner(
+                                    crate::widgets::radius::LG,
+                                    4.,
+                                ))
                                 .text_size(dp(12.5))
                                 .h(dp(30.)),
                         ),
@@ -957,6 +1049,7 @@ impl Menu {
                 });
                 s.items.push(Item {
                     id: Some(id),
+                    stable_id: false,
                     bounds,
                     node,
                     callback: Some(callback),

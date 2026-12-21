@@ -21,7 +21,7 @@ impl Workspace {
         let hidden = masked(key);
         let input = Input::new(value)
             .h(dp(37.))
-            .rounded(dp(11.))
+            .rounded(radius::inner(radius::CARD, 16.))
             .text_size(dp(13.))
             .disabled(editor.blocked())
             .when(hidden, |input| input.mask_toggle());
@@ -165,14 +165,19 @@ impl Workspace {
             json!({})
         } else {
             let Ok(Value::Object(map)) = serde_json::from_str(&raw) else {
-                return self.toast(
-                    self.t("settings.providers.realtimeOptions.configError"),
-                    true,
-                    cx,
-                );
+                let err = self.t("settings.providers.realtimeOptions.configError");
+                if let Some(ed) = self.settings.services.editor.as_mut() {
+                    ed.notice = Some((err, true));
+                    ed.json_reset = Some(account);
+                }
+                cx.notify();
+                return;
             };
             Value::Object(map)
         };
+        if let Some(ed) = self.settings.services.editor.as_mut() {
+            ed.json_reset = None;
+        }
         config[key] = value;
         self.set_channel_field(account, config.to_string(), w, cx)
     }
@@ -255,9 +260,8 @@ impl Workspace {
                 );
             },
         );
-        let mut body =
-            col().child(self.setting("settings.providers.requestFormatLabel", "", picker));
-        if id == "ark" || id == "openai" && format != Messages {
+        let show_tier = id == "ark" || id == "openai" && format != Messages;
+        let tier_block = show_tier.then(|| {
             let fast = editor.value("ark.service_tier", cx) == "fast";
             let (title, hint) = if id == "ark" {
                 (
@@ -270,7 +274,7 @@ impl Workspace {
                     "settings.providers.openaiServiceTierHint",
                 )
             };
-            body = body.child(self.setting(
+            self.setting(
                 title,
                 hint,
                 self.switch_control("service-tier", self.t(title), fast, cx, |s, on, w, cx| {
@@ -281,53 +285,66 @@ impl Workspace {
                         cx,
                     )
                 }),
-            ))
-        }
-        if format == Messages {
-            body = body
-                .child(self.provider_pick(
-                    editor,
-                    "ark.messages_thinking",
-                    "settings.providers.messagesThinkingLabel",
-                    vec![
-                        ("adaptive", self.t("settings.providers.thinkingAdaptive")),
-                        ("budget", self.t("settings.providers.thinkingBudget")),
-                    ],
-                    "adaptive",
-                    cx,
-                ))
-                .child(
-                    col()
-                        .child(self.provider_input(
-                            editor,
-                            "ark.max_tokens",
-                            "settings.providers.maxTokensLabel",
-                            "",
-                            cx,
-                        ))
-                        .child(crate::motion::Disclosure {
-                            id: "ark-thinking-budget".into(),
-                            body: (editor.value("ark.messages_thinking", cx) == "budget").then(
-                                || {
-                                    div().pt(dp(12.)).child(self.provider_input(
-                                        editor,
-                                        "ark.thinking_budget",
-                                        "settings.providers.thinkingBudgetLabel",
-                                        "settings.providers.messagesThinkingHint",
-                                        cx,
-                                    ))
-                                },
-                            ),
-                        }),
-                );
+            )
+        });
+        let format_extra = if format == Messages {
+            Some(
+                col()
+                    .child(self.provider_pick(
+                        editor,
+                        "ark.messages_thinking",
+                        "settings.providers.messagesThinkingLabel",
+                        vec![
+                            ("adaptive", self.t("settings.providers.thinkingAdaptive")),
+                            ("budget", self.t("settings.providers.thinkingBudget")),
+                        ],
+                        "adaptive",
+                        cx,
+                    ))
+                    .child(
+                        col()
+                            .child(self.provider_input(
+                                editor,
+                                "ark.max_tokens",
+                                "settings.providers.maxTokensLabel",
+                                "",
+                                cx,
+                            ))
+                            .child(crate::motion::Disclosure {
+                                id: "ark-thinking-budget".into(),
+                                body: (editor.value("ark.messages_thinking", cx) == "budget").then(
+                                    || {
+                                        div().pt(dp(12.)).child(self.provider_input(
+                                            editor,
+                                            "ark.thinking_budget",
+                                            "settings.providers.thinkingBudgetLabel",
+                                            "settings.providers.messagesThinkingHint",
+                                            cx,
+                                        ))
+                                    },
+                                ),
+                            }),
+                    ),
+            )
         } else if format == Responses {
-            body = body.child(paragraph(
+            Some(div().child(paragraph(
                 self.t("settings.providers.responsesThinkingHint"),
                 12.,
                 self.p.muted,
-            ))
-        }
-        body
+            )))
+        } else {
+            None
+        };
+        col()
+            .child(self.setting("settings.providers.requestFormatLabel", "", picker))
+            .child(crate::motion::Disclosure {
+                id: "protocol-service-tier".into(),
+                body: tier_block,
+            })
+            .child(crate::motion::Disclosure {
+                id: "protocol-format-extra".into(),
+                body: format_extra,
+            })
     }
     fn provider_asr(&self, editor: &Editor, cx: &Context<Self>) -> Div {
         let id = editor.scope.provider_id();
@@ -337,56 +354,23 @@ impl Workspace {
             "volcengine" => {
                 let plan = editor.value("volcengine.service", cx) == "agent_plan";
                 let api_key = plan || editor.value("volcengine.auth_mode", cx) == "api_key";
-                body.child(self.provider_pick(
-                    editor,
-                    "volcengine.service",
-                    "settings.providers.volcengineServiceLabel",
-                    vec![
-                        (
-                            "standard",
-                            self.t("settings.providers.volcengineServiceStandard"),
-                        ),
-                        ("agent_plan", "Agent Plan".into()),
-                    ],
-                    "standard",
-                    cx,
-                ))
-                .when(!plan, |d| {
-                    d.child(self.provider_pick(
+                let auth_block = if api_key {
+                    col().pt(dp(12.)).child(self.provider_input(
                         editor,
-                        "volcengine.auth_mode",
-                        "settings.providers.volcengineAuthModeLabel",
-                        vec![
-                            (
-                                "app_id_token",
-                                self.t("settings.providers.volcengineAuthModeAppIdToken"),
-                            ),
-                            (
-                                "api_key",
-                                self.t("settings.providers.volcengineAuthModeApiKey"),
-                            ),
-                        ],
-                        "app_id_token",
+                        "volcengine.api_key",
+                        "settings.providers.volcengineApiKeyLabel",
+                        if plan {
+                            "settings.providers.volcengineAgentPlanNote"
+                        } else {
+                            "settings.providers.volcengineApiKeyNote"
+                        },
                         cx,
                     ))
-                })
-                .when_else(
-                    api_key,
-                    |d| {
-                        d.child(self.provider_input(
-                            editor,
-                            "volcengine.api_key",
-                            "settings.providers.volcengineApiKeyLabel",
-                            if plan {
-                                "settings.providers.volcengineAgentPlanNote"
-                            } else {
-                                "settings.providers.volcengineApiKeyNote"
-                            },
-                            cx,
-                        ))
-                    },
-                    |d| {
-                        d.child(self.provider_input(
+                } else {
+                    col()
+                        .pt(dp(12.))
+                        .gap(dp(12.))
+                        .child(self.provider_input(
                             editor,
                             "volcengine.app_key",
                             "settings.providers.volcengineAppKeyLabel",
@@ -400,47 +384,90 @@ impl Workspace {
                             "settings.providers.volcengineMappingNote",
                             cx,
                         ))
-                    },
-                )
-                .child(self.provider_input(
-                    editor,
-                    "volcengine.resource_id",
-                    "settings.providers.volcengineResourceIdLabel",
-                    "",
-                    cx,
-                ))
-                .when(api_key && !plan, |d| {
-                    d.child(paragraph(
-                        self.lang.fmt(
-                            "settings.providers.volcengineResourceIdNote",
-                            &[(
-                                "resourceId",
-                                openless_core::asr::VolcengineCredentials::default_resource_id()
-                                    .into(),
-                            )],
-                        ),
-                        12.,
-                        p.muted,
+                };
+                col()
+                    .child(self.provider_pick(
+                        editor,
+                        "volcengine.service",
+                        "settings.providers.volcengineServiceLabel",
+                        vec![
+                            (
+                                "standard",
+                                self.t("settings.providers.volcengineServiceStandard"),
+                            ),
+                            ("agent_plan", "Agent Plan".into()),
+                        ],
+                        "standard",
+                        cx,
                     ))
-                })
-                .child(self.advanced_toggle(
-                    editor,
-                    "asr.advanced_config",
-                    "enableDdc",
-                    false,
-                    "settings.providers.asrAdvancedEnableDdcLabel",
-                    "settings.providers.asrAdvancedEnableDdcHint",
-                    cx,
-                ))
-                .child(self.advanced_toggle(
-                    editor,
-                    "asr.advanced_config",
-                    "enableNonstream",
-                    false,
-                    "settings.providers.asrAdvancedEnableNonstreamLabel",
-                    "settings.providers.asrAdvancedEnableNonstreamHint",
-                    cx,
-                ))
+                    .child(crate::motion::Disclosure {
+                        id: "volcengine-auth-mode".into(),
+                        body: (!plan).then(|| {
+                            div().pt(dp(12.)).child(self.provider_pick(
+                                editor,
+                                "volcengine.auth_mode",
+                                "settings.providers.volcengineAuthModeLabel",
+                                vec![
+                                    (
+                                        "app_id_token",
+                                        self.t("settings.providers.volcengineAuthModeAppIdToken"),
+                                    ),
+                                    (
+                                        "api_key",
+                                        self.t("settings.providers.volcengineAuthModeApiKey"),
+                                    ),
+                                ],
+                                "app_id_token",
+                                cx,
+                            ))
+                        }),
+                    })
+                    .child(crate::motion::Disclosure {
+                        id: "volcengine-auth-fields".into(),
+                        body: Some(auth_block),
+                    })
+                    .child(div().pt(dp(12.)).child(self.provider_input(
+                        editor,
+                        "volcengine.resource_id",
+                        "settings.providers.volcengineResourceIdLabel",
+                        "",
+                        cx,
+                    )))
+                    .child(crate::motion::Disclosure {
+                        id: "volcengine-resource-note".into(),
+                        body: (api_key && !plan).then(|| {
+                            div().pt(dp(12.)).child(paragraph(
+                                self.lang.fmt(
+                                    "settings.providers.volcengineResourceIdNote",
+                                    &[(
+                                        "resourceId",
+                                        openless_core::asr::VolcengineCredentials::default_resource_id()
+                                            .into(),
+                                    )],
+                                ),
+                                12.,
+                                p.muted,
+                            ))
+                        }),
+                    })
+                    .child(div().pt(dp(12.)).child(self.advanced_toggle(
+                        editor,
+                        "asr.advanced_config",
+                        "enableDdc",
+                        false,
+                        "settings.providers.asrAdvancedEnableDdcLabel",
+                        "settings.providers.asrAdvancedEnableDdcHint",
+                        cx,
+                    )))
+                    .child(div().pt(dp(12.)).child(self.advanced_toggle(
+                        editor,
+                        "asr.advanced_config",
+                        "enableNonstream",
+                        false,
+                        "settings.providers.asrAdvancedEnableNonstreamLabel",
+                        "settings.providers.asrAdvancedEnableNonstreamHint",
+                        cx,
+                    )))
             }
             "iflytek" => body
                 .child(self.provider_input(
@@ -479,11 +506,27 @@ impl Workspace {
                     "settings.providers.tencentCloudNote",
                     cx,
                 )),
-            "apple-speech" => body.child(paragraph(
-                self.t("settings.providers.appleSpeechLocalNote"),
-                13.,
-                p.muted,
-            )),
+            "apple-speech" => {
+                use openless_core::LocalAsrPreparePhase as Phase;
+                let model = self.settings.models.apple_speech.as_ref();
+                let status = model.and_then(|update| match update.phase {
+                    Phase::Finished => None,
+                    Phase::Failed => Some(self.lang.fmt(
+                        "settings.providers.appleSpeechModelFailed",
+                        &[("error", update.error.clone().unwrap_or_default())],
+                    )),
+                    _ => Some(self.lang.fmt(
+                        "settings.providers.appleSpeechModelDownloading",
+                        &[("percent", format!("{:.0}", update.percent.unwrap_or(0.)))],
+                    )),
+                });
+                body.child(paragraph(
+                    self.t("settings.providers.appleSpeechLocalNote"),
+                    13.,
+                    p.muted,
+                ))
+                .children(status.map(|text| paragraph(text, 13., p.blue)))
+            }
             _ if editor
                 .scope
                 .descriptor()
@@ -578,14 +621,14 @@ impl Workspace {
                             self.setting(
                                 "settings.providers.asrAdvancedChunkLabel",
                                 "settings.providers.asrAdvancedChunkHint",
-                                p.button(
+                                p.tabular(p.button(
                                     "chunk-size",
                                     if chunk.is_empty() {
                                         "—".into()
                                     } else {
-                                        format!("{chunk} ms")
+                                        format!("{chunk}\u{00A0}ms")
                                     },
-                                )
+                                ))
                                 .on_press(self.click(
                                     cx,
                                     move |s, w, cx| {
@@ -875,18 +918,31 @@ impl Workspace {
                 controls = controls.child(picker);
             }
             if !local_or_experimental(id) {
+                let fetch_label = self.t("settings.providers.fetchModels");
+                let fetch_name = self.t(if editor.pending {
+                    "common.loading"
+                } else {
+                    "settings.providers.fetchModels"
+                });
                 controls = controls.child(
-                    p.button(
-                        "models-fetch",
-                        self.t(if editor.pending {
-                            "common.loading"
-                        } else {
-                            "settings.providers.fetchModels"
-                        }),
+                    p.morph(
+                        "models-fetch-morph",
+                        p.control("models-fetch")
+                            .bg(p.surface)
+                            .named(fetch_name)
+                            .when_else(
+                                editor.pending,
+                                |d| d.opacity(0.55).cursor_default(),
+                                |d| {
+                                    d.on_press(self.click(cx, |s, _, cx| {
+                                        s.before_channel_change(Next::Models, cx);
+                                    }))
+                                },
+                            ),
+                        fetch_label,
+                        p.text,
                     )
-                    .on_press(self.click(cx, |s, _, cx| {
-                        s.before_channel_change(Next::Models, cx);
-                    })),
+                    .busy(editor.pending),
                 );
             }
             sheet = sheet.child(controls);
@@ -914,30 +970,41 @@ impl Workspace {
         } else {
             "settings.channels.validationHint"
         };
+        let check_settled = self.t(if !test {
+            "settings.channels.verificationUnavailable"
+        } else {
+            "settings.channels.verify"
+        });
+        let check_name = self.t(if !test {
+            "settings.channels.verificationUnavailable"
+        } else if running {
+            "settings.channels.verifying"
+        } else {
+            "settings.channels.verify"
+        });
         sheet
             .child(
                 self.setting(
                     "settings.channels.validationTitle",
                     hint,
-                    p.button(
-                        "channel-check",
-                        self.t(if !test {
-                            "settings.channels.verificationUnavailable"
-                        } else if running {
-                            "settings.channels.verifying"
-                        } else {
-                            "settings.channels.verify"
-                        }),
+                    p.morph(
+                        "channel-check-morph",
+                        p.control("channel-check")
+                            .bg(p.surface)
+                            .named(check_name)
+                            .when_else(
+                                test && !running,
+                                |d| {
+                                    d.on_press(self.click(cx, |s, _, cx| {
+                                        s.before_channel_change(Next::Test, cx);
+                                    }))
+                                },
+                                |d| d.opacity(0.52).cursor_default(),
+                            ),
+                        check_settled,
+                        p.text,
                     )
-                    .when_else(
-                        test && !running,
-                        |d| {
-                            d.on_press(self.click(cx, |s, _, cx| {
-                                s.before_channel_change(Next::Test, cx);
-                            }))
-                        },
-                        |d| d.opacity(0.52),
-                    ),
+                    .busy(test && running),
                 ),
             )
             .child(paragraph(
@@ -985,8 +1052,6 @@ impl Workspace {
                                     s.before_channel_change(Next::List, cx);
                                 } else if s.channel_dirty() {
                                     s.flush_channel(cx)
-                                } else {
-                                    s.toast(s.t("common.saved"), false, cx)
                                 }
                             }))
                         },
@@ -1003,14 +1068,53 @@ impl Workspace {
             .child(
                 col()
                     .flex_shrink_0()
-                    .child(
-                        div()
-                            .min_h(dp(20.))
-                            .flex_shrink_0()
-                            .when_some(editor.notice.clone(), |d, (text, bad)| {
-                                d.child(paragraph(text, 13., if bad { p.red } else { p.green }))
-                            }),
-                    )
+                    .child(crate::motion::Disclosure {
+                        id: "provider-notice".into(),
+                        body: Some(
+                            div()
+                                .w_full()
+                                .min_h(dp(21.))
+                                .flex_shrink_0()
+                                .when_some(editor.notice.clone(), |d, (text, bad)| {
+                                    let reset_account = editor.json_reset;
+                                    d.child(
+                                        row()
+                                            .w_full()
+                                            .gap(dp(10.))
+                                            .child(
+                                                paragraph(
+                                                    text,
+                                                    13.,
+                                                    if bad { p.red } else { p.green },
+                                                )
+                                                .flex_1(),
+                                            )
+                                            .when_some(reset_account, |r, account| {
+                                                r.child(
+                                                    p.button(
+                                                        "reset-advanced-json",
+                                                        self.t("desktop.resetAdvancedJson"),
+                                                    )
+                                                    .on_press(self.click(cx, move |s, w, cx| {
+                                                        if let Some(ed) =
+                                                            s.settings.services.editor.as_mut()
+                                                        {
+                                                            ed.json_reset = None;
+                                                            ed.notice = None;
+                                                        }
+                                                        s.set_channel_field(
+                                                            account,
+                                                            String::new(),
+                                                            w,
+                                                            cx,
+                                                        );
+                                                    })),
+                                                )
+                                            }),
+                                    )
+                                }),
+                        ),
+                    })
                     .child(crate::motion::Disclosure {
                         id: "provider-problem".into(),
                         body: editor.problem.clone().map(|issue| {

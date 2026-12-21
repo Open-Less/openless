@@ -8,6 +8,7 @@ pub(super) struct Microphone {
     devices: Vec<String>,
     permission: Option<PermissionState>,
     loading: bool,
+    load_error: Option<SharedString>,
 }
 
 impl Workspace {
@@ -44,17 +45,17 @@ impl Workspace {
                 match result {
                     Ok((permission, devices)) => {
                         mic.devices = devices;
-                        mic.permission = Some(permission)
+                        mic.permission = Some(permission);
+                        mic.load_error = None;
                     }
-                    Err(e) => s.toast(
-                        s.lang.fmt(
+                    Err(e) => {
+                        mic.load_error = Some(s.lang.fmt(
                             "settings.recording.microphoneLoadError",
                             &[("message", e.to_string())],
-                        ),
-                        true,
-                        cx,
-                    ),
+                        ));
+                    }
                 }
+                let _ = cx;
             },
         );
     }
@@ -106,29 +107,16 @@ impl Workspace {
                 },
             )
         } else if pending {
-            row()
-                .id("microphone-device-loading")
-                .h(dp(32.))
-                .w(dp(140.))
-                .px(dp(12.))
-                .gap(dp(8.))
-                .justify_between()
-                .rounded(dp(10.))
-                .bg(p.bg)
-                .border_1()
-                .border_color(p.line)
+            let checking = self.t("settings.permissions.checking");
+            div()
                 .opacity(0.6)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(dp(13.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(p.muted)
-                        .child(self.t("settings.permissions.checking")),
-                )
-                .child(icon("chevDown", 12., p.muted))
+                .child(self.picker(
+                    "microphone-device",
+                    checking.clone(),
+                    vec![(checking, true)],
+                    cx,
+                    |_, _, _, _| {},
+                ))
                 .into_any_element()
         } else {
             let title = self.t(if mic.loading {
@@ -138,21 +126,29 @@ impl Workspace {
             } else {
                 "emptyStates.noAccess.grantPermission"
             });
-            p.button("devices", title)
-                .child(icon("mic", 14., p.muted))
-                .on_press(self.click(cx, move |s, _, cx| {
-                    if s.settings.mic.permission == Some(PermissionState::NoDevice) {
-                        s.load_devices(cx)
-                    } else {
-                        s.request_permission(true, cx)
-                    }
-                }))
-                .into_any_element()
+            p.morph(
+                "devices-morph",
+                p.control("devices")
+                    .bg(p.surface)
+                    .named(title.clone())
+                    .on_press(self.click(cx, move |s, _, cx| {
+                        if s.settings.mic.permission == Some(PermissionState::NoDevice) {
+                            s.load_devices(cx)
+                        } else {
+                            s.request_permission(true, cx)
+                        }
+                    })),
+                title,
+                p.text,
+            )
+            .leading("mic", 14., p.muted)
+            .busy(mic.loading)
+            .into_any_element()
         };
 
         let mut actions = row().gap(dp(6.)).child(control);
         #[cfg(target_os = "macos")]
-        if permitted || pending {
+        {
             actions = actions.child(
                 p.button("mic-modes", self.t("desktop.micModes"))
                     .when_else(
@@ -172,10 +168,26 @@ impl Workspace {
             p.tool("refresh-devices", "refresh", self.t("emptyStates.tryAgain"))
                 .on_press(self.click(cx, |s, _, cx| s.load_devices(cx))),
         );
-        self.setting(
-            "settings.recording.microphoneLabel",
-            "settings.recording.microphoneDesc",
-            actions,
-        )
+        col()
+            .w_full()
+            .child(self.setting(
+                "settings.recording.microphoneLabel",
+                "settings.recording.microphoneDesc",
+                actions,
+            ))
+            .child(crate::motion::Disclosure {
+                id: "mic-load-error".into(),
+                body: mic.load_error.clone().map(|err| {
+                    row()
+                        .w_full()
+                        .pt(dp(6.))
+                        .gap(dp(10.))
+                        .child(paragraph(err, 12.5, p.red).flex_1())
+                        .child(
+                            p.button("retry-mic-load", self.t("emptyStates.tryAgain"))
+                                .on_press(self.click(cx, |s, _, cx| s.load_devices(cx))),
+                        )
+                }),
+            })
     }
 }

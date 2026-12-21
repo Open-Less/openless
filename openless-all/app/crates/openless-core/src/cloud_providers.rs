@@ -914,10 +914,11 @@ async fn build_cloud_transcription_session(
             let endpoint = non_blank_owned(endpoint)
                 .unwrap_or_else(|| crate::asr::gemini::DEFAULT_ENDPOINT.to_string());
             let hotwords = context.polish.hotwords.clone();
-            let kind = if effective_model == crate::asr::gemini_live::MODEL {
+            let kind = if crate::asr::gemini_live::is_live_model(&effective_model) {
                 let config = crate::asr::gemini_live::GeminiLiveConfig {
                     api_key,
                     base_url: endpoint,
+                    model: effective_model.clone(),
                     languages: context.asr.language.clone().into_iter().collect(),
                     hotwords,
                     mode: crate::asr::gemini::TranscriptionMode::Verbatim,
@@ -2063,32 +2064,28 @@ impl TextPolisher for SharedAuxiliaryTextPolisher {
                 ));
             }
             let provider = build_omni_provider(credentials.as_ref(), &context).await?;
-            let mut system_prompt = context.polish.style_system_prompt.clone();
-            if !context.polish.hotwords.is_empty() {
-                system_prompt.push_str(&format!(
-                    "\n\n# 词典/热词\n以下专有名词必须严格按给定写法准确识别：{}。",
-                    context.polish.hotwords.join("、")
-                ));
-            }
-            if !context.polish.working_languages.is_empty() {
-                system_prompt.push_str(&format!(
-                    "\n\n# 工作语言\n用户主要在以下语言间工作：{}。",
-                    context.polish.working_languages.join("、")
-                ));
-            }
+            let (system_prompt, user_prompt) = context.effective_polish_prompts(&raw_text);
             let result = tokio::select! {
                 _ = cancellation.cancelled() => Err(cancelled_omni_error()),
-                result = provider.complete(&system_prompt, &raw_text, None) => {
+                result = provider.complete(&system_prompt, &user_prompt, None) => {
                     result.map_err(map_omni_error)
                 }
             }?;
-            if result.trim().is_empty() {
+            let cleaned = crate::output_cleaning::clean_polish_output(&result);
+            let text = if context.polish.translation_active {
+                crate::split_polish_translate_output(&cleaned)
+                    .map(|(_, translation)| translation)
+                    .unwrap_or(cleaned)
+            } else {
+                cleaned
+            };
+            if text.trim().is_empty() {
                 return Err(BackendError::new(
                     BackendErrorCode::Provider,
                     "Omni provider returned empty polish output",
                 ));
             }
-            Ok(PolishOutput::text(result))
+            Ok(PolishOutput::text(text))
         })
     }
 
@@ -2390,7 +2387,7 @@ pub(crate) async fn build_omni_provider_with_task_spawner(
             "Omni endpoint is not configured",
         )
     })?;
-    if !realtime && provider_type == "gemini" && model.trim() == crate::asr::gemini_live::MODEL {
+    if !realtime && provider_type == "gemini" && crate::asr::gemini_live::is_live_model(&model) {
         crate::asr::gemini_live::transport::endpoint(&base_url).map_err(map_omni_error)?;
     } else if !realtime {
         crate::endpoint_security::validate_http_endpoint(&base_url)

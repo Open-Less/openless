@@ -7,12 +7,14 @@ import {
   commandExists,
   ensureScratchDir,
   gitSha,
+  isCi,
   resolvePythonCommand,
   runCommand,
   writeGithubOutput,
 } from '../context.mjs';
 import { buildCargoEnv } from '../toolchain.mjs';
-import { readAllVersions } from '../version.mjs';
+import { readVersionState } from '../version.mjs';
+import { stageDirectoryIntoPlatform } from '../artifacts.mjs';
 
 export function hasCachedIosRime(target = 'device', iosRoot = IOS_ROOT) {
   return (
@@ -50,7 +52,7 @@ export function buildIos({
     throw new Error('iOS builds require a macOS host with Xcode.');
   }
 
-  const cargoEnv = buildCargoEnv({ baseEnv: env, platform: 'ios', mode: 'test' });
+  const cargoEnv = buildCargoEnv({ baseEnv: env, platform: 'ios', mode });
   const py = dryRun ? { command: 'python3', prefixArgs: [] } : resolvePythonCommand(cargoEnv);
 
   if (!dryRun && !commandExists('cmake', cargoEnv)) {
@@ -87,13 +89,20 @@ export function buildIos({
     cwd: IOS_ROOT,
     env: cargoEnv,
     dryRun,
-    title: 'Prepare & verify local speech models and xcframeworks',
+    title: 'Prepare local speech xcframeworks',
+  });
+
+  runCommand(py.command, [...py.prefixArgs, 'scripts/build-predictions.py'], {
+    cwd: IOS_ROOT,
+    env: cargoEnv,
+    dryRun,
+    title: 'Build offline prediction lexicon',
   });
 
   if (!rimeReady) {
     runCommand('bash', ['scripts/build-rime.sh', 'host'], {
       cwd: IOS_ROOT,
-      env: cargoEnv,
+      env: { ...cargoEnv, OPENLESS_PREDICTIONS_READY: '1' },
       dryRun,
       title: 'Build Rime host deployer & table assets',
     });
@@ -105,32 +114,31 @@ export function buildIos({
     });
     runCommand('bash', ['scripts/build-rime.sh', target], {
       cwd: IOS_ROOT,
-      env: cargoEnv,
+      env: { ...cargoEnv, OPENLESS_PREDICTIONS_READY: '1', OPENLESS_RIME_TABLES_READY: '1' },
       dryRun,
       title: `Build libOpenLessRime.a (${target})`,
     });
   }
 
-  runCommand(py.command, [...py.prefixArgs, 'scripts/build-predictions.py'], {
-    cwd: IOS_ROOT,
-    env: cargoEnv,
-    dryRun,
-    title: 'Build offline prediction lexicon',
-  });
-
-  runCommand('bash', ['scripts/build-core.sh', target], {
-    cwd: IOS_ROOT,
-    env: cargoEnv,
-    dryRun,
-    title: `Build libOpenLessCore.a (${target})`,
-  });
-
-  runCommand(py.command, [...py.prefixArgs, 'scripts/collect-rust-licenses.py'], {
-    cwd: IOS_ROOT,
-    env: cargoEnv,
-    dryRun,
-    title: 'Collect iOS Rust license attributions',
-  });
+  const cachedCore = target === 'device' && env.OPENLESS_IOS_CACHED_DEVICE_CORE === 'true' &&
+    existsSync(join(IOS_ROOT, 'Frameworks/device/libOpenLessCore.a')) &&
+    existsSync(join(IOS_ROOT, 'Resources/Licenses/Rust/manifest.json'));
+  if (cachedCore) {
+    process.stdout.write('[ios] Reusing the device Core archive and Rust licenses for matching inputs\n');
+  } else {
+    runCommand('bash', ['scripts/build-core.sh', target], {
+      cwd: IOS_ROOT,
+      env: cargoEnv,
+      dryRun,
+      title: `Build libOpenLessCore.a (${target})`,
+    });
+    runCommand(py.command, [...py.prefixArgs, 'scripts/collect-rust-licenses.py'], {
+      cwd: IOS_ROOT,
+      env: cargoEnv,
+      dryRun,
+      title: 'Collect iOS Rust license attributions',
+    });
+  }
 
   runCommand(py.command, [...py.prefixArgs, 'scripts/validate-project.py'], {
     cwd: IOS_ROOT,
@@ -140,9 +148,16 @@ export function buildIos({
   });
 
   const xcodeConfig = mode === 'debug' ? 'Debug' : 'Release';
+  const ci = isCi(cargoEnv);
+  const localDerivedData = join(IOS_ROOT, '.build', 'DerivedData');
   const derivedData =
-    cargoEnv.OPENLESS_DERIVED_DATA || ensureScratchDir('openless-ios-derived-');
-  const shouldCleanDerived = !cargoEnv.OPENLESS_DERIVED_DATA;
+    cargoEnv.OPENLESS_DERIVED_DATA ||
+    (ci ? ensureScratchDir('openless-ios-derived-') : localDerivedData);
+  const shouldCleanDerived = !cargoEnv.OPENLESS_DERIVED_DATA && ci;
+  if (!cargoEnv.OPENLESS_DERIVED_DATA && !ci) {
+    if (!dryRun) mkdirSync(localDerivedData, { recursive: true });
+    process.stdout.write(`[ios] Reusing persistent local DerivedData at ${localDerivedData}\n`);
+  }
 
   try {
     runCommand('bash', ['scripts/build.sh', target, xcodeConfig, signing], {
@@ -157,7 +172,10 @@ export function buildIos({
     const finalOutDir = resolve(outputDir || join(IOS_ROOT, '.build', 'artifacts'));
 
     if (packageIpa && target === 'device' && signing === 'unsigned') {
-      const version = readAllVersions().packageJson;
+      const version = readVersionState().parsed.baseVersion;
+      if (!version || !/^\d+\.\d+\.\d+$/.test(version)) {
+        throw new Error('Invalid MARKETING_VERSION in the iOS Version.xcconfig.');
+      }
       const shortSha = gitSha().slice(0, 8) || 'local';
       const ipaName = `OpenLess_${version}_ios_arm64-${shortSha}-unsigned.ipa`;
       const ipaPath = join(finalOutDir, ipaName);
@@ -171,19 +189,29 @@ export function buildIos({
         dryRun,
         title: `Package & verify unsigned iOS IPA (${ipaName})`,
       });
+      const shouldStage = !isCi(env) || env.OPENLESS_STAGE_ARTIFACTS === '1';
       if (!dryRun) {
         const digest = sha256File(ipaPath);
         writeFileSync(join(finalOutDir, 'SHA256SUMS'), `${digest}  ${ipaName}\n`, 'utf8');
+        if (shouldStage) stageDirectoryIntoPlatform('ios', finalOutDir, { clean: true });
         writeGithubOutput({ ipa_path: ipaPath, ipa_dir: finalOutDir }, env);
+      }
+      if (shouldStage) {
+        process.stdout.write(`[artifacts] iOS outputs: ${join(REPO_ROOT, 'artifacts', 'ios')}\n`);
       }
       return { outDir: finalOutDir, ipaPath };
     }
     const savedAppPath = join(finalOutDir, 'OpenLess.app');
+    const shouldStage = !isCi(env) || env.OPENLESS_STAGE_ARTIFACTS === '1';
     if (!dryRun && shouldCleanDerived && existsSync(builtApp)) {
       mkdirSync(finalOutDir, { recursive: true });
       rmSync(savedAppPath, { recursive: true, force: true });
       cpSync(builtApp, savedAppPath, { recursive: true });
+      if (shouldStage) stageDirectoryIntoPlatform('ios', finalOutDir, { clean: true });
       return { outDir: finalOutDir, appPath: savedAppPath };
+    }
+    if (!dryRun && shouldStage && existsSync(finalOutDir)) {
+      stageDirectoryIntoPlatform('ios', finalOutDir, { clean: true });
     }
     return { outDir: finalOutDir, appPath: builtApp };
   } finally {
@@ -193,12 +221,12 @@ export function buildIos({
   }
 }
 
-export function checkIos({ dryRun = false, env = process.env } = {}) {
+export function checkIos({ dryRun = false, env = process.env, mode = 'test', skipCoreTests = false } = {}) {
   if (process.platform !== 'darwin' && !dryRun) {
     throw new Error('iOS checks require a macOS host with Xcode.');
   }
 
-  const cargoEnv = buildCargoEnv({ baseEnv: env, platform: 'ios', mode: 'test' });
+  const cargoEnv = buildCargoEnv({ baseEnv: env, platform: 'ios', mode });
   const py = dryRun ? { command: 'python3', prefixArgs: [] } : resolvePythonCommand(cargoEnv);
 
   runCommand(py.command, [...py.prefixArgs, 'scripts/test-interface-resources.py'], {
@@ -228,7 +256,6 @@ export function checkIos({ dryRun = false, env = process.env } = {}) {
       'test',
       '--manifest-path',
       'openless-all/ios/CoreHost/Cargo.toml',
-      '--workspace',
       '--lib',
       '--locked',
       '--timings',
@@ -237,7 +264,7 @@ export function checkIos({ dryRun = false, env = process.env } = {}) {
       cwd: REPO_ROOT,
       env: cargoEnv,
       dryRun,
-      title: 'Run iOS CoreHost & mobile Core Rust unit tests',
+      title: 'Run iOS CoreHost Rust unit tests',
     },
   );
 
@@ -248,22 +275,63 @@ export function checkIos({ dryRun = false, env = process.env } = {}) {
       '--manifest-path',
       'openless-all/ios/CoreHost/Cargo.toml',
       '-p',
-      'openless-core',
+      'openless-ios-host',
       '--all-targets',
       '--locked',
       '--',
       '-D',
       'warnings',
-      '-A',
-      'clippy::collapsible_if',
     ],
     {
       cwd: REPO_ROOT,
       env: cargoEnv,
       dryRun,
-      title: 'Lint iOS mobile Core with clippy',
+      title: 'Lint iOS CoreHost with clippy',
     },
   );
+
+  if (!skipCoreTests) {
+    runCommand(
+      'cargo',
+      [
+        'test',
+        '--manifest-path',
+        'openless-all/app/Cargo.toml',
+        '-p',
+        'openless-core',
+        '--lib',
+        '--locked',
+      ],
+      {
+        cwd: REPO_ROOT,
+        env: cargoEnv,
+        dryRun,
+        title: 'Run shared openless-core Rust unit tests',
+      },
+    );
+
+    runCommand(
+      'cargo',
+      [
+        'clippy',
+        '--manifest-path',
+        'openless-all/app/Cargo.toml',
+        '-p',
+        'openless-core',
+        '--all-targets',
+        '--locked',
+        '--',
+        '-D',
+        'warnings',
+      ],
+      {
+        cwd: REPO_ROOT,
+        env: cargoEnv,
+        dryRun,
+        title: 'Lint shared openless-core with clippy',
+      },
+    );
+  }
 
   runCommand(py.command, [...py.prefixArgs, 'scripts/build-predictions.py'], {
     cwd: IOS_ROOT,

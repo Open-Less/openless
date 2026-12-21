@@ -2328,3 +2328,45 @@ async fn failed_runtime_mutation_does_not_publish_a_success_status() {
 
     let _ = std::fs::remove_dir_all(data_dir);
 }
+
+#[tokio::test]
+async fn blank_draft_survives_provider_switch_without_credentials() {
+    let (data_dir, _runtime, backend) = local_asr_backend();
+    let id = backend
+        .create_channel(ChannelKind::Asr, "volcengine".into(), String::new())
+        .await
+        .unwrap();
+
+    // Mirrors the desktop draft flow: leaving an untouched blank draft is
+    // cleaned up, so switching provider must give the draft a visible name.
+    backend
+        .set_channel_provider_type(ChannelKind::Asr, id.clone(), "apple-speech".into())
+        .await
+        .unwrap();
+    backend
+        .rename_channel(ChannelKind::Asr, id.clone(), "Apple Speech".into())
+        .await
+        .unwrap();
+    assert!(!backend
+        .delete_channel_if_blank(ChannelKind::Asr, id.clone())
+        .await
+        .unwrap());
+    assert!(backend
+        .list_channels(ChannelKind::Asr)
+        .await
+        .unwrap()
+        .iter()
+        .any(|channel| channel.id == id));
+
+    // A truly blank draft (never renamed, no credentials) is still cleaned up.
+    let blank = backend
+        .create_channel(ChannelKind::Asr, "apple-speech".into(), String::new())
+        .await
+        .unwrap();
+    assert!(backend
+        .delete_channel_if_blank(ChannelKind::Asr, blank)
+        .await
+        .unwrap());
+
+    let _ = std::fs::remove_dir_all(data_dir);
+}

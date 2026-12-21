@@ -21,6 +21,7 @@ use archive::ExternalRecordingArchive;
 pub struct ExternalAudioRecorder {
     sessions: Arc<Mutex<HashMap<SessionId, Arc<ExternalRecordingSession>>>>,
     recordings_dir: Option<PathBuf>,
+    memory_first_ephemeral: bool,
 }
 
 struct ExternalRecordingSession {
@@ -55,6 +56,14 @@ impl ExternalAudioRecorder {
             recordings_dir: Some(directory),
             ..Self::default()
         }
+    }
+
+    /// Buffers ephemeral short dictations purely in RAM (zero disk syscalls on
+    /// normal speech), spilling to disk only when exceeding 4 MiB (~128s) or
+    /// when explicitly retained on failure / debug recording.
+    pub fn with_memory_first_ephemeral_archive(mut self, enabled: bool) -> Self {
+        self.memory_first_ephemeral = enabled;
+        self
     }
 
     fn release(
@@ -132,8 +141,7 @@ impl AudioRecorder for ExternalAudioRecorder {
                 ))
             });
         }
-        let archive_processed =
-            context.recording.archive_processed || !context.recording.archive_raw;
+        let archive_processed = context.recording.archive_processed || !context.recording.archive_raw;
         let archive_raw = context.recording.archive_raw;
         let wants_archive = context.recording.archive_enabled;
         let (archive, raw_archive) = self
@@ -145,8 +153,22 @@ impl AudioRecorder for ExternalAudioRecorder {
                 // split archive's second file belongs to the same session, so reserving
                 // again would delete a session the cap should have kept.
                 let will_split = archive_processed && archive_raw;
-                let primary = if archive_processed {
-                    ExternalRecordingArchive::create(directory, session_id, &context.recording, 1)
+                let memory_first = self.memory_first_ephemeral;
+                let primary = if memory_first {
+                    ExternalRecordingArchive::create_memory_first(
+                        directory,
+                        session_id,
+                        &context.recording,
+                        !archive_processed,
+                        1,
+                    )
+                } else if archive_processed {
+                    ExternalRecordingArchive::create(
+                        directory,
+                        session_id,
+                        &context.recording,
+                        1,
+                    )
                 } else {
                     ExternalRecordingArchive::create_raw(
                         directory,
@@ -161,19 +183,27 @@ impl AudioRecorder for ExternalAudioRecorder {
                     .ok();
                 let raw_archive = will_split
                     .then(|| {
-                        ExternalRecordingArchive::create_raw(
-                            directory,
-                            session_id,
-                            &context.recording,
-                            0,
-                        )
+                        if memory_first {
+                            ExternalRecordingArchive::create_memory_first(
+                                directory,
+                                session_id,
+                                &context.recording,
+                                true,
+                                0,
+                            )
+                        } else {
+                            ExternalRecordingArchive::create_raw(
+                                directory,
+                                session_id,
+                                &context.recording,
+                                0,
+                            )
+                        }
                     })
                     .and_then(|result| {
                         result
                             .map(Arc::new)
-                            .map_err(|error| {
-                                log::warn!("[remote-input] 原始录音归档不可用：{error}")
-                            })
+                            .map_err(|error| log::warn!("[remote-input] 原始录音归档不可用：{error}"))
                             .ok()
                     });
                 (archive, raw_archive)
@@ -450,7 +480,11 @@ mod tests {
         for id in sessions {
             for suffix in [".wav", ".raw.wav"] {
                 let path = directory.join(format!("{id}{suffix}"));
-                assert!(crate::fs_ops::is_file(&path), "missing {}", path.display());
+                assert!(
+                    crate::fs_ops::is_file(&path),
+                    "missing {}",
+                    path.display()
+                );
             }
         }
         let _ = crate::fs_ops::remove_dir_all(directory);
@@ -662,10 +696,7 @@ mod tests {
             recording.stop().await.unwrap();
         }
         assert_eq!(crate::fs_ops::read_dir(&directory).unwrap().count(), 3);
-        assert_eq!(
-            crate::fs_ops::read(directory.join("user.wav")).unwrap(),
-            b"keep"
-        );
+        assert_eq!(crate::fs_ops::read(directory.join("user.wav")).unwrap(), b"keep");
         let _ = crate::fs_ops::remove_dir_all(directory);
     }
 

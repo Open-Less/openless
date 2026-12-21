@@ -83,6 +83,16 @@ pub(crate) fn map_selection_error(lang: Language, error: &BackendError) -> (Phas
             return (Phase::Cancelled, no_selection_message(lang));
         }
         "selectionPolishWriteUnconfirmed" => return (Phase::Error, uncertain_write_message(lang)),
+        "selectionPolishAccessibilityRequired" => localized_selection_message(
+            lang,
+            "需要辅助功能权限才能读取和替换选区，请在系统设置中授权",
+            "Accessibility permission is required to read and replace selections; grant it in System Settings.",
+        ),
+        "selectionPolishSecureInputBlocked" => localized_selection_message(
+            lang,
+            "当前处于密码框或安全输入模式，为保护隐私未读取选区",
+            "Secure input or a password field is active; selection was not read.",
+        ),
         "selectionPolishSelectionTooLong" => localized_selection_message(
             lang,
             "无法完整读取选区，未替换",
@@ -125,6 +135,9 @@ pub(crate) fn map_selection_error(lang: Language, error: &BackendError) -> (Phas
             || msg.contains("413") =>
         {
             return (Phase::Error, capacity_failure_message(lang));
+        }
+        _ if error.code == BackendErrorCode::OutcomeUnknown => {
+            return (Phase::Error, uncertain_write_message(lang));
         }
         _ if error.code == BackendErrorCode::Persistence => localized_selection_message(
             lang,
@@ -185,7 +198,53 @@ impl Workspace {
 
     fn selection_error(&mut self, error: BackendError, cx: &mut Context<Self>) {
         let (phase, text) = map_selection_error(self.lang, &error);
-        log::warn!("Selection polish failed ({:?})", error.code);
+        log::warn!("Selection polish failed ({:?}): {}", error.code, error.message);
         self.selection_notice_with_phase(phase, text, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_accessibility_secure_input_and_outcome_unknown_errors() {
+        let zh = Language::new("zh-CN");
+        let en = Language::new("en");
+
+        let (phase, msg) = map_selection_error(
+            zh,
+            &BackendError::new(
+                BackendErrorCode::Platform,
+                "selectionPolishAccessibilityRequired",
+            ),
+        );
+        assert_eq!(phase, Phase::Error);
+        assert!(msg.contains("辅助功能权限"));
+
+        let (phase, msg) = map_selection_error(
+            en,
+            &BackendError::new(
+                BackendErrorCode::InvalidArgument,
+                "selectionPolishSecureInputBlocked",
+            ),
+        );
+        assert_eq!(phase, Phase::Cancelled);
+        assert!(msg.contains("password field"));
+
+        let (phase, msg) = map_selection_error(
+            zh,
+            &BackendError::new(
+                BackendErrorCode::OutcomeUnknown,
+                "Linux selection write result is unknown",
+            ),
+        );
+        assert_eq!(phase, Phase::Error);
+        assert!(msg.contains("可能已写入"));
+
+        assert!(is_silent_cancel(&BackendError::new(
+            BackendErrorCode::Cancelled,
+            "selection capture revoked",
+        )));
     }
 }

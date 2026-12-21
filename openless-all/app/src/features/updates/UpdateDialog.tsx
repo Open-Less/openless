@@ -222,8 +222,8 @@ function Progress({
 }
 
 function formatBytes(value: number) {
-  if (!Number.isFinite(value) || value <= 0) return '0 B';
-  if (value < 1024) return `${value} B`;
-  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
-  return `${(value / 1024 / 1024).toFixed(1)} MB`;
+  if (!Number.isFinite(value) || value <= 0) return '0\u00A0B';
+  if (value < 1024) return `${value}\u00A0B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)}\u00A0KB`;
+  return `${(value / 1024 / 1024).toFixed(1)}\u00A0MB`;
 }

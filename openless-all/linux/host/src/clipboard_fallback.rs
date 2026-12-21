@@ -15,6 +15,7 @@ pub enum ClipboardBackend {
     X11Xclip,
     X11Xsel,
     Fcitx5,
+    Native,
 }
 
 impl ClipboardBackend {
@@ -24,6 +25,7 @@ impl ClipboardBackend {
             Self::X11Xclip => "xclip",
             Self::X11Xsel => "xsel",
             Self::Fcitx5 => "fcitx5",
+            Self::Native => "native",
         }
     }
 }
@@ -34,6 +36,7 @@ pub fn clipboard_tool_present(backend: ClipboardBackend) -> bool {
         ClipboardBackend::X11Xclip => "xclip",
         ClipboardBackend::X11Xsel => "xsel",
         ClipboardBackend::Fcitx5 => return crate::fcitx5::available(),
+        ClipboardBackend::Native => return crate::clipboard::supported(),
     };
     let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
     executable_in_path(program, &path)
@@ -197,14 +200,19 @@ pub fn copy_to_system_clipboard(text: &str) -> Result<ClipboardBackend, BackendE
                 run_clipboard_tool("xsel", &["--clipboard", "--input"], text)
             }
             ClipboardBackend::Fcitx5 => crate::fcitx5::copy_to_clipboard(text),
+            ClipboardBackend::Native => crate::clipboard::write_text_receipt(text).and_then(|receipt| {
+                if receipt.is_some() {
+                    Ok(())
+                } else {
+                    Err(BackendError::new(
+                        BackendErrorCode::Unsupported,
+                        "native clipboard service unavailable",
+                    ))
+                }
+            }),
         };
         match attempt {
-            Ok(()) => {
-                if backend != ClipboardBackend::Fcitx5 && fcitx5_ready {
-                    let _ = crate::fcitx5::copy_to_clipboard(text);
-                }
-                return Ok(backend);
-            }
+            Ok(()) => return Ok(backend),
             Err(error)
                 if matches!(
                     error.code,
@@ -215,6 +223,12 @@ pub fn copy_to_system_clipboard(text: &str) -> Result<ClipboardBackend, BackendE
             }
             Err(error) => errors.push(error.to_string()),
         }
+    }
+    match crate::clipboard::write_text_receipt(text) {
+        Ok(Some(_)) => return Ok(ClipboardBackend::Native),
+        Ok(None) => {}
+        Err(error) if error.code == BackendErrorCode::OutcomeUnknown => return Err(error),
+        Err(error) => errors.push(error.to_string()),
     }
     let detail = if errors.is_empty() {
         "No Linux clipboard backend is available in this session (install wl-clipboard on Wayland or xclip/xsel on X11)".to_string()
@@ -256,10 +270,11 @@ pub fn read_primary_selection() -> Result<Option<String>, BackendError> {
     let has_wayland = wayland.as_deref().is_some_and(|v| !v.trim().is_empty());
     let has_x11 = x11.as_deref().is_some_and(|v| !v.trim().is_empty());
     let mut errors = Vec::new();
+    let mut saw_empty = false;
     if has_wayland {
         match read_tool_stdout("wl-paste", &["--primary", "--no-newline"]) {
             Ok(Some(text)) => return Ok(Some(text)),
-            Ok(None) => return Ok(None),
+            Ok(None) => saw_empty = true,
             Err(error) => errors.push(error),
         }
     }
@@ -270,12 +285,15 @@ pub fn read_primary_selection() -> Result<Option<String>, BackendError> {
         ] {
             match read_tool_stdout(program, args) {
                 Ok(Some(text)) => return Ok(Some(text)),
-                Ok(None) => return Ok(None),
+                Ok(None) => {
+                    saw_empty = true;
+                    break;
+                }
                 Err(error) => errors.push(error),
             }
         }
     }
-    if errors.is_empty() {
+    if saw_empty || errors.is_empty() {
         Ok(None)
     } else {
         Err(BackendError::new(

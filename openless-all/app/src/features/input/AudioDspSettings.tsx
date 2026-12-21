@@ -124,7 +124,7 @@ export function AudioDspSettings({
       </SettingRow>
       {draft.noiseReduction !== 'off' &&
         slider('noiseStrength', label('strength', 'Noise reduction strength'), 0, 100, '%')}
-      {slider('gainDb', stageLabels.amplifier, -50, 50, ' dB')}
+      {slider('gainDb', stageLabels.amplifier, -50, 50, '\u00A0dB')}
       <SettingRow label={stageLabels.agc}>
         <Toggle on={draft.agcEnabled} onToggle={() => save({ agcEnabled: !draft.agcEnabled })} />
       </SettingRow>
@@ -142,7 +142,7 @@ export function AudioDspSettings({
         <Toggle on={draft.vadEnabled} onToggle={() => save({ vadEnabled: !draft.vadEnabled })} />
       </SettingRow>
       {draft.vadEnabled &&
-        slider('vadThresholdDb', label('threshold', 'Speech gate threshold'), -100, 0, ' dB')}
+        slider('vadThresholdDb', label('threshold', 'Speech gate threshold'), -100, 0, '\u00A0dB')}
       <details style={{ marginTop: 10 }}>
         <summary style={{ cursor: 'pointer', fontSize: 12 }}>
           {label('tone', 'Tone and room adjustments')}
@@ -176,11 +176,12 @@ export function AudioDspSettings({
                 }}
               />
             </SettingRow>
-            {slider('equalizerPreampDb', label('preamp', 'Equalizer preamp'), -20, 20, ' dB')}
+            {slider('equalizerPreampDb', label('preamp', 'Equalizer preamp'), -20, 20, '\u00A0dB')}
             <div className="ol-grid-12 ol-grid-bands" style={{ padding: '12px 0' }}>
               {equalizerFrequencies.map((frequency, index) => (
-                <label key={frequency} style={{ fontSize: 12 }}>
-                  {frequency} · {draft.equalizerBandsDb[index]} dB
+                <label key={frequency} className="ol-text-numeric" style={{ fontSize: 12 }}>
+                  {frequency} · {draft.equalizerBandsDb[index]}
+                  {'\u00A0'}dB
                   <SolidSlider
                     aria-label={`${stageLabels.equalizer} ${frequency}`}
                     min={-15}

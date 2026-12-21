@@ -38,6 +38,7 @@ impl NativeAudioConsumer for AudioConsumerBridge {
 
 enum NativeStagedCapture {
     Cold(StagedRecorder),
+    #[allow(dead_code)]
     Warm(WarmStagedRecorder),
 }
 

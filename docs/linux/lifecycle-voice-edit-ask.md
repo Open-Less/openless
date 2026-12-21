@@ -20,21 +20,21 @@
   and clears standalone Ask. It never calls stop/transcribe/insert on lock.
   Returning to an active unlocked session reprobes microphones and previously
   enabled accessibility observation, without restarting any old recording.
-- Desktop capability discovery now advertises the Linux Voice Edit
-  coordinator. Actual AT-SPI target availability remains a runtime check.
-  Full-field replacement retains a verified postimage; `revert_voice_edit`
-  compares the entire field and caret/selection before a single-use undo.
-  Unknown write outcomes cannot be retried or automatically undone. The Linux
-  panel exposes undo and listens for state/lifecycle changes.
+- Desktop capability discovery advertises the Linux Voice Edit coordinator in
+  `openless-linux-runtime` (`linux/runtime/src/voice_edit.rs`); actual AT-SPI
+  target availability remains a runtime check. Full-field replacement retains a
+  verified postimage, `revert_voice_edit` compares the entire field and
+  caret/selection before a single-use undo, and `OutcomeUnknown` cannot be
+  retried or automatically undone. Note: the GPUI desktop shell
+  (`desktop/linux/main.rs`) currently ignores `DesktopEvent::VoiceEdit` and
+  `HideVoiceEdit` rather than rendering a dedicated Voice Edit undo panel.
 
 ## Native desktop and command socket
 
 [The Linux bootstrap](../../openless-all/desktop/linux/main.rs) connects [the desktop runtime](../../openless-all/linux/runtime/src/desktop.rs) to GPUI over a bounded channel. The command-line client uses the local control socket. Desktop launch, session locking and tray commands share the same backend and storage namespace.
 
-The selection shortcut invokes ordinary polish when voice instructions are disabled. With voice instructions enabled, press again to finish recording. The Ask conversation can apply an edit to a retained selection or keep the prior preview. A full-field Voice Edit commit or undo requires the original text field to regain focus during the countdown.
-
-The native Ask composer accepts PNG, JPEG and text PDFs. Attachment scopes, source validation and entry settings live in [openless-ask-host](../../openless-all/app/crates/openless-ask-host/src/). The [CLI adapter](../../openless-all/linux/runtime/src/ask.rs) keeps the existing command names for local clients. The desktop and CLI use separate conversations and revoke outstanding work on session changes.
+The selection shortcut invokes ordinary polish when voice instructions are disabled. With voice instructions enabled, press again to finish recording. Attachment scopes, source validation and entry settings for Ask live in [openless-ask-host](../../openless-all/app/crates/openless-ask-host/src/) (PNG, JPEG and text PDFs). The [CLI adapter](../../openless-all/linux/runtime/src/ask.rs) keeps the existing command names for local clients; desktop and CLI use separate conversations and revoke outstanding work on session changes.
 
 ## Verification
 
-Run `./build check linux --no-package` on Linux. The [desktop smoke check](../../.github/actions/smoke-desktop/action.yml) starts an installed DEB under private X11 and Wayland sessions and checks the capsule position, accessibility, Ask input, closing and reopening. Run `./build linux` to produce distribution packages. See [the Linux guide](../linux-cli-and-fallbacks.md) for the available input methods and fallback order.
+Run `./build check linux --no-package` on Linux. The [desktop smoke check](../../.github/actions/smoke-desktop/action.yml) starts an installed DEB under private X11 and Wayland sessions and checks capsule position, accessibility, disabled-Ask focus rejection, closing and reopening. Run `./build linux` to produce distribution packages. See [the Linux guide](../linux-cli-and-fallbacks.md) for the available input methods and fallback order.

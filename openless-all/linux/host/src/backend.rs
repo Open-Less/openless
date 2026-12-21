@@ -77,6 +77,8 @@ pub struct LinuxBackendBuilder {
     polish_failure_policy: PolishFailurePolicy,
     task_spawner: Option<Arc<dyn openless_core::TaskSpawner>>,
     local_asr_runtime: Option<Arc<crate::local_asr::LinuxLocalAsrRuntime>>,
+    #[cfg(target_os = "linux")]
+    text_access: Option<Arc<crate::TextAccess>>,
 }
 
 impl LinuxBackendBuilder {
@@ -92,19 +94,10 @@ impl LinuxBackendBuilder {
             Arc::new(LinuxTaskSpawner::capture_current()?);
         filesystem::install();
         config.platform_profile.capabilities.supports_local_asr = crate::local_asr::AVAILABLE;
-        config
-            .platform_profile
-            .capabilities
-            .supports_local_qwen3_mlx = false;
-        let usage_recorder = match openless_core::usage_ledger::UsageLedger::at_data_dir(
-            &config.data_dir,
-        )
-        .and_then(|ledger| {
-            openless_core::usage_ledger::UsageRecorder::start_with_change_listener(
-                Arc::new(ledger),
-                on_usage_changed,
-            )
-        }) {
+        config.platform_profile.capabilities.supports_local_qwen3_mlx = false;
+        let usage_recorder = match openless_core::usage_ledger::UsageLedger::at_data_dir(&config.data_dir).and_then(|ledger| openless_core::usage_ledger::UsageRecorder::start_with_change_listener(
+            Arc::new(ledger), on_usage_changed,
+        )) {
             Ok(recorder) => Some(Arc::new(recorder)),
             Err(error) => {
                 log::warn!("service usage unavailable: {error}");
@@ -135,8 +128,7 @@ impl LinuxBackendBuilder {
             transcription.register(*provider_type, Arc::clone(&cloud_transcription))?;
         }
         let local_asr = Arc::new(crate::local_asr::LinuxLocalAsrRuntime::new(
-            config.data_dir.clone(),
-            config.data_dir.join("models"),
+            config.data_dir.clone(), config.data_dir.join("models"),
         ));
         if crate::local_asr::AVAILABLE {
             for provider in ["sherpa-onnx", "sherpa-onnx-local"] {
@@ -205,13 +197,18 @@ impl LinuxBackendBuilder {
             polish_failure_policy: PolishFailurePolicy::UseRawText,
             task_spawner: None,
             local_asr_runtime: None,
+            #[cfg(target_os = "linux")]
+            text_access: None,
         }
     }
 
-    fn with_local_asr_runtime(
-        mut self,
-        runtime: Arc<crate::local_asr::LinuxLocalAsrRuntime>,
-    ) -> Self {
+    #[cfg(target_os = "linux")]
+    pub fn with_text_access(mut self, text_access: Arc<crate::TextAccess>) -> Self {
+        self.text_access = Some(text_access);
+        self
+    }
+
+    fn with_local_asr_runtime(mut self, runtime: Arc<crate::local_asr::LinuxLocalAsrRuntime>) -> Self {
         self.local_asr_runtime = Some(runtime);
         self
     }
@@ -300,9 +297,7 @@ impl LinuxBackendBuilder {
         };
         let settings_runtime = self.settings_runtime.unwrap_or(default_settings_runtime);
         let mut services = self.services.unwrap_or_else(BackendServices::unsupported);
-        services.platform = Arc::new(LinuxPlatformApi::new(
-            self.config.platform_capabilities().clone(),
-        ));
+        services.platform = Arc::new(LinuxPlatformApi::new(self.config.platform_capabilities().clone()));
         let host_actions = self
             .host_actions
             .unwrap_or_else(|| Arc::new(LinuxHostActions::default()));
@@ -327,6 +322,13 @@ impl LinuxBackendBuilder {
             dictation_engine.register_omni(*provider_type, Arc::clone(&omni))?;
         }
         let backend_slot = crate::qa::backend_slot();
+        #[cfg(target_os = "linux")]
+        let qa_runtime = Arc::new(LinuxQaRuntime::with_text_access(
+            Arc::clone(&backend_slot),
+            Arc::clone(&credential_store),
+            self.text_access,
+        ));
+        #[cfg(not(target_os = "linux"))]
         let qa_runtime = Arc::new(LinuxQaRuntime::new(
             Arc::clone(&backend_slot),
             Arc::clone(&credential_store),
@@ -341,12 +343,11 @@ impl LinuxBackendBuilder {
             8443,
             crate::remote_input::remote_input_locale(&self.config.locale),
         )?);
-        let local_asr_runtime = self.local_asr_runtime.unwrap_or_else(|| {
-            Arc::new(crate::local_asr::LinuxLocalAsrRuntime::new(
-                self.config.data_dir.clone(),
-                self.config.data_dir.join("models"),
-            ))
-        });
+        let local_asr_runtime = self.local_asr_runtime.unwrap_or_else(|| Arc::new(
+            crate::local_asr::LinuxLocalAsrRuntime::new(
+                self.config.data_dir.clone(), self.config.data_dir.join("models"),
+            ),
+        ));
         let base = repositories.preferences.get().local_asr_models_base_dir;
         let root = std::path::Path::new(&base);
         let models_root = if root.is_absolute() {
@@ -660,32 +661,16 @@ mod tests {
 
     #[tokio::test]
     async fn production_usage_ledger_is_available_and_notifies_without_polling() {
-        let data_dir =
-            std::env::temp_dir().join(format!("openless-usage-{}", uuid::Uuid::new_v4()));
+        let data_dir = std::env::temp_dir().join(format!("openless-usage-{}", uuid::Uuid::new_v4()));
         let (send, receive) = std::sync::mpsc::channel();
         let builder = LinuxBackendBuilder::from_shared_providers_with_usage_listener(
-            BackendConfig {
-                data_dir: data_dir.clone(),
-                ..BackendConfig::for_profile(default_linux_platform_profile())
-            },
-            move || {
-                let _ = send.send(());
-            },
-        )
-        .unwrap();
-        let recorder = builder
-            .services
-            .as_ref()
-            .unwrap()
-            .usage_recorder
-            .as_ref()
-            .unwrap()
-            .clone();
+            BackendConfig { data_dir: data_dir.clone(), ..BackendConfig::for_profile(default_linux_platform_profile()) },
+            move || { let _ = send.send(()); },
+        ).unwrap();
+        let recorder = builder.services.as_ref().unwrap().usage_recorder.as_ref().unwrap().clone();
         assert!(recorder.snapshot().unwrap().0.is_empty());
         recorder.clear().unwrap();
-        receive
-            .recv_timeout(std::time::Duration::from_secs(2))
-            .unwrap();
+        receive.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
         assert!(openless_core::store::database_path(&data_dir).is_file());
         drop(builder);
         drop(recorder);
@@ -987,25 +972,15 @@ mod tests {
         for (engine, available) in [
             (openless_core::LocalAsrRuntime::Generic, false),
             (openless_core::LocalAsrRuntime::Foundry, false),
-            (
-                openless_core::LocalAsrRuntime::SherpaOnnx,
-                crate::local_asr::AVAILABLE,
-            ),
+            (openless_core::LocalAsrRuntime::SherpaOnnx, crate::local_asr::AVAILABLE),
         ] {
             let status = api.runtime_status(engine).await.unwrap();
             assert_eq!(status.available, available);
             assert!(!status.loaded);
             let models = api.list_models(engine).await.unwrap();
-            if available {
-                assert!(!models.is_empty());
-            }
+            if available { assert!(!models.is_empty()); }
         }
-        assert!(api
-            .storage_settings()
-            .await
-            .unwrap()
-            .models_root_dir
-            .is_absolute());
+        assert!(api.storage_settings().await.unwrap().models_root_dir.is_absolute());
         runtime.backend.shutdown().await.unwrap();
         let _ = std::fs::remove_dir_all(data_dir);
     }

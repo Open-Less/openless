@@ -29,12 +29,12 @@ impl Workspace {
         };
         let compact = self.size.width < 855.;
         let header = row()
-            .gap(dp(if compact { 8. } else { 14. }))
+            .gap(dp(if compact { 8. } else { 16. }))
             .child(
                 img("app/logo.png")
                     .size(dp(if compact { 36. } else { 56. }))
                     .flex_shrink_0()
-                    .rounded(dp(12.)),
+                    .rounded(radius::md()),
             )
             .child(
                 col()
@@ -42,7 +42,7 @@ impl Workspace {
                     .flex_1()
                     .overflow_hidden()
                     .child(label("OpenLess", 17., p.ink).font_weight(FontWeight::SEMIBOLD))
-                    .child(paragraph(
+                    .child(p.tabular(paragraph(
                         format!(
                             "{} · v{}",
                             self.t("modal.about.tagline"),
@@ -50,7 +50,7 @@ impl Workspace {
                         ),
                         12.,
                         p.muted,
-                    )),
+                    ))),
             );
         #[cfg(not(target_os = "linux"))]
         let header = header.child(self.update_button(UpdateChannel::Stable, compact, cx));
@@ -170,16 +170,35 @@ impl Workspace {
             false,
             cx,
         )));
+        #[cfg(not(target_os = "linux"))]
+        let update_error = self.updates.check_error.clone().map(|(msg, channel)| {
+            row()
+                .w_full()
+                .p(dp(12.))
+                .gap(dp(10.))
+                .rounded(radius::inner(radius::CARD, 16.))
+                .bg(p.red.opacity(0.08))
+                .child(paragraph(msg, 13., p.red).flex_1())
+                .child(
+                    p.button("retry-update-check", self.t("emptyStates.tryAgain"))
+                        .on_press(self.click(cx, move |s, _, cx| {
+                            s.check_update(channel, false, cx)
+                        })),
+                )
+        });
         #[cfg(target_os = "linux")]
         let beta = beta.child(row().justify_end().child(link(
             self.t("settings.about.openReleases"),
             format!("{REPOSITORY}/releases"),
         )));
-        col()
+        let page = col()
             .gap(dp(16.))
-            .child(self.group_card("").child(header))
-            .child(resources)
-            .child(more)
-            .child(beta)
+            .child(self.group_card("").child(header));
+        #[cfg(not(target_os = "linux"))]
+        let page = page.child(crate::motion::Disclosure {
+            id: "about-update-error".into(),
+            body: update_error,
+        });
+        page.child(resources).child(more).child(beta)
     }
 }

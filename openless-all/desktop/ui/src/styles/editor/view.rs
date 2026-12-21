@@ -6,6 +6,7 @@ fn control(
     name: SharedString,
     index: usize,
     height: f32,
+    corner: Rems,
     e: &Editor,
     p: Palette,
 ) -> Div {
@@ -23,12 +24,12 @@ fn control(
         } else {
             transparent_black()
         })
-        .rounded(dp(15.))
+        .rounded(corner)
         .text_size(dp(13.))
         .line_height(dp(21.))
         .px(dp(12.))
         .bg(if height > 36. { p.bg } else { p.surface })
-        .when(height > 36., |d| d.py(dp(11.)))
+        .when(height > 36., |d| d.py(dp(12.)))
         .text_color(p.ink);
     let mut container = div().w_full().min_w_0().child(field);
     if e.reveal.get() == Some(state.entity_id()) {
@@ -69,9 +70,9 @@ fn field_title(text: SharedString, p: Palette) -> Div {
 fn group(p: Palette) -> Div {
     col()
         .flex_shrink_0()
-        .p(dp(16.))
+        .p(dp(8.))
         .gap(dp(12.))
-        .rounded(dp(16.))
+        .rounded(radius::inner(radius::DIALOG, 16.))
         .border_1()
         .border_color(p.line)
         .bg(p.ink.opacity(0.04))
@@ -81,6 +82,9 @@ impl Workspace {
     pub(crate) fn style_editor_layer(&self, w: &Window, cx: &Context<Self>) -> Option<AnyElement> {
         let layer = &self.motion.drawer;
         let Some(e) = self.packs.editor.as_ref() else {
+            if self.packs.creating {
+                return Some(self.style_editor_loading_layer(w, cx));
+            }
             return layer.fade_out(w);
         };
         let p = self.p;
@@ -109,7 +113,7 @@ impl Workspace {
                 )),
                 _ => None,
             };
-            let mut field = col().w_full().gap(dp(6.)).flex_shrink_0();
+            let mut field = col().w_full().gap(dp(8.)).flex_shrink_0();
             if let Some((hint, count, value)) = prompt {
                 field = field
                     .child(
@@ -118,9 +122,12 @@ impl Workspace {
                             .gap(dp(8.))
                             .child(field_title(title.clone(), p))
                             .child(
-                                p.badge(self.lang.count(count, value.encode_utf16().count()))
-                                    .rounded_full()
-                                    .bg(p.ink.opacity(0.06)),
+                                p.numeric_badge(
+                                    self.lang.count(count, value.encode_utf16().count()),
+                                    68.,
+                                )
+                                .rounded_full()
+                                .bg(p.ink.opacity(0.06)),
                             ),
                     )
                     .child(paragraph(self.t(hint), 11.5, p.secondary));
@@ -128,7 +135,7 @@ impl Workspace {
                 field = field.child(field_title(title.clone(), p));
             }
             field
-                .child(control(state, title, i, property.height(), e, p))
+                .child(control(state, title, i, property.height(), radius::md(), e, p))
                 .when(*property == Property::Model, |d| {
                     d.child(paragraph(
                         self.t("style.pack.fieldModelHint"),
@@ -155,7 +162,7 @@ impl Workspace {
             .min_h_0()
             .overflow_y_scroll()
             .gap(dp(16.))
-            .p(dp(18.))
+            .p(dp(16.))
             .pb(dp(120.))
             .child(meta)
             .children(fields().skip(4).take(1).map(item))
@@ -173,7 +180,7 @@ impl Workspace {
             .w(dp(760.))
             .max_w_full()
             .bg(p.card)
-            .rounded(dp(30.))
+            .rounded(radius::dialog())
             .shadow_xl()
             .occlude()
             .overflow_hidden()
@@ -209,6 +216,156 @@ impl Workspace {
                 .into_any_element(),
         )
     }
+
+    fn style_editor_loading_layer(&self, w: &Window, cx: &Context<Self>) -> AnyElement {
+        let layer = &self.motion.drawer;
+        let p = self.p;
+        let opened = self.packs.creating_opened.unwrap_or_else(Instant::now);
+        let columns = if self.prefs.stacked_row_layout || self.size.width < 830. {
+            1
+        } else {
+            2
+        };
+        let description = self.t(if self.packs.selection {
+            "style.pack.selectionPromptEditorDesc"
+        } else {
+            "style.pack.dictationPromptEditorDesc"
+        });
+        let pill_skel = |w_dp: f32| {
+            div()
+                .w(dp(w_dp))
+                .h(dp(24.))
+                .rounded_full()
+                .bg(p.line.opacity(0.75))
+                .flex_shrink_0()
+        };
+        let header = col()
+            .flex_shrink_0()
+            .gap(dp(8.))
+            .px(dp(16.))
+            .py(dp(16.))
+            .border_b_1()
+            .border_color(p.line)
+            .child(
+                row()
+                    .gap(dp(12.))
+                    .items_start()
+                    .child(
+                        col()
+                            .flex_1()
+                            .gap(dp(6.))
+                            .child(
+                                label(self.t("style.pack.editorTitle"), 15., p.ink)
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .child(row().h(dp(24.)).gap(dp(8.)).child(pill_skel(64.)).child(pill_skel(88.)))
+                            .child(paragraph(description, 12., p.secondary)),
+                    )
+                    .child(
+                        div()
+                            .w(dp(96.))
+                            .h(dp(27.))
+                            .rounded(radius::md())
+                            .bg(p.line.opacity(0.65))
+                            .flex_shrink_0(),
+                    )
+                    .child(
+                        p.tool("editor-close", "x", self.t("style.pack.closeEditor"))
+                            .size(dp(27.))
+                            .on_press(
+                                self.click(cx, |s, w, cx| s.close_style_editor(false, w, cx)),
+                            ),
+                    ),
+            )
+            .child(div().min_h(dp(20.)).flex_shrink_0());
+        let field_skel = |h_dp: f32| {
+            col()
+                .w_full()
+                .gap(dp(8.))
+                .child(div().w(dp(92.)).h(dp(12.)).rounded(dp(6.)).bg(p.line.opacity(0.75)))
+                .child(
+                    div()
+                        .w_full()
+                        .h(dp(h_dp))
+                        .rounded(radius::md())
+                        .bg(p.bg)
+                        .border_1()
+                        .border_color(p.line.opacity(0.6)),
+                )
+        };
+        let doc_lines = crate::skeleton::fill_rows(
+            (self.size.height - 480.).clamp(140., 360.),
+            26.,
+            5,
+            14,
+        );
+        let body = col()
+            .id("editor-content-loading")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap(dp(16.))
+            .p(dp(16.))
+            .pb(dp(120.))
+            .child(
+                div()
+                    .grid()
+                    .grid_cols(columns)
+                    .w_full()
+                    .gap(dp(16.))
+                    .flex_shrink_0()
+                    .children((0..4).map(|_| field_skel(36.))),
+            )
+            .child(field_skel(76.))
+            .child(
+                div()
+                    .grid()
+                    .grid_cols(columns)
+                    .w_full()
+                    .gap(dp(16.))
+                    .flex_shrink_0()
+                    .children((0..2).map(|_| field_skel(36.))),
+            )
+            .child(crate::skeleton::document_lines(
+                "style-create-prompt-skel",
+                p,
+                doc_lines,
+            ));
+        let panel = col()
+            .id("style-editor")
+            .relative()
+            .h_full()
+            .w(dp(760.))
+            .max_w_full()
+            .bg(p.card)
+            .rounded(radius::dialog())
+            .shadow_xl()
+            .occlude()
+            .overflow_hidden()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(header)
+            .child(body);
+        row()
+            .id("style-backdrop")
+            .map(crate::access::modal)
+            .absolute()
+            .inset_0()
+            .size_full()
+            .justify_end()
+            .occlude()
+            .p(px(16.))
+            .on_click(self.click(cx, |s, w, cx| s.close_style_editor(false, w, cx)))
+            .child(layer.scrim(
+                Hsla::from(rgb(0x03050a)).opacity(if p.dark { 0.58 } else { 0.26 }),
+                w,
+            ))
+            .child(
+                layer
+                    .panel
+                    .show(opened, crate::motion::Effect::Drawer, panel, w),
+            )
+            .into_any_element()
+    }
     fn editor_header(&self, e: &Editor, cx: &Context<Self>) -> Div {
         let p = self.p;
         let pack = &e.draft;
@@ -225,15 +382,11 @@ impl Workspace {
                 .h(dp(24.))
                 .flex_shrink_0()
         };
-        let title = row()
+        let badges = row()
             .gap(dp(8.))
             .w_full()
-            .flex_wrap()
-            .child(
-                label(self.t("style.pack.editorTitle"), 15., p.ink)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .flex_shrink_0(),
-            )
+            .h(dp(24.))
+            .overflow_hidden()
             .child(
                 badge(self.t("style.pack.imported"))
                     .bg(p.subtle)
@@ -260,38 +413,46 @@ impl Workspace {
         } else {
             "style.pack.activate"
         });
+        let action_fg = if active { p.text } else { white() };
         let key = pack.id.clone();
-        let activate = p
+        let activate_shell = p
             .solid(
                 "editor-activate",
                 if active { p.surface } else { p.accent() },
             )
             .named(action.clone())
-            .h(dp(27.))
-            .px(dp(12.))
-            .child(icon("check", 14., if active { p.text } else { white() }))
-            .child(action)
             .when_else(
                 active || e.saving || self.packs.activating,
                 |d| d.opacity(0.55).cursor_default(),
                 |d| d.on_press(self.click(cx, move |s, _, cx| s.activate_style(key.clone(), cx))),
             );
+        let activate = p
+            .morph("editor-activate-morph", activate_shell, action, action_fg)
+            .height(27.)
+            .pad_x(12.)
+            .leading("check", 14., action_fg);
         col()
             .flex_shrink_0()
-            .gap(dp(6.))
-            .px(dp(18.))
+            .gap(dp(8.))
+            .px(dp(16.))
             .py(dp(16.))
             .border_b_1()
             .border_color(p.line)
             .child(
                 row()
-                    .gap(dp(10.))
+                    .gap(dp(12.))
                     .items_start()
-                    .child(col().flex_1().gap(dp(4.)).child(title).child(paragraph(
-                        description,
-                        12.,
-                        p.secondary,
-                    )))
+                    .child(
+                        col()
+                            .flex_1()
+                            .gap(dp(6.))
+                            .child(
+                                label(self.t("style.pack.editorTitle"), 15., p.ink)
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .child(badges)
+                            .child(paragraph(description, 12., p.secondary)),
+                    )
                     .child(activate)
                     .child(
                         p.tool("editor-close", "x", self.t("style.pack.closeEditor"))
@@ -301,32 +462,26 @@ impl Workspace {
                             ),
                     ),
             )
-            .child(
-                div()
-                    .min_h(dp(18.))
-                    .flex_shrink_0()
-                    .when_some(e.problem.clone(), |d, text| {
-                        d.child(paragraph(text, 12., p.red))
-                    }),
-            )
+            .child(crate::motion::Disclosure {
+                id: "style-editor-problem".into(),
+                body: Some(
+                    div()
+                        .w_full()
+                        .min_h(dp(20.))
+                        .flex_shrink_0()
+                        .when_some(e.problem.clone(), |d, text| {
+                            d.child(paragraph(text, 12., p.red))
+                        }),
+                ),
+            })
     }
 
     fn runtime_directives(&self, e: &Editor) -> Div {
         let p = self.p;
-        let mut card = group(p).child(
-            col()
-                .gap(dp(4.))
-                .child(field_title(self.t("style.pack.runtimeTitle"), p))
-                .child(paragraph(
-                    self.t("style.pack.runtimeDesc"),
-                    12.,
-                    p.secondary,
-                )),
-        );
-        if let Some(error) = &e.preview_error {
-            return card.child(paragraph(error.clone(), 12., p.red));
-        }
-        if let Some(preview) = &e.preview {
+        let inner = if let Some(error) = &e.preview_error {
+            col().w_full().child(paragraph(error.clone(), 12., p.red))
+        } else if let Some(preview) = &e.preview {
+            let mut list = col().w_full().gap(dp(12.));
             for (key, body, enabled) in [
                 (
                     "Context",
@@ -350,12 +505,12 @@ impl Workspace {
                 } else {
                     "style.pack.runtimeInactive"
                 });
-                card = card.child(
+                list = list.child(
                     col()
-                        .gap(dp(5.))
+                        .gap(dp(4.))
                         .p(dp(12.))
                         .bg(p.bg)
-                        .rounded(dp(14.))
+                        .rounded(radius::inner(radius::LG, 8.))
                         .child(
                             row()
                                 .justify_between()
@@ -379,14 +534,44 @@ impl Workspace {
                         )),
                 );
             }
+            list.child(paragraph(
+                self.t("style.pack.runtimePreviewOmittedFrontApp"),
+                11.5,
+                p.secondary,
+            ))
         } else {
-            card = card.child(label(self.t("common.loading"), 12., p.muted));
-        }
-        card.child(paragraph(
-            self.t("style.pack.runtimePreviewOmittedFrontApp"),
-            11.5,
-            p.secondary,
-        ))
+            col()
+                .w_full()
+                .gap(dp(12.))
+                .child(crate::skeleton::list_rows_sized(
+                    "style-runtime-skel",
+                    p,
+                    3,
+                    76.,
+                    12.,
+                    false,
+                ))
+                .child(paragraph(
+                    self.t("style.pack.runtimePreviewOmittedFrontApp"),
+                    11.5,
+                    p.secondary,
+                ))
+        };
+        group(p)
+            .child(
+                col()
+                    .gap(dp(4.))
+                    .child(field_title(self.t("style.pack.runtimeTitle"), p))
+                    .child(paragraph(
+                        self.t("style.pack.runtimeDesc"),
+                        12.,
+                        p.secondary,
+                    )),
+            )
+            .child(crate::motion::Disclosure {
+                id: "style-runtime-body".into(),
+                body: Some(inner),
+            })
     }
 
     fn style_metadata(&self, e: &Editor, columns: u16) -> Div {
@@ -422,7 +607,7 @@ impl Workspace {
                             col()
                                 .gap(dp(4.))
                                 .p(dp(12.))
-                                .rounded(dp(14.))
+                                .rounded(radius::inner(radius::DIALOG, 16.))
                                 .bg(p.bg)
                                 .child(paragraph(self.t(name), 11.5, p.secondary))
                                 .child(paragraph(value, 13., p.ink))
@@ -459,59 +644,88 @@ impl Workspace {
                     )
                     .child(add("add-example")),
             )
-            .when(e.examples.is_empty(), |d| {
-                d.child(
-                    self.empty_state(
-                        "style-examples-empty",
-                        EmptySize::Row,
-                        EmptyKind::FirstUse,
-                        self.t("emptyStates.firstUse.examplesTitle"),
-                    )
-                    .primary(EmptyAction::new(
-                        "first-example",
-                        self.t("emptyStates.firstUse.examplesAdd"),
-                        self.click(cx, |s, w, cx| s.add_style_example(w, cx)),
-                    )),
-                )
-            })
-            .children(e.examples.iter().enumerate().map(|(i, fields)| {
-                let key = fields[0].entity_id();
-                let start = e.fields.len() + i * 3;
-                let heading = row()
-                    .gap(dp(8.))
-                    .child(label(format!("#{}", i + 1), 12., p.secondary))
-                    .child(
-                        control(&fields[0], example_title(self.lang, i), start, 36., e, p).flex_1(),
-                    )
-                    .child(
-                        p.tool(("remove-example", key), "trash", self.t("common.delete"))
-                            .when(!e.saving, |d| {
-                                d.on_press(
-                                    self.click(cx, move |s, w, cx| {
-                                        s.remove_style_example(key, w, cx)
-                                    }),
+            .child(crate::motion::Disclosure {
+                id: "style-examples-body".into(),
+                body: Some(
+                    col()
+                        .w_full()
+                        .gap(dp(12.))
+                        .when(e.examples.is_empty(), |d| {
+                            d.child(
+                                self.empty_state(
+                                    "style-examples-empty",
+                                    EmptySize::Row,
+                                    EmptyKind::FirstUse,
+                                    self.t("emptyStates.firstUse.examplesTitle"),
                                 )
-                            }),
-                    );
-                let text = div()
-                    .grid()
-                    .grid_cols(columns)
-                    .gap(dp(12.))
-                    .w_full()
-                    .children(
-                        [
-                            ("style.pack.exampleInput", 1),
-                            ("style.pack.exampleOutput", 2),
-                        ]
-                        .map(|(name, n)| {
-                            col()
-                                .gap(dp(6.))
-                                .child(field_title(self.t(name), p))
-                                .child(control(&fields[n], self.t(name), start + n, 110., e, p))
-                        }),
-                    );
-                group(p).child(heading).child(text)
-            }))
+                                .primary(EmptyAction::new(
+                                    "first-example",
+                                    self.t("emptyStates.firstUse.examplesAdd"),
+                                    self.click(cx, |s, w, cx| s.add_style_example(w, cx)),
+                                )),
+                            )
+                        })
+                        .children(e.examples.iter().enumerate().map(|(i, fields)| {
+                            let key = fields[0].entity_id();
+                            let start = e.fields.len() + i * 3;
+                            let inner_r = radius::inner(radius::LG, 8.);
+                            let heading = row()
+                                .gap(dp(8.))
+                                .child(
+                                    p.numeric(format!("#{}", i + 1), 12., p.secondary)
+                                        .min_w(dp(24.))
+                                        .flex_shrink_0(),
+                                )
+                                .child(
+                                    control(
+                                        &fields[0],
+                                        example_title(self.lang, i),
+                                        start,
+                                        36.,
+                                        inner_r,
+                                        e,
+                                        p,
+                                    )
+                                    .flex_1(),
+                                )
+                                .child(
+                                    p.tool(("remove-example", key), "trash", self.t("common.delete"))
+                                        .rounded(inner_r)
+                                        .when(!e.saving, |d| {
+                                            d.on_press(self.click(cx, move |s, w, cx| {
+                                                s.remove_style_example(key, w, cx)
+                                            }))
+                                        }),
+                                );
+                            let text = div()
+                                .grid()
+                                .grid_cols(columns)
+                                .gap(dp(12.))
+                                .w_full()
+                                .children(
+                                    [
+                                        ("style.pack.exampleInput", 1),
+                                        ("style.pack.exampleOutput", 2),
+                                    ]
+                                    .map(|(name, n)| {
+                                        col()
+                                            .gap(dp(8.))
+                                            .child(field_title(self.t(name), p))
+                                            .child(control(
+                                                &fields[n],
+                                                self.t(name),
+                                                start + n,
+                                                110.,
+                                                inner_r,
+                                                e,
+                                                p,
+                                            ))
+                                    }),
+                                );
+                            group(p).child(heading).child(text)
+                        })),
+                ),
+            })
     }
 
     fn editor_dock(&self, e: &Editor, cx: &Context<Self>) -> Div {
@@ -521,9 +735,9 @@ impl Workspace {
             row()
                 .id(id)
                 .gap(dp(4.))
-                .p(dp(5.))
+                .p(dp(4.))
                 .flex_shrink_0()
-                .rounded(dp(24.))
+                .rounded_full()
                 .shadow_md()
                 .occlude()
                 .bg(p.card.opacity(0.97))
@@ -544,12 +758,36 @@ impl Workspace {
         let id = e.initial.id.clone();
         let remove = id.clone();
         let publish = self.packs.market.signed_in;
+        let publish_key = if e.initial.origin_pack_id.is_some() {
+            "style.pack.updateMarketplace"
+        } else {
+            "style.pack.publishMarketplace"
+        };
+        let publish_label = self.t(publish_key);
+        let publish_shell = p
+            .control("editor-publish-btn")
+            .named(publish_label.clone())
+            .rounded_full()
+            .text_color(p.text)
+            .when_else(
+                publish && !e.saving,
+                |d| d.on_press(self.click(cx, |s, w, cx| s.save_style(true, w, cx))),
+                |d| {
+                    let hint = self.t("style.pack.publishDisabledHint");
+                    d.opacity(0.55).cursor_default().hover_label(hint)
+                },
+            );
         let left = pill("style-share")
             .child(
                 ghost("style.pack.exportZip", "archive", p.text).when(!e.saving, |d| {
                     d.on_press(self.click(cx, move |s, _, cx| {
                         if s.packs.editor.as_ref().is_some_and(Editor::dirty) {
-                            s.toast(s.t("style.pack.exportDirtyFirst"), true, cx);
+                            s.toast_action(
+                                s.t("style.pack.exportDirtyFirst"),
+                                s.t("desktop.saveAndExport"),
+                                std::rc::Rc::new(|s, w, cx| s.save_style_with(false, true, w, cx)),
+                                cx,
+                            );
                         } else {
                             s.export_style(&id, cx);
                         }
@@ -557,23 +795,10 @@ impl Workspace {
                 }),
             )
             .child(
-                ghost(
-                    if e.initial.origin_pack_id.is_some() {
-                        "style.pack.updateMarketplace"
-                    } else {
-                        "style.pack.publishMarketplace"
-                    },
-                    "cloud",
-                    p.text,
-                )
-                .when_else(
-                    publish && !e.saving,
-                    |d| d.on_press(self.click(cx, |s, w, cx| s.save_style(true, w, cx))),
-                    |d| {
-                        let hint = self.t("style.pack.publishDisabledHint");
-                        d.opacity(0.55).cursor_default().hover_label(hint)
-                    },
-                ),
+                p.morph("editor-publish-morph", publish_shell, publish_label, p.text)
+                    .height(27.)
+                    .pad_x(10.)
+                    .leading("cloud", 14., p.text),
             );
         let save_label = self.t("style.pack.save");
         let save_name = self.t(if e.saving {

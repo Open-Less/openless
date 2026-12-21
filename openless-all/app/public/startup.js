@@ -13,6 +13,27 @@ const resolvedTheme =
       : 'light';
 document.documentElement.dataset.olTheme = resolvedTheme;
 document.documentElement.style.colorScheme = resolvedTheme;
+let storedLocale = null;
+try {
+  storedLocale = localStorage.getItem('ol.locale');
+} catch {
+  /* Storage can be disabled; navigator.language is the fallback. */
+}
+const supportedLocales = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'es', 'fr', 'de'];
+const resolvedLocale = supportedLocales.includes(storedLocale)
+  ? storedLocale
+  : (() => {
+      const nav = (navigator.language || '').toLowerCase();
+      if (nav.startsWith('zh')) {
+        return nav.includes('hant') || nav.includes('tw') || nav.includes('hk') || nav.includes('mo')
+          ? 'zh-TW'
+          : 'zh-CN';
+      }
+      const primary = nav.split('-')[0];
+      return supportedLocales.includes(primary) ? primary : 'en';
+    })();
+document.documentElement.lang = resolvedLocale;
+document.documentElement.dir = 'ltr';
 const kind = new URLSearchParams(location.search).get('window');
 if (
   [

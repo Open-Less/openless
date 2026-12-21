@@ -178,8 +178,8 @@ impl Workspace {
                 row()
                     .id(key)
                     .gap(dp(8.))
-                    .p(dp(11.))
-                    .rounded(dp(12.))
+                    .p(dp(12.))
+                    .rounded(radius::inner(radius::DIALOG, 20.))
                     .cursor_pointer()
                     .bg(if selected { p.subtle } else { p.card })
                     .child(p.check(selected))
@@ -231,7 +231,7 @@ impl Workspace {
                         13.,
                         p.secondary,
                     ))
-                    .child(label(progress, 13., p.ink));
+                    .child(p.numeric(progress, 13., p.ink));
                 for (index, item) in view
                     .conflicts
                     .iter()
@@ -276,7 +276,10 @@ impl Workspace {
                                 .child(p.check(active))
                                 .child(label(self.t(key), 13., p.text))
                                 .when_some(name.as_ref(), |d, name| {
-                                    d.child(label(name.clone(), 12., p.muted).overflow_hidden())
+                                    d.child(
+                                        p.truncated(name.clone(), 12., FontWeight::NORMAL, p.muted)
+                                            .flex_1(),
+                                    )
                                 })
                                 .on_press(self.click(cx, move |s, _, cx| {
                                     if s.settings.cloud.busy {
@@ -294,26 +297,40 @@ impl Workspace {
                 }
                 if total > PAGE {
                     let pages = total.div_ceil(PAGE);
-                    let button = |id: &'static str, index: usize| {
-                        p.button(id, self.t(id))
-                            .on_press(self.click(cx, move |s, _, cx| {
-                                if let Some(r) = s.settings.cloud.review.as_mut() {
-                                    r.page = index;
-                                    cx.notify()
-                                }
-                            }))
+                    let button = |id: &'static str, index: usize, enabled: bool| {
+                        p.button(id, self.t(id)).when_else(
+                            enabled,
+                            |d| {
+                                d.on_press(self.click(cx, move |s, _, cx| {
+                                    if let Some(r) = s.settings.cloud.review.as_mut() {
+                                        r.page = index;
+                                        cx.notify()
+                                    }
+                                }))
+                            },
+                            |d| d.opacity(0.35).cursor_default(),
+                        )
                     };
                     contents = contents.child(
                         row()
                             .gap(dp(10.))
                             .justify_center()
-                            .when(review.page > 0, |d| {
-                                d.child(button("cloudSyncE2ee.previous", review.page - 1))
-                            })
-                            .child(label(format!("{} / {pages}", review.page + 1), 13., p.text))
-                            .when(review.page + 1 < pages, |d| {
-                                d.child(button("cloudSyncE2ee.next", review.page + 1))
-                            }),
+                            .child(button(
+                                "cloudSyncE2ee.previous",
+                                review.page.saturating_sub(1),
+                                review.page > 0,
+                            ))
+                            .child(
+                                p.numeric(format!("{} / {pages}", review.page + 1), 13., p.text)
+                                    .min_w(dp(48.))
+                                    .justify_center()
+                                    .flex_shrink_0(),
+                            )
+                            .child(button(
+                                "cloudSyncE2ee.next",
+                                (review.page + 1).min(pages.saturating_sub(1)),
+                                review.page + 1 < pages,
+                            )),
                     )
                 }
             }
@@ -327,12 +344,15 @@ impl Workspace {
             }
         }
         contents
-            .when(!review.current(&self.desktop.core), |d| {
-                d.child(paragraph(
-                    self.t("cloudSyncE2ee.errors.changed"),
-                    13.,
-                    p.red,
-                ))
+            .child(crate::motion::Disclosure {
+                id: "cloud-review-stale".into(),
+                body: (!review.current(&self.desktop.core)).then(|| {
+                    div().child(paragraph(
+                        self.t("cloudSyncE2ee.errors.changed"),
+                        13.,
+                        p.red,
+                    ))
+                }),
             })
             .child(self.review_check("cloudSyncE2ee.restoreCheck", cx))
     }

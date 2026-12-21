@@ -18,12 +18,14 @@ pub const DEFAULT_BUDGET_CHARS: usize = 600;
 pub const MAX_BUDGET_CHARS: usize = 4_000;
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub(crate) struct NativeVoiceEditTarget {
     insertion_target: crate::selection::SelectionInsertionTarget,
 
     native: macos::VoiceEditTarget,
 }
 
+#[allow(dead_code)]
 pub(crate) fn capture_voice_edit_target() -> Result<
     (
         String,
@@ -64,6 +66,7 @@ pub(crate) fn replace_selection_direct(
 
 pub(crate) use macos::{selection_paste_is_safe, selection_replacement_confirmed};
 
+#[allow(dead_code)]
 pub(crate) fn apply_voice_edit_target(
     target: &NativeVoiceEditTarget,
     text: &str,
@@ -74,10 +77,11 @@ pub(crate) fn apply_voice_edit_target(
             return Err("voiceEditTargetChanged".into());
         }
 
-        return macos::apply_voice_edit_target(&target.native, text, insert);
+        macos::apply_voice_edit_target(&target.native, text, insert)
     }
 }
 
+#[allow(dead_code)]
 fn write_with_selection_recovery(
     write: impl FnOnce() -> Result<(), String>,
     recover: impl FnOnce(),
@@ -220,10 +224,12 @@ pub(crate) enum ReadOutcome {
     Unavailable(&'static str),
 }
 
+#[allow(dead_code)]
 pub async fn read_around_cursor(budget_chars: usize) -> Option<DocumentWindow> {
     probe_around_cursor(budget_chars).await.window
 }
 
+#[allow(dead_code)]
 pub(crate) async fn read_around_cursor_for_target(
     budget_chars: usize,
     target: crate::selection::SelectionInsertionTarget,

@@ -72,27 +72,32 @@ impl Workspace {
         let panel = col()
             .id("guide-setup")
             .occlude()
-            .rounded(dp(24.))
+            .rounded(radius::dialog())
             .bg(p.bg)
             .shadow_lg()
             .overflow_hidden()
             .gap(dp(16.))
             .w(dp(width))
-            .when(model, |d| d.h(dp(680.)))
+            .h(dp(680.))
             .max_w(relative(0.95))
             .max_h(relative(0.94))
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 row()
-                    .px(dp(24.))
-                    .pt(dp(22.))
-                    .gap(dp(10.))
+                    .px(dp(20.))
+                    .pt(dp(20.))
+                    .gap(dp(12.))
                     .flex_shrink_0()
                     .child(
                         col()
-                            .gap(dp(5.))
+                            .gap(dp(4.))
                             .flex_1()
-                            .child(paragraph(heading, 20., p.ink).font_weight(FontWeight::SEMIBOLD))
+                            .child(
+                                paragraph(heading, 20., p.ink)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .line_clamp(1)
+                                    .text_ellipsis(),
+                            )
                             .when(model, |d| {
                                 d.child(paragraph(
                                     self.t("settings.channels.autoSaveHint"),
@@ -114,8 +119,8 @@ impl Workspace {
                         "setup-content"
                     })
                     .overflow_y_scroll()
-                    .px(dp(24.))
-                    .pb(dp(15.))
+                    .px(dp(20.))
+                    .pb(dp(16.))
                     .flex_auto()
                     .child(body.flex_shrink_0()),
             )
@@ -123,7 +128,7 @@ impl Workspace {
                 d.child(
                     row()
                         .justify_between()
-                        .px(dp(24.))
+                        .px(dp(20.))
                         .pb(dp(20.))
                         .gap(dp(8.))
                         .flex_shrink_0()

@@ -348,6 +348,20 @@ pub enum TextAlign {
     Right,
 }
 
+/// How wrapped lines should be balanced or distributed.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub enum TextWrap {
+    /// Standard greedy line wrapping.
+    #[default]
+    Normal,
+
+    /// Balance line lengths evenly for short headings (up to 6 lines).
+    Balance,
+
+    /// Avoid leaving a single lonely word or character on the last line of a paragraph.
+    Pretty,
+}
+
 /// The properties that can be used to style text in GPUI
 #[derive(Refineable, Clone, Debug, PartialEq)]
 #[refineable(Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -394,6 +408,9 @@ pub struct TextStyle {
     /// How the text should be aligned within the element
     pub text_align: TextAlign,
 
+    /// How wrapped lines should be balanced or distributed
+    pub text_wrap: TextWrap,
+
     /// The number of lines to display before truncating the text
     pub line_clamp: Option<usize>,
 }
@@ -416,6 +433,7 @@ impl Default for TextStyle {
             white_space: WhiteSpace::Normal,
             text_overflow: None,
             text_align: TextAlign::default(),
+            text_wrap: TextWrap::default(),
             line_clamp: None,
         }
     }

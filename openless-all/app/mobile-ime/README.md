@@ -8,7 +8,7 @@ Android and HarmonyOS link directly against librime 1.17.0 and share the C ABI s
 
 HarmonyOS calls the C ABI from a worker thread through `rimeAsync` in `libopenless_harmony.so`; Android calls it through JNI in `libopenless_rime.so`. Both keep their own native IME lifecycle and text commit interfaces.
 
-Builds use `scripts/build-mobile-rime.py`; dependencies, dictionaries, and build outputs live in `/data-win/openless-cache/mobile-rime`, which can be overridden with `OPENLESS_CACHE_ROOT`. The engine version and input resource revision are pinned in the script; development builds neither download personal dictionaries nor upload keystroke data.
+Builds use `scripts/build-mobile-rime.py`; dependencies, dictionaries, and build outputs default to `${OPENLESS_CACHE_ROOT:-/data-win/openless-cache}/mobile-rime`. The engine version and input resource revision are pinned in the script; development builds neither download personal dictionaries nor upload keystroke data.
 
 First build:
 
@@ -41,7 +41,7 @@ Upstream extensions worth evaluating (currently disabled): [librime-predict](htt
 
 ## Cloud candidates
 
-At the first check, this machine defaulted to libime with cloud pinyin enabled; at the re-check on 2026-10-18 it had been switched to Rime / Rime Ice, with the Wanxiang LTS grammar model additionally enabled. Mobile keeps librime; both platforms use Fcitx5's default GoogleCN pinyin protocol through `openless-core::ime_cloud`. Reference: [Fcitx5 cloudpinyin](https://github.com/fcitx/fcitx5-chinese-addons/tree/master/modules/cloudpinyin). Only the current 2–64 bytes of lowercase pinyin and its separators are sent; no context, account, or personal dictionary is sent, and queries or responses are not logged. There is no availability promise; failures return no candidates, and offline Rime never waits for the network.
+Mobile keeps librime; both platforms use Fcitx5's default GoogleCN pinyin protocol through `openless-core::ime_cloud`. Reference: [Fcitx5 cloudpinyin](https://github.com/fcitx/fcitx5-chinese-addons/tree/master/modules/cloudpinyin). Only the current 2–64 bytes of lowercase pinyin and its separators are sent; no context, account, or personal dictionary is sent, and queries or responses are not logged. There is no availability promise; failures return no candidates, and offline Rime never waits for the network.
 
 Off by default. HarmonyOS shows the Google source and the sending explanation in the keyboard tools, and Android offers the same explanation and toggle in keyboard settings. No query is made for password fields, inputs with unknown/private attributes, or Android fields that forbid personalized learning. 180 ms debounce, 1.2 s network timeout, 64 KiB response limit; the revision is validated on every input/focus change, and stale results must not be displayed or committed. When the toggle is on, the top local candidate is kept and de-duplicated cloud candidates are appended from the second position.
 

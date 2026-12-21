@@ -109,12 +109,17 @@ impl DictionaryStore {
         if let Some(group) = self.selected_group()? {
             return Ok(group_phrases(group));
         }
-        Ok(self
-            .list()?
-            .into_iter()
-            .filter(|entry| entry.enabled)
-            .map(|entry| entry.phrase)
-            .collect())
+        let _guard = self.lock_store()?;
+        if self.doc.is_legacy_fallback() {
+            return Ok(self
+                .read_locked()?
+                .into_iter()
+                .filter(|entry| entry.enabled)
+                .map(|entry| entry.phrase)
+                .collect());
+        }
+        self.doc
+            .load_rows(&[], crate::store::dictionary_rows::load_enabled_phrases)
     }
 
     pub(crate) fn append_phrases(&self, phrases: Vec<String>) -> Result<usize, BackendError> {

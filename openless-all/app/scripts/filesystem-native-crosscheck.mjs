@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
+const hostOnly = process.argv.includes('--host-only');
 const app = fileURLToPath(new URL('../', import.meta.url));
 const source = readFileSync(join(app, 'crates/openless-core/src/ports.rs'), 'utf8');
 const start = source.indexOf('pub trait FileSystemPort:');
@@ -41,19 +42,29 @@ pub mod fs_ops;
 mod native;
 `;
   writeFileSync(file, harness);
-  for (const target of [
-    'x86_64-unknown-linux-gnu',
-    'aarch64-apple-darwin',
-    'x86_64-pc-windows-msvc',
-    'aarch64-linux-android',
-    'aarch64-unknown-linux-ohos',
-  ]) {
-    const result = spawnSync('rustc', [
-      '--edition=2021', '--test', '--emit=metadata', '--deny=warnings',
-      '--target', target, '--out-dir', directory, file,
-    ], { encoding: 'utf8' });
-    assert.equal(result.status, 0, `${target}: ${result.error ?? result.stderr}`);
-    console.log(`${target}: native filesystem adapter, dispatch and fixtures type-check passed`);
+  if (hostOnly) {
+    const result = spawnSync(
+      'rustc',
+      ['--edition=2021', '--test', '--emit=metadata', '--deny=warnings', '--out-dir', directory, file],
+      { encoding: 'utf8' },
+    );
+    assert.equal(result.status, 0, `host: ${result.error ?? result.stderr}`);
+    console.log('host: native filesystem adapter, dispatch and fixtures type-check passed');
+  } else {
+    for (const target of [
+      'x86_64-unknown-linux-gnu',
+      'aarch64-apple-darwin',
+      'x86_64-pc-windows-msvc',
+      'aarch64-linux-android',
+      'aarch64-unknown-linux-ohos',
+    ]) {
+      const result = spawnSync('rustc', [
+        '--edition=2021', '--test', '--emit=metadata', '--deny=warnings',
+        '--target', target, '--out-dir', directory, file,
+      ], { encoding: 'utf8' });
+      assert.equal(result.status, 0, `${target}: ${result.error ?? result.stderr}`);
+      console.log(`${target}: native filesystem adapter, dispatch and fixtures type-check passed`);
+    }
   }
   // Compile WITHOUT cfg(test) or test-filesystem: a forgotten production
   // injection must fail closed, even though a local test fallback exists.

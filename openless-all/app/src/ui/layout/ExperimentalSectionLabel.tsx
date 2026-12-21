@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { HeadingText } from './HeadingText';
 
 export function ExperimentalSectionLabel({
   children,
@@ -9,7 +10,9 @@ export function ExperimentalSectionLabel({
 }) {
   return (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-      <span>{children}</span>
+      <span>
+        <HeadingText>{children}</HeadingText>
+      </span>
       <span
         style={{
           padding: '2px 6px',
@@ -20,6 +23,8 @@ export function ExperimentalSectionLabel({
           fontWeight: 'var(--ol-font-weight-semibold)',
           lineHeight: 1.3,
           letterSpacing: 0,
+          whiteSpace: 'nowrap',
+          flexShrink: 0,
         }}
       >
         {badge}

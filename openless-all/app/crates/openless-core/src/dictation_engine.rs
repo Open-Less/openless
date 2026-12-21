@@ -325,6 +325,11 @@ impl DictationEngine for PipelineDictationEngine {
             let spill_to_archive = stable && context.recording.archive_processed;
             let has_local_fallback = context.asr_fallback.is_some();
             let has_asr_backups = context.recording.archive_processed && context.can_retry_asr();
+            let primary_asr_type = context.asr.provider_type.clone();
+            let backup_handles = move |error: &BackendError| {
+                has_asr_backups
+                    && crate::channel_failover::asr_failure_allows_backup(&primary_asr_type, error)
+            };
             let transcript_partials: Arc<dyn TextStreamSink> = if stable {
                 Arc::new(DiscardTextStream)
             } else {
@@ -474,8 +479,7 @@ impl DictationEngine for PipelineDictationEngine {
                     let session = Arc::clone(&session);
                     spawner.spawn(Box::pin(async move {
                         if let Err(error) = attaching.await {
-                            if (has_local_fallback
-                                || (has_asr_backups && error.code == BackendErrorCode::Provider))
+                            if (has_local_fallback || backup_handles(&error))
                                 && !session.cancelled.load(Ordering::Acquire)
                             {
                                 log::warn!(
@@ -501,11 +505,7 @@ impl DictationEngine for PipelineDictationEngine {
                 }
             } else {
                 let preparation_result = preparation.prepare().await;
-                let recoverable = has_local_fallback
-                    || has_asr_backups
-                        && preparation_result
-                            .as_ref()
-                            .is_err_and(|error| error.code == BackendErrorCode::Provider);
+                let recoverable = preparation_result.as_ref().is_err_and(&backup_handles);
                 if (preparation_result.is_err() && !recoverable)
                     || session.cancelled.load(Ordering::Acquire)
                 {
@@ -543,8 +543,7 @@ impl DictationEngine for PipelineDictationEngine {
                 } else if !stable {
                     if let Err(error) = buffered.attach().await {
                         // Keep capturing for replay; the buffer retains the cloud error.
-                        if (has_local_fallback
-                            || (has_asr_backups && error.code == BackendErrorCode::Provider))
+                        if (has_local_fallback || backup_handles(&error))
                             && !session.cancelled.load(Ordering::Acquire)
                         {
                             log::warn!(
@@ -560,8 +559,7 @@ impl DictationEngine for PipelineDictationEngine {
                             if let Some(recording) = recording {
                                 let _ = recording.stop().await;
                             }
-                            let _ =
-                                cancel_transcription_once(&session, Arc::clone(&buffered)).await;
+                            let _ = cancel_transcription_once(&session, Arc::clone(&buffered)).await;
                             remove_session(&sessions, session_id, &session);
                             return Err(error);
                         }
@@ -1044,10 +1042,6 @@ impl PipelineDictationEngine {
                     )
                 });
             let race = match standby {
-                Some(standby) if context.asr_fallback_on_failure_only => AsrRace::Cloud {
-                    result: transcription.finish().await,
-                    standby: Some(standby),
-                },
                 Some(standby) => {
                     race_cloud_with_local_standby(transcription.finish(), standby).await
                 }
@@ -1073,6 +1067,10 @@ impl PipelineDictationEngine {
             // Set when the local standby simply answered first: the cloud may be
             // healthy, so polish still runs.
             let mut local_won_race = false;
+            // The approved backup channel that produced the transcript after
+            // the primary failed, if any. Everything after recognition follows
+            // the channel that actually answered, not the failed primary.
+            let mut backup_asr: Option<crate::dictation_context::ProviderInvocation> = None;
             let mut transcript = match race {
                 AsrRace::Local((transcript, label, metadata)) => {
                     log::info!(
@@ -1129,7 +1127,7 @@ impl PipelineDictationEngine {
                     })?;
                     // A failed provider can be replaced only with explicit consent
                     // and a verified copy of exactly the processed audio it received.
-                    let use_backups = first_error.code == BackendErrorCode::Provider
+                    let use_backups = context.asr_error_allows_backup(&first_error)
                         && context.recording.archive_processed
                         && context.can_retry_asr();
                     let recover_long = long_recording
@@ -1139,17 +1137,18 @@ impl PipelineDictationEngine {
                                 | BackendErrorCode::PermissionDenied
                                 | BackendErrorCode::Cancelled
                         );
-                    let retry_archive =
-                        if !cancelled && (use_backups || first_error.retryable || recover_long) {
-                            validate_retry_archive_bytes(
-                                archive.as_ref(),
-                                use_backups || long_recording,
-                                captured_pcm_bytes,
-                            )
-                            .await
-                        } else {
-                            None
-                        };
+                    let retry_archive = if !cancelled
+                        && (use_backups || first_error.retryable || recover_long)
+                    {
+                        validate_retry_archive_bytes(
+                            archive.as_ref(),
+                            use_backups || long_recording,
+                            captured_pcm_bytes,
+                        )
+                        .await
+                    } else {
+                        None
+                    };
                     let _ = cancel_transcription_once(&session, Arc::clone(&transcription)).await;
                     // Local first, on any cloud error — an expired key or
                     // exhausted quota is as much a reason to go local as a dead
@@ -1177,78 +1176,63 @@ impl PipelineDictationEngine {
                         local_fallback_used = true;
                         transcript
                     } else {
-                        let retry = if let Some((retry_archive, retry_bytes)) = retry_archive {
-                            Some(if use_backups {
-                                transcribe_with_backups(
-                                    &transcription_engine,
-                                    &session,
-                                    session_id,
-                                    &progress,
-                                    retry_archive,
-                                    retry_bytes,
-                                    first_error.clone(),
-                                )
-                                .await
-                            } else {
-                                retry_transcription_from_archive(
-                                    prepared,
-                                    Arc::clone(&session),
-                                    session_id,
-                                    Arc::clone(&progress),
-                                    retry_archive,
-                                    retry_bytes,
-                                    CLOUD_RETRY,
-                                )
-                                .await
-                            })
-                        } else if !cancelled && first_error.retryable && !long_recording {
-                            if let Some(pcm) = crate::ime_sixteen::runtime::restart_pcm(
-                                session_id,
-                                captured_pcm_bytes,
-                            ) {
-                                Some(
-                                    retry_transcription_segment(
+                        match retry_archive {
+                            Some((retry_archive, retry_bytes)) => {
+                                let result = if use_backups {
+                                    transcribe_with_backups(
+                                        &transcription_engine,
+                                        &session,
+                                        session_id,
+                                        &progress,
+                                        retry_archive,
+                                        retry_bytes,
+                                        first_error,
+                                    )
+                                    .await
+                                    .map(|(attempt, provider)| {
+                                        backup_asr = Some(provider);
+                                        attempt
+                                    })
+                                } else {
+                                    retry_transcription_from_archive(
                                         prepared,
                                         Arc::clone(&session),
                                         session_id,
                                         Arc::clone(&progress),
-                                        pcm,
+                                        retry_archive,
+                                        retry_bytes,
                                         CLOUD_RETRY,
-                                        false,
                                     )
-                                    .await,
-                                )
-                            } else {
-                                None
+                                    .await
+                                };
+                                match result {
+                                    Ok((transcript, label, metadata)) => {
+                                        asr_call_label = label;
+                                        asr_metadata = metadata;
+                                        transcript
+                                    }
+                                    Err((error, label)) => {
+                                        asr_call_label = label.or(asr_call_label);
+                                        demote_failed_archive(
+                                            archive.as_ref(),
+                                            context.output_target,
+                                            &mut has_audio_recording,
+                                        )
+                                        .await;
+                                        remove_session(&sessions, session_id, &session);
+                                        let mut failure = EngineFailure::new(
+                                            error,
+                                            EngineFailureStage::Transcribing,
+                                        );
+                                        failure.duration_ms = Some(captured_duration_ms);
+                                        failure.asr_ms =
+                                            Some(asr_started.elapsed().as_millis() as u64);
+                                        failure.has_audio_recording = has_audio_recording;
+                                        failure.asr_call_label = asr_call_label;
+                                        return Err(failure);
+                                    }
+                                }
                             }
-                        } else {
-                            None
-                        };
-                        match retry {
-                            Some(result) => match result {
-                                Ok((transcript, label, metadata)) => {
-                                    asr_call_label = label;
-                                    asr_metadata = metadata;
-                                    transcript
-                                }
-                                Err((error, label)) => {
-                                    asr_call_label = label.or(asr_call_label);
-                                    demote_failed_archive(
-                                        archive.as_ref(),
-                                        context.output_target,
-                                        &mut has_audio_recording,
-                                    )
-                                    .await;
-                                    remove_session(&sessions, session_id, &session);
-                                    let mut failure =
-                                        EngineFailure::new(error, EngineFailureStage::Transcribing);
-                                    failure.duration_ms = Some(captured_duration_ms);
-                                    failure.asr_ms = Some(asr_started.elapsed().as_millis() as u64);
-                                    failure.has_audio_recording = has_audio_recording;
-                                    failure.asr_call_label = asr_call_label;
-                                    return Err(failure);
-                                }
-                            },
                             None => {
                                 demote_failed_archive(
                                     archive.as_ref(),
@@ -1300,6 +1284,9 @@ impl PipelineDictationEngine {
                                 transcript = recovered;
                                 asr_call_label = label.or(asr_call_label);
                                 asr_metadata = metadata;
+                                // The primary answered this time: an empty
+                                // backup no longer speaks for the transcript.
+                                backup_asr = None;
                             }
                             Err((error, label)) => {
                                 remove_session(&sessions, session_id, &session);
@@ -1319,9 +1306,7 @@ impl PipelineDictationEngine {
             log::info!(
                 "[asr] session_id={} provider={} label={:?} elapsed_ms={} chars={}",
                 session_id,
-                asr_call_label
-                    .as_ref()
-                    .map_or(&context.asr.provider_type, |label| &label.provider),
+                asr_call_label.as_ref().map_or(&context.asr.provider_type, |label| &label.provider),
                 asr_call_label,
                 asr_elapsed_ms,
                 transcript.text.chars().count(),
@@ -1339,38 +1324,11 @@ impl PipelineDictationEngine {
             if let Some(commands) = context.voice_activation.as_ref() {
                 transcript.text = commands.clean(&transcript.text);
             }
-            if local_fallback_used || local_won_race {
-                if let Some(local) = &context.asr_fallback {
-                    log::info!(
-                        "[dictation] session_id={session_id} source=fallback_to_local_offline model={:?}",
-                        local.model
-                    );
-                    // Some native sessions don't supply a label. Never attribute
-                    // their output to the selected cloud channel in history.
-                    asr_call_label.get_or_insert_with(|| {
-                        crate::auxiliary::AsrCallLabel::new(
-                            &local.provider_type,
-                            local.model.clone(),
-                        )
-                    });
-                }
-            }
             let original_asr_text = transcript.text.clone();
-            transcript.text = if local_fallback_used
-                || local_won_race
-                || crate::dictation_context::is_local_asr_provider(&context.asr.provider_type)
-            {
-                crate::offline_speech_cleaner::OfflineSpeechCleaner {
-                    convert_spoken_numbers_to_arabic: context.convert_spoken_numbers_to_arabic,
-                    ..Default::default()
-                }
-                .clean(&transcript.text, &context.correction_rules)
-            } else {
-                crate::correction::apply_correction_rules(
-                    &transcript.text,
-                    &context.correction_rules,
-                )
-            };
+            transcript.text = crate::correction::apply_correction_rules(
+                &transcript.text,
+                &context.correction_rules,
+            );
             log::info!(
                 "[asr-diagnostics] session_id={} asr_chars={} asr_hash={} asr_near_duplicates={} corrected_chars={} corrected_hash={} corrected_near_duplicates={}",
                 session_id,
@@ -1381,16 +1339,6 @@ impl PipelineDictationEngine {
                 crate::output_cleaning::privacy_text_hash(&transcript.text),
                 crate::output_cleaning::find_adjacent_near_duplicates(&transcript.text).len(),
             );
-            if let Some(coverage) = asr_metadata.coverage.take() {
-                if coverage.source == transcript.text {
-                    crate::ime_sixteen::runtime::provider_coverage(session_id, coverage);
-                }
-            }
-            if let Some((source, words)) = asr_metadata.word_alternatives.take() {
-                if source == transcript.text {
-                    crate::ime_sixteen::runtime::publish_provider_words(session_id, &source, words);
-                }
-            }
             let asr_transcript =
                 (transcript.text != original_asr_text).then_some(original_asr_text);
             if long_recording {
@@ -1493,7 +1441,9 @@ impl PipelineDictationEngine {
             // actually receive and cannot affect raw ASR diagnostics.
             // Missing provider metadata must fall back to the winning invocation,
             // never the cloud route that lost to the local standby.
-            let strategy_asr = if local_fallback_used || local_won_race {
+            let strategy_asr = if let Some(backup) = backup_asr.as_ref() {
+                backup
+            } else if local_fallback_used || local_won_race {
                 context.asr_fallback.as_ref().unwrap_or(&context.asr)
             } else {
                 &context.asr
@@ -1569,14 +1519,12 @@ impl PipelineDictationEngine {
                 }
             }
             let materials = crate::dictation_references::PreparedMaterials::new(
-                &transcript.text,
-                progress.dictation_references(session_id),
-                transcript.duration_ms,
+                &transcript.text, progress.dictation_references(session_id), transcript.duration_ms,
             );
             // Issue #1032: short transcripts skip polish (user-configured threshold),
             // except when copied text materials were captured for model optimization.
-            let skips_polish_for_short_text = !materials.has_text_materials()
-                && context.skips_polish_for_short_text(&transcript.text);
+            let skips_polish_for_short_text =
+                !materials.has_text_materials() && context.skips_polish_for_short_text(&transcript.text);
             // Optional polish may be skipped after fallback; an explicit translation is still required.
             let translation_active = context.polish.translation_active;
             let uses_polisher = !strategy_skips
@@ -1598,9 +1546,10 @@ impl PipelineDictationEngine {
             // the network never answered, the raw transcript is the result.
             let local_asr_used = local_fallback_used
                 || local_won_race
-                || crate::dictation_context::is_local_asr_provider(&context.asr.provider_type);
-            let (polish_output, mut polish_failed, polish_ms, polish_returned_ok) = if uses_polisher
-            {
+                || crate::dictation_context::is_local_asr_provider(
+                    &backup_asr.as_ref().unwrap_or(&context.asr).provider_type,
+                );
+            let (polish_output, mut polish_failed, polish_ms, polish_returned_ok) = if uses_polisher {
                 publish_progress(
                     &session,
                     session_id,
@@ -1623,15 +1572,9 @@ impl PipelineDictationEngine {
                 // A failed first channel must never leave a prefix in the editor.
                 // Material-bearing requests stay on the original destination.
                 let use_backups = materials.is_empty() && context.can_retry_polish();
-                let polish_partials: Arc<dyn TextStreamSink> =
-                    if materials.is_empty() && !use_backups {
-                        Arc::new(PolishProgressForwarder {
-                            session_id,
-                            progress: Arc::clone(&progress),
-                        })
-                    } else {
-                        Arc::new(DiscardTextStream)
-                    };
+                let polish_partials: Arc<dyn TextStreamSink> = if materials.is_empty() && !use_backups {
+                    Arc::new(PolishProgressForwarder { session_id, progress: Arc::clone(&progress) })
+                } else { Arc::new(DiscardTextStream) };
                 let polish_started = std::time::Instant::now();
                 let mut polish_context = strategy_overrides.as_ref().map_or_else(
                     || Arc::clone(&context),
@@ -2150,7 +2093,10 @@ async fn transcribe_with_backups(
     archive: Arc<dyn RecordingArchive>,
     bytes: u64,
     first_error: BackendError,
-) -> Result<AsrAttempt, (BackendError, Option<crate::auxiliary::AsrCallLabel>)> {
+) -> Result<
+    (AsrAttempt, crate::dictation_context::ProviderInvocation),
+    (BackendError, Option<crate::auxiliary::AsrCallLabel>),
+> {
     let context = session.context();
     let mut failure = (first_error, None);
     for provider in &context.failover.asr {
@@ -2160,41 +2106,33 @@ async fn transcribe_with_backups(
         let mut alternate = (*context).clone();
         alternate.asr = provider.clone();
         alternate.asr_fallback = None;
-        let prepared = match Arc::clone(engine)
-            .prepare(session_id, Arc::new(alternate))
-            .await
-        {
+        // A backup that fails the way its kind of channel fails (a cloud
+        // provider error, a local model that is missing or broken) moves on to
+        // the next one; anything else ends the chain.
+        let skippable = |error: &BackendError| {
+            crate::channel_failover::asr_failure_allows_backup(&provider.provider_type, error)
+        };
+        let prepared = match Arc::clone(engine).prepare(session_id, Arc::new(alternate)).await {
             Ok(prepared) => prepared,
-            Err(error) if error.code == BackendErrorCode::Provider => {
+            Err(error) if skippable(&error) => {
                 failure = (error, None);
                 continue;
             }
             Err(error) => return Err((error, None)),
         };
-        let plan = ReplayPlan::Backup {
-            volcengine: provider.provider_type == "volcengine",
-        };
+        let plan = ReplayPlan::Backup { volcengine: provider.provider_type == "volcengine" };
         let result = retry_transcription_from_archive(
-            prepared,
-            Arc::clone(session),
-            session_id,
-            Arc::clone(progress),
-            Arc::clone(&archive),
-            bytes,
-            plan,
-        )
-        .await;
+            prepared, Arc::clone(session), session_id, Arc::clone(progress),
+            Arc::clone(&archive), bytes, plan,
+        ).await;
         match result {
             Ok((text, label, metadata)) => {
                 let label = label.unwrap_or_else(|| {
-                    crate::auxiliary::AsrCallLabel::new(
-                        &provider.provider_type,
-                        provider.model.clone(),
-                    )
+                    crate::auxiliary::AsrCallLabel::new(&provider.provider_type, provider.model.clone())
                 });
-                return Ok((text, Some(label), metadata));
+                return Ok(((text, Some(label), metadata), provider.clone()));
             }
-            Err((error, label)) if error.code == BackendErrorCode::Provider => {
+            Err((error, label)) if skippable(&error) => {
                 failure = (error, label);
             }
             Err(error) => return Err(error),
@@ -2236,13 +2174,7 @@ async fn retry_transcription_from_archive(
             ));
         }
         return retry_transcription_segment(
-            prepared,
-            session,
-            session_id,
-            progress,
-            pcm,
-            plan,
-            matches!(plan, ReplayPlan::Retry),
+            prepared, session, session_id, progress, pcm, plan, matches!(plan, ReplayPlan::Retry),
         )
         .await;
     }
@@ -2307,17 +2239,8 @@ pub(crate) async fn polish_long_recording(
     raw_text: String,
     cancelled: &AtomicBool,
 ) -> Result<crate::ports::PolishOutput, BackendError> {
-    polish_recording_chunks(
-        polisher,
-        session_id,
-        context,
-        crate::long_recording::text_chunks(&raw_text)
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
-        cancelled,
-    )
-    .await
+    polish_recording_chunks(polisher, session_id, context,
+        crate::long_recording::text_chunks(&raw_text).into_iter().map(str::to_owned).collect(), cancelled).await
 }
 
 async fn polish_recording_chunks(
@@ -2411,11 +2334,7 @@ async fn retry_transcription_segment(
     (BackendError, Option<crate::auxiliary::AsrCallLabel>),
 > {
     let mut last_label = None;
-    let attempts = if matches!(plan, ReplayPlan::Retry) {
-        2
-    } else {
-        1
-    };
+    let attempts = if matches!(plan, ReplayPlan::Retry) { 2 } else { 1 };
     for attempt in 1..=attempts {
         if matches!(plan, ReplayPlan::Backup { .. })
             && (session.cancelled.load(Ordering::Acquire) || !session.context().can_retry_asr())
@@ -2491,9 +2410,7 @@ async fn retry_transcription_segment(
             ));
         }
         let pace = match plan {
-            ReplayPlan::Retry => {
-                !publish_partials && session.context().asr.provider_type == "volcengine"
-            }
+            ReplayPlan::Retry => !publish_partials && session.context().asr.provider_type == "volcengine",
             ReplayPlan::Backup { volcengine } => volcengine,
         };
         if pace {
@@ -3881,107 +3798,47 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn references_pipeline_sends_text_to_polisher_and_preserves_copy_position_in_all_outcomes(
-    ) {
+    async fn references_pipeline_sends_text_to_polisher_and_preserves_copy_position_in_all_outcomes() {
         use crate::dictation_references::{Reference, ReferenceKind, MATERIAL_POLISH_INSTRUCTIONS};
-        struct MaterialProgress {
-            references: Vec<Reference>,
-            progress: Arc<RecordingProgress>,
-        }
+        struct MaterialProgress { references: Vec<Reference>, progress: Arc<RecordingProgress> }
         impl EngineProgressSink for MaterialProgress {
-            fn dictation_references(&self, _: SessionId) -> Vec<Reference> {
-                self.references.clone()
-            }
-            fn publish(&self, id: SessionId, event: EngineProgress) -> Result<(), BackendError> {
-                self.progress.publish(id, event)
-            }
+            fn dictation_references(&self, _: SessionId) -> Vec<Reference> { self.references.clone() }
+            fn publish(&self, id: SessionId, event: EngineProgress) -> Result<(), BackendError> { self.progress.publish(id, event) }
         }
-        struct MaterialPolisher {
-            outcome: u8,
-            calls: Arc<AtomicUsize>,
-        }
+        struct MaterialPolisher { outcome: u8, calls: Arc<AtomicUsize> }
         impl TextPolisher for MaterialPolisher {
-            fn polish(
-                &self,
-                _: SessionId,
-                context: Arc<DictationContext>,
-                raw: String,
-                partials: Arc<dyn TextStreamSink>,
-            ) -> BoxFuture<'static, Result<crate::ports::PolishOutput, BackendError>> {
+            fn polish(&self, _: SessionId, context: Arc<DictationContext>, raw: String, partials: Arc<dyn TextStreamSink>) -> BoxFuture<'static, Result<crate::ports::PolishOutput, BackendError>> {
                 self.calls.fetch_add(1, Ordering::SeqCst);
                 assert!(context.polish.has_materials);
-                assert!(context
-                    .effective_polish_prompts(&raw)
-                    .0
-                    .contains(MATERIAL_POLISH_INSTRUCTIONS.trim()));
+                assert!(context.effective_polish_prompts(&raw).0.contains(MATERIAL_POLISH_INSTRUCTIONS.trim()));
                 assert!(raw.contains("error E0425\\r\\n  main.rs:9"));
                 let outcome = self.outcome;
                 Box::pin(async move {
-                    partials.publish(TextStreamChunk {
-                        text: "[OPENLESS_MATERIAL_".into(),
-                        offset: 0,
-                    })?;
+                    partials.publish(TextStreamChunk { text: "[OPENLESS_MATERIAL_".into(), offset: 0 })?;
                     match outcome {
-                        1 => Err(BackendError::new(BackendErrorCode::Provider, "offline")
-                            .retryable(true)),
+                        1 => Err(BackendError::new(BackendErrorCode::Provider, "offline").retryable(true)),
                         2 => Ok(crate::ports::PolishOutput::text(format!("leaked {raw}"))),
-                        _ => Ok(crate::ports::PolishOutput::text(
-                            "Optimized: fix E0425 at main.rs:9",
-                        )),
+                        _ => Ok(crate::ports::PolishOutput::text("Optimized: fix E0425 at main.rs:9")),
                     }
                 })
             }
-            fn cancel(&self, _: SessionId) -> BoxFuture<'static, Result<(), BackendError>> {
-                Box::pin(async { Ok(()) })
-            }
+            fn cancel(&self, _: SessionId) -> BoxFuture<'static, Result<(), BackendError>> { Box::pin(async { Ok(()) }) }
         }
         for outcome in 0..4 {
-            let mut fixture = fixture_engine(
-                false,
-                Ok(crate::ports::PolishOutput::text("unused")),
-                None,
-                None,
-            );
+            let mut fixture = fixture_engine(false, Ok(crate::ports::PolishOutput::text("unused")), None, None);
             let calls = Arc::new(AtomicUsize::new(0));
-            fixture.engine.polisher = Arc::new(MaterialPolisher {
-                outcome,
-                calls: calls.clone(),
-            });
-            let reference = Reference {
-                kind: ReferenceKind::ClipboardText,
-                elapsed_ms: 1,
-                sequence: 1,
-                path: "/owned/error.txt".into(),
-                source: "clipboard".into(),
-                size: 20,
-                name: "error".into(),
-                original_url: None,
-                inline: Some("error E0425\r\n  main.rs:9".into()),
-                transcript_chars: Some(3),
-                original_only: false,
-            };
-            let progress = Arc::new(MaterialProgress {
-                references: vec![reference.clone()],
-                progress: fixture.progress.clone(),
-            });
+            fixture.engine.polisher = Arc::new(MaterialPolisher { outcome, calls: calls.clone() });
+            let reference = Reference { kind: ReferenceKind::ClipboardText, elapsed_ms: 1, sequence: 1,
+                path: "/owned/error.txt".into(), source: "clipboard".into(), size: 20, name: "error".into(),
+                original_url: None, inline: Some("error E0425\r\n  main.rs:9".into()), transcript_chars: Some(3), original_only: false };
+            let progress = Arc::new(MaterialProgress { references: vec![reference.clone()], progress: fixture.progress.clone() });
             let mut context = (*raw_dictation_context()).clone();
-            if outcome != 3 {
-                context.polish.mode = crate::types::PolishMode::Formal;
-                context.polish.style_system_prompt = "Polish speech".into();
-            }
+            if outcome != 3 { context.polish.mode = crate::types::PolishMode::Formal; context.polish.style_system_prompt = "Polish speech".into(); }
             let id = SessionId::new();
-            fixture
-                .engine
-                .start(id, Arc::new(context), progress.clone())
-                .await
-                .unwrap();
+            fixture.engine.start(id, Arc::new(context), progress.clone()).await.unwrap();
             let result = fixture.engine.finish(id, progress).await.unwrap();
             assert_eq!(result.raw_text, "raw text");
-            let text = crate::dictation_references::enrich(
-                &result.polished_text,
-                &[reference],
-                result.duration_ms,
-            );
+            let text = crate::dictation_references::enrich(&result.polished_text, &[reference], result.duration_ms);
             if outcome == 0 {
                 assert_eq!(text, "Optimized: fix E0425 at main.rs:9");
             } else {
@@ -4522,7 +4379,11 @@ mod tests {
         context.recording.archive_successful_recording = false;
         fixture
             .engine
-            .start(session_id, Arc::new(context), fixture.progress.clone())
+            .start(
+                session_id,
+                Arc::new(context),
+                fixture.progress.clone(),
+            )
             .await
             .unwrap();
 
@@ -5840,6 +5701,62 @@ mod tests {
             }
         }
 
+        /// A polisher that always fails the way an unreachable network does.
+        struct OfflinePolisher;
+        impl TextPolisher for OfflinePolisher {
+            fn polish(
+                &self,
+                _id: SessionId,
+                _ctx: Arc<DictationContext>,
+                _raw: String,
+                _partials: Arc<dyn TextStreamSink>,
+            ) -> BoxFuture<'static, Result<PolishOutput, BackendError>> {
+                Box::pin(async {
+                    let mut offline = BackendError::new(BackendErrorCode::Provider, "offline");
+                    offline.retryable = true;
+                    Err(offline)
+                })
+            }
+            fn cancel(&self, _id: SessionId) -> BoxFuture<'static, Result<(), BackendError>> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        /// Runs `primary` failing and `backup` answering, with polish offline.
+        async fn offline_polish_after_backup(primary: &str, backup: &str) -> EngineResult {
+            let mut engine = fallback_test_engine(vec![], vec![]).0;
+            engine.transcription = Arc::new(RoutedTranscriber {
+                outputs: Mutex::new(HashMap::from([
+                    (primary.into(), vec![Err(error())].into()),
+                    (backup.into(), vec![transcript("words")].into()),
+                ])),
+                started: Default::default(),
+                delays: HashMap::new(),
+            });
+            engine.polisher = Arc::new(OfflinePolisher);
+            let mut ctx = (*context()).clone();
+            ctx.asr = Route::new(primary, primary);
+            ctx.failover = Plan::for_test(vec![Route::new(backup, backup)], vec![]);
+            let id = SessionId::new();
+            let progress = Arc::new(RecordingProgress::default());
+            engine.start(id, Arc::new(ctx), progress.clone()).await.unwrap();
+            engine.finish(id, progress).await.unwrap()
+        }
+
+        #[tokio::test]
+        async fn post_asr_policy_follows_the_backup_that_answered() {
+            // Cloud failed, the local backup answered: offline polish leaves
+            // the raw local transcript as a successful result.
+            let local = offline_polish_after_backup(CLOUD, LOCAL).await;
+            assert_eq!(local.raw_text, "words");
+            assert!(!local.polish_failed);
+            // Local failed, the cloud backup answered: offline polish is a
+            // real polish failure, as for any cloud transcript.
+            let cloud = offline_polish_after_backup(LOCAL, CLOUD).await;
+            assert_eq!(cloud.raw_text, "words");
+            assert!(cloud.polish_failed);
+        }
+
         #[tokio::test]
         async fn local_standby_has_priority_over_an_approved_cloud_backup() {
             let (engine, progress, started) =
@@ -6048,11 +5965,7 @@ mod tests {
                 assert_eq!(calls.load(Ordering::SeqCst), 1);
                 assert_eq!(
                     result.polished_text,
-                    if polish_succeeds {
-                        "Hello"
-                    } else {
-                        "你好。"
-                    }
+                    if polish_succeeds { "Hello" } else { "你好" }
                 );
                 assert_eq!(result.polish_failed, !polish_succeeds);
             }
@@ -6067,7 +5980,7 @@ mod tests {
                 "offline",
             )
             .retryable(true))],
-            vec![transcript("嗯，本地识别")],
+            vec![transcript("本地识别")],
             Err(BackendError::new(BackendErrorCode::Provider, "offline")),
         );
         let session_id = SessionId::new();
@@ -6078,8 +5991,8 @@ mod tests {
 
         let result = engine.finish(session_id, progress).await.unwrap();
 
-        assert_eq!(result.raw_text, "本地识别。");
-        assert_eq!(result.polished_text, "本地识别。");
+        assert_eq!(result.raw_text, "本地识别");
+        assert_eq!(result.polished_text, "本地识别");
         assert!(!result.polish_failed);
         // The cloud was unreachable a moment ago: no polish request at all.
         assert_eq!(polish_calls.load(Ordering::SeqCst), 0);
@@ -6111,7 +6024,7 @@ mod tests {
 
         let result = engine.finish(session_id, progress).await.unwrap();
 
-        assert_eq!(result.polished_text, "本地识别。");
+        assert_eq!(result.polished_text, "本地识别");
         assert!(
             result.polish_failed,
             "a rejected key must not be hidden as offline"
@@ -6137,7 +6050,7 @@ mod tests {
 
         let result = engine.finish(session_id, progress).await.unwrap();
 
-        assert_eq!(result.polished_text, "本地识别。");
+        assert_eq!(result.polished_text, "本地识别");
         assert!(!result.polish_failed);
         assert_eq!(polish_calls.load(Ordering::SeqCst), 1);
         assert_eq!(started.lock().unwrap().as_slice(), &[LOCAL]);
@@ -6179,80 +6092,6 @@ mod tests {
         })
     }
 
-    fn install_pinned_fixture(store: &crate::ModelStore, id: &str) {
-        let entry = store
-            .catalog()
-            .find(crate::LocalAsrRuntime::SherpaOnnx, id)
-            .unwrap();
-        let dir = store.model_dir(&entry.target).unwrap();
-        crate::fs_ops::create_dir_all(&dir).unwrap();
-        let crate::ModelFileSelector::Pinned(files) = &entry.selector else {
-            panic!("expected pinned model");
-        };
-        for file in files {
-            crate::fs_ops::create_file(dir.join(&file.path))
-                .unwrap()
-                .set_len(file.size_bytes)
-                .unwrap();
-        }
-        crate::fs_ops::write(dir.join(crate::MODEL_READY_SENTINEL), b"ready").unwrap();
-    }
-
-    #[tokio::test]
-    async fn automatic_recovery_uses_installed_priority_and_cleans_offline_text() {
-        let root = std::env::temp_dir().join(format!("asr-recovery-{}", uuid::Uuid::new_v4()));
-        let store =
-            crate::ModelStore::new(crate::ModelStoreConfig::new(root.clone()).unwrap()).unwrap();
-        let prefs = crate::UserPreferences::default();
-        let mut context = (*fallback_context()).clone();
-        context.convert_spoken_numbers_to_arabic = true;
-        context.resolve_installed_fallback(&prefs, &store);
-        assert!(context.asr_fallback.is_none());
-        let offline =
-            BackendError::new(BackendErrorCode::Provider, "connection lost").retryable(true);
-        let (engine, progress, started) =
-            fallback_test_engine(vec![Err(offline.clone()); 3], vec![]);
-        let id = SessionId::new();
-        engine
-            .start(id, Arc::new(context.clone()), progress.clone())
-            .await
-            .unwrap();
-        assert_eq!(
-            engine.finish(id, progress).await.unwrap_err().error,
-            offline
-        );
-        assert_eq!(*started.lock().unwrap(), [CLOUD, CLOUD, CLOUD]);
-
-        for (model, error) in [
-            ("zipformer-zh-14m-streaming", "connection lost"),
-            ("paraformer-zh-en-small-int4-b64", "request timed out"),
-        ] {
-            install_pinned_fixture(&store, model);
-            context.resolve_installed_fallback(&prefs, &store);
-            assert!(context.asr_fallback_on_failure_only);
-            assert_eq!(
-                context.asr_fallback.as_ref().unwrap().model.as_deref(),
-                Some(model)
-            );
-            let (engine, progress, started) = fallback_test_engine(
-                vec![Err(
-                    BackendError::new(BackendErrorCode::Provider, error).retryable(true)
-                )],
-                vec![transcript("一百二十五元")],
-            );
-            let id = SessionId::new();
-            engine
-                .start(id, Arc::new(context.clone()), progress.clone())
-                .await
-                .unwrap();
-            let result = engine.finish(id, progress).await.unwrap();
-            assert_eq!(result.raw_text, "125元。");
-            assert_eq!(result.asr_call_label.unwrap().model.as_deref(), Some(model));
-            assert_eq!(*started.lock().unwrap(), [CLOUD, LOCAL]);
-        }
-        crate::fs_ops::remove_dir_all(root).unwrap();
-    }
-
     #[tokio::test]
     async fn failed_cloud_asr_goes_straight_to_the_local_fallback() {
         let (engine, progress, started) = fallback_test_engine(
@@ -6271,7 +6110,7 @@ mod tests {
 
         let result = engine.finish(session_id, progress).await.unwrap();
 
-        assert_eq!(result.raw_text, "本地识别。");
+        assert_eq!(result.raw_text, "本地识别");
         // No cloud retry (and no backoff) before the local model runs.
         assert_eq!(started.lock().unwrap().as_slice(), &[CLOUD, LOCAL]);
     }
@@ -6293,7 +6132,7 @@ mod tests {
 
         let result = engine.finish(session_id, progress).await.unwrap();
 
-        assert_eq!(result.raw_text, "本地识别。");
+        assert_eq!(result.raw_text, "本地识别");
         assert_eq!(started.lock().unwrap().as_slice(), &[CLOUD, LOCAL]);
     }
 
@@ -6361,7 +6200,7 @@ mod tests {
 
         let result = engine.finish(session_id, progress).await.unwrap();
 
-        assert_eq!(result.raw_text, "本地识别。");
+        assert_eq!(result.raw_text, "本地识别");
         // Only slower, not unreachable: the transcript is still polished.
         assert_eq!(result.polished_text, "润色后");
         assert_eq!(polish_calls.load(Ordering::SeqCst), 1);
@@ -6493,7 +6332,7 @@ mod tests {
 
         let result = engine.finish(session_id, progress).await.unwrap();
 
-        assert_eq!(result.raw_text, "本地识别。");
+        assert_eq!(result.raw_text, "本地识别");
         assert_eq!(polish_calls.load(Ordering::SeqCst), 0);
         assert_eq!(started.lock().unwrap().as_slice(), &[CLOUD, LOCAL]);
     }

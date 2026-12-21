@@ -1,10 +1,8 @@
 # P5 controlled browser acceptance
 
 This fixture contains synthetic data only. It does not access the network, collect
-entered values, submit a form or print page content. Run these steps against the
-exact integrated Dev SHA after P4's native target contract is connected; the
-candidate is based on the unreviewed P4 candidate, and does not establish
-feature acceptance.
+entered values, submit a form or print page content. Run these manual acceptance steps
+against the integrated macOS desktop build to verify cross-browser AX behavior.
 
 1. Serve this directory on loopback with `python3 -B -m http.server 8765 --bind 127.0.0.1`.
    Open `http://127.0.0.1:8765/browser-scene.html` in one supported browser.
@@ -13,8 +11,8 @@ feature acceptance.
 2. Keep the fixture's **Ask anything** textarea focused and invoke OpenLess.
    Verify the outgoing context is attributed to the original browser and is
    `webAskAnything`; only the original page location and authorized original
-   selection can appear. `UNRELATED_BACKGROUND_MARKER` must not appear.
-   This candidate sends no webpage selection/title at all. Page sharing requires
+   selection can appear (`UNRELATED_BACKGROUND_MARKER` must not appear; `selectedText`
+   is read only when `grant.selected_text` is explicitly enabled). Page sharing requires
    one native AXTabGroup, its single AXSelectedChildren identity, and one original
    WebArea in the bound window's native structure. It stops at WebAreas/tab groups,
    never enumerates tab contents, and requires all page/tab observers to register.
@@ -50,21 +48,14 @@ Keep assertions/field names and pass/fail metadata as evidence. Do not copy user
 pages, native handles, control tokens, raw URLs, field values or page text to logs.
 Stop the loopback server after the acceptance session.
 
-Cloud/controlled-host targets (not run locally):
+Automated targets (from `openless-all/app`):
 
 ```text
 cargo test --locked -p openless-core frozen_scene_reaches_the_request_and_preserves_the_explicit_style_and_privacy_switch
 cargo test --locked -p openless-core shipped_agent_scene_reaches_the_real_routing_prefix_without_changing_style
-cargo test --locked --manifest-path ../macos/host/Cargo.toml --test browser_scene_macos
 cargo test --locked --manifest-path crates/openless-desktop-host/Cargo.toml --test ask_native
+cargo test --locked --manifest-path crates/openless-desktop-host/Cargo.toml --test browser_scene
+cargo test --locked --manifest-path crates/openless-desktop-host/Cargo.toml --test browser_capture_authorization
 ```
 
-The desktop host test
-`real_browser_scene_uses_the_frozen_input_and_rejects_sensitive_or_native_chrome_page_reads`
-is ignored by default. On a controlled macOS host, set
-`OPENLESS_BROWSER_FIXTURE_PID` and `OPENLESS_BROWSER_SCENE_CASE` to `web-ask`,
-`fake-address`, `protected`, or `address-bar` with that exact fixture control
-already focused, then run only that host test with `--ignored`. It uses the
-production original-target owner/P4 reader/page+tab verifier; it is not covered
-by the standalone backend test's native module compilation. Record failures as
-unsupported/failed device evidence, never expose the actual page in the logs.
+> Note: `openless-all/macos/host/tests/browser_scene_macos.rs` was orphaned when desktop builds consolidated into `openless-all/desktop/Cargo.toml`; verify macOS native browser behavior manually on real browsers (Safari, Chrome, Edge, ego lite, Dia, ChatGPT embedded browser) until re-attached to a Cargo test target. Record failures as unsupported/failed device evidence and never expose actual page text in logs.

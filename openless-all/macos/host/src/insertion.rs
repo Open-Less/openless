@@ -53,6 +53,7 @@ impl TextInserter {
         Self
     }
 
+    #[allow(dead_code)]
     pub(crate) fn insert_confirmed(
         &self,
         text: &str,
@@ -122,6 +123,7 @@ impl TextInserter {
         )
     }
 
+    #[allow(dead_code)]
     pub fn insert(
         &self,
         text: &str,
@@ -277,6 +279,7 @@ pub(crate) fn copy_text_to_clipboard_if_current(
     )
 }
 
+#[allow(dead_code)]
 pub(crate) fn clipboard_revision_matches(expected: Option<u64>, current: Option<u64>) -> bool {
     expected.is_some() && expected == current
 }
@@ -296,6 +299,121 @@ where
         return Err("secure input is active".into());
     }
     post_cmd_v()
+}
+
+struct MacosSelectionClipboardCapture {
+    clipboard: arboard::Clipboard,
+    restored_sequence: Option<u64>,
+}
+
+impl MacosSelectionClipboardCapture {
+    fn new() -> Result<Self, String> {
+        Ok(Self {
+            clipboard: arboard::Clipboard::new().map_err(|error| error.to_string())?,
+            restored_sequence: None,
+        })
+    }
+
+    fn read_text(&mut self) -> Result<Option<String>, String> {
+        match self.clipboard.get_text() {
+            Ok(text) => Ok(Some(text)),
+            Err(arboard::Error::ContentNotAvailable) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+}
+
+impl openless_desktop_host::selection::clipboard_capture::ClipboardCapture
+    for MacosSelectionClipboardCapture
+{
+    type Error = String;
+
+    fn backup_text(&mut self) -> Result<Option<String>, Self::Error> {
+        self.read_text()
+    }
+
+    fn copy_selection(
+        &mut self,
+    ) -> (
+        bool,
+        openless_desktop_host::selection::clipboard_capture::ClipboardPollOutcome,
+        u64,
+    ) {
+        use openless_desktop_host::selection::clipboard_capture::ClipboardPollOutcome;
+
+        let before = self.sequence();
+        if simulate_copy().is_err() {
+            return (false, ClipboardPollOutcome::Unchanged, before);
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(220);
+        while std::time::Instant::now() < deadline {
+            let current = self.sequence();
+            if current != before {
+                return match self.read_text() {
+                    Ok(Some(text)) if !text.is_empty() => {
+                        (true, ClipboardPollOutcome::Captured(text), current)
+                    }
+                    _ => (true, ClipboardPollOutcome::Unreadable, current),
+                };
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        (true, ClipboardPollOutcome::Unchanged, before)
+    }
+
+    fn sequence(&self) -> u64 {
+        clipboard_sequence().unwrap_or(0)
+    }
+
+    fn restore_text(&mut self, text: &str) {
+        if let Ok(receipt) = owned_clipboard::write_text(text, None) {
+            crate::dictation_references::self_write().commit_revision(Some(receipt.revision));
+        }
+    }
+
+    fn restore_text_if_current(&mut self, text: &str, expected: u64) -> bool {
+        match owned_clipboard::write_text(text, Some(expected)) {
+            Ok(receipt) => {
+                crate::dictation_references::self_write().commit_revision(Some(receipt.revision));
+                self.restored_sequence = Some(receipt.revision);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+}
+
+pub(crate) fn capture_selection_via_clipboard_with_receipt() -> Result<(Option<String>, Option<u64>), String> {
+    use openless_desktop_host::selection::clipboard_capture::{
+        capture_with_restore, ClipboardPollOutcome,
+    };
+
+    let _delivery = clipboard_delivery::lock();
+    let mut capture = MacosSelectionClipboardCapture::new()?;
+    let (post_ok, outcome) = capture_with_restore(&mut capture)?;
+    if !post_ok {
+        return Err("failed to dispatch copy shortcut".into());
+    }
+    let text = match outcome {
+        ClipboardPollOutcome::Captured(text) if !text.is_empty() => Some(text),
+        _ => None,
+    };
+    Ok((text, capture.restored_sequence))
+}
+
+pub(crate) fn capture_selection_via_clipboard() -> Result<Option<String>, String> {
+    capture_selection_via_clipboard_with_receipt().map(|(text, _)| text)
+}
+
+fn simulate_copy() -> Result<(), String> {
+    simulate_macos_paste_with(
+        matches!(
+            crate::permissions::check_accessibility(),
+            crate::permissions::PermissionStatus::Granted
+        ),
+        crate::unicode_keystroke::is_secure_input_enabled(),
+        macos::post_cmd_c,
+    )
 }
 
 fn simulate_paste() -> Result<(), String> {
@@ -326,13 +444,23 @@ mod macos {
     type CGEventFlags = u64;
 
     const KCG_HID_EVENT_TAP: CGEventTapLocation = 0;
+    const KCG_EVENT_SOURCE_STATE_PRIVATE: CGEventSourceStateID = -1;
     const KCG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE: CGEventSourceStateID = 1;
-    const KCG_EVENT_FLAG_MASK_COMMAND: CGEventFlags = 0x00100000;
+    const KCG_EVENT_FLAG_MASK_SHIFT: CGEventFlags = 0x0002_0000;
+    const KCG_EVENT_FLAG_MASK_CONTROL: CGEventFlags = 0x0004_0000;
+    const KCG_EVENT_FLAG_MASK_ALTERNATE: CGEventFlags = 0x0008_0000;
+    const KCG_EVENT_FLAG_MASK_COMMAND: CGEventFlags = 0x0010_0000;
+    const MODIFIER_MASK: CGEventFlags = KCG_EVENT_FLAG_MASK_SHIFT
+        | KCG_EVENT_FLAG_MASK_CONTROL
+        | KCG_EVENT_FLAG_MASK_ALTERNATE
+        | KCG_EVENT_FLAG_MASK_COMMAND;
+    const KEY_C: CGKeyCode = 8;
     const KEY_V: CGKeyCode = 9;
 
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
         fn CGEventSourceCreate(state_id: CGEventSourceStateID) -> CGEventSourceRef;
+        fn CGEventSourceFlagsState(state_id: CGEventSourceStateID) -> CGEventFlags;
         fn CGEventCreateKeyboardEvent(
             source: CGEventSourceRef,
             virtual_key: CGKeyCode,
@@ -347,11 +475,22 @@ mod macos {
         fn CFRelease(cf: *const c_void);
     }
 
-    pub fn post_cmd_v() -> Result<(), String> {
+    fn wait_for_modifiers_clear(max_wait: std::time::Duration) {
+        let deadline = std::time::Instant::now() + max_wait;
+        while std::time::Instant::now() < deadline {
+            let flags = unsafe { CGEventSourceFlagsState(KCG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE) };
+            if (flags & MODIFIER_MASK) == 0 {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    fn post_cmd_key(key: CGKeyCode) -> Result<(), String> {
         unsafe {
-            let source = CGEventSourceCreate(KCG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE);
-            let down = CGEventCreateKeyboardEvent(source, KEY_V, true);
-            let up = CGEventCreateKeyboardEvent(source, KEY_V, false);
+            let source = CGEventSourceCreate(KCG_EVENT_SOURCE_STATE_PRIVATE);
+            let down = CGEventCreateKeyboardEvent(source, key, true);
+            let up = CGEventCreateKeyboardEvent(source, key, false);
             if down.is_null() || up.is_null() {
                 if !source.is_null() {
                     CFRelease(source as *const c_void);
@@ -376,6 +515,15 @@ mod macos {
             }
         }
         Ok(())
+    }
+
+    pub fn post_cmd_c() -> Result<(), String> {
+        wait_for_modifiers_clear(std::time::Duration::from_millis(180));
+        post_cmd_key(KEY_C)
+    }
+
+    pub fn post_cmd_v() -> Result<(), String> {
+        post_cmd_key(KEY_V)
     }
 }
 

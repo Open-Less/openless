@@ -1371,7 +1371,9 @@ export function ConsentForm({
         <div className="ol-dialog-disclosure">
           {disclosure.sections.map((section) => (
             <section key={section.id}>
-              <h4>{section.title}</h4>
+              <h4>
+                <HeadingText>{section.title}</HeadingText>
+              </h4>
               <p>{section.body}</p>
             </section>
           ))}

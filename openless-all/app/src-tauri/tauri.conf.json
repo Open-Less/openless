@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "OpenLess",
-  "version": "2.0.4",
+  "version": "2.0.5-Beta.2",
   "identifier": "com.openless.app",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -11,47 +11,7 @@
   },
   "app": {
     "withGlobalTauri": false,
-    "macOSPrivateApi": true,
-    "windows": [
-      {
-        "label": "main",
-        "title": "OpenLess",
-        "width": 1400,
-        "height": 900,
-        "preventOverflow": true,
-        "minWidth": 980,
-        "minHeight": 640,
-        "resizable": true,
-        "decorations": true,
-        "transparent": true,
-        "shadow": true,
-        "hiddenTitle": true,
-        "titleBarStyle": "Overlay",
-        "trafficLightPosition": {
-          "x": 16,
-          "y": 26
-        },
-        "visible": false,
-        "acceptFirstMouse": true
-      },
-      {
-        "label": "capsule",
-        "url": "index.html?window=capsule",
-        "title": "OpenLess Capsule",
-        "width": 460,
-        "height": 180,
-        "decorations": false,
-        "transparent": true,
-        "shadow": false,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "resizable": false,
-        "focus": false,
-        "visible": false,
-        "center": false,
-        "acceptFirstMouse": true
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": {
         "default-src": "'self' customprotocol: asset:",
@@ -81,32 +41,10 @@
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
-      "icons/128x128@2x.png",
-      "icons/icon.icns",
-      "icons/icon.ico"
+      "icons/128x128@2x.png"
     ],
-    "macOS": {
-      "minimumSystemVersion": "14.0",
-      "infoPlist": "../../macos/Info.plist",
-      "entitlements": "../../macos/Entitlements.plist"
-    },
     "android": {
       "minSdkVersion": 26
-    },
-    "windows": {
-      "nsis": {
-        "installMode": "perMachine",
-        "installerHooks": "../../windows/nsis/openless-ime-hooks.nsh"
-      },
-      "wix": {
-        "fragmentPaths": [
-          "../../windows/wix/openless-ime.wxs"
-        ],
-        "componentRefs": [
-          "OpenLessImeDllX64Component",
-          "OpenLessImeDllX86Component"
-        ]
-      }
     }
   },
   "plugins": {

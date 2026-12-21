@@ -38,14 +38,12 @@ impl Workspace {
             .card()
             .hover_group("settings-help")
             .flex_shrink_0()
-            .px(dp(20.))
-            .py(dp(14.))
             .when(!title.is_empty(), |d| {
                 d.child(
                     paragraph(self.t(title), 13., self.p.ink)
                         .font_family(self.p.fonts.title)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .pb(dp(7.)),
+                        .pb(dp(8.)),
                 )
             })
     }
@@ -268,12 +266,12 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Div {
         let title = self.t(name);
-        let range = format!("{min} – {max}");
+        let range = format!("{min}\u{00A0}–\u{00A0}{max}");
         self.setting(
             name,
             description,
             self.p
-                .button(key, value.to_string())
+                .tabular(self.p.button(key, value.to_string()))
                 .on_press(self.click(cx, move |s, w, cx| {
                     let range = range.clone();
                     s.dialog(
@@ -284,11 +282,15 @@ impl Workspace {
                         w,
                         cx,
                         move |s, v, _, cx| {
+                            let err = s.lang.fmt(
+                                "desktop.numberRangeError",
+                                &[("min", min.to_string()), ("max", max.to_string())],
+                            );
                             let Ok(n) = v[0].trim().parse::<u32>() else {
-                                return s.problem(range.clone(), cx);
+                                return s.problem(err, cx);
                             };
                             if !(min..=max).contains(&n) {
-                                return s.problem(range.clone(), cx);
+                                return s.problem(err, cx);
                             }
                             s.confirmed(cx);
                             s.edit(key, n, cx);

@@ -77,6 +77,7 @@ mod macos_impl {
     unsafe impl Send for PreviousInputSource {}
     unsafe impl Sync for PreviousInputSource {}
 
+    #[allow(dead_code)]
     pub fn type_unicode_chunk(text: &str) -> Result<usize, TypeError> {
         type_unicode_chunk_with_options(text, MacosNewlineMode::default())
     }

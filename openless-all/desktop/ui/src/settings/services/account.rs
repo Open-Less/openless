@@ -213,7 +213,14 @@ impl Workspace {
                             s.watch_sign_in(cx)
                         }
                         if unconfirmed {
-                            s.toast(s.t("siwc.remoteUnconfirmed"), true, cx)
+                            let spec = crate::notifications::NotificationSpec::new(
+                                s.t("desktop.securityNoticeTitle"),
+                                s.t("siwc.remoteUnconfirmed"),
+                                crate::notifications::NotifKind::Security,
+                            )
+                            .key("siwc-remote-unconfirmed")
+                            .decision();
+                            s.notify(spec, cx);
                         }
                     }
                     Err(_) => s.toast(s.t("siwc.failed"), true, cx),
@@ -235,12 +242,11 @@ impl Workspace {
                     s.before_channel_change(Next::Account(id, None), cx);
                 }))
         };
-        let mut body =
-            col()
-                .gap(dp(10.))
-                .child(paragraph(self.t("siwc.description"), 13., p.muted));
-        if let Some(status) = status {
+        let dynamic_status = status.and_then(|status| {
+            let mut inner = col().w_full().gap(dp(10.));
+            let mut any = false;
             if !status.accounts.is_empty() {
+                any = true;
                 let active = status.account.as_ref();
                 let accounts = status.accounts.clone();
                 let options = accounts
@@ -256,25 +262,34 @@ impl Workspace {
                         cx,
                     );
                 });
-                body = body.child(self.setting("siwc.account", "", picker))
+                inner = inner.child(self.setting("siwc.account", "", picker));
             }
             if status.welcome_pending {
-                body = body.child(self.setting(
+                any = true;
+                inner = inner.child(self.setting(
                     "siwc.welcome",
                     "",
                     action("acknowledge", "siwc.gotIt"),
-                ))
+                ));
             }
             if let Some(error) = &status.error {
-                body = body.child(paragraph(
+                any = true;
+                inner = inner.child(paragraph(
                     self.lang
                         .find(&format!("siwc.errors.{}", error.code))
                         .unwrap_or_else(|| self.t("siwc.failed")),
                     13.,
                     p.red,
-                ))
+                ));
             }
-        }
+            any.then(|| inner.pt(dp(10.)))
+        });
+        let body = col()
+            .child(paragraph(self.t("siwc.description"), 13., p.muted))
+            .child(crate::motion::Disclosure {
+                id: "siwc-account-status".into(),
+                body: dynamic_status,
+            });
         let buttons = match key {
             "authorizing" => row().child(action("cancel", "siwc.cancel")),
             "signed_out" => row().child(action("login", "desktop.signIn")),

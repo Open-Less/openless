@@ -14,10 +14,12 @@ pub(crate) struct Privacy {
     pub(crate) microphone: Option<Permission>,
     pub(crate) accessibility: Option<Permission>,
     pub(crate) checking: bool,
-    pub(crate) requesting: bool,
+    pub(crate) requesting_mic: bool,
+    pub(crate) requesting_access: bool,
     hotkey: Option<HotkeyStatus>,
     network: Option<(Instant, Option<u64>)>,
     testing: bool,
+    error: Option<SharedString>,
     #[cfg(windows)]
     ime: Option<openless_core::shared_types::WindowsImeStatus>,
     #[cfg(target_os = "linux")]
@@ -26,6 +28,9 @@ pub(crate) struct Privacy {
     updating: bool,
 }
 impl Privacy {
+    pub(crate) fn requesting(&self) -> bool {
+        self.requesting_mic || self.requesting_access
+    }
     pub(super) fn hotkey_failed(&self) -> bool {
         self.hotkey
             .as_ref()
@@ -34,7 +39,33 @@ impl Privacy {
 }
 impl Workspace {
     pub(super) fn hotkey_status(&mut self, status: HotkeyStatus, cx: &mut Context<Self>) {
+        let failed = status.state == HotkeyStatusState::Failed;
+        let installed = status.state == HotkeyStatusState::Installed;
+        let msg = status.message.clone();
         self.settings.privacy.hotkey = Some(status);
+        if installed {
+            self.resolve_notification("hotkey-failed", cx);
+            self.resolve_notification("platform-start-failed", cx);
+        } else if failed && !(self.page == Page::Settings && self.settings.section == "privacy") {
+            let body = msg
+                .map(SharedString::from)
+                .unwrap_or_else(|| self.t("settings.permissions.hotkeyFailed"));
+            let spec = crate::notifications::NotificationSpec::new(
+                self.t("desktop.hotkeyFailedTitle"),
+                body,
+                crate::notifications::NotifKind::Error,
+            )
+            .key("hotkey-failed")
+            .decision()
+            .action(crate::notifications::NotifAction::primary(
+                self.t("desktop.openPermissions"),
+                std::rc::Rc::new(|s, _, cx| {
+                    s.go(Page::Settings, cx);
+                    s.route_settings("privacy", "", cx);
+                }),
+            ));
+            self.notify(spec, cx);
+        }
         if self.page == Page::Settings || self.guide_open() {
             cx.notify()
         }
@@ -69,7 +100,7 @@ impl Workspace {
     }
     pub(crate) fn check_permissions(&mut self, cx: &mut Context<Self>) {
         let state = &mut self.settings.privacy;
-        if state.checking || state.requesting {
+        if state.checking || state.requesting() {
             return;
         }
         state.checking = true;
@@ -107,6 +138,7 @@ impl Workspace {
                         state.microphone = Some(values.0);
                         state.accessibility = Some(values.1);
                         state.hotkey = values.2;
+                        state.error = None;
                         #[cfg(windows)]
                         {
                             state.ime = Some(values.3);
@@ -115,7 +147,7 @@ impl Workspace {
                             s.retry_shortcuts(cx)
                         }
                     }
-                    Err(e) => s.toast(e.to_string(), true, cx),
+                    Err(e) => state.error = Some(e.to_string().into()),
                 }
             },
         );
@@ -153,7 +185,11 @@ impl Workspace {
     }
     pub(crate) fn request_permission(&mut self, mic: bool, cx: &mut Context<Self>) {
         let state = &mut self.settings.privacy;
-        if state.requesting {
+        if if mic {
+            state.requesting_mic
+        } else {
+            state.requesting_access
+        } {
             return;
         }
         let prior = if mic {
@@ -181,7 +217,11 @@ impl Workspace {
             self.open_permission("accessibility", cx);
             return;
         }
-        state.requesting = true;
+        if mic {
+            state.requesting_mic = true;
+        } else {
+            state.requesting_access = true;
+        }
         let core = self.desktop.core.clone();
         self.work(
             cx,
@@ -197,9 +237,14 @@ impl Workspace {
                 Ok(granted)
             },
             move |s, result, cx| {
-                s.settings.privacy.requesting = false;
+                if mic {
+                    s.settings.privacy.requesting_mic = false;
+                } else {
+                    s.settings.privacy.requesting_access = false;
+                }
                 match result {
                     Ok(granted) => {
+                        s.settings.privacy.error = None;
                         if cfg!(target_os = "macos") && !granted {
                             s.open_permission(
                                 if mic { "microphone" } else { "accessibility" },
@@ -207,7 +252,13 @@ impl Workspace {
                             );
                         }
                     }
-                    Err(e) => s.toast(e.to_string(), true, cx),
+                    Err(e) => {
+                        let msg: SharedString = e.to_string().into();
+                        s.settings.privacy.error = Some(msg.clone());
+                        if !(s.page == Page::Settings && s.settings.section == "privacy") {
+                            s.toast(msg, true, cx);
+                        }
+                    }
                 }
                 s.check_permissions(cx);
             },
@@ -215,8 +266,16 @@ impl Workspace {
         cx.notify()
     }
     pub(super) fn retry_shortcuts(&mut self, cx: &mut Context<Self>) {
-        if let Err(e) = self.desktop.platform.start(&self.desktop.core) {
-            self.toast(e.to_string(), true, cx)
+        match self.desktop.platform.start(&self.desktop.core) {
+            Ok(()) => {
+                self.settings.privacy.error = None;
+                self.resolve_notification("hotkey-failed", cx);
+                self.resolve_notification("platform-start-failed", cx);
+            }
+            Err(e) => {
+                self.settings.privacy.error = Some(e.to_string().into());
+                cx.notify();
+            }
         }
     }
     pub(super) fn check_network(&mut self, cx: &mut Context<Self>) {
@@ -243,27 +302,36 @@ impl Workspace {
         );
         cx.notify();
     }
-    pub(crate) fn status_badge(&self, title: impl Into<SharedString>, success: bool) -> Div {
+    pub(crate) fn status_badge(
+        &self,
+        id: impl Into<ElementId>,
+        title: impl Into<SharedString>,
+        success: bool,
+    ) -> MorphButton {
         let p = self.p;
-        row()
-            .min_w(dp(78.))
-            .justify_center()
+        let id = id.into();
+        let fg = if success { p.green } else { p.secondary };
+        let shell = row()
+            .id(ElementId::NamedChild(Box::new(id.clone()), "pill".into()))
             .flex_shrink_0()
-            .px(dp(10.))
-            .py(dp(5.))
-            .gap(dp(5.))
-            .rounded(dp(13.))
+            .rounded_full()
             .bg(if success {
                 p.green.opacity(0.12)
             } else {
                 p.surface
-            })
-            .when(success, |d| d.child(icon("check", 12., p.green)))
-            .child(label(
-                title,
-                12.,
-                if success { p.green } else { p.secondary },
-            ))
+            });
+        let morph = p
+            .morph(id, shell, title, fg)
+            .font_size(12.)
+            .font_weight(FontWeight::NORMAL)
+            .pad_x(12.)
+            .height(26.)
+            .min_w(78.);
+        if success {
+            morph.leading("check", 12., p.green)
+        } else {
+            morph
+        }
     }
     pub(crate) fn permission_controls(&self, mic: bool, cx: &Context<Self>) -> Div {
         let state = &self.settings.privacy;
@@ -293,23 +361,54 @@ impl Workspace {
             && !mic
             && matches!(perm, Some(Permission::Denied | Permission::Restricted))
             && self.can_restart();
+        let requesting = if mic {
+            state.requesting_mic
+        } else {
+            state.requesting_access
+        };
         row()
             .gap(dp(8.))
             .child(self.status_badge(
+                if mic {
+                    "perm-mic-status"
+                } else {
+                    "perm-access-status"
+                },
                 self.t(&format!("settings.permissions.{text}")),
                 perm == Some(Permission::Granted),
             ))
             .when_some(button, |d, name| {
+                let settled = self.t(name);
+                let btn_name = self.t(if requesting {
+                    "settings.permissions.checking"
+                } else {
+                    name
+                });
+                let btn_id = if mic { "allow-mic" } else { "allow-access" };
+                let morph_id = if mic {
+                    "allow-mic-morph"
+                } else {
+                    "allow-access-morph"
+                };
                 d.child(
-                    p.button(
-                        if mic { "allow-mic" } else { "allow-access" },
-                        self.t(if state.requesting {
-                            "settings.permissions.checking"
-                        } else {
-                            name
-                        }),
+                    p.morph(
+                        morph_id,
+                        p.control(btn_id)
+                            .bg(p.surface)
+                            .named(btn_name)
+                            .when_else(
+                                requesting,
+                                |d| d.opacity(0.6).cursor_default(),
+                                |d| {
+                                    d.on_press(
+                                        self.click(cx, move |s, _, cx| s.request_permission(mic, cx)),
+                                    )
+                                },
+                            ),
+                        settled,
+                        p.text,
                     )
-                    .on_press(self.click(cx, move |s, _, cx| s.request_permission(mic, cx))),
+                    .busy(requesting),
                 )
             })
             .when(show_reset, |d| {
@@ -394,7 +493,7 @@ impl Workspace {
                     hint,
                     row()
                         .gap(dp(9.))
-                        .child(self.status_badge(self.t(trigger), installed))
+                        .child(self.status_badge("hotkey-status", self.t(trigger), installed))
                         .when(
                             !installed || status.is_some_and(|s| s.last_error.is_some()),
                             |d| {
@@ -408,19 +507,27 @@ impl Workspace {
             )
         }
         #[cfg(windows)]
-        if let Some(ime) = &state.ime {
+        {
             use openless_core::shared_types::WindowsImeInstallState as Install;
-            let key = match ime.state {
-                Install::Installed => "settings.permissions.windowsIme.installed",
-                Install::NotInstalled => "settings.permissions.windowsIme.notInstalled",
-                Install::RegistrationBroken => "settings.permissions.windowsIme.registrationBroken",
-                Install::NotWindows => "settings.permissions.windowsIme.notWindows",
-            };
-            card = card.child(self.setting_label(
-                self.t("settings.permissions.windowsImeLabel"),
-                ime.message.clone(),
-                self.status_badge(self.t(key), ime.state == Install::Installed),
-            ));
+            let ime_row = state.ime.as_ref().map(|ime| {
+                let key = match ime.state {
+                    Install::Installed => "settings.permissions.windowsIme.installed",
+                    Install::NotInstalled => "settings.permissions.windowsIme.notInstalled",
+                    Install::RegistrationBroken => {
+                        "settings.permissions.windowsIme.registrationBroken"
+                    }
+                    Install::NotWindows => "settings.permissions.windowsIme.notWindows",
+                };
+                self.setting_label(
+                    self.t("settings.permissions.windowsImeLabel"),
+                    ime.message.clone(),
+                    self.status_badge("win-ime-status", self.t(key), ime.state == Install::Installed),
+                )
+            });
+            card = card.child(crate::motion::Disclosure {
+                id: "win-ime-row".into(),
+                body: ime_row,
+            });
         }
         let latency = state.network.and_then(|(_, ms)| ms);
         let net = self.t(if state.testing {
@@ -438,7 +545,7 @@ impl Workspace {
                     .gap(dp(8.))
                     .child(
                         p.numeric(
-                            latency.map(|ms| format!("{ms} ms")).unwrap_or_default(),
+                            latency.map(|ms| format!("{ms}\u{00A0}ms")).unwrap_or_default(),
                             12.,
                             p.muted,
                         )
@@ -446,7 +553,7 @@ impl Workspace {
                         .justify_end()
                         .flex_shrink_0(),
                     )
-                    .child(self.status_badge(net, !state.testing && latency.is_some()))
+                    .child(self.status_badge("network-status", net, !state.testing && latency.is_some()))
                     .child(
                         p.tool("network", "refresh", self.t("common.refresh"))
                             .on_press(self.click(cx, |s, _, cx| s.check_network(cx))),
@@ -475,13 +582,28 @@ impl Workspace {
                         } else if let Ok(n) = text.parse::<u32>() {
                             n.clamp(5, 200).into()
                         } else {
-                            return s.problem("5 – 200", cx);
+                            return s.problem(
+                                s.lang.fmt(
+                                    "desktop.numberRangeError",
+                                    &[("min", "5".into()), ("max", "200".into())],
+                                ),
+                                cx,
+                            );
                         };
                         s.confirmed(cx);
                         s.edit("/historyMaxEntries", next, cx);
                     },
                 );
             }));
+        card = card.child(crate::motion::Disclosure {
+            id: "privacy-inline-error".into(),
+            body: state.error.clone().map(|err| {
+                div()
+                    .w_full()
+                    .pt(dp(8.))
+                    .child(paragraph(err, 12.5, p.red))
+            }),
+        });
         col().gap(dp(14.)).child(card).child(
             self.group_card("settings.dataStorage.title")
                 .child(self.number_row(
@@ -521,9 +643,12 @@ impl Workspace {
             move |s, result, cx| {
                 s.settings.privacy.updating = false;
                 match result {
-                    Ok(state) => s.settings.privacy.system = state,
+                    Ok(state) => {
+                        s.settings.privacy.system = state;
+                        s.settings.privacy.error = None;
+                    }
                     Err(e) => {
-                        s.toast(e.to_string(), true, cx);
+                        s.settings.privacy.error = Some(e.to_string().into());
                         if change.is_some() {
                             s.update_linux_input(None, cx)
                         }
@@ -556,7 +681,7 @@ impl Workspace {
                 "",
                 row()
                     .gap(dp(7.))
-                    .child(self.status_badge(self.t(status), ready))
+                    .child(self.status_badge("fcitx-status", self.t(status), ready))
                     .child(
                         p.tool("fcitx-recheck", "refresh", self.t("common.retry"))
                             .on_press(self.click(cx, |s, _, cx| s.update_linux_input(None, cx))),
@@ -594,7 +719,7 @@ impl Workspace {
             };
             let row_controls = row()
                 .gap(dp(7.))
-                .child(self.status_badge(self.t(title), active))
+                .child(self.status_badge(SharedString::from(format!("linux-status-{id}")), self.t(title), active))
                 .when(!(id == "portal" && active), |d| {
                     d.child(p.button(id, self.t(button)).when_else(
                         !state.updating,

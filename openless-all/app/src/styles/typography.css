@@ -1,22 +1,4 @@
 :where(
-  h1,
-  h2,
-  h3,
-  .ol-text-heading,
-  .ol-section-title,
-  .ol-settings-page-title,
-  .ol-empty-title,
-  .ol-usage-card-title,
-  .ol-advanced-entry-title,
-  .ol-settings-category-copy strong,
-  .ol-github-login-title,
-  .ol-github-login-success-title
-) {
-  text-wrap: balance;
-  overflow-wrap: anywhere;
-}
-
-:where(
   p,
   li,
   .ol-text-description,
@@ -33,7 +15,8 @@
   .ol-confirm-dialog-description,
   .ol-usage-banner,
   .ol-app-style-hint,
-  .ol-github-login-hint
+  .ol-github-login-hint,
+  .ol-section-note
 ) {
   text-wrap: pretty;
 }
@@ -42,15 +25,38 @@
   white-space: normal;
 }
 
-/* Titles rendered as <p>/<span>/<div>: come after the paragraph rule so balance wins. */
-:where(.ol-overview-year-title, .ol-history-materials-title, .ol-channel-dialog-title) {
+/* Headings come after paragraph rules so text-wrap: balance wins on <p>/<span>/<div> titles. */
+:where(
+  h1,
+  h2,
+  h3,
+  h4,
+  .ol-text-heading,
+  .ol-section-title,
+  .ol-settings-page-title,
+  .ol-empty-title,
+  .ol-usage-card-title,
+  .ol-advanced-entry-title,
+  .ol-settings-category-copy strong,
+  .ol-github-login-title,
+  .ol-github-login-success-title,
+  .ol-overview-year-title,
+  .ol-gha-heading,
+  .ol-history-materials-title,
+  .ol-channel-dialog-title,
+  .ol-card-title,
+  .ol-modal-title,
+  .ol-sheet-title
+) {
   text-wrap: balance;
+  overflow-wrap: anywhere;
 }
 
 :where(
   td,
   time,
   output,
+  input[type='number'],
   [data-numeric],
   .ol-text-numeric,
   .ol-shortcuts-count,
@@ -65,18 +71,26 @@
   .ol-percent-loader-label,
   .ol-github-login-code,
   .ol-translation-count,
-  .ol-notification-progress-value,
   .ol-vocab-preset-item-count,
-  .ol-slider-value-input
+  .ol-vocab-preset-badge,
+  .ol-slider-value-input,
+  .ol-update-progress small,
+  .ol-model-facts dd,
+  .ol-overview-period-dates,
+  .ol-gha-tooltip-bubble
 ) {
   font-variant-numeric: tabular-nums;
 }
 
 :where(
-  button:not(.ol-settings-category-entry):not(.ol-advanced-settings-entry):not(.ol-hint-trigger):not(.ol-app-member-option):not(.ol-language-choice):not(.ol-marketplace-upload-option):not(.ol-marketplace-card-trigger):not(.ol-history-row),
-  [role='button']:not(.ol-settings-category-entry):not(.ol-advanced-settings-entry):not(.ol-hint-trigger),
-  .ol-text-label
+  button:not(.ol-settings-category-entry):not(.ol-advanced-settings-entry):not(.ol-hint-trigger):not(.ol-language-choice):not(.ol-marketplace-upload-option):not(.ol-marketplace-card-trigger):not(.ol-history-list-record):not(.ol-model-choice):not(.ol-vocab-preset-item):not(.ol-settings-search-result),
+  [role='button']:not(.ol-settings-category-entry):not(.ol-advanced-settings-entry):not(.ol-hint-trigger)
 ) {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+:where(.ol-text-label) {
   white-space: nowrap;
 }
 
@@ -118,6 +132,8 @@
   .ol-history-detail-time,
   .ol-history-pipeline-duration,
   .ol-history-pipeline-snippet,
+  .ol-history-marquee,
+  .ol-vocab-group-words li,
   .ol-github-login-code,
   .ol-github-login-account-handle
 ) {
@@ -136,13 +152,22 @@
 }
 
 .ol-dialog-body,
-.ol-model-description {
+.ol-model-description,
+.ol-history-content-pane,
+.ol-prose-container {
   container-name: ol-prose;
   container-type: inline-size;
 }
 
 @container ol-prose (min-width: 15em) {
-  :where(p.ol-text-prose, .ol-model-description > p, .ol-dialog-disclosure p):lang(zh) {
+  :where(
+    p.ol-text-prose,
+    .ol-model-description > p,
+    .ol-dialog-disclosure p,
+    .ol-dialog-body > p,
+    .ol-history-content-pane > p.ol-history-raw-text,
+    .ol-prose-container > p
+  ):lang(zh) {
     max-inline-size: 26em;
     max-inline-size: round(down, min(100%, 26em), 1em);
     text-align: justify;

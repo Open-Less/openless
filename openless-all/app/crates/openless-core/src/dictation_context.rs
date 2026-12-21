@@ -350,38 +350,7 @@ impl DictationContext {
             &translation_target_language,
             &preferences.working_languages,
         );
-        let (fallback_asr_model, fallback_asr_language) =
-            selected_asr_details(preferences, &asr.provider_type);
-        if asr.model.is_none() {
-            asr.model = fallback_asr_model;
-        }
-        if asr.language.is_none() {
-            asr.language = fallback_asr_language;
-        }
-        if matches!(
-            asr.provider_type.as_str(),
-            "foundry-local" | "foundry-whisper" | "foundry-local-whisper"
-        ) {
-            if asr.runtime.is_none() {
-                asr.runtime = non_blank(&preferences.foundry_local_runtime_source);
-            }
-            if asr.keep_loaded_secs.is_none() {
-                asr.keep_loaded_secs = Some(preferences.foundry_local_asr_keep_loaded_secs);
-            }
-        } else if matches!(
-            asr.provider_type.as_str(),
-            "sherpa-onnx" | "sherpa-onnx-local"
-        ) {
-            if asr.keep_loaded_secs.is_none() {
-                asr.keep_loaded_secs = Some(preferences.sherpa_onnx_keep_loaded_secs);
-            }
-        } else if matches!(
-            asr.provider_type.as_str(),
-            "local-qwen3" | "local-qwen3-mlx" | "local-qwen3-c" | "local-whisper" | "apple-whisper"
-        ) && asr.keep_loaded_secs.is_none()
-        {
-            asr.keep_loaded_secs = Some(preferences.local_asr_keep_loaded_secs);
-        }
+        apply_local_asr_preferences(preferences, &mut asr);
         asr.prompt = build_asr_prompt(&hotwords);
         if llm.model.is_none() {
             llm.model = style_pack
@@ -641,6 +610,27 @@ impl DictationContext {
         self.expression_instructions = Some(instructions);
         self.restore_or_apply_unconfigured_llm_raw();
         self
+    }
+
+    pub fn apply_session_translation_target(
+        &mut self,
+        target: String,
+        translation_requested: bool,
+    ) {
+        let was_active = self.polish.translation_active;
+        self.polish.translation_target_language = target;
+        self.polish.translation_active = translation_effective(
+            translation_requested,
+            &self.polish.translation_target_language,
+            &self.polish.working_languages,
+        );
+        if self.polish.translation_active != was_active {
+            // Re-sync expression instructions and unconfigured-LLM downgrade state,
+            // and drop prior turns captured under the opposite translation mode.
+            self.polish.prior_turns.clear();
+            self.style_choices.automatic_prior_turns.clear();
+        }
+        self.restore_or_apply_unconfigured_llm_raw();
     }
 
     fn restore_or_apply_unconfigured_llm_raw(&mut self) {
@@ -1065,6 +1055,47 @@ fn sherpa_invocation(
     invocation.keep_loaded_secs = Some(preferences.sherpa_onnx_keep_loaded_secs);
     invocation.prompt = asr.prompt.clone();
     Some(invocation)
+}
+
+/// Fills in what the user picked for a local engine (model, language, runtime
+/// source, keep-loaded time) wherever the invocation leaves it unset. A no-op
+/// for cloud providers, whose model comes from the channel itself.
+pub(crate) fn apply_local_asr_preferences(
+    preferences: &UserPreferences,
+    asr: &mut ProviderInvocation,
+) {
+    let (fallback_asr_model, fallback_asr_language) =
+        selected_asr_details(preferences, &asr.provider_type);
+    if asr.model.is_none() {
+        asr.model = fallback_asr_model;
+    }
+    if asr.language.is_none() {
+        asr.language = fallback_asr_language;
+    }
+    if matches!(
+        asr.provider_type.as_str(),
+        "foundry-local" | "foundry-whisper" | "foundry-local-whisper"
+    ) {
+        if asr.runtime.is_none() {
+            asr.runtime = non_blank(&preferences.foundry_local_runtime_source);
+        }
+        if asr.keep_loaded_secs.is_none() {
+            asr.keep_loaded_secs = Some(preferences.foundry_local_asr_keep_loaded_secs);
+        }
+    } else if matches!(
+        asr.provider_type.as_str(),
+        "sherpa-onnx" | "sherpa-onnx-local"
+    ) {
+        if asr.keep_loaded_secs.is_none() {
+            asr.keep_loaded_secs = Some(preferences.sherpa_onnx_keep_loaded_secs);
+        }
+    } else if matches!(
+        asr.provider_type.as_str(),
+        "local-qwen3" | "local-qwen3-mlx" | "local-qwen3-c" | "local-whisper" | "apple-whisper"
+    ) && asr.keep_loaded_secs.is_none()
+    {
+        asr.keep_loaded_secs = Some(preferences.local_asr_keep_loaded_secs);
+    }
 }
 
 fn selected_asr_details(

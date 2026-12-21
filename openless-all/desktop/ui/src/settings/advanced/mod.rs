@@ -13,6 +13,8 @@ use serde_json::json;
 pub(super) struct Advanced {
     debug: diagnostics::Diagnostics,
     directions: Option<Vec<StableExpressionDirection>>,
+    directions_loading: bool,
+    directions_error: Option<SharedString>,
     pub(super) detailed_dsp: bool,
     sliders: std::collections::HashMap<String, Entity<gpui_component::slider::SliderState>>,
     search: search::Search,
@@ -82,6 +84,9 @@ impl Workspace {
         }
     }
     fn read_expression(&mut self, cx: &mut Context<Self>) {
+        self.settings.advanced.directions_loading = true;
+        self.settings.advanced.directions_error = None;
+        cx.notify();
         let core = self.desktop.core.clone();
         self.work(
             cx,
@@ -91,9 +96,18 @@ impl Workspace {
                         .await??,
                 )
             },
-            |s, result, cx| match result {
-                Ok(directions) => s.settings.advanced.directions = Some(directions),
-                Err(_) => s.toast(s.t("settings.expressionLearning.error"), true, cx),
+            |s, result, _| {
+                s.settings.advanced.directions_loading = false;
+                match result {
+                    Ok(directions) => {
+                        s.settings.advanced.directions = Some(directions);
+                        s.settings.advanced.directions_error = None;
+                    }
+                    Err(_) => {
+                        s.settings.advanced.directions_error =
+                            Some(s.t("settings.expressionLearning.error"));
+                    }
+                }
             },
         );
     }
@@ -201,11 +215,19 @@ impl Workspace {
                     self.t("settings.vocabularyLearning.reset"),
                 )
                 .on_press(self.click(cx, |s, _, cx| {
+                    let previous = s.prefs.vocabulary_learning_settings.clone();
                     s.edit(
                         "/vocabularyLearningSettings",
                         json!(VocabularyLearningSettings::default()),
                         cx,
-                    )
+                    );
+                    s.toast_undo(
+                        s.t("desktop.vocabLearningReset"),
+                        std::rc::Rc::new(move |s, _, cx| {
+                            s.edit("/vocabularyLearningSettings", json!(previous.clone()), cx);
+                        }),
+                        cx,
+                    );
                 })),
             ),
         );
@@ -218,64 +240,99 @@ impl Workspace {
                     v.expression_learning_enabled,
                     cx,
                 ));
-        if let Some(directions) = &self.settings.advanced.directions {
-            expression = expression
-                .child(paragraph(
-                    self.lang
-                        .count("settings.expressionLearning.status", directions.len()),
-                    13.,
-                    p.secondary,
-                ))
-                .child(
-                    row()
-                        .gap(dp(6.))
-                        .flex_wrap()
-                        .children(directions.iter().map(|item| {
-                            let feature = json!(item.feature);
-                            let key = format!(
-                                "settings.expressionLearning.{}{}",
-                                feature.as_str().unwrap_or_default(),
-                                if item.direction > 0 { "More" } else { "Less" }
-                            );
-                            p.badge(self.t(&key))
-                        })),
-                )
-                .child(
-                    row().justify_end().child(
-                        p.button(
-                            "clear-expressions",
-                            self.t("settings.expressionLearning.clear"),
-                        )
-                        .text_color(p.red)
-                        .on_press(self.click(cx, |s, w, cx| {
-                            s.destructive(
-                                s.t("settings.expressionLearning.clear"),
-                                s.t("settings.expressionLearning.clearScope"),
-                                s.t("common.clear"),
-                                w,
-                                cx,
-                                |s, _, cx| {
-                                    let core = s.desktop.core.clone();
-                                    s.save_dialog(
-                                        cx,
-                                        async move {
-                                            tokio::task::spawn_blocking(move || {
-                                                core.clear_expression_profile()
-                                            })
-                                            .await??;
-                                            Ok(())
-                                        },
-                                        |s, _, cx| {
-                                            s.read_expression(cx);
-                                            s.toast(s.t("common.deleted"), false, cx)
-                                        },
-                                    );
-                                },
-                            );
-                        })),
+        let expr_body = if let Some(directions) = &self.settings.advanced.directions {
+            Some(
+                col()
+                    .w_full()
+                    .gap(dp(10.))
+                    .child(paragraph(
+                        self.lang
+                            .count("settings.expressionLearning.status", directions.len()),
+                        13.,
+                        p.secondary,
+                    ))
+                    .child(
+                        row()
+                            .gap(dp(6.))
+                            .flex_wrap()
+                            .children(directions.iter().map(|item| {
+                                let feature = json!(item.feature);
+                                let key = format!(
+                                    "settings.expressionLearning.{}{}",
+                                    feature.as_str().unwrap_or_default(),
+                                    if item.direction > 0 { "More" } else { "Less" }
+                                );
+                                p.badge(self.t(&key))
+                            })),
+                    )
+                    .child(
+                        row().justify_end().child(
+                            p.button(
+                                "clear-expressions",
+                                self.t("settings.expressionLearning.clear"),
+                            )
+                            .text_color(p.red)
+                            .on_press(self.click(cx, |s, w, cx| {
+                                s.destructive(
+                                    s.t("settings.expressionLearning.clear"),
+                                    s.t("settings.expressionLearning.clearScope"),
+                                    s.t("common.clear"),
+                                    w,
+                                    cx,
+                                    |s, _, cx| {
+                                        let core = s.desktop.core.clone();
+                                        s.save_dialog(
+                                            cx,
+                                            async move {
+                                                tokio::task::spawn_blocking(move || {
+                                                    core.clear_expression_profile()
+                                                })
+                                                .await??;
+                                                Ok(())
+                                            },
+                                            |s, _, cx| {
+                                                s.read_expression(cx);
+                                                s.toast(s.t("common.deleted"), false, cx)
+                                            },
+                                        );
+                                    },
+                                );
+                            })),
+                        ),
                     ),
-                );
-        }
+            )
+        } else if self.settings.advanced.directions_loading {
+            Some(
+                col()
+                    .w_full()
+                    .min_h(dp(54.))
+                    .child(crate::skeleton::document_lines(
+                        "expression-learning-skel",
+                        p,
+                        2,
+                    )),
+            )
+        } else if let Some(err) = self.settings.advanced.directions_error.clone() {
+            Some(
+                row()
+                    .w_full()
+                    .p(dp(12.))
+                    .gap(dp(10.))
+                    .rounded(radius::inner(radius::CARD, 16.))
+                    .bg(p.red.opacity(0.08))
+                    .child(paragraph(err, 13., p.red).flex_1())
+                    .child(
+                        p.button("retry-expression", self.t("emptyStates.tryAgain"))
+                            .on_press(self.click(cx, |s, _, cx| s.read_expression(cx))),
+                    ),
+            )
+        } else {
+            None
+        };
+        expression = expression.child(crate::motion::Disclosure {
+            id: "expression-learning-body".into(),
+            body: expr_body,
+        });
         col()
             .gap(dp(14.))
             .child(cursor)
@@ -292,8 +349,9 @@ impl Workspace {
                 self.prefs.polish_strategy_enabled,
                 cx,
             ))
-            .when(self.prefs.polish_strategy_enabled, |d| {
-                d.child(
+            .child(crate::motion::Disclosure {
+                id: "polish-strategy-script-row".into(),
+                body: self.prefs.polish_strategy_enabled.then(|| {
                     self.setting(
                         "settings.recording.polishStrategyScriptLabel",
                         "",
@@ -312,8 +370,16 @@ impl Workspace {
                                     w,
                                     cx,
                                     |s, values, _, cx| {
-                                        if values[0].chars().count() > 32768 {
-                                            return s.problem("32,768", cx);
+                                        if values[0].len()
+                                            > openless_core::polish_strategy::MAX_SCRIPT_BYTES
+                                        {
+                                            return s.problem(
+                                                s.lang.fmt(
+                                                    "desktop.scriptTooLarge",
+                                                    &[("max", "32,768".into())],
+                                                ),
+                                                cx,
+                                            );
                                         }
                                         s.confirmed(cx);
                                         s.edit("/polishStrategyScript", values[0].clone(), cx)
@@ -355,8 +421,8 @@ impl Workspace {
                                 s.dialog_options(735., false, true);
                                 s.protect_draft(s.t("desktop.discardHint"), cx)
                             })),
-                    ),
-                )
+                    )
+                }),
             })
     }
 }

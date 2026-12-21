@@ -1,12 +1,21 @@
-use crate::motion::{self, Effect};
-use crate::{Desktop, locale::Language, overview::Overview, widgets::*};
+use crate::{
+    Desktop,
+    locale::Language,
+    motion::{self, Effect},
+    notifications::{NotifAction, NotifKind, NotificationOverlay, NotificationSpec},
+    overview::Overview,
+    toast::{ToastAction, ToastCallback, ToastOverlay, ToastRequest, ToastTone},
+    widgets::*,
+};
 use gpui::{prelude::*, *};
 use gpui_component::{Theme, ThemeMode};
 use openless_core::{
-    BackendEvent, BackendEventKind as Event, DictationSession, StylePack, UserPreferences,
+    BackendEvent, BackendEventKind as Event, DictationSession, NotificationLevel, StylePack,
+    UserPreferences,
     shared_types::{CredentialsStatus, ThemeMode as Appearance},
 };
 use std::{
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -124,13 +133,95 @@ impl Branch {
     }
 }
 
-struct ToastEntry {
-    id: u64,
-    message: SharedString,
-    error: bool,
-    dismissed: bool,
-    surface: motion::Surface,
-    offset_y: motion::Scalar,
+/// Thin main-window shell mounting the cached `Workspace` beneath isolated floating overlays
+/// (`NotificationOverlay`, `ToastOverlay`, `HoverOverlay`) so 120Hz animations replay the full
+/// Workspace GPU scene in O(1) without layout or text reshaping.
+pub struct MainShell {
+    pub workspace: Entity<Workspace>,
+    notifications: Entity<NotificationOverlay>,
+    toasts: Entity<ToastOverlay>,
+    hover: Entity<crate::hover::HoverOverlay>,
+}
+
+impl MainShell {
+    pub fn new(workspace: Entity<Workspace>, window: &Window, cx: &mut App) -> Entity<Self> {
+        let (notifications, toasts, palette) = {
+            let ws = workspace.read(cx);
+            (
+                ws.notifications_view.clone(),
+                ws.toasts_view.clone(),
+                ws.p,
+            )
+        };
+        let hover = cx.new(|_| crate::hover::HoverOverlay::new(palette));
+        crate::hover::attach_overlay(&hover, window, cx);
+        cx.new(|_| Self {
+            workspace,
+            notifications,
+            toasts,
+            hover,
+        })
+    }
+}
+
+impl Render for MainShell {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        // Keep `MainShell` uncached so leaf `AnyView::cached()` panels inside `Workspace`
+        // (`SidebarView`, `OverviewUpperView`, `CalendarHeatmap`, `HistoryListView`,
+        // `HistoryDocumentView`, `PageBodyView`) can replay independently without an outer
+        // cached view flipping `window.refreshing = true`.
+        let root = div()
+            .relative()
+            .size_full()
+            .child(self.workspace.clone())
+            .child(self.notifications.clone())
+            .child(self.toasts.clone())
+            .child(self.hover.clone());
+        crate::hover::attach_root(root)
+    }
+}
+
+struct PageBodyView {
+    workspace: WeakEntity<Workspace>,
+}
+
+impl Render for PageBodyView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(ws) = self.workspace.upgrade() else {
+            return div().into_any_element();
+        };
+        ws.update(cx, |s, cx| s.render_page_body(window, cx))
+    }
+}
+
+struct SidebarView {
+    workspace: WeakEntity<Workspace>,
+}
+
+impl Render for SidebarView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(ws) = self.workspace.upgrade() else {
+            return div();
+        };
+        ws.read(cx).render_sidebar(ws.clone(), window, cx)
+    }
+}
+
+fn nav_hint_key(page: Page) -> &'static str {
+    match page {
+        Page::Overview => "shell.navHint.overview",
+        Page::History => "shell.navHint.history",
+        Page::Vocab => "shell.navHint.vocab",
+        Page::Styles => "shell.navHint.style",
+        Page::Marketplace => "shell.navHint.marketplace",
+        Page::Rules => "shell.navHint.appStyles",
+        Page::Corrections => "shell.navHint.corrections",
+        Page::Translation => "shell.navHint.translation",
+        Page::QuickNote => "shell.navHint.quickNote",
+        Page::Settings => "shell.navHint.settings",
+        Page::Usage => "shell.navHint.usage",
+        Page::Guide => "shell.navHint.guide",
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -161,6 +252,7 @@ pub struct Workspace {
     pub settings: crate::settings::Settings,
     pub usage: crate::usage::Usage,
     pub packs: crate::styles::Packs,
+    pub(crate) translation_cache: crate::translation::TranslationCache,
     pub avatars: crate::avatars::Avatars,
     pub vocabulary: crate::vocabulary::Vocabulary,
     pub overlay: crate::capsule::Overlay,
@@ -184,6 +276,7 @@ pub struct Workspace {
     pub records: Vec<DictationSession>,
     pub styles: Vec<StylePack>,
     pub overview: Overview,
+    pub(crate) recent_scroll: UniformListScrollHandle,
     pub copied: Option<String>,
     pub selected: Option<String>,
     pub loading: bool,
@@ -194,8 +287,16 @@ pub struct Workspace {
     groups: [Branch; 2],
     page_dir: i8,
     pub changed: Instant,
-    toasts: Vec<ToastEntry>,
-    message_id: u64,
+    pub(crate) notifications_view: Entity<NotificationOverlay>,
+    pub(crate) unread_notifications: usize,
+    pub(crate) notification_inbox_open: bool,
+    pub(crate) toasts_view: Entity<ToastOverlay>,
+    sidebar_view: Entity<SidebarView>,
+    sidebar_key: u64,
+    page_body_view: Entity<PageBodyView>,
+    page_body_key: u64,
+    self_rev: u64,
+    last_theme_state: Option<(bool, &'static str, &'static str, u32)>,
     copy_id: u64,
     pub size: Size<f32>,
 }
@@ -204,6 +305,35 @@ impl Workspace {
     pub fn new(desktop: Arc<Desktop>, cx: &mut Context<Self>) -> Self {
         let prefs = desktop.core.get_preferences();
         let services = desktop.core.snapshot().credentials;
+        let data_dir = desktop.core.config().data_dir.clone();
+        let mut settings = crate::settings::Settings::default();
+        let boot_typography = crate::settings::Typography::load(&data_dir);
+        settings.appearance.apply(boot_typography, cx);
+        let (locale, scale) = crate::settings::InterfaceBoot::load(&data_dir)
+            .map(|b| (b.locale, b.scale))
+            .unwrap_or_else(|| ("system".into(), "large".into()));
+        let lang = Language::new(&locale);
+        gpui_component::set_locale(lang.code);
+        let mut palette = Palette::new(false);
+        palette.fonts = settings.appearance.fonts;
+        let weak = cx.weak_entity();
+        let close_label = lang.t("common.close");
+        let toasts_view =
+            cx.new(|cx| ToastOverlay::new(palette, weak.clone(), close_label, cx));
+        let notifications_view =
+            cx.new(|cx| NotificationOverlay::new(palette, lang, weak.clone(), cx));
+        cx.observe(&notifications_view, |ws, overlay, cx| {
+            ws.sync_notification_badge(&overlay, cx);
+        })
+        .detach();
+        let sidebar_view = cx.new(|_| SidebarView {
+            workspace: weak.clone(),
+        });
+        let page_body_view = cx.new(|_| PageBodyView { workspace: weak });
+        cx.observe_self(|ws, _| {
+            ws.self_rev = ws.self_rev.wrapping_add(1);
+        })
+        .detach();
         Self {
             #[cfg(not(target_os = "linux"))]
             updates: Default::default(),
@@ -217,8 +347,9 @@ impl Workspace {
             overlay: Default::default(),
             vocabulary: Default::default(),
             packs: Default::default(),
+            translation_cache: Default::default(),
             avatars: Default::default(),
-            settings: Default::default(),
+            settings,
             usage: Default::default(),
             ui: Default::default(),
             motion: Default::default(),
@@ -226,11 +357,11 @@ impl Workspace {
             desktop,
             prefs,
             services,
-            lang: Language::new("system"),
-            locale: "system".into(),
-            scale: "large".into(),
+            lang,
+            locale,
+            scale,
             revision: None,
-            p: Palette::new(false),
+            p: palette,
             page: Page::Overview,
             tray: Default::default(),
             commands: Default::default(),
@@ -240,11 +371,20 @@ impl Workspace {
             records: vec![],
             styles: vec![],
             overview: Overview::default(),
+            recent_scroll: UniformListScrollHandle::new(),
             selected: None,
             copied: None,
             changed: Instant::now(),
-            toasts: Vec::new(),
-            message_id: 0,
+            notifications_view,
+            unread_notifications: 0,
+            notification_inbox_open: false,
+            toasts_view,
+            sidebar_view,
+            sidebar_key: 0,
+            page_body_view,
+            page_body_key: 0,
+            self_rev: 0,
+            last_theme_state: None,
             copy_id: 0,
             loading: false,
             initialized_interface: false,
@@ -261,9 +401,21 @@ impl Workspace {
     pub fn started(&mut self, result: anyhow::Result<()>, cx: &mut Context<Self>) {
         if let Err(error) = result {
             log::error!("Core startup: {error:#}");
-            self.toast(error.to_string(), true, cx);
+            let spec = NotificationSpec::new(
+                self.t("emptyStates.failed.startupTitle"),
+                error.to_string(),
+                NotifKind::Error,
+            )
+            .key("core-start-failed")
+            .decision()
+            .action(NotifAction::primary(
+                self.t("modal.about.exportErrorLogBtn"),
+                Rc::new(|s, _, cx| s.export_diagnostics(cx)),
+            ));
+            self.notify(spec, cx);
             return;
         }
+        self.resolve_notification("core-start-failed", cx);
         crate::startup::mark(crate::startup::Step::Core);
         self.ready = true;
         self.watch_date(cx);
@@ -360,7 +512,7 @@ impl Workspace {
             self.groups[index].set(true);
         }
         self.history.leave(&self.desktop.core);
-        self.packs.market.detail = None;
+        self.packs.market.close_detail();
         self.reset_input("search");
         self.page_dir = if page.order() >= self.page.order() {
             1
@@ -420,7 +572,20 @@ impl Workspace {
                 self.refresh_vocabulary(cx)
             }
             Event::MicrophoneDevicesChanged => self.refresh_tray_devices(cx),
-            Event::Notification(n) => self.toast(n.message, false, cx),
+            Event::Notification(n) => {
+                let kind = match n.level {
+                    NotificationLevel::Info => NotifKind::Info,
+                    NotificationLevel::Success => NotifKind::Success,
+                    NotificationLevel::Warning => NotifKind::Warning,
+                    NotificationLevel::Error => NotifKind::Error,
+                };
+                let spec = NotificationSpec::new(
+                    self.t("desktop.systemNoticeTitle"),
+                    n.message,
+                    kind,
+                );
+                self.notify(spec, cx);
+            }
             _ => {}
         }
     }
@@ -464,9 +629,8 @@ impl Workspace {
         let initial = !self.initialized_interface;
         let scope = if initial { Refresh::All } else { scope };
         let generation = self.settings.appearance.generation;
-        let bundle_id = self.desktop.platform.bundle_id();
         let task = tokio::spawn(async move {
-            let mut ui = if scope == Refresh::All {
+            let ui = if scope == Refresh::All {
                 core.cloud_sync_e2ee_get_ui_preferences_snapshot()
                     .await
                     .ok()
@@ -475,51 +639,18 @@ impl Workspace {
             };
             let mut typography = None;
             let mut guide = None;
-            let mut fallback = None;
             if initial {
                 let root = core.config().data_dir.clone();
-                let need_interface = ui.as_ref().is_none_or(|v| v.preferences.is_none());
-                let want_legacy = need_interface
-                    || !root.join("typography.json").exists()
-                    || !root.join("desktop-onboarding.json").exists();
-                let (typo, (legacy, mut startup)) = tokio::task::spawn_blocking(move || {
-                    let values = if want_legacy {
-                        crate::legacy::read(bundle_id)
-                    } else {
-                        Default::default()
-                    };
+                let (typo, mut startup) = tokio::task::spawn_blocking(move || {
                     (
-                        crate::settings::Typography::load(&root, values.typography.as_ref()),
-                        {
-                            let mut values = values;
-                            let startup =
-                                crate::guide::Startup::load(&root, values.guide.take().as_deref());
-                            (values, startup)
-                        },
+                        crate::settings::Typography::load(&root),
+                        crate::guide::Startup::load(&root),
                     )
                 })
                 .await?;
                 typography = Some(typo);
                 startup.check(&core).await;
                 guide = Some(startup);
-                if need_interface && (legacy.locale.is_some() || legacy.scale.is_some()) {
-                    let locale = legacy.locale.unwrap_or_else(|| "system".into());
-                    let scale = legacy.scale.unwrap_or_else(|| "large".into());
-                    if ui.is_some() {
-                        let _ = core
-                            .cloud_sync_e2ee_set_ui_preferences_checked(
-                                locale.clone(),
-                                scale.clone(),
-                                None,
-                            )
-                            .await;
-                        ui = core
-                            .cloud_sync_e2ee_get_ui_preferences_snapshot()
-                            .await
-                            .ok();
-                    }
-                    fallback = Some((locale, scale));
-                }
             }
             let saved = ui.as_ref().and_then(|v| v.preferences.as_ref());
             let ui_read = saved.is_some();
@@ -530,7 +661,7 @@ impl Workspace {
                     values["fontScale"].as_str().unwrap_or("large").to_owned(),
                 )
             } else {
-                fallback.unwrap_or_else(|| ("system".into(), "large".into()))
+                ("system".into(), "large".into())
             };
             tokio::task::spawn_blocking(move || {
                 let history = if scope != Refresh::Styles {
@@ -567,20 +698,68 @@ impl Workspace {
                     Ok(snapshot) => {
                         crate::startup::mark(crate::startup::Step::Data);
                         if let Some((records, overview)) = snapshot.history {
+                            let (recent_offset, recent_item_h) = {
+                                let st = s.recent_scroll.0.borrow();
+                                (
+                                    st.base_handle.offset(),
+                                    st.last_item_size
+                                        .map(|sz| sz.item.height)
+                                        .unwrap_or(px(0.)),
+                                )
+                            };
+                            let recent_anchor = if recent_offset.y < px(-1.)
+                                && recent_item_h > px(1.)
+                            {
+                                let top_ix =
+                                    (f32::from(-recent_offset.y) / f32::from(recent_item_h))
+                                        .floor() as usize;
+                                s.records
+                                    .get(top_ix)
+                                    .map(|r| (top_ix, r.id.clone()))
+                            } else {
+                                None
+                            };
                             s.history.invalidate();
                             s.history_unavailable = false;
                             s.records = records;
                             s.overview.update(overview);
+                            if let Some((old_ix, anchor_id)) = recent_anchor
+                                && let Some(new_ix) =
+                                    s.records.iter().position(|r| r.id == anchor_id)
+                                && new_ix != old_ix
+                            {
+                                let delta =
+                                    recent_item_h * (new_ix as f32 - old_ix as f32);
+                                let new_y = (recent_offset.y - delta).min(px(0.));
+                                s.recent_scroll
+                                    .0
+                                    .borrow()
+                                    .base_handle
+                                    .set_offset(point(recent_offset.x, new_y));
+                            }
                             s.load_rank_icons(cx);
                             if s.page == Page::Usage {
                                 s.read_usage(cx)
                             }
                         } else if scope != Refresh::Styles {
                             s.history_unavailable = true;
-                            s.toast(s.t("emptyStates.failed.historyTitle"), true, cx)
+                            if !s.records.is_empty() {
+                                let spec = NotificationSpec::new(
+                                    s.t("emptyStates.failed.historyTitle"),
+                                    s.t("emptyStates.failed.historyDesc"),
+                                    NotifKind::Error,
+                                )
+                                .key("history-load-failed")
+                                .action(NotifAction::primary(
+                                    s.t("emptyStates.tryAgain"),
+                                    Rc::new(|s, _, cx| s.refresh(Refresh::History, cx)),
+                                ));
+                                s.notify(spec, cx);
+                            }
                         }
                         if let Some(styles) = snapshot.styles {
                             s.styles = styles;
+                            s.resolve_notification("styles-load-failed", cx);
                             if s.page == Page::Styles {
                                 s.fetch_icons(cx)
                             }
@@ -591,7 +770,17 @@ impl Workspace {
                                 s.sync_tray()
                             }
                         } else if scope != Refresh::History {
-                            s.toast(s.t("emptyStates.failed.genericTitle"), true, cx);
+                            let spec = NotificationSpec::new(
+                                s.t("emptyStates.failed.genericTitle"),
+                                s.t("emptyStates.failed.genericDesc"),
+                                NotifKind::Error,
+                            )
+                            .key("styles-load-failed")
+                            .action(NotifAction::primary(
+                                s.t("emptyStates.tryAgain"),
+                                Rc::new(|s, _, cx| s.refresh(Refresh::Styles, cx)),
+                            ));
+                            s.notify(spec, cx);
                         }
                         if scope == Refresh::All {
                             s.refresh_preferences();
@@ -607,14 +796,28 @@ impl Workspace {
                             && generation == s.settings.appearance.generation
                             && !s.settings.appearance.ui_write
                         {
-                            s.lang = Language::new(&snapshot.locale);
-                            log::debug!("Snapshot ready, locale {}", s.lang.code);
-                            s.scale = snapshot.scale;
-                            s.locale = snapshot.locale;
+                            let changed =
+                                s.locale != snapshot.locale || s.scale != snapshot.scale;
                             s.revision = snapshot.revision;
-                            gpui_component::set_locale(s.lang.code);
-                            s.sync_tray();
-                            s.update_remote(cx);
+                            if snapshot.ui_read {
+                                let dir = s.desktop.core.config().data_dir.clone();
+                                let boot = crate::settings::InterfaceBoot {
+                                    locale: snapshot.locale.clone(),
+                                    scale: snapshot.scale.clone(),
+                                };
+                                tokio::task::spawn_blocking(move || {
+                                    let _ = boot.write(&dir);
+                                });
+                            }
+                            if changed {
+                                s.lang = Language::new(&snapshot.locale);
+                                log::debug!("Snapshot ready, locale {}", s.lang.code);
+                                s.scale = snapshot.scale;
+                                s.locale = snapshot.locale;
+                                gpui_component::set_locale(s.lang.code);
+                                s.sync_tray();
+                                s.update_remote(cx);
+                            }
                         }
                         if let Some(startup) = snapshot.guide {
                             s.guide_start(startup, cx);
@@ -633,39 +836,210 @@ impl Workspace {
     }
 
     pub fn toast(&mut self, message: impl Into<SharedString>, error: bool, cx: &mut Context<Self>) {
-        self.message_id += 1;
-        let id = self.message_id;
-        self.toasts.insert(
-            0,
-            ToastEntry {
-                id,
-                message: message.into(),
-                error,
-                dismissed: false,
-                surface: motion::Surface::default(),
-                offset_y: motion::Scalar::at(0.),
+        self.toast_status(
+            message,
+            if error {
+                ToastTone::Error
+            } else {
+                ToastTone::Done
             },
+            cx,
         );
-        let mut active = 0usize;
-        for entry in &mut self.toasts {
-            if !entry.dismissed {
-                active += 1;
-                if active > 4 {
-                    entry.dismissed = true;
-                }
-            }
-        }
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            Timer::after(Duration::from_millis(if error { 4800 } else { 2200 })).await;
-            let _ = this.update(cx, |s, cx| {
-                if let Some(entry) = s.toasts.iter_mut().find(|t| t.id == id && !t.dismissed) {
-                    entry.dismissed = true;
-                    cx.notify();
-                }
+    }
+
+    pub(crate) fn toast_status(
+        &mut self,
+        message: impl Into<SharedString>,
+        tone: ToastTone,
+        cx: &mut Context<Self>,
+    ) {
+        let req = ToastRequest::status(message, tone);
+        self.toasts_view
+            .update(cx, |overlay, cx| {
+                overlay.push(req, cx);
             });
+    }
+
+    pub(crate) fn toast_action(
+        &mut self,
+        message: impl Into<SharedString>,
+        action_label: impl Into<SharedString>,
+        callback: ToastCallback,
+        cx: &mut Context<Self>,
+    ) {
+        let req = ToastRequest::action(message, action_label, callback);
+        self.toasts_view
+            .update(cx, |overlay, cx| {
+                overlay.push(req, cx);
+            });
+    }
+
+    pub(crate) fn toast_undo(
+        &mut self,
+        message: impl Into<SharedString>,
+        callback: ToastCallback,
+        cx: &mut Context<Self>,
+    ) {
+        let undo = self.t("desktop.undo");
+        let restored = self.t("desktop.restored");
+        let req = ToastRequest::undo(message, undo, restored, callback);
+        self.toasts_view
+            .update(cx, |overlay, cx| {
+                overlay.push(req, cx);
+            });
+    }
+
+    pub(crate) fn start_progress_toast(
+        &mut self,
+        message: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        let req = ToastRequest::progress(message);
+        self.toasts_view
+            .update(cx, |overlay, cx| overlay.push(req, cx))
+    }
+
+    pub(crate) fn finish_progress_toast(
+        &mut self,
+        progress_id: u64,
+        message: impl Into<SharedString>,
+        tone: ToastTone,
+        action: Option<ToastAction>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let message = message.into();
+        self.toasts_view.update(cx, |overlay, cx| {
+            overlay.resolve_progress(progress_id, message, tone, action, cx)
         })
-        .detach();
+    }
+
+    pub(crate) fn notify(&mut self, spec: NotificationSpec, cx: &mut Context<Self>) -> u64 {
+        let (id, count) = self.notifications_view.update(cx, |overlay, cx| {
+            let id = overlay.push(spec, cx);
+            (id, overlay.unread_count())
+        });
+        if self.unread_notifications != count {
+            self.unread_notifications = count;
+            cx.notify();
+        }
+        id
+    }
+
+    pub(crate) fn resolve_notification(&mut self, key: &str, cx: &mut Context<Self>) {
+        let count = self.notifications_view.update(cx, |overlay, cx| {
+            overlay.resolve_by_key(key, cx);
+            overlay.unread_count()
+        });
+        if self.unread_notifications != count {
+            self.unread_notifications = count;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn sync_notification_badge(
+        &mut self,
+        overlay: &Entity<NotificationOverlay>,
+        cx: &mut Context<Self>,
+    ) {
+        let (count, open) = {
+            let overlay = overlay.read(cx);
+            (overlay.unread_count(), overlay.inbox_open())
+        };
+        if self.unread_notifications != count || self.notification_inbox_open != open {
+            self.unread_notifications = count;
+            self.notification_inbox_open = open;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toggle_notifications(&mut self, cx: &mut Context<Self>) {
+        let open = self.notifications_view.update(cx, |overlay, cx| {
+            overlay.toggle_inbox(cx);
+            overlay.inbox_open()
+        });
+        self.notification_inbox_open = open;
+        cx.notify();
+    }
+
+    pub(crate) fn notification_inbox_open(&self, _cx: &App) -> bool {
+        self.notification_inbox_open
+    }
+
+    pub(crate) fn close_notification_inbox(&mut self, cx: &mut Context<Self>) -> bool {
+        let closed = self
+            .notifications_view
+            .update(cx, |overlay, cx| overlay.close_inbox(cx));
+        if closed {
+            self.notification_inbox_open = false;
+            cx.notify();
+        }
+        closed
+    }
+
+    pub(crate) fn handle_overlay_escape(&mut self, w: &Window, cx: &mut Context<Self>) -> bool {
+        let (handled, count, open) = self.notifications_view.update(cx, |overlay, cx| {
+            let handled = overlay.handle_escape(w, cx);
+            (handled, overlay.unread_count(), overlay.inbox_open())
+        });
+        if handled {
+            self.unread_notifications = count;
+            self.notification_inbox_open = open;
+            cx.notify();
+            return true;
+        }
+        if self.toasts_view.read(cx).is_focused(w)
+            || (!self.has_dialog() && !self.setup_open() && self.toasts_view.read(cx).has_active())
+        {
+            return self
+                .toasts_view
+                .update(cx, |overlay, cx| overlay.handle_escape(cx));
+        }
+        false
+    }
+
+    pub(crate) fn bell_button(&self, ws: &Entity<Workspace>, id: &'static str, cx: &App) -> Stateful<Div> {
+        let p = self.p;
+        let count = self.unread_notifications;
+        let open = self.notification_inbox_open(cx);
+        let ws_bell = ws.clone();
+        row()
+            .id(id)
+            .named(self.t("desktop.notifications"))
+            .relative()
+            .h(dp(28.))
+            .min_w(dp(28.))
+            .px(dp(if count > 0 { 7. } else { 0. }))
+            .gap(dp(5.))
+            .justify_center()
+            .rounded(radius::sm())
+            .cursor_pointer()
+            .when(open, |d| d.bg(p.active))
+            .when(!open, |d| d.hover(move |s| s.bg(p.hover)))
+            .child(icon("bell", 14.5, if count > 0 || open { p.ink } else { p.secondary }))
+            .when(count > 0, |d| {
+                let badge_text = if count > 99 {
+                    SharedString::from("99+")
+                } else {
+                    SharedString::from(count.to_string())
+                };
+                d.child(
+                    p.numeric(badge_text, 10.5, white())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .min_w(dp(16.))
+                        .h(dp(16.))
+                        .px(dp(4.))
+                        .justify_center()
+                        .rounded_full()
+                        .bg(p.accent()),
+                )
+            })
+            .on_press(move |event: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                ws_bell.update(cx, |s, cx| {
+                    s.ui.record_trigger(event.position());
+                    s.toggle_notifications(cx);
+                });
+            })
     }
 
     pub(crate) fn has_preview(&self, cx: &App) -> bool {
@@ -678,7 +1052,7 @@ impl Workspace {
             self.close_guide_video(cx);
         }
         if self.packs.market.detail.is_some() {
-            self.packs.market.detail = None;
+            self.packs.market.close_detail();
         }
         cx.notify();
     }
@@ -695,106 +1069,13 @@ impl Workspace {
         self.motion.preview.fade_out(w)
     }
 
-    fn notification(&mut self, w: &Window, cx: &Context<Self>) -> Option<AnyElement> {
-        if self.toasts.is_empty() {
-            return None;
-        }
-        let p = self.p;
-        let mut active_slot = 0usize;
-        let mut items: Vec<AnyElement> = Vec::with_capacity(self.toasts.len());
-        let mut alive = vec![false; self.toasts.len()];
-        for (idx, entry) in self.toasts.iter_mut().enumerate() {
-            if entry.dismissed {
-                if let Some(el) = entry.surface.hide(w) {
-                    alive[idx] = true;
-                    items.push(el);
-                }
-                continue;
-            }
-            alive[idx] = true;
-            let target_y = active_slot as f32 * 68.;
-            active_slot += 1;
-            let current_y =
-                entry
-                    .offset_y
-                    .value(target_y, motion::DURATION_MD_MS, motion::EASE_IN_OUT, w);
-            let tone = Hsla::from(rgb(match (entry.error, p.dark) {
-                (true, false) => 0xff3b30,
-                (true, true) => 0xff453a,
-                (false, false) => 0x34c759,
-                (false, true) => 0x30d158,
-            }));
-            let id = entry.id;
-            let card = row()
-                .id(("notice", id))
-                .named(entry.message.clone())
-                .occlude()
-                .w(dp(356.))
-                .max_w_full()
-                .p(dp(12.))
-                .gap(dp(12.))
-                .rounded(dp(24.))
-                .bg(if p.dark { rgb(0x1c1c1e) } else { rgb(0xffffff) })
-                .border_1()
-                .border_color(p.ink.opacity(if p.dark { 0.10 } else { 0.07 }))
-                .shadow_md()
-                .child(
-                    row()
-                        .flex_shrink_0()
-                        .size(dp(36.))
-                        .rounded(dp(12.))
-                        .bg(tone)
-                        .justify_center()
-                        .child(icon(if entry.error { "x" } else { "check" }, 18., white())),
-                )
-                .child(
-                    p.body(entry.message.clone(), 13., p.ink)
-                        .flex_1()
-                        .font_weight(FontWeight::MEDIUM),
-                )
-                .on_press(cx.listener(move |s, _, _, cx| {
-                    cx.stop_propagation();
-                    if let Some(item) = s.toasts.iter_mut().find(|t| t.id == id) {
-                        item.dismissed = true;
-                        cx.notify();
-                    }
-                }));
-            let shown = entry.surface.show(id, Effect::Notice, card, w);
-            let shifted = motion::project(
-                shown,
-                1.,
-                point(px(0.), dp(current_y).to_pixels(w.rem_size())),
-                1.,
-                false,
-            );
-            items.push(
-                row()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .top(dp(8.))
-                    .px(dp(14.))
-                    .justify_center()
-                    .child(shifted)
-                    .into_any_element(),
-            );
-        }
-        let mut keep = alive.into_iter();
-        self.toasts.retain(|_| keep.next().unwrap_or(false));
-        (!items.is_empty()).then(|| {
-            div()
-                .absolute()
-                .inset_0()
-                .children(items)
-                .into_any_element()
-        })
-    }
     pub fn copy_record(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(record) = self.records.iter().find(|r| r.id == id) {
             cx.write_to_clipboard(ClipboardItem::new_string(record.final_text.clone()));
             self.copied = Some(id.to_owned());
             self.copy_id += 1;
             let seq = self.copy_id;
+            self.toast_status(self.t("common.copied"), ToastTone::Done, cx);
             cx.notify();
             cx.spawn(async move |this, cx| {
                 Timer::after(Duration::from_millis(1500)).await;
@@ -821,27 +1102,39 @@ impl Workspace {
         })
     }
 
-    fn nav(&self, page: Page, glyph: Option<&'static str>, cx: &Context<Self>) -> Stateful<Div> {
+    pub(crate) fn ws_click(
+        ws: &Entity<Self>,
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        let ws = ws.clone();
+        move |event: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            ws.update(cx, |this, cx| {
+                this.ui.record_trigger(event.position());
+                action(this, window, cx);
+            });
+        }
+    }
+
+    fn nav_for(
+        &self,
+        ws: &Entity<Workspace>,
+        page: Page,
+        glyph: Option<&'static str>,
+    ) -> Stateful<Div> {
         let p = self.p;
         let active = page == self.page;
         let color = if active { p.ink } else { p.idle };
         let id = page.label();
-        let hint = self.lang.find(&format!(
-            "shell.navHint.{}",
-            match page {
-                Page::Styles => "style",
-                Page::Rules => "appStyles",
-                Page::Settings => "settings",
-                _ => id.split('.').next_back().unwrap_or_default(),
-            }
-        ));
+        let hint = self.lang.find(nav_hint_key(page));
+        let ws = ws.clone();
         row()
             .id(id)
             .tab(self.t(id), active)
             .h(dp(33.))
-            .px(dp(10.))
-            .rounded(dp(8.))
-            .gap(dp(10.))
+            .px(dp(12.))
+            .rounded(radius::sm())
+            .gap(dp(8.))
             .cursor_pointer()
             .text_size(dp(15.))
             .text_color(color)
@@ -853,17 +1146,33 @@ impl Workspace {
             .when_some(glyph, |d, g| d.child(icon(g, 16., color)))
             .when(glyph.is_none(), |d| d.pl(dp(30.)))
             .when_some(hint, |d, h| d.hover_label_in("sidebar-nav", Placement::Right, h))
-            .child(div().truncate().child(self.t(id)))
-            .on_press(self.click(cx, move |s, window, cx| {
-                if page.group().is_some_and(|i| !s.groups[i].open) {
-                    return;
-                }
-                window.focus(&s.focus);
-                s.activate_page(page, cx);
-            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .hover_if_truncated(p, 15., FontWeight::MEDIUM, self.t(id))
+                    .child(self.t(id)),
+            )
+            .on_press(move |event: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                ws.update(cx, |s, cx| {
+                    s.ui.record_trigger(event.position());
+                    if page.group().is_some_and(|i| !s.groups[i].open) {
+                        return;
+                    }
+                    window.focus(&s.focus);
+                    s.activate_page(page, cx);
+                });
+            })
     }
 
-    fn group(&self, index: usize, window: &Window, cx: &Context<Self>) -> Div {
+    fn group_for(
+        &self,
+        ws: &Entity<Workspace>,
+        index: usize,
+        window: &Window,
+    ) -> Div {
         use Page::*;
         let (glyph, id, items): (_, _, &[Page]) = if index == 0 {
             ("style", "nav.group.style", &[Styles, Marketplace, Rules])
@@ -882,13 +1191,14 @@ impl Workspace {
         if animating {
             window.request_animation_frame();
         }
+        let ws_click = ws.clone();
         let button = row()
             .id(id)
             .disclosure(self.t(id), state.open)
             .h(dp(33.))
-            .px(dp(10.))
-            .rounded(dp(8.))
-            .gap(dp(10.))
+            .px(dp(12.))
+            .rounded(radius::sm())
+            .gap(dp(8.))
             .cursor_pointer()
             .text_size(dp(15.))
             .text_color(color)
@@ -896,16 +1206,27 @@ impl Workspace {
             .when(active, |d| d.bg(p.active))
             .hover(move |s| s.bg(p.hover).text_color(p.ink))
             .child(icon(glyph, 16., color))
-            .child(div().flex_1().child(self.t(id)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .hover_if_truncated(p, 15., FontWeight::MEDIUM, self.t(id))
+                    .child(self.t(id)),
+            )
             .child(
                 icon("chevRight", 12., color)
                     .with_transformation(Transformation::rotate(percentage(f * 0.25))),
             )
-            .on_press(self.click(cx, move |s, _, cx| {
-                let item = &mut s.groups[index];
-                item.set(!item.open);
-                cx.notify();
-            }));
+            .on_press(move |event: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                ws_click.update(cx, |s, cx| {
+                    s.ui.record_trigger(event.position());
+                    let item = &mut s.groups[index];
+                    item.set(!item.open);
+                    cx.notify();
+                });
+            });
         col().flex_shrink_0().child(button).when(f > 0., |d| {
             let list = col()
                 .gap(dp(1.))
@@ -913,7 +1234,7 @@ impl Workspace {
                 .children(
                     items
                         .iter()
-                        .map(|page| self.nav(*page, None, cx).flex_shrink_0()),
+                        .map(|page| self.nav_for(ws, *page, None).flex_shrink_0()),
                 );
             d.child(
                 col()
@@ -930,43 +1251,55 @@ impl Workspace {
         })
     }
 
-    fn sidebar(&self, window: &Window, cx: &Context<Self>) -> Div {
+    fn render_sidebar(&self, ws: Entity<Workspace>, window: &Window, _cx: &App) -> Div {
         let p = self.p;
         let footer_text = [Page::Settings, Page::Usage]
             .map(|page| p.text_width(window, self.t(page.label()), 15., FontWeight::SEMIBOLD));
         let compact_footer =
-            footer_text.iter().sum::<f32>() > 226. - 20. - 4. - 2. * (20. + 16. + 10.);
+            footer_text.iter().sum::<f32>() > 226. - 24. - 4. - 2. * (24. + 16. + 8.);
+        let ws_brand = ws.clone();
         col()
-            .w(dp(226.))
-            .h_full()
-            .flex_shrink_0()
+            .size_full()
             .bg(p.side)
             .border_r_1()
             .border_color(p.line)
-            .px(dp(10.))
+            .px(dp(12.))
             .pb(dp(12.))
             .pt(dp(if cfg!(target_os = "macos") { 44. } else { 16. }))
             .child(
                 row()
-                    .id("brand")
-                    .px(dp(10.))
+                    .w_full()
+                    .pl(dp(12.))
+                    .pr(dp(4.))
                     .pb(dp(12.))
-                    .gap(dp(8.))
-                    .cursor_pointer()
+                    .justify_between()
                     .child(
-                        label("OpenLess", 15., p.ink)
-                            .line_height(dp(18.))
-                            .font_weight(FontWeight::BOLD),
+                        row()
+                            .id("brand")
+                            .gap(dp(8.))
+                            .cursor_pointer()
+                            .child(
+                                label("OpenLess", 15., p.ink)
+                                    .line_height(dp(18.))
+                                    .font_weight(FontWeight::BOLD),
+                            )
+                            .child(
+                                label(self.t("shell.betaTag"), 10., p.blue)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .bg(p.subtle)
+                                    .px(dp(8.))
+                                    .py(dp(1.))
+                                    .rounded(radius::micro()),
+                            )
+                            .on_press(move |event: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                ws_brand.update(cx, |s, cx| {
+                                    s.ui.record_trigger(event.position());
+                                    s.go(Page::Overview, cx);
+                                });
+                            }),
                     )
-                    .child(
-                        label(self.t("shell.betaTag"), 10., p.blue)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .bg(p.subtle)
-                            .px(dp(6.))
-                            .py(dp(1.))
-                            .rounded(dp(5.)),
-                    )
-                    .on_press(self.click(cx, |s, _, cx| s.go(Page::Overview, cx))),
+                    .child(self.bell_button(&ws, "sidebar-bell", _cx)),
             )
             .child(
                 col()
@@ -977,11 +1310,11 @@ impl Workspace {
                         col()
                             .hover_group("sidebar-nav")
                             .gap(dp(1.))
-                            .child(self.nav(Page::Overview, Some("overview"), cx))
-                            .child(self.nav(Page::History, Some("history"), cx))
-                            .child(self.nav(Page::Vocab, Some("vocab"), cx))
-                            .child(self.group(0, window, cx))
-                            .child(self.group(1, window, cx)),
+                            .child(self.nav_for(&ws, Page::Overview, Some("overview")))
+                            .child(self.nav_for(&ws, Page::History, Some("history")))
+                            .child(self.nav_for(&ws, Page::Vocab, Some("vocab")))
+                            .child(self.group_for(&ws, 0, window))
+                            .child(self.group_for(&ws, 1, window)),
                     ),
             )
             .child(
@@ -994,16 +1327,65 @@ impl Workspace {
                     .children(
                         [(Page::Settings, "settings"), (Page::Usage, "overview")].map(
                             |(page, glyph)| {
-                                self.nav(page, Some(glyph), cx)
+                                self.nav_for(&ws, page, Some(glyph))
                                     .flex_shrink_0()
                                     .max_w_full()
                                     .when(compact_footer, |d| {
-                                        d.text_size(dp(13.5)).px(dp(6.)).gap(dp(6.))
+                                        d.text_size(dp(13.5)).px(dp(8.)).gap(dp(4.))
                                     })
                             },
                         ),
                     ),
             )
+    }
+
+    fn sidebar_cache_key(&self, cx: &App) -> (u64, bool) {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        self.page.hash(&mut h);
+        self.groups[0].open.hash(&mut h);
+        self.groups[1].open.hash(&mut h);
+        self.lang.code.hash(&mut h);
+        self.p.dark.hash(&mut h);
+        self.p.fonts.ui.hash(&mut h);
+        self.scale.hash(&mut h);
+        self.unread_notifications.hash(&mut h);
+        self.notification_inbox_open(cx).hash(&mut h);
+        let animating = self.groups[0].pose().3 || self.groups[1].pose().3;
+        (h.finish(), animating)
+    }
+
+    fn page_body_cache_key(&self, guide: bool) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        self.self_rev.hash(&mut h);
+        self.page.hash(&mut h);
+        guide.hash(&mut h);
+        self.lang.code.hash(&mut h);
+        self.p.dark.hash(&mut h);
+        self.p.fonts.ui.hash(&mut h);
+        self.p.fonts.code.hash(&mut h);
+        self.p.fonts.body.hash(&mut h);
+        self.scale.hash(&mut h);
+        self.size.width.to_bits().hash(&mut h);
+        self.size.height.to_bits().hash(&mut h);
+        h.finish()
+    }
+
+    fn render_page_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let guide = self.guide_open();
+        match self.page {
+            Page::Vocab => self.vocabulary_page(window, cx).into_any_element(),
+            Page::Corrections => self.corrections_page(window, cx).into_any_element(),
+            Page::Translation => self.translation_page(window, cx).into_any_element(),
+            Page::Usage => self.usage_page(cx).into_any_element(),
+            Page::Marketplace => self.marketplace(window, cx).into_any_element(),
+            Page::Styles => self.styles_page(window, cx).into_any_element(),
+            Page::Rules => self.routing_page(window, cx).into_any_element(),
+            Page::Settings if !guide => self.settings_page(window, cx).into_any_element(),
+            Page::Settings | Page::Guide => self.guide_with_setup(window, cx).into_any_element(),
+            Page::Overview | Page::History | Page::QuickNote => div().into_any_element(),
+        }
     }
 
     fn apply_theme(&mut self, window: &mut Window, cx: &mut App) {
@@ -1019,37 +1401,43 @@ impl Workspace {
             Appearance::Dark => true,
             Appearance::Light => false,
         };
-        self.p = Palette::new(dark);
-        self.p.fonts = self.settings.appearance.fonts;
-        if dark != Theme::global(cx).is_dark() {
-            Theme::change(
-                if dark {
-                    ThemeMode::Dark
-                } else {
-                    ThemeMode::Light
-                },
-                Some(window),
-                cx,
-            );
-        }
-        let ratio = match self.scale.as_str() {
+        let ratio: f32 = match self.scale.as_str() {
             "small" => 0.9,
             "medium" => 1.,
             _ => 1.1,
         };
-        let rem = px(16. * ratio);
-        let current = Theme::global(cx);
-        let fonts = self.p.fonts;
-        if current.font_size != rem
-            || current.font_family.as_ref() != fonts.ui
-            || current.mono_font_family.as_ref() != fonts.code
-        {
-            let theme = Theme::global_mut(cx);
-            theme.font_size = rem;
-            theme.font_family = fonts.ui.into();
-            theme.mono_font_family = fonts.code.into();
+        let fonts = self.settings.appearance.fonts;
+        let theme_key = (dark, fonts.ui, fonts.code, ratio.to_bits());
+        if self.last_theme_state != Some(theme_key) {
+            self.last_theme_state = Some(theme_key);
+            self.p = Palette::new(dark);
+            self.p.fonts = fonts;
+            if dark != Theme::global(cx).is_dark() {
+                Theme::change(
+                    if dark {
+                        ThemeMode::Dark
+                    } else {
+                        ThemeMode::Light
+                    },
+                    Some(window),
+                    cx,
+                );
+            }
+            let rem = px(16. * ratio);
+            let current = Theme::global(cx);
+            if current.font_size != rem
+                || current.font_family.as_ref() != fonts.ui
+                || current.mono_font_family.as_ref() != fonts.code
+            {
+                let theme = Theme::global_mut(cx);
+                theme.font_size = rem;
+                theme.font_family = fonts.ui.into();
+                theme.mono_font_family = fonts.code.into();
+            }
+            window.set_rem_size(rem);
+        } else {
+            self.p.fonts = fonts;
         }
-        window.set_rem_size(rem);
         let viewport = window.viewport_size();
         self.size = size(
             f32::from(viewport.width) / ratio,
@@ -1086,24 +1474,39 @@ impl Render for Workspace {
             .replace(mode)
             .is_some_and(|old| old != mode);
         let content = match self.page {
-            Page::Vocab => self.vocabulary_page(window, cx).into_any_element(),
-            Page::Corrections => self.corrections_page(window, cx).into_any_element(),
-            Page::Translation => self.translation_page(window, cx).into_any_element(),
-            Page::Usage => self.usage_page(cx).into_any_element(),
-            Page::Marketplace => self.marketplace(window, cx).into_any_element(),
-            Page::Styles => self.styles_page(window, cx).into_any_element(),
-            Page::Rules => self.routing_page(window, cx).into_any_element(),
             Page::Overview => self.overview_page(window, cx).into_any_element(),
             Page::History | Page::QuickNote => self.history_page(window, cx).into_any_element(),
-            Page::Settings if !guide => self.settings_page(window, cx).into_any_element(),
-            Page::Settings | Page::Guide => self.guide_with_setup(window, cx).into_any_element(),
+            _ => {
+                let key = self.page_body_cache_key(guide);
+                if key != self.page_body_key || crate::access::is_active() {
+                    self.page_body_key = key;
+                    window.mark_view_dirty_now(self.page_body_view.entity_id());
+                }
+                let mut body_style = StyleRefinement::default();
+                body_style.size.width = Some(relative(1.).into());
+                body_style.size.height = Some(relative(1.).into());
+                AnyView::from(self.page_body_view.clone())
+                    .cached(body_style)
+                    .into_any_element()
+            }
         };
-        let sidebar = if guide {
-            div()
+        let sidebar: AnyElement = if guide {
+            div().into_any_element()
         } else if settings {
-            self.settings_sidebar(window, cx)
+            self.settings_sidebar(window, cx).into_any_element()
         } else {
-            self.sidebar(window, cx)
+            let (key, animating) = self.sidebar_cache_key(cx);
+            if key != self.sidebar_key || animating || crate::access::is_active() {
+                self.sidebar_key = key;
+                window.mark_view_dirty_now(self.sidebar_view.entity_id());
+            }
+            let mut style = StyleRefinement::default();
+            style.size.width = Some(dp(226.).into());
+            style.size.height = Some(relative(1.).into());
+            style.flex_shrink = Some(0.);
+            AnyView::from(self.sidebar_view.clone())
+                .cached(style)
+                .into_any_element()
         };
         let effect = if switching || guide {
             Effect::Direct
@@ -1162,7 +1565,6 @@ impl Render for Workspace {
         let preview = self.preview_layer(window, cx);
         let style_editor = self.style_editor_layer(window, cx);
         let dialog = self.dialog_layer(window, cx);
-        let notifications = self.notification(window, cx);
         let tuning = self.tuning_layer(window, cx);
         let scope = (
             self.page,
@@ -1171,8 +1573,18 @@ impl Render for Workspace {
             self.has_dialog(),
             self.has_preview(cx),
         );
+        crate::hover::sync_palette(p, window, cx);
+        let close_label = self.t("common.close");
+        let lang = self.lang;
+        self.toasts_view.update(cx, |overlay, cx| {
+            overlay.set_close_label(close_label);
+            overlay.set_palette(p, cx);
+        });
+        self.notifications_view.update(cx, |overlay, cx| {
+            overlay.set_lang(lang, cx);
+            overlay.set_palette(p, cx);
+        });
         crate::hover::sync_scope(scope, window, cx);
-        let hover_layer = crate::hover::layer(p, window, cx);
         let shell = row()
             .relative()
             .size_full()
@@ -1201,11 +1613,9 @@ impl Render for Workspace {
             .children(preview)
             .children(style_editor)
             .children(dialog)
-            .children(notifications)
-            .children(tuning)
-            .children(hover_layer);
+            .children(tuning);
         crate::access::root(
-            crate::hover::attach_root(shell),
+            shell,
             (self.page, self.changed, self.modal_id(), self.has_dialog()),
         )
     }

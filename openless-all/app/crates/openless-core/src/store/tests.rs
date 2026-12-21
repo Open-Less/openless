@@ -56,13 +56,42 @@ fn schema_is_created_with_the_current_version() {
     let temp = Temp::new("schema");
     let db = super::Db::shared(&Scope::data_dir(temp.path())).unwrap();
     assert_eq!(super::schema::current_version(&db), super::SCHEMA_VERSION);
-    let journal: String = db
+    let (journal, synchronous, busy_timeout, foreign_keys, wal_autocheckpoint, cache_size, temp_store): (
+        String,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+    ) = db
         .read(|conn| {
-            conn.query_row("PRAGMA journal_mode", [], |row| row.get(0))
-                .map_err(|_| crate::persistence::persistence_error("read journal mode"))
+            let map_err = |_| crate::persistence::persistence_error("read sqlite pragma");
+            Ok((
+                conn.query_row("PRAGMA journal_mode", [], |row| row.get(0))
+                    .map_err(map_err)?,
+                conn.query_row("PRAGMA synchronous", [], |row| row.get(0))
+                    .map_err(map_err)?,
+                conn.query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+                    .map_err(map_err)?,
+                conn.query_row("PRAGMA foreign_keys", [], |row| row.get(0))
+                    .map_err(map_err)?,
+                conn.query_row("PRAGMA wal_autocheckpoint", [], |row| row.get(0))
+                    .map_err(map_err)?,
+                conn.query_row("PRAGMA cache_size", [], |row| row.get(0))
+                    .map_err(map_err)?,
+                conn.query_row("PRAGMA temp_store", [], |row| row.get(0))
+                    .map_err(map_err)?,
+            ))
         })
         .unwrap();
     assert_eq!(journal.to_lowercase(), "wal");
+    assert_eq!(synchronous, 2, "synchronous must be FULL (2)");
+    assert_eq!(busy_timeout, 5_000, "busy_timeout must be 5000ms");
+    assert_eq!(foreign_keys, 1, "foreign_keys must be ON (1)");
+    assert_eq!(wal_autocheckpoint, 400, "wal_autocheckpoint must be 400");
+    assert_eq!(cache_size, -2_000, "cache_size must be -2000 (~2 MiB)");
+    assert_eq!(temp_store, 2, "temp_store must be MEMORY (2)");
     assert!(temp.path().join(DB_FILE_NAME).is_file());
 }
 

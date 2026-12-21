@@ -459,7 +459,8 @@ impl Workspace {
             }
             MotionKind::Preview => {
                 self.motion.preview.panel.replay(w);
-                self.motion.preview_buttons.replay(w);
+                self.motion.preview_close.replay(w);
+                self.motion.preview_actions.replay(w);
                 self.tuning.sample_surface.replay(w);
             }
             MotionKind::Toolbar => {
@@ -558,8 +559,8 @@ impl Workspace {
                 row()
                     .min_w(dp(64.))
                     .h(dp(24.))
-                    .px(dp(7.))
-                    .rounded(dp(7.))
+                    .px(dp(8.))
+                    .rounded(radius::sm())
                     .bg(p.surface)
                     .justify_end()
                     .flex_shrink_0()
@@ -614,7 +615,7 @@ impl Workspace {
             })));
 
         let specs = rows_for(tab);
-        let mut slider_rows = col().gap(dp(4.)).flex_shrink_0();
+        let mut slider_rows = col().gap(dp(4.)).min_h(dp(132.)).flex_shrink_0();
         for spec in &specs {
             slider_rows = slider_rows.child(self.tuning_slider(spec, &cfg, w, cx));
         }
@@ -648,7 +649,7 @@ impl Workspace {
             .relative()
             .w_full()
             .h(dp(86.))
-            .rounded(dp(12.))
+            .rounded(radius::inner(radius::CARD_SM, 12.))
             .bg(p.surface)
             .overflow_hidden()
             .child(
@@ -727,9 +728,9 @@ impl Workspace {
             (tab, self.tuning.sample_seq),
             sample_effect,
             row()
-                .px(dp(9.))
+                .px(dp(8.))
                 .h(dp(24.))
-                .rounded(dp(8.))
+                .rounded(radius::sm())
                 .bg(p.subtle)
                 .child(label(tab.label(), 11.5, p.blue).font_weight(FontWeight::MEDIUM)),
             w,
@@ -757,17 +758,21 @@ impl Workspace {
                                 s.replay_motion_kind(tab, w, cx);
                             })),
                     )
-                    .when(dirty, |d| {
-                        d.child(
-                            p.button("motion-reset", "Reset")
-                                .h(dp(28.))
-                                .px(dp(9.))
-                                .on_press(self.click(cx, move |s, w, cx| {
-                                    update_config(|c| c.reset_kind(tab));
-                                    s.replay_motion_kind(tab, w, cx);
-                                })),
-                        )
-                    })
+                    .child(
+                        p.button("motion-reset", "Reset")
+                            .h(dp(28.))
+                            .px(dp(9.))
+                            .when_else(
+                                dirty,
+                                |d| {
+                                    d.on_press(self.click(cx, move |s, w, cx| {
+                                        update_config(|c| c.reset_kind(tab));
+                                        s.replay_motion_kind(tab, w, cx);
+                                    }))
+                                },
+                                |d| d.opacity(0.35).cursor_default(),
+                            ),
+                    )
                     .child(
                         row()
                             .hover_group("motion-header")
@@ -811,9 +816,9 @@ impl Workspace {
                 .bottom(dp(16.))
                 .w(dp(436.))
                 .max_w(relative(0.92))
-                .p(dp(14.))
-                .gap(dp(10.))
-                .rounded(dp(20.))
+                .p(dp(12.))
+                .gap(dp(12.))
+                .rounded(radius::card_sm())
                 .bg(p.bg)
                 .border_1()
                 .border_color(p.line_strong())

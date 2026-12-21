@@ -4,13 +4,13 @@ use std::fmt;
 
 use rhai::{Dynamic, Engine, Map, Scope};
 
-const MAX_SCRIPT_BYTES: usize = 32 * 1024;
+pub const MAX_SCRIPT_BYTES: usize = 32 * 1024;
 const MAX_INPUT_TEXT_BYTES: usize = 128 * 1024;
 const MAX_OPERATIONS: u64 = 50_000;
 const MAX_CALL_LEVELS: usize = 16;
 const MAX_STRING_BYTES: usize = 256 * 1024;
 const MAX_COLLECTION_ITEMS: usize = 256;
-const MAX_OUTPUT_TOKENS: u32 = 1_000_000;
+pub const MAX_OUTPUT_TOKENS: u32 = 1_000_000;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PolishStrategyConfig {

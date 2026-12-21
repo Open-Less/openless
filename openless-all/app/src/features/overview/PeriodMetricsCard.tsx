@@ -113,7 +113,7 @@ export function PeriodMetricsCard({
             >
               {formatMetricValue(series.total, metric, t, locale)}
             </div>
-            <div style={{ fontSize: 12, color: 'var(--ol-ink-4)', marginTop: 5 }}>
+            <div className="ol-text-numeric" style={{ fontSize: 12, color: 'var(--ol-ink-4)', marginTop: 5 }}>
               {t('overview.period.dailyAverage', {
                 value: formatMetricValue(series.dailyAverage, metric, t, locale),
               })}
@@ -181,6 +181,7 @@ function PeriodChart({
             >
               {!dense && (
                 <div
+                  className="ol-text-numeric"
                   style={{
                     fontSize: 9.5,
                     color: isToday ? 'var(--ol-blue)' : 'var(--ol-ink-4)',
@@ -256,16 +257,23 @@ function formatLongDuration(
   locale: string,
 ): string {
   if (ms <= 0) return '0';
+  const bindUnit = (text: string) => text.replace(/(\d)\s+([^\d\s])/g, '$1\u00A0$2');
   const totalSeconds = Math.round(ms / 1000);
   if (totalSeconds < 60)
-    return t('common.durationSeconds', { value: formatLocaleNumber(totalSeconds, locale) });
+    return bindUnit(
+      t('common.durationSeconds', { value: formatLocaleNumber(totalSeconds, locale) }),
+    );
   const totalMinutes = Math.floor(totalSeconds / 60);
   if (totalMinutes < 60)
-    return t('overview.period.minutes', { value: formatLocaleNumber(totalMinutes, locale) });
+    return bindUnit(
+      t('overview.period.minutes', { value: formatLocaleNumber(totalMinutes, locale) }),
+    );
   const hours = Math.floor(totalMinutes / 60);
   const minutes = totalMinutes % 60;
-  return t('overview.period.hoursMinutes', {
-    hours: formatLocaleNumber(hours, locale),
-    minutes: formatLocaleNumber(minutes, locale),
-  });
+  return bindUnit(
+    t('overview.period.hoursMinutes', {
+      hours: formatLocaleNumber(hours, locale),
+      minutes: formatLocaleNumber(minutes, locale),
+    }),
+  );
 }

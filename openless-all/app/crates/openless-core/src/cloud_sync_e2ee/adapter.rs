@@ -19,6 +19,7 @@ use super::{document_error, local::LocalStorage, service::SyncServiceData, SyncR
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build(
     config: super::EncryptedSyncConfig,
+    mobile_product_whitelist: bool,
     data_dir: &Path,
     repositories: crate::BackendRepositories,
     credentials: Arc<dyn crate::CredentialStore>,
@@ -40,6 +41,7 @@ pub(crate) fn build(
         super::SyncServiceConfig {
             origin,
             github_client_id,
+            mobile_product_whitelist,
         },
         marketplace,
         local,

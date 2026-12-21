@@ -94,9 +94,9 @@ impl Workspace {
                 .child(
                     row()
                         .id("dsp")
-                        .gap(dp(14.))
-                        .p(dp(20.))
-                        .rounded(dp(20.))
+                        .gap(dp(12.))
+                        .p(dp(16.))
+                        .rounded(radius::card())
                         .bg(p.card)
                         .cursor_pointer()
                         .hover(move |d| d.bg(p.surface))
@@ -374,7 +374,15 @@ impl Workspace {
         let reset = p
             .button("reset-dsp", t("reset"))
             .on_press(self.click(cx, |s, _, cx| {
-                s.edit("/audioDsp", json!(AudioDspConfig::default()), cx)
+                let previous = s.prefs.audio_dsp.clone();
+                s.edit("/audioDsp", json!(AudioDspConfig::default()), cx);
+                s.toast_undo(
+                    s.t("desktop.dspReset"),
+                    std::rc::Rc::new(move |s, _, cx| {
+                        s.edit("/audioDsp", json!(previous.clone()), cx);
+                    }),
+                    cx,
+                );
             }));
         col()
             .gap(dp(14.))

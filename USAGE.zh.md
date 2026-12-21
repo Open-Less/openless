@@ -45,8 +45,8 @@ brew update && brew upgrade openless
 
 ### iOS（16 及以上）
 
-1. 旧版 iOS 宿主与键盘代码已清空，当前正基于新架构从零重写。
-2. 重写规格与设计真源见 [iOS 新架构设计](docs/design/ios-ui-architecture-redesign.md)、[openless-all/ios/KEYBOARD.md](openless-all/ios/KEYBOARD.md) 与 [openless-all/ios/MATERIALS.md](openless-all/ios/MATERIALS.md)。
+1. 原生 iOS 应用、键盘扩展与 Rust `CoreHost` 位于 [`openless-all/ios/`](openless-all/ios/)（可通过 `./build ios` 或 `./build ios --cloud` 构建未签名设备 IPA，真机安装需通过 Xcode / AltStore / SideStore / Sideloadly 签名）。
+2. 架构入口、键盘说明与外部物料清单见 [iOS 架构索引](docs/design/ios-ui-architecture-redesign.md)、[openless-all/ios/KEYBOARD.md](openless-all/ios/KEYBOARD.md) 与 [openless-all/ios/MATERIALS.md](openless-all/ios/MATERIALS.md)。
 
 ### HarmonyOS（适配中）
 
