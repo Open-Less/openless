@@ -209,6 +209,94 @@ mod tests {
         assert_eq!(ids.len(), 4);
         assert!(ime_actor_create(r#"{"dataset":"0","replica":"1"}"#).contains("invalid_config"));
     }
+    // Uses the preview host executor. This does not exercise an Android JNI VM
+    // or Harmony NAPI on a device.
+    #[test]
+    fn query_native_candidates_json_roundtrip_rejects_stale_revision() {
+        let created: serde_json::Value =
+            serde_json::from_str(&ime_actor_create(r#"{"dataset":"93","replica":"94"}"#)).unwrap();
+        assert_eq!(created["ok"], true);
+        let h = created["handle"].as_str().unwrap();
+        let dispatch = |request: u64, command: serde_json::Value| {
+            let frame =
+                serde_json::json!({"version":1,"request":request.to_string(),"command":command});
+            let outer: serde_json::Value =
+                serde_json::from_str(&ime_actor_dispatch_json(h, &frame.to_string())).unwrap();
+            assert_eq!(outer["ok"], true, "{outer}");
+            let response: serde_json::Value =
+                serde_json::from_str(outer["response"].as_str().unwrap()).unwrap();
+            assert_eq!(response["request"], request.to_string());
+            response
+        };
+        let state = |response: &serde_json::Value| {
+            response["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|event| event["event"] == "state")
+                .unwrap()
+                .clone()
+        };
+        let entered = dispatch(
+            1,
+            serde_json::json!({"command":"enter_editor","editor":"1","field":"normal","allow_learning":true,"target":"uncertain"}),
+        );
+        let entered_state = state(&entered);
+        assert_eq!(entered_state["scope"]["session"], h);
+        let refreshed = dispatch(
+            2,
+            serde_json::json!({"command":"refresh_context","document_revision":"1","selection":{"start":0,"end":0},"composition":"nihao","before":"","after":""}),
+        );
+        let refreshed_state = state(&refreshed);
+        let scope = refreshed_state["scope"].clone();
+        let revision = refreshed_state["snapshot"]["revision"].as_str().unwrap();
+        assert_eq!(scope["session"], entered_state["scope"]["session"]);
+        let queried = dispatch(
+            3,
+            serde_json::json!({"command":"query_native_candidates","scope":scope,"revision":revision}),
+        );
+        assert!(
+            queried["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|event| event["event"] != "rejected"),
+            "{queried}"
+        );
+        let queried_state = state(&queried);
+        assert_eq!(queried_state["scope"], scope);
+        assert_eq!(queried_state["snapshot"]["raw"]["text"], "nihao");
+        assert_eq!(queried_state["snapshot"]["raw"]["consume_end"], 5);
+        let candidates = queried_state["snapshot"]["candidates"].as_array().unwrap();
+        assert!(!candidates.is_empty(), "{queried}");
+        assert!(candidates
+            .iter()
+            .any(|candidate| candidate["text"] == "nihao" && candidate["consume_end"] == 5));
+        assert!(candidates
+            .iter()
+            .any(|candidate| candidate["id"] == queried_state["snapshot"]["preferred"]));
+        let refreshed = dispatch(
+            4,
+            serde_json::json!({"command":"refresh_context","document_revision":"2","selection":{"start":0,"end":0},"composition":"nihao","before":"","after":""}),
+        );
+        let current_state = state(&refreshed);
+        assert_ne!(current_state["snapshot"]["revision"], revision);
+        let rejected = dispatch(
+            5,
+            serde_json::json!({"command":"query_native_candidates","scope":current_state["scope"],"revision":revision}),
+        );
+        assert!(
+            rejected["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|event| event["event"] == "rejected" && event["code"] == "stale_revision"),
+            "{rejected}"
+        );
+        assert_eq!(state(&rejected), current_state);
+        let destroyed: serde_json::Value = serde_json::from_str(&ime_actor_destroy(h)).unwrap();
+        assert_eq!(destroyed["ok"], true);
+    }
     #[test]
     fn advanced_backend_protocol_is_forwarded_without_new_jni_entrypoints() {
         let created: serde_json::Value =
