@@ -503,7 +503,7 @@ impl Workspace {
             }
         }
     }
-    fn linux_backend_label(&self, id: &str) -> SharedString {
+    pub(super) fn linux_backend_label(&self, id: &str) -> SharedString {
         let key = match id {
             "fcitx5" => "desktop.linuxBackendFcitx5",
             "remoteDesktop" => "desktop.linuxBackendRemoteDesktop",

@@ -9,6 +9,85 @@ use openless_core::{
 };
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
+fn linux_capability_title(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "fcitx5" => "desktop.linuxBackendFcitx5",
+        "atspi" => "desktop.linuxBackendAtSpi",
+        "ibusEngine" => "desktop.linuxBackendIbus",
+        "remoteDesktopKeyboard" => "desktop.linuxBackendRemoteDesktop",
+        "syntheticCtrlV" => "desktop.linuxBackendSyntheticCtrlV",
+        "globalShortcuts" => "desktop.linuxGlobal",
+        "fcitx5Hotkeys" => "desktop.linuxFcitxHotkeys",
+        "cursorContext" => "desktop.linuxCursorContext",
+        "editObservation" => "desktop.linuxEditObservation",
+        "clipboardMaterials" => "desktop.linuxClipboardMaterials",
+        "streamingRawPreview" => "desktop.linuxStreamingRawPreview",
+        "extForeignToplevelList" => "desktop.linuxBackendForeignToplevel",
+        "xdgActivation" => "desktop.linuxXdgActivation",
+        "sandboxSecrets" => "desktop.linuxSandboxSecrets",
+        "nativeClipboard" => "desktop.linuxNativeClipboard",
+        _ => return None,
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn linux_capability_state(
+    id: &str,
+    capability: &serde_json::Value,
+    data: &serde_json::Value,
+) -> (&'static str, &'static str) {
+    if capability["available"] == true {
+        return ("settings.channels.enabled", "desktop.linuxCapabilityReady");
+    }
+    // These facts describe readiness of the focused editable target.
+    if matches!(id, "atspi" | "cursorContext" | "editObservation") {
+        return if data["text"]["enabled"] == true {
+            (
+                "desktop.linuxTargetNotReady",
+                "desktop.linuxTargetNotReadyHint",
+            )
+        } else {
+            (
+                "settings.channels.disabled",
+                "desktop.linuxChannelDisabledHint",
+            )
+        };
+    }
+    if capability["discoverable"] == false {
+        (
+            "settings.channels.disabled",
+            "desktop.linuxCapabilityUnavailable",
+        )
+    } else if capability["authorized"] == false
+        && matches!(
+            id,
+            "remoteDesktopKeyboard" | "syntheticCtrlV" | "globalShortcuts"
+        )
+    {
+        (
+            "settings.channels.disabled",
+            "desktop.linuxAuthorizationRequired",
+        )
+    } else {
+        (
+            "settings.channels.disabled",
+            "desktop.linuxCapabilityNotReady",
+        )
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_connection_hint(connection: &str) -> &'static str {
+    match connection {
+        "automatic" => "desktop.linuxConnectionAutomatic",
+        "user" => "desktop.linuxConnectionUser",
+        "hotkey-manager" => "desktop.linuxConnectionHotkeyManager",
+        "external" => "desktop.linuxConnectionExternal",
+        _ => "desktop.linuxConnectionOnDemand",
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Privacy {
     pub(crate) microphone: Option<Permission>,
@@ -201,10 +280,7 @@ impl Workspace {
                 match result {
                     Ok(granted) => {
                         if cfg!(target_os = "macos") && !granted {
-                            s.open_permission(
-                                if mic { "microphone" } else { "accessibility" },
-                                cx,
-                            );
+                            s.open_permission(if mic { "microphone" } else { "accessibility" }, cx);
                         }
                     }
                     Err(e) => s.toast(e.to_string(), true, cx),
@@ -518,7 +594,11 @@ impl Workspace {
 
 #[cfg(target_os = "linux")]
 impl Workspace {
-    pub(super) fn update_linux_input(&mut self, change: Option<(&'static str, bool)>, cx: &mut Context<Self>) {
+    pub(super) fn update_linux_input(
+        &mut self,
+        change: Option<(&'static str, bool)>,
+        cx: &mut Context<Self>,
+    ) {
         if self.settings.privacy.updating {
             return;
         }
@@ -654,23 +734,20 @@ impl Workspace {
                 let Some(available) = capability["available"].as_bool() else {
                     continue;
                 };
-                let explanation = if capability["discoverable"] == false {
-                    "Unavailable in this desktop session"
-                } else if capability["authorized"] == false {
-                    "Disabled or awaiting user authorization. Enable the corresponding channel above."
-                } else if !available {
-                    "Disabled until a supported backend or editable target is available"
-                } else {
-                    "Available in this desktop session"
+                let Some(title) = linux_capability_title(id) else {
+                    continue;
                 };
+                let (badge, explanation) = linux_capability_state(id, capability, data);
                 body = body.child(self.setting_label(
-                    id.clone(),
-                    format!("{explanation} {}", capability["explanation"].as_str().unwrap_or_default()),
-                    self.status_badge(self.t(if available {
-                        "settings.channels.enabled"
-                    } else {
-                        "settings.channels.disabled"
-                    }), available),
+                    self.t(title),
+                    format!(
+                        "{} {}",
+                        self.t(explanation),
+                        self.t(linux_connection_hint(
+                            capability["connection"].as_str().unwrap_or_default(),
+                        ))
+                    ),
+                    self.status_badge(self.t(badge), available),
                 ));
             }
         }
@@ -683,10 +760,22 @@ impl Workspace {
                 for entry in entries {
                     let available = entry["available"] == true;
                     body = body.child(self.setting_label(
-                        format!("{} · {}", self.t(title_key), entry["id"].as_str().unwrap_or_default()),
-                        entry["explanation"].as_str().unwrap_or_default().to_owned(),
+                        format!(
+                            "{} · {}",
+                            self.t(title_key),
+                            self.linux_backend_label(entry["id"].as_str().unwrap_or_default())
+                        ),
+                        self.t(if available {
+                            "desktop.linuxFallbackSelectedHint"
+                        } else {
+                            "desktop.linuxIndependentProbeUnavailableHint"
+                        }),
                         self.status_badge(
-                            if available { "Selected" } else { "Independent probe unavailable" },
+                            self.t(if available {
+                                "desktop.linuxFallbackSelected"
+                            } else {
+                                "desktop.linuxIndependentProbeUnavailable"
+                            }),
                             available,
                         ),
                     ));
@@ -694,5 +783,83 @@ impl Workspace {
             }
         }
         body
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_backend_status_tests {
+    use super::{linux_capability_state, linux_capability_title, linux_connection_hint};
+    use serde_json::json;
+
+    #[test]
+    fn capability_display_keys_have_english_and_chinese_translations() {
+        let labels: serde_json::Value =
+            serde_json::from_str(include_str!("../../assets/desktop.json")).unwrap();
+        let mut keys = Vec::new();
+        for id in [
+            "fcitx5",
+            "atspi",
+            "ibusEngine",
+            "remoteDesktopKeyboard",
+            "syntheticCtrlV",
+            "globalShortcuts",
+            "fcitx5Hotkeys",
+            "cursorContext",
+            "editObservation",
+            "clipboardMaterials",
+            "streamingRawPreview",
+            "extForeignToplevelList",
+            "xdgActivation",
+            "sandboxSecrets",
+            "nativeClipboard",
+        ] {
+            keys.push(linux_capability_title(id).unwrap());
+        }
+        for connection in [
+            "automatic",
+            "user",
+            "hotkey-manager",
+            "external",
+            "on-demand",
+        ] {
+            keys.push(linux_connection_hint(connection));
+        }
+        for key in keys {
+            let key = key.strip_prefix("desktop.").unwrap();
+            for locale in 0..3 {
+                assert!(
+                    !labels[key][locale].as_str().unwrap().is_empty(),
+                    "{key} locale {locale}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn enabled_atspi_without_target_does_not_request_authorization() {
+        let data = json!({"text": {"enabled": true, "targetAvailable": false}});
+        let capability = json!({"available": false, "authorized": false, "discoverable": false});
+        for id in ["atspi", "cursorContext", "editObservation"] {
+            assert_eq!(
+                linux_capability_state(id, &capability, &data),
+                (
+                    "desktop.linuxTargetNotReady",
+                    "desktop.linuxTargetNotReadyHint"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn disabled_atspi_and_unauthorized_portal_have_distinct_instructions() {
+        let capability = json!({"available": false, "authorized": false});
+        assert_eq!(
+            linux_capability_state("atspi", &capability, &json!({"text":{"enabled":false}})).1,
+            "desktop.linuxChannelDisabledHint"
+        );
+        assert_eq!(
+            linux_capability_state("remoteDesktopKeyboard", &capability, &json!({})).1,
+            "desktop.linuxAuthorizationRequired"
+        );
     }
 }
