@@ -213,9 +213,13 @@ mod tests {
     // or Harmony NAPI on a device.
     #[test]
     fn query_native_candidates_json_roundtrip_rejects_stale_revision() {
-        use sha2::Digest;
         use std::io::Write;
-        let directory = tempfile::tempdir().unwrap();
+        let directory = std::env::temp_dir().join(format!(
+            "openless-ime-actor-olx-{}-{}",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("test")
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
         // Current OLX1 format: magic, kind, row count, offsets, pool length, sorted rows.
         let rows = [("ni hao", "你好", 900u32), ("ni", "你", 300u32)];
         let mut pack = b"OLX1".to_vec();
@@ -231,13 +235,12 @@ mod tests {
         }
         pack.extend((pool.len() as u32).to_le_bytes());
         pack.extend(pool);
-        let digest: [u8; 32] = sha2::Sha256::digest(&pack).into();
         openless_core::ime_native::Pack::load(pack.clone(), digest).unwrap();
         std::fs::File::create(directory.path().join("base.olx"))
             .unwrap()
             .write_all(&pack)
             .unwrap();
-        let config = serde_json::json!({"dataset":"93","replica":"94","asset_dir":directory.path()});
+        let config = serde_json::json!({"dataset":"93","replica":"94","asset_dir":&directory});
         let actors = NativeImeActors::new(1).unwrap();
         let created: serde_json::Value =
             serde_json::from_str(&actors.create(&config.to_string())).unwrap();
@@ -321,6 +324,7 @@ mod tests {
         assert_eq!(state(&rejected), current_state);
         let destroyed: serde_json::Value = serde_json::from_str(&actors.destroy(h)).unwrap();
         assert_eq!(destroyed["ok"], true);
+        std::fs::remove_dir_all(directory).unwrap();
     }
     #[test]
     fn advanced_backend_protocol_is_forwarded_without_new_jni_entrypoints() {

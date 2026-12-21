@@ -21,9 +21,10 @@ def sha256(path):
 
 def import_corpus(manifest_path, expected_sha256, output):
     manifest_path = Path(manifest_path).resolve()
-    if sha256(manifest_path) != expected_sha256:
+    manifest_bytes = manifest_path.read_bytes()
+    if hashlib.sha256(manifest_bytes).hexdigest() != expected_sha256:
         raise ValueError('manifest SHA256 mismatch')
-    manifest = json.loads(manifest_path.read_text(encoding='utf8'))
+    manifest = json.loads(manifest_bytes.decode('utf8'))
     entries = manifest['files']
     splits = {'train', 'validation', 'test'}
     if not entries or {entry['split'] for entry in entries} != splits:
@@ -38,10 +39,16 @@ def import_corpus(manifest_path, expected_sha256, output):
         database.execute('CREATE TABLE seen (digest TEXT PRIMARY KEY, split TEXT)')
         inputs = []
         counts = dict.fromkeys(sorted(splits), 0)
+        duplicate_records = dict.fromkeys(sorted(splits), 0)
         try:
             for entry in entries:
                 split = entry['split']
-                source = (manifest_path.parent / entry['path']).resolve()
+                relative_path = Path(entry['path'])
+                if relative_path.is_absolute() or '..' in relative_path.parts:
+                    raise ValueError('input path must stay within manifest directory')
+                source = (manifest_path.parent / relative_path).resolve()
+                if not source.is_relative_to(manifest_path.parent):
+                    raise ValueError('input path escapes manifest directory')
                 before = sha256(source)
                 if before != entry['sha256']:
                     raise ValueError(f'file SHA256 mismatch: {source}')
@@ -64,6 +71,8 @@ def import_corpus(manifest_path, expected_sha256, output):
                         previous = database.execute('SELECT split FROM seen WHERE digest=?', (digest,)).fetchone()
                         if previous and previous[0] != split:
                             raise ValueError('normalized document crosses splits')
+                        if previous:
+                            duplicate_records[split] += 1
                         database.execute('INSERT OR IGNORE INTO seen VALUES (?, ?)', (digest, split))
                         target.write(json.dumps(dict(row, text=text, split=split, document_sha256=digest), ensure_ascii=False, sort_keys=True) + '\n')
                         count += 1
@@ -84,6 +93,8 @@ def import_corpus(manifest_path, expected_sha256, output):
             'normalization': 'NFC, whitespace collapse, prepare_corpus.clean; preserve rows and declared split',
             'split': 'frozen source manifest; val alias becomes validation; no resampling',
             'files': [{'path': f'{split}.jsonl', 'split': split, 'records': counts[split],
+                       'duplicate_records': duplicate_records[split],
+                       'unique_documents': counts[split] - duplicate_records[split],
                        'sha256': sha256(root / f'{split}.jsonl')} for split in sorted(splits)],
         }
         (root / 'manifest.json').write_text(json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2) + '\n', encoding='utf8')

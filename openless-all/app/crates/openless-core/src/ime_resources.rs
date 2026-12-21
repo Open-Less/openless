@@ -118,6 +118,8 @@ impl ResourceOwner {
     }
 }
 
+static OPTIONAL_PUBLICATION: OnceLock<Mutex<()>> = OnceLock::new();
+
 enum FlightState {
     Loading,
     Ready {
@@ -316,13 +318,28 @@ impl ResourceRegistry {
         flight.ready.notify_all();
         loaded
     }
+    pub(crate) fn publish_optional<T>(
+        &self,
+        ticket: OptionalTicket,
+        publish: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let _publication = OPTIONAL_PUBLICATION.get_or_init(Default::default).lock();
+        let state = self.state.lock();
+        if ticket.epoch != state.epoch || !state.optional_allowed {
+            return Err("stale optional load".into());
+        }
+        publish()
+    }
+
     pub fn trim(&self, signal: MemorySignal) -> TrimReport {
-        // Serialize optional LM publication with pressure invalidation (same lock order).
+        let _publication = OPTIONAL_PUBLICATION.get_or_init(Default::default).lock();
+        let mut s = self.state.lock();
         let mut lm = crate::ime_compact_lm::active_guard();
+        let mut bundle = crate::ime_compact_lm::active_bundle_guard();
         if signal != MemorySignal::VisibleIdle {
             *lm = None;
+            *bundle = None;
         }
-        let mut s = self.state.lock();
         s.epoch = s.epoch.checked_add(1).expect("resource epoch exhausted");
         s.optional_allowed = signal == MemorySignal::VisibleIdle;
         let mut report = TrimReport {

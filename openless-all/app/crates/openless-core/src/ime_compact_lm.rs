@@ -293,6 +293,10 @@ pub struct CompactLmBundle {
 static ACTIVE_BUNDLE: OnceLock<Mutex<Option<Arc<CompactLmBundle>>>> = OnceLock::new();
 static NEXT_BUNDLE_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+pub(crate) fn active_bundle_guard() -> std::sync::MutexGuard<'static, Option<Arc<CompactLmBundle>>> {
+    ACTIVE_BUNDLE.get_or_init(Default::default).lock().expect("LM bundle lock")
+}
+
 pub fn bundle_snapshot() -> Option<Arc<CompactLmBundle>> {
     ACTIVE_BUNDLE.get()?.lock().ok()?.clone()
 }
@@ -374,7 +378,7 @@ const MAX_MODEL_BYTES: u64 = 64 * 1024 * 1024;
 
 static ACTIVE: OnceLock<Mutex<Option<Arc<CompactLm>>>> = OnceLock::new();
 pub fn snapshot() -> Option<Arc<CompactLm>> {
-    ACTIVE.get()?.lock().ok()?.clone()
+    bundle_snapshot().map(|bundle| bundle.chars.clone()).or_else(|| ACTIVE.get()?.lock().ok()?.clone())
 }
 pub(crate) fn active_guard() -> std::sync::MutexGuard<'static, Option<Arc<CompactLm>>> {
     ACTIVE

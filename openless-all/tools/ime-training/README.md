@@ -6,7 +6,7 @@
 
 只使用已取得的本地 source 和人工核对过的 split manifest。此流程不调用 `fetch_wikipedia.py`，不使用 trainer 的 `hf:` 下载接口。旧随机 Wikipedia API 抓取不能复现固定快照，也不能据字段推定所有正文采用同一许可版本。实际证据缺口见 [CORPUS_SOURCES.md](CORPUS_SOURCES.md)。
 
-先人工比对来源记录、原文件、逐文件计数和 SHA-256，固定 manifest 文件的 SHA-256。将下面结构保存到外部目录。相对路径基于 manifest 所在目录，允许每个 split 多个文件。`records` 为 JSONL 物理记录数，每行必须是一个有效对象，不允许空行。每行须含 `text`、`source`、`license`，已有 `split` 必须匹配 manifest，`val` 可映射为 `validation`。
+先人工比对来源记录、原文件、逐文件计数和 SHA-256，固定 manifest 文件的 SHA-256。将下面结构保存到外部目录。输入路径必须相对于 manifest 所在目录，拒绝绝对路径、任何 `..` 路径分量及 resolve 后通过符号链接逃出该目录的路径，允许每个 split 多个文件。`records` 为 JSONL 物理记录数，每行必须是一个有效对象，不允许空行。每行须含 `text`、`source`、`license`，已有 `split` 必须匹配 manifest，`val` 可映射为 `validation`。
 
 ```json
 {
@@ -42,7 +42,7 @@ python3 tools/ime-training/train_streaming_olzhng1.py \
 python3 -m unittest discover -s tools/ime-training -p 'test_*.py'
 ```
 
-导入拒绝覆盖输出目录。先校验输入 manifest SHA-256，再逐文件校验 SHA-256 和记录数，保留原行元数据及原 license claim。正文执行 NFC、空白折叠和 `prepare_corpus.clean`，新增正文 SHA-256。跨 split 的规范化重复正文使导入失败，不静默挪动或删除 held-out 行。同 split 重复保留并计数。输出 manifest 绑定输入路径、split、哈希、计数，以及输出文件哈希和计数。任一校验失败不发布输出目录。规范化并不构成隐私清洗、WikiExtractor 解析、近重复检测或作者隔离。
+导入拒绝覆盖输出目录。输入 manifest 一次读取为 bytes，对同一 bytes 校验 SHA-256 并解析 JSON，再逐文件校验 SHA-256 和记录数，保留原行元数据及原 license claim。正文执行 NFC、空白折叠和 `prepare_corpus.clean`，新增正文 SHA-256。跨 split 的规范化重复正文使导入失败，不静默挪动或删除 held-out 行。同 split 重复保留，包括同 split 不同文件间的重复。输出每个 split 的 `records` 包含所有行，`duplicate_records` 为规范化正文首次出现后重复行数，`unique_documents` 为不同规范化正文数，满足 `records = duplicate_records + unique_documents`。输出 manifest 绑定输入路径、split、哈希、计数，以及输出文件哈希和计数。任一校验失败不发布输出目录。规范化并不构成隐私清洗、WikiExtractor 解析、近重复检测或作者隔离。
 
 `prepare_corpus.py` 适合尚无冻结划分的新语料探索，会去重并按正文哈希生成缺省 split。已核验 train/val/test 必须使用上述导入器，禁止重新随机切分。对话树、页面修订链及近重复隔离需在源 manifest 审核阶段另行验证。
 
