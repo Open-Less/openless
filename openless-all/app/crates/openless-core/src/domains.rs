@@ -2625,7 +2625,7 @@ pub mod ime_lexicon_catalog {
             Fut: std::future::Future<Output = Result<Vec<u8>>>,
         {
             let entry = find(id).ok_or_else(|| anyhow::anyhow!("unknown catalog id"))?;
-            std::fs::create_dir_all(&self.root)?;
+            crate::fs_ops::create_dir_all(&self.root)?;
             let path = self.cache_path(id);
             let bytes = fetcher(entry.download_url.clone()).await?;
             ensure!(
@@ -2638,13 +2638,13 @@ pub mod ime_lexicon_catalog {
         }
         pub fn remove(&self, id: &str) -> Result<()> {
             let p = self.cache_path(id);
-            if p.try_exists()? {
-                std::fs::remove_file(p)?;
+            if crate::fs_ops::exists(&p)? {
+                crate::fs_ops::remove_file(p)?;
             }
             Ok(())
         }
         pub fn is_cached(&self, id: &str) -> bool {
-            self.cache_path(id).try_exists().unwrap_or(false)
+            crate::fs_ops::exists(self.cache_path(id)).unwrap_or(false)
         }
     }
     fn ensure_id(id: &str) {

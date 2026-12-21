@@ -126,7 +126,7 @@ impl LearnedLexicon {
     /// `root` is created when persistence is enabled via [`Self::open`].
     pub fn open(root: &Path) -> Result<Self> {
         let path = root.join("user-lexicon.json");
-        if !path.try_exists()? {
+        if !crate::fs_ops::exists(&path)? {
             return Ok(Self {
                 path: Some(path),
                 rows: BTreeMap::new(),
@@ -240,7 +240,7 @@ impl LearnedLexicon {
             return Ok(());
         };
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+            crate::fs_ops::create_dir_all(parent)?;
         }
         let file = LearnedFile {
             rows: self.rows.values().cloned().collect(),

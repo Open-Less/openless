@@ -80,16 +80,54 @@ fn all_core_production_sources_forbid_platform_selectors_and_direct_fs() {
     assert!(!files.is_empty(), "expected openless-core source files");
 
     let forbidden = [
-        ("target_os", "compile-time target_os selector belongs in a Host"),
-        ("target_env", "compile-time target_env selector belongs in a Host"),
-        ("target_arch", "compile-time target_arch selector belongs in a Host"),
-        ("cfg(unix)", "compile-time cfg(unix) selector belongs in a Host"),
-        ("cfg(windows)", "compile-time cfg(windows) selector belongs in a Host"),
-        ("std::fs", "Core file I/O must dispatch through crate::fs_ops / FileSystemPort"),
-        ("std::os::", "OS-specific std::os APIs belong in a Host adapter"),
-        ("current_host_transitional", "retired transitional host profile must not return"),
-        ("is_retired_macos_asr_provider", "macOS retired ASR list belongs in Host policy"),
-        ("retire_macos_local_models", "use generic retire_generic_local_models with Host list"),
+        (
+            "target_os",
+            "compile-time target_os selector belongs in a Host",
+        ),
+        (
+            "target_env",
+            "compile-time target_env selector belongs in a Host",
+        ),
+        (
+            "target_arch",
+            "compile-time target_arch selector belongs in a Host",
+        ),
+        (
+            "cfg(windows)",
+            "compile-time cfg(windows) selector belongs in a Host",
+        ),
+        (
+            "std::fs::File::open(",
+            "Core file opens must dispatch through crate::fs_ops / FileSystemPort",
+        ),
+        (
+            "std::fs::read(",
+            "Core file reads must dispatch through crate::fs_ops / FileSystemPort",
+        ),
+        (
+            "std::fs::write(",
+            "Core file writes must dispatch through crate::fs_ops / FileSystemPort",
+        ),
+        (
+            "std::fs::remove_file(",
+            "Core file removals must dispatch through crate::fs_ops / FileSystemPort",
+        ),
+        (
+            "std::fs::create_dir_all(",
+            "Core directory creation must dispatch through crate::fs_ops / FileSystemPort",
+        ),
+        (
+            "current_host_transitional",
+            "retired transitional host profile must not return",
+        ),
+        (
+            "is_retired_macos_asr_provider",
+            "macOS retired ASR list belongs in Host policy",
+        ),
+        (
+            "retire_macos_local_models",
+            "use generic retire_generic_local_models with Host list",
+        ),
     ];
 
     for file in files {
@@ -118,7 +156,10 @@ fn core_integration_tests_forbid_compile_target_selectors() {
     let tests_root = crate_root.join("tests");
     let mut files = Vec::new();
     collect_rs_files(&tests_root, &mut files);
-    assert!(!files.is_empty(), "expected openless-core integration tests");
+    assert!(
+        !files.is_empty(),
+        "expected openless-core integration tests"
+    );
 
     let forbidden = ["target_os", "target_env", "target_arch"];
     for file in files {

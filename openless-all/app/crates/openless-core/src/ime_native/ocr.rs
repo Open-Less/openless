@@ -366,7 +366,7 @@ impl PaddleOcrModelFiles {
     /// Text-line count of the dictionary, useful as a sanity check against the
     /// recognition head's output width before the host allocates buffers.
     pub fn dictionary_len(&self, limit: usize) -> Result<usize, OcrError> {
-        let bytes = std::fs::read(&self.dictionary).map_err(|_| OcrError::MissingModel {
+        let bytes = crate::fs_ops::read(&self.dictionary).map_err(|_| OcrError::MissingModel {
             dir: self.dictionary.clone(),
         })?;
         let mut count = 0usize;
@@ -404,10 +404,9 @@ const DICTIONARY_NAMES: &[&str] = &["ppocr_keys_v1.txt", "dict.txt", "keys.txt",
 fn find_first(dir: &Path, names: &[&str]) -> Option<PathBuf> {
     names.iter().find_map(|name| {
         let path = dir.join(name);
-        path.is_file()
-            .then(|| std::fs::metadata(&path).ok())
-            .flatten()
-            .filter(|meta| meta.len() > 0)
+        crate::fs_ops::metadata(&path)
+            .ok()
+            .filter(|meta| meta.is_file() && meta.len() > 0)
             .map(|_| path)
     })
 }

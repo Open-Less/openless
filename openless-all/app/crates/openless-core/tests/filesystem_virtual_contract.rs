@@ -3,7 +3,7 @@
 use openless_core::{filesystem::*, fs_ops as fs, ports::FileSystemPort};
 use std::{
     collections::BTreeMap,
-    io::{self, Read, Seek, SeekFrom, Write},
+    io::{self, Cursor, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
