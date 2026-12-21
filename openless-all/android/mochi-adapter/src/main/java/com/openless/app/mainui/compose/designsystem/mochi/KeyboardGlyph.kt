@@ -31,5 +31,10 @@ fun KeyboardSymbol(glyph: KeyboardGlyph, ink: Color, loading: @Composable () -> 
         KeyboardGlyph.COLLAPSE -> "chevron-up"
         KeyboardGlyph.CLEAR -> "x"
     }
-    MochiLucideIcon(name = name, tint = ink, size = 18.dp, contentDescription = null)
+    // CAPS inherits the regular Shift key's icon box, not the compact preview size.
+    val size = when (glyph) {
+        KeyboardGlyph.SHIFT, KeyboardGlyph.CAPS, KeyboardGlyph.BACKSPACE -> 15.dp
+        KeyboardGlyph.EXPAND, KeyboardGlyph.COLLAPSE, KeyboardGlyph.CLEAR -> 18.dp
+    }
+    MochiLucideIcon(name = name, tint = ink, size = size, contentDescription = null)
 }
