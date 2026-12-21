@@ -1959,6 +1959,8 @@
       "localModelLabel": "Local model",
       "localModelEmpty": "No local model downloaded yet",
       "appleSpeechLocalNote": "Apple Speech uses the system built-in engine — no model selection needed.",
+      "appleSpeechModelDownloading": "Downloading the system speech model ({{percent}}%). The older engine is used until it is ready.",
+      "appleSpeechModelFailed": "The system speech model could not be downloaded. The older engine is used for now, and the next dictation tries again: {{error}}",
       "localEngineNote": "Downloaded local models are selectable directly in the dropdown above; download and manage more under Local models.",
       "localTag": "Local",
       "llmTitle": "LLM (polishing)",

@@ -1959,6 +1959,8 @@
       "localModelLabel": "로컬 모델",
       "localModelEmpty": "아직 다운로드된 로컬 모델이 없습니다",
       "appleSpeechLocalNote": "Apple 음성 인식은 시스템 내장 엔진을 사용하므로 모델 선택이 필요 없습니다.",
+      "appleSpeechModelDownloading": "시스템 음성 모델을 다운로드하는 중입니다({{percent}}%). 완료될 때까지 이전 엔진을 사용합니다.",
+      "appleSpeechModelFailed": "시스템 음성 모델을 다운로드하지 못했습니다. 당분간 이전 엔진을 사용하며 다음 받아쓰기 때 다시 시도합니다: {{error}}",
       "localEngineNote": "다운로드된 로컬 모델은 위의 드롭다운에서 바로 선택할 수 있습니다. 더 많은 모델은 「로컬 모델」에서 다운로드하고 관리합니다.",
       "localTag": "로컬",
       "llmTitle": "LLM 모델(정리)",

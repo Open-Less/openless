@@ -1959,6 +1959,8 @@
       "localModelLabel": "Modelo local",
       "localModelEmpty": "Todavía no se ha descargado ningún modelo local",
       "appleSpeechLocalNote": "Apple Speech usa el motor integrado del sistema; no es necesario elegir un modelo.",
+      "appleSpeechModelDownloading": "Descargando el modelo de voz del sistema ({{percent}} %). Hasta que esté listo se usa el motor anterior.",
+      "appleSpeechModelFailed": "No se pudo descargar el modelo de voz del sistema. Por ahora se usa el motor anterior y se reintentará en el próximo dictado: {{error}}",
       "localEngineNote": "Puedes elegir los modelos descargados en la lista de arriba. Descarga y administra otros desde Modelos locales.",
       "localTag": "Local",
       "llmTitle": "LLM (mejora del texto)",

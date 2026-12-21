@@ -26,6 +26,7 @@ pub(super) struct Models {
     busy: HashSet<String>,
     download: BTreeMap<String, (u64, u64)>,
     preparing: Option<String>,
+    pub(super) apple_speech: Option<openless_core::LocalAsrPrepareProgress>,
     detail: Option<Detail>,
     test: Option<LocalAsrTestResult>,
     filter: Option<Runtime>,
@@ -152,6 +153,10 @@ impl Workspace {
                 if visible {
                     cx.notify()
                 }
+            }
+            Event::LocalAsrPrepareProgress(update) if update.model_alias == "apple-speech" => {
+                models.apple_speech = Some(update.clone());
+                cx.notify()
             }
             Event::LocalAsrPrepareProgress(update) => {
                 models.preparing = if matches!(
