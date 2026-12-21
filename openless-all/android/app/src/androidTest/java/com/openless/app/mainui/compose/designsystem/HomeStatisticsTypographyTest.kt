@@ -51,16 +51,16 @@ class HomeStatisticsTypographyTest {
     private lateinit var reference: Map<Char, TextLayoutResult>
     private var gap = 0
 
-    private fun mount() {
+    private fun mount(direction: LayoutDirection? = null, animate: Boolean = false) {
         rule.setContent {
             BoxWithConstraints {
                 val narrow = compact.value
                 val density = Density(minOf(2.625f, constraints.maxWidth / 393f), if (narrow) 1.5f else 1f)
                 CompositionLocalProvider(
                     LocalDensity provides density,
-                    LocalLayoutDirection provides if (narrow) LayoutDirection.Rtl else LayoutDirection.Ltr,
+                    LocalLayoutDirection provides (direction ?: if (narrow) LayoutDirection.Rtl else LayoutDirection.Ltr),
                 ) {
-                    val appearance = OpenLessAppearance(narrow, OpenLessAccessibilityPreferences(reduceMotion = narrow))
+                    val appearance = OpenLessAppearance(narrow, OpenLessAccessibilityPreferences(reduceMotion = narrow && !animate))
                     OpenLessTheme(OpenLessTokens.from(appearance)) {
                         // Independent layout oracle, not an alignment line published by the card.
                         val measurer = rememberTextMeasurer(cacheSize = 16)
@@ -190,6 +190,62 @@ class HomeStatisticsTypographyTest {
             .fetchSemanticsNodes().minBy { it.boundsInRoot.left }.boundsInRoot
         assertTrue(leftDash.right < unit.left)
         unitBaseline("分钟")
+    }
+
+    @Test
+    fun narrowMaximumAndRetiringGroupsStayInsideLtrColumns() = checkColumnWidths(LayoutDirection.Ltr)
+
+    @Test
+    fun narrowMaximumAndRetiringGroupsStayInsideRtlColumns() = checkColumnWidths(LayoutDirection.Rtl)
+
+    private fun checkColumnWidths(direction: LayoutDirection) {
+        compact.value = true
+        count.value = 999L
+        mount(direction, animate = true)
+        rule.mainClock.autoAdvance = false
+        val maximum = 1_000_000_000L to "1,000,000,000"
+        val thousand = 1000L to "1,000"
+        for ((next, target) in listOf(thousand, maximum, 999_999_999L to "999,999,999", maximum, thousand, 999L to "999")) {
+            rule.runOnIdle { count.value = next }
+            for (elapsed in listOf(32L, 80L, 2000L)) {
+                rule.mainClock.advanceTimeBy(elapsed)
+                // Each label is measured at the exact allocated column width, including Row rounding.
+                fun bounds(label: String) = text(label).fetchSemanticsNode().boundsInRoot
+                fun inside(column: Rect, box: Rect) {
+                    assertTrue("$target $direction: $box outside $column", box.width > 0 && box.height > 0 &&
+                        box.left >= column.left - 0.01f && box.right <= column.right + 0.01f)
+                }
+                val middle = bounds("累计记录")
+                val counter = text(target).fetchSemanticsNode()
+                val unit = bounds("条")
+                inside(middle, counter.boundsInRoot)
+                inside(middle, unit)
+                // Check the unscaled container too: clipping a too-wide row is not a fit.
+                assertEquals(counter.size.width.toFloat(), counter.boundsInRoot.width, 0.01f)
+                assertEquals(text("条").fetchSemanticsNode().size.width.toFloat(), unit.width, 0.01f)
+                val wheels = counter.children.filter { it.size.width > 0 }
+                assertTrue(wheels.isNotEmpty())
+                wheels.forEach { inside(counter.boundsInRoot, it.boundsInRoot) }
+                val distance = if (direction == LayoutDirection.Ltr) unit.left - counter.boundsInRoot.right
+                    else counter.boundsInRoot.left - unit.right
+                assertEquals(gap.toFloat(), distance, 1f)
+                val neighbors = listOf(bounds("输入总字数"), bounds("节省时间")).sortedBy { it.left }
+                val dashes = rule.onAllNodesWithContentDescription("暂无数据", useUnmergedTree = true)
+                    .fetchSemanticsNodes().map { it.boundsInRoot }.sortedBy { it.left }
+                assertEquals(2, dashes.size)
+                neighbors.forEachIndexed { i, column -> inside(column, dashes[i]) }
+                inside(bounds("输入总字数"), bounds("字"))
+                inside(bounds("节省时间"), bounds("分钟"))
+                if (elapsed == 2000L) {
+                    val slot = ('0'..'9').maxOf { reference.getValue(it).size.width }
+                    val natural = target.sumOf { if (it == ',') reference.getValue(it).size.width else slot }
+                    assertEquals(natural, wheels.sumOf { it.size.width })
+                    assertTrue(wheels.sumOf { it.boundsInRoot.width.toDouble() } >= natural * 0.5)
+                    if (next == maximum.first) assertTrue(counter.boundsInRoot.height > reference.getValue('0').size.height)
+                    unitBaseline("条")
+                }
+            }
+        }
     }
 
     @Test
