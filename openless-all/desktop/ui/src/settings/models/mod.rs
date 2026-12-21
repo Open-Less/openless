@@ -26,6 +26,7 @@ pub(super) struct Models {
     busy: HashSet<String>,
     download: BTreeMap<String, (u64, u64)>,
     preparing: Option<String>,
+    pub(super) apple_speech: Option<openless_core::LocalAsrPrepareProgress>,
     detail: Option<Detail>,
     test: Option<LocalAsrTestResult>,
     filter: Option<Runtime>,
@@ -45,11 +46,11 @@ struct Detail {
 }
 fn bytes(n: u64) -> String {
     if n >= 1024 * 1024 * 1024 {
-        format!("{:.2} GB", n as f64 / 1073741824.)
+        format!("{:.2}\u{00A0}GB", n as f64 / 1073741824.)
     } else if n >= 1024 * 1024 {
-        format!("{:.1} MB", n as f64 / 1048576.)
+        format!("{:.1}\u{00A0}MB", n as f64 / 1048576.)
     } else {
-        format!("{} KB", n.div_ceil(1024))
+        format!("{}\u{00A0}KB", n.div_ceil(1024))
     }
 }
 fn progress_bar(now: u64, total: u64, p: Palette) -> Div {
@@ -80,7 +81,7 @@ fn progress_bar(now: u64, total: u64, p: Palette) -> Div {
                 12.,
                 p.muted,
             )
-            .min_w(dp(152.))
+            .min_w(dp(188.))
             .justify_end()
             .flex_shrink_0(),
         )
@@ -107,13 +108,55 @@ impl Workspace {
                     if let Some(error) = &update.error {
                         models.error = Some(error.clone().into())
                     }
+                    let model_name = models
+                        .engines
+                        .iter()
+                        .flat_map(|e| e.models.iter())
+                        .find(|m| m.target.model_id() == key)
+                        .map(|m| m.display_name.clone())
+                        .unwrap_or_else(|| key.clone());
                     if visible {
                         self.fetch_models(cx)
+                    } else if update.phase == DownloadPhase::Finished {
+                        let spec = crate::notifications::NotificationSpec::new(
+                            self.t("desktop.modelDownloadedTitle"),
+                            self.lang.fmt("desktop.modelReadyBody", &[("name", model_name)]),
+                            crate::notifications::NotifKind::Success,
+                        )
+                        .action(crate::notifications::NotifAction::primary(
+                            self.t("desktop.openModels"),
+                            std::rc::Rc::new(|s, _, cx| {
+                                s.open_settings("services", "localModels", cx)
+                            }),
+                        ));
+                        self.notify(spec, cx);
+                    } else if update.phase == DownloadPhase::Failed {
+                        let body = update
+                            .error
+                            .clone()
+                            .map(SharedString::from)
+                            .unwrap_or_else(|| self.t("common.operationFailed"));
+                        let spec = crate::notifications::NotificationSpec::new(
+                            self.t("desktop.modelDownloadFailedTitle"),
+                            body,
+                            crate::notifications::NotifKind::Error,
+                        )
+                        .action(crate::notifications::NotifAction::primary(
+                            self.t("desktop.openModels"),
+                            std::rc::Rc::new(|s, _, cx| {
+                                s.open_settings("services", "localModels", cx)
+                            }),
+                        ));
+                        self.notify(spec, cx);
                     }
                 }
                 if visible {
                     cx.notify()
                 }
+            }
+            Event::LocalAsrPrepareProgress(update) if update.model_alias == "apple-speech" => {
+                models.apple_speech = Some(update.clone());
+                cx.notify()
             }
             Event::LocalAsrPrepareProgress(update) => {
                 models.preparing = if matches!(
@@ -249,7 +292,13 @@ impl Workspace {
             s.settings.models.busy.remove(&key);
             match result {
                 Ok(value) => done(s, value, cx),
-                Err(e) => s.settings.models.error = Some(e.to_string().into()),
+                Err(e) => {
+                    let msg: SharedString = e.to_string().into();
+                    s.settings.models.error = Some(msg.clone());
+                    if !s.on_models() {
+                        s.toast(msg, true, cx);
+                    }
+                }
             }
             s.fetch_models(cx);
             s.refresh_channels(cx);
@@ -259,16 +308,13 @@ impl Workspace {
     pub(crate) fn model_content(&self, cx: &Context<Self>) -> Div {
         let state = &self.settings.models;
         let p = self.p;
-        let mut body = col().gap(dp(12.));
-        if let Some(text) = &state.error {
-            let size = if state.engines.is_empty() && state.experimental.is_empty() {
-                EmptySize::Page
-            } else {
-                EmptySize::Card
-            };
-            body = body.child(self.empty_failed(
+        if let Some(text) = &state.error
+            && state.engines.is_empty()
+            && state.experimental.is_empty()
+        {
+            return col().child(self.empty_failed(
                 "models-failed",
-                size,
+                EmptySize::Page,
                 ErrorScope::Models,
                 text,
                 state.loading,
@@ -277,19 +323,39 @@ impl Workspace {
                     s.fetch_models(cx)
                 }),
             ));
-            if size == EmptySize::Page {
-                return body;
-            }
         }
-        if let Some(support) = &state.support {
-            body = body.child(self.library_controls(support, cx));
-        }
+        let inline_error = state.error.as_ref().map(|text| {
+            div().pb(dp(12.)).child(self.empty_failed(
+                "models-failed",
+                EmptySize::Card,
+                ErrorScope::Models,
+                text,
+                state.loading,
+                self.click(cx, |s, _, cx| {
+                    s.settings.models.error = None;
+                    s.fetch_models(cx)
+                }),
+            ))
+        });
+        let support_card = state
+            .support
+            .as_ref()
+            .map(|support| div().pb(dp(12.)).child(self.library_controls(support, cx)));
+        let body = col()
+            .child(crate::motion::Disclosure {
+                id: "models-inline-error".into(),
+                body: inline_error,
+            })
+            .child(crate::motion::Disclosure {
+                id: "models-support-slot".into(),
+                body: support_card,
+            });
         if state.loading && state.engines.is_empty() && state.experimental.is_empty() {
             let skel_rows = crate::skeleton::fill_rows(
-                (self.size.height - 260.).max(260.),
+                (self.size.height - 260.).clamp(260., 540.),
                 56.,
                 5,
-                12,
+                9,
             );
             return body.child(
                 self.group_card("")

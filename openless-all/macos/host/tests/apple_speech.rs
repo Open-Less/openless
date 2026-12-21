@@ -1,4 +1,5 @@
 //! Hardware-free coverage of the actual Apple Speech bridge and Core adapter.
+#![cfg(target_os = "macos")]
 
 mod desktop_host {
     pub mod runtime {

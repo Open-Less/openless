@@ -131,6 +131,7 @@ impl Workspace {
             .w_full()
             .h_full()
             .min_h(dp(58.))
+            .overflow_hidden()
             .px(dp(12.))
             .py(dp(8.))
             .min_w_0()
@@ -153,14 +154,22 @@ impl Workspace {
             .child(
                 col()
                     .flex_1()
+                    .min_w_0()
                     .gap(dp(2.))
                     .child(
                         paragraph(language.display_name.clone(), 12., ink)
                             .line_height(dp(16.8))
-                            .font_weight(FontWeight::MEDIUM),
+                            .font_weight(FontWeight::MEDIUM)
+                            .line_clamp(if language.display_name == name { 2 } else { 1 })
+                            .text_ellipsis(),
                     )
                     .when(language.display_name != name, |d| {
-                        d.child(paragraph(name.clone(), 11., p.muted).line_height(dp(14.3)))
+                        d.child(
+                            paragraph(name.clone(), 11., p.muted)
+                                .line_height(dp(14.3))
+                                .line_clamp(1)
+                                .text_ellipsis(),
+                        )
                     }),
             )
             .child(
@@ -318,23 +327,26 @@ impl Workspace {
                             .hover_label(style),
                     ),
             )
-            .when(redundant, |d| {
-                d.child(
-                    p.body(
-                        self.lang.fmt(
-                            "translation.target.sameAsWorking",
-                            &[("shortcut", shortcut.to_owned())],
-                        ),
-                        12.,
-                        warning,
+            .child(crate::motion::Disclosure {
+                id: "translation-redundant-warning".into(),
+                body: redundant.then(|| {
+                    div().pt(dp(4.)).child(
+                        p.body(
+                            self.lang.fmt(
+                                "translation.target.sameAsWorking",
+                                &[("shortcut", shortcut.to_owned())],
+                            ),
+                            12.,
+                            warning,
+                        )
+                        .rounded(radius::inner(radius::CARD, 16.))
+                        .px(dp(12.))
+                        .py(dp(8.))
+                        .border_1()
+                        .border_color(warning.opacity(0.24))
+                        .bg(warning.opacity(0.08)),
                     )
-                    .rounded(radius::inner(radius::CARD, 16.))
-                    .px(dp(12.))
-                    .py(dp(8.))
-                    .border_1()
-                    .border_color(warning.opacity(0.24))
-                    .bg(warning.opacity(0.08)),
-                )
+                }),
             })
     }
 
@@ -478,10 +490,7 @@ impl Workspace {
             .language_target(options, target, &shortcut, redundant, cx)
             .col_span(if stacked { 1 } else { 5 });
         let binding = l.shortcut(&self.prefs.dictation_hotkey);
-        let mut steps = Vec::with_capacity(5);
-        if needs_target {
-            steps.push(l.t("desktop.translationTarget"));
-        }
+        let mut steps = Vec::with_capacity(4);
         steps.push(l.t("translation.howto.step1"));
         use openless_core::HotkeyMode;
         let usage = match self.prefs.hotkey.mode {
@@ -515,14 +524,22 @@ impl Workspace {
         }
         let instructions = p
             .card()
-            .gap(dp(12.))
             .flex_shrink_0()
             .child(
                 label(self.t("translation.howto.title"), 13.5, p.ink)
                     .font_weight(FontWeight::SEMIBOLD),
             )
+            .child(crate::motion::Disclosure {
+                id: "translation-target-hint".into(),
+                body: needs_target.then(|| {
+                    div()
+                        .pt(dp(10.))
+                        .child(p.body(l.t("desktop.translationTarget"), 12.5, p.muted))
+                }),
+            })
             .child(
                 div()
+                    .pt(dp(12.))
                     .grid()
                     .w_full()
                     .grid_cols(
@@ -553,6 +570,21 @@ impl Workspace {
                             .child(p.body(instruction, 12.5, p.text).flex_1())
                     })),
             );
+        let selected_label = l.count("translation.selectedLanguages", current_len);
+        let selected_min_w = p
+            .text_width(
+                window,
+                l.count("translation.selectedLanguages", 99),
+                12.,
+                FontWeight::NORMAL,
+            )
+            .max(p.text_width(
+                window,
+                l.count("translation.selectedLanguages", 1),
+                12.,
+                FontWeight::NORMAL,
+            ))
+            .ceil();
         col()
             .size_full()
             .id("translator")
@@ -577,11 +609,10 @@ impl Workspace {
                             .max_w(dp(440.))
                             .child(query),
                     )
-                    .child(p.numeric(
-                        l.count("translation.selectedLanguages", current_len),
-                        12.,
-                        p.muted,
-                    ))
+                    .child(
+                        p.numeric(selected_label, 12., p.muted)
+                            .min_w(dp(selected_min_w)),
+                    )
                     .child(
                         label(self.t("common.saving"), 12., p.muted)
                             .opacity(if self.saving() { 1. } else { 0. }),

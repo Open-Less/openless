@@ -66,7 +66,12 @@ impl Platform for BenchPlatform {
     }
     #[cfg(windows)]
     fn windows_ime(&self) -> openless_core::shared_types::WindowsImeStatus {
-        Default::default()
+        openless_core::shared_types::WindowsImeStatus {
+            state: openless_core::shared_types::WindowsImeInstallState::NotInstalled,
+            using_tsf_backend: false,
+            message: String::new(),
+            dll_path: None,
+        }
     }
     #[cfg(target_os = "linux")]
     fn linux_input(&self, _action: Option<(&str, bool)>) -> Result<serde_json::Value> {
@@ -537,7 +542,9 @@ pub fn run(snapshot: fn() -> AllocSnapshot) {
             },
             transcript: "Live dictation streaming into the floating capsule rail at 120Hz".into(),
             show_transcript: true,
+            transcript_hidden: false,
             transcript_font_size: 14.,
+            transcript_style: openless_capsule::TranscriptStyle::Default,
             processing_count: 1,
             processing_translation: false,
             processing_session_id: Some(uuid::Uuid::new_v4().to_string()),

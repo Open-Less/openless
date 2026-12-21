@@ -19,8 +19,8 @@
   font-size: 0.875rem;
   font-weight: var(--ol-font-weight-semibold);
   line-height: 1.35;
-  white-space: normal;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition:
     transform 100ms var(--ease-out),

@@ -164,7 +164,7 @@ impl Render for CalendarHeatmap {
         let caption = row().w_full().children(
             self.months
                 .iter()
-                .map(|text| label(text.clone(), 10., p.muted).flex_1().text_center()),
+                .map(|text| p.numeric(text.clone(), 10., p.muted).flex_1().text_center()),
         );
         let store = self.geometry.clone();
         let pointer = self.geometry.clone();

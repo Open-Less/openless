@@ -14,49 +14,168 @@ struct HomeScreen: View {
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.appAccentColor) private var appAccentColor
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.adaptiveWindow) private var adaptiveWindow
+  @ScaledMetric(relativeTo: .title3) private var heroHeight: CGFloat = 316
+
+  private var inlineHeader: Bool {
+    adaptiveWindow.prefersInlineTitleHeader
+  }
 
   var body: some View {
     let _ = appAccentColor
     ScrollViewReader { scrollProxy in
-      ScrollView {
-        VStack(alignment: .leading, spacing: 18) {
-          Color.clear.frame(height: 0).id("homeTopAnchor")
-          // Official Full-Width Hero Showcase Carousel (matches Image #1)
-          heroShowcaseCard
-
-          // Settings 2x2 Clean White Shortcut Cards (includes explicit Add Keyboard card)
-          settingsShortcutSection
+      VStack(spacing: 0) {
+        if inlineHeader {
+          inlineHeaderRow
+            .frame(maxWidth: adaptiveWindow.verticalPanes == nil ? adaptiveWindow.contentWidth : .infinity)
+            .frame(maxWidth: .infinity)
         }
-        .padding(.horizontal, AppDesign.Space.page)
-        .padding(.top, 8)
-        .padding(.bottom, AppDesign.Space.dockClearance)
-      }
-      .onChange(of: scrollToTopTick) { _ in
-        withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
-          scrollProxy.scrollTo("homeTopAnchor", anchor: .top)
+        ScrollView {
+          adaptiveContent
+            .padding(.top, inlineHeader ? 0 : 8)
+            .padding(.bottom, adaptiveWindow.rootScrollBottomClearance)
+        }
+        .onChange(of: scrollToTopTick) { _ in
+          withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion)) {
+            scrollProxy.scrollTo("homeTopAnchor", anchor: .top)
+          }
         }
       }
     }
     .scrollContentBackground(.hidden)
     .background { PersistentAppBackground() }
     .softScrollEdges([.top, .bottom])
-    .navigationTitle("OpenLess")
-    .navigationBarTitleDisplayMode(.large)
-    .toolbarBackground(.automatic, for: .navigationBar)
+    .navigationTitle(adaptiveWindow.usesSideRail ? "" : "OpenLess")
+    .navigationBarTitleDisplayMode(inlineHeader ? .inline : .large)
+    .toolbarBackground(adaptiveWindow.usesSideRail ? .hidden : .automatic, for: .navigationBar)
+    .toolbar((inlineHeader && !adaptiveWindow.usesSideRail) ? .hidden : .visible, for: .navigationBar)
     .toolbar {
-      ToolbarItem(placement: .topBarLeading) {
-        OpenLessBrandMark(size: 26)
-          .accessibilityHidden(true)
+      if !inlineHeader {
+        ToolbarItem(placement: .topBarLeading) {
+          OpenLessBrandMark(size: 26)
+            .accessibilityHidden(true)
+        }
       }
     }
+    .ignoresSafeArea(.container, edges: adaptiveWindow.usesSideRail ? .top : [])
     .refreshable {
-      controller.refreshKeyboardExtensionStatus()
-      await controller.content.preloadMarketStylesSilently()
+      await refreshContent()
     }
     .task {
       await controller.bootstrap()
       await controller.content.preloadMarketStylesSilently()
     }
+  }
+
+  private func refreshContent() async {
+    controller.refreshKeyboardExtensionStatus()
+    await controller.content.preloadMarketStylesSilently()
+  }
+
+  private var inlineHeaderRow: some View {
+    HStack(spacing: 10) {
+      ZStack {
+        Circle()
+          .fill(.clear)
+          .frame(width: 44, height: 44)
+          .liquidGlassCircle(interactive: false)
+        OpenLessBrandMark(size: 24)
+      }
+      .accessibilityHidden(true)
+
+      Text("OpenLess")
+        .font(.system(size: 30, weight: .bold))
+        .foregroundStyle(AppDesign.ink)
+        .lineLimit(1)
+        .accessibilityAddTraits(.isHeader)
+
+      Spacer(minLength: 8)
+
+      Button {
+        AppHaptics.selection()
+        Task { await refreshContent() }
+      } label: {
+        KubaiLineIcon(.refresh, size: 18, strokeWidth: 1.9)
+          .foregroundStyle(AppDesign.ink)
+          .frame(width: 44, height: 44)
+          .contentShape(Circle())
+          .liquidGlassCircle(interactive: true)
+      }
+      .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
+      .accessibilityLabel("刷新")
+      .accessibilityIdentifier("homeRefreshButton")
+    }
+    .frame(minHeight: adaptiveWindow.usesCompactHeight ? 44 : 56)
+    .padding(.top, adaptiveWindow.usesCompactHeight ? 4 : 8)
+    .padding(.bottom, adaptiveWindow.usesCompactHeight ? 8 : 12)
+  }
+
+  @ViewBuilder
+  private var adaptiveContent: some View {
+    if let panes = adaptiveWindow.verticalPanes, canSplit(panes: panes) {
+      divisionSplitLayout(panes: panes)
+    } else if adaptiveWindow.usesTwoColumnGroups, canSplitContent {
+      sideBySideLayout
+    } else {
+      VStack(alignment: .leading, spacing: 18) {
+        Color.clear.frame(height: 0).id("homeTopAnchor")
+        heroShowcaseCard
+        settingsShortcutSection
+      }
+      .frame(maxWidth: adaptiveWindow.contentWidth)
+      .frame(maxWidth: .infinity)
+    }
+  }
+
+  private func canSplit(panes: (left: CGRect, right: CGRect)) -> Bool {
+    let margin = adaptiveWindow.pageMargin
+    return panes.left.width - 2 * margin >= 320 && panes.right.width - 2 * margin >= 304
+  }
+
+  private var canSplitContent: Bool {
+    let content = adaptiveWindow.contentWidth
+    let gap = adaptiveWindow.columnGap
+    return content >= 320 + gap + 304
+  }
+
+  private var sideBySideLayout: some View {
+    let content = adaptiveWindow.contentWidth
+    let gap = adaptiveWindow.columnGap
+    let rightWidth = max(304, min((content - gap) * 0.42, content - gap - 320))
+    return HStack(alignment: .top, spacing: gap) {
+      VStack(alignment: .leading, spacing: 18) {
+        Color.clear.frame(height: 0).id("homeTopAnchor")
+        heroShowcaseCard
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+
+      settingsShortcutSection
+        .frame(width: rightWidth, alignment: .leading)
+    }
+    .frame(maxWidth: content)
+    .frame(maxWidth: .infinity)
+  }
+
+  private func divisionSplitLayout(panes: (left: CGRect, right: CGRect)) -> some View {
+    let margin = adaptiveWindow.pageMargin
+    let seam = max(0, panes.right.minX - panes.left.maxX)
+    let leftWidth = max(0, panes.left.width - 2 * margin)
+    let rightWidth = max(0, panes.right.width - 2 * margin)
+    return HStack(alignment: .top, spacing: 0) {
+      VStack(alignment: .leading, spacing: 18) {
+        Color.clear.frame(height: 0).id("homeTopAnchor")
+        heroShowcaseCard
+      }
+      .frame(width: leftWidth, alignment: .leading)
+      .padding(.horizontal, margin)
+
+      Color.clear.frame(width: seam, height: 1)
+
+      settingsShortcutSection
+        .frame(width: rightWidth, alignment: .leading)
+        .padding(.horizontal, margin)
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 
   // MARK: - Official Full-Width Hero Showcase Carousel (Image #1 Fidelity)
@@ -130,7 +249,7 @@ struct HomeScreen: View {
           .tag(2)
         }
         .tabViewStyle(.page(indexDisplayMode: .never))
-        .frame(height: 316)
+        .frame(height: heroHeight)
       }
       .overlay(alignment: .bottomTrailing) {
         HStack(spacing: 6) {

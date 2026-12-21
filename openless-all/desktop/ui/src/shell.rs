@@ -1,12 +1,21 @@
-use crate::motion::{self, Effect};
-use crate::{Desktop, locale::Language, overview::Overview, widgets::*};
+use crate::{
+    Desktop,
+    locale::Language,
+    motion::{self, Effect},
+    notifications::{NotifAction, NotifKind, NotificationOverlay, NotificationSpec},
+    overview::Overview,
+    toast::{ToastAction, ToastCallback, ToastOverlay, ToastRequest, ToastTone},
+    widgets::*,
+};
 use gpui::{prelude::*, *};
 use gpui_component::{Theme, ThemeMode};
 use openless_core::{
-    BackendEvent, BackendEventKind as Event, DictationSession, StylePack, UserPreferences,
+    BackendEvent, BackendEventKind as Event, DictationSession, NotificationLevel, StylePack,
+    UserPreferences,
     shared_types::{CredentialsStatus, ThemeMode as Appearance},
 };
 use std::{
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -124,193 +133,31 @@ impl Branch {
     }
 }
 
-struct ToastEntry {
-    id: u64,
-    message: SharedString,
-    error: bool,
-    dismissed: bool,
-    surface: motion::Surface,
-    offset_y: motion::Scalar,
-}
-
-/// Isolated floating toast overlay entity so 120Hz toast enter/exit/slide animations
-/// never invalidate the cached Workspace scene beneath it.
-pub struct ToastOverlay {
-    palette: Palette,
-    toasts: Vec<ToastEntry>,
-    message_id: u64,
-}
-
-impl ToastOverlay {
-    fn new(palette: Palette) -> Self {
-        Self {
-            palette,
-            toasts: Vec::new(),
-            message_id: 0,
-        }
-    }
-
-    pub(crate) fn push(
-        &mut self,
-        message: SharedString,
-        error: bool,
-        cx: &mut Context<Self>,
-    ) {
-        self.message_id += 1;
-        let id = self.message_id;
-        self.toasts.insert(
-            0,
-            ToastEntry {
-                id,
-                message,
-                error,
-                dismissed: false,
-                surface: motion::Surface::default(),
-                offset_y: motion::Scalar::at(0.),
-            },
-        );
-        let mut active = 0usize;
-        for entry in &mut self.toasts {
-            if !entry.dismissed {
-                active += 1;
-                if active > 4 {
-                    entry.dismissed = true;
-                }
-            }
-        }
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            Timer::after(Duration::from_millis(if error { 4800 } else { 2200 })).await;
-            let _ = this.update(cx, |s, cx| {
-                if let Some(entry) = s.toasts.iter_mut().find(|t| t.id == id && !t.dismissed) {
-                    entry.dismissed = true;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn sync_palette(&mut self, p: Palette, cx: &mut Context<Self>) -> bool {
-        if self.palette.dark == p.dark && self.palette.fonts.ui == p.fonts.ui {
-            return false;
-        }
-        self.palette = p;
-        cx.notify();
-        true
-    }
-}
-
-impl Render for ToastOverlay {
-    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.toasts.is_empty() {
-            return div().absolute().inset_0();
-        }
-        let p = self.palette;
-        let mut active_slot = 0usize;
-        let mut items: Vec<AnyElement> = Vec::with_capacity(self.toasts.len());
-        let mut alive = vec![false; self.toasts.len()];
-        for (idx, entry) in self.toasts.iter_mut().enumerate() {
-            if entry.dismissed {
-                if let Some(el) = entry.surface.hide(w) {
-                    alive[idx] = true;
-                    items.push(el);
-                }
-                continue;
-            }
-            alive[idx] = true;
-            let target_y = active_slot as f32 * 68.;
-            active_slot += 1;
-            let current_y =
-                entry
-                    .offset_y
-                    .value(target_y, motion::DURATION_MD_MS, motion::EASE_IN_OUT, w);
-            let tone = Hsla::from(rgb(match (entry.error, p.dark) {
-                (true, false) => 0xff3b30,
-                (true, true) => 0xff453a,
-                (false, false) => 0x34c759,
-                (false, true) => 0x30d158,
-            }));
-            let id = entry.id;
-            let card = row()
-                .id(("notice", id))
-                .named(entry.message.clone())
-                .occlude()
-                .w(dp(356.))
-                .max_w_full()
-                .p(dp(12.))
-                .gap(dp(12.))
-                .rounded(radius::card_sm())
-                .bg(if p.dark { rgb(0x1c1c1e) } else { rgb(0xffffff) })
-                .border_1()
-                .border_color(p.ink.opacity(if p.dark { 0.10 } else { 0.07 }))
-                .shadow_md()
-                .child(
-                    row()
-                        .flex_shrink_0()
-                        .size(dp(36.))
-                        .rounded(radius::inner(radius::CARD_SM, 12.))
-                        .bg(tone)
-                        .justify_center()
-                        .child(icon(if entry.error { "x" } else { "check" }, 18., white())),
-                )
-                .child(
-                    p.body(entry.message.clone(), 13., p.ink)
-                        .flex_1()
-                        .font_weight(FontWeight::MEDIUM),
-                )
-                .on_press(cx.listener(move |s, _, _, cx| {
-                    cx.stop_propagation();
-                    if let Some(item) = s.toasts.iter_mut().find(|t| t.id == id) {
-                        item.dismissed = true;
-                        cx.notify();
-                    }
-                }));
-            let shown = entry.surface.show(id, Effect::Notice, card, w);
-            let shifted = motion::project(
-                shown,
-                1.,
-                point(px(0.), dp(current_y).to_pixels(w.rem_size())),
-                1.,
-                false,
-            );
-            items.push(
-                row()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .top(dp(8.))
-                    .px(dp(14.))
-                    .justify_center()
-                    .child(shifted)
-                    .into_any_element(),
-            );
-        }
-        let mut keep = alive.into_iter();
-        self.toasts.retain(|_| keep.next().unwrap_or(false));
-        div().absolute().inset_0().children(items)
-    }
-}
-
 /// Thin main-window shell mounting the cached `Workspace` beneath isolated floating overlays
-/// (`ToastOverlay`, `HoverOverlay`) so 120Hz tooltip/toast animations replay the full Workspace
-/// GPU scene in O(1) without layout or text reshaping.
+/// (`NotificationOverlay`, `ToastOverlay`, `HoverOverlay`) so 120Hz animations replay the full
+/// Workspace GPU scene in O(1) without layout or text reshaping.
 pub struct MainShell {
     pub workspace: Entity<Workspace>,
+    notifications: Entity<NotificationOverlay>,
     toasts: Entity<ToastOverlay>,
     hover: Entity<crate::hover::HoverOverlay>,
 }
 
 impl MainShell {
     pub fn new(workspace: Entity<Workspace>, window: &Window, cx: &mut App) -> Entity<Self> {
-        let (toasts, palette) = {
+        let (notifications, toasts, palette) = {
             let ws = workspace.read(cx);
-            (ws.toasts_view.clone(), ws.p)
+            (
+                ws.notifications_view.clone(),
+                ws.toasts_view.clone(),
+                ws.p,
+            )
         };
         let hover = cx.new(|_| crate::hover::HoverOverlay::new(palette));
         crate::hover::attach_overlay(&hover, window, cx);
         cx.new(|_| Self {
             workspace,
+            notifications,
             toasts,
             hover,
         })
@@ -327,6 +174,7 @@ impl Render for MainShell {
             .relative()
             .size_full()
             .child(self.workspace.clone())
+            .child(self.notifications.clone())
             .child(self.toasts.clone())
             .child(self.hover.clone());
         crate::hover::attach_root(root)
@@ -428,6 +276,7 @@ pub struct Workspace {
     pub records: Vec<DictationSession>,
     pub styles: Vec<StylePack>,
     pub overview: Overview,
+    pub(crate) recent_scroll: UniformListScrollHandle,
     pub copied: Option<String>,
     pub selected: Option<String>,
     pub loading: bool,
@@ -438,7 +287,10 @@ pub struct Workspace {
     groups: [Branch; 2],
     page_dir: i8,
     pub changed: Instant,
-    toasts_view: Entity<ToastOverlay>,
+    pub(crate) notifications_view: Entity<NotificationOverlay>,
+    pub(crate) unread_notifications: usize,
+    pub(crate) notification_inbox_open: bool,
+    pub(crate) toasts_view: Entity<ToastOverlay>,
     sidebar_view: Entity<SidebarView>,
     sidebar_key: u64,
     page_body_view: Entity<PageBodyView>,
@@ -453,9 +305,27 @@ impl Workspace {
     pub fn new(desktop: Arc<Desktop>, cx: &mut Context<Self>) -> Self {
         let prefs = desktop.core.get_preferences();
         let services = desktop.core.snapshot().credentials;
-        let palette = Palette::new(false);
-        let toasts_view = cx.new(|_| ToastOverlay::new(palette));
+        let data_dir = desktop.core.config().data_dir.clone();
+        let mut settings = crate::settings::Settings::default();
+        let boot_typography = crate::settings::Typography::load(&data_dir);
+        settings.appearance.apply(boot_typography, cx);
+        let (locale, scale) = crate::settings::InterfaceBoot::load(&data_dir)
+            .map(|b| (b.locale, b.scale))
+            .unwrap_or_else(|| ("system".into(), "large".into()));
+        let lang = Language::new(&locale);
+        gpui_component::set_locale(lang.code);
+        let mut palette = Palette::new(false);
+        palette.fonts = settings.appearance.fonts;
         let weak = cx.weak_entity();
+        let close_label = lang.t("common.close");
+        let toasts_view =
+            cx.new(|cx| ToastOverlay::new(palette, weak.clone(), close_label, cx));
+        let notifications_view =
+            cx.new(|cx| NotificationOverlay::new(palette, lang, weak.clone(), cx));
+        cx.observe(&notifications_view, |ws, overlay, cx| {
+            ws.sync_notification_badge(&overlay, cx);
+        })
+        .detach();
         let sidebar_view = cx.new(|_| SidebarView {
             workspace: weak.clone(),
         });
@@ -479,7 +349,7 @@ impl Workspace {
             packs: Default::default(),
             translation_cache: Default::default(),
             avatars: Default::default(),
-            settings: Default::default(),
+            settings,
             usage: Default::default(),
             ui: Default::default(),
             motion: Default::default(),
@@ -487,9 +357,9 @@ impl Workspace {
             desktop,
             prefs,
             services,
-            lang: Language::new("system"),
-            locale: "system".into(),
-            scale: "large".into(),
+            lang,
+            locale,
+            scale,
             revision: None,
             p: palette,
             page: Page::Overview,
@@ -501,9 +371,13 @@ impl Workspace {
             records: vec![],
             styles: vec![],
             overview: Overview::default(),
+            recent_scroll: UniformListScrollHandle::new(),
             selected: None,
             copied: None,
             changed: Instant::now(),
+            notifications_view,
+            unread_notifications: 0,
+            notification_inbox_open: false,
             toasts_view,
             sidebar_view,
             sidebar_key: 0,
@@ -527,9 +401,21 @@ impl Workspace {
     pub fn started(&mut self, result: anyhow::Result<()>, cx: &mut Context<Self>) {
         if let Err(error) = result {
             log::error!("Core startup: {error:#}");
-            self.toast(error.to_string(), true, cx);
+            let spec = NotificationSpec::new(
+                self.t("emptyStates.failed.startupTitle"),
+                error.to_string(),
+                NotifKind::Error,
+            )
+            .key("core-start-failed")
+            .decision()
+            .action(NotifAction::primary(
+                self.t("modal.about.exportErrorLogBtn"),
+                Rc::new(|s, _, cx| s.export_diagnostics(cx)),
+            ));
+            self.notify(spec, cx);
             return;
         }
+        self.resolve_notification("core-start-failed", cx);
         crate::startup::mark(crate::startup::Step::Core);
         self.ready = true;
         self.watch_date(cx);
@@ -626,7 +512,7 @@ impl Workspace {
             self.groups[index].set(true);
         }
         self.history.leave(&self.desktop.core);
-        self.packs.market.detail = None;
+        self.packs.market.close_detail();
         self.reset_input("search");
         self.page_dir = if page.order() >= self.page.order() {
             1
@@ -686,7 +572,20 @@ impl Workspace {
                 self.refresh_vocabulary(cx)
             }
             Event::MicrophoneDevicesChanged => self.refresh_tray_devices(cx),
-            Event::Notification(n) => self.toast(n.message, false, cx),
+            Event::Notification(n) => {
+                let kind = match n.level {
+                    NotificationLevel::Info => NotifKind::Info,
+                    NotificationLevel::Success => NotifKind::Success,
+                    NotificationLevel::Warning => NotifKind::Warning,
+                    NotificationLevel::Error => NotifKind::Error,
+                };
+                let spec = NotificationSpec::new(
+                    self.t("desktop.systemNoticeTitle"),
+                    n.message,
+                    kind,
+                );
+                self.notify(spec, cx);
+            }
             _ => {}
         }
     }
@@ -799,20 +698,68 @@ impl Workspace {
                     Ok(snapshot) => {
                         crate::startup::mark(crate::startup::Step::Data);
                         if let Some((records, overview)) = snapshot.history {
+                            let (recent_offset, recent_item_h) = {
+                                let st = s.recent_scroll.0.borrow();
+                                (
+                                    st.base_handle.offset(),
+                                    st.last_item_size
+                                        .map(|sz| sz.item.height)
+                                        .unwrap_or(px(0.)),
+                                )
+                            };
+                            let recent_anchor = if recent_offset.y < px(-1.)
+                                && recent_item_h > px(1.)
+                            {
+                                let top_ix =
+                                    (f32::from(-recent_offset.y) / f32::from(recent_item_h))
+                                        .floor() as usize;
+                                s.records
+                                    .get(top_ix)
+                                    .map(|r| (top_ix, r.id.clone()))
+                            } else {
+                                None
+                            };
                             s.history.invalidate();
                             s.history_unavailable = false;
                             s.records = records;
                             s.overview.update(overview);
+                            if let Some((old_ix, anchor_id)) = recent_anchor
+                                && let Some(new_ix) =
+                                    s.records.iter().position(|r| r.id == anchor_id)
+                                && new_ix != old_ix
+                            {
+                                let delta =
+                                    recent_item_h * (new_ix as f32 - old_ix as f32);
+                                let new_y = (recent_offset.y - delta).min(px(0.));
+                                s.recent_scroll
+                                    .0
+                                    .borrow()
+                                    .base_handle
+                                    .set_offset(point(recent_offset.x, new_y));
+                            }
                             s.load_rank_icons(cx);
                             if s.page == Page::Usage {
                                 s.read_usage(cx)
                             }
                         } else if scope != Refresh::Styles {
                             s.history_unavailable = true;
-                            s.toast(s.t("emptyStates.failed.historyTitle"), true, cx)
+                            if !s.records.is_empty() {
+                                let spec = NotificationSpec::new(
+                                    s.t("emptyStates.failed.historyTitle"),
+                                    s.t("emptyStates.failed.historyDesc"),
+                                    NotifKind::Error,
+                                )
+                                .key("history-load-failed")
+                                .action(NotifAction::primary(
+                                    s.t("emptyStates.tryAgain"),
+                                    Rc::new(|s, _, cx| s.refresh(Refresh::History, cx)),
+                                ));
+                                s.notify(spec, cx);
+                            }
                         }
                         if let Some(styles) = snapshot.styles {
                             s.styles = styles;
+                            s.resolve_notification("styles-load-failed", cx);
                             if s.page == Page::Styles {
                                 s.fetch_icons(cx)
                             }
@@ -823,7 +770,17 @@ impl Workspace {
                                 s.sync_tray()
                             }
                         } else if scope != Refresh::History {
-                            s.toast(s.t("emptyStates.failed.genericTitle"), true, cx);
+                            let spec = NotificationSpec::new(
+                                s.t("emptyStates.failed.genericTitle"),
+                                s.t("emptyStates.failed.genericDesc"),
+                                NotifKind::Error,
+                            )
+                            .key("styles-load-failed")
+                            .action(NotifAction::primary(
+                                s.t("emptyStates.tryAgain"),
+                                Rc::new(|s, _, cx| s.refresh(Refresh::Styles, cx)),
+                            ));
+                            s.notify(spec, cx);
                         }
                         if scope == Refresh::All {
                             s.refresh_preferences();
@@ -839,14 +796,28 @@ impl Workspace {
                             && generation == s.settings.appearance.generation
                             && !s.settings.appearance.ui_write
                         {
-                            s.lang = Language::new(&snapshot.locale);
-                            log::debug!("Snapshot ready, locale {}", s.lang.code);
-                            s.scale = snapshot.scale;
-                            s.locale = snapshot.locale;
+                            let changed =
+                                s.locale != snapshot.locale || s.scale != snapshot.scale;
                             s.revision = snapshot.revision;
-                            gpui_component::set_locale(s.lang.code);
-                            s.sync_tray();
-                            s.update_remote(cx);
+                            if snapshot.ui_read {
+                                let dir = s.desktop.core.config().data_dir.clone();
+                                let boot = crate::settings::InterfaceBoot {
+                                    locale: snapshot.locale.clone(),
+                                    scale: snapshot.scale.clone(),
+                                };
+                                tokio::task::spawn_blocking(move || {
+                                    let _ = boot.write(&dir);
+                                });
+                            }
+                            if changed {
+                                s.lang = Language::new(&snapshot.locale);
+                                log::debug!("Snapshot ready, locale {}", s.lang.code);
+                                s.scale = snapshot.scale;
+                                s.locale = snapshot.locale;
+                                gpui_component::set_locale(s.lang.code);
+                                s.sync_tray();
+                                s.update_remote(cx);
+                            }
                         }
                         if let Some(startup) = snapshot.guide {
                             s.guide_start(startup, cx);
@@ -865,9 +836,210 @@ impl Workspace {
     }
 
     pub fn toast(&mut self, message: impl Into<SharedString>, error: bool, cx: &mut Context<Self>) {
-        let message = message.into();
+        self.toast_status(
+            message,
+            if error {
+                ToastTone::Error
+            } else {
+                ToastTone::Done
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn toast_status(
+        &mut self,
+        message: impl Into<SharedString>,
+        tone: ToastTone,
+        cx: &mut Context<Self>,
+    ) {
+        let req = ToastRequest::status(message, tone);
         self.toasts_view
-            .update(cx, |overlay, cx| overlay.push(message, error, cx));
+            .update(cx, |overlay, cx| {
+                overlay.push(req, cx);
+            });
+    }
+
+    pub(crate) fn toast_action(
+        &mut self,
+        message: impl Into<SharedString>,
+        action_label: impl Into<SharedString>,
+        callback: ToastCallback,
+        cx: &mut Context<Self>,
+    ) {
+        let req = ToastRequest::action(message, action_label, callback);
+        self.toasts_view
+            .update(cx, |overlay, cx| {
+                overlay.push(req, cx);
+            });
+    }
+
+    pub(crate) fn toast_undo(
+        &mut self,
+        message: impl Into<SharedString>,
+        callback: ToastCallback,
+        cx: &mut Context<Self>,
+    ) {
+        let undo = self.t("desktop.undo");
+        let restored = self.t("desktop.restored");
+        let req = ToastRequest::undo(message, undo, restored, callback);
+        self.toasts_view
+            .update(cx, |overlay, cx| {
+                overlay.push(req, cx);
+            });
+    }
+
+    pub(crate) fn start_progress_toast(
+        &mut self,
+        message: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        let req = ToastRequest::progress(message);
+        self.toasts_view
+            .update(cx, |overlay, cx| overlay.push(req, cx))
+    }
+
+    pub(crate) fn finish_progress_toast(
+        &mut self,
+        progress_id: u64,
+        message: impl Into<SharedString>,
+        tone: ToastTone,
+        action: Option<ToastAction>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let message = message.into();
+        self.toasts_view.update(cx, |overlay, cx| {
+            overlay.resolve_progress(progress_id, message, tone, action, cx)
+        })
+    }
+
+    pub(crate) fn notify(&mut self, spec: NotificationSpec, cx: &mut Context<Self>) -> u64 {
+        let (id, count) = self.notifications_view.update(cx, |overlay, cx| {
+            let id = overlay.push(spec, cx);
+            (id, overlay.unread_count())
+        });
+        if self.unread_notifications != count {
+            self.unread_notifications = count;
+            cx.notify();
+        }
+        id
+    }
+
+    pub(crate) fn resolve_notification(&mut self, key: &str, cx: &mut Context<Self>) {
+        let count = self.notifications_view.update(cx, |overlay, cx| {
+            overlay.resolve_by_key(key, cx);
+            overlay.unread_count()
+        });
+        if self.unread_notifications != count {
+            self.unread_notifications = count;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn sync_notification_badge(
+        &mut self,
+        overlay: &Entity<NotificationOverlay>,
+        cx: &mut Context<Self>,
+    ) {
+        let (count, open) = {
+            let overlay = overlay.read(cx);
+            (overlay.unread_count(), overlay.inbox_open())
+        };
+        if self.unread_notifications != count || self.notification_inbox_open != open {
+            self.unread_notifications = count;
+            self.notification_inbox_open = open;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toggle_notifications(&mut self, cx: &mut Context<Self>) {
+        let open = self.notifications_view.update(cx, |overlay, cx| {
+            overlay.toggle_inbox(cx);
+            overlay.inbox_open()
+        });
+        self.notification_inbox_open = open;
+        cx.notify();
+    }
+
+    pub(crate) fn notification_inbox_open(&self, _cx: &App) -> bool {
+        self.notification_inbox_open
+    }
+
+    pub(crate) fn close_notification_inbox(&mut self, cx: &mut Context<Self>) -> bool {
+        let closed = self
+            .notifications_view
+            .update(cx, |overlay, cx| overlay.close_inbox(cx));
+        if closed {
+            self.notification_inbox_open = false;
+            cx.notify();
+        }
+        closed
+    }
+
+    pub(crate) fn handle_overlay_escape(&mut self, w: &Window, cx: &mut Context<Self>) -> bool {
+        let (handled, count, open) = self.notifications_view.update(cx, |overlay, cx| {
+            let handled = overlay.handle_escape(w, cx);
+            (handled, overlay.unread_count(), overlay.inbox_open())
+        });
+        if handled {
+            self.unread_notifications = count;
+            self.notification_inbox_open = open;
+            cx.notify();
+            return true;
+        }
+        if self.toasts_view.read(cx).is_focused(w)
+            || (!self.has_dialog() && !self.setup_open() && self.toasts_view.read(cx).has_active())
+        {
+            return self
+                .toasts_view
+                .update(cx, |overlay, cx| overlay.handle_escape(cx));
+        }
+        false
+    }
+
+    pub(crate) fn bell_button(&self, ws: &Entity<Workspace>, id: &'static str, cx: &App) -> Stateful<Div> {
+        let p = self.p;
+        let count = self.unread_notifications;
+        let open = self.notification_inbox_open(cx);
+        let ws_bell = ws.clone();
+        row()
+            .id(id)
+            .named(self.t("desktop.notifications"))
+            .relative()
+            .h(dp(28.))
+            .min_w(dp(28.))
+            .px(dp(if count > 0 { 7. } else { 0. }))
+            .gap(dp(5.))
+            .justify_center()
+            .rounded(radius::sm())
+            .cursor_pointer()
+            .when(open, |d| d.bg(p.active))
+            .when(!open, |d| d.hover(move |s| s.bg(p.hover)))
+            .child(icon("bell", 14.5, if count > 0 || open { p.ink } else { p.secondary }))
+            .when(count > 0, |d| {
+                let badge_text = if count > 99 {
+                    SharedString::from("99+")
+                } else {
+                    SharedString::from(count.to_string())
+                };
+                d.child(
+                    p.numeric(badge_text, 10.5, white())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .min_w(dp(16.))
+                        .h(dp(16.))
+                        .px(dp(4.))
+                        .justify_center()
+                        .rounded_full()
+                        .bg(p.accent()),
+                )
+            })
+            .on_press(move |event: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                ws_bell.update(cx, |s, cx| {
+                    s.ui.record_trigger(event.position());
+                    s.toggle_notifications(cx);
+                });
+            })
     }
 
     pub(crate) fn has_preview(&self, cx: &App) -> bool {
@@ -880,7 +1052,7 @@ impl Workspace {
             self.close_guide_video(cx);
         }
         if self.packs.market.detail.is_some() {
-            self.packs.market.detail = None;
+            self.packs.market.close_detail();
         }
         cx.notify();
     }
@@ -903,6 +1075,7 @@ impl Workspace {
             self.copied = Some(id.to_owned());
             self.copy_id += 1;
             let seq = self.copy_id;
+            self.toast_status(self.t("common.copied"), ToastTone::Done, cx);
             cx.notify();
             cx.spawn(async move |this, cx| {
                 Timer::after(Duration::from_millis(1500)).await;
@@ -973,7 +1146,14 @@ impl Workspace {
             .when_some(glyph, |d, g| d.child(icon(g, 16., color)))
             .when(glyph.is_none(), |d| d.pl(dp(30.)))
             .when_some(hint, |d, h| d.hover_label_in("sidebar-nav", Placement::Right, h))
-            .child(div().truncate().child(self.t(id)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .hover_if_truncated(p, 15., FontWeight::MEDIUM, self.t(id))
+                    .child(self.t(id)),
+            )
             .on_press(move |event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 ws.update(cx, |s, cx| {
@@ -1026,7 +1206,14 @@ impl Workspace {
             .when(active, |d| d.bg(p.active))
             .hover(move |s| s.bg(p.hover).text_color(p.ink))
             .child(icon(glyph, 16., color))
-            .child(div().flex_1().child(self.t(id)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .hover_if_truncated(p, 15., FontWeight::MEDIUM, self.t(id))
+                    .child(self.t(id)),
+            )
             .child(
                 icon("chevRight", 12., color)
                     .with_transformation(Transformation::rotate(percentage(f * 0.25))),
@@ -1081,31 +1268,38 @@ impl Workspace {
             .pt(dp(if cfg!(target_os = "macos") { 44. } else { 16. }))
             .child(
                 row()
-                    .id("brand")
-                    .px(dp(12.))
+                    .w_full()
+                    .pl(dp(12.))
+                    .pr(dp(4.))
                     .pb(dp(12.))
-                    .gap(dp(8.))
-                    .cursor_pointer()
+                    .justify_between()
                     .child(
-                        label("OpenLess", 15., p.ink)
-                            .line_height(dp(18.))
-                            .font_weight(FontWeight::BOLD),
+                        row()
+                            .id("brand")
+                            .gap(dp(8.))
+                            .cursor_pointer()
+                            .child(
+                                label("OpenLess", 15., p.ink)
+                                    .line_height(dp(18.))
+                                    .font_weight(FontWeight::BOLD),
+                            )
+                            .child(
+                                label(self.t("shell.betaTag"), 10., p.blue)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .bg(p.subtle)
+                                    .px(dp(8.))
+                                    .py(dp(1.))
+                                    .rounded(radius::micro()),
+                            )
+                            .on_press(move |event: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                ws_brand.update(cx, |s, cx| {
+                                    s.ui.record_trigger(event.position());
+                                    s.go(Page::Overview, cx);
+                                });
+                            }),
                     )
-                    .child(
-                        label(self.t("shell.betaTag"), 10., p.blue)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .bg(p.subtle)
-                            .px(dp(8.))
-                            .py(dp(1.))
-                            .rounded(radius::micro()),
-                    )
-                    .on_press(move |event: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        ws_brand.update(cx, |s, cx| {
-                            s.ui.record_trigger(event.position());
-                            s.go(Page::Overview, cx);
-                        });
-                    }),
+                    .child(self.bell_button(&ws, "sidebar-bell", _cx)),
             )
             .child(
                 col()
@@ -1145,7 +1339,7 @@ impl Workspace {
             )
     }
 
-    fn sidebar_cache_key(&self) -> (u64, bool) {
+    fn sidebar_cache_key(&self, cx: &App) -> (u64, bool) {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut h = DefaultHasher::new();
         self.page.hash(&mut h);
@@ -1155,6 +1349,8 @@ impl Workspace {
         self.p.dark.hash(&mut h);
         self.p.fonts.ui.hash(&mut h);
         self.scale.hash(&mut h);
+        self.unread_notifications.hash(&mut h);
+        self.notification_inbox_open(cx).hash(&mut h);
         let animating = self.groups[0].pose().3 || self.groups[1].pose().3;
         (h.finish(), animating)
     }
@@ -1299,7 +1495,7 @@ impl Render for Workspace {
         } else if settings {
             self.settings_sidebar(window, cx).into_any_element()
         } else {
-            let (key, animating) = self.sidebar_cache_key();
+            let (key, animating) = self.sidebar_cache_key(cx);
             if key != self.sidebar_key || animating || crate::access::is_active() {
                 self.sidebar_key = key;
                 window.mark_view_dirty_now(self.sidebar_view.entity_id());
@@ -1378,12 +1574,16 @@ impl Render for Workspace {
             self.has_preview(cx),
         );
         crate::hover::sync_palette(p, window, cx);
-        if self
-            .toasts_view
-            .update(cx, |overlay, cx| overlay.sync_palette(p, cx))
-        {
-            window.mark_view_dirty_now(self.toasts_view.entity_id());
-        }
+        let close_label = self.t("common.close");
+        let lang = self.lang;
+        self.toasts_view.update(cx, |overlay, cx| {
+            overlay.set_close_label(close_label);
+            overlay.set_palette(p, cx);
+        });
+        self.notifications_view.update(cx, |overlay, cx| {
+            overlay.set_lang(lang, cx);
+            overlay.set_palette(p, cx);
+        });
         crate::hover::sync_scope(scope, window, cx);
         let shell = row()
             .relative()

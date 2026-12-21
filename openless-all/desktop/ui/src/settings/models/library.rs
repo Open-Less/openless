@@ -112,7 +112,7 @@ impl Workspace {
             .hover_group("sherpa-links")
             .flex_wrap()
             .gap(dp(8.))
-            .child(self.status_badge(self.t(stage), phase == Phase::Ready))
+            .child(self.status_badge("sherpa-status", self.t(stage), phase == Phase::Ready))
             .child(
                 p.tool_in(
                     "sherpa-source",
@@ -134,14 +134,33 @@ impl Workspace {
                 )
                 .on_press(self.click(cx, |s, w, cx| s.delete_library(w, cx))),
             ),
-            Phase::Loading => controls,
-            Phase::Checking | Phase::Downloading | Phase::Verifying | Phase::Extracting => controls
-                .child(
-                    p.button("sherpa-cancel", self.t("common.cancel"))
+            Phase::Loading => controls.child(
+                p.morph(
+                    "sherpa-action-morph",
+                    p.control("sherpa-action")
+                        .bg(p.surface)
+                        .named(self.t("common.loading"))
+                        .opacity(0.6)
+                        .cursor_default(),
+                    self.t("common.cancel"),
+                    p.text,
+                )
+                .busy(true),
+            ),
+            Phase::Checking | Phase::Downloading | Phase::Verifying | Phase::Extracting => {
+                let cancel = self.t("common.cancel");
+                controls.child(p.morph(
+                    "sherpa-action-morph",
+                    p.control("sherpa-action")
+                        .bg(p.surface)
+                        .named(cancel.clone())
                         .on_press(self.click(cx, move |_, _, _| api.cancel())),
-                ),
+                    cancel,
+                    p.text,
+                ))
+            }
             _ => {
-                let caption = if matches!(phase, Phase::Error | Phase::Cancelled) {
+                let caption: SharedString = if matches!(phase, Phase::Error | Phase::Cancelled) {
                     self.t("common.retry")
                 } else {
                     format!(
@@ -151,11 +170,17 @@ impl Workspace {
                     )
                     .into()
                 };
-                controls.child(
-                    p.button("sherpa-download", caption).on_press(
-                        self.click(cx, move |s, _, cx| s.prepare_library(api.clone(), cx)),
-                    ),
-                )
+                controls.child(p.morph(
+                    "sherpa-action-morph",
+                    p.control("sherpa-action")
+                        .bg(p.surface)
+                        .named(caption.clone())
+                        .on_press(
+                            self.click(cx, move |s, _, cx| s.prepare_library(api.clone(), cx)),
+                        ),
+                    caption,
+                    p.text,
+                ))
             }
         };
         self.group_card("")

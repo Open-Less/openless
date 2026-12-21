@@ -3,6 +3,7 @@ mod windows;
 pub(crate) use windows::insert_with_delivery_check;
 pub(crate) use windows::focused_input_identity;
 pub(crate) use windows::focused_input_position;
+pub(crate) use windows::focused_is_password_or_readonly;
 
 #[allow(unused_imports)]
 pub use openless_core::host_document::{

@@ -1,6 +1,8 @@
 use crate::{capsule::Preview, shell::Workspace, widgets::*};
 use gpui::{prelude::*, *};
-use openless_core::shared_types::{HotkeyMode, PasteShortcut, WindowsInsertionMode};
+use openless_core::shared_types::{
+    CapsuleTranscriptStyle, HotkeyMode, PasteShortcut, WindowsInsertionMode,
+};
 use serde_json::json;
 
 impl Workspace {
@@ -57,6 +59,10 @@ impl Workspace {
             .preview
             .get_or_insert_with(|| cx.new(|_| Preview::new()))
             .clone();
+        preview.read(cx).set_aurora(
+            v.capsule_transcript_enabled
+                && v.capsule_transcript_style == CapsuleTranscriptStyle::Aurora,
+        );
         let display = if cfg!(windows) {
             &[
                 (
@@ -121,22 +127,52 @@ impl Workspace {
                 v.capsule_transcript_enabled,
                 cx,
             ))
-            .when(v.capsule_transcript_enabled, |d| {
-                d.child(
-                    self.setting(
-                        "settings.recording.capsuleTranscriptFontSize",
-                        "",
-                        self.select_number(
-                            "/capsuleTranscriptFontSize",
-                            v.capsule_transcript_font_size,
-                            [12, 14, 16, 18, 20]
-                                .into_iter()
-                                .map(|n| (n.into(), format!("{n}px").into()))
-                                .collect(),
-                            cx,
-                        ),
-                    ),
-                )
+            .child(crate::motion::Disclosure {
+                id: "capsule-transcript-font-size".into(),
+                body: v.capsule_transcript_enabled.then(|| {
+                    let segments = self.p.segments();
+                    let style_control = segments.track().children(
+                        [
+                            (
+                                "default",
+                                "settings.recording.capsuleTranscriptStyleDefault",
+                                CapsuleTranscriptStyle::Default,
+                            ),
+                            (
+                                "aurora",
+                                "settings.recording.capsuleTranscriptStyleAurora",
+                                CapsuleTranscriptStyle::Aurora,
+                            ),
+                        ]
+                        .into_iter()
+                        .map(|(id, key, style)| {
+                            segments
+                                .item(key, self.t(key), style == v.capsule_transcript_style)
+                                .on_press(self.click(cx, move |s, _, cx| {
+                                    s.edit("/capsuleTranscriptStyle", id, cx)
+                                }))
+                        }),
+                    );
+                    col()
+                        .child(self.setting(
+                            "settings.recording.capsuleTranscriptStyleLabel",
+                            "settings.recording.capsuleTranscriptStyleDesc",
+                            style_control,
+                        ))
+                        .child(self.setting(
+                            "settings.recording.capsuleTranscriptFontSize",
+                            "",
+                            self.select_number(
+                                "/capsuleTranscriptFontSize",
+                                v.capsule_transcript_font_size,
+                                [12, 14, 16, 18, 20]
+                                    .into_iter()
+                                    .map(|n| (n.into(), format!("{n}px").into()))
+                                    .collect(),
+                                cx,
+                            ),
+                        ))
+                }),
             })
     }
     fn recording_page(&self, cx: &Context<Self>) -> Div {
@@ -182,39 +218,44 @@ impl Workspace {
                 "settings.recording.modeDesc",
                 mode,
             ))
-            .when(v.hotkey.mode == HotkeyMode::Toggle, |d| {
-                d.child(self.switch_row(
-                    "/silenceAutoStopEnabled",
-                    "settings.recording.silenceAutoStopLabel",
-                    "settings.recording.silenceAutoStopDesc",
-                    v.silence_auto_stop_enabled,
-                    cx,
-                ))
-                .when(v.silence_auto_stop_enabled, |d| {
-                    d.child(
-                        self.setting(
-                            "settings.recording.silenceAutoStopSecondsLabel",
-                            "",
-                            self.select_number(
-                                "/silenceAutoStopSeconds",
-                                v.silence_auto_stop_seconds,
-                                [1f32, 1.5, 2., 3., 4., 5.]
-                                    .into_iter()
-                                    .map(|n| {
-                                        (
-                                            n.into(),
-                                            self.lang.fmt(
-                                                "settings.recording.silenceAutoStopSecondsValue",
-                                                &[("value", n.to_string())],
-                                            ),
-                                        )
-                                    })
-                                    .collect(),
-                                cx,
-                            ),
-                        ),
-                    )
-                })
+            .child(crate::motion::Disclosure {
+                id: "recording-toggle-autostop".into(),
+                body: (v.hotkey.mode == HotkeyMode::Toggle).then(|| {
+                    col()
+                        .child(self.switch_row(
+                            "/silenceAutoStopEnabled",
+                            "settings.recording.silenceAutoStopLabel",
+                            "settings.recording.silenceAutoStopDesc",
+                            v.silence_auto_stop_enabled,
+                            cx,
+                        ))
+                        .child(crate::motion::Disclosure {
+                            id: "recording-autostop-seconds".into(),
+                            body: v.silence_auto_stop_enabled.then(|| {
+                                self.setting(
+                                    "settings.recording.silenceAutoStopSecondsLabel",
+                                    "",
+                                    self.select_number(
+                                        "/silenceAutoStopSeconds",
+                                        v.silence_auto_stop_seconds,
+                                        [1f32, 1.5, 2., 3., 4., 5.]
+                                            .into_iter()
+                                            .map(|n| {
+                                                (
+                                                    n.into(),
+                                                    self.lang.fmt(
+                                                        "settings.recording.silenceAutoStopSecondsValue",
+                                                        &[("value", n.to_string())],
+                                                    ),
+                                                )
+                                            })
+                                            .collect(),
+                                        cx,
+                                    ),
+                                )
+                            }),
+                        })
+                }),
             })
             .child(self.microphone_row(cx));
         let recognition = self
@@ -254,8 +295,11 @@ impl Workspace {
                     v.voice_activation_enabled,
                     cx,
                 ))
-                .when(v.voice_activation_enabled, |d| {
-                    d.child(self.voice_activation_settings(cx))
+                .child(crate::motion::Disclosure {
+                    id: "voice-activation-group".into(),
+                    body: v
+                        .voice_activation_enabled
+                        .then(|| self.voice_activation_settings(cx)),
                 })
             })
             .child(self.switch_row(
@@ -314,15 +358,18 @@ impl Workspace {
                 v.voice_activation_wake_enabled,
                 cx,
             ))
-            .when(v.voice_activation_wake_enabled, |d| {
-                d.child(self.string_row(
-                    "/voiceActivationWakePhrase",
-                    "settings.recording.voiceActivationWakePhrase",
-                    "",
-                    &v.voice_activation_wake_phrase,
-                    1,
-                    cx,
-                ))
+            .child(crate::motion::Disclosure {
+                id: "voice-activation-wake-phrase".into(),
+                body: v.voice_activation_wake_enabled.then(|| {
+                    self.string_row(
+                        "/voiceActivationWakePhrase",
+                        "settings.recording.voiceActivationWakePhrase",
+                        "",
+                        &v.voice_activation_wake_phrase,
+                        1,
+                        cx,
+                    )
+                }),
             })
             .child(self.switch_row(
                 "/voiceActivationFinishEnabled",
@@ -331,15 +378,18 @@ impl Workspace {
                 v.voice_activation_finish_enabled,
                 cx,
             ))
-            .when(v.voice_activation_finish_enabled, |d| {
-                d.child(self.string_row(
-                    "/voiceActivationFinishPhrase",
-                    "settings.recording.voiceActivationFinishPhrase",
-                    "",
-                    &v.voice_activation_finish_phrase,
-                    1,
-                    cx,
-                ))
+            .child(crate::motion::Disclosure {
+                id: "voice-activation-finish-phrase".into(),
+                body: v.voice_activation_finish_enabled.then(|| {
+                    self.string_row(
+                        "/voiceActivationFinishPhrase",
+                        "settings.recording.voiceActivationFinishPhrase",
+                        "",
+                        &v.voice_activation_finish_phrase,
+                        1,
+                        cx,
+                    )
+                }),
             })
             .child(self.switch_row(
                 "/voiceActivationTimeoutEnabled",
@@ -348,16 +398,19 @@ impl Workspace {
                 v.voice_activation_timeout_enabled,
                 cx,
             ))
-            .when(v.voice_activation_timeout_enabled, |d| {
-                d.child(self.number_row(
-                    "/voiceActivationTimeoutSeconds",
-                    "settings.recording.voiceActivationTimeoutSeconds",
-                    "",
-                    v.voice_activation_timeout_seconds,
-                    5,
-                    300,
-                    cx,
-                ))
+            .child(crate::motion::Disclosure {
+                id: "voice-activation-timeout-seconds".into(),
+                body: v.voice_activation_timeout_enabled.then(|| {
+                    self.number_row(
+                        "/voiceActivationTimeoutSeconds",
+                        "settings.recording.voiceActivationTimeoutSeconds",
+                        "",
+                        v.voice_activation_timeout_seconds,
+                        5,
+                        300,
+                        cx,
+                    )
+                }),
             })
     }
 
@@ -454,30 +507,31 @@ impl Workspace {
                     "settings.recording.windowsInsertionModeDesc",
                     picker,
                 ))
-                .when(
-                    v.windows_insertion_mode == WindowsInsertionMode::SendInput
-                        || v.streaming_insert,
-                    |d| {
-                        d.child(self.option_row(
-                            "/windowsSendInputNewlineMode",
-                            "settings.recording.windowsSendInputNewlineModeLabel",
-                            "settings.recording.windowsSendInputNewlineModeDesc",
-                            v.windows_sendinput_newline_mode,
-                            &[
-                                (
-                                    "enter",
-                                    "settings.recording.windowsSendInputNewlineModeEnter",
-                                ),
-                                (
-                                    "shiftEnter",
-                                    "settings.recording.windowsSendInputNewlineModeShiftEnter",
-                                ),
-                                ("crLf", "settings.recording.windowsSendInputNewlineModeCrLf"),
-                            ],
-                            cx,
-                        ))
-                    },
-                )
+                .child(crate::motion::Disclosure {
+                    id: "win-sendinput-newline".into(),
+                    body: (v.windows_insertion_mode == WindowsInsertionMode::SendInput
+                        || v.streaming_insert)
+                        .then(|| {
+                            self.option_row(
+                                "/windowsSendInputNewlineMode",
+                                "settings.recording.windowsSendInputNewlineModeLabel",
+                                "settings.recording.windowsSendInputNewlineModeDesc",
+                                v.windows_sendinput_newline_mode,
+                                &[
+                                    (
+                                        "enter",
+                                        "settings.recording.windowsSendInputNewlineModeEnter",
+                                    ),
+                                    (
+                                        "shiftEnter",
+                                        "settings.recording.windowsSendInputNewlineModeShiftEnter",
+                                    ),
+                                    ("crLf", "settings.recording.windowsSendInputNewlineModeCrLf"),
+                                ],
+                                cx,
+                            )
+                        }),
+                })
                 .child(self.switch_row(
                     "/allowNonTsfInsertionFallback",
                     "settings.recording.allowNonTsfFallbackLabel",
@@ -564,11 +618,7 @@ impl Workspace {
                             .child(
                                 self.setting(
                                     "settings.selectionPolish.hotkey",
-                                    if cfg!(target_os = "linux") {
-                                        "desktop.selectionToggle"
-                                    } else {
-                                        "settings.selectionPolish.hotkeyDesc"
-                                    },
+                                    "settings.selectionPolish.hotkeyDesc",
                                     self.p.button("selection-key", selection_key).on_press(
                                         self.click(cx, |s, w, cx| {
                                             s.capture_binding(

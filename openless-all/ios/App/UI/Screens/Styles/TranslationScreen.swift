@@ -153,6 +153,8 @@ struct TranslationScreen: View {
           }
         }
         .padding(.horizontal, AppDesign.Space.page)
+        .frame(maxWidth: 712)
+        .frame(maxWidth: .infinity)
         .padding(.top, 12)
         .padding(.bottom, AppDesign.Space.searchBarClearance + 20)
       }
@@ -162,7 +164,9 @@ struct TranslationScreen: View {
         await content.loadTranslationTargets()
       }
 
-      FloatingLiquidSearchBar(text: $searchQuery, placeholder: "搜索语言")
+      AdaptiveBottomSearchContainer {
+        FloatingLiquidSearchBar(text: $searchQuery, placeholder: "搜索语言")
+      }
     }
     .opaqueRouteSurface()
     .navigationTitle("翻译目标")

@@ -1765,6 +1765,7 @@
 "编辑目标语言" = "Edit target languages";
 "编辑词条" = "Edit entry";
 "编辑风格" = "Edit styles";
+"缩略预览" = "Thumbnail preview";
 "缺少 LLM 配置或凭据" = "LLM configuration or credentials missing";
 "缺少帮写预览标识" = "Writing preview identifier missing";
 "缺少录音会话标识" = "Recording session identifier missing";

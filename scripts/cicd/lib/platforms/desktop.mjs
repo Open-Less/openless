@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { APP_ROOT, DESKTOP_ROOT, detectHostPlatform, runCommand } from '../context.mjs';
 import { buildCargoEnv } from '../toolchain.mjs';
@@ -13,8 +14,23 @@ export function desktopCheckEnv(platform, env) {
   return result;
 }
 
+function lockfileRuntimeIsClean(cwd) {
+  const lockPath = join(cwd, 'Cargo.lock');
+  if (!existsSync(lockPath)) return false;
+  const lock = readFileSync(lockPath, 'utf8');
+  // A clean lockfile containing GPUI proves the locked normal graph is clean
+  // without resolving the full dependency tree. Any suspicious or missing
+  // package falls back to cargo tree for the exact edge-filtered answer.
+  if (!/^name = "gpui"\s*$/m.test(lock)) return false;
+  return !/^name = "(?:wry|tauri|webview2-com|webkit2gtk|egui)"\s*$/m.test(lock);
+}
+
 export function checkRuntime(platform, env, dryRun) {
   const cwd = workspace(platform);
+  if (!dryRun && lockfileRuntimeIsClean(cwd)) {
+    process.stdout.write('[runtime] Cargo.lock includes GPUI and excludes legacy renderers\n');
+    return;
+  }
   const tree = runCommand('cargo', ['tree', '--locked', '--edges', 'normal', '--prefix', 'none'], {
     cwd,
     env: { ...env, CARGO_TERM_COLOR: 'never' },

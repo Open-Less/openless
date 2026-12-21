@@ -2,7 +2,59 @@ use super::*;
 use crate::actions::Field;
 use std::time::Duration;
 
+pub(super) fn evict_oldest_cache_entry<V>(map: &mut std::collections::HashMap<String, V>, key: &str) {
+    if !map.contains_key(key) && map.len() >= 32 {
+        if let Some(evict) = map.keys().next().cloned() {
+            map.remove(&evict);
+        }
+    }
+}
+
 impl Workspace {
+    pub(crate) fn saved_polish_for(&self, id: &str) -> Option<&Polished> {
+        self.history.saved_polishes.get(id).and_then(|v| v.first())
+    }
+
+    pub(crate) fn save_background_polish(&mut self, id: &str, polished: Polished) {
+        evict_oldest_cache_entry(&mut self.history.saved_polishes, id);
+        let entries = self
+            .history
+            .saved_polishes
+            .entry(id.to_owned())
+            .or_default();
+        entries.retain(|r| r.text != polished.text || r.pack != polished.pack);
+        entries.insert(0, polished);
+        entries.truncate(8);
+    }
+
+    pub(crate) fn open_polished_record(
+        &mut self,
+        id: &str,
+        polished: Polished,
+        cx: &mut Context<Self>,
+    ) {
+        self.save_background_polish(id, polished.clone());
+        self.open_record_by_id(id, cx);
+        if self.selected.as_deref() == Some(id) {
+            let state = self.history.polish.get_or_insert_with(|| Polishing {
+                pack: polished.pack.clone(),
+                results: Vec::new(),
+                error: None,
+            });
+            state.pack = polished.pack.clone();
+            if state
+                .results
+                .first()
+                .is_none_or(|r| r.text != polished.text || r.pack != polished.pack)
+            {
+                state.results.insert(0, polished);
+            }
+            self.history.tab = Tab::Polish;
+            self.history.content.set_offset(Point::default());
+            cx.notify();
+        }
+    }
+
     pub(super) fn repolish(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.history.pending.is_some() {
             return;
@@ -33,8 +85,10 @@ impl Workspace {
             |p| self.style_label(p),
         );
         let core = self.desktop.core.clone();
+        let target_id = id.to_owned();
         self.history.pending = Some(Pending::Polish);
         let generation = self.history.generation;
+        let progress_id = self.start_progress_toast(self.t("desktop.repolishing"), cx);
         cx.notify();
         self.work(
             cx,
@@ -45,8 +99,73 @@ impl Workspace {
                 )
                 .await??)
             },
-            move |s, result, _| {
+            move |s, result, cx| {
                 if generation != s.history.generation {
+                    let open_id = target_id.clone();
+                    match result {
+                        Ok(text) => {
+                            let polished = Polished {
+                                text: text.clone().into(),
+                                pack: pack.clone(),
+                                title: title.clone(),
+                            };
+                            s.save_background_polish(&open_id, polished.clone());
+                            let done_msg = s.t("desktop.repolishDone");
+                            let text_preview: String = text.chars().take(120).collect();
+                            let open_cb: std::rc::Rc<
+                                dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
+                            > = std::rc::Rc::new(move |s, _, cx| {
+                                s.open_polished_record(&open_id, polished.clone(), cx);
+                            });
+                            let _ = s.finish_progress_toast(
+                                progress_id,
+                                done_msg.clone(),
+                                crate::toast::ToastTone::Done,
+                                Some(crate::toast::ToastAction {
+                                    label: s.t("desktop.viewRecord"),
+                                    callback: open_cb.clone(),
+                                }),
+                                cx,
+                            );
+                            let spec = crate::notifications::NotificationSpec::new(
+                                done_msg,
+                                text_preview,
+                                crate::notifications::NotifKind::Success,
+                            )
+                            .action(crate::notifications::NotifAction::primary(
+                                s.t("desktop.viewRecord"),
+                                open_cb,
+                            ));
+                            s.notify(spec, cx);
+                        }
+                        Err(e) => {
+                            log::warn!("[openless:repolish] {e}");
+                            let detail = if e.is::<tokio::time::error::Elapsed>() {
+                                s.lang.t("history.repolish.timeout")
+                            } else {
+                                e.to_string().into()
+                            };
+                            let _ = s.finish_progress_toast(
+                                progress_id,
+                                s.t("emptyStates.failed.repolishTitle"),
+                                crate::toast::ToastTone::Error,
+                                None,
+                                cx,
+                            );
+                            let spec = crate::notifications::NotificationSpec::new(
+                                s.t("emptyStates.failed.repolishTitle"),
+                                detail,
+                                crate::notifications::NotifKind::Error,
+                            )
+                            .action(crate::notifications::NotifAction::primary(
+                                s.t("desktop.viewRecord"),
+                                std::rc::Rc::new(move |s, _, cx| {
+                                    s.open_record_by_id(&open_id, cx);
+                                }),
+                            ));
+                            s.notify(spec, cx);
+                        }
+                    }
                     return;
                 }
                 s.history.pending = None;
@@ -64,6 +183,13 @@ impl Workspace {
                             },
                         );
                         s.history.content.set_offset(Point::default());
+                        let _ = s.finish_progress_toast(
+                            progress_id,
+                            s.t("desktop.repolishDone"),
+                            crate::toast::ToastTone::Done,
+                            None,
+                            cx,
+                        );
                     }
                     Err(e) => {
                         log::warn!("[openless:repolish] {e}");
@@ -72,6 +198,13 @@ impl Workspace {
                         } else {
                             e.to_string().into()
                         });
+                        let _ = s.finish_progress_toast(
+                            progress_id,
+                            s.t("emptyStates.failed.repolishTitle"),
+                            crate::toast::ToastTone::Error,
+                            None,
+                            cx,
+                        );
                     }
                 }
             },
@@ -92,9 +225,15 @@ impl Workspace {
         let Some(id) = self.selected.clone() else {
             return;
         };
+        let previous = self
+            .records
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| (r.final_text.clone(), r.style_pack_id.clone()));
         let core = self.desktop.core.clone();
         let pack = (!preview.pack.is_empty()).then(|| preview.pack.clone());
         let text = preview.text.to_string();
+        let undo_id = id.clone();
         let generation = self.history.generation;
         self.history.pending = Some(Pending::Apply);
         self.work(
@@ -114,17 +253,46 @@ impl Workspace {
                     Ok(_) => {
                         s.history.tab = Tab::Result;
                         s.history.polish = None;
-                        s.toast(s.t("common.saved"), false, cx);
+                        s.history.saved_polishes.remove(&undo_id);
+                        if let Some((prev_text, prev_pack)) = previous {
+                            let undo_id = undo_id.clone();
+                            s.toast_undo(
+                                s.t("desktop.repolishApplied"),
+                                std::rc::Rc::new(move |s, _, cx| {
+                                    let core = s.desktop.core.clone();
+                                    let id = undo_id.clone();
+                                    let text = prev_text.clone();
+                                    let pack = prev_pack.clone();
+                                    s.work(
+                                        cx,
+                                        async move {
+                                            Ok(tokio::task::spawn_blocking(move || {
+                                                core.apply_history_repolish(&id, text, pack)
+                                            })
+                                            .await??)
+                                        },
+                                        |s, res, cx| {
+                                            if res.is_err() {
+                                                s.toast(s.t("desktop.saveFailed"), true, cx);
+                                            }
+                                        },
+                                    );
+                                }),
+                                cx,
+                            );
+                        } else {
+                            s.toast(s.t("desktop.repolishApplied"), false, cx);
+                        }
                     }
-                    Err(error) => s.toast(
-                        crate::error_map::map_toast(
-                            &s.lang,
-                            ErrorScope::History,
-                            &error.to_string(),
-                        ),
-                        true,
-                        cx,
-                    ),
+                    Err(error) => {
+                        log::warn!("[openless:apply_note] {error}");
+                        let msg = s.t("desktop.saveFailed");
+                        if let Some(state) = &mut s.history.polish {
+                            state.error = Some(msg);
+                        } else {
+                            s.toast(msg, true, cx);
+                        }
+                    }
                 }
             },
         );
@@ -211,9 +379,12 @@ impl Workspace {
         let p = self.p;
         Some(
             col()
-                .max_h(dp(135.))
+                .max_h(dp(160.))
                 .gap(dp(5.))
                 .child(label(self.t("historyLearning.vocabulary"), 13., p.muted))
+                .when_some(self.history.learning_error.clone(), |d, err| {
+                    d.child(paragraph(err, 12.5, p.red))
+                })
                 .child(col().id("learning").overflow_y_scroll().children(
                     result.candidates.iter().enumerate().map(|(i, candidate)| {
                         let key = candidate.id.clone();
@@ -222,13 +393,13 @@ impl Workspace {
                             .gap(dp(8.))
                             .py(dp(3.))
                             .child(
-                                label(
+                                p.truncated(
                                     format!("{} → {}", candidate.pattern, candidate.replacement),
                                     14.,
+                                    FontWeight::NORMAL,
                                     p.text,
                                 )
-                                .flex_1()
-                                .overflow_hidden(),
+                                .flex_1(),
                             )
                             .children([false, true].into_iter().map(|accept| {
                                 let key = key.clone();
@@ -244,11 +415,13 @@ impl Workspace {
                                     p.button(("ignore", i), title)
                                 };
                                 button.on_press(self.click(cx, move |s, _, cx| {
+                                    s.history.learning_error = None;
                                     if accept
                                         && let Err(e) =
                                             s.desktop.core.accept_history_learning(&token, &key)
                                     {
-                                        s.toast(e.to_string(), true, cx);
+                                        s.history.learning_error = Some(e.to_string().into());
+                                        cx.notify();
                                         return;
                                     }
                                     if let Some((_, _, data)) = &mut s.history.learning {
@@ -256,6 +429,7 @@ impl Workspace {
                                         if data.candidates.is_empty() {
                                             s.desktop.core.cancel_history_learning(&token);
                                             s.history.learning = None;
+                                            s.history.learning_error = None;
                                         }
                                     }
                                     cx.notify();
@@ -314,7 +488,12 @@ impl Workspace {
                     .p(dp(8.))
                     .rounded(radius::md())
                     .bg(p.surface)
-                    .child(paragraph(print.clone(), 13., p.text).flex_1().line_clamp(3))
+                    .child(
+                        paragraph(print.clone(), 13., p.text)
+                            .flex_1()
+                            .line_clamp(3)
+                            .text_ellipsis(),
+                    )
                     .when_some(path, |d, path| {
                         let id = r.id.clone();
                         let seq = reference.sequence;

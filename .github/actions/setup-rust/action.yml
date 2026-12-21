@@ -15,13 +15,25 @@ inputs:
   prefix-key:
     description: Cache schema prefix
     required: false
-    default: 'v2-rust'
+    default: 'v3-rust'
   workspaces:
-    description: Swatinem/rust-cache workspaces specification
+    description: Cargo workspace -> target directory specification used by the target cache
     required: false
     default: 'openless-all/desktop -> target'
+  source-workspaces:
+    description: Optional workspace specification whose source files hash into the target cache key (defaults to workspaces)
+    required: false
+    default: ''
+  registry-key:
+    description: Optional shared partition for the Cargo registry/dependency cache (defaults to cache-key)
+    required: false
+    default: ''
+  registry-workspaces:
+    description: Optional workspace specification for the registry cache lockfile hash (defaults to workspaces)
+    required: false
+    default: ''
   profile:
-    description: Build profile hint ('check', 'fast', or 'release')
+    description: Build profile hint ('check', 'fast', 'beta', or 'release')
     required: false
     default: 'check'
   desktop-package:
@@ -32,11 +44,32 @@ inputs:
     description: Allow saving partial Rust dependencies on a failed job
     required: false
     default: 'true'
+  persistent-beta:
+    description: Keep Cargo intermediates on a dedicated self-hosted Beta builder
+    default: 'false'
+  machine-image:
+    description: Toolchain image identity for a persistent worker
+    default: ''
+  remote-objects:
+    description: Reuse individual Linux compiler results across workers
+    default: 'false'
 
 outputs:
   cache-hit:
     description: Whether the exact Rust dependency cache was restored
     value: ${{ steps.cargo-cache.outputs.cache-hit }}
+  target-cache-hit:
+    description: Whether the exact source-hashed Cargo target cache was restored
+    value: ${{ steps.target-cache.outputs.cache-hit }}
+  target-cache-key:
+    description: Exact source-hashed Cargo target cache key for the post-build save step
+    value: ${{ steps.target.outputs.key }}
+  target-cache-paths:
+    description: Cargo target directories restored and saved by the target cache
+    value: ${{ steps.target.outputs.paths }}
+  target-cache-save:
+    description: Whether this event/ref is allowed to populate the target cache
+    value: ${{ steps.target.outputs.save }}
 
 runs:
   using: composite
@@ -73,6 +106,11 @@ runs:
             echo "CARGO_PROFILE_RELEASE_LTO=false"
             echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16"
           } >> "$GITHUB_ENV"
+        elif [ "$INPUT_PROFILE" = beta ]; then
+          {
+            echo 'CARGO_PROFILE_RELEASE_LTO=off'
+            echo 'CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16'
+          } >> "$GITHUB_ENV"
         fi
 
         if [ "${RUNNER_OS:-}" = "macOS" ]; then
@@ -89,15 +127,99 @@ runs:
           echo "CARGO_PROFILE_RELEASE_STRIP=none" >> "$GITHUB_ENV"
         fi
 
+    - name: Resolve source-hashed Cargo target cache identity
+      id: target
+      if: inputs.persistent-beta != 'true' && inputs.remote-objects != 'true'
+      shell: bash
+      env:
+        INPUT_WORKSPACES: ${{ inputs.workspaces }}
+        INPUT_SOURCE_WORKSPACES: ${{ inputs.source-workspaces }}
+        INPUT_TARGETS: ${{ inputs.targets }}
+        INPUT_PROFILE: ${{ inputs.profile }}
+        INPUT_CACHE_KEY: ${{ inputs.cache-key }}
+        SAVE_ALLOWED: ${{ github.event_name == 'workflow_dispatch' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')) }}
+      run: |
+        set -euo pipefail
+        node scripts/cicd/lib/rust-cache.mjs plan \
+          --workspaces "$INPUT_WORKSPACES" \
+          --source-workspaces "$INPUT_SOURCE_WORKSPACES" \
+          --targets "$INPUT_TARGETS" \
+          --profile "$INPUT_PROFILE" \
+          --cache-key "$INPUT_CACHE_KEY" \
+          --github-output
+
     - name: Restore & maintain Cargo dependency cache
+      if: inputs.persistent-beta != 'true' && inputs.remote-objects != 'true'
       id: cargo-cache
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       with:
         prefix-key: ${{ inputs.prefix-key }}
-        shared-key: ${{ inputs.cache-key }}
-        workspaces: ${{ inputs.workspaces }}
+        shared-key: ${{ inputs.registry-key != '' && inputs.registry-key || inputs.cache-key }}
+        workspaces: ${{ inputs.registry-workspaces != '' && inputs.registry-workspaces || inputs.workspaces }}
+        cache-targets: false
         cache-on-failure: ${{ inputs.desktop-package != 'true' && inputs.cache-on-failure == 'true' }}
-        save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') }}
+        save-if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')) }}
+
+    - name: Restore source-hashed Cargo target cache
+      id: target-cache
+      if: steps.target.outputs.key != ''
+      uses: actions/cache/restore@v5
+      with:
+        path: ${{ steps.target.outputs.paths }}
+        key: ${{ steps.target.outputs.key }}
+        restore-keys: ${{ steps.target.outputs.prefix }}
+
+    - name: Normalize timestamps for an exact target cache hit
+      if: steps.target-cache.outputs.cache-hit == 'true'
+      shell: bash
+      env:
+        INPUT_WORKSPACES: ${{ inputs.workspaces }}
+        INPUT_SOURCE_WORKSPACES: ${{ inputs.source-workspaces }}
+      run: |
+        set -euo pipefail
+        node scripts/cicd/lib/rust-cache.mjs touch \
+          --workspaces "$INPUT_WORKSPACES" \
+          --source-workspaces "$INPUT_SOURCE_WORKSPACES"
+
+    - uses: Mozilla-Actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
+      if: inputs.remote-objects == 'true'
+      with:
+        version: v0.20.1
+
+    - name: Use remote compiler objects for the Linux package
+      if: inputs.remote-objects == 'true'
+      shell: bash
+      env:
+        CACHE_MODE: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && 'READ_WRITE' || 'READ_ONLY' }}
+      run: |
+        {
+          echo 'RUSTC_WRAPPER=sccache'
+          echo 'CARGO_INCREMENTAL=0'
+          echo 'SCCACHE_GHA_ENABLED=on'
+          echo 'SCCACHE_GHA_VERSION=openless-linux-objects-v1'
+          echo "SCCACHE_GHA_RW_MODE=$CACHE_MODE"
+        } >> "$GITHUB_ENV"
+
+    - name: Retain intermediate compilation state across release commits
+      if: inputs.persistent-beta == 'true'
+      shell: bash
+      env:
+        MACHINE_IMAGE: ${{ inputs.machine-image }}
+        REPOSITORY_ID: ${{ github.repository_id }}
+        BUILD_PROFILE: ${{ inputs.profile }}
+      run: |
+        set -euo pipefail
+        [[ "$MACHINE_IMAGE" =~ ^[a-zA-Z0-9._-]+$ ]]
+        [[ "$MACHINE_IMAGE" != . && "$MACHINE_IMAGE" != .. ]]
+        echo "OPENLESS_BETA_TOOLCHAIN_ID=$MACHINE_IMAGE" >> "$GITHUB_ENV"
+        # Toolchain and dependency-cache actions set CARGO_INCREMENTAL=0.
+        # This global setting overrides Cargo profile settings.
+        if [ "$BUILD_PROFILE" = beta ]; then echo 'CARGO_INCREMENTAL=1' >> "$GITHUB_ENV"; fi
+          node -e '
+          const path = require("node:path");
+          const dir = path.join(process.env.RUNNER_TOOL_CACHE, "openless-beta", process.env.REPOSITORY_ID,
+            process.env.MACHINE_IMAGE, "{workspace-path-hash}");
+          console.log(`CARGO_BUILD_BUILD_DIR=${dir}`);' >> "$GITHUB_ENV"
 
     - name: Set desktop package compiler concurrency
       if: inputs.desktop-package == 'true'

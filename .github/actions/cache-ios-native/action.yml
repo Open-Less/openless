@@ -28,13 +28,19 @@ runs:
         PATHS
 
     - uses: actions/cache/restore@v5
-      if: github.event_name == 'pull_request' || (github.ref != 'refs/heads/main' && github.ref != 'refs/heads/beta')
+      if: >-
+        github.event_name == 'pull_request' ||
+        (github.event_name != 'workflow_dispatch' &&
+         github.ref != 'refs/heads/main' && github.ref != 'refs/heads/beta')
       with:
         path: ${{ steps.cache.outputs.paths }}
         key: ${{ steps.cache.outputs.key }}
 
     - uses: actions/cache@v5
-      if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')
+      if: >-
+        github.event_name == 'workflow_dispatch' ||
+        (github.event_name != 'pull_request' &&
+         (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta'))
       with:
         path: ${{ steps.cache.outputs.paths }}
         key: ${{ steps.cache.outputs.key }}

@@ -209,6 +209,35 @@ impl Palette {
             .font_features = Some(TABULAR.clone());
         value
     }
+    /// Applies tabular numeral OpenType features (`tnum`) to any GPUI element.
+    pub fn tabular<E: Styled>(self, mut el: E) -> E {
+        static TABULAR: LazyLock<FontFeatures> =
+            LazyLock::new(|| FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])));
+        el.text_style()
+            .get_or_insert_with(Default::default)
+            .font_features = Some(TABULAR.clone());
+        el
+    }
+    /// Single-line label that shrinks cleanly in flex rows (`min_w_0` + ellipsis) and reveals
+    /// the full text in a hover tooltip only when actually truncated.
+    pub fn truncated(
+        self,
+        text: impl Into<SharedString>,
+        size: f32,
+        weight: FontWeight,
+        color: Hsla,
+    ) -> Div {
+        let text = text.into();
+        label(text.clone(), size, color)
+            .min_w_0()
+            .truncate()
+            .font_weight(weight)
+            .hover_if_truncated(self, size, weight, text)
+    }
+    /// Whole-character maximum line width for prose (never narrower than 15 characters).
+    pub fn prose_max_w(size: f32, chars: f32) -> Rems {
+        dp(size * chars.max(15.).floor())
+    }
     pub fn body(self, text: impl Into<SharedString>, size: f32, color: Hsla) -> Div {
         paragraph(text, size, color).font_family(self.fonts.body)
     }
@@ -315,19 +344,37 @@ impl Palette {
             .hover_label_in(group, placement, hint)
     }
     pub fn badge(self, label: impl Into<SharedString>) -> Div {
-        row()
+        static TABULAR: LazyLock<FontFeatures> =
+            LazyLock::new(|| FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])));
+        let mut el = row()
             .whitespace_nowrap()
+            .flex_shrink_0()
             .rounded(radius::sm())
             .px(dp(8.))
             .py(dp(4.))
             .text_size(dp(11.))
             .text_color(self.text)
             .bg(self.bg)
-            .child(label.into())
+            .child(label.into());
+        el.text_style()
+            .get_or_insert_with(Default::default)
+            .font_features = Some(TABULAR.clone());
+        el
+    }
+    pub fn numeric_badge(self, label: impl Into<SharedString>, min_w_dp: f32) -> Div {
+        self.badge(label)
+            .font_family(self.fonts.numbers)
+            .min_w(dp(min_w_dp))
+            .justify_center()
+            .flex_shrink_0()
     }
     pub fn header(self, name: impl Into<SharedString>) -> Div {
         row().justify_between().gap(dp(12.)).flex_shrink_0().child(
-            label(name, 26., self.ink)
+            paragraph(name, 26., self.ink)
+                .w_auto()
+                .flex_1()
+                .min_w_0()
+                .text_wrap_balance()
                 .font_family(self.fonts.title)
                 .font_weight(FontWeight::SEMIBOLD)
                 .line_height(dp(33.)),
@@ -463,6 +510,7 @@ pub fn paragraph(text: impl Into<SharedString>, size: f32, color: Hsla) -> Div {
         .w_full()
         .min_w_0()
         .whitespace_normal()
+        .text_wrap_pretty()
         .text_color(color)
         .text_size(dp(size))
         .line_height(dp(size * 1.55))
@@ -480,18 +528,20 @@ impl Palette {
         let desc = desc.into();
         col()
             .flex_auto()
+            .min_w_0()
             .gap(dp(7.))
             .when(!kicker.is_empty(), |d| {
                 d.child(label(kicker, 11., self.muted).font_weight(FontWeight::SEMIBOLD))
             })
             .child(
-                label(title, 26., self.ink)
+                paragraph(title, 26., self.ink)
+                    .text_wrap_balance()
                     .font_family(self.fonts.title)
                     .font_weight(FontWeight::SEMIBOLD)
                     .line_height(dp(33.)),
             )
             .when(!desc.is_empty(), |d| {
-                d.child(self.body(desc, 13., self.secondary).max_w(dp(640.)))
+                d.child(self.body(desc, 13., self.secondary).max_w(Self::prose_max_w(13., 48.)))
             })
     }
     pub fn check(self, checked: bool) -> Div {
@@ -706,8 +756,10 @@ impl Segments {
 struct MorphState {
     label: SharedString,
     leading: Option<(&'static str, f32, Hsla)>,
+    trailing: Option<(&'static str, f32, Hsla)>,
     from_label: Option<SharedString>,
     from_leading: Option<(&'static str, f32, Hsla)>,
+    from_trailing: Option<(&'static str, f32, Hsla)>,
     width: crate::motion::Scalar,
     settled_width: f32,
     fade: crate::motion::Scalar,
@@ -724,7 +776,12 @@ pub struct MorphButton {
     fg: Hsla,
     px: f32,
     height: f32,
+    min_w: f32,
+    font_size: f32,
+    font_weight: FontWeight,
+    border_inset: f32,
     leading: Option<(&'static str, f32, Hsla)>,
+    trailing: Option<(&'static str, f32, Hsla)>,
     compact: bool,
 }
 
@@ -745,7 +802,12 @@ impl Palette {
             fg,
             px: 12.,
             height: 33.,
+            min_w: 0.,
+            font_size: 13.,
+            font_weight: FontWeight::MEDIUM,
+            border_inset: 0.,
             leading: None,
+            trailing: None,
             compact: false,
         }
     }
@@ -767,8 +829,33 @@ impl MorphButton {
         self
     }
 
+    pub fn min_w(mut self, min_w: f32) -> Self {
+        self.min_w = min_w;
+        self
+    }
+
+    pub fn font_size(mut self, font_size: f32) -> Self {
+        self.font_size = font_size;
+        self
+    }
+
+    pub fn font_weight(mut self, font_weight: FontWeight) -> Self {
+        self.font_weight = font_weight;
+        self
+    }
+
+    pub fn border_inset(mut self, border_inset: f32) -> Self {
+        self.border_inset = border_inset;
+        self
+    }
+
     pub fn leading(mut self, glyph: &'static str, size: f32, color: Hsla) -> Self {
         self.leading = Some((glyph, size, color));
+        self
+    }
+
+    pub fn trailing(mut self, glyph: &'static str, size: f32, color: Hsla) -> Self {
+        self.trailing = Some((glyph, size, color));
         self
     }
 
@@ -781,6 +868,8 @@ impl MorphButton {
 impl RenderOnce for MorphButton {
     fn render(self, w: &mut Window, _: &mut App) -> impl IntoElement {
         use gpui_component::{Sizable, Size, spinner::Spinner};
+        static TABULAR: LazyLock<FontFeatures> =
+            LazyLock::new(|| FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])));
 
         let Self {
             state_id,
@@ -791,30 +880,45 @@ impl RenderOnce for MorphButton {
             fg,
             px: pad_x,
             height,
+            min_w,
+            font_size,
+            font_weight,
+            border_inset,
             leading,
+            trailing,
             compact,
         } = self;
 
         w.with_global_id(state_id, |id, w| {
             w.with_element_state(id, |prior: Option<MorphState>, w| {
-                let measure = |text: &SharedString, icon_spec: Option<(&'static str, f32, Hsla)>| {
+                let measure = |text: &SharedString,
+                               lead: Option<(&'static str, f32, Hsla)>,
+                               trail: Option<(&'static str, f32, Hsla)>| {
                     if compact {
-                        let icon_w = icon_spec.map_or(13., |(_, sz, _)| sz);
-                        (icon_w + pad_x * 2.).max(height)
+                        let icon_w = lead.map_or(13., |(_, sz, _)| sz);
+                        (icon_w + pad_x * 2. + border_inset)
+                            .max(height)
+                            .max(min_w)
                     } else {
-                        let text_w = palette.text_width(w, text.clone(), 13., FontWeight::MEDIUM);
-                        let icon_w = icon_spec.map_or(0., |(_, sz, _)| sz + 6.);
-                        (text_w + icon_w + pad_x * 2. + 2.).max(height)
+                        let text_w =
+                            palette.text_width(w, text.clone(), font_size, font_weight);
+                        let lead_w = lead.map_or(0., |(_, sz, _)| sz + 6.);
+                        let trail_w = trail.map_or(0., |(_, sz, _)| sz + 6.);
+                        (text_w + lead_w + trail_w + pad_x * 2. + border_inset + 2.)
+                            .max(height)
+                            .max(min_w)
                     }
                 };
 
                 let mut state = prior.unwrap_or_else(|| {
-                    let initial = measure(&next_label, leading);
+                    let initial = measure(&next_label, leading, trailing);
                     MorphState {
                         label: next_label.clone(),
                         leading,
+                        trailing,
                         from_label: None,
                         from_leading: None,
+                        from_trailing: None,
                         width: crate::motion::Scalar::at(initial),
                         settled_width: initial,
                         fade: crate::motion::Scalar::at(1.),
@@ -825,20 +929,26 @@ impl RenderOnce for MorphButton {
                 let target_width = if busy {
                     state.from_label = None;
                     state.from_leading = None;
+                    state.from_trailing = None;
                     state.fade = crate::motion::Scalar::at(1.);
                     state.was_busy = true;
-                    state.settled_width.max(height)
+                    state.settled_width.max(height).max(min_w)
                 } else {
-                    let measured = measure(&next_label, leading);
-                    if state.label != next_label {
+                    let measured = measure(&next_label, leading, trailing);
+                    if state.label != next_label
+                        || state.leading != leading
+                        || state.trailing != trailing
+                    {
                         if !state.was_busy && !compact {
                             state.from_label = Some(state.label.clone());
                             state.from_leading = state.leading;
+                            state.from_trailing = state.trailing;
                             state.fade = crate::motion::Scalar::at(0.);
                         }
                         state.label = next_label.clone();
                     }
                     state.leading = leading;
+                    state.trailing = trailing;
                     state.settled_width = measured;
                     state.was_busy = false;
                     measured
@@ -846,8 +956,8 @@ impl RenderOnce for MorphButton {
 
                 let width_dp = state.width.value(
                     target_width,
-                    crate::motion::MD,
-                    crate::motion::EASE_IN_OUT,
+                    crate::motion::MORPH_WIDTH_MS,
+                    crate::motion::EASE_OUT,
                     w,
                 );
                 let fade = state.fade.value(
@@ -859,17 +969,28 @@ impl RenderOnce for MorphButton {
                 if fade >= 1. {
                     state.from_label = None;
                     state.from_leading = None;
+                    state.from_trailing = None;
                 }
 
-                let face = |text: SharedString, icon_spec: Option<(&'static str, f32, Hsla)>| {
-                    row()
+                let face = |text: SharedString,
+                            lead: Option<(&'static str, f32, Hsla)>,
+                            trail: Option<(&'static str, f32, Hsla)>| {
+                    let mut el = row()
                         .justify_center()
                         .gap(dp(6.))
                         .whitespace_nowrap()
-                        .when_some(icon_spec, |d, (glyph, sz, color)| {
-                            d.child(icon(glyph, sz, color))
-                        })
+                        .text_size(dp(font_size))
+                        .font_weight(font_weight)
+                        .text_color(fg)
+                        .when_some(lead, |d, (glyph, sz, color)| d.child(icon(glyph, sz, color)))
                         .when(!compact, |d| d.child(text))
+                        .when_some(trail, |d, (glyph, sz, color)| {
+                            d.child(icon(glyph, sz, color))
+                        });
+                    el.text_style()
+                        .get_or_insert_with(Default::default)
+                        .font_features = Some(TABULAR.clone());
+                    el
                 };
 
                 let body = if busy {
@@ -883,20 +1004,26 @@ impl RenderOnce for MorphButton {
                     }
                 } else if let Some(old_label) = state.from_label.clone() {
                     let old_leading = state.from_leading;
+                    let old_trailing = state.from_trailing;
                     div()
                         .relative()
                         .size_full()
                         .overflow_hidden()
                         .child(
-                            face(old_label, old_leading)
+                            face(old_label, old_leading, old_trailing)
                                 .absolute()
                                 .inset_0()
                                 .opacity(1. - fade),
                         )
-                        .child(face(next_label, leading).absolute().inset_0().opacity(fade))
+                        .child(
+                            face(next_label, leading, trailing)
+                                .absolute()
+                                .inset_0()
+                                .opacity(fade),
+                        )
                         .into_any_element()
                 } else {
-                    face(next_label, leading).into_any_element()
+                    face(next_label, leading, trailing).into_any_element()
                 };
 
                 let el = shell
@@ -983,5 +1110,104 @@ mod tests {
         // 4. Numerically stable deep inside near corner center (0+, 0+)
         let d_center = superellipse_unit_sdf(1e-6, 1e-6);
         assert!(d_center.is_finite() && d_center < -1.0);
+    }
+
+    #[test]
+    fn gpui_line_wrapping_enforces_kinsoku_nbsp_zwsp_balance_and_pretty() {
+        use gpui::{FontId, GlyphId, LineLayout, ShapedGlyph, ShapedRun, TextWrap, point, px};
+
+        fn synth_layout(text: &str) -> LineLayout {
+            let mut glyphs = Vec::new();
+            let mut x = 0.0f32;
+            for (byte_ix, ch) in text.char_indices() {
+                if matches!(ch, '\u{200B}' | '\u{2060}') {
+                    continue;
+                }
+                let adv = if ch.is_ascii() || matches!(ch, '\u{00A0}' | '\u{202F}') {
+                    8.0
+                } else {
+                    14.0
+                };
+                glyphs.push(ShapedGlyph {
+                    id: GlyphId::default(),
+                    position: point(px(x), px(0.)),
+                    index: byte_ix,
+                    is_emoji: false,
+                });
+                x += adv;
+            }
+            LineLayout {
+                font_size: px(14.),
+                width: px(x),
+                ascent: px(12.),
+                descent: px(3.),
+                runs: vec![ShapedRun {
+                    font_id: FontId(0),
+                    glyphs,
+                }],
+                len: text.len(),
+            }
+        }
+
+        fn wrapped_lines(text: &str, width: f32, wrap: TextWrap) -> Vec<String> {
+            let layout = synth_layout(text);
+            let boundaries = layout.compute_wrap_boundaries(text, px(width), None, wrap);
+            let mut out = Vec::new();
+            let mut start = 0usize;
+            for b in boundaries {
+                let end = layout.runs[b.run_ix].glyphs[b.glyph_ix].index;
+                out.push(text[start..end].replace('\u{200B}', ""));
+                start = end;
+            }
+            out.push(text[start..].replace('\u{200B}', ""));
+            out
+        }
+
+        // Rule 10 (避头尾): closing punctuation never starts a line; opening bracket never ends one.
+        let kinsoku_close = wrapped_lines("语音输入完成了。", 70.0, TextWrap::Normal);
+        assert!(
+            !kinsoku_close[1].starts_with('。'),
+            "closing punctuation started line: {kinsoku_close:?}"
+        );
+        let kinsoku_open = wrapped_lines("请点击「开始」按钮", 56.0, TextWrap::Normal);
+        assert!(
+            !kinsoku_open[0].ends_with('「'),
+            "opening bracket stranded at line end: {kinsoku_open:?}"
+        );
+
+        // Rule 2 (U+00A0 / U+202F): number+unit & French thin-NBSP never break.
+        let nbsp = wrapped_lines("Latency is 500\u{00A0}ms now", 120.0, TextWrap::Normal);
+        assert!(
+            nbsp.iter().any(|l| l.contains("500\u{00A0}ms")),
+            "U+00A0 split across lines: {nbsp:?}"
+        );
+        let nnbsp = wrapped_lines("Total 1\u{202F}234 mots", 90.0, TextWrap::Normal);
+        assert!(
+            nnbsp.iter().any(|l| l.contains("1\u{202F}234")),
+            "U+202F split across lines: {nnbsp:?}"
+        );
+
+        // Rule 9 (ZWSP Chinese heading word breaks): breaks cleanly between phrases.
+        let heading = wrapped_lines("首次\u{200B}设置：\u{200B}信任\u{200B}此电脑", 84.0, TextWrap::Balance);
+        assert_eq!(heading, vec!["首次设置：", "信任此电脑"]);
+
+        // Rule 1 (Balance): balances 2-line heading evenly.
+        let greedy = wrapped_lines("Configure cloud sync keys", 170.0, TextWrap::Normal);
+        let balanced = wrapped_lines("Configure cloud sync keys", 170.0, TextWrap::Balance);
+        assert_eq!(greedy.len(), 2);
+        assert_eq!(balanced.len(), 2);
+        assert!(balanced[1].len() > greedy[1].len());
+
+        // Rule 2 (Pretty): pulls down a word so no lonely word sits on the last line.
+        let para = "Audio stays on this device unless you choose to sync it now.";
+        let greedy_p = wrapped_lines(para, 445.0, TextWrap::Normal);
+        let pretty_p = wrapped_lines(para, 445.0, TextWrap::Pretty);
+        assert_eq!(greedy_p.len(), 2);
+        assert_eq!(pretty_p.len(), 2);
+        assert!(pretty_p[1].trim().len() > greedy_p[1].trim().len());
+
+        // Rule 6 (whole-character prose measure, >= 15ch).
+        assert_eq!(super::Palette::prose_max_w(13., 26.8), super::dp(13. * 26.));
+        assert_eq!(super::Palette::prose_max_w(13., 10.), super::dp(13. * 15.));
     }
 }

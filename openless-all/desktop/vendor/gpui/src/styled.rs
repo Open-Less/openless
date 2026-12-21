@@ -2,7 +2,8 @@ use crate::{
     self as gpui, AbsoluteLength, AlignContent, AlignItems, BorderStyle, CursorStyle,
     DefiniteLength, Display, Fill, FlexDirection, FlexWrap, Font, FontStyle, FontWeight,
     GridPlacement, Hsla, JustifyContent, Length, SharedString, StrikethroughStyle, StyleRefinement,
-    TextAlign, TextOverflow, TextStyleRefinement, UnderlineStyle, WhiteSpace, px, relative, rems,
+    TextAlign, TextOverflow, TextStyleRefinement, TextWrap, UnderlineStyle, WhiteSpace, px,
+    relative, rems,
 };
 pub use gpui_macros::{
     border_style_methods, box_shadow_style_methods, cursor_style_methods, margin_style_methods,
@@ -116,6 +117,24 @@ pub trait Styled: Sized {
     /// Sets the text alignment to right
     fn text_right(mut self) -> Self {
         self.text_align(TextAlign::Right)
+    }
+
+    /// Sets how wrapped lines are distributed (`Normal`, `Balance`, `Pretty`).
+    fn text_wrap(mut self, wrap: TextWrap) -> Self {
+        self.text_style()
+            .get_or_insert_with(Default::default)
+            .text_wrap = Some(wrap);
+        self
+    }
+
+    /// Balances line widths evenly for short headings (equivalent to CSS `text-wrap: balance`).
+    fn text_wrap_balance(mut self) -> Self {
+        self.text_wrap(TextWrap::Balance)
+    }
+
+    /// Avoids a lonely trailing word on paragraphs (equivalent to CSS `text-wrap: pretty`).
+    fn text_wrap_pretty(mut self) -> Self {
+        self.text_wrap(TextWrap::Pretty)
     }
 
     /// Sets the truncate to prevent text from wrapping and truncate overflowing text with an ellipsis (…) if needed.

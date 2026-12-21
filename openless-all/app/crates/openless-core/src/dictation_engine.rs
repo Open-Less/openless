@@ -325,6 +325,11 @@ impl DictationEngine for PipelineDictationEngine {
             let spill_to_archive = stable && context.recording.archive_processed;
             let has_local_fallback = context.asr_fallback.is_some();
             let has_asr_backups = context.recording.archive_processed && context.can_retry_asr();
+            let primary_asr_type = context.asr.provider_type.clone();
+            let backup_handles = move |error: &BackendError| {
+                has_asr_backups
+                    && crate::channel_failover::asr_failure_allows_backup(&primary_asr_type, error)
+            };
             let transcript_partials: Arc<dyn TextStreamSink> = if stable {
                 Arc::new(DiscardTextStream)
             } else {
@@ -474,8 +479,7 @@ impl DictationEngine for PipelineDictationEngine {
                     let session = Arc::clone(&session);
                     spawner.spawn(Box::pin(async move {
                         if let Err(error) = attaching.await {
-                            if (has_local_fallback
-                                || (has_asr_backups && error.code == BackendErrorCode::Provider))
+                            if (has_local_fallback || backup_handles(&error))
                                 && !session.cancelled.load(Ordering::Acquire)
                             {
                                 log::warn!(
@@ -501,9 +505,7 @@ impl DictationEngine for PipelineDictationEngine {
                 }
             } else {
                 let preparation_result = preparation.prepare().await;
-                let recoverable = has_asr_backups
-                    && preparation_result.as_ref()
-                        .is_err_and(|error| error.code == BackendErrorCode::Provider);
+                let recoverable = preparation_result.as_ref().is_err_and(&backup_handles);
                 if (preparation_result.is_err() && !recoverable)
                     || session.cancelled.load(Ordering::Acquire)
                 {
@@ -541,8 +543,7 @@ impl DictationEngine for PipelineDictationEngine {
                 } else if !stable {
                     if let Err(error) = buffered.attach().await {
                         // Keep capturing for replay; the buffer retains the cloud error.
-                        if (has_local_fallback
-                            || (has_asr_backups && error.code == BackendErrorCode::Provider))
+                        if (has_local_fallback || backup_handles(&error))
                             && !session.cancelled.load(Ordering::Acquire)
                         {
                             log::warn!(
@@ -1066,6 +1067,10 @@ impl PipelineDictationEngine {
             // Set when the local standby simply answered first: the cloud may be
             // healthy, so polish still runs.
             let mut local_won_race = false;
+            // The approved backup channel that produced the transcript after
+            // the primary failed, if any. Everything after recognition follows
+            // the channel that actually answered, not the failed primary.
+            let mut backup_asr: Option<crate::dictation_context::ProviderInvocation> = None;
             let mut transcript = match race {
                 AsrRace::Local((transcript, label, metadata)) => {
                     log::info!(
@@ -1122,7 +1127,7 @@ impl PipelineDictationEngine {
                     })?;
                     // A failed provider can be replaced only with explicit consent
                     // and a verified copy of exactly the processed audio it received.
-                    let use_backups = first_error.code == BackendErrorCode::Provider
+                    let use_backups = context.asr_error_allows_backup(&first_error)
                         && context.recording.archive_processed
                         && context.can_retry_asr();
                     let recover_long = long_recording
@@ -1184,6 +1189,10 @@ impl PipelineDictationEngine {
                                         first_error,
                                     )
                                     .await
+                                    .map(|(attempt, provider)| {
+                                        backup_asr = Some(provider);
+                                        attempt
+                                    })
                                 } else {
                                     retry_transcription_from_archive(
                                         prepared,
@@ -1275,6 +1284,9 @@ impl PipelineDictationEngine {
                                 transcript = recovered;
                                 asr_call_label = label.or(asr_call_label);
                                 asr_metadata = metadata;
+                                // The primary answered this time: an empty
+                                // backup no longer speaks for the transcript.
+                                backup_asr = None;
                             }
                             Err((error, label)) => {
                                 remove_session(&sessions, session_id, &session);
@@ -1429,7 +1441,9 @@ impl PipelineDictationEngine {
             // actually receive and cannot affect raw ASR diagnostics.
             // Missing provider metadata must fall back to the winning invocation,
             // never the cloud route that lost to the local standby.
-            let strategy_asr = if local_fallback_used || local_won_race {
+            let strategy_asr = if let Some(backup) = backup_asr.as_ref() {
+                backup
+            } else if local_fallback_used || local_won_race {
                 context.asr_fallback.as_ref().unwrap_or(&context.asr)
             } else {
                 &context.asr
@@ -1532,7 +1546,9 @@ impl PipelineDictationEngine {
             // the network never answered, the raw transcript is the result.
             let local_asr_used = local_fallback_used
                 || local_won_race
-                || crate::dictation_context::is_local_asr_provider(&context.asr.provider_type);
+                || crate::dictation_context::is_local_asr_provider(
+                    &backup_asr.as_ref().unwrap_or(&context.asr).provider_type,
+                );
             let (polish_output, mut polish_failed, polish_ms, polish_returned_ok) = if uses_polisher {
                 publish_progress(
                     &session,
@@ -2077,7 +2093,10 @@ async fn transcribe_with_backups(
     archive: Arc<dyn RecordingArchive>,
     bytes: u64,
     first_error: BackendError,
-) -> Result<AsrAttempt, (BackendError, Option<crate::auxiliary::AsrCallLabel>)> {
+) -> Result<
+    (AsrAttempt, crate::dictation_context::ProviderInvocation),
+    (BackendError, Option<crate::auxiliary::AsrCallLabel>),
+> {
     let context = session.context();
     let mut failure = (first_error, None);
     for provider in &context.failover.asr {
@@ -2087,9 +2106,15 @@ async fn transcribe_with_backups(
         let mut alternate = (*context).clone();
         alternate.asr = provider.clone();
         alternate.asr_fallback = None;
+        // A backup that fails the way its kind of channel fails (a cloud
+        // provider error, a local model that is missing or broken) moves on to
+        // the next one; anything else ends the chain.
+        let skippable = |error: &BackendError| {
+            crate::channel_failover::asr_failure_allows_backup(&provider.provider_type, error)
+        };
         let prepared = match Arc::clone(engine).prepare(session_id, Arc::new(alternate)).await {
             Ok(prepared) => prepared,
-            Err(error) if error.code == BackendErrorCode::Provider => {
+            Err(error) if skippable(&error) => {
                 failure = (error, None);
                 continue;
             }
@@ -2105,9 +2130,9 @@ async fn transcribe_with_backups(
                 let label = label.unwrap_or_else(|| {
                     crate::auxiliary::AsrCallLabel::new(&provider.provider_type, provider.model.clone())
                 });
-                return Ok((text, Some(label), metadata));
+                return Ok(((text, Some(label), metadata), provider.clone()));
             }
-            Err((error, label)) if error.code == BackendErrorCode::Provider => {
+            Err((error, label)) if skippable(&error) => {
                 failure = (error, label);
             }
             Err(error) => return Err(error),
@@ -5674,6 +5699,62 @@ mod tests {
                 }
                 assert!(engine.sessions.lock().unwrap().is_empty());
             }
+        }
+
+        /// A polisher that always fails the way an unreachable network does.
+        struct OfflinePolisher;
+        impl TextPolisher for OfflinePolisher {
+            fn polish(
+                &self,
+                _id: SessionId,
+                _ctx: Arc<DictationContext>,
+                _raw: String,
+                _partials: Arc<dyn TextStreamSink>,
+            ) -> BoxFuture<'static, Result<PolishOutput, BackendError>> {
+                Box::pin(async {
+                    let mut offline = BackendError::new(BackendErrorCode::Provider, "offline");
+                    offline.retryable = true;
+                    Err(offline)
+                })
+            }
+            fn cancel(&self, _id: SessionId) -> BoxFuture<'static, Result<(), BackendError>> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        /// Runs `primary` failing and `backup` answering, with polish offline.
+        async fn offline_polish_after_backup(primary: &str, backup: &str) -> EngineResult {
+            let mut engine = fallback_test_engine(vec![], vec![]).0;
+            engine.transcription = Arc::new(RoutedTranscriber {
+                outputs: Mutex::new(HashMap::from([
+                    (primary.into(), vec![Err(error())].into()),
+                    (backup.into(), vec![transcript("words")].into()),
+                ])),
+                started: Default::default(),
+                delays: HashMap::new(),
+            });
+            engine.polisher = Arc::new(OfflinePolisher);
+            let mut ctx = (*context()).clone();
+            ctx.asr = Route::new(primary, primary);
+            ctx.failover = Plan::for_test(vec![Route::new(backup, backup)], vec![]);
+            let id = SessionId::new();
+            let progress = Arc::new(RecordingProgress::default());
+            engine.start(id, Arc::new(ctx), progress.clone()).await.unwrap();
+            engine.finish(id, progress).await.unwrap()
+        }
+
+        #[tokio::test]
+        async fn post_asr_policy_follows_the_backup_that_answered() {
+            // Cloud failed, the local backup answered: offline polish leaves
+            // the raw local transcript as a successful result.
+            let local = offline_polish_after_backup(CLOUD, LOCAL).await;
+            assert_eq!(local.raw_text, "words");
+            assert!(!local.polish_failed);
+            // Local failed, the cloud backup answered: offline polish is a
+            // real polish failure, as for any cloud transcript.
+            let cloud = offline_polish_after_backup(LOCAL, CLOUD).await;
+            assert_eq!(cloud.raw_text, "words");
+            assert!(cloud.polish_failed);
         }
 
         #[tokio::test]
