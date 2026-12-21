@@ -12,11 +12,12 @@ pub(crate) use platform::{reduced_motion, transitions_disabled};
 
 use crate::{Desktop, locale::Language, shell::Workspace};
 use gpui::{prelude::*, *};
-use openless_capsule::{CapsulePopupState, Frame, ThemeMode, style_menu};
+use openless_capsule::{CapsulePopupState, Frame, ThemeMode, TranscriptStyle, style_menu};
 use openless_core::{
     BackendEvent, BackendEventKind as Event, CapsuleDisplayMode, CapsulePayload,
-    CapsuleState as Phase, CapsuleStyle, DictationPhase as D, DictationStateSnapshot as State,
-    SessionId, UserPreferences, events::RecordingControlAction, types::TranscriptAccumulator,
+    CapsuleState as Phase, CapsuleStyle, CapsuleTranscriptStyle, DictationPhase as D,
+    DictationStateSnapshot as State, SessionId, UserPreferences, events::RecordingControlAction,
+    types::TranscriptAccumulator,
 };
 use panel::Panel;
 use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
@@ -32,6 +33,17 @@ pub(crate) fn display_mode(prefs: &UserPreferences) -> CapsuleDisplayMode {
 
 fn transcript_size(prefs: &UserPreferences) -> f32 {
     prefs.capsule_transcript_font_size.clamp(12, 20) as f32
+}
+
+fn transcript_style(prefs: &UserPreferences) -> TranscriptStyle {
+    match prefs.capsule_transcript_style {
+        CapsuleTranscriptStyle::Default => TranscriptStyle::Default,
+        CapsuleTranscriptStyle::Aurora => TranscriptStyle::Aurora,
+    }
+}
+
+fn uses_aurora_stage(frame: &Frame) -> bool {
+    frame.transcript_style == TranscriptStyle::Aurora && frame.show_transcript
 }
 
 fn theme(prefs: &UserPreferences) -> ThemeMode {
@@ -56,6 +68,7 @@ pub struct Overlay {
     frame: Option<Rc<Frame>>,
     screens: Vec<(DisplayId, Bounds<Pixels>)>,
     display_mode: Option<CapsuleDisplayMode>,
+    aurora_stage: Option<bool>,
     language: &'static str,
     meter: Rc<Cell<f32>>,
     transcript: TranscriptAccumulator,
@@ -116,6 +129,7 @@ impl Overlay {
         self.frame = None;
         self.screens.clear();
         self.display_mode = None;
+        self.aurora_stage = None;
         self.meter.set(0.);
         self.preview = false;
         self.transcript = TranscriptAccumulator::default();
@@ -134,8 +148,10 @@ impl Overlay {
             .frame
             .as_ref()
             .is_none_or(|old| old.session_id != frame.session_id);
+        let aurora = uses_aurora_stage(&frame);
         let relocate = switched
             || self.display_mode != Some(mode)
+            || self.aurora_stage != Some(aurora)
             || self.windows.len() != self.screens.len()
             || self.windows.is_empty();
         let screens = relocate.then(|| {
@@ -146,8 +162,10 @@ impl Overlay {
         });
         let redraw = self.windows.is_empty()
             || self.windows.len() != self.screens.len()
+            || self.aurora_stage != Some(aurora)
             || screens.as_ref().is_some_and(|s| s != &self.screens);
         self.display_mode = Some(mode);
+        self.aurora_stage = Some(aurora);
         self.language = lang.code;
         self.meter.set(frame.state.audio_level.unwrap_or_default());
         let frame = Rc::new(frame);
@@ -158,9 +176,13 @@ impl Overlay {
             for handle in self.windows.drain(..) {
                 let _ = handle.update(cx, |_, w, _| w.remove_window());
             }
-            let height = 172.;
+            let height = if aurora { rail::AURORA_STAGE_HEIGHT } else { 172. };
             for (display, screen) in self.screens.iter().copied() {
-                let width = px(STAGE_WIDTH).min(screen.size.width);
+                let width = if aurora {
+                    px(rail::aurora_stage_width(f32::from(screen.size.width)))
+                } else {
+                    px(STAGE_WIDTH).min(screen.size.width)
+                };
                 let origin = point(
                     screen.origin.x + (screen.size.width - width) * 0.5,
                     screen.bottom() - px(height),
@@ -304,7 +326,9 @@ fn make_frame(payload: CapsulePayload, seq: u64, prefs: &UserPreferences) -> Fra
         state,
         transcript: String::new(),
         show_transcript: !payload.selection_polish && prefs.capsule_transcript_enabled,
+        transcript_hidden: false,
         transcript_font_size: transcript_size(prefs),
+        transcript_style: transcript_style(prefs),
         processing_count: 0,
         processing_translation: false,
         processing_session_id: None,
@@ -375,6 +399,7 @@ impl Workspace {
             || current.text != state.message.as_deref().unwrap_or("")
             || frame.show_transcript != self.prefs.capsule_transcript_enabled
             || frame.transcript_font_size != transcript_size(&self.prefs)
+            || frame.transcript_style != transcript_style(&self.prefs)
             || overlay.display_mode != Some(display_mode(&self.prefs))
         {
             return false;
@@ -490,11 +515,15 @@ impl Workspace {
                     .map(|s| s.target_language)
                     .or(frame.state.translation_target);
             }
+            frame.transcript_hidden = session.is_some() && self.overlay.caption_hidden == session;
             if frame.show_transcript
-                && self.overlay.caption_hidden != session
+                && !frame.transcript_hidden
                 && !matches!(state, Phase::Done | Phase::Error | Phase::Cancelled)
             {
-                frame.transcript = transcript_tail(self.overlay.transcript.text());
+                frame.transcript = transcript_tail(
+                    self.overlay.transcript.text(),
+                    rail::tail_limit(frame.transcript_style),
+                );
             }
             project_jobs(&mut frame, &self.overlay.jobs);
         }
@@ -535,6 +564,7 @@ impl Workspace {
                 let mut frame = frame.clone();
                 frame.show_transcript = self.prefs.capsule_transcript_enabled;
                 frame.transcript_font_size = transcript_size(&self.prefs);
+                frame.transcript_style = transcript_style(&self.prefs);
                 frame.theme = theme(&self.prefs);
                 self.overlay
                     .show(frame, &self.desktop, &self.prefs, self.lang, cx);
@@ -877,7 +907,10 @@ impl Workspace {
                             "recording" | "transcribing" | "polishing"
                         )
                 }) {
-                    let text = transcript_tail(self.overlay.transcript.text());
+                    let text = transcript_tail(
+                        self.overlay.transcript.text(),
+                        rail::tail_limit(frame.transcript_style),
+                    );
                     if frame.transcript == text {
                         return;
                     }
@@ -1115,7 +1148,9 @@ impl Workspace {
                 if s.overlay.epoch == epoch && s.overlay.preview {
                     if let Some(frame) = s.overlay.frame.as_mut().map(Rc::make_mut) {
                         frame.state.phase = "polishing".into();
-                        frame.transcript.clear();
+                        if frame.transcript_style != TranscriptStyle::Aurora {
+                            frame.transcript.clear();
+                        }
                     }
                     s.overlay.refresh(s.lang, cx);
                 }
@@ -1150,12 +1185,12 @@ fn project_jobs(frame: &mut Frame, jobs: &[State]) {
     frame.processing_translation = first.is_some_and(|j| j.translation_active);
     frame.processing_session_id = first.and_then(|j| j.session_id).map(|id| id.to_string());
 }
-fn transcript_tail(value: &str) -> String {
+fn transcript_tail(value: &str, limit: usize) -> String {
     let value = value.trim();
     let start = value
         .grapheme_indices(true)
         .rev()
-        .nth(rail::TAIL - 1)
+        .nth(limit.saturating_sub(1))
         .map_or(0, |(i, _)| i);
     let tail = &value[start..];
     if tail.contains('\r') {
@@ -1168,6 +1203,7 @@ fn transcript_tail(value: &str) -> String {
 pub(crate) struct Preview {
     waveform: openless_capsule::motion::Waveform,
     start: std::time::Instant,
+    aurora: Cell<bool>,
 }
 
 impl Preview {
@@ -1175,13 +1211,18 @@ impl Preview {
         Self {
             start: std::time::Instant::now(),
             waveform: Default::default(),
+            aurora: Cell::new(false),
         }
+    }
+
+    pub fn set_aurora(&self, aurora: bool) {
+        self.aurora.set(aurora);
     }
 }
 
 impl Render for Preview {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        use crate::widgets::{dp, row};
+        use crate::widgets::{col, dp, row};
         use openless_capsule::Action;
         let reduced = platform::reduced_motion();
         let time = self.start.elapsed().as_secs_f64().min(2.);
@@ -1189,6 +1230,24 @@ impl Render for Preview {
             w.request_animation_frame();
         }
         let p = crate::widgets::Palette::new(gpui_component::Theme::global(cx).is_dark());
+        let mini_aurora = self.aurora.get().then(|| {
+            let (_, violet, _, border_alpha) = rail::aurora_colors(p.dark);
+            div()
+                .relative()
+                .w(px(132.))
+                .h(px(18.))
+                .rounded_full()
+                .overflow_hidden()
+                .border_1()
+                .border_color(white().opacity(border_alpha))
+                .shadow(vec![BoxShadow {
+                    offset: point(px(0.), px(2.)),
+                    blur_radius: px(10.),
+                    spread_radius: px(-2.),
+                    color: violet.opacity(if p.dark { 0.42 } else { 0.28 }),
+                }])
+                .child(rail::aurora_gradient_halves(p.dark, 66.))
+        });
         row()
             .id("recording-sample")
             .w(dp(256.))
@@ -1206,24 +1265,30 @@ impl Render for Preview {
                 }
             }))
             .child(
-                panel::pill_surface(116., p)
+                col()
+                    .items_center()
+                    .gap(px(8.))
+                    .children(mini_aurora)
                     .child(
-                        panel::control_face(Action::Cancel, p)
-                            .0
-                            .absolute()
-                            .left(px(3.))
-                            .top(px(3.)),
-                    )
-                    .child(draw::waveform(
-                        self.waveform.heights(time, 0.2, true, reduced),
-                        panel::wave_ink(p),
-                    ))
-                    .child(
-                        panel::control_face(Action::Confirm, p)
-                            .0
-                            .absolute()
-                            .right(px(3.))
-                            .top(px(3.)),
+                        panel::pill_surface(116., p)
+                            .child(
+                                panel::control_face(Action::Cancel, p)
+                                    .0
+                                    .absolute()
+                                    .left(px(3.))
+                                    .top(px(3.)),
+                            )
+                            .child(draw::waveform(
+                                self.waveform.heights(time, 0.2, true, reduced),
+                                panel::wave_ink(p),
+                            ))
+                            .child(
+                                panel::control_face(Action::Confirm, p)
+                                    .0
+                                    .absolute()
+                                    .right(px(3.))
+                                    .top(px(3.)),
+                            ),
                     ),
             )
     }
@@ -1231,7 +1296,8 @@ impl Render for Preview {
 
 #[cfg(test)]
 mod tests {
-    use super::{Overlay, SessionId};
+    use super::{Overlay, SessionId, make_frame, payload, uses_aurora_stage};
+    use openless_core::{CapsuleTranscriptStyle, DictationStateSnapshot as State, UserPreferences};
 
     #[test]
     fn release_audio_clears_only_matching_session_once() {
@@ -1244,5 +1310,31 @@ mod tests {
         assert!(overlay.release_audio(active));
         assert_eq!(overlay.audio, None);
         assert!(!overlay.release_audio(active));
+    }
+
+    #[test]
+    fn aurora_stage_is_gated_on_aurora_style_and_enabled_transcript() {
+        let mut prefs = UserPreferences {
+            capsule_transcript_style: CapsuleTranscriptStyle::Aurora,
+            capsule_transcript_enabled: true,
+            ..Default::default()
+        };
+        let frame = make_frame(payload(&State::default()), 1, &prefs);
+        assert!(uses_aurora_stage(&frame));
+
+        let mut selection = payload(&State::default());
+        selection.selection_polish = true;
+        let selection_frame = make_frame(selection, 2, &prefs);
+        assert!(!selection_frame.show_transcript);
+        assert!(!uses_aurora_stage(&selection_frame));
+
+        prefs.capsule_transcript_enabled = false;
+        let disabled_frame = make_frame(payload(&State::default()), 3, &prefs);
+        assert!(!uses_aurora_stage(&disabled_frame));
+
+        prefs.capsule_transcript_enabled = true;
+        prefs.capsule_transcript_style = CapsuleTranscriptStyle::Default;
+        let default_frame = make_frame(payload(&State::default()), 4, &prefs);
+        assert!(!uses_aurora_stage(&default_frame));
     }
 }

@@ -31,6 +31,13 @@ pub enum ThemeMode {
     Dark,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TranscriptStyle {
+    #[default]
+    Default,
+    Aurora,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Frame {
     pub session_id: String,
@@ -38,7 +45,9 @@ pub struct Frame {
     pub state: CapsulePopupState,
     pub transcript: String,
     pub show_transcript: bool,
+    pub transcript_hidden: bool,
     pub transcript_font_size: f32,
+    pub transcript_style: TranscriptStyle,
     pub processing_count: usize,
     pub processing_translation: bool,
     pub processing_session_id: Option<String>,
@@ -88,7 +97,9 @@ mod tests {
             },
             transcript: String::new(),
             show_transcript: true,
+            transcript_hidden: false,
             transcript_font_size: 15.0,
+            transcript_style: TranscriptStyle::Default,
             processing_count: 0,
             processing_translation: false,
             processing_session_id: None,
