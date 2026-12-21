@@ -3,15 +3,19 @@ package com.openless.app
 import android.content.Intent
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Rect
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
@@ -20,6 +24,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.openless.app.mainui.components.*
+import com.openless.app.mainui.capture.MainRecordingCard
 import com.openless.app.mainui.capture.MainRecordingPort
 import com.openless.app.mainui.capture.MainRecordingOwner
 import com.openless.app.mainui.compose.bridge.Issue14Restoration
@@ -50,6 +55,7 @@ import com.openless.app.mainui.core.NativeUiGatewayOwner
 import com.openless.app.mainui.navigation.NativeEntryPoints
 import com.openless.app.mainui.screens.*
 import java.util.ArrayDeque
+import java.util.UUID
 
 /**
  * Activity-state key for the settings-save fence. It has to outlive a host switch so the
@@ -102,13 +108,14 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     private val recording: MainRecordingPort? by lazy { (application as? MainRecordingOwner)?.mainRecording }
     private val recordingVisibilityToken = Any()
     private var resumed = false
+    private var overviewMicrophone: OverviewMicrophone? = null
+    // Keep the explicit Views rollback on its original lifecycle registration.
     private var microphoneRequestPending = false
     private val microphonePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!forceViews) return@registerForActivityResult
         microphoneRequestPending = false
         val allowed = granted && microphoneGranted()
-        screen?.bindRecordingPermission(allowed, false, if (allowed)
-            t("已允许麦克风。请再次点按开始录音。", "Microphone allowed. Tap Start recording again.")
-            else t("未允许麦克风。可在系统应用设置中开启，再返回手动开始。", "Microphone was not allowed. Enable it in Android app settings, then return and start manually."))
+        screen?.bindRecordingPermission(allowed, false, microphoneMessage(allowed))
         // Permission success is preparation only, never a replay of startFromUserGesture.
     }
     private val copy = MainUiCopy()
@@ -198,6 +205,9 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         })
         dock.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateClearance() }
         setContentView(root)
+        if (!forceViews) {
+            overviewMicrophone = OverviewMicrophone().also { root.viewTreeObserver.addOnPreDrawListener(it) }
+        }
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val system = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
@@ -252,11 +262,22 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             recording?.setVisible(recordingVisibilityToken, false)
             return
         }
-        screen?.bindRecordingPermission(microphoneGranted(), microphoneRequestPending)
+        bindMicrophonePermission()
         updateRecordingVisibility()
+    }
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && resumed) overviewMicrophone?.recheck()
+    }
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        // A retired registration (including one from a previous Activity) can still change
+        // the platform permission. Only its owning launcher may settle a request or report it.
+        if (resumed && Manifest.permission.RECORD_AUDIO in permissions) overviewMicrophone?.recheck()
     }
     override fun onPause() {
         resumed = false
+        overviewMicrophone?.onPause()
         recording?.setVisible(recordingVisibilityToken, false)
         super.onPause()
     }
@@ -285,6 +306,11 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     }
     override fun onDestroy() {
         main.removeCallbacks(refresh)
+        overviewMicrophone?.let {
+            root.viewTreeObserver.removeOnPreDrawListener(it)
+            it.reset()
+            overviewMicrophone = null
+        }
         if (hostMode == HostMode.COMPOSE) {
             recording?.setVisible(recordingVisibilityToken, false)
             composeHost?.close()
@@ -314,6 +340,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             return
         }
         if (screen?.isBusy == true || screen?.hasModal == true || noticeDialog != null) return
+        overviewMicrophone?.reset()
         setIntent(intent)
         readEntryIntent(intent)
         if (active && capabilities != null) showRoute(false)
@@ -704,7 +731,9 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     }
 
     private fun showRoute(resetScroll: Boolean) {
+        if (destination != MainDestination.OVERVIEW) overviewMicrophone?.reset()
         val caps = capabilities ?: return
+        if (!caps.voice) overviewMicrophone?.reset()
         if (destination != MainDestination.SETTINGS || !settingsSaveReconciliationPending) {
             invalidateSettingsReconciliation()
         }
@@ -736,7 +765,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         updateDock()
         val position = if (resetScroll) 0 else scrollPositions[routeKey()] ?: 0
         next.restoreScroll(position)
-        next.bindRecordingPermission(microphoneGranted(), microphoneRequestPending)
+        bindMicrophonePermission()
         updateRecordingVisibility()
     }
 
@@ -831,10 +860,146 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         updateDock()
     }
     private fun microphoneGranted(): Boolean = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    private fun microphoneMessage(allowed: Boolean) = if (allowed)
+        t("已允许麦克风。请再次点按开始录音。", "Microphone allowed. Tap Start recording again.")
+        else t("未允许麦克风。可在系统应用设置中开启，再返回手动开始。", "Microphone was not allowed. Enable it in Android app settings, then return and start manually.")
+
+    private fun bindMicrophonePermission() {
+        if (forceViews) screen?.bindRecordingPermission(microphoneGranted(), microphoneRequestPending)
+        else overviewMicrophone?.bind()
+    }
+
+    /** One Activity and uninterrupted overview visit. Neither a launcher nor feedback is restorable. */
+    private inner class OverviewMicrophone : ViewTreeObserver.OnPreDrawListener, ViewGroup.OnHierarchyChangeListener {
+        private var request: ActivityResultLauncher<String>? = null
+        val pending: Boolean get() = request != null
+        private var granted = false
+        private var result: Boolean? = null
+        private var presented = false
+        private var receiver: MainRecordingCard? = null
+        private var content: ViewGroup? = null
+
+        private fun observeContent(next: ViewGroup?) {
+            if (content === next) return
+            content?.setOnHierarchyChangeListener(null)
+            content = next
+            next?.setOnHierarchyChangeListener(this)
+        }
+
+        override fun onChildViewAdded(parent: View, child: View) {
+            if (parent !== content || child !is MainRecordingCard) return
+            // Same-screen Retry adds the new card before assigning NativeMainScreen.recordingCard.
+            // Correct the constructor snapshot synchronously, independently of feedback delivery.
+            readPermission()
+            child.bindPermission(granted, pending)
+        }
+
+        override fun onChildViewRemoved(parent: View, child: View) {
+            if (child === receiver) receiver = null
+        }
+
+        fun reset() {
+            observeContent(null)
+            request?.unregister()
+            request = null
+            result = null
+            presented = false
+            receiver = null
+        }
+
+        fun onPause() {
+            observeContent(null)
+            // Keep only an unseen reply across Pause/Stop. A refresh within the same visible
+            // visit can replace the card without ending the presentation.
+            if (presented) result = null
+            presented = false
+            receiver = null
+        }
+
+        fun recheck() {
+            if (granted != microphoneGranted()) bind()
+            if (result != null) root.invalidate()
+        }
+
+        fun launch() {
+            if (pending || !active || !resumed || destination != MainDestination.OVERVIEW ||
+                capabilities?.voice != true || isFinishing || isDestroyed) return
+            // A reused registration cannot tell a late result from a new manual retry.
+            val key = "openless.overview.microphone.${UUID.randomUUID()}"
+            lateinit var launcher: ActivityResultLauncher<String>
+            launcher = activityResultRegistry.register(key, ActivityResultContracts.RequestPermission()) { allowed ->
+                // The registry finishes dispatching its launch key after this callback returns.
+                main.post { launcher.unregister() }
+                if (request !== launcher) return@register
+                request = null
+                result = allowed
+                bind()
+            }
+            request = launcher
+            bind()
+            try { launcher.launch(Manifest.permission.RECORD_AUDIO) }
+            catch (_: RuntimeException) {
+                launcher.unregister()
+                request = null
+                readPermission()
+                screen?.bindRecordingPermission(granted, false, microphoneLaunchError())
+            }
+        }
+
+        private fun readPermission() {
+            granted = microphoneGranted()
+            if (result != granted) result = null
+        }
+
+        fun bind() {
+            readPermission()
+            receiver = null
+            if (!active || !resumed || destination != MainDestination.OVERVIEW) return
+            val current = screen ?: return
+            // ScrollView has one content container. Observe that column, not a card index.
+            observeContent(current.scroll.getChildAt(0) as? ViewGroup)
+            current.bindRecordingPermission(granted, pending)
+            if (result != null) root.invalidate()
+        }
+
+        override fun onPreDraw(): Boolean {
+            if (result == null || (presented && receiver?.isAttachedToWindow == true) || !active || !resumed ||
+                isFinishing || isDestroyed || !root.hasWindowFocus() || modalVisible || noticeDialog != null ||
+                destination != MainDestination.OVERVIEW || capabilities?.voice != true) return true
+            val current = screen ?: return true
+            if (current.destination != destination || current.hasModal || current.scroll.parent !== body) return true
+            val column = content?.takeIf { it.parent === current.scroll } ?: return true
+            val card = (0 until column.childCount).firstNotNullOfOrNull { column.getChildAt(it) as? MainRecordingCard }
+                ?: return true
+            val visible = Rect()
+            if (!card.isAttachedToWindow || !card.isShown || card.alpha <= 0f || card.windowVisibility != View.VISIBLE ||
+                !card.getGlobalVisibleRect(visible)) return true
+            val dockBounds = Rect()
+            val bottom = if (dock.isShown && dock.getGlobalVisibleRect(dockBounds)) dockBounds.top else Int.MAX_VALUE
+            if (visible.top >= bottom) return true
+            // Binding can change the label from GONE to VISIBLE. Until the matching text fits
+            // above the dock, allow normal drawing and scrolling without rebinding it each frame.
+            if (receiver === card && !card.isPermissionFeedbackVisible(microphoneMessage(granted), bottom)) return true
+            readPermission()
+            if (result == null) {
+                current.bindRecordingPermission(granted, false)
+            } else if (receiver === card) {
+                presented = true
+                return true
+            } else {
+                receiver = card
+                current.bindRecordingPermission(granted, false, microphoneMessage(granted))
+            }
+            // Let the newly visible label measure before the first draw.
+            return false
+        }
+    }
+
     private fun requestRecordingStart() {
         val port = recording ?: return
         if (!active || !resumed || destination != MainDestination.OVERVIEW || capabilities?.voice != true ||
-            microphoneRequestPending || noticeDialog != null) return
+            microphoneRequestPending || overviewMicrophone?.pending == true || noticeDialog != null) return
+        overviewMicrophone?.let { it.reset(); it.bind() }
         if (microphoneGranted()) {
             port.startFromUserGesture()
             return
@@ -865,14 +1030,19 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             updateDock()
         } else launchMicrophonePermission()
     }
+    private fun microphoneLaunchError() = t("无法打开授权界面，请在系统应用设置中检查麦克风权限。", "Could not open permission request. Check microphone permission in Android app settings.")
     private fun launchMicrophonePermission() {
+        if (!forceViews) {
+            overviewMicrophone?.launch()
+            return
+        }
         if (microphoneRequestPending) return
         microphoneRequestPending = true
         screen?.bindRecordingPermission(false, true)
         try { microphonePermission.launch(Manifest.permission.RECORD_AUDIO) }
         catch (_: RuntimeException) {
             microphoneRequestPending = false
-            screen?.bindRecordingPermission(false, false, t("无法打开授权界面，请在系统应用设置中检查麦克风权限。", "Could not open permission request. Check microphone permission in Android app settings."))
+            screen?.bindRecordingPermission(false, false, microphoneLaunchError())
         }
     }
     private fun updateRecordingVisibility() {
