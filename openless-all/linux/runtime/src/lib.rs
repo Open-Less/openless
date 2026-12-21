@@ -188,6 +188,23 @@ pub fn run(renderer: Option<Renderer>) {
                     }));
                 }
                 probes.push(startup_probe::Probe::new("fcitx5", || {
+                    // Package upgrades leave session services alone. Reconcile
+                    // the installed addon when the desktop next starts, and
+                    // never activate an input method that is not running.
+                    if openless_linux_host::fcitx5_owner().is_some() {
+                        let home = std::env::var_os("HOME")
+                            .map(PathBuf::from)
+                            .filter(|home| home.is_absolute())
+                            .ok_or_else(|| "HOME must name an absolute directory".to_string())?;
+                        let layout = openless_linux_host::LinuxResourceLayout::detect(None)
+                            .map_err(|error| error.to_string())?;
+                        let plan = openless_linux_host::FcitxPluginInstallPlan::for_layout(
+                            &layout, &home,
+                        )
+                        .map_err(|error| error.to_string())?;
+                        openless_linux_host::prepare_fcitx5(&plan, &data_dir())
+                            .map_err(|error| error.to_string())?;
+                    }
                     Ok(openless_linux_host::plugin_diagnostics().to_string())
                 }));
                 probes.push(startup_probe::Probe::new("ibus-status", || {

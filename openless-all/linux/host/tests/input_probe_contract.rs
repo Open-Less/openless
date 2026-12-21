@@ -3,6 +3,40 @@ use std::io::BufRead;
 use std::process::{Command, Stdio};
 
 #[test]
+fn desktop_startup_reconciles_updated_addon_only_for_a_running_input_method() {
+    let runtime = include_str!("../../runtime/src/lib.rs");
+    let desktop_start = runtime
+        .find("    if !cli_headless {\n        let text_access")
+        .unwrap();
+    let probe_start = runtime
+        .find("startup_probe::Probe::new(\"fcitx5\", || {")
+        .unwrap();
+    let probe_end = runtime[probe_start..]
+        .find("startup_probe::Probe::new(\"ibus-status\"")
+        .unwrap()
+        + probe_start;
+    let probe = &runtime[probe_start..probe_end];
+    let running_guard = probe
+        .find("if openless_linux_host::fcitx5_owner().is_some() {")
+        .unwrap();
+    let prepare = probe
+        .find("openless_linux_host::prepare_fcitx5(&plan, &data_dir())")
+        .unwrap();
+    assert!(desktop_start < probe_start);
+    assert!(running_guard < prepare);
+    assert!(probe.contains("LinuxResourceLayout::detect(None)"));
+    assert!(probe.contains("FcitxPluginInstallPlan::for_layout("));
+    assert!(probe.contains("std::env::var_os(\"HOME\")"));
+    assert!(!probe.contains("reload_running_fcitx5("));
+    let fcitx = include_str!("../src/fcitx5.rs");
+    let prepare_body = fcitx
+        .split("pub fn prepare_fcitx5(")
+        .nth(1)
+        .unwrap();
+    assert!(prepare_body.contains("reload_fcitx5_if_plugin_updated(plan, data_dir)"));
+}
+
+#[test]
 fn probe_child() {
     if std::env::var_os("OPENLESS_PROBE_BUS_TEST").is_none() { return; }
     let status = openless_linux_host::plugin_diagnostics();
