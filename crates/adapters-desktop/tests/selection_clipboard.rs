@@ -1,3 +1,4 @@
+use openless_desktop_host::insertion::lease::ClipboardSnapshot;
 use openless_desktop_host::selection::clipboard_capture::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,14 +51,19 @@ impl FakeClipboard {
 impl ClipboardCapture for FakeClipboard {
     type Error = ReadError;
 
-    fn backup_text(&mut self) -> Result<Option<String>, ReadError> {
+    fn backup(&mut self) -> Result<(ClipboardSnapshot, u64), ReadError> {
         if let Some(error) = self.backup_error {
             return Err(error);
         }
-        Ok(self.has_text.then(|| self.contents.text.clone()))
+        let saved = if self.has_text {
+            ClipboardSnapshot::Text(self.contents.text.clone())
+        } else {
+            ClipboardSnapshot::Empty
+        };
+        Ok((saved, self.sequence))
     }
 
-    fn copy_selection(&mut self) -> (bool, ClipboardPollOutcome, u64) {
+    fn copy_selection(&mut self, _: u64) -> (bool, ClipboardPollOutcome, u64) {
         self.copies += 1;
         let result = self.copy_result.take().expect("copy requested only once");
         match &result.1 {
@@ -82,14 +88,19 @@ impl ClipboardCapture for FakeClipboard {
         (result.0, result.1, copied_sequence)
     }
 
-    fn sequence(&self) -> u64 {
-        self.sequence
+    fn sequence(&self) -> Option<u64> {
+        Some(self.sequence)
     }
 
-    fn restore_text(&mut self, text: &str) {
+    fn restore_if_current(&mut self, snapshot: &ClipboardSnapshot, expected: u64) {
+        assert_eq!(self.sequence, expected);
         self.restores += 1;
-        self.has_text = true;
-        self.contents = ClipboardContents::plain(text);
+        self.has_text = matches!(snapshot, ClipboardSnapshot::Text(_));
+        self.contents = match snapshot {
+            ClipboardSnapshot::Text(text) => ClipboardContents::plain(text),
+            ClipboardSnapshot::Empty => ClipboardContents::plain(""),
+            ClipboardSnapshot::NonText => unreachable!(),
+        };
     }
 }
 
@@ -126,8 +137,7 @@ fn backup_failure_never_copies_or_clears_original_text() {
 
 #[test]
 fn equal_text_from_rich_selection_restores_original_plain_clipboard() {
-    let mut clipboard =
-        FakeClipboard::new("same", ClipboardPollOutcome::Captured("same".into()));
+    let mut clipboard = FakeClipboard::new("same", ClipboardPollOutcome::Captured("same".into()));
 
     assert_eq!(
         capture_with_restore(&mut clipboard),
@@ -180,11 +190,11 @@ fn changed_but_unreadable_clipboard_still_restores_backup() {
 
 #[test]
 fn absent_text_backup_clears_the_selection_copy() {
-    let mut clipboard =
-        FakeClipboard::new("", ClipboardPollOutcome::Captured("selected".into()));
+    let mut clipboard = FakeClipboard::new("", ClipboardPollOutcome::Captured("selected".into()));
     clipboard.has_text = false;
 
     assert!(capture_with_restore(&mut clipboard).is_ok());
+    assert!(!clipboard.has_text);
     assert_eq!(clipboard.contents, ClipboardContents::plain(""));
     assert_eq!(clipboard.restores, 1);
 }

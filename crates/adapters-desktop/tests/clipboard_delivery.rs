@@ -3,9 +3,9 @@
 use openless_desktop_host::insertion::clipboard_delivery;
 
 use clipboard_delivery::{ClipboardDelivery, DispatchError};
+use openless_core::shared_types::InsertStatus;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
-use openless_core::shared_types::InsertStatus;
 
 #[derive(Default)]
 struct Board {
@@ -408,20 +408,558 @@ fn a_successful_set_without_retained_text_is_not_a_copy_receipt() {
     assert!(clipboard_delivery::copy_with(&mut Lost, "complete result", || true).is_err());
 }
 
-
 #[test]
 fn stable_ordinary_paste_restores_on_dispatch_without_requiring_a_receipt() {
     for restore in [false, true] {
         let board = Arc::new(Mutex::new(Board::default()));
         external_copy(&board, "old clipboard");
         let mut clipboard = Clipboard::new(&board);
-        assert_eq!(clipboard_delivery::insert_with(
-            &mut clipboard, "完整 result\n尾", restore, None, || true,
-        ), InsertStatus::PasteSent);
+        assert_eq!(
+            clipboard_delivery::insert_with(
+                &mut clipboard,
+                "完整 result\n尾",
+                restore,
+                None,
+                || true,
+            ),
+            InsertStatus::PasteSent
+        );
         let board = board.lock().unwrap();
         assert_eq!(board.dispatched, ["完整 result\n尾"]);
         assert_eq!(board.consumed, ["完整 result\n尾"]);
-        assert_eq!(board.text.as_deref(),
-            Some(if restore { "old clipboard" } else { "完整 result\n尾" }));
+        assert_eq!(
+            board.text.as_deref(),
+            Some(if restore {
+                "old clipboard"
+            } else {
+                "完整 result\n尾"
+            })
+        );
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RichState {
+    Empty,
+    Text(String),
+    NonText,
+}
+
+type BackupHook = Box<dyn FnOnce(&mut RichBoard) + Send>;
+
+struct RichBoard {
+    state: RichState,
+    revision: Option<u64>,
+    backup_calls: usize,
+    text_reads: usize,
+    text_writes: usize,
+    clears: usize,
+    intents: Vec<openless_desktop_host::insertion::lease::WriteIntent>,
+    dispatched: Vec<String>,
+    backup_error: bool,
+    on_backup: Option<BackupHook>,
+    crlf_normalize_on_write: bool,
+}
+
+impl Default for RichBoard {
+    fn default() -> Self {
+        Self {
+            state: RichState::Empty,
+            revision: Some(1),
+            backup_calls: 0,
+            text_reads: 0,
+            text_writes: 0,
+            clears: 0,
+            intents: Vec::new(),
+            dispatched: Vec::new(),
+            backup_error: false,
+            on_backup: None,
+            crlf_normalize_on_write: false,
+        }
+    }
+}
+
+struct RichClipboard {
+    board: Arc<Mutex<RichBoard>>,
+    native_verified: bool,
+    receipt: Option<u64>,
+    coordinator:
+        Option<Arc<openless_desktop_host::insertion::lease::LeaseCoordinator<RichLeaseBackend>>>,
+    lease_window: Duration,
+}
+
+struct RichLeaseBackend(Arc<Mutex<RichBoard>>);
+
+impl openless_desktop_host::insertion::lease::LeaseBackend for RichLeaseBackend {
+    fn current_revision(&self) -> Option<u64> {
+        self.0.lock().unwrap().revision
+    }
+
+    fn restore_if_revision(
+        &self,
+        snapshot: &openless_desktop_host::insertion::lease::ClipboardSnapshot,
+        expected: u64,
+    ) -> Result<bool, String> {
+        use openless_desktop_host::insertion::lease::{ClipboardSnapshot, WriteIntent};
+        let mut board = self.0.lock().unwrap();
+        if board.revision != Some(expected) {
+            return Ok(false);
+        }
+        match snapshot {
+            ClipboardSnapshot::Text(text) => {
+                board.state = RichState::Text(text.clone());
+                board.revision = Some(expected + 1);
+                board.text_writes += 1;
+                board.intents.push(WriteIntent::Restore);
+                Ok(true)
+            }
+            ClipboardSnapshot::Empty => {
+                board.state = RichState::Empty;
+                board.revision = Some(expected + 1);
+                board.clears += 1;
+                Ok(true)
+            }
+            ClipboardSnapshot::NonText => Ok(false),
+        }
+    }
+}
+
+impl RichClipboard {
+    fn new(board: &Arc<Mutex<RichBoard>>, native_verified: bool) -> Self {
+        Self {
+            board: Arc::clone(board),
+            native_verified,
+            receipt: None,
+            coordinator: None,
+            lease_window: Duration::from_millis(60),
+        }
+    }
+
+    fn with_coordinator(
+        board: &Arc<Mutex<RichBoard>>,
+        coordinator: &Arc<
+            openless_desktop_host::insertion::lease::LeaseCoordinator<RichLeaseBackend>,
+        >,
+        lease_window: Duration,
+    ) -> Self {
+        Self {
+            board: Arc::clone(board),
+            native_verified: true,
+            receipt: None,
+            coordinator: Some(Arc::clone(coordinator)),
+            lease_window,
+        }
+    }
+}
+
+impl ClipboardDelivery for RichClipboard {
+    fn text(&mut self) -> Result<Option<String>, String> {
+        let mut board = self.board.lock().unwrap();
+        board.text_reads += 1;
+        match &board.state {
+            RichState::Text(text) => Ok(Some(text.clone())),
+            RichState::Empty | RichState::NonText => Ok(None),
+        }
+    }
+
+    fn backup_snapshot(
+        &mut self,
+    ) -> Result<
+        (
+            openless_desktop_host::insertion::lease::ClipboardSnapshot,
+            Option<u64>,
+        ),
+        String,
+    > {
+        use openless_desktop_host::insertion::lease::ClipboardSnapshot;
+        let mut board = self.board.lock().unwrap();
+        board.backup_calls += 1;
+        if board.backup_error {
+            return Err("clipboard occupied".into());
+        }
+        let rev = board.revision;
+        let snap = match &board.state {
+            RichState::Empty => ClipboardSnapshot::Empty,
+            RichState::Text(text) => ClipboardSnapshot::Text(text.clone()),
+            RichState::NonText => ClipboardSnapshot::NonText,
+        };
+        if let Some(hook) = board.on_backup.take() {
+            hook(&mut board);
+        }
+        Ok((snap, rev))
+    }
+
+    fn set_text(&mut self, text: &str) -> Result<(), String> {
+        self.write_text_with_intent(
+            text,
+            None,
+            openless_desktop_host::insertion::lease::WriteIntent::Explicit,
+        )?;
+        Ok(())
+    }
+
+    fn write_text_with_intent(
+        &mut self,
+        text: &str,
+        expected: Option<u64>,
+        intent: openless_desktop_host::insertion::lease::WriteIntent,
+    ) -> Result<bool, String> {
+        let mut board = self.board.lock().unwrap();
+        if let Some(exp) = expected {
+            if board.revision != Some(exp) {
+                return Ok(false);
+            }
+        }
+        let stored = if board.crlf_normalize_on_write {
+            text.replace("\r\n", "\n").replace('\n', "\r\n")
+        } else {
+            text.to_string()
+        };
+        board.state = RichState::Text(stored);
+        board.text_writes += 1;
+        board.intents.push(intent);
+        board.revision = board.revision.map(|rev| rev + 1);
+        self.receipt = board.revision;
+        Ok(true)
+    }
+
+    fn clear_if_revision(&mut self, expected: Option<u64>) -> Result<bool, String> {
+        let Some(exp) = expected else {
+            return Ok(false);
+        };
+        let mut board = self.board.lock().unwrap();
+        if board.revision != Some(exp) {
+            return Ok(false);
+        }
+        board.state = RichState::Empty;
+        board.clears += 1;
+        board.revision = Some(exp + 1);
+        self.receipt = board.revision;
+        Ok(true)
+    }
+
+    fn verifies_write_natively(&self) -> bool {
+        self.native_verified
+    }
+
+    fn sequence(&self) -> Option<u64> {
+        self.board.lock().unwrap().revision
+    }
+
+    fn owned_sequence(&self) -> Option<u64> {
+        self.receipt
+    }
+
+    fn owns_write(&mut self, receipt: Option<u64>) -> bool {
+        receipt.is_some() && self.receipt == receipt && self.sequence() == receipt
+    }
+
+    fn paste(&mut self) -> Result<(), DispatchError> {
+        let mut board = self.board.lock().unwrap();
+        if let RichState::Text(text) = &board.state {
+            let text = text.clone();
+            board.dispatched.push(text);
+        }
+        Ok(())
+    }
+
+    fn wait_for_consumption(&mut self) {}
+
+    fn wait_for_active_lease(&mut self) {
+        if let Some(coord) = &self.coordinator {
+            coord.wait_for_active_lease();
+        }
+    }
+
+    fn has_active_consuming_lease(&mut self) -> bool {
+        self.coordinator
+            .as_ref()
+            .is_some_and(|coord| coord.has_active_consuming_lease())
+    }
+
+    fn inspect_inherited_backup(
+        &mut self,
+    ) -> Option<(
+        openless_desktop_host::insertion::lease::ClipboardSnapshot,
+        u64,
+    )> {
+        self.coordinator
+            .as_ref()
+            .and_then(|coord| coord.inspect_inherited_backup())
+    }
+
+    fn clear_expired_lease(&mut self) {
+        if let Some(coord) = &self.coordinator {
+            coord.clear_lease();
+        }
+    }
+
+    fn settle_expired_lease_unless(&mut self, skip_if_revision: Option<u64>) {
+        if let Some(coord) = &self.coordinator {
+            coord.settle_expired_restore_unless(skip_if_revision);
+        }
+    }
+
+    fn supports_deferred_lease(&self) -> bool {
+        self.coordinator.is_some()
+    }
+
+    fn handoff_deferred_lease(
+        &mut self,
+        mut lease: openless_desktop_host::insertion::lease::DeferredPasteLease,
+    ) -> bool {
+        let Some(coord) = &self.coordinator else {
+            return false;
+        };
+        lease.window = self.lease_window;
+        coord.register(lease)
+    }
+}
+
+#[test]
+fn no_restore_paste_and_explicit_copy_skip_backup_and_avoid_redundant_reads() {
+    use openless_desktop_host::insertion::lease::WriteIntent;
+    let board = Arc::new(Mutex::new(RichBoard {
+        state: RichState::NonText,
+        backup_error: true,
+        ..Default::default()
+    }));
+    let mut clipboard = RichClipboard::new(&board, true);
+    assert_eq!(
+        clipboard_delivery::insert_with(&mut clipboard, "direct paste", false, None, || true),
+        InsertStatus::PasteSent
+    );
+    {
+        let guard = board.lock().unwrap();
+        assert_eq!(guard.backup_calls, 0);
+        assert_eq!(guard.text_reads, 0);
+        assert_eq!(guard.text_writes, 1);
+        assert_eq!(guard.dispatched, ["direct paste"]);
+        assert_eq!(guard.intents, [WriteIntent::Explicit]);
+    }
+
+    let rev = clipboard_delivery::copy_with(&mut clipboard, "explicit copy", || true).unwrap();
+    assert_eq!(rev, Some(3));
+    let guard = board.lock().unwrap();
+    assert_eq!(guard.backup_calls, 0);
+    assert_eq!(guard.text_reads, 0);
+    assert_eq!(guard.text_writes, 2);
+}
+
+#[test]
+fn non_text_clipboard_is_preserved_on_restore_paste_while_explicit_copy_is_allowed() {
+    let board = Arc::new(Mutex::new(RichBoard {
+        state: RichState::NonText,
+        ..Default::default()
+    }));
+    let mut clipboard = RichClipboard::new(&board, true);
+    assert_eq!(
+        clipboard_delivery::insert_with(&mut clipboard, "temp paste", true, None, || true),
+        InsertStatus::Failed
+    );
+    {
+        let guard = board.lock().unwrap();
+        assert_eq!(guard.state, RichState::NonText);
+        assert_eq!(guard.revision, Some(1));
+        assert_eq!(guard.text_writes, 0);
+        assert!(guard.dispatched.is_empty());
+    }
+    assert!(clipboard_delivery::copy_with(&mut clipboard, "manual copy", || true).is_ok());
+    assert_eq!(
+        board.lock().unwrap().state,
+        RichState::Text("manual copy".into())
+    );
+}
+
+#[test]
+fn empty_clipboard_restores_by_clearing_instead_of_writing_empty_string() {
+    let board = Arc::new(Mutex::new(RichBoard {
+        state: RichState::Empty,
+        ..Default::default()
+    }));
+    let mut clipboard = RichClipboard::new(&board, true);
+    assert_eq!(
+        clipboard_delivery::insert_with(&mut clipboard, "pasted", true, None, || true),
+        InsertStatus::PasteSent
+    );
+    let guard = board.lock().unwrap();
+    assert_eq!(guard.state, RichState::Empty);
+    assert_eq!(guard.text_writes, 1);
+    assert_eq!(guard.clears, 1);
+    assert_eq!(guard.dispatched, ["pasted"]);
+}
+
+#[test]
+fn none_revision_refuses_blind_writes_and_user_copy_after_backup_aborts_cleanly() {
+    let no_rev_board = Arc::new(Mutex::new(RichBoard {
+        state: RichState::Text("user".into()),
+        revision: None,
+        ..Default::default()
+    }));
+    let mut no_rev = RichClipboard::new(&no_rev_board, true);
+    assert_eq!(
+        clipboard_delivery::insert_with(&mut no_rev, "paste", true, None, || true),
+        InsertStatus::Failed
+    );
+    assert!(
+        !clipboard_delivery::copy_if_current_with(&mut no_rev, "fallback", None, || true).unwrap()
+    );
+    assert!(!no_rev.set_text_if_revision("blind", None).unwrap());
+    assert_eq!(no_rev_board.lock().unwrap().text_writes, 0);
+
+    // User changes clipboard right between backup and write while expected == None.
+    let race_board = Arc::new(Mutex::new(RichBoard {
+        state: RichState::Text("old".into()),
+        revision: Some(5),
+        on_backup: Some(Box::new(|board| {
+            board.state = RichState::Text("fresh user copy".into());
+            board.revision = Some(6);
+        })),
+        ..Default::default()
+    }));
+    let mut race = RichClipboard::new(&race_board, true);
+    assert_eq!(
+        clipboard_delivery::insert_with(&mut race, "paste", true, None, || true),
+        InsertStatus::NotRequested
+    );
+    let guard = race_board.lock().unwrap();
+    assert_eq!(guard.state, RichState::Text("fresh user copy".into()));
+    assert_eq!(guard.revision, Some(6));
+    assert!(guard.dispatched.is_empty());
+}
+
+#[test]
+fn windows_crlf_normalization_on_readback_does_not_fail_retention_or_ownership() {
+    use openless_desktop_host::insertion::lease::same_clipboard_text;
+    assert!(same_clipboard_text("a\nb\nc", "a\r\nb\r\nc"));
+    assert!(same_clipboard_text("a\r\nb", "a\nb"));
+    assert!(!same_clipboard_text("a\rb", "a\nb"));
+    assert!(!same_clipboard_text("a\n\nb", "a\nb"));
+
+    let board = Arc::new(Mutex::new(RichBoard {
+        state: RichState::Text("orig\nline".into()),
+        crlf_normalize_on_write: true,
+        ..Default::default()
+    }));
+    let mut clipboard = RichClipboard::new(&board, false);
+    assert!(clipboard_delivery::copy_with(&mut clipboard, "line1\nline2", || true).is_ok());
+    assert_eq!(
+        clipboard_delivery::insert_with(&mut clipboard, "paste1\npaste2", true, None, || true),
+        InsertStatus::PasteSent
+    );
+    assert_eq!(
+        board.lock().unwrap().state,
+        RichState::Text("line1\r\nline2".into())
+    );
+}
+
+#[test]
+fn deferred_lease_releases_global_lock_protects_consumption_chains_and_flushes_on_exit() {
+    use openless_desktop_host::insertion::lease::LeaseCoordinator;
+
+    // 1. Releases global lock immediately while protecting consumption against competing copy.
+    let board = Arc::new(Mutex::new(RichBoard {
+        state: RichState::Text("original".into()),
+        ..Default::default()
+    }));
+    let coordinator = LeaseCoordinator::with_poll_slice(
+        Arc::new(RichLeaseBackend(Arc::clone(&board))),
+        Duration::from_millis(5),
+    );
+    let window = Duration::from_millis(160);
+    let mut a = RichClipboard::with_coordinator(&board, &coordinator, window);
+    let started = std::time::Instant::now();
+    assert_eq!(
+        clipboard_delivery::insert_with(&mut a, "result A", true, None, || true),
+        InsertStatus::PasteSent
+    );
+    {
+        let _non_clipboard_op = clipboard_delivery::lock();
+        assert!(
+            coordinator.has_active_consuming_lease(),
+            "global delivery lock must be acquirable while the consumption window is still active"
+        );
+    }
+
+    // Competing explicit copy waits for Paste A's consumption window, then cancels restore.
+    let mut b = RichClipboard::with_coordinator(&board, &coordinator, window);
+    clipboard_delivery::copy_with(&mut b, "explicit B", || true).unwrap();
+    assert!(
+        started.elapsed() >= Duration::from_millis(120),
+        "explicit copy must respect in-flight paste consumption window"
+    );
+    std::thread::sleep(Duration::from_millis(40));
+    assert_eq!(
+        board.lock().unwrap().state,
+        RichState::Text("explicit B".into())
+    );
+
+    // 2. Chained second temporary paste inherits true original (never restores "result 1").
+    let mut c1 = RichClipboard::with_coordinator(&board, &coordinator, Duration::from_millis(40));
+    assert_eq!(
+        clipboard_delivery::insert_with(&mut c1, "result 1", true, None, || true),
+        InsertStatus::PasteSent
+    );
+    let mut c2 = RichClipboard::with_coordinator(&board, &coordinator, Duration::from_millis(40));
+    assert_eq!(
+        clipboard_delivery::insert_with(&mut c2, "result 2", true, None, || true),
+        InsertStatus::PasteSent
+    );
+    coordinator.flush_on_exit();
+    assert_eq!(
+        board.lock().unwrap().state,
+        RichState::Text("explicit B".into())
+    );
+}
+
+#[test]
+fn deferred_lease_external_copy_aborts_wait_early_and_exit_flush_restores_empty_board() {
+    use openless_desktop_host::insertion::lease::LeaseCoordinator;
+
+    // External user copy during a long consumption window unblocks immediately & wins over restore.
+    let board = Arc::new(Mutex::new(RichBoard {
+        state: RichState::Text("before".into()),
+        ..Default::default()
+    }));
+    let coordinator = LeaseCoordinator::with_poll_slice(
+        Arc::new(RichLeaseBackend(Arc::clone(&board))),
+        Duration::from_millis(5),
+    );
+    let mut a = RichClipboard::with_coordinator(&board, &coordinator, Duration::from_millis(400));
+    assert_eq!(
+        clipboard_delivery::insert_with(&mut a, "pasted", true, None, || true),
+        InsertStatus::PasteSent
+    );
+    {
+        let mut guard = board.lock().unwrap();
+        guard.state = RichState::Text("external user copy".into());
+        guard.revision = guard.revision.map(|r| r + 1);
+    }
+    let started = std::time::Instant::now();
+    coordinator.flush_on_exit();
+    assert!(started.elapsed() < Duration::from_millis(150));
+    assert_eq!(
+        board.lock().unwrap().state,
+        RichState::Text("external user copy".into())
+    );
+
+    // Exit flush on an originally empty clipboard restores it to genuinely Empty.
+    let empty_board = Arc::new(Mutex::new(RichBoard {
+        state: RichState::Empty,
+        ..Default::default()
+    }));
+    let empty_coord = LeaseCoordinator::with_poll_slice(
+        Arc::new(RichLeaseBackend(Arc::clone(&empty_board))),
+        Duration::from_millis(5),
+    );
+    let mut c =
+        RichClipboard::with_coordinator(&empty_board, &empty_coord, Duration::from_millis(30));
+    assert_eq!(
+        clipboard_delivery::insert_with(&mut c, "temporary", true, None, || true),
+        InsertStatus::PasteSent
+    );
+    empty_coord.flush_on_exit();
+    let guard = empty_board.lock().unwrap();
+    assert_eq!(guard.state, RichState::Empty);
+    assert_eq!(guard.clears, 1);
 }

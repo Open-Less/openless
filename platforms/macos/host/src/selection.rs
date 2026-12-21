@@ -226,6 +226,9 @@ pub(crate) fn insert_selection_result(
 
     if !target.is_native_bound() {
         let expected = *target.original_clipboard.lock();
+        if expected.is_none() {
+            return selection_result_fallback(target, text);
+        }
         let status = crate::insertion::TextInserter::new().insert_guarded(
             text,
             false,

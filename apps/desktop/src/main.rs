@@ -76,12 +76,13 @@ mod host_document;
 mod hotkey;
 #[cfg_attr(
     target_os = "macos",
-    path = "../../../platforms/macos/host/src/insertion.rs"
+    path = "../../../platforms/macos/host/src/insertion/mod.rs"
 )]
 #[cfg_attr(
     target_os = "windows",
-    path = "../../../platforms/windows/host/src/insertion.rs"
+    path = "../../../platforms/windows/host/src/insertion/mod.rs"
 )]
+mod insertion_native;
 mod insertion;
 #[cfg_attr(
     target_os = "macos",
@@ -185,6 +186,7 @@ fn main() -> anyhow::Result<()> {
         let _entered = desktop_host::runtime::handle().enter();
         connect(root, main_thread, sender, inbox)
     });
+    crate::insertion::flush_pending_clipboard_restore();
     drop(_enter);
     runtime.shutdown_timeout(std::time::Duration::from_secs(3));
     result

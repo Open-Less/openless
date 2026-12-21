@@ -727,8 +727,12 @@ impl Workspace {
                                         .collect::<Vec<_>>()
                                         .join("\n\n");
                                     if !text.is_empty() {
-                                        s.copy(text, cx);
-                                        s.history.originals = None;
+                                        let selected = s.history.originals.clone();
+                                        s.copy_with_success(text, cx, move |s, _, _| {
+                                            if s.history.originals == selected {
+                                                s.history.originals = None;
+                                            }
+                                        });
                                     }
                                 })),
                         )

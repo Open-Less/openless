@@ -2953,6 +2953,8 @@ impl NativeTextInsertionSession {
                     &text,
                     || windows_paste_target_allows(params.insert_at_current_cursor, &target),
                 ))
+            } else if crate::selection::selection_insertion_target_is_cancelled(&target) {
+                map_insert_status(crate::types::InsertStatus::NotRequested)
             } else {
                 log::info!(
                     "[core-adapter] Windows foreground window changed; copying transcript to clipboard without pasting"
@@ -3095,24 +3097,9 @@ fn windows_clipboard_paste_fallback_guarded(
     still_current: impl FnMut() -> bool,
 ) -> crate::types::InsertStatus {
     let inserter = crate::insertion::TextInserter::new();
-    let status = inserter.insert_via_clipboard_fallback_guarded(
-        text,
-        params.restore_clipboard_after_paste,
-        params.paste_shortcut,
-        still_current,
-    );
-    log::info!(
-        "[core-adapter] Windows clipboard paste fallback finished status={status:?} shortcut={:?}",
-        params.paste_shortcut
-    );
-    if matches!(
-        status,
-        crate::types::InsertStatus::Failed | crate::types::InsertStatus::NotRequested
-    ) {
-        inserter.copy_fallback(text)
-    } else {
-        status
-    }
+    // The transaction itself reports CopiedFallback when it still owns
+    // the paste. A rejected write must never be retried as a blind copy.
+    inserter.insert_guarded(text, params.restore_clipboard_after_paste, params.paste_shortcut, None, still_current)
 }
 
 fn windows_unicode_fallback(

@@ -1077,14 +1077,9 @@ impl NativeTextInsertionSession {
                         && (follow_cursor
                             || crate::selection::dictation_destination_is_current(&target))
                 };
-                let status = inserter.insert_guarded(&text, restore, shortcut, None, current);
-                if status == crate::types::InsertStatus::NotRequested
-                    && !current()
-                    && !crate::selection::selection_insertion_target_is_cancelled(&target)
-                {
-                    return map_insert_status(inserter.copy_fallback(&text));
-                }
-                map_insert_status(status)
+                // A foreign clipboard change or cancellation must survive
+                // a simultaneous focus change after the initial target check.
+                map_insert_status(inserter.insert_guarded(&text, restore, shortcut, None, current))
             })
             .await
             .map_err(|error| {

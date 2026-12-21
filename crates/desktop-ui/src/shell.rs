@@ -298,7 +298,7 @@ pub struct Workspace {
     page_body_key: u64,
     self_rev: u64,
     last_theme_state: Option<(bool, &'static str, &'static str, u32)>,
-    copy_id: u64,
+    copy_state: CopyTracker,
     pub size: Size<f32>,
 }
 
@@ -387,7 +387,7 @@ impl Workspace {
             page_body_key: 0,
             self_rev: 0,
             last_theme_state: None,
-            copy_id: 0,
+            copy_state: CopyTracker::default(),
             loading: false,
             initialized_interface: false,
             reload_after: None,
@@ -1068,25 +1068,58 @@ impl Workspace {
         self.motion.preview.fade_out(w)
     }
 
+    pub(crate) fn copy_with_success(
+        &mut self,
+        text: String,
+        cx: &mut Context<Self>,
+        on_success: impl FnOnce(&mut Self, u64, &mut Context<Self>) + 'static,
+    ) {
+        let Some(seq) = self.copy_state.begin() else {
+            return;
+        };
+        let platform = self.desktop.platform.clone();
+        self.work(
+            cx,
+            run_copy_blocking(text, move |text| platform.copy_fallback(text)),
+            move |s, result, cx| {
+                if let Err(error) = &result {
+                    log::warn!("[openless:copy] clipboard write failed: {error}");
+                }
+                let Some(completion) = s.copy_state.finish(seq, result.is_ok()) else {
+                    return;
+                };
+                s.copied = None;
+                s.toast_status(s.t(completion.toast_key), completion.tone, cx);
+                if completion.succeeded {
+                    on_success(s, completion.seq, cx);
+                }
+            },
+        );
+    }
+
     pub fn copy_record(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Some(record) = self.records.iter().find(|r| r.id == id) {
-            cx.write_to_clipboard(ClipboardItem::new_string(record.final_text.clone()));
-            self.copied = Some(id.to_owned());
-            self.copy_id += 1;
-            let seq = self.copy_id;
-            self.toast_status(self.t("common.copied"), ToastTone::Done, cx);
-            cx.notify();
+        let Some(text) = self
+            .records
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| r.final_text.clone())
+        else {
+            return;
+        };
+        let id = id.to_owned();
+        self.copy_with_success(text, cx, move |s, seq, cx| {
+            s.copied = Some(id);
             cx.spawn(async move |this, cx| {
                 Timer::after(Duration::from_millis(1500)).await;
                 let _ = this.update(cx, |s, cx| {
-                    if seq == s.copy_id {
+                    if s.copy_state.should_clear_copied(seq) {
                         s.copied = None;
                         cx.notify();
                     }
                 });
             })
             .detach();
-        }
+        });
     }
 
     pub fn click(
@@ -1617,5 +1650,175 @@ impl Render for Workspace {
             shell,
             (self.page, self.changed, self.modal_id(), self.has_dialog()),
         )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CopyCompletion {
+    seq: u64,
+    succeeded: bool,
+    toast_key: &'static str,
+    tone: ToastTone,
+}
+
+#[derive(Default)]
+struct CopyTracker {
+    in_flight: bool,
+    seq: u64,
+}
+
+impl CopyTracker {
+    fn begin(&mut self) -> Option<u64> {
+        if self.in_flight {
+            return None;
+        }
+        self.in_flight = true;
+        self.seq = self.seq.wrapping_add(1);
+        Some(self.seq)
+    }
+
+    fn finish(&mut self, seq: u64, ok: bool) -> Option<CopyCompletion> {
+        if self.seq != seq {
+            return None;
+        }
+        self.in_flight = false;
+        Some(if ok {
+            CopyCompletion {
+                seq,
+                succeeded: true,
+                toast_key: "common.copied",
+                tone: ToastTone::Done,
+            }
+        } else {
+            CopyCompletion {
+                seq,
+                succeeded: false,
+                toast_key: "insertFallbackCard.copyFailed",
+                tone: ToastTone::Error,
+            }
+        })
+    }
+
+    fn should_clear_copied(&self, seq: u64) -> bool {
+        self.seq == seq
+    }
+}
+
+async fn run_copy_blocking(
+    text: String,
+    copy: impl FnOnce(&str) -> anyhow::Result<()> + Send + 'static,
+) -> anyhow::Result<()> {
+    tokio::task::spawn_blocking(move || copy(&text))
+        .await
+        .map_err(anyhow::Error::from)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CopyCompletion, CopyTracker, ToastTone, run_copy_blocking};
+    use crate::locale::{LANGUAGES, Language};
+
+    #[test]
+    fn copy_tracker_serializes_attempts_and_guards_stale_timers() {
+        let mut tracker = CopyTracker::default();
+        assert_eq!(tracker.begin(), Some(1));
+        assert_eq!(tracker.begin(), None);
+        assert_eq!(tracker.finish(99, true), None);
+        assert_eq!(tracker.begin(), None);
+
+        assert_eq!(
+            tracker.finish(1, false),
+            Some(CopyCompletion {
+                seq: 1,
+                succeeded: false,
+                toast_key: "insertFallbackCard.copyFailed",
+                tone: ToastTone::Error,
+            })
+        );
+        assert_eq!(tracker.begin(), Some(2));
+        assert_eq!(
+            tracker.finish(2, true),
+            Some(CopyCompletion {
+                seq: 2,
+                succeeded: true,
+                toast_key: "common.copied",
+                tone: ToastTone::Done,
+            })
+        );
+        assert!(!tracker.should_clear_copied(1));
+        assert!(tracker.should_clear_copied(2));
+    }
+
+    #[test]
+    fn copy_feedback_keys_exist_in_all_locales_without_placeholders() {
+        for &(code, _) in LANGUAGES {
+            let lang = Language::new(code);
+            let ok = lang
+                .find("common.copied")
+                .unwrap_or_else(|| panic!("missing common.copied for {code}"));
+            let err = lang
+                .find("insertFallbackCard.copyFailed")
+                .unwrap_or_else(|| panic!("missing insertFallbackCard.copyFailed for {code}"));
+            assert!(!ok.trim().is_empty(), "empty common.copied for {code}");
+            assert!(
+                !err.trim().is_empty(),
+                "empty insertFallbackCard.copyFailed for {code}"
+            );
+            assert!(!ok.contains("{{"), "placeholder in common.copied for {code}");
+            assert!(
+                !err.contains("{{"),
+                "placeholder in insertFallbackCard.copyFailed for {code}"
+            );
+            assert_ne!(ok, err, "identical copy messages for {code}");
+        }
+    }
+
+    #[test]
+    fn run_copy_blocking_executes_off_thread_and_hides_diagnostics_and_content() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("current-thread runtime");
+        let caller_thread = std::thread::current().id();
+        let mut tracker = CopyTracker::default();
+        let lang = Language::new("en");
+
+        let ok_seq = tracker.begin().expect("begin ok");
+        let ok_res = rt.block_on(run_copy_blocking("hello".to_owned(), move |text| {
+            assert_eq!(text, "hello");
+            assert_ne!(std::thread::current().id(), caller_thread);
+            Ok(())
+        }));
+        let ok_done = tracker
+            .finish(ok_seq, ok_res.is_ok())
+            .expect("ok completion");
+        assert!(ok_done.succeeded);
+        assert_eq!(ok_done.tone, ToastTone::Done);
+        assert_eq!(ok_done.toast_key, "common.copied");
+
+        let err_seq = tracker.begin().expect("begin err");
+        let secret = "private-dictation-secret";
+        let err_res = rt.block_on(run_copy_blocking(secret.to_owned(), move |text| {
+            assert_eq!(text, secret);
+            assert_ne!(std::thread::current().id(), caller_thread);
+            Err(anyhow::anyhow!("wl-copy diagnostic: {secret}"))
+        }));
+        let err_done = tracker
+            .finish(err_seq, err_res.is_ok())
+            .expect("err completion");
+        assert!(!err_done.succeeded);
+        assert_eq!(err_done.tone, ToastTone::Error);
+        let toast = lang.t(err_done.toast_key);
+        assert!(!toast.contains(secret));
+        assert!(!toast.contains("wl-copy"));
+
+        let panic_seq = tracker.begin().expect("begin panic");
+        let panic_res = rt.block_on(run_copy_blocking("boom".to_owned(), |_| {
+            panic!("simulated clipboard backend panic");
+        }));
+        let panic_done = tracker
+            .finish(panic_seq, panic_res.is_ok())
+            .expect("panic completion");
+        assert!(!panic_done.succeeded);
+        assert_eq!(tracker.begin(), Some(panic_seq + 1));
     }
 }

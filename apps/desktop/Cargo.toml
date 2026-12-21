@@ -43,7 +43,6 @@ cpal.workspace = true
 anyhow = "1"
 auto-launch = "=0.6.0"
 async-channel = "2"
-arboard = { version = "3", default-features = false }
 base64 = "0.23"
 chrono = { version = "0.4", features = ["serde"] }
 tempfile = "3"
