@@ -142,6 +142,10 @@ impl LinuxLocalAsrRuntime {
         if !self.supports_model(&target) {
             return Err(unsupported());
         }
+        // Normal dictation and the UI's immediate preload both enter through
+        // load_snapshot. Ensure the pinned native runtime is installed here so
+        // a valid local model can cold-start without a separate setup action.
+        self.ensure_engine(target.runtime).await?;
         #[cfg(all(target_os = "linux", feature = "local-asr"))]
         engine::prepare_in(self.data_dir.clone(), false)
             .await

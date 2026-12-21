@@ -634,7 +634,15 @@ impl Fcitx5InsertionSession {
     async fn insert_or_copy(&self, text: String) -> Result<InsertOutcome, BackendError> {
         if self.target.released.load(std::sync::atomic::Ordering::Acquire) { return Err(BackendError::new(BackendErrorCode::Cancelled, "Fcitx target is released")); }
         if !self.target.captured.load(std::sync::atomic::Ordering::Acquire) {
-            return if self.clipboard_fallback { self.copy_only(text).await } else { Err(BackendError::new(BackendErrorCode::Cancelled, "original Fcitx target was not captured")) };
+            return if self.clipboard_fallback {
+                self.copy_only(text).await
+            } else {
+                Err(BackendError::new(
+                    BackendErrorCode::InvalidState,
+                    "the original Fcitx target was not captured",
+                )
+                .target_unavailable())
+            };
         }
         let clipboard_fallback = self.clipboard_fallback;
         Box::pin(async move {
@@ -779,8 +787,10 @@ async fn settle_delivery<F: std::future::Future<Output = Result<InsertOutcome, B
     result: Result<InsertOutcome, BackendError>, material: bool, clipboard_fallback: bool, copy: impl FnOnce() -> F,
 ) -> Result<InsertOutcome, BackendError> {
     match result {
-        Err(error) if clipboard_fallback && error.code != BackendErrorCode::OutcomeUnknown
-            && !(material && error.code == BackendErrorCode::Cancelled) => copy().await,
+        Err(error)
+            if error.code != BackendErrorCode::OutcomeUnknown
+                && (clipboard_fallback || error.is_target_unavailable())
+                && !(material && error.code == BackendErrorCode::Cancelled) => copy().await,
         result => result,
     }
 }
@@ -802,9 +812,10 @@ fn commit_dictation_target(ticket: &str, text: &str) -> Result<(), BackendError>
     }) {
         Ok(true) => Ok(()),
         Ok(false) => Err(BackendError::new(
-            BackendErrorCode::Cancelled,
+            BackendErrorCode::InvalidState,
             "the captured dictation target is unavailable",
-        )),
+        )
+        .target_unavailable()),
         Err(error) => Err(unknown_write(error)),
     }
 }
@@ -1628,6 +1639,29 @@ mod tests {
         }
         running.store(false, Ordering::Release);
         server.join().unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn unavailable_captured_target_uses_safe_clipboard_recovery_even_when_optional_fallback_is_off() {
+        let mut copied = false;
+        let result = settle_delivery(
+            Err(BackendError::new(
+                BackendErrorCode::InvalidState,
+                "the captured dictation target is unavailable",
+            )
+            .target_unavailable()),
+            false,
+            false,
+            || async {
+                copied = true;
+                Ok(InsertOutcome::CopiedFallback)
+            },
+        )
+        .await
+        .unwrap();
+        assert!(copied);
+        assert_eq!(result, InsertOutcome::CopiedFallback);
     }
 
     #[cfg(target_os = "linux")]
