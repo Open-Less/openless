@@ -59,6 +59,8 @@ struct UserPreferencesWire {
     audio_cue_on_record: bool,
     #[serde(default)]
     silence_auto_stop_enabled: bool,
+    #[serde(default)]
+    enter_stop_enabled: bool,
     #[serde(default = "default_silence_auto_stop_seconds")]
     silence_auto_stop_seconds: f32,
     #[serde(default)]
@@ -565,6 +567,7 @@ impl UserPreferencesWire {
             low_latency_dictation_enabled: wire.low_latency_dictation_enabled,
             audio_cue_on_record: wire.audio_cue_on_record,
             silence_auto_stop_enabled: wire.silence_auto_stop_enabled,
+            enter_stop_enabled: wire.enter_stop_enabled,
             silence_auto_stop_seconds: wire.silence_auto_stop_seconds,
             microphone_device_name: wire.microphone_device_name,
             voice_activation_enabled: wire.voice_activation_enabled,

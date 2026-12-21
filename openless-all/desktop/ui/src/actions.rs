@@ -833,6 +833,22 @@ impl Workspace {
         };
         let key = e.keystroke.key.as_str();
         self.ui.last_trigger = Some(std::time::Instant::now());
+        #[cfg(target_os = "linux")]
+        if key == "enter"
+            && !e.is_held
+            && !e.keystroke.modifiers.modified()
+            && !self.settings.keys.is_capturing()
+            && let Some(session_id) = self.desktop.core.try_enter_stop_session()
+        {
+            let core = self.desktop.core.clone();
+            tokio::spawn(async move {
+                if let Err(error) = core.stop_dictation_from_enter(session_id).await {
+                    log::warn!("[ui] Enter stop failed: {error}");
+                }
+            });
+            cx.stop_propagation();
+            return;
+        }
         if cmd
             && e.keystroke.modifiers.shift
             && !e.keystroke.modifiers.alt

@@ -6262,6 +6262,88 @@ impl OpenLessBackend {
             .or(state.dictation_start_output_target)
     }
 
+    /// Nonblocking live-session lookup for native keyboard hooks. Reads the
+    /// lock-free committed Toggle+enter-stop policy and tries the state lock
+    /// without waiting for disk writes or state writers.
+    pub fn try_enter_stop_session(&self) -> Option<SessionId> {
+        if !self.preferences.toggle_enter_stop_active() {
+            return None;
+        }
+        let state = self.state.try_read().ok()?;
+        if !matches!(
+            state.dictation.phase,
+            DictationPhase::Starting | DictationPhase::Recording
+        ) {
+            return None;
+        }
+        let output_target = state
+            .dictation_context
+            .as_ref()
+            .map(|context| context.output_target)
+            .or(state.dictation_start_output_target)
+            .unwrap_or_default();
+        if matches!(
+            output_target,
+            DictationOutputTarget::Qa
+                | DictationOutputTarget::VoiceEdit
+                | DictationOutputTarget::AskComposer
+        ) {
+            return None;
+        }
+        state.dictation.session_id
+    }
+
+    /// Revalidates persisted Toggle+enter-stop policy and active session
+    /// identity outside the native hook, then stops that exact session.
+    pub async fn stop_dictation_from_enter(
+        &self,
+        session_id: SessionId,
+    ) -> Result<Option<DictationResult>, BackendError> {
+        let preferences = self.get_preferences();
+        if !preferences.enter_stop_enabled
+            || preferences.hotkey.mode != crate::shared_types::HotkeyMode::Toggle
+        {
+            return Ok(None);
+        }
+        {
+            let state = self.state.read().expect("backend state lock poisoned");
+            let output_target = state
+                .dictation_context
+                .as_ref()
+                .map(|context| context.output_target)
+                .or(state.dictation_start_output_target)
+                .unwrap_or_default();
+            if state.dictation.session_id != Some(session_id)
+                || !matches!(
+                    state.dictation.phase,
+                    DictationPhase::Starting | DictationPhase::Recording
+                )
+                || matches!(
+                    output_target,
+                    DictationOutputTarget::Qa
+                        | DictationOutputTarget::VoiceEdit
+                        | DictationOutputTarget::AskComposer
+                )
+            {
+                return Ok(None);
+            }
+        }
+        match self.stop_dictation_session(session_id).await {
+            Ok(result) => Ok(Some(result)),
+            Err(error)
+                if matches!(
+                    error.code,
+                    BackendErrorCode::Busy
+                        | BackendErrorCode::InvalidState
+                        | BackendErrorCode::Cancelled
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// Restore the original processing clock when a queued segment returns to the foreground.
     pub fn dictation_submitted_at(&self, id: SessionId) -> Option<std::time::Instant> {
         self.state
@@ -24368,6 +24450,116 @@ mod tests {
         use chrono::Datelike;
         assert_eq!(document["evidence"][0]["day"].as_i64().unwrap(), i64::from(backend.clock.today_local().num_days_from_ce()));
         assert!(backend.expression_profile_directions().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn enter_stop_lookup_is_nonblocking_opt_in_and_fenced_to_active_toggle_session() {
+        use crate::shared_types::HotkeyMode;
+        let (backend, _) = backend();
+        let backend = Arc::new(backend);
+        backend.start().await.unwrap();
+
+        // Off by default: active Toggle recording is unaffected.
+        let mut prefs = backend.get_preferences();
+        prefs.hotkey.mode = HotkeyMode::Toggle;
+        assert!(!prefs.enter_stop_enabled);
+        backend.repositories().preferences.set(prefs).unwrap();
+
+        let first = backend.start_dictation().await.unwrap();
+        assert_eq!(backend.try_enter_stop_session(), None);
+        assert!(backend.stop_dictation_from_enter(first).await.unwrap().is_none());
+        assert_eq!(backend.snapshot().dictation.phase, DictationPhase::Recording);
+
+        // Enabling applies immediately; lookup never waits on preferences or state writers.
+        let mut prefs = backend.get_preferences();
+        prefs.enter_stop_enabled = true;
+        backend.repositories().preferences.set(prefs).unwrap();
+        assert_eq!(backend.try_enter_stop_session(), Some(first));
+
+        for block_preferences in [true, false] {
+            let prefs_guard = block_preferences.then(|| backend.preferences.cloud_sync_access());
+            let state_guard = (!block_preferences).then(|| backend.state.write().unwrap());
+            let (tx, rx) = std::sync::mpsc::channel();
+            let lookup_backend = Arc::clone(&backend);
+            let handle = std::thread::spawn(move || {
+                let _ = tx.send(lookup_backend.try_enter_stop_session());
+            });
+            let result = rx.recv_timeout(std::time::Duration::from_secs(1));
+            drop(state_guard);
+            drop(prefs_guard);
+            handle.join().unwrap();
+            assert_eq!(result.unwrap(), block_preferences.then_some(first));
+        }
+
+        // Stale SessionId cannot stop a new session.
+        backend.cancel_dictation(None).await.unwrap();
+        let second = backend.start_dictation().await.unwrap();
+        assert!(backend.stop_dictation_from_enter(first).await.unwrap().is_none());
+        assert_eq!(backend.snapshot().dictation.phase, DictationPhase::Recording);
+
+        // Matching SessionId stops once; repeated stop is a no-op and never starts a recording.
+        assert!(backend.stop_dictation_from_enter(second).await.unwrap().is_some());
+        assert!(backend.stop_dictation_from_enter(second).await.unwrap().is_none());
+        assert_eq!(backend.try_enter_stop_session(), None);
+
+        // Non-Toggle modes and excluded output targets (Qa / VoiceEdit / AskComposer) are rejected.
+        for mode in [HotkeyMode::Hold, HotkeyMode::Auto, HotkeyMode::DoubleClick] {
+            let mut prefs = backend.get_preferences();
+            prefs.hotkey.mode = mode;
+            prefs.enter_stop_enabled = true;
+            backend.repositories().preferences.set(prefs).unwrap();
+            let id = backend.start_dictation().await.unwrap();
+            assert_eq!(backend.try_enter_stop_session(), None);
+            assert!(backend.stop_dictation_from_enter(id).await.unwrap().is_none());
+            backend.cancel_dictation(None).await.unwrap();
+        }
+        let mut prefs = backend.get_preferences();
+        prefs.hotkey.mode = HotkeyMode::Toggle;
+        prefs.enter_stop_enabled = true;
+        backend.repositories().preferences.set(prefs).unwrap();
+        for output_target in [
+            DictationOutputTarget::Qa,
+            DictationOutputTarget::VoiceEdit,
+            DictationOutputTarget::AskComposer,
+        ] {
+            let id = backend
+                .start_dictation_with_options(DictationStartOptions {
+                    insert_text: false,
+                    output_target,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            assert_eq!(backend.try_enter_stop_session(), None);
+            assert!(backend.stop_dictation_from_enter(id).await.unwrap().is_none());
+            backend.cancel_dictation(None).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn enter_stop_captures_and_finishes_session_during_starting_phase() {
+        use crate::shared_types::HotkeyMode;
+        let (backend, _) = backend();
+        let backend = Arc::new(backend);
+        backend.start().await.unwrap();
+        let mut prefs = backend.get_preferences();
+        prefs.hotkey.mode = HotkeyMode::Toggle;
+        prefs.enter_stop_enabled = true;
+        backend.repositories().preferences.set(prefs).unwrap();
+
+        let id = SessionId::new();
+        {
+            let mut state = backend.state.write().unwrap();
+            state.dictation.phase = DictationPhase::Starting;
+            state.dictation.session_id = Some(id);
+            state.dictation_start_output_target = Some(DictationOutputTarget::ForegroundApp);
+        }
+        assert_eq!(backend.try_enter_stop_session(), Some(id));
+        {
+            let mut state = backend.state.write().unwrap();
+            state.dictation_start_output_target = Some(DictationOutputTarget::AskComposer);
+        }
+        assert_eq!(backend.try_enter_stop_session(), None);
     }
 
 }

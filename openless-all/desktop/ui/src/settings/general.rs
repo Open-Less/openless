@@ -188,6 +188,13 @@ impl Workspace {
                 body: (v.hotkey.mode == HotkeyMode::Toggle).then(|| {
                     col()
                         .child(self.switch_row(
+                            "/enterStopEnabled",
+                            "settings.recording.enterStopLabel",
+                            "settings.recording.enterStopDesc",
+                            v.enter_stop_enabled,
+                            cx,
+                        ))
+                        .child(self.switch_row(
                             "/silenceAutoStopEnabled",
                             "settings.recording.silenceAutoStopLabel",
                             "settings.recording.silenceAutoStopDesc",

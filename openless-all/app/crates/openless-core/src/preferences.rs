@@ -3,6 +3,7 @@
 use crate::fs_ops::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use serde_json::{Map, Value};
@@ -311,16 +312,23 @@ fn backup_unparseable_preferences(path: &Path, bytes: &[u8]) -> Result<PathBuf, 
     Ok(backup)
 }
 
+fn toggle_enter_stop_enabled(preferences: &UserPreferences) -> bool {
+    preferences.enter_stop_enabled
+        && preferences.hotkey.mode == crate::shared_types::HotkeyMode::Toggle
+}
+
 pub struct PreferencesStore {
     path: PathBuf,
     doc: Option<DocHandle>,
     profile: PlatformProfile,
     state: Mutex<UserPreferences>,
+    toggle_enter_stop_active: AtomicBool,
     document_authority: std::sync::Arc<crate::host_document::permission::DocumentAuthority>,
 }
 
 pub(crate) struct PreferencesAccess<'a> {
     state: std::sync::MutexGuard<'a, UserPreferences>,
+    toggle_enter_stop_active: &'a AtomicBool,
     authority: &'a crate::host_document::permission::DocumentAuthority,
     enabled: bool,
 }
@@ -337,6 +345,8 @@ impl std::ops::DerefMut for PreferencesAccess<'_> {
 }
 impl Drop for PreferencesAccess<'_> {
     fn drop(&mut self) {
+        self.toggle_enter_stop_active
+            .store(toggle_enter_stop_enabled(&self.state), Ordering::Release);
         if self.enabled != self.state.cursor_context_enabled {
             self.authority.invalidate();
         }
@@ -389,11 +399,13 @@ impl PreferencesStore {
                 || read_preferences(&doc, profile),
             )?
         };
+        let toggle_enter_stop_active = AtomicBool::new(toggle_enter_stop_enabled(&preferences));
         Ok(Self {
             path,
             doc: Some(doc),
             profile: profile.clone(),
             state: Mutex::new(preferences),
+            toggle_enter_stop_active,
             document_authority: Default::default(),
         })
     }
@@ -418,11 +430,14 @@ impl PreferencesStore {
         let path = path.into();
         let doc = (!path.as_os_str().is_empty())
             .then(|| DocHandle::open(&Scope::file(path.clone()), "preferences.json"));
+        let preferences = UserPreferences::default_for_profile(profile);
+        let toggle_enter_stop_active = AtomicBool::new(toggle_enter_stop_enabled(&preferences));
         Self {
             path,
             doc,
             profile: profile.clone(),
-            state: Mutex::new(UserPreferences::default_for_profile(profile)),
+            state: Mutex::new(preferences),
+            toggle_enter_stop_active,
             document_authority: Default::default(),
         }
     }
@@ -509,7 +524,14 @@ impl PreferencesStore {
         (state.clone(), permit)
     }
 
+    /// Lock-free committed policy check for native keyboard hooks.
+    pub(crate) fn toggle_enter_stop_active(&self) -> bool {
+        self.toggle_enter_stop_active.load(Ordering::Acquire)
+    }
+
     fn document_transition(&self, previous: &UserPreferences, next: &UserPreferences) {
+        self.toggle_enter_stop_active
+            .store(toggle_enter_stop_enabled(next), Ordering::Release);
         if previous.cursor_context_enabled != next.cursor_context_enabled {
             self.document_authority.invalidate();
         }
@@ -529,6 +551,7 @@ impl PreferencesStore {
         (
             PreferencesAccess {
                 state,
+                toggle_enter_stop_active: &self.toggle_enter_stop_active,
                 enabled,
                 authority: &self.document_authority,
             },

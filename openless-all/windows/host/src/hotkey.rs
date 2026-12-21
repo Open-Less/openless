@@ -1,10 +1,13 @@
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::mpsc::{self, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use parking_lot::RwLock;
 
+use openless_desktop_host::enter_stop::{
+    enter_stop_event, EnterKey, EnterStopProvider, EnterStopState,
+};
 use openless_desktop_host::shift_translation;
 use shift_translation::ShiftTranslationGesture;
 pub use shift_translation::{ShiftTranslationContext, ShiftTranslationSource};
@@ -251,6 +254,27 @@ pub fn set_esc_exclusive(active: bool) {
 fn esc_exclusive() -> bool {
     ESC_EXCLUSIVE.load(std::sync::atomic::Ordering::SeqCst)
 }
+
+static ENTER_STOP_PROVIDER: OnceLock<RwLock<Option<EnterStopProvider>>> = OnceLock::new();
+
+pub fn set_enter_stop_provider(provider: EnterStopProvider) {
+    *ENTER_STOP_PROVIDER
+        .get_or_init(|| RwLock::new(None))
+        .write() = Some(provider);
+}
+
+pub fn clear_enter_stop_provider() {
+    if let Some(slot) = ENTER_STOP_PROVIDER.get() {
+        *slot.write() = None;
+    }
+}
+
+fn enter_stop_session() -> Option<openless_core::SessionId> {
+    let provider = ENTER_STOP_PROVIDER
+        .get()
+        .and_then(|slot| slot.read().as_ref().cloned());
+    provider.and_then(|provider| provider())
+}
 type StartupTx<T> = mpsc::Sender<Result<T, HotkeyInstallError>>;
 
 struct ListenerThread<T> {
@@ -472,13 +496,18 @@ mod platform {
         update_shared_modifier_shortcuts, HotkeyAdapter, HotkeyCombinedEdge, HotkeyEvent, Shared,
         StartupTx,
     };
-    use crate::types::{HotkeyAdapterKind, HotkeyBinding, HotkeyInstallError, HotkeyTrigger};
+    use crate::types::{
+        HotkeyAdapterKind, HotkeyBinding, HotkeyInstallError, HotkeyMode, HotkeyTrigger,
+    };
 
     const WM_KEYDOWN: usize = 0x0100;
     const WM_KEYUP: usize = 0x0101;
     const WM_SYSKEYDOWN: usize = 0x0104;
     const WM_SYSKEYUP: usize = 0x0105;
 
+    const LLKHF_LOWER_IL_INJECTED: u32 = 0x02;
+    const LLKHF_INJECTED: u32 = 0x10;
+    const VK_RETURN: u32 = 0x0D;
     const VK_ESCAPE: u32 = 0x1B;
     const VK_SHIFT: u32 = 0x10;
     const VK_CONTROL: u32 = 0x11;
@@ -588,6 +617,7 @@ mod platform {
         combo_tx: Sender<HotkeyCombinedEdge>,
         hook: std::sync::Mutex<Option<HHOOK>>,
         mouse_hook: std::sync::Mutex<Option<HHOOK>>,
+        enter_stop: parking_lot::Mutex<super::EnterStopState>,
     }
 
     fn run_listen_loop(
@@ -605,6 +635,7 @@ mod platform {
             combo_tx,
             hook: std::sync::Mutex::new(None),
             mouse_hook: std::sync::Mutex::new(None),
+            enter_stop: parking_lot::Mutex::new(super::EnterStopState::default()),
         }));
         HOOK_CONTEXT.set(context);
 
@@ -718,17 +749,19 @@ mod platform {
         if code == HC_ACTION as i32 && lparam.0 != 0 {
             if let Some(ctx) = callback_context() {
                 let keyboard = *(lparam.0 as *const KBDLLHOOKSTRUCT);
+                let keyboard_flags = keyboard.flags.0;
+                let injected =
+                    (keyboard_flags & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED)) != 0;
                 let vk_code = crate::side_aware_combo::normalize_windows_vk(
                     keyboard.vkCode,
                     keyboard.scanCode,
-                    keyboard.flags.0 & LLKHF_EXTENDED.0 != 0,
+                    keyboard_flags & LLKHF_EXTENDED.0 != 0,
                 );
-                const INJECTED: u32 = 0x10;
-                if keyboard.flags.0 & INJECTED == 0 {
+                if keyboard_flags & LLKHF_INJECTED == 0 {
                     if matches!(wparam.0, WM_KEYDOWN | WM_SYSKEYDOWN) { openless_core::dictation_references::note_input_activity(); }
                     let down = matches!(wparam.0, WM_KEYDOWN | WM_SYSKEYDOWN);
                     if down || matches!(wparam.0, WM_KEYUP | WM_SYSKEYUP) {
-                        let extended = keyboard.flags.0 & LLKHF_EXTENDED.0 != 0;
+                        let extended = keyboard_flags & LLKHF_EXTENDED.0 != 0;
                         let key = match (vk_code, extended) {
                             (0x26, true) => Some(crate::capsule_style_menu::Key::ArrowUp),
                             (0x28, true) => Some(crate::capsule_style_menu::Key::ArrowDown),
@@ -748,7 +781,14 @@ mod platform {
                         }
                     }
                 }
-                if dispatch_keyboard_event(ctx, vk_code, wparam.0) {
+                if dispatch_keyboard_event_with_details(
+                    ctx,
+                    vk_code,
+                    keyboard.scanCode,
+                    keyboard_flags,
+                    wparam.0,
+                    injected,
+                ) {
                     return LRESULT(1);
                 }
             }
@@ -774,10 +814,68 @@ mod platform {
         trigger_to_vk_code(trigger) as u16
     }
 
+    #[cfg(test)]
     fn dispatch_keyboard_event(ctx: &CallbackContext, vk_code: u32, message: usize) -> bool {
-        if ctx.shared.recording_active.load(Ordering::SeqCst) {
+        dispatch_keyboard_event_with_details(ctx, vk_code, 0, 0, message, false)
+    }
+
+    fn windows_modifiers_down() -> bool {
+        #[cfg(test)]
+        {
+            false
+        }
+        #[cfg(not(test))]
+        unsafe {
+            use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+            [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN]
+                .into_iter()
+                .any(|vk| GetAsyncKeyState(vk as i32) < 0)
+        }
+    }
+
+    fn dispatch_keyboard_event_with_details(
+        ctx: &CallbackContext,
+        vk_code: u32,
+        scan_code: u32,
+        flags: u32,
+        message: usize,
+        injected: bool,
+    ) -> bool {
+        let pressed = matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN);
+        let recording_shortcut = ctx.shared.recording_active.load(Ordering::SeqCst);
+        let enter_shortcut_consumed = vk_code == VK_RETURN
+            && !recording_shortcut
+            && crate::side_aware_combo::platform::dispatch_vk(vk_code, pressed);
+        let enter_consume = if vk_code == VK_RETURN {
+            let key = if flags & LLKHF_EXTENDED.0 != 0 || scan_code == 0xE01C {
+                super::EnterKey::Keypad
+            } else {
+                super::EnterKey::Main
+            };
+            let eligible = pressed
+                && !recording_shortcut
+                && !enter_shortcut_consumed
+                && ctx.shared.binding.read().mode == HotkeyMode::Toggle
+                && !windows_modifiers_down();
+            let decision = super::enter_stop_event(
+                &mut ctx.enter_stop.lock(),
+                key,
+                pressed,
+                injected,
+                eligible,
+                super::enter_stop_session,
+            );
+            if let Some(session_id) = decision.stop {
+                send_or_log(&ctx.tx, HotkeyEvent::StopRequested { session_id });
+            }
+            decision.consume
+        } else {
+            false
+        };
+
+        if recording_shortcut {
             let trigger = ctx.shared.binding.read().trigger;
-            if matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN)
+            if pressed
                 && trigger != HotkeyTrigger::Custom
                 && vk_code == trigger_to_vk_code(trigger)
             {
@@ -791,9 +889,8 @@ mod platform {
                     );
                 }
             }
-            return false;
+            return enter_consume;
         }
-        let pressed = matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN);
         let other = unsafe {
             use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
             let controller = held_recording_key(&ctx.shared);
@@ -838,7 +935,10 @@ mod platform {
             return esc_exclusive();
         }
 
-        if crate::side_aware_combo::platform::dispatch_vk(vk_code, pressed) {
+        if enter_shortcut_consumed
+            || (vk_code != VK_RETURN
+                && crate::side_aware_combo::platform::dispatch_vk(vk_code, pressed))
+        {
             if pressed {
                 crate::side_aware_combo::handle_companion_key_down();
                 note_companion_key_down(ctx);
@@ -849,6 +949,10 @@ mod platform {
         if pressed && !is_modifier_vk(vk_code) {
             crate::side_aware_combo::handle_companion_key_down();
             note_companion_key_down(ctx);
+        }
+
+        if enter_consume {
+            return true;
         }
 
         let swallow_optional = handle_optional_modifier_trigger(
@@ -1067,6 +1171,7 @@ mod platform {
                     combo_tx: combo_abort_tx,
                     hook: std::sync::Mutex::new(None),
                     mouse_hook: std::sync::Mutex::new(None),
+                    enter_stop: parking_lot::Mutex::new(super::super::EnterStopState::default()),
                 },
                 rx,
                 combo_abort_rx,

@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use openless_core::{HotkeyRuntimeTarget, UserPreferences};
+use openless_core::{HotkeyRuntimeTarget, SessionId, UserPreferences};
 
 use crate::LinuxHotkeyEvent;
 
@@ -120,6 +120,7 @@ impl X11Api {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum X11Action {
     Dictation,
+    EnterStop(SessionId),
     Qa,
     QuickNote,
     Selection,
@@ -139,6 +140,9 @@ impl X11Action {
                 press_id,
                 at: Instant::now(),
             },
+            Self::EnterStop(session_id) => {
+                LinuxHotkeyEvent::DictationEnterStopRequested { session_id }
+            }
             Self::Qa => LinuxHotkeyEvent::QaPressed,
             Self::QuickNote => LinuxHotkeyEvent::QuickNotePressed,
             Self::Selection => LinuxHotkeyEvent::SelectionPolishPressed,
@@ -192,7 +196,10 @@ pub fn should_enable_x11_fallback(
     !has_wayland && has_x11 && !fcitx5_ready
 }
 
-fn collect_grab_specs(target: &HotkeyRuntimeTarget) -> Vec<RawGrabSpec> {
+fn collect_grab_specs(
+    target: &HotkeyRuntimeTarget,
+    enter_stop: Option<SessionId>,
+) -> Vec<RawGrabSpec> {
     let mut specs = Vec::new();
     let mut push_binding = |binding: &openless_core::shared_types::ShortcutBinding, action: X11Action| {
         if binding.primary.is_empty() || crate::settings::is_bare_modifier_binding(binding) {
@@ -237,13 +244,24 @@ fn collect_grab_specs(target: &HotkeyRuntimeTarget) -> Vec<RawGrabSpec> {
             }
         }
     }
+    if let Some(session_id) = enter_stop {
+        for symbol in [0xff0d_u32, 0xff8d_u32] {
+            if !specs.iter().any(|spec| spec.symbol == symbol && spec.states == 0) {
+                specs.push(RawGrabSpec {
+                    symbol,
+                    states: 0,
+                    action: X11Action::EnterStop(session_id),
+                });
+            }
+        }
+    }
     specs
 }
 
 pub struct X11HotkeyListener {
     queue: Arc<Mutex<VecDeque<LinuxHotkeyEvent>>>,
     waker: Arc<Mutex<Option<std::thread::Thread>>>,
-    desired: Arc<Mutex<HotkeyRuntimeTarget>>,
+    desired: Arc<Mutex<(HotkeyRuntimeTarget, Option<SessionId>)>>,
     active: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     worker: Option<std::thread::JoinHandle<()>>,
@@ -262,9 +280,12 @@ impl X11HotkeyListener {
         let api = X11Api::load()?;
         let queue = Arc::new(Mutex::new(VecDeque::new()));
         let waker: Arc<Mutex<Option<std::thread::Thread>>> = Arc::new(Mutex::new(None));
-        let desired = Arc::new(Mutex::new(HotkeyRuntimeTarget::from_preferences(
-            preferences,
-            &crate::default_linux_platform_profile(),
+        let desired = Arc::new(Mutex::new((
+            HotkeyRuntimeTarget::from_preferences(
+                preferences,
+                &crate::default_linux_platform_profile(),
+            ),
+            None,
         )));
         let active = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
@@ -313,10 +334,17 @@ impl X11HotkeyListener {
         *self.waker.lock().unwrap() = Some(thread);
     }
 
-    pub fn sync_preferences(&self, preferences: &UserPreferences) {
-        let next = HotkeyRuntimeTarget::from_preferences(
-            preferences,
-            &crate::default_linux_platform_profile(),
+    pub fn sync_preferences(
+        &self,
+        preferences: &UserPreferences,
+        enter_stop_session: Option<SessionId>,
+    ) {
+        let next = (
+            HotkeyRuntimeTarget::from_preferences(
+                preferences,
+                &crate::default_linux_platform_profile(),
+            ),
+            enter_stop_session,
         );
         let mut guard = self.desired.lock().unwrap();
         if *guard != next {
@@ -346,7 +374,7 @@ fn run_x11_loop(
     api: X11Api,
     queue: Arc<Mutex<VecDeque<LinuxHotkeyEvent>>>,
     waker: Arc<Mutex<Option<std::thread::Thread>>>,
-    desired: Arc<Mutex<HotkeyRuntimeTarget>>,
+    desired: Arc<Mutex<(HotkeyRuntimeTarget, Option<SessionId>)>>,
     active: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     ready_tx: std::sync::mpsc::SyncSender<bool>,
@@ -362,7 +390,7 @@ fn run_x11_loop(
         active.store(true, Ordering::Release);
         let _ = ready_tx.send(true);
 
-        let mut current_target: Option<HotkeyRuntimeTarget> = None;
+        let mut current_target: Option<(HotkeyRuntimeTarget, Option<SessionId>)> = None;
         let mut grabbed: Vec<(c_int, c_uint)> = Vec::new();
         let mut lookup: HashMap<(u8, c_uint), RawGrabSpec> = HashMap::new();
         let mut held: HashMap<(u8, c_uint), (u64, RawGrabSpec)> = HashMap::new();
@@ -374,7 +402,7 @@ fn run_x11_loop(
                     (api.ungrab_key)(display, keycode, mask, root);
                 }
                 lookup.clear();
-                let specs = collect_grab_specs(&next_target);
+                let specs = collect_grab_specs(&next_target.0, next_target.1);
                 let mut keymap = [0 as c_char; 32];
                 (api.query_keymap)(display, keymap.as_mut_ptr());
                 if specs.iter().any(|spec| {
@@ -500,12 +528,31 @@ mod tests {
             },
             ..Default::default()
         };
-        let specs = collect_grab_specs(&HotkeyRuntimeTarget::from_preferences(
-            &prefs,
-            &crate::default_linux_platform_profile(),
-        ));
+        let specs = collect_grab_specs(
+            &HotkeyRuntimeTarget::from_preferences(
+                &prefs,
+                &crate::default_linux_platform_profile(),
+            ),
+            None,
+        );
         assert!(specs.iter().any(|spec| spec.action == X11Action::SkipAuto
             && spec.symbol == 0x20
             && spec.states == 12));
+        assert!(!specs.iter().any(|spec| matches!(spec.action, X11Action::EnterStop(_))));
+
+        let session_id = SessionId::new();
+        let armed = collect_grab_specs(
+            &HotkeyRuntimeTarget::from_preferences(
+                &prefs,
+                &crate::default_linux_platform_profile(),
+            ),
+            Some(session_id),
+        );
+        assert!(armed.iter().any(|spec| spec.action == X11Action::EnterStop(session_id)
+            && spec.symbol == 0xff0d
+            && spec.states == 0));
+        assert!(armed.iter().any(|spec| spec.action == X11Action::EnterStop(session_id)
+            && spec.symbol == 0xff8d
+            && spec.states == 0));
     }
 }

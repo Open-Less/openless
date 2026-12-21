@@ -95,6 +95,31 @@ pub fn spawn(
                         .ok();
                 }
                 global.set_waker(std::thread::current());
+                {
+                    let hotkey_thread = std::thread::current();
+                    let wake_backend = Arc::clone(&backend);
+                    runtime.spawn(async move {
+                        let mut events = wake_backend.subscribe();
+                        loop {
+                            match events.recv().await {
+                                Ok(event)
+                                    if matches!(
+                                        event.kind,
+                                        openless_core::BackendEventKind::DictationStateChanged(_)
+                                            | openless_core::BackendEventKind::PreferencesChanged(_)
+                                    ) =>
+                                {
+                                    hotkey_thread.unpark();
+                                }
+                                Err(openless_core::EventRecvError::Lagged(_)) => {
+                                    hotkey_thread.unpark();
+                                }
+                                Err(openless_core::EventRecvError::Closed) => break,
+                                _ => {}
+                            }
+                        }
+                    });
+                }
                 println!("[linux] 热键监听已启动（听写 / QA）");
                 let mut translation_at: Option<std::time::Instant> = None;
                 let quick_note_gate = Arc::new(tokio::sync::Mutex::new(()));
@@ -103,6 +128,8 @@ pub fn spawn(
                 let mut lease = crate::shortcut_capture::Lease::default();
                 let mut fcitx_lease = None;
                 let mut resume_x11 = false;
+                let mut fcitx_enter_stop_sent: Option<(Option<String>, String)> = None;
+                let mut fcitx_enter_stop_unsupported = false;
                 loop {
                     let prefs = backend.get_preferences();
                     let mut release = None;
@@ -129,6 +156,15 @@ pub fn spawn(
                     let expired = lease.expired();
                     if expired { lease.release(lease.owner().unwrap()); }
                     if lease.owner().is_some() {
+                        if listener.is_some()
+                            && !fcitx_enter_stop_unsupported
+                            && fcitx_enter_stop_sent
+                                .as_ref()
+                                .is_some_and(|(_, id)| !id.is_empty())
+                        {
+                            let _ = openless_linux_host::set_fcitx5_dictation_enter_stop_session("");
+                            fcitx_enter_stop_sent = Some((registered_owner.clone(), String::new()));
+                        }
                         global.drain();
                         if let Some(listener) = &listener { listener.drain(|_| {}); }
                         std::thread::park_timeout(std::time::Duration::from_millis(100));
@@ -155,6 +191,8 @@ pub fn spawn(
                         if owner!=registered_owner {
                             registered_owner=None;
                             if owner.is_some() {
+                                fcitx_enter_stop_sent = None;
+                                fcitx_enter_stop_unsupported = false;
                                 match openless_linux_host::LinuxSettingsRuntime::reapply_hotkeys(&prefs) {
                                     Ok(())=>registered_owner=owner,
                                     Err(error)=>log::warn!("[fcitx] deferred hotkey registration failed: {:?}",error.code),
@@ -181,9 +219,29 @@ pub fn spawn(
                             }
                         }
                     }
+                    let enter_stop_session = backend.try_enter_stop_session();
+                    if listener.is_some() && !fcitx_enter_stop_unsupported {
+                        let desired = enter_stop_session
+                            .map(|id| id.to_string())
+                            .unwrap_or_default();
+                        let cache_key = (registered_owner.clone(), desired.clone());
+                        if fcitx_enter_stop_sent.as_ref() != Some(&cache_key) {
+                            match openless_linux_host::set_fcitx5_dictation_enter_stop_session(&desired) {
+                                Ok(()) => fcitx_enter_stop_sent = Some(cache_key),
+                                Err(error) => {
+                                    if error.message.contains("Unknown method")
+                                        || error.message.contains("UnknownMethod")
+                                    {
+                                        fcitx_enter_stop_unsupported = true;
+                                    }
+                                    log::debug!("[fcitx] could not update Enter stop session: {error}");
+                                }
+                            }
+                        }
+                    }
                     let mut events = global.drain();
                     if let Some(x11) = &x11_listener {
-                        x11.sync_preferences(&prefs);
+                        x11.sync_preferences(&prefs, enter_stop_session);
                         x11_active.store(x11.is_active(), std::sync::atomic::Ordering::Release);
                         for event in x11.drain() {
                             if !global.owns(&event) {
@@ -219,6 +277,14 @@ pub fn spawn(
                             DictationHotkeyEdge::Combined { press_id, at },
                             false,
                         ),
+                        LinuxHotkeyEvent::DictationEnterStopRequested { session_id } => {
+                            let backend = Arc::clone(&backend);
+                            runtime.spawn(async move {
+                                if let Err(error) = backend.stop_dictation_from_enter(session_id).await {
+                                    log::warn!("[hotkey] Enter stop failed: {error}");
+                                }
+                            });
+                        }
                         LinuxHotkeyEvent::SelectionPolishPressed => {
                             if voice_edit.take_arm() && backend.get_preferences().voice_edit_enabled
                             {

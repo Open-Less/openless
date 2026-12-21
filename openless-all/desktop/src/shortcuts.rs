@@ -401,6 +401,13 @@ impl Platform {
                     }));
                 }
                 HotkeyEvent::FnRecordingPressed => {}
+                HotkeyEvent::StopRequested { session_id } => {
+                    runtime::handle().block_on(async move {
+                        if let Err(err) = core.stop_dictation_from_enter(session_id).await {
+                            log::warn!("[shortcuts] Enter stop failed: {err}");
+                        }
+                    });
+                }
             }
         })?;
         let weak = Arc::downgrade(&core);
@@ -727,6 +734,14 @@ impl openless_ui::Platform for Platform {
                 keys.picker_conflicts,
             ))
         });
+        let enter_core = Arc::downgrade(core);
+        let enter_capturing = self.capturing.clone();
+        hotkey::set_enter_stop_provider(Arc::new(move || {
+            if enter_capturing.load(Ordering::Acquire) {
+                return None;
+            }
+            enter_core.upgrade()?.try_enter_stop_session()
+        }));
         self.replace(
             Target::from_preferences(&core.get_preferences(), core.platform_profile()),
             false,
@@ -803,6 +818,7 @@ impl openless_ui::Platform for Platform {
         self.settings.close();
         crate::capsule_picker::stop();
         *self.registered.lock() = Registration::default();
+        hotkey::clear_enter_stop_provider();
         hotkey::set_esc_exclusive(false);
         openless_desktop_host::native_audio_cue::stop();
     }

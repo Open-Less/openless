@@ -1,10 +1,13 @@
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::mpsc::{self, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use parking_lot::RwLock;
 
+use openless_desktop_host::enter_stop::{
+    enter_stop_event, EnterKey, EnterStopProvider, EnterStopState,
+};
 use openless_desktop_host::shift_translation;
 use shift_translation::ShiftTranslationGesture;
 pub use shift_translation::{ShiftTranslationContext, ShiftTranslationSource};
@@ -32,6 +35,30 @@ pub enum HotkeyEvent {
     SelectionPolishShortcutPressed,
     SelectionPolishShortcutReleased,
     FnRecordingPressed,
+    StopRequested {
+        session_id: openless_core::SessionId,
+    },
+}
+
+static ENTER_STOP_PROVIDER: OnceLock<RwLock<Option<EnterStopProvider>>> = OnceLock::new();
+
+pub fn set_enter_stop_provider(provider: EnterStopProvider) {
+    *ENTER_STOP_PROVIDER
+        .get_or_init(|| RwLock::new(None))
+        .write() = Some(provider);
+}
+
+pub fn clear_enter_stop_provider() {
+    if let Some(slot) = ENTER_STOP_PROVIDER.get() {
+        *slot.write() = None;
+    }
+}
+
+fn enter_stop_session() -> Option<openless_core::SessionId> {
+    let provider = ENTER_STOP_PROVIDER
+        .get()
+        .and_then(|slot| slot.read().as_ref().cloned());
+    provider.and_then(|provider| provider())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -642,6 +669,8 @@ pub(crate) mod platform {
     const FLAG_MASK_SECONDARY_FN: CgEventFlags = 0x0080_0000;
 
     const ESC_KEYCODE: i64 = 53;
+    const MAIN_ENTER_KEYCODE: i64 = 36;
+    const KEYPAD_ENTER_KEYCODE: i64 = 76;
     const NX_SUBTYPE_AUX_CONTROL_BUTTONS: i16 = 8;
     const NX_NUM_SCANNED_SPECIAL_KEYS: u16 = 24;
     const FN_TAP_MAX_DURATION: std::time::Duration = std::time::Duration::from_millis(350);
@@ -652,6 +681,7 @@ pub(crate) mod platform {
         cancel_tx: Sender<()>,
         combo_tx: Sender<HotkeyCombinedEdge>,
         fn_pressed_at: parking_lot::Mutex<Option<std::time::Instant>>,
+        enter_stop: parking_lot::Mutex<super::EnterStopState>,
         handles: Arc<MacShutdownHandles>,
 
     }
@@ -687,6 +717,7 @@ pub(crate) mod platform {
             cancel_tx,
             combo_tx,
             fn_pressed_at: parking_lot::Mutex::new(None),
+            enter_stop: parking_lot::Mutex::new(super::EnterStopState::default()),
             handles: Arc::clone(&handles),
 
         }));
@@ -760,6 +791,7 @@ pub(crate) mod platform {
                 crate::host_document::macos::record_learning_key(-1, 0, false);
                 crate::capsule_style_menu::invalidate();
                 reset_shared_held_state(&ctx.shared);
+                ctx.enter_stop.lock().reset();
                 crate::mouse_dictation::release();
                 if let Some(tap) = *ctx.handles.tap.lock().unwrap() {
                     unsafe { CGEventTapEnable(tap, true) };
@@ -826,31 +858,40 @@ pub(crate) mod platform {
             }
             KEY_DOWN => {
                 let keycode = unsafe { CGEventGetIntegerValueField(event, KEYBOARD_EVENT_KEYCODE) };
-                if !ctx.shared.recording_active.load(Ordering::SeqCst)
+                let flags = unsafe { CGEventGetFlags(event) };
+                let shortcut_consumed = !ctx.shared.recording_active.load(Ordering::SeqCst)
                     && crate::side_aware_combo::platform::dispatch_keycode(
                         keycode,
                         false,
-                        unsafe { CGEventGetFlags(event) },
+                        flags,
                         true,
-                    )
-                {
+                    );
+                let enter_consumed = handle_enter_key(
+                    ctx,
+                    keycode,
+                    true,
+                    flags,
+                    event_is_synthetic(event),
+                    shortcut_consumed,
+                );
+                if shortcut_consumed {
                     crate::side_aware_combo::handle_companion_key_down();
                     note_companion_key_down(ctx);
                     return std::ptr::null_mut();
                 }
                 handle_key_down(ctx, event);
-                if keycode == ESC_KEYCODE && esc_exclusive() {
+                if (keycode == ESC_KEYCODE && esc_exclusive()) || enter_consumed {
                     return std::ptr::null_mut();
                 }
             }
             KEY_UP => {
                 let keycode = unsafe { CGEventGetIntegerValueField(event, KEYBOARD_EVENT_KEYCODE) };
-                if crate::side_aware_combo::platform::dispatch_keycode(
-                    keycode,
-                    false,
-                    unsafe { CGEventGetFlags(event) },
-                    false,
-                ) {
+                let flags = unsafe { CGEventGetFlags(event) };
+                let enter_consumed =
+                    handle_enter_key(ctx, keycode, false, flags, event_is_synthetic(event), false);
+                if crate::side_aware_combo::platform::dispatch_keycode(keycode, false, flags, false)
+                    || enter_consumed
+                {
                     return std::ptr::null_mut();
                 }
             }
@@ -860,6 +901,59 @@ pub(crate) mod platform {
             _ => {}
         }
         event
+    }
+
+    fn enter_key(keycode: i64) -> Option<super::EnterKey> {
+        match keycode {
+            MAIN_ENTER_KEYCODE => Some(super::EnterKey::Main),
+            KEYPAD_ENTER_KEYCODE => Some(super::EnterKey::Keypad),
+            _ => None,
+        }
+    }
+
+    fn event_is_synthetic(event: CgEventRef) -> bool {
+        unsafe {
+            CGEventGetIntegerValueField(event, SOURCE_PID_FIELD) == std::process::id() as i64
+        }
+    }
+
+    fn handle_enter_key(
+        ctx: &CallbackContext,
+        keycode: i64,
+        down: bool,
+        flags: CgEventFlags,
+        synthetic: bool,
+        shortcut_consumed: bool,
+    ) -> bool {
+        let Some(key) = enter_key(keycode) else {
+            return false;
+        };
+        let fn_held = flags & FLAG_MASK_SECONDARY_FN != 0
+            && crate::side_aware_combo::platform::keycode_is_down(63);
+        let modified = fn_held
+            || flags
+                & (FLAG_MASK_SHIFT
+                    | FLAG_MASK_CONTROL
+                    | FLAG_MASK_ALTERNATE
+                    | FLAG_MASK_COMMAND)
+                != 0;
+        let eligible = down
+            && !shortcut_consumed
+            && !ctx.shared.recording_active.load(Ordering::SeqCst)
+            && ctx.shared.binding.read().mode == HotkeyMode::Toggle
+            && !modified;
+        let decision = super::enter_stop_event(
+            &mut ctx.enter_stop.lock(),
+            key,
+            down,
+            synthetic,
+            eligible,
+            super::enter_stop_session,
+        );
+        if let Some(session_id) = decision.stop {
+            send_or_log(&ctx.tx, HotkeyEvent::StopRequested { session_id });
+        }
+        decision.consume
     }
 
     pub(super) fn held_recording_key(shared: &Shared) -> Option<u16> {
@@ -1777,6 +1871,7 @@ pub(crate) mod platform {
                     cancel_tx,
                     combo_tx,
                     fn_pressed_at: parking_lot::Mutex::new(None),
+                    enter_stop: parking_lot::Mutex::new(super::super::EnterStopState::default()),
                     handles: Arc::new(MacShutdownHandles {
                         tap: std::sync::Mutex::new(None),
                         runloop: std::sync::Mutex::new(None),
@@ -2047,6 +2142,57 @@ pub(crate) mod platform {
                 pressed_at + std::time::Duration::from_secs(1),
             );
             assert_eq!(edge_names(drain(&rx)), vec!["released"]);
+        }
+
+        #[test]
+        fn mac_enter_stop_handles_main_keypad_modifiers_synthetic_and_modes() {
+            let _monitor_guard = crate::side_aware_combo::TEST_MONITOR_LOCK.blocking_lock();
+            let shared = shared(HotkeyTrigger::Fn);
+            shared.binding.write().mode = HotkeyMode::Toggle;
+            let (ctx, rx) = callback_context(Arc::clone(&shared));
+            let session_id = openless_core::SessionId::new();
+            super::super::set_enter_stop_provider(Arc::new(move || Some(session_id)));
+
+            // Bare main Enter stops once; repeat and release stay consumed without re-emitting.
+            assert!(handle_enter_key(&ctx, MAIN_ENTER_KEYCODE, true, 0, false, false));
+            assert_eq!(
+                rx.try_recv().unwrap(),
+                HotkeyEvent::StopRequested { session_id }
+            );
+            assert!(handle_enter_key(&ctx, MAIN_ENTER_KEYCODE, true, 0, false, false));
+            assert!(rx.try_recv().is_err());
+            assert!(handle_enter_key(&ctx, MAIN_ENTER_KEYCODE, false, 0, false, false));
+
+            // Keypad Enter works independently, even with macOS secondary-fn flag when Fn is not held.
+            assert!(handle_enter_key(
+                &ctx,
+                KEYPAD_ENTER_KEYCODE,
+                true,
+                FLAG_MASK_SECONDARY_FN,
+                false,
+                false,
+            ));
+            assert_eq!(
+                rx.try_recv().unwrap(),
+                HotkeyEvent::StopRequested { session_id }
+            );
+            assert!(handle_enter_key(&ctx, KEYPAD_ENTER_KEYCODE, false, 0, false, false));
+
+            // Modified, synthetic, shortcut-consumed, recording-active, and non-Toggle presses pass through.
+            assert!(!handle_enter_key(&ctx, MAIN_ENTER_KEYCODE, true, FLAG_MASK_SHIFT, false, false));
+            assert!(!handle_enter_key(&ctx, MAIN_ENTER_KEYCODE, false, FLAG_MASK_SHIFT, false, false));
+            assert!(!handle_enter_key(&ctx, MAIN_ENTER_KEYCODE, true, 0, true, false));
+            assert!(!handle_enter_key(&ctx, MAIN_ENTER_KEYCODE, true, 0, false, true));
+            assert!(!handle_enter_key(&ctx, MAIN_ENTER_KEYCODE, false, 0, false, false));
+            ctx.shared.recording_active.store(true, Ordering::SeqCst);
+            assert!(!handle_enter_key(&ctx, MAIN_ENTER_KEYCODE, true, 0, false, false));
+            assert!(!handle_enter_key(&ctx, MAIN_ENTER_KEYCODE, false, 0, false, false));
+            ctx.shared.recording_active.store(false, Ordering::SeqCst);
+            ctx.shared.binding.write().mode = HotkeyMode::Hold;
+            assert!(!handle_enter_key(&ctx, MAIN_ENTER_KEYCODE, true, 0, false, false));
+            assert!(!handle_enter_key(&ctx, MAIN_ENTER_KEYCODE, false, 0, false, false));
+            assert!(rx.try_recv().is_err());
+            super::super::clear_enter_stop_provider();
         }
     }
 }
