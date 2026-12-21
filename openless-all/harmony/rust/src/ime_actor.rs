@@ -164,7 +164,7 @@ mod tests {
         std::fs::write(&directory.join("zh.tsv"), "nihao\t你好\t1\nni\t你\t1\n").unwrap();
         std::fs::write(&directory.join("en.tsv"), "hello\t1\n").unwrap();
         // Current OLX1 format: magic, kind, row count, offsets, pool length, sorted rows.
-        // Keys must be lowercase ASCII pinyin, so the phrase is written with a space.
+        // Keys must be lowercase ASCII pinyin, including the unspaced nihao entry.
         let rows = [("ni", "你", 300u32), ("nihao", "你好", 900u32)];
         let mut pack = b"OLX1".to_vec();
         pack.push(0); // Pinyin
@@ -246,7 +246,7 @@ mod tests {
         let candidates = queried_state["snapshot"]["candidates"].as_array().unwrap();
         assert_eq!(
             candidates.iter().map(|candidate| candidate["text"].as_str().unwrap()).collect::<Vec<_>>(),
-            ["你好", "你", "nihao"],
+            ["你好", "你"],
             "{queried}"
         );
         assert_eq!(queried_state["snapshot"]["preferred"], candidates[0]["id"]);
