@@ -165,8 +165,8 @@ final class NativeSpeechAdapter: NativeSpeechPort {
     switch status {
     case .ready:
       return .ready
-    case .needsPermission:
-      return .needsPermission
+    case .needsPermission(let permissionStatus):
+      return .needsPermission(permissionStatus)
     case .needsAssetDownload, .downloading, .modelMissing:
       return .needsDownload
     case .unsupported(let detail):
@@ -260,7 +260,7 @@ final class HostAudioRuntimeAdapter: AudioRuntimePort {
     self.pip = pip
   }
 
-  var isAvailable: Bool { audio.canRequestCapture }
+  var isAvailable: Bool { audio.isMicrophoneAuthorized }
   var isPiPSupported: Bool { pip.isSupported }
   var isPiPActive: Bool { pip.isReady }
   var pipStatusTitle: String { pip.statusTitle }
@@ -351,6 +351,7 @@ final class ApplicationServices {
   let providers: ProviderConfigUseCase
   let content: ContentLibraryUseCase
   let account: AccountSyncUseCase
+  let permissions: IOSPermissionStore
 
   let coreBridge: CoreBridge?
   let speechService: NativeSpeechService
@@ -361,6 +362,8 @@ final class ApplicationServices {
   private let livenessAdapter: SharedHostLivenessAdapter
   private var voiceCommandToken: DarwinNotificationToken?
   private var keyboardSelectionToken: DarwinNotificationToken?
+  private var keyboardStatusToken: DarwinNotificationToken?
+  private var permissionRefreshTask: Task<Void, Never>?
   private var isSyncingKeyboardOverride = false
   private var returnTask: Task<Void, Never>?
   private var voiceReadyTask: Task<Void, Never>?
@@ -374,10 +377,17 @@ final class ApplicationServices {
   init(developerMode: Bool) {
     let dataDir = Self.resolveDataDirectory()
     let appGroupDir = SharedContainer.containerURL
+    let mailboxAdapter = MailboxApplicationAdapter()
+    let initialPreferences = (try? mailboxAdapter.loadPreferences()) ?? KeyboardPreferences()
+    let initialSpeechRequired = SpeechRecognitionPolicy.requiresAppleSpeechPermission(
+      for: initialPreferences.preferredLocalEngine
+    )
+    let permissionStore = IOSPermissionStore.live(speechRecognitionRequired: initialSpeechRequired)
+    self.permissions = permissionStore
 
-    let speech = NativeSpeechService()
+    let speech = NativeSpeechService(permissions: permissionStore)
     let pip = PiPKeepAliveController()
-    let audio = OnDemandAudioController()
+    let audio = OnDemandAudioController(permissions: permissionStore)
     self.speechService = speech
     self.pipController = pip
     self.audioController = audio
@@ -390,7 +400,6 @@ final class ApplicationServices {
     self.coreBridge = bridge
     let corePort: any CoreControlPort = bridge ?? UnavailableCoreControlPort()
 
-    let mailboxAdapter = MailboxApplicationAdapter()
     let speechAdapter = NativeSpeechAdapter(service: speech)
     let audioAdapter = HostAudioRuntimeAdapter(audio: audio, pip: pip)
     let stagedAdapter = SharedStagedAudioAdapter()
@@ -408,7 +417,8 @@ final class ApplicationServices {
       liveness: liveness,
       audio: audioAdapter,
       speech: speechAdapter,
-      stagedAudio: stagedAdapter
+      stagedAudio: stagedAdapter,
+      permissions: permissionStore
     )
 
     wireCollaborators()
@@ -483,6 +493,15 @@ final class ApplicationServices {
     providers.onConfigurationRefreshed = { [weak self] config in
       guard let self else { return }
       self.voice.syncLocalEngineFromCore(config)
+      let needsAppleSpeech = SpeechRecognitionPolicy.requiresAppleSpeechPermission(
+        activeASRProviderID: config.active.asr,
+        usesOmni: config.isOmni
+      )
+      Task { @MainActor [weak self] in
+        guard let self, !self.isClosed else { return }
+        _ = await self.permissions.setSpeechRecognitionRequired(needsAppleSpeech)
+        await self.voice.refreshEngineAvailability()
+      }
       guard !config.isOmni,
             config.active.asr == LocalSpeechEngineKind.senseVoice.providerID
       else {
@@ -493,15 +512,16 @@ final class ApplicationServices {
         let status = await self.speechService.senseVoiceInstallStatus()
         if status.isInstalled {
           await self.speechService.prewarmSenseVoiceIfInstalled()
-        } else if !status.isDownloading {
-          // Seamless upgrade migration: users upgrading from bundled SenseVoice automatically
-          // switch to Apple system speech until they explicitly download SenseVoice on demand.
-          try? await self.providers.setActiveProvider(
-            kind: .asr,
-            channelID: LocalSpeechEngineKind.appleSpeechAnalyzer.providerID
-          )
-          await self.voice.selectLocalEngine(.appleSpeechAnalyzer)
         }
+      }
+    }
+
+    permissions.onSnapshotChanged = { [weak self] _ in
+      guard let self, !self.isClosed else { return }
+      self.voice.publishLiveness()
+      Task { @MainActor [weak self] in
+        guard let self, !self.isClosed else { return }
+        await self.voice.refreshEngineAvailability()
       }
     }
 
@@ -550,6 +570,9 @@ final class ApplicationServices {
         self.voice.reloadPreferences()
         await self.syncKeyboardSelectionOverrideFromMailbox()
       }
+    }
+    keyboardStatusToken = SharedContainer.observe(.keyboardStatus) { [weak self] in
+      self?.schedulePermissionRefresh()
     }
 
     Task.detached(priority: .utility) {
@@ -604,6 +627,7 @@ final class ApplicationServices {
         self.voice.activatePiPKeepAlive()
       }
       try? self.mailbox?.recoverUncertainInsertions()
+      _ = await self.permissions.refresh()
       self.voice.publishIdleStatusIfNotBusy()
       self.voice.publishLiveness()
       // Load styles, translation targets, and noise-reduction in parallel BEFORE providers.refresh()
@@ -708,6 +732,7 @@ final class ApplicationServices {
     voice.handleSceneActiveChanged(isForeground: isForeground)
     if isForeground {
       account.handleSceneForegrounded()
+      schedulePermissionRefresh()
       Task { @MainActor [weak self] in
         guard let self else { return }
         await self.ensureVoicePipelineReady()
@@ -722,6 +747,8 @@ final class ApplicationServices {
         await self.content.syncCorrectionRulesSnapshot()
       }
     } else if isBackground {
+      permissionRefreshTask?.cancel()
+      permissionRefreshTask = nil
       account.handleSceneBackgrounded()
       startBackgroundFlush()
     }
@@ -758,6 +785,15 @@ final class ApplicationServices {
     }
   }
 
+  func schedulePermissionRefresh() {
+    guard !isClosed else { return }
+    permissionRefreshTask?.cancel()
+    permissionRefreshTask = Task { @MainActor [weak self] in
+      guard let self, !self.isClosed, !Task.isCancelled else { return }
+      _ = await self.permissions.refresh()
+    }
+  }
+
   func handleMemoryWarning() {
     Task { await voice.handleMemoryWarning() }
   }
@@ -771,6 +807,11 @@ final class ApplicationServices {
     voiceCommandToken = nil
     keyboardSelectionToken?.cancel()
     keyboardSelectionToken = nil
+    keyboardStatusToken?.cancel()
+    keyboardStatusToken = nil
+    permissionRefreshTask?.cancel()
+    permissionRefreshTask = nil
+    permissions.close()
     voiceReadyTask?.cancel()
     voiceReadyTask = nil
     bootstrapTask?.cancel()

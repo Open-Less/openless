@@ -240,6 +240,39 @@ public final class Mailbox: @unchecked Sendable {
     try value(VoiceHostStatus.self, for: VoiceHostStatus.mailboxKey)
   }
 
+  public func writeKeyboardExtensionStatus(_ status: KeyboardExtensionStatus) throws {
+    try set(status, for: KeyboardExtensionStatus.mailboxKey)
+  }
+
+  /// Probe an existing shared store without running schema setup or reviving
+  /// the cached read/write handle after either process has suspended.
+  public static func readKeyboardExtensionStatus(at url: URL) throws -> KeyboardExtensionStatus? {
+    do {
+      _ = try FileManager.default.attributesOfItem(atPath: url.path)
+    } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+      return nil
+    }
+    let reader = try Mailbox(readOnly: url)
+    do {
+      return try reader.keyboardExtensionStatus()
+    } catch is DecodingError {
+      return nil
+    }
+  }
+
+  private init(readOnly url: URL) throws {
+    databaseURL = url
+    guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
+      if let db { sqlite3_close_v2(db) }
+      db = nil
+      throw ContractError.database("read-only open")
+    }
+  }
+
+  public func keyboardExtensionStatus() throws -> KeyboardExtensionStatus? {
+    try value(KeyboardExtensionStatus.self, for: KeyboardExtensionStatus.mailboxKey)
+  }
+
   public func writeCapabilities(_ capabilities: KeyboardVoiceCapabilities) throws {
     try set(capabilities, for: KeyboardVoiceCapabilities.mailboxKey)
   }

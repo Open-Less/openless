@@ -74,6 +74,7 @@ struct AppRouteView: View {
       VoiceSettingsScreen(
         voice: controller.voice,
         providers: controller.providers,
+        permissions: controller.permissions,
         router: router,
         dialogAPI: dialogAPI
       )
@@ -90,6 +91,7 @@ struct AppRouteView: View {
         controller: controller,
         voice: controller.voice,
         content: controller.content,
+        permissions: controller.permissions,
         router: router
       )
       .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
@@ -101,7 +103,7 @@ struct AppRouteView: View {
       )
 
     case .keyboardInstallation:
-      KeyboardInstallationView(controller: controller)
+      KeyboardInstallationView(permissions: controller.permissions)
         .zoomTransitionDestination(id: router.zoomSourceID(for: route), in: zoomNS)
 
     case .typingSettings:

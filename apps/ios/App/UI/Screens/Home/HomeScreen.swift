@@ -58,18 +58,10 @@ struct HomeScreen: View {
       }
     }
     .ignoresSafeArea(.container, edges: adaptiveWindow.usesSideRail ? .top : [])
-    .refreshable {
-      await refreshContent()
-    }
     .task {
       await controller.bootstrap()
       await controller.content.preloadMarketStylesSilently()
     }
-  }
-
-  private func refreshContent() async {
-    controller.refreshKeyboardExtensionStatus()
-    await controller.content.preloadMarketStylesSilently()
   }
 
   private var inlineHeaderRow: some View {
@@ -90,20 +82,6 @@ struct HomeScreen: View {
         .accessibilityAddTraits(.isHeader)
 
       Spacer(minLength: 8)
-
-      Button {
-        AppHaptics.selection()
-        Task { await refreshContent() }
-      } label: {
-        KubaiLineIcon(.refresh, size: 18, strokeWidth: 1.9)
-          .foregroundStyle(AppDesign.ink)
-          .frame(width: 44, height: 44)
-          .contentShape(Circle())
-          .liquidGlassCircle(interactive: true)
-      }
-      .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
-      .accessibilityLabel("刷新")
-      .accessibilityIdentifier("homeRefreshButton")
     }
     .frame(minHeight: adaptiveWindow.usesCompactHeight ? 44 : 56)
     .padding(.top, adaptiveWindow.usesCompactHeight ? 4 : 8)

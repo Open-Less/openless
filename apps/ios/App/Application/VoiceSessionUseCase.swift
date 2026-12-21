@@ -95,6 +95,7 @@ final class VoiceSessionUseCase: ObservableObject {
   private let audio: any AudioRuntimePort
   private let speech: any NativeSpeechPort
   private let stagedAudio: any StagedAudioPort
+  private let permissions: (any PermissionPort)?
 
   private var activeIntent: KeyboardVoiceIntent?
   private var isForeground = true
@@ -147,7 +148,8 @@ final class VoiceSessionUseCase: ObservableObject {
     liveness: any HostLivenessPort,
     audio: any AudioRuntimePort,
     speech: any NativeSpeechPort,
-    stagedAudio: any StagedAudioPort
+    stagedAudio: any StagedAudioPort,
+    permissions: (any PermissionPort)? = nil
   ) {
     self.core = core
     self.mailbox = mailbox
@@ -155,6 +157,7 @@ final class VoiceSessionUseCase: ObservableObject {
     self.audio = audio
     self.speech = speech
     self.stagedAudio = stagedAudio
+    self.permissions = permissions
     let loaded = (try? mailbox.loadPreferences()) ?? KeyboardPreferences()
     self.preferences = loaded
     self.speech.setChineseScriptPreference(loaded.chineseScriptPreference)
@@ -227,6 +230,11 @@ final class VoiceSessionUseCase: ObservableObject {
 
   func selectLocalEngine(_ engine: LocalSpeechEngineKind) async {
     updatePreferences { $0.preferredLocalEngine = engine }
+    if let permissions {
+      _ = await permissions.setSpeechRecognitionRequired(
+        SpeechRecognitionPolicy.requiresAppleSpeechPermission(for: engine)
+      )
+    }
     await speech.invalidatePreparation()
     await refreshEngineAvailability()
   }
@@ -509,6 +517,11 @@ final class VoiceSessionUseCase: ObservableObject {
         )
       }
       await refreshEngineAvailability()
+    } catch is CancellationError {
+      if allowDownload {
+        DialogAPI.shared.dismissProgress(id: jobID)
+      }
+      await refreshEngineAvailability()
     } catch {
       if allowDownload {
         DialogAPI.shared.failProgress(
@@ -518,6 +531,7 @@ final class VoiceSessionUseCase: ObservableObject {
         )
       }
       errorMessage = error.localizedDescription
+      await refreshEngineAvailability()
     }
   }
 
@@ -642,6 +656,26 @@ final class VoiceSessionUseCase: ObservableObject {
   }
 
   // MARK: - Live PiP / In-App Dictation Session
+
+  /// Only an explicit action in the foreground can start the system prompts.
+  /// Finish both decisions before arming the recording watchdog or Core IPC.
+  func startVoiceTrial() async {
+    guard !phase.isBusy, let permissions else { return }
+    do {
+      let microphone = try await permissions.requestMicrophone()
+      try Task.checkCancellation()
+      try microphone.requireMicrophone()
+      let speech = try await permissions.requestSpeechRecognitionIfRequired()
+      try Task.checkCancellation()
+      if case .required(let status) = speech { try status.requireSpeechRecognition() }
+      guard !phase.isBusy else { return }
+      await startSession(intent: KeyboardVoiceIntent(mode: .dictation))
+    } catch is CancellationError {
+      return
+    } catch {
+      errorMessage = error.localizedDescription
+    }
+  }
 
   func startSession(intent: KeyboardVoiceIntent) async {
     if phase.isBusy {

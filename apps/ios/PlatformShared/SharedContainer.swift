@@ -30,6 +30,44 @@ nonisolated enum SharedContainer {
     location?.directory
   }
 
+  static func configuredCandidates(bundle: Bundle = .main) -> [String] {
+    let configured = (bundle.object(forInfoDictionaryKey: AppGroupResolver.infoPlistKey) as? String)
+      ?? AppGroupResolver.defaultIdentifier
+    let extensionDict = bundle.object(forInfoDictionaryKey: "NSExtension") as? [String: Any]
+    let extensionPoint = extensionDict?["NSExtensionPointIdentifier"] as? String
+    return AppGroupResolver.candidates(
+      configured: configured,
+      bundleIdentifier: bundle.bundleIdentifier,
+      extensionPoint: extensionPoint
+    )
+  }
+
+  /// Read-only App Group reachability and keyboard-extension Full Access report lookup.
+  /// Never fabricates or writes `KeyboardExtensionStatus`.
+  static func probeAppGroupAndKeyboardReport() -> (
+    appGroup: AppGroupReachability,
+    keyboardReport: KeyboardExtensionStatus?
+  ) {
+    guard let loc = location else {
+      return (.containerMissing(candidates: configuredCandidates()), nil)
+    }
+    var isDirectory: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: loc.directory.path, isDirectory: &isDirectory),
+          isDirectory.boolValue
+    else {
+      return (.storageUnavailable(identifier: loc.identifier, reason: "container_missing"), nil)
+    }
+    do {
+      let report = try Mailbox.readKeyboardExtensionStatus(at: loc.mailboxURL)
+      return (.reachable(identifier: loc.identifier), report)
+    } catch {
+      return (
+        .storageUnavailable(identifier: loc.identifier, reason: error.localizedDescription),
+        nil
+      )
+    }
+  }
+
   static var voiceSharedMemory: SharedMemoryVoiceChannel? {
     stateCache.voiceSharedMemory {
       guard let loc = location else { return nil }

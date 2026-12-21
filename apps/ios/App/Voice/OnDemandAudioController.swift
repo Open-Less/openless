@@ -37,6 +37,7 @@ final class OnDemandAudioController {
   )
   private let hardware = CaptureHardware()
   private let callObserver = CXCallObserver()
+  private let permissions: any PermissionPort
   private var isStarting = false
   private var isDraining = false
   private var startRevision: UInt64 = 0
@@ -50,7 +51,8 @@ final class OnDemandAudioController {
   private var firstTapSignal: AsyncStream<Bool>.Continuation?
   private var activeTap: CaptureTap?
 
-  init() {
+  init(permissions: any PermissionPort) {
+    self.permissions = permissions
     observeAudioNotifications()
     // Allocate the reusable graph off the main thread without opening the input node
     // or activating the audio session.
@@ -64,53 +66,12 @@ final class OnDemandAudioController {
     }
   }
 
-  // MARK: - Microphone Permission
+  // MARK: - Microphone Authorization
 
-  var canRequestCapture: Bool {
-    // iOS may omit the end of an interruption when the app was suspended.
-    // Capture reactivates the session and checks for live interruptions on each request.
-    if #available(iOS 17.0, *) {
-      return AVAudioApplication.shared.recordPermission != .denied
-    }
-    return AVAudioSession.sharedInstance().recordPermission != .denied
-  }
-
-  static func hasMicrophonePermission() -> Bool {
-    if #available(iOS 17.0, *) {
-      return AVAudioApplication.shared.recordPermission == .granted
-    }
-    return AVAudioSession.sharedInstance().recordPermission == .granted
-  }
-
-  static func requestMicrophonePermissionIfNeeded() async -> Bool {
-    if #available(iOS 17.0, *) {
-      switch AVAudioApplication.shared.recordPermission {
-      case .granted:
-        return true
-      case .denied:
-        return false
-      case .undetermined:
-        return await AVAudioApplication.requestRecordPermission()
-      @unknown default:
-        return false
-      }
-    } else {
-      let session = AVAudioSession.sharedInstance()
-      switch session.recordPermission {
-      case .granted:
-        return true
-      case .denied:
-        return false
-      case .undetermined:
-        return await withCheckedContinuation { continuation in
-          session.requestRecordPermission { granted in
-            continuation.resume(returning: granted)
-          }
-        }
-      @unknown default:
-        return false
-      }
-    }
+  /// True strictly when the unified permission coordinator reports explicit `.granted` authorization.
+  /// Pending (`.notDetermined`), `.denied`, `.restricted`, and `.unavailable` never pretend granted.
+  var isMicrophoneAuthorized: Bool {
+    permissions.snapshot.isMicrophoneGranted
   }
 
   // MARK: - Standby Keep-Alive (Zero Idle Audio Session / Zero Silent Playback)
@@ -175,9 +136,10 @@ final class OnDemandAudioController {
       }
     }
 
-    guard await Self.requestMicrophonePermissionIfNeeded() else {
-      throw VoiceFailure.permission
-    }
+    // Keyboard IPC must never hold the command queue behind a system sheet.
+    let micStatus = await permissions.queryMicrophoneStatus()
+    guard !Task.isCancelled, startRevision == revision else { throw VoiceFailure.cancelled }
+    try micStatus.requireMicrophone()
     guard isStarting, startRevision == revision, !Task.isCancelled, !isInterrupted, !isPhoneCallActive() else {
       throw VoiceFailure.cancelled
     }
@@ -608,7 +570,7 @@ final class OnDemandAudioCapturePort: AudioCapturePort {
 
   var isAvailable: Bool {
     get async {
-      !controller.isInterrupted
+      controller.isMicrophoneAuthorized
     }
   }
 

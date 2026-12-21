@@ -23,16 +23,6 @@ protocol AppleSpeechBackend: AnyObject {
 final class AppleSpeechService {
   private var backend: (any AppleSpeechBackend)?
 
-  static func authorizationStatus() -> SFSpeechRecognizerAuthorizationStatus {
-    SFSpeechRecognizer.authorizationStatus()
-  }
-
-  static func requestSpeechAuthorization() async -> SFSpeechRecognizerAuthorizationStatus {
-    await CallbackBridge.value { completion in
-      SFSpeechRecognizer.requestAuthorization(completion)
-    }
-  }
-
   static func assetStatus(
     localeIdentifier: String? = nil,
     scriptPreference: ChineseScriptPreference = .simplified

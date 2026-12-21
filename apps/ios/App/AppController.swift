@@ -15,10 +15,6 @@ final class AppController: ObservableObject {
   @Published private(set) var runtimeID = UUID()
   @Published private(set) var restarting = false
   @Published private(set) var developerMode: Bool
-  enum KeyboardConnection { case waiting, connected, missingGroup, storageUnavailable }
-  @Published private(set) var keyboardConnection: KeyboardConnection = .waiting
-  private var keyboardStatusToken: DarwinNotificationToken?
-  private var keyboardStatusRead: Task<Void, Never>?
 
   let interfacePreferences: AppInterfacePreferences
   private(set) var services: ApplicationServices
@@ -31,6 +27,7 @@ final class AppController: ObservableObject {
   var providers: ProviderConfigUseCase { services.providers }
   var content: ContentLibraryUseCase { services.content }
   var account: AccountSyncUseCase { services.account }
+  var permissions: IOSPermissionStore { services.permissions }
 
   init() {
     let devMode: Bool
@@ -45,9 +42,6 @@ final class AppController: ObservableObject {
     self.services = ApplicationServices(developerMode: devMode)
 
     wireInterfaceSync()
-    keyboardStatusToken = SharedContainer.observe(.keyboardStatus) { [weak self] in
-      self?.refreshKeyboardExtensionStatus()
-    }
 
     memoryWarningToken = NotificationCenter.default.addObserver(
       forName: UIApplication.didReceiveMemoryWarningNotification,
@@ -81,13 +75,11 @@ final class AppController: ObservableObject {
   func handleScenePhaseChanged(_ phase: ScenePhase) {
     switch phase {
     case .active:
-      refreshKeyboardExtensionStatus()
       services.handleSceneActiveChanged(isForeground: true, isBackground: false)
     case .inactive:
       // A system overlay can make the scene inactive without taking it to the background.
       break
     case .background:
-      keyboardStatusRead?.cancel()
       services.handleSceneActiveChanged(isForeground: false, isBackground: true)
     @unknown default:
       break
@@ -104,26 +96,6 @@ final class AppController: ObservableObject {
     developerMode = enabled
     UserDefaults.standard.set(enabled, forKey: Self.developerModeKey)
     await services.providers.refresh()
-  }
-
-  func refreshKeyboardExtensionStatus() {
-    keyboardStatusRead?.cancel()
-    keyboardStatusRead = Task.detached(priority: .utility) { [weak self] in
-      guard !Task.isCancelled else { return }
-      let next: KeyboardConnection
-      do {
-        let status = try SharedContainer.sharedMailbox().value(
-          KeyboardExtensionStatus.self, for: KeyboardExtensionStatus.mailboxKey
-        )
-        next = status?.hasFullAccess == true ? .connected : .waiting
-      } catch {
-        next = SharedContainer.location == nil ? .missingGroup : .storageUnavailable
-      }
-      await MainActor.run { [weak self] in
-        guard let self, !Task.isCancelled, self.keyboardConnection != next else { return }
-        self.keyboardConnection = next
-      }
-    }
   }
 
   private func wireInterfaceSync() {

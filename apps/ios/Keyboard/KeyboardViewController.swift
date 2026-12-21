@@ -143,7 +143,7 @@ final class KeyboardViewController: UIInputViewController {
     chromeModel.canShowClipboard = canShowClipboardButton
     voiceCoordinator.activate()
     KeyboardClickSounds.prepareForInteraction(hapticStrength: voiceCoordinator.preferences.hapticStrength)
-    publishKeyboardHeartbeatIfAllowed()
+    reportKeyboardFullAccessStatus()
     startObservingVocabularyUpdates()
   }
 
@@ -242,12 +242,16 @@ final class KeyboardViewController: UIInputViewController {
 
   private func setupVoiceStack() {
     webViewCapture = WebViewAudioCapture(
-      containerURLProvider: { SharedContainer.containerURL },
+      containerURLProvider: { [weak self] in
+        guard self?.hasFullAccess == true else { return nil }
+        return SharedContainer.containerURL
+      },
       hostViewProvider: { [weak self] in self?.view }
     )
 
     let sharedDefaults: UserDefaults = {
-      if let groupID = SharedContainer.location?.identifier,
+      if hasFullAccess,
+         let groupID = SharedContainer.location?.identifier,
          let suite = UserDefaults(suiteName: groupID)
       {
         return suite
@@ -256,15 +260,24 @@ final class KeyboardViewController: UIInputViewController {
     }()
 
     voiceCoordinator = KeyboardVoiceCoordinator(
-      mailboxProvider: { try? SharedContainer.sharedMailbox() },
-      sharedMemoryProvider: { SharedContainer.voiceSharedMemory },
-      livenessProvider: {
-        guard let probe = SharedContainer.hostLivenessProbe else { return nil }
+      mailboxProvider: { [weak self] in
+        guard self?.hasFullAccess == true else { return nil }
+        return try? SharedContainer.sharedMailbox()
+      },
+      sharedMemoryProvider: { [weak self] in
+        guard self?.hasFullAccess == true else { return nil }
+        return SharedContainer.voiceSharedMemory
+      },
+      livenessProvider: { [weak self] in
+        guard self?.hasFullAccess == true, let probe = SharedContainer.hostLivenessProbe else { return nil }
         return LiveHostLivenessAdapter(probe: probe)
       },
       capturePort: webViewCapture,
       localTranscriber: KeyboardOnDeviceTranscriber(),
-      appGroupIdentifierProvider: { SharedContainer.location?.identifier },
+      appGroupIdentifierProvider: { [weak self] in
+        guard self?.hasFullAccess == true else { return nil }
+        return SharedContainer.location?.identifier
+      },
       defaults: sharedDefaults
     )
     voiceCoordinator.contextProvider = self
@@ -1150,22 +1163,8 @@ final class KeyboardViewController: UIInputViewController {
     }
   }
 
-  private func publishKeyboardHeartbeatIfAllowed() {
-    guard hasFullAccess else {
-      Self.logger.notice("Keyboard hasFullAccess=false")
-      return
-    }
-    do {
-      let mailbox = try SharedContainer.sharedMailbox()
-      let key = KeyboardExtensionStatus.mailboxKey
-      if let existing = try? mailbox.value(KeyboardExtensionStatus.self, for: key),
-         existing.hasFullAccess, (0..<60).contains(Date().timeIntervalSince(existing.lastActiveAt)) { return }
-      try mailbox.set(KeyboardExtensionStatus(hasFullAccess: true), for: key)
-      SharedContainer.post(.keyboardStatus)
-      Self.logger.notice("Keyboard hasFullAccess=true, heartbeat written")
-    } catch {
-      Self.logger.error("Keyboard hasFullAccess=true, heartbeat failed: \(String(describing: error), privacy: .private) code=\((error as NSError).code)")
-    }
+  private func reportKeyboardFullAccessStatus() {
+    _ = KeyboardFullAccessReporter.reportFromExtension(hasFullAccess: hasFullAccess)
   }
 
   private func requestSystemSupplementaryLexicon() {

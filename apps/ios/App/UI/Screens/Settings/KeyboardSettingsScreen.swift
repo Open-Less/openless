@@ -8,6 +8,7 @@ struct KeyboardSettingsScreen: View {
   @ObservedObject var controller: AppController
   @ObservedObject var voice: VoiceSessionUseCase
   @ObservedObject var content: ContentLibraryUseCase
+  @ObservedObject var permissions: IOSPermissionStore
   let router: AppRouter
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.adaptiveWindow) private var adaptiveWindow
@@ -255,9 +256,9 @@ struct KeyboardSettingsScreen: View {
                   .font(.body)
                   .foregroundStyle(AppDesign.ink)
                 Spacer()
-                Text(controller.keyboardConnection == .connected ? "可用" : "暂未连接")
+                Text(keyboardSummaryBadge.title)
                   .font(.subheadline)
-                  .foregroundStyle(controller.keyboardConnection == .connected ? AppDesign.success : Color.orange)
+                  .foregroundStyle(keyboardSummaryBadge.color)
                 KubaiLineIcon(.chevR, size: 13)
                   .foregroundStyle(AppDesign.inkTertiary)
               }
@@ -303,7 +304,22 @@ struct KeyboardSettingsScreen: View {
     .navigationTitle("键盘")
     .navigationBarTitleDisplayMode(.inline)
     .onAppear {
-      controller.refreshKeyboardExtensionStatus()
+      Task { _ = await permissions.refresh() }
+    }
+  }
+
+  private var keyboardSummaryBadge: (title: LocalizedStringKey, color: Color) {
+    let snap = permissions.snapshot
+    guard snap.appGroup.isReachable else {
+      return ("共享容器不可用", .orange)
+    }
+    switch snap.keyboardFullAccess {
+    case .granted:
+      return ("最近已确认", AppDesign.success)
+    case .denied:
+      return ("未开启完全访问", .orange)
+    case .unknown:
+      return ("待键盘确认", .orange)
     }
   }
 
@@ -324,15 +340,36 @@ struct KeyboardSettingsScreen: View {
 // MARK: - Keyboard Installation Guide Screen
 
 struct KeyboardInstallationView: View {
-  @ObservedObject var controller: AppController
+  @ObservedObject var permissions: IOSPermissionStore
 
-  private var connectionLabel: Text {
-    switch controller.keyboardConnection {
-    case .connected: Text("共享容器配置可用")
-    case .waiting: Text("请在输入框切换到 OpenLess 键盘以确认连接")
-    case .missingGroup: Text("共享容器未就绪，请检查团队签名与 App Group。")
-    case .storageUnavailable: Text("共享存储不可用，请重试")
+  private var appGroupStatusText: Text {
+    switch permissions.snapshot.appGroup {
+    case .reachable:
+      Text("共享容器可用")
+    case .containerMissing:
+      Text("共享容器未就绪，请检查团队签名与 App Group。")
+    case .storageUnavailable:
+      Text("共享存储不可用，请重试")
     }
+  }
+
+  private var appGroupReachable: Bool {
+    permissions.snapshot.appGroup.isReachable
+  }
+
+  private var fullAccessStatusText: Text {
+    switch permissions.snapshot.keyboardFullAccess {
+    case .granted(let time):
+      Text("键盘扩展已报告允许完全访问") + Text(" · ") + Text(time, style: .time)
+    case .denied(let time):
+      Text("键盘扩展已报告未开启完全访问") + Text(" · ") + Text(time, style: .time)
+    case .unknown:
+      Text("仅由键盘扩展报告，请在输入框切换到 OpenLess 键盘确认")
+    }
+  }
+
+  private var fullAccessConfirmed: Bool {
+    permissions.snapshot.isKeyboardFullAccessConfirmed
   }
 
   var body: some View {
@@ -366,28 +403,43 @@ struct KeyboardInstallationView: View {
           }
         }
 
-        RigidCardContainer {
-          HStack {
+        FlatGroupContainer {
+          HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
               Text("共享容器")
                 .font(.body.weight(.medium))
                 .foregroundStyle(AppDesign.ink)
-              connectionLabel
+              appGroupStatusText
                 .font(.caption)
-                .foregroundStyle(controller.keyboardConnection == .connected ? AppDesign.success : AppDesign.inkSecondary)
+                .foregroundStyle(appGroupReachable ? AppDesign.success : AppDesign.inkSecondary)
             }
             Spacer()
-            KubaiLineIcon(controller.keyboardConnection == .connected ? .checkCircle : .info, size: 20)
-              .foregroundStyle(controller.keyboardConnection == .connected ? AppDesign.success : Color.orange)
+            KubaiLineIcon(appGroupReachable ? .checkCircle : .info, size: 20)
+              .foregroundStyle(appGroupReachable ? AppDesign.success : Color.orange)
+          }
+          .padding(16)
+
+          FlatRowDivider()
+
+          HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+              Text("键盘完全访问")
+                .font(.body.weight(.medium))
+                .foregroundStyle(AppDesign.ink)
+              fullAccessStatusText
+                .font(.caption)
+                .foregroundStyle(fullAccessConfirmed ? AppDesign.success : AppDesign.inkSecondary)
+            }
+            Spacer()
+            KubaiLineIcon(fullAccessConfirmed ? .checkCircle : .info, size: 20)
+              .foregroundStyle(fullAccessConfirmed ? AppDesign.success : Color.orange)
           }
           .padding(16)
         }
 
         Button {
           AppHaptics.selection()
-          if let url = URL(string: UIApplication.openSettingsURLString) {
-            UIApplication.shared.open(url)
-          }
+          permissions.openSystemSettings()
         } label: {
           Text("前往系统设置")
             .font(.headline)
@@ -406,7 +458,7 @@ struct KeyboardInstallationView: View {
     .navigationTitle("添加键盘")
     .navigationBarTitleDisplayMode(.inline)
     .onAppear {
-      controller.refreshKeyboardExtensionStatus()
+      Task { _ = await permissions.refresh() }
     }
   }
 
@@ -436,13 +488,18 @@ struct KeyboardInstallationView: View {
 
 struct KeyboardTrialView: View {
   private func startVoiceTrial() {
-    Task { await voice.startSession(intent: KeyboardVoiceIntent(mode: .dictation)) }
+    guard trialTask == nil else { return }
+    trialTask = Task { @MainActor in
+      defer { trialTask = nil }
+      await voice.startVoiceTrial()
+    }
   }
 
   @ObservedObject var voice: VoiceSessionUseCase
   @ObservedObject private var telemetry: VoiceLiveTelemetry
   @ObservedObject var preferences: AppInterfacePreferences
 
+  @State private var trialTask: Task<Void, Never>?
   @State private var trialText = ""
   @State private var focusTask: Task<Void, Never>?
   @FocusState private var fieldFocused: Bool
@@ -558,6 +615,7 @@ struct KeyboardTrialView: View {
       }
     }
     .onDisappear {
+      trialTask?.cancel()
       focusTask?.cancel()
       focusTask = nil
     }

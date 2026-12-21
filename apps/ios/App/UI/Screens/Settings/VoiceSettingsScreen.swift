@@ -6,6 +6,7 @@ import SwiftUI
 struct VoiceSettingsScreen: View {
   @ObservedObject var voice: VoiceSessionUseCase
   @ObservedObject var providers: ProviderConfigUseCase
+  @ObservedObject var permissions: IOSPermissionStore
   let router: AppRouter
   let dialogAPI: DialogAPI
 
@@ -30,16 +31,19 @@ struct VoiceSettingsScreen: View {
         // 1. Dual On-Device Speech Engine Selector (Apple SpeechAnalyzer ANE vs SenseVoice-Small 228MB)
         localEngineSection
 
-        // 2. Dynamic Speech Language & Model/System Asset Preparation
+        // 2. Native System Permissions (Microphone + Apple Speech only when required)
+        systemPermissionsSection
+
+        // 3. Dynamic Speech Language & Model/System Asset Preparation
         localeAndAssetSection
 
-        // 3. Automatic Complementary Capture (WebView + PiP)
+        // 4. Automatic Complementary Capture (WebView + PiP)
         complementaryCaptureSection
 
-        // 4. PiP Hidden Keep-Alive Controls
+        // 5. PiP Hidden Keep-Alive Controls
         pipKeepAliveSection
 
-        // 5. Audio Enhancement / Noise Reduction Link
+        // 6. Audio Enhancement / Noise Reduction Link
         enhancementSection
       }
       .padding(AppDesign.Space.page)
@@ -50,9 +54,174 @@ struct VoiceSettingsScreen: View {
     .navigationTitle("语音识别")
     .navigationBarTitleDisplayMode(.inline)
     .task {
-      try? await Task.sleep(for: .milliseconds(160))
-      guard !Task.isCancelled else { return }
+      _ = await permissions.refresh()
       await voice.refreshEngineAvailability()
+    }
+  }
+
+  // MARK: - Native System Permissions (Microphone vs Apple Speech Recognition)
+
+  private var systemPermissionsSection: some View {
+    let snap = permissions.snapshot
+    return VStack(alignment: .leading, spacing: 0) {
+      FlatSectionHeader(title: "系统权限")
+      FlatGroupContainer {
+        microphonePermissionRow(status: snap.microphone)
+        FlatRowDivider()
+        speechRecognitionPermissionRow(requirement: snap.speechRecognition)
+      }
+    }
+  }
+
+  private func microphonePermissionRow(status: SystemPermissionStatus) -> some View {
+    HStack(spacing: 12) {
+      VStack(alignment: .leading, spacing: 3) {
+        Text("麦克风权限")
+          .font(.body)
+          .foregroundStyle(AppDesign.ink)
+        Text(microphoneStatusSubtitle(status))
+          .font(.caption)
+          .foregroundStyle(permissionStatusColor(status))
+          .lineLimit(2)
+      }
+
+      Spacer(minLength: 8)
+
+      switch status {
+      case .granted:
+        KubaiLineIcon(.checkCircle, size: 20)
+          .foregroundStyle(AppDesign.success)
+          .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+      case .notDetermined:
+        WidthHoldingActionButton(
+          title: "允许麦克风",
+          isBusy: permissions.isRequestingMicrophone,
+          style: .prominent(tint: AppDesign.accent),
+          height: 32,
+          horizontalPadding: 14,
+          font: .subheadline.weight(.semibold)
+        ) {
+          Task {
+            _ = try? await permissions.requestMicrophone()
+          }
+        }
+      case .denied:
+        WidthHoldingActionButton(
+          title: "前往系统设置",
+          isBusy: false,
+          style: .glass(tint: AppDesign.accent),
+          height: 32,
+          horizontalPadding: 12,
+          font: .subheadline.weight(.semibold)
+        ) {
+          permissions.openSystemSettings()
+        }
+      case .restricted, .unavailable:
+        KubaiLineIcon(.info, size: 20)
+          .foregroundStyle(AppDesign.danger)
+          .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+      }
+    }
+    .padding(.horizontal, 16)
+    .padding(.vertical, 12)
+  }
+
+  private func speechRecognitionPermissionRow(requirement: SpeechRecognitionRequirement) -> some View {
+    HStack(spacing: 12) {
+      VStack(alignment: .leading, spacing: 3) {
+        Text("语音识别权限")
+          .font(.body)
+          .foregroundStyle(AppDesign.ink)
+        Text(speechRequirementSubtitle(requirement))
+          .font(.caption)
+          .foregroundStyle(speechRequirementColor(requirement))
+          .lineLimit(2)
+      }
+
+      Spacer(minLength: 8)
+
+      switch requirement {
+      case .notRequired:
+        Text("当前引擎不需要")
+          .font(.caption.weight(.medium))
+          .foregroundStyle(AppDesign.inkSecondary)
+      case .required(.granted):
+        KubaiLineIcon(.checkCircle, size: 20)
+          .foregroundStyle(AppDesign.success)
+          .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+      case .required(.notDetermined):
+        WidthHoldingActionButton(
+          title: "允许语音识别",
+          isBusy: permissions.isRequestingSpeechRecognition,
+          style: .prominent(tint: AppDesign.accent),
+          height: 32,
+          horizontalPadding: 14,
+          font: .subheadline.weight(.semibold)
+        ) {
+          Task {
+            _ = try? await permissions.requestSpeechRecognitionIfRequired()
+          }
+        }
+      case .required(.denied):
+        WidthHoldingActionButton(
+          title: "前往系统设置",
+          isBusy: false,
+          style: .glass(tint: AppDesign.accent),
+          height: 32,
+          horizontalPadding: 12,
+          font: .subheadline.weight(.semibold)
+        ) {
+          permissions.openSystemSettings()
+        }
+      case .required(.restricted), .required(.unavailable):
+        KubaiLineIcon(.info, size: 20)
+          .foregroundStyle(AppDesign.danger)
+          .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+      }
+    }
+    .padding(.horizontal, 16)
+    .padding(.vertical, 12)
+  }
+
+  private func microphoneStatusSubtitle(_ status: SystemPermissionStatus) -> String {
+    switch status {
+    case .granted: return "已授权"
+    case .notDetermined: return "录音时需要麦克风权限"
+    case .denied: return "已拒绝，请在系统设置中开启"
+    case .restricted: return "此设备受系统限制，无法使用麦克风。"
+    case .unavailable: return "暂不可用"
+    }
+  }
+
+  private func speechRequirementSubtitle(_ requirement: SpeechRecognitionRequirement) -> String {
+    switch requirement {
+    case .notRequired:
+      return "仅使用苹果系统语音时需要"
+    case .required(.granted):
+      return "已授权"
+    case .required(.notDetermined):
+      return "仅使用苹果系统语音时需要"
+    case .required(.denied):
+      return "已拒绝，请在系统设置中开启"
+    case .required(.restricted):
+      return "此设备受系统限制，无法使用系统语音识别。"
+    case .required(.unavailable):
+      return "暂不可用"
+    }
+  }
+
+  private func permissionStatusColor(_ status: SystemPermissionStatus) -> Color {
+    switch status {
+    case .granted: AppDesign.success
+    case .notDetermined, .denied: .orange
+    case .restricted, .unavailable: AppDesign.danger
+    }
+  }
+
+  private func speechRequirementColor(_ requirement: SpeechRecognitionRequirement) -> Color {
+    switch requirement {
+    case .notRequired: AppDesign.inkSecondary
+    case .required(let status): permissionStatusColor(status)
     }
   }
 
@@ -431,68 +600,79 @@ struct VoiceSettingsScreen: View {
         .padding(.horizontal, 16)
         .frame(minHeight: 52)
 
-        FlatRowDivider()
+        if selectedEngine != nil {
+          FlatRowDivider()
 
-        // Asset Status & One-Tap Download / Prepare
-        HStack(spacing: 12) {
-          VStack(alignment: .leading, spacing: 3) {
-            Text("运行状态")
-              .font(.body)
-              .foregroundStyle(AppDesign.ink)
-            Text(availabilityDescription)
-              .font(.caption)
-              .foregroundStyle(availabilityColor)
-              .lineLimit(2, reservesSpace: true)
+          // Asset Status & One-Tap Download / Prepare
+          HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+              Text("运行状态")
+                .font(.body)
+                .foregroundStyle(AppDesign.ink)
+              Text(availabilityDescription)
+                .font(.caption)
+                .foregroundStyle(availabilityColor)
+                .lineLimit(2, reservesSpace: true)
+            }
+
+            Spacer(minLength: 8)
+
+            if case .ready = voice.localEngineAvailability {
+              KubaiLineIcon(.checkCircle, size: 20)
+                .foregroundStyle(AppDesign.success)
+                .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+            } else if case .needsPermission(.restricted) = voice.localEngineAvailability {
+              KubaiLineIcon(.info, size: 20)
+                .foregroundStyle(AppDesign.danger)
+                .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+            } else {
+              let actionSpec: (title: String, style: WidthHoldingActionButton.Style, pad: CGFloat, handler: () -> Void) = {
+                switch voice.localEngineAvailability {
+                case .needsDownload:
+                  return ("下载并准备", .prominent(tint: AppDesign.accent), 14, {
+                    Task { await voice.prepareSelectedEngine(allowDownload: true) }
+                  })
+                case .needsPermission(.denied):
+                  return ("前往系统设置", .glass(tint: AppDesign.accent), 12, {
+                    permissions.openSystemSettings()
+                  })
+                case .needsPermission:
+                  return ("允许语音识别", .prominent(tint: AppDesign.accent), 14, {
+                    Task { await voice.prepareSelectedEngine(allowDownload: false) }
+                  })
+                case .unavailable, .ready:
+                  return ("重试", .glass(tint: AppDesign.accent), 12, {
+                    Task { await voice.refreshEngineAvailability() }
+                  })
+                }
+              }()
+              WidthHoldingActionButton(
+                title: actionSpec.title,
+                isBusy: voice.isPreparingEngine || permissions.isRequestingSpeechRecognition,
+                style: actionSpec.style,
+                height: 32,
+                horizontalPadding: actionSpec.pad,
+                font: .subheadline.weight(.semibold),
+                action: actionSpec.handler
+              )
+            }
+          }
+          .padding(.horizontal, 16)
+          .padding(.vertical, 13)
+          .animation(
+            AppDesign.Motion.resolve(AppDesign.Motion.accordionOpen, reduceMotion: reduceMotion),
+            value: voice.localEngineAvailability
+          )
+
+          AnimatedHeightReveal(isExpanded: voice.appleSpeechDownloadProgress != nil) {
+            if let progress = voice.appleSpeechDownloadProgress {
+              ProgressView(value: min(1, max(0, progress)), total: 1)
+                .tint(AppDesign.accent)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 12)
+            }
           }
 
-          Spacer(minLength: 8)
-
-          if case .ready = voice.localEngineAvailability {
-            KubaiLineIcon(.checkCircle, size: 20)
-              .foregroundStyle(AppDesign.success)
-              .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
-          } else {
-            let actionSpec: (title: String, style: WidthHoldingActionButton.Style, pad: CGFloat, handler: () -> Void) = {
-              switch voice.localEngineAvailability {
-              case .needsDownload:
-                return ("下载并准备", .prominent(tint: AppDesign.accent), 14, {
-                  Task { await voice.prepareSelectedEngine(allowDownload: true) }
-                })
-              case .needsPermission:
-                return ("准备语音识别", .prominent(tint: AppDesign.accent), 14, {
-                  Task { await voice.prepareSelectedEngine(allowDownload: false) }
-                })
-              case .unavailable, .ready:
-                return ("重试", .glass(tint: AppDesign.accent), 12, {
-                  Task { await voice.refreshEngineAvailability() }
-                })
-              }
-            }()
-            WidthHoldingActionButton(
-              title: actionSpec.title,
-              isBusy: voice.isPreparingEngine,
-              style: actionSpec.style,
-              height: 32,
-              horizontalPadding: actionSpec.pad,
-              font: .subheadline.weight(.semibold),
-              action: actionSpec.handler
-            )
-          }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 13)
-        .animation(
-          AppDesign.Motion.resolve(AppDesign.Motion.accordionOpen, reduceMotion: reduceMotion),
-          value: voice.localEngineAvailability
-        )
-
-        AnimatedHeightReveal(isExpanded: voice.appleSpeechDownloadProgress != nil) {
-          if let progress = voice.appleSpeechDownloadProgress {
-            ProgressView(value: min(1, max(0, progress)), total: 1)
-              .tint(AppDesign.accent)
-              .padding(.horizontal, 16)
-              .padding(.bottom, 12)
-          }
         }
 
         AnimatedHeightReveal(isExpanded: !(voice.errorMessage ?? "").isEmpty) {
@@ -518,8 +698,12 @@ struct VoiceSettingsScreen: View {
       return "应用内识别已就绪"
     case .needsDownload:
       return "需要准备或下载离线语音资源"
+    case .needsPermission(.denied):
+      return "请在系统设置中开启苹果系统语音识别权限。"
+    case .needsPermission(.restricted):
+      return "此设备受系统限制，无法使用系统语音识别。"
     case .needsPermission:
-      return "请先允许当前识别方式需要的麦克风和语音权限。"
+      return "请先允许苹果系统语音识别权限。"
     case .unavailable(let detail):
       return detail
     }
@@ -528,8 +712,8 @@ struct VoiceSettingsScreen: View {
   private var availabilityColor: Color {
     switch voice.localEngineAvailability {
     case .ready: AppDesign.success
-    case .needsDownload, .needsPermission: .orange
-    case .unavailable: AppDesign.danger
+    case .needsDownload, .needsPermission(.notDetermined), .needsPermission(.denied): .orange
+    case .needsPermission(.restricted), .needsPermission(.unavailable), .needsPermission(.granted), .unavailable: AppDesign.danger
     }
   }
 

@@ -6,6 +6,11 @@ import Accelerate
 
 nonisolated enum VoiceFailure: Error, LocalizedError, Sendable {
   case permission
+  case authorizationPending
+  case microphonePermissionDenied
+  case microphonePermissionRestricted
+  case speechPermissionDenied
+  case speechPermissionRestricted
   case unsupportedLanguage
   case assetsMissing
   case bufferOverflow
@@ -17,6 +22,16 @@ nonisolated enum VoiceFailure: Error, LocalizedError, Sendable {
     switch self {
     case .permission:
       return "请先允许当前识别方式需要的麦克风和语音权限。"
+    case .authorizationPending:
+      return "请打开 OpenLess，在设置的语音识别页面完成系统授权。"
+    case .microphonePermissionDenied:
+      return "请在系统设置中允许 OpenLess 使用麦克风。"
+    case .microphonePermissionRestricted:
+      return "此设备受系统限制，无法使用麦克风。"
+    case .speechPermissionDenied:
+      return "请先在系统设置中允许 OpenLess 使用语音识别。"
+    case .speechPermissionRestricted:
+      return "此设备受系统限制，无法使用系统语音识别。"
     case .unsupportedLanguage:
       return "这台设备尚不支持中英混合自动识别。"
     case .assetsMissing:

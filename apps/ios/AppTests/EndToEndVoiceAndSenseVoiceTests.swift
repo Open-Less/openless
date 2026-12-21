@@ -16,7 +16,11 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
       throw XCTSkip("Set OPENLESS_TEST_SENSEVOICE_MODEL_DIR to run real SenseVoice transcription tests")
     }
     let directory = URL(fileURLWithPath: path, isDirectory: true)
-    let speech = NativeSpeechService(bundleModelDirectory: directory, downloadedModelDirectory: nil)
+    let speech = NativeSpeechService(
+      bundleModelDirectory: directory,
+      downloadedModelDirectory: nil,
+      permissions: MockPermissionPort(speechRecognition: .notRequired)
+    )
     let availability = await speech.engineAvailability(for: .senseVoice, locale: "auto")
     return try XCTUnwrap(
       availability == .ready ? speech : nil,
@@ -91,7 +95,10 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
 
     let modelDirectory = try Self.makeTempDir("sensevoice-uninstalled")
     defer { try? FileManager.default.removeItem(at: modelDirectory) }
-    let speech = NativeSpeechService(downloadedModelDirectory: modelDirectory)
+    let speech = NativeSpeechService(
+      downloadedModelDirectory: modelDirectory,
+      permissions: MockPermissionPort(speechRecognition: .required(.notDetermined))
+    )
     let svStatus = await speech.engineAvailability(for: .senseVoice, locale: "auto")
     XCTAssertEqual(svStatus, .modelMissing)
     let installStatus = await speech.senseVoiceInstallStatus()
@@ -1116,10 +1123,12 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
 
   @MainActor
   func testNativeMicrophoneDeliversPCMOnConsecutiveStarts() async throws {
-    guard OnDemandAudioController.hasMicrophonePermission() else {
+    let permissions = IOSPermissionStore.live(speechRecognitionRequired: false)
+    _ = await permissions.refresh()
+    guard permissions.snapshot.isMicrophoneGranted else {
       throw XCTSkip("Grant the simulator app microphone permission to measure native capture")
     }
-    let audio = OnDemandAudioController()
+    let audio = OnDemandAudioController(permissions: permissions)
     for attempt in 1...3 {
       let pcmBytes = OSAllocatedUnfairLock(initialState: 0)
       let start = ContinuousClock.now

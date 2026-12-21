@@ -49,7 +49,15 @@ nonisolated struct KeyboardOnDeviceTranscriber: KeyboardSpeechTranscribing, Send
   private static let legacyOnDeviceMinAvailableBytes: UInt64 = 20 * 1024 * 1024
   private static let modernLocaleCache = ModernSpeechLocaleCache()
 
-  init() {}
+  private let speechStatusProvider: @Sendable () -> SystemPermissionStatus
+
+  init(
+    speechStatusProvider: @escaping @Sendable () -> SystemPermissionStatus = {
+      AppleSystemPermissionProbe.currentSpeechRecognitionStatus()
+    }
+  ) {
+    self.speechStatusProvider = speechStatusProvider
+  }
 
   // MARK: - JetSam Memory Headroom
 
@@ -222,7 +230,7 @@ nonisolated struct KeyboardOnDeviceTranscriber: KeyboardSpeechTranscribing, Send
     guard Self.hasMemoryHeadroom(available: available, atLeast: Self.legacySpeechMinAvailableBytes) else {
       return false
     }
-    return SFSpeechRecognizer.authorizationStatus() == .authorized
+    return speechStatusProvider().isGranted
   }
 
   func transcribeStagedPCM(at pcmURL: URL, localeIdentifier: String) async throws -> String {
@@ -501,7 +509,7 @@ nonisolated struct KeyboardOnDeviceTranscriber: KeyboardSpeechTranscribing, Send
     guard Self.hasMemoryHeadroom(available: available, atLeast: Self.legacySpeechMinAvailableBytes) else {
       throw TranscriberError.unavailable
     }
-    guard SFSpeechRecognizer.authorizationStatus() == .authorized else {
+    guard speechStatusProvider().isGranted else {
       throw TranscriberError.unauthorized
     }
     guard let recognizer = resolveLegacyRecognizer(

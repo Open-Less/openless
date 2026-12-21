@@ -70,12 +70,51 @@ protocol HostLivenessPort: AnyObject, Sendable {
   func markInactive()
 }
 
+// MARK: - Unified Native iOS Permission Port
+
+@MainActor
+protocol PermissionPort: AnyObject, Sendable {
+  var snapshot: IOSPermissionSnapshot { get }
+  var isRequestingMicrophone: Bool { get }
+  var isRequestingSpeechRecognition: Bool { get }
+
+  @discardableResult
+  func refresh() async -> IOSPermissionSnapshot
+  @discardableResult
+  func setSpeechRecognitionRequired(_ required: Bool) async -> IOSPermissionSnapshot
+  func queryMicrophoneStatus() async -> SystemPermissionStatus
+  func querySpeechRecognitionStatus() async -> SystemPermissionStatus
+  func requestMicrophone() async throws -> SystemPermissionStatus
+  func requestSpeechRecognitionIfRequired() async throws -> SpeechRecognitionRequirement
+  func openSystemSettings()
+}
+
+extension SystemPermissionStatus {
+  func requireMicrophone() throws {
+    switch self {
+    case .granted: return
+    case .notDetermined: throw VoiceFailure.authorizationPending
+    case .denied: throw VoiceFailure.microphonePermissionDenied
+    case .restricted, .unavailable: throw VoiceFailure.microphonePermissionRestricted
+    }
+  }
+
+  func requireSpeechRecognition() throws {
+    switch self {
+    case .granted: return
+    case .notDetermined: throw VoiceFailure.authorizationPending
+    case .denied: throw VoiceFailure.speechPermissionDenied
+    case .restricted, .unavailable: throw VoiceFailure.speechPermissionRestricted
+    }
+  }
+}
+
 // MARK: - Hardware Audio, PiP, Staged Audio & Local Speech Ports
 
 nonisolated enum SpeechEngineAvailabilityState: Equatable, Sendable {
   case ready
   case needsDownload
-  case needsPermission
+  case needsPermission(SystemPermissionStatus)
   case unavailable(String)
 
   var isReady: Bool { self == .ready }

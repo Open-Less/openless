@@ -15750,31 +15750,47 @@
       "translationSource": "Native iOS motion, loading & layout stability pass"
     },
     "点赞": {
-      "callsites": ["App/UI/Screens/Styles/StyleMarketScreen.swift:176", "App/UI/Screens/Styles/StyleMarketScreen.swift:342"],
+      "callsites": [
+        "App/UI/Screens/Styles/StyleMarketScreen.swift:176",
+        "App/UI/Screens/Styles/StyleMarketScreen.swift:342"
+      ],
       "translationSource": "Native iOS style market accessibility labels"
     },
     "取消点赞": {
-      "callsites": ["App/UI/Screens/Styles/StyleMarketScreen.swift:176", "App/UI/Screens/Styles/StyleMarketScreen.swift:342"],
+      "callsites": [
+        "App/UI/Screens/Styles/StyleMarketScreen.swift:176",
+        "App/UI/Screens/Styles/StyleMarketScreen.swift:342"
+      ],
       "translationSource": "Native iOS style market accessibility labels"
     },
     "此版本不支持画中画保活": {
-      "callsites": ["App/Voice/PiPKeepAliveController.swift:72"],
+      "callsites": [
+        "App/Voice/PiPKeepAliveController.swift:72"
+      ],
       "translationSource": "Native iOS App Store build status"
     },
     "无法读取语音服务配置": {
-      "callsites": ["App/Application/ProviderConfigUseCase.swift:426"],
+      "callsites": [
+        "App/Application/ProviderConfigUseCase.swift:426"
+      ],
       "translationSource": "Native iOS voice service errors"
     },
     "录音启动超时，请重试。": {
-      "callsites": ["App/Application/VoiceSessionUseCase.swift:732"],
+      "callsites": [
+        "App/Application/VoiceSessionUseCase.swift:732"
+      ],
       "translationSource": "Native iOS voice service errors"
     },
     "上一段语音仍在处理，请重试。": {
-      "callsites": ["App/Application/VoiceSessionUseCase.swift:864"],
+      "callsites": [
+        "App/Application/VoiceSessionUseCase.swift:864"
+      ],
       "translationSource": "Native iOS voice service errors"
     },
     "录音已达到时长上限。": {
-      "callsites": ["App/Application/VoiceSessionUseCase.swift:732"],
+      "callsites": [
+        "App/Application/VoiceSessionUseCase.swift:732"
+      ],
       "translationSource": "Native iOS voice service errors"
     },
     "松手取消": {
@@ -15782,6 +15798,151 @@
         "PlatformShared/SpaceVoiceOverlay.swift:244"
       ],
       "translationSource": "Native iOS continuity & performance pass"
+    },
+    "仅使用苹果系统语音时需要": {
+      "callsites": [
+        "App/UI/Screens/Settings/VoiceSettingsScreen.swift:199",
+        "App/UI/Screens/Settings/VoiceSettingsScreen.swift:203"
+      ],
+      "translationSource": "Native iOS unified permission layer"
+    },
+    "仅由键盘扩展报告，请在输入框切换到 OpenLess 键盘确认": {
+      "callsites": [
+        "App/UI/Screens/Settings/KeyboardSettingsScreen.swift:367"
+      ],
+      "translationSource": "Native iOS unified permission layer"
+    },
+    "允许语音识别": {
+      "callsites": [
+        "App/UI/Screens/Settings/VoiceSettingsScreen.swift:154",
+        "App/UI/Screens/Settings/VoiceSettingsScreen.swift:640"
+      ],
+      "translationSource": "Native iOS unified permission layer"
+    },
+    "允许麦克风": {
+      "callsites": [
+        "App/UI/Screens/Settings/VoiceSettingsScreen.swift:97"
+      ],
+      "translationSource": "Native iOS unified permission layer"
+    },
+    "共享容器不可用": {
+      "callsites": [
+        "App/UI/Screens/Settings/KeyboardSettingsScreen.swift:314"
+      ],
+      "translationSource": "Native iOS unified permission layer"
+    },
+    "已拒绝，请在系统设置中开启": {
+      "callsites": [
+        "App/UI/Screens/Settings/VoiceSettingsScreen.swift:190",
+        "App/UI/Screens/Settings/VoiceSettingsScreen.swift:205"
+      ],
+      "translationSource": "Native iOS unified permission layer"
+    },
+    "已授权": {
+      "callsites": [
+        "App/UI/Screens/Settings/VoiceSettingsScreen.swift:188",
+        "App/UI/Screens/Settings/VoiceSettingsScreen.swift:201"
+      ],
+      "translationSource": "Native iOS unified permission layer"
+    },
+    "当前引擎不需要": {
+      "callsites": [
+        "App/UI/Screens/Settings/VoiceSettingsScreen.swift:145"
+      ],
+      "translationSource": "Native iOS unified permission layer"
+    },
+    "录音时需要麦克风权限": {
+      "callsites": [
+        "App/UI/Screens/Settings/VoiceSettingsScreen.swift:189"
+      ],
+      "translationSource": "Native iOS unified permission layer"
+    },
+    "待键盘确认": {
+      "callsites": [
+        "App/UI/Screens/Settings/KeyboardSettingsScreen.swift:322"
+      ],
+      "translationSource": "Native iOS unified permission layer"
+    },
+    "未开启完全访问": {
+      "callsites": [
+        "App/UI/Screens/Settings/KeyboardSettingsScreen.swift:320"
+      ],
+      "translationSource": "Native iOS unified permission layer"
+    },
+    "此设备受系统限制，无法使用系统语音识别。": {
+      "callsites": [
+        "App/Speech/AudioPCM.swift:31",
+        "App/UI/Screens/Settings/VoiceSettingsScreen.swift:207",
+        "App/UI/Screens/Settings/VoiceSettingsScreen.swift:704"
+      ],
+      "translationSource": "Native iOS unified permission layer"
+    },
+    "此设备受系统限制，无法使用麦克风。": {
+      "callsites": [
+        "App/Speech/AudioPCM.swift:27",
+        "App/UI/Screens/Settings/VoiceSettingsScreen.swift:191"
+      ],
+      "translationSource": "Native iOS unified permission layer"
+    },
+    "系统权限": {
+      "callsites": [
+        "App/UI/Screens/Settings/VoiceSettingsScreen.swift:67"
+      ],
+      "translationSource": "Native iOS unified permission layer"
+    },
+    "语音识别权限": {
+      "callsites": [
+        "App/UI/Screens/Settings/VoiceSettingsScreen.swift:132"
+      ],
+      "translationSource": "Native iOS unified permission layer"
+    },
+    "请先允许苹果系统语音识别权限。": {
+      "callsites": [
+        "App/UI/Screens/Settings/VoiceSettingsScreen.swift:706"
+      ],
+      "translationSource": "Native iOS unified permission layer"
+    },
+    "请先在系统设置中允许 OpenLess 使用语音识别。": {
+      "callsites": [
+        "App/Speech/AudioPCM.swift:29"
+      ],
+      "translationSource": "Native iOS unified permission layer"
+    },
+    "请在系统设置中开启苹果系统语音识别权限。": {
+      "callsites": [
+        "App/UI/Screens/Settings/VoiceSettingsScreen.swift:702"
+      ],
+      "translationSource": "Native iOS unified permission layer"
+    },
+    "键盘完全访问": {
+      "callsites": [
+        "App/UI/Screens/Settings/KeyboardSettingsScreen.swift:426"
+      ],
+      "translationSource": "Native iOS unified permission layer"
+    },
+    "键盘扩展已报告允许完全访问": {
+      "callsites": [
+        "App/UI/Screens/Settings/KeyboardSettingsScreen.swift:363"
+      ],
+      "translationSource": "Native iOS unified permission layer"
+    },
+    "键盘扩展已报告未开启完全访问": {
+      "callsites": [
+        "App/UI/Screens/Settings/KeyboardSettingsScreen.swift:365"
+      ],
+      "translationSource": "Native iOS unified permission layer"
+    },
+    "最近已确认": {
+      "callsites": [
+        "App/UI/Screens/Settings/KeyboardSettingsScreen.swift:318"
+      ],
+      "translationSource": "Native iOS keyboard report"
+    },
+    "请打开 OpenLess，在设置的语音识别页面完成系统授权。": {
+      "callsites": [
+        "App/Speech/AudioPCM.swift:26"
+      ],
+      "translationSource": "Native iOS permission hint"
     }
   },
   "infoPlistEntries": {

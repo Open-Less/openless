@@ -226,3 +226,91 @@ final class MockAccountIdentityCachePort: AccountIdentityCachePort {
     clearCount += 1
   }
 }
+
+@MainActor
+final class MockPermissionPort: PermissionPort {
+  var snapshot: IOSPermissionSnapshot
+  var isRequestingMicrophone = false
+  var isRequestingSpeechRecognition = false
+
+  var refreshCount = 0
+  var microphoneRequestCount = 0
+  var speechQueryCount = 0
+  var speechRequestCount = 0
+  var openSettingsCount = 0
+
+  var nextMicrophoneRequestResult: Result<SystemPermissionStatus, Error>?
+  var nextSpeechRequestResult: Result<SystemPermissionStatus, Error>?
+
+  init(
+    microphone: SystemPermissionStatus = .granted,
+    speechRecognition: SpeechRecognitionRequirement = .required(.granted),
+    keyboardFullAccess: KeyboardFullAccessStatus = .unknown,
+    appGroup: AppGroupReachability = .reachable(identifier: "group.test.openless")
+  ) {
+    self.snapshot = IOSPermissionSnapshot(
+      microphone: microphone,
+      speechRecognition: speechRecognition,
+      keyboardFullAccess: keyboardFullAccess,
+      appGroup: appGroup
+    )
+  }
+
+  @discardableResult
+  func refresh() async -> IOSPermissionSnapshot {
+    refreshCount += 1
+    return snapshot
+  }
+
+  @discardableResult
+  func setSpeechRecognitionRequired(_ required: Bool) async -> IOSPermissionSnapshot {
+    if required {
+      let current = snapshot.speechRecognition.status ?? .notDetermined
+      snapshot.speechRecognition = .required(current)
+    } else {
+      snapshot.speechRecognition = .notRequired
+    }
+    return snapshot
+  }
+
+  func queryMicrophoneStatus() async -> SystemPermissionStatus {
+    snapshot.microphone
+  }
+
+  func querySpeechRecognitionStatus() async -> SystemPermissionStatus {
+    speechQueryCount += 1
+    return snapshot.speechRecognition.status ?? .notDetermined
+  }
+
+  func requestMicrophone() async throws -> SystemPermissionStatus {
+    microphoneRequestCount += 1
+    if let next = nextMicrophoneRequestResult {
+      let status = try next.get()
+      snapshot.microphone = status
+      return status
+    }
+    return snapshot.microphone
+  }
+
+  func requestSpeechRecognitionIfRequired() async throws -> SpeechRecognitionRequirement {
+    guard snapshot.speechRecognition.isRequired else { return .notRequired }
+    let status = try await requestSpeechRecognition()
+    return .required(status)
+  }
+
+  func requestSpeechRecognition() async throws -> SystemPermissionStatus {
+    speechRequestCount += 1
+    if let next = nextSpeechRequestResult {
+      let status = try next.get()
+      if snapshot.speechRecognition.isRequired {
+        snapshot.speechRecognition = .required(status)
+      }
+      return status
+    }
+    return snapshot.speechRecognition.status ?? .notDetermined
+  }
+
+  func openSystemSettings() {
+    openSettingsCount += 1
+  }
+}

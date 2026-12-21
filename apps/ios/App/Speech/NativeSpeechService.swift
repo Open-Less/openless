@@ -5,7 +5,7 @@ import Speech
 
 enum SpeechEngineAvailability: Equatable, Sendable {
   case ready
-  case needsPermission
+  case needsPermission(SystemPermissionStatus)
   case needsAssetDownload
   case downloading
   case modelMissing
@@ -122,6 +122,7 @@ final class NativeSpeechService {
   private let apple = AppleSpeechService()
   private let senseVoice: SenseVoiceRuntime
   private let modelManager: SenseVoiceModelManager?
+  private let permissions: any PermissionPort
   private nonisolated let pcmBuffer = NativePCMBuffer()
   private nonisolated let liveStreamLock = NSLock()
   private nonisolated(unsafe) var liveSenseVoiceStream: LiveSenseVoiceStream?
@@ -131,8 +132,10 @@ final class NativeSpeechService {
   init(
     bundleCoreMLDirectory: URL? = nil,
     bundleModelDirectory: URL? = nil,
-    downloadedModelDirectory: URL? = NativeSpeechService.defaultDownloadedModelDirectory()
+    downloadedModelDirectory: URL? = NativeSpeechService.defaultDownloadedModelDirectory(),
+    permissions: any PermissionPort
   ) {
+    self.permissions = permissions
     self.senseVoice = SenseVoiceRuntime(
       bundleCoreMLDirectory: bundleCoreMLDirectory,
       bundleModelDirectory: bundleModelDirectory,
@@ -211,9 +214,9 @@ final class NativeSpeechService {
       }
       return await senseVoice.isModelAvailable ? .ready : .modelMissing
     case .appleSpeechAnalyzer:
-      let auth = AppleSpeechService.authorizationStatus()
-      if auth == .denied || auth == .restricted {
-        return .needsPermission
+      let auth = await permissions.querySpeechRecognitionStatus()
+      if auth.isBlocked {
+        return .needsPermission(auth)
       }
       let status = await AppleSpeechService.assetStatus(
         localeIdentifier: locale,
@@ -221,7 +224,7 @@ final class NativeSpeechService {
       )
       switch status {
       case .installed:
-        return auth == .authorized ? .ready : .needsPermission
+        return auth.isGranted ? .ready : .needsPermission(auth)
       case .downloadable:
         return .needsAssetDownload
       case .downloading:
@@ -240,9 +243,10 @@ final class NativeSpeechService {
   ) async throws {
     switch engine {
     case .appleSpeechAnalyzer:
-      guard await AppleSpeechService.requestSpeechAuthorization() == .authorized else {
-        throw VoiceFailure.permission
+      guard case .required(let auth) = try await permissions.requestSpeechRecognitionIfRequired() else {
+        throw VoiceFailure.cancelled
       }
+      try auth.requireSpeechRecognition()
       try await AppleSpeechService.prepareAssets(
         localeIdentifier: locale,
         scriptPreference: chineseScriptPreference,
@@ -278,10 +282,13 @@ final class NativeSpeechService {
       throw VoiceFailure.unsupportedLanguage
     }
 
-    // On iOS 16 (where CoreML ANE SenseVoice requires iOS 17+) or if model files are absent,
-    // transparently fall back to Apple Speech so local dictation continues to work seamlessly.
+    // Keep the offline fallback only when it is already authorized. Model
+    // availability must not change the selected provider or summon a sheet.
     let engine: LocalSpeechEngineKind
     if requestedEngine == .senseVoice, await !senseVoice.isModelAvailable {
+      guard await permissions.querySpeechRecognitionStatus().isGranted else {
+        throw LocalSpeechError.modelMissing
+      }
       engine = .appleSpeechAnalyzer
     } else {
       engine = requestedEngine
@@ -310,6 +317,10 @@ final class NativeSpeechService {
     do {
       switch engine {
       case .appleSpeechAnalyzer:
+        // A pending nativeTranscribeCancel must not wait for TCC to resolve.
+        let auth = await permissions.querySpeechRecognitionStatus()
+        try auth.requireSpeechRecognition()
+        guard activeSession === session, !Task.isCancelled else { throw VoiceFailure.cancelled }
         setLiveSenseVoiceStream(nil)
         try pcmBuffer.begin(id: id, forwardsToMain: true)
         try await apple.start(
