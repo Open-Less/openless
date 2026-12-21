@@ -233,12 +233,12 @@ private fun ComposeMochiShellContent(
     val fromFab = state.historySecondary?.route?.entry == HistorySecondaryEntry.GLOBAL_FAB
     val stylePage = route.toFabRouteOrNull() == FabRoute.MARKET || route.toFabRouteOrNull() == FabRoute.TRANSLATION
     val source = if (stylePage) state.stylePageSource() else state
-    val hierarchy = !detail && (settings || fromFab || stylePage || (route.id == PrimaryRouteId.HOME && section != null))
-    // The statistics card opens a plain list, not a container transform. VocabularyPage
-    // advertises the exact LocalPageExit only for its unavailable page, never its portal.
     val statisticHistory = route.id == PrimaryRouteId.HOME &&
         state.historySecondary?.route?.entry == HistorySecondaryEntry.STATISTIC_CARD
-    val returnOnly = !detail && (statisticHistory || (route.id == PrimaryRouteId.VOCABULARY && entry != null))
+    val hierarchy = !detail && (settings || fromFab || stylePage || statisticHistory ||
+        (route.id == PrimaryRouteId.HOME && section != null))
+    // VocabularyPage advertises the exact LocalPageExit only for its unavailable page, never its portal.
+    val returnOnly = !detail && route.id == PrimaryRouteId.VOCABULARY && entry != null
     ShellLevel(
         open = !primary, push = hierarchy, returnOnly = returnOnly,
         sourceKey = source.primaryNavigation.route,

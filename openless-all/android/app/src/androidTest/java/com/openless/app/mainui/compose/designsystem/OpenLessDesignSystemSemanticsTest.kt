@@ -12,6 +12,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.InputMode
@@ -515,6 +516,76 @@ class OpenLessDesignSystemSemanticsTest {
         }
     }
 
+    private fun checkStatisticHistoryEntry(expectPush: Boolean, open: () -> Unit) {
+        val history = composeTestRule.onNodeWithTag(HistorySecondarySemantics.ROOT)
+        fun x() = history.fetchSemanticsNode().positionInRoot.x
+        val clock = composeTestRule.mainClock
+        val previous = clock.autoAdvance
+        clock.autoAdvance = false
+        try {
+            open()
+            clock.advanceTimeByFrame()
+            val first = x()
+            clock.advanceTimeBy(80L)
+            val early = x()
+            clock.advanceTimeBy(96L)
+            val middle = x()
+            clock.advanceTimeBy(320L)
+            val rest = x()
+            clock.advanceTimeByFrame()
+            assertEquals(rest, x(), .5f)
+            if (expectPush) {
+                // The easing is nonlinear; compare offsets to the actual inset-aware endpoint.
+                val width = composeTestRule.onRoot().fetchSemanticsNode().size.width
+                val earlyFraction = (early - rest) / width
+                val middleFraction = (middle - rest) / width
+                assertTrue(first > early && earlyFraction <= 1f)
+                assertTrue(earlyFraction > middleFraction && middleFraction > 0f)
+            } else {
+                assertEquals(rest, first, .5f)
+                assertEquals(rest, early, .5f)
+                assertEquals(rest, middle, .5f)
+            }
+        } finally {
+            clock.autoAdvance = previous
+        }
+    }
+
+    @Test fun statisticHistoryAlreadyOpenDoesNotPushOnMountOrRestore() {
+        val host = ComposeHostState(historySecondary = HistorySecondaryUiState(
+            route = HistorySecondaryRouteContract.fromStatisticCard(),
+        ))
+        val mounted = mutableStateOf(false)
+        composeTestRule.setContent {
+            val holder = rememberSaveableStateHolder()
+            if (mounted.value) holder.SaveableStateProvider("shell") { ComposeMochiShell(host, {}) }
+        }
+        checkStatisticHistoryEntry(expectPush = false) { composeTestRule.runOnIdle { mounted.value = true } }
+        composeTestRule.runOnIdle { mounted.value = false }
+        composeTestRule.onNodeWithTag(HistorySecondarySemantics.ROOT).assertDoesNotExist()
+        checkStatisticHistoryEntry(expectPush = false) { composeTestRule.runOnIdle { mounted.value = true } }
+    }
+
+    @Test fun reducedMotionStatisticHistoryOpensAtRestOnTheFirstFrame() {
+        val host = mutableStateOf(ComposeHostState())
+        val tokens = OpenLessMochiAdapter.tokens(OpenLessAppearance(
+            accessibility = OpenLessAccessibilityPreferences(reduceMotion = true),
+        ))
+        composeTestRule.setContent {
+            OpenLessTheme(tokens) {
+                ComposeMochiShell(host.value, {
+                    if (it == ComposeHostIntent.Overview(OverviewIntent.OpenHistory)) {
+                        host.value = host.value.copy(historySecondary = HistorySecondaryUiState(
+                            route = HistorySecondaryRouteContract.fromStatisticCard(),
+                        ))
+                    }
+                })
+            }
+        }
+        val card = composeTestRule.onNodeWithTag(HomeRouteSemantics.STATISTICS_CARD).performScrollTo()
+        checkStatisticHistoryEntry(expectPush = false) { card.performSemanticsAction(SemanticsActions.OnClick) }
+    }
+
     @Test fun homeStatisticHistoryTracksCancelAndReturnsOnceByEdgeButtonOrSystem() {
         val host = mutableStateOf(ComposeHostState())
         var pops = 0
@@ -553,7 +624,9 @@ class OpenLessDesignSystemSemanticsTest {
             card.performScrollTo().requestFocus()
             card.assertIsFocused()
             val y = card.fetchSemanticsNode().positionInRoot.y
-            card.performSemanticsAction(SemanticsActions.OnClick)
+            checkStatisticHistoryEntry(expectPush = android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                card.performSemanticsAction(SemanticsActions.OnClick)
+            }
             checkReturnTracking(history, HomeRouteSemantics.ROOT, sourceId)
             composeTestRule.runOnIdle { assertEquals(attempt - 1, pops) }
             when (attempt) {
