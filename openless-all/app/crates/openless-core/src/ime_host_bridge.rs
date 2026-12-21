@@ -688,6 +688,8 @@ pub enum Error {
     CounterExhausted,
     Learning,
     Asr,
+    NativeUnavailable,
+    NativeUnsupported,
 }
 impl From<tx::Error> for Error {
     fn from(e: tx::Error) -> Self {
@@ -1111,10 +1113,10 @@ impl<E: HostExecutor> HostBridge<E> {
     /// Load build-generated local assets once, before exposing this actor to dispatch.
     pub fn load_lexicon_assets(&mut self, dir: &std::path::Path) -> std::io::Result<()> {
         self.controller.lexicon = lexicon::Lexicon::load(dir)?;
-        // Optional decoder resources must never prevent the legacy Rime route loading.
+        // Optional decoder resources do not prevent the legacy Rime route loading.
         self.controller.native_resources_ready = false;
         if let Err(error) = self.load_native_ime_assets(dir) {
-            log::warn!("native IME resources unavailable, retaining Rime fallback: {error}");
+            log::warn!("native IME resources unavailable: {error}");
         }
         Ok(())
     }
@@ -1844,7 +1846,18 @@ impl Controller {
                 {
                     return Err(Error::StaleRevision);
                 }
-                self.query_native_candidates()?;
+                if !self.native_resources_ready {
+                    return Err(Error::NativeUnavailable);
+                }
+                if self.pro.config.scheme != crate::ime_pro::Scheme::Full
+                    || self.pro.config.t9
+                    || self.pro.t9_lock.is_some()
+                    || self.composition.chars().count() > 128
+                {
+                    return Err(Error::NativeUnsupported);
+                }
+                self.query_native_candidates()
+                    .map_err(|_| Error::NativeUnavailable)?;
             }
             Command::Cancel => {
                 self.correction_touches.clear();
