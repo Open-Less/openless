@@ -140,11 +140,30 @@ fn render(
             .map_err(|_| anyhow::anyhow!("Desktop inbox closed"))?;
     }
     let send = messages.clone();
+    let session_headless = session.is_headless();
     let bridge = tokio::spawn(async move {
         while let Some(event) = events.recv().await {
             let message =
                 match event {
                     DesktopEvent::Window(request) => HostMessage::Window(request),
+                    DesktopEvent::Action(openless_core::HostAction::OpenSystemSettings(pane)) => {
+                        let notify = send.clone();
+                        tokio::spawn(async move {
+                            if let Err(error) = openless_linux_host::open_permission_settings_async(
+                                pane,
+                                session_headless,
+                            )
+                            .await
+                            {
+                                let _ = notify
+                                    .send(HostMessage::Action(openless_core::HostAction::Notify(
+                                        error.message,
+                                    )))
+                                    .await;
+                            }
+                        });
+                        continue;
+                    }
                     DesktopEvent::Action(action) => HostMessage::Action(action),
                     DesktopEvent::Command(intent) => HostMessage::Command(intent),
                     DesktopEvent::Refresh => HostMessage::Refresh,

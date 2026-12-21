@@ -25,6 +25,10 @@ pub struct DesktopSession {
 }
 
 impl DesktopSession {
+    pub fn is_headless(&self) -> bool {
+        self.host.headless
+    }
+
     pub fn ask(&self) -> Option<Arc<openless_ask_host::native::NativeAsk>> {
         self.host.ask.as_ref().map(|host| host.gui.clone())
     }
@@ -105,13 +109,10 @@ impl DesktopSession {
             };
             crate::dispatch(&self.host, command, &serde_json::Value::Null)?;
         }
-        self.host
-            .global_shortcuts
-            .check_preferences(&self.core.get_preferences());
         Ok(serde_json::json!({
             "global":self.host.global_shortcuts.status(),
             "text":self.host.text_access.status(),
-            "fcitx":openless_linux_host::plugin_diagnostics(),
+            "fcitx":self.host.platform_state().plugin(),
             "portal":openless_linux_host::remote_desktop::status(),
             "ibus":openless_linux_host::ibus::status(),
         }))

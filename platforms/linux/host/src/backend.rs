@@ -79,6 +79,7 @@ pub struct LinuxBackendBuilder {
     local_asr_runtime: Option<Arc<crate::local_asr::LinuxLocalAsrRuntime>>,
     #[cfg(target_os = "linux")]
     text_access: Option<Arc<crate::TextAccess>>,
+    platform_state: Option<crate::LinuxPlatformState>,
 }
 
 impl LinuxBackendBuilder {
@@ -199,12 +200,18 @@ impl LinuxBackendBuilder {
             local_asr_runtime: None,
             #[cfg(target_os = "linux")]
             text_access: None,
+            platform_state: None,
         }
     }
 
     #[cfg(target_os = "linux")]
     pub fn with_text_access(mut self, text_access: Arc<crate::TextAccess>) -> Self {
         self.text_access = Some(text_access);
+        self
+    }
+
+    pub fn with_platform_state(mut self, platform_state: crate::LinuxPlatformState) -> Self {
+        self.platform_state = Some(platform_state);
         self
     }
 
@@ -296,8 +303,14 @@ impl LinuxBackendBuilder {
             }
         };
         let settings_runtime = self.settings_runtime.unwrap_or(default_settings_runtime);
+        let platform_api = match self.platform_state {
+            Some(state) => {
+                LinuxPlatformApi::with_live_state(self.config.platform_capabilities().clone(), state)
+            }
+            None => LinuxPlatformApi::new(self.config.platform_capabilities().clone()),
+        };
         let mut services = self.services.unwrap_or_else(BackendServices::unsupported);
-        services.platform = Arc::new(LinuxPlatformApi::new(self.config.platform_capabilities().clone()));
+        services.platform = Arc::new(platform_api);
         let host_actions = self
             .host_actions
             .unwrap_or_else(|| Arc::new(LinuxHostActions::default()));

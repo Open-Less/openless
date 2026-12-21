@@ -184,6 +184,12 @@ impl GlobalShortcuts {
         wake(&self.waker);
     }
     pub fn enable(&self, preferences: &UserPreferences) -> Result<(), BackendError> {
+        self.enable_inner(preferences, false)
+    }
+    pub fn restore(&self, preferences: &UserPreferences) -> Result<(), BackendError> {
+        self.enable_inner(preferences, true)
+    }
+    fn enable_inner(&self, preferences: &UserPreferences, restoring: bool) -> Result<(), BackendError> {
         let mut capture = self.capture.lock().unwrap();
         if let Some(resume) = capture.as_mut() { *resume = true; return Err(error("Desktop shortcuts suspended during shortcut capture")); }
         if self.enabling.swap(true, Ordering::AcqRel) { return Err(error("Global shortcut authorization is already in progress")); }
@@ -197,6 +203,7 @@ impl GlobalShortcuts {
                 &crate::default_linux_platform_profile(),
             ),
             &cancelled,
+            restoring,
         );
         *self.pending.lock().unwrap() = None;
         self.enabling.store(false, Ordering::Release);
@@ -206,12 +213,14 @@ impl GlobalShortcuts {
         }
         result
     }
-    fn authorize(&self, target: HotkeyRuntimeTarget, cancelled: &AtomicBool) -> Result<(), BackendError> {
+    fn authorize(&self, target: HotkeyRuntimeTarget, cancelled: &AtomicBool, restoring: bool) -> Result<(), BackendError> {
         let bindings = bindings(&target)?;
         if bindings.is_empty() { return Err(error("Configure at least one shortcut first")); }
         let connection = Arc::new(SyncConnection::new_session().map_err(|_|error("Desktop session bus unavailable"))?);
-        let portal = connection.with_proxy(DEST, PATH, TIMEOUT);
-        let _: u32 = portal.get(API, "version").map_err(|_|error("This desktop does not provide the GlobalShortcuts portal"))?;
+        if !restoring {
+            let portal = connection.with_proxy(DEST, PATH, TIMEOUT);
+            let _: u32 = portal.get(API, "version").map_err(|_|error("This desktop does not provide the GlobalShortcuts portal"))?;
+        }
         let (owner,): (String,) = connection.with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", TIMEOUT)
             .method_call("org.freedesktop.DBus", "GetNameOwner", (DEST,)).map_err(|_|error("Desktop portal disappeared"))?;
         let portal = connection.with_proxy(owner.as_str(), PATH, TIMEOUT);
@@ -219,6 +228,15 @@ impl GlobalShortcuts {
         let created = request(&connection, &owner, cancelled, |handle| portal.method_call(API, "CreateSession", (options(&[("handle_token",handle),("session_handle_token",&session_token)]),)))?;
         let path = dbus::Path::new(prop_string(&created,"session_handle").ok_or_else(||error("Invalid shortcut session response"))?).map_err(|_|error("Invalid shortcut session handle"))?.into_static();
         let registered = (|| {
+            if restoring {
+                let reply = request(&connection, &owner, cancelled, |handle| {
+                    portal.method_call(API, "ListShortcuts", (path.clone(), options(&[("handle_token", handle)])))
+                })?;
+                let bound = parse_bound(reply.get("shortcuts").ok_or_else(||error("No previously authorized shortcuts were returned"))?.0.as_ref())?;
+                if bindings.iter().any(|binding| !bound.iter().any(|item| item.0 == binding.id)) {
+                    return Err(error("Desktop shortcuts must be authorized explicitly"));
+                }
+            }
             let shortcuts: Vec<(String,PropMap)> = bindings.iter().map(|binding| {
                 let mut properties = options(&[("description",&binding.description)]);
                 if let Some(trigger) = &binding.trigger { properties.insert("preferred_trigger".into(), Variant(Box::new(trigger.clone()))); }

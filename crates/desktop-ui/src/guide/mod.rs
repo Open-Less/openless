@@ -129,7 +129,7 @@ impl Startup {
         }
         self.permissions = tokio::time::timeout(
             std::time::Duration::from_secs(4),
-            api.microphone_permission(),
+            api.permission_snapshot(),
         )
         .await
         .ok()

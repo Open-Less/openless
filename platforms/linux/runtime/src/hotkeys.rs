@@ -76,23 +76,24 @@ pub fn spawn(
                     x11.set_waker(std::thread::current());
                     x11_active.store(x11.is_active(), std::sync::atomic::Ordering::Release);
                     println!("[linux] X11 全局快捷键回退已启用（XGrabKey）");
-                } else if !fcitx5_ready
-                    && std::env::var("WAYLAND_DISPLAY").ok().is_some_and(|v| !v.trim().is_empty())
+                } else if !headless && !fcitx5_ready
+                    && openless_linux_host::LinuxDesktopSession::detect() == openless_linux_host::LinuxDesktopSession::Wayland
                     && std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some()
                 {
-
-                    let portal = Arc::clone(&global);
-                    let initial_prefs = backend.get_preferences();
-                    std::thread::Builder::new()
-                        .name("openless-portal-auto".into())
-                        .spawn(move || {
-                            if let Err(error) = portal.enable(&initial_prefs) {
-                                eprintln!("[linux] 桌面全局快捷键自动授权未完成：{error}");
-                            } else {
-                                println!("[linux] 桌面全局快捷键（Portal）已自动授权");
+                    let marker = crate::input_adapter_marker(&backend, "global-shortcuts");
+                    if marker.is_file() {
+                        let portal = Arc::clone(&global);
+                        let initial_prefs = backend.get_preferences();
+                        let _ = std::thread::Builder::new().name("openless-portal-restore".into()).spawn(move || {
+                            if marker.is_file() {
+                                if let Err(error) = portal.restore(&initial_prefs) {
+                                    log::warn!("Desktop shortcuts need authorization: {error}");
+                                } else if !marker.is_file() {
+                                    portal.disable();
+                                }
                             }
-                        })
-                        .ok();
+                        });
+                    }
                 }
                 global.set_waker(std::thread::current());
                 println!("[linux] 热键监听已启动（听写 / QA）");

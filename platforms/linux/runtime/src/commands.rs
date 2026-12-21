@@ -1693,17 +1693,24 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
             let pane = _args
                 .get("pane")
                 .and_then(|value| value.as_str())
-                .unwrap_or("");
-            let program = if pane == "microphone" {
-                "pavucontrol"
-            } else {
-                "systemsettings"
-            };
-            let _ = std::process::Command::new(program)
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn();
-            Ok(json!({ "opened": program }))
+                .unwrap_or("")
+                .to_string();
+            let runtime = host
+                .runtime
+                .as_ref()
+                .ok_or_else(|| "运行时未就绪".to_string())?;
+            let outcome = runtime
+                .block_on(openless_linux_host::open_permission_settings_async(
+                    pane,
+                    host.headless,
+                ))
+                .map_err(|error| error.to_string())?;
+            Ok(json!({
+                "opened": outcome.program,
+                "args": outcome.args,
+                "pane": outcome.pane,
+                "launched": true,
+            }))
         }
         "delete_channel_if_blank" => {
             let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
@@ -1809,26 +1816,31 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
                 .map_err(|error| error.to_string())?;
             Ok(json!({ "added": true }))
         }
-        "check_microphone_permission" | "request_microphone_permission" => {
+        "check_microphone_permission" => {
+            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
+            let runtime = host
+                .runtime
+                .clone()
+                .ok_or_else(|| "运行时未就绪".to_string())?;
+            let snapshot = runtime
+                .block_on(backend.services().platform.permission_snapshot())
+                .map_err(|error| error.to_string())?;
+            Ok(json!(permission_status(snapshot.microphone)))
+        }
+        "request_microphone_permission" => {
             let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
             let runtime = host
                 .runtime
                 .clone()
                 .ok_or_else(|| "运行时未就绪".to_string())?;
             let platform = &backend.services().platform;
-            if command == "request_microphone_permission" {
-                let _ = runtime.block_on(platform.request_microphone_permission());
-            }
-            match runtime.block_on(platform.microphone_devices()) {
-                Ok(devices) if devices.is_empty() => Ok(json!("noDevice")),
-                Ok(_) => Ok(json!("granted")),
-                Err(_) => Ok(json!(permission_status(
-                    runtime
-                        .block_on(platform.microphone_permission())
-                        .map_err(|error| error.to_string())?
-                        .microphone
-                ))),
-            }
+            runtime
+                .block_on(platform.request_microphone_permission())
+                .map_err(|error| error.to_string())?;
+            let snapshot = runtime
+                .block_on(platform.permission_snapshot())
+                .map_err(|error| error.to_string())?;
+            Ok(json!(permission_status(snapshot.microphone)))
         }
         "get_remote_input_status" => {
             let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
@@ -2060,16 +2072,9 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
                 .map_err(|error| error.to_string())?;
             Ok(Value::Null)
         }
-        "get_linux_capability_matrix" => Ok(openless_linux_host::capability_matrix(
-            &host.text_access,
-            &host.global_shortcuts,
-        )),
+        "get_linux_capability_matrix" => Ok(host.platform_state().matrix()),
         "get_linux_global_shortcuts_status" => {
-            if let Some(backend) = backend {
-                host.global_shortcuts
-                    .check_preferences(&backend.get_preferences());
-            }
-            Ok(host.global_shortcuts.status())
+            Ok(host.platform_state().shortcuts())
         }
         "enable_linux_global_shortcuts" => {
             if host
@@ -2101,9 +2106,15 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
                         .into(),
                 );
             }
+            if let Err(error) = remember_input_adapter(backend, "global-shortcuts", true) {
+                host.global_shortcuts.disable();
+                return Err(error);
+            }
             Ok(host.global_shortcuts.status())
         }
         "disable_linux_global_shortcuts" => {
+            let backend = backend.ok_or("Backend unavailable")?;
+            remember_input_adapter(backend, "global-shortcuts", false)?;
             host.global_shortcuts.disable();
             Ok(host.global_shortcuts.status())
         }
@@ -2130,17 +2141,24 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
         "get_linux_window_inventory" => Ok(json_value(openless_linux_host::window_inventory())),
         "get_linux_text_access_status" => Ok(host.text_access.status()),
         "enable_linux_text_access" => {
+            let backend = backend.ok_or("Backend unavailable")?;
             host.text_access
                 .enable()
                 .map_err(|error| error.to_string())?;
+            if let Err(error) = remember_input_adapter(backend, "text-access", true) {
+                host.text_access.disable();
+                return Err(error);
+            }
             Ok(host.text_access.status())
         }
         "disable_linux_text_access" => {
+            let backend = backend.ok_or("Backend unavailable")?;
+            remember_input_adapter(backend, "text-access", false)?;
             host.text_access.disable();
             Ok(host.text_access.status())
         }
         "get_linux_runtime_status" => ctl::runtime_status(host),
-        "get_linux_input_plugin_status" => Ok(openless_linux_host::plugin_diagnostics()),
+        "get_linux_input_plugin_status" => Ok(host.platform_state().plugin()),
         "get_hotkey_status" => {
             let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
             let runtime = host
@@ -2282,8 +2300,31 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
             }
         }
 
-        "check_accessibility_permission" | "request_accessibility_permission" => {
-            Ok(json!("notApplicable"))
+        "check_accessibility_permission" => {
+            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
+            let runtime = host
+                .runtime
+                .clone()
+                .ok_or_else(|| "运行时未就绪".to_string())?;
+            let snapshot = runtime
+                .block_on(backend.services().platform.permission_snapshot())
+                .map_err(|error| error.to_string())?;
+            Ok(json!(permission_status(snapshot.accessibility)))
+        }
+        "request_accessibility_permission" => {
+            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
+            let runtime = host
+                .runtime
+                .clone()
+                .ok_or_else(|| "运行时未就绪".to_string())?;
+            let platform = &backend.services().platform;
+            runtime
+                .block_on(platform.request_accessibility_permission())
+                .map_err(|error| error.to_string())?;
+            let snapshot = runtime
+                .block_on(platform.permission_snapshot())
+                .map_err(|error| error.to_string())?;
+            Ok(json!(permission_status(snapshot.accessibility)))
         }
 
         "get_ime_backend_status" => {

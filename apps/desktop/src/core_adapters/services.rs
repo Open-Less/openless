@@ -264,17 +264,12 @@ impl openless_core::PlatformApi for NativePlatformApi {
         })
     }
 
-    fn microphone_permission(
+    fn permission_snapshot(
         &self,
     ) -> BoxFuture<'static, Result<openless_core::PermissionSnapshot, BackendError>> {
         Box::pin(async { permission_snapshot().await })
     }
 
-    fn accessibility_permission(
-        &self,
-    ) -> BoxFuture<'static, Result<openless_core::PermissionSnapshot, BackendError>> {
-        self.microphone_permission()
-    }
 
     fn request_microphone_permission(&self) -> BoxFuture<'static, Result<(), BackendError>> {
         let app = self.app_handle();

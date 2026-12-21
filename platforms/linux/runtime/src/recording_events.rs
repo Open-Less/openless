@@ -135,6 +135,8 @@ mod tests {
             text_access: Default::default(),
             global_shortcuts: Default::default(),
             x11_hotkeys_active: Default::default(),
+            tray_active: Default::default(),
+            discovery: Default::default(),
             mic_monitor: Default::default(),
         })
     }

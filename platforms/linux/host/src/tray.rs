@@ -229,7 +229,9 @@ fn run_dbus_worker(
     use dbus::message::MatchRule;
 
     let icon = Arc::new(tray_icon_pixmaps()?);
-    let connection = Connection::new_session().map_err(dbus_error)?;
+    let address = std::env::var("DBUS_SESSION_BUS_ADDRESS")
+        .map_err(|_| TrayError::Dbus("Desktop session bus unavailable".into()))?;
+    let connection = Connection::new_address(&address).map_err(dbus_error)?;
     let service_name = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
     let ownership = connection
         .request_name(&service_name, false, true, true)
@@ -275,12 +277,13 @@ fn run_dbus_worker(
             },
         )
         .map_err(dbus_error)?;
-    let watcher = connection.with_proxy(WATCHER_NAME, WATCHER_PATH, REGISTRATION_TIMEOUT);
-    let registration: Result<(), dbus::Error> = watcher.method_call(
-        WATCHER_INTERFACE,
-        "RegisterStatusNotifierItem",
-        (service_name.as_str(),),
-    );
+    let register = || -> Result<(), dbus::Error> {
+        let bus = connection.with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", REGISTRATION_TIMEOUT);
+        let (owner,): (String,) = bus.method_call("org.freedesktop.DBus", "GetNameOwner", (WATCHER_NAME,))?;
+        let watcher = connection.with_proxy(owner, WATCHER_PATH, REGISTRATION_TIMEOUT);
+        watcher.method_call(WATCHER_INTERFACE, "RegisterStatusNotifierItem", (service_name.as_str(),))
+    };
+    let registration = register();
     if let Err(error) = registration {
         let error = TrayError::Dbus(format!(
             "StatusNotifierWatcher rejected registration: {error}"
@@ -345,12 +348,7 @@ fn run_dbus_worker(
         connection.process(PROCESS_INTERVAL).map_err(dbus_error)?;
         if registration_pending.swap(false, Ordering::AcqRel) {
             if Instant::now() >= registration_retry {
-                let result: Result<(), dbus::Error> = watcher.method_call(
-                    WATCHER_INTERFACE,
-                    "RegisterStatusNotifierItem",
-                    (service_name.as_str(),),
-                );
-                if result.is_err() {
+                if register().is_err() {
                     registration_pending.store(true, Ordering::Release);
                     registration_retry = Instant::now() + Duration::from_secs(1);
                 }

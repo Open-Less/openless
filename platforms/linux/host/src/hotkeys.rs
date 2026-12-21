@@ -172,7 +172,11 @@ fn run_listener(
     error: Arc<Mutex<Option<BackendError>>>,
     waker: Arc<Mutex<Option<std::thread::Thread>>>,
 ) {
-    let connection = match dbus::blocking::SyncConnection::new_session() {
+    let Ok(address) = std::env::var("DBUS_SESSION_BUS_ADDRESS") else {
+        let _ = startup.send(Err(BackendError::new(BackendErrorCode::Unsupported, "Desktop session bus unavailable")));
+        return;
+    };
+    let connection = match dbus::blocking::SyncConnection::new_address(&address) {
         Ok(connection) => connection,
         Err(dbus_error) => {
             let _ = startup.send(Err(dbus_backend_error(dbus_error)));

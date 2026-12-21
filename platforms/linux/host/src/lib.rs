@@ -13,15 +13,9 @@ mod mpris;
 pub mod notifications;
 pub mod portal_context;
 pub mod activation;
-#[cfg(target_os = "linux")]
-mod capability_matrix;
-#[cfg(target_os = "linux")]
-pub use capability_matrix::matrix as capability_matrix;
 pub mod sandbox_secret;
 mod commit_epoch;
 pub mod foreign_toplevel;
-#[cfg(target_os = "linux")]
-pub mod audio_devices;
 pub mod ibus;
 pub mod remote_desktop;
 pub mod session_lifecycle;
@@ -31,6 +25,7 @@ mod audio_player;
 mod backend;
 pub mod local_asr;
 mod capabilities;
+pub mod permissions;
 mod credentials;
 #[cfg(target_os = "linux")]
 mod systemd_credentials;
@@ -104,8 +99,9 @@ pub use backend::{
     default_linux_platform_profile, linux_platform_profile, LinuxBackendBuilder, LinuxBackendRuntime,
 };
 pub use capabilities::{
-    LinuxCapabilitySnapshot, LinuxDesktopSession, LinuxPlatformApi,
+    LinuxCapabilitySnapshot, LinuxDesktopSession, LinuxDiscovery, LinuxPlatformApi, LinuxPlatformState,
 };
+pub use permissions::{open_permission_settings_async, SettingsLaunchOutcome};
 pub use credentials::LinuxCredentialStore;
 pub use desktop::{
     atomic_save, notify, notify_replacing, NotificationHandle, open_external, open_local_file, validate_save_path, AutostartManager,

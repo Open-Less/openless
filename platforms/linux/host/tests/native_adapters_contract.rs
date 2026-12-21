@@ -6,7 +6,7 @@ use std::{io::BufRead, process::{Command, Stdio}, sync::{Arc, Mutex, atomic::{At
 const PATH: &str = "/org/openless/Field";
 const CONTROL: &str = "org.openless.Test";
 fn props(values: &[(&str,&str)]) -> PropMap { values.iter().map(|(k,v)| (k.to_string(),Variant(Box::new(v.to_string()) as Box<dyn dbus::arg::RefArg>))).collect() }
-struct Field { text:String, caret:i32, role:u32, reads:u32, writes:u32, session:dbus::Path<'static>, focused:bool, selection:Option<(i32,i32)>, lost_reply:bool }
+struct Field { text:String, caret:i32, role:u32, reads:u32, writes:u32, session:dbus::Path<'static>, focused:bool, selection:Option<(i32,i32)>, lost_reply:bool, a11y_enabled:bool, tray_host_registered:bool }
 fn offset(text: &str, index: i32) -> usize {
     if index < 0 { return text.len(); }
     text.char_indices().map(|(index,_)|index).chain([text.len()]).nth(index as usize).unwrap()
@@ -16,8 +16,8 @@ fn offset(text: &str, index: i32) -> usize {
 fn service_child() {
     if std::env::var_os("OPENLESS_NATIVE_SERVER").is_none() { return; }
     let connection=SyncConnection::new_session().unwrap();
-    for name in [CONTROL,"org.freedesktop.portal.Desktop","org.a11y.Bus","org.a11y.atspi.Registry"] { connection.request_name(name,false,true,false).unwrap(); }
-    let field=Arc::new(Mutex::new(Field { text:"原始 text".into(),caret:7,role:79,reads:0,writes:0,session:dbus::Path::new("/empty").unwrap(),focused:false,selection:None,lost_reply:false }));
+    for name in [CONTROL,"org.freedesktop.portal.Desktop","org.a11y.Bus","org.a11y.atspi.Registry","org.kde.StatusNotifierWatcher"] { connection.request_name(name,false,true,false).unwrap(); }
+    let field=Arc::new(Mutex::new(Field { text:"原始 text".into(),caret:7,role:79,reads:0,writes:0,session:dbus::Path::new("/empty").unwrap(),focused:false,selection:None,lost_reply:false,a11y_enabled:true,tray_host_registered:true }));
     let run=Arc::new(AtomicBool::new(true)); let running=run.clone();
     connection.start_receive(MatchRule::new_method_call(),Box::new(move |message,connection| {
         let interface=message.interface().unwrap().to_string(); let method=message.member().unwrap().to_string();
@@ -25,7 +25,10 @@ fn service_child() {
         let reply=match (interface.as_str(),method.as_str()) {
             ("org.freedesktop.DBus.Properties","Get") => {
                 let (interface,name):(String,String)=message.read2().unwrap();
-                if interface=="org.freedesktop.portal.GlobalShortcuts" { message.method_return().append1(Variant(2u32)) }
+                if matches!(interface.as_str(), "org.freedesktop.portal.GlobalShortcuts" | "org.freedesktop.portal.RemoteDesktop") && name=="version" { message.method_return().append1(Variant(2u32)) }
+                else if interface=="org.freedesktop.portal.RemoteDesktop" && name=="AvailableDeviceTypes" { message.method_return().append1(Variant(1u32)) }
+                else if interface=="org.a11y.Status" && name=="IsEnabled" { message.method_return().append1(Variant(field.a11y_enabled)) }
+                else if interface=="org.kde.StatusNotifierWatcher" && name=="IsStatusNotifierHostRegistered" { message.method_return().append1(Variant(field.tray_host_registered)) }
                 else { message.method_return().append1(Variant(if name=="CharacterCount" {field.text.chars().count() as i32} else {field.caret})) }
             }
             ("org.freedesktop.portal.GlobalShortcuts","CreateSession") => {
@@ -35,6 +38,16 @@ fn service_child() {
                 let path=dbus::Path::new(format!("/org/freedesktop/portal/desktop/request/{sender}/{}",options["handle_token"].0.as_str().unwrap())).unwrap();
                 connection.send(message.method_return().append1(path.clone())).unwrap();
                 connection.send(dbus::Message::new_signal(path.to_string(),"org.freedesktop.portal.Request","Response").unwrap().append2(0u32,props(&[("session_handle",&field.session)]))).unwrap();
+                return true;
+            }
+            ("org.freedesktop.portal.GlobalShortcuts","ListShortcuts") => {
+                let (_, options): (dbus::Path<'static>, PropMap) = message.read2().unwrap();
+                let sender=message.sender().unwrap().to_string().trim_start_matches(':').replace('.',"_");
+                let path=dbus::Path::new(format!("/org/freedesktop/portal/desktop/request/{sender}/{}",options["handle_token"].0.as_str().unwrap())).unwrap();
+                let mut result=PropMap::new();
+                result.insert("shortcuts".into(), Variant(Box::new(Vec::<(String, PropMap)>::new())));
+                connection.send(message.method_return().append1(path.clone())).unwrap();
+                connection.send(dbus::Message::new_signal(path.to_string(),"org.freedesktop.portal.Request","Response").unwrap().append2(0u32,result)).unwrap();
                 return true;
             }
             ("org.freedesktop.portal.GlobalShortcuts","BindShortcuts") => {
@@ -90,6 +103,8 @@ fn service_child() {
             }
             (CONTROL,"SetText") => { field.text=message.read1().unwrap(); field.caret=field.text.chars().count() as i32; message.method_return() }
             (CONTROL,"SetRole") => { field.role=message.read1().unwrap(); message.method_return() }
+            (CONTROL,"SetA11yEnabled") => { field.a11y_enabled=message.read1().unwrap(); message.method_return() }
+            (CONTROL,"SetTrayHost") => { field.tray_host_registered=message.read1().unwrap(); message.method_return() }
             (CONTROL,"Stats") => message.method_return().append3(field.reads,field.writes,field.text.clone()),
             (CONTROL,"Stop") => { running.store(false,Ordering::Release); message.method_return() }
             _ => panic!("Unexpected synthetic service call {interface}.{method}"),
@@ -132,6 +147,9 @@ async fn client_child() {
     assert!(matches!(wait_event(&global), openless_linux_host::LinuxHotkeyEvent::DictationReleased{..}));
     global.disable(); assert_eq!(global.status()["enabled"],false);
 
+    assert!(global.restore(&prefs).is_err(), "an empty stored shortcut list must require explicit authorization");
+    assert_eq!(global.status()["enabled"], false);
+
     let access=Arc::new(openless_linux_host::TextAccess::default());
     assert_eq!(access.status()["enabled"],false); access.enable().unwrap();
     let _:()=proxy.method_call(CONTROL,"Focus",()).unwrap();
@@ -171,6 +189,62 @@ async fn client_child() {
     access.enable().unwrap(); let _:()=proxy.method_call(CONTROL,"SetRole",(40u32,)).unwrap(); let _:()=proxy.method_call(CONTROL,"Focus",()).unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(access.capture_field().is_err(),"password controls must be excluded"); access.disable();
+
+    // Verify native Linux permission & capability discovery over the private D-Bus.
+    use openless_core::domains::PlatformApi;
+    use openless_core::{PermissionState, shared_types::HotkeyStatusState};
+    let global = Arc::new(global);
+    let state = openless_linux_host::LinuxPlatformState {
+        text_access: Some(access.clone()),
+        global_shortcuts: Some(global.clone()),
+        ..Default::default()
+    };
+    let platform = openless_linux_host::LinuxPlatformApi::with_live_state(
+        openless_linux_host::default_linux_platform_profile().capabilities,
+        state.clone(),
+    );
+    let _: () = proxy.method_call(CONTROL, "SetA11yEnabled", (true,)).unwrap();
+    let _: () = proxy.method_call(CONTROL, "SetTrayHost", (true,)).unwrap();
+    state.refresh_desktop().await;
+    assert_eq!(
+        platform.permission_snapshot().await.unwrap().accessibility,
+        PermissionState::Granted
+    );
+    assert!(platform.request_accessibility_permission().await.is_ok());
+    let caps = platform.capabilities().await.unwrap();
+    assert!(caps.supports_tray);
+    assert!(!caps.supports_desktop_hotkey);
+
+    global.enable(&prefs).unwrap();
+    let caps_with_portal = platform.capabilities().await.unwrap();
+    assert!(caps_with_portal.supports_desktop_hotkey);
+    assert_eq!(
+        platform.hotkey_status().await.unwrap().state,
+        HotkeyStatusState::Installed
+    );
+    let matrix = state.matrix();
+    assert_eq!(matrix["globalShortcuts"]["discoverable"], true);
+    assert_eq!(matrix["globalShortcuts"]["available"], true);
+    assert_eq!(matrix["remoteDesktopKeyboard"]["discoverable"], true);
+    assert_eq!(matrix["statusNotifierTray"]["discoverable"], true);
+    assert_eq!(matrix["atspi"]["discoverable"], true);
+    assert_eq!(matrix["atspi"]["authorized"], true);
+    global.disable();
+
+    let _: () = proxy.method_call(CONTROL, "SetA11yEnabled", (false,)).unwrap();
+    let _: () = proxy.method_call(CONTROL, "SetTrayHost", (false,)).unwrap();
+    state.refresh_desktop().await;
+    let denied = platform.permission_snapshot().await.unwrap();
+    assert_eq!(denied.microphone, PermissionState::Unsupported);
+    assert_eq!(denied.accessibility, PermissionState::Denied);
+    assert!(!platform.capabilities().await.unwrap().supports_tray);
+    let request_err = platform.request_accessibility_permission().await.unwrap_err();
+    assert!(!request_err.message.is_empty());
+    assert_eq!(
+        platform.permission_snapshot().await.unwrap().accessibility,
+        PermissionState::Denied,
+        "failed guidance request must never fabricate a granted accessibility state"
+    );
 }
 fn wait_event(global:&openless_linux_host::GlobalShortcuts) -> openless_linux_host::LinuxHotkeyEvent {
     let deadline=Instant::now()+Duration::from_secs(3);
@@ -209,7 +283,7 @@ fn private_bus_portal_and_accessibility_contracts() {
     let mut server=Command::new(std::env::current_exe().unwrap()).args(["--exact","service_child","--nocapture"]).env("OPENLESS_NATIVE_SERVER","1").env("DBUS_SESSION_BUS_ADDRESS",address.trim()).stdout(Stdio::piped()).spawn().unwrap();
     let mut output=std::io::BufReader::new(server.stdout.take().unwrap()); let mut line=String::new();
     loop { line.clear(); assert!(output.read_line(&mut line).unwrap()>0,"synthetic native service exited"); if line.contains("NATIVE_SERVICE_READY") { break; } }
-    let status=Command::new(std::env::current_exe().unwrap()).args(["--exact","client_child","--nocapture"]).env("OPENLESS_NATIVE_CLIENT","1").env_remove("OPENLESS_GUI_EXECUTABLE").env("DBUS_SESSION_BUS_ADDRESS",address.trim()).status();
+    let status=Command::new(std::env::current_exe().unwrap()).args(["--exact","client_child","--nocapture"]).env("OPENLESS_NATIVE_CLIENT","1").env("DISPLAY",":99").env_remove("WAYLAND_DISPLAY").env("PATH","/nonexistent-openless-path").env_remove("OPENLESS_GUI_EXECUTABLE").env("DBUS_SESSION_BUS_ADDRESS",address.trim()).status();
     let _=server.kill(); let _=server.wait(); let _=daemon.kill(); let _=daemon.wait(); let _=std::fs::remove_dir_all(root);
     assert!(status.unwrap().success());
 }

@@ -11,7 +11,7 @@ use std::{
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex, OnceLock,
+        Arc, Mutex, OnceLock, RwLock,
     },
     time::{Duration, Instant},
 };
@@ -22,6 +22,7 @@ struct Bridge {
     output: ChildStdout,
     generation: u64,
     sequence: u64,
+    pending_output: Vec<u8>,
 }
 impl Drop for Bridge {
     fn drop(&mut self) {
@@ -82,32 +83,29 @@ impl Bridge {
                 Err(_) => return Err(failure(op == "commit")),
             }
         }
-        let mut response = Vec::new();
         loop {
-            if response.len() > 65536 {
+            if let Some(end) = self.pending_output.iter().position(|byte| *byte == b'\n') {
+                let line: Vec<_> = self.pending_output.drain(..=end).collect();
+                let value: Value =
+                    serde_json::from_slice(&line).map_err(|_| failure(op == "commit"))?;
+                if value["id"].as_u64() == Some(id) {
+                    return Ok(value["result"].clone());
+                }
+                continue; // A previous status call may have timed out before this reply arrived.
+            }
+            if self.pending_output.len() > 65536 || Instant::now() >= deadline {
                 return Err(failure(op == "commit"));
             }
             let mut buffer = [0u8; 4096];
             match self.output.read(&mut buffer) {
                 Ok(0) => return Err(failure(op == "commit")),
-                Ok(n) => {
-                    response.extend_from_slice(&buffer[..n]);
-                    if response.last() == Some(&b'\n') {
-                        break;
-                    }
-                }
+                Ok(n) => self.pending_output.extend_from_slice(&buffer[..n]),
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     wait(self.output.as_raw_fd(), libc::POLLIN, deadline)?
                 }
                 Err(_) => return Err(failure(op == "commit")),
             }
         }
-        let value: Value =
-            serde_json::from_slice(&response).map_err(|_| failure(op == "commit"))?;
-        if value["id"].as_u64() != Some(id) {
-            return Err(failure(op == "commit"));
-        }
-        Ok(value["result"].clone())
     }
 }
 fn wait(fd: i32, events: i16, deadline: Instant) -> Result<(), BackendError> {
@@ -129,10 +127,12 @@ pub fn enable() -> Result<Value, BackendError> {
     let mut state = slot().lock().unwrap();
     if let Some(bridge) = state.as_mut() {
         if let Ok(value) = bridge.call("status", None, None) {
+            *status_slot().write().unwrap() = value.clone();
             return Ok(value);
         }
     }
     *state = None;
+    *status_slot().write().unwrap() = disabled_status();
     static GENERATION: AtomicU64 = AtomicU64::new(1);
     let mut child = Command::new("/usr/bin/python3")
         .args(["-u", "-c", SCRIPT])
@@ -149,6 +149,7 @@ pub fn enable() -> Result<Value, BackendError> {
         output,
         generation: GENERATION.fetch_add(1, Ordering::AcqRel),
         sequence: 0,
+        pending_output: Vec::new(),
     };
     nonblocking(bridge.input.as_raw_fd()).map_err(|_| failure(false))?;
     nonblocking(bridge.output.as_raw_fd()).map_err(|_| failure(false))?;
@@ -157,21 +158,36 @@ pub fn enable() -> Result<Value, BackendError> {
         return Err(failure(false));
     }
     *state = Some(bridge);
+    *status_slot().write().unwrap() = value.clone();
     Ok(value)
 }
-pub fn disable() {
-    *slot().lock().unwrap() = None;
+
+fn disabled_status() -> Value {
+    json!({"registered":false,"selected":false})
 }
-pub fn status() -> Value {
+
+fn status_slot() -> &'static RwLock<Value> {
+    static STATUS: OnceLock<RwLock<Value>> = OnceLock::new();
+    STATUS.get_or_init(|| RwLock::new(disabled_status()))
+}
+
+pub fn disable() {
     let mut state = slot().lock().unwrap();
-    match state
-        .as_mut()
-        .and_then(|bridge| bridge.call("status", None, None).ok())
-    {
-        Some(value) => value,
-        None => {
-            *state = None;
-            json!({"registered":false,"selected":false})
+    *state = None;
+    *status_slot().write().unwrap() = disabled_status();
+}
+
+pub fn status() -> Value {
+    status_slot().read().unwrap().clone()
+}
+
+pub fn refresh_status() {
+    if let Ok(mut state) = slot().try_lock() {
+        if let Some(bridge) = state.as_mut() {
+            let status = bridge
+                .call("status", None, None)
+                .unwrap_or_else(|_| disabled_status());
+            *status_slot().write().unwrap() = status;
         }
     }
 }
@@ -189,6 +205,7 @@ fn request(
     let result = bridge.call(op, Some(ticket), text);
     if result.is_err() {
         *state = None;
+        *status_slot().write().unwrap() = disabled_status();
     }
     result
 }

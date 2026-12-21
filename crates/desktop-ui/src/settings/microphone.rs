@@ -21,7 +21,7 @@ impl Workspace {
             cx,
             async move {
                 let api = &core.services().platform;
-                let permission = api.microphone_permission().await?.microphone;
+                let permission = api.permission_snapshot().await?.microphone;
                 let devices = if matches!(
                     permission,
                     PermissionState::Granted | PermissionState::Unsupported

@@ -255,19 +255,11 @@ fn handle_ask_stream(stream: &mut UnixStream, host: &crate::Host, request: &Valu
     let _ = write_json_line(stream, &json!({ "ok": false, "error": "QA timed out" }));
 }
 
-fn session_kind() -> &'static str {
-    if std::env::var("WAYLAND_DISPLAY")
-        .ok()
-        .is_some_and(|value| !value.trim().is_empty())
-    {
-        "wayland"
-    } else if std::env::var("DISPLAY")
-        .ok()
-        .is_some_and(|value| !value.trim().is_empty())
-    {
-        "x11"
+fn session_kind(headless: bool) -> &'static str {
+    if headless {
+        openless_linux_host::LinuxDesktopSession::Headless.as_str()
     } else {
-        "headless"
+        openless_linux_host::LinuxDesktopSession::detect().as_str()
     }
 }
 
@@ -341,12 +333,22 @@ pub(super) fn handle_request(host: &crate::Host, request: &Value) -> Value {
                 Err(error) => json!({"ok": false, "error": error}),
             }
         }
-        "ping" | "status" => {
+        "ping" => {
+            json!({
+                "ok": true,
+                "version": openless_linux_host::update_check::app_version(),
+                "session": session_kind(host.headless),
+                "headless": host.headless,
+                "socket": ctl_socket_path().display().to_string(),
+            })
+        }
+        "status" => {
             let snap = backend.snapshot();
             let prefs = backend.get_preferences();
             let wayland = std::env::var("WAYLAND_DISPLAY").ok();
             let x11 = std::env::var("DISPLAY").ok();
-            let fcitx5 = openless_linux_host::fcitx5_available();
+            let platform = host.platform_state();
+            let fcitx5 = platform.plugin()["loaded"] == true;
             let (keyring, _) = openless_linux_host::linux_access::probe_session();
             let clipboard = openless_linux_host::clipboard_candidates(
                 wayland.as_deref(),
@@ -361,12 +363,22 @@ pub(super) fn handle_request(host: &crate::Host, request: &Value) -> Value {
                 .into_iter()
                 .map(openless_linux_host::ClipboardBackend::as_str)
                 .collect();
+            let capabilities = platform.capabilities();
+            let permissions = platform.permissions();
+            let tray_ready = !host.headless && host.tray_active.load(std::sync::atomic::Ordering::Acquire);
+            let ibus = if host.headless { Value::Null } else { openless_linux_host::ibus::status() };
+            let remote_desktop = if host.headless { Value::Null } else { openless_linux_host::remote_desktop::status() };
             json!({
                 "ok": true,
                 "version": openless_linux_host::update_check::app_version(),
-                "session": session_kind(),
+                "session": session_kind(host.headless),
                 "headless": host.headless,
-                "presentation": {"tray": !host.headless, "gui": !host.headless},
+                "presentation": {"tray": tray_ready, "gui": !host.headless},
+                "capabilities": capabilities,
+                "permissions": {
+                    "microphone": crate::permission_status(permissions.microphone),
+                    "accessibility": crate::permission_status(permissions.accessibility),
+                },
                 "credentials": match runtime.block_on(backend.get_credentials_status()) {
                     Ok(status) => json!({"available": true, "status": status}),
                     Err(error) => json!({"available": false, "errorCode": format!("{:?}", error.code)}),
@@ -381,9 +393,13 @@ pub(super) fn handle_request(host: &crate::Host, request: &Value) -> Value {
                 "socket": ctl_socket_path().display().to_string(),
                 "adapters": {
                     "fcitx5": fcitx5,
-                    "globalShortcutsPortal": host.global_shortcuts.status()["enabled"],
-                    "x11Hotkeys": host.x11_hotkeys_active.load(std::sync::atomic::Ordering::Acquire),
-                    "atspiTextAccess": host.text_access.status()["enabled"],
+                    "ibus": ibus["registered"] == true,
+                    "ibusSelected": ibus["selected"] == true,
+                    "globalShortcutsPortal": platform.shortcuts()["enabled"],
+                    "remoteDesktop": remote_desktop["enabled"] == true,
+                    "x11Hotkeys": !host.headless && host.x11_hotkeys_active.load(std::sync::atomic::Ordering::Acquire),
+                    "atspiTextAccess": !host.headless && host.text_access.status()["enabled"] == true,
+                    "tray": tray_ready,
                     "clipboardFallback": clipboard,
                     "clipboardBackendStatus": clipboard_status,
                 }
@@ -903,6 +919,13 @@ fn print_human_status(reply: &Value) {
     println!("  Dictation : {phase}");
     println!("  Style     : {style}");
     println!("  Microphone: {mic}");
+    if let Some(permissions) = reply.get("permissions").filter(|value| value.is_object()) {
+        println!(
+            "  Permission: microphone={} accessibility={}",
+            permissions["microphone"].as_str().unwrap_or("unknown"),
+            permissions["accessibility"].as_str().unwrap_or("unknown")
+        );
+    }
     println!("  Keyring   : {keyring}");
     println!("  Socket    : {sock}");
     println!(

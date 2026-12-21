@@ -135,7 +135,7 @@ impl Workspace {
                 let openless_core::PermissionSnapshot {
                     microphone,
                     accessibility,
-                } = api.microphone_permission().await?;
+                } = api.permission_snapshot().await?;
                 let hotkey = api.hotkey_status().await.ok();
                 #[cfg(windows)]
                 let ime = tokio::task::spawn_blocking(move || platform.windows_ime()).await?;
@@ -181,7 +181,7 @@ impl Workspace {
         self.update_linux_input(None, cx);
         cx.notify();
     }
-    pub fn open_permission(&self, pane: &str, cx: &mut App) {
+    pub fn open_permission(&mut self, pane: &str, cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
         {
             let url = match pane {
@@ -211,8 +211,10 @@ impl Workspace {
             "ms-settings:easeofaccess"
         });
         #[cfg(target_os = "linux")]
-        {
-            let _ = (pane, cx);
+        if let Err(error) = self.desktop.core.request_host_action(
+            openless_core::HostAction::OpenSystemSettings(pane.into()),
+        ) {
+            self.toast(error.to_string(), true, cx);
         }
     }
     pub(crate) fn request_permission(&mut self, mic: bool, cx: &mut Context<Self>) {
@@ -252,10 +254,10 @@ impl Workspace {
                 let platform = &core.services().platform;
                 let decision = if mic {
                     platform.request_microphone_permission().await?;
-                    platform.microphone_permission().await?.microphone
+                    platform.permission_snapshot().await?.microphone
                 } else {
                     platform.request_accessibility_permission().await?;
-                    platform.accessibility_permission().await?.accessibility
+                    platform.permission_snapshot().await?.accessibility
                 };
                 Ok(decision)
             },

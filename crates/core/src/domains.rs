@@ -1888,10 +1888,7 @@ pub trait PlatformApi: Send + Sync {
     ) -> BoxFuture<'static, Result<crate::shared_types::PlatformCapabilities, BackendError>>;
     fn microphone_devices(&self)
         -> BoxFuture<'static, Result<Vec<MicrophoneDevice>, BackendError>>;
-    fn microphone_permission(
-        &self,
-    ) -> BoxFuture<'static, Result<crate::types::PermissionSnapshot, BackendError>>;
-    fn accessibility_permission(
+    fn permission_snapshot(
         &self,
     ) -> BoxFuture<'static, Result<crate::types::PermissionSnapshot, BackendError>>;
     fn request_microphone_permission(&self) -> BoxFuture<'static, Result<(), BackendError>>;
@@ -2356,12 +2353,7 @@ impl PlatformApi for UnsupportedDomainServices {
     ) -> BoxFuture<'static, Result<Vec<MicrophoneDevice>, BackendError>> {
         unsupported("platform")
     }
-    fn microphone_permission(
-        &self,
-    ) -> BoxFuture<'static, Result<crate::types::PermissionSnapshot, BackendError>> {
-        unsupported("platform")
-    }
-    fn accessibility_permission(
+    fn permission_snapshot(
         &self,
     ) -> BoxFuture<'static, Result<crate::types::PermissionSnapshot, BackendError>> {
         unsupported("platform")

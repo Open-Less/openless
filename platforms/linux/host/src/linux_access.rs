@@ -96,7 +96,10 @@ fn inspect_session() -> (KeyringState, CheckState) {
     use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
     use dbus::blocking::Connection;
 
-    let Ok(connection) = Connection::new_session() else {
+    let Ok(address) = std::env::var("DBUS_SESSION_BUS_ADDRESS") else {
+        return (KeyringState::Unavailable, CheckState::Unavailable);
+    };
+    let Ok(connection) = Connection::new_address(&address) else {
         return (KeyringState::Unavailable, CheckState::Unavailable);
     };
     let bus = connection.with_proxy(

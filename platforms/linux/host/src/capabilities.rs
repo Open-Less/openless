@@ -1,12 +1,15 @@
-use futures_util::future::BoxFuture;
-use openless_core::domains::{MicrophoneDevice, PlatformApi};
-use openless_core::shared_types::{HotkeyAdapterKind, HotkeyStatusState};
-use openless_core::{
-    BackendError, BackendErrorCode, HotkeyStatus, PermissionSnapshot, PermissionState,
-    PlatformCapabilities,
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, RwLock,
 };
 
-use crate::fcitx5_available;
+use futures_util::future::BoxFuture;
+use openless_core::domains::{MicrophoneDevice, PlatformApi};
+use openless_core::shared_types::{HotkeyAdapterKind, HotkeyInstallError, HotkeyStatusState};
+use openless_core::{
+    BackendError, HotkeyStatus, PermissionSnapshot, PermissionState, PlatformCapabilities,
+};
+use serde_json::{json, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinuxDesktopSession {
@@ -15,28 +18,55 @@ pub enum LinuxDesktopSession {
     Headless,
 }
 
+impl LinuxDesktopSession {
+    fn from_env_values(wayland: Option<&str>, x11: Option<&str>) -> Self {
+        if wayland.is_some_and(|value| !value.trim().is_empty()) {
+            Self::Wayland
+        } else if x11.is_some_and(|value| !value.trim().is_empty()) {
+            Self::X11
+        } else {
+            Self::Headless
+        }
+    }
+
+    pub fn detect() -> Self {
+        let wayland = std::env::var("WAYLAND_DISPLAY").ok();
+        let x11 = std::env::var("DISPLAY").ok();
+        Self::from_env_values(wayland.as_deref(), x11.as_deref())
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::X11 => "x11",
+            Self::Wayland => "wayland",
+            Self::Headless => "headless",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinuxCapabilitySnapshot {
     pub session: LinuxDesktopSession,
     pub fcitx5_ready: bool,
     pub capabilities: PlatformCapabilities,
-    pub permissions: PermissionSnapshot,
 }
 
 impl LinuxCapabilitySnapshot {
     pub fn from_environment(
-        wayland_display: Option<&str>,
-        x11_display: Option<&str>,
+        wayland: Option<&str>,
+        x11: Option<&str>,
         fcitx5_ready: bool,
         tray_available: bool,
     ) -> Self {
-        let session = if wayland_display.is_some_and(|value| !value.trim().is_empty()) {
-            LinuxDesktopSession::Wayland
-        } else if x11_display.is_some_and(|value| !value.trim().is_empty()) {
-            LinuxDesktopSession::X11
-        } else {
-            LinuxDesktopSession::Headless
-        };
+        let session = LinuxDesktopSession::from_env_values(wayland, x11);
+        Self::baseline(session, fcitx5_ready, tray_available)
+    }
+
+    pub fn baseline(
+        session: LinuxDesktopSession,
+        fcitx5_ready: bool,
+        tray_available: bool,
+    ) -> Self {
         let desktop = session != LinuxDesktopSession::Headless;
         Self {
             session,
@@ -53,554 +83,872 @@ impl LinuxCapabilitySnapshot {
                 supports_auto_update: false,
                 supports_voice_edit: desktop,
             },
-            permissions: PermissionSnapshot {
-                microphone: if desktop {
-                    PermissionState::Unknown
-                } else {
-                    PermissionState::Unsupported
-                },
-                accessibility: PermissionState::Unsupported,
-            },
         }
-    }
-
-    pub fn detect(tray_available: bool) -> Self {
-        let wayland = std::env::var("WAYLAND_DISPLAY").ok();
-        let x11 = std::env::var("DISPLAY").ok();
-        Self::from_environment(
-            wayland.as_deref(),
-            x11.as_deref(),
-            fcitx5_available(),
-            tray_available,
-        )
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
+pub struct LinuxDiscovery(Arc<RwLock<Discovery>>);
+
+#[derive(Clone, Default)]
+struct Discovery {
+    plugin: Value,
+    atspi_discoverable: Option<bool>,
+    atspi_enabled: Option<bool>,
+    shortcut_portal: Option<bool>,
+    keyboard_portal: Option<bool>,
+    tray_host: Option<bool>,
+    ibus_daemon: Option<bool>,
+    toplevel: Option<bool>,
+    activation: Option<bool>,
+    microphones: Vec<MicrophoneDevice>,
+}
+
+#[derive(Clone, Default)]
+pub struct LinuxPlatformState {
+    pub headless: bool,
+    #[cfg(target_os = "linux")]
+    pub text_access: Option<Arc<crate::TextAccess>>,
+    #[cfg(target_os = "linux")]
+    pub global_shortcuts: Option<Arc<crate::GlobalShortcuts>>,
+    pub x11_hotkeys_active: Option<Arc<AtomicBool>>,
+    pub tray_active: Option<Arc<AtomicBool>>,
+    pub discovery: LinuxDiscovery,
+}
+
+impl LinuxPlatformState {
+    pub fn session(&self) -> LinuxDesktopSession {
+        if self.headless {
+            LinuxDesktopSession::Headless
+        } else {
+            LinuxDesktopSession::detect()
+        }
+    }
+
+    fn desktop(&self) -> bool {
+        self.session() != LinuxDesktopSession::Headless
+    }
+
+    pub fn plugin(&self) -> Value {
+        self.discovery.0.read().unwrap().plugin.clone()
+    }
+
+    fn text(&self) -> Value {
+        #[cfg(target_os = "linux")]
+        if self.desktop() {
+            if let Some(access) = &self.text_access {
+                return access.status();
+            }
+        }
+        json!({ "enabled": false, "targetAvailable": false })
+    }
+
+    pub fn shortcuts(&self) -> Value {
+        #[cfg(target_os = "linux")]
+        if self.desktop() {
+            if let Some(shortcuts) = &self.global_shortcuts {
+                return shortcuts.status();
+            }
+        }
+        json!({ "enabled": false })
+    }
+
+    fn ibus(&self) -> Value {
+        #[cfg(target_os = "linux")]
+        if self.desktop() {
+            return crate::ibus::status();
+        }
+        json!({ "registered": false, "selected": false })
+    }
+
+    fn remote_desktop(&self) -> Value {
+        #[cfg(target_os = "linux")]
+        if self.desktop() {
+            return crate::remote_desktop::status();
+        }
+        json!({ "enabled": false })
+    }
+
+    fn flag(&self, flag: &Option<Arc<AtomicBool>>) -> bool {
+        self.desktop()
+            && flag
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::Acquire))
+    }
+
+    pub fn permissions(&self) -> PermissionSnapshot {
+        let accessibility = if !self.desktop() {
+            PermissionState::Unsupported
+        } else {
+            match self.discovery.0.read().unwrap().atspi_enabled {
+                Some(true) => PermissionState::Granted,
+                Some(false) => PermissionState::Denied,
+                None => PermissionState::Unknown,
+            }
+        };
+        PermissionSnapshot {
+            microphone: crate::permissions::microphone_permission(),
+            accessibility,
+        }
+    }
+
+    pub fn capabilities(&self) -> PlatformCapabilities {
+        let session = self.session();
+        let probe = self.discovery.0.read().unwrap();
+        let desktop = self.desktop();
+        let mut caps = LinuxCapabilitySnapshot::baseline(session, false, false).capabilities;
+        caps.supports_desktop_hotkey = desktop
+            && (probe.plugin["hotkeysReady"] == true
+                || self.shortcuts()["enabled"] == true
+                || self.flag(&self.x11_hotkeys_active));
+        caps.supports_ime_input =
+            desktop && (probe.plugin["insertionReady"] == true || self.ibus()["selected"] == true);
+        caps.supports_tray =
+            desktop && (self.flag(&self.tray_active) || probe.tray_host == Some(true));
+        caps
+    }
+
+    pub fn microphones(&self) -> Vec<MicrophoneDevice> {
+        self.discovery.0.read().unwrap().microphones.clone()
+    }
+
+    pub async fn refresh_desktop(&self) {
+        #[cfg(target_os = "linux")]
+        {
+            if self.desktop() {
+                let mut probe =
+                    tokio::time::timeout(std::time::Duration::from_millis(800), discover_session())
+                        .await
+                        .unwrap_or_default();
+                let previous_wayland = {
+                    let previous = self.discovery.0.read().unwrap();
+                    previous.toplevel.zip(previous.activation)
+                };
+                if self.session() == LinuxDesktopSession::Wayland {
+                    let protocols = if previous_wayland.is_some() {
+                        previous_wayland
+                    } else if let Some(connection) = connect_wayland_probe().await {
+                        tokio::task::spawn_blocking(move || {
+                            probe_wayland_registry_protocols(connection)
+                        })
+                        .await
+                        .ok()
+                        .flatten()
+                    } else {
+                        None
+                    };
+                    probe.toplevel = protocols.map(|flags| flags.0);
+                    probe.activation = protocols.map(|flags| flags.1);
+                }
+                let mut current = self.discovery.0.write().unwrap();
+                probe.microphones = std::mem::take(&mut current.microphones);
+                *current = probe;
+            }
+        }
+    }
+
+    pub fn refresh_microphones(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if let Some(mut devices) = discover_microphones() {
+            devices.sort_by(|left, right| {
+                left.name
+                    .cmp(&right.name)
+                    .then_with(|| right.is_default.cmp(&left.is_default))
+                    .then_with(|| left.id.cmp(&right.id))
+            });
+            devices.dedup_by(|left, right| left.name == right.name);
+            let mut current = self.discovery.0.write().unwrap();
+            if current.microphones != devices {
+                current.microphones = devices;
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn matrix(&self) -> Value {
+        fn feature(discoverable: Option<bool>, authorized: Option<bool>, ready: bool) -> Value {
+            json!({ "compiled": true, "discoverable": discoverable, "authorized": authorized,
+                "available": ready && discoverable != Some(false) && authorized != Some(false) })
+        }
+        let probe = self.discovery.0.read().unwrap().clone();
+        let desktop = self.desktop();
+        let text = self.text();
+        let portal = self.shortcuts();
+        let remote = self.remote_desktop();
+        let ibus = self.ibus();
+        let permissions = self.permissions();
+        let shown = |value| if desktop { value } else { Some(false) };
+        let flatpak = crate::sandbox_secret::sandboxed();
+        #[cfg(target_os = "linux")]
+        let secret = flatpak && crate::sandbox_secret::ready();
+        #[cfg(not(target_os = "linux"))]
+        let secret = false;
+        let microphone_present = (!probe.microphones.is_empty()).then_some(true);
+        json!({
+            "session": self.session().as_str(),
+            "desktop": crate::permissions::desktop_environment(),
+            "permissions": permissions,
+            "fcitx5": feature(shown(probe.plugin["daemonRunning"].as_bool()), None, desktop && probe.plugin["insertionReady"] == true),
+            "atspi": feature(shown(probe.atspi_discoverable), probe.atspi_enabled, desktop && text["enabled"] == true && text["targetAvailable"] == true),
+            "globalShortcuts": feature(shown(probe.shortcut_portal), portal["enabled"].as_bool(), desktop && portal["enabled"] == true),
+            "remoteDesktopKeyboard": feature(shown(probe.keyboard_portal), remote["enabled"].as_bool(), desktop && remote["enabled"] == true && text["targetAvailable"] == true),
+            "ibusEngine": feature(shown(if ibus["registered"] == true { Some(true) } else { probe.ibus_daemon }), None, desktop && ibus["selected"] == true),
+            "extForeignToplevelList": feature(shown(probe.toplevel), None, desktop && probe.toplevel == Some(true)),
+            "xdgActivation": feature(shown(probe.activation), None, desktop && probe.activation == Some(true)),
+            "sandboxSecrets": feature(Some(flatpak), Some(secret), secret),
+            "microphone": feature(microphone_present, None, microphone_present == Some(true)),
+            "statusNotifierTray": feature(shown(probe.tray_host), None, self.flag(&self.tray_active) || (desktop && probe.tray_host == Some(true))),
+            "x11Hotkeys": feature(Some(self.session() == LinuxDesktopSession::X11), None, self.flag(&self.x11_hotkeys_active)),
+            "unknownMeansNotProbed": true
+        })
+    }
+
+    pub fn hotkey_status(&self) -> HotkeyStatus {
+        let portal = self.shortcuts();
+        let (adapter, state, message) = if !self.desktop() {
+            (
+                HotkeyAdapterKind::Unavailable,
+                HotkeyStatusState::Failed,
+                Some("Desktop shortcuts are unavailable in a headless session"),
+            )
+        } else if self.plugin()["hotkeysReady"] == true && !self.flag(&self.x11_hotkeys_active) {
+            (
+                HotkeyAdapterKind::Fcitx5,
+                HotkeyStatusState::Installed,
+                None,
+            )
+        } else if self.flag(&self.x11_hotkeys_active) {
+            (
+                HotkeyAdapterKind::Unavailable,
+                HotkeyStatusState::Installed,
+                Some("X11 global shortcuts are active"),
+            )
+        } else if portal["enabled"] == true {
+            (
+                HotkeyAdapterKind::Unavailable,
+                HotkeyStatusState::Installed,
+                Some("XDG GlobalShortcuts portal is active"),
+            )
+        } else if portal["authorizing"] == true {
+            (
+                HotkeyAdapterKind::Unavailable,
+                HotkeyStatusState::Starting,
+                Some("Waiting for XDG GlobalShortcuts authorization"),
+            )
+        } else {
+            (
+                HotkeyAdapterKind::Unavailable,
+                HotkeyStatusState::Failed,
+                Some("Enable a Linux global shortcut adapter in OpenLess settings"),
+            )
+        };
+        HotkeyStatus {
+            adapter,
+            state,
+            message: message.map(str::to_owned),
+            last_error: portal["error"].as_str().map(|message| HotkeyInstallError {
+                code: "portal_global_shortcuts".into(),
+                message: message.into(),
+            }),
+        }
+    }
+}
+
+#[derive(Clone, Default)]
 pub struct LinuxPlatformApi {
     capabilities: PlatformCapabilities,
+    state: Option<LinuxPlatformState>,
 }
 
 impl LinuxPlatformApi {
     pub fn new(capabilities: PlatformCapabilities) -> Self {
-        Self { capabilities }
+        Self {
+            capabilities,
+            state: None,
+        }
+    }
+
+    pub fn with_live_state(capabilities: PlatformCapabilities, state: LinuxPlatformState) -> Self {
+        Self {
+            capabilities,
+            state: Some(state),
+        }
+    }
+
+    fn request_settings(&self, pane: &str) -> BoxFuture<'static, Result<(), BackendError>> {
+        let pane = pane.to_owned();
+        let headless = self.state.as_ref().is_some_and(|state| state.headless);
+        Box::pin(async move {
+            crate::open_permission_settings_async(pane, headless)
+                .await
+                .map(|_| ())
+        })
     }
 }
 
 impl PlatformApi for LinuxPlatformApi {
     fn capabilities(&self) -> BoxFuture<'static, Result<PlatformCapabilities, BackendError>> {
-        let capabilities = self.capabilities.clone();
+        let capabilities = self.state.as_ref().map_or_else(
+            || self.capabilities.clone(),
+            LinuxPlatformState::capabilities,
+        );
         Box::pin(async move { Ok(capabilities) })
     }
 
     fn microphone_devices(
         &self,
     ) -> BoxFuture<'static, Result<Vec<MicrophoneDevice>, BackendError>> {
-        Box::pin(async {
-            #[cfg(target_os = "linux")]
-            {
-                tokio::task::spawn_blocking(enumerate_microphones)
-                    .await
-                    .map_err(|error| {
-                        BackendError::new(
-                            BackendErrorCode::Internal,
-                            format!("microphone enumeration task failed: {error}"),
-                        )
-                    })?
-            }
-            #[cfg(not(target_os = "linux"))]
-            {
-                Err(BackendError::new(
-                    BackendErrorCode::Unsupported,
-                    "Linux microphone enumeration is unavailable on this target",
-                ))
-            }
-        })
+        let microphones = self
+            .state
+            .as_ref()
+            .map(LinuxPlatformState::microphones)
+            .unwrap_or_default();
+        Box::pin(async move { Ok(microphones) })
     }
 
-    fn microphone_permission(
+    fn permission_snapshot(
         &self,
     ) -> BoxFuture<'static, Result<PermissionSnapshot, BackendError>> {
-        Box::pin(async {
-            Ok(PermissionSnapshot {
-                microphone: PermissionState::Unknown,
-                accessibility: PermissionState::Unsupported,
-            })
-        })
+        let snapshot = self.state.clone().unwrap_or_default().permissions();
+        Box::pin(async move { Ok(snapshot) })
     }
 
-    fn accessibility_permission(
-        &self,
-    ) -> BoxFuture<'static, Result<PermissionSnapshot, BackendError>> {
-        Box::pin(async {
-            Ok(PermissionSnapshot {
-                microphone: PermissionState::Unknown,
-                accessibility: PermissionState::Unsupported,
-            })
-        })
-    }
 
     fn request_microphone_permission(&self) -> BoxFuture<'static, Result<(), BackendError>> {
-        Box::pin(async {
-            Err(BackendError::new(
-                BackendErrorCode::Unsupported,
-                "Linux microphone permission is managed by the desktop audio portal",
-            ))
-        })
+        self.request_settings("microphone")
     }
 
     fn request_accessibility_permission(&self) -> BoxFuture<'static, Result<(), BackendError>> {
-        Box::pin(async {
-            Err(BackendError::new(
-                BackendErrorCode::Unsupported,
-                "Linux does not expose the macOS accessibility permission flow",
-            ))
-        })
+        if self
+            .state
+            .as_ref()
+            .is_some_and(|state| state.permissions().accessibility == PermissionState::Granted)
+        {
+            return Box::pin(async { Ok(()) });
+        }
+        self.request_settings("accessibility")
     }
 
     fn hotkey_status(&self) -> BoxFuture<'static, Result<HotkeyStatus, BackendError>> {
-        Box::pin(async {
-            #[cfg(target_os = "linux")]
-            let ready = tokio::task::spawn_blocking(fcitx5_available)
-                .await
-                .map_err(|error| {
-                    BackendError::new(
-                        BackendErrorCode::Internal,
-                        format!("fcitx5 probe task failed: {error}"),
-                    )
-                })?;
-            #[cfg(not(target_os = "linux"))]
-            let ready = false;
-            Ok(HotkeyStatus {
-                adapter: if ready {
-                    HotkeyAdapterKind::Fcitx5
-                } else {
-                    HotkeyAdapterKind::Unavailable
-                },
-                state: if ready {
-                    HotkeyStatusState::Installed
-                } else {
-                    HotkeyStatusState::Failed
-                },
-                message: (!ready).then(|| "fcitx5 OpenLess plugin is unavailable".into()),
-                last_error: None,
+        let status = self.state.clone().unwrap_or_default().hotkey_status();
+        Box::pin(async move { Ok(status) })
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn discover_session() -> Discovery {
+    use oo7::zbus::{connection::Builder, fdo::DBusProxy, zvariant::OwnedValue, Connection};
+
+    async fn property<T: TryFrom<OwnedValue>>(
+        connection: &Connection,
+        owner: &str,
+        path: &str,
+        interface: &str,
+        key: &str,
+    ) -> Option<T> {
+        connection
+            .call_method(
+                Some(owner),
+                path,
+                Some("org.freedesktop.DBus.Properties"),
+                "Get",
+                &(interface, key),
+            )
+            .await
+            .ok()?
+            .body()
+            .deserialize::<OwnedValue>()
+            .ok()?
+            .try_into()
+            .ok()
+    }
+
+    let mut probe = Discovery::default();
+    let Ok(address) = std::env::var("DBUS_SESSION_BUS_ADDRESS") else {
+        return probe;
+    };
+    // Never use autolaunch or an implicit fallback to a newly created login bus.
+    let Ok(builder) = Builder::address(address.as_str()) else {
+        return probe;
+    };
+    let Ok(connection) = builder.build().await else {
+        return probe;
+    };
+    let Ok(bus) = DBusProxy::new(&connection).await else {
+        return probe;
+    };
+    let bus = &bus;
+    let owner =
+        |name: &'static str| async move { bus.get_name_owner(name.try_into().ok()?).await.ok() };
+
+    let atspi = owner("org.a11y.Bus");
+    let portal = owner("org.freedesktop.portal.Desktop");
+    let tray = owner("org.kde.StatusNotifierWatcher");
+    let ibus = owner("org.freedesktop.IBus");
+    let fcitx = owner(crate::fcitx5::DESTINATION);
+    let (atspi, portal, tray, ibus, fcitx) = tokio::join!(atspi, portal, tray, ibus, fcitx);
+    if let Some(owner) = atspi {
+        probe.atspi_discoverable = Some(true);
+        probe.atspi_enabled = property(
+            &connection,
+            owner.as_str(),
+            "/org/a11y/bus",
+            "org.a11y.Status",
+            "IsEnabled",
+        )
+        .await;
+    } else if let Ok(names) = bus.list_activatable_names().await {
+        probe.atspi_discoverable = Some(names.iter().any(|name| name.as_str() == "org.a11y.Bus"));
+    }
+    let portal_path = "/org/freedesktop/portal/desktop";
+    if let Some(owner) = portal {
+        let (version, keyboard, remote_version) = tokio::join!(
+            property::<u32>(
+                &connection,
+                owner.as_str(),
+                portal_path,
+                "org.freedesktop.portal.GlobalShortcuts",
+                "version"
+            ),
+            property::<u32>(
+                &connection,
+                owner.as_str(),
+                portal_path,
+                "org.freedesktop.portal.RemoteDesktop",
+                "AvailableDeviceTypes"
+            ),
+            property::<u32>(
+                &connection,
+                owner.as_str(),
+                portal_path,
+                "org.freedesktop.portal.RemoteDesktop",
+                "version"
+            ),
+        );
+        probe.shortcut_portal = Some(version.is_some_and(|version| version >= 1));
+        probe.keyboard_portal = Some(
+            remote_version.is_some_and(|version| version >= 2)
+                && keyboard.is_some_and(|devices| devices & 1 != 0),
+        );
+    } else {
+        probe.shortcut_portal = Some(false);
+        probe.keyboard_portal = Some(false);
+    }
+    probe.tray_host = if let Some(owner) = tray {
+        property(
+            &connection,
+            owner.as_str(),
+            "/StatusNotifierWatcher",
+            "org.kde.StatusNotifierWatcher",
+            "IsStatusNotifierHostRegistered",
+        )
+        .await
+    } else {
+        Some(false)
+    };
+    probe.ibus_daemon = Some(ibus.is_some());
+    let xml = if let Some(owner) = &fcitx {
+        connection
+            .call_method(
+                Some(owner.as_str()),
+                crate::fcitx5::OBJECT_PATH,
+                Some("org.freedesktop.DBus.Introspectable"),
+                "Introspect",
+                &(),
+            )
+            .await
+            .ok()
+            .and_then(|reply| reply.body().deserialize::<String>().ok())
+    } else {
+        None
+    };
+    probe.plugin = crate::fcitx5::plugin_status(xml.as_deref(), fcitx.is_some());
+    probe
+}
+#[cfg(target_os = "linux")]
+async fn connect_wayland_probe() -> Option<wayland_client::Connection> {
+    use std::{path::PathBuf, time::Duration};
+    // Open an independent connection. WAYLAND_SOCKET belongs to the GUI.
+    let display = PathBuf::from(std::env::var_os("WAYLAND_DISPLAY")?);
+    let socket = if display.is_absolute() {
+        display
+    } else {
+        PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join(display)
+    };
+    let stream = tokio::time::timeout(
+        Duration::from_millis(150),
+        tokio::net::UnixStream::connect(socket),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    wayland_client::Connection::from_socket(stream.into_std().ok()?).ok()
+}
+
+#[cfg(target_os = "linux")]
+fn probe_wayland_registry_protocols(
+    connection: wayland_client::Connection,
+) -> Option<(bool, bool)> {
+    use std::os::fd::AsRawFd;
+    use std::time::{Duration, Instant};
+    use wayland_client::{
+        protocol::{wl_callback, wl_registry},
+        Connection, Dispatch, QueueHandle,
+    };
+
+    #[derive(Default)]
+    struct State {
+        ext_foreign_toplevel_list: bool,
+        xdg_activation: bool,
+        done: bool,
+    }
+
+    impl Dispatch<wl_registry::WlRegistry, ()> for State {
+        fn event(
+            state: &mut Self,
+            _: &wl_registry::WlRegistry,
+            event: wl_registry::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let wl_registry::Event::Global {
+                interface, version, ..
+            } = event
+            {
+                if interface == "ext_foreign_toplevel_list_v1" && version >= 1 {
+                    state.ext_foreign_toplevel_list = true;
+                } else if interface == "xdg_activation_v1" && version >= 1 {
+                    state.xdg_activation = true;
+                }
+            }
+        }
+    }
+
+    impl Dispatch<wl_callback::WlCallback, ()> for State {
+        fn event(
+            state: &mut Self,
+            _: &wl_callback::WlCallback,
+            _: wl_callback::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            state.done = true;
+        }
+    }
+
+    let mut queue = connection.new_event_queue::<State>();
+    let qh = queue.handle();
+    let display = connection.display();
+    let _registry = display.get_registry(&qh, ());
+    display.sync(&qh, ());
+    let mut state = State::default();
+    let deadline = Instant::now() + Duration::from_millis(150);
+    while !state.done {
+        queue.dispatch_pending(&mut state).ok()?;
+        if state.done {
+            break;
+        }
+        connection.flush().ok()?;
+        if Instant::now() >= deadline {
+            return None;
+        }
+        if let Some(reader) = queue.prepare_read() {
+            let mut fd = libc::pollfd {
+                fd: reader.connection_fd().as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let wait = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .min(150) as i32;
+            if unsafe { libc::poll(&mut fd, 1, wait.max(1)) } <= 0 {
+                return None;
+            }
+            reader.read().ok()?;
+        }
+    }
+    Some((state.ext_foreign_toplevel_list, state.xdg_activation))
+}
+
+#[cfg(target_os = "linux")]
+fn discover_microphones() -> Option<Vec<MicrophoneDevice>> {
+    use cpal::traits::{DeviceTrait, HostTrait};
+    use std::process::Command;
+    use std::time::Duration;
+
+    // Connecting to an idle systemd socket starts the corresponding service.
+    // Only query transports whose server process is already running for this uid.
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
+    let pipewire = std::env::var_os("PIPEWIRE_RUNTIME_DIR")
+        .map(std::path::PathBuf::from)
+        .or_else(|| runtime.clone())
+        .map(|dir| dir.join("pipewire-0"));
+    let pulse = runtime.map(|dir| dir.join("pulse/native"));
+    let sockets = running_audio_servers(pipewire.as_deref(), pulse.as_deref());
+    let pipewire = pipewire.filter(|_| sockets.0);
+    let pulse = pulse.filter(|_| sockets.1);
+    let run = |command: &mut Command| {
+        crate::active_window::bounded_probe_output(
+            command.env("LC_ALL", "C"),
+            Duration::from_millis(350),
+            4 * 1024 * 1024,
+        )
+        .filter(|output| output.status.success())
+        .map(|output| output.stdout)
+    };
+    if let Some(socket) = &pipewire {
+        if let Some(graph) = run(Command::new("pw-dump").arg("--remote").arg(socket))
+            .and_then(|bytes| serde_json::from_slice::<Vec<Value>>(&bytes).ok())
+        {
+            let default = graph
+                .iter()
+                .find(|item| item["props"]["metadata.name"] == "default")
+                .and_then(|item| item["metadata"].as_array())
+                .and_then(|metadata| {
+                    metadata
+                        .iter()
+                        .find(|entry| entry["key"] == "default.audio.source")
+                })
+                .and_then(|entry| entry["value"]["name"].as_str());
+            let devices = pipewire_microphones(&graph, default);
+            if !devices.is_empty() || pulse.is_none() {
+                return Some(devices);
+            }
+        }
+    }
+    if let Some(socket) = &pulse {
+        // An explicit unix server prevents libpulse's implicit autospawn.
+        let mut server = std::ffi::OsString::from("unix:");
+        server.push(socket);
+        let mut pactl = Command::new("pactl");
+        pactl
+            .env("PULSE_SERVER", &server)
+            .args(["--format=json", "list", "sources"]);
+        if let Some(sources) =
+            run(&mut pactl).and_then(|bytes| serde_json::from_slice::<Vec<Value>>(&bytes).ok())
+        {
+            let default = run(Command::new("pactl")
+                .env("PULSE_SERVER", server)
+                .arg("get-default-source"))
+            .and_then(|bytes| String::from_utf8(bytes).ok());
+            return Some(pulse_microphones(
+                &sources,
+                default.as_deref().map(str::trim),
+            ));
+        }
+    }
+
+    let Ok(hardware) = std::fs::read_to_string("/proc/asound/pcm") else {
+        return if pipewire.is_some() || pulse.is_some() {
+            None
+        } else {
+            Some(Vec::new())
+        };
+    };
+    if !hardware.lines().any(|line| line.contains(": capture ")) {
+        return if pipewire.is_some() || pulse.is_some() {
+            None
+        } else {
+            Some(Vec::new())
+        };
+    }
+    // Locked CPAL's ALSA Host::input_devices uses hint direction only. Avoid
+    // default_input_config, which would open a PCM and can load audio plugins.
+    let host = cpal::host_from_id(cpal::HostId::Alsa).ok()?;
+    let default = host
+        .default_input_device()
+        .and_then(|device| device.id().ok());
+    Some(
+        host.input_devices()
+            .ok()?
+            .filter_map(|device| {
+                let id = device.id().ok()?;
+                // Only advertise physical ALSA PCM endpoints on this path.
+                if !id.id().starts_with("hw:") && !id.id().starts_with("plughw:") {
+                    return None;
+                }
+                Some(MicrophoneDevice {
+                    is_default: default.as_ref() == Some(&id),
+                    name: device.to_string(),
+                    id: id.to_string(),
+                })
+            })
+            .collect(),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn pulse_microphones(sources: &[Value], default: Option<&str>) -> Vec<MicrophoneDevice> {
+    sources
+        .iter()
+        .filter_map(|item| {
+            let id = item["name"].as_str()?;
+            let monitor = item.get("monitor_source")?;
+            // pactl emits either null or an empty sink name for real inputs
+            // (Ubuntu 24.04 / PulseAudio 16). A missing role is ambiguous.
+            if !monitor.is_null() && monitor.as_str() != Some("") {
+                return None;
+            }
+            Some(MicrophoneDevice {
+                id: format!("pulseaudio:{id}"),
+                name: item["description"].as_str().unwrap_or(id).into(),
+                is_default: default == Some(id),
             })
         })
-    }
+        .collect()
 }
 
 #[cfg(target_os = "linux")]
-fn enumerate_microphones() -> Result<Vec<MicrophoneDevice>, BackendError> {
-    use cpal::traits::{DeviceTrait, HostTrait};
-
-    let host = cpal::default_host();
-    let default_name = host.default_input_device().map(|device| device.to_string());
-    let pulse = pulse_sources();
-    let devices = host.input_devices().map_err(|error| {
-        BackendError::new(
-            BackendErrorCode::Platform,
-            format!("failed to enumerate Linux microphones: {error}"),
-        )
-    })?;
-    let mut out: Vec<MicrophoneDevice> = Vec::new();
-    for (index, device) in devices.enumerate() {
-        let name = device.to_string();
-        let device_id = device
-            .id()
-            .ok()
-            .filter(|id| matches!(id.host(), cpal::HostId::PipeWire | cpal::HostId::PulseAudio));
-        let source_id = device_id.as_ref().map(|id| id.id());
-        let channels = device
-            .default_input_config()
-            .map(|config| config.channels())
-            .unwrap_or(0);
-        if !keep_microphone(&name, channels, source_id, &pulse) {
-            continue;
-        }
-        if out.iter().any(|existing| existing.name == name) {
-            continue;
-        }
-        out.push(MicrophoneDevice {
-            id: format!("cpal:{index}:{name}"),
-            is_default: pulse.is_default(source_id)
-                || default_name.as_deref() == Some(name.as_str()),
-            name,
-        });
-    }
-    Ok(out)
-}
-
-#[cfg(target_os = "linux")]
-fn keep_microphone(
-    name: &str,
-    channels: u16,
-    device_id: Option<&str>,
-    pulse: &PulseSources,
-) -> bool {
-    selectable_microphone(name, channels)
-        && !pulse
-            .source(device_id)
-            .is_some_and(|source| source.monitor_of_sink.is_some())
-}
-
-#[derive(Debug, Default, PartialEq, Eq)]
-struct PulseSource {
-    name: String,
-    node_name: Option<String>,
-    monitor_of_sink: Option<String>,
-}
-
-#[derive(Debug, Default, PartialEq, Eq)]
-struct PulseSources {
-    sources: Vec<PulseSource>,
-    default: Option<String>,
-}
-
-#[cfg(target_os = "linux")]
-impl PulseSources {
-    fn source(&self, device_id: Option<&str>) -> Option<&PulseSource> {
-        let device_id = device_id.filter(|id| !id.is_empty())?;
-        let mut matches = self.sources.iter().filter(|source| {
-            source.name == device_id
-                || source.node_name.as_deref() == Some(device_id)
-                || source.monitor_of_sink.as_deref() == Some(device_id)
-        });
-        let source = matches.next()?;
-        matches.next().is_none().then_some(source)
-    }
-
-    fn is_default(&self, device_id: Option<&str>) -> bool {
-        self.source(device_id).is_some_and(|source| {
-            source.monitor_of_sink.is_none()
-                && self.default.as_deref() == Some(source.name.as_str())
-        })
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn pulse_sources() -> PulseSources {
-    let list = audio_probe(std::process::Command::new("pactl").args(["list", "sources"]),1024*1024);
-    if let Some(list) = list {
-        let default = audio_probe(std::process::Command::new("pactl").arg("get-default-source"),4096)
-            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
-            .filter(|name| !name.is_empty());
-        return parse_pulse_sources(&String::from_utf8_lossy(&list.stdout), default.as_deref());
-    }
-    let wpctl = audio_probe(std::process::Command::new("wpctl").args(["inspect", "@DEFAULT_AUDIO_SOURCE@"]),64*1024);
-    if let Some(output) = wpctl {
-        if let Some(default_node) = parse_wpctl_default_source(&String::from_utf8_lossy(&output.stdout)) {
-            return PulseSources {
-                sources: vec![PulseSource {
-                    name: default_node.clone(),
-                    node_name: Some(default_node.clone()),
-                    monitor_of_sink: None,
-                }],
-                default: Some(default_node),
-            };
-        }
-    }
-    PulseSources::default()
-}
-
-#[cfg(target_os = "linux")]
-fn audio_probe(command:&mut std::process::Command,limit:usize)->Option<std::process::Output>{
-    crate::active_window::bounded_probe_output(command,std::time::Duration::from_millis(250),limit).filter(|output|output.status.success())
-}
-#[cfg(test)]
-mod discovery_bound_tests {
-    use super::*;
-    #[test] fn hung_noisy_and_descendant_held_pipes_are_bounded(){
-        for script in ["sleep 3","(sleep 3) & exit 0","yes x","yes error >&2"] {
-            let start=std::time::Instant::now();
-            assert!(audio_probe(std::process::Command::new("sh").args(["-c",script]),1024).is_none());
-            assert!(start.elapsed()<std::time::Duration::from_secs(2));
-        }
-        assert!(audio_probe(std::process::Command::new("sh").args(["-c","exit 7"]),1024).is_none());
-        assert_eq!(audio_probe(std::process::Command::new("sh").args(["-c","printf source"]),1024).unwrap().stdout,b"source");
-    }
-}
-#[cfg(target_os = "linux")]
-fn parse_wpctl_default_source(text: &str) -> Option<String> {
-    for line in text.lines() {
-        let trimmed = line.trim().trim_start_matches('*').trim();
-        if let Some(value) = trimmed.strip_prefix("node.name = ") {
-            let name = value.trim().trim_matches('"').trim();
-            if !name.is_empty() {
-                return Some(name.to_string());
-            }
-        }
-    }
-    None
-}
-
-#[cfg(target_os = "linux")]
-fn parse_pulse_sources(text: &str, default_name: Option<&str>) -> PulseSources {
-    let mut out = PulseSources {
-        default: default_name.map(str::to_string),
-        ..Default::default()
+fn running_audio_servers(
+    pipewire: Option<&std::path::Path>,
+    pulse: Option<&std::path::Path>,
+) -> (bool, bool) {
+    use std::os::unix::fs::MetadataExt;
+    // A socket owned only by the service manager is eligible for activation.
+    // Require the corresponding running daemon to hold the listener itself.
+    let Ok(sockets) = std::fs::read_to_string("/proc/net/unix") else {
+        return (false, false);
     };
-    let mut source = PulseSource::default();
-    for line in text.lines() {
-        let Some(field) = line.strip_prefix('\t') else {
+    let listener = |path: Option<&std::path::Path>| {
+        let path = path?.to_str()?;
+        sockets.lines().skip(1).find_map(|line| {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            (fields.get(7).copied() == Some(path) && fields[3] == "00010000")
+                .then(|| format!("socket:[{}]", fields[6]))
+        })
+    };
+    let pipewire = listener(pipewire);
+    let pulse = listener(pulse);
+    if pipewire.is_none() && pulse.is_none() {
+        return (false, false);
+    }
+
+    let uid = unsafe { libc::geteuid() };
+    let (mut have_pipewire, mut have_pulse) = (false, false);
+    let Ok(processes) = std::fs::read_dir("/proc") else {
+        return (false, false);
+    };
+    for process in processes.flatten() {
+        if !process
+            .file_name()
+            .to_string_lossy()
+            .bytes()
+            .all(|byte| byte.is_ascii_digit())
+            || !process
+                .metadata()
+                .is_ok_and(|metadata| metadata.uid() == uid)
+        {
+            continue;
+        }
+        let dir = process.path();
+        let Ok(name) = std::fs::read_to_string(dir.join("comm")) else {
             continue;
         };
-        if let Some(value) = field.strip_prefix("\tnode.name = ") {
-            source.node_name = Some(value.trim().trim_matches('"').to_string());
+        let (active, listener) = match name.trim() {
+            "pipewire" => (&mut have_pipewire, pipewire.as_deref()),
+            "pipewire-pulse" | "pulseaudio" => (&mut have_pulse, pulse.as_deref()),
+            _ => continue,
+        };
+        if let Some(listener) = listener {
+            *active |= std::fs::read_dir(dir.join("fd")).is_ok_and(|mut fds| {
+                fds.any(|entry| {
+                    entry
+                        .ok()
+                        .and_then(|entry| std::fs::read_link(entry.path()).ok())
+                        .is_some_and(|target| target == std::path::Path::new(listener))
+                })
+            });
         }
-        if field.starts_with('\t') {
-            continue;
-        }
-        if let Some(value) = field.strip_prefix("Name: ") {
-            if !source.name.is_empty() {
-                out.sources.push(std::mem::take(&mut source));
-            }
-            source.name = value.trim().to_string();
-        } else if let Some(value) = field.strip_prefix("Monitor of Sink:") {
-            let value = value.trim();
-            source.monitor_of_sink =
-                (!value.is_empty() && value != "n/a").then(|| value.to_string());
+        if have_pipewire && have_pulse {
+            break;
         }
     }
-    if !source.name.is_empty() {
-        out.sources.push(source);
-    }
-    out
+    (have_pipewire, have_pulse)
 }
 
 #[cfg(target_os = "linux")]
-fn selectable_microphone(name: &str, _channels: u16) -> bool {
-    let lowered = name.trim().to_ascii_lowercase();
-    if lowered.is_empty() || lowered == "unknown" {
-        return false;
-    }
-    if lowered == "default_input" || lowered == "default_sink" {
-        return false;
-    }
-    if lowered.starts_with("sink-") || lowered.starts_with("sink_") || lowered.ends_with(".monitor")
-    {
-        return false;
-    }
-    true
+fn pipewire_microphones(graph: &[Value], default: Option<&str>) -> Vec<MicrophoneDevice> {
+    graph
+        .iter()
+        .filter_map(|item| {
+            let props = &item["info"]["props"];
+            if item["type"] != "PipeWire:Interface:Node"
+                || !matches!(
+                    props["media.class"].as_str(),
+                    Some(
+                        "Audio/Source"
+                            | "Audio/Source/Internal"
+                            | "Audio/Duplex"
+                            | "Audio/Duplex/Internal"
+                    )
+                )
+            {
+                return None;
+            }
+            let id = props["node.name"].as_str()?;
+            Some(MicrophoneDevice {
+                id: format!("pipewire:{id}"),
+                name: props["node.description"].as_str().unwrap_or(id).into(),
+                is_default: default == Some(id),
+            })
+        })
+        .collect()
 }
 
 #[cfg(all(test, target_os = "linux"))]
-mod microphone_filter_tests {
-    use super::{keep_microphone, parse_pulse_sources, selectable_microphone};
-
-    const PACTL_LIST_SOURCES: &str = "Source #57\n\
-\tName: alsa_output.pci-0000_01_00.1.pro-output-3.monitor\n\
-\tDescription: Monitor of TU116 High Definition Audio Controller Pro\n\
-\tMonitor of Sink: alsa_output.pci-0000_01_00.1.pro-output-3\n\
-\tProperties:\n\
-\t\tnode.name = \"alsa_output.pci-0000_01_00.1.pro-output-3.monitor\"\n\
-\t\tdevice.description = \"TU116 High Definition Audio Controller\"\n\
-Source #5207\n\
-\tName: alsa_output.pci-0000_00_1f.3.pro-output-0.monitor\n\
-\tDescription: Monitor of \u{5185}\u{7f6e}\u{97f3}\u{9891} Pro\n\
-\tMonitor of Sink: alsa_output.pci-0000_00_1f.3.pro-output-0\n\
-Source #5208\n\
-\tName: alsa_input.pci-0000_00_1f.3.pro-input-2\n\
-\tDescription: \u{5185}\u{7f6e}\u{97f3}\u{9891} Pro 2\n\
-\tMonitor of Sink: n/a\n\
-\tProperties:\n\
-\t\tdevice.description = \"\u{5185}\u{7f6e}\u{97f3}\u{9891} Pro 2\"\n";
-
-    #[test]
-    fn monitor_sources_are_not_offered_as_microphones() {
-        let pulse = parse_pulse_sources(
-            PACTL_LIST_SOURCES,
-            Some("alsa_input.pci-0000_00_1f.3.pro-input-2"),
-        );
-        assert_eq!(pulse.sources.len(), 3);
-        assert_eq!(
-            pulse.sources[0].node_name.as_deref(),
-            Some("alsa_output.pci-0000_01_00.1.pro-output-3.monitor")
-        );
-        assert!(pulse.sources[0].monitor_of_sink.is_some());
-        assert!(pulse.sources[1].monitor_of_sink.is_some());
-        assert!(pulse.sources[2].monitor_of_sink.is_none());
-        assert_eq!(
-            pulse.default.as_deref(),
-            Some("alsa_input.pci-0000_00_1f.3.pro-input-2")
-        );
-    }
-
-    #[test]
-    fn real_capture_sources_survive_the_monitor_filter() {
-        let pulse = parse_pulse_sources(
-            PACTL_LIST_SOURCES,
-            Some("alsa_input.pci-0000_00_1f.3.pro-input-2"),
-        );
-        let keep =
-            |name: &str, channels: u16, id: &str| keep_microphone(name, channels, Some(id), &pulse);
-        assert!(!keep("default_sink", 2, "sink_default"));
-        assert!(!keep("default_input", 2, "input_default"));
-        assert!(!keep(
-            "TU116 High Definition Audio Controller Pro",
-            2,
-            "alsa_output.pci-0000_01_00.1.pro-output-3",
-        ));
-        assert!(keep(
-            "TU116 High Definition Audio Controller Pro 7",
-            8,
-            "hdmi7"
-        ));
-        assert!(keep(
-            "TU116 High Definition Audio Controller Pro 9",
-            8,
-            "hdmi9"
-        ));
-        assert!(!keep(
-            "\u{5185}\u{7f6e}\u{97f3}\u{9891} Pro",
-            2,
-            "alsa_output.pci-0000_00_1f.3.pro-output-0.monitor",
-        ));
-        assert!(keep(
-            "\u{5185}\u{7f6e}\u{97f3}\u{9891} Pro 2",
-            2,
-            "alsa_input.pci-0000_00_1f.3.pro-input-2",
-        ));
-    }
-
-    const SAME_DESCRIPTION_SOURCES: &str = "Source #1\n\
-\tName: output.monitor\n\
-\tDescription: Monitor of USB Headset\n\
-\tMonitor of Sink: output\n\
-\tProperties:\n\
-\t\tnode.name = \"output\"\n\
-Source #2\n\
-\tName: input\n\
-\tDescription: USB Headset\n\
-\tMonitor of Sink: n/a\n\
-\tProperties:\n\
-\t\tnode.name = \"capture-node\"\n";
-
-    #[test]
-    fn same_description_does_not_hide_the_real_default_source() {
-        let pulse = parse_pulse_sources(SAME_DESCRIPTION_SOURCES, Some("input"));
-        for id in ["input", "capture-node"] {
-            assert!(keep_microphone("USB Headset", 2, Some(id), &pulse));
-            assert!(pulse.is_default(Some(id)));
-        }
-        for id in ["output.monitor", "output"] {
-            assert!(!keep_microphone("USB Headset", 2, Some(id), &pulse));
-            assert!(!pulse.is_default(Some(id)));
-        }
-    }
-
-    #[test]
-    fn unavailable_or_unknown_identity_does_not_filter_by_description() {
-        let pulse = parse_pulse_sources(SAME_DESCRIPTION_SOURCES, Some("input"));
-        for id in [None, Some(""), Some("unknown-id")] {
-            assert!(keep_microphone("USB Headset", 2, id, &pulse));
-            assert!(!pulse.is_default(id));
-        }
-    }
-
-    #[test]
-    fn ambiguous_source_identity_is_preserved() {
-        let text = SAME_DESCRIPTION_SOURCES.replace("capture-node", "output");
-        let pulse = parse_pulse_sources(&text, Some("input"));
-        assert!(keep_microphone("USB Headset", 2, Some("output"), &pulse));
-        assert!(!pulse.is_default(Some("output")));
-        assert!(keep_microphone("USB Headset", 2, Some("input"), &pulse));
-    }
-
-    #[test]
-    fn monitor_role_does_not_depend_on_english_description_prefix() {
-        let text = SAME_DESCRIPTION_SOURCES.replace("Monitor of USB Headset", "USB Headset");
-        let pulse = parse_pulse_sources(&text, Some("output.monitor"));
-        assert!(!keep_microphone(
-            "USB Headset",
-            2,
-            Some("output.monitor"),
-            &pulse
-        ));
-        assert!(!pulse.is_default(Some("output.monitor")));
-        assert!(keep_microphone("USB Headset", 2, Some("input"), &pulse));
-    }
-
-    #[test]
-    fn wpctl_inspect_parser_extracts_pipewire_default_source_node_name() {
-        let sample = "id 58, type PipeWire:Interface:Node\n  * node.name = \"alsa_input.usb-Blue_Microphones-00.mono-fallback\"\n  media.class = \"Audio/Source\"\n";
-        assert_eq!(
-            super::parse_wpctl_default_source(sample).as_deref(),
-            Some("alsa_input.usb-Blue_Microphones-00.mono-fallback")
-        );
-        assert!(super::parse_wpctl_default_source("id 58\n  media.class = \"Audio/Source\"\n").is_none());
-    }
-
-    #[test]
-    fn without_pactl_no_device_is_dropped() {
-        let pulse = parse_pulse_sources("", None);
-        assert_eq!(pulse, super::PulseSources::default());
-        assert!(keep_microphone("Some USB microphone", 1, None, &pulse));
-        assert!(keep_microphone("USB Headset", 2, Some("input"), &pulse));
-        assert!(!pulse.is_default(Some("input")));
-    }
-
-    #[test]
-    fn non_capture_nodes_are_not_offered_as_microphones() {
-        for junk in [
-            "default_sink",
-            "default_input",
-            "sink-sunshine-stereo",
-            "sink-sunshine-surround71",
-            "unknown",
-        ] {
-            assert!(
-                !selectable_microphone(junk, 2),
-                "{junk} is not a selectable microphone"
-            );
-        }
-        assert!(selectable_microphone(
-            "TU116 High Definition Audio Controller Pro 9",
-            8
-        ));
-        assert!(selectable_microphone(
-            "TU116 High Definition Audio Controller Pro",
-            6
-        ));
-        assert!(selectable_microphone(
-            "\u{5185}\u{7f6e}\u{97f3}\u{9891} Pro",
-            2
-        ));
-        assert!(selectable_microphone("USB microphone", 1));
-        assert!(selectable_microphone("Scarlett Solo", 0));
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn x11_and_wayland_have_explicitly_different_overlay_capabilities() {
-        let x11 = LinuxCapabilitySnapshot::from_environment(None, Some(":0"), true, true);
-        assert_eq!(x11.session, LinuxDesktopSession::X11);
-        assert!(x11.capabilities.supports_overlay);
-        assert!(x11.capabilities.supports_voice_edit);
-        assert_eq!(x11.capabilities.supports_local_asr, crate::local_asr::AVAILABLE);
-        assert!(!x11.capabilities.supports_auto_update);
-
-        let wayland =
-            LinuxCapabilitySnapshot::from_environment(Some("wayland-0"), Some(":0"), false, false);
-        assert_eq!(wayland.session, LinuxDesktopSession::Wayland);
-        assert!(!wayland.capabilities.supports_overlay);
-        assert!(wayland.capabilities.supports_voice_edit);
-        assert!(!wayland.capabilities.supports_desktop_hotkey);
-        assert!(!wayland.capabilities.supports_auto_update);
+    fn pulse_device_inventory_excludes_playback_monitors() {
+        let sources = [
+            json!({"name":"alsa_output.test.monitor","monitor_source":"alsa_output.test","description":"Monitor"}),
+            json!({"name":"unknown_source","description":"No role evidence"}),
+            json!({"name":"alsa_input.test","monitor_source":null,"description":"USB Mic"}),
+            json!({"name":"ol_fixture","monitor_source":"","description":"OpenLessFixture"}),
+        ];
+        let devices = pulse_microphones(&sources, Some("ol_fixture"));
+        assert_eq!(devices.len(), 2);
+        assert_eq!(devices[0].name, "USB Mic");
+        assert!(!devices[0].is_default);
+        assert_eq!(devices[1].id, "pulseaudio:ol_fixture");
+        assert!(devices[1].is_default);
     }
 
     #[test]
-    fn headless_session_does_not_claim_desktop_or_microphone_support() {
-        let snapshot = LinuxCapabilitySnapshot::from_environment(None, None, false, false);
-        assert_eq!(snapshot.session, LinuxDesktopSession::Headless);
-        assert!(!snapshot.capabilities.supports_voice_edit);
-        assert_eq!(snapshot.capabilities.supports_local_asr, crate::local_asr::AVAILABLE);
-        assert_eq!(
-            snapshot.permissions.microphone,
-            PermissionState::Unsupported
-        );
+    fn inventory_helpers_have_a_deadline_and_reap_hung_process_groups() {
+        use std::{
+            process::Command,
+            time::{Duration, Instant},
+        };
+        for script in ["sleep 5", "(sleep 5) & exit 0", "yes x"] {
+            let before = Instant::now();
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            assert!(crate::active_window::bounded_probe_output(
+                &mut command,
+                Duration::from_millis(65),
+                1024
+            )
+            .is_none());
+            assert!(before.elapsed() < Duration::from_secs(2));
+        }
+    }
+
+    #[test]
+    fn pipewire_device_inventory_uses_node_roles() {
+        let graph = [
+            json!({"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Audio/Sink","node.name":"alsa_output.test","node.description":"Built-in Audio"}}}),
+            json!({"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Stream/Input/Audio","node.name":"pipewire.stream","node.description":"Browser"}}}),
+            json!({"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Audio/Source","node.name":"alsa_input.test","node.description":"Built-in Mic"}}}),
+        ];
+        let devices = pipewire_microphones(&graph, Some("alsa_input.test"));
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].name, "Built-in Mic");
+        assert!(devices[0].is_default);
     }
 }

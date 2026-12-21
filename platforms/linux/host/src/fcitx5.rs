@@ -31,28 +31,34 @@ pub(crate) const CONTROLLER_INTERFACE: &str = "org.fcitx.Fcitx.Controller1";
 #[cfg(target_os = "linux")]
 const CONTROLLER_TIMEOUT: Duration = Duration::from_secs(2);
 
-pub fn plugin_diagnostics() -> serde_json::Value {
+pub(crate) fn plugin_status(xml: Option<&str>, daemon_running: bool) -> serde_json::Value {
     let installed = system_plugin_available() || std::env::var("HOME").ok().is_some_and(|home|
         Path::new(&home).join(".local/lib/fcitx5/libopenless.so").is_file());
-    let mut result = serde_json::json!({ "installed": installed, "daemonRunning": false,
-        "loaded": false, "insertionReady": false, "hotkeysReady": false, "metadataReady": false });
+    serde_json::json!({
+        "installed": installed,
+        "daemonRunning": daemon_running,
+        "loaded": xml.is_some_and(|xml| xml.contains(INTERFACE)),
+        "insertionReady": xml.is_some_and(|xml| xml.contains(INTERFACE) && xml.contains("CaptureFocusedDictationTarget") && xml.contains("CommitDictationTarget")),
+        "hotkeysReady": xml.is_some_and(|xml| xml.contains(INTERFACE) && xml.contains("SetHotkeyRaw") && xml.contains("SetSkipAutoStyleHotkeyRaw") && xml.contains("HotkeyEvent")),
+        "metadataReady": xml.is_some_and(|xml| xml.contains(INTERFACE) && xml.contains("DictationTargetProgram")),
+    })
+}
+
+pub fn plugin_diagnostics() -> serde_json::Value {
     #[cfg(target_os = "linux")]
-    if let Ok(connection) = dbus::blocking::Connection::new_session() {
+    if let Ok(address) = std::env::var("DBUS_SESSION_BUS_ADDRESS") {
+        let Ok(connection) = dbus::blocking::Connection::new_address(&address) else {
+            return plugin_status(None, false);
+        };
         let bus = connection.with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", Duration::from_millis(750));
         let owner: Result<(String,), _> = bus.method_call("org.freedesktop.DBus", "GetNameOwner", (DESTINATION,));
         if let Ok((owner,)) = owner {
-            result["daemonRunning"] = true.into();
             let addon = connection.with_proxy(owner, OBJECT_PATH, Duration::from_millis(750));
             let xml: Result<(String,), _> = addon.method_call("org.freedesktop.DBus.Introspectable", "Introspect", ());
-            if let Ok((xml,)) = xml {
-                result["loaded"] = xml.contains(INTERFACE).into();
-                result["insertionReady"] = (xml.contains("CaptureFocusedDictationTarget") && xml.contains("CommitDictationTarget")).into();
-                result["hotkeysReady"] = (xml.contains("SetHotkeyRaw") && xml.contains("SetSkipAutoStyleHotkeyRaw") && xml.contains("HotkeyEvent")).into();
-                result["metadataReady"] = xml.contains("DictationTargetProgram").into();
-            }
+            return plugin_status(xml.as_ref().ok().map(|(xml,)| xml.as_str()), true);
         }
     }
-    result
+    plugin_status(None, false)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

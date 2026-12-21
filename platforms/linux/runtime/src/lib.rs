@@ -42,6 +42,8 @@ struct Host {
     text_access: std::sync::Arc<openless_linux_host::TextAccess>,
     global_shortcuts: std::sync::Arc<openless_linux_host::GlobalShortcuts>,
     x11_hotkeys_active: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    tray_active: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    discovery: openless_linux_host::LinuxDiscovery,
     mic_monitor: hotkeys::MicMonitorSlot,
 }
 
@@ -150,23 +152,20 @@ pub fn run(renderer: Option<Renderer>) {
     let control_lease = ctl::spawn_server(host.clone());
 
     if !cli_headless {
-        let text_access = host.text_access.clone();
-        let shutdown = host.shutdown.clone();
-        std::thread::Builder::new()
-            .name("openless-atspi-auto".into())
-            .spawn(move || {
-                if shutdown.is_requested() {
-                    return;
-                }
-                if text_access.enable().is_ok() {
-                    if shutdown.is_requested() {
-                        text_access.disable();
-                    } else {
-                        println!("[linux] AT-SPI2 文本目标已自动启用");
+        if let Some(backend) = &host.backend {
+            let marker = input_adapter_marker(backend, "text-access");
+            if marker.is_file() {
+                let access = host.text_access.clone();
+                let shutdown = host.shutdown.clone();
+                let _ = std::thread::Builder::new().name("openless-atspi-restore".into()).spawn(move || {
+                    if !shutdown.is_requested() && marker.is_file() && access.enable().is_ok()
+                        && (shutdown.is_requested() || !marker.is_file())
+                    {
+                        access.disable();
                     }
-                }
-            })
-            .ok();
+                });
+            }
+        }
     }
 
     if let (Some(backend), Some(runtime)) = (host.backend.clone(), host.runtime.clone()) {
@@ -215,7 +214,7 @@ pub fn run(renderer: Option<Renderer>) {
             }
         });
     }
-    spawn_device_watcher(host.clone());
+    spawn_platform_watchers(&host);
     let clean = if let Some(render) = renderer.filter(|_| !cli_headless) {
         desktop::run(host.clone(), &lifecycle_runtime, signals, render, inbox)
     } else {
@@ -247,10 +246,21 @@ fn spawn_tray(host: std::sync::Arc<Host>) {
             let tray = match openless_linux_host::LinuxTray::start() {
                 Ok(tray) => tray,
                 Err(error) => {
+                    host.tray_active
+                        .store(false, std::sync::atomic::Ordering::Release);
                     eprintln!("[linux] 托盘注册失败：{error}");
                     return;
                 }
             };
+            struct TrayActiveGuard(std::sync::Arc<std::sync::atomic::AtomicBool>);
+            impl Drop for TrayActiveGuard {
+                fn drop(&mut self) {
+                    self.0.store(false, std::sync::atomic::Ordering::Release);
+                }
+            }
+            host.tray_active
+                .store(true, std::sync::atomic::Ordering::Release);
+            let _tray_active = TrayActiveGuard(host.tray_active.clone());
             println!("[linux] 托盘已注册");
             let lang = openless_linux_host::LocalePref::from_tag("system").resolve();
             let _ = tray.set_lang(lang);
@@ -349,55 +359,78 @@ fn spawn_tray(host: std::sync::Arc<Host>) {
         .ok();
 }
 
-fn spawn_device_watcher(host: std::sync::Arc<Host>) {
-    std::thread::Builder::new()
+fn input_adapter_marker(backend: &openless_core::OpenLessBackend, adapter: &str) -> PathBuf {
+    backend.data_dir().join(format!("linux-{adapter}-enabled"))
+}
+
+fn remember_input_adapter(
+    backend: &openless_core::OpenLessBackend,
+    adapter: &str,
+    enabled: bool,
+) -> Result<(), String> {
+    let path = input_adapter_marker(backend, adapter);
+    if enabled {
+        std::fs::write(path, b"").map_err(|error| error.to_string())
+    } else {
+        match std::fs::remove_file(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn spawn_platform_watchers(host: &std::sync::Arc<Host>) {
+    let (Some(backend), Some(runtime)) = (host.backend.clone(), host.runtime.as_ref()) else {
+        return;
+    };
+    let state = host.platform_state();
+    let shutdown = host.shutdown.clone();
+    let events = backend.event_publisher();
+    let desktop = state.clone();
+    let desktop_events = events.clone();
+    let desktop_shutdown = shutdown.clone();
+    runtime.spawn(async move {
+        let mut permissions = desktop.permissions();
+        let mut hotkey = desktop.hotkey_status();
+        let mut refresh = tokio::time::interval(std::time::Duration::from_secs(2));
+        while !desktop_shutdown.is_requested() {
+            refresh.tick().await;
+            desktop.refresh_desktop().await;
+            let next_permissions = desktop.permissions();
+            if next_permissions != permissions {
+                permissions = next_permissions;
+                desktop_events.publish(
+                    None,
+                    openless_core::BackendEventKind::PermissionChanged(permissions.clone()),
+                );
+            }
+            let next_hotkey = desktop.hotkey_status();
+            if next_hotkey != hotkey {
+                hotkey = next_hotkey;
+                desktop_events.publish(
+                    None,
+                    openless_core::BackendEventKind::HotkeyStatusChanged(hotkey.clone()),
+                );
+            }
+        }
+    });
+    let _ = std::thread::Builder::new()
         .name("openless-devices".into())
         .spawn(move || {
-            let mut signature: Option<Vec<String>> = None;
-            let mut refresh = |host: &std::sync::Arc<Host>, first: bool| {
-                let (Some(backend), Some(runtime)) = (host.backend.clone(), host.runtime.clone())
-                else {
-                    return;
-                };
-                let Ok(devices) =
-                    runtime.block_on(backend.services().platform.microphone_devices())
-                else {
-                    return;
-                };
-                let mut names = devices
-                    .iter()
-                    .map(|device| format!("{}|{}", device.name, device.is_default))
-                    .collect::<Vec<_>>();
-                names.sort();
-                if signature.as_ref() != Some(&names) {
-                    if !first && signature.is_some() {
-                        println!("[linux] 麦克风设备变化：{} 个", names.len());
-                        backend.event_publisher().publish(
-                            None,
-                            openless_core::BackendEventKind::MicrophoneDevicesChanged,
-                        );
-                    }
-                    signature = Some(names);
+            let mut ticks = 0_u8;
+            while !shutdown.is_requested() {
+                if ticks.is_multiple_of(4)
+                    && state.session() != openless_linux_host::LinuxDesktopSession::Headless
+                {
+                    openless_linux_host::ibus::refresh_status();
                 }
-            };
-
-            refresh(&host, true);
-
-            let mut watcher = openless_linux_host::audio_devices::AudioDeviceWatcher::default();
-            let mut reconciled = std::time::Instant::now();
-            while !host.shutdown.is_requested() {
-                let changed = watcher.wait(std::time::Duration::from_millis(500));
-                if changed || reconciled.elapsed() >= std::time::Duration::from_secs(5) {
-                    if changed {
-                        std::thread::sleep(std::time::Duration::from_millis(150));
-                        let _ = watcher.wait(std::time::Duration::ZERO);
-                    }
-                    refresh(&host, false);
-                    reconciled = std::time::Instant::now();
+                if ticks == 0 && state.refresh_microphones() {
+                    events.publish(None, openless_core::BackendEventKind::MicrophoneDevicesChanged);
                 }
+                ticks = (ticks + 1) % 12;
+                std::thread::sleep(std::time::Duration::from_millis(500));
             }
-        })
-        .ok();
+        });
 }
 
 fn data_dir() -> PathBuf {
@@ -437,6 +470,8 @@ fn init_host(headless: bool, host_events: mpsc::Sender<DesktopEvent>) -> Host {
         text_access,
         global_shortcuts: Default::default(),
         x11_hotkeys_active: Default::default(),
+        tray_active: Default::default(),
+        discovery: Default::default(),
         mic_monitor: Default::default(),
     };
     let runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -454,7 +489,9 @@ fn init_host(headless: bool, host_events: mpsc::Sender<DesktopEvent>) -> Host {
         openless_linux_host::default_linux_platform_profile()
     } else {
         openless_linux_host::linux_platform_profile(
-            openless_linux_host::LinuxCapabilitySnapshot::detect(true).capabilities,
+            openless_linux_host::LinuxCapabilitySnapshot::baseline(
+                openless_linux_host::LinuxDesktopSession::detect(), false, false,
+            ).capabilities,
         )
     };
     let config = openless_core::BackendConfig {
@@ -494,6 +531,7 @@ fn init_host(headless: bool, host_events: mpsc::Sender<DesktopEvent>) -> Host {
         builder
             .with_host_actions(host_actions)
             .with_text_access(host.text_access.clone())
+            .with_platform_state(host.platform_state())
             .with_text_inserter(std::sync::Arc::new(
                 openless_linux_host::LinuxTextInserter::new(host.text_access.clone()),
             ))
@@ -873,6 +911,19 @@ async fn fetch_update_manifest(
 }
 
 impl Host {
+    fn platform_state(&self) -> openless_linux_host::LinuxPlatformState {
+        openless_linux_host::LinuxPlatformState {
+            headless: self.headless,
+            #[cfg(target_os = "linux")]
+            text_access: Some(self.text_access.clone()),
+            #[cfg(target_os = "linux")]
+            global_shortcuts: Some(self.global_shortcuts.clone()),
+            x11_hotkeys_active: Some(self.x11_hotkeys_active.clone()),
+            tray_active: Some(self.tray_active.clone()),
+            discovery: self.discovery.clone(),
+        }
+    }
+
     fn cloud_sync_status_cached(&self, backend: &openless_core::OpenLessBackend) -> Value {
         const TTL: std::time::Duration = std::time::Duration::from_millis(250);
         let mut slot = self
@@ -950,6 +1001,8 @@ mod runtime_tests {
             text_access: Default::default(),
             global_shortcuts: Default::default(),
             x11_hotkeys_active: Default::default(),
+            tray_active: Default::default(),
+            discovery: Default::default(),
             mic_monitor: Default::default(),
         }
     }
@@ -1275,5 +1328,91 @@ mod runtime_tests {
             assert!(!exported.contains(secret), "leaked {secret}");
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn headless_permission_and_settings_commands_separate_query_from_guidance() {
+        let dir = std::env::temp_dir().join(format!(
+            "openless-linux-permissions-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let runtime = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let backend_runtime = {
+            let _guard = runtime.enter();
+            openless_linux_host::LinuxBackendBuilder::new(
+                openless_core::BackendConfig {
+                    data_dir: dir.clone(),
+                    ..openless_core::BackendConfig::for_profile(
+                        openless_linux_host::default_linux_platform_profile(),
+                    )
+                },
+                Arc::new(openless_core::testing::FixtureTranscriptionEngine::successful("raw", 0)),
+                Arc::new(openless_core::testing::FixtureTextPolisher::successful("polished")),
+            )
+            .with_credential_store(Arc::new(openless_core::InMemoryCredentialStore::default()))
+            .with_platform_state(openless_linux_host::LinuxPlatformState {
+                headless: true,
+                ..Default::default()
+            })
+            .build()
+            .unwrap()
+        };
+        let (host_events, _) = mpsc::channel(16);
+        let host = Host {
+            headless: true,
+            shutdown: Default::default(),
+            backend: Some(backend_runtime.backend),
+            runtime: Some(runtime),
+            settings_runtime: Some(backend_runtime.settings_runtime),
+            cloud_sync_status_cache: Default::default(),
+            shortcut_recording_active: Default::default(),
+            host_events,
+            selection_preview_pending: Default::default(),
+            ask: None,
+            voice_edit: Default::default(),
+            text_access: Default::default(),
+            global_shortcuts: Default::default(),
+            x11_hotkeys_active: Default::default(),
+            tray_active: Default::default(),
+            discovery: Default::default(),
+            mic_monitor: Default::default(),
+        };
+
+        assert_eq!(
+            dispatch(&host, "check_accessibility_permission", &json!({})).unwrap(),
+            json!("notApplicable")
+        );
+        let mic_query = dispatch(&host, "check_microphone_permission", &json!({})).unwrap();
+        assert!(mic_query.as_str().is_some());
+
+        let open_err = dispatch(&host, "open_system_settings", &json!({"pane": "microphone"}))
+            .expect_err("headless settings open must return actionable failure, never fake opened");
+        assert!(open_err.contains("wpctl status") || open_err.contains("headless"));
+
+        let bad_pane = dispatch(
+            &host,
+            "open_system_settings",
+            &json!({"pane": "file:///etc/passwd"}),
+        )
+        .expect_err("invalid settings pane must be rejected");
+        assert!(bad_pane.contains("Unsupported Linux settings pane"));
+
+        let access_req = dispatch(&host, "request_accessibility_permission", &json!({}))
+            .expect_err("headless accessibility guidance must not fabricate granted");
+        assert!(access_req.contains("headless"));
+
+        let ping = ctl::handle_request(&host, &json!({"cmd": "ping"}));
+        assert_eq!(ping["ok"], true);
+        assert_eq!(ping["headless"], true);
+
+        let status = ctl::handle_request(&host, &json!({"cmd": "status"}));
+        assert_eq!(status["ok"], true);
+        assert_eq!(status["presentation"]["tray"], false);
+        assert_eq!(status["capabilities"]["supportsTray"], false);
+        assert_eq!(status["capabilities"]["supportsDesktopHotkey"], false);
+        assert_eq!(status["permissions"]["accessibility"], "notApplicable");
+
+        drop(host);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
