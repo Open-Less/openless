@@ -2609,7 +2609,7 @@ mod tests {
         let json = serde_json::to_value(&custom).unwrap();
         assert_eq!(json["linuxOverlayBackendPriority"], serde_json::json!(["x11Popup","waylandLayerShell","waylandXdgToplevel"]));
         assert_eq!(json["linuxActiveAppBackendPriority"], serde_json::json!(["compositor","fcitx5","atSpi2","foreignToplevel"]));
-        assert_eq!(json["linuxSelectionBackendPriority"], serde_json::json!(["primary","fcitx5","atSpi2","foreignToplevel"]));
+        assert_eq!(json["linuxSelectionBackendPriority"], serde_json::json!(["primary","fcitx5","atSpi2"]));
     }
 
     #[test]

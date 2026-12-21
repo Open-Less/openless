@@ -101,7 +101,6 @@ pub(crate) struct Privacy {
     error: Option<SharedString>,
     #[cfg(windows)]
     ime: Option<openless_core::shared_types::WindowsImeStatus>,
-    #[cfg(target_os = "linux")]
     pub(super) system: serde_json::Value,
     #[cfg(target_os = "linux")]
     updating: bool,
