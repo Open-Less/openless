@@ -268,20 +268,27 @@ pub struct SettingsEffectReceipt {
 
 #[derive(Debug, Clone)]
 pub struct SettingsEffectFailure {
-    pub error: BackendError,
+    pub error: Box<BackendError>,
     pub receipt: SettingsEffectReceipt,
 }
 
 impl SettingsEffectFailure {
     pub fn before_side_effect(error: BackendError) -> Self {
         Self {
-            error,
+            error: Box::new(error),
             receipt: SettingsEffectReceipt::default(),
         }
     }
 
     pub fn after_side_effect(error: BackendError, receipt: SettingsEffectReceipt) -> Self {
-        Self { error, receipt }
+        Self {
+            error: Box::new(error),
+            receipt,
+        }
+    }
+
+    pub fn into_error(self) -> BackendError {
+        *self.error
     }
 }
 
@@ -461,5 +468,26 @@ mod tests {
                 registers
             );
         }
+    }
+
+    #[test]
+    fn settings_effect_failure_stays_compact_and_preserves_error_and_receipt() {
+        assert!(std::mem::size_of::<SettingsEffectFailure>() < 128);
+        let mut error = BackendError::new(crate::BackendErrorCode::Platform, "apply failed")
+            .retryable(true);
+        error.details = Some(serde_json::json!({"effect": "hotkeys"}));
+        let receipt = SettingsEffectReceipt {
+            applied: vec![SettingsEffectKind::ActiveAsrProvider],
+        };
+        let failure = SettingsEffectFailure::after_side_effect(error.clone(), receipt.clone());
+        assert_eq!(failure.receipt, receipt);
+        assert_eq!(failure.error.as_ref(), &error);
+        assert_eq!(failure.into_error(), error);
+
+        let before = SettingsEffectFailure::before_side_effect(
+            BackendError::new(crate::BackendErrorCode::Unsupported, "unsupported"),
+        );
+        assert!(before.receipt.applied.is_empty());
+        assert_eq!(before.error.code, crate::BackendErrorCode::Unsupported);
     }
 }

@@ -262,7 +262,7 @@ pub async fn retranscribe_history(
         .auxiliary
         .retranscribe_pcm(pcm)
         .await
-        .map_err(|failure| failure.error)?;
+        .map_err(|failure| failure.into_error())?;
 
     let updated = if entry.can_apply_retranscription() {
         backend.apply_history_retranscription(

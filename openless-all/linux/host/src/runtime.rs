@@ -44,7 +44,7 @@ impl LinuxNativeRuntime {
                         },
                         &mut openless_core::SettingsEffectReceipt::default(),
                     )
-                    .map_err(|failure| failure.error)?;
+                    .map_err(openless_core::SettingsEffectFailure::into_error)?;
             } else {
                 log::debug!("[fcitx] skipped native hotkey hydration; listener unavailable");
             }

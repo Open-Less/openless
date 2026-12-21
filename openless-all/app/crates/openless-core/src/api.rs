@@ -8408,7 +8408,7 @@ impl OpenLessBackend {
             Err(failure) => {
                 let compensation = runtime.restore(&effects, &failure.receipt).err();
                 return Err(settings_transaction_error(
-                    failure.error,
+                    *failure.error,
                     compensation.into_iter().collect(),
                 ));
             }
@@ -8426,7 +8426,7 @@ impl OpenLessBackend {
                 .into_iter()
                 .collect();
             return Err(settings_transaction_error(
-                failure.error,
+                *failure.error,
                 compensation_errors,
             ));
         }

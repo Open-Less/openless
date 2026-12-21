@@ -87,13 +87,32 @@ pub struct RetranscriptionRequest {
 
 #[derive(Debug, Clone)]
 pub struct RetranscriptionFailure {
-    pub error: BackendError,
+    pub error: Box<BackendError>,
     pub attempted_asr: Option<AsrCallLabel>,
 }
 
 impl RetranscriptionFailure {
+    pub fn new(error: BackendError, attempted_asr: Option<AsrCallLabel>) -> Self {
+        Self {
+            error: Box::new(error),
+            attempted_asr,
+        }
+    }
+
+    pub fn without_asr(error: BackendError) -> Self {
+        Self::new(error, None)
+    }
+
+    pub fn with_asr(error: BackendError, attempted_asr: AsrCallLabel) -> Self {
+        Self::new(error, Some(attempted_asr))
+    }
+
     pub fn is_terminal(&self) -> bool {
         is_terminal_foundry_error(&self.error)
+    }
+
+    pub fn into_error(self) -> BackendError {
+        *self.error
     }
 
     pub fn into_message(self) -> String {
@@ -124,13 +143,10 @@ pub trait AuxiliaryApi: Send + Sync {
         _request: RetranscriptionRequest,
     ) -> BoxFuture<'static, Result<RetranscriptionResult, RetranscriptionFailure>> {
         Box::pin(async {
-            Err(RetranscriptionFailure {
-                error: BackendError::new(
-                    BackendErrorCode::Unsupported,
-                    "archive retranscription is not supported",
-                ),
-                attempted_asr: None,
-            })
+            Err(RetranscriptionFailure::without_asr(BackendError::new(
+                BackendErrorCode::Unsupported,
+                "archive retranscription is not supported",
+            )))
         })
     }
 }
@@ -451,21 +467,15 @@ impl AuxiliaryApi for AuxiliaryService {
         let service = self.clone_for_future();
         Box::pin(async move {
             if pcm.is_empty() || !pcm.len().is_multiple_of(2) {
-                return Err(RetranscriptionFailure {
-                    error: BackendError::new(
-                        BackendErrorCode::InvalidArgument,
-                        "PCM must contain 16-bit little-endian samples",
-                    ),
-                    attempted_asr: None,
-                });
+                return Err(RetranscriptionFailure::without_asr(BackendError::new(
+                    BackendErrorCode::InvalidArgument,
+                    "PCM must contain 16-bit little-endian samples",
+                )));
             }
             let context = service
                 .capture_retranscription_context()
                 .await
-                .map_err(|error| RetranscriptionFailure {
-                    error,
-                    attempted_asr: None,
-                })?;
+                .map_err(RetranscriptionFailure::without_asr)?;
             let fallback_label =
                 AsrCallLabel::new(context.asr.provider_type.clone(), context.asr.model.clone());
             let long_recording = crate::long_recording::duration_ms(pcm.len() as u64)
@@ -507,27 +517,20 @@ impl AuxiliaryApi for AuxiliaryService {
         Box::pin(async move {
             let archive = &request.archive;
             if let Some(error) = archive.write_error() {
-                return Err(RetranscriptionFailure {
-                    error: BackendError::new(BackendErrorCode::Persistence, error),
-                    attempted_asr: None,
-                });
+                return Err(RetranscriptionFailure::without_asr(BackendError::new(
+                    BackendErrorCode::Persistence,
+                    error,
+                )));
             }
-            let total_bytes =
-                archive
-                    .pcm_byte_len()
-                    .await
-                    .map_err(|error| RetranscriptionFailure {
-                        error,
-                        attempted_asr: None,
-                    })?;
+            let total_bytes = archive
+                .pcm_byte_len()
+                .await
+                .map_err(RetranscriptionFailure::without_asr)?;
             if total_bytes == 0 || !total_bytes.is_multiple_of(2) {
-                return Err(RetranscriptionFailure {
-                    error: BackendError::new(
-                        BackendErrorCode::InvalidArgument,
-                        "PCM must contain 16-bit little-endian samples",
-                    ),
-                    attempted_asr: None,
-                });
+                return Err(RetranscriptionFailure::without_asr(BackendError::new(
+                    BackendErrorCode::InvalidArgument,
+                    "PCM must contain 16-bit little-endian samples",
+                )));
             }
             let long_recording = crate::long_recording::duration_ms(total_bytes)
                 > crate::long_recording::THRESHOLD_MS;
@@ -571,10 +574,7 @@ impl AuxiliaryService {
         let context = self
             .capture_retranscription_context_with(style_pack_id, front_app)
             .await
-            .map_err(|error| RetranscriptionFailure {
-                error,
-                attempted_asr: None,
-            })?;
+            .map_err(RetranscriptionFailure::without_asr)?;
         let fallback_label =
             AsrCallLabel::new(context.asr.provider_type.clone(), context.asr.model.clone());
         let mut combined = RetranscriptionResult {
@@ -584,28 +584,25 @@ impl AuxiliaryService {
             channel: RetranscriptionChannel::Asr,
             asr: fallback_label.clone(),
         };
-        let total_bytes = archive.pcm_byte_len().await.map_err(|error| RetranscriptionFailure {
-            error,
-            attempted_asr: None,
-        })?;
+        let total_bytes = archive
+            .pcm_byte_len()
+            .await
+            .map_err(RetranscriptionFailure::without_asr)?;
         let mut offset = 0u64;
         while offset < total_bytes {
             let seg_len = chunk_bytes.min(total_bytes - offset) as usize;
             let pcm = archive
                 .read_pcm_range(offset, seg_len)
                 .await
-                .map_err(|error| RetranscriptionFailure {
-                    error,
-                    attempted_asr: Some(fallback_label.clone()),
-                })?;
+                .map_err(|error| RetranscriptionFailure::with_asr(error, fallback_label.clone()))?;
             if pcm.len() != seg_len {
-                return Err(RetranscriptionFailure {
-                    error: BackendError::new(
+                return Err(RetranscriptionFailure::with_asr(
+                    BackendError::new(
                         BackendErrorCode::Persistence,
                         "recording archive returned an incomplete segment",
                     ),
-                    attempted_asr: Some(fallback_label.clone()),
-                });
+                    fallback_label.clone(),
+                ));
             }
             let output = retranscribe_segment(self, &context, &fallback_label, &pcm).await?;
             if !combined.text.is_empty() && !output.text.is_empty() {
@@ -636,10 +633,7 @@ impl AuxiliaryService {
                 request.front_app,
             )
             .await
-            .map_err(|error| RetranscriptionFailure {
-                error,
-                attempted_asr: None,
-            })?;
+            .map_err(RetranscriptionFailure::without_asr)?;
         // Freeze credentials and routing once so a settings change cannot split a
         // recording across providers. Each long-recording segment gets its own WAV.
         let provider = crate::cloud_providers::build_omni_provider_with_task_spawner(
@@ -648,12 +642,11 @@ impl AuxiliaryService {
             Arc::clone(&self.task_spawner),
         )
         .await
-        .map_err(|error| RetranscriptionFailure {
-            error,
-            attempted_asr: Some(AsrCallLabel::new(
-                context.omni.provider_id.clone(),
-                context.omni.model.clone(),
-            )),
+        .map_err(|error| {
+            RetranscriptionFailure::with_asr(
+                error,
+                AsrCallLabel::new(context.omni.provider_id.clone(), context.omni.model.clone()),
+            )
         })?;
         let label = provider.call_label();
         let provider_label = AsrCallLabel::new(label.provider, Some(label.model));
@@ -666,33 +659,20 @@ impl AuxiliaryService {
                 .archive
                 .read_pcm_range(offset, seg_len)
                 .await
-                .map_err(|error| RetranscriptionFailure {
-                    error,
-                    attempted_asr: None,
-                })?;
+                .map_err(RetranscriptionFailure::without_asr)?;
             if chunk.len() != seg_len {
-                return Err(RetranscriptionFailure {
-                    error: BackendError::new(
-                        BackendErrorCode::Persistence,
-                        "recording archive returned an incomplete segment",
-                    ),
-                    attempted_asr: None,
-                });
+                return Err(RetranscriptionFailure::without_asr(BackendError::new(
+                    BackendErrorCode::Persistence,
+                    "recording archive returned an incomplete segment",
+                )));
             }
-            let wav = crate::audio::encode_dictation_wav(&chunk).map_err(|error| {
-                RetranscriptionFailure {
-                    error,
-                    attempted_asr: None,
-                }
-            })?;
+            let wav = crate::audio::encode_dictation_wav(&chunk)
+                .map_err(RetranscriptionFailure::without_asr)?;
             let (text, source) = crate::cloud_providers::retranscribe_omni_dictation_from_wav(
                 &provider, &context, &wav,
             )
             .await
-            .map_err(|error| RetranscriptionFailure {
-                error,
-                attempted_asr: Some(provider_label.clone()),
-            })?;
+            .map_err(|error| RetranscriptionFailure::with_asr(error, provider_label.clone()))?;
             if !text.is_empty() {
                 texts.push(text);
                 sources.extend(source);
@@ -726,10 +706,7 @@ async fn retranscribe_segment(
         .await
         .map_err(|mut error| {
             error.retryable = !is_terminal_foundry_error(&error);
-            RetranscriptionFailure {
-                error,
-                attempted_asr: Some(fallback_label.clone()),
-            }
+            RetranscriptionFailure::with_asr(error, fallback_label.clone())
         })?;
     let attempted_asr = session
         .asr_call_label()
@@ -762,10 +739,7 @@ async fn retranscribe_segment(
         }),
         Err(mut error) => {
             error.retryable = !is_terminal_foundry_error(&error);
-            Err(RetranscriptionFailure {
-                error,
-                attempted_asr: Some(attempted_asr),
-            })
+            Err(RetranscriptionFailure::with_asr(error, attempted_asr))
         }
     }
 }
@@ -836,13 +810,10 @@ impl AuxiliaryApi for UnsupportedAuxiliaryApi {
         _pcm: Vec<u8>,
     ) -> BoxFuture<'static, Result<RetranscriptionResult, RetranscriptionFailure>> {
         Box::pin(async {
-            Err(RetranscriptionFailure {
-                error: BackendError::new(
-                    BackendErrorCode::Unsupported,
-                    "auxiliary transcription is not configured",
-                ),
-                attempted_asr: None,
-            })
+            Err(RetranscriptionFailure::without_asr(BackendError::new(
+                BackendErrorCode::Unsupported,
+                "auxiliary transcription is not configured",
+            )))
         })
     }
 }
@@ -1625,5 +1596,19 @@ mod tests {
         assert_eq!(result.source_text, Some(expected("原文")));
         let _ = crate::fs_ops::remove_file(preferences_path);
         let _ = crate::fs_ops::remove_file(path);
+    }
+
+    #[test]
+    fn retranscription_failure_stays_compact_and_preserves_fields_and_terminal_semantics() {
+        assert!(std::mem::size_of::<RetranscriptionFailure>() < 128);
+        let mut error = BackendError::new(BackendErrorCode::Provider, "foundry failed");
+        error.details = Some(serde_json::json!({"terminal": "foundry_fallback"}));
+        let label = AsrCallLabel::new("foundry", Some("whisper".into()));
+        let failure = RetranscriptionFailure::with_asr(error.clone(), label.clone());
+        assert!(failure.is_terminal());
+        assert_eq!(failure.attempted_asr.as_ref(), Some(&label));
+        assert_eq!(failure.error.as_ref(), &error);
+        assert_eq!(failure.clone().into_error(), error);
+        assert_eq!(failure.into_message(), "foundry failed");
     }
 }

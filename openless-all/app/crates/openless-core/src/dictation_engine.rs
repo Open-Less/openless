@@ -1211,7 +1211,8 @@ impl PipelineDictationEngine {
                                         asr_metadata = metadata;
                                         transcript
                                     }
-                                    Err((error, label)) => {
+                                    Err(failure) => {
+                                        let (error, label) = failure.into_parts();
                                         asr_call_label = label.or(asr_call_label);
                                         demote_failed_archive(
                                             archive.as_ref(),
@@ -1288,7 +1289,8 @@ impl PipelineDictationEngine {
                                 // backup no longer speaks for the transcript.
                                 backup_asr = None;
                             }
-                            Err((error, label)) => {
+                            Err(failure) => {
+                                let (error, label) = failure.into_parts();
                                 remove_session(&sessions, session_id, &session);
                                 let mut failure =
                                     EngineFailure::new(error, EngineFailureStage::Transcribing);
@@ -1862,6 +1864,33 @@ type AsrAttempt = (
     crate::ports::TranscriptMetadata,
 );
 
+#[derive(Debug)]
+struct AsrReplayFailure {
+    error: Box<BackendError>,
+    label: Option<crate::auxiliary::AsrCallLabel>,
+}
+
+impl AsrReplayFailure {
+    fn new(error: BackendError, label: Option<crate::auxiliary::AsrCallLabel>) -> Self {
+        Self {
+            error: Box::new(error),
+            label,
+        }
+    }
+
+    fn without_label(error: BackendError) -> Self {
+        Self::new(error, None)
+    }
+
+    fn error(&self) -> &BackendError {
+        &self.error
+    }
+
+    fn into_parts(self) -> (BackendError, Option<crate::auxiliary::AsrCallLabel>) {
+        (*self.error, self.label)
+    }
+}
+
 /// The outcome of racing the cloud ASR against the local standby.
 enum AsrRace {
     /// The cloud answered first (or the local model had nothing usable).
@@ -2095,10 +2124,10 @@ async fn transcribe_with_backups(
     first_error: BackendError,
 ) -> Result<
     (AsrAttempt, crate::dictation_context::ProviderInvocation),
-    (BackendError, Option<crate::auxiliary::AsrCallLabel>),
+    AsrReplayFailure,
 > {
     let context = session.context();
-    let mut failure = (first_error, None);
+    let mut failure = AsrReplayFailure::without_label(first_error);
     for provider in &context.failover.asr {
         if session.cancelled.load(Ordering::Acquire) || !context.can_retry_asr() {
             break;
@@ -2115,10 +2144,10 @@ async fn transcribe_with_backups(
         let prepared = match Arc::clone(engine).prepare(session_id, Arc::new(alternate)).await {
             Ok(prepared) => prepared,
             Err(error) if skippable(&error) => {
-                failure = (error, None);
+                failure = AsrReplayFailure::without_label(error);
                 continue;
             }
-            Err(error) => return Err((error, None)),
+            Err(error) => return Err(AsrReplayFailure::without_label(error)),
         };
         let plan = ReplayPlan::Backup { volcengine: provider.provider_type == "volcengine" };
         let result = retry_transcription_from_archive(
@@ -2132,10 +2161,10 @@ async fn transcribe_with_backups(
                 });
                 return Ok(((text, Some(label), metadata), provider.clone()));
             }
-            Err((error, label)) if skippable(&error) => {
-                failure = (error, label);
+            Err(err) if skippable(err.error()) => {
+                failure = err;
             }
-            Err(error) => return Err(error),
+            Err(err) => return Err(err),
         }
     }
     Err(failure)
@@ -2149,29 +2178,23 @@ async fn retry_transcription_from_archive(
     archive: Arc<dyn RecordingArchive>,
     total_bytes: u64,
     plan: ReplayPlan,
-) -> Result<AsrAttempt, (BackendError, Option<crate::auxiliary::AsrCallLabel>)> {
+) -> Result<AsrAttempt, AsrReplayFailure> {
     if crate::long_recording::duration_ms(total_bytes) <= crate::long_recording::THRESHOLD_MS {
         let len = usize::try_from(total_bytes).map_err(|_| {
-            (
-                BackendError::new(
-                    BackendErrorCode::Persistence,
-                    "longRecordingArchiveIncomplete",
-                ),
-                None,
-            )
+            AsrReplayFailure::without_label(BackendError::new(
+                BackendErrorCode::Persistence,
+                "longRecordingArchiveIncomplete",
+            ))
         })?;
         let pcm = archive
             .read_pcm_range(0, len)
             .await
-            .map_err(|error| (error, None))?;
+            .map_err(AsrReplayFailure::without_label)?;
         if pcm.len() != len {
-            return Err((
-                BackendError::new(
-                    BackendErrorCode::Persistence,
-                    "longRecordingArchiveIncomplete",
-                ),
-                None,
-            ));
+            return Err(AsrReplayFailure::without_label(BackendError::new(
+                BackendErrorCode::Persistence,
+                "longRecordingArchiveIncomplete",
+            )));
         }
         return retry_transcription_segment(
             prepared, session, session_id, progress, pcm, plan, matches!(plan, ReplayPlan::Retry),
@@ -2184,7 +2207,7 @@ async fn retry_transcription_from_archive(
     let mut offset = 0u64;
     while offset < total_bytes {
         if session.cancelled.load(Ordering::Acquire) {
-            return Err((
+            return Err(AsrReplayFailure::new(
                 cancelled_error("dictation was cancelled before retry segment read"),
                 label,
             ));
@@ -2194,9 +2217,9 @@ async fn retry_transcription_from_archive(
         let chunk = archive
             .read_pcm_range(offset, seg_len)
             .await
-            .map_err(|error| (error, label.clone()))?;
+            .map_err(|error| AsrReplayFailure::new(error, label.clone()))?;
         if chunk.len() != seg_len {
-            return Err((
+            return Err(AsrReplayFailure::new(
                 BackendError::new(
                     BackendErrorCode::Persistence,
                     "longRecordingArchiveIncomplete",
@@ -2325,27 +2348,23 @@ async fn retry_transcription_segment(
     pcm: Vec<u8>,
     plan: ReplayPlan,
     publish_partials: bool,
-) -> Result<
-    (
-        crate::ports::TranscriptOutput,
-        Option<crate::auxiliary::AsrCallLabel>,
-        crate::ports::TranscriptMetadata,
-    ),
-    (BackendError, Option<crate::auxiliary::AsrCallLabel>),
-> {
+) -> Result<AsrAttempt, AsrReplayFailure> {
     let mut last_label = None;
     let attempts = if matches!(plan, ReplayPlan::Retry) { 2 } else { 1 };
     for attempt in 1..=attempts {
         if matches!(plan, ReplayPlan::Backup { .. })
             && (session.cancelled.load(Ordering::Acquire) || !session.context().can_retry_asr())
         {
-            return Err((cancelled_error("backup transcription revoked"), last_label));
+            return Err(AsrReplayFailure::new(
+                cancelled_error("backup transcription revoked"),
+                last_label,
+            ));
         }
         if matches!(plan, ReplayPlan::Retry) {
             if let Err(error) =
                 cancellable_backoff(&session, std::time::Duration::from_millis(500 * attempt)).await
             {
-                return Err((error, last_label));
+                return Err(AsrReplayFailure::new(error, last_label));
             }
         }
         let partials: Arc<dyn TextStreamSink> = if publish_partials {
@@ -2359,13 +2378,13 @@ async fn retry_transcription_segment(
         let transcription = match prepared.start(partials).await {
             Ok(transcription) => transcription,
             Err(_) if session.cancelled.load(Ordering::Acquire) => {
-                return Err((
+                return Err(AsrReplayFailure::new(
                     cancelled_error("dictation was cancelled while retry ASR was starting"),
                     last_label,
                 ));
             }
             Err(error) if error.retryable && attempt < attempts => continue,
-            Err(error) => return Err((error, last_label)),
+            Err(error) => return Err(AsrReplayFailure::new(error, last_label)),
         };
         last_label = transcription.asr_call_label();
         let registered = {
@@ -2395,7 +2414,7 @@ async fn retry_transcription_segment(
             // The global once flag belongs to the previous attempt. This
             // unregistered resource must be cancelled directly, never fed.
             let _ = transcription.cancel().await;
-            return Err((
+            return Err(AsrReplayFailure::new(
                 cancelled_error("dictation was cancelled while retry ASR was starting"),
                 last_label,
             ));
@@ -2404,7 +2423,7 @@ async fn retry_transcription_segment(
             || (matches!(plan, ReplayPlan::Backup { .. }) && !session.context().can_retry_asr())
         {
             let _ = cancel_transcription_once(&session, transcription).await;
-            return Err((
+            return Err(AsrReplayFailure::new(
                 cancelled_error("dictation was cancelled before retry audio replay"),
                 last_label,
             ));
@@ -2425,12 +2444,15 @@ async fn retry_transcription_segment(
                     {
                         let _ =
                             cancel_transcription_once(&session, Arc::clone(&transcription)).await;
-                        return Err((error, last_label));
+                        return Err(AsrReplayFailure::new(error, last_label));
                     }
                 }
                 if matches!(plan, ReplayPlan::Backup { .. }) && !session.context().can_retry_asr() {
                     let _ = cancel_transcription_once(&session, transcription).await;
-                    return Err((cancelled_error("backup transcription revoked"), last_label));
+                    return Err(AsrReplayFailure::new(
+                        cancelled_error("backup transcription revoked"),
+                        last_label,
+                    ));
                 }
                 transcription.consume_pcm_chunk(chunk);
             }
@@ -2447,7 +2469,7 @@ async fn retry_transcription_segment(
                 &progress,
                 EngineProgress::Notification(notification),
             ) {
-                return Err((error, last_label));
+                return Err(AsrReplayFailure::new(error, last_label));
             }
         }
         match transcription_result {
@@ -2460,7 +2482,7 @@ async fn retry_transcription_segment(
             Err(error) => {
                 let _ = cancel_transcription_once(&session, transcription).await;
                 if !error.retryable || attempt == attempts {
-                    return Err((error, last_label));
+                    return Err(AsrReplayFailure::new(error, last_label));
                 }
             }
         }
@@ -5660,9 +5682,21 @@ mod tests {
             })
             .await
             .unwrap();
-            assert_eq!(result.unwrap_err().0.code, BackendErrorCode::Cancelled);
+            assert_eq!(result.unwrap_err().error().code, BackendErrorCode::Cancelled);
             assert!(late.pcm.lock().unwrap().is_empty());
             assert_eq!(late.cancels.load(Ordering::Acquire), 1);
+        }
+
+        #[test]
+        fn asr_replay_failure_stays_compact_and_preserves_error_and_label() {
+            assert!(std::mem::size_of::<AsrReplayFailure>() < 128);
+            let mut err = BackendError::new(BackendErrorCode::Provider, "asr failed")
+                .retryable(true);
+            err.details = Some(serde_json::json!({"provider": "groq"}));
+            let label = crate::auxiliary::AsrCallLabel::new("groq", Some("whisper-large".into()));
+            let failure = AsrReplayFailure::new(err.clone(), Some(label.clone()));
+            assert_eq!(failure.error(), &err);
+            assert_eq!(failure.into_parts(), (err, Some(label)));
         }
 
         #[tokio::test]
