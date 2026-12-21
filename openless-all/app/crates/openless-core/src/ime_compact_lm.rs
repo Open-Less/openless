@@ -1,10 +1,10 @@
 //! OLZHNG1 reader. No native runtime or additional dependencies. Scores are log2.
 use crate::ime_resources::{ResourceKey, ResourceOwner, ResourceRegistry};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, OnceLock},
 };
-use sha2::{Digest, Sha256};
 
 #[derive(serde::Deserialize)]
 struct Header {
@@ -473,11 +473,25 @@ pub(crate) mod tests {
         assert!(model.features("床前", "明月光").0.is_finite());
     }
     #[test]
+    fn install_requires_sha256_identity_and_rejects_mismatch_before_publication() {
+        use sha2::{Digest, Sha256};
+        let mut path = std::env::temp_dir();
+        path.push(format!("openless-lm-hash-{}.olzhng1", uuid::Uuid::new_v4()));
+        std::fs::write(&path, fixture()).unwrap();
+        let registry = ResourceRegistry::default();
+        assert!(install(&registry, &path, "not-a-hash".into()).is_err());
+        assert!(install(&registry, &path, "0".repeat(64)).is_err());
+        let digest = hex::encode(Sha256::digest(std::fs::read(&path).unwrap()));
+        assert!(install(&registry, &path, digest).unwrap());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn missing_is_optional() {
         assert!(!install(
             &ResourceRegistry::default(),
             std::path::Path::new("/nonexistent/openless-lm-test/model"),
-            "missing".into()
+            "0".repeat(64),
         )
         .unwrap());
     }

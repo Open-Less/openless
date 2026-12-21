@@ -16,6 +16,10 @@ from export_olzhng1 import export
 from evaluate_models import evaluate, load as load_model
 from train_char_ngram import tokenize
 
+MAX_NGRAMS = 500_000
+MAX_WORD_PAIRS = 1_000_000
+MAX_SOURCE_BYTES = 512 * 1024 * 1024
+
 
 def clean(text):
     return ''.join(c for c in text if c.isprintable() and c not in '\u200b\ufeff').strip()
@@ -24,10 +28,14 @@ def clean(text):
 def fetch(url, target):
     request = urllib.request.Request(url, headers={'User-Agent': 'OpenLess-ime-training/1.0'})
     with urllib.request.urlopen(request, timeout=90) as response, open(target, 'wb') as out:
+        total = 0
         while True:
             block = response.read(1024 * 1024)
             if not block:
                 break
+            total += len(block)
+            if total > MAX_SOURCE_BYTES:
+                raise ValueError(f'shard exceeds size limit ({MAX_SOURCE_BYTES} bytes)')
             out.write(block)
 
 
@@ -35,6 +43,9 @@ def source_rows(spec, temp_dir, limit_shards):
     if spec.startswith('local:'):
         path = Path(spec[6:])
         paths = sorted(path.glob('*.jsonl')) if path.is_dir() else [path]
+        if not paths:
+            raise ValueError(f'no local corpus files matched {path}')
+        rows = 0
         for item in paths:
             with item.open(encoding='utf8') as records:
                 for number, line in enumerate(records, 1):
@@ -42,15 +53,22 @@ def source_rows(spec, temp_dir, limit_shards):
                         continue
                     try:
                         row = json.loads(line)
-                        if not isinstance(row, dict):
-                            raise ValueError('JSONL record must be an object')
-                        if row.get('split', 'train') != 'train':
-                            continue
-                        text = row.get('text', '')
-                    except json.JSONDecodeError:
-                        raise ValueError(f'{item}:{number}: invalid JSONL record')
-                    if isinstance(text, str) and text:
-                        yield text
+                    except json.JSONDecodeError as error:
+                        raise ValueError(f'{item}:{number}: invalid JSONL: {error}') from error
+                    if not isinstance(row, dict):
+                        raise ValueError(f'{item}:{number}: JSONL record must be an object')
+                    split = row.get('split', 'train')
+                    if split != 'train':
+                        continue
+                    if not all(isinstance(row.get(key), str) and row[key].strip()
+                               for key in ('source', 'license')):
+                        raise ValueError(f'{item}:{number}: source and license provenance required')
+                    text = row.get('text')
+                    if isinstance(text, str) and clean(text):
+                        rows += 1
+                        yield clean(text)
+        if not rows:
+            raise ValueError(f'no training records in {path}')
         return
     if not spec.startswith('hf:'):
         raise ValueError('source must be local:PATH or hf:DATASET[:CONFIG[:SPLIT[:FIELD]]]')
@@ -81,7 +99,7 @@ def source_rows(spec, temp_dir, limit_shards):
             for item in page:
                 value = item.get('row', {}).get(field)
                 if value:
-                    yield str(value)
+                    yield clean(str(value))
             offset += len(page)
         return
     for index, url in enumerate(files[:limit_shards] if limit_shards else files):
@@ -92,59 +110,49 @@ def source_rows(spec, temp_dir, limit_shards):
             for batch in parquet.iter_batches(batch_size=512, columns=[field]):
                 for value in batch.column(0).to_pylist():
                     if value:
-                        yield str(value)
+                        yield clean(str(value))
         finally:
             path.unlink(missing_ok=True)
 
 
 def mixed_texts(sources, temp_dir, shard_limit, sample_mod):
-    iterators = [iter(source_rows(s, temp_dir, shard_limit)) for s in sources]
+    iterators = [iter(source_rows(source, temp_dir, shard_limit)) for source in sources]
     alive = list(range(len(iterators)))
     while alive:
         next_alive = []
-        for i in alive:
+        for index in alive:
             try:
-                text = clean(next(iterators[i]))
+                text = next(iterators[index])
             except StopIteration:
                 continue
             digest = int.from_bytes(hashlib.sha256(text.encode('utf8')).digest()[:8], 'big')
             if text and (sample_mod <= 1 or digest % sample_mod == 0):
                 yield text
-            next_alive.append(i)
+            next_alive.append(index)
         alive = next_alive
 
 
-def count_model(rows, order, unit, vocab_min):
-    if unit == 'word':
-        pair_counts = collections.Counter()
-        for text in rows:
-            for i in range(len(text) - 1):
-                pair = text[i:i + 2]
-                if all('\u3400' <= c <= '\u9fff' for c in pair):
-                    pair_counts[pair] += 1
-        pairs = {p for p, n in pair_counts.items() if n >= vocab_min}
-        return pairs, None
+def count_pass(rows, order, vocab, max_ngrams=MAX_NGRAMS):
+    if max_ngrams <= 0:
+        raise ValueError('max_ngrams must be positive')
     counts = [collections.Counter() for _ in range(order)]
+    unique = 0
+    observed = 0
     for text in rows:
-        history = ('<s>',)
-        for token in tokenize(text, set()):
-            seq = history + (token,)
-            for n in range(1, min(order, len(seq)) + 1):
-                counts[n - 1][seq[-n:]] += 1
-            history = seq[1-order:] if order > 1 else ()
-    counts[0][('<unk>',)] = 1
-    return set(), counts
-
-
-def count_pass(rows, order, vocab):
-    counts = [collections.Counter() for _ in range(order)]
-    for text in rows:
+        observed += 1
         history = ('<s>',)
         for token in tokenize(text, vocab):
-            seq = history + (token,)
-            for n in range(1, min(order, len(seq)) + 1):
-                counts[n - 1][seq[-n:]] += 1
-            history = seq[1-order:] if order > 1 else ()
+            sequence = history + (token,)
+            for n in range(1, min(order, len(sequence)) + 1):
+                gram = sequence[-n:]
+                if gram not in counts[n - 1]:
+                    unique += 1
+                    if unique > max_ngrams:
+                        raise ValueError(f'n-gram limit exceeded ({max_ngrams}); split the corpus or explicitly raise --max-ngrams')
+                counts[n - 1][gram] += 1
+            history = sequence[1-order:] if order > 1 else ()
+    if observed == 0:
+        raise ValueError('training corpus is empty')
     counts[0][('<unk>',)] = max(1, counts[0][('<unk>',)])
     return counts
 
@@ -170,65 +178,49 @@ def to_ollm(path, counts):
             history = json.dumps(gram[:-1], ensure_ascii=False).encode()
             token = gram[-1].encode()
             if len(history) > 255 or len(token) > 255:
-                continue
+                raise ValueError('token or history too large for OLLM1 record')
             output.write(bytes([len(history)]) + history + bytes([len(token)]) + token + struct.pack('<f', score))
 
 
-def train(sources, out_dir, temp_dir, order, shard_limit, vocab_min):
+def train(sources, out_dir, temp_dir, order, shard_limit, vocab_min, max_ngrams):
     def rows():
         return mixed_texts(sources, temp_dir, shard_limit, 1)
     pairs = collections.Counter()
     for text in rows():
-        for i in range(len(text) - 1):
-            pair = text[i:i + 2]
-            if len(pair) == 2 and all('\u3400' <= c <= '\u9fff' for c in pair):
+        for index in range(len(text) - 1):
+            pair = text[index:index + 2]
+            if len(pair) == 2 and all('\u3400' <= char <= '\u9fff' for char in pair):
+                if pair not in pairs and len(pairs) >= MAX_WORD_PAIRS:
+                    raise ValueError(f'word-pair limit exceeded ({MAX_WORD_PAIRS})')
                 pairs[pair] += 1
-    pair_vocab = {p for p, n in pairs.items() if n >= vocab_min}
+    pair_vocab = {pair for pair, count in pairs.items() if count >= vocab_min}
     for name, vocab in [('char', set()), ('word', pair_vocab)]:
-        counts = count_pass(rows(), order, vocab)
+        counts = count_pass(rows(), order, vocab, max_ngrams)
         raw = Path(temp_dir) / f'{name}.ollm1'
         packed = Path(out_dir) / f'{name}-3gram.olzhng1'
         to_ollm(raw, counts)
         export(str(raw), str(packed))
         raw.unlink(missing_ok=True)
-        print(f'{packed} bytes={packed.stat().st_size} ngrams={[len(x) for x in counts]}')
-    return pair_vocab
+        print(f'{packed} bytes={packed.stat().st_size} ngrams={[len(level) for level in counts]}')
 
 
-def train_english(lines, out_dir, temp_dir, order=3, min_count=1):
-    counts = [collections.Counter() for _ in range(order)]
-    word_counts = collections.Counter()
-    tokenizer = re.compile(r"[A-Za-z]+(?:'[A-Za-z]+)?|[0-9]+|[^\W\d_]", re.UNICODE)
-    for line in lines:
-        tokens = tokenizer.findall(clean(line))
-        expanded = []
-        for token in tokens:
-            expanded.append(token)
-            if token.lower() != token:
-                expanded.append(token.lower())
-            word_counts[token] += 1
-        history = ('<s>',)
-        for token in expanded:
-            seq = history + (token,)
-            for n in range(1, min(order, len(seq)) + 1):
-                counts[n - 1][seq[-n:]] += 1
-            history = seq[1-order:] if order > 1 else ()
-    counts[0][('<unk>',)] = 1
-    raw = Path(temp_dir) / 'english.ollm1'
-    to_ollm(raw, counts)
-    target = Path(out_dir) / 'english-3gram.olzhng1'
-    export(str(raw), str(target))
-    raw.unlink(missing_ok=True)
-    vocab_path = Path(out_dir) / 'english-high-frequency.txt'
-    with vocab_path.open('w', encoding='utf8') as output:
-        for word, count in word_counts.most_common():
-            if count >= min_count:
-                output.write(f'{word}\t{count}\n')
-    return target, vocab_path
-
-
-def write_manifest(sources, out_dir, evaluation):
+def write_manifest(sources, out_dir, evaluation, max_ngrams):
     out_dir = Path(out_dir)
+    source_metadata = []
+    for source in sources:
+        metadata = {'spec': source}
+        if source.startswith('local:'):
+            path = Path(source[6:])
+            candidate = path / 'manifest.json' if path.is_dir() else path.parent / 'manifest.json'
+            if candidate.exists():
+                metadata['manifest'] = str(candidate.resolve())
+                metadata['manifest_sha256'] = hashlib.sha256(candidate.read_bytes()).hexdigest()
+                metadata['manifest_data'] = json.loads(candidate.read_text(encoding='utf8'))
+            else:
+                metadata['manifest_missing'] = True
+        else:
+            metadata['license_review_required'] = True
+        source_metadata.append(metadata)
     artifacts = {}
     for artifact in sorted(out_dir.iterdir()):
         if artifact.is_file() and artifact.suffix == '.olzhng1':
@@ -240,9 +232,15 @@ def write_manifest(sources, out_dir, evaluation):
             }
     manifest = {
         'format': 'OLZHNG1', 'version': 1, 'order': 3,
-        'sources': sources, 'evaluation': evaluation,
-        'artifacts': artifacts,
-        'license_policy': 'per-record source/license fields required for release audit',
+        'max_ngrams': max_ngrams, 'sources': source_metadata,
+        'evaluation': evaluation, 'artifacts': artifacts,
+        'release_ready': bool(source_metadata) and all(
+            item.get('manifest_data', {}).get('license_reviewed') is True
+            and bool(item.get('manifest_data', {}).get('licenses'))
+            and not item.get('license_review_required')
+            and not item.get('manifest_missing')
+            for item in source_metadata
+        ),
     }
     path = out_dir / 'model-manifest.json'
     path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf8')
@@ -256,7 +254,7 @@ def main():
     parser.add_argument('--scratch')
     parser.add_argument('--shard-limit', type=int, default=0)
     parser.add_argument('--vocab-min', type=int, default=3)
-    parser.add_argument('--english', action='append', default=[])
+    parser.add_argument('--max-ngrams', type=int, default=MAX_NGRAMS)
     parser.add_argument('--eval-corpus')
     parser.add_argument('--old-model')
     args = parser.parse_args()
@@ -264,27 +262,23 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     scratch = Path(args.scratch) if args.scratch else out / '.tmp'
     scratch.mkdir(parents=True, exist_ok=True)
-    train(args.source, out, scratch, 3, args.shard_limit, args.vocab_min)
-    for source in args.english:
-        with open(source, encoding='utf8') as lines:
-            train_english(lines, out, scratch)
-    report = None
+    train(args.source, out, scratch, 3, args.shard_limit, args.vocab_min, args.max_ngrams)
+    evaluation = None
     if args.eval_corpus:
         def eval_rows():
             yield from __import__('train_char_ngram').texts(args.eval_corpus)
         denominator = sum(len(row) for row in eval_rows())
         if denominator == 0:
             raise ValueError('evaluation corpus is empty; no quality claim can be produced')
-        report = {'corpus': args.eval_corpus, 'fixed_denominator_characters': denominator}
+        evaluation = {'corpus': str(Path(args.eval_corpus).resolve()), 'fixed_denominator_characters': denominator}
         model = load_model(str(out / 'char-3gram.olzhng1'))
-        report['new'] = evaluate(model, eval_rows())
+        evaluation['new'] = evaluate(model, eval_rows())
         if args.old_model:
             old = load_model(args.old_model)
-            report['old'] = evaluate(old, eval_rows())
-            report['delta'] = {k: report['new'][k] - report['old'][k] for k in ('top1', 'top5', 'top10', 'mrr')}
-        (out / 'evaluation.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf8')
-        print(json.dumps(report, ensure_ascii=False, indent=2))
-    manifest = write_manifest(args.source, out, report)
+            evaluation['old'] = evaluate(old, eval_rows())
+            evaluation['delta'] = {key: evaluation['new'][key] - evaluation['old'][key] for key in ('top1', 'top5', 'top10', 'mrr')}
+        (out / 'evaluation.json').write_text(json.dumps(evaluation, ensure_ascii=False, indent=2) + '\n', encoding='utf8')
+    manifest = write_manifest(args.source, out, evaluation, args.max_ngrams)
     print(f'model manifest: {manifest}')
     try:
         scratch.rmdir()

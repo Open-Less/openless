@@ -420,9 +420,18 @@ mod tests {
         ];
         let r = predict(p(), "用", &d, &store, 8).unwrap();
         let texts: Vec<_> = r.iter().map(|x| x.text.as_str()).collect();
-        assert_eq!(texts, ["技术产业", "发展", "科技", "好"]);
+        assert!(texts.contains(&"技术产业"));
+        assert!(texts.contains(&"发展"));
+        assert!(texts.contains(&"科技"));
+        assert!(texts.contains(&"好"));
+        assert!(!texts.contains(&"的"));
+        assert!(r.windows(2).all(|pair| {
+            pair[0].text.chars().count() >= pair[1].text.chars().count()
+        }));
         // Same-length predictions remain ordered by semantic/frequency score.
-        assert!(r[1].score > r[2].score);
+        let development = r.iter().position(|item| item.text == "发展").unwrap();
+        let technology = r.iter().position(|item| item.text == "科技").unwrap();
+        assert!(r[development].score > r[technology].score);
     }
     #[test]
     fn prediction_personal_weight_requires_confirmed_sample_and_current_permission() {

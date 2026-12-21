@@ -2,17 +2,47 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+
 from prepare_corpus import prepare
-from train_streaming_olzhng1 import source_rows, mixed_texts, count_model
+from train_streaming_olzhng1 import count_pass, mixed_texts, source_rows
 
 
 class CorpusTests(unittest.TestCase):
+    def test_preserves_declared_heldout_splits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / 'source.jsonl'
+            source.write_text(json.dumps({
+                'text': 'hello', 'source': 'test', 'license': 'CC0-1.0', 'split': 'test'
+            }), encoding='utf8')
+            prepare([source], root / 'prepared')
+            row = json.loads((root / 'prepared' / 'test.jsonl').read_text(encoding='utf8'))
+            self.assertEqual(row['split'], 'test')
+            with self.assertRaisesRegex(ValueError, 'no training records'):
+                list(source_rows('local:' + str(root / 'prepared' / 'test.jsonl'), tmp, 0))
+
+    def test_normalization_matches_training_cleaner_before_dedup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / 'source.jsonl'
+            rows = [
+                {'text': '同一\u200b文档 内容', 'source': 'a', 'license': 'CC0-1.0'},
+                {'text': '同一文档 内容', 'source': 'b', 'license': 'CC0-1.0'},
+            ]
+            source.write_text('\n'.join(json.dumps(row, ensure_ascii=False) for row in rows), encoding='utf8')
+            result = prepare([source], root / 'prepared')
+            self.assertEqual(result['accepted'], 1)
+            self.assertEqual(result['duplicates'], 1)
+
     def test_deduplicate_and_stable_split(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = root / 'source.jsonl'
-            rows = [dict(text=f'这是第{i}条独立文档', source='test', license='CC0-1.0') for i in range(300)]
-            source.write_text('\n'.join(json.dumps(r) for r in rows + rows[:10]), encoding='utf8')
+            rows = [
+                {'text': f'这是第{i}条独立文档', 'source': 'test', 'license': 'CC0-1.0'}
+                for i in range(300)
+            ]
+            source.write_text('\n'.join(json.dumps(row) for row in rows + rows[:10]), encoding='utf8')
             first = prepare([source], root / 'first')
             second = prepare([source], root / 'second')
             self.assertEqual(first, second)
@@ -21,26 +51,30 @@ class CorpusTests(unittest.TestCase):
             self.assertGreater(first['test'], 0)
             seen = set()
             for split in ('train', 'validation', 'test'):
-                a = (root / 'first' / (split + '.jsonl')).read_bytes()
-                self.assertEqual(a, (root / 'second' / (split + '.jsonl')).read_bytes())
-                for line in a.splitlines():
+                first_bytes = (root / 'first' / (split + '.jsonl')).read_bytes()
+                second_bytes = (root / 'second' / (split + '.jsonl')).read_bytes()
+                self.assertEqual(first_bytes, second_bytes)
+                for line in first_bytes.splitlines():
                     digest = json.loads(line)['document_sha256']
                     self.assertNotIn(digest, seen)
                     seen.add(digest)
 
-    def test_training_excludes_heldout(self):
+    def test_training_limits_and_empty_input_fail_clearly(self):
+        with self.assertRaisesRegex(ValueError, 'n-gram limit exceeded'):
+            count_pass(iter(['你好世界']), 3, set(), max_ngrams=1)
+        with self.assertRaisesRegex(ValueError, 'training corpus is empty'):
+            count_pass(iter([]), 3, set(), max_ngrams=100)
+
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / 'corpus.jsonl'
-            source.write_text('\n'.join(json.dumps(dict(text=split, split=split))
-                                        for split in ('train', 'test', 'validation')), encoding='utf8')
+            source.write_text('\n'.join(json.dumps({
+                'text': split, 'source': 'test-fixture', 'license': 'CC0-1.0', 'split': split
+            }) for split in ('train', 'test', 'validation')), encoding='utf8')
             self.assertEqual(list(source_rows('local:' + str(source), tmp, 0)), ['train'])
-            self.assertEqual(list(mixed_texts(['local:' + str(source)], tmp, 0, 2)),
-                             list(mixed_texts(['local:' + str(source)], tmp, 0, 2)))
-
-    def test_word_counter_has_no_undefined_replay(self):
-        pairs, counts = count_model(iter(['你好你好']), 3, 'word', 1)
-        self.assertIn('你好', pairs)
-        self.assertIsNone(counts)
+            self.assertEqual(
+                list(mixed_texts(['local:' + str(source)], tmp, 0, 2)),
+                list(mixed_texts(['local:' + str(source)], tmp, 0, 2)),
+            )
 
 
 if __name__ == '__main__':

@@ -9,10 +9,16 @@ import unicodedata
 from pathlib import Path
 
 
+def clean(text):
+    return ''.join(char for char in text if char.isprintable() and char not in '\u200b\ufeff').strip()
+
+
 def prepare(inputs, output):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     stats = dict(accepted=0, duplicates=0, train=0, validation=0, test=0)
+    licenses = set()
+    sources = set()
     with tempfile.TemporaryDirectory(dir=output) as temporary:
         database = sqlite3.connect(str(Path(temporary) / 'seen.sqlite'))
         database.execute('CREATE TABLE seen (digest TEXT PRIMARY KEY)')
@@ -30,14 +36,24 @@ def prepare(inputs, output):
                             for key in ('text', 'source', 'license')
                         ):
                             raise ValueError(f'{source}:{number}: text/source/license required')
-                        text = ' '.join(unicodedata.normalize('NFC', row['text']).split())
+                        text = clean(' '.join(unicodedata.normalize('NFC', row['text']).split()))
+                        if not text:
+                            continue
+                        licenses.add(row['license'])
+                        sources.add(row['source'])
                         digest = hashlib.sha256(text.encode('utf8')).hexdigest()
                         inserted = database.execute('INSERT OR IGNORE INTO seen VALUES (?)', (digest,))
+                        declared_split = row.get('split')
+                        if declared_split is not None and declared_split not in {'train', 'validation', 'test'}:
+                            raise ValueError(f'{source}:{number}: unsupported declared split')
                         if inserted.rowcount == 0:
                             stats['duplicates'] += 1
                             continue
-                        bucket = int(digest[:8], 16) % 100
-                        split = 'test' if bucket < 5 else 'validation' if bucket < 10 else 'train'
+                        if declared_split is not None:
+                            split = declared_split
+                        else:
+                            bucket = int(digest[:8], 16) % 100
+                            split = 'test' if bucket < 5 else 'validation' if bucket < 10 else 'train'
                         record = dict(row, text=text, document_sha256=digest, split=split)
                         streams[split].write(json.dumps(record, ensure_ascii=False) + '\n')
                         stats['accepted'] += 1
@@ -46,15 +62,17 @@ def prepare(inputs, output):
                 stream.close()
             for split in streams:
                 (Path(temporary) / (split + '.jsonl')).replace(output / (split + '.jsonl'))
-            (output / 'manifest.json').write_text(json.dumps({
-                'version': 1, 'normalization': 'NFC and whitespace',
-                'split': 'SHA256 normalized document modulo 100, test<5, validation<10',
-                'counts': stats,
-            }, indent=2) + '\n', encoding='utf8')
         finally:
             for stream in streams.values():
                 stream.close()
             database.close()
+    (output / 'manifest.json').write_text(json.dumps({
+        'version': 1,
+        'normalization': 'NFC, training-cleaner character removal, and whitespace',
+        'split': 'preserve validated declared split; otherwise SHA256 normalized document modulo 100, test<5, validation<10',
+        'sources': sorted(sources), 'licenses': sorted(licenses), 'license_reviewed': False,
+        'counts': stats,
+    }, ensure_ascii=False, indent=2) + '\n', encoding='utf8')
     return stats
 
 
