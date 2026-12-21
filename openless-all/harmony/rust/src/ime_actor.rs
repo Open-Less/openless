@@ -176,8 +176,7 @@ mod tests {
         }
         pack.extend((pool.len() as u32).to_le_bytes());
         pack.extend(pool);
-        openless_core::ime_native::Pack::load(pack.clone(), digest).unwrap();
-        std::fs::File::create(directory.path().join("base.olx"))
+        std::fs::File::create(directory.join("base.olx"))
             .unwrap()
             .write_all(&pack)
             .unwrap();

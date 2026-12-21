@@ -36,14 +36,14 @@ impl NativeImeEngine {
             },
         );
         let mut dictionary = lexicon::Dictionary::new(base);
-        dictionary.set_models(models.clone());
+        dictionary.set_models(Models { chars: models.chars.clone(), words: None });
         Ok(Self {
             dictionary,
             cache: Default::default(),
             fallback: Default::default(),
             mode,
             layers: Default::default(),
-            word_evidence_enabled: true,
+            word_evidence_enabled: false,
             configured_models: models,
         })
     }
@@ -64,7 +64,12 @@ impl NativeImeEngine {
         self.dictionary.set_models(models);
     }
 
-    /// Controls word-level LM evidence independently. Enabled by default to preserve ranking.
+    pub fn word_evidence_enabled(&self) -> bool {
+        self.word_evidence_enabled
+    }
+
+    /// Controls word-level LM evidence independently. Disabled by default because
+    /// OLZHNG1 segmentation is not guaranteed to match native lexicon edges.
     pub fn set_word_evidence_enabled(&mut self, enabled: bool) {
         if self.word_evidence_enabled != enabled {
             self.word_evidence_enabled = enabled;

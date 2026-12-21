@@ -310,28 +310,26 @@ pub fn install_bundle(
     words_hash: &str,
     manifest_id: impl Into<String>,
 ) -> Result<Arc<CompactLmBundle>, String> {
-    let chars = load_model(registry, chars_path, chars_hash)?;
-    let words = load_model(registry, words_path, words_hash)?;
+    let ticket = registry.optional_ticket(true, 200, false, true)
+        .ok_or_else(|| "compact LM disabled under memory pressure".to_string())?;
+    let chars = load_model(registry, ticket, chars_path, chars_hash)?;
+    let words = load_model(registry, ticket, words_path, words_hash)?;
     let manifest_id = manifest_id.into();
     if manifest_id.is_empty() {
         return Err("compact LM manifest id must not be empty".into());
     }
-    let generation = NEXT_BUNDLE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let bundle = Arc::new(CompactLmBundle {
-        chars,
-        words,
-        manifest_id,
-        generation,
-    });
-    *ACTIVE_BUNDLE
-        .get_or_init(Default::default)
-        .lock()
-        .map_err(|_| "compact LM bundle lock poisoned")? = Some(bundle.clone());
-    Ok(bundle)
+    registry.publish_optional(ticket, || {
+        let generation = NEXT_BUNDLE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let bundle = Arc::new(CompactLmBundle { chars, words, manifest_id, generation });
+        *ACTIVE.get_or_init(Default::default).lock().map_err(|_| "compact LM lock poisoned")? = None;
+        *active_bundle_guard() = Some(bundle.clone());
+        Ok(bundle)
+    })
 }
 
 fn load_model(
     registry: &ResourceRegistry,
+    ticket: crate::ime_resources::OptionalTicket,
     path: &std::path::Path,
     content_hash: &str,
 ) -> Result<Arc<CompactLm>, String> {
@@ -427,7 +425,6 @@ pub fn install(
     };
     // Validate before publication, including every sorted packed record.
     let validated = CompactLm::parse(Arc::new(ResourceOwner::owned(key.clone(), bytes)))?;
-    let mut active = active_guard();
     let owner = registry.load(key, Some(ticket), || {
         Arc::try_unwrap(validated.owner).map_err(|_| "shared unpublished model".to_string())
     })?;
@@ -437,8 +434,11 @@ pub fn install(
         counts: validated.counts,
         offsets: validated.offsets,
     };
-    *active = Some(Arc::new(model));
-    Ok(true)
+    registry.publish_optional(ticket, || {
+        *active_guard() = Some(Arc::new(model));
+        *active_bundle_guard() = None;
+        Ok(true)
+    })
 }
 
 #[cfg(test)]
@@ -601,6 +601,29 @@ pub(crate) mod tests {
         let digest = hex::encode(Sha256::digest(std::fs::read(&path).unwrap()));
         assert!(install(&registry, &path, digest).unwrap());
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn legacy_snapshot_tracks_bundle_chars_and_legacy_install_replaces_bundle() {
+        use sha2::{Digest, Sha256};
+        let _test_lock = active_test_lock();
+        let old_lm = snapshot();
+        let old_bundle = bundle_snapshot();
+        let _restore_lm = ActiveRestore(old_lm);
+        let _restore_bundle = BundleRestore(old_bundle);
+        let root = std::env::temp_dir().join(format!("openless-lm-compat-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("model.olzhng1");
+        let bytes = fixture();
+        std::fs::write(&path, &bytes).unwrap();
+        let digest = hex::encode(Sha256::digest(&bytes));
+        let registry = ResourceRegistry::default();
+        let bundle = install_bundle(&registry, &path, &digest, &path, &digest, "compat").unwrap();
+        assert!(Arc::ptr_eq(&snapshot().unwrap(), &bundle.chars));
+        assert!(install(&registry, &path, digest).unwrap());
+        assert!(bundle_snapshot().is_none());
+        assert!(snapshot().is_some());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     struct BundleRestore(Option<Arc<CompactLmBundle>>);
