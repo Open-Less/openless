@@ -64,7 +64,9 @@ def generate(output, source_dir=None, cache=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--source-dir', type=Path, default=os.environ.get('OPENLESS_IME_OLX_SOURCE_DIR'),
+    parser.add_argument('--source-dir', type=Path,
+                        default=Path(os.environ['OPENLESS_IME_OLX_SOURCE_DIR'])
+                        if os.environ.get('OPENLESS_IME_OLX_SOURCE_DIR') else None,
                         help='local base.yaml, characters.yaml and english.yaml, checked against the source lock')
     args = parser.parse_args()
     generate(args.output, args.source_dir)

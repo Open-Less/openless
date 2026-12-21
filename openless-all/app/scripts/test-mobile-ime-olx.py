@@ -4,9 +4,10 @@ import json
 from pathlib import Path
 import runpy
 import struct
+import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 HERE = Path(__file__).resolve().parent
 BUILDER = runpy.run_path(str(HERE / 'build-mobile-ime-olx.py'))
@@ -24,7 +25,14 @@ class MobileOlx(unittest.TestCase):
             lock[name] = [kind, 'GPL-3.0', 'fixture/' + name, hashlib.sha256(data).hexdigest()]
         return lock
 
-    def test_deterministic_offline_pack_and_manifest(self):
+    def test_documented_environment_source_path_is_path(self):
+        source = '/tmp/documented-ime-sources'
+        with patch.dict(generate.__globals__['os'].environ,
+                        {'OPENLESS_IME_OLX_SOURCE_DIR': source}), patch.dict(
+                            BUILDER['main'].__globals__, {'generate': MagicMock()}), patch.object(
+                                sys, 'argv', ['build-mobile-ime-olx.py', '--output', '/tmp/output']):
+            generate_mock = BUILDER['main'].__globals__['generate']
+            BUILDER['main']()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             lock = self.inputs(root)

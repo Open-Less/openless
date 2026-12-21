@@ -166,7 +166,9 @@ impl Model {
             return Err(error);
         }
         match crate::fs_ops::rename(&temporary, &self.path) {
-            Ok(()) => Ok(()),
+            Ok(()) => crate::fs_ops::sync_directory(
+                self.path.parent().expect("model path must have a parent"),
+            ),
             Err(error) => {
                 let _ = crate::fs_ops::remove_file(&temporary);
                 Err(error)
