@@ -26,15 +26,13 @@ pub async fn ensure_initial_provider_defaults(
     backend: &OpenLessBackend,
     credentials: &IosCredentialStore,
 ) -> Result<(), BackendError> {
-    credentials.ensure_local_asr_channels()?;
+    credentials.ensure_local_asr_channels().await?;
     let channels = credentials.list_channels(ChannelKind::Asr).await?;
     let current_active = credentials.active_provider(ProviderSlot::Asr).await?;
     let (prefs, revision) = backend.settings_snapshot();
 
-    let active_valid = !current_active.is_empty()
-        && channels
-            .iter()
-            .any(|c| c.id == current_active && c.enabled);
+    let active_valid =
+        !current_active.is_empty() && channels.iter().any(|c| c.id == current_active && c.enabled);
 
     if active_valid {
         // Keep preferences mirrored to the authoritative active channel without changing selection.
@@ -83,11 +81,11 @@ pub async fn resolve_asr_channel_id(
         ));
     }
     if trimmed == IOS_SENSEVOICE_CHANNEL_ID || trimmed == IOS_SENSEVOICE_PROVIDER_TYPE {
-        credentials.ensure_local_asr_channels()?;
+        credentials.ensure_local_asr_channels().await?;
         return Ok(IOS_SENSEVOICE_CHANNEL_ID.into());
     }
     if trimmed == APPLE_SPEECH_CHANNEL_ID {
-        credentials.ensure_local_asr_channels()?;
+        credentials.ensure_local_asr_channels().await?;
         return Ok(APPLE_SPEECH_CHANNEL_ID.into());
     }
     let channels = credentials.list_channels(ChannelKind::Asr).await?;
@@ -155,7 +153,7 @@ pub async fn list_providers(
     backend: &OpenLessBackend,
     credentials: &IosCredentialStore,
 ) -> Result<Value, BackendError> {
-    credentials.ensure_local_asr_channels()?;
+    credentials.ensure_local_asr_channels().await?;
     let prefs = backend.get_preferences();
     let active_asr = credentials.active_provider(ProviderSlot::Asr).await?;
     let active_llm = credentials.active_provider(ProviderSlot::Llm).await?;
@@ -172,11 +170,8 @@ pub async fn list_providers(
                 credentials.channel_public_summary(SyncNamespace::Asr, &ch.id);
             let local = is_local_asr(&ch.provider_type, &ch.id);
             let cfg = credentials.credential_configuration(CredentialNamespace::Asr, &ch.id);
-            let configured = provider_rules::asr_configured(
-                &ch.provider_type,
-                &cfg,
-                local.then_some(true),
-            );
+            let configured =
+                provider_rules::asr_configured(&ch.provider_type, &cfg, local.then_some(true));
             json!({
                 "id": ch.id,
                 "kind": "asr",
@@ -270,7 +265,7 @@ pub async fn get_provider_summary(
     backend: &OpenLessBackend,
     credentials: &IosCredentialStore,
 ) -> Result<Value, BackendError> {
-    credentials.ensure_local_asr_channels()?;
+    credentials.ensure_local_asr_channels().await?;
     let prefs = backend.get_preferences();
     let active_asr_id = credentials.active_provider(ProviderSlot::Asr).await?;
     let active_llm_id = credentials.active_provider(ProviderSlot::Llm).await?;
@@ -287,25 +282,31 @@ pub async fn get_provider_summary(
         evaluate_polish_translate_capabilities(backend, credentials).await;
     let auto_polish = auto_polish_enabled_for_preferences(backend);
 
-    let active_asr = asr_channels.iter().find(|c| c.id == active_asr_id).map(|ch| {
-        let (cfg, _) = credentials.channel_public_summary(SyncNamespace::Asr, &ch.id);
-        json!({
-            "channelID": ch.id,
-            "providerType": ch.provider_type,
-            "name": ch.name,
-            "model": cfg.get("asr.model").cloned().unwrap_or_default(),
-            "isLocal": is_local_asr(&ch.provider_type, &ch.id),
-        })
-    });
-    let active_llm = llm_channels.iter().find(|c| c.id == active_llm_id).map(|ch| {
-        let (cfg, _) = credentials.channel_public_summary(SyncNamespace::Llm, &ch.id);
-        json!({
-            "channelID": ch.id,
-            "providerType": ch.provider_type,
-            "name": ch.name,
-            "model": cfg.get("ark.model_id").cloned().unwrap_or_default(),
-        })
-    });
+    let active_asr = asr_channels
+        .iter()
+        .find(|c| c.id == active_asr_id)
+        .map(|ch| {
+            let (cfg, _) = credentials.channel_public_summary(SyncNamespace::Asr, &ch.id);
+            json!({
+                "channelID": ch.id,
+                "providerType": ch.provider_type,
+                "name": ch.name,
+                "model": cfg.get("asr.model").cloned().unwrap_or_default(),
+                "isLocal": is_local_asr(&ch.provider_type, &ch.id),
+            })
+        });
+    let active_llm = llm_channels
+        .iter()
+        .find(|c| c.id == active_llm_id)
+        .map(|ch| {
+            let (cfg, _) = credentials.channel_public_summary(SyncNamespace::Llm, &ch.id);
+            json!({
+                "channelID": ch.id,
+                "providerType": ch.provider_type,
+                "name": ch.name,
+                "model": cfg.get("ark.model_id").cloned().unwrap_or_default(),
+            })
+        });
     let active_omni = omni_channels
         .iter()
         .find(|c| c.id == active_omni_id)
@@ -411,7 +412,9 @@ pub async fn set_active_provider(
         ProviderSlot::Asr => resolve_asr_channel_id(credentials, raw_id).await?,
         ProviderSlot::Llm | ProviderSlot::Omni => raw_id.trim().to_owned(),
     };
-    backend.set_active_provider(slot, resolved_id.clone()).await?;
+    backend
+        .set_active_provider(slot, resolved_id.clone())
+        .await?;
     get_provider_summary(backend, credentials).await
 }
 
@@ -469,7 +472,11 @@ pub async fn set_auto_polish(
             styles
                 .iter()
                 .find(|s| s.enabled && s.base_mode == PolishMode::Light)
-                .or_else(|| styles.iter().find(|s| s.enabled && s.base_mode != PolishMode::Raw))
+                .or_else(|| {
+                    styles
+                        .iter()
+                        .find(|s| s.enabled && s.base_mode != PolishMode::Raw)
+                })
                 .map(|s| s.id.clone())
                 .unwrap_or_else(|| prefs.active_style_pack_id.clone())
         }
@@ -589,13 +596,15 @@ pub async fn upsert_channel(
                 .find(|c| c.id == id)
                 .map(|c| c.order)
                 .unwrap_or(existing.len() as u32);
-            credentials.upsert_omni_channel(OmniChannelRecord {
-                id: id.clone(),
-                provider_type: ptype,
-                name: name.unwrap_or_else(|| id.clone()),
-                enabled: enabled.unwrap_or(true),
-                order,
-            })?;
+            credentials
+                .upsert_omni_channel(OmniChannelRecord {
+                    id: id.clone(),
+                    provider_type: ptype,
+                    name: name.unwrap_or_else(|| id.clone()),
+                    enabled: enabled.unwrap_or(true),
+                    order,
+                })
+                .await?;
             id
         }
     };
@@ -607,10 +616,12 @@ pub async fn upsert_channel(
             let key = CredentialKey::new(ns, Some(channel_id.clone()), account.clone())?;
             match val.as_str().map(str::trim) {
                 Some(secret) if !secret.is_empty() => {
-                    backend.set_credential(key, SecretValue::new(secret)).await?;
+                    backend
+                        .set_credential(key, SecretValue::new(secret))
+                        .await?;
                 }
                 _ => {
-                    let _ = backend.remove_credential(key).await;
+                    backend.remove_credential(key).await?;
                 }
             }
         }
@@ -667,7 +678,7 @@ pub async fn delete_channel(
                 .await?;
         }
         ProviderSlot::Omni => {
-            credentials.delete_omni_channel(channel_id)?;
+            credentials.delete_omni_channel(channel_id).await?;
         }
     }
     list_providers(backend, credentials).await
@@ -695,9 +706,7 @@ pub async fn set_channel_credential(
     if value.is_empty() {
         backend.remove_credential(key).await?;
     } else {
-        backend
-            .set_credential(key, SecretValue::new(value))
-            .await?;
+        backend.set_credential(key, SecretValue::new(value)).await?;
     }
     Ok(json!({ "ok": true }))
 }
@@ -736,10 +745,7 @@ fn provider_kind_from_str(kind: &str) -> Result<ProviderKind, BackendError> {
     }
 }
 
-pub async fn test_channel(
-    backend: &OpenLessBackend,
-    args: Value,
-) -> Result<Value, BackendError> {
+pub async fn test_channel(backend: &OpenLessBackend, args: Value) -> Result<Value, BackendError> {
     let kind_str = args["kind"]
         .as_str()
         .ok_or_else(|| BackendError::new(BackendErrorCode::InvalidArgument, "kind is required"))?;

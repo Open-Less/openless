@@ -36,7 +36,11 @@
 
 - [桌面本地推理](ADR/0009-local-inference.md)已迁至独立子进程。Windows Foundry、桌面 Sherpa 和 macOS 原生推理按引擎隔离。空闲、取消和进程崩溃各有释放路径。
 
+- iOS 凭据分离 Keychain 存取、旧库读取合并、快照发布与同步投影。支持旧 standard、developer 和共享账户的合并，已注销的空账户优先。异步读写及渠道变更不在 Tokio 工作线程上等待系统存储。持久化结果不明时先重读再使用密钥。
+
 ## 当前验证
+
+- macOS 上的 iOS CoreHost 严格 Clippy 通过，36 项通过、1 项忽略。用内存存储验证旧钥匙串数据、未知字段、锁屏、写入不确定与授权注销。未操作系统钥匙串。
 
 - macOS 和 Ubuntu ARM64 分别在真实子进程验证超时、崩溃、取消与重用。SenseVoice 收到普通话音频后同进程复用并识别英语，卸载成功。Apple Silicon 实跑 Gemma 默认配置和禁用 GPU 路径，均正确返回整句英文。Windows GNU 交叉检查通过，Foundry 与真实驱动挂起尚未实测。Ubuntu 该批宿主 308 项通过、14 项忽略。
 
