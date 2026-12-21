@@ -3,6 +3,7 @@ use crate::ime_resources::{ResourceKey, ResourceOwner, ResourceRegistry};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
+    io::Read,
     sync::{Arc, Mutex, OnceLock},
 };
 
@@ -281,6 +282,8 @@ impl CompositionLm<'_> {
     }
 }
 
+const MAX_MODEL_BYTES: u64 = 64 * 1024 * 1024;
+
 static ACTIVE: OnceLock<Mutex<Option<Arc<CompactLm>>>> = OnceLock::new();
 pub fn snapshot() -> Option<Arc<CompactLm>> {
     ACTIVE.get()?.lock().ok()?.clone()
@@ -291,8 +294,8 @@ pub(crate) fn active_guard() -> std::sync::MutexGuard<'static, Option<Arc<Compac
         .lock()
         .expect("LM lock")
 }
-/// Explicit host I/O-worker installation. Missing files leave the optional model absent.
-/// Content identity must change whenever the installed file changes.
+/// Explicit host I/O-worker installation. Missing files preserve the current model.
+/// Content identity must be the SHA-256 digest of the installed file.
 pub fn install(
     registry: &ResourceRegistry,
     path: &std::path::Path,
@@ -304,11 +307,22 @@ pub fn install(
     let ticket = registry
         .optional_ticket(true, 200, false, true)
         .ok_or_else(|| "compact LM disabled under memory pressure".to_string())?;
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e.to_string()),
     };
+    if file.metadata().map_err(|e| e.to_string())?.len() > MAX_MODEL_BYTES {
+        return Err("compact LM exceeds 64 MiB size limit".into());
+    }
+    let mut bytes = Vec::new();
+    // Bound reads as well because the opened file can grow after metadata inspection.
+    file.take(MAX_MODEL_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_MODEL_BYTES {
+        return Err("compact LM exceeds 64 MiB size limit".into());
+    }
     let actual_hash = hex::encode(Sha256::digest(&bytes));
     if !actual_hash.eq_ignore_ascii_case(&content_hash) {
         return Err("compact LM content hash mismatch".into());
@@ -484,6 +498,23 @@ pub(crate) mod tests {
         let digest = hex::encode(Sha256::digest(std::fs::read(&path).unwrap()));
         assert!(install(&registry, &path, digest).unwrap());
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn install_rejects_oversized_file_before_checksum_or_publication() {
+        let path = std::env::temp_dir().join(format!(
+            "openless-lm-oversized-{}.olzhng1",
+            uuid::Uuid::new_v4()
+        ));
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAX_MODEL_BYTES + 1).unwrap();
+        drop(file);
+        let registry = ResourceRegistry::default();
+        // Holding the publication lock also verifies rejection does not reach publication.
+        let _active = active_guard();
+        let result = install(&registry, &path, "0".repeat(64));
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(result.unwrap_err(), "compact LM exceeds 64 MiB size limit");
     }
 
     #[test]

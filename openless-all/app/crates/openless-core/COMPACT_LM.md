@@ -1,17 +1,25 @@
 # Optional OLZHNG1 language model
 
 `ime_compact_lm` reads the compact training format using Rust and the core's existing
-JSON/resource infrastructure; no Cargo dependencies, native LM runtime, model or
+JSON/resource infrastructure. No Cargo dependencies, native LM runtime, model or
 corpus assets are added.
 
 Hosts explicitly call `ime_compact_lm::install(shared_registry(), path, content_hash)`
-on their resource I/O worker, after normal idle/budget admission. The identity must
-change when content changes; it is supplied by the trusted installer, not computed
-or authenticated by this API. Nothing opens files from the key/rerank/predict path.
+on their resource I/O worker, after normal idle/budget admission. The trusted installer
+supplies a 64-character SHA-256 hexadecimal digest. This API computes the file's
+digest and rejects a mismatch before publication. The caller is responsible for the
+supplied digest's authenticity. Nothing opens files from the key/rerank/predict path.
 A missing file returns `Ok(false)` without replacing any already installed model.
 Invalid data returns an error without replacing it. Pressure disables publication
 and drops the active generation; existing scoring snapshots remain valid. A host
 must explicitly reinstall after returning to visible idle.
+
+The loader accepts files up to 64 MiB (67,108,864 bytes). It checks the opened
+file's metadata before allocating a read buffer or reading model data, then limits
+the read to 64 MiB plus one byte to detect growth after the metadata check. An
+oversized file returns an error before checksum validation or publication and
+leaves the installed model unchanged. The limit applies to file size. Runtime
+memory usage also includes read-buffer capacity and parsed structures.
 
 The reader checks magic, JSON header/version/order/quantizer, vocabulary IDs,
 checked record lengths, strict key ordering, packed IDs, and exact file length.
@@ -20,18 +28,18 @@ log2 backoff penalty per missed order and unknown vocabulary ID zero, matching t
 Python reference reader. Record storage is shared with the ResourceRegistry.
 
 The text adapter uses greedy longest vocabulary matches of up to two Unicode
-scalars, not jieba. Consequently text segmentation is deterministic and lightweight
-but not guaranteed identical to training segmentation. Rank32 slots 8/9 receive
+scalars. Consequently text segmentation is deterministic and lightweight without
+a jieba dependency, but is not guaranteed identical to training segmentation.
+Rank32 slots 8/9 receive
 natural-log score/context gain sums (normalized by the existing feature extractor),
 and slot 10 receives the mean backoff depth normalized to [0, 1]. Absent models
 leave the existing evidence/missing-mask behavior unchanged. Next-word prediction
 only weights existing dictionary matches; it never enumerates the LM vocabulary.
 
-Validation:
+Run focused reader and installation validation with
 
 ```sh
-cargo test -p openless-core --lib
-cargo clippy -p openless-core --lib --tests -- -D warnings
+cargo test -p openless-core --lib ime_compact_lm
 # Optional external fixture, never copied into the repository:
 OPENLESS_TEST_COMPACT_LM=/path/to/openless-compact-zh.bin cargo test -p openless-core --lib ime_compact_lm
 ```
