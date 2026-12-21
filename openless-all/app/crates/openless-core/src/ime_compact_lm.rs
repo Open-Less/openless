@@ -489,6 +489,9 @@ pub(crate) mod tests {
     #[test]
     fn install_requires_sha256_identity_and_rejects_mismatch_before_publication() {
         use sha2::{Digest, Sha256};
+        let mut active = active_guard();
+        let previous = active.clone();
+        let restore = ActiveRestore(previous.clone());
         let mut path = std::env::temp_dir();
         path.push(format!("openless-lm-hash-{}.olzhng1", uuid::Uuid::new_v4()));
         std::fs::write(&path, fixture()).unwrap();
@@ -498,6 +501,17 @@ pub(crate) mod tests {
         let digest = hex::encode(Sha256::digest(std::fs::read(&path).unwrap()));
         assert!(install(&registry, &path, digest).unwrap());
         std::fs::remove_file(path).unwrap();
+        *active = previous;
+        drop(restore);
+    }
+
+    struct ActiveRestore(Option<Arc<CompactLm>>);
+    impl Drop for ActiveRestore {
+        fn drop(&mut self) {
+            if let Some(active) = ACTIVE.get() {
+                *active.lock().expect("LM lock") = self.0.take();
+            }
+        }
     }
 
     #[test]
