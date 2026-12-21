@@ -475,6 +475,7 @@ impl HoverLabelState {
 struct HoverHost {
     state: HoverLabelState,
     timer: Option<Task<()>>,
+    overlay: Option<WeakEntity<HoverOverlay>>,
     hovered_trigger: Option<SharedString>,
     hovered_groups: HashSet<SharedString>,
     frame_trigger: Option<LabelSpec>,
@@ -487,6 +488,63 @@ struct HoverHost {
     cell_group: Option<SharedString>,
     frame_cell: bool,
     last_scope: Option<u64>,
+    measured_multiline: Option<(SharedString, u32, u32, &'static str, bool)>,
+}
+
+/// Isolated floating overlay entity for hover labels & pinned help popovers.
+/// Notifying this view never invalidates the cached Workspace scene beneath it.
+pub struct HoverOverlay {
+    palette: Palette,
+}
+
+impl HoverOverlay {
+    pub fn new(palette: Palette) -> Self {
+        Self { palette }
+    }
+}
+
+impl Render for HoverOverlay {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content = layer(self.palette, window, cx);
+        div().absolute().inset_0().children(content)
+    }
+}
+
+pub fn attach_overlay(overlay: &Entity<HoverOverlay>, window: &Window, cx: &mut App) {
+    let host = host_for(window, cx);
+    host.borrow_mut().overlay = Some(overlay.downgrade());
+}
+
+pub fn sync_palette(p: Palette, window: &mut Window, cx: &mut App) {
+    let overlay = host_for(window, cx)
+        .borrow()
+        .overlay
+        .as_ref()
+        .and_then(|w| w.upgrade());
+    if let Some(overlay) = overlay {
+        let same = {
+            let current = overlay.read(cx).palette;
+            current.dark == p.dark && current.fonts.ui == p.fonts.ui
+        };
+        if !same {
+            overlay.update(cx, |o, cx| {
+                o.palette = p;
+                cx.notify();
+            });
+            window.mark_view_dirty_now(overlay.entity_id());
+        }
+    }
+}
+
+fn notify_overlay(host: &Rc<RefCell<HoverHost>>, window: &mut Window, cx: &mut App) {
+    let overlay = host.borrow().overlay.as_ref().and_then(|w| w.upgrade());
+    if let Some(overlay) = overlay {
+        let id = overlay.entity_id();
+        window.mark_view_dirty_now(id);
+        cx.notify(id);
+    } else {
+        window.refresh();
+    }
 }
 
 #[derive(Default)]
@@ -534,7 +592,7 @@ fn schedule(host: &Rc<RefCell<HoverHost>>, cmd: TimerCommand, window: &mut Windo
                 schedule(&host, next_cmd, window, cx);
             }
             if changed {
-                window.refresh();
+                notify_overlay(&host, window, cx);
             }
         });
     });
@@ -617,7 +675,7 @@ pub fn finish_mouse_move(window: &mut Window, position: Point<Pixels>, cx: &mut 
         schedule(&host, cmd, window, cx);
     }
     if changed {
-        window.refresh();
+        notify_overlay(&host, window, cx);
     }
 }
 
@@ -634,6 +692,9 @@ pub fn sync_scope(scope: impl Hash, window: &mut Window, cx: &mut App) {
             h.last_scope = Some(key);
             h.hovered_trigger = None;
             h.hovered_groups.clear();
+            h.focus_handles.clear();
+            h.focused_id = None;
+            h.focus_dismissed_id = None;
             h.cell_active = false;
             h.cell_group = None;
             h.frame_cell = false;
@@ -641,7 +702,7 @@ pub fn sync_scope(scope: impl Hash, window: &mut Window, cx: &mut App) {
         }
     };
     if changed {
-        window.refresh();
+        notify_overlay(&host, window, cx);
     }
 }
 
@@ -657,7 +718,7 @@ pub fn leave_window(window: &mut Window, cx: &mut App) {
         h.state.leave_window(Instant::now())
     };
     if changed {
-        window.refresh();
+        notify_overlay(&host, window, cx);
     }
 }
 
@@ -674,7 +735,7 @@ pub fn dismiss(window: &mut Window, cx: &mut App) -> bool {
         h.state.dismiss(Instant::now())
     };
     if changed {
-        window.refresh();
+        notify_overlay(&host, window, cx);
     }
     changed
 }
@@ -696,7 +757,7 @@ pub fn handle_key(key: &str, window: &mut Window, cx: &mut App) -> bool {
         h.state.dismiss(Instant::now())
     };
     if changed {
-        window.refresh();
+        notify_overlay(&host, window, cx);
     }
     true
 }
@@ -718,7 +779,25 @@ pub fn on_mouse_down(position: Point<Pixels>, window: &mut Window, cx: &mut App)
         }
     };
     if should_dismiss && host.borrow_mut().state.dismiss(Instant::now()) {
-        window.refresh();
+        notify_overlay(&host, window, cx);
+    }
+}
+
+fn on_mouse_down_bubble(button: MouseButton, window: &mut Window, cx: &mut App) {
+    if button != MouseButton::Left {
+        return;
+    }
+    let host = host_for(window, cx);
+    let changed = {
+        let mut h = host.borrow_mut();
+        if let Some(id) = h.hovered_trigger.clone() {
+            h.state.press_trigger(&id, Instant::now())
+        } else {
+            false
+        }
+    };
+    if changed {
+        notify_overlay(&host, window, cx);
     }
 }
 
@@ -769,7 +848,7 @@ pub fn enter_cell(
         schedule(&host, cmd, window, cx);
     }
     if changed {
-        window.refresh();
+        notify_overlay(&host, window, cx);
     }
 }
 
@@ -795,7 +874,7 @@ pub fn focus_cell(
         Instant::now(),
     );
     if changed {
-        window.refresh();
+        notify_overlay(&host, window, cx);
     }
 }
 
@@ -812,7 +891,7 @@ pub fn leave_group_direct(window: &mut Window, cx: &mut App, group: impl Into<Sh
         h.state.leave_group(&group, Instant::now())
     };
     if changed {
-        window.refresh();
+        notify_overlay(&host, window, cx);
     }
 }
 
@@ -820,7 +899,7 @@ pub fn blur_cell(window: &mut Window, cx: &mut App, id: &str) {
     let host = host_for(window, cx);
     let key: SharedString = id.to_owned().into();
     if host.borrow_mut().state.blur_trigger(&key, Instant::now()) {
-        window.refresh();
+        notify_overlay(&host, window, cx);
     }
 }
 
@@ -901,6 +980,15 @@ impl Element for GroupSensor {
     }
 }
 
+/// Measurement parameters for conditional truncation tooltips (`scrollWidth > clientWidth`).
+#[derive(Clone, Copy)]
+struct TruncateCheck {
+    palette: Palette,
+    font_size: f32,
+    weight: FontWeight,
+    inset_x_dp: f32,
+}
+
 /// Zero-layout hitbox sensor for an individual hover-label trigger.
 struct TriggerSensor {
     id: SharedString,
@@ -910,6 +998,7 @@ struct TriggerSensor {
     wrap: bool,
     pin_on_click: bool,
     focus: Option<FocusHandle>,
+    only_when_truncated: Option<TruncateCheck>,
 }
 
 impl IntoElement for TriggerSensor {
@@ -921,7 +1010,7 @@ impl IntoElement for TriggerSensor {
 
 impl Element for TriggerSensor {
     type RequestLayoutState = ();
-    type PrepaintState = (Hitbox, Bounds<Pixels>);
+    type PrepaintState = (Hitbox, Bounds<Pixels>, bool);
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -949,39 +1038,62 @@ impl Element for TriggerSensor {
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
-    ) -> (Hitbox, Bounds<Pixels>) {
+    ) -> (Hitbox, Bounds<Pixels>, bool) {
         let visible = bounds.intersect(&window.content_mask().bounds);
         let visual = window.visual_bounds(visible);
-        if let Some(focus) = &self.focus {
+        let active = match self.only_when_truncated {
+            Some(check) => {
+                let full_w = check.palette.text_width(
+                    window,
+                    self.text.clone(),
+                    check.font_size,
+                    check.weight,
+                );
+                let avail_w = f32::from(bounds.size.width) * 16. / f32::from(window.rem_size())
+                    - check.inset_x_dp;
+                full_w > avail_w + 1.0
+            }
+            None => true,
+        };
+        if active && let Some(focus) = &self.focus {
             let is_focused = focus.is_focused(window);
             let host = host_for(window, cx);
-            let mut h = host.borrow_mut();
-            if is_focused {
-                h.focused_id = Some(self.id.clone());
-                if h.focus_dismissed_id.as_ref() != Some(&self.id) {
-                    let spec = LabelSpec {
-                        id: self.id.clone(),
-                        group: self.group.clone(),
-                        text: self.text.clone(),
-                        anchor: visual,
-                        placement: self.placement,
-                        wrap: self.wrap,
-                    };
-                    if h.state.focus_trigger(spec, Instant::now()) {
-                        window.refresh();
+            let changed = {
+                let mut h = host.borrow_mut();
+                if is_focused {
+                    h.focused_id = Some(self.id.clone());
+                    if h.focus_dismissed_id.as_ref() != Some(&self.id) {
+                        let spec = LabelSpec {
+                            id: self.id.clone(),
+                            group: self.group.clone(),
+                            text: self.text.clone(),
+                            anchor: visual,
+                            placement: self.placement,
+                            wrap: self.wrap,
+                        };
+                        h.state.focus_trigger(spec, Instant::now())
+                    } else {
+                        false
                     }
+                } else if h.focused_id.as_ref() == Some(&self.id) {
+                    h.focused_id = None;
+                    if h.focus_dismissed_id.as_ref() == Some(&self.id) {
+                        h.focus_dismissed_id = None;
+                    }
+                    h.state.blur_trigger(&self.id, Instant::now())
+                } else {
+                    false
                 }
-            } else if h.focused_id.as_ref() == Some(&self.id) {
-                h.focused_id = None;
-                if h.focus_dismissed_id.as_ref() == Some(&self.id) {
-                    h.focus_dismissed_id = None;
-                }
-                if h.state.blur_trigger(&self.id, Instant::now()) {
-                    window.refresh();
-                }
+            };
+            if changed {
+                notify_overlay(&host, window, cx);
             }
         }
-        (window.insert_hitbox(visible, HitboxBehavior::Normal), visual)
+        (
+            window.insert_hitbox(visible, HitboxBehavior::Normal),
+            visual,
+            active,
+        )
     }
     fn paint(
         &mut self,
@@ -989,11 +1101,14 @@ impl Element for TriggerSensor {
         _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         _: &mut (),
-        state: &mut (Hitbox, Bounds<Pixels>),
+        state: &mut (Hitbox, Bounds<Pixels>, bool),
         window: &mut Window,
         _: &mut App,
     ) {
-        let (hitbox, visual) = state.clone();
+        let (hitbox, visual, active) = state.clone();
+        if !active {
+            return;
+        }
         let spec = LabelSpec {
             id: self.id.clone(),
             group: self.group.clone(),
@@ -1002,8 +1117,13 @@ impl Element for TriggerSensor {
             placement: self.placement,
             wrap: self.wrap,
         };
-        let move_hitbox = hitbox.clone();
-        let move_spec = spec.clone();
+        let pin_on_click = self.pin_on_click;
+        let (move_hitbox, pin_data) = if pin_on_click {
+            (hitbox.clone(), Some((hitbox, spec.clone())))
+        } else {
+            (hitbox, None)
+        };
+        let move_spec = spec;
         window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && move_hitbox.is_hovered(window) {
                 let host = host_for(window, cx);
@@ -1016,47 +1136,44 @@ impl Element for TriggerSensor {
                 }
             }
         });
-        let down_hitbox = hitbox;
-        let pin_on_click = self.pin_on_click;
-        let down_spec = spec.clone();
-        window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
-            if phase == DispatchPhase::Bubble
-                && ev.button == MouseButton::Left
-                && down_hitbox.is_hovered(window)
-            {
-                let host = host_for(window, cx);
-                let changed = if pin_on_click {
-                    let mut h = host.borrow_mut();
-                    h.focus_dismissed_id = None;
-                    h.state.toggle_pin(down_spec.clone(), Instant::now())
-                } else {
-                    host.borrow_mut()
-                        .state
-                        .press_trigger(&down_spec.id, Instant::now())
-                };
-                if changed {
-                    window.refresh();
-                }
-            }
-        });
-        if pin_on_click
-            && let Some(focus) = self.focus.clone()
-        {
-            window.on_key_event(move |ev: &KeyDownEvent, phase, window, cx| {
+        if let Some((down_hitbox, pin_spec)) = pin_data {
+            let down_spec = pin_spec.clone();
+            window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble
-                    && focus.is_focused(window)
-                    && !ev.keystroke.modifiers.modified()
-                    && matches!(ev.keystroke.key.as_str(), "enter" | "space")
+                    && ev.button == MouseButton::Left
+                    && down_hitbox.is_hovered(window)
                 {
                     let host = host_for(window, cx);
-                    let mut h = host.borrow_mut();
-                    h.focus_dismissed_id = None;
-                    if h.state.toggle_pin(spec.clone(), Instant::now()) {
-                        window.refresh();
+                    let changed = {
+                        let mut h = host.borrow_mut();
+                        h.focus_dismissed_id = None;
+                        h.state.toggle_pin(down_spec.clone(), Instant::now())
+                    };
+                    if changed {
+                        notify_overlay(&host, window, cx);
                     }
-                    cx.stop_propagation();
                 }
             });
+            if let Some(focus) = self.focus.clone() {
+                window.on_key_event(move |ev: &KeyDownEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble
+                        && focus.is_focused(window)
+                        && !ev.keystroke.modifiers.modified()
+                        && matches!(ev.keystroke.key.as_str(), "enter" | "space")
+                    {
+                        let host = host_for(window, cx);
+                        let changed = {
+                            let mut h = host.borrow_mut();
+                            h.focus_dismissed_id = None;
+                            h.state.toggle_pin(pin_spec.clone(), Instant::now())
+                        };
+                        if changed {
+                            notify_overlay(&host, window, cx);
+                        }
+                        cx.stop_propagation();
+                    }
+                });
+            }
         }
     }
 }
@@ -1077,6 +1194,21 @@ pub trait HoverExt: Sized {
         group: impl Into<SharedString>,
         text: impl Into<SharedString>,
         focus: FocusHandle,
+    ) -> Self;
+    fn hover_if_truncated(
+        self,
+        palette: Palette,
+        font_size: f32,
+        weight: FontWeight,
+        text: impl Into<SharedString>,
+    ) -> Self;
+    fn hover_if_truncated_inset(
+        self,
+        palette: Palette,
+        font_size: f32,
+        weight: FontWeight,
+        inset_x_dp: f32,
+        text: impl Into<SharedString>,
     ) -> Self;
 }
 
@@ -1115,6 +1247,7 @@ impl HoverExt for Stateful<Div> {
             wrap: false,
             pin_on_click: false,
             focus: None,
+            only_when_truncated: None,
         })
     }
 
@@ -1139,6 +1272,7 @@ impl HoverExt for Stateful<Div> {
             wrap: false,
             pin_on_click: false,
             focus: None,
+            only_when_truncated: None,
         })
     }
 
@@ -1165,7 +1299,48 @@ impl HoverExt for Stateful<Div> {
                 wrap: true,
                 pin_on_click: true,
                 focus: Some(focus),
+                only_when_truncated: None,
             })
+    }
+
+    fn hover_if_truncated(
+        self,
+        palette: Palette,
+        font_size: f32,
+        weight: FontWeight,
+        text: impl Into<SharedString>,
+    ) -> Self {
+        self.hover_if_truncated_inset(palette, font_size, weight, 0., text)
+    }
+
+    fn hover_if_truncated_inset(
+        self,
+        palette: Palette,
+        font_size: f32,
+        weight: FontWeight,
+        inset_x_dp: f32,
+        text: impl Into<SharedString>,
+    ) -> Self {
+        let text = text.into();
+        if text.trim().is_empty() {
+            return self;
+        }
+        let id = stable_trigger_id(Element::id(&self), None, &text);
+        self.child(TriggerSensor {
+            id,
+            group: None,
+            text,
+            placement: Placement::Top,
+            wrap: true,
+            pin_on_click: false,
+            focus: None,
+            only_when_truncated: Some(TruncateCheck {
+                palette,
+                font_size,
+                weight,
+                inset_x_dp,
+            }),
+        })
     }
 }
 
@@ -1194,6 +1369,7 @@ impl HoverExt for Div {
             wrap: false,
             pin_on_click: false,
             focus: None,
+            only_when_truncated: None,
         })
     }
 
@@ -1217,6 +1393,7 @@ impl HoverExt for Div {
             wrap: false,
             pin_on_click: false,
             focus: None,
+            only_when_truncated: None,
         })
     }
 
@@ -1240,6 +1417,47 @@ impl HoverExt for Div {
             wrap: true,
             pin_on_click: true,
             focus: Some(focus),
+            only_when_truncated: None,
+        })
+    }
+
+    fn hover_if_truncated(
+        self,
+        palette: Palette,
+        font_size: f32,
+        weight: FontWeight,
+        text: impl Into<SharedString>,
+    ) -> Self {
+        self.hover_if_truncated_inset(palette, font_size, weight, 0., text)
+    }
+
+    fn hover_if_truncated_inset(
+        self,
+        palette: Palette,
+        font_size: f32,
+        weight: FontWeight,
+        inset_x_dp: f32,
+        text: impl Into<SharedString>,
+    ) -> Self {
+        let text = text.into();
+        if text.trim().is_empty() {
+            return self;
+        }
+        let id = stable_trigger_id(None, None, &text);
+        self.child(TriggerSensor {
+            id,
+            group: None,
+            text,
+            placement: Placement::Top,
+            wrap: true,
+            pin_on_click: false,
+            focus: None,
+            only_when_truncated: Some(TruncateCheck {
+                palette,
+                font_size,
+                weight,
+                inset_x_dp,
+            }),
         })
     }
 }
@@ -1321,10 +1539,9 @@ impl Element for RootSensor {
                 dismiss(window, cx);
             }
         });
-        window.on_mouse_event(|ev: &MouseDownEvent, phase, window, cx| {
-            if phase == DispatchPhase::Capture {
-                on_mouse_down(ev.position, window, cx);
-            }
+        window.on_mouse_event(|ev: &MouseDownEvent, phase, window, cx| match phase {
+            DispatchPhase::Capture => on_mouse_down(ev.position, window, cx),
+            DispatchPhase::Bubble => on_mouse_down_bubble(ev.button, window, cx),
         });
     }
 }
@@ -1441,19 +1658,44 @@ pub fn layer(p: Palette, window: &Window, cx: &mut App) -> Option<AnyElement> {
         260.0_f32
     })
     .min((viewport_dp - 16.).max(120.));
-    let pad_x = if spec.wrap { 11. } else { 10. };
+    let pad_x = if spec.wrap { 12. } else { 8. };
     let text_color: Hsla = if p.dark { p.ink } else { white().into() };
-    let max_line = spec
-        .text
-        .lines()
-        .map(|line| p.text_width(window, SharedString::from(line.to_owned()), 12., FontWeight::MEDIUM))
-        .fold(0.0f32, f32::max);
-    let multiline = spec.text.contains('\n') || max_line + pad_x * 2. + 6. > limit;
+    let limit_bits = limit.to_bits();
+    let rem_bits = f32::from(window.rem_size()).to_bits();
+    let multiline = if let Some((ref t, lb, rb, font, cached)) = host.borrow().measured_multiline
+        && t == &spec.text
+        && lb == limit_bits
+        && rb == rem_bits
+        && font == p.fonts.ui
+    {
+        cached
+    } else {
+        let computed = if spec.text.contains('\n') {
+            true
+        } else {
+            let max_line = spec
+                .text
+                .lines()
+                .map(|line| {
+                    p.text_width(
+                        window,
+                        SharedString::from(line.to_owned()),
+                        12.,
+                        FontWeight::MEDIUM,
+                    )
+                })
+                .fold(0.0f32, f32::max);
+            max_line + pad_x * 2. + 6. > limit
+        };
+        host.borrow_mut().measured_multiline =
+            Some((spec.text.clone(), limit_bits, rem_bits, p.fonts.ui, computed));
+        computed
+    };
     let bubble = div()
         .px(dp(pad_x))
-        .py(dp(if spec.wrap { 8. } else { 6. }))
+        .py(dp(if spec.wrap { 8. } else { 4. }))
         .when(multiline, |d| d.w(dp(limit)))
-        .rounded(dp(10.))
+        .rounded(crate::widgets::radius::sm())
         .bg(if p.dark { rgb(0x232327) } else { rgb(0x18181b) })
         .border_1()
         .border_color(if p.dark {
@@ -1463,18 +1705,28 @@ pub fn layer(p: Palette, window: &Window, cx: &mut App) -> Option<AnyElement> {
         })
         .shadow_md()
         .when(pinned, |d| d.occlude())
-        .child(if multiline {
-            paragraph(spec.text.clone(), 12., text_color)
-                .line_height(dp(18.))
-                .font_weight(FontWeight::MEDIUM)
-        } else {
-            div()
-                .whitespace_nowrap()
-                .text_color(text_color)
-                .text_size(dp(12.))
-                .line_height(dp(18.))
-                .font_weight(FontWeight::MEDIUM)
-                .child(spec.text.clone())
+        .child({
+            static TABULAR: std::sync::LazyLock<FontFeatures> = std::sync::LazyLock::new(|| {
+                FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
+            });
+            let mut inner = if multiline {
+                paragraph(spec.text.clone(), 12., text_color)
+                    .line_height(dp(18.))
+                    .font_weight(FontWeight::MEDIUM)
+            } else {
+                div()
+                    .whitespace_nowrap()
+                    .text_color(text_color)
+                    .text_size(dp(12.))
+                    .line_height(dp(18.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(spec.text.clone())
+            };
+            inner
+                .text_style()
+                .get_or_insert_with(Default::default)
+                .font_features = Some(TABULAR.clone());
+            inner
         });
 
     Some(

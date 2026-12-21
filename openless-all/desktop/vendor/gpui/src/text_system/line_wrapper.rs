@@ -43,6 +43,10 @@ impl LineWrapper {
         let mut last_wrap_ix = 0;
         let mut prev_c = '\0';
         let mut index = 0;
+        let has_zwsp = fragments.iter().any(|fragment| match fragment {
+            LineFragment::Text { text } => text.contains('\u{200B}'),
+            LineFragment::Element { .. } => false,
+        });
         let mut candidates = fragments
             .iter()
             .flat_map(move |fragment| fragment.wrap_boundary_candidates())
@@ -58,26 +62,24 @@ impl LineWrapper {
                             continue;
                         }
 
-                        if Self::is_word_char(c) {
-                            if prev_c == ' ' && c != ' ' && first_non_whitespace_ix.is_some() {
-                                last_candidate_ix = ix;
-                                last_candidate_width = width;
-                            }
-                        } else {
-                            // CJK may not be space separated, e.g.: `Hello world你好世界`
-                            if c != ' ' && first_non_whitespace_ix.is_some() {
-                                last_candidate_ix = ix;
-                                last_candidate_width = width;
-                            }
+                        if first_non_whitespace_ix.is_some()
+                            && Self::can_break_before(prev_c, c, has_zwsp)
+                        {
+                            last_candidate_ix = ix;
+                            last_candidate_width = width;
                         }
 
-                        if c != ' ' && first_non_whitespace_ix.is_none() {
+                        if c != ' ' && c != '\u{200B}' && first_non_whitespace_ix.is_none() {
                             first_non_whitespace_ix = Some(ix);
                         }
 
                         new_prev_c = c;
 
-                        self.width_for_char(c)
+                        if matches!(c, '\u{200B}' | '\u{2060}') {
+                            px(0.)
+                        } else {
+                            self.width_for_char(c)
+                        }
                     }
                     WrapBoundaryCandidate::Element {
                         width: element_width,
@@ -161,6 +163,123 @@ impl LineWrapper {
         }
 
         line
+    }
+
+    /// Characters that join adjacent tokens and prohibit line breaks on either side.
+    pub(crate) fn is_non_breaking_joiner(c: char) -> bool {
+        matches!(c, '\u{00A0}' | '\u{202F}' | '\u{2060}' | '\u{FEFF}')
+    }
+
+    /// Characters forbidden at the start of a wrapped line (CJK 避头 + ASCII closing punctuation).
+    pub(crate) fn is_line_start_forbidden(c: char) -> bool {
+        matches!(
+            c,
+            '。' | '，'
+                | '、'
+                | '！'
+                | '？'
+                | '：'
+                | '；'
+                | '．'
+                | '·'
+                | '…'
+                | '—'
+                | '─'
+                | '）'
+                | '》'
+                | '」'
+                | '』'
+                | '】'
+                | '〕'
+                | '〉'
+                | '｝'
+                | '］'
+                | '”'
+                | '’'
+                | '％'
+                | '‰'
+                | '℃'
+                | '℉'
+                | '々'
+                | 'ゝ'
+                | 'ゞ'
+                | 'ー'
+                | 'ぁ'..='ぉ'
+                | 'っ'
+                | 'ゃ'..='ょ'
+                | 'ァ'..='ォ'
+                | 'ッ'
+                | 'ャ'..='ョ'
+                | ','
+                | '.'
+                | '!'
+                | '?'
+                | ':'
+                | ';'
+                | ')'
+                | ']'
+                | '}'
+                | '%'
+                | '»'
+                | '›'
+        )
+    }
+
+    /// Characters forbidden at the end of a wrapped line (CJK 避尾 + opening brackets/quotes).
+    pub(crate) fn is_line_end_forbidden(c: char) -> bool {
+        matches!(
+            c,
+            '（' | '《'
+                | '「'
+                | '『'
+                | '【'
+                | '〔'
+                | '〈'
+                | '｛'
+                | '［'
+                | '“'
+                | '‘'
+                | '￥'
+                | '('
+                | '['
+                | '{'
+                | '«'
+                | '‹'
+                | '$'
+                | '¥'
+                | '€'
+                | '£'
+        )
+    }
+
+    /// Fullwidth CJK opening brackets/quotes whose leading blank half should be trimmed at line start.
+    pub(crate) fn is_trim_start_bracket(c: char) -> bool {
+        matches!(c, '（' | '「' | '『' | '【' | '《' | '〈' | '〔' | '“' | '‘')
+    }
+
+    /// Returns whether a line break opportunity exists immediately before `ch` given `prev`.
+    /// When `has_zwsp` is true (e.g., BudouX-segmented Chinese headings), CJK characters stay
+    /// joined unless separated by space or `U+200B` (overflow still falls back to breaking anywhere).
+    pub(crate) fn can_break_before(prev: char, ch: char, has_zwsp: bool) -> bool {
+        if prev == '\0' || ch == ' ' || ch == '\n' || ch == '\u{200B}' {
+            return false;
+        }
+        if Self::is_non_breaking_joiner(prev) || Self::is_non_breaking_joiner(ch) {
+            return false;
+        }
+        if (prev == '—' && ch == '—') || (prev == '…' && ch == '…') {
+            return false;
+        }
+        if Self::is_line_start_forbidden(ch) || Self::is_line_end_forbidden(prev) {
+            return false;
+        }
+        if prev == '\u{200B}' || prev == ' ' {
+            return true;
+        }
+        if has_zwsp {
+            return false;
+        }
+        !Self::is_word_char(ch)
     }
 
     /// Any character in this list should be treated as a word character,

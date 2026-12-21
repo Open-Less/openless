@@ -1,0 +1,693 @@
+use crate::{
+    Desktop, HostMessage, MicrophonePreview, Platform, Transport,
+    notifications::{NotifAction, NotifKind, NotificationSpec},
+    shell::{MainShell, Page, Workspace},
+    toast::ToastTone,
+    widgets::Artwork,
+};
+use anyhow::Result;
+use gpui::{prelude::*, *};
+use gpui_component::Root;
+use openless_core::{
+    BackendConfig, BackendDependencies, BackendError, BackendEventKind, HotkeyStatus,
+    OpenLessBackend, RemoteInputErrorEvent, SettingsEffectFailure, SettingsEffectPlan,
+    SettingsEffectReceipt, SettingsRuntime,
+    shared_types::{HotkeyAdapterKind, HotkeyStatusState},
+};
+use std::{
+    path::Path,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+struct TestPlatform;
+
+impl SettingsRuntime for TestPlatform {
+    fn prepare(
+        &self,
+        _plan: &SettingsEffectPlan,
+    ) -> std::result::Result<SettingsEffectReceipt, SettingsEffectFailure> {
+        Ok(SettingsEffectReceipt::default())
+    }
+    fn commit(
+        &self,
+        _plan: &SettingsEffectPlan,
+        _receipt: &mut SettingsEffectReceipt,
+    ) -> std::result::Result<(), SettingsEffectFailure> {
+        Ok(())
+    }
+    fn restore(
+        &self,
+        _plan: &SettingsEffectPlan,
+        _receipt: &SettingsEffectReceipt,
+    ) -> std::result::Result<(), BackendError> {
+        Ok(())
+    }
+}
+
+impl Platform for TestPlatform {
+    #[cfg(windows)]
+    fn vocabulary_bounds(
+        &self,
+        _observations: &[Option<u64>],
+        _policy: openless_core::shared_types::VocabularySuggestionPosition,
+        _size: [f64; 2],
+    ) -> Option<windows::Win32::Foundation::RECT> {
+        None
+    }
+    fn copy_fallback(&self, _text: &str) -> Result<()> {
+        Ok(())
+    }
+    fn monitor(&self, _preview: MicrophonePreview) -> Result<()> {
+        Ok(())
+    }
+    #[cfg(windows)]
+    fn windows_ime(&self) -> openless_core::shared_types::WindowsImeStatus {
+        openless_core::shared_types::WindowsImeStatus {
+            state: openless_core::shared_types::WindowsImeInstallState::NotInstalled,
+            using_tsf_backend: false,
+            message: String::new(),
+            dll_path: None,
+        }
+    }
+    #[cfg(target_os = "linux")]
+    fn linux_input(&self, _action: Option<(&str, bool)>) -> Result<serde_json::Value> {
+        Ok(serde_json::json!({}))
+    }
+    #[cfg(target_os = "macos")]
+    fn microphone_modes(&self) -> Result<()> {
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    fn check_release(
+        &self,
+        _channel: openless_core::shared_types::UpdateChannel,
+    ) -> futures_util::future::BoxFuture<'static, Result<Option<crate::updates::Release>>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn export_log(&self, _destination: &Path) -> Result<()> {
+        Ok(())
+    }
+    fn cursor_context(&self) -> futures_util::future::BoxFuture<'static, Result<serde_json::Value>> {
+        Box::pin(async { Ok(serde_json::json!({})) })
+    }
+    fn capture_shortcuts(&self, _active: bool) -> Result<()> {
+        Ok(())
+    }
+    fn reference_feedback(&self, _id: openless_core::SessionId) -> (u32, Option<String>) {
+        (0, None)
+    }
+    fn play(&self, _path: std::path::PathBuf, _state: Arc<Transport>) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Regression test executed on the OS main thread via `tests/overlay_reentrancy.rs`
+/// (`harness = false`) verifying that `Workspace`, `NotificationOverlay`, and `ToastOverlay`
+/// never trigger re-entrant GPUI entity lease panics.
+pub fn run() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    let _enter = rt.enter();
+
+    let tmp = tempfile::tempdir().expect("temp data dir");
+    let config = BackendConfig {
+        data_dir: tmp.path().to_path_buf(),
+        cache_dir: tmp.path().join("cache"),
+        home_dir: Some(tmp.path().to_path_buf()),
+        locale: "en-US".into(),
+        ..Default::default()
+    };
+    let core = Arc::new(
+        OpenLessBackend::new(config, BackendDependencies::unsupported()).expect("backend"),
+    );
+    let (messages, inbox) = async_channel::bounded::<HostMessage>(64);
+    let desktop = Arc::new(Desktop {
+        core,
+        platform: Arc::new(TestPlatform),
+        inbox,
+        messages,
+    });
+
+    Application::headless().with_assets(Artwork).run(move |cx| {
+        gpui_component::init(cx);
+
+        let view = cx.new(|cx| Workspace::new(desktop.clone(), cx));
+
+        // 1. Exact startup crash path: HotkeyStatusChanged(Failed) pushes a notification
+        //    from inside Workspace::settings_event while Workspace is leased.
+        view.update(cx, |ws, cx| {
+            ws.settings_event(
+                &BackendEventKind::HotkeyStatusChanged(HotkeyStatus {
+                    state: HotkeyStatusState::Failed,
+                    adapter: HotkeyAdapterKind::MacEventTap,
+                    message: Some("Accessibility permission required".into()),
+                    last_error: None,
+                }),
+                cx,
+            );
+        });
+        assert_eq!(view.read(cx).unread_notifications, 1);
+
+        // 2. Second notification from Workspace::settings_event (RemoteInputFailed).
+        view.update(cx, |ws, cx| {
+            ws.settings_event(
+                &BackendEventKind::RemoteInputFailed(RemoteInputErrorEvent {
+                    port: 18765,
+                    reason: "Port in use".into(),
+                }),
+                cx,
+            );
+        });
+        assert_eq!(view.read(cx).unread_notifications, 2);
+
+        // 3. Resolving hotkey notification from Workspace::settings_event while leased.
+        view.update(cx, |ws, cx| {
+            ws.settings_event(
+                &BackendEventKind::HotkeyStatusChanged(HotkeyStatus {
+                    state: HotkeyStatusState::Installed,
+                    adapter: HotkeyAdapterKind::MacEventTap,
+                    message: None,
+                    last_error: None,
+                }),
+                cx,
+            );
+        });
+        assert_eq!(view.read(cx).unread_notifications, 1);
+
+        // 4. Direct NotificationOverlay mutation (dismiss / clear_all / inbox toggle)
+        //    syncs back to Workspace via cx.observe without re-entrantly reading overlay.
+        let notif_view = view.read(cx).notifications_view.clone();
+        let extra_id = view.update(cx, |ws, cx| {
+            ws.notify(
+                NotificationSpec::new("Sync", "Done", NotifKind::Sync),
+                cx,
+            )
+        });
+        assert_eq!(view.read(cx).unread_notifications, 2);
+
+        notif_view.update(cx, |overlay, cx| {
+            overlay.dismiss_from_screen(extra_id, false, cx);
+        });
+        assert_eq!(view.read(cx).unread_notifications, 1);
+
+        notif_view.update(cx, |overlay, cx| {
+            overlay.toggle_inbox(cx);
+        });
+        assert!(view.read(cx).notification_inbox_open);
+
+        notif_view.update(cx, |overlay, cx| {
+            overlay.clear_all_screen(cx);
+            let _ = overlay.close_inbox(cx);
+        });
+        assert_eq!(view.read(cx).unread_notifications, 0);
+        assert!(!view.read(cx).notification_inbox_open);
+
+        // 5. Toast operations while Workspace is leased.
+        let pid = view.update(cx, |ws, cx| ws.start_progress_toast("Working...", cx));
+        view.update(cx, |ws, cx| {
+            assert!(ws.finish_progress_toast(pid, "Done", ToastTone::Done, None, cx));
+        });
+
+        // 6. Windowed deferred action callbacks (re-entering notifications & toasts from
+        //    within overlay action callbacks). Runs on macOS/Windows and any Linux display.
+        let window_res = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(0.), px(0.)),
+                    size(px(1280.), px(800.)),
+                ))),
+                show: false,
+                focus: false,
+                ..Default::default()
+            },
+            |window, cx| {
+                let shell = MainShell::new(view.clone(), window, cx);
+                cx.new(|cx| Root::new(shell, window, cx))
+            },
+        );
+
+        #[cfg(target_os = "macos")]
+        assert!(
+            window_res.is_ok(),
+            "headless macOS window failed to open: {:?}",
+            window_res.err()
+        );
+
+        if let Ok(window) = window_res {
+            let window: AnyWindowHandle = window.into();
+            // Render initial workspace frame with no notifications.
+            window
+                .update(cx, |_, w, cx| {
+                    // Verify production WindowTextSystem::shape_text_with_wrap preserves
+                    // unclamped (None) state so Balance differs from Normal greedy wrapping.
+                    let ts = w.text_system().clone();
+                    let font = gpui::font(".SystemUIFont");
+                    let heading: SharedString = "Alpha beta gamma delta epsilon".into();
+                    let run = gpui::TextRun {
+                        len: heading.len(),
+                        font,
+                        color: gpui::black(),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let single = ts
+                        .shape_text_with_wrap(
+                            heading.clone(),
+                            px(16.),
+                            std::slice::from_ref(&run),
+                            None,
+                            None,
+                            gpui::TextWrap::Normal,
+                        )
+                        .expect("shape unwrapped");
+                    let wrap_w = single[0].unwrapped_layout.width * 0.80;
+                    let unbalance = ts
+                        .shape_text_with_wrap(
+                            heading.clone(),
+                            px(16.),
+                            std::slice::from_ref(&run),
+                            Some(wrap_w),
+                            None,
+                            gpui::TextWrap::Normal,
+                        )
+                        .expect("shape Normal");
+                    let balanced = ts
+                        .shape_text_with_wrap(
+                            heading,
+                            px(16.),
+                            &[run],
+                            Some(wrap_w),
+                            None,
+                            gpui::TextWrap::Balance,
+                        )
+                        .expect("shape Balance");
+                    assert_eq!(unbalance[0].wrap_boundaries.len(), 1);
+                    assert_eq!(balanced[0].wrap_boundaries.len(), 1);
+                    assert!(
+                        balanced[0].wrap_boundaries[0] < unbalance[0].wrap_boundaries[0],
+                        "TextWrap::Balance must break earlier than greedy Normal when line_clamp is None: normal={:?} balanced={:?}",
+                        unbalance[0].wrap_boundaries,
+                        balanced[0].wrap_boundaries,
+                    );
+
+                    w.draw(cx).clear();
+                })
+                .expect("draw initial frame");
+
+            // Verify multi-line clamp + ellipsis on styled multi-run text never leaves
+            // a font-run boundary inside the UTF-8 ellipsis during real window layout/paint.
+            struct ClampedStyledTextCheck;
+            impl Render for ClampedStyledTextCheck {
+                fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                    let styled = gpui::StyledText::new("abcd efg klmnopqrst uvwxyz")
+                        .with_highlights([
+                            (0..4, gpui::HighlightStyle::color(gpui::red())),
+                            (4..12, gpui::HighlightStyle::color(gpui::blue())),
+                        ]);
+                    gpui::div()
+                        .w(px(52.))
+                        .line_clamp(2)
+                        .text_ellipsis()
+                        .child(styled)
+                }
+            }
+            if let Ok(clamp_win) = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(120.), px(120.)),
+                    ))),
+                    show: false,
+                    focus: false,
+                    ..Default::default()
+                },
+                |_, cx| cx.new(|_| ClampedStyledTextCheck),
+            ) {
+                let clamp_win: AnyWindowHandle = clamp_win.into();
+                clamp_win
+                    .update(cx, |_, w, cx| {
+                        w.draw(cx).clear();
+                        w.remove_window();
+                    })
+                    .expect("draw clamped styled multi-run text");
+            }
+
+            let notif_cb_runs = Arc::new(AtomicUsize::new(0));
+            let notif_cb_runs_clone = notif_cb_runs.clone();
+            let action_notif_id = view.update(cx, |ws, cx| {
+                ws.notify(
+                    NotificationSpec::new("Retryable", "Needs action", NotifKind::Warning)
+                        .key("reentrant-notif")
+                        .action(NotifAction::primary(
+                            "Retry",
+                            Rc::new(move |ws, _, cx| {
+                                notif_cb_runs_clone.fetch_add(1, Ordering::SeqCst);
+                                ws.resolve_notification("reentrant-notif", cx);
+                                ws.notify(
+                                    NotificationSpec::new("Follow-up", "Handled", NotifKind::Info)
+                                        .key("reentrant-followup"),
+                                    cx,
+                                );
+                            }),
+                        )),
+                    cx,
+                )
+            });
+
+            // Push 2 more notifications to exercise the 3-card stack + inbox popover render.
+            view.update(cx, |ws, cx| {
+                ws.notify(
+                    NotificationSpec::new("Sync", "Second card", NotifKind::Sync),
+                    cx,
+                );
+                ws.notify(
+                    NotificationSpec::new("Update", "Third card", NotifKind::Update).decision(),
+                    cx,
+                );
+            });
+
+            let toast_cb_runs = Arc::new(AtomicUsize::new(0));
+            let toast_cb_runs_clone = toast_cb_runs.clone();
+            let toasts_view = view.read(cx).toasts_view.clone();
+            view.update(cx, |ws, cx| {
+                ws.toast_undo(
+                    "Deleted item",
+                    Rc::new(move |ws, _, cx| {
+                        toast_cb_runs_clone.fetch_add(1, Ordering::SeqCst);
+                        ws.toast_status("Undo callback fired", ToastTone::Done, cx);
+                    }),
+                    cx,
+                );
+            });
+
+            // Full draw with 3-card notification stack + undo toast + sidebar bell badge.
+            window
+                .update(cx, |_, w, cx| {
+                    w.draw(cx).clear();
+                })
+                .expect("draw stack + undo toast frame");
+
+            // Open notification inbox popover and render full frame.
+            view.update(cx, |ws, cx| ws.toggle_notifications(cx));
+            window
+                .update(cx, |_, w, cx| {
+                    w.draw(cx).clear();
+                })
+                .expect("draw open inbox frame");
+
+            window
+                .update(cx, |_, w, cx| {
+                    notif_view.update(cx, |overlay, cx| {
+                        overlay.invoke_action(action_notif_id, 0, w, cx);
+                    });
+                    toasts_view.update(cx, |overlay, cx| {
+                        overlay.trigger_action(w, cx);
+                    });
+                })
+                .expect("trigger overlay actions");
+
+            assert_eq!(notif_cb_runs.load(Ordering::SeqCst), 1);
+            assert_eq!(toast_cb_runs.load(Ordering::SeqCst), 1);
+            assert_eq!(view.read(cx).unread_notifications, 3);
+
+            // Render post-action morphing toast + updated notification stack.
+            window
+                .update(cx, |_, w, cx| {
+                    w.draw(cx).clear();
+                })
+                .expect("draw post-action frame");
+
+            // Also test non-undo action toast callback re-entering toast_status.
+            let action_toast_runs = Arc::new(AtomicUsize::new(0));
+            let action_toast_runs_clone = action_toast_runs.clone();
+            view.update(cx, |ws, cx| {
+                ws.toast_action(
+                    "Saved",
+                    "Open",
+                    Rc::new(move |ws, _, cx| {
+                        action_toast_runs_clone.fetch_add(1, Ordering::SeqCst);
+                        ws.toast_status("Opened", ToastTone::Done, cx);
+                    }),
+                    cx,
+                );
+            });
+            window
+                .update(cx, |_, w, cx| {
+                    toasts_view.update(cx, |overlay, cx| {
+                        overlay.trigger_action(w, cx);
+                    });
+                    w.draw(cx).clear();
+                })
+                .expect("trigger non-undo toast action");
+            assert_eq!(action_toast_runs.load(Ordering::SeqCst), 1);
+
+            // Render progress toast -> morph into Done toast + error/warning toasts,
+            // plus sweep all main workspace pages in both light and dark palettes.
+            let prog = view.update(cx, |ws, cx| ws.start_progress_toast("Uploading...", cx));
+            window
+                .update(cx, |_, w, cx| {
+                    w.draw(cx).clear();
+                })
+                .expect("draw progress toast frame");
+            view.update(cx, |ws, cx| {
+                assert!(ws.finish_progress_toast(prog, "Uploaded", ToastTone::Done, None, cx));
+            });
+            window
+                .update(cx, |_, w, cx| {
+                    w.draw(cx).clear();
+                })
+                .expect("draw progress->done morph frame");
+
+            for page in [
+                Page::Overview,
+                Page::History,
+                Page::Vocab,
+                Page::Styles,
+                Page::Marketplace,
+                Page::Rules,
+                Page::Corrections,
+                Page::Translation,
+                Page::QuickNote,
+                Page::Settings,
+                Page::Usage,
+            ] {
+                view.update(cx, |ws, cx| ws.go(page, cx));
+                window
+                    .update(cx, |_, w, cx| {
+                        w.draw(cx).clear();
+                    })
+                    .unwrap_or_else(|err| panic!("draw {page:?} frame failed: {err}"));
+            }
+
+            // Switch to zh-CN + Dark mode and exercise Chinese notifications, toasts,
+            // and all Settings sections so CJK typography + dark surfaces are covered too.
+            view.update(cx, |ws, cx| {
+                ws.lang = crate::locale::Language::new("zh-CN");
+                ws.locale = "zh-CN".into();
+                ws.prefs.theme_mode = openless_core::shared_types::ThemeMode::Dark;
+                ws.notify(
+                    NotificationSpec::new(
+                        "辅助功能权限未开启",
+                        "请前往系统设置开启 OpenLess 辅助功能权限（macOS 26）后重试。",
+                        NotifKind::Error,
+                    )
+                    .key("zh-dark-test")
+                    .decision(),
+                    cx,
+                );
+                ws.toast_status("已复制到剪贴板，共 128 字", ToastTone::Done, cx);
+                ws.go(Page::Settings, cx);
+                cx.notify();
+            });
+            for section in [
+                "general",
+                "shortcuts",
+                "services",
+                "models",
+                "advanced",
+                "privacy",
+                "cloudServices",
+                "appearance",
+                "about",
+            ] {
+                view.update(cx, |ws, cx| ws.route_settings(section, "", cx));
+                window
+                    .update(cx, |_, w, cx| {
+                        w.draw(cx).clear();
+                    })
+                    .unwrap_or_else(|err| {
+                        panic!("draw dark zh-CN settings/{section} frame failed: {err}")
+                    });
+            }
+
+            // Actionless system Warning notifications must be dismissible via close/clear-all.
+            notif_view.update(cx, |overlay, cx| {
+                overlay.clear_all_screen(cx);
+            });
+            let before_sys_warn = view.read(cx).unread_notifications;
+            view.update(cx, |ws, cx| {
+                ws.event(
+                    openless_core::BackendEvent {
+                        sequence: 1,
+                        session_id: None,
+                        kind: BackendEventKind::Notification(
+                            openless_core::types::NotificationPayload {
+                                level: openless_core::NotificationLevel::Warning,
+                                message: "Foundry transcription fallback".into(),
+                            },
+                        ),
+                    },
+                    cx,
+                );
+            });
+            assert_eq!(view.read(cx).unread_notifications, before_sys_warn + 1);
+            notif_view.update(cx, |overlay, cx| {
+                overlay.clear_all_screen(cx);
+            });
+            assert_eq!(view.read(cx).unread_notifications, before_sys_warn);
+
+            // Style editor undo toast from Pack A must NOT overwrite Pack B after closing Pack A.
+            let pack_a = openless_core::StylePack {
+                id: "pack-a".into(),
+                name: "Pack A".into(),
+                ..openless_core::builtin_intent_pack()
+            };
+            let pack_b = openless_core::StylePack {
+                id: "pack-b".into(),
+                name: "Pack B".into(),
+                ..openless_core::builtin_intent_pack()
+            };
+            window
+                .update(cx, |_, w, cx| {
+                    view.update(cx, |ws, cx| {
+                        ws.open_style_editor(pack_a, w, cx);
+                        ws.restore_style(w, cx);
+                        ws.finish_style_editor(cx);
+                        ws.open_style_editor(pack_b, w, cx);
+                    });
+                    toasts_view.update(cx, |overlay, cx| {
+                        overlay.trigger_action(w, cx);
+                    });
+                })
+                .expect("exercise style editor undo guard");
+            assert_eq!(view.read(cx).style_editor_pack_id(), Some("pack-b"));
+            view.update(cx, |ws, cx| ws.finish_style_editor(cx));
+
+            // Clicking app-update notification while another dialog is open must preserve
+            // the active dialog and retain both the notification and the deferred offer.
+            #[cfg(not(target_os = "linux"))]
+            {
+                let dialog_action_ran = Arc::new(AtomicUsize::new(0));
+                let dialog_action_ran_clone = dialog_action_ran.clone();
+                let before_update_notif = view.read(cx).unread_notifications;
+                window
+                    .update(cx, |_, w, cx| {
+                        view.update(cx, |ws, cx| {
+                            ws.dialog(
+                                "Editing vocab",
+                                "Keep this open",
+                                "Save",
+                                vec![],
+                                w,
+                                cx,
+                                move |s, _, _, cx| {
+                                    dialog_action_ran_clone.fetch_add(1, Ordering::SeqCst);
+                                    s.confirmed(cx);
+                                },
+                            );
+                            ws.notify_available_update(
+                                crate::updates::Release {
+                                    version: "9.9.9".into(),
+                                    notes: "Test release".into(),
+                                    package: None,
+                                },
+                                openless_core::shared_types::UpdateChannel::Beta,
+                                cx,
+                            );
+                        });
+                    })
+                    .expect("open active dialog and push update notification");
+                assert_eq!(view.read(cx).unread_notifications, before_update_notif + 1);
+                let update_notif_id = notif_view
+                    .read(cx)
+                    .id_for_key("app-update")
+                    .expect("app-update notif id");
+                window
+                    .update(cx, |_, w, cx| {
+                        notif_view.update(cx, |overlay, cx| {
+                            overlay.invoke_action(update_notif_id, 0, w, cx);
+                        });
+                    })
+                    .expect("invoke app-update while dialog active");
+                assert!(view.read(cx).has_dialog());
+                assert_eq!(dialog_action_ran.load(Ordering::SeqCst), 0);
+                assert!(notif_view.read(cx).id_for_key("app-update").is_some());
+                view.update(cx, |ws, cx| {
+                    ws.confirmed(cx);
+                    ws.resolve_notification("app-update", cx);
+                });
+            }
+
+            // Background repolish result is retained for the record even across resets.
+            view.update(cx, |ws, _| {
+                ws.save_background_polish(
+                    "rec-bg-1",
+                    crate::history::Polished {
+                        text: "Full polished background result".into(),
+                        pack: "pack-bg".into(),
+                        title: "Formal".into(),
+                    },
+                );
+            });
+            assert_eq!(
+                view.read(cx)
+                    .saved_polish_for("rec-bg-1")
+                    .map(|p| p.text.as_ref()),
+                Some("Full polished background result")
+            );
+
+            // Background retranscription result is retained for View Record even across resets.
+            view.update(cx, |ws, _| {
+                ws.save_background_recognition("rec-bg-2", "Retranscribed transcript".into());
+            });
+            assert_eq!(
+                view.read(cx)
+                    .saved_recognition_for("rec-bg-2")
+                    .map(|s| s.as_ref()),
+                Some("Retranscribed transcript")
+            );
+
+            // Recoverable selection confirmation failure must be able to reopen the preview
+            // with the user's edited text and inline error message.
+            let sel_id = openless_core::SessionId::new();
+            view.update(cx, |ws, cx| {
+                ws.restore_selection_preview(
+                    sel_id,
+                    "original source".into(),
+                    "user edited text".into(),
+                    "Clipboard busy, retry".into(),
+                    cx,
+                );
+            });
+            assert!(view.read(cx).has_selection_preview(sel_id));
+            view.update(cx, |ws, _| {
+                ws.selection_confirm_closed(sel_id);
+                assert!(!ws.has_selection_preview(sel_id));
+            });
+
+            let _ = window.update(cx, |_, w, _| {
+                w.remove_window();
+            });
+        }
+
+        // All assertions passed — exit cleanly without blocking on headless event loop.
+        std::process::exit(0);
+    });
+}

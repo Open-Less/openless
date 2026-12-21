@@ -224,28 +224,39 @@ impl Workspace {
                         .on_press(self.click(cx, |s, w, cx| s.edit_sync_server(w, cx))),
                 ),
             )
-            .child(
-                div()
-                    .min_h(dp(20.))
-                    .flex_shrink_0()
-                    .when_some(self.settings.cloud.error.clone(), |d, e| {
-                        d.child(paragraph(e, 13., p.red))
-                    }),
-            )
+            .child(crate::motion::Disclosure {
+                id: "cloud-custom-error".into(),
+                body: Some(
+                    div()
+                        .w_full()
+                        .min_h(dp(21.))
+                        .flex_shrink_0()
+                        .when_some(self.settings.cloud.error.clone(), |d, e| {
+                            d.child(paragraph(e, 13., p.red))
+                        }),
+                ),
+            })
     }
     fn marketplace_account(&self, cx: &Context<Self>) -> Div {
         let p = self.p;
         let mut card = self.group_card("settings.marketplace.title");
         let Some(active) = self.settings.cloud.marketplace else {
-            if self.settings.cloud.busy {
-                return card.child(crate::skeleton::settings_rows("cloud-market-skel", p, 1));
+            if self.settings.cloud.market_loading || self.settings.cloud.busy {
+                return card.child(crate::skeleton::settings_rows_sized(
+                    "cloud-market-skel",
+                    p,
+                    1,
+                    33.,
+                    0.,
+                    0.,
+                ));
             }
             return card.child(self.empty_failed(
                 "cloud-market-failed",
                 EmptySize::Card,
                 ErrorScope::Marketplace,
                 "",
-                self.settings.cloud.busy,
+                self.settings.cloud.market_loading || self.settings.cloud.busy,
                 self.click(cx, |s, _, cx| s.refresh_cloud(cx)),
             ));
         };
@@ -273,7 +284,8 @@ impl Workspace {
                                 async move { Ok(core.sign_out_account().await?) },
                                 |s, _, cx| {
                                     s.edit("/marketplaceDevLogin", "", cx);
-                                    s.refresh_cloud(cx)
+                                    s.refresh_cloud(cx);
+                                    s.toast(s.t("desktop.signedOut"), false, cx);
                                 },
                             );
                         },
@@ -288,9 +300,17 @@ impl Workspace {
                             .gap(dp(10.))
                             .min_w_0()
                             .flex_1()
-                            .when(!login.is_empty(), |d| {
-                                d.child(self.github_avatar(login, 28.))
-                            })
+                            .child(
+                                row()
+                                    .size(dp(28.))
+                                    .justify_center()
+                                    .flex_shrink_0()
+                                    .when_else(
+                                        !login.is_empty(),
+                                        |d| d.child(self.github_avatar(login, 28.)),
+                                        |d| d.child(icon("user", 16., p.muted)),
+                                    ),
+                            )
                             .child(
                                 label(title, 14., p.ink)
                                     .font_weight(FontWeight::MEDIUM)
@@ -383,7 +403,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(dp(12.))
+                    .rounded(radius::inner(radius::CARD, 16.))
                     .bg(p.surface)
                     .child(icon("cloud", 20., p.secondary)),
             )
@@ -473,30 +493,39 @@ impl Workspace {
                         row()
                             .gap(dp(8.))
                             .min_w_0()
-                            .when_else(
-                                status.account.is_some(),
-                                |d| {
-                                    d.child(self.github_avatar(
-                                        &status.account.as_ref().unwrap().login,
-                                        24.,
-                                    ))
-                                },
-                                |d| d.child(icon("user", 15., p.muted)),
+                            .child(
+                                row()
+                                    .size(dp(24.))
+                                    .justify_center()
+                                    .flex_shrink_0()
+                                    .when_else(
+                                        status.account.is_some(),
+                                        |d| {
+                                            d.child(self.github_avatar(
+                                                &status.account.as_ref().unwrap().login,
+                                                24.,
+                                            ))
+                                        },
+                                        |d| d.child(icon("user", 15., p.muted)),
+                                    ),
                             )
                             .child(label(self.t("cloudSyncE2ee.account"), 13., p.secondary))
-                            .child(
-                                label(title, 13., p.ink)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .overflow_hidden(),
-                            ),
+                            .child(p.truncated(title, 13., FontWeight::SEMIBOLD, p.ink)),
                     )
                     .child(op("cloudSyncE2ee.signOut", true, || Operation::Logout)),
             );
-            let state = serde_json::to_value(status.sync_state).unwrap_or_default();
-            let state_text = self.t(&format!(
-                "cloudSyncE2ee.states.{}",
-                state.as_str().unwrap_or("disabled")
-            ));
+            let state_text = self.t(match status.sync_state {
+                SyncState::Disabled => "cloudSyncE2ee.states.disabled",
+                SyncState::SignInRequired => "cloudSyncE2ee.states.sign_in_required",
+                SyncState::UnlockRequired => "cloudSyncE2ee.states.unlock_required",
+                SyncState::Ready => "cloudSyncE2ee.states.ready",
+                SyncState::Pending => "cloudSyncE2ee.states.pending",
+                SyncState::Syncing => "cloudSyncE2ee.states.syncing",
+                SyncState::Conflict => "cloudSyncE2ee.states.conflict",
+                SyncState::Failed => "cloudSyncE2ee.states.failed",
+                SyncState::OutcomeUnknown => "cloudSyncE2ee.states.outcome_unknown",
+                SyncState::RecoveryRequired => "cloudSyncE2ee.states.recovery_required",
+            });
             let snapshot = match status.has_cloud_snapshot {
                 Some(true) => "cloudSyncE2ee.hasSnapshot",
                 Some(false) => "cloudSyncE2ee.noSnapshot",
@@ -515,15 +544,15 @@ impl Workspace {
                             .to_string()
                     })
                     .unwrap_or(stamp);
-                paragraph(
+                p.tabular(paragraph(
                     self.lang.fmt("cloudSyncE2ee.lastSync", &[("time", time)]),
                     12.,
                     p.muted,
-                )
+                ))
             });
             let status_box = col()
-                .p(dp(14.))
-                .rounded(dp(14.))
+                .p(dp(12.))
+                .rounded(radius::inner(radius::CARD, 16.))
                 .bg(p.surface)
                 .child(
                     row()
@@ -537,24 +566,26 @@ impl Workspace {
                             row()
                                 .gap(dp(6.))
                                 .flex_wrap()
-                                .child(self.status_badge(self.t(key), unlocked))
+                                .child(self.status_badge("cloud-key-status", self.t(key), unlocked))
                                 .child(p.badge(self.t(snapshot))),
                         ),
                 )
-                .when(status.enabled || last_sync_line.is_some(), |d| {
-                    d.child(
+                .child(crate::motion::Disclosure {
+                    id: "cloud-last-sync".into(),
+                    body: (status.enabled || last_sync_line.is_some()).then(|| {
                         div()
                             .pt(dp(10.))
                             .min_h(dp(29.))
                             .flex_shrink_0()
-                            .children(last_sync_line),
-                    )
+                            .children(last_sync_line)
+                    }),
                 })
                 .child(crate::motion::Disclosure {
                     id: "cloud-syncing".into(),
                     body: (busy || task).then(|| {
                         row()
                             .pt(dp(10.))
+                            .min_h(dp(43.))
                             .justify_between()
                             .gap(dp(10.))
                             .child(label(self.t("cloudSyncE2ee.syncing"), 12.5, p.blue))
@@ -566,30 +597,31 @@ impl Workspace {
                             })
                     }),
                 });
-            card = card.child(status_box);
-            if consent_outdated {
-                let mut outdated_row = row().flex_wrap().gap(dp(8.));
-                if status.enabled {
-                    outdated_row = outdated_row.child(
-                        p.primary("update-consent", self.t("cloudSyncE2ee.enable"))
-                            .when_else(
-                                !busy,
-                                |d| {
-                                    d.on_press(self.click(cx, |s, w, cx| {
-                                        s.open_sync_step(Intent::Enable, w, cx)
-                                    }))
-                                },
-                                |d| d.cursor_default().opacity(0.45),
-                            ),
-                    );
-                }
-                outdated_row = outdated_row.child(op(
-                    "cloudSyncE2ee.refreshBackup",
-                    true,
-                    || Operation::Refresh,
-                ));
-                card = card.child(outdated_row);
-            }
+            card = card.child(status_box).child(crate::motion::Disclosure {
+                id: "cloud-consent-outdated".into(),
+                body: consent_outdated.then(|| {
+                    let mut outdated_row = row().flex_wrap().gap(dp(8.));
+                    if status.enabled {
+                        outdated_row = outdated_row.child(
+                            p.primary("update-consent", self.t("cloudSyncE2ee.enable"))
+                                .when_else(
+                                    !busy,
+                                    |d| {
+                                        d.on_press(self.click(cx, |s, w, cx| {
+                                            s.open_sync_step(Intent::Enable, w, cx)
+                                        }))
+                                    },
+                                    |d| d.cursor_default().opacity(0.45),
+                                ),
+                        );
+                    }
+                    outdated_row.child(op(
+                        "cloudSyncE2ee.refreshBackup",
+                        true,
+                        || Operation::Refresh,
+                    ))
+                }),
+            });
             let can_sync = !busy
                 && consent_current
                 && !status.recovery_required
@@ -631,17 +663,26 @@ impl Workspace {
                         ),
                 );
             }
-            controls = controls.child(if can_sync {
+            let sync_label = self.t(sync_key);
+            let sync_fg = if can_sync { p.bg } else { p.text };
+            let sync_shell = if can_sync {
                 let scope = scope.clone();
-                p.primary("sync-now", self.t(sync_key))
+                p.solid("sync-now", p.ink)
+                    .named(sync_label.clone())
                     .on_press(self.click(cx, move |s, _, cx| {
                         s.cloud_operation(Operation::Sync, scope.clone(), cx)
                     }))
             } else {
-                p.button("sync-now", self.t(sync_key))
+                p.control("sync-now")
+                    .bg(p.surface)
+                    .named(sync_label.clone())
                     .cursor_default()
                     .opacity(0.45)
-            });
+            };
+            controls = controls.child(
+                p.morph("sync-now-morph", sync_shell, sync_label, sync_fg)
+                    .pad_x(14.),
+            );
             if status.has_cloud_snapshot == Some(true) {
                 controls = controls.child(
                     p.button("restore", self.t("cloudSyncE2ee.restore"))
@@ -708,44 +749,47 @@ impl Workspace {
             .filter(|e| e.code != "cancelled")
             .map(|e| (error_message(self.lang, &e.code), e.retry_after_seconds))
             .or_else(|| self.settings.cloud.error.clone().map(|msg| (msg, None)));
-        if let Some((message, retry_after)) = active_error {
+        let error_banner = active_error.map(|(message, retry_after)| {
             let scope = scope.clone();
-            let can_retry = signed && !busy && !status.recovery_required && status.enabled && unlocked;
-            card = card.child(
-                row()
-                    .justify_between()
-                    .gap(dp(10.))
-                    .px(dp(12.))
-                    .py(dp(10.))
-                    .rounded(dp(12.))
-                    .bg(p.red.opacity(0.08))
-                    .child(
-                        col()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(dp(3.))
-                            .child(paragraph(message, 12.5, p.red))
-                            .when_some(retry_after, |d, seconds| {
-                                d.child(paragraph(
-                                    self.lang.fmt(
-                                        "cloudSyncE2ee.retryAfter",
-                                        &[("seconds", seconds.to_string())],
-                                    ),
-                                    11.5,
-                                    p.muted,
-                                ))
-                            }),
+            let can_retry =
+                signed && !busy && !status.recovery_required && status.enabled && unlocked;
+            row()
+                .justify_between()
+                .gap(dp(12.))
+                .px(dp(12.))
+                .py(dp(12.))
+                .rounded(radius::inner(radius::CARD, 16.))
+                .bg(p.red.opacity(0.08))
+                .child(
+                    col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(dp(3.))
+                        .child(paragraph(message, 12.5, p.red))
+                        .when_some(retry_after, |d, seconds| {
+                            d.child(paragraph(
+                                self.lang.fmt(
+                                    "cloudSyncE2ee.retryAfter",
+                                    &[("seconds", seconds.to_string())],
+                                ),
+                                11.5,
+                                p.muted,
+                            ))
+                        }),
+                )
+                .when(can_retry, |d| {
+                    d.child(
+                        p.button("retry-sync", self.t("common.retry"))
+                            .on_press(self.click(cx, move |s, _, cx| {
+                                s.cloud_operation(Operation::Sync, scope.clone(), cx)
+                            })),
                     )
-                    .when(can_retry, |d| {
-                        d.child(
-                            p.button("retry-sync", self.t("common.retry"))
-                                .on_press(self.click(cx, move |s, _, cx| {
-                                    s.cloud_operation(Operation::Sync, scope.clone(), cx)
-                                })),
-                        )
-                    }),
-            );
-        }
+                })
+        });
+        card = card.child(crate::motion::Disclosure {
+            id: "cloud-active-error".into(),
+            body: error_banner,
+        });
         root.child(card)
     }
 }

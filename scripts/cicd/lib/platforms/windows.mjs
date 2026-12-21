@@ -7,12 +7,14 @@ import {
   DESKTOP_ROOT,
   PACKAGING_ROOT,
   gitSha,
+  isCi,
   resolvePythonCommand,
   resolveTauriCliInvocation,
   runCommand,
 } from '../context.mjs';
 import { buildCargoEnv } from '../toolchain.mjs';
-import { parseVersion } from '../version.mjs';
+import { parseVersion, readVersionState } from '../version.mjs';
+import { stageExistingPlatformOutputs } from '../artifacts.mjs';
 import { ensureNodeModules } from './frontend.mjs';
 import { checkNativeExecutable, checkRuntime, desktopCheckEnv } from './desktop.mjs';
 
@@ -55,7 +57,7 @@ export function prepareWixOverlay({
 } = {}) {
   const confPath = join(bundleRoot, 'tauri.conf.json');
   const conf = JSON.parse(readFileSync(confPath, 'utf8'));
-  const parsed = parseVersion(readFileSync(join(bundleRoot, '../../VERSION'), 'utf8'));
+  const parsed = parseVersion(readVersionState().version);
 
   const overlay = {
     bundle: {
@@ -95,13 +97,20 @@ export function prepareWixOverlay({
       nextFragments.length > 0 ? nextFragments : [resolvedRel];
   }
 
+  if (parsed.channel === 'beta' && process.env.OPENLESS_BETA_PACKAGE === '1') {
+    overlay.bundle.windows.nsis = { compression: 'zlib' };
+  }
+
   const overlayPath = join(bundleRoot, 'target', 'tauri.native.json');
   mkdirSync(dirname(overlayPath), { recursive: true });
-  writeFileSync(overlayPath, `${JSON.stringify(overlay, null, 2)}\n`, 'utf8');
+  const content = `${JSON.stringify(overlay, null, 2)}\n`;
+  if (!existsSync(overlayPath) || readFileSync(overlayPath, 'utf8') !== content) {
+    writeFileSync(overlayPath, content, 'utf8');
+  }
   return { overlayPath, parsed };
 }
 
-function buildWindowsImeDlls({ dryRun = false, env = process.env } = {}) {
+export function buildWindowsImeDlls({ dryRun = false, env = process.env } = {}) {
   const imeScript = join(WINDOWS_ROOT, 'scripts', 'windows-ime-build.ps1');
   const imeRoot = join(DESKTOP_ROOT, 'target', 'windows-ime-msvc');
   const targets = [
@@ -112,6 +121,9 @@ function buildWindowsImeDlls({ dryRun = false, env = process.env } = {}) {
   for (const t of targets) {
     const outDir = join(imeRoot, t.folder, 'Release');
     const objDir = join(imeRoot, 'obj', t.folder, 'Release');
+    const dllPath = join(outDir, 'OpenLessIme.dll');
+    outputs[t.key] = dllPath;
+    if (env.OPENLESS_PREBUILT_WINDOWS_IME === '1' && existsSync(dllPath)) continue;
     runCommand(
       'pwsh',
       [
@@ -136,11 +148,9 @@ function buildWindowsImeDlls({ dryRun = false, env = process.env } = {}) {
         title: `Build Windows TSF IME (${t.platform})`,
       },
     );
-    const dllPath = join(outDir, 'OpenLessIme.dll');
     if (!dryRun && !existsSync(dllPath)) {
       throw new Error(`Expected OpenLessIme.dll at ${dllPath}`);
     }
-    outputs[t.key] = dllPath;
   }
   return outputs;
 }
@@ -337,7 +347,7 @@ export function buildWindows({
   const { overlayPath, parsed } = dryRun
     ? {
         overlayPath: join(targetDir, 'tauri.native.json'),
-        parsed: parseVersion(readFileSync(join(REPO_ROOT, 'VERSION'), 'utf8')),
+        parsed: parseVersion(readVersionState().version),
       }
     : prepareWixOverlay({
         imeDllX64: imeEnv.OPENLESS_IME_DLL_X64,
@@ -376,6 +386,15 @@ export function buildWindows({
   }
   writeWindowsProvenanceAndSymbols({ version: parsed.version, diagnostics, dryRun, env: compile, releaseRoot });
   if (smoke) runWindowsInstallerSmoke({ includeMsi: wantMsi, dryRun, env: compile, releaseRoot });
+  const shouldStage = !isCi(env) || env.OPENLESS_STAGE_ARTIFACTS === '1';
+  if (shouldStage) {
+    const staged = dryRun
+      ? join(REPO_ROOT, 'artifacts', 'windows')
+      : stageExistingPlatformOutputs('windows', { mode, clean: true });
+    if (dryRun || staged) {
+      process.stdout.write(`[artifacts] Windows outputs: ${staged || join(REPO_ROOT, 'artifacts', 'windows')}\n`);
+    }
+  }
 }
 
 export function checkWindows({
@@ -420,6 +439,17 @@ export function checkWindows({
     py.command,
     [...py.prefixArgs, join(APP_ROOT, 'scripts', 'test-recorder-module.py')],
     { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Run Windows native recorder module tests' },
+  );
+  runCommand(
+    'pwsh',
+    [
+      '-NoProfile',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      join(WINDOWS_ROOT, 'scripts', 'windows-ime-install-smoke.test.ps1'),
+    ],
+    { cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Run Windows installer smoke helper tests' },
   );
 
   runCommand(

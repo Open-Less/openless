@@ -362,7 +362,7 @@ impl AudioConsumer for Session {
             .audio_bytes
             .fetch_add(pcm.len() as u64, Ordering::AcqRel)
             + pcm.len() as u64;
-        if pcm.len() % 2 != 0 || total > 32_000 * 600 {
+        if !pcm.len().is_multiple_of(2) || total > 32_000 * 600 {
             self.failed.store(true, Ordering::Release);
             return;
         }

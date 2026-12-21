@@ -88,6 +88,7 @@ pub(super) struct Shortcuts {
     category: usize,
     status: usize,
     capture: Option<Capture>,
+    error: Option<(SharedString, bool)>,
 }
 struct Capture {
     dialog: u64,
@@ -251,23 +252,39 @@ impl Workspace {
         &mut self,
         command: &Command,
         binding: Option<Binding>,
+        offer_undo: bool,
         cx: &mut Context<Self>,
     ) {
+        let previous = command.value(&self.prefs).cloned();
         match self.build_binding(command, binding) {
             Ok(value) => {
+                self.settings.keys.error = None;
                 if self.capturing() {
                     self.confirmed(cx);
                     self.settings.keys.capture = None;
                 }
-                self.edit(command.key(), value, cx)
+                self.edit(command.key(), value, cx);
+                if offer_undo {
+                    let undo_cmd = command.clone();
+                    self.toast_undo(
+                        self.t("desktop.shortcutReset"),
+                        std::rc::Rc::new(move |s, _, cx| {
+                            s.write_binding(&undo_cmd, previous.clone(), false, cx);
+                        }),
+                        cx,
+                    );
+                }
             }
             Err(error) => {
                 if self.capturing() {
                     let state = self.settings.keys.capture.as_mut().unwrap();
                     state.pending = None;
                     state.primary_down = false;
+                    self.problem(error, cx);
+                } else {
+                    self.settings.keys.error = Some((error.into(), false));
+                    cx.notify();
                 }
-                self.problem(error, cx)
             }
         }
     }
@@ -287,7 +304,7 @@ impl Workspace {
         let capture = self.settings.keys.capture.as_mut().unwrap();
         let command = capture.command.clone();
         if let Some(binding) = capture.pending.take() {
-            self.write_binding(&command, Some(binding), cx)
+            self.write_binding(&command, Some(binding), false, cx)
         }
     }
     fn primary_binding(&mut self, key: &str, modifiers: Modifiers, cx: &mut Context<Self>) {
@@ -393,8 +410,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if let Err(e) = self.desktop.platform.capture_shortcuts(true) {
-            return self.toast(e.to_string(), true, cx);
+            self.settings.keys.error = Some((e.to_string().into(), true));
+            cx.notify();
+            return;
         }
+        self.settings.keys.error = None;
         let suspension = Suspended(self.desktop.platform.clone());
         let title = command.title(self);
         self.dialog(
@@ -450,9 +470,9 @@ impl Workspace {
                 .child(
                     row()
                         .justify_center()
-                        .p(dp(18.))
+                        .p(dp(16.))
                         .bg(p.card)
-                        .rounded(dp(15.))
+                        .rounded(radius::inner(radius::DIALOG, 20.))
                         .child(label(binding, 18., p.ink).font_weight(FontWeight::SEMIBOLD)),
                 )
                 .child(paragraph(
@@ -474,10 +494,11 @@ impl Workspace {
         let p = self.p;
         row()
             .justify_center()
+            .flex_shrink_0()
             .min_w(dp(28.))
             .h(dp(28.))
-            .px(dp(9.))
-            .rounded(dp(7.))
+            .px(dp(8.))
+            .rounded(radius::inner(radius::LG, 8.))
             .border_1()
             .border_color(if muted { p.line } else { p.line_strong() })
             .bg(if muted { p.surface } else { p.bg })
@@ -547,7 +568,7 @@ impl Workspace {
             move |open| {
                 p.control(("shortcut-more", index))
                     .size(dp(28.))
-                    .rounded(dp(7.))
+                    .rounded(radius::inner(radius::LG, 8.))
                     .when_else(
                         open,
                         |d| d.opacity(1.).bg(p.hover),
@@ -560,10 +581,10 @@ impl Workspace {
                 Action::Rebind => s.capture_binding(menu_cmd.clone(), w, cx),
                 Action::Reset => {
                     if let Some(value) = menu_default.clone() {
-                        s.write_binding(&menu_cmd, Some(value), cx)
+                        s.write_binding(&menu_cmd, Some(value), true, cx)
                     }
                 }
-                Action::Disable => s.write_binding(&menu_cmd, None, cx),
+                Action::Disable => s.write_binding(&menu_cmd, None, true, cx),
             },
         );
 
@@ -579,7 +600,7 @@ impl Workspace {
                 SharedString::from(self.lang.shortcut(binding.unwrap()))
             })
             .gap(dp(4.))
-            .rounded(dp(8.))
+            .rounded(radius::inner(radius::LG, 8.))
             .cursor_pointer()
             .flex_shrink_0()
             .hover(|d| d.opacity(0.82))
@@ -619,9 +640,9 @@ impl Workspace {
                     .w_full()
                     .min_h(dp(50.))
                     .px(dp(12.))
-                    .py(dp(9.))
-                    .gap(dp(if stacked { 6. } else { 16. }))
-                    .rounded(dp(12.))
+                    .py(dp(8.))
+                    .gap(dp(if stacked { 8. } else { 16. }))
+                    .rounded(radius::inner(radius::CARD, 12.))
                     .hover(move |d| d.bg(p.surface.opacity(0.75)))
                     .when_else(
                         stacked,
@@ -668,9 +689,9 @@ impl Workspace {
                     .w_full()
                     .min_h(dp(50.))
                     .px(dp(12.))
-                    .py(dp(9.))
-                    .gap(dp(if stacked { 6. } else { 16. }))
-                    .rounded(dp(12.))
+                    .py(dp(8.))
+                    .gap(dp(if stacked { 8. } else { 16. }))
+                    .rounded(radius::inner(radius::CARD, 12.))
                     .when_else(
                         stacked,
                         |d| d.flex_col().items_start(),
@@ -778,8 +799,7 @@ impl Workspace {
         let mut has_rows = false;
         let mut list = self
             .group_card("")
-            .px(dp(8.))
-            .py(dp(8.))
+            .p(dp(12.))
             .w_full();
         for (index, command) in commands.into_iter().enumerate() {
             let binding = command.value(&self.prefs);
@@ -951,6 +971,26 @@ impl Workspace {
         let right_column = col()
             .when_else(stacked, |d| d.flex_none().w_full(), |d| d.flex_1())
             .gap(dp(10.))
+            .child(crate::motion::Disclosure {
+                id: "shortcuts-error".into(),
+                body: self.settings.keys.error.clone().map(|(err, perm)| {
+                    row()
+                        .w_full()
+                        .p(dp(12.))
+                        .gap(dp(10.))
+                        .rounded(radius::inner(radius::CARD, 16.))
+                        .bg(p.red.opacity(0.08))
+                        .child(paragraph(err, 13., p.red).flex_1())
+                        .when(perm, |d| {
+                            d.child(
+                                p.button("shortcuts-open-perms", self.t("desktop.openPermissions"))
+                                    .on_press(self.click(cx, |s, _, cx| {
+                                        s.route_settings("privacy", "", cx)
+                                    })),
+                            )
+                        })
+                }),
+            })
             .child(list)
             .child(
                 row()
@@ -965,7 +1005,12 @@ impl Workspace {
                     .gap(dp(12.))
                     .flex_shrink_0()
                     .child(div().flex_1().child(search))
-                    .child(label(format!("{count} / {total}"), 13., p.muted)),
+                    .child(
+                        p.numeric(format!("{count} / {total}"), 13., p.muted)
+                            .min_w(dp(54.))
+                            .justify_end()
+                            .flex_shrink_0(),
+                    ),
             )
             .child(
                 row()

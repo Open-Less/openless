@@ -94,8 +94,9 @@ mod platform {
         let id = crate::build_identity::BUNDLE_ID.replace(['.', '-'], "_");
         let mut file = PathBuf::from(format!("/tmp/{id}_si.sock"));
         if file.as_os_str().len() >= 100 {
-            use sha2::{Digest, Sha256};
-            file = PathBuf::from(format!("/tmp/ol-{:x}.sock", Sha256::digest(id.as_bytes())));
+            let hash =
+                openless_desktop_host::remote_server::tls_identity::fingerprint_sha256(id.as_bytes());
+            file = PathBuf::from(format!("/tmp/ol-{hash}.sock"));
         }
         let uid = unsafe { libc::geteuid() };
         for attempt in 0..21 {

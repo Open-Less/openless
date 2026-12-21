@@ -334,6 +334,7 @@ unsafe fn set_voice_edit_selection(element: AxUiElementRef, range: CFRange) -> R
     Ok(())
 }
 
+#[allow(dead_code)]
 unsafe fn validate_voice_edit_target(
     target: &VoiceEditTarget,
     selection: CFRange,
@@ -355,6 +356,7 @@ unsafe fn validate_voice_edit_target(
     Ok(retained)
 }
 
+#[allow(dead_code)]
 pub(super) fn apply_voice_edit_target(
     target: &VoiceEditTarget,
     text: &str,
@@ -1226,7 +1228,9 @@ mod tests {
 
 pub(crate) struct LiveComposition {
     target: VoiceEditTarget,
+    #[allow(dead_code)]
     original: String,
+    #[allow(dead_code)]
     original_selection: CFRange,
     start: usize,
     end: usize,
@@ -1334,6 +1338,7 @@ impl LiveComposition {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn cancel(&mut self) -> Result<(), String> {
         if !self.wrote {
             return Ok(());

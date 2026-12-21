@@ -40,8 +40,8 @@ export function formatFoundrySizeMb(fileSizeMb: number | null | undefined): stri
 }
 
 export function formatBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(0)} MB`;
-  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
+  if (n < 1024) return `${n}\u00A0B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)}\u00A0KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(0)}\u00A0MB`;
+  return `${(n / 1024 / 1024 / 1024).toFixed(2)}\u00A0GB`;
 }

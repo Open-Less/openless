@@ -23,6 +23,7 @@ import type { PermissionStatus, PlatformCapabilities } from '../../api/contracts
 import { useHotkeySettings } from '../../data/preferences';
 import { Button as Btn } from '../../ui/controls/Button';
 import { Card } from '../../ui/layout/Card';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import { Pill } from '../../ui/controls/Pill';
 import { SettingRow } from '../../ui/controls/SettingRow';
 
@@ -153,8 +154,8 @@ export function PermissionsSection() {
           marginBottom: 6,
         }}
       >
-        <div style={{ fontSize: 13, fontWeight: 'var(--ol-font-weight-semibold)' }}>
-          {t('settings.permissions.title')}
+        <div className="ol-card-title" style={{ fontSize: 13, fontWeight: 'var(--ol-font-weight-semibold)' }}>
+          <HeadingText>{t('settings.permissions.title')}</HeadingText>
         </div>
         {platformCaps?.platform === 'android' && (
           <Btn
@@ -225,7 +226,10 @@ export function PermissionsSection() {
       <SettingRow label={t('settings.permissions.networkLabel')}>
         <div style={permissionActionsStyle}>
           {network && network.latencyMs != null && (
-            <span style={{ fontSize: 11, color: 'var(--ol-ink-4)' }}>{network.latencyMs}ms</span>
+            <span className="ol-text-numeric" style={{ fontSize: 11, color: 'var(--ol-ink-4)' }}>
+              {network.latencyMs}
+              {'\u00A0'}ms
+            </span>
           )}
           <NetworkStatusPill status={network} />
           {network && !network.online && (

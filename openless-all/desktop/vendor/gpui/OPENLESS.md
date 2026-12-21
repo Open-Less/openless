@@ -12,5 +12,11 @@ The two desktop workspaces use the same path override. The manifest excludes exa
 - X11 supplies raw handles and applies override-redirect and an empty input shape before mapping the popup. Wayland uses layer-shell for nonfocused popups when advertised. Other windows use xdg-shell. The target monitor and input region follow the renderer.
 - Both Linux backends implement `Window::set_input_regions`. Empty regions pass all pointer events through the panel. The existing XDG portal connection tracks the desktop animation preference when available.
 - Grid fractions in `taffy.rs` have explicit precision for the current Rust compiler.
+- `elements/text.rs` keeps measured `TextRun` slices immutable across Taffy re-measurement passes and keys cached layout on `truncate_width`, fixing a UTF-8 char-boundary panic when truncated CJK text is re-measured wider.
+- `Cargo.toml` and `build.rs` restrict `blade-*`/`naga` to Linux/FreeBSD targets and disable unused `image` codecs (`rav1e`/`exr`/`qoi`), eliminating unused shader/codec dependencies on macOS and Windows.
+- `platform/mac/metal_renderer.rs` retains the Metal backdrop texture across rapid modal toggles before releasing after sustained non-blur idle.
+- `window.rs` exposes `Window::mark_view_dirty_now` so parent views can invalidate a specific cached child `AnyView` in the current frame without disturbing sibling caches or child `GlobalElementId`s.
+- `elements/uniform_list.rs` avoids redundant `measure_item` passes in `request_layout`/`prepaint` and exposes `UniformList::with_item_height` so fixed-height virtual lists skip throwaway row-0 rendering.
+- `platform/{mac/shaders.metal,blade/shaders.wgsl,windows/shaders.hlsl}` render rounded quads, shadows, and sprites with CSS `corner-shape: superellipse(1.25)` (`n = 2^1.25`) continuous corners while keeping pills and circles (`corner_radius >= min(w, h)/2 - 0.5`) geometrically round.
 
 When updating GPUI, retain the upstream license and repeat the native window checks on macOS, Windows, X11 and Wayland. Exercise interrupted transitions, resized windows and the capsule input regions.

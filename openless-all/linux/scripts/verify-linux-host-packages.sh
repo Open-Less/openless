@@ -62,7 +62,7 @@ reject_matches() {
 }
 check_elf() {
   local binary=$1 deps
-  file -L "$binary" | grep -q 'ELF 64-bit.*x86-64'
+  file -L "$binary" | grep 'ELF 64-bit.*x86-64' >/dev/null
   deps=$(ldd "$binary")
   reject_matches 'not found|wry|tauri' "$deps"
   if [ "${2:-}" = cli ]; then
@@ -84,7 +84,7 @@ check_common() {
   fi
   test "$("$root/usr/bin/openless" --version)" = "OpenLess $DEB_VERSION"
   test "$(< "$root/usr/share/openless/edition")" = "$edition"
-  "$root/usr/bin/openless" --help | grep -q 'Desktop renderer: GPUI'
+  "$root/usr/bin/openless" --help | grep 'Desktop renderer: GPUI' >/dev/null
 }
 
 check_cli() {

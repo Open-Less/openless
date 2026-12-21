@@ -19,45 +19,52 @@ jobs:
   ios-test:
     name: iOS Tests
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - name: Verify shared sources untouched
         run: git diff --exit-code HEAD -- openless-all/app
-      - name: Prepare isolated mobile Core
-        run: python3 openless-all/ios/scripts/prepare-core.py
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
       - name: Resolve Xcode cache identity
         id: xcode
         run: echo "version=$(xcodebuild -version | tr '\n' '-')" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/setup-rust
+        id: rust
         with:
           components: clippy
           cache-key: ios-host-${{ steps.xcode.outputs.version }}
           profile: check
-          workspaces: openless-all/ios/CoreHost -> target
-      - name: Test OpenLessShared SwiftPM contracts
+          workspaces: |
+            openless-all/app -> target
+            openless-all/ios/CoreHost -> target
+      - uses: ./.github/actions/cache-ios-native
+        with:
+          xcode-version: ${{ steps.xcode.outputs.version }}
+      - name: Prepare LocalSpeech xcframeworks
+        run: bash openless-all/ios/scripts/bootstrap-local-speech.sh
+      - name: Test LocalSpeech SwiftPM package
         timeout-minutes: 5
-        run: swift test --package-path openless-all/ios/Packages/OpenLessShared
-      - name: Test mobile Core and iOS Host
-        timeout-minutes: 12
-        run: cargo test --manifest-path openless-all/ios/CoreHost/Cargo.toml --workspace --lib --locked
-      - name: Clippy mobile Core
-        timeout-minutes: 5
-        run: cargo clippy --manifest-path openless-all/ios/CoreHost/Cargo.toml -p openless-core --all-targets --locked -- -D warnings -A clippy::collapsible_if
-      - name: Test predictions and native audio
-        timeout-minutes: 5
-        working-directory: openless-all/ios
-        run: |
-          python3 scripts/build-predictions.py
-          bash scripts/test-predictions.sh
-          bash scripts/test-audio.sh
+        run: swift test --package-path openless-all/ios/Packages/LocalSpeech
+      - name: Run iOS host, Core, SwiftPM, prediction and audio checks
+        timeout-minutes: 25
+        run: node scripts/cicd/cli.mjs check ios
+
+      - uses: ./.github/actions/save-rust-target-cache
+        with:
+          hit: ${{ steps.rust.outputs.target-cache-hit }}
+          key: ${{ steps.rust.outputs.target-cache-key }}
+          paths: ${{ steps.rust.outputs.target-cache-paths }}
+          save: ${{ steps.rust.outputs.target-cache-save }}
       - name: Verify shared sources remained untouched
         run: git diff --exit-code -- openless-all/app
 
   ios-device-build:
     name: iOS Unsigned Device IPA
+    needs: ios-test
     runs-on: xcode-27
     timeout-minutes: 60
     steps:
@@ -73,24 +80,35 @@ jobs:
         with:
           xcode-version: ${{ steps.xcode.outputs.version }}
       - uses: ./.github/actions/setup-rust
+        id: rust
         with:
           targets: aarch64-apple-ios
           cache-key: ios-device-${{ steps.xcode.outputs.version }}
           profile: release
           workspaces: openless-all/ios/CoreHost -> ../.build/core-ios16
+      - uses: ./.github/actions/cache-ios-core
+        id: ios_core
       - name: Build, validate and package unsigned IPA
         env:
+          OPENLESS_IOS_CACHED_DEVICE_CORE: ${{ steps.ios_core.outputs.cache-hit }}
           IPA_OUT_DIR: ${{ runner.temp }}/openless-ios-ipa
         run: |
           set -euo pipefail
           node scripts/cicd/cli.mjs ios --target device --mode release --signing unsigned --output-dir "$IPA_OUT_DIR"
-          SHORT_SHA="$(git rev-parse --short=8 HEAD)"
-          IPA_PATH="$IPA_OUT_DIR/OpenLess-iOS-Dev-${SHORT_SHA}-unsigned.ipa"
-          mv "$IPA_OUT_DIR"/OpenLess_*_ios_arm64-*-unsigned.ipa "$IPA_PATH"
-          rm "$IPA_OUT_DIR/SHA256SUMS"
-          shasum -a 256 "$IPA_PATH" > "$IPA_OUT_DIR/SHA256SUMS.txt"
+          mv "$IPA_OUT_DIR/SHA256SUMS" "$IPA_OUT_DIR/SHA256SUMS.txt"
+          (cd "$IPA_OUT_DIR" && shasum -a 256 -c SHA256SUMS.txt)
       - name: Verify shared sources untouched
         run: git diff --exit-code -- openless-all/app
+      - name: Test SenseVoice model installation
+        working-directory: openless-all/ios
+        run: swift test --package-path Packages/LocalSpeech
+
+      - uses: ./.github/actions/save-rust-target-cache
+        with:
+          hit: ${{ steps.rust.outputs.target-cache-hit }}
+          key: ${{ steps.rust.outputs.target-cache-key }}
+          paths: ${{ steps.rust.outputs.target-cache-paths }}
+          save: ${{ steps.rust.outputs.target-cache-save }}
       - name: Upload unsigned iOS Dev IPA
         uses: actions/upload-artifact@v6
         with:

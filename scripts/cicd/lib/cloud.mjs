@@ -1,17 +1,24 @@
 import { execFile } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { mkdirSync, rmSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { gitBranch, resolveRepository, runCommand } from './context.mjs';
+import { normalizePlatform, organizeDownloadedArtifacts } from './artifacts.mjs';
+
+export const pausedPlatforms = new Set(['android', 'harmony']);
+
+export function requireActivePlatform(platform) {
+  if (pausedPlatforms.has(platform)) {
+    throw new Error(`Builds and distribution are paused for ${platform}.`);
+  }
+}
 
 const VALID_CLOUD_PLATFORMS = new Set([
   'macos',
   'macos-aarch64',
   'macos-x86_64',
   'windows',
-  'android',
   'ios',
-  'harmony',
   'linux',
   'all',
 ]);
@@ -57,20 +64,30 @@ async function findLinuxPackage(repository, ref, env) {
   return run ? { databaseId: run.id, url: run.html_url, headSha: sha, headBranch: branch } : null;
 }
 
-function downloadArtifacts(runId, repository, downloadDir, pattern, env) {
+function downloadArtifacts(runId, repository, downloadDir, pattern, env, { platform = 'all' } = {}) {
   const out = resolve(downloadDir);
   mkdirSync(out, { recursive: true });
-  runCommand('gh', [
-    'run', 'download', String(runId), '--repo', repository, '--dir', out,
-    ...(pattern ? ['--pattern', pattern] : []),
-  ], { env, title: `Download cloud build artifacts to ${out}` });
+  const staging = join(out, `.download-${process.pid}-${Date.now().toString(36)}`);
+  mkdirSync(staging, { recursive: true });
+  try {
+    runCommand('gh', [
+      'run', 'download', String(runId), '--repo', repository, '--dir', staging,
+      ...(pattern ? ['--pattern', pattern] : []),
+    ], { env, title: `Download cloud build artifacts to ${out}` });
+    const normalized = normalizePlatform(platform);
+    organizeDownloadedArtifacts(staging, out, {
+      clean: true,
+      defaultPlatform: normalized === 'all' ? '' : normalized,
+    });
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
 }
 
 export async function triggerCloudBuild({
   platform = 'macos',
   ref = '',
   mode = 'fast',
-  androidAbis = 'aarch64',
   macosRunner = '',
   smoke = false,
   wait = false,
@@ -81,6 +98,7 @@ export async function triggerCloudBuild({
   dryRun = false,
   env = process.env,
 } = {}) {
+  requireActivePlatform(platform);
   if (!VALID_CLOUD_PLATFORMS.has(platform)) {
     throw new Error(
       `Unsupported cloud platform "${platform}". Expected one of: ${[...VALID_CLOUD_PLATFORMS].join(', ')}`,
@@ -94,7 +112,7 @@ export async function triggerCloudBuild({
   if (reuse && !dryRun) {
     const previous = await findLinuxPackage(repository, targetRef, env);
     if (previous) {
-      if (downloadDir) downloadArtifacts(previous.databaseId, repository, downloadDir, LINUX_PACKAGE, env);
+      if (downloadDir) downloadArtifacts(previous.databaseId, repository, downloadDir, LINUX_PACKAGE, env, { platform: 'linux' });
       process.stdout.write(`[cloud] Reusing verified Linux packages from ${previous.url} (commit=${previous.headSha})\n`);
       return { ...previous, platform, ref: targetRef, mode, reused: true };
     }
@@ -114,9 +132,6 @@ export async function triggerCloudBuild({
     '-f',
     `mode=${mode}`,
   ];
-  if (platform === 'android' || platform === 'all') {
-    args.push('-f', `android_abis=${androidAbis}`);
-  }
   if (macosRunner && (platform === 'macos' || platform === 'macos-aarch64' || platform === 'all')) {
     args.push('-f', `macos_arm_runner=${macosRunner}`);
   }
@@ -132,6 +147,14 @@ export async function triggerCloudBuild({
   });
 
   if (dryRun) {
+    if (downloadDir) {
+      const normalized = normalizePlatform(platform);
+      const layout =
+        normalized === 'all' ? 'macos/ windows/ linux/ ios/' : `${normalized}/`;
+      process.stdout.write(
+        `[dry-run] gh run download <run-id> --repo ${repository} --dir ${resolve(downloadDir)} (organize into ${layout})\n`,
+      );
+    }
     return { dryRun: true, platform, ref: targetRef, mode };
   }
 
@@ -195,7 +218,7 @@ export async function triggerCloudBuild({
   }
 
   if (downloadDir) {
-    downloadArtifacts(runInfo.databaseId, repository, downloadDir, linuxBuild ? LINUX_PACKAGE : '', env);
+    downloadArtifacts(runInfo.databaseId, repository, downloadDir, linuxBuild ? LINUX_PACKAGE : '', env, { platform });
   }
 
   return { ...runInfo, platform, ref: targetRef, mode };

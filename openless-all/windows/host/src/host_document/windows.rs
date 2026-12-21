@@ -8,7 +8,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 use windows::core::{implement, Interface, Result, PWSTR, VARIANT};
 use windows::Win32::{
-    Foundation::{CloseHandle, BOOL, HWND},
+    Foundation::{CloseHandle, BOOL, HWND, RPC_E_CHANGED_MODE},
     System::{
         Com::{
             CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
@@ -53,16 +53,25 @@ fn with_voice_edit_uia<T>(
     read: impl FnOnce(&IUIAutomation) -> std::result::Result<T, String>,
 ) -> std::result::Result<T, String> {
     unsafe {
-        CoInitializeEx(None, COINIT_MULTITHREADED)
-            .ok()
-            .map_err(|_| "voiceEditTargetUnavailable".to_string())?;
-        struct ComGuard;
+        let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let initialized_here = if hr.is_ok() {
+            true
+        } else if hr == RPC_E_CHANGED_MODE {
+            // Tokio blocking workers that previously touched WASAPI/cpal stay STA.
+            // Do not fail or call CoUninitialize(); CUIAutomation8 still succeeds here.
+            false
+        } else {
+            return Err("voiceEditTargetUnavailable".to_string());
+        };
+        struct ComGuard(bool);
         impl Drop for ComGuard {
             fn drop(&mut self) {
-                unsafe { CoUninitialize() }
+                if self.0 {
+                    unsafe { CoUninitialize() }
+                }
             }
         }
-        let _com = ComGuard;
+        let _com = ComGuard(initialized_here);
         let uia: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
             .map_err(|_| "voiceEditTargetUnavailable".to_string())?;
         let timeouts: IUIAutomation2 = uia
@@ -164,8 +173,186 @@ pub(super) fn read_selection_full() -> Option<String> {
     read_selection_with_limit(-1)
 }
 
-fn read_selection_with_limit(max_length: i32) -> Option<String> {
+fn win32_edit_is_password(hwnd: HWND) -> bool {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongW, SendMessageTimeoutW, GWL_STYLE, SMTO_ABORTIFHUNG, SMTO_BLOCK,
+    };
+    const ES_PASSWORD: i32 = 0x0020;
+    const EM_GETPASSWORDCHAR: u32 = 0x00d2;
+    unsafe {
+        if (GetWindowLongW(hwnd, GWL_STYLE) & ES_PASSWORD) != 0 {
+            return true;
+        }
+        let mut pw_char = 0usize;
+        SendMessageTimeoutW(
+            hwnd,
+            EM_GETPASSWORDCHAR,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            100,
+            Some(&mut pw_char),
+        )
+        .0 != 0
+            && pw_char != 0
+    }
+}
+
+pub(crate) fn focused_is_password_or_readonly() -> (bool, bool) {
+    let win32_pw = unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetClassNameW, GetGUIThreadInfo, GetWindowThreadProcessId, GUITHREADINFO,
+        };
+        let foreground = GetForegroundWindow();
+        let thread = GetWindowThreadProcessId(foreground, None);
+        let mut info = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        if thread != 0
+            && GetGUIThreadInfo(thread, &mut info).is_ok()
+            && !info.hwndFocus.0.is_null()
+        {
+            let mut class = [0u16; 128];
+            let size = GetClassNameW(info.hwndFocus, &mut class);
+            if size > 0 {
+                let class =
+                    String::from_utf16_lossy(&class[..size as usize]).to_ascii_lowercase();
+                (class == "edit" || class.starts_with("richedit"))
+                    && win32_edit_is_password(info.hwndFocus)
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    };
+    if win32_pw {
+        return (true, true);
+    }
     with_voice_edit_uia(|uia| unsafe {
+        let element = uia
+            .GetFocusedElement()
+            .map_err(|_| "selectionUnavailable".to_string())?;
+        let is_password = element
+            .CurrentIsPassword()
+            .map(|value| value.as_bool())
+            .unwrap_or(false);
+        if is_password {
+            return Ok((true, true));
+        }
+        let read_only = if let Ok(value) =
+            element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+        {
+            value
+                .CurrentIsReadOnly()
+                .map(|flag| flag.as_bool())
+                .unwrap_or(false)
+        } else {
+            let control_type = element.CurrentControlType().ok();
+            let has_text_pattern = element
+                .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                .is_ok();
+            matches!(
+                control_type,
+                Some(UIA_TextControlTypeId | UIA_HyperlinkControlTypeId | UIA_ImageControlTypeId)
+            ) && !has_text_pattern
+        };
+        Ok((false, read_only))
+    })
+    .unwrap_or((false, false))
+}
+
+fn read_win32_edit_selection() -> Option<String> {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetGUIThreadInfo, GetWindowThreadProcessId, SendMessageTimeoutW,
+        GUITHREADINFO, SMTO_ABORTIFHUNG, SMTO_BLOCK, WM_GETTEXT, WM_GETTEXTLENGTH,
+    };
+    const EM_GETSEL: u32 = 0x00b0;
+    const MAX_EDIT_CHARS: usize = 200_000;
+    unsafe {
+        let foreground = GetForegroundWindow();
+        let thread = GetWindowThreadProcessId(foreground, None);
+        let mut info = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        if thread == 0
+            || GetGUIThreadInfo(thread, &mut info).is_err()
+            || info.hwndFocus.0.is_null()
+        {
+            return None;
+        }
+        let mut class = [0u16; 128];
+        let size = GetClassNameW(info.hwndFocus, &mut class);
+        if size <= 0 {
+            return None;
+        }
+        let class = String::from_utf16_lossy(&class[..size as usize]).to_ascii_lowercase();
+        if (class != "edit" && !class.starts_with("richedit"))
+            || win32_edit_is_password(info.hwndFocus)
+        {
+            return None;
+        }
+        let (mut start, mut end) = (u32::MAX, u32::MAX);
+        let mut sel_res = 0usize;
+        if SendMessageTimeoutW(
+            info.hwndFocus,
+            EM_GETSEL,
+            WPARAM(&mut start as *mut u32 as usize),
+            LPARAM(&mut end as *mut u32 as isize),
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            200,
+            Some(&mut sel_res),
+        )
+        .0 == 0
+            || start == u32::MAX
+            || end <= start
+        {
+            return None;
+        }
+        let mut length = 0usize;
+        if SendMessageTimeoutW(
+            info.hwndFocus,
+            WM_GETTEXTLENGTH,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            200,
+            Some(&mut length),
+        )
+        .0 == 0
+            || length == 0
+            || length > MAX_EDIT_CHARS
+        {
+            return None;
+        }
+        let mut buf = vec![0u16; length + 1];
+        let mut copied = 0usize;
+        if SendMessageTimeoutW(
+            info.hwndFocus,
+            WM_GETTEXT,
+            WPARAM(buf.len()),
+            LPARAM(buf.as_mut_ptr() as isize),
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            200,
+            Some(&mut copied),
+        )
+        .0 == 0
+        {
+            return None;
+        }
+        let units = &buf[..copied.min(length)];
+        let slice = units.get(start as usize..end as usize)?;
+        let text = String::from_utf16_lossy(slice);
+        (!text.trim().is_empty()).then_some(text)
+    }
+}
+
+fn read_selection_with_limit(max_length: i32) -> Option<String> {
+    let uia_result = with_voice_edit_uia(|uia| unsafe {
         let element = uia
             .GetFocusedElement()
             .map_err(|_| "selectionUnavailable".to_string())?;
@@ -174,7 +361,7 @@ fn read_selection_with_limit(max_length: i32) -> Option<String> {
             .map_err(|_| "selectionUnavailable".to_string())?
             .as_bool()
         {
-            return Ok(None);
+            return Ok(Some(None));
         }
         let pattern = element
             .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
@@ -213,10 +400,12 @@ fn read_selection_with_limit(max_length: i32) -> Option<String> {
         {
             return Ok(None);
         }
-        Ok((!text.trim().is_empty()).then_some(text))
-    })
-    .ok()
-    .flatten()
+        Ok(Some((!text.trim().is_empty()).then_some(text)))
+    });
+    match uia_result {
+        Ok(Some(text)) => text,
+        _ => read_win32_edit_selection(),
+    }
 }
 
 pub(super) fn replace_selection_direct(

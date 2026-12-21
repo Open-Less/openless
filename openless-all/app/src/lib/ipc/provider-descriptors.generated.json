@@ -269,7 +269,9 @@
       "providerType": "gemini",
       "staticModels": [
         "gemini-3.5-transcribe",
-        "gemini-3.5-transcribe-live"
+        "gemini-3.5-transcribe-live",
+        "gemini-transcribe-1",
+        "gemini-transcribe-live-1"
       ],
       "supportedRequestFormats": [],
       "validationProbe": "asr_silence"

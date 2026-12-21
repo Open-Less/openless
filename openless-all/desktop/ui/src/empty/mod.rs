@@ -2,7 +2,7 @@ mod art;
 
 pub use art::Wireframe;
 
-use crate::widgets::{Accessible, Palette, col, dp, icon, label, paragraph, row};
+use crate::widgets::{Accessible, Palette, col, dp, icon, label, paragraph, radius, row};
 use gpui::{prelude::*, *};
 use std::{
     collections::{HashMap, HashSet},
@@ -103,6 +103,7 @@ enum Picture {
 struct EmptyUiState {
     entered: HashMap<(AnyWindowHandle, SharedString), Instant>,
     details_open: HashSet<(AnyWindowHandle, SharedString)>,
+    watched: HashSet<AnyWindowHandle>,
     spin_epoch: Option<Instant>,
 }
 
@@ -110,13 +111,14 @@ impl Global for EmptyUiState {}
 
 fn ensure_window_cleanup(window: &Window, cx: &mut App) {
     let handle = window.window_handle();
-    if cx.has_global::<EmptyUiState>() {
+    let need_watch = cx.default_global::<EmptyUiState>().watched.insert(handle);
+    if !need_watch {
         return;
     }
-    cx.set_global(EmptyUiState::default());
     cx.on_window_closed(move |cx| {
         if !cx.windows().contains(&handle) && cx.has_global::<EmptyUiState>() {
             let state = cx.global_mut::<EmptyUiState>();
+            state.watched.remove(&handle);
             state.entered.retain(|(w, _), _| *w != handle);
             state.details_open.retain(|(w, _)| *w != handle);
         }
@@ -354,19 +356,12 @@ impl EmptyState {
             show_label.clone()
         };
         let toggle_id = SharedString::from(format!("empty-details-{}", self.id));
-        let toggle = row()
-            .id(toggle_id)
+        let toggle_shell = row()
+            .id(toggle_id.clone())
             .disclosure(toggle_label.clone(), open)
-            .gap(dp(4.))
-            .px(dp(8.))
-            .py(dp(3.))
-            .rounded(dp(7.))
+            .rounded(radius::sm())
             .cursor_pointer()
-            .text_size(dp(11.5))
-            .text_color(p.muted)
             .hover(move |s| s.bg(p.hover).text_color(p.text))
-            .child(toggle_label)
-            .child(icon(if open { "up" } else { "down" }, 11., p.muted))
             .on_press(move |_, w, cx| {
                 ensure_window_cleanup(w, cx);
                 let key = (w.window_handle(), state_key.clone());
@@ -376,29 +371,48 @@ impl EmptyState {
                 }
                 w.refresh();
             });
+        let toggle = p
+            .morph(
+                SharedString::from(format!("empty-details-btn-{}", self.id)),
+                toggle_shell,
+                toggle_label,
+                p.muted,
+            )
+            .font_size(11.5)
+            .font_weight(FontWeight::NORMAL)
+            .pad_x(8.)
+            .height(24.)
+            .trailing(if open { "up" } else { "down" }, 11., p.muted);
+        let details_body = open.then(|| {
+            div()
+                .w_full()
+                .pt(dp(8.))
+                .when(centered, |d| d.flex().justify_center())
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(dp(420.))
+                        .rounded(radius::sm())
+                        .bg(p.surface)
+                        .border_1()
+                        .border_color(p.line)
+                        .px(dp(12.))
+                        .py(dp(8.))
+                        .text_left()
+                        .child(
+                            paragraph(raw.clone(), 11.5, p.secondary)
+                                .font_family(p.fonts.code),
+                        ),
+                )
+        });
         Some(
             col()
                 .w_full()
-                .gap(dp(6.))
                 .when(centered, |d| d.items_center())
                 .child(toggle)
-                .when(open, |d| {
-                    d.child(
-                        div()
-                            .w_full()
-                            .max_w(dp(420.))
-                            .rounded(dp(10.))
-                            .bg(p.surface)
-                            .border_1()
-                            .border_color(p.line)
-                            .px(dp(10.))
-                            .py(dp(8.))
-                            .text_left()
-                            .child(
-                                paragraph(raw.clone(), 11.5, p.secondary)
-                                    .font_family(p.fonts.code),
-                            ),
-                    )
+                .child(crate::motion::Disclosure {
+                    id: SharedString::from(format!("empty-details-body-{}", self.id)).into(),
+                    body: details_body,
                 }),
         )
     }
@@ -467,10 +481,10 @@ impl RenderOnce for EmptyState {
                     .w_full()
                     .gap(dp(8.))
                     .px(dp(12.))
-                    .py(dp(10.))
+                    .py(dp(12.))
                     .min_h(self.min_h.unwrap_or_else(|| dp(44.)))
                     .justify_center()
-                    .rounded(dp(12.))
+                    .rounded(radius::md())
                     .bg(if self.kind == EmptyKind::Failed {
                         p.red.opacity(0.06)
                     } else {
@@ -509,7 +523,7 @@ impl RenderOnce for EmptyState {
                     Picture::Icon(name) => Some(
                         row()
                             .size(dp(40.))
-                            .rounded(dp(11.))
+                            .rounded(radius::sm())
                             .bg(tile_bg)
                             .border_1()
                             .border_color(tile_border)
@@ -544,6 +558,7 @@ impl RenderOnce for EmptyState {
                     }
                 }
                 let title_node = paragraph(self.title, 13.5, p.ink)
+                    .text_wrap_balance()
                     .font_weight(FontWeight::MEDIUM);
                 let title_node = if is_live {
                     crate::access::status_text(title_node, &title_for_a11y, is_alert)
@@ -553,11 +568,11 @@ impl RenderOnce for EmptyState {
                 col()
                     .w_full()
                     .gap(dp(8.))
-                    .px(dp(14.))
+                    .px(dp(16.))
                     .py(dp(12.))
                     .min_h(self.min_h.unwrap_or_else(|| dp(62.)))
                     .justify_center()
-                    .rounded(dp(14.))
+                    .rounded(radius::md())
                     .bg(if self.kind == EmptyKind::Failed {
                         p.red.opacity(0.06)
                     } else {
@@ -620,6 +635,7 @@ impl RenderOnce for EmptyState {
                     }
                 }
                 let title_node = paragraph(self.title, 15., p.ink)
+                    .text_wrap_balance()
                     .flex_shrink_0()
                     .font_family(p.fonts.title)
                     .font_weight(FontWeight::SEMIBOLD)
@@ -654,7 +670,7 @@ impl RenderOnce for EmptyState {
                             .when_some(self.description, |d, desc| {
                                 d.child(
                                     p.body(desc, 13., p.muted)
-                                        .max_w(dp(340.))
+                                        .max_w(Palette::prose_max_w(13., 26.))
                                         .text_center()
                                         .flex_shrink_0(),
                                 )

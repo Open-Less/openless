@@ -248,7 +248,26 @@ pub fn spawn(
                                     Ok(session) => {
                                         log::info!(
                                             "[selection] polished selection session {session}"
-                                        )
+                                        );
+                                        if let Ok(snapshot) =
+                                            backend.services().selection.snapshot().await
+                                        {
+                                            if snapshot.session_id == Some(session)
+                                                && snapshot.phase
+                                                    == openless_core::SelectionPhase::Preview
+                                            {
+                                                if let Err(error) = backend
+                                                    .services()
+                                                    .selection
+                                                    .confirm(session, None)
+                                                    .await
+                                                {
+                                                    log::warn!(
+                                                        "[selection] headless preview auto-confirm failed: {error}"
+                                                    );
+                                                }
+                                            }
+                                        }
                                     }
                                     Err(error) => {
                                         log::warn!("[selection] polish failed: {error}");

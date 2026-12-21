@@ -100,9 +100,6 @@ mod macos_mic_mode;
 #[cfg(target_os = "macos")]
 #[path = "../../macos/host/src/macos_streaming_input.rs"]
 mod macos_streaming_input;
-#[cfg(target_os = "macos")]
-#[path = "../../macos/host/src/newline_policy.rs"]
-mod newline_policy;
 
 #[cfg(target_os = "windows")]
 #[path = "../../windows/host/src/keyboard_policy.rs"]
@@ -158,9 +155,6 @@ fn request_microphone_from_foreground(
 }
 
 fn main() -> anyhow::Result<()> {
-    if let Some(exit) = openless_ui::run_pdf_worker_if_requested() {
-        std::process::exit(exit);
-    }
     openless_ui::startup::begin();
     diagnostics::init()?;
     filesystem::install();

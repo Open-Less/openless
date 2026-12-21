@@ -4,6 +4,7 @@ name: Build
 # One command for AI/developers:
 #   gh workflow run build.yml --ref beta -f platform=macos
 #   ./build macos --cloud
+#   ./build all                 # all platforms -> artifacts/<platform>/
 # Also called directly by release.yml so on-demand builds and formal releases
 # share 100% of the build logic, toolchains, and caches.
 
@@ -14,34 +15,23 @@ on:
   workflow_dispatch:
     inputs:
       platform:
-        description: Target platform(s) to build
+        description: Target platform (all builds desktop packages only)
         type: choice
         options:
           - macos
           - macos-aarch64
           - macos-x86_64
           - windows
-          - android
           - ios
-          - harmony
           - linux
           - all
+          - release-candidate
         default: macos
       mode:
         description: Optimization profile (fast skips ThinLTO for rapid branch builds; release uses full production LTO)
         type: choice
         options: [fast, release]
         default: fast
-      android_abis:
-        description: Android ABIs (aarch64, armv7, i686, x86_64, comma-separated, or all)
-        type: string
-        required: false
-        default: aarch64
-      harmony_channel:
-        description: HarmonyOS signing channel (none = unsigned HAP, test/release = store-signed)
-        type: choice
-        options: [none, test, release]
-        default: none
       smoke:
         description: Run packaged bundle/installer acceptance checks
         type: boolean
@@ -58,7 +48,7 @@ on:
         options: [default, macos-latest, xcode-27]
         default: default
       warm_release_cache:
-        description: Warm release dependencies for the selected desktop or Android platform without uploading packages
+        description: Warm macOS or Windows dependencies without uploading packages
         type: boolean
         default: false
 
@@ -70,21 +60,15 @@ on:
       mode:
         type: string
         default: release
-      android_abis:
-        type: string
-        default: all
-      harmony_channel:
-        type: string
-        default: none
-      upload_appgallery:
-        type: boolean
-        default: false
       smoke:
         type: boolean
         default: true
       source_ref:
         type: string
         default: ''
+      full_beta:
+        type: boolean
+        default: false
       macos_arm_runner:
         type: string
         default: ''
@@ -98,12 +82,13 @@ permissions:
 concurrency:
   group: >-
     build-${{
+      inputs.platform == 'release-candidate' && format('candidate-{0}-{1}', github.ref, github.sha) ||
       github.event_name == 'schedule' && 'release-cache' ||
       github.event_name == 'workflow_dispatch' && (inputs.source_ref || '') == '' &&
-      format('{0}-{1}-{2}-{3}-{4}', github.ref, inputs.platform, inputs.mode, inputs.android_abis, inputs.warm_release_cache) ||
+      format('{0}-{1}-{2}-{3}', github.ref, inputs.platform, inputs.mode, inputs.warm_release_cache) ||
       format('{0}-{1}', github.ref, github.run_id)
     }}
-  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' && (inputs.source_ref || '') == '' && startsWith(github.ref, 'refs/heads/') }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' && inputs.platform != 'release-candidate' && (inputs.source_ref || '') == '' && startsWith(github.ref, 'refs/heads/') }}
 
 jobs:
   plan:
@@ -115,17 +100,16 @@ jobs:
       checkout_ref: ${{ steps.resolve.outputs.checkout_ref }}
       source_sha: ${{ steps.resolve.outputs.source_sha }}
       version: ${{ steps.resolve.outputs.version }}
+      base_version: ${{ steps.resolve.outputs.base_version }}
+      revision: ${{ steps.resolve.outputs.revision }}
+      ios_build_number: ${{ steps.resolve.outputs.ios_build_number }}
       channel: ${{ steps.resolve.outputs.channel }}
       mode: ${{ steps.resolve.outputs.mode }}
       cache_only: ${{ steps.resolve.outputs.cache_only }}
-      need_frontend: ${{ steps.resolve.outputs.need_frontend }}
       build_macos: ${{ steps.resolve.outputs.build_macos }}
       macos_matrix: ${{ steps.resolve.outputs.macos_matrix }}
       build_windows: ${{ steps.resolve.outputs.build_windows }}
-      build_android: ${{ steps.resolve.outputs.build_android }}
-      android_matrix: ${{ steps.resolve.outputs.android_matrix }}
       build_ios: ${{ steps.resolve.outputs.build_ios }}
-      build_harmony: ${{ steps.resolve.outputs.build_harmony }}
       build_linux: ${{ steps.resolve.outputs.build_linux }}
       release_signing: ${{ steps.resolve.outputs.release_signing }}
     steps:
@@ -137,7 +121,7 @@ jobs:
 
       - uses: actions/setup-node@v6
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Validate version & compute target plan
         id: resolve
@@ -145,10 +129,9 @@ jobs:
           INPUT_PLATFORM: ${{ github.event_name == 'schedule' && 'release-cache' || inputs.platform || 'macos' }}
           INPUT_MODE: ${{ (github.event_name == 'schedule' || inputs.warm_release_cache) && 'release' || inputs.mode || 'fast' }}
           CACHE_ONLY: ${{ github.event_name == 'schedule' || inputs.warm_release_cache }}
-          INPUT_ABIS: ${{ github.event_name == 'schedule' && 'all' || inputs.android_abis || 'aarch64' }}
-          INPUT_HARMONY_CHANNEL: ${{ inputs.harmony_channel || 'none' }}
           INPUT_SOURCE_REF: ${{ inputs.source_ref }}
           INPUT_MACOS_ARM_RUNNER: ${{ inputs.macos_arm_runner != 'default' && inputs.macos_arm_runner || vars.OPENLESS_MACOS_ARM_RUNNER || 'macos-latest' }}
+          INTEL_RUNNER: ${{ vars.OPENLESS_MACOS_INTEL_RUNNER || 'macos-15-intel' }}
           INPUT_RELEASE_SIGNING: ${{ inputs.release_signing == true }}
         run: |
           set -euo pipefail
@@ -156,15 +139,15 @@ jobs:
             fast|release) ;;
             *) echo "::error::Invalid mode: $INPUT_MODE"; exit 1 ;;
           esac
-          case "$INPUT_HARMONY_CHANNEL" in
-            none|test|release) ;;
-            *) echo "::error::Invalid harmony_channel: $INPUT_HARMONY_CHANNEL"; exit 1 ;;
-          esac
           case "$INPUT_MACOS_ARM_RUNNER" in
             macos-latest|xcode-27) ;;
             *) echo "::error::Invalid macos_arm_runner: $INPUT_MACOS_ARM_RUNNER"; exit 1 ;;
           esac
           source_sha="$(git rev-parse HEAD)"
+          case "$INTEL_RUNNER" in
+            macos-latest|xcode-27|macos-15|macos-15-intel) ;;
+            *) echo "::error::Invalid macOS Intel build runner: $INTEL_RUNNER"; exit 1 ;;
+          esac
           node scripts/cicd/cli.mjs version check --github-output
           echo "checkout_ref=${INPUT_SOURCE_REF:-$source_sha}" >> "$GITHUB_OUTPUT"
           echo "source_sha=$source_sha" >> "$GITHUB_OUTPUT"
@@ -173,27 +156,36 @@ jobs:
           macos_arm=false
           macos_x64=false
           windows=false
-          android=false
           ios=false
-          harmony=false
           linux=false
 
+          release_signing=false
+          if [ "$INPUT_RELEASE_SIGNING" = 'true' ] && [ -n "$INPUT_SOURCE_REF" ]; then
+            release_signing=true
+          fi
+          if [ "$p" = 'release-candidate' ]; then
+            if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || -n "$INPUT_SOURCE_REF" ||
+                  ( "$GITHUB_REF" != refs/heads/main && "$GITHUB_REF" != refs/heads/beta ) ||
+                  "$CACHE_ONLY" == true ]]; then
+              echo '::error::Dispatch release-candidate on main/beta with cache warming off.'; exit 1
+            fi
+            p=all
+            INPUT_MODE=release
+            release_signing=true
+          fi
           case "$p" in
             macos) macos_arm=true; macos_x64=true ;;
-            release-cache) macos_arm=true; macos_x64=true; windows=true; android=true ;;
+            release-cache) macos_arm=true; macos_x64=true; windows=true ;;
             macos-aarch64) macos_arm=true ;;
             macos-x86_64) macos_x64=true ;;
             windows) windows=true ;;
-            android) android=true ;;
+            android|harmony) echo "::error::Packaging paused for $p"; exit 1 ;;
             ios) ios=true ;;
-            harmony) harmony=true ;;
             linux) linux=true ;;
             all)
               macos_arm=true
               macos_x64=true
               windows=true
-              android=true
-              harmony=true
               linux=true
               ;;
             *)
@@ -201,8 +193,10 @@ jobs:
               exit 1
               ;;
           esac
-          if [ "$CACHE_ONLY" = 'true' ] && { [ "$ios" = true ] || [ "$harmony" = true ] || [ "$linux" = true ]; }; then
-            echo '::error::Release cache warming supports macOS, Windows and Android only.'
+          if [ "$p" = all ] && [ "$release_signing" = true ] && grep -q -- '-Beta\.' VERSION &&
+             [ -f openless-all/ios/scripts/build.sh ]; then ios=true; fi
+          if [ "$CACHE_ONLY" = 'true' ] && { [ "$ios" = true ] || [ "$linux" = true ]; }; then
+            echo '::error::Release cache warming supports macOS and Windows only.'
             exit 1
           fi
 
@@ -210,60 +204,36 @@ jobs:
           if [ "$macos_arm" = true ] || [ "$macos_x64" = true ]; then
             build_macos=true
           fi
-          macos_matrix="$(MACOS_ARM="$macos_arm" MACOS_X64="$macos_x64" ARM_RUNNER="$INPUT_MACOS_ARM_RUNNER" node -e '
+          macos_matrix="$(MACOS_ARM="$macos_arm" MACOS_X64="$macos_x64" ARM_RUNNER="$INPUT_MACOS_ARM_RUNNER" INTEL_RUNNER="$INTEL_RUNNER" node -e '
             const items = [];
             if (process.env.MACOS_ARM === "true") {
               items.push({ arch: "aarch64", runner: process.env.ARM_RUNNER, rust_target: "aarch64-apple-darwin" });
             }
             if (process.env.MACOS_X64 === "true") {
-              items.push({ arch: "x86_64", runner: "macos-15-intel", rust_target: "x86_64-apple-darwin" });
+              items.push({ arch: "x86_64", runner: process.env.INTEL_RUNNER, rust_target: "x86_64-apple-darwin" });
             }
             process.stdout.write(JSON.stringify(items));
           ')"
 
-          need_frontend=false
-          if [ "$android" = true ]; then
-            need_frontend=true
-          fi
-
-          release_signing=false
-          if [ "$INPUT_RELEASE_SIGNING" = "true" ] && [ -n "$INPUT_SOURCE_REF" ]; then
-            release_signing=true
-          fi
-
-          android_matrix="$(node scripts/cicd/cli.mjs release android-matrix "$INPUT_ABIS")"
           {
             echo "mode=$INPUT_MODE"
             echo "cache_only=$CACHE_ONLY"
-            echo "need_frontend=$need_frontend"
             echo "build_macos=$build_macos"
             echo "macos_matrix=$macos_matrix"
             echo "build_windows=$windows"
-            echo "build_android=$android"
-            echo "android_matrix=$android_matrix"
             echo "build_ios=$ios"
-            echo "build_harmony=$harmony"
             echo "build_linux=$linux"
             echo "release_signing=$release_signing"
           } >> "$GITHUB_OUTPUT"
 
-  frontend:
-    name: Build Shared Frontend Bundle
-    needs: [plan]
-    if: needs.plan.outputs.need_frontend == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v6
+      - name: Mark protected release candidate configuration
+        if: inputs.platform == 'release-candidate' || (inputs.release_signing && inputs.platform == 'all' && inputs.smoke && inputs.mode == 'release')
+        uses: actions/upload-artifact@v6
         with:
-          ref: ${{ needs.plan.outputs.source_sha }}
-          submodules: false
-          persist-credentials: false
-
-      - uses: ./.github/actions/build-frontend
-        with:
-          source-sha: ${{ needs.plan.outputs.source_sha }}
-          artifact-name: build-frontend-dist
+          name: release-candidate-v1
+          path: VERSION
+          retention-days: 14
+          if-no-files-found: error
 
   macos:
     name: Build macOS (${{ matrix.arch }})
@@ -273,7 +243,7 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.macos_matrix) }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ inputs.full_beta && matrix.arch == 'aarch64' && vars.OPENLESS_MACOS_BETA_RUNNER != '' && fromJSON(format('["self-hosted","macOS","ARM64",{0}]', toJSON(vars.OPENLESS_MACOS_BETA_RUNNER))) || matrix.runner }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
@@ -292,13 +262,15 @@ jobs:
         id: rust
         with:
           targets: ${{ matrix.rust_target }}
-          cache-key: gpui-macos-${{ matrix.arch }}-${{ matrix.runner }}-${{ needs.plan.outputs.mode }}
-          profile: ${{ needs.plan.outputs.mode }}
+          cache-key: gpui-macos-${{ matrix.arch }}-${{ matrix.runner }}-${{ inputs.full_beta && 'beta' || needs.plan.outputs.mode }}
+          profile: ${{ inputs.full_beta && 'beta' || needs.plan.outputs.mode }}
           desktop-package: 'true'
+          persistent-beta: ${{ inputs.full_beta && matrix.arch == 'aarch64' && runner.environment == 'self-hosted' && vars.OPENLESS_MACOS_BETA_RUNNER != '' }}
+          machine-image: ${{ vars.OPENLESS_BETA_TOOLCHAIN_ID }}
           workspaces: openless-all/desktop -> target
 
       - name: Build, ad-hoc sign, strip quarantine & verify macOS DMG
-        if: needs.plan.outputs.cache_only != 'true' || steps.rust.outputs.cache-hit != 'true'
+        if: needs.plan.outputs.cache_only != 'true' || steps.rust.outputs.target-cache-hit != 'true'
         env:
           OPENLESS_BUILD_ID: ${{ needs.plan.outputs.source_sha }}
           APPLE_CERTIFICATE: ${{ needs.plan.outputs.release_signing == 'true' && secrets.APPLE_CERTIFICATE || '' }}
@@ -310,22 +282,21 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.plan.outputs.release_signing == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
           TARGET_ARCH: ${{ matrix.arch }}
           BUILD_MODE: ${{ needs.plan.outputs.mode }}
-          SMOKE_FLAG: ${{ inputs.smoke && '--smoke' || '' }}
+          SMOKE_FLAG: ${{ (inputs.smoke || inputs.platform == 'release-candidate') && '--smoke' || '' }}
+          REQUIRE_SIGNING: ${{ needs.plan.outputs.release_signing }}
         run: |
           set -euo pipefail
+          if [ "$REQUIRE_SIGNING" = true ]; then : "${TAURI_SIGNING_PRIVATE_KEY:?Release updater key required}"; fi
           args=("macos-$TARGET_ARCH" --mode "$BUILD_MODE")
           [ -n "$SMOKE_FLAG" ] && args+=("$SMOKE_FLAG")
           node scripts/cicd/cli.mjs "${args[@]}"
 
-      - name: Upload macOS Cargo timings
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        uses: actions/upload-artifact@v6
+      - uses: ./.github/actions/save-rust-target-cache
         with:
-          name: build-cargo-timings-macos-${{ matrix.arch }}
-          path: openless-all/desktop/target/cargo-timings/*.html
-          if-no-files-found: ignore
-          retention-days: 5
+          hit: ${{ steps.rust.outputs.target-cache-hit }}
+          key: ${{ steps.rust.outputs.target-cache-key }}
+          paths: ${{ steps.rust.outputs.target-cache-paths }}
+          save: ${{ steps.rust.outputs.target-cache-save }}
 
       - name: Upload macOS package artifacts (${{ matrix.arch }})
         if: needs.plan.outputs.cache_only != 'true'
@@ -344,7 +315,7 @@ jobs:
     name: Build Windows (x64)
     needs: [plan]
     if: needs.plan.outputs.build_windows == 'true'
-    runs-on: windows-latest
+    runs-on: ${{ inputs.full_beta && vars.OPENLESS_WINDOWS_BETA_RUNNER != '' && fromJSON(format('["self-hosted","Windows","X64",{0}]', toJSON(vars.OPENLESS_WINDOWS_BETA_RUNNER))) || 'windows-latest' }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
@@ -367,37 +338,42 @@ jobs:
         id: rust
         with:
           targets: x86_64-pc-windows-msvc
-          cache-key: gpui-windows-x64-${{ needs.plan.outputs.mode }}
-          profile: ${{ needs.plan.outputs.mode }}
+          cache-key: gpui-windows-x64-${{ inputs.full_beta && 'beta' || needs.plan.outputs.mode }}
+          profile: ${{ inputs.full_beta && 'beta' || needs.plan.outputs.mode }}
           desktop-package: 'true'
+          persistent-beta: ${{ inputs.full_beta && runner.environment == 'self-hosted' && vars.OPENLESS_WINDOWS_BETA_RUNNER != '' }}
+          machine-image: ${{ vars.OPENLESS_BETA_TOOLCHAIN_ID }}
           workspaces: openless-all/desktop -> target
 
+      - uses: ./.github/actions/build-windows-ime
+        if: needs.plan.outputs.cache_only != 'true' && hashFiles('.github/actions/build-windows-ime/action.yml') != ''
+
       - name: Build Windows TSF IME, NSIS & MSI installers + provenance
-        if: needs.plan.outputs.cache_only != 'true' || steps.rust.outputs.cache-hit != 'true'
+        if: needs.plan.outputs.cache_only != 'true' || steps.rust.outputs.target-cache-hit != 'true'
         shell: bash
         env:
+          OPENLESS_BETA_PACKAGE: ${{ inputs.full_beta && '1' || '0' }}
           OPENLESS_BUILD_ID: ${{ needs.plan.outputs.source_sha }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ needs.plan.outputs.release_signing == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.plan.outputs.release_signing == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
           BUILD_MODE: ${{ needs.plan.outputs.mode }}
-          SMOKE_FLAG: ${{ inputs.smoke && '--smoke' || '' }}
+          SMOKE_FLAG: ${{ (inputs.smoke || inputs.platform == 'release-candidate') && '--smoke' || '' }}
+          REQUIRE_SIGNING: ${{ needs.plan.outputs.release_signing }}
           DIAG_FLAG: ${{ (needs.plan.outputs.release_signing != 'true' && github.event_name == 'workflow_dispatch' && inputs.windows_diagnostics) && '--diagnostics' || '' }}
         run: |
           set -euo pipefail
+          if [ "$REQUIRE_SIGNING" = true ]; then : "${TAURI_SIGNING_PRIVATE_KEY:?Release updater key required}"; fi
           args=(windows --mode "$BUILD_MODE")
           [ -n "$SMOKE_FLAG" ] && args+=("$SMOKE_FLAG")
           [ -n "$DIAG_FLAG" ] && args+=("$DIAG_FLAG")
           node scripts/cicd/cli.mjs "${args[@]}"
 
-      - name: Upload Windows Cargo timings
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        uses: actions/upload-artifact@v6
+      - uses: ./.github/actions/save-rust-target-cache
         with:
-          name: build-cargo-timings-windows-x64
-          path: openless-all/desktop/target/cargo-timings/*.html
-          if-no-files-found: ignore
-          retention-days: 5
+          hit: ${{ steps.rust.outputs.target-cache-hit }}
+          key: ${{ steps.rust.outputs.target-cache-key }}
+          paths: ${{ steps.rust.outputs.target-cache-paths }}
+          save: ${{ steps.rust.outputs.target-cache-save }}
 
       - name: Upload Windows package & diagnostic symbol artifacts
         if: needs.plan.outputs.cache_only != 'true'
@@ -415,132 +391,11 @@ jobs:
             openless-all/desktop/target/release/openless.pdb
             openless-all/desktop/target/release/bundle/provenance/*.json
 
-  android:
-    name: Build Android (${{ matrix.abi }})
-    needs: [plan, frontend]
-    if: needs.plan.outputs.build_android == 'true'
-    strategy:
-      fail-fast: false
-      max-parallel: ${{ needs.plan.outputs.cache_only == 'true' && 2 || 4 }}
-      matrix:
-        include: ${{ fromJSON(needs.plan.outputs.android_matrix) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 80
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.plan.outputs.source_sha }}
-          submodules: false
-          persist-credentials: false
-
-      - name: Download shared frontend dist
-        uses: actions/download-artifact@v7
-        with:
-          name: build-frontend-dist
-          path: openless-all/app/dist
-
-      - uses: ./.github/actions/setup-linux-deps
-        with:
-          profile: android-host
-
-      - uses: ./.github/actions/setup-node-deps
-        with:
-          install: 'true'
-
-      - uses: actions/setup-java@v5
-        with:
-          distribution: zulu
-          java-version: '17'
-
-      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
-        with:
-          packages: platform-tools
-
-      - name: Install Android NDK 26
-        shell: bash
-        run: |
-          set -euo pipefail
-          sdkmanager "ndk;26.1.10909125"
-          ndk_dir="$ANDROID_HOME/ndk/26.1.10909125"
-          echo "ANDROID_NDK_HOME=$ndk_dir" >> "$GITHUB_ENV"
-          echo "NDK_HOME=$ndk_dir" >> "$GITHUB_ENV"
-          set +o pipefail
-          yes | sdkmanager --licenses >/dev/null
-          set -o pipefail
-
-      - uses: ./.github/actions/setup-rust
-        id: rust
-        with:
-          targets: ${{ matrix.rust_target }}
-          cache-key: android-${{ matrix.abi }}-${{ needs.plan.outputs.mode }}
-          profile: ${{ needs.plan.outputs.mode }}
-          cache-on-failure: 'false'
-          workspaces: openless-all/app/src-tauri -> target
-
-      - uses: ./.github/actions/setup-android-gradle
-        id: gradle
-        with:
-          profile: release
-          read-only: ${{ needs.plan.outputs.cache_only != 'true' || needs.plan.outputs.release_signing == 'true' || matrix.abi != 'x86_64' }}
-
-      - uses: ./.github/actions/cache-android-rime
-        id: rime-cache
-        with:
-          abi: ${{ matrix.gradle_abi }}
-
-      - name: Build, sign & collect Android split APK (${{ matrix.abi }})
-        if: >-
-          needs.plan.outputs.cache_only != 'true' || steps.rust.outputs.cache-hit != 'true' ||
-          steps.rime-cache.outputs.cache-hit != 'true' ||
-          (matrix.abi == 'x86_64' && steps.gradle.outputs.cache-hit != 'true')
-        id: apk
-        env:
-          OPENLESS_CACHE_ROOT: ${{ runner.temp }}/openless-cache
-          ANDROID_KEYSTORE_BASE64: ${{ needs.plan.outputs.cache_only != 'true' && (needs.plan.outputs.release_signing == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ needs.plan.outputs.cache_only != 'true' && (needs.plan.outputs.release_signing == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
-          ANDROID_KEY_ALIAS: ${{ needs.plan.outputs.cache_only != 'true' && (needs.plan.outputs.release_signing == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && secrets.ANDROID_KEY_ALIAS || '' }}
-          ANDROID_KEY_PASSWORD: ${{ needs.plan.outputs.cache_only != 'true' && (needs.plan.outputs.release_signing == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && secrets.ANDROID_KEY_PASSWORD || '' }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ needs.plan.outputs.release_signing == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.plan.outputs.release_signing == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
-          TARGET_ABI: ${{ matrix.abi }}
-          GRADLE_ABI: ${{ matrix.gradle_abi }}
-          BUILD_MODE: ${{ needs.plan.outputs.mode }}
-          SIGN_MODE: ${{ needs.plan.outputs.cache_only == 'true' && 'unsigned' || 'auto' }}
-          RUN_LABEL: run-${{ github.run_number }}
-        run: |
-          set -euo pipefail
-          node scripts/cicd/cli.mjs android \
-            --abi "$TARGET_ABI" \
-            --mode "$BUILD_MODE" \
-            --sign "$SIGN_MODE" \
-            --label "$RUN_LABEL" \
-            --output-dir "$RUNNER_TEMP/android-out-$GRADLE_ABI" \
-            --prebuilt-dist openless-all/app/dist
-
-      - name: Save staged Android Rime JNI and dictionaries (main/beta)
-        if: >-
-          steps.rime-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' &&
-          (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')
-        uses: actions/cache/save@v5
-        with:
-          path: ${{ steps.rime-cache.outputs.path }}
-          key: ${{ steps.rime-cache.outputs.key }}
-
-      - name: Upload Android APK artifact (${{ matrix.gradle_abi }})
-        if: needs.plan.outputs.cache_only != 'true'
-        uses: actions/upload-artifact@v6
-        with:
-          name: openless-android-${{ matrix.gradle_abi }}
-          compression-level: 0
-          retention-days: 14
-          if-no-files-found: error
-          path: ${{ steps.apk.outputs.apk_dir }}/*
-
   ios:
-    name: Build iOS Unsigned IPA
+    name: Build iOS ${{ (inputs.full_beta || inputs.platform == 'release-candidate') && 'Signed' || 'Unsigned' }} IPA
     needs: [plan]
     if: needs.plan.outputs.build_ios == 'true'
-    runs-on: xcode-27
+    runs-on: ${{ inputs.full_beta && vars.OPENLESS_IOS_BETA_RUNNER != '' && fromJSON(format('["self-hosted","macOS","ARM64",{0}]', toJSON(vars.OPENLESS_IOS_BETA_RUNNER))) || 'xcode-27' }}
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v6
@@ -561,26 +416,77 @@ jobs:
           xcode-version: ${{ steps.xcode.outputs.version }}
 
       - uses: ./.github/actions/setup-rust
+        id: rust
         with:
           targets: aarch64-apple-ios
           cache-key: ios-device-${{ steps.xcode.outputs.version }}
           profile: release
+          persistent-beta: ${{ inputs.full_beta && runner.environment == 'self-hosted' && vars.OPENLESS_IOS_BETA_RUNNER != '' }}
+          machine-image: ${{ vars.OPENLESS_BETA_TOOLCHAIN_ID }}
           workspaces: openless-all/ios/CoreHost -> ../.build/core-ios16
 
-      - name: Build, validate & package unsigned iOS IPA
+      - uses: ./.github/actions/cache-ios-core
+        id: ios_core
+        if: hashFiles('.github/actions/cache-ios-core/action.yml') != ''
+
+      - name: Build and validate iOS device product
         id: ios_pkg
+        env:
+          OPENLESS_IOS_CACHED_DEVICE_CORE: ${{ steps.ios_core.outputs.cache-hit }}
+          BASE_VERSION: ${{ needs.plan.outputs.base_version }}
+          IOS_BUILD_NUMBER: ${{ needs.plan.outputs.ios_build_number }}
+          SIGNED_IOS: ${{ inputs.full_beta || inputs.platform == 'release-candidate' }}
+          BUILD_MODE: ${{ needs.plan.outputs.mode }}
         run: |
           set -euo pipefail
-          node scripts/cicd/cli.mjs ios \
-            --target device \
-            --mode release \
-            --signing unsigned \
-            --output-dir "$RUNNER_TEMP/ios-ipa-out"
+          # Version.xcconfig is generated from version.json and validated above.
+          args=(--output-dir "$RUNNER_TEMP/ios-ipa-out")
+          if [ "$SIGNED_IOS" = true ]; then
+            export OPENLESS_DERIVED_DATA="$RUNNER_TEMP/ios-derived"
+            args=(--no-ipa)
+          fi
+          node scripts/cicd/cli.mjs ios --target device --mode "$BUILD_MODE" --signing unsigned "${args[@]}"
+          echo "version=$BASE_VERSION" >> "$GITHUB_OUTPUT"
+          echo "revision=$IOS_BUILD_NUMBER" >> "$GITHUB_OUTPUT"
 
-      - name: Upload iOS unsigned IPA
+      - uses: ./.github/actions/save-rust-target-cache
+        with:
+          hit: ${{ steps.rust.outputs.target-cache-hit }}
+          key: ${{ steps.rust.outputs.target-cache-key }}
+          paths: ${{ steps.rust.outputs.target-cache-paths }}
+          save: ${{ steps.rust.outputs.target-cache-save }}
+
+      - name: Sign iOS app and keyboard and validate the exported IPA
+        if: inputs.full_beta || inputs.platform == 'release-candidate'
+        env:
+          SOURCE: ${{ needs.plan.outputs.source_sha }}
+          FULL_VERSION: ${{ needs.plan.outputs.version }}
+          IOS_DISTRIBUTION_P12_BASE64: ${{ secrets.IOS_DISTRIBUTION_P12_BASE64 }}
+          IOS_DISTRIBUTION_P12_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_P12_PASSWORD }}
+          IOS_APP_PROFILE_BASE64: ${{ secrets.IOS_APP_PROFILE_BASE64 }}
+          IOS_KEYBOARD_PROFILE_BASE64: ${{ secrets.IOS_KEYBOARD_PROFILE_BASE64 }}
+        run: |
+          python3 scripts/cicd/lib/release/sign-ios-device.py "$RUNNER_TEMP/ios-derived/Build/Products/Release-iphoneos/OpenLess.app" \
+            "$RUNNER_TEMP/ios-ipa-out/OpenLess_${FULL_VERSION}_ios_arm64-${SOURCE:0:8}-signed.ipa" openless-all/ios/scripts/validate-product.py
+
+      - name: Verify delivered IPA version and build
+        env:
+          version: ${{ steps.ios_pkg.outputs.version }}
+          revision: ${{ steps.ios_pkg.outputs.revision }}
+        run: |
+          python3 - "$RUNNER_TEMP/ios-ipa-out" "$version" "$revision" <<'PY'
+          import pathlib, plistlib, sys, zipfile
+          ipa, = pathlib.Path(sys.argv[1]).glob('*.ipa')
+          with zipfile.ZipFile(ipa) as archive:
+              plist = plistlib.loads(archive.read('Payload/OpenLess.app/Info.plist'))
+              assert (plist['CFBundleShortVersionString'], plist['CFBundleVersion']) == tuple(sys.argv[2:])
+          PY
+
+      - name: Upload iOS IPA
         uses: actions/upload-artifact@v6
         with:
           name: openless-ios-arm64
+          compression-level: 0
           retention-days: 14
           if-no-files-found: error
           path: ${{ runner.temp }}/ios-ipa-out/*
@@ -652,22 +558,14 @@ jobs:
         if: >-
           steps.harmony_rime_cache.outputs.cache-hit != 'true' &&
           (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')
+      - name: Save the validated unsigned device Core for later source commits
+        if: steps.ios_core.outputs.key != '' && steps.ios_core.outputs.cache-hit != 'true' && startsWith(github.ref, 'refs/heads/') && github.event_name != 'pull_request'
         uses: actions/cache/save@v5
         with:
+          key: ${{ steps.ios_core.outputs.key }}
           path: |
-            openless-all/app/target/harmony-cache/mobile-rime/harmony/install
-            openless-all/app/target/harmony-cache/mobile-rime/data
-          key: ${{ steps.harmony_rime_cache.outputs.cache-primary-key }}
-
-      - name: Upload HarmonyOS unsigned HAP
-        uses: actions/upload-artifact@v6
-        with:
-          name: openless-harmony-arm64
-          retention-days: 14
-          if-no-files-found: error
-          path: |
-            openless-all/app/target/harmony-packages/OpenLess_harmony_arm64.hap
-            openless-all/app/target/harmony-packages/SHA256SUMS
+            openless-all/ios/Frameworks/device/libOpenLessCore.a
+            openless-all/ios/Resources/Licenses/Rust
 
   linux:
     name: Build Linux Packages (.deb & .rpm)
@@ -676,3 +574,5 @@ jobs:
     uses: ./.github/workflows/linux-packages.yml
     with:
       source_sha: ${{ needs.plan.outputs.source_sha }}
+      mode: ${{ needs.plan.outputs.mode }}
+      remote_objects: ${{ inputs.full_beta || vars.OPENLESS_LINUX_REMOTE_OBJECTS == 'true' }}

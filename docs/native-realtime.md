@@ -5,7 +5,7 @@ text using your existing style, vocabulary and cursor context.
 
 ## Setup
 
-Open **Settings → AI services and models → Multimodal**. Choose a provider,
+Open **Settings → AI & models → Multimodal**. Choose a provider,
 enter the model, endpoint and credentials, then click **Validate**.
 
 | Provider | Models | PCM audio |
@@ -77,9 +77,7 @@ revise the current recording. The app's translation command selects translation.
 Keep a text LLM configured for Qwen editing and Q&A. These actions use the saved
 LLM channel and model. Ordinary Qwen dictation works independently.
 
-Old traditional history entries and applicable quick notes use the selected
-**ASR channel** for Retranscribe. Configure that channel separately if you retire
-an external bridge.
+Multimodal history entries retranscribe through the Omni channel (`RetranscriptionChannel::Omni`); older traditional history entries and applicable quick notes use the selected **ASR channel**. Configure that channel separately if you retire an external bridge.
 
 **Validate** checks the real connection and session settings. Test a short
 recording afterward to check recognition and insertion.
@@ -95,8 +93,7 @@ References: [OpenAI GA events](https://developers.openai.com/api/reference/resou
 [Qwen events](https://help.aliyun.com/zh/model-studio/client-events),
 [DashScope SDK](https://github.com/dashscope/dashscope-sdk-python/blob/2cb05b1ec87bdfa104ce3732f6b65db685469e2a/dashscope/resources/audio/realtime.py#L392).
 
-Gemini Live, xAI Voice Agent, Doubao dialogue and StepAudio need their own
-adapters. Existing HTTP Omni and WebSocket ASR channels remain available.
+Gemini Live (`asr/gemini_live.rs`, `omni/gemini_transcribe.rs`) and StepAudio WebSocket ASR (`asr/stepfun_realtime.rs`) have their own dedicated adapters; xAI Voice Agent and Doubao dialogue remain unimplemented. Existing HTTP Omni and WebSocket ASR channels remain available.
 
 ## OpenAI API credits
 

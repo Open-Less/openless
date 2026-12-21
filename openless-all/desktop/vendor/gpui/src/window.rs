@@ -1331,6 +1331,12 @@ impl Window {
         }
     }
 
+    /// Mark a specific view dirty for the current draw cycle so a cached [`AnyView`]
+    /// re-renders immediately without invalidating sibling caches or resetting child element IDs.
+    pub fn mark_view_dirty_now(&mut self, view_id: EntityId) {
+        self.dirty_views.insert(view_id);
+    }
+
     /// Registers a callback to be invoked when the window appearance changes.
     pub fn observe_window_appearance(
         &self,

@@ -311,46 +311,242 @@ fn windows_paste_vks(shortcut: PasteShortcut) -> (&'static [u16], u16, bool) {
     }
 }
 
-fn simulate_windows_paste(shortcut: PasteShortcut) -> Result<(), clipboard_delivery::DispatchError> {
+fn windows_key_input(
+    vk: u16,
+    extended: bool,
+    key_up: bool,
+) -> windows::Win32::UI::Input::KeyboardAndMouse::INPUT {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+        MapVirtualKeyW, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
         KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VIRTUAL_KEY,
     };
-
     const KEYEVENTF_EXTENDED: KEYBD_EVENT_FLAGS = KEYBD_EVENT_FLAGS(0x0001);
 
-    let key_input = |vk: u16, extended: bool, key_up: bool| {
-        let mut flags = KEYBD_EVENT_FLAGS(0);
-        if extended {
-            flags |= KEYEVENTF_EXTENDED;
-        }
-        if key_up {
-            flags |= KEYEVENTF_KEYUP;
-        }
-        let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16;
-        INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: VIRTUAL_KEY(vk),
-                    wScan: scan,
-                    dwFlags: flags,
-                    time: 0,
-                    dwExtraInfo: 0,
-                },
+    let mut flags = KEYBD_EVENT_FLAGS(0);
+    if extended {
+        flags |= KEYEVENTF_EXTENDED;
+    }
+    if key_up {
+        flags |= KEYEVENTF_KEYUP;
+    }
+    let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16;
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(vk),
+                wScan: scan,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
             },
+        },
+    }
+}
+
+fn wait_for_windows_modifiers_clear(max_wait: std::time::Duration) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+
+    const MODIFIER_VKS: [i32; 11] = [
+        0x10, 0xA0, 0xA1, // Shift, LShift, RShift
+        0x11, 0xA2, 0xA3, // Control, LCtrl, RCtrl
+        0x12, 0xA4, 0xA5, // Menu/Alt, LAlt, RAlt
+        0x5B, 0x5C, // LWin, RWin
+    ];
+    let deadline = std::time::Instant::now() + max_wait;
+    while std::time::Instant::now() < deadline {
+        let any_down = MODIFIER_VKS
+            .iter()
+            .any(|&vk| unsafe { GetAsyncKeyState(vk) < 0 });
+        if !any_down {
+            return;
         }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+fn release_conflicting_windows_modifiers(allowed_vks: &[u16]) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, SendInput, INPUT};
+
+    const CONFLICT_CANDIDATES: [(u16, bool); 6] = [
+        (0xA4, false), // VK_LMENU
+        (0xA5, true),  // VK_RMENU
+        (0xA0, false), // VK_LSHIFT
+        (0xA1, true),  // VK_RSHIFT
+        (0x5B, true),  // VK_LWIN
+        (0x5C, true),  // VK_RWIN
+    ];
+    let allow_shift = allowed_vks.contains(&0x10);
+    let mut releases = Vec::new();
+    for (vk, extended) in CONFLICT_CANDIDATES {
+        if allow_shift && (vk == 0xA0 || vk == 0xA1) {
+            continue;
+        }
+        if unsafe { GetAsyncKeyState(vk as i32) < 0 } {
+            releases.push(windows_key_input(vk, extended, true));
+        }
+    }
+    if !releases.is_empty() {
+        let _ = unsafe { SendInput(&releases, std::mem::size_of::<INPUT>() as i32) };
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+fn simulate_windows_copy() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT};
+
+    const VK_CONTROL_CODE: u16 = 0x11;
+    const VK_C_CODE: u16 = 0x43;
+
+    wait_for_windows_modifiers_clear(std::time::Duration::from_millis(160));
+    release_conflicting_windows_modifiers(&[VK_CONTROL_CODE]);
+
+    let inputs = [
+        windows_key_input(VK_CONTROL_CODE, false, false),
+        windows_key_input(VK_C_CODE, false, false),
+        windows_key_input(VK_C_CODE, false, true),
+        windows_key_input(VK_CONTROL_CODE, false, true),
+    ];
+    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) } as usize;
+    if sent == inputs.len() {
+        return true;
+    }
+    let os_error = std::io::Error::last_os_error();
+    log::warn!(
+        "[insertion] Windows SendInput copy sent {sent}/{} events: {os_error}",
+        inputs.len()
+    );
+    if sent > 0 {
+        let release = [windows_key_input(VK_CONTROL_CODE, false, true)];
+        let _ = unsafe { SendInput(&release, std::mem::size_of::<INPUT>() as i32) };
+    }
+    false
+}
+
+struct WindowsSelectionClipboardCapture {
+    clipboard: arboard::Clipboard,
+    restored_sequence: Option<u64>,
+}
+
+impl WindowsSelectionClipboardCapture {
+    fn new() -> Result<Self, String> {
+        Ok(Self {
+            clipboard: arboard::Clipboard::new().map_err(|error| error.to_string())?,
+            restored_sequence: None,
+        })
+    }
+
+    fn read_text_with_retry(&mut self) -> Result<Option<String>, String> {
+        for attempt in 0..5 {
+            match self.clipboard.get_text() {
+                Ok(text) => return Ok(Some(text)),
+                Err(arboard::Error::ContentNotAvailable) => return Ok(None),
+                Err(arboard::Error::ClipboardOccupied) if attempt < 4 => {
+                    std::thread::sleep(std::time::Duration::from_millis(12));
+                }
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        Err("clipboard occupied".into())
+    }
+}
+
+impl openless_desktop_host::selection::clipboard_capture::ClipboardCapture
+    for WindowsSelectionClipboardCapture
+{
+    type Error = String;
+
+    fn backup_text(&mut self) -> Result<Option<String>, Self::Error> {
+        self.read_text_with_retry()
+    }
+
+    fn copy_selection(
+        &mut self,
+    ) -> (
+        bool,
+        openless_desktop_host::selection::clipboard_capture::ClipboardPollOutcome,
+        u64,
+    ) {
+        use openless_desktop_host::selection::clipboard_capture::ClipboardPollOutcome;
+
+        let before = self.sequence();
+        if !simulate_windows_copy() {
+            return (false, ClipboardPollOutcome::Unchanged, before);
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(220);
+        while std::time::Instant::now() < deadline {
+            let current = self.sequence();
+            if current != before {
+                return match self.read_text_with_retry() {
+                    Ok(Some(text)) if !text.is_empty() => {
+                        (true, ClipboardPollOutcome::Captured(text), current)
+                    }
+                    _ => (true, ClipboardPollOutcome::Unreadable, current),
+                };
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        (true, ClipboardPollOutcome::Unchanged, before)
+    }
+
+    fn sequence(&self) -> u64 {
+        clipboard_sequence().unwrap_or(0)
+    }
+
+    fn restore_text(&mut self, text: &str) {
+        if let Ok(receipt) = owned_clipboard::write_text(text, None) {
+            crate::dictation_references::self_write().commit_revision(Some(receipt.revision));
+        }
+    }
+
+    fn restore_text_if_current(&mut self, text: &str, expected: u64) -> bool {
+        match owned_clipboard::write_text(text, Some(expected)) {
+            Ok(receipt) => {
+                crate::dictation_references::self_write().commit_revision(Some(receipt.revision));
+                self.restored_sequence = Some(receipt.revision);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+}
+
+pub(crate) fn capture_selection_via_clipboard_with_receipt() -> Result<(Option<String>, Option<u64>), String> {
+    use openless_desktop_host::selection::clipboard_capture::{
+        capture_with_restore, ClipboardPollOutcome,
     };
 
+    let _delivery = clipboard_delivery::lock();
+    let mut capture = WindowsSelectionClipboardCapture::new()?;
+    let (post_ok, outcome) = capture_with_restore(&mut capture)?;
+    if !post_ok {
+        return Err("failed to dispatch copy shortcut".into());
+    }
+    let text = match outcome {
+        ClipboardPollOutcome::Captured(text) if !text.is_empty() => Some(text),
+        _ => None,
+    };
+    Ok((text, capture.restored_sequence))
+}
+
+pub(crate) fn capture_selection_via_clipboard() -> Result<Option<String>, String> {
+    capture_selection_via_clipboard_with_receipt().map(|(text, _)| text)
+}
+
+fn simulate_windows_paste(shortcut: PasteShortcut) -> Result<(), clipboard_delivery::DispatchError> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT};
+
     let (modifiers, primary, primary_extended) = windows_paste_vks(shortcut);
+    release_conflicting_windows_modifiers(modifiers);
+
     let mut inputs = Vec::with_capacity(modifiers.len() * 2 + 2);
     for &modifier in modifiers {
-        inputs.push(key_input(modifier, false, false));
+        inputs.push(windows_key_input(modifier, false, false));
     }
-    inputs.push(key_input(primary, primary_extended, false));
-    inputs.push(key_input(primary, primary_extended, true));
+    inputs.push(windows_key_input(primary, primary_extended, false));
+    inputs.push(windows_key_input(primary, primary_extended, true));
     for &modifier in modifiers.iter().rev() {
-        inputs.push(key_input(modifier, false, true));
+        inputs.push(windows_key_input(modifier, false, true));
     }
 
     let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) } as usize;
@@ -368,7 +564,7 @@ fn simulate_windows_paste(shortcut: PasteShortcut) -> Result<(), clipboard_deliv
     let releases: Vec<INPUT> = modifiers
         .iter()
         .rev()
-        .map(|&modifier| key_input(modifier, false, true))
+        .map(|&modifier| windows_key_input(modifier, false, true))
         .collect();
     if !releases.is_empty() {
         let _ = unsafe { SendInput(&releases, std::mem::size_of::<INPUT>() as i32) };

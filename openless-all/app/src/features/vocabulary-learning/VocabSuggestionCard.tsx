@@ -92,6 +92,7 @@ export function VocabSuggestionCard({ suggestions }: VocabSuggestionCardProps) {
         }}
       >
         <div
+          className="ol-text-description"
           style={{
             fontSize: 11,
             opacity: 0.55,
@@ -154,7 +155,6 @@ export function VocabCorrectionRow({
           overflow: inline ? undefined : 'hidden',
           textOverflow: 'ellipsis',
         }}
-        title={`${pattern} → ${replacement}`}
       >
         <span style={{ opacity: inline ? 0.65 : 0.4 }}>{pattern}</span>
         <span style={{ opacity: inline ? 0.55 : 0.3, margin: '0 5px' }}>→</span>

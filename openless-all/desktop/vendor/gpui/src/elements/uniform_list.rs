@@ -51,6 +51,7 @@ where
         scroll_handle: None,
         sizing_behavior: ListSizingBehavior::default(),
         horizontal_sizing_behavior: ListHorizontalSizingBehavior::default(),
+        fixed_item_height: None,
     }
 }
 
@@ -66,12 +67,14 @@ pub struct UniformList {
     scroll_handle: Option<UniformListScrollHandle>,
     sizing_behavior: ListSizingBehavior,
     horizontal_sizing_behavior: ListHorizontalSizingBehavior,
+    fixed_item_height: Option<Pixels>,
 }
 
 /// Frame state used by the [UniformList].
 pub struct UniformListFrameState {
     items: SmallVec<[AnyElement; 32]>,
     decorations: SmallVec<[AnyElement; 2]>,
+    measured_item_size: Option<Size<Pixels>>,
 }
 
 /// A handle for controlling the scroll position of a uniform list.
@@ -259,7 +262,17 @@ impl Element for UniformList {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let max_items = self.item_count;
-        let item_size = self.measure_item(None, window, cx);
+        let can_scroll_horizontally = matches!(
+            self.horizontal_sizing_behavior,
+            ListHorizontalSizingBehavior::Unconstrained
+        );
+        let measured_item_size = match self.sizing_behavior {
+            ListSizingBehavior::Infer => Some(match self.fixed_item_height {
+                Some(height) if !can_scroll_horizontally => size(Pixels::ZERO, height),
+                _ => self.measure_item(None, window, cx),
+            }),
+            ListSizingBehavior::Auto => None,
+        };
         let layout_id = self.interactivity.request_layout(
             global_id,
             inspector_id,
@@ -267,6 +280,7 @@ impl Element for UniformList {
             cx,
             |style, window, cx| match self.sizing_behavior {
                 ListSizingBehavior::Infer => {
+                    let item_size = measured_item_size.unwrap_or_default();
                     window.with_text_style(style.text_style().cloned(), |window| {
                         window.request_measured_layout(
                             style,
@@ -303,6 +317,7 @@ impl Element for UniformList {
             UniformListFrameState {
                 items: SmallVec::new(),
                 decorations: SmallVec::new(),
+                measured_item_size,
             },
         )
     }
@@ -335,7 +350,12 @@ impl Element for UniformList {
             ListHorizontalSizingBehavior::Unconstrained
         );
 
-        let longest_item_size = self.measure_item(None, window, cx);
+        let longest_item_size = match self.fixed_item_height {
+            Some(height) if !can_scroll_horizontally => size(padded_bounds.size.width, height),
+            _ => frame_state
+                .measured_item_size
+                .unwrap_or_else(|| self.measure_item(None, window, cx)),
+        };
         let content_width = if can_scroll_horizontally {
             padded_bounds.size.width.max(longest_item_size.width)
         } else {
@@ -610,6 +630,13 @@ impl<T: UniformListDecoration + 'static> UniformListDecoration for Entity<T> {
 }
 
 impl UniformList {
+    /// Supplies an explicit fixed row height so the list does not need to render and lay out
+    /// a throwaway measurement row on every frame (only applies when horizontal sizing fits the list).
+    pub fn with_item_height(mut self, height: Pixels) -> Self {
+        self.fixed_item_height = Some(height);
+        self
+    }
+
     /// Selects a specific list item for measurement.
     pub fn with_width_from_item(mut self, item_index: Option<usize>) -> Self {
         self.item_to_measure_index = item_index.unwrap_or(0);

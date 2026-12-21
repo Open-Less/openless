@@ -6,7 +6,7 @@ use openless_core::{SelectionPhase as Phase, SelectionSnapshot, SessionId};
 use std::sync::Arc;
 
 pub(super) struct Preview {
-    id: SessionId,
+    pub(super) id: SessionId,
     window: ToolWindow<Draft>,
 }
 impl Preview {
@@ -43,6 +43,51 @@ impl Workspace {
             },
         );
     }
+    pub(crate) fn has_selection_preview(&self, id: SessionId) -> bool {
+        self.overlay.selection.as_ref().is_some_and(|v| v.id == id)
+    }
+
+    pub(crate) fn selection_confirm_closed(&mut self, id: SessionId) {
+        if self.overlay.selection.as_ref().is_some_and(|v| v.id == id) {
+            self.overlay.selection = None;
+        }
+    }
+
+    pub(crate) fn restore_selection_preview(
+        &mut self,
+        id: SessionId,
+        source: SharedString,
+        text: String,
+        error: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(view) = &self.overlay.selection {
+            if view.id != id {
+                return;
+            }
+            if let Some(previous) = self.overlay.selection.take() {
+                previous.window.dismiss(cx);
+            }
+        }
+        match Draft::open_with_error(
+            self.desktop.clone(),
+            id,
+            source.to_string(),
+            text,
+            Some(error),
+            self.lang,
+            self.p,
+            cx,
+        ) {
+            Ok(window) => {
+                self.overlay.selection = Some(Preview { id, window });
+            }
+            Err(e) => {
+                self.toast(e.to_string(), true, cx);
+            }
+        }
+    }
+
     pub(super) fn selection_window(
         &mut self,
         selection: &SelectionSnapshot,
@@ -131,6 +176,19 @@ impl Draft {
         p: Palette,
         cx: &mut App,
     ) -> anyhow::Result<ToolWindow<Self>> {
+        Self::open_with_error(desktop, id, source, result, None, lang, p, cx)
+    }
+
+    pub(crate) fn open_with_error(
+        desktop: Arc<Desktop>,
+        id: SessionId,
+        source: String,
+        result: String,
+        error: Option<SharedString>,
+        lang: Language,
+        p: Palette,
+        cx: &mut App,
+    ) -> anyhow::Result<ToolWindow<Self>> {
         ToolWindow::open(
             lang.t("selectionPolishPreview.title"),
             [605., 462.],
@@ -148,7 +206,7 @@ impl Draft {
                     id,
                     source: source.into(),
                     input,
-                    error: None,
+                    error,
                     busy: false,
                     lang,
                     p,
@@ -164,51 +222,49 @@ impl Draft {
         }
         let text = self.input.read(cx).value().to_string();
         if text.trim().is_empty() {
+            self.error = Some(self.lang.t("desktop.emptyTextError"));
             self.input.update(cx, |v, cx| v.focus(w, cx));
+            cx.notify();
             return;
         }
         self.busy = true;
         self.error = None;
         let core = self.desktop.core.clone();
+        let messages = self.desktop.messages.clone();
+        let lang = self.lang;
         let id = self.id;
-        let task = tokio::spawn(async move {
-            core.services().selection.confirm(id, Some(text)).await
+        let source = self.source.clone();
+        // Close the preview window before confirming so OS focus returns cleanly
+        // to the original target window before reactivation/paste runs.
+        w.remove_window();
+        let _ = messages.try_send(crate::HostMessage::SelectionConfirmClosed(id));
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            if let Err(error) = core.services().selection.confirm(id, Some(text.clone())).await {
+                let (phase, notice) = crate::selection_voice::map_selection_error(lang, &error);
+                log::warn!(
+                    "Selection polish preview confirm failed ({:?}): {}",
+                    error.code,
+                    error.message
+                );
+                let recoverable = core
+                    .services()
+                    .selection
+                    .snapshot()
+                    .await
+                    .is_ok_and(|snap| snap.session_id == Some(id) && snap.phase == Phase::Preview);
+                if recoverable {
+                    let _ = messages.try_send(crate::HostMessage::SelectionRestorePreview {
+                        id,
+                        source,
+                        text,
+                        error: notice,
+                    });
+                } else {
+                    let _ = messages.try_send(crate::HostMessage::SelectionNotice(phase, notice));
+                }
+            }
         });
-        cx.spawn_in(w, async move |view, cx| {
-            let result = task.await;
-            let _ = view.update_in(cx, |s, w, cx| match result {
-                Ok(Ok(())) => w.remove_window(),
-                Ok(Err(error)) => {
-                    let settled = matches!(
-                        error.code,
-                        openless_core::BackendErrorCode::Cancelled
-                            | openless_core::BackendErrorCode::InvalidState
-                            | openless_core::BackendErrorCode::InvalidArgument
-                            | openless_core::BackendErrorCode::Busy
-                            | openless_core::BackendErrorCode::OutcomeUnknown
-                    );
-                    let (phase, text) = crate::selection_voice::map_selection_error(s.lang, &error);
-                    if settled {
-                        let _ = s
-                            .desktop
-                            .messages
-                            .try_send(crate::HostMessage::SelectionNotice(phase, text));
-                        w.remove_window();
-                    } else {
-                        s.busy = false;
-                        s.error = Some(text);
-                        cx.notify();
-                    }
-                }
-                Err(_) => {
-                    s.busy = false;
-                    s.error = Some(s.lang.t("common.operationFailed"));
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-        cx.notify()
     }
 }
 impl Render for Draft {
@@ -272,8 +328,12 @@ impl Render for Draft {
                 false,
                 self.busy,
             ))
-            .when_some(self.error.clone(), |d, text| {
-                d.child(paragraph(text, 13., p.red))
+            .child(crate::motion::Disclosure {
+                id: "selection-draft-error".into(),
+                body: self
+                    .error
+                    .clone()
+                    .map(|text| div().child(paragraph(text, 13., p.red))),
             })
             .child(
                 row()
@@ -287,17 +347,28 @@ impl Render for Draft {
                                 }
                             })),
                     )
-                    .child(
-                        p.primary(
-                            "apply",
-                            l.t(if self.busy {
-                                "common.loading"
-                            } else {
-                                "selectionPolishPreview.confirmReplace"
-                            }),
+                    .child({
+                        let settled = l.t("selectionPolishPreview.confirmReplace");
+                        let name = l.t(if self.busy {
+                            "common.loading"
+                        } else {
+                            "selectionPolishPreview.confirmReplace"
+                        });
+                        p.morph(
+                            "selection-apply-morph",
+                            p.solid("apply", p.ink)
+                                .named(name)
+                                .when_else(
+                                    self.busy,
+                                    |d| d.opacity(0.6).cursor_default(),
+                                    |d| d.on_press(cx.listener(|s, _, w, cx| s.confirm(w, cx))),
+                                ),
+                            settled,
+                            p.bg,
                         )
-                        .on_press(cx.listener(|s, _, w, cx| s.confirm(w, cx))),
-                    ),
+                        .pad_x(16.)
+                        .busy(self.busy)
+                    }),
             );
         crate::access::root(body, self.id.to_string())
     }

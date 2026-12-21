@@ -26,6 +26,7 @@ pub(super) struct Search {
     input: Option<Entity<InputState>>,
     saving: bool,
     failed: bool,
+    form_error: Option<(SharedString, bool)>,
 }
 impl Search {
     fn provider(&self) -> &str {
@@ -138,7 +139,10 @@ impl Workspace {
         if state.field() == Some("apiKey")
             && data["apiKey"].as_str().is_none_or(|v| v.trim().is_empty())
         {
-            return self.toast(self.t("settings.providers.apiKeyMissing"), true, cx);
+            let err = self.t("settings.providers.apiKeyMissing");
+            self.settings.advanced.search.form_error = Some((err, false));
+            cx.notify();
+            return;
         }
         if state.field() == Some("endpoint")
             && !url::Url::parse(data["endpoint"].as_str().unwrap_or("")).is_ok_and(|url| {
@@ -148,8 +152,12 @@ impl Workspace {
                     && url.password().is_none()
             })
         {
-            return self.toast(self.t("settings.providers.endpointInvalid"), true, cx);
+            let err = self.t("settings.providers.endpointInvalid");
+            self.settings.advanced.search.form_error = Some((err, false));
+            cx.notify();
+            return;
         }
+        state.form_error = None;
         let next = SecretValue::new(data.to_string());
         let before = state
             .original
@@ -166,7 +174,7 @@ impl Workspace {
                 anyhow::ensure!(
                     current.as_ref().map(SecretValue::expose_secret)
                         == before.as_ref().map(SecretValue::expose_secret),
-                    "Search configuration changed"
+                    "__SEARCH_CONFLICT__"
                 );
                 core.set_credential(key, SecretValue::new(next.expose_secret()))
                     .await?;
@@ -181,9 +189,18 @@ impl Workspace {
                 match result {
                     Ok(value) => {
                         state.original = Some(value);
+                        state.form_error = None;
                         s.toast(s.t("common.saved"), false, cx)
                     }
-                    Err(_) => s.toast(s.t("channelEditor.saveFailed"), true, cx),
+                    Err(e) => {
+                        let conflict = e.to_string().contains("__SEARCH_CONFLICT__");
+                        let msg = s.t(if conflict {
+                            "desktop.searchConflict"
+                        } else {
+                            "channelEditor.saveFailed"
+                        });
+                        s.settings.advanced.search.form_error = Some((msg, conflict));
+                    }
                 }
             },
         );
@@ -204,8 +221,15 @@ impl Workspace {
         }
         let Some(data) = &state.data else {
             return self
-                .group_card("")
-                .child(crate::skeleton::settings_rows("search-settings-skel", p, 3));
+                .group_card("settings.advancedPages.webSearchTitle")
+                .child(crate::skeleton::settings_rows_sized(
+                    "search-settings-skel",
+                    p,
+                    2,
+                    42.,
+                    12.,
+                    4.,
+                ));
         };
         if state.input.is_none()
             && let Some(field) = state.field()
@@ -245,53 +269,96 @@ impl Workspace {
             s.settings.advanced.search.switch(PROVIDERS[i], cx);
             cx.notify()
         });
+        let save_label = self.t("channelEditor.save");
+        let save_name = self.t(if state.saving {
+            "common.saving"
+        } else {
+            "channelEditor.save"
+        });
+        let hybrid_block = (current == "hybrid").then(|| {
+            col()
+                .pt(dp(10.))
+                .gap(dp(10.))
+                .child(paragraph(self.t("desktop.searchCaution"), 13., p.muted))
+                .child(
+                    row().child(
+                        p.button("details", self.t("desktop.details"))
+                            .child(icon("external", 12., p.muted))
+                            .on_press(self.click(cx, |_, _, cx| {
+                                cx.open_url("https://api-docs.deepseek.com/guides/search/")
+                            })),
+                    ),
+                )
+        });
+        let input_block = state.input.as_ref().map(|input| {
+            let secret = state.field() == Some("apiKey");
+            let title = if !secret {
+                "SearXNG URL"
+            } else if current == "hybrid" {
+                "DeepSeek API Key"
+            } else {
+                "API Key"
+            };
+            col()
+                .pt(dp(10.))
+                .gap(dp(10.))
+                .child(label(title, 13., p.text))
+                .child(
+                    Input::new(input)
+                        .disabled(state.saving)
+                        .rounded(radius::inner(radius::CARD, 16.))
+                        .h(dp(37.))
+                        .when(secret, |i| i.mask_toggle()),
+                )
+                .when(!secret, |d| {
+                    d.child(paragraph(self.t("desktop.searchEndpoint"), 12., p.muted))
+                })
+        });
         self.group_card("settings.advancedPages.webSearchTitle")
-            .gap(dp(10.))
             .child(self.setting("desktop.searchProvider", "", picker))
-            .when(current == "hybrid", |d| {
-                d.child(paragraph(self.t("desktop.searchCaution"), 13., p.muted))
-                    .child(
-                        row().child(
-                            p.button("details", self.t("desktop.details"))
-                                .child(icon("external", 12., p.muted))
-                                .on_press(self.click(cx, |_, _, cx| {
-                                    cx.open_url("https://api-docs.deepseek.com/guides/search/")
-                                })),
-                        ),
-                    )
+            .child(crate::motion::Disclosure {
+                id: "search-hybrid-caution".into(),
+                body: hybrid_block,
             })
-            .when_some(state.input.as_ref(), |d, input| {
-                let secret = state.field() == Some("apiKey");
-                let title = if !secret {
-                    "SearXNG URL"
-                } else if current == "hybrid" {
-                    "DeepSeek API Key"
-                } else {
-                    "API Key"
-                };
-                d.child(label(title, 13., p.text))
-                    .child(
-                        Input::new(input)
-                            .disabled(state.saving)
-                            .rounded(dp(12.))
-                            .h(dp(37.))
-                            .when(secret, |i| i.mask_toggle()),
-                    )
-                    .when(!secret, |d| {
-                        d.child(paragraph(self.t("desktop.searchEndpoint"), 12., p.muted))
-                    })
+            .child(crate::motion::Disclosure {
+                id: "search-provider-input".into(),
+                body: input_block,
+            })
+            .child(crate::motion::Disclosure {
+                id: "search-form-error".into(),
+                body: state.form_error.clone().map(|(err, conflict)| {
+                    row()
+                        .w_full()
+                        .pt(dp(8.))
+                        .gap(dp(10.))
+                        .child(paragraph(err, 12.5, p.red).flex_1())
+                        .when(conflict, |d| {
+                            d.child(
+                                p.button("reload-search", self.t("common.refresh"))
+                                    .on_press(self.click(cx, |s, _, cx| {
+                                        s.settings.advanced.search.form_error = None;
+                                        s.fetch_search_settings(cx);
+                                    })),
+                            )
+                        })
+                }),
             })
             .child(
-                row().justify_end().child(
-                    p.primary(
-                        "save-search",
-                        self.t(if state.saving {
-                            "common.saving"
-                        } else {
-                            "channelEditor.save"
-                        }),
+                row().pt(dp(10.)).justify_end().child(
+                    p.morph(
+                        "save-search-morph",
+                        p.solid("save-search", p.ink)
+                            .named(save_name)
+                            .when_else(
+                                state.saving,
+                                |d| d.opacity(0.6).cursor_default(),
+                                |d| d.on_press(self.click(cx, |s, _, cx| s.save_search(cx))),
+                            ),
+                        save_label,
+                        p.bg,
                     )
-                    .on_press(self.click(cx, |s, _, cx| s.save_search(cx))),
+                    .pad_x(16.)
+                    .busy(state.saving),
                 ),
             )
     }

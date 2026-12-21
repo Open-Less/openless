@@ -11,7 +11,7 @@ on:
       platform:
         description: Select all platforms, the three desktop builds, or a specific area
         type: choice
-        options: [auto, all, frontend, desktop, macos, windows, android, harmony, linux, linux-x11, capsule]
+        options: [auto, all, frontend, desktop, macos, windows, linux, linux-x11, capsule]
         default: auto
       macos_runner:
         description: macOS runner (fallback to xcode-27 or macos-15-intel when hosted macos-latest ARM64 pool is saturated)
@@ -36,10 +36,8 @@ jobs:
       frontend: ${{ steps.impact.outputs.frontend }}
       macos: ${{ steps.impact.outputs.macos }}
       windows: ${{ steps.impact.outputs.windows }}
-      android: ${{ steps.impact.outputs.android }}
-      android_emulator: ${{ steps.impact.outputs.android_emulator }}
-      harmony: ${{ steps.impact.outputs.harmony }}
       linux: ${{ steps.impact.outputs.linux }}
+      ios: ${{ steps.impact.outputs.ios }}
       capsule: ${{ steps.impact.outputs.capsule }}
     steps:
       - uses: actions/checkout@v6
@@ -50,7 +48,7 @@ jobs:
 
       - uses: actions/setup-node@v6
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Verify single-source version synchronization
         id: version
@@ -75,7 +73,7 @@ jobs:
             --platform "$INPUT_PLATFORM" --labels "$PR_LABELS" --github-output
 
   frontend:
-    name: Frontend Bundle
+    name: Frontend Bundle & Contracts
     needs: [plan]
     if: needs.plan.outputs.frontend == 'true'
     runs-on: ubuntu-latest
@@ -87,30 +85,68 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/build-frontend
+        id: frontend
         with:
           source-sha: ${{ github.sha }}
-          artifact-name: ci-frontend-dist
 
-  frontend-contracts:
-    name: Frontend & Contracts
-    needs: [frontend]
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+      - uses: ./.github/actions/setup-node-deps
+        if: steps.frontend.outputs.cache-hit == 'true'
+
+      - name: Run full frontend contract suite
+        run: node scripts/cicd/cli.mjs check frontend --prebuilt-dist openless-all/app/dist
+
+  ios:
+    name: iOS Checks
+    needs: [plan]
+    if: >-
+      needs.plan.outputs.ios == 'true' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: xcode-27
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
         with:
           submodules: false
           persist-credentials: false
 
-      - uses: actions/download-artifact@v7
+      - uses: actions/setup-node@v6
         with:
-          name: ci-frontend-dist
-          path: openless-all/app/dist
+          node-version: '24'
 
-      - uses: ./.github/actions/setup-node-deps
+      - name: Resolve Xcode version
+        id: xcode
+        run: echo "version=$(xcodebuild -version | tr '\n' '-')" >> "$GITHUB_OUTPUT"
 
-      - name: Run full frontend contract suite
-        run: node scripts/cicd/cli.mjs check frontend --prebuilt-dist openless-all/app/dist
+      - uses: ./.github/actions/setup-rust
+        id: rust
+        with:
+          components: clippy
+          cache-key: ios-host-${{ steps.xcode.outputs.version }}
+          profile: check
+          workspaces: |
+            openless-all/app -> target
+            openless-all/ios/CoreHost -> target
+
+      - uses: ./.github/actions/cache-ios-native
+        with:
+          xcode-version: ${{ steps.xcode.outputs.version }}
+
+      - name: Prepare LocalSpeech xcframeworks
+        run: bash openless-all/ios/scripts/bootstrap-local-speech.sh
+
+      - name: Test LocalSpeech SwiftPM package
+        run: swift test --package-path openless-all/ios/Packages/LocalSpeech
+
+      - name: Run iOS host, SwiftPM, prediction and audio checks
+        run: node scripts/cicd/cli.mjs check ios --skip-core-tests
+
+      - uses: ./.github/actions/save-rust-target-cache
+        with:
+          hit: ${{ steps.rust.outputs.target-cache-hit }}
+          key: ${{ steps.rust.outputs.target-cache-key }}
+          paths: ${{ steps.rust.outputs.target-cache-paths }}
+          save: ${{ steps.rust.outputs.target-cache-save }}
 
   macos:
     name: macOS Checks
@@ -131,7 +167,19 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Install macOS DMG layout test dependencies
+        run: >-
+          python3 -m pip install --quiet --disable-pip-version-check
+          --target "$RUNNER_TEMP/macos-dmg-python" --require-hashes
+          -r openless-all/macos/scripts/macos-dmg-requirements.txt
+
+      - name: Test macOS DMG layout script
+        env:
+          PYTHONPATH: ${{ runner.temp }}/macos-dmg-python
+        run: python3 openless-all/macos/scripts/macos-dmg-layout.test.py
+
       - uses: ./.github/actions/setup-rust
+        id: rust
         with:
           cache-key: gpui-macos-${{ runner.arch }}
           profile: check
@@ -141,15 +189,12 @@ jobs:
         run: node scripts/cicd/cli.mjs check macos
 
       - uses: ./.github/actions/smoke-desktop
-
-      - name: Upload macOS Cargo timings
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v6
+      - uses: ./.github/actions/save-rust-target-cache
         with:
-          name: ci-cargo-timings-macos
-          path: openless-all/desktop/target/cargo-timings/*.html
-          if-no-files-found: ignore
-          retention-days: 5
+          hit: ${{ steps.rust.outputs.target-cache-hit }}
+          key: ${{ steps.rust.outputs.target-cache-key }}
+          paths: ${{ steps.rust.outputs.target-cache-paths }}
+          save: ${{ steps.rust.outputs.target-cache-save }}
 
   windows:
     name: Windows Checks
@@ -177,6 +222,7 @@ jobs:
       - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
 
       - uses: ./.github/actions/setup-rust
+        id: rust
         with:
           cache-key: gpui-windows-x64
           profile: check
@@ -186,15 +232,12 @@ jobs:
         run: node scripts/cicd/cli.mjs check windows
 
       - uses: ./.github/actions/smoke-desktop
-
-      - name: Upload Windows Cargo timings
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v6
+      - uses: ./.github/actions/save-rust-target-cache
         with:
-          name: ci-cargo-timings-windows
-          path: openless-all/desktop/target/cargo-timings/*.html
-          if-no-files-found: ignore
-          retention-days: 5
+          hit: ${{ steps.rust.outputs.target-cache-hit }}
+          key: ${{ steps.rust.outputs.target-cache-key }}
+          paths: ${{ steps.rust.outputs.target-cache-paths }}
+          save: ${{ steps.rust.outputs.target-cache-save }}
 
   capsule:
     name: Shared capsule behavior
@@ -207,21 +250,19 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-rust
+        id: rust
         with:
           components: clippy
           cache-key: capsule
+          registry-key: linux-cargo-registry
+          registry-workspaces: |
+            openless-all/app -> target
+            openless-all/desktop/linux -> target
           profile: check
           workspaces: openless-all/app -> ../desktop/linux/target
       - run: node scripts/cicd/cli.mjs check capsule --shared-only
 
-  android:
-    name: Android Checks
-    needs: [plan, frontend]
-    if: needs.plan.outputs.android == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 55
-    steps:
-      - uses: actions/checkout@v6
+      - uses: ./.github/actions/save-rust-target-cache
         with:
           submodules: false
           persist-credentials: false
@@ -370,6 +411,10 @@ jobs:
             ${{ runner.temp }}/openless-harmony-cache/mobile-rime/harmony/install
             ${{ runner.temp }}/openless-harmony-cache/mobile-rime/data
           key: ${{ steps.harmony_rime_cache.outputs.cache-primary-key }}
+          hit: ${{ steps.rust.outputs.target-cache-hit }}
+          key: ${{ steps.rust.outputs.target-cache-key }}
+          paths: ${{ steps.rust.outputs.target-cache-paths }}
+          save: ${{ steps.rust.outputs.target-cache-save }}
 
   linux:
     name: Linux Checks
@@ -392,35 +437,23 @@ jobs:
           profile: linux-host
 
       - uses: ./.github/actions/setup-rust
+        id: rust
         with:
-          components: clippy
-          cache-key: linux-host-checks
-          profile: check
-          cache-on-failure: 'false'
-          workspaces: |
+          cache-key: linux-checks
+          registry-key: linux-cargo-registry
+          registry-workspaces: |
             openless-all/app -> target
             openless-all/desktop/linux -> target
+          profile: check
+          cache-on-failure: 'false'
+          workspaces: openless-all/desktop/linux -> target
 
       - name: Build GPUI and check the Linux host
         if: inputs.platform != 'linux-x11'
-        run: node scripts/cicd/cli.mjs check linux --no-package
+        run: node scripts/cicd/cli.mjs check linux --no-package --build-only
 
       - uses: ./.github/actions/smoke-desktop
         if: inputs.platform != 'linux-x11'
-
-      - name: Verify shared core and Linux host boundaries
-        if: inputs.platform != 'linux-x11'
-        working-directory: openless-all/app
-        run: |
-          cargo test --locked -p openless-core -p openless-harmony-host
-          cargo clippy --locked -p openless-core --all-targets -- -D warnings
-          cargo test --locked --manifest-path crates/openless-desktop-host/Cargo.toml --target-dir target --test remote_tls
-          pwsh -NoProfile -File scripts/check-core-deps.ps1
-          pwsh -NoProfile -File scripts/check-core-deps.ps1 openless-linux-host
-          pwsh -NoProfile -File scripts/check-core-secret-surface.ps1
-          pwsh -NoProfile -File scripts/check-core-test-isolation.ps1
-          pwsh -NoProfile -File scripts/check-core-runtime-seam.ps1
-          pwsh -NoProfile -File ../linux/scripts/check-linux-public-surface.ps1
 
       - name: Exercise real X11 clipboard transfers
         if: contains(github.event.pull_request.labels.*.name, 'ci:validate-linux') || inputs.platform == 'linux' || inputs.platform == 'linux-x11'
@@ -431,6 +464,154 @@ jobs:
           xvfb-run -a --server-args='-screen 0 1280x1024x24 -noreset' \
             cargo test --locked -p openless-linux-host --lib references_x11_ -- --ignored --test-threads=1
 
+      - uses: ./.github/actions/save-rust-target-cache
+        with:
+          hit: ${{ steps.rust.outputs.target-cache-hit }}
+          key: ${{ steps.rust.outputs.target-cache-key }}
+          paths: ${{ steps.rust.outputs.target-cache-paths }}
+          save: ${{ steps.rust.outputs.target-cache-save }}
+
+  linux-contracts:
+    name: Linux Host Contracts
+    needs: [plan]
+    if: needs.plan.outputs.linux == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: false
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - uses: ./.github/actions/setup-linux-deps
+
+      - uses: ./.github/actions/setup-rust
+        id: rust
+        with:
+          components: clippy
+          cache-key: linux-contracts
+          registry-key: linux-cargo-registry
+          registry-workspaces: |
+            openless-all/app -> target
+            openless-all/desktop/linux -> target
+          profile: check
+          cache-on-failure: 'false'
+          workspaces: openless-all/app -> target
+
+      - name: Test and lint the Linux host and runtime contracts
+        run: node scripts/cicd/cli.mjs check linux --contracts-only
+
+      - uses: ./.github/actions/save-rust-target-cache
+        with:
+          hit: ${{ steps.rust.outputs.target-cache-hit }}
+          key: ${{ steps.rust.outputs.target-cache-key }}
+          paths: ${{ steps.rust.outputs.target-cache-paths }}
+          save: ${{ steps.rust.outputs.target-cache-save }}
+
+  core-tests:
+    name: Shared Core Tests
+    needs: [plan]
+    if: >-
+      needs.plan.outputs.linux == 'true' || needs.plan.outputs.macos == 'true' ||
+      needs.plan.outputs.windows == 'true' || needs.plan.outputs.ios == 'true' ||
+      needs.plan.outputs.capsule == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: false
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - uses: ./.github/actions/setup-rust
+        id: rust
+        with:
+          cache-key: core-tests
+          registry-key: linux-cargo-registry
+          registry-workspaces: |
+            openless-all/app -> target
+            openless-all/desktop/linux -> target
+          profile: check
+          cache-on-failure: 'false'
+          workspaces: openless-all/app -> target
+
+      - name: Test shared Core and ask host
+        working-directory: openless-all/app
+        run: cargo test --locked -p openless-core -p openless-ask-host
+
+      - uses: ./.github/actions/save-rust-target-cache
+        with:
+          hit: ${{ steps.rust.outputs.target-cache-hit }}
+          key: ${{ steps.rust.outputs.target-cache-key }}
+          paths: ${{ steps.rust.outputs.target-cache-paths }}
+          save: ${{ steps.rust.outputs.target-cache-save }}
+
+  core-lints:
+    name: Shared Core Lints & Boundaries
+    needs: [plan]
+    if: >-
+      needs.plan.outputs.linux == 'true' || needs.plan.outputs.macos == 'true' ||
+      needs.plan.outputs.windows == 'true' || needs.plan.outputs.ios == 'true' ||
+      needs.plan.outputs.capsule == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: false
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - uses: ./.github/actions/setup-linux-deps
+
+      - uses: ./.github/actions/setup-rust
+        id: rust
+        with:
+          components: clippy
+          cache-key: core-lints
+          registry-key: linux-cargo-registry
+          registry-workspaces: |
+            openless-all/app -> target
+            openless-all/desktop/linux -> target
+          profile: check
+          cache-on-failure: 'false'
+          workspaces: openless-all/app -> target
+
+      - name: Lint shared Core and test desktop host TLS contracts
+        working-directory: openless-all/app
+        run: |
+          cargo clippy --locked -p openless-core --all-targets -- -D warnings
+          cargo test --locked --manifest-path crates/openless-desktop-host/Cargo.toml --target-dir target --test remote_tls
+
+      - name: Verify shared core and Linux host boundaries
+        working-directory: openless-all/app
+        run: |
+          node scripts/filesystem-native-crosscheck.mjs --host-only
+          pwsh -NoProfile -File scripts/check-core-deps.ps1
+          pwsh -NoProfile -File scripts/check-core-deps.ps1 openless-linux-host
+          pwsh -NoProfile -File scripts/check-core-secret-surface.ps1
+          pwsh -NoProfile -File scripts/check-core-test-isolation.ps1
+          pwsh -NoProfile -File scripts/check-core-runtime-seam.ps1
+          pwsh -NoProfile -File ../linux/scripts/check-linux-public-surface.ps1
+
+      - uses: ./.github/actions/save-rust-target-cache
+        with:
+          hit: ${{ steps.rust.outputs.target-cache-hit }}
+          key: ${{ steps.rust.outputs.target-cache-key }}
+          paths: ${{ steps.rust.outputs.target-cache-paths }}
+          save: ${{ steps.rust.outputs.target-cache-save }}
+
   linux-packages:
     needs: plan
     if: needs.plan.outputs.linux == 'true' && inputs.platform != 'linux-x11' && inputs.platform != 'desktop'
@@ -438,11 +619,24 @@ jobs:
     with:
       source_sha: ${{ github.sha }}
       ci: true
+      mode: fast
+      remote_objects: ${{ vars.OPENLESS_LINUX_REMOTE_OBJECTS == 'true' }}
 
   ci-gate:
     name: CI Gate
     if: always()
-    needs: [plan, frontend, frontend-contracts, macos, windows, capsule, android, harmony, linux, linux-packages]
+    needs:
+      - plan
+      - frontend
+      - ios
+      - macos
+      - windows
+      - capsule
+      - linux
+      - linux-contracts
+      - core-tests
+      - core-lints
+      - linux-packages
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -450,13 +644,14 @@ jobs:
         env:
           PLAN: ${{ needs.plan.result }}
           FRONTEND: ${{ needs.frontend.result }}
-          FRONTEND_CONTRACTS: ${{ needs.frontend-contracts.result }}
+          IOS: ${{ needs.ios.result }}
           MACOS: ${{ needs.macos.result }}
           WINDOWS: ${{ needs.windows.result }}
           CAPSULE: ${{ needs.capsule.result }}
-          ANDROID: ${{ needs.android.result }}
-          HARMONY: ${{ needs.harmony.result }}
           LINUX: ${{ needs.linux.result }}
+          LINUX_CONTRACTS: ${{ needs.linux-contracts.result }}
+          CORE_TESTS: ${{ needs.core-tests.result }}
+          CORE_LINTS: ${{ needs.core-lints.result }}
           LINUX_PACKAGES: ${{ needs.linux-packages.result }}
         run: |
           set -euo pipefail
@@ -464,13 +659,14 @@ jobs:
           failed=()
           for pair in \
             "frontend:$FRONTEND" \
-            "frontend-contracts:$FRONTEND_CONTRACTS" \
+            "ios:$IOS" \
             "macos:$MACOS" \
             "windows:$WINDOWS" \
             "capsule:$CAPSULE" \
-            "android:$ANDROID" \
-            "harmony:$HARMONY" \
             "linux:$LINUX" \
+            "linux-contracts:$LINUX_CONTRACTS" \
+            "core-tests:$CORE_TESTS" \
+            "core-lints:$CORE_LINTS" \
             "linux-packages:$LINUX_PACKAGES"; do
             name="${pair%%:*}"
             res="${pair##*:}"

@@ -10,13 +10,17 @@ use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::{AnyClass, AnyObject, Bool};
 use objc2::{msg_send, sel};
 use openless_core::{
-    AudioConsumer, BackendError, BackendErrorCode, DictationContext, SessionId, TextStreamSink,
-    TranscriptOutput, TranscriptionEngine, TranscriptionSession,
+    AudioConsumer, BackendError, BackendErrorCode, DictationContext, LocalAsrPreparePhase,
+    LocalAsrPrepareProgress, LocalAsrRuntimeKind, SessionId, TextStreamSink, TranscriptOutput,
+    TranscriptionEngine, TranscriptionSession,
 };
 use parking_lot::Mutex;
 
 use crate::asr::wav::encode_wav_16k_mono;
 use crate::asr::RawTranscript;
+
+#[path = "apple_speech_analyzer.rs"]
+mod analyzer;
 
 const SF_AUTH_NOT_DETERMINED: i64 = 0;
 const SF_AUTH_DENIED: i64 = 1;
@@ -31,6 +35,8 @@ const FINAL_QUIESCENCE: Duration = Duration::from_secs(5);
 const AUTHORIZATION_WAIT: Duration = Duration::from_secs(30);
 const AVAILABILITY_WAIT: Duration = Duration::from_secs(3);
 const AVAILABILITY_POLL: Duration = Duration::from_millis(100);
+const NO_SPEECH_ERROR_DOMAIN: &str = "kAFAssistantErrorDomain";
+const NO_SPEECH_ERROR_CODE: i64 = 1110;
 
 /// Raw-pointer wrapper for `SFSpeechRecognitionTask`, used only to store the
 /// task handle from the spawn_blocking thread into
@@ -62,15 +68,20 @@ pub struct AppleSpeechAsr {
     locale: Option<String>,
     cancel_flag: Arc<AtomicBool>,
     active_task: Arc<Mutex<Option<SendableTask>>>,
+    model_progress: ModelProgress,
 }
 
+/// Receives the system speech model's download progress for the settings page.
+pub type ModelProgress = Arc<dyn Fn(LocalAsrPrepareProgress) + Send + Sync>;
+
 impl AppleSpeechAsr {
-    pub fn new(locale: Option<String>) -> Self {
+    pub fn new(locale: Option<String>, model_progress: ModelProgress) -> Self {
         Self {
             buffer: Mutex::new(Vec::new()),
             locale,
             cancel_flag: Arc::new(AtomicBool::new(false)),
             active_task: Arc::new(Mutex::new(None)),
+            model_progress,
         }
     }
 
@@ -95,6 +106,7 @@ impl AppleSpeechAsr {
         }
         let cancel_flag = Arc::clone(&self.cancel_flag);
         let active_task = Arc::clone(&self.active_task);
+        let model_progress = Arc::clone(&self.model_progress);
 
         let result = crate::desktop_host::runtime::spawn_blocking(move || {
             autoreleasepool(|_| {
@@ -104,6 +116,7 @@ impl AppleSpeechAsr {
                     locale.as_deref(),
                     &cancel_flag,
                     &active_task,
+                    model_progress,
                 )
             })
         })
@@ -134,7 +147,7 @@ impl AppleSpeechAsr {
 
 impl Default for AppleSpeechAsr {
     fn default() -> Self {
-        Self::new(None)
+        Self::new(None, Arc::new(|_| {}))
     }
 }
 
@@ -150,13 +163,33 @@ fn transcribe_pcm_blocking(
     locale: Option<&str>,
     cancel_flag: &AtomicBool,
     active_task: &Mutex<Option<SendableTask>>,
+    model_progress: ModelProgress,
 ) -> Result<RawTranscript> {
-    ensure_authorized()?;
-
     let samples: Vec<i16> = pcm
-        .chunks_exact(2)
-        .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|chunk| i16::from_le_bytes(*chunk))
         .collect();
+    let cancelled = || cancel_flag.load(Ordering::SeqCst);
+    match analyzer::transcribe(&samples, duration_ms, locale, &cancelled) {
+        analyzer::Outcome::Text(text) => {
+            log::info!(
+                "[apple-speech] SpeechAnalyzer finished: {} chars",
+                text.chars().count()
+            );
+            return Ok(RawTranscript { text, duration_ms });
+        }
+        analyzer::Outcome::Stopped => bail!("语音识别已取消"),
+        analyzer::Outcome::ModelMissing => install_model(locale, model_progress),
+        analyzer::Outcome::Unsupported => {}
+        analyzer::Outcome::Failed(error) => {
+            log::warn!("[apple-speech] SpeechAnalyzer failed: {error}")
+        }
+    }
+    log::info!("[apple-speech] using SFSpeechRecognizer");
+
+    ensure_authorized()?;
     let wav = encode_wav_16k_mono(&samples);
 
     use std::io::Write;
@@ -181,6 +214,44 @@ fn transcribe_pcm_blocking(
     let text = recognize_file(path_str, locale, duration_ms, cancel_flag, active_task)?;
 
     Ok(RawTranscript { text, duration_ms })
+}
+
+/// Downloads the model in the background; dictation uses the old engine meanwhile.
+fn install_model(locale: Option<&str>, report: ModelProgress) {
+    static INSTALLING: AtomicBool = AtomicBool::new(false);
+    if INSTALLING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let locale = locale.map(str::to_owned);
+    std::thread::spawn(move || {
+        let publish = |phase, percent, error| {
+            report(LocalAsrPrepareProgress {
+                runtime: LocalAsrRuntimeKind::Generic,
+                phase,
+                model_alias: PROVIDER_ID.into(),
+                label: locale.clone().unwrap_or_default(),
+                percent,
+                error,
+            })
+        };
+        log::info!("[apple-speech] downloading the SpeechAnalyzer model");
+        let last = std::cell::Cell::new(-1);
+        let outcome = analyzer::install(locale.as_deref(), &|fraction| {
+            let percent = (fraction * 100.0) as i32;
+            if last.replace(percent) != percent {
+                publish(LocalAsrPreparePhase::Model, Some(percent.into()), None);
+            }
+        });
+        // Cleared first so a dictation started from this event can retry.
+        INSTALLING.store(false, Ordering::Release);
+        if let analyzer::Outcome::Failed(error) = outcome {
+            log::warn!("[apple-speech] SpeechAnalyzer model download failed: {error}");
+            publish(LocalAsrPreparePhase::Failed, None, Some(error));
+        } else {
+            log::info!("[apple-speech] SpeechAnalyzer model is ready");
+            publish(LocalAsrPreparePhase::Finished, None, None);
+        }
+    });
 }
 
 fn ensure_authorized() -> Result<()> {
@@ -255,6 +326,8 @@ fn recognize_file(
     // SAFETY: `request` is an SFSpeechURLRecognitionRequest (the BOOL setter
     // comes from the parent class).
     let _: () = unsafe { msg_send![request, setShouldReportPartialResults: Bool::new(true)] };
+    // SAFETY: as above; the property exists since macOS 13.
+    let _: () = unsafe { msg_send![request, setAddsPunctuation: Bool::new(true)] };
 
     let shared = Arc::new(Mutex::new(RecognitionShared::default()));
     let shared_cb = Arc::clone(&shared);
@@ -512,6 +585,17 @@ fn extract_callback(
     result: *mut AnyObject,
     error: *mut AnyObject,
 ) -> (Option<RecognizedCallback>, Option<String>) {
+    if is_no_speech_error(error) {
+        // Silence is an empty transcript, not a failure; text already heard is kept.
+        return (
+            Some(RecognizedCallback {
+                text: String::new(),
+                utterance_ended: false,
+                is_final: true,
+            }),
+            None,
+        );
+    }
     let callback_error = if !error.is_null() {
         Some(ns_error_description(error))
     } else if result.is_null() {
@@ -857,6 +941,18 @@ fn ns_string_to_rust(ns: *mut AnyObject) -> String {
         .into_owned()
 }
 
+/// Matched by domain and code because the description is localized.
+fn is_no_speech_error(error: *mut AnyObject) -> bool {
+    if error.is_null() {
+        return false;
+    }
+    // SAFETY: `error` is a non-null NSError; `code` returns NSInteger (i64) and
+    // `domain` returns NSString.
+    let (code, domain): (i64, *mut AnyObject) =
+        unsafe { (msg_send![error, code], msg_send![error, domain]) };
+    code == NO_SPEECH_ERROR_CODE && ns_string_to_rust(domain) == NO_SPEECH_ERROR_DOMAIN
+}
+
 fn ns_error_description(error: *mut AnyObject) -> String {
     if error.is_null() {
         return "未知错误".to_string();
@@ -894,7 +990,9 @@ impl Drop for TempFileGuard<'_> {
 
 pub(crate) const PROVIDER_ID: &str = "apple-speech";
 
-pub(crate) struct AppleSpeechTranscriptionEngine;
+pub(crate) struct AppleSpeechTranscriptionEngine {
+    pub model_progress: ModelProgress,
+}
 
 struct AppleSpeechSession {
     provider: Arc<AppleSpeechAsr>,
@@ -912,6 +1010,7 @@ impl TranscriptionEngine for AppleSpeechTranscriptionEngine {
         context: Arc<DictationContext>,
         _partials: Arc<dyn TextStreamSink>,
     ) -> BoxFuture<'static, Result<Arc<dyn TranscriptionSession>, BackendError>> {
+        let model_progress = Arc::clone(&self.model_progress);
         Box::pin(async move {
             let locale = context
                 .polish
@@ -928,7 +1027,7 @@ impl TranscriptionEngine for AppleSpeechTranscriptionEngine {
                 .map_err(speech_error)?
                 .map_err(speech_error)?;
             Ok(Arc::new(AppleSpeechSession {
-                provider: Arc::new(AppleSpeechAsr::new(locale)),
+                provider: Arc::new(AppleSpeechAsr::new(locale, model_progress)),
                 finished: AtomicBool::new(false),
             }) as Arc<dyn TranscriptionSession>)
         })
@@ -991,7 +1090,7 @@ mod tests {
 
     #[test]
     fn buffer_duration_tracks_consumed_pcm() {
-        let asr = AppleSpeechAsr::new(None);
+        let asr = AppleSpeechAsr::default();
         assert_eq!(asr.buffer_duration_ms(), 0);
         asr.consume_pcm_chunk(&vec![0u8; 32_000]);
         assert_eq!(asr.buffer_duration_ms(), 1_000);
@@ -1001,7 +1100,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancelled_buffer_is_not_reactivated_by_transcribe() {
-        let asr = AppleSpeechAsr::new(None);
+        let asr = AppleSpeechAsr::default();
         asr.consume_pcm_chunk(&vec![0u8; 32_000]);
         asr.cancel_flag.store(true, Ordering::SeqCst);
         assert!(asr
@@ -1016,7 +1115,7 @@ mod tests {
     #[tokio::test]
     async fn cancelling_before_finish_is_polled_never_starts_recognition() {
         let session = AppleSpeechSession {
-            provider: Arc::new(AppleSpeechAsr::new(None)),
+            provider: Arc::new(AppleSpeechAsr::default()),
             finished: AtomicBool::new(false),
         };
         AudioConsumer::consume_pcm_chunk(&session, &vec![0u8; 32_000]);
@@ -1028,7 +1127,7 @@ mod tests {
 
     #[test]
     fn cancel_clears_buffer() {
-        let asr = AppleSpeechAsr::new(None);
+        let asr = AppleSpeechAsr::default();
         asr.consume_pcm_chunk(&vec![0u8; 32_000]);
         asr.cancel();
         assert_eq!(asr.buffer_duration_ms(), 0);
@@ -1036,7 +1135,7 @@ mod tests {
 
     #[tokio::test]
     async fn transcribe_empty_buffer_returns_empty() {
-        let asr = AppleSpeechAsr::new(None);
+        let asr = AppleSpeechAsr::default();
         let transcript = asr.transcribe().await.unwrap();
         assert_eq!(transcript.text, "");
         assert_eq!(transcript.duration_ms, 0);
@@ -1065,7 +1164,7 @@ mod tests {
 
     #[test]
     fn cancel_flag_defaults_false_and_set_by_cancel() {
-        let asr = AppleSpeechAsr::new(None);
+        let asr = AppleSpeechAsr::default();
         assert!(
             !asr.cancel_flag.load(Ordering::SeqCst),
             "取消标志初值应为 false"
@@ -1079,7 +1178,7 @@ mod tests {
 
     #[test]
     fn active_task_defaults_none() {
-        let asr = AppleSpeechAsr::new(None);
+        let asr = AppleSpeechAsr::default();
         assert!(
             asr.active_task.lock().is_none(),
             "尚未发起识别时 active_task 应为 None"
@@ -1102,7 +1201,7 @@ mod tests {
 
     #[test]
     fn cancel_on_empty_active_task_is_noop_and_sets_flag() {
-        let asr = AppleSpeechAsr::new(None);
+        let asr = AppleSpeechAsr::default();
         assert!(asr.active_task.lock().is_none());
         asr.cancel();
         assert!(asr.cancel_flag.load(Ordering::SeqCst));
@@ -1111,7 +1210,7 @@ mod tests {
 
     #[tokio::test]
     async fn transcribe_empty_buffer_short_circuits_before_flag_reset() {
-        let asr = AppleSpeechAsr::new(None);
+        let asr = AppleSpeechAsr::default();
         asr.cancel_flag.store(true, Ordering::SeqCst);
         let out = asr.transcribe().await.unwrap();
         assert_eq!(out.text, "");
@@ -1383,6 +1482,30 @@ mod tests {
         );
         assert_eq!(shared.acc.salvage(), "已经识别的内容");
         assert_eq!(shared.acc.salvage(), "已经识别的内容");
+    }
+
+    #[test]
+    fn only_the_no_speech_error_becomes_an_empty_final_result() {
+        autoreleasepool(|_| {
+            let ns_error = |domain: &str, code: i64| -> *mut AnyObject {
+                let domain = ns_string_from_str(domain).unwrap();
+                let cls = AnyClass::get("NSError").unwrap();
+                let info: *mut AnyObject = std::ptr::null_mut();
+                // SAFETY: valid NSString domain, NSInteger code and nil userInfo.
+                unsafe { msg_send![cls, errorWithDomain: domain, code: code, userInfo: info] }
+            };
+            let nil = std::ptr::null_mut();
+
+            let (result, error) =
+                extract_callback(nil, ns_error(NO_SPEECH_ERROR_DOMAIN, NO_SPEECH_ERROR_CODE));
+            let result = result.unwrap();
+            assert!(result.is_final && result.text.is_empty() && error.is_none());
+
+            for (domain, code) in [(NO_SPEECH_ERROR_DOMAIN, 1), ("other", NO_SPEECH_ERROR_CODE)] {
+                let (result, error) = extract_callback(nil, ns_error(domain, code));
+                assert!(result.is_none() && error.is_some());
+            }
+        });
     }
 
     #[test]

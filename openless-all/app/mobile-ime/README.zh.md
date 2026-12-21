@@ -8,7 +8,7 @@ Android 和鸿蒙直接链接 librime 1.17.0，共用本目录 C ABI 会话实�
 
 鸿蒙通过 `libopenless_harmony.so` 的 `rimeAsync` 在工作线程调用 C ABI；Android 通过 `libopenless_rime.so` 的 JNI 调用。两端都保留各自原生 IME 生命周期及文本提交接口。
 
-构建使用 `scripts/build-mobile-rime.py`，依赖、词库、编译产物在 `/data-win/openless-cache/mobile-rime`，可通过 `OPENLESS_CACHE_ROOT` 覆盖。引擎版本和输入资源修订固定在脚本中；开发构建不下载个人词库或上传按键数据。
+构建使用 `scripts/build-mobile-rime.py`，依赖、词库、编译产物默认放在 `${OPENLESS_CACHE_ROOT:-/data-win/openless-cache}/mobile-rime`。引擎版本和输入资源修订固定在脚本中；开发构建不下载个人词库或上传按键数据。
 
 首次构建：
 
@@ -41,7 +41,7 @@ Android 键盘导入会先校验并规范化快照：拒绝 `# no comment` 指�
 
 ## 云候选
 
-初次核对时，本机默认是开启云拼音的 libime；2026-10-18 再次核对时已改为 Rime / 雾凇，且额外启用万象 LTS 语法模型。移动端保留 librime；两端通过 `openless-core::ime_cloud` 使用 Fcitx5 默认的 GoogleCN 拼音协议。参考来源：[Fcitx5 cloudpinyin](https://github.com/fcitx/fcitx5-chinese-addons/tree/master/modules/cloudpinyin)。仅发送当前 2–64 字节的小写拼音及分隔符，不发送上下文、账号或个人词典，不记录查询或响应内容。没有可用性承诺；失败返回空候选，离线 Rime 不等待网络。
+移动端保留 librime；两端通过 `openless-core::ime_cloud` 使用 Fcitx5 默认的 GoogleCN 拼音协议。参考来源：[Fcitx5 cloudpinyin](https://github.com/fcitx/fcitx5-chinese-addons/tree/master/modules/cloudpinyin)。仅发送当前 2–64 字节的小写拼音及分隔符，不发送上下文、账号或个人词典，不记录查询或响应内容。没有可用性承诺；失败返回空候选，离线 Rime 不等待网络。
 
 默认关闭。鸿蒙在键盘工具中显示 Google 来源和发送说明，Android 在键盘设置中提供相同说明和开关。密码框、属性未知/私密输入及 Android 禁止个性化学习字段不查询。180 毫秒防抖、1.2 秒网络超时、64 KiB 响应上限；每次输入/切框均验证版本，旧结果不得显示或提交。开启开关后，首选本地候选保留，去重的云候选从第二位开始补充。
 

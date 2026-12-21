@@ -221,15 +221,17 @@ mod desktop {
                     async move { Ok(core.activate_style_pack(&id)?) },
                     |s, result, cx| {
                         if let Err(error) = result {
-                            s.toast(
-                                crate::error_map::map_toast(
-                                    &s.lang,
-                                    crate::error_map::ErrorScope::Generic,
-                                    &error.to_string(),
-                                ),
-                                true,
-                                cx,
-                            )
+                            let body = crate::error_map::map_toast(
+                                &s.lang,
+                                crate::error_map::ErrorScope::Generic,
+                                &error.to_string(),
+                            );
+                            let spec = crate::notifications::NotificationSpec::new(
+                                s.t("desktop.trayStyle"),
+                                body,
+                                crate::notifications::NotifKind::Error,
+                            );
+                            s.notify(spec, cx);
                         }
                         s.sync_tray();
                     },

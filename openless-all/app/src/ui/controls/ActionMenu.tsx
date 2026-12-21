@@ -99,9 +99,7 @@ export function ActionMenu({
                   <span className="ol-action-menu-item-body">
                     <span className="ol-action-menu-item-label">{item.label}</span>
                     {item.detail && (
-                      <span title={item.detail} className="ol-action-menu-item-detail">
-                        {item.detail}
-                      </span>
+                      <span className="ol-action-menu-item-detail">{item.detail}</span>
                     )}
                   </span>
                 </Menu.Item>

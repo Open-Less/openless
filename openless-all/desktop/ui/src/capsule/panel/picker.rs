@@ -262,9 +262,16 @@ impl Panel {
                 Picker::Language => "capsule.translationChangeFailed",
                 Picker::Style => "capsule.styleChangeFailed",
             };
-            let _ = self.desktop.messages.try_send(crate::HostMessage::Action(
-                openless_core::HostAction::Notify(self.lang.t(key).to_string()),
-            ));
+            self.picker_notice = Some(self.lang.t(key));
+            self.picker_notice_task = Some(cx.spawn(async move |this, cx| {
+                Timer::after(std::time::Duration::from_millis(3500)).await;
+                let _ = this.update(cx, |s, cx| {
+                    s.picker_notice = None;
+                    s.picker_notice_task = None;
+                    cx.notify();
+                });
+            }));
+            cx.notify();
         }
     }
 

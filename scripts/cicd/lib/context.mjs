@@ -21,7 +21,7 @@ export const IOS_ROOT = join(OPENLESS_ALL_ROOT, 'ios');
 export const HARMONY_ROOT = join(OPENLESS_ALL_ROOT, 'harmony');
 
 export const PINNED_RUST_TOOLCHAIN = '1.99.0';
-export const PINNED_NODE_MAJOR = '22';
+export const PINNED_NODE_MAJOR = '24';
 export const PINNED_ANDROID_NDK = '26.1.10909125';
 export const PINNED_ANDROID_API = '36';
 export const PINNED_ANDROID_BUILD_TOOLS = '36.0.0';

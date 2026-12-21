@@ -208,8 +208,15 @@ impl OpenAIRealtime {
     /// Validate authentication, model access and the GA session schema without recording
     /// or creating a response. This is deliberately not a recognition-quality test.
     pub(crate) async fn validate_connection(&self) -> Result<(), LLMError> {
+        self.validate_connection_with_timeout(CONNECT_TIMEOUT).await
+    }
+
+    pub(super) async fn validate_connection_with_timeout(
+        &self,
+        connect_timeout: Duration,
+    ) -> Result<(), LLMError> {
         let mut socket = tokio::time::timeout(
-            CONNECT_TIMEOUT,
+            connect_timeout,
             session::connect(
                 &self.config,
                 "This connection is being validated. Do not respond.",

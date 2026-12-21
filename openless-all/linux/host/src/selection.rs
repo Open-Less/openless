@@ -60,27 +60,40 @@ impl LinuxSelectionBridge for Fcitx5SelectionBridge {
             ))
         };
         if let Ok(text) = fcitx_result {
-            *self.active.lock().unwrap() = Some((session_id, NativeSelectionKind::Fcitx5, None));
-            return Ok(text);
+            if !text.trim().is_empty() {
+                *self.active.lock().unwrap() = Some((session_id, NativeSelectionKind::Fcitx5, None));
+                return Ok(text);
+            }
         }
         #[cfg(target_os = "linux")]
         if let Some(access) = &self.text_access {
             if let Ok(selection) = access.capture_selection() {
                 let text = selection.original().to_string();
-                *self.active.lock().unwrap() =
-                    Some((session_id, NativeSelectionKind::AtSpi(selection), None));
-                return Ok(text);
+                if !text.trim().is_empty() {
+                    *self.active.lock().unwrap() =
+                        Some((session_id, NativeSelectionKind::AtSpi(selection), None));
+                    return Ok(text);
+                }
             }
         }
         #[cfg(target_os = "linux")]
-        if let Ok(Some(text)) = crate::clipboard_fallback::read_primary_selection() {
-            *self.active.lock().unwrap() =
-                Some((session_id, NativeSelectionKind::PrimaryClipboard, None));
-            return Ok(text);
+        match crate::clipboard_fallback::read_primary_selection() {
+            Ok(Some(text)) if !text.trim().is_empty() => {
+                *self.active.lock().unwrap() =
+                    Some((session_id, NativeSelectionKind::PrimaryClipboard, None));
+                return Ok(text);
+            }
+            Err(error) if error.code == BackendErrorCode::PermissionDenied => {
+                return Err(BackendError::new(
+                    BackendErrorCode::InvalidArgument,
+                    "selectionPolishSecureInputBlocked",
+                ));
+            }
+            _ => {}
         }
         Err(BackendError::new(
-            BackendErrorCode::Unsupported,
-            "No selected text found via Fcitx5, AT-SPI, or PRIMARY selection",
+            BackendErrorCode::InvalidArgument,
+            "selectionPolishNoSelection",
         ))
     }
 
@@ -105,27 +118,59 @@ impl LinuxSelectionBridge for Fcitx5SelectionBridge {
         }
         match kind {
             NativeSelectionKind::Fcitx5 => {
-                if self.require_focus {
+                let result = if self.require_focus {
                     crate::fcitx5::apply_focused_selection_target(
                         &session_id.to_string(),
                         source,
                         replacement,
-                    )?;
+                    )
                 } else {
                     crate::fcitx5::apply_selection_target(
                         &session_id.to_string(),
                         source,
                         replacement,
-                    )?;
+                    )
+                };
+                match result {
+                    Ok(()) => {
+                        *applied = Some(replacement.to_string());
+                        Ok(InsertOutcome::Inserted)
+                    }
+                    Err(error) if error.code == BackendErrorCode::OutcomeUnknown => Err(error),
+                    Err(_error) => {
+                        #[cfg(target_os = "linux")]
+                        {
+                            crate::clipboard_fallback::copy_to_system_clipboard(replacement)?;
+                            *kind = NativeSelectionKind::PrimaryClipboard;
+                            *applied = Some(replacement.to_string());
+                            Ok(InsertOutcome::CopiedFallback)
+                        }
+                        #[cfg(not(target_os = "linux"))]
+                        {
+                            Err(_error)
+                        }
+                    }
                 }
-                *applied = Some(replacement.to_string());
-                Ok(InsertOutcome::Inserted)
             }
             #[cfg(target_os = "linux")]
-            NativeSelectionKind::AtSpi(selection) => {
-                selection.replace(source, replacement)?;
-                *applied = Some(replacement.to_string());
-                Ok(InsertOutcome::Inserted)
+            NativeSelectionKind::AtSpi(_) => {
+                let result = match kind {
+                    NativeSelectionKind::AtSpi(selection) => selection.replace(source, replacement),
+                    _ => unreachable!(),
+                };
+                match result {
+                    Ok(()) => {
+                        *applied = Some(replacement.to_string());
+                        Ok(InsertOutcome::Inserted)
+                    }
+                    Err(error) if error.code == BackendErrorCode::OutcomeUnknown => Err(error),
+                    Err(_) => {
+                        crate::clipboard_fallback::copy_to_system_clipboard(replacement)?;
+                        *kind = NativeSelectionKind::PrimaryClipboard;
+                        *applied = Some(replacement.to_string());
+                        Ok(InsertOutcome::CopiedFallback)
+                    }
+                }
             }
             NativeSelectionKind::PrimaryClipboard => {
                 #[cfg(target_os = "linux")]
@@ -147,38 +192,42 @@ impl LinuxSelectionBridge for Fcitx5SelectionBridge {
 
     fn revert_target(&self, session_id: SessionId) -> Result<(), BackendError> {
         let mut guard = self.active.lock().unwrap();
-        let Some((active_id, _, _)) = guard.as_ref() else {
+        let Some((active_id, kind, applied)) = guard.as_ref() else {
             return Err(BackendError::new(
                 BackendErrorCode::Cancelled,
                 "the Linux selection target is no longer active",
             ));
         };
+        let _ = applied;
         if *active_id != session_id {
             return Err(BackendError::new(
                 BackendErrorCode::Cancelled,
                 "the Linux selection target is stale",
             ));
         }
-        let (_, kind, applied) = guard.take().unwrap();
-        match kind {
+        let result = match kind {
             NativeSelectionKind::Fcitx5 => {
                 crate::fcitx5::revert_selection_target(&session_id.to_string())
             }
             #[cfg(target_os = "linux")]
             NativeSelectionKind::AtSpi(selection) => {
-                let expected = applied.ok_or_else(|| {
+                let expected = applied.as_deref().ok_or_else(|| {
                     BackendError::new(
                         BackendErrorCode::InvalidState,
                         "the Linux selection has not been applied",
                     )
                 })?;
-                selection.revert(&expected)
+                selection.revert(expected)
             }
             NativeSelectionKind::PrimaryClipboard => Err(BackendError::new(
                 BackendErrorCode::Unsupported,
                 "Revert is unavailable for clipboard-delivered selections; undo directly in the target app",
             )),
+        };
+        if result.is_ok() {
+            *guard = None;
         }
+        result
     }
 
     fn cancel_target(&self, session_id: SessionId) -> Result<(), BackendError> {
@@ -278,6 +327,15 @@ impl LinuxSelectionRuntime {
     }
 
     #[cfg(target_os = "linux")]
+    pub fn with_text_access(text_access: Arc<crate::text_access::TextAccess>) -> Self {
+        Self::with_bridge(Arc::new(Fcitx5SelectionBridge {
+            require_focus: false,
+            text_access: Some(text_access),
+            active: Mutex::new(None),
+        }))
+    }
+
+    #[cfg(target_os = "linux")]
     pub fn focused_with_text_access(text_access: Arc<crate::text_access::TextAccess>) -> Self {
         Self::with_bridge(Arc::new(Fcitx5SelectionBridge {
             require_focus: true,
@@ -350,11 +408,17 @@ impl LinuxSelectionRuntime {
             }
             tokio::task::spawn_blocking(move || {
                 let mut target = target.lock().expect("Linux selection target lock poisoned");
+                if crate::session_lifecycle::capture_blocked() {
+                    return Err(BackendError::new(
+                        BackendErrorCode::Cancelled,
+                        "selection capture revoked",
+                    ));
+                }
                 let revoked = || authority.as_ref().is_some_and(|a| !a.allows(session_id));
                 if revoked() {
                     return Err(BackendError::new(
                         BackendErrorCode::Cancelled,
-                        "Selection capture revoked",
+                        "selection capture revoked",
                     ));
                 }
                 if target.as_ref().is_some_and(|active| {
@@ -374,9 +438,13 @@ impl LinuxSelectionRuntime {
                     let _ = bridge.cancel_target(session_id);
                     return Err(BackendError::new(
                         BackendErrorCode::Cancelled,
-                        "Selection capture revoked",
+                        "selection capture revoked",
                     ));
                 }
+                #[cfg(target_os = "linux")]
+                let source_app = crate::active_window::detect_active_program();
+                #[cfg(not(target_os = "linux"))]
+                let source_app = None;
                 *target = Some(LinuxSelectionTarget {
                     voice,
                     session_id,
@@ -384,10 +452,7 @@ impl LinuxSelectionRuntime {
                     replacement_text: None,
                     uncertain_write: None,
                 });
-                Ok(SelectionCapture {
-                    text,
-                    source_app: None,
-                })
+                Ok(SelectionCapture { text, source_app })
             })
             .await
             .map_err(|error| {
@@ -415,18 +480,32 @@ impl SelectionRuntimeAdapter for LinuxSelectionRuntime {
     ) -> BoxFuture<'static, Result<Option<u64>, BackendError>> {
         Box::pin(async move {
             #[cfg(target_os = "linux")]
-            tokio::task::spawn_blocking(move || {
+            let result = tokio::task::spawn_blocking(move || {
                 crate::clipboard_fallback::copy_to_system_clipboard(&text)
             })
             .await
-            .map_err(|error| BackendError::new(BackendErrorCode::Platform, error.to_string()))??;
+            .map_err(|error| {
+                log::warn!("[selection] Linux protect_original task failed: {error}");
+                BackendError::new(BackendErrorCode::Platform, "selectionOriginalCopyFailed")
+            })?;
             #[cfg(not(target_os = "linux"))]
-            tokio::task::spawn_blocking(move || crate::fcitx5::copy_to_clipboard(&text))
+            let result = tokio::task::spawn_blocking(move || crate::fcitx5::copy_to_clipboard(&text))
                 .await
                 .map_err(|error| {
-                    BackendError::new(BackendErrorCode::Platform, error.to_string())
-                })??;
-            Ok(None)
+                    log::warn!("[selection] Linux protect_original task failed: {error}");
+                    BackendError::new(BackendErrorCode::Platform, "selectionOriginalCopyFailed")
+                })?;
+            match result {
+                Ok(_) => Ok(None),
+                Err(error) if error.code == BackendErrorCode::OutcomeUnknown => Err(error),
+                Err(error) => {
+                    log::warn!("[selection] Linux protect_original failed: {error}");
+                    Err(BackendError::new(
+                        BackendErrorCode::Platform,
+                        "selectionOriginalCopyFailed",
+                    ))
+                }
+            }
         })
     }
     fn capture(
@@ -821,5 +900,43 @@ mod tests {
             bridge.reverted.lock().unwrap().as_slice(),
             &[("source".to_string(), "replacement".to_string())]
         );
+    }
+
+    #[tokio::test]
+    async fn apply_propagates_copied_fallback_and_keeps_session_on_failed_revert() {
+        struct FallbackAndFailRevertBridge;
+        impl LinuxSelectionBridge for FallbackAndFailRevertBridge {
+            fn capture_target(&self, _session_id: SessionId) -> Result<String, BackendError> {
+                Ok("source".to_string())
+            }
+            fn apply_target(
+                &self,
+                _session_id: SessionId,
+                _source: &str,
+                _replacement: &str,
+            ) -> Result<InsertOutcome, BackendError> {
+                Ok(InsertOutcome::CopiedFallback)
+            }
+            fn revert_target(&self, _session_id: SessionId) -> Result<(), BackendError> {
+                Err(BackendError::new(
+                    BackendErrorCode::Unsupported,
+                    "clipboard fallback cannot revert",
+                ))
+            }
+            fn cancel_target(&self, _session_id: SessionId) -> Result<(), BackendError> {
+                Ok(())
+            }
+        }
+
+        let runtime = LinuxSelectionRuntime::with_bridge(Arc::new(FallbackAndFailRevertBridge));
+        let session_id = SessionId::new();
+        runtime.capture(session_id, None).await.unwrap();
+        let outcome = runtime
+            .apply(session_id, "source".into(), "polished".into())
+            .await
+            .unwrap();
+        assert_eq!(outcome, InsertOutcome::CopiedFallback);
+        let err = runtime.revert(session_id).await.unwrap_err();
+        assert_eq!(err.code, BackendErrorCode::Unsupported);
     }
 }

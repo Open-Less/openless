@@ -1,10 +1,10 @@
 name: Setup Node & Cached npm Dependencies
-description: Setup Node.js 22 and restore/maintain version-independent npm cache without PR cache bloat.
+description: Setup Node.js 24 and restore/maintain version-independent npm cache without PR cache bloat.
 inputs:
   node-version:
     description: Node.js major version
     required: false
-    default: '22'
+    default: '24'
   install:
     description: Run npm ci in openless-all/app after restoring cache
     required: false
@@ -14,6 +14,7 @@ runs:
   using: composite
   steps:
     - name: Setup Node.js
+      if: inputs.node-version != ''
       uses: actions/setup-node@v6
       with:
         node-version: ${{ inputs.node-version }}
@@ -25,10 +26,12 @@ runs:
         set -euo pipefail
         cache_path="$(npm config get cache)"
         arch="$(node -p process.arch)"
-        deps_hash="$(node scripts/cicd/cli.mjs version npm-hash)"
+        node_major="$(node -p 'process.versions.node.split(".")[0]')"
+        deps_hash="$(node --input-type=module -e 'import {computeNpmDependencyHash} from "./scripts/cicd/lib/version.mjs"; console.log(computeNpmDependencyHash())')"
         {
           echo "path=$cache_path"
           echo "arch=$arch"
+          echo "node_major=$node_major"
           echo "deps_hash=$deps_hash"
         } >> "$GITHUB_OUTPUT"
         {
@@ -61,7 +64,29 @@ runs:
         restore-keys: |
           node-cache-${{ runner.os }}-${{ steps.npm_meta.outputs.arch }}-npm-
 
+    - name: Restore cached node_modules
+      id: node_modules
+      uses: actions/cache/restore@v5
+      with:
+        path: openless-all/app/node_modules
+        key: node-modules-${{ runner.os }}-${{ steps.npm_meta.outputs.arch }}-node${{ steps.npm_meta.outputs.node_major }}-${{ steps.npm_meta.outputs.deps_hash }}
+        restore-keys: |
+          node-modules-${{ runner.os }}-${{ steps.npm_meta.outputs.arch }}-node${{ steps.npm_meta.outputs.node_major }}-
+
     - name: Install frontend dependencies (npm ci)
       if: inputs.install == 'true'
       shell: bash
       run: node --input-type=module -e "import { ensureNodeModules } from './scripts/cicd/lib/platforms/frontend.mjs'; ensureNodeModules();"
+
+    - name: Save node_modules cache
+      if: >-
+        inputs.install == 'true' &&
+        steps.node_modules.outputs.cache-hit != 'true' &&
+        (github.event_name == 'workflow_dispatch' ||
+         (github.event_name != 'pull_request' &&
+          (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')))
+      uses: actions/cache/save@v5
+      continue-on-error: true
+      with:
+        path: openless-all/app/node_modules
+        key: ${{ steps.node_modules.outputs.cache-primary-key }}

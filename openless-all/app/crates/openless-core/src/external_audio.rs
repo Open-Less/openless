@@ -21,6 +21,7 @@ use archive::ExternalRecordingArchive;
 pub struct ExternalAudioRecorder {
     sessions: Arc<Mutex<HashMap<SessionId, Arc<ExternalRecordingSession>>>>,
     recordings_dir: Option<PathBuf>,
+    memory_first_ephemeral: bool,
 }
 
 struct ExternalRecordingSession {
@@ -55,6 +56,14 @@ impl ExternalAudioRecorder {
             recordings_dir: Some(directory),
             ..Self::default()
         }
+    }
+
+    /// Buffers ephemeral short dictations purely in RAM (zero disk syscalls on
+    /// normal speech), spilling to disk only when exceeding 4 MiB (~128s) or
+    /// when explicitly retained on failure / debug recording.
+    pub fn with_memory_first_ephemeral_archive(mut self, enabled: bool) -> Self {
+        self.memory_first_ephemeral = enabled;
+        self
     }
 
     fn release(
@@ -144,7 +153,16 @@ impl AudioRecorder for ExternalAudioRecorder {
                 // split archive's second file belongs to the same session, so reserving
                 // again would delete a session the cap should have kept.
                 let will_split = archive_processed && archive_raw;
-                let primary = if archive_processed {
+                let memory_first = self.memory_first_ephemeral;
+                let primary = if memory_first {
+                    ExternalRecordingArchive::create_memory_first(
+                        directory,
+                        session_id,
+                        &context.recording,
+                        !archive_processed,
+                        1,
+                    )
+                } else if archive_processed {
                     ExternalRecordingArchive::create(
                         directory,
                         session_id,
@@ -165,12 +183,22 @@ impl AudioRecorder for ExternalAudioRecorder {
                     .ok();
                 let raw_archive = will_split
                     .then(|| {
-                        ExternalRecordingArchive::create_raw(
-                            directory,
-                            session_id,
-                            &context.recording,
-                            0,
-                        )
+                        if memory_first {
+                            ExternalRecordingArchive::create_memory_first(
+                                directory,
+                                session_id,
+                                &context.recording,
+                                true,
+                                0,
+                            )
+                        } else {
+                            ExternalRecordingArchive::create_raw(
+                                directory,
+                                session_id,
+                                &context.recording,
+                                0,
+                            )
+                        }
                     })
                     .and_then(|result| {
                         result

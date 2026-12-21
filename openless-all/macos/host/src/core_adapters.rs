@@ -72,10 +72,21 @@ pub(super) fn install(
         service.resume();
         Some(service)
     });
+    let model_backend = Arc::clone(backend);
     transcription
         .register(
             crate::asr::apple_speech::PROVIDER_ID,
-            Arc::new(crate::asr::apple_speech::AppleSpeechTranscriptionEngine),
+            Arc::new(crate::asr::apple_speech::AppleSpeechTranscriptionEngine {
+                model_progress: Arc::new(move |progress| {
+                    let backend = model_backend
+                        .lock()
+                        .as_ref()
+                        .and_then(std::sync::Weak::upgrade);
+                    if let Some(backend) = backend {
+                        backend.publish_local_asr_prepare_progress(progress);
+                    }
+                }),
+            }),
         )
         .expect("Apple system speech provider ID");
     dependencies.local_asr_runtime = Some(Arc::new(NativeLocalAsrRuntimeAdapter));
@@ -328,10 +339,12 @@ impl VocabPlacementState {
         self.anchors.lock().begin(id);
     }
 
+    #[allow(dead_code)]
     pub(crate) fn snapshot(&self, id: u64) -> Option<crate::vocab_card_placement::AnchorSnapshot> {
         self.anchors.lock().get(id)
     }
 
+    #[allow(dead_code)]
     pub(crate) fn retain(&self, ids: &[u64]) {
         self.anchors.lock().retain(ids);
     }
@@ -349,7 +362,7 @@ impl EditObservationAdapter for NativeEditObservationAdapter {
         sink: Arc<dyn EditObservationSink>,
     ) -> Result<(), BackendError> {
         let app = self.app.lock().clone();
-        let state = app.as_ref().and_then(|app| desktop_host::placement(app));
+        let state = app.as_ref().and_then(desktop_host::placement);
         let observation_id = sink.observation_id();
         let target = sink
             .session_id()
@@ -855,7 +868,9 @@ impl CoreTextInserter for NativeTextInserter {
 struct NativeTextInsertionSession {
     _references: Option<Arc<crate::dictation_references::TargetLease>>,
     session_id: SessionId,
+    #[allow(dead_code)]
     backend: BackendSlot,
+    #[allow(dead_code)]
     context: Arc<DictationContext>,
     insertion_target: crate::selection::SelectionInsertionTarget,
     frozen_params: FrozenNativeInsertionParams,
@@ -877,18 +892,6 @@ struct NativeTextInsertionSession {
 }
 
 impl NativeTextInsertionSession {
-    fn composition_in_use(&self) -> bool {
-        false
-    }
-
-    fn composition_conflicted(&self) -> bool {
-        false
-    }
-
-    fn composition_cleanup_required(&self) -> bool {
-        false
-    }
-
     fn restore_insertion_target(&self) -> Result<(), BackendError> {
         if self.frozen_params.insert_at_current_cursor {
             if crate::selection::selection_insertion_target_is_cancelled(&self.insertion_target) {

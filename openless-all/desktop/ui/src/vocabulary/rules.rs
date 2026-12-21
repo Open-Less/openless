@@ -46,12 +46,16 @@ impl Workspace {
         );
         let input = row()
             .gap(dp(12.))
-            .child(div().flex_1().child(Input::new(&pattern).rounded(dp(11.))))
+            .child(
+                div()
+                    .flex_1()
+                    .child(Input::new(&pattern).rounded(radius::inner(radius::CARD, 16.))),
+            )
             .child(icon("arrowRight", 14., p.muted))
             .child(
                 div()
                     .flex_1()
-                    .child(Input::new(&replacement).rounded(dp(11.))),
+                    .child(Input::new(&replacement).rounded(radius::inner(radius::CARD, 16.))),
             )
             .child(
                 p.primary("new-rule", self.t("common.add"))
@@ -59,20 +63,35 @@ impl Workspace {
                         let source = s.input_value("pattern", cx).trim().to_owned();
                         let corrected = s.input_value("replacement", cx).trim().to_owned();
                         if source.is_empty() || source == corrected {
-                            s.toast(s.t("vocab.corrections.invalid"), true, cx);
+                            s.vocabulary.rule_error = Some(s.t("vocab.corrections.invalid"));
+                            cx.notify();
                             return;
                         }
+                        s.vocabulary.rule_error = None;
                         let core = s.desktop.core.clone();
                         s.work(
                             cx,
                             async move { Ok(core.add_correction_rule(source, corrected)?) },
                             |s, result, cx| match result {
                                 Ok(_) => {
+                                    s.vocabulary.rule_error = None;
                                     s.reset_input("pattern");
                                     s.reset_input("replacement");
                                     s.toast(s.t("common.saved"), false, cx);
                                 }
-                                Err(_) => s.toast(s.t("vocab.corrections.invalid"), true, cx),
+                                Err(e) => {
+                                    let msg = e.to_string();
+                                    s.vocabulary.rule_error = Some(
+                                        if msg.to_lowercase().contains("invalid")
+                                            || msg.to_lowercase().contains("wildcard")
+                                            || msg.to_lowercase().contains("rule")
+                                        {
+                                            s.t("vocab.corrections.invalid")
+                                        } else {
+                                            s.t("desktop.saveFailed")
+                                        },
+                                    );
+                                }
                             },
                         );
                     })),
@@ -87,20 +106,32 @@ impl Workspace {
         let filter = self.vocabulary.learned_only && learned > 0;
         let settings = p
             .card()
-            .gap(dp(10.))
             .flex_shrink_0()
             .child(input)
-            .when(learned > 0, |d| {
-                d.child(
+            .child(crate::motion::Disclosure {
+                id: "rule-form-error".into(),
+                body: self.vocabulary.rule_error.clone().map(|err| {
+                    div()
+                        .w_full()
+                        .pt(dp(8.))
+                        .child(paragraph(err, 12.5, p.red))
+                }),
+            })
+            .child(crate::motion::Disclosure {
+                id: "rules-learned-bar".into(),
+                body: (learned > 0).then(|| {
                     row()
+                        .pt(dp(10.))
                         .justify_between()
+                        .flex_wrap()
+                        .gap(dp(8.))
                         .child(
                             row()
                                 .id("learned-only")
                                 .gap(dp(8.))
                                 .cursor_pointer()
                                 .child(p.check(filter))
-                                .child(label(
+                                .child(p.numeric(
                                     self.lang.count("vocab.corrections.onlyLearned", learned),
                                     13.,
                                     p.text,
@@ -132,8 +163,8 @@ impl Workspace {
                                         cx,
                                     );
                                 })),
-                        ),
-                )
+                        )
+                }),
             });
         let mut page = col()
             .size_full()
@@ -149,11 +180,27 @@ impl Workspace {
             )
             .child(settings);
         if self.vocabulary.data.rules.is_empty() {
-            if self.vocabulary.loading && self.vocabulary.error.is_none() {
+            if self.vocabulary.loading && !self.vocabulary.loaded && self.vocabulary.error.is_none()
+            {
+                let skel_rows = crate::skeleton::fill_rows(
+                    (self.size.height - 300.).max(250.),
+                    59.,
+                    5,
+                    16,
+                );
                 return page.child(
                     div()
                         .flex_1()
-                        .child(crate::skeleton::list_rows("rules-skel", p, 4)),
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(crate::skeleton::list_rows_sized(
+                            "rules-skel",
+                            p,
+                            skel_rows,
+                            59.,
+                            0.,
+                            false,
+                        )),
                 );
             }
             if let Some(raw) = &self.vocabulary.error {
@@ -215,15 +262,23 @@ impl Workspace {
                                     .border_b_1()
                                     .border_color(p.line)
                                     .child(
-                                        label(rule.pattern.clone(), 14., p.text)
-                                            .flex_1()
-                                            .overflow_hidden(),
+                                        p.truncated(
+                                            rule.pattern.clone(),
+                                            14.,
+                                            FontWeight::NORMAL,
+                                            p.text,
+                                        )
+                                        .flex_1(),
                                     )
                                     .child(icon("arrowRight", 15., p.muted))
                                     .child(
-                                        label(rule.replacement.clone(), 14., p.ink)
-                                            .flex_1()
-                                            .overflow_hidden(),
+                                        p.truncated(
+                                            rule.replacement.clone(),
+                                            14.,
+                                            FontWeight::NORMAL,
+                                            p.ink,
+                                        )
+                                        .flex_1(),
                                     )
                                     .when(rule.source == RuleSource::Learned, |d| {
                                         d.child(

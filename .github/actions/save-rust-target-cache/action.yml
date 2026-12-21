@@ -1,0 +1,25 @@
+name: Save Rust target cache
+description: Save the exact source-hashed Cargo target cache after a successful job.
+inputs:
+  hit:
+    description: Whether the exact target cache was restored
+    required: true
+  key:
+    description: Exact target cache key to publish
+    required: true
+  paths:
+    description: Cargo target directories to archive
+    required: true
+  save:
+    description: Whether this event and ref may populate caches
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Save Cargo target cache
+      if: inputs.save == 'true' && inputs.hit != 'true' && inputs.key != ''
+      uses: actions/cache/save@v5
+      continue-on-error: true
+      with:
+        key: ${{ inputs.key }}
+        path: ${{ inputs.paths }}

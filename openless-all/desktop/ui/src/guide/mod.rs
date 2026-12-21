@@ -96,12 +96,11 @@ pub fn onboarding_complete(root: &Path) -> bool {
 }
 
 impl Startup {
-    pub(crate) fn load(root: &Path, legacy: Option<&str>) -> Self {
+    pub(crate) fn load(root: &Path) -> Self {
         let data = read_state(root).unwrap_or_default();
         let finished = data["finished"] == true;
         let progress = serde_json::from_value::<Progress>(data["guideProgress"].clone())
             .ok()
-            .or_else(|| legacy.and_then(|raw| serde_json::from_str::<Progress>(raw).ok()))
             .and_then(Progress::sanitize);
         let manifest = &*MANIFEST;
         let id = manifest["id"].as_str().unwrap_or_default();
@@ -338,7 +337,7 @@ impl Workspace {
             |s, result, cx| {
                 s.guide.writing = false;
                 if result.is_err() {
-                    s.toast(s.t("desktopGuide.storageError"), true, cx)
+                    s.guide.error = Some(s.t("desktopGuide.storageError"));
                 }
                 s.drain_guide(cx);
                 s.finish_save(cx);
@@ -389,7 +388,7 @@ impl Workspace {
     }
     fn guide_primary_disabled(&self, step: &str) -> bool {
         self.guide.checking
-            || self.settings.privacy.requesting
+            || self.settings.privacy.requesting()
             || match step {
                 "microphone" => matches!(
                     self.settings.privacy.microphone,

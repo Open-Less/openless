@@ -1,6 +1,3 @@
-pub use openless_ask_host::files::run_pdf_worker_if_requested;
-
-mod legacy;
 mod locale;
 mod main_window;
 mod playback;
@@ -21,7 +18,9 @@ mod empty;
 mod error_map;
 mod hover;
 mod motion;
+mod notifications;
 mod skeleton;
+mod toast;
 mod widgets;
 
 mod capsule;
@@ -35,6 +34,11 @@ mod translation;
 mod usage;
 mod vocabulary;
 
+#[cfg(feature = "perf-bench")]
+pub mod bench;
+#[doc(hidden)]
+pub mod overlay_selftest;
+
 pub use guide::onboarding_complete;
 pub use playback::Transport;
 
@@ -42,7 +46,7 @@ use anyhow::Result;
 use gpui::{prelude::*, *};
 use gpui_component::Root;
 use openless_core::{BackendEvent, EventRecvError, HostAction, OpenLessBackend, SettingsRuntime};
-use shell::{Page, Workspace};
+use shell::{MainShell, Page, Workspace};
 use std::sync::Arc;
 
 pub struct MicrophonePreview {
@@ -83,9 +87,6 @@ pub trait Platform: SettingsRuntime {
     -> futures_util::future::BoxFuture<'static, Result<serde_json::Value>>;
     fn silent_start(&self, _: &openless_core::UserPreferences) -> bool {
         false
-    }
-    fn bundle_id(&self) -> Option<&'static str> {
-        None
     }
     fn preview_cue(&self) {}
     fn ranking_icons(
@@ -146,6 +147,13 @@ pub enum HostMessage {
     StyleMenu(openless_capsule::style_menu::Event),
     SelectionEdge(openless_core::SelectionVoiceHotkeyEdge),
     SelectionNotice(openless_core::CapsuleState, SharedString),
+    SelectionConfirmClosed(openless_core::SessionId),
+    SelectionRestorePreview {
+        id: openless_core::SessionId,
+        source: SharedString,
+        text: String,
+        error: SharedString,
+    },
     Action(HostAction),
     UsageChanged,
     Event(Box<BackendEvent>),
@@ -318,7 +326,8 @@ fn open_main(view: &Entity<Workspace>, silent: bool, cx: &mut App) -> Result<Win
     let window = cx.open_window(options, |window, cx| {
         access::attach(window, cx);
         focus_workspace(view, window, cx);
-        cx.new(|cx| Root::new(view.clone(), window, cx))
+        let shell = MainShell::new(view.clone(), window, cx);
+        cx.new(|cx| Root::new(shell, window, cx))
     })?;
     if silent {
         window.update(cx, |_, w, _| main_window::visible(w, false))?;
@@ -402,7 +411,8 @@ fn menus(messages: async_channel::Sender<HostMessage>, cx: &mut App) {
                 let view = w
                     .root::<Root>()
                     .flatten()
-                    .and_then(|root| root.read(cx).view().clone().downcast::<Workspace>().ok());
+                    .and_then(|root| root.read(cx).view().clone().downcast::<MainShell>().ok())
+                    .map(|shell| shell.read(cx).workspace.clone());
                 if view.is_none_or(|view| {
                     view.update(cx, |s, cx| {
                         let allow = s.can_close(w, cx);
@@ -489,7 +499,8 @@ fn awake(desktop: Arc<Desktop>, mut main: Option<WindowHandle<Root>>, cx: &mut A
                     main_window::visible(w, false);
                 }
                 focus_workspace(&view, w, cx);
-                w.replace_root(cx, |w, cx| Root::new(view.clone(), w, cx));
+                let shell = MainShell::new(view.clone(), w, cx);
+                w.replace_root(cx, |w, cx| Root::new(shell, w, cx));
                 if !silent {
                     main_window::present(w);
                 }
@@ -587,7 +598,22 @@ fn awake(desktop: Arc<Desktop>, mut main: Option<WindowHandle<Root>>, cx: &mut A
                         if result.is_ok()
                             && let Err(error) = platform.start(&s.desktop.core)
                         {
-                            s.toast(error.to_string(), true, cx);
+                            let body = error.to_string();
+                            let spec = crate::notifications::NotificationSpec::new(
+                                s.t("desktop.hotkeyFailedTitle"),
+                                body,
+                                crate::notifications::NotifKind::Error,
+                            )
+                            .key("platform-start-failed")
+                            .decision()
+                            .action(crate::notifications::NotifAction::primary(
+                                s.t("desktop.openPermissions"),
+                                std::rc::Rc::new(|s, _, cx| {
+                                    s.go(Page::Settings, cx);
+                                    s.route_settings("privacy", "", cx);
+                                }),
+                            ));
+                            s.notify(spec, cx);
                         }
                         s.started(result, cx);
                     }
@@ -600,6 +626,13 @@ fn awake(desktop: Arc<Desktop>, mut main: Option<WindowHandle<Root>>, cx: &mut A
                     HostMessage::SelectionNotice(phase, text) => {
                         s.selection_notice_with_phase(phase, text, cx)
                     }
+                    HostMessage::SelectionConfirmClosed(id) => s.selection_confirm_closed(id),
+                    HostMessage::SelectionRestorePreview {
+                        id,
+                        source,
+                        text,
+                        error,
+                    } => s.restore_selection_preview(id, source, text, error, cx),
                     HostMessage::RecordingControl(id, cancel) => s.control_recording(id, cancel),
                     HostMessage::RecordingEscape(id) => {
                         if !s.overlay.dismiss_picker(id, cx) {
@@ -619,7 +652,14 @@ fn awake(desktop: Arc<Desktop>, mut main: Option<WindowHandle<Root>>, cx: &mut A
                     HostMessage::Action(HostAction::OpenSystemSettings(pane)) => {
                         s.open_permission(&pane, cx)
                     }
-                    HostMessage::Action(HostAction::Notify(text)) => s.toast(text, true, cx),
+                    HostMessage::Action(HostAction::Notify(text)) => {
+                        let spec = crate::notifications::NotificationSpec::new(
+                            s.t("desktop.systemNoticeTitle"),
+                            text,
+                            crate::notifications::NotifKind::Warning,
+                        );
+                        s.notify(spec, cx);
+                    }
                     HostMessage::Action(HostAction::ShowMain | HostAction::FocusMain) => {}
                     HostMessage::Action(
                         HostAction::ShowSelectionPreview | HostAction::HideSelectionPreview,
@@ -633,7 +673,11 @@ fn awake(desktop: Arc<Desktop>, mut main: Option<WindowHandle<Root>>, cx: &mut A
                     HostMessage::Action(HostAction::RequestRestart) => s.request_restart(cx),
                     HostMessage::Action(HostAction::ShowLessComputer) => {
                         s.desktop.core.services().less_computer.cancel_pending();
-                        s.toast(s.t("desktop.agentRetired"), false, cx);
+                        s.toast_status(
+                            s.t("desktop.agentRetired"),
+                            crate::toast::ToastTone::Warning,
+                            cx,
+                        );
                     }
                     HostMessage::UsageChanged => {
                         if s.page == Page::Usage {

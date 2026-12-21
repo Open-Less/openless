@@ -134,6 +134,7 @@ mod tests {
 
 pub trait HotkeyAdapter: Send + Sync {
     fn kind(&self) -> HotkeyAdapterKind;
+    #[allow(dead_code)]
     fn update_binding(&self, binding: HotkeyBinding);
     fn update_modifier_shortcuts(
         &self,
@@ -187,6 +188,7 @@ impl HotkeyMonitor {
         })
     }
 
+    #[allow(dead_code)]
     pub fn update_binding(&self, binding: HotkeyBinding) {
         self.adapter.update_binding(binding);
     }
@@ -229,6 +231,7 @@ impl HotkeyMonitor {
         self.adapter.set_recording_active(active);
     }
 
+    #[allow(dead_code)]
     pub fn capability() -> HotkeyCapability {
         HotkeyCapability::for_profile(&crate::build_identity::platform_profile())
     }
@@ -348,6 +351,7 @@ where
     }
 }
 
+#[allow(dead_code)]
 fn update_shared_binding(shared: &Shared, binding: HotkeyBinding) {
     {
         let mut current = shared.binding.write();

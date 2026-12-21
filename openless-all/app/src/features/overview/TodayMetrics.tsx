@@ -110,7 +110,7 @@ function Metric({ icon, label, value, trend }: MetricProps) {
       >
         {value}
       </div>
-      <div style={{ fontSize: 12, color: 'var(--ol-ink-4)', marginTop: 6 }}>{trend || ' '}</div>
+      <div className="ol-text-numeric" style={{ fontSize: 12, color: 'var(--ol-ink-4)', marginTop: 6 }}>{trend || '\u00A0'}</div>
     </Card>
   );
 }

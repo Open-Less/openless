@@ -392,6 +392,118 @@ fn local_asr_channels_are_archived_with_their_credentials_not_globally_activated
 }
 
 #[test]
+fn macos_experimental_sensevoice_is_device_local_and_legacy_vaults_strip_it() {
+    let mut data = snapshot();
+    data.channels.push(ChannelRecord {
+        id: "mac-sensevoice".into(),
+        namespace: SyncNamespace::Asr,
+        provider_type: "experimental-sensevoice".into(),
+        name: "SenseVoice (macOS)".into(),
+        enabled: true,
+        order: 0,
+        active: true,
+        configuration: BTreeMap::new(),
+    });
+    data.provider_credentials.push(ProviderCredentialRecord {
+        channel_id: "mac-sensevoice".into(),
+        namespace: SyncNamespace::Asr,
+        accounts: BTreeMap::from([("asr.model".into(), "sensevoice-small".into())]),
+    });
+    let exported = export_snapshot(data).unwrap();
+    assert!(!exported
+        .documents
+        .documents()
+        .documents
+        .iter()
+        .any(|doc| matches!(
+            doc.kind,
+            DocumentKind::Channels | DocumentKind::ProviderCredentials
+        )));
+    let profile = exported
+        .documents
+        .documents()
+        .documents
+        .iter()
+        .find(|doc| doc.kind == DocumentKind::DeviceProfile)
+        .unwrap();
+    assert_eq!(profile.value["channels"][0]["id"], "mac-sensevoice");
+
+    // Simulate a legacy remote vault uploaded by an older macOS build before
+    // `experimental-sensevoice` was marked device-local.
+    let mut legacy = sample().documents().clone();
+    legacy.documents.push(LogicalDocument {
+        id: "asr:mac-sensevoice".into(),
+        kind: DocumentKind::Channels,
+        schema_version: DOCUMENT_SCHEMA_VERSION,
+        value: json!({
+            "id": "mac-sensevoice",
+            "namespace": "asr",
+            "providerType": "experimental-sensevoice",
+            "name": "SenseVoice (macOS)",
+            "enabled": true,
+            "order": 99,
+            "active": false,
+            "configuration": {}
+        }),
+    });
+    legacy.documents.push(LogicalDocument {
+        id: "asr:mac-sensevoice".into(),
+        kind: DocumentKind::ProviderCredentials,
+        schema_version: DOCUMENT_SCHEMA_VERSION,
+        value: json!({
+            "channelId": "mac-sensevoice",
+            "namespace": "asr",
+            "accounts": {}
+        }),
+    });
+    let bytes = serde_json::to_vec(&legacy).unwrap();
+    let parsed = parse_sync_documents(&bytes, Revision::new(5)).unwrap();
+    assert!(!parsed
+        .documents()
+        .documents
+        .iter()
+        .any(|doc| doc.id == "asr:mac-sensevoice"));
+
+    // Encrypted sync service calls `validate_sync_documents` directly after AEAD
+    // decryption (bypassing `parse_sync_documents`), as well as `project_mobile_whitelist`
+    // and 3-way merge against saved legacy baselines / tombstones.
+    let direct = validate_sync_documents(legacy.clone(), Revision::new(5)).unwrap();
+    assert!(!direct
+        .documents()
+        .documents
+        .iter()
+        .any(|doc| doc.id == "asr:mac-sensevoice"));
+
+    let projected =
+        mobile_whitelist::project_mobile_whitelist(legacy.clone(), Revision::new(5)).unwrap();
+    assert!(!projected
+        .documents()
+        .documents
+        .iter()
+        .any(|doc| doc.id == "asr:mac-sensevoice"));
+
+    // A legacy baseline carrying tombstones for `asr:experimental-sensevoice` must
+    // also normalize cleanly without raising `MissingTombstone` during 3-way merge.
+    let mut legacy_with_tombstone = sample().documents().clone();
+    legacy_with_tombstone.tombstones.push(Tombstone {
+        id: "asr:experimental-sensevoice".into(),
+        kind: DocumentKind::Channels,
+        base_revision: Revision::new(3),
+        deleted_at: "2026-09-26T00:00:00Z".into(),
+    });
+    legacy_with_tombstone.tombstones.push(Tombstone {
+        id: "asr:experimental-sensevoice".into(),
+        kind: DocumentKind::ProviderCredentials,
+        base_revision: Revision::new(3),
+        deleted_at: "2026-09-26T00:00:00Z".into(),
+    });
+    let normalized_base = validate_sync_documents(legacy_with_tombstone, Revision::new(5)).unwrap();
+    assert!(normalized_base.documents().tombstones.is_empty());
+    let merged = diff_sync_documents(Some(&normalized_base), &sample(), &direct).unwrap();
+    assert!(merged.conflicts().is_empty());
+}
+
+#[test]
 fn history_never_claims_that_remote_audio_exists_locally() {
     let mut data = snapshot();
     data.history.push(SecretJson::new(json!({"id":"history-one","createdAt":"2026-09-26T00:00:00Z","source":"quick_note","rawTranscript":"note","finalText":"note","mode":"raw","insertStatus":"notRequested","hasAudioRecording":true})));

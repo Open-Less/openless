@@ -639,6 +639,10 @@ impl CredentialMetadata {
     /// during restore verification (portable channels can have order gaps).
     pub fn sync_channels(&self, kind: ChannelKind) -> Vec<ChannelSummary> {
         self.channels.get(&kind).cloned().unwrap_or_default()
+    /// Returns persisted channels verbatim without renumbering `order`, so
+    /// sync export/restore verification stays lossless.
+    pub fn raw_channels(&self, kind: ChannelKind) -> &[ChannelSummary] {
+        self.channels.get(&kind).map(Vec::as_slice).unwrap_or(&[])
     }
 
     pub fn active_provider(&self, slot: ProviderSlot) -> String {
