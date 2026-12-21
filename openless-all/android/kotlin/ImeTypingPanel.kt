@@ -1405,12 +1405,21 @@ internal class ImeTypingPanel(
                 ImeTouchArbiter.Action.PRESS -> showClearHint(false)
                 ImeTouchArbiter.Action.TAP -> view.performClick()
                 ImeTouchArbiter.Action.DELETE_ONE -> {
-                    echoBackspace()
-                    val permit=repeatPermit
-                    uiTrace.record(ImeUiTrace.Event.REPEAT_PENDING, 1)
-                    onRepeatDelete({permit.get()}) {
-                        uiTrace.record(ImeUiTrace.Event.REPEAT_PENDING, 0)
-                        handler.post { arbiter.acknowledgeRepeat(effect.pointer,effect.token,effect.value) }
+                    // A held delete while composing removes the whole spelling in
+                    // one operation. A tap still reaches the ordinary one-delete
+                    // path on release.
+                    if (!candidatePreedit.isNullOrEmpty()) {
+                        repeatPermit.set(false)
+                        onClearPreedit()
+                        arbiter.cancel()
+                    } else {
+                        echoBackspace()
+                        val permit=repeatPermit
+                        uiTrace.record(ImeUiTrace.Event.REPEAT_PENDING, 1)
+                        onRepeatDelete({permit.get()}) {
+                            uiTrace.record(ImeUiTrace.Event.REPEAT_PENDING, 0)
+                            handler.post { arbiter.acknowledgeRepeat(effect.pointer,effect.token,effect.value) }
+                        }
                     }
                 }
                 ImeTouchArbiter.Action.DELETE_PREVIEW -> { showDeleteCount(effect.value); onDeleteGesture(effect.value,false,false) }
