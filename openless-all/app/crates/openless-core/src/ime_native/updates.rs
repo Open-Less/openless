@@ -4,13 +4,13 @@
 //! space-separated readings. Bare words require a Readings table (first reading).
 //! JSON feeds are arrays of {word,pinyin,weight}; omitted weight defaults to 100.
 use super::{Kind, NativeImeEngine, Pack};
+use crate::fs_ops as fs;
 use crate::ime_handwriting::Readings;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    fs,
     io::Read,
     path::{Path, PathBuf},
 };
@@ -194,7 +194,7 @@ pub(crate) fn compile_pack(rows: &[Entry], kind: Kind) -> Result<Pack> {
 }
 pub(crate) fn read_limited(path: &Path, limit: usize) -> Result<String> {
     let mut text = String::new();
-    fs::File::open(path)?
+    fs::open_file(path)?
         .take(limit as u64 + 1)
         .read_to_string(&mut text)?;
     ensure!(text.len() <= limit, "dictionary too large");

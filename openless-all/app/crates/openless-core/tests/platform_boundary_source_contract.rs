@@ -19,6 +19,64 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+fn has_direct_std_fs(source: &str) -> bool {
+    let compact: String = source.chars().filter(|ch| !ch.is_whitespace()).collect();
+    if compact.contains("std::fs") {
+        return true;
+    }
+    // Grouped imports can put the filesystem module after other (possibly
+    // nested) imports. Inspect the entire balanced group, including aliases.
+    for (offset, items) in compact.match_indices("std::{") {
+        let start = items.len();
+        let mut depth = 1;
+        let group = &compact[offset + start..];
+        let end = group
+            .char_indices()
+            .find_map(|(index, ch)| {
+                match ch {
+                    '{' => depth += 1,
+                    '}' => depth -= 1,
+                    _ => {}
+                }
+                (depth == 0).then_some(index)
+            })
+            .unwrap_or(group.len());
+        if group[..end]
+            .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+            .any(|item| item == "fs" || item.starts_with("fsas"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[test]
+fn direct_filesystem_detection_covers_operations_and_import_aliases() {
+    for source in [
+        "std::fs::metadata(path)",
+        "std::fs::read_dir(path)",
+        "std::fs::rename(from, to)",
+        "std :: fs :: read(path)",
+        "use std::fs as fs; fs::metadata(path);",
+        "// import follows a comment\nuse std::{fs};",
+        "fn example() { use std::{io::{self, Read}, fs as native}; }",
+        "use std::{fs::{metadata, rename}};",
+        "pub use ::std::{io, fs};",
+    ] {
+        assert!(
+            has_direct_std_fs(source),
+            "missed filesystem access: {source}"
+        );
+    }
+    for source in ["use std::io;", "use std::{io::{self, Read}, path::Path};"] {
+        assert!(
+            !has_direct_std_fs(source),
+            "unexpected filesystem access: {source}"
+        );
+    }
+}
+
 fn is_test_only_src_file(rel: &str) -> bool {
     rel.ends_with("_tests.rs")
         || rel.ends_with("/tests.rs")
@@ -105,26 +163,6 @@ fn all_core_production_sources_forbid_platform_selectors_and_direct_fs() {
             "OS-specific std::os APIs belong in a Host adapter",
         ),
         (
-            "std::fs::File::open(",
-            "Core file opens must dispatch through crate::fs_ops / FileSystemPort",
-        ),
-        (
-            "std::fs::read(",
-            "Core file reads must dispatch through crate::fs_ops / FileSystemPort",
-        ),
-        (
-            "std::fs::write(",
-            "Core file writes must dispatch through crate::fs_ops / FileSystemPort",
-        ),
-        (
-            "std::fs::remove_file(",
-            "Core file removals must dispatch through crate::fs_ops / FileSystemPort",
-        ),
-        (
-            "std::fs::create_dir_all(",
-            "Core directory creation must dispatch through crate::fs_ops / FileSystemPort",
-        ),
-        (
             "current_host_transitional",
             "retired transitional host profile must not return",
         ),
@@ -155,6 +193,19 @@ fn all_core_production_sources_forbid_platform_selectors_and_direct_fs() {
                 "openless-core/src/{rel} contains forbidden `{needle}`: {reason}"
             );
         }
+
+        // `ime_resources` retains one Host-validated, read-only file handle solely
+        // for the existing mmap owner. Core must not open, read, rename, or import
+        // the filesystem module directly. Any other std::fs reference is forbidden.
+        let filesystem_source = if rel == "ime_resources.rs" {
+            prod.replacen("file: &std::fs::File,", "file: &FileHandle,", 1)
+        } else {
+            prod.to_owned()
+        };
+        assert!(
+            !has_direct_std_fs(&filesystem_source),
+            "openless-core/src/{rel} contains direct std::fs access or import"
+        );
     }
 }
 

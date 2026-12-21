@@ -5,7 +5,6 @@ use crate::{
 };
 use std::{
     collections::BTreeMap,
-    fs::File,
     io::{self, Read},
     path::Path,
 };
@@ -60,7 +59,9 @@ pub struct HandwritingV3<E> {
 }
 fn resource(path: &Path, max: u64) -> io::Result<Vec<u8>> {
     let mut data = Vec::new();
-    File::open(path)?.take(max + 1).read_to_end(&mut data)?;
+    crate::fs_ops::open_file(path)?
+        .take(max + 1)
+        .read_to_end(&mut data)?;
     if data.is_empty() || data.len() as u64 > max {
         return Err(io::ErrorKind::InvalidData.into());
     }
@@ -169,6 +170,34 @@ mod tests {
         assert_eq!(split(&overlap, &[1], settings).unwrap().len(), 2);
         assert_eq!(split(&horizontal, &[], settings).unwrap().len(), 1);
         assert!(split(&overlap, &[2], settings).is_none());
+    }
+
+    #[test]
+    fn resource_reads_preserve_bounds_and_errors() {
+        let dir = std::env::temp_dir().join(format!("ime-v3-bounds-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("resource");
+        assert_eq!(
+            resource(&path, 3).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        for bytes in [b"".as_slice(), b"four"] {
+            std::fs::write(&path, bytes).unwrap();
+            assert_eq!(
+                resource(&path, 3).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+        std::fs::write(&path, b"abc").unwrap();
+        assert_eq!(resource(&path, 3).unwrap(), b"abc");
+        std::fs::write(dir.join("pinyin_lookup.tsv"), [0xff]).unwrap();
+        let result = HandwritingV3::<crate::ime_fifteen::GeometryEngine>::load(
+            &dir,
+            Default::default(),
+            |_| panic!("invalid UTF-8 must fail before opening the engine"),
+        );
+        assert_eq!(result.err().unwrap().kind(), io::ErrorKind::InvalidData);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
