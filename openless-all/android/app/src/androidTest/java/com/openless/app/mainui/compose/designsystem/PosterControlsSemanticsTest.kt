@@ -8,6 +8,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -64,7 +65,9 @@ class PosterControlsSemanticsTest {
                 val teal = Color(0xFF30B0C7)
                 assertPaint("邮件纪要",
                     if (forced) colors.accent else teal.copy(alpha = 0.14f).compositeOver(colors.surfaceElevated),
-                    if (forced) colors.onAccent else if (dark) Color(0xFF40CBE0) else teal)
+                    if (forced) colors.onAccent else if (dark) Color(0xFF40CBE0) else Color(0xFF007080),
+                    minContrast = if (!forced && !dark) 4.5f else null,
+                )
 
                 composeTestRule.runOnIdle { page.intValue = 2 }
                 assertPaint("E2EE 同步", colors.success, colors.onSuccess)
@@ -73,18 +76,29 @@ class PosterControlsSemanticsTest {
         }
     }
 
-    private fun assertPaint(label: String, fill: Color, ink: Color) {
+    private fun assertPaint(label: String, fill: Color, ink: Color, minContrast: Float? = null) {
         val node = composeTestRule.onNodeWithText(label, useUnmergedTree = true)
         val layouts = mutableListOf<TextLayoutResult>()
         node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-        assertEquals(label, ink, layouts.single().layoutInput.style.color)
+        val actualInk = layouts.single().layoutInput.style.color
+        assertEquals(label, ink, actualInk)
         // Check the background between glyphs, not a particular font's rasterized outlines.
         val pixels = node.captureToImage().toPixelMap()
         var matching = 0
+        val fg = if (minContrast != null) actualInk.luminance() else null
+        var lowestContrast = Float.POSITIVE_INFINITY
         for (y in 0 until pixels.height) for (x in 0 until pixels.width) {
-            if (pixels[x, y].near(fill)) matching++
+            val background = pixels[x, y]
+            if (!background.near(fill)) continue
+            matching++
+            if (fg != null) {
+                val bg = background.luminance()
+                val contrast = (maxOf(fg, bg) + 0.05f) / (minOf(fg, bg) + 0.05f)
+                lowestContrast = minOf(lowestContrast, contrast)
+            }
         }
         assertTrue("$label fill", matching > pixels.width * pixels.height / 5)
+        if (minContrast != null) assertTrue("$label contrast: $lowestContrast", lowestContrast >= minContrast)
     }
 
     private fun Color.near(expected: Color): Boolean =

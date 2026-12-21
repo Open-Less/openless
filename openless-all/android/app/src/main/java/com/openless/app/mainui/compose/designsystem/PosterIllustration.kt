@@ -35,6 +35,8 @@ private const val WaveStepMillis = 40
 private val microphoneBlue = Color(0xFF3D7EFF)
 private val returnBlue = Color(0xFF007AFF)
 private val minutesTeal = Color(0xFF30B0C7)
+// Keep the wireframe tint, but darken its light-mode ink for at least 4.5:1 contrast at 10.5sp.
+private val minutesLightInk = Color(0xFF007080)
 private val minutesTealDark = Color(0xFF40CBE0)
 private val skies = listOf(
     listOf(Color(0xFF7AB8FF), Color(0xFFACD4FF), Color(0xFFE3F0FF)),
@@ -228,7 +230,7 @@ private fun Chip(label: String, modifier: Modifier, role: ChipRole = ChipRole.St
         ChipRole.Minutes -> when {
             forced -> colors.onAccent
             colors.isDark -> minutesTealDark
-            else -> minutesTeal
+            else -> minutesLightInk
         }
     }
     BasicText(label, modifier.background(fill, CircleShape).padding(horizontal = 9.dp, vertical = 3.dp),
