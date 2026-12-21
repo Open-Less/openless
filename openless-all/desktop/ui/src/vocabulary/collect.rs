@@ -425,6 +425,7 @@ impl Workspace {
         let Some(word) = v.data.words.get(index) else {
             return div();
         };
+        let id = word.id.clone();
         let phrase = word.phrase.clone();
         let hits = word.hits;
         let enabled = word.enabled;
