@@ -310,7 +310,6 @@ private fun ComposeMochiShellContent(
                         }
                         }
                     }
-                    }
                     return@Box
                 }
                 when {

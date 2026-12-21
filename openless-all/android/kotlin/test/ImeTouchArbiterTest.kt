@@ -72,9 +72,10 @@ class ImeTouchArbiterTest {
         owner.move(7, 100f, 0f, 10)
         assertEquals(ImeTouchArbiter.State.SUPPRESSED, owner.session(7)?.state)
         owner.up(7)
-        assertTrue(effects.none { it.action == ImeTouchArbiter.Action.CLEAR })
+        assertNoDelete()
     }
 
+    @Test fun clearReturnsToKey() {
         armClear(); arbiter.move(7, 100f, 100f, 20)
         assertEquals(ImeTouchArbiter.State.SUPPRESSED, arbiter.session(7)?.state)
         arbiter.up(7); assertNoDelete()

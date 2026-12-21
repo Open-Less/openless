@@ -1257,7 +1257,7 @@ internal class ImeTypingPanel(
             t9Panel.addView(
                 HorizontalScrollView(context).apply {
                     isHorizontalScrollBarEnabled = false
-                    fillViewport = false
+                    isFillViewport = false
                     isSmoothScrollingEnabled = true
                     descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
                     tag = "ime-t9-syllables"
@@ -2236,7 +2236,7 @@ internal class ImeTypingPanel(
         processing = busy
         if (wasBlocked != (recording || busy)) {
             preeditControls?.cancelInteractions()
-            renderPreedit()
+            updatePreeditVisibility()
         }
         lastVoiceMessage = message
         val showVoice = holdingVoice || recording || busy

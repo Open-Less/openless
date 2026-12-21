@@ -69,6 +69,9 @@ internal class ImeTouchArbiter(private val autoAckRepeat: Boolean = true, privat
             State.DELETE_CLEAR -> if (!s.inClearZone(x, y)) { suppress(s); return }
             State.PRESSED -> if (!s.multi) {
                 when {
+                    s.behavior.kind == Kind.DELETE && -dy > p.clearMax && -dy > abs(dx) * 1.3f -> {
+                        suppress(s); return
+                    }
                     s.behavior.kind == Kind.DELETE && s.inClearZone(x, y) -> {
                         s.state = State.DELETE_CLEAR; effect(s, Action.CLEAR_PREVIEW); feedback(s, "clear")
                     }
