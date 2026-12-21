@@ -161,35 +161,34 @@ pub(crate) mod history {
             .collect()
     }
 
-    /// Fast bounded query for recent polish context turns without decoding all
-    /// 200 historical sessions through full lossless JSON validation.
+    /// Stream newest first so rejected rows do not consume the requested turn count.
     pub(crate) fn load_recent_since(
         conn: &Connection,
         cutoff_ms: i64,
         limit: usize,
+        include: impl Fn(&DictationSession) -> bool,
     ) -> Result<Vec<DictationSession>, BackendError> {
         let mut stmt = conn
             .prepare(
                 "SELECT payload FROM history_session \
                  WHERE created_at_ms >= ?1 \
-                 ORDER BY seq ASC \
-                 LIMIT ?2",
+                 ORDER BY seq ASC",
             )
             .map_err(|_| persistence_error("read history store"))?;
-        let payloads = stmt
-            .query_map(rusqlite::params![cutoff_ms, limit as i64], |row| {
-                row.get::<_, String>(0)
-            })
-            .map_err(|_| persistence_error("read history store"))?
-            .collect::<Result<Vec<_>, _>>()
+        let mut rows = stmt
+            .query_map([cutoff_ms], |row| row.get::<_, String>(0))
             .map_err(|_| persistence_error("read history store"))?;
-        payloads
-            .iter()
-            .map(|payload| {
-                serde_json::from_str::<DictationSession>(payload)
-                    .map_err(|_| persistence_error("decode history row"))
-            })
-            .collect()
+        let mut sessions = Vec::new();
+        while sessions.len() < limit {
+            let Some(row) = rows.next() else { break };
+            let payload = row.map_err(|_| persistence_error("read history store"))?;
+            let session = serde_json::from_str(&payload)
+                .map_err(|_| persistence_error("decode history row"))?;
+            if include(&session) {
+                sessions.push(session);
+            }
+        }
+        Ok(sessions)
     }
 
     pub(crate) fn load_meta(conn: &Connection) -> Result<Vec<Meta>, BackendError> {

@@ -146,6 +146,8 @@ export let mockSettings: UserPreferences = {
   llmFailoverChannels: [],
   historyRetentionDays: 7,
   polishContextWindowMinutes: 5,
+  polishContextMaxTurns: 2,
+  multimodalHistoryEnabled: false,
   polishSkipMaxChars: 0,
   polishStrategyEnabled: false,
   polishStrategyScript: '',
