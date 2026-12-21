@@ -21,20 +21,18 @@ impl NativeImeEngine {
         {
             return Err(Reject::Resource);
         }
-        // Bundle publication is atomic. The legacy single-model snapshot remains
-        // a compatibility fallback for callers using the older install API.
-        let bundle = crate::ime_compact_lm::bundle_snapshot();
-        let model = crate::ime_compact_lm::snapshot();
-        let models = bundle.map_or_else(
-            || Models {
-                chars: model.clone(),
-                words: model,
+        use crate::ime_compact_lm::{snapshot_active, ActiveModels};
+        let models = match snapshot_active() {
+            Some(ActiveModels::Legacy(model)) => Models {
+                chars: Some(model.clone()),
+                words: Some(model),
             },
-            |bundle| Models {
+            Some(ActiveModels::Bundle(bundle)) => Models {
                 chars: Some(bundle.chars.clone()),
                 words: Some(bundle.words.clone()),
             },
-        );
+            None => Models::default(),
+        };
         let mut dictionary = lexicon::Dictionary::new(base);
         dictionary.set_models(Models {
             chars: models.chars.clone(),
@@ -282,6 +280,80 @@ impl Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundle_snapshot_keeps_distinct_model_roles_and_words_disabled() {
+        use super::super::lexicon::Lexicon;
+        use crate::ime_compact_lm::{self, ActiveModels, CompactLmBundle};
+        use std::sync::Arc;
+        let _test_lock = ime_compact_lm::tests::ACTIVE_TEST_LOCK.lock().unwrap();
+        let _restore = ime_compact_lm::tests::ActiveRestore(ime_compact_lm::snapshot_active());
+        *ime_compact_lm::active_guard() = Some(ActiveModels::Legacy(Arc::new(
+            ime_compact_lm::tests::composition_model(),
+        )));
+        let chars = Arc::new(ime_compact_lm::tests::composition_model());
+        let words = Arc::new(ime_compact_lm::tests::word_model());
+        let mut active = ime_compact_lm::active_guard();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            NativeImeEngine::new(Mode::Nine, vec![]).unwrap()
+        });
+        started_rx.recv().unwrap();
+        *active = Some(ActiveModels::Bundle(Arc::new(CompactLmBundle {
+            chars: chars.clone(),
+            words: words.clone(),
+            manifest_id: "engine-pairing".into(),
+            generation: 1,
+        })));
+        drop(active);
+        let mut engine = reader.join().unwrap();
+        assert!(Arc::ptr_eq(
+            engine.configured_models.chars.as_ref().unwrap(),
+            &chars
+        ));
+        assert!(Arc::ptr_eq(
+            engine.configured_models.words.as_ref().unwrap(),
+            &words
+        ));
+        assert_eq!(
+            engine
+                .configured_models
+                .chars
+                .as_ref()
+                .unwrap()
+                .score_token(&[], "丙"),
+            (-4., 0)
+        );
+        assert_eq!(
+            engine
+                .configured_models
+                .words
+                .as_ref()
+                .unwrap()
+                .score_token(&[], "丙"),
+            (-8., 0)
+        );
+        assert!(!engine.word_evidence_enabled());
+        assert!(engine.dictionary.models().words.is_none());
+        engine.set_word_evidence_enabled(true);
+        assert!(Arc::ptr_eq(
+            engine.dictionary.models().words.as_ref().unwrap(),
+            &words
+        ));
+        assert_eq!(
+            engine
+                .dictionary
+                .models()
+                .words
+                .as_ref()
+                .unwrap()
+                .score_token(&[], "丙"),
+            (-8., 0)
+        );
+        engine.set_word_evidence_enabled(false);
+        assert!(engine.dictionary.models().words.is_none());
+    }
 
     #[test]
     fn word_evidence_is_disabled_by_default_and_can_be_enabled_explicitly() {

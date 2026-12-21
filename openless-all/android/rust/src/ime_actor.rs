@@ -220,20 +220,25 @@ mod tests {
             std::thread::current().name().unwrap_or("test")
         ));
         std::fs::create_dir_all(&directory).unwrap();
-        std::fs::write(&directory.join("zh.tsv"), "nihao\\t你好\\t1\\n你\\t你\\t1\\n").unwrap();
-        std::fs::write(&directory.join("en.tsv"), "").unwrap();
+        std::fs::write(&directory.join("zh.tsv"), "nihao\t你好\t1\nni\t你\t1\n").unwrap();
+        std::fs::write(&directory.join("en.tsv"), "hello\t1\n").unwrap();
         // Current OLX1 format: magic, kind, row count, offsets, pool length, sorted rows.
-        let rows = [("ni", "你", 300u32), ("ni hao", "你好", 900u32)];
+        // Keys must be lowercase ASCII pinyin, so the phrase is written with a space.
+        let rows = [("ni", "你", 300u32), ("nihao", "你好", 900u32)];
         let mut pack = b"OLX1".to_vec();
         pack.push(0); // Pinyin
         pack.extend((rows.len() as u32).to_le_bytes());
         let mut pool = Vec::new();
+        let mut offsets = Vec::with_capacity(rows.len() + 1);
         for (key, word, frequency) in rows {
-            pack.extend((pool.len() as u32).to_le_bytes());
+            offsets.push(pool.len() as u32);
             pool.extend(key.as_bytes());
             pool.push(0);
             pool.extend(frequency.to_le_bytes());
             pool.extend(word.as_bytes());
+        }
+        for offset in offsets {
+            pack.extend(offset.to_le_bytes());
         }
         pack.extend((pool.len() as u32).to_le_bytes());
         pack.extend(pool);

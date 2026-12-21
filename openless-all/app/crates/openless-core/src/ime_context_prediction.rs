@@ -361,7 +361,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    struct ActiveRestore(Option<std::sync::Arc<crate::ime_compact_lm::CompactLm>>);
+    struct ActiveRestore(Option<crate::ime_compact_lm::ActiveModels>);
 
     impl ActiveRestore {
         fn take() -> Self {
@@ -371,8 +371,8 @@ mod tests {
 
         fn install_fixture() -> Self {
             let mut active = crate::ime_compact_lm::active_guard();
-            Self(active.replace(std::sync::Arc::new(
-                crate::ime_compact_lm::tests::composition_model(),
+            Self(active.replace(crate::ime_compact_lm::ActiveModels::Legacy(
+                std::sync::Arc::new(crate::ime_compact_lm::tests::composition_model()),
             )))
         }
     }

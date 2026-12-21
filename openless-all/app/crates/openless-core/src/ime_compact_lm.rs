@@ -290,19 +290,32 @@ pub struct CompactLmBundle {
     pub generation: u64,
 }
 
-static ACTIVE_BUNDLE: OnceLock<Mutex<Option<Arc<CompactLmBundle>>>> = OnceLock::new();
+/// A single publication snapshot preserves the model roles across replacement.
+#[derive(Clone)]
+pub enum ActiveModels {
+    Legacy(Arc<CompactLm>),
+    Bundle(Arc<CompactLmBundle>),
+}
+
+static ACTIVE: OnceLock<Mutex<Option<ActiveModels>>> = OnceLock::new();
 static NEXT_BUNDLE_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-pub(crate) fn active_bundle_guard() -> std::sync::MutexGuard<'static, Option<Arc<CompactLmBundle>>>
-{
-    ACTIVE_BUNDLE
+pub(crate) fn active_guard() -> std::sync::MutexGuard<'static, Option<ActiveModels>> {
+    ACTIVE
         .get_or_init(Default::default)
         .lock()
-        .expect("LM bundle lock")
+        .expect("LM lock")
+}
+
+pub fn snapshot_active() -> Option<ActiveModels> {
+    active_guard().clone()
 }
 
 pub fn bundle_snapshot() -> Option<Arc<CompactLmBundle>> {
-    ACTIVE_BUNDLE.get()?.lock().ok()?.clone()
+    match snapshot_active()? {
+        ActiveModels::Bundle(bundle) => Some(bundle),
+        ActiveModels::Legacy(_) => None,
+    }
 }
 
 /// Validates both models completely before publishing a single immutable bundle.
@@ -331,11 +344,7 @@ pub fn install_bundle(
             manifest_id,
             generation,
         });
-        *ACTIVE
-            .get_or_init(Default::default)
-            .lock()
-            .map_err(|_| "compact LM lock poisoned")? = None;
-        *active_bundle_guard() = Some(bundle.clone());
+        *active_guard() = Some(ActiveModels::Bundle(bundle.clone()));
         Ok(bundle)
     })
 }
@@ -384,17 +393,11 @@ fn load_model(
 
 const MAX_MODEL_BYTES: u64 = 64 * 1024 * 1024;
 
-static ACTIVE: OnceLock<Mutex<Option<Arc<CompactLm>>>> = OnceLock::new();
 pub fn snapshot() -> Option<Arc<CompactLm>> {
-    bundle_snapshot()
-        .map(|bundle| bundle.chars.clone())
-        .or_else(|| ACTIVE.get()?.lock().ok()?.clone())
-}
-pub(crate) fn active_guard() -> std::sync::MutexGuard<'static, Option<Arc<CompactLm>>> {
-    ACTIVE
-        .get_or_init(Default::default)
-        .lock()
-        .expect("LM lock")
+    match snapshot_active()? {
+        ActiveModels::Legacy(model) => Some(model),
+        ActiveModels::Bundle(bundle) => Some(bundle.chars.clone()),
+    }
 }
 /// Explicit host I/O-worker installation. Missing files preserve the current model.
 /// Content identity must be the SHA-256 digest of the installed file.
@@ -447,8 +450,7 @@ pub fn install(
         offsets: validated.offsets,
     };
     registry.publish_optional(ticket, || {
-        *active_guard() = Some(Arc::new(model));
-        *active_bundle_guard() = None;
+        *active_guard() = Some(ActiveModels::Legacy(Arc::new(model)));
         Ok(true)
     })
 }
@@ -467,6 +469,66 @@ pub(crate) mod tests {
     pub(crate) fn composition_model() -> CompactLm {
         parse(fixture()).unwrap()
     }
+    pub(crate) fn word_model() -> CompactLm {
+        let mut bytes = fixture();
+        // Give the word fixture a distinct unigram score for 丙.
+        let header_len = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+        bytes[12 + header_len + 17] = 64;
+        parse(bytes).unwrap()
+    }
+
+    #[test]
+    fn snapshot_remains_present_across_legacy_bundle_publication() {
+        let _test_lock = active_test_lock();
+        let _restore = ActiveRestore(snapshot_active());
+        let registry = ResourceRegistry::default();
+        let root =
+            std::env::temp_dir().join(format!("openless-lm-switch-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("model.olzhng1");
+        let bytes = fixture();
+        std::fs::write(&path, &bytes).unwrap();
+        let hash = hex::encode(Sha256::digest(&bytes));
+        install(&registry, &path, hash.clone()).unwrap();
+        let held = snapshot_active().unwrap();
+        assert!(matches!(held, ActiveModels::Legacy(_)));
+        // Hold the publication lock so the reader must take its snapshot after
+        // the complete legacy-to-bundle replacement.
+        let ticket = registry.optional_ticket(true, 200, false, true).unwrap();
+        let chars = load_model(&registry, ticket, &path, &hash).unwrap();
+        let words = Arc::new(word_model());
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let reader = registry
+            .publish_optional(ticket, || {
+                let mut active = active_guard();
+                let reader = std::thread::spawn(move || {
+                    started_tx.send(()).unwrap();
+                    snapshot().expect("replacement must preserve an active model")
+                });
+                started_rx.recv().unwrap();
+                *active = Some(ActiveModels::Bundle(Arc::new(CompactLmBundle {
+                    chars: chars.clone(),
+                    words,
+                    manifest_id: "switch".into(),
+                    generation: NEXT_BUNDLE_GENERATION
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+                })));
+                Ok(reader)
+            })
+            .unwrap();
+        assert!(Arc::ptr_eq(&reader.join().unwrap(), &chars));
+        assert!(snapshot().is_some());
+        if let ActiveModels::Legacy(model) = held {
+            assert_eq!(model.score_token(&[], "丙"), (-4., 0));
+        }
+        // Exercise the public installer replacement in both directions too.
+        install_bundle(&registry, &path, &hash, &path, &hash, "installed").unwrap();
+        assert!(snapshot().is_some());
+        install(&registry, &path, hash).unwrap();
+        assert!(matches!(snapshot_active(), Some(ActiveModels::Legacy(_))));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     fn fixture() -> Vec<u8> {
         let h = serde_json::json!({"format":"OLZHNG1","version":1,"order":3,"vocabulary":["<unk>","甲","乙","丙"],"counts":[2,1,1],"quantization_bits":8,"backoff_penalty_log2":1.0});
         let h = serde_json::to_vec(&h).unwrap();
@@ -602,7 +664,7 @@ pub(crate) mod tests {
     fn install_requires_sha256_identity_and_rejects_mismatch_before_publication() {
         use sha2::{Digest, Sha256};
         let _test_lock = active_test_lock();
-        let previous = snapshot();
+        let previous = snapshot_active();
         let _restore = ActiveRestore(previous);
         let mut path = std::env::temp_dir();
         path.push(format!("openless-lm-hash-{}.olzhng1", uuid::Uuid::new_v4()));
@@ -619,10 +681,7 @@ pub(crate) mod tests {
     fn legacy_snapshot_tracks_bundle_chars_and_legacy_install_replaces_bundle() {
         use sha2::{Digest, Sha256};
         let _test_lock = active_test_lock();
-        let old_lm = snapshot();
-        let old_bundle = bundle_snapshot();
-        let _restore_lm = ActiveRestore(old_lm);
-        let _restore_bundle = BundleRestore(old_bundle);
+        let _restore = ActiveRestore(snapshot_active());
         let root =
             std::env::temp_dir().join(format!("openless-lm-compat-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
@@ -637,13 +696,6 @@ pub(crate) mod tests {
         assert!(bundle_snapshot().is_none());
         assert!(snapshot().is_some());
         std::fs::remove_dir_all(root).unwrap();
-    }
-
-    struct BundleRestore(Option<Arc<CompactLmBundle>>);
-    impl Drop for BundleRestore {
-        fn drop(&mut self) {
-            *ACTIVE_BUNDLE.get_or_init(Default::default).lock().unwrap() = self.0.take();
-        }
     }
 
     #[test]
@@ -665,8 +717,7 @@ pub(crate) mod tests {
     fn bundle_install_is_atomic_checks_both_files_and_keeps_old_snapshots_alive() {
         use sha2::{Digest, Sha256};
         let _test_lock = active_test_lock();
-        let previous = bundle_snapshot();
-        let _restore = BundleRestore(previous);
+        let _restore = ActiveRestore(snapshot_active());
         let root =
             std::env::temp_dir().join(format!("openless-lm-bundle-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
@@ -730,7 +781,7 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    struct ActiveRestore(Option<Arc<CompactLm>>);
+    pub(crate) struct ActiveRestore(pub(crate) Option<ActiveModels>);
     impl Drop for ActiveRestore {
         fn drop(&mut self) {
             let mut active = ACTIVE

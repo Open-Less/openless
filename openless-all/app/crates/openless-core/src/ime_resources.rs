@@ -335,10 +335,8 @@ impl ResourceRegistry {
         let _publication = OPTIONAL_PUBLICATION.get_or_init(Default::default).lock();
         let mut s = self.state.lock();
         let mut lm = crate::ime_compact_lm::active_guard();
-        let mut bundle = crate::ime_compact_lm::active_bundle_guard();
         if signal != MemorySignal::VisibleIdle {
             *lm = None;
-            *bundle = None;
         }
         s.epoch = s.epoch.checked_add(1).expect("resource epoch exhausted");
         s.optional_allowed = signal == MemorySignal::VisibleIdle;
