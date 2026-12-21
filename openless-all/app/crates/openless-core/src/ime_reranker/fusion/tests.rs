@@ -437,3 +437,33 @@ fn sensitive_fields_and_password_scene_drop_live_signals_and_feedback() {
             .all(|c| c.explanation.features[1..].iter().all(|f| f.value == 0)));
     }
 }
+
+#[test]
+fn model_save_reopens_bare_relative_filename() {
+    let path = PathBuf::from(format!("openless-fusion-{}.bin", uuid::Uuid::new_v4()));
+    let model = Model::open(&path).unwrap();
+    let weights = MIN_WEIGHTS;
+    let result = model.save(weights).and_then(|()| Model::open(&path));
+    crate::fs_ops::remove_file(&path).unwrap();
+    assert_eq!(result.unwrap().weights(), weights);
+}
+
+#[test]
+fn model_save_propagates_directory_sync_failure_after_publication() {
+    let dir = TestDir::new();
+    let path = dir.path();
+    let model = Model::open(&path).unwrap();
+    model.save(DEFAULT_WEIGHTS).unwrap();
+    let error = model
+        .save_with_directory_sync(MIN_WEIGHTS, |parent| {
+            assert_eq!(parent, dir.0);
+            assert_eq!(Model::open(&path).unwrap().weights(), MIN_WEIGHTS);
+            Err(io::Error::other("injected directory sync failure"))
+        })
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Other);
+    assert_eq!(error.to_string(), "injected directory sync failure");
+    assert_eq!(Model::open(&path).unwrap().weights(), MIN_WEIGHTS);
+    assert_eq!(crate::fs_ops::metadata(&path).unwrap().len(), 32);
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+}

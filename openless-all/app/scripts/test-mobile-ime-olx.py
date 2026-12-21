@@ -33,6 +33,9 @@ class MobileOlx(unittest.TestCase):
                                 sys, 'argv', ['build-mobile-ime-olx.py', '--output', '/tmp/output']):
             generate_mock = BUILDER['main'].__globals__['generate']
             BUILDER['main']()
+        generate_mock.assert_called_once_with(Path('/tmp/output'), Path(source))
+
+    def test_deterministic_pack_generation(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             lock = self.inputs(root)

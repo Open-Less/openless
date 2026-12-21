@@ -151,6 +151,14 @@ impl Model {
     }
 
     fn save(&self, weights: Vector) -> io::Result<()> {
+        self.save_with_directory_sync(weights, crate::fs_ops::sync_directory)
+    }
+
+    fn save_with_directory_sync(
+        &self,
+        weights: Vector,
+        sync_directory: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> io::Result<()> {
         let mut bytes = [0; DIMENSIONS * 4];
         for (chunk, weight) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(weights) {
             *chunk = weight.to_le_bytes();
@@ -166,9 +174,14 @@ impl Model {
             return Err(error);
         }
         match crate::fs_ops::rename(&temporary, &self.path) {
-            Ok(()) => crate::fs_ops::sync_directory(
-                self.path.parent().expect("model path must have a parent"),
-            ),
+            Ok(()) => {
+                let parent = self.path.parent().expect("model path must have a parent");
+                sync_directory(if parent.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    parent
+                })
+            }
             Err(error) => {
                 let _ = crate::fs_ops::remove_file(&temporary);
                 Err(error)
