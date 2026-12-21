@@ -1322,75 +1322,45 @@ async fn toggle_hotkey_allows_rapid_consecutive_fn_segments_while_previous_is_pr
     backend.set_preferences(prefs).unwrap();
 
     let t0 = std::time::Instant::now();
-    let started1 = backend
-        .dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Pressed {
-            press_id: 1,
-            at: t0,
-        })
-        .await
-        .unwrap();
-    let id1 = match started1 {
-        CliDispatchOutcome::DictationStarted(id) => id,
-        other => panic!("expected segment 1 start, got {other:?}"),
+    let tap = |press_id, millis| {
+        let backend = Arc::clone(&backend);
+        async move {
+            let at = t0 + std::time::Duration::from_millis(millis);
+            let down = backend.submit_dictation_hotkey_edge(
+                DictationHotkeyEdge::Pressed { press_id, at },
+                Default::default(),
+            );
+            let up = backend.submit_dictation_hotkey_edge(
+                DictationHotkeyEdge::Released {
+                    press_id,
+                    at: at + std::time::Duration::from_millis(60),
+                },
+                Default::default(),
+            );
+            // Native pre-arbitrated Fn toggles on down. A raw modifier toggles
+            // on clean release. Each physical tap must commit exactly once.
+            match tokio::try_join!(down, up)? {
+                (CliDispatchOutcome::Noop, action) | (action, CliDispatchOutcome::Noop) => Ok::<_, BackendError>(action),
+                other => panic!("one tap dispatched twice: {other:?}"),
+            }
+        }
     };
-    let _ = backend
-        .dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Released {
-            press_id: 1,
-            at: t0 + std::time::Duration::from_millis(60),
-        })
-        .await
-        .unwrap();
-
-    let b1 = Arc::clone(&backend);
-    let stop1 = tokio::spawn(async move {
-        b1.dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Pressed {
-            press_id: 2,
-            at: t0 + std::time::Duration::from_millis(400),
-        })
-        .await
-    });
+    let CliDispatchOutcome::DictationStarted(id1) = tap(1, 0).await.unwrap() else {
+        panic!("expected segment 1 start");
+    };
+    let stop1 = tokio::spawn(tap(2, 400));
     tokio::time::timeout(
         std::time::Duration::from_secs(2),
         backend.wait_for_dictation_submission(id1),
     )
     .await
     .expect("segment 1 must release capture immediately");
-    let _ = backend
-        .dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Released {
-            press_id: 2,
-            at: t0 + std::time::Duration::from_millis(460),
-        })
-        .await
-        .unwrap();
 
-    let started2 = backend
-        .dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Pressed {
-            press_id: 3,
-            at: t0 + std::time::Duration::from_millis(500),
-        })
-        .await
-        .unwrap();
-    let id2 = match started2 {
-        CliDispatchOutcome::DictationStarted(id) => id,
-        other => panic!("expected immediate segment 2 start, got {other:?}"),
+    let CliDispatchOutcome::DictationStarted(id2) = tap(3, 500).await.unwrap() else {
+        panic!("expected immediate segment 2 start");
     };
     assert_ne!(id1, id2);
-    let _ = backend
-        .dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Released {
-            press_id: 3,
-            at: t0 + std::time::Duration::from_millis(560),
-        })
-        .await
-        .unwrap();
-
-    let b2 = Arc::clone(&backend);
-    let stop2 = tokio::spawn(async move {
-        b2.dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Pressed {
-            press_id: 4,
-            at: t0 + std::time::Duration::from_millis(900),
-        })
-        .await
-    });
+    let stop2 = tokio::spawn(tap(4, 900));
     tokio::time::timeout(
         std::time::Duration::from_secs(2),
         backend.wait_for_dictation_submission(id2),

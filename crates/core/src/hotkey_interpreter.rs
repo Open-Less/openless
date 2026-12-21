@@ -1,8 +1,9 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use crate::api::{DictationHotkeyDispatchOptions, DictationHotkeyEdge};
 use crate::shared_types::{HotkeyMode, HotkeyTrigger};
-use crate::types::DictationPhase;
+use crate::types::{DictationPhase, DictationStateSnapshot, SessionId};
 
 /// Threshold separating Toggle tap from Hold-to-talk in Auto mode.
 const AUTO_HOLD_THRESHOLD: Duration = Duration::from_millis(350);
@@ -38,23 +39,35 @@ pub(crate) enum HotkeyIntent {
     Cancel { press_id: u64 },
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 struct Press {
     /// Stable id allocated by the host once per physical down/up cycle.
     id: u64,
     /// Native monotonic timestamp used for Auto mode duration classification.
     at: Instant,
-    /// False when the press was rejected by debounce/cooldown so its release is ignored.
-    accepted: bool,
+    /// Key-up belongs to the gesture admitted on key-down, even after a settings change.
+    mode: HotkeyMode,
+    // A standalone modifier is ambiguous until release. Keep both the session
+    // and the host options from key-down, not the current foreground target.
+    tap: Option<(Option<SessionId>, DictationHotkeyDispatchOptions)>,
+}
+
+/// A key may be arming its microphone before it owns a Core session.
+/// Only a successful reservation grants authority to stop or cancel a session.
+#[derive(Debug, Clone, Copy)]
+struct Activation {
+    press_id: u64,
+    mode: HotkeyMode,
+    at: Instant,
+    session: Option<SessionId>,
 }
 
 /// Core-owned state machine for the main dictation hotkey.
 #[derive(Debug, Default)]
 pub(crate) struct HotkeyInterpreter {
-    /// The latest unmatched physical press. Release must carry the same id.
+    /// Pending modifier arbitration is independent of an active recording.
     held: Option<Press>,
-    /// Press generation that started the active Core session.
-    session_press_id: Option<u64>,
+    activation: Option<Activation>,
     /// Early `Combined` event IDs queued before their `Pressed` task ran.
     pending_combined: VecDeque<u64>,
     /// Hold-mode release can arrive before the spawned Pressed task runs.
@@ -72,7 +85,123 @@ impl HotkeyInterpreter {
         *self = Self::default();
     }
 
-    pub(crate) fn press(
+    pub(crate) fn reconfigured(&mut self) {
+        // Drop pending taps and grace periods. A physical key that already
+        // owns a recording must still be able to finish it.
+        self.activation = self.activation.filter(|a| a.session.is_some());
+        self.held = None;
+        self.last_dispatch = None;
+        self.cooldown_until = None;
+        // Keep early releases and interruptions. A queued press can still be
+        // admitted after a change to an unrelated action such as Open App.
+    }
+
+    pub(crate) fn owns_edge(&self, edge: DictationHotkeyEdge) -> bool {
+        match edge {
+            DictationHotkeyEdge::Pressed { .. } => false,
+            DictationHotkeyEdge::Released { press_id, .. }
+            | DictationHotkeyEdge::Combined { press_id, .. } => {
+                self.owns(press_id) || self.held.as_ref().is_some_and(|p| p.id == press_id)
+            }
+        }
+    }
+
+    fn owns(&self, press_id: u64) -> bool {
+        self.activation.is_some_and(|a| a.press_id == press_id)
+    }
+
+    fn arm(&mut self, press: Press) {
+        self.activation = Some(Activation {
+            press_id: press.id,
+            mode: press.mode,
+            at: press.at,
+            session: None,
+        });
+    }
+
+    pub(crate) fn bind(&mut self, press_id: u64, session: SessionId) {
+        // A committed Toggle/DoubleClick no longer depends on the physical
+        // key. Losing key-up (layout switch, retired listener) must not cancel
+        // that recording. An unconfirmed modifier tap has no reservation yet.
+        let owner = self.activation.as_mut().expect("reserved hotkey");
+        debug_assert_eq!(owner.press_id, press_id);
+        match owner.mode {
+            HotkeyMode::Hold | HotkeyMode::Auto => owner.session = Some(session),
+            HotkeyMode::Toggle | HotkeyMode::DoubleClick => self.activation = None,
+        }
+    }
+
+    pub(crate) fn interpret(
+        &mut self,
+        edge: DictationHotkeyEdge,
+        mode: HotkeyMode,
+        snapshot: &DictationStateSnapshot,
+        modifier_only: bool,
+        options: &mut DictationHotkeyDispatchOptions,
+    ) -> HotkeyIntent {
+        let phase = snapshot.phase;
+        let owns_session = self
+            .activation
+            .is_some_and(|a| a.session.is_some() && a.session == snapshot.session_id);
+        match edge {
+            DictationHotkeyEdge::Pressed { press_id, at } => {
+                let intent = self.press(press_id, at, mode, phase, modifier_only);
+                if modifier_only
+                    && mode == HotkeyMode::Toggle
+                    && matches!(
+                        intent,
+                        HotkeyIntent::WaitForModifierGrace { .. } | HotkeyIntent::Stop
+                    )
+                {
+                    // A time threshold cannot distinguish a long Ctrl+V from a
+                    // tap. Defer both starting and stopping until a clean up.
+                    self.held.as_mut().expect("accepted modifier press").tap =
+                        Some((snapshot.session_id, std::mem::take(options)));
+                    return HotkeyIntent::Noop;
+                }
+                intent
+            }
+            DictationHotkeyEdge::Released { press_id, at } => {
+                if let Some(mut press) = self.held.take_if(|p| p.id == press_id && p.tap.is_some())
+                {
+                    let (target, frozen) = press.tap.take().expect("deferred tap");
+                    if mode != HotkeyMode::Toggle || target != snapshot.session_id {
+                        return HotkeyIntent::Noop;
+                    }
+                    *options = frozen;
+                    match (target, phase) {
+                        (None, DictationPhase::Idle) => {
+                            self.arm(press);
+                            HotkeyIntent::Start { press_id }
+                        }
+                        (Some(_), DictationPhase::Starting | DictationPhase::Recording) => {
+                            HotkeyIntent::Stop
+                        }
+                        _ => HotkeyIntent::Noop,
+                    }
+                } else {
+                    // An early key-up may only revoke the unbound press. A
+                    // concurrent start by CLI or voice activation is unrelated.
+                    let owned_phase = if owns_session {
+                        phase
+                    } else {
+                        DictationPhase::Idle
+                    };
+                    self.release(press_id, at, mode, owned_phase)
+                }
+            }
+            DictationHotkeyEdge::Combined { press_id, .. } => {
+                let intent = self.combined(press_id);
+                if owns_session {
+                    intent
+                } else {
+                    HotkeyIntent::Noop
+                }
+            }
+        }
+    }
+
+    fn press(
         &mut self,
         press_id: u64,
         at: Instant,
@@ -80,21 +209,14 @@ impl HotkeyInterpreter {
         phase: DictationPhase,
         modifier_only: bool,
     ) -> HotkeyIntent {
-        if press_id == 0 || self.held.is_some_and(|press| press.id == press_id) {
+        if press_id == 0
+            || self.owns(press_id)
+            || self.held.as_ref().is_some_and(|press| press.id == press_id)
+        {
             return HotkeyIntent::Noop;
         }
-        self.held = None;
-        self.held = Some(Press {
-            id: press_id,
-            at,
-            accepted: false,
-        });
-        if self.take_combined(press_id) {
-            self.held = None;
-            return HotkeyIntent::Noop;
-        }
-        if self.take_released(press_id) {
-            self.held = None;
+        let interrupted = self.take_combined(press_id);
+        if self.take_released(press_id) || interrupted {
             return HotkeyIntent::Noop;
         }
         if self
@@ -103,9 +225,6 @@ impl HotkeyInterpreter {
         {
             return HotkeyIntent::Noop;
         }
-        self.last_dispatch = Some((press_id, at));
-        self.held.as_mut().expect("press was just stored").accepted = true;
-
         let intent = match (mode, phase) {
             (_, DictationPhase::Idle)
                 if self.cooldown_until.is_some_and(|deadline| at < deadline) =>
@@ -123,14 +242,25 @@ impl HotkeyInterpreter {
             ) => HotkeyIntent::Stop,
             _ => HotkeyIntent::Noop,
         };
-        if matches!(intent, HotkeyIntent::Start { .. }) && modifier_only {
-            HotkeyIntent::WaitForModifierGrace { press_id }
-        } else {
-            if matches!(intent, HotkeyIntent::Start { .. }) {
-                self.session_press_id = Some(press_id);
-            }
-            intent
+        if intent == HotkeyIntent::Noop {
+            return intent;
         }
+        self.last_dispatch = Some((press_id, at));
+        let press = Press {
+            id: press_id,
+            at,
+            mode,
+            tap: None,
+        };
+        if modifier_only {
+            self.held = Some(press);
+            if matches!(intent, HotkeyIntent::Start { .. }) {
+                return HotkeyIntent::WaitForModifierGrace { press_id };
+            }
+        } else if matches!(intent, HotkeyIntent::Start { .. }) {
+            self.arm(press);
+        }
+        intent
     }
 
     pub(crate) fn after_modifier_grace(
@@ -138,62 +268,49 @@ impl HotkeyInterpreter {
         press_id: u64,
         phase: DictationPhase,
     ) -> HotkeyIntent {
-        if self.take_combined(press_id) {
-            self.clear_press(press_id);
+        let Some(press) = self.held.take_if(|key| key.id == press_id) else {
+            return HotkeyIntent::Noop;
+        };
+        if phase != DictationPhase::Idle || self.take_combined(press_id) {
             return HotkeyIntent::Noop;
         }
-        if !self
-            .held
-            .is_some_and(|press| press.id == press_id && press.accepted)
-            || phase != DictationPhase::Idle
-        {
-            return HotkeyIntent::Noop;
-        }
-        self.session_press_id = Some(press_id);
+        self.arm(press);
         HotkeyIntent::Start { press_id }
     }
 
-    pub(crate) fn release(
+    fn release(
         &mut self,
         press_id: u64,
         at: Instant,
         mode: HotkeyMode,
         phase: DictationPhase,
     ) -> HotkeyIntent {
-        let active_session = matches!(phase, DictationPhase::Starting | DictationPhase::Recording)
-            && self.session_press_id == Some(press_id);
-        let Some(press) = self.held.filter(|press| press.id == press_id) else {
-            if matches!(mode, HotkeyMode::Hold) {
-                if active_session {
-                    return HotkeyIntent::Stop;
-                }
+        if self.held.take_if(|press| press.id == press_id).is_some() {
+            return HotkeyIntent::Noop;
+        }
+        let Some(owner) = self.activation.filter(|a| a.press_id == press_id) else {
+            if mode == HotkeyMode::Hold {
                 self.remember_released(press_id);
             }
             return HotkeyIntent::Noop;
         };
-        self.held = None;
-        if !press.accepted || self.take_combined(press_id) {
+        if !matches!(phase, DictationPhase::Starting | DictationPhase::Recording) {
+            if owner.mode == HotkeyMode::Hold {
+                self.activation = None;
+            }
             return HotkeyIntent::Noop;
         }
-        let active = active_session;
-        if matches!(mode, HotkeyMode::Hold) && !active && self.session_press_id == Some(press_id) {
-            self.session_press_id = None;
-            return HotkeyIntent::Noop;
-        }
-        match mode {
-            HotkeyMode::Hold if active => HotkeyIntent::Stop,
-            HotkeyMode::Auto
-                if active && at.saturating_duration_since(press.at) >= AUTO_HOLD_THRESHOLD =>
-            {
+        self.activation = None;
+        match owner.mode {
+            HotkeyMode::Hold => HotkeyIntent::Stop,
+            HotkeyMode::Auto if at.saturating_duration_since(owner.at) >= AUTO_HOLD_THRESHOLD => {
                 HotkeyIntent::Stop
             }
-            HotkeyMode::Toggle | HotkeyMode::DoubleClick | HotkeyMode::Auto | HotkeyMode::Hold => {
-                HotkeyIntent::Noop
-            }
+            _ => HotkeyIntent::Noop,
         }
     }
 
-    pub(crate) fn combined(&mut self, press_id: u64) -> HotkeyIntent {
+    fn combined(&mut self, press_id: u64) -> HotkeyIntent {
         if press_id == 0 {
             return HotkeyIntent::Noop;
         }
@@ -204,23 +321,21 @@ impl HotkeyInterpreter {
             }
         }
         self.clear_press(press_id);
-        if self.session_press_id == Some(press_id) {
+        // The interrupt is the sole cancellation owner. A racing release
+        // can no longer turn it into a submit, even during async cleanup.
+        if self
+            .activation
+            .take_if(|a| a.press_id == press_id)
+            .is_some()
+        {
             HotkeyIntent::Cancel { press_id }
         } else {
             HotkeyIntent::Noop
         }
     }
 
-    pub(crate) fn start_finished(&mut self, press_id: u64, started: bool) -> bool {
-        let combined = self.take_combined(press_id);
-        if (!started || combined) && self.session_press_id == Some(press_id) {
-            self.session_press_id = None;
-        }
-        combined
-    }
-
     pub(crate) fn start_is_current(&self, press_id: u64) -> bool {
-        self.session_press_id == Some(press_id)
+        self.owns(press_id)
             && !self.pending_combined.contains(&press_id)
             && !self.pending_released.contains(&press_id)
     }
@@ -228,28 +343,28 @@ impl HotkeyInterpreter {
     /// Clear held/session state on capture handoff without applying terminal cooldown.
     pub(crate) fn submitted(&mut self) {
         self.held = None;
-        self.session_press_id = None;
+        self.activation = None;
         self.last_dispatch = None;
         self.cooldown_until = None;
     }
 
     pub(crate) fn terminal(&mut self, at: Instant) {
         self.held = None;
-        self.session_press_id = None;
+        self.activation = None;
         self.cooldown_until = Some(at + TERMINAL_COOLDOWN);
     }
 
     pub(crate) fn combo_cancelled(&mut self, press_id: u64) {
         self.take_combined(press_id);
         self.clear_press(press_id);
-        if self.session_press_id == Some(press_id) {
-            self.session_press_id = None;
+        if self.owns(press_id) {
+            self.activation = None;
+            self.cooldown_until = None;
         }
-        self.cooldown_until = None;
     }
 
     fn clear_press(&mut self, press_id: u64) {
-        if self.held.is_some_and(|press| press.id == press_id) {
+        if self.held.as_ref().is_some_and(|press| press.id == press_id) {
             self.held = None;
         }
         if self
@@ -289,8 +404,57 @@ impl HotkeyInterpreter {
 
 #[cfg(test)]
 mod tests {
-    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
+    use crate::host_profiles::HostProfileFactories as _;
+
+    #[test]
+    fn modifier_toggle_waits_for_a_clean_release_and_keeps_the_pressed_options() {
+        use DictationHotkeyEdge::*;
+        let mut keys = HotkeyInterpreter::default();
+        let mut state = DictationStateSnapshot::default();
+        let start = Instant::now();
+        let down = |press_id| Pressed {
+            press_id,
+            at: start + Duration::from_secs(press_id * 3),
+        };
+        let chord = |press_id| Combined {
+            press_id,
+            at: start + Duration::from_secs(press_id * 3 + 1),
+        };
+        let up = |press_id| Released {
+            press_id,
+            at: start + Duration::from_secs(press_id * 3 + 2),
+        };
+        let mut options = DictationHotkeyDispatchOptions::default();
+        let mut apply =
+            |edge, state: &DictationStateSnapshot, options: &mut DictationHotkeyDispatchOptions| {
+                keys.interpret(edge, HotkeyMode::Toggle, state, true, options)
+            };
+        for edge in [down(1), chord(1), up(1)] {
+            assert_eq!(apply(edge, &state, &mut options), HotkeyIntent::Noop);
+        }
+        options.start.translation_requested = true;
+        assert_eq!(apply(down(2), &state, &mut options), HotkeyIntent::Noop);
+        options = DictationHotkeyDispatchOptions::default();
+        assert_eq!(
+            apply(up(2), &state, &mut options),
+            HotkeyIntent::Start { press_id: 2 }
+        );
+        assert!(options.start.translation_requested);
+        state.session_id = Some(SessionId::new());
+        state.phase = DictationPhase::Recording;
+        for edge in [down(3), chord(3), up(3), down(4)] {
+            assert_eq!(apply(edge, &state, &mut options), HotkeyIntent::Noop);
+        }
+        // A different session began under the same physically held modifier.
+        state.session_id = Some(SessionId::new());
+        assert_eq!(apply(up(4), &state, &mut options), HotkeyIntent::Noop);
+        options.stop.raw_requested = Some(true);
+        assert_eq!(apply(down(5), &state, &mut options), HotkeyIntent::Noop);
+        options = DictationHotkeyDispatchOptions::default();
+        assert_eq!(apply(up(5), &state, &mut options), HotkeyIntent::Stop);
+        assert_eq!(options.stop.raw_requested, Some(true));
+    }
 
     #[test]
     fn hold_release_while_idle_cancels_only_unreserved_start() {
@@ -499,6 +663,28 @@ mod tests {
     }
 
     #[test]
+    fn a_bouncing_down_cannot_overwrite_the_auto_owner() {
+        let mut keys = HotkeyInterpreter::default();
+        let at = Instant::now();
+        let mode = HotkeyMode::Auto;
+        let active = DictationPhase::Recording;
+        assert_eq!(
+            keys.press(1, at, mode, DictationPhase::Idle, false),
+            HotkeyIntent::Start { press_id: 1 }
+        );
+        let bounce = at + Duration::from_millis(15);
+        assert_eq!(
+            keys.press(2, bounce, mode, active, false),
+            HotkeyIntent::Noop
+        );
+        assert_eq!(keys.release(2, bounce, mode, active), HotkeyIntent::Noop);
+        assert_eq!(
+            keys.release(1, at + AUTO_HOLD_THRESHOLD, mode, active),
+            HotkeyIntent::Stop
+        );
+    }
+
+    #[test]
     fn debounce_suppresses_a_press_release_press_burst() {
         let start = Instant::now();
         let mut interpreter = HotkeyInterpreter::default();
@@ -637,7 +823,7 @@ mod tests {
     }
 
     #[test]
-    fn combined_during_start_await_is_rechecked_after_setup() {
+    fn combined_is_the_only_cancel_owner_and_blocks_a_racing_release() {
         let start = Instant::now();
         let mut interpreter = HotkeyInterpreter::default();
 
@@ -649,10 +835,12 @@ mod tests {
             interpreter.combined(7),
             HotkeyIntent::Cancel { press_id: 7 }
         );
-        assert!(
-            interpreter.start_finished(7, true),
-            "the start task must observe a Combined edge that arrived while it awaited setup"
+        assert_eq!(
+            interpreter.release(7, start, HotkeyMode::Hold, DictationPhase::Starting),
+            HotkeyIntent::Noop
         );
+        assert_eq!(interpreter.combined(7), HotkeyIntent::Noop);
+        assert!(!interpreter.start_is_current(7));
     }
 
     #[test]

@@ -668,12 +668,7 @@ async fn skip_auto_style_initial_choice_survives_host_and_credential_awaits() {
                             ..Default::default()
                         };
                         if hotkey {
-                            match backend.dispatch_dictation_hotkey_edge_with_options(
-                                DictationHotkeyEdge::Pressed {
-                                    press_id: 1, at: std::time::Instant::now(),
-                                },
-                                options,
-                            ).await? {
+                            match tap(&backend, options).await? {
                                 CliDispatchOutcome::DictationStarted(id) => Ok(id),
                                 other => panic!("expected started session, got {other:?}"),
                             }
@@ -828,6 +823,25 @@ async fn skip_auto_style_without_app_assignment_keeps_the_same_polish() {
     assert_eq!(engine.contexts().last().unwrap().polish, before);
 }
 
+async fn tap(
+    backend: &Arc<OpenLessBackend>,
+    options: DictationStartOptions,
+) -> Result<CliDispatchOutcome, BackendError> {
+    let at = std::time::Instant::now();
+    let down = backend.submit_dictation_hotkey_edge(
+        DictationHotkeyEdge::Pressed { press_id: 1, at },
+        options,
+    );
+    let up = backend.submit_dictation_hotkey_edge(
+        DictationHotkeyEdge::Released { press_id: 1, at },
+        Default::default(),
+    );
+    match tokio::try_join!(down, up)? {
+        (CliDispatchOutcome::Noop, action) | (action, CliDispatchOutcome::Noop) => Ok(action),
+        other => panic!("one tap dispatched twice: {other:?}"),
+    }
+}
+
 async fn start(backend: Arc<OpenLessBackend>, route: u8) -> Result<SessionId, BackendError> {
     if route == 0 {
         return backend.start_dictation().await;
@@ -837,12 +851,7 @@ async fn start(backend: Arc<OpenLessBackend>, route: u8) -> Result<SessionId, Ba
             .dispatch_cli_intent(CliIntent::ToggleDictation)
             .await?
     } else {
-        backend
-            .dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Pressed {
-                press_id: 1,
-                at: std::time::Instant::now(),
-            })
-            .await?
+        tap(&backend, DictationStartOptions::default()).await?
     };
     match outcome {
         CliDispatchOutcome::DictationStarted(session_id) => Ok(session_id),

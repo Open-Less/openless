@@ -1,6 +1,7 @@
 #[path = "ask_voice_capture.rs"]
 pub mod ask_voice_capture;
 mod cloud_note;
+mod hotkeys;
 use futures_util::future::BoxFuture;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
@@ -161,11 +162,27 @@ enum DictationContextPurpose {
 struct DictationReservation {
     session_id: SessionId,
     resources: Arc<crate::voice_session::VoiceResourceHold>,
-    inserter: Arc<dyn TextInserter>,
-    insertion_preferences: Option<Box<UserPreferences>>,
-    host_context: Arc<dyn HostContextAdapter>,
+    destination: DictationDestination,
     capture_generation: Option<u64>,
     pending_capture: Option<Box<dyn PendingAudioCapture>>,
+}
+
+/// The target and its matching context reader always travel as a pair.
+/// A slow foreground query never takes the session's audio/resource guards.
+struct DictationDestination {
+    target: crate::ports::CapturedTextTarget,
+    preferences: Option<Box<UserPreferences>>,
+}
+
+impl DictationDestination {
+    fn freeze(mut self, session: SessionId) -> Self {
+        if let Some(captured) = self.preferences.as_deref().and_then(|preferences| {
+            self.target.inserter.capture_target_with_preferences(session, preferences)
+        }) {
+            self.target = captured;
+        }
+        self
+    }
 }
 
 #[derive(Clone)]
@@ -3549,7 +3566,7 @@ impl OpenLessBackend {
         self.hotkey
             .lock()
             .expect("hotkey interpreter lock poisoned")
-            .reset();
+            .reconfigured();
         self.disarm_edit_observation();
     }
 
@@ -4138,6 +4155,12 @@ impl OpenLessBackend {
         if !prefs.voice_activation_enabled
             || !prefs.voice_activation_hotkey_linked
             || self.deps.voice_activation_runtime.is_none()
+        {
+            return None;
+        }
+        // Linking voice activation mid-hold must not steal the old recording's key-up.
+        if !matches!(edge, DictationHotkeyEdge::Pressed { .. })
+            && self.hotkey.lock().expect("hotkey interpreter lock poisoned").owns_edge(edge)
         {
             return None;
         }
@@ -6474,315 +6497,6 @@ impl OpenLessBackend {
         }));
     }
 
-    /// Apply physical dictation-key edges using the shared hotkey-mode rules.
-    ///
-    /// Native listeners provide a stable physical-press id plus monotonic event
-    /// timestamps; Core owns deduplication, arbitration, duration and cooldown.
-    pub async fn dispatch_dictation_hotkey_edge(
-        &self,
-        edge: DictationHotkeyEdge,
-    ) -> Result<CliDispatchOutcome, BackendError> {
-        self.dispatch_dictation_hotkey_edge_with_session_options(
-            edge,
-            DictationHotkeyDispatchOptions::default(),
-        )
-        .await
-    }
-
-    /// Apply a physical dictation-key edge with host-captured start options.
-    ///
-    /// This is primarily used by native hotkey adapters that receive a
-    /// translation modifier before the dictation press. The options are only
-    /// consumed when this edge actually starts a new session.
-    pub async fn dispatch_dictation_hotkey_edge_with_options(
-        &self,
-        edge: DictationHotkeyEdge,
-        options: DictationStartOptions,
-    ) -> Result<CliDispatchOutcome, BackendError> {
-        self.dispatch_dictation_hotkey_edge_with_session_options(
-            edge,
-            DictationHotkeyDispatchOptions {
-                start: options,
-                stop: DictationStopOptions::default(),
-            },
-        )
-        .await
-    }
-
-    /// Apply a physical hotkey edge with host-captured start and stop options.
-    ///
-    /// Start options are consumed only when the edge creates a session. Stop
-    /// options are consumed only when it finalizes one. This preserves desktop
-    /// translation-modifier semantics without making the host duplicate the
-    /// Toggle/Hold/Auto state machine.
-    pub async fn dispatch_dictation_hotkey_edge_with_session_options(
-        &self,
-        edge: DictationHotkeyEdge,
-        options: DictationHotkeyDispatchOptions,
-    ) -> Result<CliDispatchOutcome, BackendError> {
-        self.dispatch_dictation_hotkey_edge_inner(edge, options, None)
-            .await
-    }
-
-    pub async fn dispatch_arbitrated_dictation_hotkey_press(
-        &self,
-        edge: DictationHotkeyEdge,
-        still_held: impl Fn() -> bool + Send + Sync,
-    ) -> Result<CliDispatchOutcome, BackendError> {
-        self.dispatch_dictation_hotkey_edge_inner(
-            edge,
-            DictationHotkeyDispatchOptions::default(),
-            Some(&still_held),
-        )
-        .await
-    }
-
-    async fn dispatch_dictation_hotkey_edge_inner(
-        &self,
-        edge: DictationHotkeyEdge,
-        options: DictationHotkeyDispatchOptions,
-        still_held: Option<&(dyn Fn() -> bool + Send + Sync)>,
-    ) -> Result<CliDispatchOutcome, BackendError> {
-        use crate::hotkey_interpreter::HotkeyIntent;
-
-        if still_held.is_some_and(|check| !check()) {
-            return Ok(CliDispatchOutcome::Noop);
-        }
-        if let Some(changed) = self.accept_voice_activation_hotkey_edge(edge) {
-            if changed {
-                self.reconcile_voice_activation_hotkey().await?;
-            }
-            return Ok(CliDispatchOutcome::Noop);
-        }
-
-        // Pressed and Released stay FIFO for toggle-like modes even though start/finalize await
-        // native work. Hold-mode release deliberately bypasses the gate so a physical key-up can
-        // cancel native startup instead of waiting for the recorder to become live. Combined also
-        // bypasses this gate because it has a dedicated low-latency host bridge.
-        let preferences = self.get_preferences();
-        let mode = preferences.hotkey.mode;
-        let bypass_dispatch_gate = matches!(edge, DictationHotkeyEdge::Combined { .. })
-            || (matches!(edge, DictationHotkeyEdge::Released { .. })
-                && matches!(mode, crate::shared_types::HotkeyMode::Hold));
-        let _dispatch_guard = if bypass_dispatch_gate {
-            None
-        } else {
-            Some(self.hotkey_dispatch_gate.lock().await)
-        };
-        if still_held.is_some_and(|check| !check()) {
-            return Ok(CliDispatchOutcome::Noop);
-        }
-        // If a previous segment is in the brief millisecond window closing the
-        // physical microphone before moving into `processing_dictations`, wait
-        // for that release so rapid Hold re-presses are admitted cleanly.
-        if matches!(edge, DictationHotkeyEdge::Pressed { .. })
-            && self.capture_stopping_count.load(Ordering::Acquire) > 0
-        {
-            let deadline =
-                tokio::time::Instant::now() + std::time::Duration::from_millis(200);
-            while self.capture_stopping_count.load(Ordering::Acquire) > 0 {
-                let notified = self.phase_changed.notified();
-                tokio::pin!(notified);
-                notified.as_mut().enable();
-                if self.capture_stopping_count.load(Ordering::Acquire) == 0 {
-                    break;
-                }
-                if tokio::time::timeout_at(deadline, notified).await.is_err() {
-                    break;
-                }
-            }
-            if still_held.is_some_and(|check| !check()) {
-                return Ok(CliDispatchOutcome::Noop);
-            }
-        }
-        let modifier_only = still_held.is_none()
-            && (crate::shortcut_types::is_modifier_chord_binding(&preferences.dictation_hotkey)
-                || crate::hotkey_interpreter::modifier_arbitration_required(
-                    crate::shortcut_types::legacy_modifier_trigger(&preferences.dictation_hotkey),
-                    mode,
-                    &self.platform_profile().hotkeys,
-                ));
-        let (intent, target_session) = {
-            let mut hotkey = self
-                .hotkey
-                .lock()
-                .expect("hotkey interpreter lock poisoned");
-            // Bind the action to the session visible when this edge wins.
-            // Provisional teardown below can outlive this entire session.
-            let snapshot = self.snapshot().dictation;
-            let phase = snapshot.phase;
-            let intent = match edge {
-                DictationHotkeyEdge::Pressed { press_id, at } => {
-                    hotkey.press(press_id, at, mode, phase, modifier_only)
-                }
-                DictationHotkeyEdge::Released { press_id, at } => {
-                    hotkey.release(press_id, at, mode, phase)
-                }
-                DictationHotkeyEdge::Combined { press_id, at: _ } => hotkey.combined(press_id),
-            };
-            (intent, snapshot.session_id)
-        };
-        let _pending_capture_guard = if let DictationHotkeyEdge::Pressed { press_id, at } = edge {
-            if matches!(
-                intent,
-                HotkeyIntent::Start { .. } | HotkeyIntent::WaitForModifierGrace { .. }
-            ) && options.start.audio_source == DictationAudioSource::Microphone
-                && self
-                    .arm_pending_audio_capture(press_id, at, options.start.audio_source)
-                    .await
-            {
-                Some(PendingAudioCaptureAbortGuard {
-                    captures: Arc::clone(&self.pending_audio_captures),
-                    task_spawner: Arc::clone(&self.deps.task_spawner),
-                    key: PendingAudioCaptureKey::Hotkey(press_id),
-                })
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        if let DictationHotkeyEdge::Combined { press_id, .. } = edge {
-            let _ = self
-                .discard_pending_audio_capture(PendingAudioCaptureKey::Hotkey(press_id))
-                .await;
-        }
-        let (intent, reservation) = if let HotkeyIntent::WaitForModifierGrace { press_id } = intent
-        {
-            // Only modifier-only triggers pay this delay. The separate Combined
-            // bridge can mark the same generation while this task is sleeping.
-            let remaining_grace = match edge {
-                DictationHotkeyEdge::Pressed { at, .. } => {
-                    crate::hotkey_interpreter::HotkeyInterpreter::MODIFIER_ARBITRATION_GRACE
-                        .saturating_sub(at.elapsed())
-                }
-                _ => crate::hotkey_interpreter::HotkeyInterpreter::MODIFIER_ARBITRATION_GRACE,
-            };
-            if !remaining_grace.is_zero() {
-                tokio::time::sleep(remaining_grace).await;
-            }
-            let (intent, reservation) = {
-                let mut hotkey = self
-                    .hotkey
-                    .lock()
-                    .expect("hotkey interpreter lock poisoned");
-                let intent = hotkey.after_modifier_grace(press_id, self.snapshot().dictation.phase);
-                let reservation = if matches!(intent, HotkeyIntent::Start { .. }) {
-                    Some(self.reserve_dictation_session(
-                        &options.start,
-                        Some(PendingAudioCaptureKey::Hotkey(press_id)),
-                    ))
-                } else {
-                    None
-                };
-                (intent, reservation)
-            };
-            if !matches!(intent, HotkeyIntent::Start { .. }) {
-                let _ = self
-                    .discard_pending_audio_capture(PendingAudioCaptureKey::Hotkey(press_id))
-                    .await;
-            }
-            (intent, reservation)
-        } else {
-            match intent {
-                HotkeyIntent::Start { press_id } => {
-                    let reservation = {
-                        let hotkey = self
-                            .hotkey
-                            .lock()
-                            .expect("hotkey interpreter lock poisoned");
-                        hotkey.start_is_current(press_id).then(|| {
-                            self.reserve_dictation_session(
-                                &options.start,
-                                Some(PendingAudioCaptureKey::Hotkey(press_id)),
-                            )
-                        })
-                    };
-                    if reservation.is_some() {
-                        (intent, reservation)
-                    } else {
-                        let _ = self
-                            .discard_pending_audio_capture(PendingAudioCaptureKey::Hotkey(press_id))
-                            .await;
-                        self.hotkey
-                            .lock()
-                            .expect("hotkey interpreter lock poisoned")
-                            .combo_cancelled(press_id);
-                        (HotkeyIntent::Noop, None)
-                    }
-                }
-                _ => (intent, None),
-            }
-        };
-
-        match intent {
-            HotkeyIntent::Noop | HotkeyIntent::WaitForModifierGrace { .. } => {
-                Ok(CliDispatchOutcome::Noop)
-            }
-            HotkeyIntent::Start { press_id } => {
-                // Reservation already claimed the session slot; release the
-                // hotkey dispatch gate before awaiting platform startup so a
-                // Toggle stop or cancel edge is never blocked behind startup.
-                drop(_dispatch_guard);
-                let result = match reservation.expect("Start intent must claim its session") {
-                    Ok(reservation) => {
-                        self.start_reserved_dictation(reservation, options.start)
-                            .await
-                    }
-                    Err(error) => {
-                        let _ = self
-                            .discard_pending_audio_capture(PendingAudioCaptureKey::Hotkey(press_id))
-                            .await;
-                        Err(error)
-                    }
-                };
-                // Microphone and ASR startup can take long enough for Combined
-                // to overtake this task. Re-check before reporting a live session.
-                let combined = self
-                    .hotkey
-                    .lock()
-                    .expect("hotkey interpreter lock poisoned")
-                    .start_finished(press_id, result.is_ok());
-                match result {
-                    Ok(session_id) if combined => {
-                        self.cancel_dictation(Some(session_id)).await?;
-                        self.hotkey
-                            .lock()
-                            .expect("hotkey interpreter lock poisoned")
-                            .combo_cancelled(press_id);
-                        Ok(CliDispatchOutcome::DictationCancelled)
-                    }
-                    Ok(session_id) => Ok(CliDispatchOutcome::DictationStarted(session_id)),
-                    Err(error) => {
-                        if combined {
-                            self.hotkey
-                                .lock()
-                                .expect("hotkey interpreter lock poisoned")
-                                .combo_cancelled(press_id);
-                        }
-                        Err(error)
-                    }
-                }
-            }
-            HotkeyIntent::Stop => {
-                let Some(session) = target_session else { return Ok(CliDispatchOutcome::Noop) };
-                drop(_dispatch_guard);
-                self.stop_dictation_session_with_options(Some(session), options.stop, None)
-                    .await
-                    .map(CliDispatchOutcome::DictationCompleted)
-            }
-            HotkeyIntent::Cancel { press_id } => {
-                let Some(session) = target_session else { return Ok(CliDispatchOutcome::Noop) };
-                self.cancel_dictation(Some(session)).await?;
-                self.hotkey
-                    .lock()
-                    .expect("hotkey interpreter lock poisoned")
-                    .combo_cancelled(press_id);
-                Ok(CliDispatchOutcome::DictationCancelled)
-            }
-        }
-    }
-
     /// Transfer the recording-key prefix into a fresh voice question. Serialize
     /// with physical dictation edges so a delayed prefix release cannot restart
     /// dictation after QA has acquired the microphone.
@@ -8256,7 +7970,7 @@ impl OpenLessBackend {
         self.hotkey
             .lock()
             .expect("hotkey interpreter lock poisoned")
-            .reset();
+            .reconfigured();
         self.publish_preferences_changed();
         Ok(())
     }
@@ -8287,7 +8001,7 @@ impl OpenLessBackend {
         self.hotkey
             .lock()
             .expect("hotkey interpreter lock poisoned")
-            .reset();
+            .reconfigured();
         self.publish_preferences_changed();
         Ok(())
     }
@@ -8436,11 +8150,14 @@ impl OpenLessBackend {
             settings_transaction_error(error, compensation.into_iter().collect())
         })?;
 
-        if effects.hotkeys.is_some() {
+        if effects.hotkeys.is_some()
+            || previous.voice_activation_enabled != preferences.voice_activation_enabled
+            || previous.voice_activation_hotkey_linked != preferences.voice_activation_hotkey_linked
+        {
             self.hotkey
                 .lock()
                 .expect("hotkey interpreter lock poisoned")
-                .reset();
+                .reconfigured();
         }
 
         if previous.expression_learning_enabled && !preferences.expression_learning_enabled {
@@ -9598,28 +9315,19 @@ impl OpenLessBackend {
             crate::voice_session::VoiceSessionKind::Dictation,
         )?;
         let starting_resources = self.voice_sessions.hold_resources(session_id)?;
-        // Freeze the destination and its matching host-context reader before context/credential
-        // awaits or feedback can change foreground focus. No native preparation happens yet.
-        let insertion_preferences = options.insert_text.then(|| Box::new(self.get_preferences()));
-        let (inserter, host_context) = if let Some(preferences) = insertion_preferences.as_deref() {
-            match self
-                .deps
-                .text_inserter
-                .capture_target_with_preferences(session_id, preferences)
-            {
-                Some(captured) => (captured.inserter, captured.host_context),
-                None => (
-                    Arc::clone(&self.deps.text_inserter),
-                    Arc::clone(&self.deps.services.host_context),
-                ),
-            }
-        } else {
-            (
-                Arc::clone(&self.deps.text_inserter),
-                Arc::clone(&self.deps.services.host_context),
-            )
+        let mut destination = DictationDestination {
+            preferences: options.insert_text.then(|| Box::new(self.get_preferences())),
+            target: crate::ports::CapturedTextTarget {
+                inserter: Arc::clone(&self.deps.text_inserter),
+                host_context: Arc::clone(&self.deps.services.host_context),
+            },
         };
-        self.disarm_edit_observation();
+        // Public reservation observers must see the captured destination. The
+        // physical key route freezes it off the input thread, before feedback.
+        if !matches!(capture_key, Some(PendingAudioCaptureKey::Hotkey(_))) {
+            destination = destination.freeze(session_id);
+            self.disarm_edit_observation();
+        }
         // Context capture can await AX, a keyring, or another host service.
         // Publish ownership before that first await so Esc/stop see Starting
         // instead of an invisible lease which would begin recording later.
@@ -9667,11 +9375,9 @@ impl OpenLessBackend {
         Ok(DictationReservation {
             session_id,
             resources: starting_resources,
-            inserter,
-            insertion_preferences,
+            destination,
             capture_generation,
             pending_capture,
-            host_context,
         })
     }
 
@@ -9822,11 +9528,12 @@ impl OpenLessBackend {
         let DictationReservation {
             session_id,
             resources: starting_resources,
-            inserter,
-            insertion_preferences,
+            destination: DictationDestination {
+                target: crate::ports::CapturedTextTarget { inserter, host_context },
+                preferences: insertion_preferences,
+            },
             capture_generation,
             mut pending_capture,
-            host_context,
         } = reservation;
         if options.output_target == DictationOutputTarget::CloudNote {
             if let Err(error) = self.set_dictation_cloud_note(session_id, true) {
@@ -11489,6 +11196,7 @@ impl OpenLessBackend {
         hotkey.terminal(std::time::Instant::now());
         self.phase_changed.notify_waiters();
         drop(state);
+        drop(hotkey);
         if let Err(error) = self.cleanup_cloud_note(session_id, false) {
             log::warn!("{error}");
         }
@@ -11783,6 +11491,8 @@ impl OpenLessBackend {
             }
         }
         let (active, preserve_quick_note) = {
+            // Keep the same lock order as reservation and capture handoff.
+            let mut hotkey = self.hotkey.lock().expect("hotkey interpreter lock poisoned");
             let mut state = self.state.write().expect("backend state lock poisoned");
             ensure_running(&state)?;
             let active = state.dictation.session_id.ok_or_else(|| {
@@ -11801,6 +11511,7 @@ impl OpenLessBackend {
                 .dictation_context
                 .as_ref()
                 .is_some_and(|context| context.output_target == DictationOutputTarget::QuickNote);
+            hotkey.submitted();
             state.retire_dictation_style(active);
             state.dictation.phase = DictationPhase::Cancelled;
             self.main_dictation_trace
@@ -18687,6 +18398,7 @@ mod tests {
         backend.shutdown().await.unwrap();
     }
 
+    mod hotkeys;
     mod terminal;
 
     async fn start_voice_test_session(
@@ -23478,286 +23190,7 @@ mod tests {
         assert!(!saw_recording_after_cancel);
     }
 
-    #[tokio::test]
-    async fn modifier_chord_companion_does_not_start_dictation_engine() {
-        for mode in [
-            crate::shared_types::HotkeyMode::Hold,
-            crate::shared_types::HotkeyMode::Auto,
-            crate::shared_types::HotkeyMode::Toggle,
-        ] {
-            let data_dir = TestDataDir::new("modifier-chord-companion");
-            let engine = crate::testing::FixtureDictationEngine::successful("raw", "polished");
-            let backend = backend_with_dictation_engine(
-                data_dir.path().to_path_buf(),
-                Arc::new(engine.clone()),
-            );
-            backend.start().await.unwrap();
-            let mut preferences = backend.get_preferences();
-            preferences.hotkey.mode = mode;
-            preferences.dictation_hotkey = crate::shared_types::ShortcutBinding {
-                primary: "ModifierChord".into(),
-                modifiers: vec!["ctrl-left".into(), "cmd-left".into()],
-            };
-            backend.set_preferences(preferences).unwrap();
 
-            let at = std::time::Instant::now();
-            let mut press = std::pin::pin!(backend
-                .dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Pressed { press_id: 1, at }));
-            // Poll the real public API until it waits. A companion key arrives
-            // before the grace expires, so even native startup must stay idle.
-            assert!(futures_util::poll!(press.as_mut()).is_pending());
-            assert_eq!(backend.snapshot().dictation.phase, DictationPhase::Idle);
-            assert!(engine.actions().is_empty());
-            assert_eq!(
-                backend
-                    .dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Combined {
-                        press_id: 1,
-                        at: at + std::time::Duration::from_millis(1),
-                    })
-                    .await
-                    .unwrap(),
-                CliDispatchOutcome::Noop
-            );
-            assert_eq!(press.await.unwrap(), CliDispatchOutcome::Noop);
-            assert!(engine.actions().is_empty());
-
-            // A later chord without a companion remains a working trigger.
-            assert!(matches!(
-                backend
-                    .dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Pressed {
-                        press_id: 2,
-                        at: at + std::time::Duration::from_secs(1),
-                    })
-                    .await
-                    .unwrap(),
-                CliDispatchOutcome::DictationStarted(_)
-            ));
-            backend.cancel_dictation(None).await.unwrap();
-        }
-    }
-
-    #[tokio::test]
-    async fn hotkey_combined_edge_cancels_the_same_generation_during_start_await() {
-        let entered = Arc::new(tokio::sync::Notify::new());
-        let release = Arc::new(tokio::sync::Notify::new());
-        let data_dir = TestDataDir::new("hotkey-combined-during-start");
-        let backend = Arc::new(backend_with_dictation_engine(
-            data_dir.path().to_path_buf(),
-            Arc::new(BlockingStartEngine {
-                entered: Arc::clone(&entered),
-                release: Arc::clone(&release),
-            }),
-        ));
-        backend.start().await.unwrap();
-        let mut preferences = backend.get_preferences();
-        preferences.hotkey.mode = crate::shared_types::HotkeyMode::Hold;
-        // An explicit combo has no modifier-only ambiguity, so this test
-        // isolates the start/Combined race instead of waiting for grace.
-        preferences.dictation_hotkey = crate::shared_types::ShortcutBinding {
-            primary: "F9".into(),
-            modifiers: vec!["ctrl".into()],
-        };
-        backend.set_preferences(preferences).unwrap();
-
-        let pressed_at = std::time::Instant::now();
-        let starting_backend = Arc::clone(&backend);
-        let start_task = tokio::spawn(async move {
-            starting_backend
-                .dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Pressed {
-                    press_id: 41,
-                    at: pressed_at,
-                })
-                .await
-        });
-        entered.notified().await;
-
-        // Combined bypasses the serialized Pressed/Released gate. The stable
-        // press id lets it cancel only the session opened by this physical key.
-        assert_eq!(
-            backend
-                .dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Combined {
-                    press_id: 41,
-                    at: pressed_at + std::time::Duration::from_millis(1),
-                })
-                .await
-                .unwrap(),
-            CliDispatchOutcome::DictationCancelled
-        );
-        release.notify_one();
-        assert_eq!(
-            start_task.await.unwrap().unwrap_err().code,
-            BackendErrorCode::Cancelled
-        );
-        assert_eq!(backend.snapshot().dictation.phase, DictationPhase::Idle);
-    }
-
-    #[tokio::test]
-    async fn shared_hotkey_edges_own_hold_auto_and_combo_abort_semantics() {
-        let (backend, _) = backend();
-        backend.start().await.unwrap();
-
-        let mut preferences = backend.get_preferences();
-        preferences.hotkey.mode = crate::shared_types::HotkeyMode::Hold;
-        backend.set_preferences(preferences).unwrap();
-        let pressed_at = std::time::Instant::now();
-        assert!(matches!(
-            backend
-                .dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Pressed {
-                    press_id: 1,
-                    at: pressed_at,
-                })
-                .await
-                .unwrap(),
-            CliDispatchOutcome::DictationStarted(_)
-        ));
-        assert!(matches!(
-            backend
-                .dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Released {
-                    press_id: 1,
-                    at: pressed_at + std::time::Duration::from_millis(50),
-                })
-                .await
-                .unwrap(),
-            CliDispatchOutcome::DictationCompleted(_)
-        ));
-
-        let mut preferences = backend.get_preferences();
-        preferences.hotkey.mode = crate::shared_types::HotkeyMode::Auto;
-        backend.set_preferences(preferences).unwrap();
-        let short_press = std::time::Instant::now() + std::time::Duration::from_secs(1);
-        backend
-            .dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Pressed {
-                press_id: 2,
-                at: short_press,
-            })
-            .await
-            .unwrap();
-        assert_eq!(
-            backend
-                .dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Released {
-                    press_id: 2,
-                    at: short_press + std::time::Duration::from_millis(100),
-                })
-                .await
-                .unwrap(),
-            CliDispatchOutcome::Noop
-        );
-        assert_eq!(
-            backend.snapshot().dictation.phase,
-            DictationPhase::Recording
-        );
-        assert!(matches!(
-            backend
-                .dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Pressed {
-                    press_id: 3,
-                    at: short_press + std::time::Duration::from_millis(500),
-                })
-                .await
-                .unwrap(),
-            CliDispatchOutcome::DictationCompleted(_)
-        ));
-
-        let long_press = short_press + std::time::Duration::from_secs(2);
-        assert!(matches!(
-            backend
-                .dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Pressed {
-                    press_id: 4,
-                    at: long_press,
-                })
-                .await
-                .unwrap(),
-            CliDispatchOutcome::DictationStarted(_)
-        ));
-        assert!(matches!(
-            backend
-                .dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Released {
-                    press_id: 4,
-                    at: long_press + std::time::Duration::from_millis(500),
-                })
-                .await
-                .unwrap(),
-            CliDispatchOutcome::DictationCompleted(_)
-        ));
-
-        backend
-            .dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Pressed {
-                press_id: 5,
-                at: long_press + std::time::Duration::from_secs(2),
-            })
-            .await
-            .unwrap();
-        assert_eq!(
-            backend
-                .dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Combined {
-                    press_id: 5,
-                    at: long_press + std::time::Duration::from_secs(2),
-                })
-                .await
-                .unwrap(),
-            CliDispatchOutcome::DictationCancelled
-        );
-        assert_eq!(backend.snapshot().dictation.phase, DictationPhase::Idle);
-    }
-
-    #[tokio::test]
-    async fn shared_toggle_hotkey_applies_stop_time_translation_options() {
-        use crate::testing::FixtureEngineAction;
-
-        let data_dir = std::env::temp_dir().join(format!(
-            "openless-hotkey-stop-translation-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        let engine = crate::testing::FixtureDictationEngine::successful("raw", "translated");
-        let backend = backend_with_dictation_engine(data_dir.clone(), Arc::new(engine.clone()));
-        backend.start().await.unwrap();
-        let mut preferences = backend.get_preferences();
-        preferences.hotkey.mode = crate::shared_types::HotkeyMode::Toggle;
-        preferences.translation_target_language = "English".to_string();
-        preferences.working_languages = vec!["简体中文".to_string()];
-        backend.set_preferences(preferences).unwrap();
-
-        let pressed_at = std::time::Instant::now();
-        let session_id = match backend
-            .dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Pressed {
-                press_id: 1,
-                at: pressed_at,
-            })
-            .await
-            .unwrap()
-        {
-            CliDispatchOutcome::DictationStarted(session_id) => session_id,
-            other => panic!("unexpected start outcome: {other:?}"),
-        };
-        let outcome = backend
-            .dispatch_dictation_hotkey_edge_with_session_options(
-                DictationHotkeyEdge::Pressed {
-                    press_id: 2,
-                    at: pressed_at + std::time::Duration::from_secs(1),
-                },
-                DictationHotkeyDispatchOptions {
-                    start: DictationStartOptions::default(),
-                    stop: DictationStopOptions {
-                        translation_requested: Some(true),
-                        ..DictationStopOptions::default()
-                    },
-                },
-            )
-            .await
-            .unwrap();
-        assert!(matches!(outcome, CliDispatchOutcome::DictationCompleted(_)));
-        assert_eq!(
-            engine.actions(),
-            vec![
-                FixtureEngineAction::Start(session_id),
-                FixtureEngineAction::UpdateContext(session_id),
-                FixtureEngineAction::Finish(session_id),
-            ]
-        );
-        assert!(backend.list_history().unwrap()[0].translation_active);
-
-        backend.shutdown().await.unwrap();
-        let _ = crate::fs_ops::remove_dir_all(data_dir);
-    }
     fn runtime_restore_backend() -> TestBackend {
         runtime_restore_backend_with_polisher(Arc::new(
             crate::testing::FixtureTextPolisher::successful("fixture"),

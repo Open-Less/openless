@@ -171,6 +171,27 @@ fn linked_preference_is_local_only_and_old_configs_default_off() {
 }
 
 #[tokio::test]
+async fn linking_voice_activation_while_held_keeps_the_original_release() {
+    let (_dir, backend, runtime, _) = fixture();
+    let mut prefs = backend.get_preferences();
+    prefs.hotkey.mode = HotkeyMode::Hold;
+    prefs.dictation_hotkey.primary = "F11".into();
+    prefs.dictation_hotkey.modifiers.clear();
+    backend.repositories().preferences.set(prefs).unwrap();
+    backend.start().await.unwrap();
+    let [press, release] = edges(1);
+    let outcome = backend.dispatch_dictation_hotkey_edge(press).await.unwrap();
+    assert!(matches!(outcome, CliDispatchOutcome::DictationStarted(_)));
+    enable(&backend, HotkeyMode::Hold);
+    assert_eq!(backend.accept_voice_activation_hotkey_edge(release), None);
+    let outcome = backend.dispatch_dictation_hotkey_edge(release).await.unwrap();
+    assert!(matches!(outcome, CliDispatchOutcome::DictationCompleted(_)));
+    assert_eq!(backend.snapshot().dictation.phase, DictationPhase::Idle);
+    assert!(runtime.paused.lock().unwrap().1);
+    backend.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn all_recording_modes_use_one_click_and_never_start_dictation() {
     for mode in [HotkeyMode::Toggle, HotkeyMode::Hold, HotkeyMode::Auto, HotkeyMode::DoubleClick] {
         let (_dir, backend, runtime, engine) = fixture();
