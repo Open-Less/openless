@@ -4,7 +4,18 @@ import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSyn
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DESKTOP_ROOT, PACKAGING_ROOT, REPO_ROOT, WINDOWS_ROOT } from '../cicd/lib/context.mjs';
-import { buildWindows, checkWindows, prepareWixOverlay } from '../cicd/lib/platforms/windows.mjs';
+import { buildWindows, checkWindows, prepareWixOverlay, windowsImeRevision } from '../cicd/lib/platforms/windows.mjs';
+
+// Exercise both ends of the native protocol. A release cannot report a stale
+// revision or succeed if the sender and the installed service drift apart.
+const imeSender = readFileSync(join(WINDOWS_ROOT, 'host/src/windows_ime_protocol.rs'), 'utf8');
+const imeService = readFileSync(join(WINDOWS_ROOT, 'ime/src/text_service.cpp'), 'utf8');
+const revision = windowsImeRevision();
+assert.match(revision, /^0x[0-9A-F]{8}$/);
+assert.ok(imeService.includes('kStatusProtocolVersion = ' + revision + ';'));
+assert.throws(() => windowsImeRevision(imeSender, imeService.replace(revision, '0x00000000')), /mismatch/);
+assert.throws(() => windowsImeRevision(imeSender.replace('IME_COPYDATA_CANCEL', 'REMOVED'), imeService), /Incomplete/);
+assert.throws(() => windowsImeRevision('', ''), /Incomplete/);
 
 if (process.platform === 'win32') {
   const runtime = spawnSync(

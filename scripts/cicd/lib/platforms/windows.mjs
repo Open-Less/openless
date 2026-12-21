@@ -17,7 +17,29 @@ import { stageExistingPlatformOutputs } from '../artifacts.mjs';
 import { ensureNodeModules } from '../installer.mjs';
 import { checkNativeExecutable, checkRuntime, desktopCheckEnv } from './desktop.mjs';
 
-const PROTOCOL_REVISION = '0x4F4C0009';
+// The Rust sender and the TSF service must agree on every current wire tag.
+// The older submit tag is accepted by the receiver only.
+export function windowsImeRevision(
+  sender = readFileSync(join(WINDOWS_ROOT, 'host/src/windows_ime_protocol.rs'), 'utf8'),
+  service = readFileSync(join(WINDOWS_ROOT, 'ime/src/text_service.cpp'), 'utf8'),
+) {
+  const replies = new Map();
+  for (const [, field, hex] of service.matchAll(/^constexpr (?:LRESULT|ULONG_PTR) k((?:CopyData|Status)\w+)\s*=\s*(0x[\da-f]+);/gmi)) {
+    if (field === 'CopyDataSubmitLegacy') continue;
+    replies.set(field.toUpperCase(), Number(hex));
+  }
+  let revision;
+  for (const [, field, hex] of sender.matchAll(/^pub const IME_((?:COPYDATA|STATUS)_\w+): (?:usize|u32)\s*=\s*(0x[\da-f_]+);/gmi)) {
+    const key = field.replaceAll('_', '');
+    const value = Number(hex.replaceAll('_', ''));
+    if (replies.get(key) !== value) throw new Error('Windows IME protocol mismatch for ' + field);
+    replies.delete(key);
+    if (field === 'STATUS_PROTOCOL_VERSION') revision = value;
+  }
+  if (!revision || replies.size) throw new Error('Incomplete Windows IME protocol definition');
+  return '0x' + revision.toString(16).toUpperCase().padStart(8, '0');
+}
+
 const WINDOWS_RESOURCES = {
   'target/native-licenses/LICENSE': 'licenses/LICENSE',
   'target/native-licenses/THIRD-PARTY.txt': 'licenses/THIRD-PARTY.txt',
@@ -229,7 +251,7 @@ function writeWindowsProvenanceAndSymbols({ version, diagnostics, dryRun, env, r
     ref: env.GITHUB_REF || 'local',
     app_version: version,
     platform: 'windows',
-    protocol_revision: PROTOCOL_REVISION,
+    protocol_revision: windowsImeRevision(),
     issue_1266_diagnostics: Boolean(diagnostics),
   };
   writeFileSync(
