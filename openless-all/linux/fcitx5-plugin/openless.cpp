@@ -620,9 +620,13 @@ public:
 
     bool commitDictationTarget(const std::string &ticket, const std::string &text) {
         auto found = dictationTargets_.find(ticket);
+        const auto captured = dictationInitial_.find(ticket);
+        const bool continuity = found != dictationTargets_.end() &&
+            captured != dictationInitial_.end() &&
+            sameDictationPosition(captured->second, materialPosition(found->second));
         if (found == dictationTargets_.end() ||
             found->second->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive) ||
-            !sameMaterialPosition(dictationInitial_[ticket], materialPosition(found->second)) || text.size() > 256*1024 ||
+            !continuity || text.size() > 256*1024 ||
             text.find('\0') != std::string::npos || utf8::lengthValidated(text) == utf8::INVALID_LENGTH) return false;
         found->second->commitString(text);
         return true;
@@ -1440,6 +1444,12 @@ private:
     }
     static bool sameMaterialPosition(const MaterialPosition &a, const MaterialPosition &b) {
         return a.valid && b.valid && a.text == b.text && a.cursor == b.cursor && a.anchor == b.anchor;
+    }
+    // GTK3 Wayland clients may expose no surrounding text. Ordinary dictation
+    // still has an invocation-bound native input context, while material and
+    // selection replacement continue to require a valid continuity proof.
+    static bool sameDictationPosition(const MaterialPosition &captured, const MaterialPosition &current) {
+        return (!captured.valid && !current.valid) || sameMaterialPosition(captured, current);
     }
     static bool replaceMaterialPosition(const MaterialPosition &before, const std::string &text, MaterialPosition &after) {
         const auto length = utf8::lengthValidated(before.text);
