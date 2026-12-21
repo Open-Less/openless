@@ -16,7 +16,27 @@ Use Rust 1.99 or newer. Run commands from the repository root on a matching host
 
 ### Run locally
 
-A normal launch uses the installed application identity. Quit the matching running instance first, or use the isolated example below to work alongside a regular install. Configure distinct hotkeys before using two clients at once.
+For day-to-day testing, build only the native GPUI binary on the current host. This skips the frontend bundle, Tauri CLI, installers, signing, notices, IME DLLs and smoke checks. Cargo reuses the persistent `openless-all/desktop/target` (or `desktop/linux/target`) incremental cache, so only changed crates rebuild.
+
+```sh
+# macOS, Windows (build.cmd), or Linux — builds the host app in debug mode
+./build local
+
+# Build and launch with an isolated local identity (app data stays separate from an installed build)
+./build local --run
+
+# Optimized local build without ThinLTO
+./build local --mode fast
+
+# iOS Simulator app (macOS with Xcode; persistent DerivedData, no IPA)
+./build local ios
+```
+
+`./build local` embeds the `com.openless.app.local` / `OpenLess Local` identity on macOS and Windows (and `top.openless.linux.local` on Linux) so local testing does not overwrite installed settings, credentials or TCC grants. Set both `OPENLESS_BUNDLE_ID` and `OPENLESS_APP_DIR_NAME` yourself to override it. On Linux, set `OPENLESS_DATA_DIR` to point runtime data at another directory. `--mode release` builds an optimized binary in the same target cache; use the package commands below when you need a DMG, installer, DEB/RPM or IPA.
+
+### Manual cargo run
+
+The equivalent manual launch, if you want to set the environment yourself:
 
 ```sh
 # macOS
@@ -57,6 +77,8 @@ The desktop checks build the actual binary. Use `./build check frontend` for cha
 ## Packages
 
 Use Node.js 22+ (24 recommended) and npm. The macOS and Windows build installs the packaging CLI from [the installer lockfile](desktop/packaging/package-lock.json) when needed. The desktop process contains its own renderer. The packaging tools supply the platform bundle, installer resources and signing metadata.
+
+Run the matching package command on each host. For every active platform at once without local toolchains, dispatch the cloud build: `./build all --cloud` (use `--wait --download ./artifacts` to collect outputs).
 
 ```sh
 ./build macos --mode fast --smoke

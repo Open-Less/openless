@@ -9,6 +9,9 @@ Local builds and GitHub Actions call [the same CLI](../../scripts/cicd/cli.mjs).
 See [the build guide](../../openless-all/README.md) for dependencies, isolated profiles and output paths.
 
 ```sh
+./build local                    # fast host desktop build (debug, no packaging)
+./build local --run              # build and launch with an isolated local identity
+./build local ios                # iOS Simulator build (no IPA)
 ./build version check
 ./build impact --base WORKTREE
 ./build check macos
@@ -25,9 +28,10 @@ Run the platform checks on the corresponding OS. The desktop checks build the GP
 ./build windows --mode fast --smoke
 ./build linux
 ./build ios
+./build all --cloud --wait --download ./artifacts   # every active platform on GitHub Actions
 ```
 
-Use `--dry-run` to inspect the commands. The fast profile skips ThinLTO. Use release mode to evaluate the shipping build. The Windows installer check changes the installed application on its runner, so run it in a disposable Windows environment.
+Use `--dry-run` to inspect the commands. The fast profile skips ThinLTO. Use release mode to evaluate the shipping build. The Windows installer check changes the installed application on its runner, so run it in a disposable Windows environment. `./build local` is the quick iteration path; the package commands above remain the source of release artifacts.
 
 ## Branch verification and packages
 

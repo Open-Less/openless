@@ -8,6 +8,26 @@
 
 桌面端三端已统一为 GPUI + Rust Core 架构，详见 [桌面端开发与打包指南](README.md#desktop-development)、[架构与模块说明](../docs/architecture.md) 与 [CI/CD 工程指南](../docs/development/cicd-and-releasing.md)。
 
+### 本地快速构建（日常测试）
+
+只构建当前主机的原生 GPUI 可执行文件，跳过前端打包、Tauri CLI、安装包、签名、权限声明、IME DLL 和冒烟检查。Cargo 复用 `openless-all/desktop/target`（Linux 为 `desktop/linux/target`）的增量缓存，只重新编译变更 crate。
+
+```sh
+# macOS / Windows（build.cmd）/ Linux：debug 模式构建当前主机应用
+./build local
+
+# 构建并启动，使用隔离的本地身份，不影响已安装版本的数据与权限
+./build local --run
+
+# 关闭 ThinLTO 的优化构建
+./build local --mode fast
+
+# iOS 模拟器构建（需要 macOS + Xcode；复用 DerivedData，不生成 IPA）
+./build local ios
+```
+
+macOS / Windows 默认使用 `com.openless.app.local` 与 `OpenLess Local`（Linux 使用 `top.openless.linux.local`）作为编译期身份；同时设置 `OPENLESS_BUNDLE_ID` 和 `OPENLESS_APP_DIR_NAME` 可覆盖。需要 DMG、安装器、DEB/RPM 或 IPA 时再使用下面的打包命令；全平台云端构建可用 `./build all --cloud`。
+
 ## Android 构建
 
 Android SDK/NDK 依赖、脚手架生成、多架构 APK（`arm64-v8a`、`armeabi-v7a`、`x86_64`、`x86`）构建与真机验证见 [Android 构建指南](android/README.zh.md#构建与验证)。

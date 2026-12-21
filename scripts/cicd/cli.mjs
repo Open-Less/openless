@@ -17,6 +17,7 @@ import { ensureFrontendDist, runFrontendChecks } from './lib/platforms/frontend.
 import { buildHarmony, checkHarmony } from './lib/platforms/harmony.mjs';
 import { buildIos, checkIos } from './lib/platforms/ios.mjs';
 import { buildLinux, checkLinux } from './lib/platforms/linux.mjs';
+import { buildLocal } from './lib/platforms/local.mjs';
 import { checkCapsule } from './lib/platforms/desktop.mjs';
 import { buildMacos, checkMacos } from './lib/platforms/macos.mjs';
 import { buildWindows, checkWindows } from './lib/platforms/windows.mjs';
@@ -69,13 +70,21 @@ function printHelp() {
   process.stdout.write(`OpenLess Unified Build & CI/CD CLI
 
 Usage:
+  ./build local [platform] [options]        Fast local test build (host default; no packaging or signing)
   ./build <platform> [options]              Build package(s) locally (or with --cloud on GitHub Actions)
+  ./build all --cloud [options]             Build every active platform on GitHub Actions
   ./build cloud <platform> [options]        Trigger a cloud build on GitHub Actions (default ref: current/beta)
   ./build check [area] [options]            Run quality, unit, contract, and integration checks
   ./build version <check|sync|set <ver>>    Sync the canonical app and platform package versions
   ./build impact [options]                  Compute affected CI areas from Cargo & platform dependency graph
   ./build release <prepare|publish|...>     Release staging, signing consolidation, OSS mirror & Homebrew sync
   ./build cache <report|prune> [options]    Inspect or enforce the GitHub Actions cache budget
+
+Fast local build:
+  ./build local                             Build the host desktop app in debug mode and print its path
+  ./build local --run                       Build and launch the host desktop app
+  ./build local ios                         Build the iOS Simulator app (no IPA)
+  ./build local --mode fast                 Optimized local build (ThinLTO off)
 
 Platforms:
   frontend | macos | macos-aarch64 | macos-x86_64 | windows | linux | ios
@@ -84,7 +93,8 @@ Native checks:
   check macos | check windows | check linux --no-package | check capsule
 
 Common Options:
-  --mode <fast|release|debug>   Build optimization profile (default: release locally, fast on cloud branch)
+  --mode <debug|fast|release>   Build optimization profile (local default: debug; package default: release; cloud: fast)
+  --run                         Launch the binary after a local build
   --smoke                       Run packaged bundle/installer acceptance checks after building
   --cloud                       Dispatch this platform build on GitHub Actions instead of local host
   --macos-runner <runner>       macOS ARM64 cloud runner override (macos-latest | xcode-27)
@@ -94,6 +104,15 @@ Common Options:
   --download <dir>              Download artifacts after --cloud run finishes
   --dry-run                     Print resolved commands without executing them
 `);
+}
+
+function handleLocalBuild(platformArg, flags) {
+  return buildLocal({
+    platform: platformArg || detectHostPlatform(),
+    mode: typeof flags.mode === 'string' ? flags.mode : 'debug',
+    run: asBool(flags.run),
+    dryRun: asBool(flags['dry-run']),
+  });
 }
 
 async function handlePlatformBuild(platformArg, flags) {
@@ -114,6 +133,14 @@ async function handlePlatformBuild(platformArg, flags) {
   }
 
   const mode = typeof flags.mode === 'string' ? flags.mode : 'release';
+  if (!['debug', 'fast', 'release'].includes(mode)) {
+    throw new Error(`Unsupported build mode "${mode}". Expected debug, fast, or release.`);
+  }
+  if (platformArg === 'all') {
+    throw new Error(
+      'Local "all" builds are not supported on one host. Use "./build local" for the host app or "./build all --cloud" for every platform.',
+    );
+  }
   const smoke = asBool(flags.smoke);
   const prebuiltDist =
     typeof flags['prebuilt-dist'] === 'string'
@@ -471,6 +498,9 @@ async function main() {
   const command = positionals[0];
 
   switch (command) {
+    case 'local':
+      await handleLocalBuild(positionals[1], flags);
+      break;
     case 'check':
       await handleCheck(positionals[1], flags);
       break;
