@@ -416,6 +416,11 @@ jobs:
       - name: Test and lint the Linux host and runtime contracts
         run: node scripts/cicd/cli.mjs check linux --contracts-only
 
+      - name: Verify legacy credential interoperability in a private wallet
+        run: |
+          sudo apt-get install -y --no-install-recommends gnome-keyring libsecret-tools libglib2.0-bin dbus-daemon
+          cargo test --locked -p openless-linux-host --lib private_wallet_roundtrip -- --ignored --nocapture
+
       - uses: ./.github/actions/save-rust-target-cache
         with:
           hit: ${{ steps.rust.outputs.target-cache-hit }}

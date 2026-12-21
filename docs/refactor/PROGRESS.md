@@ -2,6 +2,10 @@
 
 **Phase 1 文本写入、凭据与本地推理。** 目标见 [GOAL](GOAL.md)，剩余工作见 [任务池](TASK_POOL.md)。从远端核过的 Beta 基线为 `2179aa270`。主仓分支 `refactor/openless-clean-architecture`，两个服务各用本地 `refactor/openless-v2`。没有推送或操作生产数据。
 
+## 续接方式
+
+优先完成实际功能与调用迁移。独立实现并行推进，模块收尾再集中做跨模型复审和真实验证。避免重复测试与逐项复审，保留关键回归，验收后清理临时产物。
+
 ## 当前批次
 
 - 已提交服务挂载、[Duo v2](../design/ios-iphone-duo-design.md)、单根工作区与锁文件、Web 运行栈移除、共享原生音频与 TLS、图标、旧凭据恢复。参见 [模块所有权](ADR/0001-boundaries.md)、[工作区决策](ADR/0002-workspace.md)。
@@ -18,8 +22,11 @@
 
 - [流式写入和撤销](ADR/0006-native-text.md)已接入 Core 和 macOS。输入源恢复、取消和未知回执按会话处理。macOS、Windows 的整段回退会核对开始时捕获的光标与选区。
 
+- Linux [凭据与钱包](ADR/0007-linux-wallet.md)已分离后台探测和显式解锁。单键写入保留未确认操作的标识，整批恢复先写入并回读新一代，再一次切换本地元数据，旧云同步仍待 Phase 3 移除。
+
 ## 当前验证
 
+- Ubuntu ARM64 凭据批次通过宿主 299 项、运行时 64 项、命令转交 5 项，宿主默认跳过 14 项。另跑私有 GNOME 钱包和 8 项 X11 用例，验证旧账号读写、恢复、市场令牌保留、跨进程交接、焦点变化和桌面听写。GTK 写入 4 次内容完全匹配，2 次切换焦点均拒写。音频使用隔离 PulseAudio，ASR 为本地测试服务。
 - 写入批次的 Core 通过 2,376 项、忽略 12 项。macOS 主程序通过 425 项、忽略 6 项，GPUI 通过 41 项。Apple Silicon、Intel macOS 与 Windows GNU 目标严格 Clippy 通过。后两者为交叉检查，原生键盘、输入法与编辑器仍需授权宿主实测。
 
 - 热键交付快照中的 Core 通过 2,374 项、忽略 12 项。macOS 主程序通过 399 项、忽略 7 项，GPUI 通过 41 项。macOS ARM 和 Windows GNU 目标严格 Clippy 通过。macOS 在独立标识和临时 HOME 核实冷取消与不支持的语音命令不打开数据库，故意阻断存储初始化时退出码为 1，未遗留实例套接字。正常启动后第二进程交接成功，SQLite v2 完整性检查通过。
