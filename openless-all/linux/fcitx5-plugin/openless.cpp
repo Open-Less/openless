@@ -605,7 +605,7 @@ public:
         auto found = dictationTargets_.find(ticket);
         if (found == dictationTargets_.end() || !found->second->hasFocus() ||
             found->second->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive) ||
-            dictationEpoch_[ticket] != focusEpoch_ || text.size() > 256*1024 ||
+            !sameMaterialPosition(dictationInitial_[ticket], materialPosition(found->second)) || text.size() > 256*1024 ||
             text.find('\0') != std::string::npos || utf8::lengthValidated(text) == utf8::INVALID_LENGTH) return false;
         found->second->commitString(text);
         return true;

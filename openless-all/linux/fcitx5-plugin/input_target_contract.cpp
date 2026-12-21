@@ -128,7 +128,16 @@ int main() {
         assert(!plugin.captureDictationTarget("dictation")); // A late capture cannot revive a cancelled ticket.
         assert(plugin.captureFocusedDictationTarget("stale-focus"));
         first.focusOut(); first.focusIn();
-        assert(!plugin.commitDictationTarget("stale-focus", "must not revive"));
+        // Returning to the same input context is safe when the target remains
+        // focused and its document continuity proof still matches. Focus epochs
+        // record interruption for diagnostics, while the material snapshot is
+        // the write admission check.
+        assert(plugin.commitDictationTarget("stale-focus", "after-switch-back"));
+        assert(first.committed.back() == "after-switch-back");
+        assert(plugin.captureFocusedDictationTarget("uncertain-target"));
+        first.surroundingText().invalidate();
+        assert(!plugin.commitDictationTarget("uncertain-target", "must-not-write"));
+        first.surroundingText().setText("", 0, 0);
         assert(plugin.captureFocusedDictationTarget("sensitive-later"));
         first.setCapabilityFlags(fcitx::CapabilityFlag::Sensitive);
         assert(!plugin.commitDictationTarget("sensitive-later", "must not leak"));
