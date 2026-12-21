@@ -6,6 +6,14 @@ import os
 // MARK: - Production Outbound Adapters
 
 @MainActor
+final class VerifiedAccountCacheAdapter: AccountIdentityCachePort {
+  private let senderID = UUID()
+  func load() -> AccountStatus? { AccountProfileCache.load() }
+  func save(_ status: AccountStatus) { AccountProfileCache.save(status, senderID: senderID) }
+  func clear() { AccountProfileCache.clearAll() }
+}
+
+@MainActor
 final class MailboxApplicationAdapter: VoiceMailboxPort, ContentMailboxPort {
   private let mailboxProvider: () -> Mailbox?
   private let memoryProvider: () -> SharedMemoryVoiceChannel?
@@ -210,6 +218,14 @@ final class NativeSpeechAdapter: NativeSpeechPort {
     await service.prewarmSenseVoiceIfInstalled()
   }
 
+  func cancelSenseVoicePrewarm() {
+    service.cancelSenseVoicePrewarm()
+  }
+
+  func setBackgroundSuspended(_ suspended: Bool) {
+    service.setBackgroundSuspended(suspended)
+  }
+
   func startSession(
     id: UUID,
     engine: LocalSpeechEngineKind,
@@ -228,10 +244,6 @@ final class NativeSpeechAdapter: NativeSpeechPort {
     )
   }
 
-  func feedPCM(sessionID: UUID, data: Data) {
-    try? service.feedPCM(sessionID: sessionID.uuidString.lowercased(), data: data)
-  }
-
   func finishSession(id: UUID) async throws -> String {
     try await service.finishSession(id: id.uuidString.lowercased())
   }
@@ -242,6 +254,14 @@ final class NativeSpeechAdapter: NativeSpeechPort {
 
   func invalidatePreparation() async {
     await service.invalidatePreparation()
+  }
+
+  func handleMemoryWarning() async {
+    await service.handleMemoryWarning()
+  }
+
+  func close() async {
+    await service.close()
   }
 
   func setChineseScriptPreference(_ preference: ChineseScriptPreference) {
@@ -364,14 +384,17 @@ final class ApplicationServices {
   private var keyboardSelectionToken: DarwinNotificationToken?
   private var keyboardStatusToken: DarwinNotificationToken?
   private var permissionRefreshTask: Task<Void, Never>?
+  private var providerPermissionSyncTask: Task<Void, Never>?
+  private var memoryWarningTask: Task<Void, Never>?
   private var isSyncingKeyboardOverride = false
   private var returnTask: Task<Void, Never>?
   private var voiceReadyTask: Task<Void, Never>?
   private var bootstrapTask: Task<Void, Never>?
-  private var coreEventTask: Task<Void, Never>?
+  private var coreEventDispatcher: CoreHostEventDispatcher?
   private var backgroundFlushTask: Task<Void, Never>?
   private var backgroundFlushToken: UUID?
   private var backgroundFlushID: UIBackgroundTaskIdentifier = .invalid
+  private var isInBackground = false
   private var isClosed = false
 
   init(developerMode: Bool) {
@@ -420,7 +443,9 @@ final class ApplicationServices {
       audio: audioAdapter,
       speech: speechAdapter,
       stagedAudio: stagedAdapter,
-      permissions: permissionStore
+      permissions: permissionStore,
+      background: VoiceProcessingTime(),
+      presentAsset: DialogAPI.shared.presentSpeechAsset
     )
 
     wireCollaborators()
@@ -429,34 +454,28 @@ final class ApplicationServices {
   }
 
   private func wireCollaborators() {
-    // 1. Forward Rust PCM chunks directly into NativeSpeechService (off-MainActor for SenseVoice).
-    // For Apple Speech, coalesce 10ms chunks off-MainActor into ~64ms (2,048 B) batches to cut
-    // MainActor Task hops by 6-10x while keeping live streaming partials crisp.
+    // 1. Route Rust PCM callbacks and CoreHost events through a bounded per-session dispatcher:
+    // - Off-MainActor PCM goes straight to SenseVoice or coalesces for Apple Speech (<= 1 flush task).
+    // - Per-session FIFO lanes preserve `start -> PCM drain -> finish` ordering.
+    // - `nativeTranscribeCancel` preempts slow `start`/`finish` immediately without waiting.
     if let bridge = coreBridge {
       let speechRef = speechService
-      let mainCoalescer = OffMainPCMCoalescer(thresholdBytes: 2_048)
+      let dispatcher = CoreHostEventDispatcher(
+        consumePCM: { pcm, sessionID in
+          speechRef.consumeFromCore(pcm, id: sessionID)
+        },
+        feedPCM: { sessionID, data in
+          try speechRef.feedPCM(sessionID: sessionID, data: data)
+        },
+        voice: voice,
+        core: bridge
+      )
+      coreEventDispatcher = dispatcher
       bridge.setPCMSink { sessionID, pcm in
-        let disposition = speechRef.consumeFromCore(pcm, id: sessionID)
-        if disposition == .forwardToMain {
-          if let batch = mainCoalescer.append(sessionID: sessionID, pcm: pcm) {
-            Task { @MainActor in
-              try? speechRef.feedPCM(sessionID: sessionID, data: batch)
-            }
-          }
-        }
+        dispatcher.handleCorePCM(sessionID: sessionID, pcm: pcm)
       }
-      let (events, input) = AsyncStream<CoreHostEvent>.makeStream()
-      bridge.onEvent = { event in input.yield(event) }
-      coreEventTask = Task { @MainActor [weak self] in
-        for await event in events {
-          guard let self, !self.isClosed else { return }
-          if event.name == "nativeTranscribeFinish" || event.name == "nativeTranscribeCancel",
-             let remaining = mainCoalescer.drain()
-          {
-            try? speechRef.feedPCM(sessionID: remaining.sessionID, data: remaining.pcm)
-          }
-          await self.voice.handleCoreEvent(event)
-        }
+      bridge.onEvent = { event in
+        dispatcher.enqueueEvent(event)
       }
     }
 
@@ -490,28 +509,25 @@ final class ApplicationServices {
       await self?.content.loadInstalledStyles()
     }
     providers.onConfigurationRefreshed = { [weak self] config in
-      guard let self else { return }
+      guard let self, !self.isClosed else { return }
       self.voice.syncLocalEngineFromCore(config)
       let needsAppleSpeech = SpeechRecognitionPolicy.requiresAppleSpeechPermission(
         activeASRProviderID: config.active.asr,
         usesOmni: config.isOmni
       )
-      Task { @MainActor [weak self] in
-        guard let self, !self.isClosed else { return }
+      self.providerPermissionSyncTask?.cancel()
+      self.providerPermissionSyncTask = Task { @MainActor [weak self] in
+        guard let self, !self.isClosed, !Task.isCancelled else { return }
         _ = await self.permissions.setSpeechRecognitionRequired(needsAppleSpeech)
+        guard !self.isClosed, !Task.isCancelled else { return }
         await self.voice.refreshEngineAvailability()
       }
-      guard !config.isOmni,
-            config.active.asr == LocalSpeechEngineKind.senseVoice.providerID
-      else {
-        return
-      }
-      Task { @MainActor [weak self] in
-        guard let self, !self.isClosed else { return }
-        let status = await self.speechService.senseVoiceInstallStatus()
-        if status.isInstalled {
-          await self.speechService.prewarmSenseVoiceIfInstalled()
-        }
+      if !config.isOmni,
+         config.active.asr == LocalSpeechEngineKind.senseVoice.providerID
+      {
+        self.voice.scheduleSenseVoicePrewarmIfNeeded()
+      } else {
+        self.voice.cancelSenseVoicePrewarm()
       }
     }
 
@@ -726,9 +742,15 @@ final class ApplicationServices {
   }
 
   func handleSceneActiveChanged(isForeground: Bool, isBackground: Bool = false) {
-    if isForeground { voice.reloadPreferences() }
+    if isForeground {
+      isInBackground = false
+      finishBackgroundFlush()
+      voice.reloadPreferences()
+    } else if isBackground {
+      isInBackground = true
+    }
     pipController.handleScenePhaseChanged(isForeground: isForeground)
-    voice.handleSceneActiveChanged(isForeground: isForeground)
+    voice.handleSceneActiveChanged(isForeground: isForeground, isBackground: isBackground)
     if isForeground {
       account.handleSceneForegrounded()
       schedulePermissionRefresh()
@@ -765,8 +787,10 @@ final class ApplicationServices {
       defer {
         if self.backgroundFlushToken == token { self.finishBackgroundFlush() }
       }
+      guard !Task.isCancelled, !self.isClosed, self.isInBackground else { return }
+      await self.voice.handleMemoryWarning()
       await self.content.flushPendingDeletionsImmediately()
-      guard !Task.isCancelled, !self.voice.phase.isBusy else { return }
+      guard !Task.isCancelled, self.isInBackground, !self.voice.phase.isBusy else { return }
       await Task.detached(priority: .utility) {
         SharedContainer.closeSharedMailbox(checkpoint: true)
       }.value
@@ -794,7 +818,14 @@ final class ApplicationServices {
   }
 
   func handleMemoryWarning() {
-    Task { await voice.handleMemoryWarning() }
+    guard !isClosed else { return }
+    voice.cancelSenseVoicePrewarm()
+    guard memoryWarningTask == nil else { return }
+    memoryWarningTask = Task { @MainActor [weak self] in
+      defer { self?.memoryWarningTask = nil }
+      guard let self, !self.isClosed else { return }
+      await self.voice.handleMemoryWarning()
+    }
   }
 
   func close() {
@@ -810,16 +841,22 @@ final class ApplicationServices {
     keyboardStatusToken = nil
     permissionRefreshTask?.cancel()
     permissionRefreshTask = nil
+    providerPermissionSyncTask?.cancel()
+    providerPermissionSyncTask = nil
+    memoryWarningTask?.cancel()
+    memoryWarningTask = nil
     permissions.close()
     voiceReadyTask?.cancel()
     voiceReadyTask = nil
     bootstrapTask?.cancel()
     bootstrapTask = nil
     finishBackgroundFlush()
-    coreEventTask?.cancel()
-    coreEventTask = nil
+    coreEventDispatcher?.close()
+    coreEventDispatcher = nil
+    coreBridge?.setPCMSink(nil)
     coreBridge?.onEvent = nil
     account.close()
+    voice.close()
     pipController.deactivate()
     Task { [audioSession] in await audioSession.close() }
     livenessAdapter.markInactive()
@@ -830,48 +867,5 @@ final class ApplicationServices {
     let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
       ?? FileManager.default.temporaryDirectory
     return base.appendingPathComponent("OpenLessCore", isDirectory: true)
-  }
-}
-
-/// Thread-safe off-MainActor PCM coalescer that batches small ~10ms chunks into ~64ms frames
-/// before dispatching to `@MainActor` Apple Speech, cutting MainActor Task hops by 6-10x.
-private nonisolated final class OffMainPCMCoalescer: @unchecked Sendable {
-  private let lock = NSLock()
-  private let thresholdBytes: Int
-  private var currentSessionID: String?
-  private var buffer = Data()
-
-  init(thresholdBytes: Int) {
-    self.thresholdBytes = thresholdBytes
-    self.buffer.reserveCapacity(thresholdBytes * 2)
-  }
-
-  func append(sessionID: String, pcm: Data) -> Data? {
-    lock.lock()
-    defer { lock.unlock() }
-    if currentSessionID != sessionID {
-      currentSessionID = sessionID
-      buffer.removeAll(keepingCapacity: true)
-    }
-    buffer.append(pcm)
-    guard buffer.count >= thresholdBytes else { return nil }
-    let out = buffer
-    buffer = Data()
-    buffer.reserveCapacity(thresholdBytes * 2)
-    return out
-  }
-
-  func drain() -> (sessionID: String, pcm: Data)? {
-    lock.lock()
-    defer { lock.unlock() }
-    guard let sessionID = currentSessionID, !buffer.isEmpty else {
-      currentSessionID = nil
-      buffer.removeAll(keepingCapacity: true)
-      return nil
-    }
-    let out = buffer
-    buffer = Data()
-    currentSessionID = nil
-    return (sessionID, out)
   }
 }

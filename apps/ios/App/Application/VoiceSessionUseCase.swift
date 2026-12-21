@@ -1,7 +1,6 @@
 import Combine
 import Foundation
 import OpenLessShared
-import UIKit
 import os
 
 /// High-frequency live dictation telemetry isolated from `VoiceSessionUseCase` so
@@ -99,6 +98,7 @@ final class VoiceSessionUseCase: ObservableObject {
 
   private var activeIntent: KeyboardVoiceIntent?
   private var isForeground = true
+  private var isInBackground = false
   private var lastStatusPublishAt = Date.distantPast
   private static let captureLog = Logger(subsystem: "app.openless.ios", category: "voice-startup")
   private var capturePCM: AsyncStream<Data>.Continuation?
@@ -109,38 +109,17 @@ final class VoiceSessionUseCase: ObservableObject {
   private var coreCleanupTask: Task<Void, Never>?
   private var captureOwnerID: UUID?
   private var cancellingSessionID: UUID?
+  private(set) var activeAuxiliarySessionID: UUID?
+  private var stopAfterPreparation = false
+  private var cancelledNativeTranscribeSessions = BoundedKeyRing<UUID>(capacity: 64)
   private var captureWatchdogTask: Task<Void, Never>?
-  private var processingBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
-  private var processingBackgroundTaskRefCount = 0
-
-  /// Holds a finite, reference-counted iOS background execution assertion while starting/finishing
-  /// ASR + LLM polish so RunningBoard never throttles ANE inference or cloud HTTP sockets right after
-  /// `AVAudioSession` deactivates behind heavy foreground apps like WeChat.
-  private func beginVoiceBackgroundTask() {
-    processingBackgroundTaskRefCount += 1
-    guard processingBackgroundTaskID == .invalid else { return }
-    var taskID: UIBackgroundTaskIdentifier = .invalid
-    taskID = UIApplication.shared.beginBackgroundTask(withName: "OpenLessVoiceProcessing") { [weak self] in
-      Task { @MainActor [weak self] in
-        self?.forceEndVoiceBackgroundTask()
-      }
-    }
-    processingBackgroundTaskID = taskID
-  }
-
-  private func endVoiceBackgroundTask() {
-    processingBackgroundTaskRefCount = max(0, processingBackgroundTaskRefCount - 1)
-    guard processingBackgroundTaskRefCount == 0 else { return }
-    forceEndVoiceBackgroundTask()
-  }
-
-  private func forceEndVoiceBackgroundTask() {
-    processingBackgroundTaskRefCount = 0
-    guard processingBackgroundTaskID != .invalid else { return }
-    let id = processingBackgroundTaskID
-    processingBackgroundTaskID = .invalid
-    UIApplication.shared.endBackgroundTask(id)
-  }
+  private let background: (any BackgroundProcessingPort)?
+  private let presentAsset: @MainActor (LocalSpeechEngineKind, SpeechAssetActivity) -> Void
+  private var isDeletingSenseVoiceModel = false
+  private var pendingSpeechRelease = false
+  private var prewarmRequest: Task<Void, Never>?
+  private var isClosed = false
+  private var closeTask: Task<Void, Never>?
 
   init(
     core: any CoreControlPort,
@@ -149,8 +128,12 @@ final class VoiceSessionUseCase: ObservableObject {
     audio: any AudioRuntimePort,
     speech: any NativeSpeechPort,
     stagedAudio: any StagedAudioPort,
-    permissions: (any PermissionPort)? = nil
+    permissions: (any PermissionPort)? = nil,
+    background: (any BackgroundProcessingPort)? = nil,
+    presentAsset: @escaping @MainActor (LocalSpeechEngineKind, SpeechAssetActivity) -> Void = { _, _ in }
   ) {
+    self.background = background
+    self.presentAsset = presentAsset
     self.core = core
     self.mailbox = mailbox
     self.liveness = liveness
@@ -230,6 +213,9 @@ final class VoiceSessionUseCase: ObservableObject {
 
   func selectLocalEngine(_ engine: LocalSpeechEngineKind) async {
     updatePreferences { $0.preferredLocalEngine = engine }
+    if engine != .senseVoice {
+      cancelSenseVoicePrewarm()
+    }
     if let permissions {
       _ = await permissions.setSpeechRecognitionRequired(
         SpeechRecognitionPolicy.requiresAppleSpeechPermission(for: engine)
@@ -339,7 +325,8 @@ final class VoiceSessionUseCase: ObservableObject {
   /// and a root-level persistent progress notification card that stays visible across all tabs.
   @discardableResult
   func downloadSenseVoiceModel() async -> Bool {
-    guard !senseVoiceModelStatus.isDownloading else { return false }
+    guard !isClosed, !isPreparingEngine, !isDeletingSenseVoiceModel,
+          !senseVoiceModelStatus.isDownloading else { return false }
     let initialExpected: Int64
     if case .notInstalled(let bytes) = senseVoiceModelStatus {
       initialExpected = bytes
@@ -351,20 +338,13 @@ final class VoiceSessionUseCase: ObservableObject {
     senseVoiceModelStatus = .downloading(bytesDownloaded: 0, totalBytes: initialExpected)
 
     let startedAt = ProcessInfo.processInfo.systemUptime
-    let jobID = "sensevoice-download"
-    DialogAPI.shared.upsertProgress(
-      id: jobID,
-      icon: .waveform,
-      title: "正在下载离线语音模型",
+    presentAsset(.senseVoice, .progress(
       detail: "0 / \(Self.formatMB(initialExpected)) · 正在估算…",
       fraction: 0,
-      delayMs: 350,
-      onCancel: { [weak self] in
-        Task { @MainActor [weak self] in
-          await self?.cancelSenseVoiceDownload()
-        }
+      cancel: { [weak self] in
+        Task { @MainActor [weak self] in await self?.cancelSenseVoiceDownload() }
       }
-    )
+    ))
 
     do {
       try await speech.downloadSenseVoiceModel { [weak self] downloaded, total in
@@ -381,28 +361,21 @@ final class VoiceSessionUseCase: ObservableObject {
         }
         self.senseVoiceDownloadETA = eta
         let pct = Int((Double(downloaded) / Double(max(1, total)) * 100).rounded())
-        DialogAPI.shared.upsertProgress(
-          id: jobID,
-          icon: .waveform,
-          title: "正在下载离线语音模型",
+        self.presentAsset(.senseVoice, .progress(
           detail: "\(pct)% · \(Self.formatMB(downloaded)) / \(Self.formatMB(total)) · \(eta)",
           fraction: Double(downloaded) / Double(max(1, total))
-        )
+        ))
       }
       senseVoiceDownloadETA = nil
       senseVoiceModelStatus = await speech.senseVoiceInstallStatus()
       await refreshEngineAvailability()
       if senseVoiceModelStatus.isInstalled {
-        DialogAPI.shared.completeProgress(
-          id: jobID,
-          title: "离线语音模型已就绪",
-          detail: "已下载 \(Self.formatMB(initialExpected))，可随时切换使用"
-        )
+        presentAsset(.senseVoice, .completed(detail: "已下载 \(Self.formatMB(initialExpected))，可随时切换使用"))
       }
       return senseVoiceModelStatus.isInstalled
     } catch is CancellationError {
       senseVoiceDownloadETA = nil
-      DialogAPI.shared.dismissProgress(id: jobID)
+      presentAsset(.senseVoice, .dismissed)
       senseVoiceModelStatus = await speech.senseVoiceInstallStatus()
       await refreshEngineAvailability()
       return false
@@ -411,14 +384,10 @@ final class VoiceSessionUseCase: ObservableObject {
       let nsErr = error as NSError
       let isCancelMessage = error.localizedDescription.contains("已取消") || nsErr.code == NSURLErrorCancelled
       if isCancelMessage {
-        DialogAPI.shared.dismissProgress(id: jobID)
+        presentAsset(.senseVoice, .dismissed)
       } else {
         errorMessage = error.localizedDescription
-        DialogAPI.shared.failProgress(
-          id: jobID,
-          title: "离线语音模型下载失败",
-          reason: error.localizedDescription
-        )
+        presentAsset(.senseVoice, .failed(reason: error.localizedDescription))
       }
       senseVoiceModelStatus = await speech.senseVoiceInstallStatus()
       await refreshEngineAvailability()
@@ -443,20 +412,52 @@ final class VoiceSessionUseCase: ObservableObject {
   func cancelSenseVoiceDownload() async {
     await speech.cancelSenseVoiceDownload()
     senseVoiceDownloadETA = nil
-    DialogAPI.shared.dismissProgress(id: "sensevoice-download")
+    presentAsset(.senseVoice, .dismissed)
     senseVoiceModelStatus = await speech.senseVoiceInstallStatus()
     await refreshEngineAvailability()
   }
 
+  // The speech service owns the model, including installation checks,
+  // coalescing and teardown. This task only represents the host request.
+  func scheduleSenseVoicePrewarmIfNeeded() {
+    guard !isClosed, !isInBackground, !pendingSpeechRelease,
+          !isDeletingSenseVoiceModel, !senseVoiceModelStatus.isDownloading,
+          !isPreparingEngine, preferences.preferredLocalEngine == .senseVoice else { return }
+    prewarmRequest?.cancel()
+    prewarmRequest = Task { @MainActor [weak self] in
+      guard let self, !Task.isCancelled else { return }
+      await self.speech.prewarmSenseVoiceIfInstalled()
+    }
+  }
+
+  func cancelSenseVoicePrewarm() {
+    prewarmRequest?.cancel()
+    prewarmRequest = nil
+    speech.cancelSenseVoicePrewarm()
+  }
+
   func deleteSenseVoiceModel() async throws {
+    guard !isClosed,
+          !phase.isBusy,
+          activeAuxiliarySessionID == nil,
+          !isPreparingEngine,
+          !senseVoiceModelStatus.isDownloading,
+          !isDeletingSenseVoiceModel
+    else {
+      throw ApplicationFailure.busy
+    }
     errorMessage = nil
+    isDeletingSenseVoiceModel = true
+    defer { isDeletingSenseVoiceModel = false }
+    cancelSenseVoicePrewarm()
     try await speech.deleteSenseVoiceModel()
     senseVoiceModelStatus = await speech.senseVoiceInstallStatus()
     await refreshEngineAvailability()
   }
 
   func prepareSelectedEngine(allowDownload: Bool) async {
-    guard !isPreparingEngine else { return }
+    guard !isClosed, !isPreparingEngine, !isDeletingSenseVoiceModel else { return }
+    if preferences.preferredLocalEngine == .senseVoice && senseVoiceModelStatus.isDownloading { return }
     if preferences.preferredLocalEngine == .senseVoice && allowDownload && !senseVoiceModelStatus.isInstalled {
       _ = await downloadSenseVoiceModel()
       return
@@ -464,17 +465,9 @@ final class VoiceSessionUseCase: ObservableObject {
     isPreparingEngine = true
     appleSpeechDownloadProgress = allowDownload ? 0 : nil
     errorMessage = nil
-    let jobID = "apple-speech-asset"
     let startedAt = ProcessInfo.processInfo.systemUptime
     if allowDownload {
-      DialogAPI.shared.upsertProgress(
-        id: jobID,
-        icon: .cpu,
-        title: "正在准备系统语音资源",
-        detail: "正在估算…",
-        fraction: 0,
-        delayMs: 400
-      )
+      presentAsset(.appleSpeechAnalyzer, .progress(detail: "正在估算…", fraction: 0))
     }
     defer {
       isPreparingEngine = false
@@ -499,36 +492,21 @@ final class VoiceSessionUseCase: ObservableObject {
           } else {
             eta = "正在估算…"
           }
-          DialogAPI.shared.upsertProgress(
-            id: jobID,
-            icon: .cpu,
-            title: "正在准备系统语音资源",
-            detail: "\(pct)% · \(eta)",
-            fraction: progress,
-            delayMs: 400
-          )
+          self.presentAsset(.appleSpeechAnalyzer, .progress(detail: "\(pct)% · \(eta)", fraction: progress))
         }
       )
       if allowDownload {
-        DialogAPI.shared.completeProgress(
-          id: jobID,
-          title: "系统语音资源已就绪",
-          detail: "可直接开始离线语音识别"
-        )
+        presentAsset(.appleSpeechAnalyzer, .completed(detail: "可直接开始离线语音识别"))
       }
       await refreshEngineAvailability()
     } catch is CancellationError {
       if allowDownload {
-        DialogAPI.shared.dismissProgress(id: jobID)
+        presentAsset(.appleSpeechAnalyzer, .dismissed)
       }
       await refreshEngineAvailability()
     } catch {
       if allowDownload {
-        DialogAPI.shared.failProgress(
-          id: jobID,
-          title: "系统语音准备失败",
-          reason: error.localizedDescription
-        )
+        presentAsset(.appleSpeechAnalyzer, .failed(reason: error.localizedDescription))
       }
       errorMessage = error.localizedDescription
       await refreshEngineAvailability()
@@ -548,8 +526,16 @@ final class VoiceSessionUseCase: ObservableObject {
     publishLiveness()
   }
 
-  func handleSceneActiveChanged(isForeground: Bool) {
+  func handleSceneActiveChanged(isForeground: Bool, isBackground: Bool = false) {
     self.isForeground = isForeground
+    if isForeground {
+      isInBackground = false
+      speech.setBackgroundSuspended(false)
+    } else if isBackground {
+      isInBackground = true
+      cancelSenseVoicePrewarm()
+      speech.setBackgroundSuspended(true)
+    }
     if preferences.pipAutoKeepAlive && audio.isPiPSupported && !audio.isPiPActive {
       audio.activatePiP()
     }
@@ -562,9 +548,59 @@ final class VoiceSessionUseCase: ObservableObject {
   }
 
   func handleMemoryWarning() async {
-    if !phase.isBusy {
-      await speech.invalidatePreparation()
+    guard !isClosed else { return }
+    cancelSenseVoicePrewarm()
+    if phase.isBusy || activeAuxiliarySessionID != nil {
+      pendingSpeechRelease = true
+    } else {
+      pendingSpeechRelease = false
+      await speech.handleMemoryWarning()
     }
+  }
+
+  private func flushPendingSpeechReleaseIfNeeded() async {
+    guard !isClosed, pendingSpeechRelease, !phase.isBusy, activeAuxiliarySessionID == nil else { return }
+    pendingSpeechRelease = false
+    await speech.handleMemoryWarning()
+  }
+
+  @discardableResult
+  func close() -> Task<Void, Never> {
+    if let closeTask { return closeTask }
+    isClosed = true
+    cancelSenseVoicePrewarm()
+    let sessionID = activeSessionID
+    let auxID = activeAuxiliarySessionID
+    let pendingDrain = captureDrainTask
+    captureDrainTask = nil
+    let pendingCleanup = coreCleanupTask
+    coreCleanupTask = nil
+    activeSessionID = nil
+    activeIntent = nil
+    activeAuxiliarySessionID = nil
+    cancellingSessionID = nil
+    captureOwnerID = nil
+    pendingSpeechRelease = false
+    cancelCaptureWatchdog()
+    clearCapturePipeline()
+    pendingCleanup?.cancel()
+    pendingDrain?.cancel()
+    background?.endAll()
+    liveLevel = 0
+    elapsedSeconds = 0
+    phase = .idle
+    let speech = self.speech
+    let cleanup = Task { @MainActor in
+      if let sessionID {
+        await speech.cancelSession(id: sessionID)
+      }
+      if let auxID, auxID != sessionID {
+        await speech.cancelSession(id: auxID)
+      }
+      await speech.close()
+    }
+    closeTask = cleanup
+    return cleanup
   }
 
   func publishLiveness() {
@@ -582,17 +618,10 @@ final class VoiceSessionUseCase: ObservableObject {
     guard !isProcessingCommandQueue else { return }
     isProcessingCommandQueue = true
     defer { isProcessingCommandQueue = false }
-    // Drain FIFO command queue completely so rapid `.startPiP` -> `.stopPiP`/`.cancel`
-    // sequences execute in exact order without stranding the keyboard.
-    while let command = try? mailbox.consumeCommand(id: nil) {
-      guard !command.isExpired() else { continue }
-      if command.action == .stopPiP, command.sessionID == activeSessionID,
-         command.sessionID == command.intent.sessionID {
-        // Recognition can take seconds. Keep draining commands so cancel still reaches this session.
-        _ = startFinishingSession()
-        continue
-      }
-      await handleIPCCommand(command)
+    // Reserve each session in FIFO order, but keep the mailbox available
+    // while hardware, recognition or polishing is still pending.
+    while !isClosed, let command = try? mailbox.consumeCommand(id: nil) {
+      _ = await admit(command)
     }
   }
 
@@ -640,18 +669,27 @@ final class VoiceSessionUseCase: ObservableObject {
   }
 
   func handleIPCCommand(_ command: VoiceIPCCommand) async {
-    guard !command.isExpired(), command.sessionID == command.intent.sessionID else { return }
+    await admit(command)?.value
+  }
+
+  private func admit(_ command: VoiceIPCCommand) async -> Task<Void, Never>? {
+    guard !isClosed, !command.isExpired(), command.sessionID == command.intent.sessionID else { return nil }
     switch command.action {
     case .startPiP:
-      await startSession(intent: command.intent)
+      return await beginCapture(command.intent)
     case .stopPiP:
-      guard activeSessionID == command.sessionID else { return }
-      await finishSession()
+      guard activeSessionID == command.sessionID else { return nil }
+      if isPreparing(command.sessionID) {
+        stopAfterPreparation = true
+        return nil
+      }
+      return startFinishingSession()
     case .cancel:
-      guard activeSessionID == nil || activeSessionID == command.sessionID else { return }
+      guard activeSessionID == command.sessionID else { return nil }
       await cancelSession()
+      return nil
     case .processStagedAudio:
-      await processStagedAudio(command: command)
+      return await beginStagedAudio(command)
     }
   }
 
@@ -660,7 +698,7 @@ final class VoiceSessionUseCase: ObservableObject {
   /// Only an explicit action in the foreground can start the system prompts.
   /// Finish both decisions before arming the recording watchdog or Core IPC.
   func startVoiceTrial() async {
-    guard !phase.isBusy, let permissions else { return }
+    guard !isClosed, !phase.isBusy, let permissions else { return }
     do {
       let microphone = try await permissions.requestMicrophone()
       try Task.checkCancellation()
@@ -678,16 +716,18 @@ final class VoiceSessionUseCase: ObservableObject {
   }
 
   func startSession(intent: KeyboardVoiceIntent) async {
+    await beginCapture(intent)?.value
+  }
+
+  private func reserve(_ intent: KeyboardVoiceIntent, phase next: VoicePhase) async -> Bool {
+    guard !isClosed, !cancelledNativeTranscribeSessions.contains(intent.sessionID) else { return false }
     if phase.isBusy {
-      // If a previous keyboard session was orphaned (e.g. keyboard Jetsam-killed before sending
-      // `.cancel`) and a new recording intent arrives, release the stale microphone immediately
-      // instead of dropping the new request and forcing a Main App jump.
-      if (phase == .recording || phase == .preparing), activeSessionID != intent.sessionID {
-        await cancelSession()
-        guard !phase.isBusy else { return }
-      } else {
-        return
-      }
+      // A killed extension may leave a microphone session behind. A second
+      // request must never preempt the processing of already recorded audio.
+      guard phase == .recording || phase == .preparing,
+            activeSessionID != intent.sessionID else { return false }
+      await cancelSession()
+      guard !isClosed, !phase.isBusy, !cancelledNativeTranscribeSessions.contains(intent.sessionID) else { return false }
     }
     activeSessionID = intent.sessionID
     activeIntent = intent
@@ -695,25 +735,28 @@ final class VoiceSessionUseCase: ObservableObject {
     liveLevel = 0
     elapsedSeconds = 0
     errorMessage = nil
+    stopAfterPreparation = false
+    transition(to: next)
+    return true
+  }
+
+  private func beginCapture(_ intent: KeyboardVoiceIntent) async -> Task<Void, Never>? {
+    guard await reserve(intent, phase: .preparing) else { return nil }
+    scheduleCaptureWatchdog(id: intent.sessionID, phase: .preparing, seconds: 8)
+    return Task { @MainActor in
+      guard isPreparing(intent.sessionID) else { return }
+      await startCapture(intent)
+    }
+  }
+
+  private func startCapture(_ intent: KeyboardVoiceIntent) async {
     let startedAt = ContinuousClock.now
     // Preserve the earliest audio even if the recognition engine is slow to attach.
     let (packets, continuation) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingOldest(8_192))
     bufferedPCM = packets
     capturePCM = continuation
-    transition(to: .preparing)
-    scheduleCaptureWatchdog(id: intent.sessionID, phase: .preparing, seconds: 8)
-
     let sessionString = intent.sessionID.uuidString.lowercased()
-    var payload: [String: Any] = [
-      "session": sessionString,
-      "mode": intent.mode.rawValue,
-    ]
-    if let styleID = intent.stylePackID, !styleID.isEmpty {
-      payload["stylePackId"] = styleID
-    }
-    if let targetLang = intent.targetLanguage, !targetLang.isEmpty {
-      payload["targetLanguage"] = targetLang
-    }
+    let payload = Self.dictationPayload(intent)
 
     let previousCleanup = coreCleanupTask
     let startCore = Task { @MainActor [weak self] in
@@ -731,6 +774,10 @@ final class VoiceSessionUseCase: ObservableObject {
       try await startHardwareCapture(id: intent.sessionID, packets: continuation)
       guard isPreparing(intent.sessionID) else { return }
       transition(to: .recording)
+      if stopAfterPreparation {
+        await finishSession()
+        return
+      }
       Self.captureLog.info("Capture ready for \(sessionString, privacy: .public) after \(String(describing: startedAt.duration(to: .now)), privacy: .public)")
       scheduleCaptureWatchdog(id: intent.sessionID, phase: .recording, seconds: SharedContract.maxRecordingSeconds)
       Task { @MainActor [weak self] in
@@ -767,10 +814,10 @@ final class VoiceSessionUseCase: ObservableObject {
   private func startFinishingSession() -> Task<Void, Never>? {
     guard phase == .recording, let sessionID = activeSessionID,
           cancellingSessionID != sessionID, let intent = activeIntent else { return nil }
-    beginVoiceBackgroundTask()
+    let endProcessing = background?.begin()
     transition(to: .processing)
     return Task { @MainActor in
-      defer { endVoiceBackgroundTask() }
+      defer { endProcessing?() }
       await finishRecording(sessionID: sessionID, intent: intent)
     }
   }
@@ -790,6 +837,7 @@ final class VoiceSessionUseCase: ObservableObject {
       guard activeSessionID == sessionID, cancellingSessionID != sessionID else { return }
       let outcome = try Self.decodeOutcome(from: data)
       try await deliverOutcome(outcome, for: intent)
+      await flushPendingSpeechReleaseIfNeeded()
     } catch {
       await terminateSession(id: sessionID, error: error.localizedDescription)
     }
@@ -806,6 +854,7 @@ final class VoiceSessionUseCase: ObservableObject {
   private func terminateSession(id: UUID, error: String? = nil) async {
     guard activeSessionID == id, cancellingSessionID != id else { return }
     cancellingSessionID = id
+    cancelledNativeTranscribeSessions.insert(id)
     cancelCaptureWatchdog()
     let startCore = coreStartTask
     let previousCleanup = coreCleanupTask
@@ -827,60 +876,63 @@ final class VoiceSessionUseCase: ObservableObject {
     }
 
     if cancellingSessionID == id { cancellingSessionID = nil }
+    await flushPendingSpeechReleaseIfNeeded()
   }
 
-  // MARK: - Staged Audio Pipeline (WebView Capture -> Host CoreHost -> Transactional Insertion)
-
-  func processStagedAudio(command: VoiceIPCCommand) async {
-    guard let filename = command.stagedAudioFilename,
-          let audioURL = stagedAudio.resolveStagedAudioURL(filename: filename)
-    else {
-      reportStagedAudioFailure(command.sessionID, error: ApplicationFailure.invalidAudio.localizedDescription)
-      return
-    }
-
-    defer { stagedAudio.removeStagedAudio(at: audioURL) }
-    if phase.isBusy {
-      if phase == .recording || phase == .preparing {
-        await cancelSession()
-      }
-      if phase.isBusy {
-        reportStagedAudioFailure(command.sessionID, error: "上一段语音仍在处理，请重试。")
-        return
-      }
-    }
-    beginVoiceBackgroundTask()
-    defer { endVoiceBackgroundTask() }
-
-    activeSessionID = command.sessionID
-    activeIntent = command.intent
-    partialText = ""
-    errorMessage = nil
-    transition(to: .processing)
-    let previousCleanup = coreCleanupTask
-
+  private static func dictationPayload(_ intent: KeyboardVoiceIntent) -> [String: Any] {
     var payload: [String: Any] = [
-      "session": command.sessionID.uuidString.lowercased(),
-      "audioPath": audioURL.path,
-      "mode": command.intent.mode.rawValue,
+      "session": intent.sessionID.uuidString.lowercased(),
+      "mode": intent.mode.rawValue,
     ]
-    if let styleID = command.intent.stylePackID, !styleID.isEmpty {
+    if let styleID = intent.stylePackID, !styleID.isEmpty {
       payload["stylePackId"] = styleID
     }
-    if let targetLang = command.intent.targetLanguage, !targetLang.isEmpty {
+    if let targetLang = intent.targetLanguage, !targetLang.isEmpty {
       payload["targetLanguage"] = targetLang
     }
+    return payload
+  }
 
-    do {
+  // MARK: - Recorded keyboard audio
+
+  private func beginStagedAudio(_ command: VoiceIPCCommand) async -> Task<Void, Never>? {
+    guard let filename = command.stagedAudioFilename,
+          let audioURL = stagedAudio.resolveStagedAudioURL(filename: filename) else {
+      reportStagedAudioFailure(command.sessionID, error: ApplicationFailure.invalidAudio.localizedDescription)
+      return nil
+    }
+    guard await reserve(command.intent, phase: .processing) else {
+      if !isClosed, activeSessionID != command.sessionID {
+        reportStagedAudioFailure(command.sessionID, error: ApplicationFailure.busy.localizedDescription)
+      }
+      return nil
+    }
+    let endProcessing = background?.begin()
+    let previousCleanup = coreCleanupTask
+    return Task { @MainActor in
+      defer {
+        stagedAudio.removeStagedAudio(at: audioURL)
+        endProcessing?()
+      }
       await previousCleanup?.value
+      await transcribeStagedAudio(command, at: audioURL)
+    }
+  }
+
+  private func transcribeStagedAudio(_ command: VoiceIPCCommand, at audioURL: URL) async {
+    var payload = Self.dictationPayload(command.intent)
+    payload["audioPath"] = audioURL.path
+    do {
       guard activeSessionID == command.sessionID, cancellingSessionID != command.sessionID else { return }
       let data = try await core.send(action: "processStagedAudio", payload: payload)
       guard activeSessionID == command.sessionID, cancellingSessionID != command.sessionID else { return }
       let outcome = try Self.decodeOutcome(from: data)
       try await deliverOutcome(outcome, for: command.intent)
+      await flushPendingSpeechReleaseIfNeeded()
     } catch {
       guard activeSessionID == command.sessionID, cancellingSessionID != command.sessionID else { return }
       failSession(error.localizedDescription)
+      await flushPendingSpeechReleaseIfNeeded()
     }
   }
 
@@ -890,97 +942,132 @@ final class VoiceSessionUseCase: ObservableObject {
 
   // MARK: - CoreHost Async Event Handling (`nativeCapture*` & `nativeTranscribe*`)
 
-  func handleCoreEvent(_ event: CoreHostEvent) async {
-    switch event.name {
-    case "nativeCaptureStart":
-      struct Payload: Decodable { let requestId: String; let session: String }
-      guard let payload = try? event.decodePayload(Payload.self) else { return }
-      if UUID(uuidString: payload.session) == activeSessionID,
-         let id = activeSessionID, cancellingSessionID != id {
-        forwardCapturedPCM(sessionLabel: payload.session)
-        core.reply(requestID: payload.requestId, ok: true, value: [:], error: nil)
-      } else {
-        core.reply(requestID: payload.requestId, ok: false, value: nil, error: VoiceFailure.cancelled.localizedDescription)
-      }
-
-    case "nativeCaptureStop":
-      struct Payload: Decodable { let requestId: String; let session: String }
-      guard let payload = try? event.decodePayload(Payload.self) else { return }
-      if let id = UUID(uuidString: payload.session), captureOwnerID == id {
-        await stopOrCancelCaptureIfRunning(cancel: false)
-      }
+  func handleNativeCaptureStartEvent(_ event: CoreHostEvent) {
+    struct Payload: Decodable { let requestId: String; let session: String }
+    guard let payload = try? event.decodePayload(Payload.self) else { return }
+    if !isClosed,
+       UUID(uuidString: payload.session) == activeSessionID,
+       let id = activeSessionID, cancellingSessionID != id {
+      forwardCapturedPCM(sessionLabel: payload.session)
       core.reply(requestID: payload.requestId, ok: true, value: [:], error: nil)
+    } else {
+      core.reply(requestID: payload.requestId, ok: false, value: nil, error: VoiceFailure.cancelled.localizedDescription)
+    }
+  }
 
-    case "partialTranscript":
-      struct Payload: Decodable { let session: String; let text: String }
-      if let payload = try? event.decodePayload(Payload.self),
-         let uuid = UUID(uuidString: payload.session)
-      {
-        handlePartialTranscript(sessionID: uuid, text: payload.text)
-      }
+  func handlePartialTranscriptEvent(_ event: CoreHostEvent) {
+    struct Payload: Decodable { let session: String; let text: String }
+    if let payload = try? event.decodePayload(Payload.self),
+       let uuid = UUID(uuidString: payload.session)
+    {
+      handlePartialTranscript(sessionID: uuid, text: payload.text)
+    }
+  }
 
-    case "nativeTranscribeStart":
-      struct Payload: Decodable {
-        let requestId: String
-        let session: String
-        let provider: String
-        let language: String?
-        let hotwords: [String]?
-        let auxiliary: Bool?
+  /// Synchronously validates ownership and reserves `activeAuxiliarySessionID` for an auxiliary
+  /// `nativeTranscribeStart` before async dispatch so concurrent starts cannot overlap.
+  func beginNativeTranscribeStart(sessionID: UUID, auxiliary: Bool) -> Bool {
+    guard !isClosed, !cancelledNativeTranscribeSessions.contains(sessionID) else {
+      return false
+    }
+    if auxiliary {
+      guard activeSessionID == nil, activeAuxiliarySessionID == nil else {
+        return false
       }
-      guard let payload = try? event.decodePayload(Payload.self) else { return }
-      let isAuxiliary = payload.auxiliary == true
-      guard let sessionUUID = UUID(uuidString: payload.session) else {
-        core.reply(requestID: payload.requestId, ok: false, value: nil, error: VoiceFailure.cancelled.localizedDescription)
-        return
-      }
-      if isAuxiliary {
-        guard activeSessionID == nil else {
-          core.reply(requestID: payload.requestId, ok: false, value: nil, error: VoiceFailure.cancelled.localizedDescription)
-          return
-        }
-      } else {
-        guard sessionUUID == activeSessionID, cancellingSessionID != sessionUUID else {
-          core.reply(requestID: payload.requestId, ok: false, value: nil, error: VoiceFailure.cancelled.localizedDescription)
-          return
-        }
-      }
-      let engine = LocalSpeechEngineKind.from(providerID: payload.provider) ?? preferences.preferredLocalEngine
-      let locale = (payload.language.flatMap { $0 == "auto" ? nil : Locale(identifier: $0) }) ?? selectedSpeechLocale.locale
-      let hotwords = payload.hotwords ?? []
-      do {
-        try await speech.startSession(id: sessionUUID, engine: engine, locale: locale, hotwords: hotwords) { [weak self] text in
-          guard !isAuxiliary else { return }
-          Task { @MainActor [weak self] in
-            self?.handlePartialTranscript(sessionID: sessionUUID, text: text)
-          }
-        }
-        core.reply(requestID: payload.requestId, ok: true, value: [:], error: nil)
-      } catch {
-        core.reply(requestID: payload.requestId, ok: false, value: nil, error: error.localizedDescription)
-      }
+      activeAuxiliarySessionID = sessionID
+      return true
+    }
+    return activeAuxiliarySessionID == nil && activeSessionID == sessionID && cancellingSessionID != sessionID
+  }
 
-    case "nativeTranscribeFinish":
-      struct Payload: Decodable { let requestId: String; let session: String }
-      guard let payload = try? event.decodePayload(Payload.self) else { return }
-      let sessionUUID = UUID(uuidString: payload.session) ?? activeSessionID ?? UUID()
-      do {
-        let text = try await speech.finishSession(id: sessionUUID)
-        core.reply(requestID: payload.requestId, ok: true, value: ["text": text], error: nil)
-      } catch {
-        core.reply(requestID: payload.requestId, ok: false, value: nil, error: error.localizedDescription)
-      }
+  func ownsNativeTranscribeSession(_ sessionID: UUID) -> Bool {
+    guard !isClosed, !cancelledNativeTranscribeSessions.contains(sessionID) else {
+      return false
+    }
+    return activeAuxiliarySessionID == sessionID
+      || (activeSessionID == sessionID && cancellingSessionID != sessionID)
+  }
 
-    case "nativeTranscribeCancel":
-      struct Payload: Decodable { let session: String }
-      if let payload = try? event.decodePayload(Payload.self),
-         let sessionUUID = UUID(uuidString: payload.session)
-      {
-        await speech.cancelSession(id: sessionUUID)
-      }
+  /// Synchronously marks a native transcription session cancelled so any in-flight `start`/`finish`
+  /// suppresses its late result immediately and auxiliary ownership is freed right away.
+  func preemptNativeTranscribeCancel(sessionID: UUID) {
+    cancelledNativeTranscribeSessions.insert(sessionID)
+    if activeAuxiliarySessionID == sessionID {
+      activeAuxiliarySessionID = nil
+    }
+  }
 
-    default:
-      break
+  func finishNativeTranscribeCancel(sessionID: UUID) async {
+    await speech.cancelSession(id: sessionID)
+    await flushPendingSpeechReleaseIfNeeded()
+  }
+
+  func startReservedTranscription(
+    requestID: String,
+    sessionID: UUID,
+    provider: String,
+    language: String?,
+    hotwords: [String],
+    auxiliary: Bool
+  ) async -> Bool {
+    let engine = LocalSpeechEngineKind.from(providerID: provider) ?? preferences.preferredLocalEngine
+    let locale = (language.flatMap { $0 == "auto" ? nil : Locale(identifier: $0) }) ?? selectedSpeechLocale.locale
+    do {
+      guard !Task.isCancelled, ownsNativeTranscribeSession(sessionID) else { throw VoiceFailure.cancelled }
+      try await speech.startSession(id: sessionID, engine: engine, locale: locale, hotwords: hotwords) { [weak self] text in
+        guard !auxiliary else { return }
+        Task { @MainActor [weak self] in self?.handlePartialTranscript(sessionID: sessionID, text: text) }
+      }
+      guard !Task.isCancelled, ownsNativeTranscribeSession(sessionID) else {
+        await speech.cancelSession(id: sessionID)
+        throw VoiceFailure.cancelled
+      }
+      core.reply(requestID: requestID, ok: true, value: [:], error: nil)
+      return true
+    } catch {
+      if activeAuxiliarySessionID == sessionID {
+        activeAuxiliarySessionID = nil
+        await flushPendingSpeechReleaseIfNeeded()
+      }
+      core.reply(requestID: requestID, ok: false, value: nil, error: error.localizedDescription)
+      return false
+    }
+  }
+
+  func stopNativeCapture(requestID: String, sessionID: UUID) async {
+    guard !isClosed else {
+      core.reply(requestID: requestID, ok: false, value: nil, error: VoiceFailure.cancelled.localizedDescription)
+      return
+    }
+    if captureOwnerID == sessionID {
+      await stopOrCancelCaptureIfRunning(cancel: false)
+    }
+    core.reply(requestID: requestID, ok: true, value: [:], error: nil)
+  }
+
+  func finishNativeTranscription(requestID: String, sessionID: UUID) async {
+    let result: Result<String, Error>
+    do {
+      guard ownsNativeTranscribeSession(sessionID), !Task.isCancelled else { throw VoiceFailure.cancelled }
+      let text = try await speech.finishSession(id: sessionID)
+      guard ownsNativeTranscribeSession(sessionID), !Task.isCancelled else { throw VoiceFailure.cancelled }
+      result = .success(text)
+    } catch {
+      result = .failure(error)
+    }
+    if activeAuxiliarySessionID == sessionID {
+      activeAuxiliarySessionID = nil
+      await flushPendingSpeechReleaseIfNeeded()
+    }
+    if isClosed || Task.isCancelled || cancelledNativeTranscribeSessions.contains(sessionID) {
+      core.reply(requestID: requestID, ok: false, value: nil, error: VoiceFailure.cancelled.localizedDescription)
+      return
+    }
+    switch result {
+    case .success(let text):
+      core.reply(requestID: requestID, ok: true, value: ["text": text], error: nil)
+    case .failure(let error):
+      core.reply(requestID: requestID, ok: false, value: nil, error: error.localizedDescription)
     }
   }
 
@@ -995,7 +1082,7 @@ final class VoiceSessionUseCase: ObservableObject {
       for await data in packets {
         guard !Task.isCancelled else { return }
         if let feeder {
-          feeder.feed(session: sessionLabel, pcm: data)
+          feeder(sessionLabel, data)
         } else {
           await core.feedPCM(session: sessionLabel, data: data)
         }
@@ -1066,7 +1153,7 @@ final class VoiceSessionUseCase: ObservableObject {
   // MARK: - Private Delivery & State Publishing
 
   private func handlePartialTranscript(sessionID: UUID, text: String) {
-    guard activeSessionID == sessionID, !text.isEmpty else { return }
+    guard !isClosed, activeSessionID == sessionID, cancellingSessionID != sessionID, !text.isEmpty else { return }
     partialText = text
     publishHostStatus(force: true)
   }

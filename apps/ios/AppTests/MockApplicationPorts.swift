@@ -20,6 +20,7 @@ final class MockCoreControlPort: CoreControlPort {
   var replies: [RecordedReply] = []
   var fedPCM: [(session: String, data: Data)] = []
   var handlers: [String: @MainActor ([String: Any]) async throws -> Data] = [:]
+  var onReply: (@MainActor (RecordedReply) -> Void)?
 
   func control(_ payload: [String: Any]) async throws -> Data {
     let action = payload["action"] as? String ?? ""
@@ -31,7 +32,9 @@ final class MockCoreControlPort: CoreControlPort {
   }
 
   func reply(requestID: String, ok: Bool, value: [String: Any]?, error: String?) {
-    replies.append(RecordedReply(requestID: requestID, ok: ok, value: value, error: error))
+    let recorded = RecordedReply(requestID: requestID, ok: ok, value: value, error: error)
+    replies.append(recorded)
+    onReply?(recorded)
   }
 
   func feedPCM(session: String, data: Data) {
@@ -127,6 +130,7 @@ final class MockAudioRuntimePort: AudioRuntimePort {
   var capturedOnPCM: (@Sendable (Data) -> Void)?
   var capturedOnLevel: (@Sendable (Float) -> Void)?
   var shouldFailStart: Error?
+  var onStartCapture: (@MainActor () async -> Void)?
 
   func activatePiP() { isPiPActive = true }
   func deactivatePiP() { isPiPActive = false }
@@ -137,6 +141,7 @@ final class MockAudioRuntimePort: AudioRuntimePort {
     onElapsed: @escaping @Sendable (TimeInterval) -> Void
   ) async throws {
     startCount += 1
+    await onStartCapture?()
     if let shouldFailStart { throw shouldFailStart }
     capturedOnPCM = onPCM
     capturedOnLevel = onLevel
@@ -152,11 +157,24 @@ final class MockAudioRuntimePort: AudioRuntimePort {
 final class MockNativeSpeechPort: NativeSpeechPort {
   var nextAvailability: SpeechEngineAvailabilityState = .ready
   var nextTranscript = "测试转写文本"
+  var senseVoiceInstallStatusValue: SenseVoiceModelInstallStatus = .notInstalled(expectedBytes: 239_913_642)
   var prepareCount = 0
   var invalidateCount = 0
+  var memoryWarningCount = 0
+  var downloadCount = 0
+  var deleteCount = 0
+  var prewarmCount = 0
+  var cancelPrewarmCount = 0
+  var closeCount = 0
+  var backgroundSuspendedHistory: [Bool] = []
   var startedSessions: [(id: UUID, engine: LocalSpeechEngineKind, locale: Locale)] = []
   var lastHotwords: [String] = []
   var cancelledSessions: [UUID] = []
+  var prepareHandler: (@MainActor (LocalSpeechEngineKind, Locale, Bool) async throws -> Void)?
+  var startHandler: (@MainActor (UUID, LocalSpeechEngineKind, Locale, [String]) async throws -> Void)?
+  var deleteHandler: (@MainActor () async throws -> Void)?
+  var finishHandler: (@MainActor (UUID) async throws -> String)?
+  var cancelHandler: (@MainActor (UUID) async -> Void)?
 
   func availability(for engine: LocalSpeechEngineKind, locale: Locale) async -> SpeechEngineAvailabilityState {
     nextAvailability
@@ -169,8 +187,27 @@ final class MockNativeSpeechPort: NativeSpeechPort {
     onProgress: (@MainActor @Sendable (Double) -> Void)?
   ) async throws {
     prepareCount += 1
+    if let prepareHandler {
+      try await prepareHandler(engine, locale, allowDownload)
+    }
     onProgress?(1.0)
     nextAvailability = .ready
+  }
+
+  func senseVoiceInstallStatus() async -> SenseVoiceModelInstallStatus {
+    senseVoiceInstallStatusValue
+  }
+
+  func prewarmSenseVoiceIfInstalled() async {
+    prewarmCount += 1
+  }
+
+  func cancelSenseVoicePrewarm() {
+    cancelPrewarmCount += 1
+  }
+
+  func setBackgroundSuspended(_ suspended: Bool) {
+    backgroundSuspendedHistory.append(suspended)
   }
 
   func startSession(
@@ -182,21 +219,49 @@ final class MockNativeSpeechPort: NativeSpeechPort {
   ) async throws {
     startedSessions.append((id, engine, locale))
     lastHotwords = hotwords
+    if let startHandler {
+      try await startHandler(id, engine, locale, hotwords)
+    }
     onPartial("部分")
   }
 
-  func feedPCM(sessionID: UUID, data: Data) {}
+  func downloadSenseVoiceModel(
+    onProgress: @escaping @MainActor @Sendable (Int64, Int64) -> Void
+  ) async throws {
+    downloadCount += 1
+  }
+
+  func deleteSenseVoiceModel() async throws {
+    deleteCount += 1
+    if let deleteHandler {
+      try await deleteHandler()
+    }
+  }
 
   func finishSession(id: UUID) async throws -> String {
-    nextTranscript
+    if let finishHandler {
+      return try await finishHandler(id)
+    }
+    return nextTranscript
   }
 
   func cancelSession(id: UUID) async {
     cancelledSessions.append(id)
+    if let cancelHandler {
+      await cancelHandler(id)
+    }
   }
 
   func invalidatePreparation() async {
     invalidateCount += 1
+  }
+
+  func handleMemoryWarning() async {
+    memoryWarningCount += 1
+  }
+
+  func close() async {
+    closeCount += 1
   }
 }
 
@@ -204,6 +269,7 @@ final class MockNativeSpeechPort: NativeSpeechPort {
 final class MockStagedAudioPort: StagedAudioPort {
   var files: [String: URL] = [:]
   var removedURLs: [URL] = []
+  var didRemove: (() -> Void)?
 
   func resolveStagedAudioURL(filename: String) -> URL? {
     files[filename]
@@ -211,6 +277,7 @@ final class MockStagedAudioPort: StagedAudioPort {
 
   func removeStagedAudio(at url: URL) {
     removedURLs.append(url)
+    didRemove?()
   }
 }
 

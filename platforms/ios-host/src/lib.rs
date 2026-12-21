@@ -1807,6 +1807,14 @@ mod tests {
         use std::sync::atomic::AtomicBool;
 
         static RETRANSCRIBE_AUXILIARY_FLAG: AtomicBool = AtomicBool::new(false);
+        static AUDIO: Mutex<(Vec<u8>, usize)> = Mutex::new((Vec::new(), 0));
+        extern "C" fn capture(_: u64, _: *const std::ffi::c_char, ptr: *const u8, len: usize) {
+            // SAFETY: NativeBroker keeps the source slice alive throughout the callback.
+            let chunk = unsafe { std::slice::from_raw_parts(ptr, len) };
+            let mut audio = AUDIO.lock().unwrap();
+            audio.0.extend_from_slice(chunk);
+            audio.1 = audio.1.max(len);
+        }
         static RETRANSCRIBE_BROKER: OnceLock<Mutex<Option<Arc<NativeBroker>>>> = OnceLock::new();
         RETRANSCRIBE_AUXILIARY_FLAG.store(false, Ordering::SeqCst);
 
@@ -1864,7 +1872,7 @@ mod tests {
         };
         let callbacks = NativeCallbacks {
             event: Some(on_event),
-            audio: None,
+            audio: Some(capture),
             context: 0,
         };
         let host = CoreHost::create_with_credentials(cfg, callbacks, creds).unwrap();
@@ -1945,7 +1953,9 @@ mod tests {
         // Retranscribing a history recording with Apple Speech marks nativeTranscribeStart as auxiliary.
         let recordings_dir = host.inner.backend.data_dir().join("recordings");
         std::fs::create_dir_all(&recordings_dir).unwrap();
-        let wav = openless_core::audio::encode_dictation_wav(&vec![0u8; 3200]).unwrap();
+        // The entire five-minute clip reaches the native adapter at once.
+        let pcm: Vec<_> = (0..=250u8).cycle().take(5 * 60 * 32_000).collect();
+        let wav = openless_core::audio::encode_dictation_wav(&pcm).unwrap();
         std::fs::write(recordings_dir.join("noon-of-day.wav"), wav).unwrap();
         let retried = host
             .runtime
@@ -1954,6 +1964,9 @@ mod tests {
                 json!({ "id": "noon-of-day" }),
             ))
             .unwrap();
+        let (received, largest) = std::mem::take(&mut *AUDIO.lock().unwrap());
+        assert!(largest <= 64 * 1024, "oversized PCM callback ({largest} bytes)");
+        assert!(received == pcm, "history audio was lost or reordered");
         assert!(RETRANSCRIBE_AUXILIARY_FLAG.load(Ordering::SeqCst));
         assert_eq!(retried["entry"]["finalText"], "retranscribed ok");
 

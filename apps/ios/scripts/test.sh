@@ -16,6 +16,7 @@ if [ "$SUITE" = unit ] || [ "$SUITE" = all ]; then
   bash "$ROOT/scripts/test-rime-vocabulary.sh"
   bash "$ROOT/scripts/test-predictions.sh"
   "$ROOT/scripts/test-audio.sh"
+  bash "$ROOT/scripts/test-voice-runtime.sh"
 fi
 if [ "$SUITE" = ui ] || [ "$SUITE" = all ]; then
   : "${IOS_SIMULATOR_ID:?Set IOS_SIMULATOR_ID to a dedicated iOS QA simulator}"

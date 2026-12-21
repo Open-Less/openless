@@ -10,12 +10,6 @@ nonisolated enum NativeAudioDisposition: Sendable, Equatable {
 /// Thread-safe bounded accumulator for 16 kHz Int16 Mono PCM fed from native audio or FFI callbacks.
 /// Enforces a hard byte ceiling (`maxRecordingSeconds * 32_000`) so runaway sessions can never OOM.
 nonisolated final class NativePCMBuffer: @unchecked Sendable {
-  enum Failure: Error, Equatable, Sendable {
-    case activeSession
-    case inactiveSession
-    case capacityExceeded
-  }
-
   private struct Recording {
     let id: String
     let forwardsToMain: Bool
@@ -35,33 +29,33 @@ nonisolated final class NativePCMBuffer: @unchecked Sendable {
   func begin(id: String, forwardsToMain: Bool = false) throws {
     lock.lock()
     defer { lock.unlock() }
-    guard recording == nil else { throw Failure.activeSession }
+    guard recording == nil else { throw ContractError.invalidTransition }
     recording = Recording(id: id, forwardsToMain: forwardsToMain)
   }
 
   func append(_ pcm: Data, id: String) -> NativeAudioDisposition {
     lock.lock()
     defer { lock.unlock() }
-    guard var active = recording, active.id == id else { return .consumed }
-    if active.forwardsToMain { return .forwardToMain }
-    guard !active.overflowed else { return .consumed }
-    guard pcm.count <= capacity - active.pcm.count else {
-      active.overflowed = true
-      active.pcm.removeAll(keepingCapacity: false)
-      recording = active
+    guard recording?.id == id else { return .consumed }
+    if recording?.forwardsToMain == true { return .forwardToMain }
+    guard recording?.overflowed == false else { return .consumed }
+    guard pcm.count <= capacity - (recording?.pcm.count ?? 0) else {
+      recording?.overflowed = true
+      recording?.pcm = Data()
       return .overflow
     }
-    active.pcm.append(pcm)
-    recording = active
+    // Mutate in place. Copying the Recording value before each append causes
+    // Data to copy the entire accumulated utterance for every PCM callback.
+    recording?.pcm.append(pcm)
     return .consumed
   }
 
   func finish(id: String) throws -> Data {
     lock.lock()
     defer { lock.unlock() }
-    guard let current = recording, current.id == id else { throw Failure.inactiveSession }
+    guard let current = recording, current.id == id else { throw VoiceFailure.cancelled }
     recording = nil
-    guard !current.overflowed else { throw Failure.capacityExceeded }
+    guard !current.overflowed else { throw VoiceFailure.bufferOverflow }
     return current.pcm
   }
 

@@ -7,7 +7,13 @@ import Accelerate
 #endif
 
 #if canImport(CoreML)
-protocol SenseVoiceCoreMLHandle: AnyObject, Sendable {}
+protocol SenseVoiceCoreMLHandle: AnyObject, Sendable {
+  func decode(
+    pcmData: Data,
+    language: String,
+    cancellation: LocalSpeechCancellation
+  ) throws -> String
+}
 
 /// Native Apple Neural Engine (ANE) SenseVoice-Small INT8 CoreML backend.
 ///
@@ -68,27 +74,34 @@ final class SenseVoiceCoreMLBackend: SenseVoiceCoreMLHandle, @unchecked Sendable
   }
 
   init(paths: ModelPaths) throws {
-    let vocabData = try Data(contentsOf: paths.vocab)
-    self.vocab = try JSONDecoder().decode([String].self, from: vocabData)
+    let vocab: [String] = try autoreleasepool {
+      let vocabData = try Data(contentsOf: paths.vocab)
+      return try JSONDecoder().decode([String].self, from: vocabData)
+    }
+    self.vocab = vocab
     guard !self.vocab.isEmpty else {
       throw LocalSpeechError.initializationFailed
     }
 
-    let preConfig = MLModelConfiguration()
-    preConfig.computeUnits = .cpuOnly
-    self.preprocessor = try MLModel(contentsOf: paths.preprocessor, configuration: preConfig)
+    self.preprocessor = try autoreleasepool {
+      let preConfig = MLModelConfiguration()
+      preConfig.computeUnits = .cpuOnly
+      return try MLModel(contentsOf: paths.preprocessor, configuration: preConfig)
+    }
 
-    let encConfig = MLModelConfiguration()
-    #if targetEnvironment(simulator)
-    // Simulator Espresso lacks MPSGraph and ANE; `.cpuOnly` skips the failing MPSGraph
-    // probe and compiles cleanly in ~1-2s instead of stalling on E5RT fallback exceptions.
-    encConfig.computeUnits = .cpuOnly
-    #else
-    // SenseVoiceSmall_int8 FP16 activations require ANE (`.cpuAndNeuralEngine`).
-    encConfig.computeUnits = .cpuAndNeuralEngine
-    #endif
-    encConfig.allowLowPrecisionAccumulationOnGPU = true
-    self.encoder = try MLModel(contentsOf: paths.encoder, configuration: encConfig)
+    self.encoder = try autoreleasepool {
+      let encConfig = MLModelConfiguration()
+      #if targetEnvironment(simulator)
+      // Simulator Espresso lacks MPSGraph and ANE; `.cpuOnly` skips the failing MPSGraph
+      // probe and compiles cleanly in ~1-2s instead of stalling on E5RT fallback exceptions.
+      encConfig.computeUnits = .cpuOnly
+      #else
+      // SenseVoiceSmall_int8 FP16 activations require ANE (`.cpuAndNeuralEngine`).
+      encConfig.computeUnits = .cpuAndNeuralEngine
+      #endif
+      encConfig.allowLowPrecisionAccumulationOnGPU = true
+      return try MLModel(contentsOf: paths.encoder, configuration: encConfig)
+    }
 
     self.tagRegex = try? NSRegularExpression(pattern: "<\\|[^|]+\\|>")
     self.ctcRowScratch = [Float](repeating: 0, count: self.vocab.count)
@@ -98,17 +111,18 @@ final class SenseVoiceCoreMLBackend: SenseVoiceCoreMLHandle, @unchecked Sendable
   }
 
   private func warmupExecutionPipelines() {
-    // 1. Prime CPU preprocessor graph with 0.2s silence
-    if let waveArray = try? MLMultiArray(shape: [1, NSNumber(value: Self.minWaveformSamples)], dataType: .float32) {
-      let ptr = waveArray.dataPointer.assumingMemoryBound(to: Float32.self)
-      ptr.initialize(repeating: 0, count: Self.minWaveformSamples)
-      if let preProvider = try? MLDictionaryFeatureProvider(dictionary: ["waveform": waveArray]) {
-        _ = try? preprocessor.prediction(from: preProvider)
+    // 1. Prime CPU preprocessor graph with 0.2s silence and drain output buffers immediately.
+    autoreleasepool {
+      if let waveArray = try? MLMultiArray(shape: [1, NSNumber(value: Self.minWaveformSamples)], dataType: .float32) {
+        let ptr = waveArray.dataPointer.assumingMemoryBound(to: Float32.self)
+        ptr.initialize(repeating: 0, count: Self.minWaveformSamples)
+        if let preProvider = try? MLDictionaryFeatureProvider(dictionary: ["waveform": waveArray]) {
+          _ = try? preprocessor.prediction(from: preProvider)
+        }
       }
     }
 
-    // 2. Prime primary encoder buckets ([128] on Simulator; [128, 256] on iPhone ANE synchronously
-    // so cached startup stays ~190ms, and lazily warm bucket 512 on a utility thread afterward).
+    // Warm the smallest input shapes. Larger buffers are created on their first decode.
     #if targetEnvironment(simulator)
     let warmBuckets = [Self.buckets[0]]
     #else
@@ -127,24 +141,26 @@ final class SenseVoiceCoreMLBackend: SenseVoiceCoreMLHandle, @unchecked Sendable
     textnormArray.dataPointer.assumingMemoryBound(to: Int32.self)[0] = Self.textnormWithITN
 
     for bucket in warmBuckets {
-      guard let speechArray = try? MLMultiArray(
-        shape: [1, NSNumber(value: bucket), NSNumber(value: Self.featureDim)],
-        dataType: .float32
-      ) else {
-        continue
+      autoreleasepool {
+        guard let speechArray = try? MLMultiArray(
+          shape: [1, NSNumber(value: bucket), NSNumber(value: Self.featureDim)],
+          dataType: .float32
+        ) else {
+          return
+        }
+        speechArrayPool[bucket] = speechArray
+        let speechPtr = speechArray.dataPointer.assumingMemoryBound(to: Float32.self)
+        speechPtr.initialize(repeating: 0, count: bucket * Self.featureDim)
+        guard let provider = try? MLDictionaryFeatureProvider(dictionary: [
+          "speech": speechArray,
+          "speech_lengths": lengthArray,
+          "language": langArray,
+          "textnorm": textnormArray,
+        ]) else {
+          return
+        }
+        _ = try? encoder.prediction(from: provider)
       }
-      speechArrayPool[bucket] = speechArray
-      let speechPtr = speechArray.dataPointer.assumingMemoryBound(to: Float32.self)
-      speechPtr.initialize(repeating: 0, count: bucket * Self.featureDim)
-      guard let provider = try? MLDictionaryFeatureProvider(dictionary: [
-        "speech": speechArray,
-        "speech_lengths": lengthArray,
-        "language": langArray,
-        "textnorm": textnormArray,
-      ]) else {
-        continue
-      }
-      _ = try? encoder.prediction(from: provider)
     }
   }
 
@@ -154,88 +170,95 @@ final class SenseVoiceCoreMLBackend: SenseVoiceCoreMLHandle, @unchecked Sendable
     cancellation: LocalSpeechCancellation
   ) throws -> String {
     try cancellation.check()
-    var normalized = SenseVoiceRuntime.preprocessPCM16ToFloatSamples(pcmData)
-    guard !normalized.isEmpty else { return "" }
+    // Drain waveform, preprocessor feature provider, and temporary feature MLMultiArray
+    // before the encoder allocates large `ctc_logits` output buffers.
+    let prepared: (speechArray: MLMultiArray, validFrames: Int)? = try autoreleasepool {
+      var normalized = SenseVoiceRuntime.preprocessPCM16ToFloatSamples(pcmData)
+      guard !normalized.isEmpty else { return nil }
 
-    if normalized.count > Self.maxWaveformSamples {
-      normalized = Array(normalized.prefix(Self.maxWaveformSamples))
-    }
-    let sampleCount = max(Self.minWaveformSamples, normalized.count)
-    let waveArray = try MLMultiArray(shape: [1, NSNumber(value: sampleCount)], dataType: .float32)
-    let wavePtr = waveArray.dataPointer.assumingMemoryBound(to: Float32.self)
-
-    // Kaldi-compatible amplitude scaling (x 32768.0) matching FunASR WavFrontend.
-    var scale: Float = 32_768.0
-    #if canImport(Accelerate)
-    normalized.withUnsafeBufferPointer { src in
-      if let base = src.baseAddress {
-        vDSP_vsmul(base, 1, &scale, wavePtr, 1, vDSP_Length(normalized.count))
+      if normalized.count > Self.maxWaveformSamples {
+        normalized = Array(normalized.prefix(Self.maxWaveformSamples))
       }
-    }
-    #else
-    for i in 0..<normalized.count {
-      wavePtr[i] = normalized[i] * scale
-    }
-    #endif
-    if sampleCount > normalized.count {
-      wavePtr.advanced(by: normalized.count).initialize(repeating: 0, count: sampleCount - normalized.count)
-    }
+      let sampleCount = max(Self.minWaveformSamples, normalized.count)
+      let waveArray = try MLMultiArray(shape: [1, NSNumber(value: sampleCount)], dataType: .float32)
+      let wavePtr = waveArray.dataPointer.assumingMemoryBound(to: Float32.self)
 
-    try cancellation.check()
-    let preProvider = try MLDictionaryFeatureProvider(dictionary: ["waveform": waveArray])
-    let preOutput = try preprocessor.prediction(from: preProvider)
-    guard let features = preOutput.featureValue(for: "features")?.multiArrayValue,
-          features.dataType == .float32,
-          features.shape.count >= 3,
-          features.strides.count >= 3,
-          features.shape[2].intValue >= Self.featureDim
-    else {
-      throw LocalSpeechError.initializationFailed
-    }
-
-    let frameCount = features.shape[1].intValue
-    guard frameCount > 0 else { return "" }
-    let bucket = Self.buckets.first(where: { $0 >= frameCount }) ?? (Self.buckets.last ?? 1800)
-    let validFrames = min(frameCount, bucket)
-
-    let speechArray: MLMultiArray
-    if let pooled = speechArrayPool[bucket] {
-      speechArray = pooled
-    } else {
-      let created = try MLMultiArray(
-        shape: [1, NSNumber(value: bucket), NSNumber(value: Self.featureDim)],
-        dataType: .float32
-      )
-      speechArrayPool[bucket] = created
-      speechArray = created
-    }
-    let dst = speechArray.dataPointer.assumingMemoryBound(to: Float32.self)
-
-    let src = features.dataPointer.assumingMemoryBound(to: Float32.self)
-    let strideT = features.strides[1].intValue
-    let strideF = features.strides[2].intValue
-    if strideF == 1 && strideT == Self.featureDim {
-      dst.update(from: src, count: validFrames * Self.featureDim)
-    } else {
-      for t in 0..<validFrames {
-        let srcRow = t * strideT
-        let dstRow = t * Self.featureDim
-        for f in 0..<Self.featureDim {
-          dst[dstRow + f] = src[srcRow + f * strideF]
+      // Kaldi-compatible amplitude scaling (x 32768.0) matching FunASR WavFrontend.
+      var scale: Float = 32_768.0
+      #if canImport(Accelerate)
+      normalized.withUnsafeBufferPointer { src in
+        if let base = src.baseAddress {
+          vDSP_vsmul(base, 1, &scale, wavePtr, 1, vDSP_Length(normalized.count))
         }
       }
+      #else
+      for i in 0..<normalized.count {
+        wavePtr[i] = normalized[i] * scale
+      }
+      #endif
+      if sampleCount > normalized.count {
+        wavePtr.advanced(by: normalized.count).initialize(repeating: 0, count: sampleCount - normalized.count)
+      }
+
+      try cancellation.check()
+      let preProvider = try MLDictionaryFeatureProvider(dictionary: ["waveform": waveArray])
+      let preOutput = try preprocessor.prediction(from: preProvider)
+      guard let features = preOutput.featureValue(for: "features")?.multiArrayValue,
+            features.dataType == .float32,
+            features.shape.count >= 3,
+            features.strides.count >= 3,
+            features.shape[2].intValue >= Self.featureDim
+      else {
+        throw LocalSpeechError.initializationFailed
+      }
+
+      let frameCount = features.shape[1].intValue
+      guard frameCount > 0 else { return nil }
+      let bucket = Self.buckets.first(where: { $0 >= frameCount }) ?? (Self.buckets.last ?? 1800)
+      let validFrames = min(frameCount, bucket)
+
+      let speechArray: MLMultiArray
+      if let pooled = speechArrayPool[bucket] {
+        speechArray = pooled
+      } else {
+        let created = try MLMultiArray(
+          shape: [1, NSNumber(value: bucket), NSNumber(value: Self.featureDim)],
+          dataType: .float32
+        )
+        speechArrayPool[bucket] = created
+        speechArray = created
+      }
+      let dst = speechArray.dataPointer.assumingMemoryBound(to: Float32.self)
+
+      let src = features.dataPointer.assumingMemoryBound(to: Float32.self)
+      let strideT = features.strides[1].intValue
+      let strideF = features.strides[2].intValue
+      if strideF == 1 && strideT == Self.featureDim {
+        dst.update(from: src, count: validFrames * Self.featureDim)
+      } else {
+        for t in 0..<validFrames {
+          let srcRow = t * strideT
+          let dstRow = t * Self.featureDim
+          for f in 0..<Self.featureDim {
+            dst[dstRow + f] = src[srcRow + f * strideF]
+          }
+        }
+      }
+      if bucket > validFrames {
+        let tailStart = validFrames * Self.featureDim
+        let tailCount = (bucket - validFrames) * Self.featureDim
+        dst.advanced(by: tailStart).initialize(repeating: 0, count: tailCount)
+      }
+
+      return (speechArray, validFrames)
     }
-    if bucket > validFrames {
-      let tailStart = validFrames * Self.featureDim
-      let tailCount = (bucket - validFrames) * Self.featureDim
-      dst.advanced(by: tailStart).initialize(repeating: 0, count: tailCount)
-    }
+    guard let prepared else { return "" }
 
     try cancellation.check()
     let primaryLangID = Self.languageEmbedIndex(for: language)
     let primaryText = try runEncoderAndDecode(
-      speechArray: speechArray,
-      validFrames: validFrames,
+      speechArray: prepared.speechArray,
+      validFrames: prepared.validFrames,
       languageID: primaryLangID,
       cancellation: cancellation
     )
@@ -247,8 +270,8 @@ final class SenseVoiceCoreMLBackend: SenseVoiceCoreMLHandle, @unchecked Sendable
     {
       try cancellation.check()
       let fallback = try runEncoderAndDecode(
-        speechArray: speechArray,
-        validFrames: validFrames,
+        speechArray: prepared.speechArray,
+        validFrames: prepared.validFrames,
         languageID: Self.languageEmbedIndex(for: "zh"),
         cancellation: cancellation
       )
@@ -266,46 +289,50 @@ final class SenseVoiceCoreMLBackend: SenseVoiceCoreMLHandle, @unchecked Sendable
     languageID: Int32,
     cancellation: LocalSpeechCancellation
   ) throws -> String {
-    let lengthArray: MLMultiArray
-    if let cached = cachedLengthArray {
-      lengthArray = cached
-    } else {
-      lengthArray = try MLMultiArray(shape: [1], dataType: .int32)
-      cachedLengthArray = lengthArray
-    }
-    lengthArray.dataPointer.assumingMemoryBound(to: Int32.self)[0] = Int32(validFrames)
+    // Drain each encoder output (`ctc_logits`) and regex temporaries before returning,
+    // preventing primary and Chinese-fallback logits from staying resident simultaneously.
+    try autoreleasepool {
+      let lengthArray: MLMultiArray
+      if let cached = cachedLengthArray {
+        lengthArray = cached
+      } else {
+        lengthArray = try MLMultiArray(shape: [1], dataType: .int32)
+        cachedLengthArray = lengthArray
+      }
+      lengthArray.dataPointer.assumingMemoryBound(to: Int32.self)[0] = Int32(validFrames)
 
-    let langArray: MLMultiArray
-    if let cached = cachedLangArray {
-      langArray = cached
-    } else {
-      langArray = try MLMultiArray(shape: [1], dataType: .int32)
-      cachedLangArray = langArray
-    }
-    langArray.dataPointer.assumingMemoryBound(to: Int32.self)[0] = languageID
+      let langArray: MLMultiArray
+      if let cached = cachedLangArray {
+        langArray = cached
+      } else {
+        langArray = try MLMultiArray(shape: [1], dataType: .int32)
+        cachedLangArray = langArray
+      }
+      langArray.dataPointer.assumingMemoryBound(to: Int32.self)[0] = languageID
 
-    let textnormArray: MLMultiArray
-    if let cached = cachedTextnormArray {
-      textnormArray = cached
-    } else {
-      textnormArray = try MLMultiArray(shape: [1], dataType: .int32)
-      cachedTextnormArray = textnormArray
-    }
-    textnormArray.dataPointer.assumingMemoryBound(to: Int32.self)[0] = Self.textnormWithITN
+      let textnormArray: MLMultiArray
+      if let cached = cachedTextnormArray {
+        textnormArray = cached
+      } else {
+        textnormArray = try MLMultiArray(shape: [1], dataType: .int32)
+        cachedTextnormArray = textnormArray
+      }
+      textnormArray.dataPointer.assumingMemoryBound(to: Int32.self)[0] = Self.textnormWithITN
 
-    let encProvider = try MLDictionaryFeatureProvider(dictionary: [
-      "speech": speechArray,
-      "speech_lengths": lengthArray,
-      "language": langArray,
-      "textnorm": textnormArray,
-    ])
-    let encOutput = try encoder.prediction(from: encProvider)
-    try cancellation.check()
+      let encProvider = try MLDictionaryFeatureProvider(dictionary: [
+        "speech": speechArray,
+        "speech_lengths": lengthArray,
+        "language": langArray,
+        "textnorm": textnormArray,
+      ])
+      let encOutput = try encoder.prediction(from: encProvider)
+      try cancellation.check()
 
-    guard let logits = encOutput.featureValue(for: "ctc_logits")?.multiArrayValue else {
-      throw LocalSpeechError.initializationFailed
+      guard let logits = encOutput.featureValue(for: "ctc_logits")?.multiArrayValue else {
+        throw LocalSpeechError.initializationFailed
+      }
+      return greedyCTCDecode(logits: logits, validFrames: validFrames)
     }
-    return greedyCTCDecode(logits: logits, validFrames: validFrames)
   }
 
   private func greedyCTCDecode(logits: MLMultiArray, validFrames: Int) -> String {

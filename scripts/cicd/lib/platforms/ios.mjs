@@ -351,4 +351,10 @@ export function checkIos({ dryRun = false, env = process.env, mode = 'test', ski
     dryRun,
     title: 'Test iOS native audio pipeline',
   });
+  runCommand('bash', ['scripts/test-voice-runtime.sh'], {
+    cwd: IOS_ROOT,
+    env: cargoEnv,
+    dryRun,
+    title: 'Test native speech event ordering, cancellation and model lifetime',
+  });
 }

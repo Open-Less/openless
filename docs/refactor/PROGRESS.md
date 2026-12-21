@@ -26,7 +26,11 @@
 
 - macOS TextStream 保持本地 PCM 管道，端口被占用时仍可听写。无 Metal 时使用 CPU，GPU 启动错误或加载超时仅在接收音频前允许重新启动一次独立 CPU 进程。已安装的官方旧工作脚本按固定版本和哈希识别升级。
 
+- [iOS 语音会话和本地模型](ADR/0008-ios-speech.md)已迁移。麦克风准备、处理暂存音频和润色期间允许取消。历史重转写分块跨 FFI 发送。模型按请求归属切换和回收，下载、安装与构建共用清单。
+
 ## 当前验证
+
+- macOS ARM 上 LocalSpeech 36 项、主 App 语音用例 19 项、CoreHost 五分钟 WAV 回调通过。用两次真实 HTTPS 下载补齐同一暂存目录，重开后校验全部 9 个文件。Core ML 和 ONNX 各跑通合成语音、模型释放与重载。Swift 6 Catalyst 类型检查覆盖 33 个 App 文件、5 个键盘文件，已重新生成 XcodeGen 工程。
 
 - Apple Silicon 上用校验过的 Qwen3-ASR-0.6B 离线识别合成语音，CPU 英文、GPU 中文均正确返回最终稿并退出。17 项 Python、13 项 Rust 测试及严格 Clippy 通过。另 2 项 Rust 原生用例默认跳过。未模拟真实显卡挂起。
 
@@ -44,6 +48,6 @@
 - 旧版生成的合成 TLS 身份在新版可复用，换网只更换叶证书，原 CA 握手通过。Windows GNU 桌面跨目标 Clippy 严格模式通过，MSVC 目标 CPAL 与音频包已交叉检查，WASAPI 纯逻辑可在 macOS 执行，真实驱动及 COM 生命周期仍需 Windows。
 - TSF 状态机在 macOS Clang 与 Ubuntu ARM64 GCC 下通过地址和未定义行为检查。Windows GNU 严格 Clippy、12 项可移植 Windows 测试及协议、CI 影响范围和打包契约通过。使用 LLVM MinGW 与 Microsoft SDK 标头和 UUID 库交叉链接 x86、x64、ARM64 DLL，核对四个 COM 导出。另有 4 项语音服务状态测试、两项宿主策略测试，以及 PowerShell 的 6 个退出码和 14 个注册表模拟场景通过。尚未在 Windows 注册或向真实编辑器输入，不把 Codex 多行重复问题标记为已复现或已解决。
 - Android 本地保险库在 macOS 宿主上通过 165 项单元测试和 3 项集成测试。合成密钥与文件验证旧渠道、候选冲突、断电重启、硬链接及应用私有边界。真实 AndroidKeyStore、软件密钥回退与安装升级仍需设备。
-- XcodeGen 工程已生成，Rime 和预测词库在 macOS 原生构建并通过候选、词条、英文和中文预测测试。音频由共享会话协调器独占，空闲 PiP 不激活音频。Swift 6 Catalyst 类型检查在 CLT 上覆盖 App 28 个、键盘 5 个完整源文件，历史播放在模拟驱动下通过占用拒绝、文件缺失释放和双击取消测试。iOS SDK、UIKit、真实 PiP 与后台音乐、耳机路由和来电仍需完整 Xcode 和设备。Android、鸿蒙均在开发中，不声称可直接安装。鸿蒙历史主界面已可从锁定的 Beta 归档独立构建并通过静态装配校验，未实装。
+- XcodeGen 工程已生成，Rime 和预测词库在 macOS 原生构建并通过候选、词条、英文和中文预测测试。音频由共享会话协调器独占，空闲 PiP 不激活音频。历史播放在模拟驱动下通过占用拒绝、文件缺失释放和双击取消测试。iOS SDK、UIKit、真实 PiP 与后台音乐、耳机路由和来电仍需完整 Xcode 和设备。Android、鸿蒙均在开发中，不声称可直接安装。鸿蒙历史主界面已可从锁定的 Beta 归档独立构建并通过静态装配校验，未实装。
 
 - 新路径下 36 组 CLI 契约、依赖许可目标树与冷缓存、架构门禁、六目标文件适配器类型检查、生产态未注入拒绝访问与六项 PowerShell 边界门禁通过。合成签名未用发布身份，不代表公证、安装或更新验收。

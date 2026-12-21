@@ -19,13 +19,19 @@ use openless_core::{
 
 pub struct Library(pub PathBuf);
 
+impl Library {
+    pub fn install_dir(&self) -> PathBuf {
+        self.0.join("runtimes/sherpa-onnx").join(VERSION)
+    }
+}
+
 impl SherpaLibrary for Library {
     fn subscribe(&self) -> watch::Receiver<Status> {
         UPDATES.subscribe()
     }
 
     fn inspect(&self) -> BoxFuture<'static, Result<(), BackendError>> {
-        let dir = self.0.join("runtimes/sherpa-onnx").join(VERSION);
+        let dir = self.install_dir();
         Box::pin(async move {
             let previous = STATE.lock().status.clone();
             if !matches!(previous.phase, Phase::Idle | Phase::Ready | Phase::Removed) {

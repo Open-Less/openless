@@ -54,9 +54,17 @@ echo "Checking OpenLessShared"
 "$SWIFTC" "${SWIFT_FLAGS[@]}" "${IMPORTS[@]}" -emit-module -module-name OpenLessShared \
   -emit-module-path "$CHECK_DIR/OpenLessShared.swiftmodule" Packages/OpenLessShared/Sources/OpenLessShared/*.swift
 
-# The package selects its Core ML path on Catalyst. The Sherpa XCFrameworks
-# supply native iOS slices and are outside this source check.
-echo "Checking LocalSpeech"
+# Import the pinned header directly so canImport(SherpaOnnxC) covers
+# the native fallback too. No iOS library is linked into the Mac process.
+SHERPA_SLICE="$IOS_DIR/Packages/LocalSpeech/Frameworks/sherpa-onnx.xcframework/ios-arm64"
+if [[ -d "$SHERPA_SLICE" ]]; then
+  SWIFT_FLAGS+=(-F "$SHERPA_SLICE")
+  printf 'import SherpaOnnxC\nlet _ = SherpaOnnxCreateOfflineRecognizer\n' \
+    | "$SWIFTC" "${SWIFT_FLAGS[@]}" -typecheck -
+  echo "Checking LocalSpeech including the Sherpa-ONNX C interface"
+else
+  echo "Checking LocalSpeech without Sherpa-ONNX. Run scripts/bootstrap-local-speech.sh for native headers."
+fi
 "$SWIFTC" "${SWIFT_FLAGS[@]}" -emit-module -module-name LocalSpeech \
   -emit-module-path "$CHECK_DIR/LocalSpeech.swiftmodule" Packages/LocalSpeech/Sources/LocalSpeech/*.swift
 
@@ -76,6 +84,7 @@ else
   APP_SOURCES=(
     App/AccountSettingsDTO.swift
     App/Application/{AccountSyncUseCase,ApplicationPorts,ContentLibraryUseCase,ProviderConfigUseCase}.swift
+    App/Application/{CoreHostEventDispatcher,VoiceSessionUseCase}.swift
     App/{CoreBridge,DeveloperSettings,HistoryAudioPlayer,HistoryModels,KeyboardCapabilityProjection}.swift
     App/{StyleArchiveImport,StyleModels,VocabularyBridge,VocabularyModels}.swift
     App/Domain/*.swift

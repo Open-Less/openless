@@ -66,6 +66,9 @@ fn default_true() -> bool {
     true
 }
 
+/// PCM16 aligned. A history replay can deliver five minutes in one slice.
+const MAX_NATIVE_PCM_CALLBACK_BYTES: usize = 64 * 1024;
+
 /// Thread-safe event/request/PCM bridge between Rust CoreHost and Swift.
 pub struct NativeBroker {
     // Hold a read lease through the FFI call so close drains in-flight callbacks.
@@ -149,26 +152,29 @@ impl NativeBroker {
         }));
     }
 
-    pub fn forward_pcm_cstr(&self, session_cstr: &CStr, pcm: &[u8]) {
-        if self.closed.load(Ordering::Acquire) || pcm.is_empty() {
-            return;
+    fn forward_pcm(&self, session: &CStr, pcm: &[u8], cancelled: &AtomicBool) -> usize {
+        let mut sent = 0;
+        for chunk in pcm.chunks(MAX_NATIVE_PCM_CALLBACK_BYTES) {
+            // A close waits only for the individual callback already in flight.
+            let callbacks = self.callbacks.read().unwrap_or_else(|e| e.into_inner());
+            if self.closed.load(Ordering::Acquire) || cancelled.load(Ordering::Acquire) {
+                break;
+            }
+            let Some(NativeCallbacks {
+                audio: Some(callback),
+                context,
+                ..
+            }) = *callbacks
+            else {
+                break;
+            };
+            callback(context, session.as_ptr(), chunk.as_ptr(), chunk.len());
+            sent += chunk.len();
         }
-        let cb = self.callbacks.read().unwrap_or_else(|e| e.into_inner());
-        if let Some(NativeCallbacks {
-            audio: Some(callback),
-            context,
-            ..
-        }) = *cb
-        {
-            callback(context, session_cstr.as_ptr(), pcm.as_ptr(), pcm.len());
-        }
+        sent
     }
 
-    pub async fn request(
-        &self,
-        event: &str,
-        mut payload: Value,
-    ) -> Result<Value, BackendError> {
+    pub async fn request(&self, event: &str, mut payload: Value) -> Result<Value, BackendError> {
         if self.closed.load(Ordering::Acquire) {
             return Err(BackendError::new(
                 BackendErrorCode::Cancelled,
@@ -470,6 +476,9 @@ struct NativeTranscriptionSession {
     provider: &'static str,
     bytes_sent: AtomicU64,
     cancelled: AtomicBool,
+    // Keeps multi-chunk sends contiguous per session without blocking cancel(),
+    // finish(), or unrelated sessions.
+    forward_lock: Mutex<()>,
 }
 
 impl AudioConsumer for NativeTranscriptionSession {
@@ -477,8 +486,11 @@ impl AudioConsumer for NativeTranscriptionSession {
         if self.cancelled.load(Ordering::Acquire) || pcm.is_empty() {
             return;
         }
-        self.bytes_sent.fetch_add(pcm.len() as u64, Ordering::Relaxed);
-        self.broker.forward_pcm_cstr(&self.session_cstr, pcm);
+        let _guard = self.forward_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let sent = self
+            .broker
+            .forward_pcm(&self.session_cstr, pcm, &self.cancelled);
+        self.bytes_sent.fetch_add(sent as u64, Ordering::Release);
     }
 }
 
@@ -494,7 +506,7 @@ impl TranscriptionSession for NativeTranscriptionSession {
         let broker = Arc::clone(&self.broker);
         let session_label = self.session_label.clone();
         let provider = self.provider;
-        let bytes = self.bytes_sent.load(Ordering::Relaxed);
+        let bytes = self.bytes_sent.load(Ordering::Acquire);
         let duration_ms = bytes.saturating_mul(1_000) / 32_000;
         Box::pin(async move {
             let reply = broker
@@ -522,7 +534,10 @@ impl TranscriptionSession for NativeTranscriptionSession {
         let broker = Arc::clone(&self.broker);
         let session_label = self.session_label.clone();
         Box::pin(async move {
-            broker.emit_event("nativeTranscribeCancel", json!({ "session": session_label }));
+            broker.emit_event(
+                "nativeTranscribeCancel",
+                json!({ "session": session_label }),
+            );
             Ok(())
         })
     }
@@ -569,13 +584,7 @@ impl TranscriptionEngine for NativeTranscriptionEngine {
                 .language
                 .clone()
                 .unwrap_or_else(|| "auto".into());
-            let hotwords: Vec<String> = context
-                .polish
-                .hotwords
-                .iter()
-                .take(100)
-                .cloned()
-                .collect();
+            let hotwords: Vec<String> = context.polish.hotwords.iter().take(100).cloned().collect();
             broker
                 .request(
                     "nativeTranscribeStart",
@@ -597,6 +606,7 @@ impl TranscriptionEngine for NativeTranscriptionEngine {
                 provider,
                 bytes_sent: AtomicU64::new(0),
                 cancelled: AtomicBool::new(false),
+                forward_lock: Mutex::new(()),
             }) as Arc<dyn TranscriptionSession>)
         })
     }

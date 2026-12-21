@@ -2,7 +2,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CACHE="$ROOT/.vendor/local-speech"
-COREML="$ROOT/Resources/SenseVoiceCoreML"
+COREML="${OPENLESS_TEST_COREML_DIR:-$ROOT/Resources/SenseVoiceCoreML}"
 FRAMEWORKS="$ROOT/Packages/LocalSpeech/Frameworks"
 mkdir -p "$CACHE" "$FRAMEWORKS"
 
@@ -30,26 +30,39 @@ fetch() {
 }
 
 if [ "${1:-}" = "--with-test-model" ]; then
-  # Keep this fixture on the same verified snapshot as SenseVoiceModelManager.
-  COREML_REF=74bdbe74b2258f25b5400db72f6cbfbef7c74ded
-  COREML_PATH="FluidInference/sensevoice-small-coreml/resolve/$COREML_REF"
-  COREML_PRIMARY="${HF_ENDPOINT:-https://huggingface.co}/$COREML_PATH"
-  COREML_MIRROR="https://hf-mirror.com/$COREML_PATH"
-  while read -r sha relative_path; do
-    mkdir -p "$(dirname "$COREML/$relative_path")"
-    fetch "$sha" "$COREML/$relative_path" \
-      "$COREML_PRIMARY/$relative_path?download=true" "$COREML_MIRROR/$relative_path?download=true"
-  done <<'MANIFEST'
-a2594fc1474e78973149cba8cd1f603ebed8c39c7decb470631f66e70ce58e97 vocab.json
-5bdb0b132e48c7e852ec18eeba7e217b6cb7153e6a939ce76b5ed17242e956dd SenseVoicePreprocessor.mlmodelc/analytics/coremldata.bin
-e64cc73b2a9b01bad799a23874bc20dba3cf3342c23e3f60012c3e884f682944 SenseVoicePreprocessor.mlmodelc/coremldata.bin
-1b9b18be0a35b11165269b1ca071a30af736deb314d8bd82d9540c769137a70e SenseVoicePreprocessor.mlmodelc/model.mil
-69c630a115da5e4db36ec41662f0b776c0ef33ec6776d86f8cdaaba022518396 SenseVoicePreprocessor.mlmodelc/weights/weight.bin
-ab5e9ee0d49e1f88838f1c2178cbe58a20dac12b50c4da803a75a54c6229845a SenseVoiceSmall_int8.mlmodelc/analytics/coremldata.bin
-55ef1c194e641418817d7d07f6bfbd8032571e800b81264caba37eb63a95335b SenseVoiceSmall_int8.mlmodelc/coremldata.bin
-015fe7242a15eeb2fc0ca7f908ca3a09a5826b36e7d7f704803c8bbe60c1a148 SenseVoiceSmall_int8.mlmodelc/model.mil
-dab122c65d5043cba5b47561d5c1d3a049dd123c662e802d9dbce8fdd0505a38 SenseVoiceSmall_int8.mlmodelc/weights/weight.bin
-MANIFEST
+  # Compile the same manifest as the app so changing model revisions or
+  # checksums cannot leave a stale second set of fixtures in this script.
+  builder="$(mktemp -d -t openless-speech-manifest)"
+  trap 'rm -rf "$builder"' EXIT
+  cat >"$builder/main.swift" <<'SWIFT'
+import Foundation
+
+let model = SenseVoiceModelFormat(rawValue: CommandLine.arguments[1])!
+for file in model.files {
+  print(file.sha256, file.expectedBytes, file.relativePath,
+        model.huggingFaceRepo + "/resolve/" + model.gitRef + "/" + file.relativePath)
+}
+SWIFT
+  swiftc -swift-version 6 "$builder/main.swift" \
+    "$ROOT/Packages/LocalSpeech/Sources/LocalSpeech/SenseVoiceModelManifest.swift" \
+    -o "$builder/manifest"
+
+  fetch_model() {
+    local format="$1" folder="$2" sha bytes path source
+    "$builder/manifest" "$format" >"$builder/entries"
+    test -s "$builder/entries"
+    while read -r sha bytes path source; do
+      mkdir -p "$(dirname "$folder/$path")"
+      fetch "$sha" "$folder/$path" \
+        "${HF_ENDPOINT:-https://huggingface.co}/$source?download=true" \
+        "https://hf-mirror.com/$source?download=true"
+      [[ $(wc -c <"$folder/$path") -eq $bytes ]]
+    done <"$builder/entries"
+  }
+  if [[ "${OPENLESS_TEST_ONNX_DIR:-}" != "" ]]; then
+    fetch_model onnxINT8 "$OPENLESS_TEST_ONNX_DIR"
+  fi
+  fetch_model coreMLANE "$COREML"
   echo 'SenseVoice Small CoreML test fixture verified.'
 fi
 

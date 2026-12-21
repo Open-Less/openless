@@ -160,6 +160,8 @@ targets:
         SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
     dependencies:
       - target: OpenLess
+      - package: OpenLessShared
+      - package: LocalSpeech
   OpenLessUITests:
     type: bundle.ui-testing
     platform: iOS

@@ -1,6 +1,32 @@
 import Foundation
 import OpenLessShared
 
+/// Fixed-capacity FIFO deduplicating ring used to track recently cancelled session keys
+/// without unbounded memory growth over long-lived app sessions.
+nonisolated struct BoundedKeyRing<Element: Hashable & Sendable>: Sendable {
+  private let capacity: Int
+  private var order: [Element] = []
+  private var members: Set<Element> = []
+
+  init(capacity: Int) {
+    precondition(capacity > 0)
+    self.capacity = capacity
+  }
+
+  func contains(_ element: Element) -> Bool {
+    members.contains(element)
+  }
+
+  mutating func insert(_ element: Element) {
+    guard members.insert(element).inserted else { return }
+    order.append(element)
+    if order.count > capacity {
+      let evicted = order.removeFirst()
+      members.remove(evicted)
+    }
+  }
+}
+
 // MARK: - CoreHost Control Port
 
 @MainActor
@@ -9,11 +35,11 @@ protocol CoreControlPort: AnyObject, Sendable {
   func send(action: String, payload: [String: Any]) async throws -> Data
   func reply(requestID: String, ok: Bool, value: [String: Any]?, error: String?)
   func feedPCM(session: String, data: Data)
-  func makePCMFeeder() -> CorePCMFeeder?
+  func makePCMFeeder() -> PCMFeed?
 }
 
 extension CoreControlPort {
-  func makePCMFeeder() -> CorePCMFeeder? { nil }
+  func makePCMFeeder() -> PCMFeed? { nil }
 
   func send(action: String, payload: [String: Any] = [:]) async throws -> Data {
     var body = payload
@@ -22,7 +48,8 @@ extension CoreControlPort {
   }
 }
 
-extension CoreBridge: CoreControlPort {}
+/// The bridge owns the FFI handle, its lifetime and synchronization.
+typealias PCMFeed = @Sendable (_ session: String, _ pcm: Data) -> Void
 
 // MARK: - App Group Mailbox & Darwin IPC Ports
 
@@ -152,6 +179,8 @@ protocol NativeSpeechPort: AnyObject, Sendable {
   func cancelSenseVoiceDownload() async
   func deleteSenseVoiceModel() async throws
   func prewarmSenseVoiceIfInstalled() async
+  func cancelSenseVoicePrewarm()
+  func setBackgroundSuspended(_ suspended: Bool)
   func startSession(
     id: UUID,
     engine: LocalSpeechEngineKind,
@@ -159,14 +188,17 @@ protocol NativeSpeechPort: AnyObject, Sendable {
     hotwords: [String],
     onPartial: @escaping @Sendable (String) -> Void
   ) async throws
-  func feedPCM(sessionID: UUID, data: Data)
   func finishSession(id: UUID) async throws -> String
   func cancelSession(id: UUID) async
   func invalidatePreparation() async
+  func handleMemoryWarning() async
+  func close() async
   func setChineseScriptPreference(_ preference: ChineseScriptPreference)
 }
 
 extension NativeSpeechPort {
+  func handleMemoryWarning() async { await invalidatePreparation() }
+  func close() async { await invalidatePreparation() }
   func prepareEngine(_ engine: LocalSpeechEngineKind, locale: Locale, allowDownload: Bool) async throws {
     try await prepareEngine(engine, locale: locale, allowDownload: allowDownload, onProgress: nil)
   }
@@ -180,6 +212,8 @@ extension NativeSpeechPort {
   func cancelSenseVoiceDownload() async {}
   func deleteSenseVoiceModel() async throws {}
   func prewarmSenseVoiceIfInstalled() async {}
+  func cancelSenseVoicePrewarm() {}
+  func setBackgroundSuspended(_ suspended: Bool) {}
 
   func startSession(
     id: UUID,
@@ -229,10 +263,16 @@ protocol AccountIdentityCachePort: AnyObject, Sendable {
   func clear()
 }
 
+/// Each call returns a release action for exactly this processing request.
 @MainActor
-final class VerifiedAccountCacheAdapter: AccountIdentityCachePort {
-  private let senderID = UUID()
-  func load() -> AccountStatus? { AccountProfileCache.load() }
-  func save(_ status: AccountStatus) { AccountProfileCache.save(status, senderID: senderID) }
-  func clear() { AccountProfileCache.clearAll() }
+protocol BackgroundProcessingPort: AnyObject {
+  func begin() -> @MainActor () -> Void
+  func endAll()
+}
+
+enum SpeechAssetActivity {
+  case progress(detail: String, fraction: Double, cancel: (@MainActor () -> Void)? = nil)
+  case completed(detail: String)
+  case failed(reason: String)
+  case dismissed
 }
