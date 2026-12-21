@@ -47,4 +47,65 @@ for (const [wrapper, button] of [['MochiTextAction', 'MochiButton'], ['MochiIcon
   assert.ok(ui.includes(wrapper + '('));
   assert.ok(adapter.split('fun ' + wrapper + '(')[1].split('\n}')[0].includes(button + '('));
 }
+
+// Follow the live face, not its localized or temporary cursor label, into both text slots.
+const keyStyles = source => {
+  const block = declaration => {
+    const start = source.indexOf(declaration);
+    const end = source.indexOf('\n}', start);
+    assert.ok(start >= 0 && end > start, declaration);
+    return source.slice(start, end).replace(/\/\/[^\n]*/g, '').replace(/\s+/g, ' ').trim();
+  };
+  const entry = block('fun OpenLessImeControls(');
+  const faces = block('fun KeyFaces(');
+  const roles = block('enum class Kind(');
+  const button = block('fun ImeButton(');
+  const label = block('fun ImeLabel(');
+  assert.ok(entry.includes('is ImeControlContent.Keys -> KeyFaces(model, active)'));
+  assert.ok(faces.includes('model.faces.forEach { face -> val spec = face.spec key(spec.id) {'));
+  assert.ok(faces.includes('val kind = when { ' +
+    'spec.action == ImeKeyAction.Enter -> Kind.Return ' +
+    'spec.action == ImeKeyAction.Space -> Kind.Space ' +
+    'glyph != null -> Kind.Icon ' +
+    'spec.auxiliary -> Kind.Auxiliary else -> Kind.Letter } ' +
+    'ImeButton("ime-key-${spec.id}", face.label, active, { model.activate(spec) }, ' +
+    'Modifier.fillMaxSize(), description = face.description, kind = kind, ' +
+    'selected = face.selected, pressed = face.pressed, enabled = model.enabled, glyph = glyph, hint = face.hint)'));
+  assert.ok(roles.includes('val cap: Boolean = false'));
+  for (const [role, size, weight, cap] of [
+    ['Letter', 16.5, 'Normal', true], ['Space', 12, 'Normal', true],
+    ['Auxiliary', 12.5, 'Medium', true], ['Return', 12.5, 'Medium', true],
+    ['Icon', 12.5, 'Normal', true], ['Mode', 12.5, 'Normal'],
+    ['Choice', 17, 'Normal'], ['First', 17, 'Bold'], ['Brand', 16, 'Bold'], ['VoiceCancel', 15, 'Normal'],
+  ]) {
+    assert.ok(roles.includes(` ${role}(${size}.sp, FontWeight.${weight}${cap ? ', cap = true' : ''}),`), role);
+  }
+  assert.ok(button.includes('kind: Kind = Kind.Choice,'));
+  assert.ok(button.includes('kind.cap -> if (colors.isDark) Color(0xFF3D3D3D) else Color.White'));
+  assert.ok(button.includes('KeyboardSymbol(glyph, ink) { ImeLabel(label, ink, kind) }'));
+  assert.ok(button.includes('MochiTextAction(target, palette, enabled, 0.dp, radius, fire, keyboard = true) {'));
+  assert.ok(button.includes('else if (hint != null) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { ' +
+    'ImeLabel(label, ink, kind, Modifier.padding(top = 4.dp)) ' +
+    'MochiMeasuredText(hint, TextStyle(color = colors.contentSecondary, fontSize = 9.sp), ' +
+    'Modifier.align(Alignment.TopEnd).padding(end = 3.dp).clearAndSetSemantics { }) } } else ImeLabel(label, ink, kind)'));
+  assert.ok(label.includes('MochiMeasuredText(label, TextStyle(color = ink, fontSize = kind.fontSize, ' +
+    'fontWeight = kind.fontWeight), modifier.padding(horizontal = inset).clearAndSetSemantics { })'));
+};
+keyStyles(ui);
+for (const [before, after] of [
+  ['ImeKeyAction.Space -> Kind.Space', 'ImeKeyAction.Space -> Kind.Auxiliary'],
+  ['Space(12.sp, FontWeight.Normal, cap = true)', 'Space(12.sp, FontWeight.Normal)'],
+  ['Auxiliary(12.5.sp, FontWeight.Medium', 'Auxiliary(12.5.sp, FontWeight.Normal'],
+  ['Return(12.5.sp, FontWeight.Medium', 'Return(12.5.sp, FontWeight.Normal'],
+  ['Mode(12.5.sp, FontWeight.Normal', 'Mode(12.5.sp, FontWeight.Medium'],
+  ['description = face.description, kind = kind', 'description = face.description, kind = Kind.Letter'],
+  ['ImeLabel(label, ink, kind, Modifier.padding', 'ImeLabel(label, ink, Kind.Letter, Modifier.padding'],
+  ['else ImeLabel(label, ink, kind)', 'else ImeLabel(label, ink, Kind.Choice)'],
+  ['fontSize = kind.fontSize', 'fontSize = 17.sp'],
+  ['fontWeight = kind.fontWeight', 'fontWeight = FontWeight.Normal'],
+]) {
+  const mutant = ui.replace(before, after);
+  assert.notEqual(mutant, ui, before);
+  assert.throws(() => keyStyles(mutant), assert.AssertionError, before);
+}
 console.log('IME source contract and negative mutations OK');
