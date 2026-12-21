@@ -6,6 +6,7 @@ mod batch1;
 #[path = "batch1a_tests.rs"]
 mod batch1a;
 mod joint;
+mod native_route;
 
 #[derive(Clone, Copy)]
 enum Platform {

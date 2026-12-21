@@ -245,6 +245,39 @@ impl Controller {
         {
             return Err(Error::StaleScope);
         }
+        let special_mode = !english
+            && !self.pro.config.snippets.iter().any(|s| s.trigger == input)
+            && super::input_modes::candidates(&self.pro.config, &input).is_some();
+        let native_reason = if self.candidate_route == CandidateRoute::Rime {
+            "explicit_rime"
+        } else if !self.native_resources_ready {
+            "resource_unavailable"
+        } else if english
+            || self.pro.config.scheme != features::Scheme::Full
+            || self.pro.config.t9
+            || self.pro.t9_lock.is_some()
+            || special_mode
+            || self.pro.config.snippets.iter().any(|s| s.trigger == input)
+            || input.len() > 128
+        {
+            "unsupported_input"
+        } else {
+            self.pro.pending = None;
+            match self.query_native_candidates() {
+                Ok(()) => {
+                    events.push(Event::CandidateRouteSelected {
+                        backend: CandidateBackend::Native,
+                        reason: "verified_resources".into(),
+                    });
+                    return Ok(());
+                }
+                Err(_) => "native_query_failed",
+            }
+        };
+        events.push(Event::CandidateRouteSelected {
+            backend: CandidateBackend::Rime,
+            reason: native_reason.into(),
+        });
         let prefix = self
             .pro
             .t9_lock
@@ -254,9 +287,6 @@ impl Controller {
             })
             .map(|(_, s, _)| s.as_str())
             .unwrap_or("");
-        let special_mode = !english
-            && !self.pro.config.snippets.iter().any(|s| s.trigger == input)
-            && super::input_modes::candidates(&self.pro.config, &input).is_some();
         let mut queries = features::plan_prefix_vocabulary(
             policy,
             &self.pro.config,

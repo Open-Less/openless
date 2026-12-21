@@ -32,6 +32,20 @@ impl<'de> Deserialize<'de> for Id {
             .map_err(|_| serde::de::Error::custom("ID overflow"))
     }
 }
+/// Candidate planning policy. Auto uses verified native resources when supported.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidateRoute {
+    #[default]
+    Auto,
+    Rime,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidateBackend {
+    Native,
+    Rime,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Span {
@@ -318,6 +332,9 @@ pub enum Command {
     },
     ConfigurePro {
         config: crate::ime_pro::Config,
+    },
+    ConfigureCandidateRoute {
+        route: CandidateRoute,
     },
     PlanPro {
         scope: Scope,
@@ -736,6 +753,10 @@ pub enum Event {
     Rank32WordSuggestions {
         words: Vec<(String, String)>,
     },
+    CandidateRouteSelected {
+        backend: CandidateBackend,
+        reason: String,
+    },
     ProPlanned {
         ticket: Id,
         queries: Vec<String>,
@@ -1041,6 +1062,8 @@ struct Controller {
     clear_journal: Option<delete_gesture::ClearJournal>,
     pro: pro::ProState,
     native_engine: crate::ime_native::NativeImeEngine,
+    native_resources_ready: bool,
+    candidate_route: CandidateRoute,
     fifteen: fifteen::FifteenState,
     twenty: twenty::TwentyState,
     rerank_tickets: BTreeMap<Id, RerankTicket>,
@@ -1088,72 +1111,49 @@ impl<E: HostExecutor> HostBridge<E> {
     /// Load build-generated local assets once, before exposing this actor to dispatch.
     pub fn load_lexicon_assets(&mut self, dir: &std::path::Path) -> std::io::Result<()> {
         self.controller.lexicon = lexicon::Lexicon::load(dir)?;
-        self.load_native_ime_assets(dir)
+        // Optional decoder resources must never prevent the legacy Rime route loading.
+        self.controller.native_resources_ready = false;
+        if let Err(error) = self.load_native_ime_assets(dir) {
+            log::warn!("native IME resources unavailable, retaining Rime fallback: {error}");
+        }
+        Ok(())
     }
-    /// Load optional OLX1 decoder resources during actor creation, never on the key path.
+    /// Verify build-generated expected digests before enabling automatic native routing.
     fn load_native_ime_assets(&mut self, dir: &std::path::Path) -> std::io::Result<()> {
-        use sha2::Digest;
+        self.controller.native_resources_ready = false;
+        let invalid = || std::io::Error::new(
+            std::io::ErrorKind::InvalidData, "invalid native IME resource manifest");
+        let manifest_path = dir.join("native-olx-sources.json");
+        if crate::fs_ops::metadata(&manifest_path)?.len() > 16 << 10 {
+            return Err(invalid());
+        }
+        #[derive(Deserialize)]
+        struct Source {
+            output_sha256: String,
+        }
+        let manifest: BTreeMap<String, Source> =
+            serde_json::from_slice(&crate::fs_ops::read(&manifest_path)?)?;
         let mut packs = Vec::new();
-        for name in [
-            "base.olx",
-            "characters.olx",
-            "english.olx",
-            "wubi86.olx",
-            "wubi98.olx",
-        ] {
-            let path = dir.join(name);
-            let size = match crate::fs_ops::metadata(&path) {
-                Ok(metadata) => metadata.len(),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(error),
-            };
-            if size > 128 << 20 {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "native IME pack exceeds size limit",
-                ));
+        for (name, kind) in [("base", 0), ("characters", 0), ("english", 1)] {
+            let expected: [u8; 32] = hex::decode(
+                &manifest.get(name).ok_or_else(invalid)?.output_sha256
+            ).map_err(|_| invalid())?.try_into().map_err(|_| invalid())?;
+            let path = dir.join(format!("{name}.olx"));
+            if crate::fs_ops::metadata(&path)?.len() > 128 << 20 {
+                return Err(invalid());
             }
             let bytes = crate::fs_ops::read(&path)?;
-            let digest = sha2::Sha256::digest(&bytes).into();
-            let pack = ime_native::Pack::load(bytes, digest).map_err(|_| {
-                std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid native IME pack")
-            })?;
-            packs.push(pack);
-        }
-        if !packs.is_empty() {
-            self.controller.native_engine =
-                ime_native::NativeImeEngine::new(self.controller.native_engine.mode, packs)
-                    .map_err(|_| {
-                        std::io::Error::new(
-                            std::io::ErrorKind::InvalidData,
-                            "invalid native IME packs",
-                        )
-                    })?;
-        }
-        let readings_path = dir.join("pinyin_lookup.tsv");
-        match crate::fs_ops::metadata(&readings_path) {
-            Ok(metadata) if metadata.len() > 4 << 20 => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "native IME readings exceed size limit",
-                ));
+            if bytes.get(4) != Some(&kind) {
+                return Err(invalid());
             }
-            Ok(_) => {
-                let tsv = crate::fs_ops::read_to_string(&readings_path)?;
-                let readings = crate::ime_handwriting::Readings::parse(&tsv)?;
-                self.controller
-                    .native_engine
-                    .set_cjk(&readings)
-                    .map_err(|_| {
-                        std::io::Error::new(
-                            std::io::ErrorKind::InvalidData,
-                            "invalid native IME readings",
-                        )
-                    })?;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+            packs.push(ime_native::Pack::load(bytes, expected).map_err(|_| invalid())?);
         }
+        let engine = ime_native::NativeImeEngine::new(self.controller.native_engine.mode, packs)
+            .map_err(|_| invalid())?;
+        // Publish the complete verified generation together. The verified character pack
+        // supplies CJK recall without adding an unverified reading-table side channel.
+        self.controller.native_engine = engine;
+        self.controller.native_resources_ready = true;
         Ok(())
     }
     /// Configuration only: disk access is deferred behind the learning privacy gate.
@@ -1257,6 +1257,8 @@ impl Controller {
             delete_journal: None,
             clear_journal: None,
             pro: pro::ProState::default(),
+            native_resources_ready: false,
+            candidate_route: CandidateRoute::Auto,
             native_engine: crate::ime_native::NativeImeEngine::new(
                 crate::ime_native::Mode::Keys(crate::ime_pro::Scheme::Full),
                 Vec::new(),
@@ -2867,6 +2869,10 @@ impl Controller {
                 self.clipboard_list(host, events)?;
             }
             Command::ClipboardPaste { id } => self.clipboard_paste(id, host, events)?,
+            Command::ConfigureCandidateRoute { route } => {
+                self.pro.pending = None;
+                self.candidate_route = route;
+            }
             Command::ConfigurePro { config } => self.configure_pro(config, host)?,
             Command::PlanPro {
                 scope,
