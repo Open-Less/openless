@@ -257,12 +257,12 @@ internal data class ImeOcrLayout(
         ): ImeOcrLayout {
             val visible = blocks.filter { it.text.isNotBlank() }
             if (visible.isEmpty()) return Empty
-            val extentW = if (imageWidth > 0) imageWidth.toFloat() else maxOf(visible.maxOf { it.effectiveRight }, 1f)
-            val extentH = if (imageHeight > 0) imageHeight.toFloat() else maxOf(visible.maxOf { it.effectiveBottom }, 1f)
+            val extentW = if (imageWidth > 0) imageWidth.toFloat() else maxOf(visible.map { it.effectiveRight }.filter { it.isFinite() }.maxOrNull() ?: 1f, 1f)
+            val extentH = if (imageHeight > 0) imageHeight.toFloat() else maxOf(visible.map { it.effectiveBottom }.filter { it.isFinite() }.maxOrNull() ?: 1f, 1f)
             val hasGeometry = visible.any { it.width > .5f && it.height > .5f }
             if (!hasGeometry || visible.size == 1) {
                 val text = visible.joinToString(separator) { it.text.trim() }.trim()
-                return ImeOcrLayout(text, visible.map { normalizedBox(it.text.trim(), it.effectiveLeft, it.effectiveTop, it.effectiveRight, it.effectiveBottom, extentW, extentH) }, 1)
+                return ImeOcrLayout(text, visible.filter { it.hasUsableGeometry() }.map { normalizedBox(it.text.trim(), it.effectiveLeft, it.effectiveTop, it.effectiveRight, it.effectiveBottom, extentW, extentH) }, 1)
             }
             val heights = visible.map { it.height }.filter { it > .5f }.sorted()
             val lineHeight = heights.getOrElse(heights.size / 2) { 1f }.coerceAtLeast(1f)
@@ -287,7 +287,9 @@ internal data class ImeOcrLayout(
                 parts.add(columnText)
                 lines.forEach { line ->
                     line.sortedBy { it.left }.forEach { box ->
-                        ordered.add(normalizedBox(box.text, box.left, box.top, box.right, box.bottom, extentW, extentH))
+                        if (box.left.isFinite() && box.top.isFinite() && box.right.isFinite() && box.bottom.isFinite() && box.width > .5f && box.height > .5f) {
+                            ordered.add(normalizedBox(box.text, box.left, box.top, box.right, box.bottom, extentW, extentH))
+                        }
                     }
                 }
             }
@@ -300,9 +302,13 @@ internal data class ImeOcrLayout(
             text = text,
             x = (left / extentW).coerceIn(0f, 1f),
             y = (top / extentH).coerceIn(0f, 1f),
-            w = ((right - left) / extentW).coerceIn(0f, 1f),
-            h = ((bottom - top) / extentH).coerceIn(0f, 1f),
+            w = ((right.coerceIn(0f, extentW) - left.coerceIn(0f, extentW)) / extentW).coerceIn(0f, 1f),
+            h = ((bottom.coerceIn(0f, extentH) - top.coerceIn(0f, extentH)) / extentH).coerceIn(0f, 1f),
         )
+
+        private fun ImeOcrBlock.hasUsableGeometry(): Boolean =
+            effectiveLeft.isFinite() && effectiveTop.isFinite() && effectiveRight.isFinite() &&
+                effectiveBottom.isFinite() && width > .5f && height > .5f
 
         /** Splits blocks across real vertical whitespace channels (columns). */
         private fun splitColumns(entries: List<RawBox>, lineHeight: Float, depth: Int = 0): List<List<RawBox>> {
@@ -348,27 +354,33 @@ internal data class ImeOcrLayout(
         /** Groups boxes sharing a vertical band into visual lines, top to bottom. */
         private fun groupLines(blocks: List<RawBox>, lineHeight: Float): List<List<RawBox>> {
             val sorted = blocks.sortedWith(compareBy<RawBox> { it.top }.thenBy { it.left })
-            val lines = mutableListOf<MutableList<RawBox>>()
+            // Cache each band's bounds so segmented rows do not repeatedly scan
+            // every fragment already assigned to a line.
+            class Line(val boxes: MutableList<RawBox>, var top: Float, var bottom: Float)
+            val lines = mutableListOf<Line>()
             for (box in sorted) {
                 var bestIndex = -1
                 var bestScore = Float.NEGATIVE_INFINITY
-                for (index in lines.indices) {
+                for (index in lines.indices.reversed()) {
                     val line = lines[index]
-                    val top = line.minOf { it.top }
-                    val bottom = line.maxOf { it.bottom }
-                    val overlap = minOf(bottom, box.bottom) - maxOf(top, box.top)
-                    val minHeight = minOf(box.height, bottom - top).coerceAtLeast(1f)
+                    val overlap = minOf(line.bottom, box.bottom) - maxOf(line.top, box.top)
+                    val minHeight = minOf(box.height, line.bottom - line.top).coerceAtLeast(1f)
                     val ratio = overlap / minHeight
-                    val centerDistance = abs((box.top + box.bottom) / 2f - (top + bottom) / 2f)
+                    val centerDistance = abs((box.top + box.bottom) / 2f - (line.top + line.bottom) / 2f)
                     val sameLine = ratio > .45f || centerDistance <= lineHeight * .5f
-                    if (sameLine && ratio > bestScore) {
+                    if (sameLine && (ratio > bestScore || ratio == bestScore && index < bestIndex)) {
                         bestScore = ratio
                         bestIndex = index
                     }
                 }
-                if (bestIndex >= 0) lines[bestIndex].add(box) else lines.add(mutableListOf(box))
+                if (bestIndex >= 0) {
+                    val line = lines[bestIndex]
+                    line.boxes.add(box)
+                    line.top = minOf(line.top, box.top)
+                    line.bottom = maxOf(line.bottom, box.bottom)
+                } else lines.add(Line(mutableListOf(box), box.top, box.bottom))
             }
-            return lines.sortedBy { line -> line.minOf { it.top } }
+            return lines.sortedBy { it.top }.map { it.boxes }
         }
 
         private fun joinLine(line: List<RawBox>, lineHeight: Float): String {
@@ -600,6 +612,7 @@ internal object ImeOcrPolish {
 
     /** Builds the polish prompt carrying per-box normalized `[x,y,w,h]` context. */
     fun buildPrompt(text: String, layout: ImeOcrLayout): String {
+        if (text != layout.text) return text
         val context = layout.polishContext()
         if (context.isBlank()) return text
         return buildString {

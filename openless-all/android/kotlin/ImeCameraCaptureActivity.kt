@@ -688,7 +688,7 @@ class ImeCameraCaptureActivity : ComponentActivity() {
         deliver(ImePhotoCaptureBus.Outcome.Commit(
             text = text,
             polished = false,
-            layoutContext = layout.polishContext(),
+            layoutContext = if (text == layout.text) layout.polishContext() else "",
         ))
         closeAndFinish()
     }
