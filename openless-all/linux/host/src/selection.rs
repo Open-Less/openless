@@ -191,6 +191,22 @@ impl LinuxSelectionBridge for Fcitx5SelectionBridge {
                         source,
                         replacement,
                     )
+                    .or_else(|error| {
+                        // The target is captured and session-bound. After the user
+                        // returns from another app, the focused-only bridge can
+                        // reject a stale focus snapshot even though fcitx5 still
+                        // owns the same valid target. Retry the ordinary bound
+                        // target before declaring insertion unavailable.
+                        if error.code == BackendErrorCode::OutcomeUnknown {
+                            Err(error)
+                        } else {
+                            crate::fcitx5::apply_selection_target(
+                                &session_id.to_string(),
+                                source,
+                                replacement,
+                            )
+                        }
+                    })
                 } else {
                     crate::fcitx5::apply_selection_target(
                         &session_id.to_string(),
