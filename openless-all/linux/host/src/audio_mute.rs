@@ -29,8 +29,18 @@ impl Drop for AudioMuteGuard {
     }
 }
 
-pub fn parse_wpctl_muted(output: &str) -> bool {
-    output.contains("[MUTED]")
+fn parse_wpctl_muted(output: &str) -> Option<bool> {
+    // An unrecognized response is not evidence that the user was unmuted.
+    let mut fields = output.trim().strip_prefix("Volume:")?.split_whitespace();
+    let volume = fields.next()?.parse::<f32>().ok()?;
+    if !volume.is_finite() || volume < 0.0 {
+        return None;
+    }
+    match (fields.next(), fields.next()) {
+        (None, None) => Some(false),
+        (Some("[MUTED]"), None) => Some(true),
+        _ => None,
+    }
 }
 
 pub fn parse_pactl_muted(output: &str) -> bool {
@@ -124,8 +134,11 @@ mod platform {
             if attempt > 0 {
                 wait();
             }
-            if matches!(read(), Ok(false)) {
-                return Ok(());
+            match read() {
+                Ok(false) => return Ok(()),
+                Ok(true) => (),
+                // Retry the probe, not a blind write that may trigger an OSD.
+                Err(_) => continue,
             }
             if unmute().is_ok() && matches!(read(), Ok(false)) {
                 return Ok(());
@@ -173,6 +186,7 @@ mod platform {
 
     fn wpctl_muted(target: &str) -> Result<bool, String> {
         let output = Command::new("wpctl")
+            .env("LC_ALL", "C")
             .args(["get-volume", target])
             .output()
             .map_err(|error| format!("wpctl get-volume failed: {error}"))?;
@@ -182,9 +196,8 @@ mod platform {
                 .trim()
                 .to_string());
         }
-        Ok(parse_wpctl_muted(
-            std::str::from_utf8(&output.stdout).unwrap_or_default(),
-        ))
+        parse_wpctl_muted(std::str::from_utf8(&output.stdout).unwrap_or_default())
+            .ok_or_else(|| "wpctl returned an unknown mute state".into())
     }
 
     fn set_wpctl_muted(target: &str, muted: bool) -> Result<(), String> {
@@ -294,6 +307,30 @@ mod platform {
         }
 
         #[test]
+        fn unavailable_state_never_triggers_a_blind_unmute() {
+            assert!(restore_with(|| Err("offline".into()), || panic!(), || {}).is_err());
+            let mut reads = [Err("busy".into()), Ok(false)].into_iter();
+            restore_with(|| reads.next().unwrap(), || panic!(), || {}).unwrap();
+        }
+
+        #[test]
+        fn failed_readback_does_not_repeat_a_successful_write() {
+            let mut reads =
+                [Ok(true), Err("busy".into()), Err("busy".into()), Ok(false)].into_iter();
+            let mut writes = 0;
+            restore_with(
+                || reads.next().unwrap(),
+                || {
+                    writes += 1;
+                    Ok(())
+                },
+                || {},
+            )
+            .unwrap();
+            assert_eq!(writes, 1);
+        }
+
+        #[test]
         fn transient_failure_and_silent_noop_are_retried_with_readback() {
             let writes = Cell::new(0);
             restore_with(
@@ -334,8 +371,17 @@ mod tests {
 
     #[test]
     fn wpctl_output_parser_detects_muted_flag() {
-        assert!(parse_wpctl_muted("Volume: 0.00 [MUTED]"));
-        assert!(!parse_wpctl_muted("Volume: 0.82"));
+        assert_eq!(parse_wpctl_muted("Volume: 0.00 [MUTED]"), Some(true));
+        assert_eq!(parse_wpctl_muted("Volume: 0.82\n"), Some(false));
+        for text in [
+            "",
+            "Volume:",
+            "Volume: NaN",
+            "Volume: 0.82 [UNKNOWN]",
+            "busy",
+        ] {
+            assert_eq!(parse_wpctl_muted(text), None);
+        }
     }
 
     #[test]
