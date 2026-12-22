@@ -404,7 +404,7 @@ impl Card {
         self.copying = true;
         self.failed = false;
         #[cfg(target_os = "linux")]
-        let task = self.desktop.copy_clicked(text);
+        let task = self.desktop.copy_clicked(text.to_string());
         #[cfg(not(target_os = "linux"))]
         let task = {
             let platform = self.desktop.platform.clone();
