@@ -49,47 +49,114 @@ fn parse_wpctl_object_id(output: &str) -> Option<String> {
 #[cfg(target_os = "linux")]
 mod platform {
     use super::{parse_pactl_muted, parse_wpctl_muted, parse_wpctl_object_id, MuteBackend};
-    use std::process::Command;
+    use std::{process::Command, sync::Mutex};
 
-    #[derive(Debug)]
+    // Serialize the read/change/restore sequence per process. Two overlapping
+    // captures must not mistake our temporary mute for the user's baseline.
+    static OUTPUTS: Mutex<Vec<Output>> = Mutex::new(Vec::new());
+
+    struct Output {
+        sink: PlatformMuteGuard,
+        users: usize,
+        changed: bool,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct PlatformMuteGuard {
         backend: MuteBackend,
         target: String,
-        was_muted: bool,
     }
 
     pub fn activate() -> Result<PlatformMuteGuard, String> {
+        let mut outputs = OUTPUTS.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(target) = wpctl_default_sink_id() {
-            if let Ok(was_muted) = wpctl_muted(&target) {
-                if !was_muted {
-                    set_wpctl_muted(&target, true)?;
-                }
-                return Ok(PlatformMuteGuard {
-                    backend: MuteBackend::Wpctl,
-                    target,
-                    was_muted,
-                });
+            let sink = PlatformMuteGuard {
+                backend: MuteBackend::Wpctl,
+                target,
+            };
+            if let Ok(muted) = sink.muted() {
+                return acquire(&mut outputs, sink, muted, |s| s.set(true));
             }
         }
-        let target = pactl_default_sink()?;
-        let was_muted = pactl_muted(&target)?;
-        if !was_muted {
-            set_pactl_muted(&target, true)?;
-        }
-        Ok(PlatformMuteGuard {
+        let sink = PlatformMuteGuard {
             backend: MuteBackend::Pactl,
-            target,
-            was_muted,
-        })
+            target: pactl_default_sink()?,
+        };
+        let muted = sink.muted()?;
+        acquire(&mut outputs, sink, muted, |s| s.set(true))
+    }
+
+    fn acquire(
+        outputs: &mut Vec<Output>,
+        sink: PlatformMuteGuard,
+        muted: bool,
+        change: impl FnOnce(&PlatformMuteGuard) -> Result<(), String>,
+    ) -> Result<PlatformMuteGuard, String> {
+        if let Some(active) = outputs.iter_mut().find(|entry| entry.sink == sink) {
+            active.users += 1;
+        } else {
+            if !muted {
+                change(&sink)?;
+            }
+            outputs.push(Output {
+                sink: sink.clone(),
+                users: 1,
+                changed: !muted,
+            });
+        }
+        Ok(sink)
+    }
+
+    fn release(outputs: &mut Vec<Output>, sink: &PlatformMuteGuard) -> bool {
+        let Some(index) = outputs.iter().position(|entry| entry.sink == *sink) else {
+            return false;
+        };
+        outputs[index].users -= 1;
+        outputs[index].users == 0 && outputs.swap_remove(index).changed
+    }
+
+    fn restore_with(
+        mut read: impl FnMut() -> Result<bool, String>,
+        mut unmute: impl FnMut() -> Result<(), String>,
+        mut wait: impl FnMut(),
+    ) -> Result<(), String> {
+        for attempt in 0..3 {
+            if attempt > 0 {
+                wait();
+            }
+            if matches!(read(), Ok(false)) {
+                return Ok(());
+            }
+            if unmute().is_ok() && matches!(read(), Ok(false)) {
+                return Ok(());
+            }
+        }
+        Err("output still muted or unavailable".into())
     }
 
     impl PlatformMuteGuard {
+        fn muted(&self) -> Result<bool, String> {
+            match self.backend {
+                MuteBackend::Wpctl => wpctl_muted(&self.target),
+                MuteBackend::Pactl => pactl_muted(&self.target),
+            }
+        }
+        fn set(&self, muted: bool) -> Result<(), String> {
+            match self.backend {
+                MuteBackend::Wpctl => set_wpctl_muted(&self.target, muted),
+                MuteBackend::Pactl => set_pactl_muted(&self.target, muted),
+            }
+        }
         pub fn restore(self) {
-            let result = match self.backend {
-                MuteBackend::Wpctl => set_wpctl_muted(&self.target, self.was_muted),
-                MuteBackend::Pactl => set_pactl_muted(&self.target, self.was_muted),
-            };
-            if let Err(error) = result {
+            let mut outputs = OUTPUTS.lock().unwrap_or_else(|e| e.into_inner());
+            if !release(&mut outputs, &self) {
+                return;
+            }
+            if let Err(error) = restore_with(
+                || self.muted(),
+                || self.set(false),
+                || std::thread::sleep(std::time::Duration::from_millis(40)),
+            ) {
                 log::warn!("[audio-mute] restore output mute failed: {error}");
             }
         }
@@ -147,12 +214,17 @@ mod platform {
                 .trim()
                 .to_string());
         }
-        let target = std::str::from_utf8(&output.stdout).unwrap_or_default().trim();
-        (!target.is_empty()).then(|| target.to_string()).ok_or_else(|| "pactl returned an empty default sink".to_string())
+        let target = std::str::from_utf8(&output.stdout)
+            .unwrap_or_default()
+            .trim();
+        (!target.is_empty())
+            .then(|| target.to_string())
+            .ok_or_else(|| "pactl returned an empty default sink".to_string())
     }
 
     fn pactl_muted(target: &str) -> Result<bool, String> {
         let output = Command::new("pactl")
+            .env("LC_ALL", "C")
             .args(["get-sink-mute", target])
             .output()
             .map_err(|error| format!("pactl get-sink-mute failed: {error}"))?;
@@ -162,9 +234,13 @@ mod platform {
                 .trim()
                 .to_string());
         }
-        Ok(parse_pactl_muted(
-            std::str::from_utf8(&output.stdout).unwrap_or_default(),
-        ))
+        let text = std::str::from_utf8(&output.stdout)
+            .unwrap_or_default()
+            .trim();
+        match text {
+            "Mute: yes" | "Mute: no" => Ok(parse_pactl_muted(text)),
+            _ => Err("pactl returned an unknown mute state".into()),
+        }
     }
 
     fn set_pactl_muted(target: &str, muted: bool) -> Result<(), String> {
@@ -180,6 +256,60 @@ mod platform {
                 .unwrap_or_default()
                 .trim()
                 .to_string())
+        }
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::cell::Cell;
+
+        #[test]
+        fn overlapping_recordings_restore_once_in_either_order() {
+            for reverse in [true, false] {
+                let mut outputs = Vec::new();
+                let sink = PlatformMuteGuard {
+                    backend: MuteBackend::Pactl,
+                    target: "speaker".into(),
+                };
+                let a = acquire(&mut outputs, sink.clone(), false, |_| Ok(())).unwrap();
+                let b = acquire(&mut outputs, sink, true, |_| panic!()).unwrap();
+                let (first, last) = if reverse { (b, a) } else { (a, b) };
+                assert!(!release(&mut outputs, &first));
+                assert!(release(&mut outputs, &last));
+                assert!(outputs.is_empty());
+            }
+        }
+
+        #[test]
+        fn preexisting_mute_and_manual_unmute_are_not_overwritten() {
+            let mut outputs = Vec::new();
+            let sink = PlatformMuteGuard {
+                backend: MuteBackend::Pactl,
+                target: "speaker".into(),
+            };
+            let guard = acquire(&mut outputs, sink, true, |_| panic!()).unwrap();
+            assert!(!release(&mut outputs, &guard));
+            assert!(outputs.is_empty());
+            restore_with(|| Ok(false), || panic!(), || panic!()).unwrap();
+        }
+
+        #[test]
+        fn transient_failure_and_silent_noop_are_retried_with_readback() {
+            let writes = Cell::new(0);
+            restore_with(
+                || Ok(writes.get() < 3),
+                || {
+                    writes.set(writes.get() + 1);
+                    if writes.get() == 1 {
+                        Err("busy".into())
+                    } else {
+                        Ok(())
+                    }
+                },
+                || {},
+            )
+            .unwrap();
+            assert_eq!(writes.get(), 3);
         }
     }
 }
@@ -222,7 +352,10 @@ mod tests {
             super::parse_wpctl_object_id("object.id = 42\nnode.name = \\\"speaker\\\""),
             Some("42".into())
         );
-        assert_eq!(super::parse_wpctl_object_id("object.id = @DEFAULT_AUDIO_SINK@"), None);
+        assert_eq!(
+            super::parse_wpctl_object_id("object.id = @DEFAULT_AUDIO_SINK@"),
+            None
+        );
         assert_eq!(super::parse_wpctl_object_id("object.id = 42x"), None);
     }
 

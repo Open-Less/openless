@@ -864,8 +864,8 @@ impl Drop for LinuxActiveRecording {
         if let Some(thread) = &self.thread {
             thread.thread().unpark();
         }
-        drop(self.reference.take());
         self.mute.take();
+        drop(self.reference.take());
     }
 }
 
@@ -883,15 +883,19 @@ impl ActiveRecording for LinuxActiveRecording {
     }
 
     fn stop(mut self: Box<Self>) -> BoxFuture<'static, Result<(), BackendError>> {
+        // End the output lease when capture stops, not when the audio processor,
+        // reference stream or a retained stop future is finally dropped.
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(thread) = &self.thread {
+            thread.thread().unpark();
+        }
+        let mute = self.mute.take();
         Box::pin(async move {
-            self.stop.store(true, std::sync::atomic::Ordering::Release);
             let thread = self.thread.take();
-            if let Some(thread) = &thread {
-                thread.thread().unpark();
-            }
             let processor = self.processor.take();
             let runtime_error = Arc::clone(&self.runtime_error);
             tokio::task::spawn_blocking(move || {
+                drop(mute);
                 if let Some(thread) = thread {
                     thread.join().map_err(|_| {
                         BackendError::new(

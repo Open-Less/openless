@@ -80,6 +80,27 @@ impl PausePolicy {
             ..Default::default()
         }
     }
+    fn properties_changed(&mut self, properties: &dbus::arg::PropMap, invalidated: &[String]) {
+        // A pause can refresh transport buttons in the same signal or separately.
+        // Never ignore metadata, invalidations or a second playback transition.
+        let other = !invalidated.is_empty()
+            || properties.keys().any(|key| {
+                !matches!(
+                    key.as_str(),
+                    "PlaybackStatus"
+                        | "CanPlay"
+                        | "CanPause"
+                        | "CanSeek"
+                        | "CanGoNext"
+                        | "CanGoPrevious"
+                )
+            });
+        if other || properties.contains_key("PlaybackStatus") {
+            let status =
+                dbus::arg::prop_cast::<String>(properties, "PlaybackStatus").map(String::as_str);
+            self.changed(status, other);
+        }
+    }
     fn changed(&mut self, status: Option<&str>, other_change: bool) {
         if status == Some("Paused") && self.expected_pause && !other_change {
             self.expected_pause = false;
@@ -108,6 +129,8 @@ struct Batch {
 impl Batch {
     fn pause(leases: &[Lease]) -> Option<Self> {
         let connection = SyncConnection::new_session().ok()?;
+        // Each player's NameOwnerChanged handler shares the same match rule.
+        connection.set_signal_match_mode(true);
         let bus = connection.with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", TIMEOUT);
         let (names,): (Vec<String>,) = bus
             .method_call("org.freedesktop.DBus", "ListNames", ())
@@ -163,12 +186,10 @@ impl Batch {
                           _,
                           _| {
                         if interface == API {
-                            let status =
-                                dbus::arg::prop_cast::<String>(&properties, "PlaybackStatus")
-                                    .map(String::as_str);
-                            let other = !invalidated.is_empty()
-                                || properties.keys().any(|key| key != "PlaybackStatus");
-                            changes.lock().unwrap().changed(status, other);
+                            changes
+                                .lock()
+                                .unwrap()
+                                .properties_changed(&properties, &invalidated);
                         }
                         true
                     },
@@ -221,31 +242,20 @@ impl Batch {
             {
                 continue;
             }
+            // Recheck after installing watches: a user may already have paused.
+            if proxy.get::<String>(API, "PlaybackStatus").ok().as_deref() != Some("Playing") {
+                continue;
+            }
             if !leases.iter().any(Lease::live) {
                 break;
             }
             let paused: Result<(), _> = proxy.method_call(API, "Pause", ());
-            let mut observed = false;
-            if paused.is_ok() {
-                let deadline = Instant::now() + Duration::from_millis(300);
-                loop {
-                    if connection.process(Duration::ZERO).is_err() {
-                        break;
-                    }
-                    if proxy.get::<String>(API, "PlaybackStatus").ok().as_deref() == Some("Paused")
-                    {
-                        observed = true;
-                        break;
-                    }
-                    if Instant::now() >= deadline || !leases.iter().any(Lease::live) {
-                        break;
-                    }
-                    if connection.process(Duration::from_millis(20)).is_err() {
-                        break;
-                    }
-                }
-            }
-            if observed {
+            if paused.is_ok()
+                && confirm_pause(
+                    |timeout| connection.process(timeout).is_ok(),
+                    || proxy.get::<String>(API, "PlaybackStatus").ok().as_deref() == Some("Paused"),
+                )
+            {
                 policy.lock().unwrap().acknowledged = true;
                 players.push(Player {
                     name,
@@ -278,7 +288,7 @@ impl Batch {
                 .connection
                 .with_proxy(player.owner.clone(), PATH, TIMEOUT);
             let status = proxy.get::<String>(API, "PlaybackStatus").ok();
-            if self.connection.process(Duration::ZERO).is_err() {
+            if !drain_signals(|| self.connection.process(Duration::ZERO)) {
                 return;
             }
             let allowed = player.policy.lock().unwrap().resume(
@@ -291,6 +301,34 @@ impl Batch {
             }
         }
     }
+}
+// Once sent, Pause can take effect even after capture stops. Only the deadline
+// and connection health bound confirmation, not the recording lease.
+fn confirm_pause(mut pump: impl FnMut(Duration) -> bool, mut paused: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_millis(300);
+    let mut timeout = Duration::ZERO;
+    while pump(timeout) {
+        if paused() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        timeout = Duration::from_millis(20);
+    }
+    false
+}
+// Blocking property reads can queue a burst including a manual Play → Pause.
+// Fail closed on bus errors or sustained signal floods.
+fn drain_signals<E>(mut process: impl FnMut() -> Result<bool, E>) -> bool {
+    for _ in 0..256 {
+        match process() {
+            Ok(false) => return true,
+            Ok(true) => (),
+            Err(_) => return false,
+        }
+    }
+    false
 }
 fn run(rx: mpsc::Receiver<Lease>) {
     let mut leases = Vec::new();
@@ -330,6 +368,60 @@ fn run(rx: mpsc::Receiver<Lease>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stop_does_not_abandon_an_in_flight_pause() {
+        let stop = AtomicBool::new(false);
+        let mut waits = Vec::new();
+        assert!(confirm_pause(
+            |timeout| {
+                waits.push(timeout);
+                true
+            },
+            || stop.swap(true, Ordering::AcqRel)
+        ));
+        assert_eq!(waits, [Duration::ZERO, Duration::from_millis(20)]);
+        assert!(!confirm_pause(|_| false, || true));
+    }
+    #[test]
+    fn transport_refresh_is_not_another_pause_or_track_change() {
+        use dbus::arg::{PropMap, Variant};
+        let mut props = PropMap::new();
+        props.insert("CanPlay".into(), Variant(Box::new(true)));
+        let mut policy = PausePolicy::pending();
+        policy.properties_changed(&props, &[]);
+        props.insert(
+            "PlaybackStatus".into(),
+            Variant(Box::new(String::from("Paused"))),
+        );
+        policy.properties_changed(&props, &[]);
+        policy.acknowledged = true;
+        assert!(policy.resume(true, "Paused", true));
+        policy.properties_changed(&props, &[]);
+        assert!(!policy.resume(true, "Paused", true));
+        let mut track = PausePolicy::pending();
+        track.acknowledged = true;
+        props.insert("Metadata".into(), Variant(Box::new(PropMap::new())));
+        track.properties_changed(&props, &[]);
+        assert!(!track.resume(true, "Paused", true));
+    }
+    #[test]
+    fn queued_manual_intervention_is_not_hidden_by_other_signals() {
+        let mut policy = PausePolicy::pending();
+        policy.acknowledged = true;
+        let mut queue = [None, None, Some("Paused"), Some("Playing"), Some("Paused")].into_iter();
+        assert!(drain_signals(|| {
+            let Some(event) = queue.next() else {
+                return Ok::<_, ()>(false);
+            };
+            if event.is_some() {
+                policy.changed(event, false);
+            }
+            Ok(true)
+        }));
+        assert!(!policy.resume(true, "Paused", true));
+        assert!(!drain_signals(|| Ok::<_, ()>(true)));
+        assert!(!drain_signals(|| Err(())));
+    }
     #[test]
     fn only_our_pause_on_the_same_unchanged_owner_can_resume() {
         for status in ["Paused", "Stopped", "Unknown"] {
