@@ -253,8 +253,18 @@ mod tests {
     fn macos_cpu_telemetry_and_thread_scope_are_available() {
         let before = cpu_seconds().expect("process CPU clock");
         let sample = Sample::begin();
-        std::thread::sleep(Duration::from_millis(120));
-        let idle = sample.idle_fraction().expect("host CPU counters");
+        sample.ticks.expect("initial host CPU counters");
+        // The host may publish the same counters in consecutive snapshots.
+        // Keep the production minimum tick threshold and wait for real progress.
+        let deadline = sample.started + Duration::from_secs(2);
+        std::thread::sleep(MIN_SAMPLE_WINDOW);
+        let idle = loop {
+            if let Some(value) = sample.idle_fraction() {
+                break value;
+            }
+            assert!(Instant::now() < deadline, "host CPU counters did not advance");
+            std::thread::sleep(Duration::from_millis(50));
+        };
         assert!((0.0..=1.0).contains(&idle));
         assert!(cpu_seconds().unwrap() >= before);
         let mut previous = (0u32, 0i32);
