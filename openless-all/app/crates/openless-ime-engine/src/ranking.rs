@@ -1025,7 +1025,42 @@ mod tests {
     }
 
     #[test]
-    fn two_stage_ranker_and_model_scores_are_deterministic() {
+    fn authored_mobile_fixture_orders_frequency_context_user_exactness_and_correction() {
+        let mut exact = candidate(1, "你好", CandidateSource::PinyinWordGraph, 0, 5, 0.80);
+        exact.protected = true;
+        let user = candidate(2, "你号", CandidateSource::UserLexicon, 0, 5, 0.70);
+        let correction = candidate(3, "拟好", CandidateSource::PinyinCorrection, 0, 5, 1.00);
+        let outcome = rank_candidates(
+            vec![correction, user, exact],
+            &normal_context(5).with_context_text("https://example.test/").reject_id(CandidateId(2)),
+        );
+
+        // The fixture models a mobile candidate-only batch. Exact protected text wins,
+        // explicit user rejection is penalised, and correction is blocked in URL context.
+        assert_eq!(outcome.ranked.len(), 2);
+        assert_eq!(outcome.ranked[0].candidate.id, CandidateId(1));
+        assert_eq!(outcome.ranked[1].candidate.id, CandidateId(2));
+        assert!(outcome.removed.iter().any(|removed| {
+            removed.id == CandidateId(3)
+                && removed.reason == FilterReason::SensitiveContextCorrection
+        }));
+    }
+
+    #[test]
+    fn authored_mobile_fixture_is_bounded_and_revision_identity_preserving() {
+        let candidates: Vec<_> = (0..64)
+            .map(|id| candidate(id, format!("词{id}"), CandidateSource::PinyinWordGraph, 0, 4, id as f32))
+            .collect();
+        let outcome = rank_candidates(candidates, &normal_context(4));
+        assert_eq!(outcome.ranked.len(), 64);
+        let ids: Vec<_> = outcome.ranked.iter().map(|entry| entry.candidate.id.0).collect();
+        let mut sorted = ids.clone();
+        sorted.sort_unstable();
+        assert_eq!(ids.len(), sorted.len());
+        assert_eq!(ids.iter().copied().collect::<std::collections::BTreeSet<_>>().len(), 64);
+    }
+
+
         let candidates = vec![
             candidate(1, "raw", CandidateSource::RawPinyin, 0, 4, 0.5),
             candidate(2, "词", CandidateSource::PinyinWordGraph, 0, 4, 0.8),
