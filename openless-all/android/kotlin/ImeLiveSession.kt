@@ -375,7 +375,9 @@ class ImeLiveSession(
     private fun safeExit(reason:String) {
         if(blocked) { render(raw,emptyList(),"写入结果未知，请重新聚焦；不会自动重试"); return }
         val draft=raw
-        close().whenComplete { _,error ->
+        // A late capture can fail after the service retired this session. Only
+        // the caller that won close may export a draft or announce an exit.
+        closeIfOpen()?.whenComplete { _,error ->
             if(error==null && !blocked) { preserveDraft(draft,reason); exited() }
             else render(draft,emptyList(),"清理未确认，请重新聚焦")
         }
@@ -970,8 +972,7 @@ class ImeLiveSession(
         }
     }
     fun space() {
-        if (toolEditor) { input(" "); return }
-        if (translationEnabled) { input(" "); return }
+        if (toolEditor || translationEnabled) { input(" "); return }
         if (blocked) return
         val now = System.nanoTime()/1_000_000
         val owner = focus.get()
@@ -1435,8 +1436,9 @@ class ImeLiveSession(
         return try { translationTimer.shutdownNow();destroyNative(); worker.shutdown(); drained.complete(Unit); true }
         catch (error: Throwable) { quarantine();drained.completeExceptionally(error);render(raw,emptyList(),"原生清理未确认，请重启输入法");worker.shutdown();false }
     }
-    fun close(): CompletableFuture<Unit> {
-        if (!closed.compareAndSet(false, true)) return drained
+    fun close(): CompletableFuture<Unit> = closeIfOpen() ?: drained
+    private fun closeIfOpen(): CompletableFuture<Unit>? {
+        if (!closed.compareAndSet(false, true)) return null
         runCatching { port.clearTranslation() }
         translationTimer.shutdownNow();translationGeneration.incrementAndGet()
         epoch.incrementAndGet(); focus.incrementAndGet(); raw = ""; ink=emptyList();committedInk=emptyList();translationPreview=null;lastRows = emptyList()
@@ -1625,7 +1627,7 @@ class ImeLiveSession(
         // repairs the spelling itself, but a synthetic decoder or an empty engine
         // answer must still yield a non-empty menu instead of hiding the strip.
         val repairAliases = if (!english && !t9Enabled && !literalDraft && !toolEditor &&
-            initialPro.optString("scheme", "full") == "full" && ImePinyinFallback.aliasSpellings(source).isNotEmpty())
+            initialPro.optString("scheme", "full") == "full")
             ImePinyinFallback.aliasSpellings(source) else emptyList()
         if (fullPinyinStrip(source) && primary != null) work = work.thenCompose { rows ->
             if (rows[primary].isEmpty() && repairAliases.isNotEmpty()) return@thenCompose CompletableFuture.completedFuture(rows)
@@ -1643,14 +1645,14 @@ class ImeLiveSession(
                     if (found.isNotEmpty() || closed.get() || event != epoch.get() || source != raw)
                         CompletableFuture.completedFuture(found)
                     else decodeCurrent(event) { decoder.decodeVariant(alias) }.handle { values, error ->
-                        found + if (error == null) values.orEmpty().filter { it.isNotEmpty() } else emptyList()
+                        if (error == null) values.orEmpty().filter { it.isNotEmpty() } else emptyList()
                     }
                 }
             }
             probe.thenApply { found ->
                 val extra = if (found.isEmpty()) ImePinyinFallback.fallbackCandidates(source) else found
                 if (extra.isEmpty() || fallbackLane !in rows.indices) rows else rows.mapIndexed { i, values ->
-                    if (i == fallbackLane) (values + extra).distinct().take(16) else values
+                    if (i == fallbackLane) extra.distinct().take(16) else values
                 }
             }
         }

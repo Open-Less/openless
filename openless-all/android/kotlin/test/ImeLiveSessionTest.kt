@@ -591,6 +591,27 @@ class ImeLiveSessionTest {
             assertEquals(0,editor.writes);assertFalse(h.model.blocked)
         } finally { h.model.close() }
     }
+    @Test fun captureRevokedAfterCloseDoesNotExportOrAnnounceAnExit() {
+        val callbacks = LinkedBlockingQueue<String>()
+        val h = Harness(onExit = { callbacks.offer("exit") }, preserve = { _, _ -> callbacks.offer("preserve") })
+        val gate = CompletableFuture<ImeLiveSnapshot?>()
+        try {
+            h.model.input("nihao")
+            h.settledView { it.first == "nihao" }
+            h.editor.captureGate = gate
+            h.model.space()
+            val worker = h.editor.captureStarted.get(5, TimeUnit.SECONDS)
+            val drained = h.model.close()
+            gate.complete(null)
+            drained.get(5, TimeUnit.SECONDS)
+            // Completion callbacks may still be running when get() returns.
+            worker.join(5000)
+            assertFalse(worker.isAlive)
+            assertTrue(callbacks.isEmpty())
+            assertEquals(0, h.editor.writes)
+            assertFalse(h.model.blocked)
+        } finally { gate.complete(null); h.model.close() }
+    }
     @Test fun rendererReplayPreservesDraftCandidateRevisionAndStudioWithoutInputOrWrite() {
         val h=Harness(pro="{\"t9\":true}")
         try {
@@ -699,7 +720,10 @@ class ImeLiveSessionTest {
         private fun snapshot(): ImeLiveSnapshot = ImeLiveSnapshot(JSONObject()
             .put("editor",editor).put("document_revision",version.toString()).put("selection",JSONObject().put("start",caret).put("end",selectionEnd ?: caret))
             .put("field","normal").put("verified",true).put("composing_region",false).put("document",text),text.substring(0,text.offsetByCodePoints(0,caret)),text.substring(text.offsetByCodePoints(0,selectionEnd ?: caret)))
-        override fun capture() = CompletableFuture.completedFuture<ImeLiveSnapshot?>(if(supported)snapshot() else null)
+        @Volatile var captureGate: CompletableFuture<ImeLiveSnapshot?>? = null
+        val captureStarted = CompletableFuture<Thread>()
+        override fun capture() = captureGate?.also { captureStarted.complete(Thread.currentThread()) }
+            ?: CompletableFuture.completedFuture<ImeLiveSnapshot?>(if(supported)snapshot() else null)
         override fun execute(grant: JSONObject, claim: (ImeLiveSnapshot)->Boolean): CompletableFuture<ImeLiveReceipt> {
             entered.offer(true)
             return (gate ?: CompletableFuture.completedFuture(Unit)).thenApply {

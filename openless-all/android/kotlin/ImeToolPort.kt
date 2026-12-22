@@ -24,8 +24,11 @@ internal class ImeToolPort(
         .put("field", "normal").put("verified", true).put("composing_region", false)
         .put("document", ""), "", "")
 
-    private fun <T> dispatch(action: (Boolean) -> T): CompletableFuture<T> {
-        val deadline = SystemClock.elapsedRealtime() + 750
+    private fun <T> dispatch(readOnly: Boolean = false, action: (Boolean) -> T): CompletableFuture<T> {
+        // A panel capture only reads private state. Let the actor bound that wait
+        // (2 s); a slow first layout must not masquerade as a revoked editor.
+        // Mutations still expire before the actor's 800 ms acknowledgement wait.
+        val deadline = if (readOnly) Long.MAX_VALUE else SystemClock.elapsedRealtime() + 750
         val result = CompletableFuture<T>()
         main.post {
             try { result.complete(action(SystemClock.elapsedRealtime() < deadline && active())) }
@@ -33,7 +36,7 @@ internal class ImeToolPort(
         }
         return result
     }
-    override fun capture() = dispatch { if (it) snapshot() else null }
+    override fun capture() = dispatch(readOnly = true) { if (it) snapshot() else null }
     override fun legacyBackspace() = CompletableFuture.completedFuture(Unit)
     override fun previewTranslation(text: String) = dispatch { valid ->
         translation = text.takeIf { valid && it.isNotBlank() }
