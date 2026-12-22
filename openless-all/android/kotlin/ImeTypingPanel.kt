@@ -3267,7 +3267,12 @@ internal class ImeTypingPanel(
         }
         private fun numericBoxes() = ImeNumericGeometry.boxes(rows, measuredWidth.toFloat(), measuredHeight.toFloat())
         private fun isNumeric() = rows.flatten().any { it.id == "number_0" }
-        private fun rowDesignHeights(): List<Int> = if (rows.size == 4) listOf(156, 158, 158, 156) else List(rows.size) { 156 }
+        private fun rowDesignHeights(): List<Int> = when {
+            rows.size == 4 -> listOf(156, 158, 158, 156)
+            rows.size == 5 && rows.firstOrNull()?.all { it.id.startsWith("top_number_") } == true ->
+                listOf(90, 156, 158, 158, 156)
+            else -> List(rows.size) { 156 }
+        }
         private fun edgeInset(w: Int) = maxOf(dp(5),w/24).coerceAtMost(w/8)
         private fun horizontalGap(w: Int) = if (currentLayer == ImeKeyboardLayer.LETTERS) dpf(3.5f).coerceAtMost(w/40f) else keyGap(w)
         private fun keyGap(w: Int) = dpf(3f).coerceAtMost(w/40f)

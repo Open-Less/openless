@@ -119,6 +119,30 @@ class ImeBottomRowAcceptanceTest {
         }
     }
 
+    @Test fun pinyin26WithNumberRowKeepsBottomFunctionKeysVisibleAndClickable() {
+        context.getSharedPreferences("openless_ime_ui", 0).edit().putBoolean("ime_number_row", true).commit()
+        val actions = mutableListOf<ImeKeyAction>()
+        val panel = ImeTypingPanel(context, ImePalette.resolve(false), View(context),
+            { actions += it }, {}, { false }, {})
+        panel.renderKeyboard(ImeKeyboardLayer.LETTERS, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "Enter", false, "pinyin26")
+        panel.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(900, View.MeasureSpec.EXACTLY))
+        panel.layout(0, 0, 1080, 900)
+
+        val functionKeys = listOf("mode_symbols", "language", "space", "mode_numbers", "enter")
+            .map { id -> panel.findViewWithTag<View>("ime-key-$id") ?: error("missing ime-key-$id") }
+        for (key in functionKeys) {
+            assertEquals("${key.tag} visibility", View.VISIBLE, key.visibility)
+            val bounds = Rect(0, 0, key.width, key.height)
+            panel.offsetDescendantRectToMyCoords(key, bounds)
+            assertTrue("${key.tag} clipped at $bounds", bounds.top >= 0 && bounds.bottom <= panel.height)
+        }
+        val expected = listOf(ImeKeyAction.ToggleSymbols, ImeKeyAction.Language, ImeKeyAction.Space,
+            ImeKeyAction.ToggleNumbers, ImeKeyAction.Enter)
+        functionKeys.forEach { it.performClick() }
+        assertEquals(expected, actions)
+    }
+
     @Test fun symbolAndNumberKeysDispatchDistinctActionsAndRenderSeparatePanels() {
         val actions = mutableListOf<ImeKeyAction>()
         val panel = ImeTypingPanel(context, ImePalette.resolve(false), View(context),
