@@ -107,7 +107,7 @@ fn publish_real_pro(d: &mut Driver) -> Response {
     publish_pro_evidence(d, true)
 }
 fn publish_pro_evidence(d: &mut Driver, native: bool) -> Response {
-    let response = d.send(Command::PlanPro {
+    let response = d.send(Command::PlanHostCandidates {
         scope: d.bridge.controller.transaction.scope().into(),
         input: "nihao".into(),
         english: false,

@@ -50,7 +50,7 @@ impl Fixture {
     fn plan(&mut self, raw: &str) -> Value {
         let state = self.refresh(raw, 0, 1);
         let scope = event(&state, "state")["scope"].clone();
-        let r = self.send(json!({"command":"plan_pro","scope":scope,"input":raw,"english":false}));
+        let r = self.send(json!({"command":"plan_host_candidates","scope":scope,"input":raw,"english":false}));
         assert!(!rejected(&r));
         {
             let mut plan = event(&r, "pro_planned").clone();
@@ -804,7 +804,7 @@ fn stale_plan_does_not_consume_new_plan_and_private_native_state_blocks_every_pr
     let mut f = Fixture::new(json!({}));
     let old = f.plan("nihao");
     let scope = old["scope"].clone();
-    let p = f.send(json!({"command":"plan_pro","scope":scope,"input":"nihao","english":false}));
+    let p = f.send(json!({"command":"plan_host_candidates","scope":scope,"input":"nihao","english":false}));
     let new = event(&p, "pro_planned").clone();
     assert!(rejected(&f.publish(&old, json!([["旧"]]))));
     assert!(!rejected(&f.publish(&new, json!([["你好"]]))));

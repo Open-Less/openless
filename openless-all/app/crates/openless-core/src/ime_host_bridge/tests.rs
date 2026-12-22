@@ -951,7 +951,7 @@ fn full_pinyin_nasal_queries_keep_raw_first_and_require_one_edit() {
         ("mingtian", None),
     ] {
         d.refresh(input);
-        let plan = d.send(Command::PlanPro {
+        let plan = d.send(Command::PlanHostCandidates {
             scope: d.bridge.controller.transaction.scope().into(),
             input: input.into(),
             english: false,
@@ -983,7 +983,7 @@ fn shared_pro_recalls_initials_and_single_characters_without_raw_duplicates() {
             ("hel", vec!["hel", "hello"], "hello", 3, "hello"),
         ] {
             d.refresh(input);
-            let plan = d.send(Command::PlanPro {
+            let plan = d.send(Command::PlanHostCandidates {
                 scope: d.bridge.controller.transaction.scope().into(),
                 input: input.into(),
                 english: false,
@@ -1050,7 +1050,7 @@ fn shared_pro_recalls_full_mixed_and_long_candidates_in_top_twenty() {
             ),
         ] {
             d.refresh(input);
-            let plan = d.send(Command::PlanPro {
+            let plan = d.send(Command::PlanHostCandidates {
                 scope: d.bridge.controller.transaction.scope().into(),
                 input: input.into(),
                 english: false,
@@ -1143,7 +1143,7 @@ fn production_mixed_and_long_recall_replay() {
         let mut d = Driver::new(Platform::Android);
         d.bridge.controller.lexicon = lexicon.clone();
         d.refresh(&row.input);
-        let plan = d.send(Command::PlanPro {
+        let plan = d.send(Command::PlanHostCandidates {
             scope: d.bridge.controller.transaction.scope().into(),
             input: row.input.clone(),
             english: false,

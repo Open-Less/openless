@@ -2,7 +2,7 @@ use super::*;
 
 fn publish(d: &mut Driver, raw: &str, native: &[&str]) -> (String, Vec<String>) {
     d.refresh(raw);
-    let plan = d.send(Command::PlanPro {
+    let plan = d.send(Command::PlanHostCandidates {
         scope: d.bridge.controller.transaction.scope().into(),
         input: raw.into(),
         english: false,

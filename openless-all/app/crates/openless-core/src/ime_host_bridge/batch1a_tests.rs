@@ -2,7 +2,7 @@ use super::*;
 use crate::ime_pro::{Clock, Config, Snippet};
 
 fn publish(d: &mut Driver, input: &str, primary: bool, rows: &[&str]) -> (Id, usize) {
-    let response = d.send(Command::PlanPro {
+    let response = d.send(Command::PlanHostCandidates {
         scope: d.bridge.controller.transaction.scope().into(),
         input: input.into(),
         english: false,
