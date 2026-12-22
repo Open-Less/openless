@@ -133,6 +133,9 @@ impl Platform for Linux {
         let status = openless_linux_host::dictation_references::feedback(id);
         (status.count, status.notice)
     }
+    fn poll_offline_caption(&self, id: openless_core::SessionId) -> Option<String> {
+        openless_linux_host::local_asr::poll_offline_caption(id)
+    }
     fn stop(&self) {
         self.0.quit();
     }

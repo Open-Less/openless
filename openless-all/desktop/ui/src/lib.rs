@@ -123,6 +123,10 @@ pub trait Platform: SettingsRuntime {
         None
     }
     fn reference_feedback(&self, id: openless_core::SessionId) -> (u32, Option<String>);
+    #[cfg(target_os = "linux")]
+    fn poll_offline_caption(&self, _id: openless_core::SessionId) -> Option<String> {
+        None
+    }
     fn play(&self, path: std::path::PathBuf, state: Arc<Transport>) -> Result<()>;
 }
 

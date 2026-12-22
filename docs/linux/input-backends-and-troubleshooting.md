@@ -112,6 +112,7 @@ Fcitx5 插件源码：`openless-all/linux/fcitx5-plugin/openless.cpp`；主机�
 | `DictationTargetProgram` | `(s ticket) → s` | 读取目标关联的程序名（用于应用风格路由）；不读取窗口标题 |
 | `DictationTargetSurrounding` | `(s ticket) → s` | 读取目标上下文：`valid\x1fprogram\x1fcursor\x1fanchor\x1ftext`；`valid=0` 时是无 surrounding-text 的自报 |
 | `CommitDictationTarget` | `(s ticket, s text) → b` | 校验后向绑定的目标提交最终文本；失败返回 `false` 且不写 |
+| `CommitLocalDictationTarget` | `(s ticket, s text) → b` | 仅本机普通口述最终稿；核对当前焦点和插入位置，写前消费票据 |
 | `CancelDictationTarget` | `(s ticket) → b` | 释放/注销票据；目标销毁时插件也会清理票据 |
 | `GetFocusedInputProgram` | `() → s` | 只读查询当前焦点程序名，用于活动应用识别 |
 | `CaptureSelectionTarget` / `CaptureFocusedSelectionTarget` | `(s ticket) → s` | 选区相关；前置条件不同（前者可回退到热键上下文，后者要求当前焦点与 surrounding-text） |
@@ -129,6 +130,7 @@ Fcitx5 插件源码：`openless-all/linux/fcitx5-plugin/openless.cpp`；主机�
 - 注意插件文件头部注释把 `GetSelectionText` 概括为“只读 PRIMARY”，那是旧描述。当前实现中 `GetSelectionText` 与 `CaptureSelectionTarget` 共用 `readSelectionText`：有效 surrounding 选区优先，其后才是 PRIMARY 探针（`ext-data-control-v1`）；探针明确当前无选区/无 text mime 时返回空，不回退可能过期的缓存；只有探针不可用或读取失败时才回退 clipboard addon 的 PRIMARY 缓存。`CaptureFocusedSelectionTarget` 只接受当前聚焦上下文的 surrounding 选区，不读 PRIMARY。
 - 信号（Fcitx5 → OpenLess）：`DictationKeyEvent(sym, states, isPress)`、`DictationKeyCombined(...)`、`QaShortcutEvent`、`QuickNoteEvent`、`SelectionPolishEvent`、`TranslationModifierEvent`、`SwitchStyleEvent`、`SkipAutoStyleEvent`、`OpenAppEvent`、`LessComputerEvent`/`LessComputerCombinedEvent`/`LessComputerPanelEvent`/`LessComputerQuickEvent`、`StylePackHotkeyEvent`。主机只接受来自当前 `org.fcitx.Fcitx5` 所属进程、`/openless` 路径的信号；所有者变化后旧持有的代际会失效，不凭空制造一次按键，也不重启/切换输入法。
 - 敏感输入与焦点：插件在 `PasswordOrSensitive` 上下文上拒绝捕获/提交（包括旧的无票 `CommitText`），也不会为了写入而改变焦点；`CommitText` 在无焦点上下文时返回 `false` 而不是崩溃。
+- `CommitLocalDictationTarget` 只用于本地普通口述的最终稿。在同一个 Fcitx 事件中检查当前焦点并提交。切换输入框或移动光标后，原目标仍需有效，新旧程序都须允许跟随，新目标须提供有效且未选中文字的光标位置。不会跟随到密码框或终端。新主机与新插件应配套使用；通信结果不明时不重复提交。远程输入、选区操作和素材交付不使用这个跟随路径。
 - `CommitDictationTarget` 的拒绝条件（返回 `false`，只记录固定原因码，**不记录 ticket、程序名、偏移或正文**）：
 
 | 原因码 | 含义 |
@@ -147,6 +149,7 @@ Fcitx5 插件源码：`openless-all/linux/fcitx5-plugin/openless.cpp`；主机�
 插件以 Warn 级别记录 `CommitDictationTarget rejected: <原因>`。主机把插件的 `false` 统一映射为目标不可用/`InvalidState`；用户看到的可能是通用“目标不可用”提示。**这条日志只在 Fcitx5 的日志输出里**（通常是 Fcitx5 的标准错误/日志；是否落到 journal 取决于启动方式）。不要把“没有看到日志”当成“没有拒绝”；反之，不要为了复现去主动改焦点或重启他人输入法。
 
 - 流式行为：Fcitx5 提交路由 `supports_streaming=false`；不把中间转写或反复修订的文本写进编辑器，只提交最终稿一次。插件不会将提交内容写入日志；不要开启包含正文的跟踪。
+- **预览不等于上屏**：打开胶囊及「显示流式原文」。在线识别有中间结果时优先显示；Linux 离线 Sherpa 在胶囊可见时按需用独立识别器预览最近 6 秒音频，至少新增 1 秒音频才尝试更新，最终识别仍使用完整录音。启用停止后转写时不会提前识别。智谱等停止后才上传音频的接口，录音期间没有文字返回；润色阶段仅显示已经收到的增量。临时预览不作为远程输入或编辑器写入内容。
 - 现有诊断缺口：`CommitDictationTarget` 的公开返回仍是 `bool`；细节只有上述固定原因码。不要因为主机提示笼统就放宽连续性/敏感检查。
 
 ### 2.4 选区、剪贴板与材料
@@ -243,18 +246,18 @@ Fcitx5 插件源码：`openless-all/linux/fcitx5-plugin/openless.cpp`；主机�
   只有与默认源/sink 相关或事件类型匹配的行才会触发重新枚举；若工具缺失/启动失败，其他订阅与 inotify 继续工作，**不会自动重启失败订阅**。线程每 500 ms 检查一次事件，并在最多每 5 秒做一次兜底重新枚举；枚举结果名称集合变化时发布 `MicrophoneDevicesChanged` 事件（仅设备数量变化时日志 `[linux] 麦克风设备变化：N 个`，不打印设备名）。
   正常退出（桌面壳/无界面收到退出信号或 `ctl quit`）会取消并等待观察线程结束，销毁订阅对象时 kill 并回收 `pw-metadata`/`pactl` 子进程。**强制杀死、崩溃或旧版本可能遗留** `pactl subscribe`/`pw-metadata` 订阅子进程；新版本不会主动清理旧遗留进程，必要时由用户确认归属后自行结束。
 
-### 5.2 录音期间的自动行为：MPRIS 暂停与输出静音是两条独立路径
+### 5.2 录音期间的自动行为：优先静音，失败时才尝试暂停
 
-以下是两个互不依赖的实现机制：**MPRIS 暂停不会取代输出静音，输出静音也不会抑制或触发 MPRIS 暂停**（见 `mpris.rs`、`audio_mute.rs`）。二者都不是“切换输入设备/切歌/改系统默认”的开关。
+关闭录音静音时，OpenLess 不主动暂停播放器。开启时先尝试静音输出；成功或原本已静音时，播放器继续运行，不发送暂停命令。
 
-- **MPRIS 媒体暂停/续播**（每次录音都会尝试；无单独偏好开关）：
+- **MPRIS 媒体暂停/续播**（仅在请求静音且静音失败时尝试）：
   - 开始：枚举 `org.mpris.MediaPlayer2.*` 名字（每次最多 16 个，按所有者去重），只处理 `CanControl=true`、当前为 `Playing`、`CanPause=true` 且 `CanPlay=true` 的播放器；安装监听后再次确认仍为 `Playing`，才发送 `Pause`。`Pause` 的结果是异步的：即使录音随后停止，仍会在最长约 300 ms 内继续确认；只有实际观察到 `PlaybackStatus=Paused` 才记为本次暂停（`acknowledged`），未确认或状态不符合的不参与恢复。
   - **满足哪些条件才续播**：录音租约全部释放（没有活动录音）、会话未被登录锁/休眠/失活围栏（`capture_blocked` 为假）、播放器 D-Bus 所有者仍是暂停前那一个、读取到仍为 `Paused`，**并且**暂停确认后没有发生任何撤销信号。程序会先排空/处理队列中的 PropertiesChanged、Seeked 等信号（总线出错或信号洪泛时保守放弃）。满足时只调用 `Play` 恢复原播放器；不会调用 Next/Previous/OpenUri/SetPosition 等，不会切换曲目或播放列表。
   - **哪些情况不恢复**：原本就暂停的播放器不会被启动。录音期间如果播放器更换所有者、发出跳转信号（`Seeked`）、报告属性失效（`invalidated` 非空）或更新曲目信息（`Metadata`）等其他属性，OpenLess 会放弃续播。`PlaybackStatus` 只接受首次预期的 `Paused` 通知；之后再次报告播放状态，也会撤销续播。
-  - **能力通知例外**：播放器在暂停时可能刷新按钮状态。`CanPlay`、`CanPause`、`CanSeek`、`CanGoNext`、`CanGoPrevious` 单独更新或随首次预期的 `Paused` 一起更新，不会因此取消续播。
+  - **通知例外**：播放器刷新 `Position`、`CanPlay`、`CanPause`、`CanSeek`、`CanGoNext`、`CanGoPrevious` 不会因此取消续播。停止录音时即释放媒体租约；恢复期间若又开始需要暂停的录音，未完成的恢复任务延后处理。
   - 因此“播放器停在暂停、没有自动续播”**不能仅凭现象归因**：它可能是上述任一撤销条件触发，也可能与旧版能力/属性通知误判、短录音与异步暂停确认的时序竞态有关，无法从“结果停住”倒推具体原因。需要继续播放时，直接手动播放即可；不要用“自动切歌”或“强制恢复所有播放器”来理解此功能。
 - **录音时静音输出**（偏好 `mute_during_recording` 开启时才启用）：录音开始会读取默认输出（优先 `wpctl` 的 `@DEFAULT_AUDIO_SINK@`，否则 `pactl` 的默认 sink），只对**本次之前没有静音**的 sink 执行静音（`wpctl set-mute`/`pactl set-sink-mute`），并为同一 sink 维护进程内引用计数：重叠录音共用同一次静音/恢复。
-  - **恢复只针对本次拥有（changed）的静音**：预先已静音的输出不会被解除；计数归零且本次确实改过静音时，先读回状态，必要时重试解除（最多 3 次），仍失败/无法读取才记录 `[audio-mute] restore output mute failed: ...`（不会去改别的 sink）。修改偏好的静音开关不会影响 MPRIS；MPRIS 暂停也不会自动静音。`stop()` 结束时即释放静音守卫，不等处理器/参考流或未来 Drop 完成。
+  - **恢复只针对本次拥有（changed）的静音**：预先已静音的输出不会被解除；计数归零且本次确实改过静音时，先读回状态，必要时重试解除（最多 3 次），仍失败/无法读取才记录 `[audio-mute] restore output mute failed: ...`（不会去改别的 sink）。
   - 静音失败只记 `[audio-mute] failed to mute output; capture continues` 并继续录音，不阻止采集；`mute_during_recording=false` 时不会执行这段逻辑。
 - **提示音（cues）**：录音/终端听写使用本地 PCM 提示音；终端安静听写默认需要开始提示音播完才开始采集（`--no-cues` 可显式关闭）。提示音实现依赖 CPAL 输出设备；没有输出设备或失败时，普通桌面录音仍可继续，终端安静模式则会拒绝开始（除非 `--no-cues`）。
 - **扬声器回采/回声参考（AEC 参考）**：仅当平台回声消除未启用、增强已启用、AEC 模式非 `Off` 且参考设备配置不是 `off` 时，才会在可用时额外开一路回采输入；参考不可用日志 `[aec] speaker reference unavailable; continuing without it`，主采集继续。它失败不会阻止录音。
@@ -417,7 +420,7 @@ pgrep -u "$USER" -a -x pw-metadata | grep -w -- '--monitor' || true
 1. 先确认是否真的结束于插入阶段；用第 7.2 节命令看状态与原因码，不要先重发/自动重试。
 2. 若 Fcitx 日志有固定原因码，按 2.3 的原因归类。`sensitive`/`target_missing`/`surrounding_*` 都是**安全门禁**，不是程序崩溃，也不应该为了“让它能写”而放宽校验。
 3. 文本是否被保留：本次不会写入目标，不会自动改剪贴板；错误作为失败结果返回（历史中可能保留失败听写记录）。先看原字段再决定是否重新听写。
-4. 处理：在听写开始前把光标放到可编辑且非密码的控件，录音/转写期间不要切换焦点或编辑同一字段；对不支持 surrounding-text 的应用（部分终端/自绘控件/游戏）不要把 Fcitx5 ticket 当成必成，改用显式 `ctl dictate` 终端输出或其他可用路由；重试时重新触发一次新的听写会话，不要重放旧票。
+4. 处理：本机普通听写可切到另一个可确认光标的普通文本框；提交前取消不希望被替换的选区。无法提供光标位置的自绘控件或终端不保证能跟随，可改用显式 `ctl dictate` 终端输出。重试前先确认原文是否已写入，不要重放旧票。
 5. 若 `target unavailable` 来自 AT-SPI/IBus/RemoteDesktop，按相应小节确认其可用性。旧版本曾在失败时自动复制到剪贴板；当前版本不会，这是刻意移除的行为，不要靠“以前会自动复制”来判断当前故障。
 
 ### 8.2 Fcitx5 插件未加载或热键没反应

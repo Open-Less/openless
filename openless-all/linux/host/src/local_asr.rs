@@ -15,6 +15,19 @@ mod engine;
 #[cfg(all(target_os = "linux", feature = "local-asr"))]
 use engine::native;
 
+#[cfg(all(target_os = "linux", feature = "local-asr"))]
+mod preview;
+
+pub fn poll_offline_caption(id: SessionId) -> Option<String> {
+    #[cfg(all(target_os = "linux", feature = "local-asr"))]
+    return preview::poll(id);
+    #[cfg(not(all(target_os = "linux", feature = "local-asr")))]
+    {
+        let _ = id;
+        None
+    }
+}
+
 pub const AVAILABLE: bool = cfg!(all(
     target_os = "linux",
     feature = "local-asr",
@@ -532,7 +545,7 @@ impl ModelRuntimeAdapter for LinuxLocalAsrRuntime {
 impl TranscriptionEngine for LinuxLocalAsrRuntime {
     fn start(
         &self,
-        _: SessionId,
+        _id: SessionId,
         context: Arc<DictationContext>,
         partials: Arc<dyn TextStreamSink>,
     ) -> BoxFuture<'static, Result<Arc<dyn TranscriptionSession>, BackendError>> {
@@ -554,7 +567,9 @@ impl TranscriptionEngine for LinuxLocalAsrRuntime {
                 .map_err(failure)?
                 .join("sherpa-onnx")
                 .join(target.model_id());
-            let frozen = this.load_snapshot(target, dir, None, None).await?;
+            #[cfg(all(target_os = "linux", feature = "local-asr"))]
+            let family = target.sherpa_family();
+            let frozen = this.load_snapshot(target, dir.clone(), None, None).await?;
             let generation = frozen.generation;
             let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
             #[cfg(all(target_os = "linux", feature = "local-asr"))]
@@ -583,6 +598,12 @@ impl TranscriptionEngine for LinuxLocalAsrRuntime {
                 language: context.asr.language.clone(),
                 cancelled,
                 #[cfg(all(target_os = "linux", feature = "local-asr"))]
+                preview: family
+                    .filter(|_| online.is_none() && !context.recording.transcribe_after_stop)
+                    .and_then(|family| {
+                        preview::Preview::new(_id, family, dir, context.asr.language.clone())
+                    }),
+                #[cfg(all(target_os = "linux", feature = "local-asr"))]
                 online,
             }) as Arc<dyn TranscriptionSession>)
         })
@@ -598,6 +619,8 @@ struct Session {
     cancelled: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(all(target_os = "linux", feature = "local-asr"))]
     online: Option<OnlineSession>,
+    #[cfg(all(target_os = "linux", feature = "local-asr"))]
+    preview: Option<Arc<preview::Preview>>,
 }
 impl Drop for Session {
     fn drop(&mut self) {
@@ -623,11 +646,19 @@ impl AudioConsumer for Session {
                 return;
             }
             self.pcm.consume_pcm_chunk(pcm);
+            #[cfg(all(target_os = "linux", feature = "local-asr"))]
+            if let Some(preview) = &self.preview {
+                preview.push(pcm);
+            }
         }
     }
 }
 impl TranscriptionSession for Session {
     fn finish(&self) -> BoxFuture<'static, Result<TranscriptOutput, BackendError>> {
+        #[cfg(all(target_os = "linux", feature = "local-asr"))]
+        if let Some(preview) = &self.preview {
+            preview.close();
+        }
         #[cfg(all(target_os = "linux", feature = "local-asr"))]
         if let Some(online) = &self.online {
             online.input.lock().unwrap().take();
@@ -668,6 +699,10 @@ impl TranscriptionSession for Session {
         })
     }
     fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+        #[cfg(all(target_os = "linux", feature = "local-asr"))]
+        if let Some(preview) = &self.preview {
+            preview.close();
+        }
         self.cancelled
             .store(true, std::sync::atomic::Ordering::Release);
         #[cfg(all(target_os = "linux", feature = "local-asr"))]

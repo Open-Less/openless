@@ -72,11 +72,43 @@ pub struct Overlay {
     language: &'static str,
     meter: Rc<Cell<f32>>,
     transcript: TranscriptAccumulator,
+    #[cfg(target_os = "linux")]
+    local_caption: LocalCaption,
     transcript_through: u64,
     caption_hidden: Option<SessionId>,
     jobs: Vec<State>,
     epoch: u64,
     preview: bool,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct LocalCaption {
+    offline: String,
+    polish: TranscriptAccumulator,
+}
+
+#[cfg(target_os = "linux")]
+impl LocalCaption {
+    fn text<'a>(&'a self, transcript: &'a str, polishing: bool) -> &'a str {
+        if polishing && !self.polish.text().is_empty() {
+            self.polish.text()
+        } else if !transcript.is_empty() {
+            transcript
+        } else {
+            &self.offline
+        }
+    }
+
+    fn apply(&mut self, delta: &openless_core::PolishDelta) -> bool {
+        self.polish
+            .apply(&openless_core::TranscriptDelta {
+                offset: delta.offset,
+                text: delta.text.clone(),
+                is_final: delta.is_final,
+            })
+            .is_ok()
+    }
 }
 
 impl Overlay {
@@ -124,6 +156,10 @@ impl Overlay {
         self.meter.set(0.);
         self.preview = false;
         self.transcript = TranscriptAccumulator::default();
+        #[cfg(target_os = "linux")]
+        {
+            self.local_caption = LocalCaption::default();
+        }
         self.transcript_through = 0;
     }
     fn show(
@@ -524,6 +560,10 @@ impl Workspace {
                     .is_none_or(|f| !f.show_transcript);
             if session != self.overlay.owner {
                 self.overlay.transcript = TranscriptAccumulator::default();
+                #[cfg(target_os = "linux")]
+                {
+                    self.overlay.local_caption = LocalCaption::default();
+                }
                 self.overlay.transcript_through = 0;
                 self.overlay.owner = session;
             }
@@ -560,10 +600,14 @@ impl Workspace {
                 && !frame.transcript_hidden
                 && !matches!(state, Phase::Done | Phase::Error | Phase::Cancelled)
             {
-                frame.transcript = transcript_tail(
-                    self.overlay.transcript.text(),
-                    rail::tail_limit(frame.transcript_style),
-                );
+                let caption = self.overlay.transcript.text();
+                #[cfg(target_os = "linux")]
+                let caption = self
+                    .overlay
+                    .local_caption
+                    .text(caption, state == Phase::Polishing);
+                frame.transcript =
+                    transcript_tail(caption, rail::tail_limit(frame.transcript_style));
             }
             project_jobs(&mut frame, &self.overlay.jobs);
         }
@@ -576,6 +620,27 @@ impl Workspace {
             Phase::Cancelled if selection_notice && has_message => self.dismiss_after(2500, cx),
             Phase::Cancelled => self.dismiss_after(0, cx),
             _ => {}
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn refresh_local_caption(&mut self, sequence: u64, cx: &mut Context<Self>) {
+        let Some(frame) = self.overlay.frame.as_mut() else {
+            return;
+        };
+        if !frame.show_transcript || frame.transcript_hidden || frame.leaving {
+            return;
+        }
+        let caption = self.overlay.local_caption.text(
+            self.overlay.transcript.text(),
+            frame.state.phase == "polishing",
+        );
+        let text = transcript_tail(caption, rail::tail_limit(frame.transcript_style));
+        if frame.transcript != text {
+            let frame = Rc::make_mut(frame);
+            frame.transcript = text;
+            frame.sequence = sequence;
+            self.overlay.refresh(self.lang, cx);
         }
     }
 
@@ -742,6 +807,23 @@ impl Workspace {
                         if !self.prefs.show_capsule {
                             return;
                         }
+                        #[cfg(target_os = "linux")]
+                        if let Some(id) = state.session_id
+                            && self.overlay.owner == Some(id)
+                            && self.prefs.capsule_transcript_enabled
+                            && self.overlay.caption_hidden != Some(id)
+                            && self.overlay.transcript.text().is_empty()
+                            && self.overlay.frame.as_ref().is_some_and(|f| {
+                                f.show_transcript
+                                    && !f.leaving
+                                    && !f.state.selection_polish
+                                    && f.state.phase == "recording"
+                            })
+                            && let Some(text) = self.desktop.platform.poll_offline_caption(id)
+                        {
+                            self.overlay.local_caption.offline = text;
+                            self.refresh_local_caption(event.sequence, cx);
+                        }
                         if self.meter_only(state, cx) {
                             return;
                         }
@@ -889,6 +971,20 @@ impl Workspace {
                 }
                 status.elapsed_ms = result.duration_ms;
                 self.present_capsule(status, event.sequence, cx);
+            }
+            #[cfg(target_os = "linux")]
+            Event::PolishDelta(delta)
+                if event.session_id.is_some()
+                    && event.session_id == self.overlay.owner
+                    && self.prefs.show_capsule
+                    && self.prefs.capsule_transcript_enabled
+                    && self.overlay.frame.as_ref().is_some_and(|f| {
+                        !f.leaving && !f.state.selection_polish && f.state.phase == "polishing"
+                    }) =>
+            {
+                if self.overlay.local_caption.apply(delta) {
+                    self.refresh_local_caption(event.sequence, cx);
+                }
             }
             Event::TranscriptDelta(delta)
                 if event.session_id.is_some()
@@ -1297,6 +1393,28 @@ impl Render for Preview {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn local_preview_yields_to_asr_then_polish_without_appending_twice() {
+        let mut caption = super::LocalCaption {
+            offline: "暂定".into(),
+            ..Default::default()
+        };
+        assert_eq!(caption.text("", false), "暂定");
+        assert_eq!(caption.text("识别", false), "识别");
+        let delta = |offset, text: &str| openless_core::PolishDelta {
+            offset,
+            text: text.into(),
+            is_final: false,
+        };
+        assert!(!caption.apply(&delta(4, "lost")));
+        assert!(caption.apply(&delta(0, "你好🙂")));
+        assert!(caption.apply(&delta(3, "。")));
+        assert_eq!(caption.text("识别", true), "你好🙂。");
+        assert!(caption.apply(&delta(0, "您好")));
+        assert_eq!(caption.text("识别", true), "您好");
+        assert_eq!(caption.text("识别", false), "识别");
+    }
     use super::{make_frame, payload, uses_aurora_stage};
     use openless_core::{CapsuleTranscriptStyle, DictationStateSnapshot as State, UserPreferences};
 
