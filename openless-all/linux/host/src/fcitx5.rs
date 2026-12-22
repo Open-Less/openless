@@ -1403,14 +1403,16 @@ struct InputMethodSelection {
 #[cfg(target_os = "linux")]
 fn input_method_selection() -> Option<InputMethodSelection> {
     let connection = dbus::blocking::Connection::new_session().ok()?;
-    input_method_selection_on(&connection)
+    input_method_selection_on(&connection, DESTINATION, CONTROLLER_TIMEOUT)
 }
 
 #[cfg(target_os = "linux")]
 fn input_method_selection_on(
     connection: &dbus::blocking::Connection,
+    owner: &str,
+    timeout: Duration,
 ) -> Option<InputMethodSelection> {
-    let controller = connection.with_proxy(DESTINATION, CONTROLLER_PATH, CONTROLLER_TIMEOUT);
+    let controller = connection.with_proxy(owner, CONTROLLER_PATH, timeout);
     let (group,): (String,) = controller
         .method_call(CONTROLLER_INTERFACE, "CurrentInputMethodGroup", ())
         .ok()?;
@@ -1423,42 +1425,44 @@ fn input_method_selection_on(
     })
 }
 
-#[cfg(target_os = "linux")]
-fn restore_input_method_selection(selection: &InputMethodSelection) -> bool {
-    let Ok(connection) = dbus::blocking::Connection::new_session() else {
-        return false;
-    };
-    let controller = connection.with_proxy(DESTINATION, CONTROLLER_PATH, CONTROLLER_TIMEOUT);
-    let Some(current) = input_method_selection_on(&connection) else {
-        return false;
-    };
-    if current.group != selection.group {
-        let switched: Result<(), _> = controller.method_call(
-            CONTROLLER_INTERFACE,
-            "SwitchInputMethodGroup",
-            (selection.group.as_str(),),
-        );
-        if switched.is_err() {
-            return false;
-        }
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, PartialEq, Eq)]
+enum RestoreStep {
+    Wait,
+    SetMethod,
+    Done,
+    Preserve,
+}
+
+// Only retry a stable startup fallback. Never adopt a new baseline after a
+// failed write, a transient read failure or an observed user switch.
+#[cfg(any(target_os = "linux", test))]
+fn restore_step(
+    saved: &InputMethodSelection,
+    baseline: &mut Option<InputMethodSelection>,
+    current: InputMethodSelection,
+) -> RestoreStep {
+    if current == *saved {
+        return RestoreStep::Done;
     }
-    if let Some(method) = selection.method.as_deref() {
-        let current = input_method_selection_on(&connection);
-        if current.as_ref().and_then(|current| current.method.as_deref()) != Some(method) {
-            let switched: Result<(), _> =
-                controller.method_call(CONTROLLER_INTERFACE, "SetCurrentIM", (method,));
-            if switched.is_err() {
-                return false;
-            }
-        }
+    if let Some(first) = baseline {
+        return if *first == current {
+            RestoreStep::SetMethod
+        } else {
+            RestoreStep::Preserve
+        };
     }
-    input_method_selection_on(&connection).is_some_and(|current| {
-        current.group == selection.group
-            && selection
-                .method
-                .as_deref()
-                .map_or(true, |method| current.method.as_deref() == Some(method))
-    })
+    if saved.method.is_none()
+        || current.group != saved.group
+        || current
+            .method
+            .as_deref()
+            .is_some_and(|m| !m.starts_with("keyboard-"))
+    {
+        return RestoreStep::Preserve;
+    }
+    *baseline = Some(current);
+    RestoreStep::Wait
 }
 
 #[cfg(target_os = "linux")]
@@ -1542,36 +1546,62 @@ fn reload_openless_addon() -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn restore_selection_after_restart(previous_owner: Option<String>, selection: Option<InputMethodSelection>) {
+fn restore_selection_after_restart(
+    previous_owner: Option<String>,
+    selection: Option<InputMethodSelection>,
+) {
     let (Some(previous_owner), Some(selection)) = (previous_owner, selection) else {
         return;
     };
+    let Some(method) = selection.method.as_deref() else {
+        return;
+    };
     let deadline = std::time::Instant::now() + READY_TIMEOUT;
+    let owner = loop {
+        if let Some(current) = fcitx5_name_owner().filter(|name| name != &previous_owner) {
+            break current;
+        }
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return;
+        }
+        std::thread::sleep(POLL_INTERVAL.min(remaining));
+    };
+    let Ok(connection) = dbus::blocking::Connection::new_session() else {
+        return;
+    };
+    // Address the replacement directly so a second restart cannot redirect a
+    // delayed write. Verify each attempt on the next poll, including the last.
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let mut baseline = None;
+    let mut attempts = 0;
     loop {
-        if fcitx5_name_owner().is_some_and(|current| current != previous_owner) {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
             break;
         }
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        if remaining.is_zero() {
-            return;
-        }
-        std::thread::sleep(POLL_INTERVAL.min(remaining));
-    }
-    let deadline = std::time::Instant::now() + READY_TIMEOUT;
-    loop {
-        if let Some(current) = input_method_selection() {
-            if current != selection && !restore_input_method_selection(&selection) {
-                log::warn!("[fcitx] could not restore the input method selected before the addon update");
+        let timeout = remaining.min(Duration::from_millis(200));
+        if let Some(current) = input_method_selection_on(&connection, &owner, timeout) {
+            match restore_step(&selection, &mut baseline, current) {
+                RestoreStep::Done | RestoreStep::Preserve => return,
+                RestoreStep::Wait => (),
+                RestoreStep::SetMethod => {
+                    if attempts == 5 || std::time::Instant::now() >= deadline {
+                        break;
+                    }
+                    attempts += 1;
+                    let controller =
+                        connection.with_proxy(owner.as_str(), CONTROLLER_PATH, timeout);
+                    let _: Result<(), _> =
+                        controller.method_call(CONTROLLER_INTERFACE, "SetCurrentIM", (method,));
+                }
             }
-            return;
         }
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        if remaining.is_zero() {
-            log::warn!("[fcitx] could not read the input method after restarting fcitx5");
-            return;
-        }
-        std::thread::sleep(POLL_INTERVAL.min(remaining));
+        std::thread::sleep(
+            POLL_INTERVAL.min(deadline.saturating_duration_since(std::time::Instant::now())),
+        );
     }
+    log::warn!("[fcitx] input method restore unconfirmed after {attempts} attempts");
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -1599,13 +1629,13 @@ pub fn reload_running_fcitx5() -> bool {
     if previous_owner.is_none() {
         return false;
     }
-    let selection = input_method_selection();
     if reload_openless_addon() {
         log::info!("[fcitx] reloaded only the OpenLess addon");
         return true;
     }
     log::warn!("[fcitx] OpenLess addon-only reload failed; trying a graceful fcitx5 restart");
     let can_restart = fcitx5_can_restart();
+    let selection = input_method_selection();
     let dispatched = can_restart != Some(false) && dispatch_fcitx5_restart();
     let restarted = match reload_plan(can_restart, dispatched) {
         ReloadPlan::Replaced => {
@@ -1757,6 +1787,40 @@ fn platform_error(message: String) -> BackendError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn restore_retries_only_the_same_startup_fallback() {
+        let selection = |method: &str| InputMethodSelection {
+            group: "default".into(),
+            method: (!method.is_empty()).then(|| method.to_owned()),
+        };
+        let saved = selection("pinyin");
+        for fallback in ["", "keyboard-us"] {
+            let mut baseline = None;
+            let mut step = |m| restore_step(&saved, &mut baseline, selection(m));
+            assert_eq!(step(fallback), RestoreStep::Wait);
+            assert_eq!(step(fallback), RestoreStep::SetMethod);
+            assert_eq!(step(fallback), RestoreStep::SetMethod);
+            assert_eq!(step("pinyin"), RestoreStep::Done);
+        }
+        for switched in ["rime", "keyboard-fr", ""] {
+            let mut baseline = Some(selection("keyboard-us"));
+            assert_eq!(
+                restore_step(&saved, &mut baseline, selection(switched)),
+                RestoreStep::Preserve
+            );
+        }
+        let mut other = selection("keyboard-us");
+        other.group = "other".into();
+        assert_eq!(
+            restore_step(&saved, &mut None, other),
+            RestoreStep::Preserve
+        );
+        assert_eq!(
+            restore_step(&saved, &mut None, selection("rime")),
+            RestoreStep::Preserve
+        );
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn addon_calls_never_activate_an_absent_input_method() {

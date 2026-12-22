@@ -147,6 +147,24 @@ int main() {
         // the write admission check.
         assert(plugin.commitDictationTarget("stale-focus", "after-switch-back"));
         assert(first.committed.back() == "after-switch-back");
+        const auto beforeRejections = first.committed.size();
+        first.surroundingText().setText("abc", 1, 1);
+        assert(plugin.captureFocusedDictationTarget("private-ticket"));
+        first.surroundingText().setCursor(1, 0);
+        assert(!plugin.commitDictationTarget("private-ticket", "private-payload"));
+        first.surroundingText().setText("xyz", 1, 1);
+        assert(!plugin.commitDictationTarget("private-ticket", "private-payload"));
+        first.surroundingText().setText("abc", 1, 1);
+        assert(!plugin.commitDictationTarget("private-ticket", std::string(256 * 1024 + 1, 'a')));
+        assert(!plugin.commitDictationTarget("private-ticket", std::string(1, '\0')));
+        assert(!plugin.commitDictationTarget("private-ticket", "\xff"));
+        assert(plugin.cancelDictationTarget("private-ticket"));
+        first.surroundingText().invalidate();
+        assert(plugin.captureFocusedDictationTarget("initially-invalid"));
+        first.surroundingText().setText("", 0, 0);
+        assert(!plugin.commitDictationTarget("initially-invalid", "private-payload"));
+        assert(plugin.cancelDictationTarget("initially-invalid"));
+        assert(first.committed.size() == beforeRejections && second.committed.empty());
         assert(plugin.captureFocusedDictationTarget("uncertain-target"));
         first.surroundingText().invalidate();
         const auto committedBeforeInvalidTarget = first.committed.size();

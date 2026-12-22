@@ -621,13 +621,25 @@ public:
     bool commitDictationTarget(const std::string &ticket, const std::string &text) {
         auto found = dictationTargets_.find(ticket);
         const auto captured = dictationInitial_.find(ticket);
-        const bool continuity = found != dictationTargets_.end() &&
-            captured != dictationInitial_.end() &&
-            sameDictationPosition(captured->second, materialPosition(found->second));
-        if (found == dictationTargets_.end() ||
-            found->second->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive) ||
-            !continuity || text.size() > 256*1024 ||
-            text.find('\0') != std::string::npos || utf8::lengthValidated(text) == utf8::INVALID_LENGTH) return false;
+        // Fixed reason codes only: never log a ticket, program, offset or payload.
+        const auto reject = [](const char *reason) {
+            FCITX_LOGC(openless, Warn) << "CommitDictationTarget rejected: " << reason;
+            return false;
+        };
+        if (found == dictationTargets_.end()) return reject("target_missing");
+        if (found->second->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive))
+            return reject("sensitive");
+        if (captured == dictationInitial_.end()) return reject("snapshot_missing");
+        const auto current = materialPosition(found->second);
+        if (!sameDictationPosition(captured->second, current)) {
+            if (!current.valid) return reject("surrounding_lost");
+            if (!captured->second.valid) return reject("surrounding_appeared");
+            if (captured->second.text != current.text) return reject("surrounding_changed");
+            return reject("range_changed");
+        }
+        if (text.size() > 256 * 1024) return reject("payload_too_large");
+        if (text.find('\0') != std::string::npos) return reject("payload_nul");
+        if (utf8::lengthValidated(text) == utf8::INVALID_LENGTH) return reject("payload_invalid_utf8");
         found->second->commitString(text);
         return true;
     }
