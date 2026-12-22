@@ -390,12 +390,11 @@ pub fn insert_with_confirmation(
             drop(delivery);
             clipboard.wait_for_consumption();
             let confirmed = confirm_fn();
+            // The lease worker expires this consumption-only lease. A newer
+            // paste may already own the clipboard by the time confirmation returns.
             if restore_after_paste && confirmed {
                 let _restore_delivery = lock();
-                clipboard.clear_expired_lease();
                 restore(clipboard, &plan);
-            } else {
-                clipboard.clear_expired_lease();
             }
             return if confirmed {
                 InsertStatus::Inserted

@@ -820,6 +820,11 @@ impl Fcitx5InsertionSession {
 }
 
 impl TextInsertionSession for Fcitx5InsertionSession {
+    fn supports_zero_typed_final_fallback(&self) -> bool {
+        // The ticket-aware final path enforces the configured clipboard policy.
+        true
+    }
+
     fn supports_streaming(&self) -> bool { !self.references_enabled && self.target.captured.load(std::sync::atomic::Ordering::Acquire) && !self.target.released.load(std::sync::atomic::Ordering::Acquire) }
     fn write(&self, text: String) -> BoxFuture<'static, Result<InsertWriteResult, BackendError>> {
         let session = self.clone();

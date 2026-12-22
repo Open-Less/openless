@@ -913,6 +913,39 @@ fn deferred_lease_releases_global_lock_protects_consumption_chains_and_flushes_o
 }
 
 #[test]
+fn late_confirmation_does_not_clear_a_newer_restore() {
+    use openless_desktop_host::insertion::lease::LeaseCoordinator;
+
+    let board = Arc::new(Mutex::new(RichBoard::default()));
+    let leases = LeaseCoordinator::with_poll_slice(
+        Arc::new(RichLeaseBackend(Arc::clone(&board))),
+        Duration::from_millis(5),
+    );
+    let mut first = RichClipboard::with_coordinator(&board, &leases, Duration::ZERO);
+    let mut second = RichClipboard::with_coordinator(&board, &leases, Duration::from_millis(70));
+    let result = clipboard_delivery::insert_with_confirmation(
+        &mut first,
+        "confirmed",
+        false,
+        None,
+        || true,
+        Some(|| {
+            assert_eq!(
+                clipboard_delivery::insert_with(&mut second, "temporary", true, None, || true),
+                InsertStatus::PasteSent
+            );
+            true
+        }),
+    );
+    assert_eq!(result, InsertStatus::Inserted);
+    leases.flush_on_exit();
+    assert_eq!(
+        board.lock().unwrap().state,
+        RichState::Text("confirmed".into())
+    );
+}
+
+#[test]
 fn deferred_lease_external_copy_aborts_wait_early_and_exit_flush_restores_empty_board() {
     use openless_desktop_host::insertion::lease::LeaseCoordinator;
 

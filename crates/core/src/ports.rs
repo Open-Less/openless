@@ -1105,6 +1105,13 @@ pub trait TextInsertionSession: Send + Sync {
         true
     }
 
+    /// True only when a successful cancellation guarantees removal of all
+    /// previously committed characters. Closing an IME ticket alone cannot
+    /// undo text already inserted into the application.
+    fn rolls_back_stream_on_cancel(&self) -> bool {
+        false
+    }
+
     /// Whether a zero-typed streaming session whose reconciliation requested
     /// `CopyFallback` (without cancellation) should still run `finish`'s
     /// final insertion/paste path on this host instead of copy-only fallback.

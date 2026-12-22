@@ -1211,6 +1211,12 @@ impl TextInsertionSession for NativeTextInsertionSession {
         self.streaming_ready
     }
 
+    fn rolls_back_stream_on_cancel(&self) -> bool {
+        // finalize_mac(None) verifies the original field and prefix, or
+        // returns OutcomeUnknown if rollback could not be established.
+        true
+    }
+
     fn supports_zero_typed_final_fallback(&self) -> bool {
         true
     }

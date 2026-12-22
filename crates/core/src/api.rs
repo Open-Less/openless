@@ -2622,6 +2622,14 @@ impl ActiveTextInsertion {
         // A failed stream can have a real prefix, even when its bytes equal
         // the final text. Do not touch the clipboard if rollback is uncertain.
         self.platform.cancel().await?;
+        if !self.platform.rolls_back_stream_on_cancel()
+            && !self.state.lock().expect("text insertion lock poisoned").stream.typed_text.is_empty()
+        {
+            return Err(BackendError::new(
+                BackendErrorCode::OutcomeUnknown,
+                "Part of the transcript may already be in the original field. Check it before inserting again.",
+            ));
+        }
         let copied = self.platform.copy(text).await;
         log::info!(
             "[insert-diagnostics] session_id={} operation=copy_fallback result={:?}",
@@ -21441,17 +21449,18 @@ mod tests {
                     state.stream.failed = Some("missing delta".into());
                 }
             }
-            let outcome = insertion.finish(text.clone()).await.unwrap();
-            let terminal = if failed {
-                assert_eq!(outcome, InsertOutcome::CopiedFallback);
-                Action::Cancel(id)
+            let outcome = insertion.finish(text.clone()).await;
+            if failed {
+                assert_eq!(outcome.unwrap_err().code, BackendErrorCode::OutcomeUnknown);
+                assert_eq!(target.actions(), [Action::Prepare(id), Action::Cancel(id)]);
             } else {
-                assert_eq!(outcome, InsertOutcome::Inserted);
-                Action::Insert { session_id: id, text: String::new() }
-            };
-            assert_eq!(target.actions(), [
-                Action::Prepare(id), terminal, Action::Copy { session_id: id, text },
-            ]);
+                assert_eq!(outcome.unwrap(), InsertOutcome::Inserted);
+                assert_eq!(target.actions(), [
+                    Action::Prepare(id),
+                    Action::Insert { session_id: id, text: String::new() },
+                    Action::Copy { session_id: id, text },
+                ]);
+            }
         }
     }
 
