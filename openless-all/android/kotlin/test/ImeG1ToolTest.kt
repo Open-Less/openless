@@ -64,6 +64,30 @@ class ImeG1ToolTest {
         }
     }
 
+    @Test fun translationShowsSpellingUntilCandidateIsAdopted() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val activity = owner.get()
+            val port = ImeToolPort("1", { true }) { error("unexpected host insertion") }
+            val transport = ImeD4LiveTest.Transport(tool = true, panel = port, translation = true)
+            try {
+                val panel = ImeTypingPanel(activity, ImePalette.resolve(false), android.view.View(activity),
+                    {}, {}, { false }, {}, onRequestFeature = { transport.model })
+                activity.setContentView(panel)
+                panel.renderKeyboard(ImeKeyboardLayer.LETTERS, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "Enter", false)
+                panel.openTool("translation")
+                val pill = panel.preeditHeadroom.findViewWithTag<android.view.View>("ime-preedit-pill")
+                panel.submitCandidates(listOf(ImeTypingPanel.Candidate("你好", {})), "nihao", displayFrame = true)
+                assertTrue(pill.isShown)
+                panel.submitCandidates(emptyList(), "你好", displayFrame = true)
+                assertFalse(pill.isShown)
+                panel.submitCandidates(emptyList(), "n", displayFrame = true)
+                assertTrue(pill.isShown)
+                panel.submitCandidates(emptyList(), null, displayFrame = true)
+                assertFalse(pill.isShown)
+            } finally { transport.model.close() }
+        }
+    }
+
     @Test fun sessionSendsOnlyPanelSourceAndAcknowledgesEachProviderResultOnce() {
         for (translate in listOf(false, true)) {
             val writes = mutableListOf<String>()

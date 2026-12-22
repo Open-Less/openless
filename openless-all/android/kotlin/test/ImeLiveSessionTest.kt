@@ -1168,7 +1168,7 @@ class ImeLiveSessionTest {
             h.model.choose(rows.first { it.text=="你好" })
             h.await { it.first=="你好" };assertEquals(0,h.editor.writes);assertEquals(0,h.editor.deletes)
             h.model.input("nihao")
-            val appended=h.settledView { it.second.any { r->r.text=="你好你好" } }.second.first { it.text=="你好你好" }
+            val appended=h.settledView { it.first=="你好nihao" && it.second.any { r->r.text=="你好" } }.second.first { it.text=="你好" }
             h.model.choose(appended);h.await { it.first=="你好你好" };assertEquals(0,h.editor.writes)
             h.model.editToolSource("新的草稿");h.await { it.first=="新的草稿" }
             h.model.generateAi("polish");h.awaitStudio { it.aiPreview=="AI结果" }
@@ -1211,6 +1211,30 @@ class ImeLiveSessionTest {
                 assertEquals(0, h.editor.deletes)
             } finally { h.model.close() }
         }
+    }
+    @Test fun translationToolKeepsSelectedWordsAndDecodesOnlyThePendingTail() {
+        val h = Harness(pro="{\"tool_editor\":true,\"translation\":true}",
+            partial = { if (it == "nihao") mapOf("你" to "hao") else emptyMap() },
+            pinyinRecall = { when (it) { "nihao" -> listOf("你好"); "hao" -> listOf("好"); "zhong" -> listOf("中"); else -> emptyList() } })
+        try {
+            fun candidate(source: String, label: String) = h.await { view ->
+                view.first == source && view.second.any { it.id.startsWith("segment:") && it.text == label }
+            }.second.first { it.text == label }
+            h.model.input("nihao")
+            val first = candidate("nihao", "你")
+            assertEquals("ni hao", h.model.presentedSpelling)
+            h.model.choose(first)
+            val second = candidate("你hao", "好")
+            assertEquals("hao", h.model.presentedSpelling)
+            h.model.choose(second)
+            "zhong".forEach { h.model.input(it.toString()) }
+            val third = candidate("你好zhong", "中")
+            assertEquals("zhong", h.model.presentedSpelling)
+            h.model.choose(third)
+            h.awaitStudio { it.raw == "你好中" }
+            assertNull(h.model.presentedSpelling)
+            assertEquals(0, h.editor.writes)
+        } finally { h.model.close() }
     }
     @Test fun extensionTranslationSourcePreviewAndExplicitSendUseExistingWriteGrant() {
         val h=Harness(pro="{\"tool_editor\":true,\"translation\":true}")

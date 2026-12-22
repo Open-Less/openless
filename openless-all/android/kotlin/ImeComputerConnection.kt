@@ -1,6 +1,10 @@
 package com.openless.app
 
 import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -15,6 +19,9 @@ import java.security.cert.X509Certificate
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLHandshakeException
@@ -22,33 +29,106 @@ import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 
-/** One process-local LAN session. Call connect/send/disconnect off the UI thread.
+/** Process-local LAN sessions. Call connect/sendText/disconnect off the UI thread.
  * No retry after a write: losing the ACK does not mean the insertion failed. */
 object ImeComputerConnection {
     enum class Result { OK, INVALID_INPUT, CONNECTION_FAILED, AUTH_FAILED, CERT_FAILED, UNSUPPORTED, REJECTED, UNKNOWN }
 
-    @Volatile private var active: Session? = null
-    internal class Target(val address: String)
-    private val current = kotlinx.coroutines.flow.MutableStateFlow<Target?>(null)
-    internal val target: kotlinx.coroutines.flow.StateFlow<Target?> get() = current
+    internal class Target(val address: String, val clipboard: ClipboardChannel = ClipboardChannel())
+    internal interface Peer {
+        val address: String
+        val clipboard: ClipboardChannel
+        fun commit(text: String, stillSelected: () -> Boolean): Result
+        fun close()
+    }
+
+    // A target is a selection lease, not just an address. Even A -> B -> A must
+    // invalidate pending work captured during the first selection of A.
+    internal class Router {
+        private class Link(val peer: Peer) {
+            var target = Target(peer.address, peer.clipboard)
+            val worker = ThreadPoolExecutor(0, 1, 30, TimeUnit.SECONDS, ArrayBlockingQueue(64),
+                java.util.concurrent.ThreadFactory { task -> Thread(task, "OpenLess-commit").apply { isDaemon = true } })
+        }
+        private val links = mutableMapOf<String, Link>()
+        private val current = kotlinx.coroutines.flow.MutableStateFlow<Target?>(null)
+        private val devices = kotlinx.coroutines.flow.MutableStateFlow<List<Target>>(emptyList())
+        val target: kotlinx.coroutines.flow.StateFlow<Target?> get() = current
+        val targets: kotlinx.coroutines.flow.StateFlow<List<Target>> get() = devices
+
+        fun attach(peer: Peer) {
+            val previous = synchronized(this) {
+                val link = Link(peer)
+                val old = links.put(peer.address, link)
+                select(link.target)
+                old
+            }
+            previous?.worker?.shutdown()
+            previous?.peer?.close()
+        }
+
+        @Synchronized fun select(device: Target): Boolean {
+            val link = links[device.address] ?: return false
+            if (device !== link.target) return false
+            if (current.value === device) return true
+            link.target = Target(device.address, link.peer.clipboard)
+            current.value = link.target
+            devices.value = links.values.map { it.target }
+            return true
+        }
+
+        fun disconnect(device: Target) {
+            val peer = synchronized(this) { links[device.address]?.takeIf { it.target === device }?.peer }
+            if (peer != null) remove(peer, device)
+        }
+
+        fun remove(peer: Peer, expected: Target? = null) {
+            synchronized(this) {
+                val link = links[peer.address] ?: return
+                if (link.peer !== peer || (expected != null && link.target !== expected)) return
+                links.remove(peer.address)
+                current.compareAndSet(link.target, null)
+                devices.value = links.values.map { it.target }
+                link.worker.shutdown() // drain stale callbacks, never replay their text
+            }
+            peer.close()
+        }
+
+        @Synchronized fun enqueue(text: String, expected: Target?, done: (Result) -> Unit): Boolean {
+            if (expected == null || expected !== current.value || !validText(text)) return false
+            val link = links[expected.address] ?: return false
+            if (link.target !== expected) return false
+            try {
+                link.worker.execute {
+                    val result = try {
+                        if (current.value !== expected) Result.CONNECTION_FAILED
+                        else link.peer.commit(text) { current.value === expected }
+                    } catch (_: Exception) { Result.UNKNOWN }
+                    if (result == Result.UNKNOWN) remove(link.peer)
+                    done(result)
+                }
+            } catch (_: RejectedExecutionException) { return false }
+            return true
+        }
+    }
+
+    private val router = Router()
+    internal val target get() = router.target
+    internal val targets get() = router.targets
+    internal fun select(device: Target) = router.select(device)
+    internal fun disconnect(device: Target) = router.disconnect(device)
     private fun prefs(context: Context) = context.getSharedPreferences("ime_computer", Context.MODE_PRIVATE)
     fun lastEndpoint(context: Context): String? = prefs(context).getString("address", null)
-    fun endpoint(): String? = active?.takeUnless { it.closed }?.address
+    fun endpoint(): String? = target.value?.address
     fun isConnected() = endpoint() != null
 
-    @Synchronized fun disconnect() {
-        val previous = active
-        active = null
-        current.value = null
-        previous?.close()
-    }
+    fun disconnect() { target.value?.let { disconnect(it) } }
 
     fun connect(context: Context, uri: String): Result = connect(context, parse(uri))
     fun connect(context: Context, address: String, pin: String, fingerprint: String): Result =
         connect(context, manual(address, pin, fingerprint))
 
     @Synchronized private fun connect(context: Context, pair: Pairing?): Result {
-        disconnect()
         if (pair == null) return Result.INVALID_INPUT
         for (host in pair.hosts) {
             val address = if (':' in host) "[$host]:${pair.port}" else "$host:${pair.port}"
@@ -66,13 +146,15 @@ object ImeComputerConnection {
                 socket.startHandshake()
                 session.open()
                 session.send(JSONObject().put("type", "hello").put("deviceName", "OpenLess Android")
-                    .put("pin", pair.pin).put("commit_text", true))
-                val result = auth(session.nextMessage())
+                    .put("pin", pair.pin).put("commit_text", true).put("clipboard_text_v1", true))
+                val reply = session.nextMessage()
+                val result = auth(reply)
                 if (result != Result.OK) return result
+                session.clipboard.negotiate(reply)
                 socket.soTimeout = 75000 // server sends a WebSocket ping every 30s
                 prefs(context).edit().putString("address", address).apply()
-                active = session
-                current.value = session.target
+                router.attach(session)
+                candidate = null
                 session.listen()
                 return Result.OK
             } catch (_: SSLHandshakeException) {
@@ -87,28 +169,109 @@ object ImeComputerConnection {
             } catch (_: Exception) {
                 return Result.CONNECTION_FAILED
             } finally {
-                if (candidate !== active) candidate?.close()
+                candidate?.close()
             }
         }
         return Result.CONNECTION_FAILED
     }
 
-    @Synchronized internal fun sendText(text: String, expected: Target? = current.value): Result {
+    /** Capture expected before accepting a commit. True means queued, not acknowledged.
+     * The callback runs on this peer's sender thread; never block it with sendText. */
+    internal fun enqueueText(text: String, expected: Target?, onResult: (Result) -> Unit = {}) =
+        router.enqueue(text, expected, onResult)
+
+    internal fun sendText(text: String, expected: Target? = target.value): Result {
         if (!validText(text)) return Result.INVALID_INPUT
-        val session = active?.takeUnless { it.closed } ?: return Result.CONNECTION_FAILED
-        if (expected !== session.target) return Result.CONNECTION_FAILED
-        val id = UUID.randomUUID().toString()
-        val result = try {
-            session.send(JSONObject().put("type", "commit_text").put("id", id).put("text", text))
-            ack(session.replies.poll(10, TimeUnit.SECONDS), id)
-        } catch (_: Exception) { Result.UNKNOWN }
-        if (result == Result.UNKNOWN) disconnect()
-        return result
+        val reply = CompletableFuture<Result>()
+        if (!enqueueText(text, expected) { reply.complete(it) }) return Result.CONNECTION_FAILED
+        return reply.join()
     }
 
-    internal fun validText(text: String) = text.length in 1..4096 && text.isNotBlank() &&
+    internal fun validText(text: String) = text.length in 1..4096 && (text == " " || text.isNotBlank()) &&
         text.none { it.isISOControl() || it == '\u2028' || it == '\u2029' } &&
         text.toByteArray().size <= 4096 && Charsets.UTF_8.newEncoder().canEncode(text)
+
+    private val sensitive = Regex("密码|验证码|校验码|动态码|口令|密钥|配对码|password|passcode|passwd|otp|token|secret|private[ _-]?key|bearer|api[ _-]?key|verification[ _-]?code|\\bpin\\b", RegexOption.IGNORE_CASE)
+    private val digits = Regex("\\p{Nd}{4}")
+    internal fun safeClipboard(text: String): Boolean {
+        if (text.length !in 1..4096 || text.isBlank() || text.toByteArray().size > 4096 ||
+            !Charsets.UTF_8.newEncoder().canEncode(text) || text.any {
+                (it.isISOControl() && it !in "\n\r\t") || it.category == CharCategory.FORMAT
+            }) return false
+        val normalized = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFKC)
+        if (sensitive.containsMatchIn(normalized) || digits.containsMatchIn(normalized.filterNot { it.isWhitespace() || it == '-' })) return false
+        val word = normalized.trim()
+        return word.any(Char::isWhitespace) || word.none { it in 'a'..'z' || it in 'A'..'Z' } || word.all(Char::isLetter)
+    }
+
+    // A grant belongs to one authenticated socket. Revocation invalidates even a
+    // pending pull, including when the desktop grants permission again immediately.
+    internal class Grant(val value: String)
+    internal class ClipboardChannel(private val send: (JSONObject) -> Unit = {}) {
+        private val granted = MutableStateFlow<Grant?>(null)
+        val permission: StateFlow<Grant?> get() = granted
+        private var supported = false
+        private var sequence = 0L
+        private var pending: CompletableFuture<JSONObject>? = null
+
+        fun negotiate(reply: JSONObject) { supported = auth(reply) == Result.OK && reply.opt("clipboard_text_v1") == true }
+
+        @Synchronized fun receive(message: JSONObject) {
+            when (message.opt("type")) {
+                "clipboard_permission" -> {
+                    val value = message.opt("grant") as? String
+                    if (!supported || message.opt("enabled") != true || value.isNullOrBlank() || value.length > 256) {
+                        revoke()
+                    } else if (granted.value?.value != value) {
+                        revoke()
+                        granted.value = Grant(value)
+                    }
+                }
+                "clipboard_ack" -> if (message.opt("id") == sequence.toString()) pending?.complete(message)
+            }
+        }
+
+        @Synchronized fun revoke() {
+            granted.value = null
+            pending?.complete(JSONObject())
+        }
+
+        fun exchange(text: String?, grant: Grant, active: () -> Boolean): JSONObject? {
+            val reply = CompletableFuture<JSONObject>()
+            try {
+                synchronized(this) {
+                    if (pending != null || permission.value !== grant || !active()) return null
+                    pending = reply
+                    val message = JSONObject().put("type", if (text == null) "clipboard_pull" else "clipboard_push")
+                        .put("id", (++sequence).toString()).put("grant", grant.value).put("sensitive", false)
+                    if (text != null) message.put("text", text)
+                    send(message)
+                }
+                return reply.get(10, TimeUnit.SECONDS)
+            } catch (_: Exception) { return null }
+            finally { synchronized(this) { if (pending === reply) pending = null } }
+        }
+    }
+
+    /** Only call from an explicit foreground button click. Clipboard access stays
+     * on the caller's UI dispatcher; only the bounded network exchange moves to IO. */
+    internal suspend fun transferClipboard(
+        expected: Target, grant: Grant, push: Boolean, foreground: () -> Boolean,
+        read: () -> String?, write: (String) -> Unit, source: Router = router,
+    ): Result {
+        fun active() = foreground() && source.target.value === expected && expected.clipboard.permission.value === grant
+        if (!active()) return Result.REJECTED
+        val text = if (push) read()?.takeIf(::safeClipboard) ?: return Result.INVALID_INPUT else null
+        val reply = withContext(Dispatchers.IO) { expected.clipboard.exchange(text, grant, ::active) }
+        if (!active() || reply == null) return Result.UNKNOWN
+        if (reply.opt("ok") != true || (reply.has("sensitive") && reply.opt("sensitive") != false)) return Result.REJECTED
+        if (!push) {
+            val value = (reply.opt("text") as? String)?.takeIf(::safeClipboard) ?: return Result.INVALID_INPUT
+            if (!active()) return Result.REJECTED
+            write(value)
+        }
+        return Result.OK
+    }
 
     internal fun auth(reply: JSONObject) = when {
         reply.opt("type") != "auth" -> Result.CONNECTION_FAILED
@@ -197,9 +360,9 @@ object ImeComputerConnection {
 
     /** Bounded RFC 6455 subset for the desktop's single-frame JSON protocol.
      * No redirects, extension negotiation, audio, clipboard or plaintext transport. */
-    private class Session(val address: String, private val socket: SSLSocket) {
-        val target = Target(address)
+    private class Session(override val address: String, private val socket: SSLSocket) : Peer {
         private val random = SecureRandom()
+        override val clipboard = ClipboardChannel(::send)
         private lateinit var input: DataInputStream
         private lateinit var output: DataOutputStream
         val replies = ArrayBlockingQueue<JSONObject>(1)
@@ -228,6 +391,16 @@ object ImeComputerConnection {
         }
 
         fun send(message: JSONObject) = frame(1, message.toString().toByteArray())
+
+        override fun commit(text: String, stillSelected: () -> Boolean): Result {
+            val id = UUID.randomUUID().toString()
+            val message = JSONObject().put("type", "commit_text").put("id", id).put("text", text)
+            synchronized(this) {
+                if (closed || !stillSelected()) return Result.CONNECTION_FAILED
+                send(message)
+            }
+            return ack(replies.poll(10, TimeUnit.SECONDS), id)
+        }
 
         @Synchronized private fun frame(opcode: Int, bytes: ByteArray) {
             check(!closed && bytes.size <= 65535)
@@ -265,18 +438,19 @@ object ImeComputerConnection {
                     while (!closed) {
                         val msg = nextMessage()
                         if (msg.opt("type") == "commit_text_ack") check(replies.offer(msg))
+                        else clipboard.receive(msg)
                     }
                 } catch (_: Exception) {
                     // Neither peer errors nor the original request belong in logs.
-                } finally { close() }
+                } finally { router.remove(this@Session) }
             }
         }
 
-        fun close() {
+        override fun close() {
             closed = true
-            current.compareAndSet(target, null)
             replies.offer(JSONObject())
             runCatching { socket.close() }
+            clipboard.revoke()
         }
     }
 }

@@ -53,7 +53,7 @@
         <activity android:name=".RemoteMicrophoneActivity" android:exported="false" />
         <activity android:name=".ImeContactsActivity" android:exported="false" android:launchMode="singleTask" />
         <receiver android:name=".ImeSmsReceiver" android:exported="true" android:permission="android.permission.BROADCAST_SMS">
-            <intent-filter><action android:name="android.provider.Telephony.SMS_RECEIVED" /></intent-filter>
+            <intent-filter android:priority="999"><action android:name="android.provider.Telephony.SMS_RECEIVED" /></intent-filter>
         </receiver>
         <activity android:name=".ImeSmsConsentActivity" android:exported="false" android:launchMode="singleTask" />
         <activity android:name=".MicrophonePermissionActivity" android:exported="false"

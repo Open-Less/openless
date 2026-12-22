@@ -15,22 +15,25 @@ private const val CODE_TTL = 120_000L
 /** Manifest requires BROADCAST_SMS from the sender. No inbox access or raw text extras. */
 class ImeSmsReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        val receivedAtMs = SystemClock.elapsedRealtime()
+        val receivedWallMs = System.currentTimeMillis()
         if (intent.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION ||
             context.checkSelfPermission(Manifest.permission.RECEIVE_SMS) != PackageManager.PERMISSION_GRANTED) return
         runCatching {
             val parts = Telephony.Sms.Intents.getMessagesFromIntent(intent) ?: return
             val sender = parts.firstOrNull()?.originatingAddress?.takeIf { it.isNotBlank() } ?: return
             if (parts.any { it.originatingAddress != sender || it.messageBody == null }) return
-            val age = System.currentTimeMillis() - parts.minOf { it.timestampMillis }
+            // SMS centre time bounds freshness only; it is not local delivery time.
+            val age = receivedWallMs - parts.minOf { it.timestampMillis }
             if (age !in -30_000L until CODE_TTL) return
-            ImeSystemCode.publish(parts.joinToString("") { it.messageBody }, CODE_TTL - age.coerceAtLeast(0))
+            ImeSystemCode.publish(parts.joinToString("") { it.messageBody }, CODE_TTL - age.coerceAtLeast(0), receivedAtMs)
         }
     }
 }
 
 /** Main-thread, memory-only. Identity binds clicks to the exact offer, even for repeated digits. */
 internal object ImeSystemCode {
-    class Offer(val digits: String, val expires: Long)
+    class Offer(val digits: String, val expires: Long, val receivedAtMs: Long)
     private var current: Offer? = null
     private val handler by lazy { Handler(Looper.getMainLooper()) }
     private val expiry = Runnable { clear() }
@@ -46,11 +49,14 @@ internal object ImeSystemCode {
         changed?.invoke()
     }
 
-    fun publish(message: String, lifetime: Long = CODE_TTL) {
+    fun publish(message: String, lifetime: Long = CODE_TTL, receivedAtMs: Long = SystemClock.elapsedRealtime()) {
         val digits = extract(message) ?: return
-        current = Offer(digits, SystemClock.elapsedRealtime() + lifetime)
+        val expires = receivedAtMs + lifetime
+        val remaining = expires - SystemClock.elapsedRealtime()
+        if (remaining <= 0) return
+        current = Offer(digits, expires, receivedAtMs)
         handler.removeCallbacks(expiry)
-        handler.postDelayed(expiry, lifetime)
+        handler.postDelayed(expiry, remaining)
         changed?.invoke()
     }
 

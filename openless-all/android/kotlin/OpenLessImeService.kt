@@ -169,7 +169,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         localChinese.reset()
         keyboardSwitchGeneration++
         pendingKeyboardChoice = null
-        presentationBeforeConfiguration=presentationBeforeConfiguration?.copy(tools=false,feature=false,ai=false,ink=false)
+        presentationBeforeConfiguration=presentationBeforeConfiguration?.copy(tools=false,feature=false,ai=false,ink=false,computer=false,session=null)
+        restoreComputerLanguage()
         temporaryFeature=null
         keyboardModeBeforeFeature=null
         // Establish closing synchronously, before detaching the old renderer. Completion
@@ -191,7 +192,14 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         return true
     }
     private var temporaryFeature: String? = null
+    private var beforeComputerLanguage: LatinInputMode? = null
+    private fun restoreComputerLanguage() {
+        beforeComputerLanguage?.let { latinInputMode = it }
+        beforeComputerLanguage = null
+    }
+    private fun computerOpen() = temporaryFeature == "computer" || typingPanel?.computerPanelShowing == true
     internal fun exitTypingFeature() {
+        restoreComputerLanguage()
         val actor=liveIme
         val restore=keyboardModeBeforeFeature
         keyboardModeBeforeFeature=null
@@ -216,7 +224,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         val feature = temporaryFeature
         // Ordinary English uses commitText plus anchored word suggestions, not an actor draft.
         if (latinInputMode == LatinInputMode.ENGLISH && feature == null) return
-        val tool = feature == "polish" || feature == "translation"
+        val computer = feature == "computer"
+        val tool = feature == "polish" || feature == "translation" || computer
         if (draftPurpose == DraftPurpose.PHRASE || (localChineseMode() != null &&
             (!tool || localChinese.composing))) return
         if (liveIme != null || liveQuarantined || inputMode != InputMode.ENGLISH || recording || processing) return
@@ -239,14 +248,19 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // Only ordinary transactional input needs a verifiable host document. Extension
         // requests operate on the panel's own document, never the host selection.
         val activeTool: () -> Boolean = {
-            liveImeSerial == serial && temporaryFeature == feature && liveIme?.editingToolDraft == true &&
+            liveImeSerial == serial && temporaryFeature == feature && (computer || liveIme?.editingToolDraft == true) &&
                 currentInputConnection === connection &&
                 contactsLease.valid() && currentInputEditorInfo?.let {
                     it.inputType and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT &&
                         ImeLearningPolicy.allowsLearning(it.inputType, it.imeOptions) && !ImeLearningPolicy.isPassword(it.inputType)
                 } == true
         }
-        val sessionPort = if (tool) ImeToolPort(serial.toString(), activeTool) { connection.commitText(it, 1) } else {
+        val sessionPort = if (computer) {
+            // Private empty document: neither existing host text nor unconfirmed spelling is transmitted.
+            ImeToolPort(serial.toString(), activeTool, computer = true) { text ->
+                typingPanel?.computerStrip?.accept(text) == true
+            }
+        } else if (tool) ImeToolPort(serial.toString(), activeTool) { connection.commitText(it, 1) } else {
             if (runCatching { port.readNow() }.getOrNull() == null) return
             port
         }
@@ -255,7 +269,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             put("traditional", ImeScriptPreference.read(this@OpenLessImeService))
         }
         val scheme = proConfig.optString("scheme", "full")
-        val pinyin = latinInputMode == LatinInputMode.PINYIN
+        val pinyin = computer || latinInputMode == LatinInputMode.PINYIN
         val decoder = ImeLiveRimeDecoder(this, pinyin, scheme,
             fullPinyinRecall = pinyin && scheme == "full" && !proConfig.optBoolean("t9"),
             allowSavedPhrases = personalizedLearningAllowed())
@@ -270,7 +284,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 if(!contactsLease.valid()){liveQuarantined=true;stopLiveIme();updateStatus("联系人来源或授权已变更，请重新聚焦");return@display}
                 typingPanel?.setStudioOwner(model)
                 typingPanel?.showHandwritingKeyboard(model.handwritingEnabled && prefs.getString("ime_keyboard_choice", null) == "handwriting")
-                typingPanel?.setDraftCursor(model.draftCursor, resubmit = false)
+                val spelling = if (feature == "translation" && !model.t9Enabled) model.toolPinyinTail(draft) else draft
+                val cursor = model.draftCursor
+                typingPanel?.setDraftCursor(if (cursor < 0) cursor else (cursor - (draft.length - spelling.length)).coerceIn(0, spelling.length), resubmit = false)
                 if (model.blocked) liveQuarantined = true
                 typingPanel?.setExperimentalHistory(rows.filter{it.id.startsWith("clip")}.map{row->ImeTypingPanel.Candidate(row.text,{model.clipboardAction(row)})})
                 typingPanel?.setExperimentalT9(model.t9Enabled,rows.filter{it.id.startsWith("t9:")}.map{row->ImeTypingPanel.Candidate(row.text,{model.selectT9(row)})})
@@ -282,7 +298,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     when { row.id=="clear_recall" -> model.clearField(true); row.id=="delete_recall" -> model.deleteGesture(0,true,true); row.id.startsWith("clip") -> model.clipboardAction(row); row.id.startsWith("t9:") -> model.selectT9(row); row.id.startsWith("suggestion:") -> model.chooseSuggestion(row); row.id=="glide" -> model.chooseGlide(row); row.id=="prediction" -> model.choosePrediction(row); else -> model.choose(row) }
                 }, if(row.id.toLongOrNull()?.let{it>0}==true) ({ showLiveCandidateActions(model,row) }) else null,
                     ImeCandidateIdentity(row.text,"actor:${row.id.substringBefore(':')}","${row.id}:${row.text}",Triple(model,row.id,row.revision))) },
-                    draft.takeIf { it.isNotEmpty() }, hint, composition = draft.takeIf { it.isNotEmpty() }?.let { Triple(model, it, candidateRevision) },
+                    spelling.takeIf { it.isNotEmpty() }, hint, composition = spelling.takeIf { it.isNotEmpty() }?.let { Triple(model, it, candidateRevision) },
                     displayFrame = true, formatted = formatted)
                 typingPanel?.submitExperimentActions(model, draft.isEmpty(), {requestLiveHistory(model)}, {requestSystemCode(model)})
                 // onUpdateSelection may run during a native write, before its ACK clears raw.
@@ -299,17 +315,17 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 // plain 26-key Normal layout, then repaint the mode the user is on.
                 typingPanel?.clearExperiment(preservePresentation = true); decoder.close(); liveImeDecoder = null
                 renderTypingKeyboard(); refreshLatinCandidateBar() } } },
-            learning = prefs.getBoolean("ime_actor_enabled", false) && prefs.getBoolean("ime_actor_learning", false) && personalizedLearningAllowed() && ImeContactNames.names(this).isEmpty(),
+            learning = !computer && prefs.getBoolean("ime_actor_enabled", false) && prefs.getBoolean("ime_actor_learning", false) && personalizedLearningAllowed() && ImeContactNames.names(this).isEmpty(),
             // Cursor context / next-word prediction: password fields, hosts with
             // IME_FLAG_NO_PERSONALIZED_LEARNING and sensitive packages stay out.
-            contextEnabled = currentInputEditorInfo?.let {
+            contextEnabled = !computer && currentInputEditorInfo?.let {
                 ImePrivacyPolicy.allowsCursorContext(it.inputType, it.imeOptions, it.packageName)
             } == true,
-            calibration = prefs.getBoolean("ime_actor_enabled", false) && prefs.getBoolean("ime_actor_calibration", false), english = latinInputMode == LatinInputMode.ENGLISH,
+            calibration = !computer && prefs.getBoolean("ime_actor_enabled", false) && prefs.getBoolean("ime_actor_calibration", false), english = !computer && latinInputMode == LatinInputMode.ENGLISH,
             hostScene = currentInputEditorInfo?.let { ImeHostScene.classify(it.packageName, it.inputType, it.imeOptions) },
             rank32Enabled = prefs.getBoolean("ime_actor_enabled", false) && prefs.getBoolean("ime_rank32_enabled", false),
             proConfig = proConfig.toString(),
-            preserveDraft = { text, reason -> android.os.Handler(Looper.getMainLooper()).post {
+            preserveDraft = { text, reason -> if (!computer) android.os.Handler(Looper.getMainLooper()).post {
                 if(text.isNotEmpty()) (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("OpenLess 未提交草稿",text))
                 val message=reason+if(text.isNotEmpty())"；未提交草稿已复制，可粘贴继续" else ""
                 updateStatus(message)
@@ -324,7 +340,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             cloudTranslate = {handle,frame->OpenLessNative.nativeInvoke("ime_translate",org.json.JSONObject().put("handle",handle).put("frame",frame).toString())},
             cloudAi = {handle,frame->OpenLessNative.nativeInvoke("ime_ai",org.json.JSONObject().put("handle",handle).put("frame",frame).toString())},
             clipboardHistory = {val now=System.currentTimeMillis();org.json.JSONArray().also{array->OpenLessClipboardHistory.load(this).filter{it.timestamp in 1..now}.sortedWith(compareByDescending<ClipboardEntry>{it.favorite}.thenByDescending{it.timestamp}).take(20).forEach{array.put(org.json.JSONObject().put("text",it.text).put("age_ms",now-it.timestamp).put("pinned",it.favorite))}}})
-        model.doubleSpaceEnabled=prefs.getBoolean("ime_double_space",false)
+        model.doubleSpaceEnabled=!computer && prefs.getBoolean("ime_double_space",false)
         model.autoSpaceLetters=prefs.getBoolean("ime_auto_space_letters",false)
         model.autoSpaceDigits=prefs.getBoolean("ime_auto_space_digits",false)
         liveIme = model; liveImePort = port.takeUnless { tool }; liveImeDecoder = decoder
@@ -1127,6 +1143,15 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
      * Commit raw pinyin before invalidating the old candidate presentation.
      */
     private fun toggleLatinInputMode() {
+        if (computerOpen()) {
+            if (temporaryFeature == "computer" && liveIme?.imageInsertionReady("") == true) {
+                latinInputMode = latinInputMode.toggled()
+                shiftState = ShiftState.OFF
+                autoShift = false
+                renderTypingKeyboard()
+            }
+            return
+        }
         if (localChineseMode() != null || liveIme != null || pendingKeyboardChoice != null || latinInputMode == LatinInputMode.ENGLISH) {
             selectKeyboardChoice(if (latinInputMode == LatinInputMode.PINYIN) "english" else
                 getSharedPreferences("openless_ime_ui", MODE_PRIVATE).getString("ime_last_chinese_keyboard", "pinyin26") ?: "pinyin26")
@@ -1274,7 +1299,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private val codePaste = ImeCodePaste(handler)
-    private val codeChanged: () -> Unit = { if (isInputViewShown) renderClipboardQuickChip() }
+    private val codeChanged: () -> Unit = {
+        if (isInputViewShown) renderClipboardQuickChip()
+        typingPanel?.postOnAnimation { if (isInputViewShown && ImeSystemCode.peek() != null) renderClipboardQuickChip() }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -1928,7 +1956,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             onFeedback = ::performKeyHaptic,
             onSemanticFeedback = ::performSemanticHaptic,
             onVoiceStart = {
-                if (!liveHandoff(true)) false
+                if (computerOpen() || !liveHandoff(true)) false
                 else if (recording || processing) {
                     false
                 } else if (!rimePinyinController.isEmpty()) {
@@ -1993,14 +2021,16 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             onDeleteWord = ::handleTypingDeleteWord,
             onRepeatDelete = { valid, done ->
                 val actor=liveIme
-                if(actor != null && canQueueTyping(actor)) actor.backspace(valid,done)
+                if(computerOpen() && (actor == null || actor.imageInsertionReady(""))) {
+                    try { if(valid()) typingPanel?.computerStrip?.deleteDraft() } finally { done() }
+                } else if(actor != null && canQueueTyping(actor)) actor.backspace(valid,done)
                 else if(valid() && !dictationEditingLocked() && !liveQuarantined && latinInputMode == LatinInputMode.PINYIN && !rimePinyinController.isEmpty()) {
                     rimePinyinController.backspace(::renderPinyinCandidates,
                         { if(valid()) handleTypingAction(ImeKeyAction.Backspace) }, valid, done)
                 } else try { if(valid()) handleTypingAction(ImeKeyAction.Backspace) } finally { done() }
             },
             onDeleteGesture = { steps, finished, recall ->
-                if(dictationEditingLocked()) true else {
+                if(computerOpen() || dictationEditingLocked()) true else {
                     val actor=liveIme
                     if(actor!=null) { actor.previewDeleteGesture(steps,finished,recall);true }
                     else legacyDeleteGesture(steps,finished,recall)
@@ -2046,7 +2076,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             },
             onLetterTouch = { key, x, y, trace ->
                 val actor = liveIme
-                if (actor == null || lockedPinyinLetter(key)) false else if (!canQueueTyping(actor)) true else {
+                if (computerOpen() && latinInputMode == LatinInputMode.ENGLISH) {
+                    handleTypingAction(ImeKeyAction.Text(key)); true
+                } else if (actor == null || lockedPinyinLetter(key)) false else if (!canQueueTyping(actor)) true else {
                     if (trace.isNotEmpty()) { actor.glide(trace); consumeShiftOnce() }
                     else { actor.input(key); actor.touch(key.lowercase(), x, y); consumeShiftOnce() }
                     true
@@ -2096,6 +2128,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     private fun handleTypingAction(action: ImeKeyAction) {
         if (recording || processing || pendingKeyboardChoice != null) return
+        // A disconnected strip or a handoff in progress must never fall back to the host.
+        if (typingPanel?.computerPanelShowing == true || temporaryFeature == "computer") {
+            if (temporaryFeature != "computer" || liveIme == null || toolLease?.invoke() != true) return
+        }
         if (action is ImeKeyAction.Text && lockedPinyinLetter(action.value)) {
             if (dictationEditingLocked()) return
             val letter = action.value.uppercase()
@@ -2107,20 +2143,28 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             } else currentInputConnection?.commitText(letter, 1)
             return
         }
-        if (!dictationEditingLocked() && localChinese.handle(action)) {
-            if (clipOffer != null || calculation != null) renderClipboardQuickChip()
+        if (temporaryFeature != "computer" && !dictationEditingLocked() && localChinese.handle(action)) {
+            if (ImeSystemCode.peek() != null || clipOffer != null || calculation != null) renderClipboardQuickChip()
             return
         }
         liveIme?.let { actor ->
             if (!canQueueTyping(actor)) return
             when (action) {
-                is ImeKeyAction.Text -> { actor.input(action.value, action.literalDecimal); consumeShiftOnce(); return }
-                ImeKeyAction.Backspace -> { actor.backspace(); return }
+                is ImeKeyAction.Text -> {
+                    if (temporaryFeature == "computer" && latinInputMode == LatinInputMode.ENGLISH) actor.insertLiteral(action.value, finishWord = true)
+                    else actor.input(action.value, action.literalDecimal)
+                    consumeShiftOnce(); return
+                }
+                ImeKeyAction.Backspace -> {
+                    if (temporaryFeature == "computer" && actor.imageInsertionReady("")) typingPanel?.computerStrip?.deleteDraft()
+                    else actor.backspace()
+                    return
+                }
                 ImeKeyAction.Space -> { actor.space(); return }
                 ImeKeyAction.Enter -> { if (liveQuarantined) return; if (actor.editingToolDraft) { actor.input("\n"); return }; if (actor.hasDraft()) {
                     if (latinInputMode == LatinInputMode.PINYIN) actor.commitRaw() else actor.confirm()
                     return
-                }; if (!liveHandoff()) return }
+                }; if (temporaryFeature == "computer" || !liveHandoff()) return }
                 else -> Unit
             }
         }
@@ -2313,6 +2357,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     /** Digit and popup keys are word boundaries, never letter evidence or candidate input. */
     private fun commitDirectKey(value: String) {
+        if (computerOpen()) { handleTypingAction(ImeKeyAction.Text(value, true)); return }
         if (value.isEmpty() || dictationEditingLocked() || pendingKeyboardChoice != null) return
         if (localChineseMode() != null && localChinese.composing) { localChinese.handle(ImeKeyAction.Text(value, true)); return }
         val actor = liveIme
@@ -2338,6 +2383,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun insertTypingLiteral(value:String):Boolean {
+        if (computerOpen() && (temporaryFeature != "computer" || toolLease?.invoke() != true)) return false
         val actor=liveIme
         return if(actor!=null && !actor.blocked && !actor.hasDraft()){actor.insertLiteral(value);true}
         else if(actor!=null || liveQuarantined || dictationEditingLocked()) false
@@ -2379,6 +2425,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun handleTypingCursorMove(delta: Int) {
+        if (computerOpen()) return
         if (delta == 0 || liveQuarantined) return
         liveIme?.let { it.moveCursor(delta); return }
         if (latinInputMode == LatinInputMode.PINYIN && !rimePinyinController.isEmpty()) return
@@ -2473,6 +2520,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
     /** Acquired at physical DOWN, never renewed at CLEAR/UP. Unverifiable editors fail closed. */
     private fun acquireTypingClear(): () -> Unit {
+        if (computerOpen()) return {}
         if(dictationEditingLocked() || liveQuarantined) return {}
         val actor = liveIme
         if (actor != null) {
@@ -2524,7 +2572,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
      * choice has to be captured *before* the tool starts its own actor.
      */
     internal fun keyboardModeBeforeTool(id: String): String? {
-        if (id != "polish" && id != "translation") return null
+        if (id != "polish" && id != "translation" && id != "computer") return null
         if (inputMode != InputMode.ENGLISH) return null
         return localChineseMode() ?: getSharedPreferences("openless_ime_ui", MODE_PRIVATE)
             .getString("ime_keyboard_choice", null)
@@ -2533,7 +2581,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private fun requestTypingFeature(id:String):ImeLiveSession? {
         if(dictationEditingLocked() || liveQuarantined)return null
         val existing=liveIme
-        if(existing!=null && when(id){"polish"->existing.aiEnabled && existing.editingToolDraft;"translation"->existing.translationEnabled && existing.editingToolDraft;"handwriting"->existing.handwritingEnabled;else->true}) {
+        if(existing!=null && when(id){"computer"->false;"polish"->existing.aiEnabled && existing.editingToolDraft;"translation"->existing.translationEnabled && existing.editingToolDraft;"handwriting"->existing.handwritingEnabled;else->true}) {
             temporaryFeature=id
             return existing
         }
@@ -2542,6 +2590,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         temporaryFeature=id
         keyboardModeBeforeFeature = previousLocalMode
         startLiveImeIfAllowed()
+        if (id == "computer" && liveIme != null) beforeComputerLanguage = latinInputMode
         if(liveIme==null){temporaryFeature=null;keyboardModeBeforeFeature=null}
         return liveIme
     }
@@ -2567,6 +2616,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun handleTypingDeleteWord() {
+        if (computerOpen()) { handleTypingAction(ImeKeyAction.Backspace); return }
         liveIme?.let { if (it.editingToolDraft || it.hasDraft()) { it.clearDraft(); return }; if (!liveHandoff()) return }
         if (liveQuarantined) return
         if (latinInputMode == LatinInputMode.PINYIN && rimePinyinController.hasCompositionWork()) {
@@ -2682,7 +2732,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         if (ImeSystemCode.peek() != null) renderClipboardQuickChip()
         else runCatching{startActivity(android.content.Intent(this,ImeSmsConsentActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))}.onFailure{updateStatus("系统短信授权界面不可用，请手动输入验证码")}
     }
-    private fun inlineAllowed(allowNumericCode: Boolean = false): Boolean = isInputViewShown && !liveQuarantined && !dictationEditingLocked() &&
+    private fun inlineAllowed(allowNumericCode: Boolean = false): Boolean = temporaryFeature == null && isInputViewShown && !liveQuarantined && !dictationEditingLocked() &&
         (!isSensitiveField(currentInputEditorInfo) || (allowNumericCode && currentInputEditorInfo?.let {
             (it.inputType and InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_NUMBER &&
                 ImeLearningPolicy.allowsLearning(it.inputType, it.imeOptions)
@@ -2739,13 +2789,13 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             codePaste.start(digits) { valid() && connection.commitText(it, 1) }
             return true
         }
-        if (inlineAllowed(allowNumericCode = true) && !quickChipIsUndoDelete) {
+        if (inlineAllowed(allowNumericCode = true)) {
             ImeSystemCode.peek()?.takeIf { model == null || liveImePort != null }?.let { offer ->
                 panel.setClipboardSuggestion("验证码：${offer.digits}（点击填入）", {
                     if (epoch == sessionEpoch && panel === typingPanel && model === liveIme && inlineAllowed(allowNumericCode = true)) {
                         ImeSystemCode.take(offer)?.let { pasteCode(it) }
                     }
-                }, { ImeSystemCode.take(offer) })
+                }, { ImeSystemCode.take(offer) }, urgent = true)
                 return
             }
         }
@@ -3655,7 +3705,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             panel.setDraftCursor(model.currentCursor(), resubmit = false)
             panel.submitCandidates(items, preedit, hint, if (hint == null) composition else null,
                 displayFrame = true, formatted = model.currentPreedit())
-            if (clipOffer != null || calculation != null) renderClipboardQuickChip()
+            if (ImeSystemCode.peek() != null || clipOffer != null || calculation != null) renderClipboardQuickChip()
         }
     }
 
@@ -3734,7 +3784,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // The private tool document deliberately has no host snapshot. Reuse it
         // only on the same editor and the exact connection checked by Send.
         if (sameTarget && actor != null && !actor.blocked && (
-            (actor.editingToolDraft && !liveQuarantined && toolLease?.invoke() == true &&
+            ((actor.editingToolDraft || temporaryFeature == "computer") && !liveQuarantined && toolLease?.invoke() == true &&
                 attribute != null && ImeLearningPolicy.allowsLearning(attribute.inputType, attribute.imeOptions)) ||
             (port != null && !port.writing && oldState != null && oldState == port.readNow()?.state?.toString()))) {
             keyboardHeader?.cancelInteractions();typingPanel?.cancelInteractions()
@@ -3845,7 +3895,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         if (restarting && (toolLease?.invoke() == true || typingPanel?.computerExtensionHeightPx?.let { it > 0 } == true)) {
             showResetHandled = true
         } else resetToMainKeyboardOnShow()
-        handler.post { if (isInputViewShown) refreshClipOffer() }
+        handler.post { if (isInputViewShown) {
+            if (ImeSystemCode.peek() != null) renderClipboardQuickChip() else refreshClipOffer()
+        } }
         startLiveImeIfAllowed()
         if (!isSensitiveField(info)) captureClipboard(catchUp = true)
         producerViewActive = true
@@ -4151,7 +4203,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         // Host cursor notifications do not describe the extension's independent draft.
-        if (liveIme?.editingToolDraft == true) { dangerousEditorRevision++; return }
+        if (liveIme?.editingToolDraft == true || temporaryFeature == "computer") { dangerousEditorRevision++; return }
         if (liveIme == null) scheduleCalculation(newSelStart > 0 && newSelStart == newSelEnd && candidatesStart < 0)
         dangerousEditorRevision++
         speechPreedit?.let { p->

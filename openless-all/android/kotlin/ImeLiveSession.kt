@@ -164,11 +164,16 @@ class ImeLiveSession(
     @Volatile var presentationSequence = 0L; private set
     private val renderSink = render
     private val studioSink = studio
+    internal fun toolPinyinTail(draft: String): String =
+        if (!toolEditor || english || t9Enabled) "" else draft.takeLastWhile { it in 'a'..'z' || it == '\'' }
+
     private fun render(draft: String, rows: List<ImeLiveRow>, hint: String, candidateEvent: Long? = null) {
         synchronized(rendererLock) {
             if (candidateEvent != null && candidateEvent != epoch.get()) return
             val formatted = if (draft.isEmpty()) null else t9Spelling(draft, rows)
-                ?: decoder.formattedSpelling(draft)?.takeUnless { it.isBlank() }
+                ?: if (toolEditor) toolPinyinTail(draft).takeIf { it.isNotEmpty() }?.let { tail ->
+                    decoder.formattedSpelling(tail)?.takeIf { it.isNotBlank() } ?: nativePinyinPreedit(tail) ?: tail
+                } else decoder.formattedSpelling(draft)?.takeUnless { it.isBlank() }
                 ?: if (!english && !literalDraft && !toolEditor && !t9Enabled &&
                     initialPro.optString("scheme", "full") == "full") nativePinyinPreedit(draft) else null
             rendered=RenderState(draft,rows.toList(),hint,candidateEvent,formatted)
@@ -874,14 +879,24 @@ class ImeLiveSession(
         if (blocked) return
         lastSpaceAt=0
         val event = focus.get()
-        val selectionEpoch = epoch.get()
+        // Reserve the tool edit before enqueueing: a later keystroke owns the next query.
+        val selectionEpoch = if (toolEditor) invalidate() else epoch.get()
         val selectedLayout = layoutEpoch.get()
         enqueue {
             lastSpaceAt=0
             if(row.revision!=revision){render(raw,lastRows,"候选已更新，请重新选择");return@enqueue}
             if (toolEditor) {
-                resetAi(); raw = row.text; literalDraft = true; draftCursor = -1
-                refresh(capture()); query(invalidate()); paintStudio(); return@enqueue
+                val suffix = toolPinyinTail(raw)
+                raw = when {
+                    row.id.startsWith("segment:") -> {
+                        val segment = segments[row]?.takeIf { it.source == raw && row in lastRows } ?: return@enqueue
+                        raw.dropLast(suffix.length) + row.text + segment.tail
+                    }
+                    row.id == "tool:raw" -> raw
+                    else -> row.text
+                }
+                segments = emptyMap(); lastRows = emptyList(); literalDraft = true; draftCursor = -1
+                refresh(capture()); query(selectionEpoch); paintStudio(); return@enqueue
             }
             val current = capture()
             if (event != focus.get() || closed.get()) return@enqueue
@@ -1535,12 +1550,20 @@ class ImeLiveSession(
             } }
             return
         }
-        if(toolEditor && !english && !t9Enabled && suffix.isNotEmpty() && suffix.length<source.length) {
-            val prefix=source.dropLast(suffix.length)
+        if (toolEditor && !english && !t9Enabled) {
+            if (suffix.isEmpty()) {
+                lastRows = emptyList()
+                render(source, lastRows, "", event)
+                return
+            }
+            val expected = revision
             decodeCurrent(event) { decoder.decode(suffix) }.whenComplete { values,error -> enqueue {
-                if(event!=epoch.get() || source!=raw || error!=null)return@enqueue
-                lastRows=values.take(128).mapIndexed { i,value -> ImeLiveRow("tool:$i",prefix+value,revision) } + ImeLiveRow("tool:raw",source,revision)
-                render(raw,lastRows,"扩展区草稿候选");paintStudio()
+                if(event!=epoch.get() || source!=raw || expected!=revision)return@enqueue
+                val choices = if (error == null) decoder.partialChoices(suffix) else emptyMap()
+                val whole = decoder.wholeChoices(suffix, values.orEmpty())
+                val rows = values.orEmpty().filter { it !in choices || it in whole }.take(128)
+                lastRows = segmentRows(source, choices, rows) + ImeLiveRow("tool:raw",suffix,revision)
+                render(raw,lastRows,"扩展区草稿候选",event);paintStudio()
             } }
             return
         }

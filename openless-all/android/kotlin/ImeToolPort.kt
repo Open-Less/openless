@@ -12,6 +12,7 @@ import java.util.concurrent.CompletableFuture
 internal class ImeToolPort(
     private val editor: String,
     private val active: () -> Boolean,
+    private val computer: Boolean = false,
     private val insert: (String) -> Boolean
 ) : ImeLivePort {
     private val main = Handler(Looper.getMainLooper())
@@ -49,7 +50,7 @@ internal class ImeToolPort(
         val text = grant.getString("text")
         val range = grant.getJSONObject("replace")
         val outcome = when {
-            !valid || text.isBlank() || range.getInt("start") != 0 || range.getInt("end") != 0 ||
+            !valid || text.isEmpty() || (!computer && text.isBlank()) || range.getInt("start") != 0 || range.getInt("end") != 0 ||
                 !claim(before) -> "not_applied"
             insert(text) -> { revision++; "applied" }
             else -> "not_applied"

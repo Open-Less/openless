@@ -63,6 +63,24 @@ class ImeToolPagerTest {
         checkTab(2, "ime-tools-keyboard-form", listOf("normal", "onehand", "floating", "thumb"))
     }
 
+    @Test fun priorityChipOwnsSymbolRowButNotNestedTools() {
+        val palette = ImePalette.resolve(false)
+        val header = ImeKeyboardHeader(context, palette, View(context), null, {}, {}, {}, {})
+        val panel = ImeTypingPanel(context, palette, header, {}, {}, { false }, {})
+        for (layer in listOf(ImeKeyboardLayer.NUMBERS, ImeKeyboardLayer.SYMBOLS)) {
+            panel.renderKeyboard(layer, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "回车", false)
+            var taps = 0
+            panel.setClipboardSuggestion("测试提示", { taps++ }, {}, urgent = true)
+            val chip = header.findViewWithTag<View>("ime-toolbar-clipboard-capsule")
+            assertEquals(View.VISIBLE, chip.visibility)
+            header.setPanelExpanded(true, allowChip = false)
+            assertEquals(View.GONE, chip.visibility)
+            header.setPanelExpanded(true, allowChip = true)
+            chip.performClick(); chip.performClick()
+            assertEquals(1, taps)
+        }
+    }
+
     @Test fun numericBrandOpensAndClosesToolsWithoutSwitchingLayers() {
         val palette = ImePalette.resolve(false)
         val header = ImeKeyboardHeader(context, palette, View(context), null, {}, {}, {}, {})

@@ -48,6 +48,8 @@ internal class ImeToolEditor(
         private const val STYLE_ROW_DP = 34
         private const val STYLE_MAX_ROWS = 3
     }
+    internal val isTranslation get() = !polish
+
     private fun surface(color: Int, radius: Int) = android.graphics.drawable.GradientDrawable().apply {
         setColor(color); cornerRadius = dp(radius).toFloat()
     }
@@ -59,8 +61,8 @@ internal class ImeToolEditor(
         textSize = 15f; setTextColor(palette.text); setHintTextColor(palette.secondaryText)
         setSingleLine(false); maxLines = 2; filters = arrayOf(InputFilter.LengthFilter(1024))
         showSoftInputOnFocus = false
-        background = surface(palette.surface, 10)
-        setPadding(dp(8), 0, dp(8), 0)
+        background = null
+        setPadding(dp(14), 0, dp(4), 0)
         includeFontPadding = false
         gravity = Gravity.START or Gravity.CENTER_VERTICAL
         setOnTouchListener { _, event ->
@@ -106,39 +108,56 @@ internal class ImeToolEditor(
     init {
         tag = if (polish) "ime-polish-extension" else "ime-translation-extension"
         orientation = VERTICAL
-        background = surface(palette.key, 16)
-        elevation = dp(4).toFloat()
-        clipToOutline = true
-        setPadding(dp(8), 0, dp(8), dp(5))
+        background = null
+        setPadding(dp(10), 0, dp(10), dp(5))
         val header = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
         if (polish) {
             header.addView(button("选择风格包", "ime-tool-styles", styles), LayoutParams(dp(96), -1))
         } else {
             header.addView(button(localizedLanguageName("en"), "ime-tool-target-language") { language(false) }.apply {
                 gravity = Gravity.CENTER_VERTICAL or Gravity.START
-                setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, android.R.drawable.arrow_down_float, 0)
-                compoundDrawableTintList = android.content.res.ColorStateList.valueOf(palette.accent)
+                background = surface(palette.auxiliary, 18)
+                setPadding(dp(12), 0, dp(12), 0)
+                setTextColor(palette.text)
+                val indicator = object : android.graphics.drawable.Drawable() {
+                    private val ink = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = palette.text }
+                    override fun draw(canvas: android.graphics.Canvas) {
+                        val w = bounds.width().toFloat()
+                        canvas.drawPath(android.graphics.Path().apply {
+                            moveTo(0f, w * .32f); lineTo(w, w * .32f); lineTo(w / 2, w * .8f); close()
+                        }, ink)
+                    }
+                    override fun setAlpha(alpha: Int) { ink.alpha = alpha }
+                    override fun setColorFilter(filter: android.graphics.ColorFilter?) { ink.colorFilter = filter }
+                    override fun getOpacity() = android.graphics.PixelFormat.TRANSLUCENT
+                }.apply { setBounds(0, 0, dp(9), dp(9)) }
+                setCompoundDrawablesRelative(null, null, indicator, null)
                 compoundDrawablePadding = dp(4)
                 maxWidth = dp(180)
-            }, LayoutParams(LayoutParams.WRAP_CONTENT, -1))
+            }, LayoutParams(LayoutParams.WRAP_CONTENT, dp(32)))
         }
         if (polish) header.addView(polishStatus, LayoutParams(0, -1, 1f))
         else header.addView(View(context), LayoutParams(0, 1, 1f))
         header.addView(button("×", "ime-tool-close", close).apply {
+            background = surface(palette.auxiliary, 16)
             contentDescription = "关闭扩展区"; setTextColor(palette.text)
             setAutoSizeTextTypeWithDefaults(TextView.AUTO_SIZE_TEXT_TYPE_NONE); textSize = 22f
-        }, LayoutParams(dp(40), -1))
+        }, LayoutParams(dp(32), dp(32)))
         addView(header, LayoutParams(-1, dp(38)))
         if (polish) showStyleDefaultLabel()
         fun line(content: View, action: Button) {
-            val row = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
+            val row = LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                background = surface(palette.key, 28)
+            }
             row.addView(content, LayoutParams(0, -1, 1f))
-            row.addView(action, LayoutParams(dp(68), dp(38)).apply { marginStart = dp(4) })
-            addView(row, LayoutParams(-1, 0, 1f))
+            row.addView(action, LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(4) })
+            addView(row, LayoutParams(-1, 0, 1f).apply { topMargin = dp(5) })
         }
         line(source, sendButton)
-        sendButton.background = surface(palette.accent, 12)
-        sendButton.setTextColor(android.graphics.Color.WHITE)
+        sendButton.setAutoSizeTextTypeWithDefaults(TextView.AUTO_SIZE_TEXT_TYPE_NONE)
+        sendButton.textSize = 20f
+        sendButton.setTextColor(palette.accent)
         sendButton.alpha = .45f
     }
 

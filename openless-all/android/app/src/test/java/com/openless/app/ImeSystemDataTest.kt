@@ -99,6 +99,29 @@ class ImeSystemDataTest {
         assertEquals("", other.editable.toString())
     }
 
+    @Test fun smsNotifiesInlineAndProcessingNeverExtendsExpiry() {
+        val received = android.os.SystemClock.elapsedRealtime()
+        val main = shadowOf(android.os.Looper.getMainLooper())
+        main.idleFor(Duration.ofMillis(25))
+        var changes = 0
+        ImeSystemCode.changed = { changes++ }
+        try {
+            ImeSystemCode.publish("OTP 1234", 500, received)
+            assertEquals(1, changes)
+            val offer = requireNotNull(ImeSystemCode.peek())
+            assertEquals(received, offer.receivedAtMs)
+            assertEquals(received + 500, offer.expires)
+            main.idleFor(Duration.ofMillis(475))
+            assertEquals(2, changes)
+            assertNull(ImeSystemCode.peek())
+            ImeSystemCode.publish("OTP 1234", 500, received)
+            assertEquals(2, changes)
+        } finally {
+            ImeSystemCode.changed = null
+            ImeSystemCode.clear()
+        }
+    }
+
     @Test fun smsOffersAreBoundToOneMessageAndIgnoreUntrustedExtras() {
         ImeSystemCode.publish("【服务】动态码为0123，请勿泄露")
         val first = ImeSystemCode.peek()!!

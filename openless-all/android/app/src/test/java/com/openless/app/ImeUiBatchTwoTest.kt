@@ -193,10 +193,13 @@ class ImeUiBatchTwoTest {
                 assertEquals(extra, p.toolExtensionHeightPx)
                 assertEquals(extra, (editor.parent as View).height)
                 assertTrue(e.top >= p.findViewWithTag<View>("ime-preedit-headroom").bottom)
-                assertTrue(editor.elevation in 2 * density..6 * density)
-                assertTrue((editor.background as android.graphics.drawable.GradientDrawable).cornerRadius > 0)
+                // The raised extension shares the keyboard surface. Only the source
+                // and arrow sit together in a rounded row, not a second floating card.
+                assertEquals(0f, editor.elevation, 0f)
                 val send = editor.findViewWithTag<View>("ime-tool-send")
                 val source = editor.findViewWithTag<View>("ime-tool-source")
+                assertSame(source.parent, send.parent)
+                assertTrue(((source.parent as View).background as android.graphics.drawable.GradientDrawable).cornerRadius >= 20 * density)
                 assertTrue(source.height > 0 && source.right <= send.left)
                 assertTrue(editor.findViewWithTag<View>("ime-tool-source").height > 0)
                 val state=p.presentation();p.detachRenderer()

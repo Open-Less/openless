@@ -54,7 +54,10 @@ internal class ImeKeyboardHeader(
     private var clipboardCapsule: View? = null
     var equationVisible = false
         private set
-    fun setClipboardCapsule(text: String?, equation: String? = null, paste: () -> Unit) {
+    var urgentVisible = false
+        private set
+    fun setClipboardCapsule(text: String?, equation: String? = null, urgent: Boolean = false, paste: () -> Unit) {
+        urgentVisible = urgent && !text.isNullOrBlank()
         equationVisible = !text.isNullOrBlank() && equation != null
         clipboardCapsule?.let { removeView(it) }
         clipboardCapsule = null
@@ -89,7 +92,7 @@ internal class ImeKeyboardHeader(
     private fun updateControls() {
         val candidates = candidatesActive && clipboardCapsule == null
         logo?.visibility = if (topLeftHidden || (candidates && !expanded)) GONE else VISIBLE
-        clipboardCapsule?.visibility = if (expanded && !(allowExpandedChip && equationVisible)) GONE else VISIBLE
+        clipboardCapsule?.visibility = if (expanded && !(allowExpandedChip && (equationVisible || urgentVisible))) GONE else VISIBLE
         shortcuts.visibility = when {
             clipboardCapsule?.visibility == VISIBLE -> GONE
             expanded || candidates -> INVISIBLE

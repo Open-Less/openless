@@ -121,6 +121,16 @@ internal class ImeToolPager(
         showPage(0, false)
     }
 
+    private var sharedHeader = false
+    fun attachTabs(slot: FrameLayout) {
+        val header = getChildAt(0) as FrameLayout
+        val tabs = header.getChildAt(0)
+        header.removeView(tabs)
+        header.visibility = GONE
+        sharedHeader = true
+        slot.addView(tabs, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(32), Gravity.CENTER))
+    }
+
     private fun buildHeaderRow(): View = FrameLayout(context).apply {
         tag = "ime-tools-header"
         val tabs = buildTabs()
@@ -406,7 +416,7 @@ internal class ImeToolPager(
             cornerRadius = dp(16).toFloat()
             setColor(if (palette.dark) palette.key else Color.WHITE)
         }
-        item.elevation = dp(1).toFloat()
+        item.elevation = 0f
         (item as? ViewGroup)?.let { group ->
             for (childIndex in 0 until group.childCount) {
                 val child = group.getChildAt(childIndex)
@@ -428,7 +438,11 @@ internal class ImeToolPager(
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val pageWidth = View.MeasureSpec.getSize(widthMeasureSpec)
-        val desiredColumns = if (fitsWideGrid(pageWidth)) 8 else 4
+        val desiredColumns = when {
+            sharedHeader && pageWidth >= dp(340) -> 5
+            fitsWideGrid(pageWidth) -> 8
+            else -> 4
+        }
         if (desiredColumns != columns) {
             columns = desiredColumns
             rebuildPages()
@@ -437,7 +451,7 @@ internal class ImeToolPager(
             ensurePage(selectedPage)
         }
         val gap = dp(ImeKeyGeometry.TILE_GAP_DP)
-        val chromeHeight = dp(IME_TOOLBAR_ROW_DP) + dp(24)
+        val chromeHeight = (if (sharedHeader) 0 else dp(IME_TOOLBAR_ROW_DP)) + dp(24)
         val availableWidth = (pageWidth - 2 * dp(IME_PAGE_PADDING_DP)).coerceAtLeast(1)
         val availableHeight = (View.MeasureSpec.getSize(heightMeasureSpec) - chromeHeight - 2 * dp(4)).coerceAtLeast(1)
         val pitch = minOf(dp(IME_TILE_DP) + gap, availableWidth / columns, availableHeight / 2).coerceAtLeast(1)

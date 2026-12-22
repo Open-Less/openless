@@ -297,9 +297,9 @@ internal class ImeTypingPanel(
             computerPanelFrame.visibility != VISIBLE
     private fun coversCandidates() = currentLayer != ImeKeyboardLayer.LETTERS || toolsPanel.visibility == VISIBLE || localPanel != null ||
         body.findViewWithTag<View>("ime-kaomoji-panel") != null || experimentHistory.visibility == VISIBLE
-    internal data class Presentation(val tools:Boolean, val feature:Boolean, val ai:Boolean, val ink:Boolean, val position:Boolean, val scroll:Int, val editor:String?=null, val computer:Boolean=false)
+    internal data class Presentation(val tools:Boolean, val feature:Boolean, val ai:Boolean, val ink:Boolean, val position:Boolean, val scroll:Int, val editor:String?=null, val computer:Boolean=false, val session:ImeComputerStrip.Session?=null)
     fun presentation() = Presentation(toolsExpanded,featureOpen,aiPanelFrame.visibility==VISIBLE,studioInkFrame.visibility==VISIBLE,
-        localPanel?.tag=="ime-position-editor",(localPanel as? ViewGroup)?.getChildAt(0)?.scrollY ?: 0, toolEditor?.tag as? String, computerPanelFrame.visibility==VISIBLE)
+        localPanel?.tag=="ime-position-editor",(localPanel as? ViewGroup)?.getChildAt(0)?.scrollY ?: 0, toolEditor?.tag as? String, computerPanelFrame.visibility==VISIBLE, computerStrip?.session)
     /** Retire a renderer without ending the model's tool ownership. */
     private var rendererDetached=false
     fun detachRenderer() { rendererDetached=true;featureOpen=false;cancelInteractions() }
@@ -309,7 +309,7 @@ internal class ImeTypingPanel(
         studioControls.visibility=if(state.tools && state.editor==null)VISIBLE else GONE
         aiPanelFrame.visibility=if(state.ai)VISIBLE else GONE
         if (state.computer) {
-            if (computerPanelFrame.childCount == 0) buildComputerPanel()
+            buildComputerPanel(state.session)
             computerPanelFrame.visibility = VISIBLE
         } else computerPanelFrame.visibility = GONE
         studioInkFrame.visibility=if(localMode == "handwriting" || (localMode == null && state.ink && studioCanvas != null))VISIBLE else GONE
@@ -847,6 +847,15 @@ internal class ImeTypingPanel(
     private fun showComputerInputPanel() {
         if (computerPanelFrame.visibility == VISIBLE) { closePanels(); return }
         closePanels()
+        if (ImeComputerConnection.isConnected()) {
+            val owner = onRequestFeature("computer")
+            if (owner == null) {
+                android.widget.Toast.makeText(context, "请在普通输入框中确认当前候选后重试", android.widget.Toast.LENGTH_SHORT).show()
+                return
+            }
+            featureOpen = true
+            setStudioOwner(owner)
+        }
         buildComputerPanel()
         onExtensionHeightChanged(toolExtensionHeightPx)
         compactHeader?.visibility = VISIBLE
@@ -854,35 +863,11 @@ internal class ImeTypingPanel(
     }
 
     /** Builds and shows the raised strip without touching other panels. */
-    private fun buildComputerPanel() {
-        val strip = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(palette.key) }
-        }
-        val texts = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        texts.addView(label(if (english) "Input to computer" else "输入到电脑", 15f).apply {
-            gravity = Gravity.START; tag = "ime-computer-title"
-        }, LayoutParams(-1, dp(24)))
-        val online = ImeComputerConnection.isConnected()
-        val endpoint = ImeComputerConnection.endpoint() ?: ImeComputerConnection.lastEndpoint(context)
-        val status = when {
-            online -> if (english) "Connected · $endpoint" else "已连接 · $endpoint"
-            endpoint != null -> if (english) "Pair again · $endpoint" else "重新配对 · $endpoint"
-            else -> if (english) "Scan the computer pairing code" else "扫描电脑端的配对码"
-        }
-        texts.addView(label(status, 12f).apply {
-            gravity = Gravity.START; setTextColor(palette.secondaryText); tag = "ime-computer-status"; maxLines = 2
-        }, LayoutParams(-1, dp(30)))
-        strip.addView(texts, LayoutParams(0, -1, 1f))
-        val action = if (online) (if (english) "Write" else "写入文字") else (if (english) "Connect" else "连接电脑")
-        strip.addView(label(action, 14f).apply {
-            tag = "ime-computer-connect"
-            gravity = Gravity.CENTER
-            isFocusable = true
-            setOnClickListener {
-                // Use a dedicated editor. Never mirror the host field, clipboard or password input.
+    private fun buildComputerPanel(saved: ImeComputerStrip.Session? = null) {
+        val strip = ImeComputerStrip(context, palette, english,
+            session = saved ?: ImeComputerStrip.Session(if (featureOpen) ImeComputerConnection.target.value else null),
+            idle = { studioOwner?.imageInsertionReady("") != false },
+            settings = {
                 val intent = NativeKeyboardSettingsActivity.intent(context, NativeKeyboardSettingsActivity.Destination.Computer)
                     .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
                 try {
@@ -891,20 +876,14 @@ internal class ImeTypingPanel(
                 } catch (_: android.content.ActivityNotFoundException) {
                     android.widget.Toast.makeText(context, if (english) "Connection settings unavailable" else "无法打开连接设置", android.widget.Toast.LENGTH_SHORT).show()
                 }
-            }
-        }, LayoutParams(dp(84), dp(44)))
-        strip.addView(label("✕", 16f).apply {
-            tag = "ime-computer-close"
-            gravity = Gravity.CENTER
-            contentDescription = if (english) "Close" else "关闭"
-            setTextColor(palette.secondaryText)
-            isFocusable = true
-            setOnClickListener { closePanels() }
-        }, LayoutParams(dp(40), dp(40)))
+            }, close = { closePanels() })
         computerPanelFrame.removeAllViews()
         computerPanelFrame.addView(strip, FrameLayout.LayoutParams(-1, -1).apply { setMargins(dp(8), dp(4), dp(8), dp(4)) })
         computerPanelFrame.visibility = VISIBLE
     }
+
+    internal val computerStrip: ImeComputerStrip?
+        get() = (computerPanelFrame.getChildAt(0) as? ImeComputerStrip)?.takeIf { featureOpen && computerPanelShowing }
 
     /** True while the raised 输入到电脑 strip is showing. */
     internal val computerPanelShowing: Boolean get() = computerPanelFrame.visibility == VISIBLE
@@ -1723,8 +1702,16 @@ internal class ImeTypingPanel(
         clipToPadding = false
     }
     private var preeditExpanded = false
+    private fun featureAllowsPreedit(): Boolean {
+        if (!featureOpen || computerPanelFrame.visibility == VISIBLE) return true
+        if (toolEditor?.isTranslation != true || currentLanguage != ImeTypingLanguage.PINYIN) return false
+        // Tool drafts also publish the adopted Chinese source. Don't repeat it in the spelling pill.
+        val draft = candidatePreedit.orEmpty()
+        return ImePinyinSpace.spelling(draft) || (studioOwner?.t9Enabled == true &&
+            draft.all { it in '0'..'9' || it == '\'' } && draft.any { it in '0'..'9' })
+    }
     private fun showPreedit() = !candidatePreedit.isNullOrEmpty() && (!shellManaged || currentLanguage == ImeTypingLanguage.PINYIN) &&
-        !coversCandidates() && !listening && !processing && !holdingVoice && !featureOpen && studioInkFrame.visibility != VISIBLE
+        !coversCandidates() && !listening && !processing && !holdingVoice && featureAllowsPreedit() && studioInkFrame.visibility != VISIBLE
     private fun updatePreeditVisibility() {
         preeditControls?.let { slot ->
             // The editable pinyin pill owns its caret, split boundaries and scrolling.
@@ -1992,7 +1979,9 @@ internal class ImeTypingPanel(
                 }, LayoutParams(LayoutParams.MATCH_PARENT, dp(24)))
                 setOnClickListener { if (!listening && !processing) { action() } }
             }
-        }, uiTrace), FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        }, uiTrace).also { pager ->
+            if (compactHeader != null) pager.attachTabs(topSlot)
+        }, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
 
     private fun createVoiceSheet() = ImeVoiceOverlay(context, palette).also {
@@ -2314,19 +2303,19 @@ internal class ImeTypingPanel(
         val math = mathRows()
         val strip = if (quickChipVisible) compactHeader == null else candidates.isNotEmpty() || !candidatePreedit.isNullOrEmpty()
         val showMath = math && !hasSubPanel() && currentLayer != ImeKeyboardLayer.LETTERS
-        symbolQuickRow.visibility = if (symbolsVisible && !hasSubPanel() && compactHeader?.equationVisible != true && !math) VISIBLE else GONE
+        symbolQuickRow.visibility = if (symbolsVisible && !hasSubPanel() && compactHeader?.equationVisible != true && compactHeader?.urgentVisible != true && !math) VISIBLE else GONE
         // The symbol page hides the shared top-left chevron; a nested panel restores it.
         compactHeader?.setTopLeftHidden(symbolQuickRow.visibility == VISIBLE)
         liveSuggestionStrip.visibility = if (liveSuggestionStrip.childCount > 0 && !quickChipVisible && !math) VISIBLE else GONE
         candidateStrip.visibility = if ((!coversCandidates() || showMath) && strip) VISIBLE else GONE
         compactHeader?.setCandidatesActive(candidateStrip.visibility == VISIBLE && currentLayer != ImeKeyboardLayer.NUMBERS)
     }
-    fun setClipboardSuggestion(label: String?, onPaste: () -> Unit, onDismiss: () -> Unit, equation: String? = null) {
+    fun setClipboardSuggestion(label: String?, onPaste: () -> Unit, onDismiss: () -> Unit, equation: String? = null, urgent: Boolean = false) {
         val revision = ++chipRevision
         val visible = label?.takeIf { it.isNotBlank() && candidatePreedit.isNullOrEmpty() &&
             !(localMode == "handwriting" && candidates.isNotEmpty()) }
         quickChipVisible = visible != null
-        if (compactHeader != null) compactHeader?.setClipboardCapsule(visible, equation) {
+        if (compactHeader != null) compactHeader?.setClipboardCapsule(visible, equation, urgent) {
             if (revision != chipRevision) return@setClipboardCapsule
             setClipboardSuggestion(null, {}, {})
             onPaste()
@@ -2461,6 +2450,7 @@ internal class ImeTypingPanel(
     private fun updateGridAccessibility() {
         // A nested panel replaces the symbol shortcuts, but keeps the shared back arrow.
         val nested = hasReplacingPanel() || candidateExpanded
+        topSlot.findViewWithTag<View>("ime-tools-tabs")?.visibility = toolsPanel.visibility
         compactHeader?.setPanelExpanded(nested || currentLayer == ImeKeyboardLayer.SYMBOLS, allowChip = !nested)
         updatePreeditVisibility()
         compactHeader?.visibility = if (preeditExpanded && preeditBar.visibility == VISIBLE) INVISIBLE else VISIBLE
@@ -3862,7 +3852,7 @@ internal class ImeTypingPanel(
             val letter = text.value.singleOrNull()?.lowercaseChar() ?: return
             if (letter !in 'a'..'z') return
             if (currentLanguage != ImeTypingLanguage.PINYIN || currentLayer != ImeKeyboardLayer.LETTERS) return
-            if (studioOwner?.blocked == true || toolEditor != null) return
+            if (studioOwner?.blocked == true || toolEditor?.isTranslation == false) return
             val base = candidatePreedit.orEmpty()
             if (base.any { it !in 'a'..'z' && it != '\'' }) return
             val pending = pendingPinyinEcho
