@@ -4,6 +4,7 @@ import type { LiveSnippet } from '../../imeactor/ImeLiveController'
 import { BusinessError } from '@kit.BasicServicesKit'
 
 import { ImeTheme } from '../../inputmethod/ImeTheme'
+import { HEADER_HEIGHT } from '../../inputmethod/KeyboardMetrics'
 // READ_PASTEBOARD 是 user_grant 受限权限：module.json5 声明与签名 Profile 的
 // ACL 只让其可被申请，必须由 UIAbility 弹出系统授权框。IME 扩展没有 UIAbility
 // 上下文，因此首次打开面板且未获长期授权时经 EntryAbility 申请一次；授权后
@@ -11,6 +12,7 @@ import { ImeTheme } from '../../inputmethod/ImeTheme'
 let clipboardPermissionRequested: boolean = false
 @Component
 export struct ImeClipboard {
+  @Link panel: string
   @State phrases: boolean = false
   @LocalStorageProp('clipboardGranted') granted: boolean = false
   @LocalStorageProp('clipboardAutoRead') autoRead: boolean = true
@@ -43,21 +45,8 @@ export struct ImeClipboard {
       // Android centres the 34 dp tab capsule between the header controls and
       // reserves the trailing edge for the phrase add button.
       Row() {
-        // 已获批长期 READ_PASTEBOARD 且自动读取开启时靠 watchClipboard 静默监听；
-        // 否则保留系统安全控件：点按即拿本次前台会话临时读权限
-        // （PasteButtonOnClickResult SUCCESS=0），回调里立刻 getData。
-        // 安全控件样式受系统校验，禁止覆盖 height/font/padding 等样式。
-        if (this.granted && this.autoRead) {
-          Text('剪贴板自动同步中').fontSize(13).fontColor(ImeTheme.label)
-            .accessibilityText('剪贴板自动同步中，复制新文字后自动更新')
-        } else {
-          PasteButton({ icon: PasteIconStyle.LINES, text: PasteDescription.PASTE, buttonType: ButtonType.Capsule })
-            .onClick((e: ClickEvent, result: PasteButtonOnClickResult, error?: BusinessError<void>) => {
-              // error.code 2 = 安全控件样式/可见性校验失败等；把原因透出到状态栏。
-              const detail = error && error.message ? error.message : '';
-              session.grantClipboardFromPasteButton(result === PasteButtonOnClickResult.SUCCESS, detail)
-            })
-        }
+        Text('‹').fontSize('30vp').fontColor(ImeTheme.label).width(38).height(38)
+          .textAlign(TextAlign.Center).accessibilityText('返回键盘').onClick(() => { this.panel = '' })
         Blank()
         // The capsule owns the key background; the accent pill slides underneath
         // the two labels, so the labels must be built after the pill.
@@ -76,11 +65,19 @@ export struct ImeClipboard {
           this.phrases = e.offsetX > 0
         }))
         Blank()
-        Text(this.phrases ? '＋' : '').fontSize(20).fontColor(ImeTheme.label).width(36).height(34)
+        Text(this.phrases ? '＋' : '').fontSize(20).fontColor(ImeTheme.label).width(38).height(38)
           .textAlign(TextAlign.Center)
           .accessibilityText(this.phrases ? '新增常用语' : '')
           .onClick(() => { if (this.phrases) session.settings() })
-      }.width('100%').height(42).alignItems(VerticalAlign.Center)
+      }.width('100%').height(HEADER_HEIGHT).alignItems(VerticalAlign.Center)
+      if (!this.phrases && !this.preview && (!this.granted || !this.autoRead)) {
+        // Keep the system permission control unmodified and away from the tab hit area.
+        PasteButton({ icon: PasteIconStyle.LINES, text: PasteDescription.PASTE, buttonType: ButtonType.Capsule })
+          .onClick((e: ClickEvent, result: PasteButtonOnClickResult, error?: BusinessError<void>) => {
+            const detail = error && error.message ? error.message : ''
+            session.grantClipboardFromPasteButton(result === PasteButtonOnClickResult.SUCCESS, detail)
+          })
+      }
       if (this.preview) {
         Text(this.preview).maxLines(3)
         Row({ space: 24 }) {
@@ -108,7 +105,7 @@ export struct ImeClipboard {
             }, (item: ClipboardEntry) => item.id + ':' + (item.pinned ? '1' : '0'))
             if (!this.entries.length) {
               ListItem() {
-                Text(this.status ? this.status : '暂无剪贴板记录，复制文字后点上方「粘贴」读取')
+                Text(this.status ? this.status : (this.granted && this.autoRead ? '暂无剪贴板记录' : '暂无剪贴板记录，复制文字后点上方「粘贴」读取'))
               }
             }
           }

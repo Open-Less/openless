@@ -3147,12 +3147,18 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
+ "hex",
  "log",
  "openless-core 0.1.0",
  "openless-core 0.1.0 (git+https://github.com/aeoform/openless.git?rev=e4dbf87461bc761f24b7513ca434c244f66d0e92)",
+ "rcgen",
+ "rustls",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite 0.30.0",
 ]
 
 [[package]]

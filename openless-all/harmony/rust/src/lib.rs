@@ -9,6 +9,7 @@ mod native_candidate_filesystem;
 mod omni_channels;
 #[path = "../../../app/shared/remote_tls/mobile_host.rs"]
 mod remote_microphone;
+mod remote_text;
 mod self_test;
 mod siwc;
 mod sync_log;
@@ -1172,6 +1173,9 @@ pub unsafe extern "C" fn openless_invoke(
         std::panic::catch_unwind(|| {
             let command = text(command)?;
             let args: Value = serde_json::from_str(&text(args)?).map_err(|e| e.to_string())?;
+            if command == "remote_text" {
+                return remote_text::call(args);
+            }
             if command == "remote_microphone" {
                 return remote_microphone::call(args);
             }

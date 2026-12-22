@@ -362,6 +362,7 @@ export struct ImeExpandedCandidates {
 export struct ImeHeaderBar {
   @Link panel: string
   @Link raisedPanel: string
+  @Prop raiseHeight: number = 0
   private headerHeight(): number { return this.panel === '候选' ? PREEDIT_HEIGHT : HEADER_HEIGHT }
   @LocalStorageProp('preedit') @Watch('compositionChanged') draft: string = ''
   @LocalStorageProp('preeditCandidates') inlinePreedit: boolean = false
@@ -427,8 +428,9 @@ export struct ImeHeaderBar {
   // the user edits them in 定制工具栏 instead of them being hardcoded here.
   @LocalStorageProp('toolbarActions') slots: string[] = []
   private visibleSlots(): string[] {
-    // Keep empty positions in the editor, not in the displayed toolbar.
-    return this.slots.slice(0, IME_TOOLBAR_SLOTS).filter((id: string) => id.length > 0)
+    const result = this.slots.slice(0, IME_TOOLBAR_SLOTS)
+    while (result.length < IME_TOOLBAR_SLOTS) result.push('')
+    return result
   }
   // HM-S3: only highlight a slot whose tool actually owns a panel that is
   // open. Action tools (settings / language / system ...) carry panel = '',
@@ -678,7 +680,7 @@ export struct ImeHeaderBar {
         if (this.otp && !this.panel) {
           // OTP chip owns the strip at the head position; normal candidates
           // (if any) keep rendering after it once the code is consumed.
-          Row().width('100%').height(PREEDIT_HEIGHT)
+          if (!this.raiseHeight) { Row().width('100%').height(PREEDIT_HEIGHT) }
           Row() {
             this.otpChip()
             if (this.hasCandidates()) {
@@ -691,7 +693,7 @@ export struct ImeHeaderBar {
         } else if (this.draft && !this.panel) {
           // In inline mode the strip is centred in the full header. Keep the
           // panel height stable so the key hit targets do not move while typing.
-          if (!this.inlinePill()) { Row().width('100%').height(PREEDIT_HEIGHT) }
+          if (!this.raiseHeight && !this.inlinePill()) { Row().width('100%').height(PREEDIT_HEIGHT) }
           Row() {
             if (!this.hasCandidates()) this.brandSlot(38)
             Column() { Candidates({ panel: $panel }) }.layoutWeight(1).height(CANDIDATE_HEIGHT)
@@ -710,7 +712,7 @@ export struct ImeHeaderBar {
         } else if (!this.panel && (this.hasCandidates() || this.otp)) {
           // Candidates own the row: the brand icon (Android updateControls)
           // is hidden so every horizontal vp goes to the strip.
-          Row().width('100%').height(PREEDIT_HEIGHT)
+          if (!this.raiseHeight) { Row().width('100%').height(PREEDIT_HEIGHT) }
           Row() {
             Column() { Candidates({ panel: $panel }) }.layoutWeight(1).height(CANDIDATE_HEIGHT)
           }.height(CANDIDATE_HEIGHT).width('100%')
@@ -727,10 +729,12 @@ export struct ImeHeaderBar {
               Row() {
                 ForEach(this.visibleSlots(), (id: string) => {
                   Stack({ alignContent: Alignment.Center }) {
-                    Stack({ alignContent: Alignment.Center }) {
-                      ImeToolIcon({ glyph: id, iconSize: ImeMetrics.TOOLBAR_ICON, accent: this.slotAccent(id) })
-                    }.width(38).height(38).accessibilityText(imeToolLabel(id))
-                      .onClick(() => this.runSlot(id))
+                    if (id) {
+                      Stack({ alignContent: Alignment.Center }) {
+                        ImeToolIcon({ glyph: id, iconSize: ImeMetrics.TOOLBAR_ICON, accent: this.slotAccent(id) })
+                      }.width(38).height(38).accessibilityText(imeToolLabel(id))
+                        .onClick(() => this.runSlot(id))
+                    }
                   }.layoutWeight(1).height(38)
                 }, (id: string, index: number) => `pinned:${index}:${id}`)
               }.layoutWeight(1)
@@ -748,13 +752,14 @@ export struct ImeHeaderBar {
           }.height(40).width('100%').padding({ left: 12, right: 12 })
         }
       }.height(this.headerHeight()).width('100%').justifyContent(FlexAlign.Center)
+        .position({ x: 0, y: this.raiseHeight })
       if (this.draft && (!this.panel || this.panel === '候选')) {
         // HM-T1: clean floating capsule — no grey drop shadow band below it
         // and no grey outline; the elevated surface alone separates the pill
         // from the keyboard ground.
         Row() {
           this.pinyinBar()
-        }.position({ x: 4, y: this.inlinePill() ? (HEADER_HEIGHT - CANDIDATE_HEIGHT) / 2 : 0 })
+        }.position({ x: 4, y: this.inlinePill() ? this.raiseHeight + (HEADER_HEIGHT - CANDIDATE_HEIGHT) / 2 : 0 })
           .width(this.pillWidth() + 38).height(this.inlinePill() ? CANDIDATE_HEIGHT : PREEDIT_HEIGHT)
           .padding({ left: 6, right: 4 })
           .backgroundColor(ImeTheme.elevated).borderRadius(9)
@@ -766,6 +771,7 @@ export struct ImeHeaderBar {
       // header PanGesture so candidate taps/scrolls underneath are never
       // intercepted by gesture arbitration.
       Row().width('100%').height(this.panel === '候选' ? 0 : HEADER_HEIGHT)
+        .position({ x: 0, y: this.raiseHeight })
         .hitTestBehavior(this.inlinePill() ? HitTestMode.None : HitTestMode.Transparent)
         .gesture(PanGesture({ direction: PanDirection.All, distance: 40 })
           .onActionEnd((event: GestureEvent) => {
@@ -774,7 +780,7 @@ export struct ImeHeaderBar {
             if (dy > 100 && dy > Math.abs(dx) * 1.2) session.hide()
             else if (Math.abs(dx) > 80 && Math.abs(dx) > Math.abs(dy) * 1.4) this.onStep(dx < 0 ? 1 : -1)
           }))
-    }.height(this.headerHeight()).width('100%')
+    }.height(this.headerHeight() + this.raiseHeight).width('100%')
       .onAreaChange((_old: Area, area: Area) => { this.headerWidth = Number(area.width) })
   }
 }

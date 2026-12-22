@@ -49,12 +49,12 @@ export struct ImeModeSwitcher {
     }).catch(() => { this.loading = false })
   }
 
-  private badge(id: string): string {
-    if (id === '拼音二十六键') return '26'
-    if (id === '拼音九键') return '9'
-    if (id === '手写') return '手'
-    if (id === '五笔键盘') return '五'
-    return '笔'
+  private modeIcon(id: string): ResourceStr {
+    if (id === '拼音九键') return $r('app.media.ime_number')
+    if (id === '手写') return $r('app.media.ime_handwrite')
+    if (id === '五笔键盘') return $r('app.media.ime_font')
+    if (id === '笔画键盘') return $r('app.media.ime_swipe')
+    return $r('app.media.ime_keyboard')
   }
 
   private chooseSystem(entry: SystemImeEntry): void {
@@ -81,8 +81,8 @@ export struct ImeModeSwitcher {
 
   @Builder modeRow(id: string, i: number) {
     Row() {
-      Text(this.badge(id)).width(28).textAlign(TextAlign.Center)
-        .fontSize('12vp').fontColor(ImeTheme.secondary).maxLines(1)
+      Image(this.modeIcon(id)).width(18).height(18).margin({ left: 5, right: 5 }).objectFit(ImageFit.Contain)
+        .fillColor(currentKeyboardModeId(this.currentKeyboard) === id ? ImeTheme.accent : ImeTheme.secondary)
       Text(IME_MODE_FULL_LABELS[i]).layoutWeight(1).fontSize('13vp')
         .fontColor(currentKeyboardModeId(this.currentKeyboard) === id ? ImeTheme.accent : ImeTheme.label)
         .fontWeight(currentKeyboardModeId(this.currentKeyboard) === id ? FontWeight.Medium : FontWeight.Normal)
@@ -99,8 +99,8 @@ export struct ImeModeSwitcher {
 
   @Builder systemRow(entry: SystemImeEntry) {
     Row() {
-      Text(entry.current ? '●' : '○').width(28).textAlign(TextAlign.Center)
-        .fontSize('10vp').fontColor(entry.current ? ImeTheme.accent : ImeTheme.secondary)
+      Image($r('app.media.ime_switch')).width(18).height(18).margin({ left: 5, right: 5 }).objectFit(ImageFit.Contain)
+        .fillColor(entry.current ? ImeTheme.accent : ImeTheme.secondary)
       Text(entry.label).layoutWeight(1).fontSize('13vp').maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .fontColor(entry.current ? ImeTheme.accent : ImeTheme.label)

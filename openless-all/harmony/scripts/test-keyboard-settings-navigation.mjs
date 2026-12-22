@@ -39,9 +39,9 @@ for (const pref of ['doubleSpace', 'autoSpaceLetters', 'autoSpaceDigits', 'preed
 }
 assert.match(key, /@LocalStorageProp\('keyFontSize'\) preferredFont[\s\S]*this\.preferredFont \/ 22/);
 assert.match(header, /@LocalStorageProp\('preeditCandidates'\) inlinePreedit: boolean = false/);
-assert.match(header, /if \(!this\.inlinePill\(\)\) \{ Row\(\)\.width\('100%'\)\.height\(PREEDIT_HEIGHT\)/);
+assert.match(header, /if \(!this\.raiseHeight && !this\.inlinePill\(\)\) \{ Row\(\)\.width\('100%'\)\.height\(PREEDIT_HEIGHT\)/);
 assert.match(header, /left: this\.inlinePill\(\) \? this\.pillWidth\(\) \+ 42 : 0/);
-assert.match(header, /y: this\.inlinePill\(\) \? \(HEADER_HEIGHT - CANDIDATE_HEIGHT\) \/ 2 : 0/);
+assert.match(header, /y: this\.inlinePill\(\) \? this\.raiseHeight \+ \(HEADER_HEIGHT - CANDIDATE_HEIGHT\) \/ 2 : 0/);
 assert.match(header, /this\.inlinePill\(\) \? HitTestMode\.None : HitTestMode\.Transparent/);
 assert.match(header, /const x = p\.x \+ this\.pillScroll/);
 assert.equal(header.match(/this\.pinyinBar\(\)/g).length, 1);
@@ -124,4 +124,48 @@ if (stripTypeScriptTypes) {
     }
   }
 }
+
+// Run the same slot normalisation on edit, save and reopen, including old compact CSV.
+const panelSource = readFileSync(new URL('entry/src/main/ets/pages/InputMethodPanel.ets', root), 'utf8');
+const functionPanels = readFileSync(new URL('entry/src/main/ets/components/ime/ImeFunctionPanels.ets', root), 'utf8');
+const modes = readFileSync(new URL('entry/src/main/ets/components/ime/ImeModeSwitcher.ets', root), 'utf8');
+const slotsBody = inputSession.match(/private toolbarSlots\(slots: string\[\]\): string\[\] \{([\s\S]*?)\n  \}/)[1];
+const storage = { toolbarActionAllowed: id => ['photo', 'translation', 'computer', 'settings', 'clipboard'].includes(id),
+  toolbarSlots: Function('slots', 'const IME_TOOLBAR_SLOTS = 4;\n' + slotsBody.replace(': string[]', '')) };
+const loadBody = inputSession.match(/if \(typeof toolbar === 'string'\) \{([\s\S]*?)\n        \}/)[1];
+const defaults = ['polish', 'translation', 'computer', 'settings'];
+const restore = Function('toolbar', 'IME_TOOLBAR_DEFAULT', 'imeStorage', loadBody.replace(': string', ''));
+const load = toolbar => {
+  let result;
+  restore.call(storage, toolbar, defaults, { setOrCreate: (_, v) => { result = v; } });
+  return result;
+};
+assert.deepEqual(load('layout,emoji,clipboard,settings'), defaults);
+assert.deepEqual(load('camera,settings'), ['photo', 'settings', '', '']);
+assert.deepEqual(load('system,settings,modes,photo'), ['', 'settings', '', 'photo']);
+for (const slots of [['photo', '', 'computer', 'settings'], ['', '', '', ''], ['', 'translation', '', '']]) {
+  assert.deepEqual(load(storage.toolbarSlots(slots).join(',')), slots);
+}
+assert.match(inputSession, /const cleanSlots = this\.toolbarSlots\(slots\)[\s\S]*this\.saveToolbarActions\(cleanSlots\)/);
+assert.match(panelSource, /item === id \? '' : item/);
+assert.match(functionPanels, /const empty = next\.indexOf\(''\)[\s\S]*next\[empty\] = id/);
+assert.doesNotMatch(panelSource.slice(panelSource.indexOf('@Builder toolbarPreviewSlot'), panelSource.indexOf('@Builder inkHeader')), /backgroundColor\(ImeTheme\.key\)/);
+const visible = Function('IME_TOOLBAR_SLOTS', header.match(/private visibleSlots\(\): string\[\] \{([\s\S]*?)\n  \}/)[1]);
+assert.deepEqual(visible.call({ slots: ['photo', '', 'settings'] }, 4), ['photo', '', 'settings', '']);
+const raise = Function('PREEDIT_HEIGHT', panelSource.match(/private raiseHeight\(\): number \{([\s\S]*?)\n  \}/)[1]);
+assert.equal(raise.call({ fixed: () => true }, 18), 18);
+for (const change of [{ fixed: () => false }, { raisedPanel: '翻译' }, { panel: '候选' }, { panel: '数字' },
+  { keyboard: '手写', zh: true, inkWords: ['好'] }]) assert.equal(raise.call({ fixed: () => true, ...change }, 18), 0);
+assert.match(panelSource, /height\(this\.surfaceHeight\(\)\)\.backgroundColor\(ImeTheme\.keyboard\)/);
+assert.match(panelSource, /this\.surfaceHeight\(\) \+ this\.raiseHeight\(\)/);
+assert.match(header, /this\.headerHeight\(\) \+ this\.raiseHeight/);
+assert.match(key, /this\.modeTap\) \{\s*Image\(\$r\('app.media.ime_keyboard'\)/);
+assert.match(key, /label: '符号'/);
+assert.match(modes, /Image\(this\.modeIcon\(id\)\)/);
+assert.match(modes, /app.media.ime_switch/);
+const brand = header.slice(header.indexOf('@Builder brand()'), header.indexOf('@Builder brandSlot('));
+assert.doesNotMatch(brand, /数字/);
+assert.match(brand, /else if \(this\.panel === '工具'\)[\s\S]*else \{[\s\S]*app.media.openless_icon/);
+const numeric = readFileSync(new URL('entry/src/main/ets/components/ime/ImeSymbolKeyboard.ets', root), 'utf8');
+assert.match(numeric, /this\.numericKey\('符号'/);
 console.log('Harmony keyboard settings navigation contract PASS');

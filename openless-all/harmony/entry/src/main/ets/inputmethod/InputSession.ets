@@ -996,6 +996,19 @@ class InputSession {
   actorCandidateLabel(row:LiveRow):string{return /^[0-9]+$/.test(row.id)?(this.liveDecoder?.label(imeStorage.get<string>('preedit')||'',row.text)||row.text):row.text;}
   manageSystemData():void{if(!this.live?.canHandoff()&&this.live)return;this.stopLive();this.context?.startAbility({bundleName:'openless.hm.com',abilityName:'ImeSystemDataAbility'}).catch(()=>{imeStorage.setOrCreate('status','原生系统资料管理界面不可用');});}
   voiceWord(revision:string,word:number,alternative:number):void{if(this.voiceStreaming&&!this.privacyRestricted()&&imeStorage.get<string>('voicePhase')==='review')this.voice.chooseWord(revision,word,alternative);}
+  openComputerPairing(endpoint: string): void {
+    if (!this.context) return;
+    this.context.startAbility({ bundleName: 'openless.hm.com', abilityName: 'EntryAbility',
+      parameters: { route: 'remote-computer/' + endpoint } })
+      .catch(() => this.setKeyboardNotice('请在输入法设置中打开“输入到电脑”'));
+  }
+  remoteSelectionText(): string {
+    if (!this.client || !this.fullAccess() || this.privacyRestricted() ||
+      imeStorage.get<boolean>('editorVerified') !== true || imeStorage.get<boolean>('password') !== false ||
+      !this.observedText || this.selectionBegin < 0 || this.selectionEnd <= this.selectionBegin ||
+      this.selectionEnd > this.observedText.length) return '';
+    return this.observedText.slice(this.selectionBegin, this.selectionEnd);
+  }
   actorTextCard():void{const actor=this.live;const context=this.context;const generation=this.generation;if(!actor||!context||this.privacyRestricted())return;actor.localCardSource((text:string)=>{if(this.live!==actor||this.generation!==generation||this.privacyRestricted())return;context.startAbility({bundleName:'openless.hm.com',abilityName:'ImeTextCardAbility',parameters:{cardText:text}}).catch(()=>{imeStorage.setOrCreate('status','本地文字卡片界面不可用');});});}
   actorSystemCode():void{if(!this.live||this.privacyRestricted()||!this.context)return;imeStorage.setOrCreate('status',systemCodeStatus(this.context));}
   actorProConfig():LiveProConfig{
@@ -1853,28 +1866,11 @@ class InputSession {
           // user edits and any unknown id intact.
           const legacy = toolbar.split(',').map((item: string) => item === 'emoji' ? 'kaomoji' :
             item === 'camera' ? 'photo' : item === 'layout' || item === 'inputMethods' ? 'modes' :
-              item === 'voice' || item === 'hidden' ? 'clipboard' : item)
-            // QA: modes/system 已下线为顶栏槽位（imeToolbarActionKnown 目录里仍留条目
-            // 供工具页/旧引用，但不应再渲染为顶栏图标）。老存档里残留的这两项在加载时
-            // 无条件过滤为空槽占位（保持槽位数与空槽渲染语义），防止残留图标。
-            .map((item: string) => item === 'modes' || item === 'system' ? '' : item);
-          // legacy[0] was already mapped layout -> modes above, so the dead
-          // 'layout' check never fired and users who kept Android's default
-          // four slots kept modes/kaomoji/clipboard/settings instead of the
-          // Harmony default. Compare the mapped ids.
-          const actions = legacy.length === IME_TOOLBAR_SLOTS && legacy[0] === 'modes' &&
-            legacy[1] === 'kaomoji' && legacy[2] === 'clipboard' && legacy[3] === 'settings'
-            ? IME_TOOLBAR_DEFAULT.slice() : legacy;
-          if (actions.length === IME_TOOLBAR_SLOTS && actions.every((action: string) => this.toolbarActionAllowed(action))) {
-            imeStorage.setOrCreate('toolbarActions', actions);
-          } else if (actions.length > 0 && actions.length < IME_TOOLBAR_SLOTS &&
-            actions.every((action: string) => action === '' || this.toolbarActionAllowed(action))) {
-            // 编辑器删槽后 <4 项的合法状态（安卓空槽常驻）：保留原样（含空串
-            // 占位），头部空槽由 slotAt='' 跳过渲染，与少于 4 的草稿一致。
-            imeStorage.setOrCreate('toolbarActions', actions);
-          } else {
-            imeStorage.setOrCreate('toolbarActions', IME_TOOLBAR_DEFAULT.slice());
-          }
+              item === 'voice' || item === 'hidden' ? 'clipboard' : item);
+          // Recognise the legacy default before retiring the old mode slot.
+          const actions = legacy.join(',') === 'modes,kaomoji,clipboard,settings'
+            ? IME_TOOLBAR_DEFAULT.slice() : this.toolbarSlots(legacy);
+          imeStorage.setOrCreate('toolbarActions', actions);
         }
         if (typeof toolOrder === 'string' && toolOrder.length > 0) {
           // Keep only known tools; unknown ids from an older build are dropped
@@ -2729,7 +2725,16 @@ class InputSession {
   }
 
   private toolbarActionAllowed(action: string): boolean {
-    return imeToolbarActionKnown(action);
+    return action !== 'modes' && action !== 'system' && imeToolbarActionKnown(action);
+  }
+
+  private toolbarSlots(slots: string[]): string[] {
+    const result: string[] = [];
+    for (let i = 0; i < IME_TOOLBAR_SLOTS; i++) {
+      const id = slots[i] || '';
+      result.push(this.toolbarActionAllowed(id) && !result.includes(id) ? id : '');
+    }
+    return result;
   }
 
   /**
@@ -2801,22 +2806,15 @@ class InputSession {
    * Android ImeToolbarEditor.confirm(): one draft, one write. The editor
    * edits a local copy; nothing reaches the header/tool page until 确认.
    * `tools` is the visible tool-page order (hidden tools already appended
-   * as the saved tail); empty slots are trimmed then refilled to 4 by
-   * header consumers via toolbarActions' defaults.
+   * as the saved tail); empty positions remain in the serialized slot list.
    */
   confirmToolbarEditor(slots: string[], tools: string[]): void {
-    const cleanSlots: string[] = []
-    for (const id of slots) {
-      if (this.toolbarActionAllowed(id) && !cleanSlots.includes(id)) cleanSlots.push(id)
-    }
+    const cleanSlots = this.toolbarSlots(slots)
     const cleanTools: string[] = tools.filter((id: string) => imeToolKnown(id))
     if (!cleanTools.includes('customize')) cleanTools.push('customize')
     if (cleanTools.length === 0) return
     this.saveImeTools(cleanTools)
-    // 安卓可见集可为 0..4（空槽位常驻），故 <4 也要落盘；HeaderBar 对空槽
-    // 渲染跳过（slotAt 为空不显示图标），加载侧则要求恰好 4 项否则回默认，
-    // 因此重启后少于 4 的自定义会回退默认——这是既有加载契约，不在此批改。
-    if (cleanSlots.length <= 4) this.saveToolbarActions(cleanSlots)
+    this.saveToolbarActions(cleanSlots)
   }
 
   moveToolbarAction(slot: number, delta: number): void {

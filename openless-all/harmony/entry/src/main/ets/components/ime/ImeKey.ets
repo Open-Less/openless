@@ -791,6 +791,9 @@ export struct ImeKey {
           if (this.shiftState === 2) { Rect().width(15).height(2.2).fill('#1CC58E') }
         }.alignItems(HorizontalAlign.Center).justifyContent(FlexAlign.Center)
       }.width('100%').height('100%')
+    } else if (this.modeTap) {
+      Image($r('app.media.ime_keyboard')).width(23).height(23).objectFit(ImageFit.Contain)
+        .fillColor(this.ink()).hitTestBehavior(HitTestMode.None)
     } else if (this.language) {
       // Android renders 中/英 (never "EN"): the target language is named in Chinese.
       // HM-R5: explicit centre alignment (see deleteSteps branch above).

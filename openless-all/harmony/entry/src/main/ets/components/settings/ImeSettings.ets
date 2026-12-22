@@ -500,7 +500,7 @@ export struct ImeSettings {
       }
       if (this.group === 'experimental') {
         SettingsSection({ title: '跨端连接' }) {
-          RowItem({ title: 'LAN 远程麦克风配对', subtitle: '原生 TLS 配对，必须校验对端，不自动连接', showChevron: true, onTap: () => { this.getUIContext().getRouter().pushUrl({ url: 'pages/RemoteMicrophonePage' }).catch(() => notify('配对页面不可用')); } })
+          RowItem({ title: '输入到电脑', subtitle: '扫码配对、管理电脑或使用远程麦克风', showChevron: true, onTap: () => { this.getUIContext().getRouter().pushUrl({ url: 'pages/RemoteMicrophonePage' }).catch(() => notify('配对页面不可用')); } })
         }
       }
     }.width('100%').enabled(this.ready && !this.busy)

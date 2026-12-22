@@ -92,6 +92,12 @@ struct Index {
   private onDeepLink(): void {
     const route: string = this.deepLinkRoute;
     if (!this.deepLinkActive || this.deepLinkOverlayOpen || this.deepLinkBatchBusy || route.length === 0) return;
+    if (route.startsWith('remote-computer/')) {
+      Store.put<string>('deepLinkRoute', '');
+      this.getUIContext().getRouter().pushUrl({ url: 'pages/RemoteMicrophonePage',
+        params: { endpoint: route.slice('remote-computer/'.length) } }).catch(() => {});
+      return;
+    }
     if (Nav.openDeepLink(route) && AppStorage.get<string>('deepLinkRoute') === route) {
       Store.put<string>('deepLinkRoute', '');
     }

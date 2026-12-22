@@ -8,6 +8,7 @@ edition = "2021"
 crate-type = ["cdylib"]
 
 [dev-dependencies]
+rcgen = "0.14.10"
 openless-core = { path = "../../app/crates/openless-core", features = ["test-filesystem"] }
 
 [dependencies]
@@ -16,6 +17,11 @@ native_candidate_core = { package = "openless-core", git = "https://github.com/a
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 futures-util = "0.3"
-tokio = { version = "1", features = ["rt-multi-thread", "time", "net"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "net", "sync", "macros"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-tungstenite = "0.30.0"
+sha2 = "0.11.1"
+hex = "0.4.3"
 base64 = "0.22"
 log = "0.4"

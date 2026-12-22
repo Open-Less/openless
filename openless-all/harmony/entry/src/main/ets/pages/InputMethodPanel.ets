@@ -137,14 +137,14 @@ struct InputMethodPanel {
   }
   private initToolbarDraft(): void {
     const stored: string[] = imeStorage.get<string[]>('toolbarActions') || []
-    this.toolbarDraftSlots = stored.filter((id: string) => id !== '').slice()
+    this.toolbarDraftSlots = stored.slice()
     this.toolbarDraftTools = session.imeToolOrder()
   }
   private removeToolbarSlot(id: string): void {
     // HM-Q5：删槽在 animateTo 内改草稿，配合槽位 .transition() 做平滑
     // 收起/位移过渡（减动效时 raisedDuration() 为 0，瞬时完成）。
     this.getUIContext().animateTo({ duration: this.raisedDuration(), curve: Curve.EaseOut }, () => {
-      this.toolbarDraftSlots = this.toolbarDraftSlots.filter((item: string) => item !== id)
+      this.toolbarDraftSlots = this.toolbarDraftSlots.map((item: string) => item === id ? '' : item)
     })
   }
   private cancelToolbarEdit(): void {
@@ -242,8 +242,7 @@ struct InputMethodPanel {
   private fixed(): boolean { return this.mode !== 'floating' && this.mode !== 'voice' }
   private sidePad(): number {
     if (!this.fixed()) return 0
-    const wide = this.keyboardWidth + this.leftInset + this.rightInset >= 588
-    return Math.max(wide ? 19 : 0, this.sideInset)
+    return Math.min(this.sideInset, Math.max(0, (this.keyboardWidth - 180) / 2))
   }
   private tail(): number { return 8 + (this.fixed() ? PREEDIT_HEIGHT : FLOAT_HANDLE_VP) }
   private bottomBand(): number {
@@ -257,10 +256,15 @@ struct InputMethodPanel {
     return Math.max(0, base - this.tail() - HEADER_HEIGHT)
   }
   private contentHeight(): number {
-    return this.body() + (this.panel === '候选' ? CANDIDATE_HEIGHT : 0)
+    return this.body() + (this.panel === '候选' ? CANDIDATE_HEIGHT : (this.panel === '剪贴板' ? HEADER_HEIGHT : 0))
   }
   private cardSlot(): number {
     return Math.min(this.extensionVp, raisedExtensionHeight(this.raisedPanel))
+  }
+  private raiseHeight(): number {
+    // Borrow the native window's existing transparent reserve, never key space.
+    if (!this.fixed() || this.raisedPanel || this.panel || (this.keyboard === '手写' && this.zh && this.inkWords.length > 0)) return 0
+    return PREEDIT_HEIGHT
   }
   private surfaceHeight(): number {
     const content = this.body() + HEADER_HEIGHT + this.bottomBand() + this.cardSlot()
@@ -316,7 +320,7 @@ struct InputMethodPanel {
     Stack() {
       Stack({ alignContent: Alignment.Center }) {
         ImeToolIcon({ glyph: id, iconSize: ImeMetrics.TOOLBAR_ICON })
-      }.width(38).height(38).borderRadius(19).backgroundColor(ImeTheme.key)
+      }.width(38).height(38)
       Text('−').fontSize('13vp').fontColor(Color.White).fontWeight(FontWeight.Bold)
         .width(17).height(17).borderRadius(8.5).textAlign(TextAlign.Center)
         .backgroundColor(ImeTheme.error)
@@ -336,19 +340,18 @@ struct InputMethodPanel {
     Row() {
       Stack({ alignContent: Alignment.Center }) {
         Text('✕').fontSize('16vp').fontColor(ImeTheme.label)
-      }.width(38).height(38).borderRadius(19).backgroundColor(ImeTheme.key)
+      }.width(38).height(38)
         .accessibilityText('取消工具栏编辑').onClick(() => this.cancelToolbarEdit())
-      // Keep all four positions in edit mode. The normal header distributes
-      // only occupied positions between the same two 38vp end buttons.
+      // Match the four stable positions in the normal header.
       Row() {
         ForEach([0, 1, 2, 3], (index: number) => {
           Stack({ alignContent: Alignment.Center }) {
-            if (index < this.toolbarDraftSlots.length) {
+            if (this.toolbarDraftSlots[index]) {
               this.toolbarPreviewSlot(this.toolbarDraftSlots[index])
             } else {
               Stack({ alignContent: Alignment.Center }) {
                 Text('＋').fontSize('16vp').fontColor(ImeTheme.secondary)
-              }.width(38).height(38).borderRadius(19).backgroundColor(ImeTheme.key)
+              }.width(38).height(38)
                 .accessibilityText('空槽，从下方添加工具')
             }
           }.layoutWeight(1).height(38)
@@ -425,7 +428,7 @@ struct InputMethodPanel {
     // displayX/displayY 是应用屏幕坐标系（单位 vp —— SDK TouchObject
     // 文档明确标注），原生窗口随 moveTo 移动不会漂移。切勿再除以 density：
     // 那会把位移缩小 density 倍（HM 复核修复）。
-    if (this.mode !== 'floating' || this.panel === '键盘大小' || e.type === TouchType.Cancel) {
+    if (this.mode !== 'floating' || this.cornerId >= 0 || this.panel === '键盘大小' || e.type === TouchType.Cancel) {
       if (this.movePointer >= 0) panelLayout.endMove()
       this.movePointer = -1
       return
@@ -447,16 +450,61 @@ struct InputMethodPanel {
       panelLayout.endMove()
     }
   }
+  private cornerId: number = -1
+  private cornerEdge: string = ''
+  private cornerStart: number[] = []
+  private cornerTouch(edge: string, e: TouchEvent): void {
+    e.stopPropagation()
+    const point = e.changedTouches.find((p: TouchObject) => e.type === TouchType.Down || p.id === this.cornerId)
+    if (e.type === TouchType.Down) {
+      if (!point || this.cornerId >= 0 || this.movePointer >= 0) return
+      const offset = panelLayout.floatingOffset()
+      this.cornerId = point.id
+      this.cornerEdge = edge
+      this.cornerStart = [this.keyboardWidth + 12, this.heightVp - this.extensionVp, offset[0], offset[1],
+        point.displayX, point.displayY]
+      return
+    }
+    if (edge !== this.cornerEdge || (!point && e.changedTouches.length && e.type !== TouchType.Cancel)) return
+    const start = this.cornerStart
+    if (e.type === TouchType.Cancel) {
+      panelLayout.setFloatingBounds(start[0], start[1], start[2], start[3])
+    } else if (point) {
+      const bounds = panelLayout.floatingResize(edge, start[0], start[1], start[2], start[3],
+        point.displayX - start[4], point.displayY - start[5])
+      panelLayout.setFloatingBounds(bounds[0], bounds[1], bounds[2], bounds[3], e.type === TouchType.Up)
+      this.lastCorner = bounds
+    } else if (e.type === TouchType.Up && this.lastCorner.length > 0) {
+      panelLayout.setFloatingBounds(this.lastCorner[0], this.lastCorner[1], this.lastCorner[2], this.lastCorner[3])
+    }
+    if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
+      this.cornerId = -1
+      this.cornerEdge = ''
+      this.lastCorner = []
+    }
+  }
+  private lastCorner: number[] = []
+  @Builder floatingCorner(edge: string, right: boolean, bottom: boolean) {
+    Stack() {
+      Row().width(11).height(11).borderColor(ImeTheme.secondary)
+        .borderWidth({ left: right ? 0 : 2, right: right ? 2 : 0, top: bottom ? 0 : 2, bottom: bottom ? 2 : 0 })
+        .hitTestBehavior(HitTestMode.None)
+    }.width(24).height(bottom ? 16 : 28)
+      .position({ x: right ? '100%' : 0, y: bottom ? '100%' : 0 })
+      .markAnchor({ x: right ? 24 : 0, y: bottom ? 16 : 0 })
+      .hitTestBehavior(HitTestMode.Block).accessibilityText('拖动缩放悬浮键盘')
+      .onTouch((e: TouchEvent) => this.cornerTouch(edge, e))
+  }
   @Builder floatingControls() {
     Row() {
-      Text('恢复至全屏').fontSize('13vp').fontColor(ImeTheme.label).height('100%').layoutWeight(1)
-        .textAlign(TextAlign.Center).onClick(() => { this.panel = ''; panelLayout.select('standard') })
+      Text('语音').fontSize('13vp').fontColor(ImeTheme.label).height('100%').layoutWeight(1)
+        .textAlign(TextAlign.Center).onClick(() => { this.panel = ''; panelLayout.select('voice') })
       Stack({ alignContent: Alignment.Center }) {
         Row().width(48).height(4).borderRadius(2).backgroundColor(ImeTheme.secondary)
       }.layoutWeight(1).height('100%').accessibilityText('拖动悬浮键盘')
         .onTouch((e: TouchEvent) => this.floatMoveTouch(e))
-      Text('调整大小').fontSize('13vp').fontColor(ImeTheme.label).height('100%').layoutWeight(1)
-        .textAlign(TextAlign.Center).onClick(() => { this.panel = this.panel === '键盘大小' ? '' : '键盘大小' })
+      Text('恢复至全屏').fontSize('13vp').fontColor(ImeTheme.label).height('100%').layoutWeight(1)
+        .textAlign(TextAlign.Center).onClick(() => { this.panel = ''; panelLayout.select('standard') })
     }.height(FLOAT_HANDLE_VP).width('100%')
   }
   build() {
@@ -466,6 +514,10 @@ struct InputMethodPanel {
     // Bottom anchoring keeps the typing surface stationary even when native
     // resize and ArkUI state publication arrive in different frames.
     Stack({ alignContent: this.rightInset > 0 ? Alignment.BottomEnd : Alignment.BottomStart }) {
+    if (this.fixed()) {
+      Row().width('100%').height(this.surfaceHeight()).backgroundColor(ImeTheme.keyboard)
+        .hitTestBehavior(HitTestMode.None)
+    }
     Column() {
       if (this.mode === 'voice') {
         ImeVoice({ panel: $panel, compact: true })
@@ -490,8 +542,8 @@ struct InputMethodPanel {
           // matching the pinyin candidate strip instead of appearing inside
           // the handwriting body beneath it.
           this.inkHeader()
-        } else {
-          ImeHeaderBar({ panel: $panel, raisedPanel: $raisedPanel, onStep: (direction: number) => this.stepMode(direction) })
+        } else if (this.panel !== '剪贴板') {
+          ImeHeaderBar({ panel: $panel, raiseHeight: this.raiseHeight(), raisedPanel: $raisedPanel, onStep: (direction: number) => this.stepMode(direction) })
         }
         Stack({ alignContent: Alignment.TopStart }) {
           Column() {
@@ -509,7 +561,7 @@ struct InputMethodPanel {
             // Android keeps the symbol page open until × closes it; the page never
             // carries a lock toggle, so it is always sticky.
             ImeSymbolKeyboard({ panel: $panel, h: this.keyHeight() })
-          } else if (this.panel !== '键盘大小' && (this.panel || (this.keyboard === '手写' && this.zh))) {
+          } else if ((this.panel !== '键盘大小' && this.panel !== '') || (this.keyboard === '手写' && this.zh)) {
             ImeFunctionPanels({ panel: $panel, raisedPanel: $raisedPanel, keyboard: $keyboard, h: this.keyHeight(), draftSlots: $toolbarDraftSlots, draftTools: $toolbarDraftTools })
           } else if (this.keyboard === '笔画键盘' && this.zh) {
             ImeStrokeKeyboard({ panel: $panel, keyboard: $keyboard, h: this.keyHeight() })
@@ -533,7 +585,7 @@ struct InputMethodPanel {
           Column().width('100%').height(this.bottomBand()).backgroundColor(Color.Transparent)
         }
       }
-    }.width('100%').height(this.mode === 'voice' ? '100%' : this.surfaceHeight())
+    }.width('100%').height(this.mode === 'voice' ? '100%' : this.surfaceHeight() + this.raiseHeight())
     // Single-hand edge (spec G1 #1.6): PanelLayout publishes the pad that
     // keeps the narrowed keyboard at the chosen edge; the base 5vp is the
     // ordinary content margin in every other form.
@@ -546,12 +598,18 @@ struct InputMethodPanel {
     // only the centred mic row paints. Typing surfaces keep the panel tint.
     // HM-Q3 悬浮键盘四周圆角：外层容器统一 16vp 圆角 + 裁剪 + 柔和阴影
     // （固定/单手全宽窗口阴影被相邻面盖住、无视觉副作用）。
-    .backgroundColor(this.mode === 'voice' ? Color.Transparent : ImeTheme.keyboard)
+    .backgroundColor(this.mode === 'floating' ? ImeTheme.keyboard : Color.Transparent)
     .borderRadius(this.mode === 'floating' ? 16 : 0).clip(true)
     .shadow(this.mode === 'floating' ? { radius: 24, color: ImeTheme.shadow, offsetY: 6, offsetX: 0 } : { radius: 0, color: Color.Transparent, offsetY: 0, offsetX: 0 })
     if (this.showOneHandRail()) this.oneHandRail()
+    if (this.mode === 'floating' && !this.panel && !this.raisedPanel) {
+      this.floatingCorner('top-left', false, false)
+      this.floatingCorner('top-right', true, false)
+      this.floatingCorner('bottom-left', false, true)
+      this.floatingCorner('bottom-right', true, true)
+    }
     }.width('100%').height('100%')
-    .backgroundColor(this.fixed() ? ImeTheme.keyboard : Color.Transparent)
+    .backgroundColor(Color.Transparent)
     .clip(true)
   }
 }
