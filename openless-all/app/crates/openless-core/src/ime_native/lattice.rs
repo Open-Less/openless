@@ -546,12 +546,13 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
     // Score incoming edges together so a good multi-syllable word sets
     // the floor before the many low-frequency single-character splits.
     let mut incoming = vec![vec![]; n + 1];
+    let lexical_prior = lex.models().lexical_prior();
     for (at, edges) in cache.edges.iter().enumerate() {
         for e in edges
             .iter()
             .chain(fallback.get(at).and_then(Option::as_ref))
         {
-            incoming[e.end].push((at, e, rank::prior(e)));
+            incoming[e.end].push((at, e, lexical_prior(e)));
         }
     }
     graph[0].push(Path {

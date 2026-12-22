@@ -42,9 +42,11 @@ fn external_replay() {
         format_version: 1,
     };
     let model = Arc::new(CompactLm::parse(Arc::new(ResourceOwner::owned(key, bytes))).unwrap());
+    // Match mobile's default single character model without treating it as
+    // a word model. Keep existing replay scripts' combined mode available.
     d.set_models(rank::Models {
         chars: Some(model.clone()),
-        words: Some(model),
+        words: env::var_os("IME_CHAR_ONLY").is_none().then_some(model),
     });
     for row in fs::read_to_string(env::var("IME_CASES").unwrap())
         .unwrap()

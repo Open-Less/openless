@@ -76,6 +76,35 @@ fn particle_cost(previous: &str, text: &str) -> i64 {
     0
 }
 impl Models {
+    /// The mobile character table supplies readings, but its count of one
+    /// carries no frequency information. Recover only that missing prior:
+    /// conditional evidence below already subtracts the unigram score.
+    pub(super) fn lexical_prior(&self) -> impl Fn(&Edge) -> i64 + '_ {
+        let chars = self.chars.as_ref().map(|model| {
+            // Unknown tokens share ID zero. Never boost them, even when the
+            // model has a high unknown probability or no unknown record.
+            let (unknown, _) = model.score_token(&[], "<unk>");
+            (model, unknown.max(-22.0))
+        });
+        move |edge| {
+            let base = prior(edge);
+            let Some((model, floor)) = chars else {
+                return base;
+            };
+            if edge.frequency != 1 || edge.source != Kind::Pinyin {
+                return base;
+            }
+            let mut text = edge.word.chars();
+            if !matches!(text.next(), Some('\u{3400}'..='\u{9fff}')) || text.next().is_some() {
+                return base;
+            }
+            let (unigram, _) = model.score_token(&[], &edge.word);
+            // Convert log2 odds to OLX's 100 * ln(count), capping imputed
+            // counts at 2^14 so they cannot swamp frequent dictionary words.
+            base + ((unigram - floor).clamp(0.0, 14.0) * std::f32::consts::LN_2 * 100.0) as i64
+        }
+    }
+
     pub(super) fn end(&self, word: &str) -> i64 {
         self.words.as_ref().map_or(0, |m| gain(m, &[word], "</s>"))
     }
@@ -148,7 +177,7 @@ mod particle_tests {
     use super::*;
     use crate::ime_resources::{ResourceKey, ResourceOwner};
 
-    fn model() -> Arc<CompactLm> {
+    pub(super) fn model() -> Arc<CompactLm> {
         let header = serde_json::json!({"format":"OLZHNG1","version":1,"order":3,
             "vocabulary":["<unk>","我","的"],"counts":[2,2,1],
             "quantization_bits":8,"backoff_penalty_log2":1.0})
@@ -281,6 +310,23 @@ mod scale_tests {
             initials: 0,
             tier: super::super::phonetic::EXACT,
             spatial: false,
+        }
+    }
+
+    #[test]
+    fn only_unweighted_pinyin_characters_get_a_unigram_prior() {
+        let models = Models {
+            chars: Some(super::particle_tests::model()),
+            words: None,
+        };
+        let score = models.lexical_prior();
+        let single = edge("我", 1);
+        assert!(score(&single) > prior(&single));
+        assert_eq!(Models::default().lexical_prior()(&single), prior(&single));
+        let mut domain = edge("我", 1);
+        domain.source = Kind::Domain;
+        for unchanged in [edge("我", 2), edge("我的", 1), edge("龘", 1), domain] {
+            assert_eq!(score(&unchanged), prior(&unchanged));
         }
     }
 
