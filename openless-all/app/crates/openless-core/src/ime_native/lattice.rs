@@ -24,7 +24,7 @@ pub(super) const MAX_CHOICES: usize = 20;
 fn is_pure_han_choice(text: &str) -> bool {
     !text.is_empty() && text.chars().all(|c| ('\u{3400}'..='\u{9fff}').contains(&c))
 }
-fn limit_choices(choices: &mut Vec<Choice>) {
+fn limit_choices(choices: &mut Vec<Choice>, full_pinyin_end: Option<usize>) {
     // Quotas are by semantic display class, not merely text length. This keeps
     // short words and English entities visible when long sentence candidates
     // are abundant.
@@ -49,7 +49,14 @@ fn limit_choices(choices: &mut Vec<Choice>) {
         };
         // Keep the adaptive whole-sentence window (3/4/5) reachable while the
         // other classes stay bounded; long sentences still use only the top slots.
-        let quota = [5, 4, 10, 6, 4, 3, 2][class];
+        // A four-row cap can hide the fifth homophone of an entire phrase
+        // even when the rest of the page only contains partial spellings.
+        let phrase_slots = if Some(c.bytes.end) == full_pinyin_end {
+            6
+        } else {
+            4
+        };
+        let quota = [5, phrase_slots, 10, 6, 4, 3, 2][class];
         if counts[class] >= quota {
             return false;
         }
@@ -130,6 +137,15 @@ mod span_tests {
             out.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(),
             ["全拼", "简拼", "纠错"]
         );
+    }
+
+    #[test]
+    fn full_phrase_homophones_get_two_extra_slots_but_prefixes_stay_bounded() {
+        for (end, expected) in [(9, 6), (8, 4)] {
+            let mut choices = vec![row(end, "同音词", 0, 1).1; 12];
+            limit_choices(&mut choices, Some(9));
+            assert_eq!(choices.len(), expected);
+        }
     }
 
     #[test]
@@ -665,9 +681,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                 // edge delta. Personal and switch costs remain path-specific.
                 let bit = 1u64 << path.state;
                 if valid & bit == 0 {
-                    memo[path.state] =
-                        lex.models()
-                            .advance_from(path.words, path.history, &edge.word);
+                    memo[path.state] = lex.models().advance_edge(path.words, path.history, edge);
                     valid |= bit;
                 }
                 let (delta, history) = memo[path.state];
@@ -783,7 +797,10 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
     {
         choices[2..=i].rotate_right(1);
     }
-    limit_choices(&mut choices);
+    limit_choices(
+        &mut choices,
+        (req.stamp.mode == Mode::Keys(Scheme::Full)).then_some(n),
+    );
     for (i, c) in choices.iter_mut().enumerate() {
         c.id = CandidateId(i as u64 + 1);
     }

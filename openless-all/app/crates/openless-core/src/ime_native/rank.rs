@@ -75,6 +75,14 @@ fn particle_cost(previous: &str, text: &str) -> i64 {
     }
     0
 }
+fn unweighted_han(edge: &Edge) -> bool {
+    let mut text = edge.word.chars();
+    edge.frequency == 1
+        && edge.source == Kind::Pinyin
+        && matches!(text.next(), Some('\u{3400}'..='\u{9fff}'))
+        && text.next().is_none()
+}
+
 impl Models {
     /// The mobile character table supplies readings, but its count of one
     /// carries no frequency information. Recover only that missing prior:
@@ -91,11 +99,7 @@ impl Models {
             let Some((model, floor)) = chars else {
                 return base;
             };
-            if edge.frequency != 1 || edge.source != Kind::Pinyin {
-                return base;
-            }
-            let mut text = edge.word.chars();
-            if !matches!(text.next(), Some('\u{3400}'..='\u{9fff}')) || text.next().is_some() {
+            if !unweighted_han(edge) {
                 return base;
             }
             let (unigram, _) = model.score_token(&[], &edge.word);
@@ -118,7 +122,34 @@ impl Models {
                     0
                 })
     }
-    pub(super) fn advance_from<'a>(
+    pub(super) fn advance_edge<'a>(
+        &self,
+        words: [&str; 2],
+        context: [&'a str; 2],
+        edge: &'a Edge,
+    ) -> (i64, [&'a str; 2]) {
+        // A matched trigram can offset the model's own imputed unigram at
+        // the same scale (~69 units per bit). Keep the conservative weight
+        // for shorter histories and backoffs, especially in sparse contexts.
+        if let (Some(m), None) = (&self.chars, &self.words) {
+            if !matches!(context[0], "" | "<s>") && unweighted_han(edge) {
+                let (value, skipped) = m.score_token(&context, &edge.word);
+                let gain = evidence(m, &edge.word, context.len(), value, skipped);
+                let delta = if skipped == 0 {
+                    2 * gain
+                } else {
+                    weighted(context[0], &edge.word, gain)
+                };
+                return (
+                    particle_cost(words[1], &edge.word) + delta,
+                    [context[1], &edge.word],
+                );
+            }
+        }
+        self.advance_from(words, context, &edge.word)
+    }
+
+    fn advance_from<'a>(
         &self,
         words: [&str; 2],
         mut context: [&'a str; 2],
@@ -311,6 +342,26 @@ mod scale_tests {
             tier: super::super::phonetic::EXACT,
             spatial: false,
         }
+    }
+
+    #[test]
+    fn conditional_evidence_offsets_only_imputed_character_priors() {
+        let models = Models {
+            chars: Some(super::particle_tests::model()),
+            words: None,
+        };
+        let history = ["我", "的"];
+        let hit = edge("我", 1);
+        let miss = edge("我", 1);
+        let (score, next) = models.advance_edge(history, history, &hit);
+        assert_eq!(next, ["的", "我"]);
+        assert_eq!(score, 4 * WEIGHT);
+        assert_eq!(models.advance_edge(["我", "我"], ["我", "我"], &miss).0, 0);
+        assert_eq!(
+            models.advance_edge(history, history, &edge("我", 2)).0,
+            2 * WEIGHT
+        );
+        assert_eq!(Models::default().advance_edge(history, history, &miss).0, 0);
     }
 
     #[test]
