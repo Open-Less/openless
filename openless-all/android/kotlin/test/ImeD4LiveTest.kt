@@ -18,6 +18,7 @@ class ImeD4LiveTest {
         val writes = LinkedBlockingQueue<String>()
         val rows = LinkedBlockingQueue<List<ImeLiveRow>>()
         val statuses = LinkedBlockingQueue<String>()
+        val targets = LinkedBlockingQueue<String>()
         val claims = LinkedBlockingQueue<JSONObject>()
         var response = """{"ok":true,"value":"润色结果。"}"""
         var documentRevision = "1"
@@ -77,7 +78,7 @@ class ImeD4LiveTest {
             if (hostWrites && writes.isNotEmpty() && raw.isEmpty() && choices.isEmpty()) cleared.add(true)
             if (choices.any { it.id == "math:result" }) rows.add(choices)
         }, {}, proConfig = """{"ai_panel":true,"tool_editor":$tool,"translation":$translation,"translation_cloud":$translation}""",
-            studio = { statuses.add(if (translation) it.status else it.aiStatus) },
+            studio = { targets.add(it.target); statuses.add(if (translation) it.status else it.aiStatus) },
             cloudTranslate = { _, frame ->
                 claims.add(JSONObject(frame).getJSONObject("command")); """{"ok":true,"value":"Translated"}"""
             }, cloudAi = { handle, frame ->

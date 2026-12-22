@@ -191,7 +191,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         typingPanel?.setLiveSuggestionChips(emptyList());typingPanel?.setClipboardSuggestion(null,{},{})
         return true
     }
-    private var temporaryFeature: String? = null
+    @Volatile private var temporaryFeature: String? = null
     private var beforeComputerLanguage: LatinInputMode? = null
     private fun restoreComputerLanguage() {
         beforeComputerLanguage?.let { latinInputMode = it }
@@ -205,8 +205,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         keyboardModeBeforeFeature=null
         if (actor == null) { temporaryFeature=null; return }
         val toolsOnly = temporaryFeature != null
-        actor.leaveTool(toolsOnly)
+        // Revoke before leaveTool can schedule work. A private port is never reusable.
         temporaryFeature=null
+        toolLease=null
+        actor.leaveTool(toolsOnly)
         // A tool that replaced a local 九键/双拼/五笔/手写/笔画 keyboard must hand the
         // surface back to that local session, not keep a tool-only actor that would
         // render the 26-key layout after the panel closes.
@@ -247,13 +249,16 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             normalField = { currentInputEditorInfo != null && ((currentInputEditorInfo?.inputType ?: 0) and InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_TEXT && ImeLearningPolicy.allowsLearning(currentInputEditorInfo?.inputType ?: 0,currentInputEditorInfo?.imeOptions ?: 0) })
         // Only ordinary transactional input needs a verifiable host document. Extension
         // requests operate on the panel's own document, never the host selection.
-        val activeTool: () -> Boolean = {
-            liveImeSerial == serial && temporaryFeature == feature && (computer || liveIme?.editingToolDraft == true) &&
-                currentInputConnection === connection &&
-                contactsLease.valid() && currentInputEditorInfo?.let {
-                    it.inputType and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT &&
-                        ImeLearningPolicy.allowsLearning(it.inputType, it.imeOptions) && !ImeLearningPolicy.isPassword(it.inputType)
-                } == true
+        lateinit var model: ImeLiveSession
+        val activeTool: () -> Boolean = activeTool@{
+            if (liveImeSerial != serial || temporaryFeature != feature || liveIme !== model) return@activeTool false
+            if (!computer && liveIme?.editingToolDraft != true) return@activeTool false
+            if (currentInputConnection !== connection || !contactsLease.valid()) return@activeTool false
+            val editor = currentInputEditorInfo ?: return@activeTool false
+            if (editor.inputType and InputType.TYPE_MASK_CLASS != InputType.TYPE_CLASS_TEXT) return@activeTool false
+            if (!ImeLearningPolicy.allowsLearning(editor.inputType, editor.imeOptions)) return@activeTool false
+            if (ImeLearningPolicy.isPassword(editor.inputType)) return@activeTool false
+            true
         }
         val sessionPort = if (computer) {
             // Private empty document: neither existing host text nor unconfirmed spelling is transmitted.
@@ -273,7 +278,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         val decoder = ImeLiveRimeDecoder(this, pinyin, scheme,
             fullPinyinRecall = pinyin && scheme == "full" && !proConfig.optBoolean("t9"),
             allowSavedPhrases = personalizedLearningAllowed())
-        lateinit var model: ImeLiveSession
         model = ImeLiveSession(OpenLessNative::nativeImeActorLiveCall, sessionPort, decoder,
             render = { draft, rows, hint ->
                 ImeFrameTrace.mark("OL.ime.engine")
@@ -325,7 +329,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             hostScene = currentInputEditorInfo?.let { ImeHostScene.classify(it.packageName, it.inputType, it.imeOptions) },
             rank32Enabled = prefs.getBoolean("ime_actor_enabled", false) && prefs.getBoolean("ime_rank32_enabled", false),
             proConfig = proConfig.toString(),
-            preserveDraft = { text, reason -> if (!computer) android.os.Handler(Looper.getMainLooper()).post {
+            // Private tool text is not an uncommitted host composition.
+            preserveDraft = { text, reason -> if (!tool) android.os.Handler(Looper.getMainLooper()).post {
                 if(text.isNotEmpty()) (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("OpenLess 未提交草稿",text))
                 val message=reason+if(text.isNotEmpty())"；未提交草稿已复制，可粘贴继续" else ""
                 updateStatus(message)
@@ -2583,7 +2588,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private fun requestTypingFeature(id:String):ImeLiveSession? {
         if(dictationEditingLocked() || liveQuarantined)return null
         val existing=liveIme
-        if(existing!=null && when(id){"computer"->false;"polish"->existing.aiEnabled && existing.editingToolDraft;"translation"->existing.translationEnabled && existing.editingToolDraft;"handwriting"->existing.handwritingEnabled;else->true}) {
+        // Capability flags do not identify the private document captured by a port.
+        // Never re-label a closed or different tool, even on a same-name reopen.
+        if (id == "handwriting" && existing != null && liveImePort != null && existing.handwritingEnabled) {
             temporaryFeature=id
             return existing
         }
@@ -3894,7 +3901,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         flushPendingOcrCommit(info)
         // A restart may follow the extension changing IME insets. A real hide or
         // target change has already revoked the lease and closed transient UI.
-        if (restarting && (toolLease?.invoke() == true || typingPanel?.computerExtensionHeightPx?.let { it > 0 } == true)) {
+        val sameVisibleTool = showResetHandled && typingPanel?.toolExtensionHeightPx?.let { it > 0 } == true &&
+            liveIme?.blocked == false && !liveQuarantined && toolLease?.invoke() == true
+        if (sameVisibleTool || (restarting && (toolLease?.invoke() == true || typingPanel?.computerExtensionHeightPx?.let { it > 0 } == true))) {
             showResetHandled = true
         } else resetToMainKeyboardOnShow()
         handler.post { if (isInputViewShown) {

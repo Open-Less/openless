@@ -434,6 +434,9 @@ class ImeLiveSession(
             if (code == targetLanguage) { paintStudio(); return@enqueue }
             targetLanguage = code
             sendTranslationWhenReady = false
+            // Restoring a preference on an empty panel is presentation only.
+            // Startup already validated the port; edits and sends still revalidate it.
+            if (initial && toolEditor && raw.isEmpty()) { paintStudio(); return@enqueue }
             refresh(capture()); queueTranslation()
         }
     }

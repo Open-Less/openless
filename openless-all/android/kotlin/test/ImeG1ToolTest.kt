@@ -64,6 +64,24 @@ class ImeG1ToolTest {
         }
     }
 
+    @Test fun restoringLanguageOnEmptyPanelDoesNotRecaptureOrTranslate() {
+        var checks = 0
+        val port = ImeToolPort("1", { checks++; true }) { error("unexpected host insertion") }
+        val transport = ImeD4LiveTest.Transport(tool = true, panel = port, translation = true)
+        try {
+            transport.model.selectTranslationTarget("ja", initial = true)
+            val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5)
+            while ("ja" !in transport.targets && System.nanoTime() < deadline) {
+                shadowOf(Looper.getMainLooper()).idle()
+                java.util.concurrent.locks.LockSupport.parkNanos(1_000_000)
+            }
+            assertTrue("ja" in transport.targets)
+            assertEquals(1, checks)
+            assertTrue(transport.sources.isEmpty())
+            assertTrue(transport.claims.isEmpty())
+        } finally { transport.model.close() }
+    }
+
     @Test fun translationShowsSpellingUntilCandidateIsAdopted() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val activity = owner.get()
