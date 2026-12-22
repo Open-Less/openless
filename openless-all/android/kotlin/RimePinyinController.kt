@@ -375,11 +375,7 @@ internal class RimePinyinController(
                         if (learning && prefix == null) ImeLocalTerms.merge(context.imeOptions(), input, ordered) else ordered
                     }
                 else ranked
-                // Final Chinese menu: strictly longer words first. Only the
-                // displayed order changes; `candidates`/`nativeIndices`
-                // keep native order so every click still resolves to the
-                // candidate the user tapped (text+occurrence identity).
-                menu = if (prefix == null && input.isNotEmpty()) ImeChineseCandidateOrder.byLengthDesc(menu) else menu
+                // Do not override exact-code ranking with a display-length sort.
                 if (menu.isEmpty() && prefix == null && input.isNotEmpty() && ImePinyinFallback.aliasSpellings(input).isNotEmpty())
                     menu = ImePinyinFallback.fallbackCandidates(input)
                 main.post {
@@ -387,7 +383,7 @@ internal class RimePinyinController(
                     val displayed = if (predictionContext == contextForPrediction) menu else result
                     publishedRequestId = effectiveRevision
                     recovery = null; statusHint = null
-                    // Keep the native order for selection indices; only reorder the visible list.
+                    // Keep native selection indices separate from contextual and saved-phrase ranking.
                     encoding = input; preeditText = preedit; cursor = deliveredCursor; candidates = result; cloudChoices = emptySet()
                     candidateSession = deliveredSession; candidateEngineGeneration = deliveredGeneration
                     candidateRevision = state.optLong("revision")
@@ -419,11 +415,7 @@ internal class RimePinyinController(
                             recovery = failed; statusHint = null
                             encoding = input; preeditText = preedit; candidates = result; cloudChoices = emptySet()
                             candidateSession = recoveredSession; candidateEngineGeneration = recoveredGeneration
-                            // [cfix] Recovery path must apply the same final
-                            // long-to-short order as the main path; presenting
-                            // raw native order here put short words first.
-                            val displayed = if (input.isNotEmpty()) ImeChineseCandidateOrder.byLengthDesc(result) else result
-                            candidateRevision = state.optLong("revision"); resetPages(state, displayed); effectiveUpdate(displayed)
+                            candidateRevision = state.optLong("revision"); resetPages(state, result); effectiveUpdate(result)
                         }
                     }
                 }
@@ -530,10 +522,8 @@ internal class RimePinyinController(
                     more = hasNext && rows.isNotEmpty()
                     indexRows(rows, expected.offset)
                     candidates = candidates + rows
-                    // Cross-page appends re-sort the whole displayed menu so
-                    // a later long word never renders after a short one
-                    // already on screen. Native indices above are untouched.
-                    displayedRows = ImeChineseCandidateOrder.byLengthDesc(displayedRows + rows)
+                    // Append without moving visible rows or changing duplicate occurrences.
+                    displayedRows = displayedRows + rows
                     update(displayedRows)
                 }
             }
@@ -638,11 +628,7 @@ internal class RimePinyinController(
                         val rows = refreshed.optJSONArray("candidates")
                         val result = if (rows == null) emptyList() else (0 until rows.length()).map { rows.getString(it) }
                         encoding = input; preeditText = preedit; candidates = result; cloudChoices = emptySet()
-                        // [cfix] Post-delete refresh must keep the final
-                        // long-to-short display order (nativeIndices in
-                        // resetPages keep native order for selection).
-                        val displayed = if (input.isNotEmpty()) ImeChineseCandidateOrder.byLengthDesc(result) else result
-                        candidateRevision = refreshed.optLong("revision"); resetPages(refreshed, displayed); update(displayed)
+                        candidateRevision = refreshed.optLong("revision"); resetPages(refreshed, result); update(result)
                     }
                     onResult(deleted)
                 }
@@ -701,9 +687,7 @@ internal class RimePinyinController(
                 main.post {
                     if (!cloudEnabled() || epoch != generation || revision != requestId || encoding != input) return@post
                     cloudChoices = rows.toSet() - nativeIndices.keys
-                    // Cloud rows append, then the final menu is re-sorted
-                    // strictly long-to-short (never inserted mid-list).
-                    displayedRows = ImeChineseCandidateOrder.byLengthDesc(displayedRows + cloudChoices)
+                    displayedRows = displayedRows + cloudChoices
                     update(displayedRows)
                 }
             }
