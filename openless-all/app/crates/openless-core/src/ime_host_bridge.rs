@@ -1347,6 +1347,29 @@ impl Controller {
             last_request: 0,
         })
     }
+    // Both decoders pass previous context (not the reading) as the first callback
+    // argument. Bind the raw input once, using the same key as acknowledged writes.
+    fn native_personal_scorer(&self, reading: &str) -> impl Fn(&str, &str) -> i32 + use<> {
+        let scope = self.transaction.scope();
+        let policy = self.transaction.policy();
+        let snapshot = (self.rank32_enabled
+            && policy.permits(tx::DataUse::Learning)
+            && policy.permits(tx::DataUse::Context)
+            && !self.learning.is_paused(learning::Class::FrequentWord)
+            && self.rank32_journal.as_ref().is_none_or(|j| j.is_loaded()))
+        .then(|| {
+            self.rank32_stats.native_snapshot(
+                policy,
+                scope,
+                self.rank32_schema_id,
+                self.rank32_mode,
+                reading,
+                self.rank32_base_day + self.rank32_started.elapsed().as_secs_f64() / 86400.,
+            )
+        });
+        let version = self.rank32_stats.dirty_version();
+        move |_, word| snapshot.as_ref().map_or(0, |s| s.score(policy, scope, version, word))
+    }
     fn generate_text_candidates(&mut self, request: TextCandidateRequest) -> TextCandidateReply {
         let scope = self.transaction.scope();
         let base = TextCandidateReply { status: None, generation: Id(scope.editor_generation), revision: Id(scope.context_revision), candidates: Vec::new() };
@@ -1356,21 +1379,9 @@ impl Controller {
         }
         self.native_engine.mode = crate::ime_native::Mode::Keys(request.scheme);
         let policy = self.transaction.policy();
-        let snapshot = (self.rank32_enabled
-            && !self.learning.is_paused(learning::Class::FrequentWord)
-            && self.rank32_journal.as_ref().is_none_or(|j| j.is_loaded()))
-            .then(|| self.rank32_stats.native_snapshot(
-                policy,
-                scope,
-                self.rank32_schema_id,
-                self.rank32_mode,
-                &request.raw,
-                self.rank32_base_day + self.rank32_started.elapsed().as_secs_f64() / 86400.,
-            ));
-        let version = self.rank32_stats.dirty_version();
+        let personal = self.native_personal_scorer(&request.raw);
         match self.native_engine.generate_text_with_personal(
-            &request.raw, &request.context, scope, policy,
-            &|_, word| snapshot.as_ref().map_or(0, |s| s.score(policy, scope, version, word)),
+            &request.raw, &request.context, scope, policy, &personal,
         ) {
             Ok(reply) => TextCandidateReply { status: None, generation: Id(scope.editor_generation), revision: Id(scope.context_revision), candidates: reply.choices.into_iter().map(|c| TextCandidate { id: Id(c.id.0), text: c.text, consume_end: c.bytes.end as u32 }).collect() },
             Err(crate::ime_native::Reject::Privacy) => TextCandidateReply { status: Some(TextCandidateStatus::NativeUnsupported), ..base },
@@ -1537,7 +1548,8 @@ impl Controller {
             tx::FieldKind::Password => openless_ime_engine::protocol::FieldKind::Password,
             tx::FieldKind::Unknown => openless_ime_engine::protocol::FieldKind::Unknown,
         };
-        let personal = |_: &str, _: &str| 0;
+        let raw = self.transaction.snapshot().ok_or(Error::StaleRevision)?.raw().text();
+        let personal = self.native_personal_scorer(raw);
         let (ticket, reply) = self
             .native_engine
             .query_ranked(&mut self.transaction, &[], &personal, field)

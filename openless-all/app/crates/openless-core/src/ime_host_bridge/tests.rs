@@ -456,6 +456,7 @@ fn native_query_protocol_uses_ranked_engine_and_rejects_stale_revision() {
         let mut d = Driver::new(platform);
         d.refresh("ni");
         d.bridge.controller.native_engine = native_rank_fixture();
+        d.bridge.controller.native_resources_ready = true;
         let scope = d.bridge.controller.transaction.scope().into();
         let revision = d.revision();
         ok(&d.send(Command::QueryNativeCandidates { scope, revision }));
@@ -2466,14 +2467,36 @@ fn native_personal_learning_ranks_acked_phrase_and_honors_disable_delete_and_res
         revision: d.revision(), candidate: Some(Id(1)), learning: Some(LearningIntent::FrequentWord),
     }));
     assert_eq!(d.bridge.controller.rank32_stats.len(d.bridge.controller.transaction.policy()), Ok(1));
+    let interactive = |d: &mut Driver| {
+        d.refresh("nihao");
+        ok(&d.send(Command::QueryNativeCandidates {
+            scope: d.bridge.controller.transaction.scope().into(),
+            revision: d.revision(),
+        }));
+        d.bridge.controller.transaction.snapshot().unwrap().candidates()[0].text().to_owned()
+    };
     assert_eq!(query(&mut d), "拟好");
+    assert_eq!(interactive(&mut d), "拟好");
+    assert_eq!(d.bridge.controller.native_personal_scorer("ni")("", "拟好"), 0);
+    for paused in [true, false] {
+        ok(&d.send(Command::PauseLearning { class: learning::Class::FrequentWord, paused }));
+        assert_eq!(interactive(&mut d), if paused { "你好" } else { "拟好" });
+    }
     d.bridge.controller.rank32_enabled = false;
     assert_eq!(query(&mut d), "你好");
+    assert_eq!(interactive(&mut d), "你好");
     d.bridge.controller.rank32_enabled = true;
     ok(&d.send(Command::EnterEditor {
         editor: Id(10), field: tx::FieldKind::Normal, allow_learning: false, target: tx::Target::Verified,
     }));
     assert_eq!(query(&mut d), "你好");
+    assert_eq!(interactive(&mut d), "你好");
+    for field in [tx::FieldKind::Password, tx::FieldKind::Unknown] {
+        d.bridge.executor.switch(20, field);
+        d.enter();
+        assert_eq!(d.bridge.controller.native_personal_scorer("nihao")("", "拟好"), 0);
+    }
+    d.bridge.executor.switch(10, tx::FieldKind::Normal);
     d.enter();
     assert_eq!(query(&mut d), "拟好");
     ok(&d.send(Command::ClearRank32Learning));
