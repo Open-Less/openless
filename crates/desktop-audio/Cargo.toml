@@ -7,6 +7,10 @@ license = "AGPL-3.0-only"
 publish = false
 
 [dependencies]
+openless-application = { path = "../application" }
+anyhow = "1"
+hound = "3.5"
+crossbeam-queue = "0.3"
 openless-domain = { path = "../domain" }
 cpal.workspace = true
 log = "0.4"

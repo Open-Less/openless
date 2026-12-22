@@ -14,8 +14,8 @@ name = "overlay_reentrancy"
 harness = false
 
 [dependencies]
+openless-application = { path = "../application" }
 accesskit = "=0.25.2"
-hound = "3.5"
 openless-core = { path = "../core" }
 openless-capsule = { path = "../capsule-core", features = ["picker"] }
 gpui = { version = "=0.2.2", features = ["runtime_shaders"] }

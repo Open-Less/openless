@@ -103,7 +103,6 @@ enum Operation {
         remember: bool,
     },
     Lock,
-    Refresh,
     Sync,
     Disable,
     Logout,
@@ -219,7 +218,6 @@ async fn execute(
                 .await?
         }
         Operation::Lock => core.cloud_sync_e2ee_lock().await?,
-        Operation::Refresh => core.cloud_sync_e2ee_refresh_backup_metadata().await?,
         Operation::Sync => core.cloud_sync_e2ee_sync_now().await?,
         Operation::Disable => core.cloud_sync_e2ee_set_enabled(false).await?,
         Operation::Logout => core.cloud_sync_e2ee_sign_out().await?,
@@ -269,6 +267,34 @@ impl Cloud {
     }
 }
 impl Workspace {
+    pub(super) fn cloud_on_focus(&mut self, cx: &mut Context<Self>) {
+        if self.setup_open() || self.settings.cloud.busy || self.settings.cloud.market_loading {
+            return;
+        }
+        self.refresh_cloud(cx);
+        let core = self.desktop.core.clone();
+        let Ok(status) = core.cloud_sync_e2ee_status() else { return };
+        // Metadata inspection is only supported for an existing, older consent.
+        // The explicit enable action below still owns consent renewal and all writes.
+        if status.consent_version.as_deref().is_none_or(|v| v == CONSENT_VERSION)
+            || status.task_id.is_some() || status.account.is_none() {
+            return;
+        }
+        let scope = Scope::new(&status);
+        let epoch = self.settings.cloud.epoch;
+        self.work(
+            cx,
+            async move {
+                scope.check(&core)?;
+                core.cloud_sync_e2ee_refresh_backup_metadata().await?;
+                Ok(())
+            },
+            move |s, _, cx| {
+                if epoch == s.settings.cloud.epoch { cx.notify(); }
+            },
+        );
+    }
+
     pub fn refresh_cloud(&mut self, cx: &mut Context<Self>) {
         let service = self.desktop.core.services().marketplace.clone();
         let state = &mut self.settings.cloud;

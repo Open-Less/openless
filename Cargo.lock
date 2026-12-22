@@ -6292,6 +6292,11 @@ dependencies = [
 [[package]]
 name = "openless-application"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "uuid",
+]
 
 [[package]]
 name = "openless-ask-host"
@@ -6405,7 +6410,6 @@ dependencies = [
  "core-graphics 0.24.0",
  "coreaudio-sys",
  "cpal",
- "crossbeam-queue",
  "dispatch2",
  "embed-resource",
  "enigo",
@@ -6413,7 +6417,6 @@ dependencies = [
  "flate2",
  "foundry-local-sdk",
  "futures-util",
- "hound",
  "hyper-util",
  "image",
  "keyring",
@@ -6461,14 +6464,18 @@ dependencies = [
 name = "openless-desktop-audio"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "block2 0.6.2",
  "core-foundation 0.10.0",
  "coreaudio-sys",
  "cpal",
+ "crossbeam-queue",
  "dispatch2",
+ "hound",
  "libc",
  "log",
  "objc2-core-audio",
+ "openless-application",
  "openless-domain",
  "openless-linux-native",
  "pulseaudio",
@@ -6558,10 +6565,9 @@ dependencies = [
  "anyhow",
  "async-channel 2.5.0",
  "cpal",
- "crossbeam-queue",
- "hound",
  "openless-core",
  "openless-desktop-audio",
+ "openless-desktop-host",
  "openless-linux-host",
  "openless-linux-runtime",
  "openless-ui",
@@ -6633,6 +6639,7 @@ dependencies = [
  "libc",
  "log",
  "openless-adapters-storage",
+ "openless-application",
  "openless-ask-host",
  "openless-asr-supervisor",
  "openless-core",
@@ -6716,12 +6723,12 @@ dependencies = [
  "futures-util",
  "gpui",
  "gpui-component",
- "hound",
  "image",
  "log",
  "mp4",
  "openh264",
  "openless-adapters-storage",
+ "openless-application",
  "openless-capsule",
  "openless-core",
  "raw-window-handle",

@@ -384,11 +384,11 @@ impl Video {
         let platform = self.platform.clone();
         let audio = state.clone();
         let job = tokio::task::spawn_blocking(move || -> Result<()> {
-            let mut wav = tempfile::Builder::new().suffix(".wav").tempfile()?;
+            let mut wav = Vec::new();
             std::io::copy(&mut flate2::read::GzDecoder::new(bytes), &mut wav)?;
-            let file = wav.into_temp_path();
+            let source = crate::PlaybackSource::Tutorial(wav.into());
             while !audio.stopped.load(Ordering::Acquire) && !audio.failed.load(Ordering::Acquire) {
-                platform.play(file.to_path_buf(), audio.clone())?;
+                platform.play(source.clone(), audio.clone())?;
             }
             Ok(())
         });

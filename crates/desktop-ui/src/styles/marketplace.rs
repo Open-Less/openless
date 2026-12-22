@@ -531,12 +531,7 @@ impl Workspace {
         let runtime = tokio::runtime::Handle::current();
         self.save_to(super::files::archive_name(&id), cx, move |path| {
             let data = runtime.block_on(service.download_archive(id))?;
-            let mut tmp = tempfile::NamedTempFile::new_in(
-                path.parent()
-                    .ok_or_else(|| anyhow::anyhow!("Invalid path"))?,
-            )?;
-            std::io::Write::write_all(&mut tmp, &data)?;
-            tmp.persist(path)?;
+            openless_application::desktop_files::publish(&path, &data)?;
             Ok(())
         });
     }

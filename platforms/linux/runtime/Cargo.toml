@@ -10,6 +10,7 @@ name = "openless-cli"
 path = "src/cli.rs"
 
 [dependencies]
+openless-application = { path = "../../../crates/application" }
 openless-asr-supervisor = { path = "../../../crates/asr-supervisor" }
 openless-sherpa-engine = { path = "../../../crates/sherpa-engine", optional = true }
 openless-ask-host = { path = "../../../crates/ask-host", features = ["attachments"] }

@@ -18,7 +18,6 @@ mod local_asr;
 mod recording_events;
 mod shortcut_capture;
 mod system;
-mod typography;
 mod voice_edit;
 
 mod siwc_api;

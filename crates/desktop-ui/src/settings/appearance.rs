@@ -4,8 +4,8 @@ use crate::{
     widgets::*,
 };
 use gpui::{prelude::*, *};
-use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, path::Path};
+pub(crate) use openless_application::desktop_files::{InterfaceBoot, Typography};
+use std::collections::HashSet;
 
 const FONTS: &[(&str, &str, &[&str])] = &[
     ("system", "", &[]),
@@ -46,113 +46,6 @@ const FONTS: &[(&str, &str, &[&str])] = &[
         &["Menlo", "Consolas", "Liberation Mono"],
     ),
 ];
-
-#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
-struct Fonts {
-    ui: String,
-    body: String,
-    title: String,
-    code: String,
-    numbers: String,
-}
-#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
-pub(crate) struct Typography {
-    version: u8,
-    fonts: Fonts,
-    width: String,
-}
-impl Default for Typography {
-    fn default() -> Self {
-        Self {
-            version: 1,
-            fonts: Fonts {
-                ui: "system".into(),
-                body: "system".into(),
-                title: "system".into(),
-                code: "mono".into(),
-                numbers: "system".into(),
-            },
-            width: "comfortable".into(),
-        }
-    }
-}
-impl Typography {
-    fn parse(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() > 16384 {
-            return None;
-        }
-        let value: Self = serde_json::from_slice(bytes).ok()?;
-        let f = &value.fonts;
-        (value.version == 1
-            && matches!(value.width.as_str(), "comfortable" | "narrow" | "wide")
-            && [&f.ui, &f.body, &f.title, &f.code, &f.numbers]
-                .into_iter()
-                .all(|name| FONTS.iter().any(|(id, _, _)| id == name)))
-        .then_some(value)
-    }
-    pub(crate) fn load(path: &Path) -> Self {
-        let path = path.join("typography.json");
-        if path.metadata().is_ok_and(|m| m.len() <= 16384)
-            && let Ok(data) = std::fs::read(&path)
-            && let Some(prefs) = Self::parse(&data)
-        {
-            return prefs;
-        }
-        Self::default()
-    }
-    fn write(&self, dir: &Path) -> anyhow::Result<()> {
-        use openless_core::fs_ops;
-        let temporary = dir.join(format!(".typography-{}.tmp", uuid::Uuid::new_v4()));
-        let destination = dir.join("typography.json");
-        if let Err(e) = fs_ops::atomic_write(&temporary, &destination, &serde_json::to_vec(self)?) {
-            let _ = fs_ops::remove_file(&temporary);
-            return Err(e.into());
-        }
-        fs_ops::sync_directory(dir)?;
-        Ok(())
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-pub(crate) struct InterfaceBoot {
-    pub(crate) locale: String,
-    pub(crate) scale: String,
-}
-
-impl InterfaceBoot {
-    fn parse(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() > 512 {
-            return None;
-        }
-        let value: Self = serde_json::from_slice(bytes).ok()?;
-        (!value.locale.is_empty()
-            && value.locale.len() <= 32
-            && matches!(value.scale.as_str(), "small" | "medium" | "large"))
-        .then_some(value)
-    }
-
-    pub(crate) fn load(dir: &Path) -> Option<Self> {
-        let path = dir.join("interface-boot.json");
-        if path.metadata().is_ok_and(|m| m.len() <= 512)
-            && let Ok(data) = std::fs::read(&path)
-        {
-            return Self::parse(&data);
-        }
-        None
-    }
-
-    pub(crate) fn write(&self, dir: &Path) -> anyhow::Result<()> {
-        use openless_core::fs_ops;
-        let temporary = dir.join(format!(".interface-boot-{}.tmp", uuid::Uuid::new_v4()));
-        let destination = dir.join("interface-boot.json");
-        if let Err(e) = fs_ops::atomic_write(&temporary, &destination, &serde_json::to_vec(self)?) {
-            let _ = fs_ops::remove_file(&temporary);
-            return Err(e.into());
-        }
-        let _ = fs_ops::sync_directory(dir);
-        Ok(())
-    }
-}
 
 #[derive(Default)]
 pub struct Appearance {
@@ -227,7 +120,7 @@ impl Workspace {
         let saved = value.clone();
         self.work(
             cx,
-            async move { tokio::task::spawn_blocking(move || saved.write(&dir)).await? },
+            async move { Ok(tokio::task::spawn_blocking(move || saved.write(&dir)).await??) },
             move |s, result, cx| {
                 let err_msg = s.t("uiRefinement.storageError");
                 let state = &mut s.settings.appearance;
@@ -450,33 +343,5 @@ impl Workspace {
                 self.group_card("settings.language.title")
                     .child(self.setting("settings.language.label", "", locale)),
             )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::InterfaceBoot;
-
-    #[test]
-    fn interface_boot_cache_roundtrips_and_rejects_invalid_scale() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        assert!(InterfaceBoot::load(dir.path()).is_none());
-
-        let boot = InterfaceBoot {
-            locale: "zh-CN".into(),
-            scale: "small".into(),
-        };
-        let bytes = serde_json::to_vec(&boot).expect("serialize boot cache");
-        std::fs::write(dir.path().join("interface-boot.json"), &bytes).expect("write boot cache");
-        let loaded = InterfaceBoot::load(dir.path()).expect("read boot cache");
-        assert_eq!(loaded, boot);
-
-        std::fs::write(
-            dir.path().join("interface-boot.json"),
-            br#"{"locale":"en","scale":"giant"}"#,
-        )
-        .expect("write invalid boot cache");
-        assert!(InterfaceBoot::load(dir.path()).is_none());
-        assert!(InterfaceBoot::parse(&vec![b' '; 513]).is_none());
     }
 }

@@ -993,12 +993,43 @@ impl openless_ui::Platform for Platform {
         }
         Ok(())
     }
+    #[cfg(target_os = "macos")]
+    fn modifier_sides(&self) -> [bool; 8] {
+        unsafe extern "C" {
+            fn ol_modifier_flags() -> u64;
+        }
+        let mask = unsafe { ol_modifier_flags() };
+        [1, 0x2000, 0x20, 0x40, 2, 4, 8, 16].map(|flag| mask & flag != 0)
+    }
+    #[cfg(windows)]
+    fn modifier_sides(&self) -> [bool; 8] {
+        use windows::Win32::UI::Input::KeyboardAndMouse::*;
+        [
+            VK_LCONTROL,
+            VK_RCONTROL,
+            VK_LMENU,
+            VK_RMENU,
+            VK_LSHIFT,
+            VK_RSHIFT,
+            VK_LWIN,
+            VK_RWIN,
+        ]
+        .map(|key| unsafe { GetKeyState(key.0 as i32) < 0 })
+    }
+    fn reveal_file(&self, path: &std::path::Path) -> anyhow::Result<()> {
+        Ok(openless_desktop_host::external_url::reveal_file(path)?)
+    }
+
     fn play(
         &self,
-        path: std::path::PathBuf,
+        source: openless_ui::PlaybackSource,
         state: Arc<openless_ui::Transport>,
     ) -> anyhow::Result<()> {
-        crate::output::play(path, state)
+        let _lease = match &source {
+            openless_ui::PlaybackSource::Recording(path) => Some(crate::persistence::acquire_recording_archive_lease(path)),
+            openless_ui::PlaybackSource::Tutorial(_) => None,
+        };
+        openless_desktop_audio::playback::play(source, state)
     }
     fn set_recording_escape(&self, active: bool) {
         hotkey::set_esc_exclusive(active);

@@ -132,7 +132,7 @@ impl Workspace {
             self.services_enter(cx)
         }
         if (section == "cloudServices" || id == "customSyncServer") && !self.setup_open() {
-            self.refresh_cloud(cx);
+            self.cloud_on_focus(cx);
         }
         if section == "privacy" {
             self.check_permissions(cx);
@@ -155,7 +155,9 @@ impl Workspace {
             self.load_devices(cx);
         }
         if !self.has_dialog() {
-            if self.on_models() {
+            if self.settings.section == "cloudServices" || self.settings.sub == "customSyncServer" {
+                self.cloud_on_focus(cx);
+            } else if self.on_models() {
                 self.refresh_models_on_focus(cx);
             } else if self.settings.section == "advanced" {
                 self.advanced_on_focus(cx);

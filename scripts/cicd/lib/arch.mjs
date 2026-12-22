@@ -22,7 +22,7 @@ const inward = new Map([
   ['openless-windows', ['openless-core', 'openless-domain', 'openless-application']],
   ['openless-remote-tls', []],
   ['openless-linux-native', []],
-  ['openless-desktop-audio', ['cpal', 'openless-domain', 'openless-linux-native']],
+  ['openless-desktop-audio', ['cpal', 'openless-domain', 'openless-application', 'openless-linux-native']],
   ['openless-asr-supervisor', []],
   ['openless-sherpa-engine', ['openless-asr-supervisor', 'openless-core', 'openless-domain', 'openless-application']],
 ]);
@@ -105,9 +105,18 @@ function checkRepository(files) {
     if (file.endsWith('/permissions.rs') && /(?:\bbuild_input_stream(?:_raw)?\s*(?:::\s*<|\()|\bprobe_input_stream\s*\(|\btccutil\b)/.test(source)) {
       throw new Error('Permission queries must not record audio or reset user choices: ' + file);
     }
+    if (file.startsWith('crates/desktop-ui/src/') && !/\/(bench|overlay_selftest)\.rs$/.test(file)) {
+      if (/\b(?:std::(?:fs\b|process::Command\b)|fs_ops::|tempfile::)/.test(source)) {
+        throw new Error('Use the application file or host ports from the desktop UI: ' + file);
+      }
+      if (/\bunsafe\s+(?:\{|extern\b|fn\b)/.test(source) &&
+          !/\/(?:access\/platform|window_manager\/(?:macos|windows|linux))\.rs$/.test(file)) {
+        throw new Error('Native calls belong to platform adapters, not desktop views: ' + file);
+      }
+    }
     legacyPaths += paths.length;
   }
-  if (legacyPaths > 71) throw new Error('Legacy Rust module references grew to ' + legacyPaths);
+  if (legacyPaths > 70) throw new Error('Legacy Rust module references grew to ' + legacyPaths);
   process.stdout.write('[arch] Legacy path references remaining: ' + legacyPaths + '\n');
 }
 

@@ -11,7 +11,6 @@ mod diagnostics;
 mod dictation_references;
 mod instance;
 mod mouse_dictation;
-mod output;
 mod persistence;
 mod qa_adapter;
 mod recorder;

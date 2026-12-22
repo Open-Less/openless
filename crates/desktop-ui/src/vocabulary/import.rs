@@ -255,14 +255,7 @@ pub(crate) struct Import {
 
 fn load(path: &Path) -> Result<Vec<Sheet>> {
     const MAX: u64 = 10 * 1024 * 1024;
-    let file = std::fs::File::open(path)?;
-    ensure!(
-        file.metadata()?.is_file() && file.metadata()?.len() <= MAX,
-        "Invalid vocabulary file"
-    );
-    let mut bytes = Vec::new();
-    file.take(MAX + 1).read_to_end(&mut bytes)?;
-    ensure!(bytes.len() as u64 <= MAX, "File too large");
+    let bytes = openless_application::desktop_files::read_bounded(path, MAX)?;
     let ext = path
         .extension()
         .and_then(|v| v.to_str())

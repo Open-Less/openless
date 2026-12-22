@@ -1,6 +1,7 @@
 use super::*;
 use anyhow::{Result, ensure};
-use std::{io::Read, path::PathBuf};
+use openless_application::desktop_files::read_bounded;
+use std::path::PathBuf;
 
 impl Workspace {
     pub(super) fn remove_style(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) {
@@ -111,7 +112,7 @@ impl Workspace {
         self.work(
             cx,
             async move {
-                let prev_bytes = prev_icon_path.and_then(|p| std::fs::read(p).ok());
+                let prev_bytes = prev_icon_path.and_then(|p| read_bounded(p.as_ref(), 1024 * 1024).ok());
                 core.set_style_pack_icon(&key, png.as_deref())?;
                 Ok(prev_bytes)
             },
@@ -153,11 +154,7 @@ fn rasterize(path: PathBuf) -> Result<Vec<u8>> {
             .is_some_and(|e| e.eq_ignore_ascii_case("svg")),
         "Expected SVG"
     );
-    let mut source = String::new();
-    std::fs::File::open(path)?
-        .take(256 * 1024 + 1)
-        .read_to_string(&mut source)?;
-    ensure!(source.len() <= 256 * 1024, "Icon too large");
+    let source = String::from_utf8(read_bounded(&path, 256 * 1024)?)?;
     let document = roxmltree::Document::parse(&source)?;
     ensure!(
         document.root_element().tag_name().name() == "svg",

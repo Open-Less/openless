@@ -392,7 +392,6 @@ impl Workspace {
         let busy = self.settings.cloud.busy || status.sync_state == SyncState::Syncing;
         let task = status.task_id.is_some();
         let consent_current = status.consent_version.as_deref() == Some(CONSENT_VERSION);
-        let consent_outdated = status.consent_version.is_some() && !consent_current;
         let login = status
             .account
             .as_ref()
@@ -602,31 +601,7 @@ impl Workspace {
                             })
                     }),
                 });
-            card = card.child(status_box).child(crate::motion::Disclosure {
-                id: "cloud-consent-outdated".into(),
-                body: consent_outdated.then(|| {
-                    let mut outdated_row = row().flex_wrap().gap(dp(8.));
-                    if status.enabled {
-                        outdated_row = outdated_row.child(
-                            p.primary("update-consent", self.t("cloudSyncE2ee.enable"))
-                                .when_else(
-                                    !busy,
-                                    |d| {
-                                        d.on_press(self.click(cx, |s, w, cx| {
-                                            s.open_sync_step(Intent::Enable, w, cx)
-                                        }))
-                                    },
-                                    |d| d.cursor_default().opacity(0.45),
-                                ),
-                        );
-                    }
-                    outdated_row.child(op(
-                        "cloudSyncE2ee.refreshBackup",
-                        true,
-                        || Operation::Refresh,
-                    ))
-                }),
-            });
+            card = card.child(status_box);
             let can_sync = !busy
                 && consent_current
                 && !status.recovery_required

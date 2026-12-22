@@ -8,6 +8,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use gpui_component::input::InputState;
+use openless_application::desktop_files::{onboarding as read_state, update_onboarding};
 use openless_core::{PermissionState as Permission, shared_types::PipelineMode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -30,7 +31,6 @@ const STEPS: &[&str] = &[
     "tutorialMaterials",
     "finish",
 ];
-const STATE: &str = "desktop-onboarding.json";
 static MANIFEST: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../assets/guide/desktop-guide.json"))
         .expect("guide manifest")
@@ -78,19 +78,7 @@ pub(crate) struct Startup {
     permissions: Option<openless_core::PermissionSnapshot>,
     hotkey_failed: bool,
 }
-fn read_state(root: &Path) -> anyhow::Result<Value> {
-    let file = root.join(STATE);
-    match std::fs::read(file) {
-        Ok(bytes) => {
-            anyhow::ensure!(bytes.len() < 1024 * 1024, "Invalid guide record");
-            let value: Value = serde_json::from_slice(&bytes)?;
-            anyhow::ensure!(value.is_object(), "Invalid guide record");
-            Ok(value)
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
-        Err(e) => Err(e.into()),
-    }
-}
+
 pub fn onboarding_complete(root: &Path) -> bool {
     read_state(root).is_ok_and(|data| data["finished"] == true || data["dismissed"] == true)
 }
@@ -144,25 +132,18 @@ struct Save {
 }
 impl Save {
     fn publish(self, root: PathBuf) -> anyhow::Result<()> {
-        let mut data = read_state(&root)?;
-        if let Some(finished) = self.leave {
-            data["finished"] = finished.into();
-            data["dismissed"] = (!finished).into();
-            if self.mark {
-                let id = MANIFEST["id"].as_str().unwrap_or("desktop-guide");
-                data["tutorials"][id] = json!({"revision":MANIFEST["revision"],"appVersion":env!("CARGO_PKG_VERSION"),"skipped":!finished,"completedAt":chrono::Utc::now().to_rfc3339()});
+        let progress = serde_json::to_value(self.progress)?;
+        update_onboarding(&root, |data| {
+            if let Some(finished) = self.leave {
+                data["finished"] = finished.into();
+                data["dismissed"] = (!finished).into();
+                if self.mark {
+                    let id = MANIFEST["id"].as_str().unwrap_or("desktop-guide");
+                    data["tutorials"][id] = json!({"revision":MANIFEST["revision"],"appVersion":env!("CARGO_PKG_VERSION"),"skipped":!finished,"completedAt":chrono::Utc::now().to_rfc3339()});
+                }
             }
-        }
-        data["guideProgress"] = serde_json::to_value(self.progress)?;
-        let dest = root.join(STATE);
-        let temp = root.join(format!(".guide-{}.tmp", uuid::Uuid::new_v4()));
-        if let Err(e) =
-            openless_core::fs_ops::atomic_write(&temp, &dest, &serde_json::to_vec_pretty(&data)?)
-        {
-            let _ = openless_core::fs_ops::remove_file(&temp);
-            return Err(e.into());
-        }
-        openless_core::fs_ops::sync_directory(&root)?;
+            data["guideProgress"] = progress;
+        })?;
         Ok(())
     }
 }

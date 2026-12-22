@@ -291,7 +291,7 @@ impl Workspace {
         let state = controls.clone();
         let job = tokio::task::spawn_blocking(move || {
             let path = openless_core::recording_retention::locate_recording(&root, &key)?;
-            platform.play(path, state)
+            platform.play(crate::PlaybackSource::Recording(path), state)
         });
         cx.spawn(async move |view, cx| {
             while !job.is_finished() {
@@ -451,8 +451,10 @@ impl Workspace {
                     let path_display = reveal_path.display().to_string();
                     let reveal = crate::toast::ToastAction {
                         label: s.t("desktop.revealInFiles"),
-                        callback: std::rc::Rc::new(move |_, _, _| {
-                            crate::actions::reveal_in_file_manager(&reveal_path);
+                        callback: std::rc::Rc::new(move |s, _, cx| {
+                            if let Err(error) = s.desktop.platform.reveal_file(&reveal_path) {
+                                s.toast(error.to_string(), true, cx);
+                            }
                         }),
                     };
                     if !s.finish_progress_toast(

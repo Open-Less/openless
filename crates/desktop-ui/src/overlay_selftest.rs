@@ -100,7 +100,10 @@ impl Platform for TestPlatform {
     fn reference_feedback(&self, _id: openless_core::SessionId) -> (u32, Option<String>) {
         (0, None)
     }
-    fn play(&self, _path: std::path::PathBuf, _state: Arc<Transport>) -> Result<()> {
+    fn reveal_file(&self, _path: &std::path::Path) -> Result<()> {
+        Ok(())
+    }
+    fn play(&self, _source: crate::PlaybackSource, _state: Arc<Transport>) -> Result<()> {
         Ok(())
     }
 }

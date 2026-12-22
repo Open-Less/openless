@@ -109,36 +109,7 @@ impl Drop for Suspended {
     }
 }
 
-#[cfg(target_os = "macos")]
-fn sides() -> [bool; 8] {
-    unsafe extern "C" {
-        fn ol_modifier_flags() -> u64;
-    }
-    let mask = unsafe { ol_modifier_flags() };
-    [1, 0x2000, 0x20, 0x40, 2, 4, 8, 16].map(|flag| mask & flag != 0)
-}
-#[cfg(windows)]
-fn sides() -> [bool; 8] {
-    use windows::Win32::UI::Input::KeyboardAndMouse::*;
-    [
-        VK_LCONTROL,
-        VK_RCONTROL,
-        VK_LMENU,
-        VK_RMENU,
-        VK_LSHIFT,
-        VK_RSHIFT,
-        VK_LWIN,
-        VK_RWIN,
-    ]
-    .map(|key| unsafe { GetKeyState(key.0 as i32) < 0 })
-}
-#[cfg(target_os = "linux")]
-fn sides() -> [bool; 8] {
-    [false; 8]
-}
-
-fn modifier_tags(m: Modifiers, specific: bool) -> Vec<String> {
-    let sides = if specific { sides() } else { [false; 8] };
+fn modifier_tags(m: Modifiers, sides: Option<[bool; 8]>) -> Vec<String> {
     let mut tags = Vec::new();
     for (i, (active, key)) in [
         (m.control, "ctrl"),
@@ -152,12 +123,12 @@ fn modifier_tags(m: Modifiers, specific: bool) -> Vec<String> {
         if !active {
             continue;
         }
-        let left = sides[i * 2];
-        let right = sides[i * 2 + 1];
-        if !specific {
+        let Some(sides) = sides else {
             tags.push(key.into());
             continue;
-        }
+        };
+        let left = sides[i * 2];
+        let right = sides[i * 2 + 1];
         if left || !right {
             tags.push(format!("{key}-left"))
         }
@@ -167,11 +138,11 @@ fn modifier_tags(m: Modifiers, specific: bool) -> Vec<String> {
     }
     tags
 }
-fn modifier_binding(m: Modifiers, cmd: &Command) -> Option<Binding> {
+fn modifier_binding(m: Modifiers, cmd: &Command, sides: [bool; 8]) -> Option<Binding> {
     if cfg!(target_os = "macos") && m.function {
         return Some(single("Fn"));
     }
-    let tags = modifier_tags(m, true);
+    let tags = modifier_tags(m, Some(sides));
     if tags.len() >= 2 && *cmd == Command::Record {
         return Some(Binding {
             primary: "ModifierChord".into(),
@@ -339,7 +310,8 @@ impl Workspace {
         };
         let modifiers = modifier_tags(
             modifiers,
-            !cfg!(target_os = "linux") && !mouse && state.command == Command::Record,
+            (!cfg!(target_os = "linux") && !mouse && state.command == Command::Record)
+                .then(|| self.desktop.platform.modifier_sides()),
         );
         state.pending = Some(Binding { primary, modifiers });
         state.primary_down = true;
@@ -368,7 +340,7 @@ impl Workspace {
                 self.finish_binding(cx)
             }
         } else if !state.primary_down
-            && let Some(binding) = modifier_binding(m, &state.command)
+            && let Some(binding) = modifier_binding(m, &state.command, self.desktop.platform.modifier_sides())
             && state
                 .pending
                 .as_ref()

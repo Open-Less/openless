@@ -1094,8 +1094,10 @@ impl Workspace {
                     let reveal_path = path.clone();
                     let reveal = crate::toast::ToastAction {
                         label: s.t("desktop.revealInFiles"),
-                        callback: std::rc::Rc::new(move |_, _, _| {
-                            reveal_in_file_manager(&reveal_path);
+                        callback: std::rc::Rc::new(move |s, _, cx| {
+                            if let Err(error) = s.desktop.platform.reveal_file(&reveal_path) {
+                                s.toast(error.to_string(), true, cx);
+                            }
                         }),
                     };
                     if !s.finish_progress_toast(
@@ -1137,27 +1139,6 @@ impl Workspace {
             });
         })
         .detach();
-    }
-}
-
-pub(crate) fn reveal_in_file_manager(path: &std::path::Path) {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open")
-            .arg("-R")
-            .arg(path)
-            .spawn();
-    }
-    #[cfg(windows)]
-    {
-        let _ = std::process::Command::new("explorer")
-            .arg(format!("/select,{}", path.display()))
-            .spawn();
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let target = path.parent().unwrap_or(path);
-        let _ = std::process::Command::new("xdg-open").arg(target).spawn();
     }
 }
 

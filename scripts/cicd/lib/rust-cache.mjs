@@ -96,7 +96,7 @@ export function rustInputPaths(workspaces, repoRoot = REPO_ROOT) {
       'apps/desktop/linux',
       'platforms/linux/host',
       'platforms/linux/runtime',
-      'apps/desktop/src/output.rs',
+      'crates/desktop-audio',
     ]) paths.add(path);
   }
 

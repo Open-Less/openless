@@ -1,9 +1,8 @@
 use anyhow::{ensure, Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use crossbeam_queue::ArrayQueue;
-use openless_ui::Transport;
+use openless_application::playback::{PlaybackSource, Transport};
 use std::{
-    path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
@@ -79,11 +78,20 @@ impl Consumer {
     }
 }
 
-pub fn play(path: PathBuf, state: Arc<Transport>) -> Result<()> {
-    #[cfg(not(target_os = "linux"))]
-    let _lease = crate::persistence::acquire_recording_archive_lease(&path);
+pub fn play(source: PlaybackSource, state: Arc<Transport>) -> Result<()> {
     state.attach();
-    let mut reader = hound::WavReader::open(&path)?;
+    match source {
+        PlaybackSource::Recording(path) => play_wav(hound::WavReader::open(path)?, state),
+        PlaybackSource::Tutorial(bytes) => {
+            play_wav(hound::WavReader::new(std::io::Cursor::new(bytes))?, state)
+        }
+    }
+}
+
+fn play_wav(
+    mut reader: hound::WavReader<impl std::io::Read + std::io::Seek>,
+    state: Arc<Transport>,
+) -> Result<()> {
     let spec = reader.spec();
     ensure!(
         spec.channels == 1
@@ -97,10 +105,8 @@ pub fn play(path: PathBuf, state: Arc<Transport>) -> Result<()> {
         .duration
         .store(total * 1000 / 16000, Ordering::Release);
     let host = cpal::default_host();
-    let device = host
-        .default_output_device()
-        .context("No output device")?;
-    let device = openless_desktop_audio::session_device(device)?;
+    let device = host.default_output_device().context("No output device")?;
+    let device = crate::session_device(device)?;
     let output = device.default_output_config()?;
     let format = output.sample_format();
     let config: cpal::StreamConfig = output.into();
@@ -121,7 +127,7 @@ pub fn play(path: PathBuf, state: Arc<Transport>) -> Result<()> {
     };
     let failed = state.clone();
     let error = move |error| {
-        if !openless_desktop_audio::stream_has_failed(&error) {
+        if !crate::stream_has_failed(&error) {
             return;
         }
         failed.failed.store(true, Ordering::Release);

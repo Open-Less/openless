@@ -245,11 +245,13 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
         }
         "get_linux_typography" => {
             let dir = backend.ok_or("Backend unavailable")?.data_dir();
-            Ok(json!(typography::get(dir)?))
+            Ok(json!(openless_application::desktop_files::Typography::read(dir).map_err(|e| e.to_string())?))
         }
         "set_linux_typography" => {
             let dir = backend.ok_or("Backend unavailable")?.data_dir();
-            let saved = typography::set(dir, &_args["typography"])?;
+            let saved: openless_application::desktop_files::Typography =
+                serde_json::from_value(_args["typography"].clone()).map_err(|e| e.to_string())?;
+            saved.write(dir).map_err(|e| e.to_string())?;
             let _ = host.host_events.try_send(DesktopEvent::Refresh);
             Ok(json!(saved))
         }
@@ -2101,20 +2103,16 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
             Ok(json_value(status))
         }
         "get_desktop_onboarding_state" => {
-            let finished = read_json(&data_dir().join("desktop-onboarding.json"))
-                .and_then(|value| value.get("finished").and_then(Value::as_bool))
-                .unwrap_or(false);
-            Ok(json!({ "finished": finished }))
+            let state = openless_application::desktop_files::onboarding(&data_dir())
+                .map_err(|error| error.to_string())?;
+            Ok(json!({ "finished": state["finished"].as_bool().unwrap_or(false) }))
         }
         "set_desktop_onboarding_finished" => {
             let finished = arg_bool(_args, "finished")?;
-
-            let path = data_dir().join("desktop-onboarding.json");
-            let payload = serde_json::to_vec_pretty(&json!({ "finished": finished }))
-                .map_err(|error| error.to_string())?;
-            let temp = path.with_extension("json.tmp");
-            std::fs::write(&temp, payload).map_err(|error| error.to_string())?;
-            std::fs::rename(&temp, &path).map_err(|error| error.to_string())?;
+            openless_application::desktop_files::update_onboarding(&data_dir(), |state| {
+                state["finished"] = finished.into();
+                state["dismissed"] = false.into();
+            }).map_err(|error| error.to_string())?;
             Ok(json!({ "finished": finished }))
         }
 

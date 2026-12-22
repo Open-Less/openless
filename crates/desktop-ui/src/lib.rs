@@ -37,7 +37,7 @@ pub mod bench;
 pub mod overlay_selftest;
 
 pub use guide::onboarding_complete;
-pub use playback::Transport;
+pub use openless_application::playback::{PlaybackSource, Transport};
 
 use anyhow::Result;
 use gpui::{prelude::*, *};
@@ -109,6 +109,11 @@ pub trait Platform: SettingsRuntime {
     }
     fn set_recording_escape(&self, _active: bool) {}
     fn capture_shortcuts(&self, active: bool) -> Result<()>;
+    /// Left then right for Control, Alt, Shift and the platform key.
+    /// A host without sided key state reports no directional hints.
+    fn modifier_sides(&self) -> [bool; 8] {
+        [false; 8]
+    }
     fn at_login(&self) -> Option<bool> {
         None
     }
@@ -120,7 +125,8 @@ pub trait Platform: SettingsRuntime {
         None
     }
     fn reference_feedback(&self, id: openless_core::SessionId) -> (u32, Option<String>);
-    fn play(&self, path: std::path::PathBuf, state: Arc<Transport>) -> Result<()>;
+    fn play(&self, source: PlaybackSource, state: Arc<Transport>) -> Result<()>;
+    fn reveal_file(&self, path: &std::path::Path) -> Result<()>;
 }
 
 pub struct Desktop {

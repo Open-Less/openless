@@ -1,5 +1,3 @@
-#[path = "../src/output.rs"]
-mod output;
 use openless_core::{
     BackendError, SettingsEffectFailure, SettingsEffectPlan, SettingsEffectReceipt, SettingsRuntime,
 };
@@ -93,12 +91,16 @@ impl Platform for Linux {
         openless_linux_host::export_error_logs(self.0.core.data_dir(), destination)
             .map_err(|e| anyhow::anyhow!("{e}"))
     }
+    fn reveal_file(&self, path: &std::path::Path) -> anyhow::Result<()> {
+        Ok(openless_desktop_host::external_url::reveal_file(path)?)
+    }
+
     fn play(
         &self,
-        path: std::path::PathBuf,
+        source: openless_ui::PlaybackSource,
         state: Arc<openless_ui::Transport>,
     ) -> anyhow::Result<()> {
-        output::play(path, state)
+        openless_desktop_audio::playback::play(source, state)
     }
 
     fn capture_shortcuts(&self, active: bool) -> anyhow::Result<()> {

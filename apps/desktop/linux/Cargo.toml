@@ -11,10 +11,9 @@ name = "openless"
 path = "main.rs"
 
 [dependencies]
+openless-desktop-host = { path = "../../../crates/adapters-desktop" }
 openless-desktop-audio = { path = "../../../crates/desktop-audio" }
 cpal = { workspace = true, features = ["pipewire", "pulseaudio"] }
-hound = "3.5"
-crossbeam-queue = "0.3"
 openless-core = { path = "../../../crates/core" }
 openless-ui = { path = "../../../crates/desktop-ui" }
 uuid = {version = "1", features = ["v4"]}

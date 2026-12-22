@@ -3,13 +3,11 @@ use gpui::{prelude::*, *};
 use std::{
     collections::{HashMap, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
-    path::PathBuf,
     sync::Arc,
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 
-const MAX_AVATAR_BYTES: usize = 512 * 1024;
-const CACHE_TTL_SECS: u64 = 7 * 24 * 3600;
+use openless_application::desktop_files::{AvatarCache, MAX_AVATAR_BYTES};
 
 enum AvatarEntry {
     Loading,
@@ -50,27 +48,6 @@ fn decode_image(bytes: Vec<u8>) -> Option<Arc<Image>> {
     Some(Arc::new(Image::from_bytes(fmt, bytes)))
 }
 
-fn cache_path(cache_dir: &std::path::Path, key: &str) -> PathBuf {
-    cache_dir.join("avatars").join(format!("{key}.img"))
-}
-
-fn read_cached(path: &std::path::Path) -> Option<Arc<Image>> {
-    let meta = std::fs::metadata(path).ok()?;
-    let modified = meta.modified().ok()?;
-    if SystemTime::now().duration_since(modified).ok()? > Duration::from_secs(CACHE_TTL_SECS) {
-        return None;
-    }
-    let bytes = std::fs::read(path).ok()?;
-    decode_image(bytes)
-}
-
-fn write_cached(path: &std::path::Path, bytes: &[u8]) {
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let _ = std::fs::write(path, bytes);
-}
-
 fn monogram_colors(login: &str, dark: bool) -> (Hsla, Hsla) {
     let mut hasher = DefaultHasher::new();
     login.to_ascii_lowercase().hash(&mut hasher);
@@ -95,7 +72,9 @@ impl Workspace {
         if self.avatars.entries.contains_key(&key) {
             return;
         }
-        self.avatars.entries.insert(key.clone(), AvatarEntry::Loading);
+        self.avatars
+            .entries
+            .insert(key.clone(), AvatarEntry::Loading);
         let cache_dir = self.desktop.core.config().cache_dir.clone();
         let numeric_id = github_id
             .map(str::trim)
@@ -110,16 +89,16 @@ impl Workspace {
         self.work(
             cx,
             async move {
-                let path = cache_path(&cache_dir, &key_for_task);
-                if let Some(cached) = tokio::task::spawn_blocking({
-                    let path = path.clone();
-                    move || read_cached(&path)
+                let Some(cache) = AvatarCache::new(&cache_dir, &key_for_task) else {
+                    return Ok(None);
+                };
+                let (cache, cached) = tokio::task::spawn_blocking(move || {
+                    let image = cache.load().and_then(decode_image);
+                    (cache, image)
                 })
-                .await
-                .ok()
-                .flatten()
-                {
-                    return Ok(Some(cached));
+                .await?;
+                if cached.is_some() {
+                    return Ok(cached);
                 }
                 let response = openless_core::net::http()
                     .get(&url)
@@ -127,20 +106,23 @@ impl Workspace {
                     .timeout(Duration::from_secs(8))
                     .send()
                     .await;
-                let Ok(resp) = response else {
+                let Ok(mut resp) = response else {
                     return Ok(None);
                 };
                 if !resp.status().is_success() {
                     return Ok(None);
                 }
-                let Ok(bytes) = resp.bytes().await else {
-                    return Ok(None);
-                };
-                let raw = bytes.to_vec();
+                let mut raw = Vec::new();
+                while let Some(chunk) = resp.chunk().await? {
+                    if chunk.len() > MAX_AVATAR_BYTES - raw.len() {
+                        return Ok(None);
+                    }
+                    raw.extend_from_slice(&chunk);
+                }
                 let Some(decoded) = decode_image(raw.clone()) else {
                     return Ok(None);
                 };
-                let _ = tokio::task::spawn_blocking(move || write_cached(&path, &raw)).await;
+                let _ = tokio::task::spawn_blocking(move || cache.store(&raw)).await;
                 Ok(Some(decoded))
             },
             move |s, result, cx| {
@@ -157,12 +139,12 @@ impl Workspace {
     pub(crate) fn github_avatar(&self, login: &str, size: f32) -> Div {
         let p = self.p;
         let sanitized = sanitize_login(login);
-        let image = sanitized.as_deref().and_then(|key| {
-            match self.avatars.entries.get(key) {
+        let image = sanitized
+            .as_deref()
+            .and_then(|key| match self.avatars.entries.get(key) {
                 Some(AvatarEntry::Ready(img)) => Some(img.clone()),
                 _ => None,
-            }
-        });
+            });
         let base = div()
             .flex_shrink_0()
             .size(dp(size))
@@ -181,7 +163,9 @@ impl Workspace {
                     .rounded_full(),
             )
         } else {
-            let clean = sanitized.as_deref().unwrap_or(login.trim().trim_start_matches('@'));
+            let clean = sanitized
+                .as_deref()
+                .unwrap_or(login.trim().trim_start_matches('@'));
             let initial = clean
                 .chars()
                 .next()
@@ -189,8 +173,7 @@ impl Workspace {
                 .unwrap_or_else(|| "?".to_string());
             let (bg, fg) = monogram_colors(clean, p.dark);
             base.bg(bg).child(
-                label(initial, (size * 0.48).clamp(9., 15.), fg)
-                    .font_weight(FontWeight::SEMIBOLD),
+                label(initial, (size * 0.48).clamp(9., 15.), fg).font_weight(FontWeight::SEMIBOLD),
             )
         }
     }
