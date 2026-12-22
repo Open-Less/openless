@@ -157,7 +157,7 @@ fn render(
                     }
                     DesktopEvent::Action(action) => HostMessage::Action(action),
                     DesktopEvent::Command(intent) => HostMessage::Command(intent),
-                    DesktopEvent::Refresh => HostMessage::Refresh,
+                    DesktopEvent::TypographyChanged(value) => HostMessage::TypographyChanged(value),
                     DesktopEvent::UsageChanged => HostMessage::UsageChanged,
                     DesktopEvent::SelectionPressed(at) => HostMessage::SelectionEdge(
                         openless_core::SelectionVoiceHotkeyEdge::Pressed { at },

@@ -96,6 +96,12 @@ function checkRepository(files) {
   // New crates must use ordinary Rust module or workspace boundaries.
   let legacyPaths = 0;
   for (const file of files) {
+    if (/^apps\/ios\/(?:App|Keyboard)\/.*\.swift$/.test(file)) {
+      const source = readFileSync(join(REPO_ROOT, file), 'utf8');
+      if (/\.refreshable\b|\bUIRefreshControl\b|\bButton\s*\(\s*"(?:刷新|Refresh|立即同步|Sync now)"/.test(source)) {
+        throw new Error('Use lifecycle and change events instead of manual refresh: ' + file);
+      }
+    }
     if (!file.endsWith('.rs') || /^(vendor|services)\//.test(file)) continue;
     const source = readFileSync(join(REPO_ROOT, file), 'utf8');
     const paths = [...source.matchAll(/\bpath\s*=\s*"([^"]+\.rs)"/g)];
@@ -106,6 +112,9 @@ function checkRepository(files) {
       throw new Error('Permission queries must not record audio or reset user choices: ' + file);
     }
     if (file.startsWith('crates/desktop-ui/src/') && !/\/(bench|overlay_selftest)\.rs$/.test(file)) {
+      if (/MenuItem::action\s*\(\s*"Refresh"|KeyBinding::new\s*\([^;]*?,\s*Refresh\s*,|"cloudSyncE2ee\.(?:refresh|syncNow)"/.test(source)) {
+        throw new Error('Use desktop events instead of manual refresh: ' + file);
+      }
       if (/\b(?:std::(?:fs\b|process::Command\b)|fs_ops::|tempfile::)/.test(source)) {
         throw new Error('Use the application file or host ports from the desktop UI: ' + file);
       }

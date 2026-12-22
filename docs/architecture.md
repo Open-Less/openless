@@ -67,7 +67,7 @@ On macOS, floating panels use display-relative coordinates and the visible work 
 
 - [Core storage](development/core-sqlite-store.md) owns the SQLite schema, upgrades, history and related records. [Filesystem adapters](development/core-filesystem-port.md) provide host-specific operations.
 - Official builds keep the Beta profile and credential namespace. A development identity has its own data directory and credential scope. See the [isolated launch instructions](development/building.md#run-locally).
-- The [desktop document API](../crates/application/src/desktop_files.rs) reads and publishes `typography.json`, `desktop-onboarding.json` and `interface-boot.json` in the active profile. GPUI and the Linux command surface share validation and preserve unknown typography and onboarding fields.
+- The [desktop document API](../crates/application/src/desktop_files.rs) reads and publishes `typography.json`, `desktop-onboarding.json` and `interface-boot.json` in the active profile. GPUI and the Linux command surface share validation and preserve unknown typography and onboarding fields. A successful Linux typography write sends the saved settings to GPUI. It does not requery history or cloud state.
 - [Style packs](../crates/core/src/style_pack_store.rs) retain their identifiers, separate prompts, icons, examples and origin metadata. The editor checks the saved revision before replacing a pack.
 - [Remote input](guides/remote-input.md) uses revocable browser sessions. The installed client still uses the existing sync service. [V2 migration](refactor/TASK_POOL.md) is pending. The marketplace no longer hosts legacy sync routes.
 

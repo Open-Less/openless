@@ -8,7 +8,7 @@ pub enum DesktopEvent {
     Action(openless_core::HostAction),
     Command(openless_core::CliIntent),
     UsageChanged,
-    Refresh,
+    TypographyChanged(Box<openless_application::desktop_files::Typography>),
     VoiceEdit,
     SelectionPressed(std::time::Instant),
     HideVoiceEdit,

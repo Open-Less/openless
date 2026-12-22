@@ -226,7 +226,6 @@ impl AskHost {
                 self.fence.revoke();
                 self.service.cancel_active_turns();
                 runtime.block_on(self.gui.update_access(&self.backend, change))?;
-                let _ = host.host_events.try_send(crate::DesktopEvent::Refresh);
                 if command == "ask_set_context_permission" {
                     Ok(Value::Null)
                 } else {

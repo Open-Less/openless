@@ -602,18 +602,6 @@ impl Workspace {
                     }),
                 });
             card = card.child(status_box);
-            let can_sync = !busy
-                && consent_current
-                && !status.recovery_required
-                && (status.pending_operation_id.is_some()
-                    || (status.enabled
-                        && unlocked
-                        && status.sync_state != SyncState::Conflict));
-            let sync_key = if status.pending_operation_id.is_some() {
-                "cloudSyncE2ee.checkPending"
-            } else {
-                "cloudSyncE2ee.syncNow"
-            };
             let mut controls = row().flex_wrap().gap(dp(8.));
             if (!status.enabled || !consent_current) && !status.recovery_required {
                 controls = controls.child(
@@ -643,26 +631,16 @@ impl Workspace {
                         ),
                 );
             }
-            let sync_label = self.t(sync_key);
-            let sync_fg = if can_sync { p.bg } else { p.text };
-            let sync_shell = if can_sync {
-                let scope = scope.clone();
-                p.solid("sync-now", p.ink)
-                    .named(sync_label.clone())
-                    .on_press(self.click(cx, move |s, _, cx| {
-                        s.cloud_operation(Operation::Sync, scope.clone(), cx)
-                    }))
-            } else {
-                p.control("sync-now")
-                    .bg(p.surface)
-                    .named(sync_label.clone())
-                    .cursor_default()
-                    .opacity(0.45)
-            };
-            controls = controls.child(
-                p.morph("sync-now-morph", sync_shell, sync_label, sync_fg)
-                    .pad_x(14.),
-            );
+            // Normal changes are synchronized by Core. A cancelled transfer or an
+            // unconfirmed upload needs an explicit recovery path.
+            let cancelled = status.last_error.as_ref().is_some_and(|e| e.code == "cancelled");
+            if consent_current && !status.recovery_required {
+                if status.pending_operation_id.is_some() {
+                    controls = controls.child(op("cloudSyncE2ee.checkPending", true, || Operation::Sync));
+                } else if cancelled && status.enabled && unlocked && status.sync_state == SyncState::Pending {
+                    controls = controls.child(op("common.retry", true, || Operation::Sync));
+                }
+            }
             if status.has_cloud_snapshot == Some(true) {
                 controls = controls.child(
                     p.button("restore", self.t("cloudSyncE2ee.restore"))
@@ -731,8 +709,14 @@ impl Workspace {
             .or_else(|| self.settings.cloud.error.clone().map(|msg| (msg, None)));
         let error_banner = active_error.map(|(message, retry_after)| {
             let scope = scope.clone();
-            let can_retry =
-                signed && !busy && !status.recovery_required && status.enabled && unlocked;
+            let can_retry = signed
+                && !busy
+                && consent_current
+                && !status.recovery_required
+                && status.pending_operation_id.is_none()
+                && status.sync_state != SyncState::Conflict
+                && status.enabled
+                && unlocked;
             row()
                 .justify_between()
                 .gap(dp(12.))

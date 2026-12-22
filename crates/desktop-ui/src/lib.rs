@@ -161,7 +161,7 @@ pub enum HostMessage {
     UsageChanged,
     Event(Box<BackendEvent>),
     Reconcile(u64),
-    Refresh,
+    TypographyChanged(Box<openless_application::desktop_files::Typography>),
     Settings,
     Quit,
 }
@@ -252,19 +252,7 @@ impl Desktop {
     }
 }
 
-actions!(
-    openless,
-    [
-        Quit,
-        Preferences,
-        Refresh,
-        Close,
-        Hide,
-        Minimize,
-        Zoom,
-        NewLine
-    ]
-);
+actions!(openless, [Quit, Preferences, Close, Hide, Minimize, Zoom, NewLine]);
 
 fn menus(messages: async_channel::Sender<HostMessage>, cx: &mut App) {
     let shortcut = |key: &str| {
@@ -278,7 +266,6 @@ fn menus(messages: async_channel::Sender<HostMessage>, cx: &mut App) {
         KeyBinding::new("shift-enter", NewLine, Some("OpenLessQuestion")),
         KeyBinding::new(&shortcut("q"), Quit, None),
         KeyBinding::new(&shortcut(","), Preferences, None),
-        KeyBinding::new(&shortcut("r"), Refresh, None),
         KeyBinding::new(&shortcut("w"), Close, None),
         KeyBinding::new(&shortcut("m"), Minimize, None),
     ]);
@@ -288,12 +275,8 @@ fn menus(messages: async_channel::Sender<HostMessage>, cx: &mut App) {
     cx.on_action(move |_: &Quit, _| {
         let _ = quit.try_send(HostMessage::Quit);
     });
-    let settings = messages.clone();
     cx.on_action(move |_: &Preferences, _| {
-        let _ = settings.try_send(HostMessage::Settings);
-    });
-    cx.on_action(move |_: &Refresh, _| {
-        let _ = messages.try_send(HostMessage::Refresh);
+        let _ = messages.try_send(HostMessage::Settings);
     });
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &Close, cx| {
@@ -350,10 +333,6 @@ fn menus(messages: async_channel::Sender<HostMessage>, cx: &mut App) {
                 MenuItem::action("Paste", gpui_component::input::Paste),
                 MenuItem::action("Select All", gpui_component::input::SelectAll),
             ],
-        },
-        Menu {
-            name: "View".into(),
-            items: vec![MenuItem::action("Refresh", Refresh)],
         },
         Menu {
             name: "Window".into(),
@@ -573,7 +552,12 @@ fn awake(
                     }
                     HostMessage::Event(event) => s.event(*event, cx),
                     HostMessage::Reconcile(sequence) => s.reconcile(sequence, cx),
-                    HostMessage::Refresh => s.reload(cx),
+                    HostMessage::TypographyChanged(value) => {
+                        if !s.settings.appearance.font_pending() {
+                            s.settings.appearance.apply(*value, cx);
+                            cx.notify();
+                        }
+                    }
                     HostMessage::Settings => {
                         if !s.guide_open() && !s.has_dialog() {
                             s.go(Page::Settings, cx);

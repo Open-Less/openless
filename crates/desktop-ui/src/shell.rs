@@ -233,7 +233,6 @@ pub(crate) enum Refresh {
 struct Snapshot {
     guide: Option<crate::guide::Startup>,
     ui_read: bool,
-    typography: Option<crate::settings::Typography>,
     history: Option<(Vec<DictationSession>, Overview)>,
     styles: Option<Vec<StylePack>>,
     locale: String,
@@ -658,18 +657,11 @@ impl Workspace {
             } else {
                 None
             };
-            let mut typography = None;
             let mut guide = None;
             if initial {
                 let root = core.config().data_dir.clone();
-                let (typo, mut startup) = tokio::task::spawn_blocking(move || {
-                    (
-                        crate::settings::Typography::load(&root),
-                        crate::guide::Startup::load(&root),
-                    )
-                })
-                .await?;
-                typography = Some(typo);
+                let mut startup =
+                    tokio::task::spawn_blocking(move || crate::guide::Startup::load(&root)).await?;
                 startup.check(&core).await;
                 guide = Some(startup);
             }
@@ -694,7 +686,6 @@ impl Workspace {
                     None
                 };
                 Ok::<_, anyhow::Error>(Snapshot {
-                    typography,
                     guide,
                     ui_read,
                     history,
@@ -807,12 +798,7 @@ impl Workspace {
                             s.refresh_preferences();
                             s.services = s.desktop.core.snapshot().credentials;
                         }
-                        if let Some(typography) = snapshot.typography {
-                            s.initialized_interface = true;
-                            if !s.settings.appearance.font_pending() {
-                                s.settings.appearance.apply(typography, cx)
-                            }
-                        }
+                        s.initialized_interface = true;
                         if (snapshot.ui_read || initial)
                             && generation == s.settings.appearance.generation
                             && !s.settings.appearance.ui_write

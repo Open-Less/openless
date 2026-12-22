@@ -1168,7 +1168,9 @@ mod runtime_tests {
     #[test]
     fn typography_is_local_and_an_invalid_write_cannot_replace_a_saved_choice() {
         let dir = std::env::temp_dir().join(format!("openless-type-{}", uuid::Uuid::new_v4()));
-        let host = test_host(&dir);
+        let mut host = test_host(&dir);
+        let (tx, mut events) = mpsc::channel(2);
+        host.host_events = tx;
         std::fs::create_dir_all(&dir).unwrap();
         let value = json!({"version":1,"width":"wide","fonts":{"ui":"cjk","body":"serif","title":"song","code":"menlo","numbers":"mono"}});
         assert_eq!(
@@ -1176,9 +1178,14 @@ mod runtime_tests {
             Value::Null
         );
         dispatch(&host, "set_linux_typography", &json!({"typography":value})).unwrap();
+        let DesktopEvent::TypographyChanged(saved) = events.try_recv().unwrap() else {
+            panic!("expected committed typography");
+        };
+        assert_eq!(json!(saved), value);
         let mut bad = value.clone();
         bad["fonts"]["body"] = json!("unknown");
         assert!(dispatch(&host, "set_linux_typography", &json!({"typography":bad})).is_err());
+        assert!(events.try_recv().is_err());
         drop(host);
         assert_eq!(
             dispatch(&test_host(&dir), "get_linux_typography", &Value::Null).unwrap(),

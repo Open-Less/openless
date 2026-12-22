@@ -252,7 +252,9 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
             let saved: openless_application::desktop_files::Typography =
                 serde_json::from_value(_args["typography"].clone()).map_err(|e| e.to_string())?;
             saved.write(dir).map_err(|e| e.to_string())?;
-            let _ = host.host_events.try_send(DesktopEvent::Refresh);
+            let _ = host
+                .host_events
+                .try_send(DesktopEvent::TypographyChanged(Box::new(saved.clone())));
             Ok(json!(saved))
         }
         "list_history" => {
