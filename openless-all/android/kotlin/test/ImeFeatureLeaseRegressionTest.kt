@@ -45,7 +45,7 @@ class ImeFeatureLeaseRegressionTest {
         fun applied(port: ImeToolPort, text: String): Boolean {
             val result = port.execute(grant(text)) { true }
             shadowOf(Looper.getMainLooper()).idle()
-            return result.get().getString("outcome") == "applied"
+            return result.get().outcome == "applied"
         }
 
         assertTrue(applied(translation, "第一次翻译"))
