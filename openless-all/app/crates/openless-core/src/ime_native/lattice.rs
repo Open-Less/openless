@@ -62,7 +62,16 @@ fn limit_choices(choices: &mut Vec<Choice>) {
 // initials, then guessed corrections. Completion only orders rows within a tier.
 fn rank_span(mut rows: Vec<(u8, Choice)>, at: usize, n: usize, nine: bool) -> Vec<Choice> {
     let rank = |(tier, c): &(u8, Choice)| (*tier, c.completion, Reverse(c.score));
-    rows.sort_by(|a, b| a.1.text.cmp(&b.1.text).then_with(|| rank(a).cmp(&rank(b))));
+    // A final initial (e.g. the j in woxianzaizhij) can also produce the
+    // same text as a prefix prediction. Preserve its complete reading when
+    // deduplicating, without promoting guessed corrections over clean input.
+    let duplicate_rank =
+        |row: &(u8, Choice)| (row.0 > phonetic::INITIAL || row.1.completion, rank(row));
+    rows.sort_by(|a, b| {
+        a.1.text
+            .cmp(&b.1.text)
+            .then_with(|| duplicate_rank(a).cmp(&duplicate_rank(b)))
+    });
     rows.dedup_by(|a, b| a.1.text == b.1.text);
     rows.sort_by_key(rank);
     if at == n && n >= LONG_INPUT {
@@ -245,6 +254,24 @@ mod span_tests {
             ],
         )]);
         assert_eq!(query(&d, "zhongguo", FULL).choices[0].text, "中国");
+    }
+
+    #[test]
+    fn long_full_pinyin_keeps_predicted_tail_behind_exact_word() {
+        let d = Dictionary::new(vec![fixture(
+            Kind::Pinyin,
+            &[
+                ("jing ying quan", "经营权", 1),
+                ("jing ying", "经营", 100_000_000),
+                ("quan guo ren da", "全国人大", 100_000_000),
+            ],
+        )]);
+        let choices = query(&d, "jingyingquan", FULL).choices;
+        assert_eq!(choices[0].text, "经营权");
+        assert!(!choices[0].completion);
+        let predicted = choices.iter().find(|c| c.text == "经营全国人大").unwrap();
+        assert!(predicted.completion);
+        assert!(predicted.score > choices[0].score);
     }
 
     #[test]
@@ -615,7 +642,9 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                 let class = channel(languages, edited, edge.completion, first_end);
                 let tier = path.tier.max(edge.tier);
                 let winner = &mut best[usize::from(tier)][class];
-                let completion = edge.completion && (edge.end != n || n <= 8);
+                // Consuming every typed byte does not mean the user typed the
+                // predicted suffix. Keep that distinction even on long inputs.
+                let completion = edge.completion;
                 // A relative beam on intermediate states limits very unlikely
                 // segmentations while retaining a winner per channel. The last
                 // beam has no relative cutoff so rare direct hits stay pageable.
