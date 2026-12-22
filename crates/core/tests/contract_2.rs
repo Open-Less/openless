@@ -239,6 +239,7 @@ async fn core_streams_polish_deltas_through_one_insertion_session() {
         NoopSettingsRuntime, PolishDelta, SettingsUpdateOptions, TokioTaskSpawner,
     };
 
+    openless_adapters_storage::filesystem::install();
     let data_dir = std::env::temp_dir().join(format!(
         "openless-contract-streaming-{}",
         uuid::Uuid::new_v4().simple()

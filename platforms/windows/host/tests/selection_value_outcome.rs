@@ -1,6 +1,5 @@
 #![allow(dead_code)]
-#[path = "../../../shared/profiles/mod.rs"]
-mod host_profiles;
+use openless_host_profiles as host_profiles;
 use host_profiles::HostProfileFactories as _;
 mod types {
     pub use openless_core::shared_types::InsertStatus;

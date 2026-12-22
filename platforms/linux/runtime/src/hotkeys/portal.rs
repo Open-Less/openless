@@ -342,6 +342,7 @@ mod tests {
     use std::time::Duration;
 
     fn test_deps(dir: &std::path::Path) -> HotkeyRuntimeDeps {
+        openless_adapters_storage::filesystem::install();
         let runtime = Arc::new(tokio::runtime::Runtime::new().unwrap());
         let backend = Arc::new(
             OpenLessBackend::new(

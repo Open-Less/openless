@@ -8,11 +8,10 @@ rust-version = "1.99"
 publish = false
 
 [features]
-# Local filesystem adapter for standalone integration-test binaries only.
-test-filesystem = []
 ask-attachments = ["dep:image", "dep:lopdf"]
 
 [dependencies]
+openless-application = { path = "../application" }
 openless-domain = { path = "../domain" }
 micyou-dsp = { path = "../micyou-dsp" }
 anyhow = "1"
@@ -62,6 +61,7 @@ zeroize = { version = "1", features = ["derive"] }
 zip = { version = "9.0.0", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
-openless-core = { path = ".", features = ["test-filesystem"] }
+openless-host-profiles = { path = "../../platforms/shared" }
+openless-adapters-storage = { path = "../adapters-storage", features = ["test-support"] }
 rsa = "0.10"
 rand = "0.10"

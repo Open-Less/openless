@@ -12,6 +12,8 @@ const inward = new Map([
   ['openless-build-support', []],
   ['openless-domain', []],
   ['openless-application', ['openless-domain']],
+  ['openless-host-profiles', ['openless-core']],
+  ['openless-adapters-storage', ['openless-domain', 'openless-application']],
   ['openless-core', ['openless-domain', 'openless-application', 'micyou-dsp']],
   ['openless-ui', ['openless-core', 'openless-capsule', 'openless-domain', 'openless-application']],
   ['openless-sync-protocol', []],
@@ -105,7 +107,7 @@ function checkRepository(files) {
     }
     legacyPaths += paths.length;
   }
-  if (legacyPaths > 108) throw new Error('Legacy Rust module references grew to ' + legacyPaths);
+  if (legacyPaths > 72) throw new Error('Legacy Rust module references grew to ' + legacyPaths);
   process.stdout.write('[arch] Legacy path references remaining: ' + legacyPaths + '\n');
 }
 
@@ -126,7 +128,7 @@ export function runArchitectureChecks({ dryRun = false, structuralOnly = false }
   // Keep end-of-maintenance notices visible without downgrading vulnerabilities.
   run('cargo', ['deny', '--locked', 'check', '--warn', 'unmaintained']);
   const host = detectHostPlatform();
-  const packages = ['openless-build-support', 'openless-domain', 'openless-core', 'openless-ask-host', 'openless-capsule',
+  const packages = ['openless-build-support', 'openless-domain', 'openless-application', 'openless-adapters-storage', 'openless-host-profiles', 'openless-core', 'openless-ask-host', 'openless-capsule',
     'openless-desktop-audio', 'openless-asr-supervisor', 'openless-sherpa-engine', 'openless-remote-tls'];
   if (host === 'macos' || host === 'windows') {
     packages.push('openless-' + host);

@@ -4,6 +4,7 @@ use openless_core::{PlatformProfile, PreferencesStore};
 use std::path::Path;
 
 fn open(direct: bool, root: &Path) -> Arc<PreferencesStore> {
+    openless_adapters_storage::filesystem::install();
     let profile = PlatformProfile::portable();
     if direct {
         Arc::new(PreferencesStore::at_data_dir_with_profile(root, &profile).unwrap())

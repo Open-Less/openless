@@ -100,6 +100,7 @@ fn backend() -> (
     std::path::PathBuf,
     Arc<openless_core::testing::RecordingHostActions>,
 ) {
+    openless_adapters_storage::filesystem::install();
     let data_dir = std::env::temp_dir().join(format!("openless-qa-answer-{}", SessionId::new()));
     let host = Arc::new(openless_core::testing::RecordingHostActions::default());
     let mut dependencies = BackendDependencies::unsupported();

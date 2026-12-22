@@ -13,14 +13,14 @@ const TERMINAL_BUNDLE_PREFIXES: &[&str] = &[
     "com.mitchellh.ghostty",
 ];
 
-pub(crate) fn is_terminal_bundle_id(bundle: &str) -> bool {
+pub fn is_terminal_bundle_id(bundle: &str) -> bool {
     let lower = bundle.to_ascii_lowercase();
     TERMINAL_BUNDLE_PREFIXES
         .iter()
         .any(|prefix| lower.starts_with(prefix))
 }
 
-pub(crate) fn is_terminal_target_metadata(bundle: Option<&str>, front_app: Option<&str>) -> bool {
+pub fn is_terminal_target_metadata(bundle: Option<&str>, front_app: Option<&str>) -> bool {
     if bundle.is_some_and(is_terminal_bundle_id) {
         return true;
     }

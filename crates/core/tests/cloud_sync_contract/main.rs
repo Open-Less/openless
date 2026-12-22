@@ -140,6 +140,7 @@ impl Drop for Device {
 
 impl Device {
     async fn new(server: &Server) -> Self {
+        openless_adapters_storage::filesystem::install();
         let root =
             std::env::temp_dir().join(format!("openless-cloud-device-{}", uuid::Uuid::new_v4()));
         let credentials = Arc::new(InMemoryCredentialStore::default());
@@ -196,6 +197,7 @@ impl Device {
 
 #[tokio::test]
 async fn cloud_sync_requires_an_official_service_and_never_invents_an_empty_backup() {
+    openless_adapters_storage::filesystem::install();
     let root = std::env::temp_dir().join(format!("openless-cloud-sync-{}", uuid::Uuid::new_v4()));
     let backend = OpenLessBackend::new(
         BackendConfig {

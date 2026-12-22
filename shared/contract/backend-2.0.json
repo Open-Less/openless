@@ -263,6 +263,7 @@
             "sessionId": "00000000-0000-4000-8000-000000000000",
             "rawText": "raw",
             "polishedText": "final",
+            "polishFailed": false,
             "polishSource": null,
             "durationMs": 0,
             "inserted": "inserted"

@@ -286,6 +286,8 @@ impl Fixture {
         build_engine: impl FnOnce(Arc<DelayedCredentials>) -> Arc<dyn openless_core::DictationEngine>,
         _enforce_position: bool,
     ) -> Self {
+        openless_adapters_storage::filesystem::install();
+        openless_host_profiles::platform_policy::install();
         let directory = std::env::temp_dir().join(format!("openless-target-{}", SessionId::new()));
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(

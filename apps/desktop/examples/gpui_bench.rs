@@ -1,8 +1,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-#[path = "../../../platforms/shared/filesystem.rs"]
-mod filesystem;
+use openless_adapters_storage::filesystem;
 
 struct CountingAlloc;
 

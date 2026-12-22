@@ -87,6 +87,7 @@ const syntheticMetadata = {
       ['cpal', 'vendor/cpal'],
     ]),
     pkg('openless-linux-host', 'platforms/linux/host', [
+      ['openless-desktop-host', 'crates/adapters-desktop'],
       ['openless-core', 'crates/core'],
       ['cpal', 'vendor/cpal', 'cfg(target_os = "linux")'],
       ['openless-remote-tls', 'crates/remote-tls', 'cfg(target_os = "linux")'],
@@ -220,20 +221,25 @@ assert.equal(iosExplicit.ios, true);
 assert.equal(iosExplicit.macos, false);
 assert.equal(iosExplicit.contracts, false);
 
-// Host source inclusion is outside Cargo's dependency graph. Every policy or
-// catalog change must rerun all consumers and cross-host contract fixtures.
+if (activeGraph !== syntheticGraph) {
+  for (const pkg of ['application', 'adapters-storage']) {
+    const change = computeImpact({ changedFiles: ['crates/' + pkg + '/src/filesystem.rs'], graph: activeGraph });
+    for (const target of ['macos','windows','linux','ios','android','harmony','arch']) {
+      assert.equal(change[target],true,pkg + ' must check ' + target);
+    }
+  }
+}
+
+// Profile changes must still check consumers and cross-host policy contracts.
 for (const file of [
-  'platforms/shared/profiles/mod.rs',
-  'platforms/shared/profiles/ios.rs',
-  'platforms/shared/platform_policy.rs',
-  'platforms/shared/filesystem.rs',
-  'platforms/macos/host/src/newline_policy.rs',
-  'platforms/windows/host/src/keyboard_policy.rs',
-  ...['macos/host', 'windows/host', 'linux/host', 'android/rust', 'harmony/rust'].map(
-    (host) => `platforms/${host}/src/platform_profile.rs`,
-  ),
-  'platforms/linux/host/src/app_catalog.rs',
-  'platforms/linux/host/src/app_catalog_tests.rs',
+  'platforms/shared/src/lib.rs',
+  'platforms/shared/src/ios.rs',
+  'platforms/shared/src/platform_policy.rs',
+  'platforms/shared/src/platform_policy/newline_policy.rs',
+  'platforms/shared/src/platform_policy/keyboard_policy.rs',
+  ...['macos', 'windows', 'linux', 'android', 'harmony'].map(host => 'platforms/shared/src/' + host + '.rs'),
+  'platforms/shared/src/linux_catalog.rs',
+  'platforms/shared/src/linux_catalog/tests.rs',
 ]) {
   const impact = computeImpact({ changedFiles: [file], graph: activeGraph });
   assert.equal(impact.android_emulator, true, `${file} must check Android runtime contracts`);
@@ -287,7 +293,7 @@ assert.equal(sharedHostChange.windows, true);
 assert.equal(sharedHostChange.arch, true);
 assert.equal(sharedHostChange.android, false);
 assert.equal(sharedHostChange.ios, false);
-assert.equal(sharedHostChange.linux, false);
+assert.equal(sharedHostChange.linux, true);
 
 const remoteTlsChange = computeImpact({
   changedFiles: ['crates/remote-tls/src/lib.rs'],

@@ -1,5 +1,4 @@
-#[path = "../../../platforms/shared/profiles/mod.rs"]
-mod host_profiles;
+use openless_host_profiles as host_profiles;
 #[cfg(target_os = "macos")]
 pub(crate) use host_profiles::platform_policy::newline_policy;
 use host_profiles::HostProfileFactories as _;

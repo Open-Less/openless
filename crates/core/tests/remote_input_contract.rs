@@ -142,6 +142,7 @@ impl RemoteInputRuntimeAdapter for FixtureRemoteRuntime {
 }
 
 fn backend(runtime: Arc<FixtureRemoteRuntime>) -> (OpenLessBackend, std::path::PathBuf) {
+    openless_adapters_storage::filesystem::install();
     let data_dir = std::env::temp_dir().join(format!(
         "openless-remote-input-contract-{}",
         uuid::Uuid::new_v4().simple()

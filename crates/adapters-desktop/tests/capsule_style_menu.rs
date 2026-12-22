@@ -51,6 +51,7 @@ fn set_picker(core: &OpenLessBackend, enabled: bool) {
 
 #[tokio::test]
 async fn real_core_style_mutations_fence_pending_prepared_active_and_late_host_delivery() {
+    openless_adapters_storage::filesystem::install();
     let directory = tempfile::tempdir().unwrap();
     let mut dependencies = BackendDependencies::unsupported();
     dependencies.host_actions = Arc::new(openless_core::testing::RecordingHostActions::default());

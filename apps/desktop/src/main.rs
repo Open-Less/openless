@@ -33,8 +33,7 @@ mod updates;
 #[cfg(windows)]
 mod vocabulary_position;
 
-#[path = "../../../platforms/shared/filesystem.rs"]
-mod filesystem;
+use openless_adapters_storage::filesystem;
 #[path = "../../../platforms/shared/live_settings.rs"]
 mod live_settings;
 

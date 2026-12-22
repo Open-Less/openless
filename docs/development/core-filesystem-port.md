@@ -1,18 +1,11 @@
-# Core Filesystem & Platform Isolation Boundary
+# 文件系统端口
 
-`openless-core` performs zero direct OS filesystem calls and contains no compile-time platform selectors (`target_os`, `target_env`, `target_arch`, `cfg(unix)`, `cfg(windows)`).
+[应用层](../../crates/application/src/filesystem.rs)定义文件句柄、元数据、锁和发布契约。[存储适配器](../../crates/adapters-storage/src/filesystem.rs)实现本地文件操作，包括独占创建、原子替换、目录持久化和 Unix 私有权限。桌面和移动宿主在打开数据仓库前调用 `filesystem::install()`，同进程只能成功安装一次。
 
-- **Abstract contract**: [`openless-core/src/filesystem.rs`](../../crates/core/src/filesystem.rs) and [`ports.rs`](../../crates/core/src/ports.rs) (`FileSystemPort`, opaque `File`, `Metadata`, `ReadDir`, `OpenOptions`).
-- **Host implementation**: [`platforms/shared/filesystem.rs`](../../platforms/shared/filesystem.rs) (installed once per process via `filesystem::install()` before opening stores; uninstalled production calls fail closed with `io::ErrorKind::NotConnected`).
-- **Dev-only fallback**: `openless-core`'s `test-filesystem` feature is restricted strictly to `[dev-dependencies]`.
+Core 的[文件操作入口](../../crates/core/src/fs_ops.rs)将请求交给已安装的端口。生产构建和集成测试在没有端口时均返回 `NotConnected`。Core 内部单元测试使用开发依赖装配相同的本地实现。虚拟文件系统契约单独注入内存实现，验证发布失败不会当作成功。
 
-## Automated Enforcement (CI)
+## 验证
 
-All boundary rules are enforced by executable tests rather than prose:
-
-- **Core source & test isolation**: `cargo test --locked -p openless-core --test platform_boundary_source_contract` (unified root workspace)
-- **Virtual & native port behavior**: `cargo test --locked -p openless-core --test filesystem_virtual_contract --test filesystem_port_contract`
-- **Host installation & dev-only `test-filesystem` across all `Cargo.toml`**: `node scripts/contracts/repo-docs-and-boundaries-contract.test.mjs` (or `./build check contracts`)
-- **Production fail-closed `NotConnected` binary & cross-target check**: `node scripts/filesystem-native-crosscheck.mjs --host-only` (current path pending script relocation; run without `--host-only` for 5-target check — type-checking alone does not substitute for native OS integration tests).
-
-Run `cargo test --locked -p openless-core --test filesystem_port_contract` from the repository root to check the native adapter against the file contract.
+- 在仓库根运行 `node scripts/filesystem-native-crosscheck.mjs --host-only`，检查本机适配器、缺失注入、锁与持久化行为。去掉 `--host-only` 后，Cargo 还会检查 macOS、iOS、Linux、Windows、Android、鸿蒙六个 Rust 目标的适配器，需先安装对应目标标准库。跨目标检查不覆盖真机文件权限与文件系统行为。
+- `cargo test --locked -p openless-core --test platform_boundary_source_contract` 检查原生文件类型和系统调用边界。
+- `./build check arch` 检查应用层、领域层、适配器和组装根的依赖方向，`./build check contracts` 覆盖各宿主启动入口与构建影响范围。

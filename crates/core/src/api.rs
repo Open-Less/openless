@@ -5110,7 +5110,7 @@ impl OpenLessBackend {
         self.deps.services.less_computer.active_session()
     }
 
-    #[cfg(any(test, feature = "test-filesystem"))]
+    #[cfg(test)]
     pub fn voice_sessions_idle_for_test(&self) -> bool {
         self.voice_sessions.runtime_restore_idle()
     }

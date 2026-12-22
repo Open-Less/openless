@@ -1,10 +1,10 @@
 //! Framework-independent OpenLess application core.
 
-#[cfg(any(test, feature = "test-filesystem"))]
+#[cfg(test)]
 extern crate self as openless_core;
 
 #[cfg(test)]
-#[path = "../../../platforms/shared/profiles/mod.rs"]
+#[path = "../../../platforms/shared/src/lib.rs"]
 mod host_profiles;
 
 pub mod activity;
@@ -59,7 +59,6 @@ pub mod expression_observation;
 pub mod experimental_asr;
 pub mod external_audio;
 pub mod fs_ops;
-pub mod filesystem;
 pub mod history;
 pub mod history_retranscription;
 pub mod host_document;

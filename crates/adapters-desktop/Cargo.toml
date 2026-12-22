@@ -8,8 +8,8 @@ description = "Desktop host support for OpenLess"
 publish = false
 
 [dev-dependencies]
+openless-adapters-storage = { path = "../adapters-storage" }
 openless-ask-host = { path = "../ask-host" }
-openless-core = { path = "../core", features = ["test-filesystem"] }
 
 [dependencies]
 openless-capsule = { path = "../capsule-core", features = ["picker"] }

@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 #[tokio::test]
 async fn history_command_decodes_audio_repairs_legacy_empty_failure_and_preserves_errors() {
+    openless_adapters_storage::filesystem::install();
     let root = std::env::temp_dir().join(format!("openless-retranscribe-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
     for outcome in [

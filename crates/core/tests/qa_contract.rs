@@ -510,6 +510,7 @@ fn backend_with_host(
     runtime: Arc<FixtureQaRuntime>,
     host: Arc<dyn HostActions>,
 ) -> (Arc<OpenLessBackend>, std::path::PathBuf) {
+    openless_adapters_storage::filesystem::install();
     let data_dir = std::env::temp_dir().join(format!(
         "openless-qa-contract-{}",
         uuid::Uuid::new_v4().simple()
@@ -534,6 +535,7 @@ fn backend_with_host(
 fn backend_with_selection_voice(
     runtime: Arc<FixtureQaRuntime>,
 ) -> (Arc<OpenLessBackend>, std::path::PathBuf) {
+    openless_adapters_storage::filesystem::install();
     let data_dir = std::env::temp_dir().join(format!(
         "openless-qa-selection-contract-{}",
         uuid::Uuid::new_v4().simple()
@@ -710,6 +712,7 @@ async fn voice_question_opens_before_native_capture_is_ready_and_stops_after_sta
 
 #[tokio::test]
 async fn showing_qa_is_a_host_action_without_starting_a_turn() {
+    openless_adapters_storage::filesystem::install();
     let runtime = Arc::new(FixtureQaRuntime::responding("unused"));
     let host = Arc::new(openless_core::testing::RecordingHostActions::default());
     let data_dir = std::env::temp_dir().join(format!(
@@ -742,6 +745,7 @@ async fn showing_qa_is_a_host_action_without_starting_a_turn() {
 
 #[tokio::test]
 async fn a_failed_show_action_does_not_claim_a_turn_or_start_the_runtime() {
+    openless_adapters_storage::filesystem::install();
     let runtime = Arc::new(FixtureQaRuntime::responding("unused"));
     let host: Arc<dyn HostActions> = Arc::new(FailingShowQaHost);
     let data_dir = std::env::temp_dir().join(format!(

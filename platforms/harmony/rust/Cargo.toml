@@ -8,10 +8,9 @@ publish = false
 [lib]
 crate-type = ["cdylib"]
 
-[dev-dependencies]
-openless-core = { path = "../../../crates/core", features = ["test-filesystem"] }
-
 [dependencies]
+openless-host-profiles = { path = "../../shared" }
+openless-adapters-storage = { path = "../../../crates/adapters-storage" }
 openless-core = { path = "../../../crates/core" }
 serde_json = "1"
 futures-util = "0.3"

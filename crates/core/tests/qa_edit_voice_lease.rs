@@ -74,6 +74,7 @@ impl QaRuntimeAdapter for QaPlatform {
 }
 
 fn backend() -> (OpenLessBackend, std::path::PathBuf) {
+    openless_adapters_storage::filesystem::install();
     let data_dir =
         std::env::temp_dir().join(format!("openless-qa-edit-lease-{}", SessionId::new()));
     let mut dependencies = BackendDependencies::unsupported();

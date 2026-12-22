@@ -373,6 +373,7 @@ fn backend_with_selection_parts_and_host(
     credential_store: Arc<dyn CredentialStore>,
     host_actions: Arc<dyn HostActions>,
 ) -> (OpenLessBackend, std::path::PathBuf) {
+    openless_adapters_storage::filesystem::install();
     let data_dir = std::env::temp_dir().join(format!(
         "openless-selection-contract-{}",
         uuid::Uuid::new_v4().simple()

@@ -26,9 +26,9 @@ pub fn install(policy: Arc<dyn PlatformPolicy>) -> Result<(), Arc<dyn PlatformPo
     POLICY.set(policy)
 }
 
-#[cfg(not(any(test, feature = "test-filesystem")))]
+#[cfg(not(test))]
 struct DataOnlyPolicy;
-#[cfg(not(any(test, feature = "test-filesystem")))]
+#[cfg(not(test))]
 impl PlatformPolicy for DataOnlyPolicy {
     fn application_rules(&self) -> &'static [ApplicationRule] {
         &[]
@@ -53,17 +53,14 @@ pub(crate) fn policy() -> &'static dyn PlatformPolicy {
     if let Some(policy) = POLICY.get() {
         return policy.as_ref();
     }
-    #[cfg(any(test, feature = "test-filesystem"))]
+    #[cfg(test)]
     {
         &test_policy::HostPlatformPolicy
     }
-    #[cfg(not(any(test, feature = "test-filesystem")))]
+    #[cfg(not(test))]
     {
         &DataOnlyPolicy
     }
 }
 #[cfg(test)]
 use crate::host_profiles::platform_policy as test_policy;
-#[cfg(all(not(test), feature = "test-filesystem"))]
-#[path = "../../../platforms/shared/platform_policy.rs"]
-mod test_policy;

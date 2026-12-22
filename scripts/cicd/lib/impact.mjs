@@ -404,15 +404,8 @@ function classifyWithLazyGraph(rawFile, getGraph) {
     return new Set([...ALL_CORE_AREAS, 'android_emulator']);
   }
 
-  // These source modules are shared through Host assembly (including Core's
-  // cross-platform compatibility tests), not represented by Cargo path deps.
-  if (
-    file.startsWith('platforms/shared/') ||
-    /^platforms\/(macos\/host|windows\/host|linux\/host|android\/rust|harmony\/rust)\/src\/platform_profile\.rs$/.test(file) ||
-    /^platforms\/linux\/host\/src\/app_catalog(?:_tests)?\.rs$/.test(file) ||
-    file === 'platforms/macos/host/src/newline_policy.rs' ||
-    file === 'platforms/windows/host/src/keyboard_policy.rs'
-  ) {
+  // Native identity policy and fixed profiles also feed the cross-host compatibility suite.
+  if (file.startsWith('platforms/shared/')) {
     return new Set([...ALL_CORE_AREAS, 'android_emulator']);
   }
 

@@ -4,10 +4,8 @@
 //! runtime, iOS Keychain `CredentialStore`, native capture/ASR callback bridges,
 //! and JSON command dispatch over the shared `openless-core` engine.
 
-#[path = "../../shared/filesystem.rs"]
-mod host_filesystem;
-#[path = "../../shared/profiles/mod.rs"]
-mod host_profiles;
+use openless_adapters_storage::filesystem as host_filesystem;
+use openless_host_profiles as host_profiles;
 
 mod account_sync;
 mod credentials;

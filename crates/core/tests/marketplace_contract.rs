@@ -126,6 +126,7 @@ fn write_preferences(backend: &OpenLessBackend, preferences: UserPreferences) {
 }
 
 fn marketplace_backend(base_url: String, name: &str) -> (OpenLessBackend, std::path::PathBuf) {
+    openless_adapters_storage::filesystem::install();
     let data_dir = std::env::temp_dir().join(format!(
         "openless-core-marketplace-{name}-{}",
         uuid::Uuid::new_v4()
@@ -413,6 +414,7 @@ async fn public_marketplace_browsing_never_sends_the_saved_bearer_token() {
     let mut dependencies = BackendDependencies::unsupported();
     dependencies.credential_store = credentials;
     dependencies.marketplace_config = Some(MarketplaceConfig::new(base_url).unwrap());
+    openless_adapters_storage::filesystem::install();
     let backend = OpenLessBackend::new(
         BackendConfig {
             data_dir: data_dir.clone(),
@@ -461,6 +463,7 @@ async fn public_marketplace_detail_is_available_through_the_core_interface() {
     let mut dependencies = BackendDependencies::unsupported();
     dependencies.credential_store = Arc::new(InMemoryCredentialStore::default());
     dependencies.marketplace_config = Some(MarketplaceConfig::new(base_url).unwrap());
+    openless_adapters_storage::filesystem::install();
     let backend = OpenLessBackend::new(
         BackendConfig {
             data_dir: data_dir.clone(),
@@ -517,6 +520,7 @@ async fn marketplace_archive_download_returns_only_a_validated_style_pack_archiv
     let mut dependencies = BackendDependencies::unsupported();
     dependencies.credential_store = Arc::new(InMemoryCredentialStore::default());
     dependencies.marketplace_config = Some(MarketplaceConfig::new(base_url).unwrap());
+    openless_adapters_storage::filesystem::install();
     let backend = OpenLessBackend::new(
         BackendConfig {
             data_dir: data_dir.clone(),
@@ -583,6 +587,7 @@ async fn marketplace_install_commits_origin_revision_and_event_as_one_success() 
     let mut dependencies = BackendDependencies::unsupported();
     dependencies.credential_store = Arc::new(InMemoryCredentialStore::default());
     dependencies.marketplace_config = Some(MarketplaceConfig::new(base_url).unwrap());
+    openless_adapters_storage::filesystem::install();
     let backend = OpenLessBackend::new(
         BackendConfig {
             data_dir: data_dir.clone(),
@@ -697,6 +702,7 @@ async fn rejected_marketplace_token_is_tombstoned_before_durable_delete() {
     let mut dependencies = BackendDependencies::unsupported();
     dependencies.credential_store = credentials.clone();
     dependencies.marketplace_config = Some(MarketplaceConfig::new(base_url).unwrap());
+    openless_adapters_storage::filesystem::install();
     let backend = OpenLessBackend::new(
         BackendConfig {
             data_dir: data_dir.clone(),
@@ -772,6 +778,7 @@ async fn authenticated_marketplace_like_returns_the_server_toggle_result() {
     let mut dependencies = BackendDependencies::unsupported();
     dependencies.credential_store = credentials;
     dependencies.marketplace_config = Some(MarketplaceConfig::new(base_url).unwrap());
+    openless_adapters_storage::filesystem::install();
     let backend = OpenLessBackend::new(
         BackendConfig {
             data_dir: data_dir.clone(),
@@ -835,6 +842,7 @@ async fn marketplace_upload_exports_the_local_pack_and_binds_the_returned_origin
     let mut dependencies = BackendDependencies::unsupported();
     dependencies.credential_store = credentials;
     dependencies.marketplace_config = Some(MarketplaceConfig::new(base_url).unwrap());
+    openless_adapters_storage::filesystem::install();
     let backend = OpenLessBackend::new(
         BackendConfig {
             data_dir: data_dir.clone(),
@@ -920,6 +928,7 @@ async fn authenticated_marketplace_collection_operations_use_the_core_interface(
     let mut dependencies = BackendDependencies::unsupported();
     dependencies.credential_store = credentials;
     dependencies.marketplace_config = Some(MarketplaceConfig::new(base_url).unwrap());
+    openless_adapters_storage::filesystem::install();
     let backend = OpenLessBackend::new(
         BackendConfig {
             data_dir: data_dir.clone(),
@@ -988,6 +997,7 @@ async fn github_device_flow_keeps_secrets_inside_core_and_consumes_once() {
     let mut dependencies = BackendDependencies::unsupported();
     dependencies.credential_store = credentials.clone();
     dependencies.marketplace_config = Some(config);
+    openless_adapters_storage::filesystem::install();
     let backend = OpenLessBackend::new(
         BackendConfig {
             data_dir: data_dir.clone(),
@@ -1103,6 +1113,7 @@ async fn authenticated_marketplace_redirect_is_rejected_without_contacting_the_t
     let mut dependencies = BackendDependencies::unsupported();
     dependencies.credential_store = credentials;
     dependencies.marketplace_config = Some(MarketplaceConfig::new(base_url).unwrap());
+    openless_adapters_storage::filesystem::install();
     let backend = OpenLessBackend::new(
         BackendConfig {
             data_dir: data_dir.clone(),
@@ -1347,6 +1358,7 @@ async fn cancelling_an_in_flight_oauth_verification_prevents_token_persistence()
     let mut dependencies = BackendDependencies::unsupported();
     dependencies.credential_store = credentials.clone();
     dependencies.marketplace_config = Some(config);
+    openless_adapters_storage::filesystem::install();
     let backend = Arc::new(
         OpenLessBackend::new(
             BackendConfig {
@@ -1437,6 +1449,7 @@ async fn oauth_polling_enforces_interval_slow_down_cancellation_and_expiry() {
     let mut dependencies = BackendDependencies::unsupported();
     dependencies.credential_store = Arc::new(InMemoryCredentialStore::default());
     dependencies.marketplace_config = Some(config);
+    openless_adapters_storage::filesystem::install();
     let backend = OpenLessBackend::new(
         BackendConfig {
             data_dir: data_dir.clone(),

@@ -61,17 +61,6 @@ export function rustInputPaths(workspaces, repoRoot = REPO_ROOT) {
     'Cargo.lock',
     '.cargo',
     'version.json',
-    // #[path] and include_str! references from the shared host profiles and
-    // policy adapters; they are real Cargo inputs even though they live
-    // outside the workspace member directories.
-    'platforms/macos/host/src/platform_profile.rs',
-    'platforms/macos/host/src/newline_policy.rs',
-    'platforms/windows/host/src/platform_profile.rs',
-    'platforms/windows/host/src/keyboard_policy.rs',
-    'platforms/android/rust/src/platform_profile.rs',
-    'platforms/harmony/rust/src/platform_profile.rs',
-    'platforms/linux/host/src/platform_profile.rs',
-    'platforms/linux/host/src/app_catalog.rs',
   ]);
 
   if (roots.has('')) {

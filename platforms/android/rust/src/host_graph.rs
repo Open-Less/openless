@@ -53,6 +53,7 @@ pub fn construct(
     credentials: Arc<dyn CredentialStore>,
     spawner: Arc<dyn TaskSpawner>,
 ) -> Result<NativeGraph, BackendError> {
+    openless_adapters_storage::filesystem::install();
     // Core owns preference salvage, style synchronization and recovery fences.
     // Reuse this exact store in Core.new rather than reopening/potentially writing
     // a second PreferencesStore just to choose the model directory.

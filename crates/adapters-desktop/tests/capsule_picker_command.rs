@@ -46,6 +46,7 @@ fn translation(
 
 #[tokio::test]
 async fn command_precheck_classifies_old_style_requests_before_geometry() {
+    openless_adapters_storage::filesystem::install();
     let directory = tempfile::tempdir().unwrap();
     let entered = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());

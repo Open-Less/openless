@@ -9,8 +9,7 @@ use std::{
     sync::Arc,
 };
 
-#[path = "../../../platforms/shared/filesystem.rs"]
-mod native;
+use openless_adapters_storage::filesystem as native;
 
 // Historical macOS policy fixture; production ownership is in the macOS Host.
 const RETIRED: &[&str] = &[
@@ -24,6 +23,7 @@ const RETIRED: &[&str] = &[
 struct Temp(PathBuf);
 impl Temp {
     fn new() -> Self {
+        native::install();
         let path = std::env::temp_dir().join(format!(
             "openless-macos-retirement-{}",
             uuid::Uuid::new_v4()

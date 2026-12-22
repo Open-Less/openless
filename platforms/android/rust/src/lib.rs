@@ -1,5 +1,4 @@
-#[path = "../../../shared/profiles/mod.rs"]
-pub mod host_profiles;
+pub use openless_host_profiles as host_profiles;
 use host_profiles::HostProfileFactories as _;
 pub mod asr;
 pub mod audio;
@@ -136,11 +135,7 @@ fn build_with_credentials_and_models(
         preferences_command_gate: Mutex::new(()),
     }))
 }
-#[path = "../../../shared/filesystem.rs"]
-mod filesystem;
-
 fn initialize(app_data: PathBuf, files: PathBuf, cache: Option<PathBuf>) -> Result<Value, String> {
-    filesystem::install();
     let _lock = INITIALIZING
         .lock()
         .map_err(|_| "Core initialization lock poisoned")?;

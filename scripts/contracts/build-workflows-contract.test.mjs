@@ -83,7 +83,7 @@ for (const wfName of workflowFiles) {
     };
     for (const plan of [
       impact('--platform', 'all'),
-      impact('--files', 'platforms/android/rust/src/platform_profile.rs'),
+      impact('--files', 'platforms/shared/src/android.rs'),
     ]) {
       for (const area of ['contracts', 'arch', 'macos', 'windows', 'linux', 'ios', 'capsule']) {
         assert.equal(plan[area], true, area);

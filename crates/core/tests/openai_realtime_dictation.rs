@@ -155,6 +155,7 @@ async fn native_openai_realtime_records_before_setup_and_reuses_shared_insertion
         );
     });
     let store = credentials(&endpoint).await;
+    openless_adapters_storage::filesystem::install();
     let data_dir =
         std::env::temp_dir().join(format!("openless-native-realtime-{}", SessionId::new()));
     let backend = Arc::new(

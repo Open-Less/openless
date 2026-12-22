@@ -6261,6 +6261,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "openless-adapters-storage"
+version = "0.1.0"
+dependencies = [
+ "openless-application",
+]
+
+[[package]]
 name = "openless-android-host"
 version = "0.1.0"
 dependencies = [
@@ -6270,7 +6277,9 @@ dependencies = [
  "jni 0.21.1",
  "libc",
  "log",
+ "openless-adapters-storage",
  "openless-core",
+ "openless-host-profiles",
  "parking_lot",
  "serde",
  "serde_json",
@@ -6279,6 +6288,10 @@ dependencies = [
  "tokio",
  "zeroize",
 ]
+
+[[package]]
+name = "openless-application"
+version = "0.1.0"
 
 [[package]]
 name = "openless-ask-host"
@@ -6349,8 +6362,10 @@ dependencies = [
  "num-rational",
  "num-traits",
  "once_cell",
- "openless-core",
+ "openless-adapters-storage",
+ "openless-application",
  "openless-domain",
+ "openless-host-profiles",
  "parking_lot",
  "rand 0.10.5",
  "regex",
@@ -6408,11 +6423,13 @@ dependencies = [
  "minisign-verify",
  "objc2 0.5.3",
  "objc2-foundation 0.2.2",
+ "openless-adapters-storage",
  "openless-asr-supervisor",
  "openless-build-support",
  "openless-core",
  "openless-desktop-audio",
  "openless-desktop-host",
+ "openless-host-profiles",
  "openless-macos",
  "openless-remote-tls",
  "openless-sherpa-engine",
@@ -6473,6 +6490,7 @@ dependencies = [
  "hex",
  "http",
  "log",
+ "openless-adapters-storage",
  "openless-ask-host",
  "openless-capsule",
  "openless-core",
@@ -6496,9 +6514,19 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
+ "openless-adapters-storage",
  "openless-core",
+ "openless-host-profiles",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "openless-host-profiles"
+version = "0.1.0"
+dependencies = [
+ "openless-core",
+ "serde_json",
 ]
 
 [[package]]
@@ -6510,7 +6538,9 @@ dependencies = [
  "core-foundation 0.10.0",
  "futures-util",
  "log",
+ "openless-adapters-storage",
  "openless-core",
+ "openless-host-profiles",
  "security-framework 3.7.0",
  "security-framework-sys",
  "serde",
@@ -6557,11 +6587,13 @@ dependencies = [
  "local-ip-address",
  "log",
  "oo7",
+ "openless-adapters-storage",
  "openless-asr-supervisor",
  "openless-build-support",
  "openless-core",
  "openless-desktop-audio",
  "openless-desktop-host",
+ "openless-host-profiles",
  "openless-linux-native",
  "openless-remote-tls",
  "openless-sherpa-engine",
@@ -6600,6 +6632,7 @@ dependencies = [
  "futures-util",
  "libc",
  "log",
+ "openless-adapters-storage",
  "openless-ask-host",
  "openless-asr-supervisor",
  "openless-core",
@@ -6688,6 +6721,7 @@ dependencies = [
  "log",
  "mp4",
  "openh264",
+ "openless-adapters-storage",
  "openless-capsule",
  "openless-core",
  "raw-window-handle",

@@ -8,10 +8,8 @@ use openless_core::{
     shared_types::{MacosNewlineMode, UserPreferences},
 };
 
-#[path = "../windows/host/src/keyboard_policy.rs"]
 mod keyboard_policy;
-#[path = "../macos/host/src/newline_policy.rs"]
-pub(crate) mod newline_policy;
+pub mod newline_policy;
 
 pub struct HostPlatformPolicy;
 impl PlatformPolicy for HostPlatformPolicy {
@@ -245,7 +243,6 @@ pub fn recognize(app: &InputApp) -> Option<&'static ApplicationRule> {
     })
 }
 
-#[allow(dead_code)]
 pub fn install() {
     let _ = openless_core::platform_policy::install(std::sync::Arc::new(HostPlatformPolicy));
 }

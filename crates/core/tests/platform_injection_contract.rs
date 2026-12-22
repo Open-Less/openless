@@ -1,5 +1,4 @@
-#[path = "../../../platforms/shared/profiles/mod.rs"]
-mod host_profiles;
+use openless_host_profiles as host_profiles;
 use host_profiles::HostProfileFactories as _;
 use openless_core::shared_types::{HotkeyBinding, HotkeyStatus};
 use openless_core::{
@@ -10,6 +9,7 @@ use std::path::PathBuf;
 struct Directory(PathBuf);
 impl Directory {
     fn new() -> Self {
+        openless_adapters_storage::filesystem::install();
         let path = std::env::temp_dir().join(format!(
             "openless-platform-injection-{}",
             uuid::Uuid::new_v4()

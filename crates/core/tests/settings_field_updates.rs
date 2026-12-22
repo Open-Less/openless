@@ -14,6 +14,7 @@ struct TestDirectory(std::path::PathBuf);
 
 impl TestDirectory {
     fn new() -> Self {
+        openless_adapters_storage::filesystem::install();
         Self(
             std::env::temp_dir().join(format!("openless-settings-fields-{}", uuid::Uuid::new_v4())),
         )

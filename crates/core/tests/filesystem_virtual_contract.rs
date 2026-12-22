@@ -1,6 +1,7 @@
 //! This binary never opens a native file. It exercises dispatch, publication
 //! failures, locks and directory/metadata access against an in-memory Host.
-use openless_core::{filesystem::*, fs_ops as fs, ports::FileSystemPort};
+use openless_application::filesystem::*;
+use openless_core::fs_ops as fs;
 use std::{
     collections::BTreeMap,
     io::{self, Read, Seek, SeekFrom, Write},
@@ -292,7 +293,7 @@ impl FileSystemPort for MemoryFs {
 #[test]
 fn virtual_filesystem_controls_every_handle_operation_and_failed_durability_blocks_publication() {
     let host = Arc::new(MemoryFs::default());
-    assert!(fs::install(host.clone()).is_ok());
+    assert!(install(host.clone()).is_ok());
     let temp = Path::new("virtual/staging");
     let dest = Path::new("virtual/published");
     fs::write(dest, b"old").unwrap();

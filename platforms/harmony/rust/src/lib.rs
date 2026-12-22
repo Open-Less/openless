@@ -1,5 +1,4 @@
-#[path = "../../../shared/profiles/mod.rs"]
-pub mod host_profiles;
+pub use openless_host_profiles as host_profiles;
 use host_profiles::HostProfileFactories as _;
 mod credentials;
 mod history;
@@ -38,8 +37,7 @@ fn capabilities() -> openless_core::shared_types::PlatformCapabilities {
     }
 }
 /// Harmony selects its policies; Core never infers OHOS from the build target.
-#[path = "../../../shared/filesystem.rs"]
-mod filesystem;
+use openless_adapters_storage::filesystem;
 
 fn platform_profile() -> openless_core::PlatformProfile {
     openless_core::PlatformProfile::harmony().with_capabilities(capabilities())
@@ -64,7 +62,6 @@ unsafe fn text(ptr: *const c_char) -> Result<String, String> {
 /// `data` and `cache` must point to valid NUL-terminated strings for this call.
 #[no_mangle]
 pub unsafe extern "C" fn openless_init(data: *const c_char, cache: *const c_char) -> *mut c_char {
-    filesystem::install();
     response(
         std::panic::catch_unwind(|| {
             if HOST.get().is_some() {
@@ -90,6 +87,7 @@ fn build_host(
     cache: PathBuf,
     runtime: Arc<tokio::runtime::Runtime>,
 ) -> Result<Host, String> {
+    filesystem::install();
     let mut dependencies = BackendDependencies::unsupported();
     dependencies.marketplace_config = Some(openless_core::MarketplaceConfig::production());
     let credentials = Arc::new(credentials::HarmonyCredentials::new(

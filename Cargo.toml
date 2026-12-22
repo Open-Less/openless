@@ -3,6 +3,8 @@ resolver = "3"
 members = [
     "crates/build-support",
     "crates/domain",
+    "crates/application",
+    "crates/adapters-storage",
     "crates/micyou-dsp",
     "crates/micyou-infer",
     "crates/ask-host",
@@ -17,6 +19,7 @@ members = [
     "apps/desktop",
     "crates/desktop-ui",
     "apps/desktop/linux",
+    "platforms/shared",
     "platforms/macos",
     "platforms/windows",
     "platforms/linux/native",
@@ -30,6 +33,8 @@ members = [
 default-members = [
     "crates/build-support",
     "crates/domain",
+    "crates/application",
+    "crates/adapters-storage",
     "crates/micyou-dsp",
     "crates/micyou-infer",
     "crates/ask-host",

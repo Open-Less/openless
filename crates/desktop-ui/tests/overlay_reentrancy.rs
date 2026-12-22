@@ -1,5 +1,4 @@
-#[path = "../../../platforms/shared/filesystem.rs"]
-mod filesystem;
+use openless_adapters_storage::filesystem;
 
 fn main() {
     filesystem::install();

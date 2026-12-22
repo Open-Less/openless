@@ -1,6 +1,5 @@
 //! Native filesystem adapter. No publication/recovery policy belongs here.
-use openless_core::filesystem::{self as port, FileHandle};
-use openless_core::ports::FileSystemPort;
+use openless_application::filesystem::{self as port, FileHandle, FileSystemPort};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
@@ -10,13 +9,11 @@ use std::{
 
 pub struct LocalFileSystem;
 
-#[cfg(test)]
-#[allow(dead_code)]
+#[cfg(feature = "test-support")]
 pub fn supports_symlinks() -> bool {
     cfg!(unix)
 }
-#[cfg(test)]
-#[allow(dead_code)]
+#[cfg(feature = "test-support")]
 pub fn symlink(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -341,7 +338,6 @@ fn archive_stream_preserves_contents_and_legacy_timestamp_normalization() {
 }
 
 /// Never replace an adapter underneath in-flight work.
-#[allow(dead_code)]
 pub fn install() {
-    let _ = openless_core::fs_ops::install(Arc::new(LocalFileSystem));
+    let _ = port::install(Arc::new(LocalFileSystem));
 }

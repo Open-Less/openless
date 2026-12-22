@@ -574,6 +574,7 @@ impl DictationEngine for CopyDuringProcessing {
 
 #[tokio::test]
 async fn upstream_activation_failure_preserves_new_copy_and_full_failed_history() {
+    openless_adapters_storage::filesystem::install();
     for retains_cleanup in [false, true] {
         check_activation_failure(retains_cleanup).await;
     }

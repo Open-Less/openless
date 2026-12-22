@@ -1,7 +1,6 @@
 //! Frozen from the pre-extraction factories at ab51cb17 (not from the new Hosts).
 //! Order: macOS release/dev, Windows, Linux, Android without/with local ASR, iOS, Harmony.
-#[path = "../../../platforms/shared/profiles/mod.rs"]
-mod host_profiles;
+use openless_host_profiles as host_profiles;
 use host_profiles::HostProfiles as P;
 
 #[test]

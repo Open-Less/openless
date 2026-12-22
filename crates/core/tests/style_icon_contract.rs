@@ -5,6 +5,7 @@ use std::path::PathBuf;
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
+        openless_adapters_storage::filesystem::install();
         let path =
             std::env::temp_dir().join(format!("openless-style-icon-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&path).unwrap();

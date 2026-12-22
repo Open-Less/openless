@@ -31,6 +31,8 @@ openless-build-support = { path = "../../crates/build-support" }
 openless-asr-supervisor = { path = "../../crates/asr-supervisor", features = ["host-tests"] }
 
 [dependencies]
+openless-host-profiles = { path = "../../platforms/shared" }
+openless-adapters-storage = { path = "../../crates/adapters-storage" }
 openless-asr-supervisor = { path = "../../crates/asr-supervisor" }
 openless-desktop-audio = { path = "../../crates/desktop-audio" }
 openless-remote-tls = { path = "../../crates/remote-tls" }

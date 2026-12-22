@@ -78,6 +78,7 @@ impl TextPolisher for ScriptedPolisher {
 }
 
 fn backend() -> (OpenLessBackend, std::path::PathBuf) {
+    openless_adapters_storage::filesystem::install();
     let data_dir = std::env::temp_dir().join(format!(
         "openless-selection-voice-contract-{}",
         uuid::Uuid::new_v4().simple()
@@ -108,6 +109,7 @@ fn backend_with_model(
     preferences: UserPreferences,
     polisher: Arc<ScriptedPolisher>,
 ) -> (OpenLessBackend, std::path::PathBuf) {
+    openless_adapters_storage::filesystem::install();
     let data_dir = std::env::temp_dir().join(format!(
         "openless-selection-voice-workflow-contract-{}",
         uuid::Uuid::new_v4().simple()

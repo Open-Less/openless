@@ -118,6 +118,7 @@ impl Drop for Directory {
     }
 }
 fn fixture() -> (Directory, Arc<OpenLessBackend>, Arc<Runtime>, FixtureDictationEngine) {
+    openless_adapters_storage::filesystem::install();
     let dir = Directory(std::env::temp_dir().join(format!(
         "openless-voice-link-{}-{}",
         std::process::id(),

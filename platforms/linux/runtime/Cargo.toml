@@ -29,7 +29,7 @@ openless-core = { path = "../../../crates/core", features = ["ask-attachments"] 
 openless-linux-host = { path = "../host", default-features = false }
 
 [dev-dependencies]
-openless-core = { path = "../../../crates/core", features = ["test-filesystem"] }
+openless-adapters-storage = { path = "../../../crates/adapters-storage" }
 
 [features]
 default = ["x11-clipboard", "local-asr"]

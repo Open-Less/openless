@@ -370,6 +370,7 @@ async fn backend_finalizes_live_segments(
     segments: &'static [&'static str],
     completion_first: bool,
 ) {
+    openless_adapters_storage::filesystem::install();
     for microphone in [false, true] {
         let (listener, endpoint) = endpoint().await;
         let server = tokio::spawn(async move {

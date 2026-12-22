@@ -11,6 +11,8 @@ name = "openless_ios_host"
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
+openless-host-profiles = { path = "../shared" }
+openless-adapters-storage = { path = "../../crates/adapters-storage" }
 openless-core = { path = "../../crates/core" }
 base64 = "0.23.1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

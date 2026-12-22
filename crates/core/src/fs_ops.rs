@@ -1,33 +1,17 @@
 //! Filesystem dispatch only. Native implementations belong to the host.
-pub use crate::filesystem::{File, Metadata, ReadDir};
-use crate::ports::FileSystemPort;
-use std::{
-    io,
-    path::Path,
-    sync::{Arc, OnceLock},
-};
+pub use openless_application::filesystem::{File, Metadata, ReadDir};
+use openless_application::filesystem::{self as port, FileSystemPort};
+use std::{io, path::Path};
 
-static FILESYSTEM: OnceLock<Arc<dyn FileSystemPort>> = OnceLock::new();
-
-/// Install before opening repositories or starting background services. The first
-/// installation wins; never swap adapters underneath an in-flight transaction.
-pub fn install(filesystem: Arc<dyn FileSystemPort>) -> Result<(), Arc<dyn FileSystemPort>> {
-    FILESYSTEM.set(filesystem)
-}
+#[cfg(test)]
+pub(crate) use openless_adapters_storage::filesystem as test_adapter;
 
 fn filesystem() -> io::Result<&'static dyn FileSystemPort> {
-    if let Some(filesystem) = FILESYSTEM.get() {
-        return Ok(filesystem.as_ref());
+    #[cfg(test)]
+    if port::installed().is_err() {
+        test_adapter::install();
     }
-    #[cfg(any(test, feature = "test-filesystem"))]
-    {
-        Ok(&test_adapter::LocalFileSystem)
-    }
-    #[cfg(not(any(test, feature = "test-filesystem")))]
-    Err(io::Error::new(
-        io::ErrorKind::NotConnected,
-        "host filesystem port is not installed",
-    ))
+    port::installed()
 }
 
 pub fn read(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
@@ -140,7 +124,7 @@ pub fn canonicalize(path: impl AsRef<Path>) -> io::Result<std::path::PathBuf> {
 
 /// Platform-neutral option builder; only the injected host opens the handle.
 #[derive(Debug, Clone)]
-pub struct OpenOptions(crate::filesystem::OpenOptions);
+pub struct OpenOptions(port::OpenOptions);
 impl Default for OpenOptions {
     fn default() -> Self {
         Self::new()
@@ -148,7 +132,7 @@ impl Default for OpenOptions {
 }
 impl OpenOptions {
     pub fn new() -> Self {
-        Self(crate::filesystem::OpenOptions::default())
+        Self(port::OpenOptions::default())
     }
     pub fn read(&mut self, value: bool) -> &mut Self {
         self.0.read = value;
@@ -178,7 +162,3 @@ impl OpenOptions {
         filesystem()?.open(path.as_ref(), &self.0)
     }
 }
-
-#[cfg(any(test, feature = "test-filesystem"))]
-#[path = "../../../platforms/shared/filesystem.rs"]
-pub(crate) mod test_adapter;

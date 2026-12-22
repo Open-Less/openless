@@ -8,6 +8,8 @@ on:
       - platforms/ios-host/**
       - platforms/shared/**
       - crates/domain/**
+      - crates/application/**
+      - crates/adapters-storage/**
       - crates/core/**
       - crates/micyou-dsp/**
       - crates/micyou-infer/**

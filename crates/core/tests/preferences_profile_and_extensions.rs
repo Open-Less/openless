@@ -1,7 +1,6 @@
 //! Step 3 contracts exercised through the same public boundary on every host.
 //! Keep profile selection explicit and constructors compatible with the iOS patch.
-#[path = "../../../platforms/shared/profiles/mod.rs"]
-mod host_profiles;
+use openless_host_profiles as host_profiles;
 use host_profiles::HostProfileFactories as _;
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
@@ -21,6 +20,7 @@ struct Directory(PathBuf);
 
 impl Directory {
     fn new() -> Self {
+        openless_adapters_storage::filesystem::install();
         let path = std::env::temp_dir().join(format!("openless-profile-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&path).unwrap();
         Self(path)

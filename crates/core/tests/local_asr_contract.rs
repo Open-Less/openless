@@ -1,5 +1,4 @@
-#[path = "../../../platforms/shared/profiles/mod.rs"]
-mod host_profiles;
+use openless_host_profiles as host_profiles;
 use host_profiles::HostProfileFactories as _;
 use futures_util::future::BoxFuture;
 use openless_core::{
@@ -517,6 +516,7 @@ fn local_asr_backend_with_config(
     active_provider: Option<&str>,
     config: BackendConfig,
 ) -> (PathBuf, Arc<RecordingLocalAsrRuntime>, OpenLessBackend) {
+    openless_adapters_storage::filesystem::install();
     let data_dir = std::env::temp_dir().join(format!(
         "openless-core-local-asr-contract-{}",
         uuid::Uuid::new_v4()
@@ -1922,6 +1922,7 @@ impl openless_core::ModelTransport for DownloadOnlyTransport {
 
 #[tokio::test]
 async fn successful_file_download_never_calls_the_runtime_or_activates_a_channel() {
+    openless_adapters_storage::filesystem::install();
     let data_dir =
         std::env::temp_dir().join(format!("openless-download-only-{}", uuid::Uuid::new_v4()));
     let runtime = Arc::new(RecordingLocalAsrRuntime::default());
@@ -1960,6 +1961,7 @@ async fn successful_file_download_never_calls_the_runtime_or_activates_a_channel
 
 #[test]
 fn backend_startup_migrates_default_and_current_model_roots() {
+    openless_adapters_storage::filesystem::install();
     let data_dir = std::env::temp_dir().join(format!(
         "openless-core-local-asr-two-roots-{}",
         uuid::Uuid::new_v4()

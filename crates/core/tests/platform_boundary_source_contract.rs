@@ -56,7 +56,7 @@ fn production_filesystem_contract_cannot_expose_native_objects() {
     for source in [
         include_str!("../src/ports.rs"),
         include_str!("../src/fs_ops.rs"),
-        include_str!("../src/filesystem.rs"),
+        include_str!("../../application/src/filesystem.rs"),
     ] {
         assert!(
             !source.contains("std::fs"),

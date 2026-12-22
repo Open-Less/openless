@@ -473,6 +473,7 @@ mod tests {
 
     #[test]
     fn hotkey_worker_stops_and_joins_cleanly_on_shutdown() {
+        openless_adapters_storage::filesystem::install();
         let dir = tempfile::tempdir().unwrap();
         let runtime = Arc::new(tokio::runtime::Runtime::new().unwrap());
         let backend = Arc::new(

@@ -11,8 +11,9 @@ HOST = REPO / "platforms/ios-host"
 
 REQUIRED_FILES = [
     CORE / "Cargo.toml",
-    REPO / "platforms/shared/profiles/ios.rs",
-    REPO / "platforms/shared/filesystem.rs",
+    REPO / "platforms/shared/src/ios.rs",
+    REPO / "crates/application/src/filesystem.rs",
+    REPO / "crates/adapters-storage/src/filesystem.rs",
     HOST / "Cargo.toml",
     HOST / "include/OpenLessCore.h",
     HOST / "src/lib.rs",

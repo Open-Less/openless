@@ -156,6 +156,7 @@ async fn backend(
         .await
         .unwrap();
     // No Omni API key or endpoint: auxiliary text must use the text channel.
+    openless_adapters_storage::filesystem::install();
     let data_dir = std::env::temp_dir().join(format!(
         "openless-realtime-aux-text-{}",
         uuid::Uuid::new_v4().simple()

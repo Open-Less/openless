@@ -26,7 +26,7 @@ const SKIP_DIRS = new Set(['.git', 'node_modules', 'target', 'vendor', '.build',
 // ---------------------------------------------------------------------------
 const hostRoots = [
   { file: 'apps/desktop/src/main.rs', call: 'filesystem::install()', before: 'UsageLedger::at_data_dir' },
-  { file: 'platforms/android/rust/src/lib.rs', call: 'filesystem::install()' },
+  { file: 'platforms/android/rust/src/host_graph.rs', call: 'filesystem::install()', before: 'BackendRepositories::open_with_profile' },
   { file: 'platforms/harmony/rust/src/lib.rs', call: 'filesystem::install()' },
   { file: 'platforms/linux/host/src/backend.rs', call: 'filesystem::install()', before: 'UsageLedger::at_data_dir' },
   { file: 'platforms/ios-host/src/lib.rs', call: 'host_filesystem::install()' },
@@ -48,42 +48,9 @@ for (const root of hostRoots) {
 }
 
 // ---------------------------------------------------------------------------
-// 2. `test-filesystem` must NEVER appear in production Cargo [dependencies]
-// ---------------------------------------------------------------------------
-const cargoTomls = [
-  ...(existsSync(join(REPO_ROOT, 'Cargo.toml')) ? [join(REPO_ROOT, 'Cargo.toml')] : []),
-  ...['crates', 'apps', 'platforms'].flatMap((dir) =>
-    walkFiles(join(REPO_ROOT, dir), {
-      excludeDirs: SKIP_DIRS,
-      filter: (p) => p.endsWith('/Cargo.toml') || p.endsWith('\\Cargo.toml'),
-    }),
-  ),
-];
-assert.ok(cargoTomls.length >= 10, 'expected workspace Cargo.toml manifests');
-
-for (const manifestPath of cargoTomls) {
-  const rel = relative(REPO_ROOT, manifestPath).replaceAll('\\', '/');
-  const lines = readFileSync(manifestPath, 'utf8').split(/\r?\n/);
-  let section = '';
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].replace(/#.*$/, '').trim();
-    if (!line) continue;
-    const secMatch = line.match(/^\[([^\]]+)\]$/);
-    if (secMatch) {
-      section = secMatch[1].trim();
-      continue;
-    }
-    if (!line.includes('test-filesystem')) continue;
-    const isCoreFeatureDef =
-      rel === 'crates/core/Cargo.toml' &&
-      section === 'features' &&
-      line.startsWith('test-filesystem');
-    const isDevDep = section.includes('dev-dependencies');
-    assert.ok(
-      isCoreFeatureDef || isDevDep,
-      `${rel}:${i + 1} enables test-filesystem outside [dev-dependencies] (in [${section}])`,
-    );
-  }
+// 2. The removed filesystem fallback cannot return as a production feature.
+for (const file of ['crates/core/Cargo.toml', 'crates/application/Cargo.toml']) {
+  assert.doesNotMatch(readFileSync(join(REPO_ROOT, file), 'utf8'), /test-filesystem/);
 }
 
 // ---------------------------------------------------------------------------

@@ -2,7 +2,8 @@
 //! these contracts; dropping a handle must release its resources and locks.
 use std::ffi::OsString;
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
 pub trait FileHandle: Read + Write + Seek + Send + Sync + std::fmt::Debug {
@@ -151,4 +152,86 @@ pub struct OpenOptions {
     pub create: bool,
     pub create_new: bool,
     pub truncate: bool,
+}
+
+/// Host-owned blocking filesystem. Core retains publication, recovery and E2EE policy.
+/// Implementations must preserve create-new exclusivity, atomic same-volume rename,
+/// owner-only Unix secrets, and the host's directory durability semantics.
+pub trait FileSystemPort: Send + Sync {
+    fn open(&self, path: &Path, options: &OpenOptions) -> std::io::Result<File>;
+    fn read_dir(&self, path: &Path) -> std::io::Result<ReadDir>;
+    fn symlink_metadata(&self, path: &Path) -> std::io::Result<Metadata>;
+    fn create_dir_all(&self, path: &Path) -> std::io::Result<()>;
+    fn create_dir(&self, path: &Path) -> std::io::Result<()>;
+    fn remove_dir(&self, path: &Path) -> std::io::Result<()>;
+    fn remove_dir_all(&self, path: &Path) -> std::io::Result<()>;
+    fn hard_link(&self, from: &Path, to: &Path) -> std::io::Result<()>;
+    fn copy(&self, from: &Path, to: &Path) -> std::io::Result<u64>;
+    /// Materialize one validated regular archive member. The Host owns native
+    /// permissions and timestamps; Core owns path, size and entry-type validation.
+    fn write_archive_file(
+        &self,
+        path: &Path,
+        source: &mut dyn std::io::Read,
+        mode: u32,
+        modified_seconds: Option<u64>,
+    ) -> std::io::Result<()>;
+    fn canonicalize(&self, path: &Path) -> std::io::Result<PathBuf>;
+    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>>;
+    fn write(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()>;
+    fn create_private_file(&self, path: &Path) -> std::io::Result<File>;
+    fn open_file_for_sync(&self, path: &Path) -> std::io::Result<File>;
+    fn create_private_directory(&self, path: &Path) -> std::io::Result<()>;
+    fn set_private_directory_permissions(&self, path: &Path) -> std::io::Result<()>;
+    fn set_private_file_permissions(&self, path: &Path) -> std::io::Result<()>;
+    fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()>;
+    fn sync_directory(&self, path: &Path) -> std::io::Result<()>;
+    fn remove_file(&self, path: &Path) -> std::io::Result<()>;
+    fn metadata(&self, path: &Path) -> std::io::Result<Metadata>;
+    /// Classify native link failures without exposing errno knowledge to Core.
+    fn hard_link_unsupported(&self, error: &std::io::Error) -> bool {
+        matches!(
+            error.kind(),
+            std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
+        )
+    }
+    /// Publish already-flushed bytes by atomic rename. The caller must treat a
+    /// subsequent directory-sync failure as an unknown publication outcome.
+    /// A supplied sibling temporary path keeps collision/recovery policy in Core.
+    fn atomic_write(
+        &self,
+        temporary: &Path,
+        destination: &Path,
+        bytes: &[u8],
+    ) -> std::io::Result<()> {
+        use std::io::Write;
+        let mut file = self.create_private_file(temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        self.rename(temporary, destination)
+    }
+    fn exists(&self, path: &Path) -> std::io::Result<bool> {
+        match self.metadata(path) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+// A process has one host. A repository must never switch adapters mid-transaction.
+static FILESYSTEM: OnceLock<Arc<dyn FileSystemPort>> = OnceLock::new();
+
+pub fn install(port: Arc<dyn FileSystemPort>) -> Result<(), Arc<dyn FileSystemPort>> {
+    FILESYSTEM.set(port)
+}
+
+pub fn installed() -> io::Result<&'static dyn FileSystemPort> {
+    FILESYSTEM.get().map(Arc::as_ref).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotConnected,
+            "host filesystem port is not installed",
+        )
+    })
 }

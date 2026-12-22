@@ -59,6 +59,7 @@ struct Fixture {
 }
 impl Fixture {
     async fn new(origin: CaptureOrigin, promoted: bool) -> Self {
+        openless_adapters_storage::filesystem::install();
         let root =
             std::env::temp_dir().join(format!("native-admission-fixture-{}", SessionId::new()));
         let registry = Arc::new(CaptureLeaseRegistry::new());

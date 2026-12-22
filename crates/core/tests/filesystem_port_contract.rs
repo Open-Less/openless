@@ -1,6 +1,5 @@
-use openless_core::ports::FileSystemPort;
-#[path = "../../../platforms/shared/filesystem.rs"]
-mod native;
+use openless_application::filesystem::FileSystemPort;
+use openless_adapters_storage::filesystem as native;
 
 struct Directory(std::path::PathBuf);
 impl Directory {
@@ -154,6 +153,8 @@ fn abstract_native_handles_preserve_locks_seek_options_and_metadata_snapshots() 
 
 #[test]
 fn host_dispatch_is_stable_and_forwards_reads_metadata_and_deletes() {
+    // Integration tests link the production dispatcher, with no implicit I/O fallback.
+    assert_eq!(openless_core::fs_ops::metadata(std::env::temp_dir()).unwrap_err().kind(), std::io::ErrorKind::NotConnected);
     native::install();
     let directory = Directory::new();
     let path = directory.0.join("dispatch");
@@ -162,7 +163,7 @@ fn host_dispatch_is_stable_and_forwards_reads_metadata_and_deletes() {
     assert_eq!(openless_core::fs_ops::read(&path).unwrap(), b"bytes");
     assert!(openless_core::fs_ops::exists(&path).unwrap());
     assert_eq!(openless_core::fs_ops::metadata(&path).unwrap().len(), 5);
-    assert!(openless_core::fs_ops::install(std::sync::Arc::new(native::LocalFileSystem)).is_err());
+    assert!(openless_application::filesystem::install(std::sync::Arc::new(native::LocalFileSystem)).is_err());
     openless_core::fs_ops::remove_file(&path).unwrap();
     assert!(!openless_core::fs_ops::exists(&path).unwrap());
 }

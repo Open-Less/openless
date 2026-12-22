@@ -109,6 +109,7 @@ pub(super) fn serve(stream: &mut UnixStream, host: &crate::Host) -> io::Result<(
 mod tests {
     use super::*;
     fn test_host(dir: &std::path::Path) -> std::sync::Arc<crate::Host> {
+        openless_adapters_storage::filesystem::install();
         let backend = openless_core::OpenLessBackend::new(
             openless_core::BackendConfig {
                 data_dir: dir.to_owned(),

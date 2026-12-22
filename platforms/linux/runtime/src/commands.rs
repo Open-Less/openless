@@ -2565,6 +2565,7 @@ mod remote_input_command_tests {
     use std::time::Duration;
 
     fn host_with_remote_input(ttl: Duration) -> (Host, std::path::PathBuf) {
+        openless_adapters_storage::filesystem::install();
         let dir = std::env::temp_dir().join(format!(
             "openless-linux-remote-cmd-{}",
             uuid::Uuid::new_v4()

@@ -66,3 +66,6 @@ x11rb = { version = "0.13",features = ["shape"] }
 cc = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
 unicode-normalization = "0.1"
+
+[dev-dependencies]
+openless-adapters-storage = { path = "../adapters-storage" }

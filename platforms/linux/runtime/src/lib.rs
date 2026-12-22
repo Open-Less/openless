@@ -1060,6 +1060,7 @@ mod runtime_tests {
     use std::sync::Arc;
 
     fn test_host(dir: &Path) -> Host {
+        openless_adapters_storage::filesystem::install();
         let backend = openless_core::OpenLessBackend::new(
             openless_core::BackendConfig {
                 data_dir: dir.to_owned(),

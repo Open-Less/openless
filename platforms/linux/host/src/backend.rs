@@ -1,5 +1,4 @@
-#[path = "../../../shared/profiles/mod.rs"]
-mod host_profiles;
+use openless_host_profiles as host_profiles;
 use host_profiles::HostProfileFactories as _;
 use std::sync::Arc;
 
@@ -22,8 +21,7 @@ use crate::{
     LinuxHostActions, LinuxPlatformApi, LinuxSettingsRuntime,
 };
 
-#[path = "../../../shared/filesystem.rs"]
-mod filesystem;
+use openless_adapters_storage::filesystem;
 
 pub fn linux_platform_profile(capabilities: PlatformCapabilities) -> PlatformProfile {
     let mut profile = PlatformProfile::linux().with_capabilities(capabilities);

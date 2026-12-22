@@ -298,6 +298,7 @@ fn fixture() -> (tempfile::TempDir, Arc<Inner>, Arc<GatedEngine>) {
 }
 
 fn fixture_with_transcript(transcript: &str) -> (tempfile::TempDir, Arc<Inner>, Arc<GatedEngine>) {
+    openless_adapters_storage::filesystem::install();
     let directory = tempfile::tempdir().unwrap();
     let preferences = openless_core::shared_types::UserPreferences {
         voice_edit_enabled: true,

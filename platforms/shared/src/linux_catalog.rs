@@ -238,5 +238,4 @@ pub fn enrich(catalog: &mut AppCatalog) {
 }
 
 #[cfg(test)]
-#[path = "app_catalog_tests.rs"]
 mod tests;

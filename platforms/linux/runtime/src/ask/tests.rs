@@ -1,5 +1,6 @@
 use super::*;
 fn host(directory: &std::path::Path) -> crate::Host {
+    openless_adapters_storage::filesystem::install();
     let runtime = Arc::new(tokio::runtime::Runtime::new().unwrap());
     let backend = Arc::new(
         OpenLessBackend::new(
