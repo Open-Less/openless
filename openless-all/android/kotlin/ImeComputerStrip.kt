@@ -46,8 +46,10 @@ internal class ImeComputerStrip(
     private val line = item(13f)
     private val send = item(14f) {
         if (target == null || stopped && !manual) settings()
-        else if (stopped && pending == 0 && target === ImeComputerConnection.target.value) {
-            stopped = false; status = ""; refresh()
+        else if (stopped && pending == 0) {
+            if (target === ImeComputerConnection.target.value) {
+                stopped = false; status = ""; refresh()
+            } else choose()
         }
         else if (manual && pending == 0 && draft.isNotBlank() && idle()) dispatch(draft)
         else warn()
@@ -77,13 +79,17 @@ internal class ImeComputerStrip(
     }
     private fun choose() {
         if (target == null) { settings(); return }
-        if (pending != 0 || draft.isNotEmpty() || !idle()) { warn(); return }
+        // An uncertain delivery can only be resumed by explicit review. Selecting
+        // a new device preserves the draft but never dispatches or retries it.
+        val review = stopped && manual
+        if (pending != 0 || (draft.isNotEmpty() && !review) || !idle()) { warn(); return }
         val peers = ImeComputerConnection.targets.value
         val popup = PopupMenu(context, device)
         peers.forEachIndexed { i, peer -> popup.menu.add(0, i + 1, i, peer.address) }
         popup.menu.add(0, 0, peers.size, t("连接其他电脑", "Add computer"))
         popup.setOnMenuItemClickListener {
-            if (!isAttachedToWindow || !idle() || pending != 0 || draft.isNotEmpty()) return@setOnMenuItemClickListener true
+            if (!isAttachedToWindow || !idle() || pending != 0 ||
+                (draft.isNotEmpty() && !(review && stopped && manual))) return@setOnMenuItemClickListener true
             val peer = peers.getOrNull(it.itemId - 1)
             if (peer == null) settings() else if (ImeComputerConnection.select(peer)) {
                 target = ImeComputerConnection.target.value; status = ""; stopped = false; refresh()

@@ -2076,7 +2076,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             },
             onLetterTouch = { key, x, y, trace ->
                 val actor = liveIme
-                if (computerOpen() && latinInputMode == LatinInputMode.ENGLISH) {
+                if (computerOpen() && (temporaryFeature != "computer" || toolLease?.invoke() != true)) {
+                    true // A disconnected strip never falls through to the phone's editor.
+                } else if (computerOpen() && latinInputMode == LatinInputMode.ENGLISH) {
                     handleTypingAction(ImeKeyAction.Text(key)); true
                 } else if (actor == null || lockedPinyinLetter(key)) false else if (!canQueueTyping(actor)) true else {
                     if (trace.isNotEmpty()) { actor.glide(trace); consumeShiftOnce() }

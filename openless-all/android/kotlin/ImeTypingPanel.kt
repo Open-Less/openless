@@ -271,7 +271,7 @@ internal class ImeTypingPanel(
         val backInset = contentWidth / 6
         val symbolHeader = currentLayer == ImeKeyboardLayer.SYMBOLS && symbolQuickRow.visibility == VISIBLE
         (symbolQuickRow.layoutParams as FrameLayout.LayoutParams).leftMargin = if (symbolHeader) 0 else backInset
-        (candidateStrip.layoutParams as FrameLayout.LayoutParams).leftMargin = if (hasSubPanel() || currentLayer != ImeKeyboardLayer.LETTERS) backInset else 0
+        (candidateStrip.layoutParams as FrameLayout.LayoutParams).leftMargin = if (hasReplacingPanel() || currentLayer != ImeKeyboardLayer.LETTERS) backInset else 0
         (liveSuggestionStrip.layoutParams as FrameLayout.LayoutParams).marginStart = backInset
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
         (localPanel as? ImeDockedPositionEditor)?.measure(

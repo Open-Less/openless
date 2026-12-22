@@ -2,6 +2,16 @@ package com.openless.app
 
 /** Space is a conversion request, not Enter (explicit literal commit). */
 internal object ImePinyinSpace {
+    // Only for private full-pinyin menus, never reorder the actor's commit handles.
+    fun rankSpelling(raw: String, rows: List<String>): List<String> {
+        if (rows.isEmpty() || raw.isEmpty() || raw.any { it !in 'a'..'z' }) return rows
+        fun single(text: String) = text.length == 1 && isPinyinHan(text[0])
+        if (raw.length == 1) return rows.filter(::single)
+        if (!ImePinyinPrior.complete(raw) && raw != "sh" && raw != "zh" && raw != "ch") return rows
+        val (characters, phrases) = rows.partition(::single)
+        return characters + phrases
+    }
+
     fun spelling(text: String) = text.isNotEmpty() && text.all { it in 'a'..'z' || it in 'A'..'Z' || it == '\'' } && text.any { it != '\'' }
 
     // Only whole-query probes. Never assemble a sentence from a prefix whose

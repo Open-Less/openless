@@ -254,13 +254,18 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                             job.prefixOnly -> PREFIX_FIRST_SCREEN_CANDIDATES
                             else -> Int.MAX_VALUE
                         }
-                        val scanBound = minOf(rows?.length() ?: 0, limit)
+                        val singleLetter = fullPinyinRecall && job.raw.length == 1 && job.raw[0] in 'a'..'z' &&
+                            (job.primary || job.onPage != null)
+                        // Skip phrase completions without spending a selection round trip.
+                        val scanBound = rows?.length() ?: 0
                         var examined = 0
+                        var selections = 0
                         if (rows != null) for (index in 0 until scanBound) {
-                            if (valid.size >= validLimit) break
+                            if (valid.size >= validLimit || selections >= limit || (!singleLetter && index >= limit)) break
                             if (superseded()) break
                             val label = rows.getString(index)
-                            if (job.prefixOnly && (label.length != 1 || !isPinyinHan(label[0]))) { examined++; continue }
+                            if ((job.prefixOnly || singleLetter) && (label.length != 1 || !isPinyinHan(label[0]))) { examined++; continue }
+                            selections++
                             // The exact, non-learning schema has deterministic order for identical
                             // input. No need to enumerate the whole menu again for each selection.
                             // Count this row only once its verdict is committed to a
@@ -303,16 +308,18 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                             }
                         }
                         if (superseded()) continue
-                        val result = if (job.onPage != null || job.prefixOnly || job.glide || job.correction) valid else {
+                        val merged = if (job.onPage != null || job.prefixOnly || job.glide || job.correction) valid else {
                             val local = if (fullPinyinRecall && allowSavedPhrases) ImeLocalTerms.merge(app.imeOptions(), job.raw, valid) else valid
                             if (local !== valid) whole.addAll(local - valid.toSet())
                             ImeContactNames.complete(job.raw, local, (ImeContactNames.names(app) + contextCompletions()).distinct())
                         }
+                        val result = if (fullPinyinRecall && (job.primary || job.onPage != null))
+                            ImePinyinSpace.rankSpelling(job.raw, merged) else merged
                         if (superseded()) continue
                         check(generation() == currentGeneration)
                         val next = if (rows != null && examined > 0 &&
                             (examined < rows.length() || state.optBoolean("candidateHasNext"))) job.offset + examined else null
-                        if (state != null) job.onPage?.invoke(ImeDecodedPage(valid, partial, next))
+                        if (state != null) job.onPage?.invoke(ImeDecodedPage(result, partial, next))
                         if (job.primary) {
                             menu = Menu(job.raw, state?.optString("preedit").orEmpty().ifEmpty { rawInput } + suffix, if (aliased) emptyMap() else partial, whole, next)
                         }

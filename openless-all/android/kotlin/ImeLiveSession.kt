@@ -1542,7 +1542,7 @@ class ImeLiveSession(
             }.whenComplete { values, error -> enqueue {
                 if (event != epoch.get() || source != raw || expected != revision) return@enqueue
                 val choices = if (error == null) decoder.partialChoices(suffix) else emptyMap()
-                val rows = segmentRows(source, choices, values.orEmpty())
+                val rows = segmentRows(source, choices, ImePinyinSpace.rankSpelling(suffix, values.orEmpty()))
                 val ranges = remainingRanges(suffix)
                 candidatePage = if (ranges.isEmpty()) null else CandidatePage(revision, event, focus.get(), 0, ranges)
                 lastRows = rows.ifEmpty { listOf(ImeLiveRow("0", source, revision)) }
@@ -1561,7 +1561,8 @@ class ImeLiveSession(
                 if(event!=epoch.get() || source!=raw || expected!=revision)return@enqueue
                 val choices = if (error == null) decoder.partialChoices(suffix) else emptyMap()
                 val whole = decoder.wholeChoices(suffix, values.orEmpty())
-                val rows = values.orEmpty().filter { it !in choices || it in whole }.take(128)
+                val verified = values.orEmpty().filter { it !in choices || it in whole }
+                val rows = (if (decoder.fullPinyinRecall) ImePinyinSpace.rankSpelling(suffix, verified) else verified).take(128)
                 lastRows = segmentRows(source, choices, rows) + ImeLiveRow("tool:raw",suffix,revision)
                 render(raw,lastRows,"扩展区草稿候选",event);paintStudio()
             } }
