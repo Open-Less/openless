@@ -6,13 +6,17 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Rect
+import android.inputmethodservice.InputMethodService
 import android.os.Looper
 import android.os.SystemClock
+import android.text.InputType
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -27,6 +31,112 @@ import java.time.Duration
 @Config(sdk = [29], application = Application::class, manifest = Config.NONE)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ImeFunctionKeyRenderTest {
+    @Test fun sensitiveAndNoLearningEditorsCannotReadOrWriteTouchOrHardwareEmojiHistory() {
+        val service = Robolectric.buildService(OpenLessImeService::class.java).get()
+        val prefs = service.getSharedPreferences("openless_ime_ui", 0)
+        OpenLessImeService::class.java.getDeclaredField("learningMigrationComplete").apply {
+            isAccessible = true; setBoolean(service, true)
+        }
+        val editor = EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT }
+        InputMethodService::class.java.getDeclaredField("mInputEditorInfo").apply {
+            isAccessible = true; set(service, editor)
+        }
+        val actions = mutableListOf<ImeKeyAction>()
+        val panel = ImeTypingPanel(service, ImePalette.resolve(false), View(service), { actions += it }, {}, { false }, {},
+            onLiteral = { true })
+        fun description(root: View, label: String): View? {
+            if (root.contentDescription == label) return root
+            if (root is ViewGroup) for (i in 0 until root.childCount) {
+                description(root.getChildAt(i), label)?.let { return it }
+            }
+            return null
+        }
+        for (hardware in listOf(false, true)) for (mode in listOf("password", "no-learning", "normal")) {
+            editor.inputType = InputType.TYPE_CLASS_TEXT or if (mode == "password") InputType.TYPE_TEXT_VARIATION_PASSWORD else 0
+            editor.imeOptions = if (mode == "no-learning") EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING else 0
+            prefs.edit().putString("ime_kaomoji_recent", "🐶").apply()
+            val root = if (hardware) {
+                panel.showHardwareEmoji()
+                panel.hardwareBar.findViewWithTag<View>("ime-hardware-emoji")
+            } else {
+                panel.openEmojiPanel()
+                panel.findViewWithTag<View>("ime-kaomoji-panel")
+            }
+            assertEquals("$hardware/$mode", mode == "normal", description(root, "最近") != null)
+            actions.clear()
+            checkNotNull(description(root, "删除")).performClick()
+            assertEquals(listOf(ImeKeyAction.Backspace), actions)
+            checkNotNull(description(root, "输入 😀")).performClick()
+            assertEquals(if (mode == "normal") "😀\n🐶" else "🐶", prefs.getString("ime_kaomoji_recent", null))
+        }
+    }
+
+    @Test fun dictationNeverBackfillsOldSlotsAndOnlyStartsFromTheLiveStandbyPage() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val c = owner.get()
+            val prefs = c.getSharedPreferences("openless_ime_ui", 0)
+            assertEquals(listOf("polish", "translation", "computer", "settings"), ImeToolbarConfig.visible(prefs))
+            val old = listOf("modes", "polish")
+            prefs.edit().putString("ime_toolbar_order", "voice,modes,polish")
+                .putString("ime_toolbar_hidden", (ImeToolbarConfig.labels.keys - old.toSet() - "dictation").joinToString(",")).apply()
+            val before = prefs.all.toMap()
+            assertEquals(old, ImeToolbarConfig.visible(prefs))
+            val palette = ImePalette.resolve(false)
+            var starts = 0
+            var hides = 0
+            val features = mutableListOf<String>()
+            val header = ImeKeyboardHeader(c, palette, View(c), null, {}, {}, {}, { hides++ })
+            val panel = ImeTypingPanel(c, palette, header, {}, {}, { false }, {},
+                onToolbarVoice = { starts++ }, onRequestFeature = { features += it; null })
+            c.setContentView(panel)
+            panel.renderKeyboard(ImeKeyboardLayer.LETTERS, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "Enter", false)
+            val main = shadowOf(Looper.getMainLooper())
+            main.idleFor(Duration.ofMillis(100))
+            val headerHeight = header.height
+            fun click(tag: String) = panel.findViewWithTag<View>(tag).performClick()
+            assertNull(header.findViewWithTag<View>("ime-toolbar-dictation"))
+            panel.openTool("customize")
+            click("ime-toolbar-option-dictation")
+            click("ime-toolbar-editor-cancel")
+            assertEquals(before, prefs.all)
+            panel.openTool("customize")
+            click("ime-toolbar-option-dictation")
+            click("ime-toolbar-editor-done")
+            main.idleFor(Duration.ofMillis(100))
+            assertEquals(old + "dictation", ImeToolbarConfig.visible(prefs))
+            assertEquals(headerHeight, header.height)
+            assertEquals(4, header.findViewWithTag<ViewGroup>("ime-toolbar-fixed-slots").childCount)
+            assertTrue(header.findViewWithTag<View>("ime-toolbar-hide").isShown)
+            click("ime-toolbar-hide")
+            assertEquals(1, hides)
+            click("ime-toolbar-dictation")
+            val stale = panel.findViewWithTag<View>("ime-dictation-start")
+            click("ime-dictation-back")
+            stale.performClick()
+            assertEquals(0, starts)
+            click("ime-toolbar-dictation")
+            panel.submitCandidates(listOf(ImeTypingPanel.Candidate("你", {})), "ni", displayFrame = true)
+            assertNull(panel.findViewWithTag<View>("ime-dictation-start"))
+            assertTrue(!header.findViewWithTag<View>("ime-toolbar-dictation").isShown)
+            panel.openTool("dictation")
+            assertNull(panel.findViewWithTag<View>("ime-dictation-standby"))
+            panel.submitCandidates(emptyList(), null, displayFrame = true)
+            click("ime-toolbar-dictation")
+            assertEquals(0, starts)
+            assertTrue(features.isEmpty())
+            val start = panel.findViewWithTag<View>("ime-dictation-start")
+            start.performClick(); start.performClick()
+            assertEquals(1, starts)
+            assertNull(panel.findViewWithTag<View>("ime-dictation-standby"))
+            click("ime-toolbar-modes")
+            assertTrue(features.isEmpty())
+            panel.restoreHardwareTyping()
+            click("ime-toolbar-polish")
+            assertEquals(listOf("polish"), features)
+            assertEquals(1, starts)
+        }
+    }
+
     @Test fun opaqueTextSurfaceDoesNotCoverNativeFunctionKeys() {
         val service = Robolectric.buildService(OpenLessImeService::class.java).get()
         service.getSharedPreferences("openless_ime_ui", 0).edit().putBoolean("ime_number_row", true).apply()

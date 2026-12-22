@@ -660,6 +660,7 @@ internal class ImeTypingPanel(
     fun openTool(id: String) {
         if (id == "voice") { onToolbarVoice(); return }
         if(listening || processing)return
+        if (id == "dictation" && (choosingText || quickChipVisible || holdingVoice)) return
         // Capture toggle state BEFORE closePanels() clears panels: a second
         // tap on 输入到电脑 must close its raised strip, not reopen it.
         val computerWasShowing = id == "computer" && computerPanelFrame.visibility == VISIBLE
@@ -679,6 +680,7 @@ internal class ImeTypingPanel(
             "kaomoji" -> openEmojiPanel()
             "clipboard" -> onClipboard()
             "camera" -> onCameraOcr()
+            "dictation" -> showDictationStandby()
             "computer" -> showComputerInputPanel()
             "customize" -> showToolbarEditor()
             "modes" -> showLocal(ImeKeyboardPicker(context, palette, selectedKeyboard()) { choice ->
@@ -698,6 +700,38 @@ internal class ImeTypingPanel(
             }
         }
     }
+    // Occupy the key area only. Opening this tool must never start capture or
+    // request microphone access; only an explicit tap on this live page can.
+    private fun showDictationStandby() {
+        val page = LinearLayout(context).apply {
+            tag = "ime-dictation-standby"
+            orientation = VERTICAL
+            gravity = Gravity.CENTER
+        }
+        fun active() = page.parent === localPanel && page.isAttachedToWindow && page.isShown &&
+            !listening && !processing && !holdingVoice
+        page.addView(label(if (english) "Start dictation" else "开始语音输入", 17f).apply {
+            tag = "ime-dictation-start"
+            isFocusable = true
+            gravity = Gravity.CENTER
+            setTextColor(palette.accent)
+            background = semanticTokens.controlBackground(resources.displayMetrics.density)
+            setOnClickListener {
+                if (active()) {
+                    closePanels()
+                    onToolbarVoice()
+                }
+            }
+        }, LayoutParams(dp(176), dp(52)))
+        page.addView(label(if (english) "Back to keyboard" else "返回键盘", 14f).apply {
+            tag = "ime-dictation-back"
+            isFocusable = true
+            gravity = Gravity.CENTER
+            setOnClickListener { if (active()) closePanels() }
+        }, LayoutParams(dp(176), dp(48)))
+        showLocal(page)
+    }
+
     private var toolEditor: ImeToolEditor? = null
     /** Dismiss chooser overlays without touching the raised strip itself. */
     private fun dismissToolPopups() {
@@ -1936,6 +1970,15 @@ internal class ImeTypingPanel(
     }
 
 
+    private fun emojiBackspace() {
+        if (!listening && !processing) onAction(ImeKeyAction.Backspace)
+    }
+
+    private fun allowEmojiHistory(): Boolean {
+        val ime = context as? OpenLessImeService ?: return false
+        return ime.personalizedLearningAllowed() && !ime.isSensitiveField(ime.currentInputEditorInfo)
+    }
+
     internal fun openEmojiPanel() {
         if (listening || processing) return
         grid.cancelTouch(); candidateStrip.closeExpanded()
@@ -1945,7 +1988,7 @@ internal class ImeTypingPanel(
             topSlot.visibility = VISIBLE
             syncCandidateVisibility()
             updateGridAccessibility()
-        }).apply { tag = "ime-kaomoji-panel" }
+        }, onBackspace = ::emojiBackspace, allowHistory = ::allowEmojiHistory).apply { tag = "ime-kaomoji-panel" }
         candidateStrip.visibility = GONE
         compactHeader?.visibility = VISIBLE
         body.addView(panel, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -2019,7 +2062,8 @@ internal class ImeTypingPanel(
     fun showHardwareEmoji() {
         val popup = ImeKaomojiPanel(context, palette, { value ->
             (!listening && !processing && onLiteral(value)).also { if (it) hardwareBar.dismissAccessory() }
-        }, hardwareBar::dismissAccessory).apply { tag = "ime-hardware-emoji" }
+        }, hardwareBar::dismissAccessory, onBackspace = ::emojiBackspace,
+            allowHistory = ::allowEmojiHistory).apply { tag = "ime-hardware-emoji" }
         hardwareBar.showAccessory(popup, 240)
     }
 
@@ -2071,6 +2115,9 @@ internal class ImeTypingPanel(
         } else candidateMailbox.offer(CandidateOffer(items,preedit,statusHint,composition,formatted))
     }
     private fun applyCandidates(items: List<Candidate>, preedit: String?, statusHint: String?, composition: Any?, formatted: String?) {
+        if (localPanel?.tag == "ime-dictation-standby" && (items.isNotEmpty() || !preedit.isNullOrEmpty())) {
+            closePanels()
+        }
         if(inputStatus.parent==null) preeditHeadroom.addView(inputStatus,FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.WRAP_CONTENT))
         val problem=statusHint?.takeIf{hint->listOf("未知","未完成","不可用","未确认","不再支持","繁忙","失败","未识别","未接收").any{it in hint}}
         // Status is not a candidate. Keep recovery feedback separate from the toolbar.

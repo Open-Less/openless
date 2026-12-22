@@ -35,7 +35,7 @@ internal object ImeIcons {
         tool(canvas, paint, id, width / 2f, height / 2f, minOf(width, height) * .58f)
 
     fun tool(canvas: Canvas, paint: Paint, id: String, cx: Float, cy: Float, size: Float) {
-        if(id=="voice") { microphone(canvas,paint,cx,cy,size); return }
+        if(id=="voice" || id=="dictation") { microphone(canvas,paint,cx,cy,size); return }
         if(id=="kaomoji") { smile(canvas,paint,cx,cy,size); return }
         canvas.save(); canvas.translate(cx-size/2,cy-size/2); canvas.scale(size/24,size/24)
         paint.style=Paint.Style.STROKE; paint.strokeWidth=1.7f; paint.strokeCap=Paint.Cap.ROUND; paint.strokeJoin=Paint.Join.ROUND

@@ -109,7 +109,8 @@ class ImeKeyboardPickerTest {
         owner.quarantine()
         service.selectKeyboardChoice("stroke")
         assertSame(latest, pending.get(service))
-        service.javaClass.getDeclaredMethod("stopLiveIme").apply { isAccessible = true }.invoke(service)
+        service.javaClass.getDeclaredMethod("stopLiveIme", Boolean::class.javaPrimitiveType)
+            .apply { isAccessible = true }.invoke(service, false)
         assertNull(pending.get(service))
         decoder.shutdown()
     }

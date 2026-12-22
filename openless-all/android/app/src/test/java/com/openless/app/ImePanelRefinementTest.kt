@@ -62,7 +62,7 @@ class ImePanelRefinementTest {
         }
     }
 
-    @Test fun spaceHoldPlacesThreeRealTargetsInKeyAreaWithWaveAndNoCancelButton() {
+    @Test fun spaceHoldPlacesFourRealTargetsAboveWaveAndPreservesExplicitCancel() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val c = owner.get()
             var release: ImeVoiceSlide.Target? = null
@@ -78,7 +78,7 @@ class ImePanelRefinementTest {
                 panel.dispatchTouchEvent(event); event.recycle()
             }
             shadowOf(Looper.getMainLooper()).idle()
-            for (index in 0..2) {
+            for (index in 0..3) {
                 layout(panel, 400, 360)
                 val key = panel.findViewWithTag<View>("ime-key-space")
                 val k = Rect(); key.getDrawingRect(k); panel.offsetDescendantRectToMyCoords(key, k)
@@ -89,7 +89,9 @@ class ImePanelRefinementTest {
                 val sheet = panel.findViewWithTag<ViewGroup>("ime-voice-sheet")
                 val row = sheet.findViewWithTag<ImeVoiceTargetRow>("ime-voice-slide-targets")
                 assertEquals(4, row.childCount)
-                assertFalse((0 until sheet.childCount).any { (sheet.getChildAt(it) as? TextView)?.text == "取消" })
+                val cancel = (0 until sheet.childCount).map { sheet.getChildAt(it) }
+                    .filterIsInstance<TextView>().single { it.text == "取消" }
+                assertTrue(cancel.isShown && cancel.isEnabled && cancel.isClickable)
                 val wave = ImeVisibleGeometry.onScreen(sheet.findViewWithTag("ime-voice-waveform"))!!
                 assertTrue(wave.height() > 24)
                 val rect = row.visibleTargetRects()[index]
