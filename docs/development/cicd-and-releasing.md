@@ -42,7 +42,7 @@ Run platform checks on the corresponding OS. All active Rust crates share the un
 
 ### Local build cache
 
-Local builds keep a project-local cache budget of **30 GiB** managed by [local.mjs](../../scripts/cicd/lib/cache/local.mjs) (currently tracking `apps/desktop/target`, `apps/desktop/linux/target`, `packaging/desktop/node_modules`, `apps/ios/.build`, `apps/ios/DerivedData*`, `platforms/ios-host/target`, `apps/ios/Packages/*/.build`, `platforms/linux/fcitx5-plugin/build`, and legacy path entries pending cleanup). Source trees, `artifacts/` deliverables, and bootstrapped iOS dependencies (`.vendor`, `.build-tools`) are never pruned.
+Local builds use a **30 GiB** budget for [rebuildable caches](../../scripts/cicd/lib/cache/local.mjs). The report covers the root and desktop Cargo targets, packaging and script dependencies, Linux plugin builds, iOS build products and Swift package builds. Pruning skips linked directories, SwiftPM settings, bootstrapped iOS dependencies and `artifacts/` deliverables.
 
 After a successful local `./build local`, `./build test`, `./build check`, or `./build <platform>` run, the CLI measures this cache and automatically removes the least-recently-used entries when the total exceeds 30 GiB; the cache just built is preserved. `--dry-run` and CI runs skip cleanup, and `--no-cache-cleanup` disables it for one command. Set `OPENLESS_LOCAL_CACHE_LIMIT_GB` or pass `--limit-gb <n>` to override the limit.
 

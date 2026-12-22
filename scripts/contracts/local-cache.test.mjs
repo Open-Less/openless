@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -47,10 +47,16 @@ try {
   writeSizedFile(join(repoRoot, 'target/debug/deps/core.rlib'), 1 * MiB, 3500);
   writeSizedFile(join(repoRoot, 'apps/ios/Packages/OpenLessShared/.build/out/x.bin'), 5 * MiB, 1500);
   writeSizedFile(join(repoRoot, 'apps/ios/DerivedData/Build/Products/x.bin'), 7 * MiB, 500);
-  // Excluded trees: bootstrapped iOS dependencies and user-facing artifacts.
-  writeSizedFile(join(repoRoot, 'apps/ios/.vendor/librime/src/x.c'), 9 * MiB, 100);
-  writeSizedFile(join(repoRoot, 'apps/ios/.build-tools/XcodeGen/x.bin'), 9 * MiB, 100);
-  writeSizedFile(join(repoRoot, 'artifacts/macos/OpenLess.dmg'), 9 * MiB, 100);
+  // Dependency sources, settings and a linked build directory must survive pruning.
+  writeSizedFile(join(repoRoot, 'apps/ios/.vendor/librime/src/x.c'), 1, 100);
+  writeSizedFile(join(repoRoot, 'apps/ios/.build-tools/XcodeGen/x.bin'), 1, 100);
+  writeSizedFile(join(repoRoot, 'artifacts/macos/OpenLess.dmg'), 1, 100);
+  const settings = join(repoRoot, 'apps/ios/Packages/OpenLessShared/.swiftpm/configuration/mirrors.json');
+  const outside = join(sandbox, 'outside');
+  const externalFile = join(outside, 'desktop/node_modules/shared/index.js');
+  writeSizedFile(settings, 1, 100);
+  writeSizedFile(externalFile, 1, 100);
+  symlinkSync(outside, join(repoRoot, 'packaging'), process.platform === 'win32' ? 'junction' : 'dir');
   // Normalize each cache root timestamp after creating nested files/directories.
   touchTree(join(repoRoot, 'apps/desktop/target/debug'), 1000);
   touchTree(join(repoRoot, 'apps/ios/Packages/OpenLessShared/.build'), 1500);
@@ -153,6 +159,8 @@ try {
   });
   assert.ok(overResult.deletedCount > 0);
   assert.match(overMessages.join(''), /exceeds/);
+  assert.ok(existsSync(settings));
+  assert.ok(existsSync(externalFile));
 
   // Limit resolution.
   assert.equal(resolveLocalCacheLimitGb(undefined, {}), 30);

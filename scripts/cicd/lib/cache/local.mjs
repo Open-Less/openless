@@ -1,10 +1,9 @@
 import {
-  existsSync,
   lstatSync,
   readdirSync,
   rmSync,
 } from 'node:fs';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { REPO_ROOT, isCi } from '../context.mjs';
 
 export const DEFAULT_LOCAL_CACHE_LIMIT_GB = 30;
@@ -38,6 +37,21 @@ function formatMib(bytes) {
 function isWithin(child, parent) {
   const rel = relative(parent, child);
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
+// Never follow a linked ancestor into an external checkout or a shared cache.
+function isLocalDirectory(root, directory) {
+  if (directory === root || !isWithin(directory, root)) return false;
+  let cursor = root;
+  try {
+    for (const component of relative(root, directory).split(sep)) {
+      cursor = join(cursor, component);
+      if (!lstatSync(cursor).isDirectory()) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function measurePath(targetPath) {
@@ -75,14 +89,7 @@ function measurePath(targetPath) {
 
 function toCacheEntry(repoRoot, absolutePath) {
   const resolved = resolve(absolutePath);
-  if (!existsSync(resolved)) return null;
-  let info;
-  try {
-    info = lstatSync(resolved);
-  } catch {
-    return null;
-  }
-  if (info.isSymbolicLink() || (!info.isDirectory() && !info.isFile())) return null;
+  if (!isLocalDirectory(repoRoot, resolved)) return null;
   const measured = measurePath(resolved);
   return {
     path: resolved,
@@ -107,14 +114,7 @@ export function collectLocalCacheEntries({ repoRoot = REPO_ROOT } = {}) {
 
   for (const rel of CHILD_CACHE_ROOTS) {
     const cacheRoot = join(root, rel);
-    if (!existsSync(cacheRoot)) continue;
-    let info;
-    try {
-      info = lstatSync(cacheRoot);
-    } catch {
-      continue;
-    }
-    if (!info.isDirectory()) continue;
+    if (!isLocalDirectory(root, cacheRoot)) continue;
     let children;
     try {
       children = readdirSync(cacheRoot, { withFileTypes: true });
@@ -131,7 +131,7 @@ export function collectLocalCacheEntries({ repoRoot = REPO_ROOT } = {}) {
   }
 
   const iosRoot = join(root, 'apps', 'ios');
-  if (existsSync(iosRoot)) {
+  if (isLocalDirectory(root, iosRoot)) {
     for (const child of readdirSync(iosRoot, { withFileTypes: true })) {
       if (child.isDirectory() && child.name.startsWith('DerivedData')) {
         add(join(iosRoot, child.name));
@@ -140,12 +140,10 @@ export function collectLocalCacheEntries({ repoRoot = REPO_ROOT } = {}) {
   }
 
   const packagesRoot = join(iosRoot, 'Packages');
-  if (existsSync(packagesRoot)) {
+  if (isLocalDirectory(root, packagesRoot)) {
     for (const packageEntry of readdirSync(packagesRoot, { withFileTypes: true })) {
       if (!packageEntry.isDirectory()) continue;
-      for (const cacheName of ['.build', '.swiftpm']) {
-        add(join(packagesRoot, packageEntry.name, cacheName));
-      }
+      add(join(packagesRoot, packageEntry.name, '.build'));
     }
   }
 
@@ -278,6 +276,9 @@ export function pruneLocalCaches({
         continue;
       }
       try {
+        if (!isLocalDirectory(resolve(repoRoot), entry.path)) {
+          throw new Error('Cache directory moved or is no longer local');
+        }
         rmSync(entry.path, { recursive: true, force: true });
         write(
           `[cache] removed local cache ${formatMib(entry.sizeBytes)} (${reason}) ${relativeLabel}\n`,
