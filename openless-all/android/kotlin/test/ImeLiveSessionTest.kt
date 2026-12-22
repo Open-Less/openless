@@ -50,13 +50,32 @@ class NativePinyinPreeditTest {
  * Uses the REAL Rust registry/controller/mailbox, not a fake JSON server. Editor is deterministic.
  */
 class ImeLiveSessionTest {
-    private fun greetingPack(): ByteArray {
-        val pool = "nihao".toByteArray() + byteArrayOf(0) +
-            java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(900).array() +
-            "你好".toByteArray()
-        return "OLX1".toByteArray() + byteArrayOf(0) +
-            java.nio.ByteBuffer.allocate(12).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-                .putInt(1).putInt(0).putInt(pool.size).array() + pool
+    private fun greetingPack() = singleRowPack("nihao", "你好")
+
+    private companion object {
+        fun singleRowPack(key: String, word: String, kind: Byte = 0): ByteArray {
+            val pool = key.toByteArray() + byteArrayOf(0) +
+                java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(900).array() +
+                word.toByteArray()
+            return "OLX1".toByteArray() + byteArrayOf(kind) +
+                java.nio.ByteBuffer.allocate(12).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                    .putInt(1).putInt(0).putInt(pool.size).array() + pool
+        }
+    }
+
+    @Test fun mismatchedNativeDigestRejectsQueryWithoutDecoderFallback() {
+        val reply = CompletableFuture<String>()
+        val h = Harness(nativePack = greetingPack(), fault = "native_digest", afterNativeQuery = { reply.complete(it) })
+        try {
+            h.model.input("nihao")
+            val events = JSONObject(JSONObject(reply.get(5, TimeUnit.SECONDS)).getString("response")).getJSONArray("events")
+            val rejection = events.getJSONObject(0)
+            assertEquals("rejected", rejection.getString("event"))
+            assertEquals("native_unavailable", rejection.getString("code"))
+            h.settledView { it.first == "nihao" && it.second.isEmpty() }
+            assertTrue(h.decoded.isEmpty())
+            assertEquals(0, h.editor.writes)
+        } finally { h.model.close() }
     }
 
     @Test fun blockedNativeReplyShowsSegmentedDraftAndCannotRearmOldRows() {
@@ -703,7 +722,7 @@ class ImeLiveSessionTest {
     internal class Harness(val editor:FakeEditor=FakeEditor(), english:Boolean=false, pro:String="{}",cloud:((String,String)->String)?=null, calibration:Boolean=false,ai:((String,String)->String)?=null,history:()->org.json.JSONArray={org.json.JSONArray()},personalization:Boolean=true, owner:ImeWriterOwner=ImeWriterOwner(), fault:String="", decodeGate:CompletableFuture<List<String>>?=null,onExit:()->Unit={},preserve:(String,String)->Unit={_,_->},predictions:Boolean=true,
         partial: (String) -> Map<String, String> = { emptyMap() },
         hostScene: String? = null, pinyinRecall: ((String) -> List<String>)? = null, nativePack: ByteArray? = null,
-        afterNativeQuery: () -> Unit = {}, contextRank: (List<String>) -> List<String> = { it },
+        afterNativeQuery: (String) -> Unit = {}, contextRank: (List<String>) -> List<String> = { it },
         published: CompletableFuture<List<String>>? = null) {
         val scenes = java.util.Collections.synchronizedList(mutableListOf<String>())
         val studioViews=LinkedBlockingQueue<ImeStudioState>()
@@ -749,7 +768,7 @@ class ImeLiveSessionTest {
                 if(body.optString("command")=="configure_scene") scenes.add(body.getString("scene"))
             }
             OpenLessNative.nativeImeActorLiveCall(op,handle,payload).also { reply ->
-                if (op == "dispatch" && payload.contains("query_native_candidates")) afterNativeQuery()
+                if (op == "dispatch" && payload.contains("query_native_candidates")) afterNativeQuery(reply)
                 if (op == "dispatch" && payload.contains("calibrate_touch") && reply.contains("touch_calibrated")) acceptedCalibration.incrementAndGet()
             }
         },editor,object:ImeLiveDecoder{
@@ -764,12 +783,26 @@ class ImeLiveSessionTest {
             override fun localT9Words(digits:String):List<String> = when(digits){"64426"->listOf("你好");"64"->listOf("你");else->emptyList()}
         },{raw,rows,hint->hints.offer(hint);views.offer(Pair(raw,rows))},onExit,hostScene=hostScene,learning=personalization,calibration=calibration,english=english,proConfig=pro,studio={studioViews.offer(it)},cloudTranslate=cloud,cloudAi=ai,clipboardHistory=history,writerOwner=owner,preserveDraft=preserve,requireNativeFullPinyin=nativePack != null)
         private val lexicon = java.nio.file.Files.createTempDirectory("ime-live-lexicon").toFile().apply {
-            nativePack?.let { resolve("base.olx").writeBytes(it) }
+            nativePack?.let { base ->
+                val manifest = JSONObject()
+                for ((name, bytes) in mapOf("base" to base, "characters" to singleRowPack("ni", "你"),
+                    "english" to singleRowPack("hello", "hello", 1))) {
+                    resolve("$name.olx").writeBytes(bytes)
+                    val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+                    manifest.put(name, JSONObject().put("output_sha256", digest.joinToString("") { "%02x".format(it) }))
+                }
+                if (fault == "native_digest") manifest.getJSONObject("base").put("output_sha256", "00".repeat(32))
+                resolve("native-olx-sources.json").writeText(manifest.toString())
+            }
             resolve("zh.tsv").writeText("nihao\t你好\t100\nzhongguo\t中国\t90\njisuanji\t计算机\t80\nshurufa\t输入法\t70\ngongzuo\t工作\t60\n")
             resolve("en.tsv").writeText("hello\t100\ncomputer\t90\nkeyboard\t80\ntomorrow\t70\nmeeting\t60\n" +
                 if (pinyinRecall != null) "help\t99\nhel\t98\n" else "")
         }
-        init {model.start(JSONObject().put("dataset","100").put("replica","auto").put("asset_dir",lexicon.absolutePath).toString());await {it.first==""};lexicon.deleteRecursively()}
+        init {
+            val config = JSONObject().put("dataset", "100").put("replica", "auto").put("asset_dir", lexicon.absolutePath)
+            if (nativePack != null) config.put("native_asset_dir", lexicon.absolutePath)
+            model.start(config.toString()); await { it.first == "" }; lexicon.deleteRecursively()
+        }
         fun settledView(predicate:(Pair<String,List<ImeLiveRow>>)->Boolean):Pair<String,List<ImeLiveRow>> {
             // Fixture decoders complete synchronously, but publication is queued after
             // refresh_context. Two FIFO barriers drain both input and its publication;

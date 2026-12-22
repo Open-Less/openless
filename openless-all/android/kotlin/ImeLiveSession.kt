@@ -1533,7 +1533,10 @@ class ImeLiveSession(
             }
             return
         }
-        val plan=command(JSONObject().put("command","plan_pro").put("scope",scope).put("input",source).put("english",english||literalDraft),paint=false)
+        // Separate host-managed modes need a one-shot planning ticket. This is never
+        // reached as a fallback from a failed native full-pinyin request above.
+        val plan = command(JSONObject().put("command", "plan_host_candidates")
+            .put("scope", scope).put("input", source).put("english", english || literalDraft), paint = false)
         val planned=events(plan).first{it.optString("event")=="pro_planned"};val ticket=planned.getString("ticket");val queries=planned.getJSONArray("queries")
         t9Source=source;val syllables=planned.optJSONArray("syllables")?:JSONArray()
         t9Rows=if(syllables.length()==0)emptyList()else listOf(ImeLiveRow("t9:","全部",revision))+(0 until syllables.length()).map{ImeLiveRow("t9:"+syllables.getString(it),syllables.getString(it),revision)}

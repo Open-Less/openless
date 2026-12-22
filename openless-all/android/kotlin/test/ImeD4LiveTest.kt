@@ -44,7 +44,7 @@ class ImeD4LiveTest {
                         .put("consume_end", draft.length).put("token", JSONObject().put("id", "1"))
                     else writes.add(draft)
                 }
-                "plan_pro" -> events.put(JSONObject().put("event", "pro_planned").put("ticket", "local").put("queries", JSONArray()))
+                "plan_host_candidates" -> events.put(JSONObject().put("event", "pro_planned").put("ticket", "local").put("queries", JSONArray()))
                 "plan_ai" -> {
                     check(command.getString("operation") == "polish")
                     sources.add(draft)

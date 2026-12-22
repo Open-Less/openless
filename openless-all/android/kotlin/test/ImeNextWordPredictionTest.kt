@@ -255,7 +255,7 @@ class ImeNextWordPredictionTest {
                     val command = JSONObject(payload).getJSONObject("command")
                     val name = command.getString("command")
                     val response = when (name) {
-                        "plan_pro" -> events(JSONObject().put("event", "pro_planned")
+                        "plan_host_candidates" -> events(JSONObject().put("event", "pro_planned")
                             .put("queries", JSONArray().put(draft)).put("ticket", "1"))
                         "publish_pro" -> {
                             val rows = command.getJSONArray("results").getJSONArray(0)

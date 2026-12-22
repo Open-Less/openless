@@ -18,16 +18,16 @@ Shared host filesystem installation stamps follow the canonical contract. Platfo
 
 ## Production route
 
-The live actor reports `rank.native_pinyin_ready` for its own loaded resources. The flag is false without a nonempty, validated OLX1 pinyin pack. Resource loading happens during actor creation. A malformed optional native pack disables native pinyin for that actor while leaving the established Rime route available.
+The live actor reports `rank.native_pinyin_ready` for its own loaded resources. Native startup validates the base, character and English OLX files against the source manifest in `native_asset_dir`. The ordinary lexicon directory alone does not enable this capability.
 
-The Android session requests capabilities with its actor handle. Ordinary full-pinyin drafts use `query_native_candidates` when native pinyin is ready. English, nine-key, alternate schemes, literal drafts and the local extension editor retain their existing routes. A native query that rejects or produces no usable candidate falls back to the existing decoder.
+Ordinary full-pinyin drafts use `query_native_candidates`. A rejected native query never switches to a host decoder. The 48 ms display deadline may show a spelling draft without clickable candidates; it does not dispatch another native query. English, nine-key, alternate schemes, literal drafts and the local extension editor explicitly request `plan_host_candidates` instead. Only its `pro_planned` ticket authorizes `publish_pro` results for the current composition. `plan_pro` is native-only and cannot issue that ticket.
 
 Native queries carry the current scope and candidate revision. Candidate selection continues through the existing claim, editor verification, write receipt and acknowledgement flow. No additional editor writer is introduced.
 
-Packaged optional OLX files are staged into the existing app-private `ime-native-assets-v1` directory alongside the native lexicons. This integration adds no OLX resource or language model. A normal installation without valid native packs therefore continues using Rime candidates. Backend availability alone does not establish that device input used NativeImeEngine.
+Packaged OLX files are staged into the app-private `ime-native-assets-v1` directory alongside the ordinary lexicons. Backend availability alone does not establish that device input used NativeImeEngine.
 
 ## Verification coverage
 
-The canonical Rust actor roundtrip test covers native OLX candidate publication and stale-revision rejection. Android JNI-backed session tests cover valid native resource routing and commit-once behavior, plus invalid-resource fallback. These session tests require a host JNI library through `IME_LIVE_JNI_LIBRARY` and otherwise skip under the existing test harness.
+The Rust actor roundtrip test covers native OLX candidate publication and stale-revision rejection. Android JNI-backed session tests cover valid native resource routing and commit-once behavior, plus rejection of a mismatched digest without decoder fallback or an editor write. These session tests require a host JNI library through `IME_LIVE_JNI_LIBRARY` and otherwise skip under the existing test harness.
 
 Device interaction testing is reserved for the user. Installation must retain app data through `adb install -r`.

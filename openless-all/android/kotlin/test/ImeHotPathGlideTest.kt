@@ -290,7 +290,7 @@ class ImeHotPathGlideTest {
             if (op == "dispatch") {
                 val command = JSONObject(payload).getJSONObject("command").getString("command")
                 val event = when (command) {
-                    "plan_pro" -> JSONObject().put("event", "pro_planned").put("queries", JSONArray()).put("ticket", "1")
+                    "plan_host_candidates" -> JSONObject().put("event", "pro_planned").put("queries", JSONArray()).put("ticket", "1")
                     "edit_composition" -> JSONObject(state.toString()).apply {
                         getJSONObject("snapshot").put("candidates", JSONArray())
                     }
@@ -350,7 +350,7 @@ class ImeHotPathGlideTest {
                 val candidates = JSONArray()
                 if (name == "publish_pro") candidates.put(JSONObject().put("id", "1")
                     .put("text", cmd.getJSONArray("results").getJSONArray(0).getString(0)))
-                val event = if (name == "plan_pro") JSONObject().put("event", "pro_planned")
+                val event = if (name == "plan_host_candidates") JSONObject().put("event", "pro_planned")
                     .put("queries", JSONArray().put(draft)).put("ticket", "1")
                 else JSONObject().put("event", "state").put("scope", JSONObject()).put("snapshot", JSONObject()
                     .put("revision", draft.length.toString()).put("raw", JSONObject().put("text", draft))
@@ -422,7 +422,7 @@ class ImeHotPathGlideTest {
                     draft += cmd.getString("text")
                     edits.offer(draft)
                 }
-                val event = if (name == "plan_pro") JSONObject().put("event", "pro_planned")
+                val event = if (name == "plan_host_candidates") JSONObject().put("event", "pro_planned")
                     .put("queries", JSONArray().put(draft)).put("ticket", "1")
                 else JSONObject().put("event", "state").put("scope", JSONObject()).put("snapshot", JSONObject()
                     .put("revision", "2").put("raw", JSONObject().put("text", draft))
@@ -472,7 +472,7 @@ class ImeHotPathGlideTest {
                     "native_glide_decode" -> listOf(JSONObject().put("event","glide_decoded").put("result",JSONObject()
                         .put("candidates",JSONArray().put(JSONObject().put("word","nihao")))))
                     "edit_composition" -> { draft += command.getString("text"); edited.offer(draft); listOf(state()) }
-                    "plan_pro" -> listOf(JSONObject().put("event","pro_planned").put("queries",JSONArray()).put("ticket","1"))
+                    "plan_host_candidates" -> listOf(JSONObject().put("event","pro_planned").put("queries",JSONArray()).put("ticket","1"))
                     else -> listOf(state())
                 }
                 response.put("response",JSONObject().put("events",JSONArray(events)).toString())
