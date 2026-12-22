@@ -1527,11 +1527,11 @@ fn failed_refresh_version_and_token_validation_revoke_or_preserve_the_right_auth
     ok(&d.send(Command::AckHostWrite { token, outcome }));
     assert_eq!(d.frequency(), 1);
     d.refresh("nihao");
-    let response = d.bridge.handle(Envelope {
+    let response = d.bridge.controller.handle(Envelope {
         version: 99,
         request: Id(d.request + 1),
         command: Command::InputText { text: "x".into() },
-    });
+    }, &mut d.bridge.executor);
     rejected(&response, Error::Version);
     assert!(d.bridge.controller.transaction.snapshot().is_none());
     assert!(serde_json::from_str::<Id>("\"01\"").is_err());
@@ -1553,7 +1553,7 @@ fn external_worker_can_remain_unrun_while_actor_handles_manual_input_and_revocat
             access: access(),
         }));
         d.request += 1;
-        let response = d.bridge.handle(Envelope {
+        let response = d.bridge.controller.handle(Envelope {
             version: 1,
             request: Id(d.request),
             command: Command::DispatchAsr {
@@ -1561,7 +1561,7 @@ fn external_worker_can_remain_unrun_while_actor_handles_manual_input_and_revocat
                 attempt: Id(1),
                 access: access(),
             },
-        });
+        }, &mut d.bridge.executor);
         ok(&response);
         assert_eq!(d.bridge.executor.queued_speech.len(), 1);
         assert!(d.bridge.executor.speech.is_empty());
@@ -1601,7 +1601,7 @@ fn independent_provider_final_guard_catches_privacy_change_after_actor_enqueue()
             access: access(),
         }));
         d.request += 1;
-        ok(&d.bridge.handle(Envelope {
+        ok(&d.bridge.controller.handle(Envelope {
             version: 1,
             request: Id(d.request),
             command: Command::DispatchAsr {
@@ -1609,7 +1609,7 @@ fn independent_provider_final_guard_catches_privacy_change_after_actor_enqueue()
                 attempt: Id(1),
                 access: access(),
             },
-        }));
+        }, &mut d.bridge.executor));
         d.bridge.executor.switch(20, tx::FieldKind::Password);
         d.bridge.executor.pump_asr();
         assert_eq!(d.bridge.executor.cloud_uploads, 0);
