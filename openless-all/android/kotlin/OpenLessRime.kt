@@ -34,7 +34,7 @@ internal object OpenLessRime {
     @Synchronized fun prepareNativeLexicon(context: Context) {
         val nativeAssets = File(context.filesDir, "ime-native-assets-v1")
         check(nativeAssets.mkdirs() || nativeAssets.isDirectory)
-        for (name in listOf("base.olx", "characters.olx", "english.olx", "manifest.json")) {
+        for (name in listOf("base.olx", "characters.olx", "english.olx", "manifest.json", "native-olx-sources.json")) {
             if (name !in (context.assets.list("native-ime")?.toSet() ?: emptySet())) continue
             val target = File(nativeAssets, name)
             val temporary = File(nativeAssets, "$name.tmp")
