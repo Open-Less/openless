@@ -41,9 +41,13 @@ work="$(mktemp -d "$OPENLESS_CACHE_ROOT/agent/scratch/android-debug-acceptance.X
 stage="$work/stage"
 libs="$stage/jniLibs/arm64-v8a"
 mkdir -p "$libs" "$stage/generatedAssets"
-printf 'Acceptance build workspace: %s\n' "$work"
-
-# Reuse the pinned archive contract, but verify and extract fresh copies even when cached .so files exist.
+# Native OLX packs are supplied from an audited external scratch build. Never compile or vendor sources here.
+if [[ -n "${OPENLESS_NATIVE_IME_STAGE:-}" ]]; then
+  test -d "$OPENLESS_NATIVE_IME_STAGE"
+  mkdir -p "$stage/generatedAssets/native-ime"
+  cp -a "$OPENLESS_NATIVE_IME_STAGE/". "$stage/generatedAssets/native-ime/"
+fi
+, but verify and extract fresh copies even when cached .so files exist.
 IFS=$'\t' read -r archive_name archive_size archive_hash < <(node --input-type=module - "$ANDROID_ROOT/scripts/sherpa-onnx-android.mjs" <<'JS'
 import { pathToFileURL } from 'node:url';
 const { SHERPA_ONNX_ANDROID_ARCHIVE: a } = await import(pathToFileURL(process.argv[2]));

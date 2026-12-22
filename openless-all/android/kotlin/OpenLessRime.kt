@@ -32,8 +32,16 @@ internal object OpenLessRime {
 
     /** Copy only packaged native lexicons, without initializing Rime or fetching updates. */
     @Synchronized fun prepareNativeLexicon(context: Context) {
-        val directory = File(context.filesDir, "ime-native-assets-v1")
-        check(directory.mkdirs() || directory.isDirectory)
+        val nativeAssets = File(context.filesDir, "ime-native-assets-v1")
+        check(nativeAssets.mkdirs() || nativeAssets.isDirectory)
+        for (name in listOf("base.olx", "characters.olx", "english.olx", "manifest.json")) {
+            if (name !in (context.assets.list("native-ime")?.toSet() ?: emptySet())) continue
+            val target = File(nativeAssets, name)
+            val temporary = File(nativeAssets, "$name.tmp")
+            context.assets.open("native-ime/$name").use { input -> temporary.outputStream().use { input.copyTo(it) } }
+            check(temporary.renameTo(target) || target.isFile) { "Failed to stage native IME asset: $name" }
+        }
+        val directory = nativeAssets
         val optional = listOf("emoji_word.txt", "emoji_category.txt", "rime-emoji-LICENSE", "rime-emoji-AUTHORS")
         val packaged = context.assets.list("rime")?.toSet() ?: emptySet()
         for (name in listOf("zh.tsv", "en.tsv") + optional.filter { it in packaged }) {

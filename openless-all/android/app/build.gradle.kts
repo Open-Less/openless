@@ -455,6 +455,12 @@ fun verifyNativePayloadContents(localDebug: Boolean) {
                 failures += "missing generatedAssets/$name payload"
             }
         }
+        listOf("manifest.json", "base.olx", "characters.olx", "english.olx",
+            "native-olx-sources.json", "native-olx-provenance.json", "native-olx-NOTICE.md",
+            "native-olx-RIME-LICENSE").forEach { name ->
+            val asset = stage.resolve("generatedAssets/native-ime/$name")
+            if (!asset.isFile || asset.length() == 0L) failures += "missing native IME resource: $name"
+        }
         listOf("manifest.json", "openless_pinyin_learning.schema.yaml", "openless_pinyin_private.schema.yaml",
             "pinyin_simp.schema.yaml", "openless-data-version.txt", "librime-LICENSE",
             "zh.tsv", "en.tsv", "wubi86.dict.yaml", "wubi98.dict.yaml",
