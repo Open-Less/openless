@@ -428,6 +428,9 @@ pub enum Command {
     InputText {
         text: String,
     },
+    TextCandidates {
+        request: TextCandidateRequest,
+    },
     QueryNativeCandidates {
         scope: Scope,
         revision: Id,
@@ -782,6 +785,9 @@ pub enum Event {
     },
     Rank32WordSuggestions {
         words: Vec<(String, String)>,
+    },
+    TextCandidates {
+        reply: TextCandidateReply,
     },
     CandidateRouteSelected {
         backend: CandidateBackend,
@@ -1364,6 +1370,20 @@ impl Controller {
             last_request: 0,
         })
     }
+    fn generate_text_candidates(&mut self, request: TextCandidateRequest) -> TextCandidateReply {
+        let scope = self.transaction.scope();
+        let base = TextCandidateReply { status: None, generation: Id(scope.editor_generation), revision: Id(scope.context_revision), candidates: Vec::new() };
+        if !self.native_resources_ready { return TextCandidateReply { status: Some(TextCandidateStatus::NativeUnavailable), ..base }; }
+        if request.scheme != crate::ime_pro::Scheme::Full || !short_text(&request.raw, 128) || !short_text(&request.context, 128) {
+            return TextCandidateReply { status: Some(TextCandidateStatus::NativeUnsupported), ..base };
+        }
+        self.native_engine.mode = crate::ime_native::Mode::Keys(request.scheme);
+        match self.native_engine.generate_text(&request.raw, &request.context, scope, self.transaction.policy()) {
+            Ok(reply) => TextCandidateReply { status: None, generation: Id(scope.editor_generation), revision: Id(scope.context_revision), candidates: reply.choices.into_iter().map(|c| TextCandidate { id: Id(c.id.0), text: c.text, consume_end: c.bytes.end as u32 }).collect() },
+            Err(crate::ime_native::Reject::Privacy) => TextCandidateReply { status: Some(TextCandidateStatus::NativeUnsupported), ..base },
+            Err(_) => TextCandidateReply { status: Some(TextCandidateStatus::NativeUnavailable), ..base },
+        }
+    }
     pub fn handle_json(&mut self, frame: &str, host: &mut impl HostExecutor) -> String {
         let response = if frame.len() > Self::MAX_FRAME_BYTES {
             self.malformed(host);
@@ -1905,6 +1925,10 @@ impl Controller {
                     &before,
                     &after,
                 )?;
+            }
+            Command::TextCandidates { request } => {
+                let reply = self.generate_text_candidates(request);
+                events.push(Event::TextCandidates { reply });
             }
             Command::QueryNativeCandidates { scope, revision } => {
                 if scope != self.transaction.scope().into() {
