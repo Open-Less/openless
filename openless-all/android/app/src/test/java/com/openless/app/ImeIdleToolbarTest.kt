@@ -4,7 +4,6 @@ import android.app.Activity
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.drawable.GradientDrawable
 import android.view.View
 import android.widget.TextView
 import org.junit.Assert.*
@@ -52,11 +51,22 @@ class ImeIdleToolbarTest {
             panel.setClipboardSuggestion(null,{},{})
             shortcutsVisible(true)
             val logo=header.findViewWithTag<TextView>("ime-toolbar-more")
-            assertTrue((logo.background as GradientDrawable).cornerRadius>0f)
-            assertEquals(GradientDrawable.RECTANGLE,(logo.background as GradientDrawable).shape)
+            // 44dcd5f51 made toolbar icons background-free.
+            assertNull(logo.background)
+            assertTrue(logo.isShown)
+            assertTrue(logo.isEnabled && logo.isClickable && logo.isFocusable)
+            assertFalse(logo.contentDescription.isNullOrBlank())
             panel.measure(View.MeasureSpec.makeMeasureSpec(1080,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(900,View.MeasureSpec.EXACTLY))
             panel.layout(0,0,1080,900)
+            assertTrue(logo.width > 0)
             assertEquals(logo.width,logo.height)
+            val bounds = android.graphics.Rect(0, 0, logo.width, logo.height)
+            panel.offsetDescendantRectToMyCoords(logo, bounds)
+            assertTrue(bounds.left >= 0 && bounds.top >= 0 && bounds.right <= panel.width && bounds.bottom <= panel.height)
+            var toolsOpened = 0
+            header.onTools = { toolsOpened++ }
+            assertTrue(logo.performClick())
+            assertEquals(1, toolsOpened)
             logo.draw(Canvas(Bitmap.createBitmap(logo.width,logo.height,Bitmap.Config.ARGB_8888)))
         }
     }

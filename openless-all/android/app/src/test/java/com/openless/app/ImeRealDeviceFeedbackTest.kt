@@ -45,20 +45,52 @@ class ImeRealDeviceFeedbackTest {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val c=owner.get()
             val header=ImeKeyboardHeader(c,ImePalette.resolve(false),View(c),null,{},{},{},{})
-            val panel=ImeTypingPanel(c,ImePalette.resolve(false),header,{},{},{false},{})
+            val routed = mutableListOf<String>()
+            val panel=ImeTypingPanel(c,ImePalette.resolve(false),header,{},{},{false},{},onToolbarRoute={ routed += it })
             c.setContentView(panel);header.onTools?.invoke();layout(panel)
             val tools=panel.findViewWithTag<ViewGroup>("ime-tools-panel")
             val pager=tools.findViewWithTag<ImeToolPager>("ime-tool-pager")
             val scroll=all(tools).filterIsInstance<HorizontalScrollView>().single()
             val pages=scroll.getChildAt(0) as LinearLayout
-            assertEquals((ImeToolbarConfig.tools.size+7)/8,pages.childCount)
+            // 310bb2458 uses a shared header and two rows of five tools.
+            assertEquals((ImeToolbarConfig.tools.size+9)/10,pages.childCount)
+            val seen = mutableListOf<String>()
             repeat(pages.childCount) { index ->
                 pager.showPage(index,false);layout(panel)
                 val page=pager.findViewWithTag<LinearLayout>("ime-tool-page-$index")
                 assertEquals(scroll.width,page.width)
                 assertEquals(2,page.childCount)
-                repeat(2) { row -> assertEquals(4,(page.getChildAt(row) as ViewGroup).childCount) }
+                assertEquals(index,pager.selectedPage)
+                assertEquals(index*scroll.width,scroll.scrollX)
+                repeat(2) { rowIndex ->
+                    val row = page.getChildAt(rowIndex) as ViewGroup
+                    assertEquals(5,row.childCount)
+                    assertTrue(row.height > 0)
+                    assertTrue(row.top >= page.paddingTop && row.bottom <= page.height-page.paddingBottom)
+                    if (rowIndex > 0) assertTrue(page.getChildAt(rowIndex-1).bottom <= row.top)
+                    repeat(5) { column ->
+                        val slot = row.getChildAt(column) as ViewGroup
+                        assertTrue(slot.left >= 0 && slot.right <= row.width)
+                        if (column > 0) assertTrue(row.getChildAt(column-1).right <= slot.left)
+                        val itemIndex = index*10+rowIndex*5+column
+                        assertEquals(if (itemIndex < ImeToolbarConfig.tools.size) 1 else 0,slot.childCount)
+                        if (slot.childCount == 1) {
+                            val tile = slot.getChildAt(0)
+                            val id = ImeToolbarConfig.tools.keys.elementAt(itemIndex)
+                            assertEquals("ime-toolbar-$id",tile.tag)
+                            seen += id
+                            assertTrue(tile.isShown && tile.isEnabled && tile.isClickable)
+                            assertTrue(tile.width > 0 && tile.height > 0)
+                            val bounds = android.graphics.Rect(0,0,tile.width,tile.height)
+                            panel.offsetDescendantRectToMyCoords(tile,bounds)
+                            assertTrue(bounds.left >= 0 && bounds.top >= 0 && bounds.right <= panel.width && bounds.bottom <= panel.height)
+                            assertTrue(tile.performClick())
+                            assertEquals(seen,routed)
+                        }
+                    }
+                }
             }
+            assertEquals(ImeToolbarConfig.tools.keys.toList(),seen)
             assertFalse(scroll.isHorizontalScrollBarEnabled)
             tool(panel,"onehand");layout(panel)
             assertEquals("Right",c.getSharedPreferences("openless_ime_ui",0).getString("ime_keyboard_form",null))

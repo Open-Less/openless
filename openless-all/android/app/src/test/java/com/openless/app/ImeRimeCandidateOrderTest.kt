@@ -23,31 +23,42 @@ class ImeRimeCandidateOrderTest {
     }
 
     @Test fun exactCodeStaysFirstAndPagedDuplicatesRetainAbsoluteHandles() {
-        val first = listOf("同", "同学", "铜")
-        val second = listOf("同学们", "同")
+        // Native expanded menus read 64 rows initially, then at most 32 per range.
+        val phrases = List(61) { "同${'一' + it}" }
+        val first = listOf("同", "同学", "铜") + phrases
+        val firstShown = listOf("同", "铜", "同学") + phrases
+        val native = (first + listOf("同学们", "同", "通", "同")).toMutableList()
         val calls = mutableListOf<String>()
         var revision = 7
         val controller = RimePinyinController(RuntimeEnvironment.getApplication(), request = { op, _, arg ->
             if (op == "select_absolute" || op == "delete_candidate") calls += "$op:$arg"
-            if (op == "delete_candidate") revision++
+            if (op == "delete_candidate") native.removeAt(arg.substringBefore('@').toInt())
+            if (op == "delete_candidate" || op == "select_absolute") revision++
             val page = op == "candidates" && arg.isNotEmpty()
             if (page) calls += "page:$arg"
+            val offset = if (page) arg.substringBefore('@').toInt() else 0
+            val rows = native.drop(offset).take(if (page) 32 else 64)
             JSONObject().put("session", "s").put("revision", revision).put("input", "tong")
-                .put("candidates", JSONArray(if (page) second else first))
-                .put("candidateOffset", if (page) first.size else 0).put("candidateHasNext", !page)
+                .put("candidates", JSONArray(rows))
+                .put("candidateOffset", offset).put("candidateHasNext", offset + rows.size < native.size)
         }, initialize = {}, ready = { true }, engineGeneration = { 3L })
         try {
             var shown = emptyList<String>()
             val update: (List<String>) -> Unit = { shown = it }
             controller.refresh(update); drain()
-            assertEquals(first, shown)
+            // Single-syllable matches precede completions, preserving native frequency order.
+            assertEquals(firstShown, shown)
+            val firstHandle = controller.candidateIdentity("同", 0).commitHandle
             controller.nextPageLoader(update)!!.invoke(); drain()
-            assertEquals(first + second, shown)
+            assertEquals(firstShown + listOf("同", "通", "同", "同学们"), shown)
+            assertEquals(firstHandle, controller.candidateIdentity("同", 0).commitHandle)
+            assertEquals(null, controller.nextPageLoader(update))
             controller.deleteCandidateAt("同", update, {}, 1); drain()
-            assertEquals(first, shown)
+            assertEquals(firstShown, shown)
             controller.nextPageLoader(update)!!.invoke(); drain()
+            assertEquals(firstShown + listOf("通", "同", "同学们"), shown)
             controller.selectCandidateAt("同", update, 1); drain()
-            assertEquals(listOf("page:3@7", "delete_candidate:4@7", "page:3@8", "select_absolute:4@8"), calls)
+            assertEquals(listOf("page:64@7", "delete_candidate:65@7", "page:64@8", "select_absolute:66@8"), calls)
         } finally { controller.shutdown(); drain() }
     }
 }
