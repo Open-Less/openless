@@ -2,8 +2,8 @@
 
 - **文档状态**：已审定（Duo v2，原生 iPhone 产品规范与交互对照唯一入口；文中目标设计与交互展示稿不代表已实现，落地状态须以源码与真机/模拟器实测验收为准）
 - **规范路径**：[ios-iphone-duo-design.md](./ios-iphone-duo-design.md) · 独立交互展示稿 [ios-iphone-duo-design.html](./ios-iphone-duo-design.html)
-- **替代与归档关系**：本套规范**正式替代并归档**原有 [archive/ios-adaptive-layout.md](./archive/ios-adaptive-layout.md)、[archive/ios-adaptive-layout.html](./archive/ios-adaptive-layout.html)、[archive/ios-adaptive-preview.css](./archive/ios-adaptive-preview.css)、[archive/ios-adaptive-preview.js](./archive/ios-adaptive-preview.js)，并同步闭环 [ios-spec.md](./ios-spec.md) §1.2 中关于底栏实现的遗留设计冲突。
-- **依据基准**：`openless-all/ios` 当前实现（`AdaptiveLayout.swift`、`AppDesign.swift`、`LiquidGlassChrome.swift`、`RootShellView.swift`、`HomeScreen.swift`、`VocabularyScreen.swift`、`StylesScreen.swift`、`SettingsScreen.swift`、`AccountSettingsScreen.swift`、`DeveloperSettingsScreen.swift`、`HistoryScreen.swift`、`SharedKeyboardModels.swift`、`KeyboardViewController.swift`、`GiellaKeyboardView.swift`、`KeyboardVoiceCoordinator.swift`、`VoiceSessionUseCase.swift`、`CoreHost/src/voice.rs`）与 Apple 官方 **iPhone Duo HIG** / **iOS 27.1–27.3 SDK**（`UIVerticalBarEdge`、`GeometryProxy.reservedRegions(kind:)`、`UIHingeInteraction` / `onHingeChange`、`UIKeyboardLayoutGuide`、Liquid Glass）。
+- 适用范围为 [原生 iOS](../../apps/ios/)、[键盘扩展](../../apps/ios/Keyboard/) 和 [CoreHost](../../platforms/ios-host/)。[早期自适应设计](archive/ios-adaptive-layout.md)与[多端动效原型](archive/mobile-design-summary.md)仅供溯源。
+- 文中的行号和缺陷描述来自改造前的审计。当前实现及实测范围见[阶段记录](../refactor/PROGRESS.md)，验收要求见第 6 节。
 
 > [!IMPORTANT]
 > **跨端全局架构铁律与核心设计原则**
@@ -21,7 +21,7 @@
 | --- | --- | --- | --- | --- |
 | **状态驱动与零手动刷新**（跨端全局铁律） | SwiftUI / 现代桌面声明式状态流与操作系统生命周期通知天然支持按变更事件驱动视图重绘。 | 避免把底层缓存同步暴露为需要用户反复点击的「刷新」按钮，用即时反馈与状态指示替代手动拉取。 | **桌面端与移动端所有页面一律不设任何手动刷新按钮**（含概览、设置、账户与云同步、词典、风格、风格市场、翻译、历史、模型渠道等）；全部改为**由用户操作触发并据此自动更新状态**。 | 必须移除 `HomeScreen.swift:94–106`（`homeRefreshButton`）、`AccountSettingsScreen.swift:440–459`（`.refresh` 手动同步行）、`DeveloperSettingsScreen.swift:638–645`（`.refresh` 按钮）、各列表 `.refreshable` 修饰符及词典菜单内手动「同步至键盘」项，详见 §1.1。 |
 | **侧边竖向控制与页面操作槽位**（Vertical controls） | iPhone Duo 合起外屏、展开内屏横屏、竖栏半开态及双应用分屏下，系统通过 `UITraitCollection.verticalBarEdge`（iOS 27.1+）指定侧边竖栏所在边（`.trailing` / `.leading`），与摄像头、状态区共享该侧边；内屏竖屏返回 `.unspecified` 恢复底部横栏。 | 侧边竖栏自上而下排布：摄像头与状态区 → 返回/关闭动作 → **当前页面工具控制项** → 弹性留白 → 底部主导航，充分利用侧栏空白并减轻窄幅正文顶栏拥挤。 | **将各页面右上角控件统一移入 Duo 侧边竖栏空白区的「页面操作槽位」**：包含**词典页 `···` 三点菜单**（**词典页「搜索词条」搜索框继续保留在词典正文顶部原位置**）、**风格页「选择风格 + 风格市场」**、**设置页搜索 `⌕`**、**历史页 `···`** 等；非竖栏姿态（`.unspecified`）保留在顶部导航栏右侧。 | 当前 `VocabularyScreen.swift`、`StylesScreen.swift:87–102`、`SettingsScreen.swift`、`HistoryScreen.swift:166–209` 在 Duo 竖栏态仍把右上角按钮留在正文内联标题行，挤占外屏窄标题行空间；须按 `verticalBarEdge` 迁移至侧栏页面操作槽位。 |
-| **主标签栏与 Liquid Glass**（Tab bars） | iOS 26/27 原生 `TabView` / `UITabBar` 自动提供 Liquid Glass 折射材质、系统缩放、横竖平滑过渡、滚动最小化及 VoiceOver/大字查看器支持。 | 标签只代表顶级页面，保留各自导航栈，在普通二级详情中保持标签可见（iPhone Duo 尤为重要）。 | **统一采用 Apple 官方原生 Liquid Glass `TabView` / `UITabBar` 承载 4 项真实导航**（`概览 / 词典 / 风格 / 设置`），彻底闭环 `ios-spec.md` §1.2 中自绘底栏与原生底栏的冲突。普通详情页保持标签可见。 | `AdaptiveLayout.swift:425` 须改用 `UIHingeInteraction` / `onHingeChange` 与 `verticalBarEdge`（废除 `UIScreen.screens.count > 1`）；`RootShellView.swift:1196,1244` 全面统一为原生 Liquid Glass `TabView`。 |
+| **主标签栏与 Liquid Glass**（Tab bars） | iOS 26/27 原生 `TabView` / `UITabBar` 自动提供 Liquid Glass 折射材质、系统缩放、横竖平滑过渡、滚动最小化及 VoiceOver/大字查看器支持。 | 标签只代表顶级页面，保留各自导航栈，在普通二级详情中保持标签可见（iPhone Duo 尤为重要）。 | **统一采用 Apple 官方原生 Liquid Glass `TabView` / `UITabBar` 承载 4 项真实导航**（`概览 / 词典 / 风格 / 设置`）。普通详情页保持标签可见。 | `AdaptiveLayout.swift:425` 须改用 `UIHingeInteraction` / `onHingeChange` 与 `verticalBarEdge`（废除 `UIScreen.screens.count > 1`）；`RootShellView.swift:1196,1244` 全面统一为原生 Liquid Glass `TabView`。 |
 | **独立 `+` 按钮与展开体验** | 系统允许在底部标签栏旁或竖栏上方承载独立工具按钮；纯系统 `Menu` 无法承载定制的 `+ → ×` 旋转与上下文分组飞出卡片。 | 保持独立工具动作与主标签视觉分离，避免把动作伪装成第五个标签，不与页面 `···` 菜单混淆。 | **保留 OpenLess 标志性圆形 `+` 按钮与 `+ → ×` 45° 旋转展开体验**，置于 4 项竖向标签上方 `8pt`（横栏置于右侧 `8pt`）；**展开菜单容器、滑动高亮胶囊、高光描边、过渡动画及拉起的轻编辑 Sheet 全部升级为 Apple Liquid Glass**。 | `RootShellView.swift:1624–1635` 当前 `FABFlyoutMenuCard` 硬编码为不透明 `AppDesign.surface`；`RootShellView.swift:269` `DuoRootPlusMenu` 退化为纯系统 `Menu` 丢失了 `+ → ×` 体验。两者须统一升级为全套 Liquid Glass 展开组件。 |
 | **保留区域与折痕**（Reserved Regions） | iOS 27.1+ 提供 `GeometryProxy.reservedRegions(kind:)` 读取活动 `.occlusion`（摄像头/状态遮挡）与 `.division`（铰链折痕分隔带），返回的 `frame` 已含交互边距。 | 严禁按机型名称、物理分辨率、宽高比或屏幕中点猜测折痕；无活动 `.division` 时按连续窗口排版，不得凭空保留中缝。 | 半展开 `.division` 优先级高于连续宽度档位；所有卡片、搜索栏、侧栏 `···` 弹出菜单、`+` 展开菜单、居中浮起预览均限制在单个连续面板内，**零控件跨缝**。内屏摄像头 `.occlusion` 自动单侧避让。 | `AdaptiveLayout.swift:81–150` 已实现 `usableRect` / `verticalPanes` / `horizontalPanes`，但 `RootShellView.swift:1827` `RootCenterLiftView`、侧栏弹出菜单与 `+` 浮层须全部绑定单侧连续区域约束。 |
 | **材质边界**（Materials） | Liquid Glass 自动适配浅/深色、降低透明度（Reduce Transparency）与增强对比度（Increase Contrast）。 | Liquid Glass 仅用于导航与控制层（L4/L6/L7），避免正文内容卡片玻璃化影响可读性。 | L3 内容卡片继续使用 `AppDesign.swift` 既定不透明表面（浅色画布 `#ECEEF2` / 卡片 `#F8F9FB` / 24pt 连续圆角；深色纯平 `#000000` / 卡片 `#1C1C1E`）。L4 导航栏、侧栏页面工具槽、4 标签栏、搜索栏及 L6 弹出菜单统一使用原生 Liquid Glass。 | `AppDesign.swift` 与 `LiquidGlassChrome.swift` 已有清晰分层；需将 `FABFlyoutMenuCard`、侧栏 `···` 浮层与 `RootCenterLiftView` 菜单面板统一切换至 `.liquidGlassFloatingPanel()`。 |
@@ -168,7 +168,7 @@ flowchart LR
 
 ## 4. 主应用各页面展示、侧栏移位与纯状态驱动规格
 
-以下规格严格对齐 `openless-all/ios/App/UI/Screens/` 真实业务内容，并全面落实**无刷新按钮（状态驱动）**与**Duo 侧栏页面操作槽移位**：
+以下规格严格对齐 `apps/ios/App/UI/Screens/` 真实业务内容，并全面落实**无刷新按钮（状态驱动）**与**Duo 侧栏页面操作槽移位**：
 
 | 页面（真实文件） | 窄窗 / 合起外屏（Compact & Duo Vertical Rail） | 展开内屏 / 半展开（Medium & Wide / Division） | 状态驱动更新与侧栏交互红线 |
 | --- | --- | --- | --- |
@@ -185,7 +185,7 @@ flowchart LR
 
 ### 5.1 现有 iPhone Duo 键盘「右侧大块空白」根因与代码逐行审计
 
-> **问题定位**：现有 iPhone Duo 上键盘右侧出现一大块空白、键帽偏窄挤压在左侧、布局失衡且视觉不适，是由 **「宿主侧边竖栏占位未退让」** 与 **`openless-all/ios` 键盘几何层 6 处全局屏幕/边距硬编码缺陷** 共同导致的。
+> **问题定位**：现有 iPhone Duo 上键盘右侧出现一大块空白、键帽偏窄挤压在左侧、布局失衡且视觉不适，是由 **「宿主侧边竖栏占位未退让」** 与 **`apps/ios` 键盘几何层 6 处全局屏幕/边距硬编码缺陷** 共同导致的。
 
 | 根因层级 / 文件与行号 | 现状实现代码 | 在 iPhone Duo 上引发右侧空白与比例失调的具体机制 | 对标 Apple 官方实现的整改方案 |
 | --- | --- | --- | --- |
@@ -232,8 +232,8 @@ Apple 官方 iPhone Duo 停靠键盘全宽契约（键盘弹起时右侧竖栏�
 经对 `openless-core`、`CoreHost`、`VoiceSessionUseCase`、`KeyboardVoiceCoordinator`、`Mailbox`、`DictusChrome` 全链路逐行审计，定位出 **4 处叠加根因**：
 
 1. **根因 1 · `CoreHost` 吞掉了 `polishFailed` 语义与已转写原文**
-   - 软回退路径（`CoreHost/src/lib.rs:342` 默认 `PolishFailurePolicy::UseRawText` → `dictation_engine.rs:1636–1642` → `api.rs:11246`）：LLM 润色失败时核心层写入历史 `error_code = "polishFailed"` 并回退原文，但 `CoreHost/src/voice.rs:1035–1045` 返回给 Swift 的 JSON **缺失 `polishFailed` / `errorCode` 字段**，前端无法感知润色失败。
-   - 硬失败路径（鉴权/配额/限流/超时/`context_changed` 失败，`dictation_engine.rs:1643–1660`、`api.rs:10471, 10681`）：核心层已转写并保留 `raw_text` 记入历史 `polishFailed`，但 `CoreHost/src/voice.rs:1050–1056` 直接返回 `Err(err)` **丢弃了 `raw_text`**，既不写 `InsertionRequest` 也不把原文回传键盘。
+   - 软回退路径（`platforms/ios-host/src/lib.rs:342` 默认 `PolishFailurePolicy::UseRawText` → `dictation_engine.rs:1636–1642` → `api.rs:11246`）：LLM 润色失败时核心层写入历史 `error_code = "polishFailed"` 并回退原文，但 `platforms/ios-host/src/voice.rs:1035–1045` 返回给 Swift 的 JSON **缺失 `polishFailed` / `errorCode` 字段**，前端无法感知润色失败。
+   - 硬失败路径（鉴权/配额/限流/超时/`context_changed` 失败，`dictation_engine.rs:1643–1660`、`api.rs:10471, 10681`）：核心层已转写并保留 `raw_text` 记入历史 `polishFailed`，但 `platforms/ios-host/src/voice.rs:1050–1056` 直接返回 `Err(err)` **丢弃了 `raw_text`**，既不写 `InsertionRequest` 也不把原文回传键盘。
 2. **根因 2 · 主端 `processPendingIPCCommand` 与 `.processing` 阶段互相阻塞，导致后续录音彻底卡死**
    - `App/Application/VoiceSessionUseCase.swift:574–590`：`processPendingIPCCommand()` 持有 `isProcessingCommandQueue = true` 并直接 `await handleIPCCommand(command)`（包括耗时 15–45 秒的 `processStagedAudio` 润色请求）。期间键盘新发的 `.startPiP` / `.cancel` / `.processStagedAudio` 指令全部被 `guard !isProcessingCommandQueue else { return }` **静默丢弃**。
    - `App/Application/VoiceSessionUseCase.swift:647–657`（`startSession`）与 `810–818`（`processStagedAudio`）：当 `phase.isBusy` 时，仅自动取消 `.recording` / `.preparing`，**对滞留的 `.processing` 既不取消也不抢占，直接 `return` 或返回「上一段语音仍在处理」**，造成持久卡死。
@@ -273,7 +273,7 @@ stateDiagram-v2
 
 **5 条防卡死工程硬约束（必须全部满足）**：
 1. **租约先释放，再入恢复态**：进入 `PolishFailedRecoverable(sessionID, rawText, stylePackID, errorReason)` 前，硬件麦克风、`AVAudioSession`、`CoreHost` 会话租约、命令队列锁和 `isToolbarVoiceHolding` 必须 100% 释放。`PolishFailedRecoverable` 的 `isBusy` 必须为 **`false`**。
-2. **协议透传 `polishFailed` 与 `rawText`**：`CoreHost/src/voice.rs` 的 `finalize_dictation` 在软回退与硬 `polishFailed` 两条路径均返回结构化 `{ rawText, finalText, polishApplied, polishFailed, errorMessage, historyId }`，严禁丢弃已转写 `rawText`。
+2. **协议透传 `polishFailed` 与 `rawText`**：`platforms/ios-host/src/voice.rs` 的 `finalize_dictation` 在软回退与硬 `polishFailed` 两条路径均返回结构化 `{ rawText, finalText, polishApplied, polishFailed, errorMessage, historyId }`，严禁丢弃已转写 `rawText`。
 3. **命令队列非阻塞调度 + 代际抢占**：`VoiceSessionUseCase.processPendingIPCCommand` 将耗时的 `processStagedAudio` / `finishRecording` 拆出 `isProcessingCommandQueue` 锁外执行；当收到更新 `sessionID` 的 `.startPiP` 或 `.cancel` 时，立即取消并淘汰旧 `.processing` 任务，绝不让超时润色阻塞下一轮录音。
 4. **全宽对齐轻量 52pt 恢复交互条**：键盘 `DictusToolbarView` 在 `PolishFailedRecoverable` 状态沿完整键盘宽度原位展示单行 Liquid Glass 恢复条，包含三个清晰动作：**「重试润色」**（直调 `polishText`）、**「插入原文」**（即时写入并支持一键撤销）、**「×」**（放弃当前草稿回 `.idle`，历史仍保留原文）。
 5. **待插队列防漏认领**：`KeyboardVoiceCoordinator.tryDeliverPendingInsertions()` 仅在 `mailbox.hasPendingInsertion() == false` 时将 `needsPendingInsertionCheck` 置为 `false`；并在 `viewWillAppear`、`textDidChange`、Darwin `.insertionReady` 及恢复态确认时保持幂等事务认领。
@@ -290,7 +290,7 @@ stateDiagram-v2
 | **导航与侧栏页面操作槽位** | 原生 `TabView` + `traitCollection.verticalBarEdge` + 侧栏空白区承载词典 `···`（词典搜索保留原位）、风格「选择 + 市场」、设置 `⌕`（联动顶部内联搜索）、历史 `···` | 原生 Liquid Glass `TabView` 底部横栏 + 顶部导航栏右侧控件 | 原生 `TabView` + `.regularMaterial` 降级 | `AdaptiveLayout.swift`、`RootShellView.swift`、`VocabularyScreen.swift`、`StylesScreen.swift`、`SettingsScreen.swift`、`HistoryScreen.swift` |
 | **独立 `+` 与全套展开** | 竖栏置于 4 项上方 `8pt`（`trailing` 向左内扩、`leading` 向右内扩）；横栏置于右侧 `8pt` 向上扩；全部使用 `GlassEffectContainer` + `.glassEffect(.regular.interactive())` | 横栏右侧 `8pt` 向上扩；全套原生 Liquid Glass | `.ultraThinMaterial` + 镜面高光细边降级 | `RootShellView.swift`、`LiquidGlassChrome.swift` |
 | **官方全宽键盘与侧栏退让** | 键盘停靠时主应用侧栏自动退让；键盘扩展按 `inputView.bounds.width` 100% 全宽贴边排布（对称 `6.5–10pt` 边距，废除 `sideInset = 72` 与 `UIScreen.main`），竖向 `.division` 对称分体避让 | 按宿主 `inputView.bounds.width` 全宽贴边 + `UIKeyboardLayoutGuide` | 同左（零 `UIScreen.main` 依赖） | `SharedKeyboardModels.swift`、`KeyboardViewController.swift`、`GiellaKeyboardView.swift`、`DictusKeyboardPreviewCard.swift`、`RootShellView.swift` |
-| **`#1680` 恢复链路** | `VoicePhase.polishFailed(Draft)` + 非阻塞命令队列 + `CoreHost` 透传 `rawText`/`polishFailed` + 全宽 52pt 恢复条 | 同左 | 同左 | `Contract.swift`、`CoreHost/src/voice.rs`、`VoiceSessionUseCase.swift`、`KeyboardVoiceCoordinator.swift`、`DictusChrome.swift` |
+| **`#1680` 恢复链路** | `VoicePhase.polishFailed(Draft)` + 非阻塞命令队列 + `CoreHost` 透传 `rawText`/`polishFailed` + 全宽 52pt 恢复条 | 同左 | 同左 | `Contract.swift`、`platforms/ios-host/src/voice.rs`、`VoiceSessionUseCase.swift`、`KeyboardVoiceCoordinator.swift`、`DictusChrome.swift` |
 
 ### 6.2 真机 / Device Hub 模拟器真实路径验收清单
 

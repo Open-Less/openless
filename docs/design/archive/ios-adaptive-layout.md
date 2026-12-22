@@ -2,13 +2,13 @@
 
 > **已归档 · 仅供历史溯源**：本提案及其交互稿已被 **Duo v2** 正式替代。原生 iPhone 产品规范与交互对照唯一入口请见 [ios-iphone-duo-design.md](../ios-iphone-duo-design.md) 与 [ios-iphone-duo-design.html](../ios-iphone-duo-design.html)。以下内容及关联网页预览仅保留用于对照旧稿与维护历史链接，不代表当前目标规范或已实现状态。
 
-**历史设计提案（已归档）** · [打开旧版交互对照稿](ios-adaptive-layout.html) · [既有移动端原型](../mobile-ui-wireframe.html) · [iOS 分层设计](../ios-ui-architecture-redesign.md)
+**历史设计提案（已归档）** · [打开旧版交互对照稿](ios-adaptive-layout.html) · [既有移动端原型](mobile-ui-wireframe.html)
 
 **同一套竖屏内容，按窗口重排。** 仅 iPhone Duo 外屏与横向内屏使用侧边竖栏。四个根页的 `+` 紧贴竖栏上方，随导航一起缩小和移动。普通 iPhone、Duo 竖向内屏和 iPad 保持底部横栏，`+` 紧贴右侧。切换方向不替换页面数据。
 
 在[交互稿](ios-adaptive-layout.html)先选「iPhone 竖屏」作为基线，再切换 Duo 和 iPad 窗口。点右上角「页面」直达子页。词典与历史默认展示首次使用状态，底部「示例数据」可切换到有内容的列表。原型的词条、模型下载、账户和同步操作仅在网页内模拟。
 
-画板复用[移动端原型](../mobile-ui-wireframe.html)的导航、Kubai SVG、菜单与动效引擎，并加载 [iOS 页面与交互](ios-adaptive-preview.js)、[布局规则](ios-adaptive-preview.css)以及 App 的 [OpenLessBrand](../../../apps/ios/Resources/Brand.xcassets/OpenLessBrand.imageset/OpenLessBrand.png)。竖屏参考 iPhone 18 Pro 的 `01-home`、`02-vocabulary`、`03-styles`、`04-settings`、`06-keyboard-settings-preview`、`07-voice-settings` UI 测试截图。折叠与导航联动是新增设计目标。
+画板复用[移动端原型](mobile-ui-wireframe.html)的导航、Kubai SVG、菜单与动效引擎，并加载 [iOS 页面与交互](ios-adaptive-preview.js)、[布局规则](ios-adaptive-preview.css)以及 App 的 [OpenLessBrand](../../../apps/ios/Resources/Brand.xcassets/OpenLessBrand.imageset/OpenLessBrand.png)。竖屏参考 iPhone 18 Pro 的 `01-home`、`02-vocabulary`、`03-styles`、`04-settings`、`06-keyboard-settings-preview`、`07-voice-settings` UI 测试截图。折叠与导航联动是新增设计目标。
 
 本稿补充现有原型的窗口尺寸规则。原图的 `393 × 852`、上下 `54 / 34`、底栏净空 `104` 都只代表特定画板；下文尺寸用 **pt**，是设计目标，不是从截图像素反推的设备常量。交互稿中的系统区和分隔带是测试输入，不能当作真机测量结果。
 
@@ -176,7 +176,7 @@ Duo 竖向内屏只沿用下图的横向排列意图，由系统决定实际尺�
 | 录音、候选上屏 | 保留当前会话、输入上下文和候选序号；重排不触发再次录音、再次提交或清空。宿主实际销毁扩展时走现有生命周期恢复路径，单独验收。 |
 | 菜单、弹窗、删除 | 仅重算布局。编辑面板保留草稿；预览源消失则关闭预览。卡片与文字整体离场 → 腾出空间 → 其他卡片整体补位；尺寸中断时先结束旧几何动画，再按稳定 ID 排版，删除只提交一次。减弱动态效果时改淡入淡出。 |
 
-沿用 [L0–L7 分层图](../ios-ui-exploded-view.html)，边界调整如下：
+旧原型使用 L0–L7 分层。
 
 | 层 | 承载者与边界 |
 | --- | --- |

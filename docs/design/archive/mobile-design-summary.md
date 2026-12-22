@@ -1,10 +1,10 @@
-# OpenLess 移动端 UI 与动效设计规范（多端参考摘要）
+# 移动端动效原型索引（历史资料）
 
-> **原生 iPhone 产品规范与交互对照唯一入口（Duo v2）**：[ios-iphone-duo-design.md](ios-iphone-duo-design.md) · [ios-iphone-duo-design.html](ios-iphone-duo-design.html)（展示稿仅作交互对照，不代表客户端已实现）。
+> **原生 iPhone 产品规范与交互对照唯一入口（Duo v2）**：[ios-iphone-duo-design.md](../ios-iphone-duo-design.md) · [ios-iphone-duo-design.html](../ios-iphone-duo-design.html)（展示稿仅作交互对照，不代表客户端已实现）。
 > **多端历史动效原型参考**：[mobile-ui-wireframe.html](mobile-ui-wireframe.html)（32 项历史元素动效标记 · 10 条全局铁律 · P01–P16 总览；仍供 Android / HarmonyOS 及 iOS 既有动效参考）。
 > **覆盖平台**：iOS（SwiftUI / Liquid Glass，以 Duo v2 为准）、Android（Kotlin Views）、HarmonyOS（ArkUI）
 >
-> **旧稿归档与冲突提示**：原自适应提案已归档至 [archive/ios-adaptive-layout.md](archive/ios-adaptive-layout.md)（交互画板 [archive/ios-adaptive-layout.html](archive/ios-adaptive-layout.html) 仍依赖 [mobile-ui-wireframe.html](mobile-ui-wireframe.html)）。以下 §2–§3 中 `104pt` 净空、`56×56pt` 自绘 `+`、概览统计卡、`MKT-01` 下拉刷新等均为**旧原型历史标记**；按 Duo v2 全局准则，**桌面端与移动端一律禁止手动刷新按钮或下拉刷新（纯状态驱动更新）**，原生 iPhone 的导航、侧栏页面操作槽、词典正文顶搜与全宽键盘一律以 [ios-iphone-duo-design.md](ios-iphone-duo-design.md) 为准。
+> **旧稿归档与冲突提示**：原自适应提案已归档至 [ios-adaptive-layout.md](ios-adaptive-layout.md)（交互画板 [ios-adaptive-layout.html](ios-adaptive-layout.html) 仍依赖 [mobile-ui-wireframe.html](mobile-ui-wireframe.html)）。以下 §2–§3 中 `104pt` 净空、`56×56pt` 自绘 `+`、概览统计卡、`MKT-01` 下拉刷新等均为**旧原型历史标记**；按 Duo v2 全局准则，**桌面端与移动端一律禁止手动刷新按钮或下拉刷新（纯状态驱动更新）**，原生 iPhone 的导航、侧栏页面操作槽、词典正文顶搜与全宽键盘一律以 [ios-iphone-duo-design.md](../ios-iphone-duo-design.md) 为准。
 
 ---
 
