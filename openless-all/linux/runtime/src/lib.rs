@@ -287,12 +287,18 @@ pub fn run(renderer: Option<Renderer>) {
             }
         });
     }
-    spawn_device_watcher(host.clone());
+    let device_watcher = spawn_device_watcher(host.clone());
     let clean = if let Some(render) = renderer.filter(|_| !cli_headless) {
         desktop::run(host.clone(), &lifecycle_runtime, signals, render, inbox)
     } else {
         lifecycle_runtime.block_on(lifecycle::wait_and_shutdown(host.clone(), signals))
     };
+    // Join before releasing the instance lock or calling process::exit: the
+    // watcher's Subscription destructors kill and reap the monitor children.
+    host.shutdown.request();
+    if let Some(worker) = device_watcher {
+        worker.stop();
+    }
     if let Some(lease) = control_lease {
         lease.cleanup();
     }
@@ -427,8 +433,23 @@ fn spawn_tray(host: std::sync::Arc<Host>) {
     }
 }
 
-fn spawn_device_watcher(host: std::sync::Arc<Host>) {
-    std::thread::Builder::new()
+struct DeviceWorker {
+    cancel: tokio::sync::oneshot::Sender<()>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl DeviceWorker {
+    fn stop(self) {
+        let _ = self.cancel.send(());
+        if self.thread.join().is_err() {
+            log::warn!("[linux] device watcher panicked");
+        }
+    }
+}
+
+fn spawn_device_watcher(host: std::sync::Arc<Host>) -> Option<DeviceWorker> {
+    let (cancel, mut cancelled) = tokio::sync::oneshot::channel();
+    let thread = std::thread::Builder::new()
         .name("openless-devices".into())
         .spawn(move || {
             let mut signature: Option<Vec<String>> = None;
@@ -437,9 +458,14 @@ fn spawn_device_watcher(host: std::sync::Arc<Host>) {
                 else {
                     return;
                 };
-                let Ok(devices) =
-                    runtime.block_on(backend.services().platform.microphone_devices())
-                else {
+                // Enumeration runs on the blocking pool and may outlive shutdown.
+                let Some(Ok(devices)) = runtime.block_on(async {
+                    tokio::select! {
+                        biased;
+                        _ = &mut cancelled => return None,
+                        devices = backend.services().platform.microphone_devices() => Some(devices),
+                    }
+                }) else {
                     return;
                 };
                 let mut names = devices
@@ -460,11 +486,17 @@ fn spawn_device_watcher(host: std::sync::Arc<Host>) {
             };
 
             refresh(&host, true);
+            if host.shutdown.is_requested() {
+                return;
+            }
 
             let mut watcher = openless_linux_host::audio_devices::AudioDeviceWatcher::default();
             let mut reconciled = std::time::Instant::now();
             while !host.shutdown.is_requested() {
                 let changed = watcher.wait(std::time::Duration::from_millis(500));
+                if host.shutdown.is_requested() {
+                    break;
+                }
                 if changed || reconciled.elapsed() >= std::time::Duration::from_secs(5) {
                     if changed {
                         std::thread::sleep(std::time::Duration::from_millis(150));
@@ -475,7 +507,8 @@ fn spawn_device_watcher(host: std::sync::Arc<Host>) {
                 }
             }
         })
-        .ok();
+        .ok()?;
+    Some(DeviceWorker { cancel, thread })
 }
 
 fn data_dir() -> PathBuf {
@@ -1019,6 +1052,18 @@ fn startup_failure_log(error: &openless_core::BackendError) -> String {
 mod runtime_tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn device_watcher_stop_cancels_and_joins_before_returning() {
+        let (cancel, cancelled) = tokio::sync::oneshot::channel();
+        let (finished, observed) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            cancelled.blocking_recv().unwrap();
+            finished.send(()).unwrap();
+        });
+        DeviceWorker { cancel, thread }.stop();
+        observed.try_recv().unwrap();
+    }
 
     fn test_host(dir: &Path) -> Host {
         let backend = openless_core::OpenLessBackend::new(

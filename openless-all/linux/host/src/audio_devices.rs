@@ -234,6 +234,25 @@ mod tests {
         assert!(start.elapsed() >= Duration::from_millis(15));
     }
     #[test]
+    fn dropping_idle_watcher_reaps_both_subscriptions_without_an_event() {
+        let subscriptions: Vec<_> = [Protocol::Metadata, Protocol::Pulse]
+            .into_iter()
+            .map(|protocol| Subscription::spawn("sleep", &["30"], protocol).unwrap())
+            .collect();
+        let pids: Vec<_> = subscriptions.iter().map(|s| s.child.id()).collect();
+        drop(AudioDeviceWatcher {
+            subscriptions,
+            inotify: None,
+        });
+        for pid in pids {
+            assert_eq!(unsafe { libc::kill(pid as i32, 0) }, -1);
+            assert_eq!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::ESRCH)
+            );
+        }
+    }
+    #[test]
     fn real_subscription_delivers_callback_and_is_reaped_on_drop() {
         let subscription = Subscription::spawn(
             "sh",
