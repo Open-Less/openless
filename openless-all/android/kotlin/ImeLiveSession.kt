@@ -1466,20 +1466,20 @@ class ImeLiveSession(
         if (nativePinyinReady && !english && !literalDraft && !toolEditor &&
             initialPro.optString("scheme", "full") == "full" && !t9Enabled &&
             ImePinyinRecall.isSpelling(source)) {
-            val reply = runCatching {
-                JSONObject(native("text_candidates", handle, JSONObject()
-                    .put("raw", source).put("context", "").put("scheme", "full").toString()))
-            }.getOrNull()
-            val rows = reply?.optJSONArray("candidates")?.let { values ->
-                (0 until values.length()).mapNotNull { index ->
-                    values.optJSONObject(index)?.let { candidate ->
-                        val text = candidate.optString("text")
-                        if (text.isEmpty()) null else ImeLiveRow(
-                            candidate.optString("id", "native:$index"), text, revision
-                        )
-                    }
-                }
-            }.orEmpty()
+            val frame = JSONObject().put("version", 1).put("request", event.toString())
+                .put("command", JSONObject().put("command", "text_candidates")
+                    .put("request", JSONObject().put("raw", source)
+                        .put("context", "").put("scheme", "full"))).toString()
+            val outer = runCatching { JSONObject(native("dispatch", handle, frame)) }.getOrNull()
+            val response = outer?.optString("response")?.let { runCatching { JSONObject(it) }.getOrNull() }
+            val events = response?.optJSONArray("events")
+            val rows = (0 until (events?.length() ?: 0)).asSequence().mapNotNull { index ->
+                val eventJson = events?.optJSONObject(index) ?: return@mapNotNull null
+                if (eventJson.optString("event") != "text_candidates") return@mapNotNull null
+                val candidate = eventJson.optJSONObject("candidate") ?: eventJson
+                val text = candidate.optString("text")
+                if (text.isEmpty()) null else ImeLiveRow(candidate.optString("id", "native:$index"), text, revision)
+            }.toList()
             if (event != epoch.get() || source != raw) return
             lastRows = rows
             render(source, rows, "", event)
