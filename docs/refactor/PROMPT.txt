@@ -1,0 +1,18 @@
+请接手 OpenLess 全面重构，直接从 Phase 3 开始。Phase 0–2 已完成阶段性收尾，无需重新对齐需求或全仓审计。
+
+主仓 https://github.com/Open-Less/openless
+工作分支 refactor/openless-clean-architecture
+暂缓草稿 PR https://github.com/Open-Less/openless/pull/1712，目标为 beta
+交接提交 f15c999e3，仅用于定位，不要重置到此提交。
+
+先用 git worktree list 找到该分支已有的隔离工作树，核对当前 HEAD、未提交修改、子模块和 PR 最新检查。保留更新的工作，不要另建工作树、分支或 PR。若有 CI 失败，先判断是否影响当前任务。
+
+依次阅读 docs/refactor/GOAL.md、PROGRESS.md、TASK_POOL.md，按需查 ADR。即使临时交接文件已失效，也可以凭这些仓库文档继续。
+
+第一批统一渠道解析。先运行 cargo test --locked -p openless-core --lib provider_resolution 建立基线。从 crates/core/src/provider_resolution.rs 的 resolve_session_provider 出发，沿 api.rs 和 provider_rules.rs 核对真实调用方。覆盖旧配置恢复、全部禁用、渠道重排和模型覆盖，让运行时、引导、设置与概览使用一致的解析结果。迁完调用方再删除旧实现。
+
+之后按任务池自主推进 Phase 3。保护本地历史、配置与凭据，保留四端现有交互及 Android、鸿蒙开发成果。V2 尚未交付，禁止在开发期间清理生产数据。
+
+节省额度，小改动做必要快检，模块完成后集中实测和跨模型独立复审。需要子任务时优先用 Claude Code 的 DeepSeek V4.1 Flash 1214。每批独立本地提交，更新进度、任务池及必要的 ADR。重大未决事项记录后继续不受影响的工作，无需反复问我是否继续。
+
+沿用现有草稿 PR。未经我另行授权，不推送、不合并、不启用自动合并、不发布。Phase 3 完成后整理交接并暂停，Phase 4 另行启动。
