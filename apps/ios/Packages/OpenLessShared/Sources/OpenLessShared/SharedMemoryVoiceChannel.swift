@@ -138,7 +138,8 @@ public final class SharedMemoryVoiceChannel: @unchecked Sendable {
       case .processing:
         phaseCode = 3
         errText = status.errorMessage
-      case .inserting:
+      case .inserting, .polishFailed:
+        // Recovery text travels in the transactional mailbox, never the live meter.
         phaseCode = 4
         errText = status.errorMessage
       case .failed(let msg):

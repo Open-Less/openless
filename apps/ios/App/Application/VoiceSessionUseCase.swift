@@ -23,14 +23,15 @@ final class VoiceLiveTelemetry: ObservableObject {
 /// 5. Real-time streaming partial writeback to App Group `Mailbox` & `HostLivenessProbe` heartbeats
 @MainActor
 final class VoiceSessionUseCase: ObservableObject {
-  nonisolated struct DictationOutcome: Codable, Equatable, Sendable {
+  nonisolated struct DictationOutcome: Equatable, Sendable {
     let rawText: String
     let finalText: String
     let polishApplied: Bool
+    let polishFailed: Bool
     let historyId: String?
 
     var bestText: String {
-      finalText.isEmpty ? rawText : finalText
+      polishFailed || finalText.isEmpty ? rawText : finalText
     }
   }
 
@@ -685,9 +686,12 @@ final class VoiceSessionUseCase: ObservableObject {
       }
       return startFinishingSession()
     case .cancel:
+      try? mailbox.revokePendingInsertions(forSessionID: command.sessionID)
       guard activeSessionID == command.sessionID else { return nil }
       await cancelSession()
       return nil
+    case .retryPolish:
+      return await retryPolish(command)
     case .processStagedAudio:
       return await beginStagedAudio(command)
     }
@@ -722,10 +726,10 @@ final class VoiceSessionUseCase: ObservableObject {
   private func reserve(_ intent: KeyboardVoiceIntent, phase next: VoicePhase) async -> Bool {
     guard !isClosed, !cancelledNativeTranscribeSessions.contains(intent.sessionID) else { return false }
     if phase.isBusy {
-      // A killed extension may leave a microphone session behind. A second
-      // request must never preempt the processing of already recorded audio.
-      guard phase == .recording || phase == .preparing,
-            activeSessionID != intent.sessionID else { return false }
+      // A newly admitted recording takes ownership even if a previous provider
+      // is still processing. Late replies must still pass the session checks.
+      guard activeSessionID != intent.sessionID,
+            let previous = activeIntent, intent.createdAt >= previous.createdAt else { return false }
       await cancelSession()
       guard !isClosed, !phase.isBusy, !cancelledNativeTranscribeSessions.contains(intent.sessionID) else { return false }
     }
@@ -891,6 +895,43 @@ final class VoiceSessionUseCase: ObservableObject {
       payload["targetLanguage"] = targetLang
     }
     return payload
+  }
+
+  /// Retry uses the single pending mailbox row. No audio session, second history
+  /// entry, or copy of the transcript in a command or URL is needed.
+  private func retryPolish(_ command: VoiceIPCCommand) async -> Task<Void, Never>? {
+    let intent = command.intent
+    guard !phase.isBusy, let id = command.retryInsertionID,
+          let draft = try? mailbox.polishDraft(id), let original = draft.retryIntent,
+          original.mode == intent.mode, original.stylePackID == intent.stylePackID,
+          original.targetLanguage == intent.targetLanguage, draft.target == intent.inputTarget,
+          await reserve(intent, phase: .processing) else {
+      reportStagedAudioFailure(command.sessionID, error: "原文已保留，请在历史中重试")
+      return nil
+    }
+    let endProcessing = background?.begin()
+    return Task { @MainActor in
+      defer { endProcessing?() }
+      do {
+        var payload = Self.dictationPayload(intent)
+        payload["text"] = draft.rawText
+        payload["recordHistory"] = false
+        payload["skipCorrections"] = true
+        payload["requirePolish"] = true
+        let data = try await core.send(action: "polishText", payload: payload)
+        guard activeSessionID == intent.sessionID, cancellingSessionID != intent.sessionID else { return }
+        let result = try Self.decodeOutcome(from: data)
+        guard result.polishApplied, !result.polishFailed else { throw ApplicationFailure.emptyResult }
+        try await deliverOutcome(DictationOutcome(
+          rawText: draft.rawText, finalText: result.finalText, polishApplied: true,
+          polishFailed: false, historyId: draft.historyID
+        ), for: intent, replacing: id)
+      } catch {
+        guard activeSessionID == intent.sessionID, cancellingSessionID != intent.sessionID else { return }
+        failSession("润色未完成，原文已保留")
+      }
+      await flushPendingSpeechReleaseIfNeeded()
+    }
   }
 
   // MARK: - Recorded keyboard audio
@@ -1169,7 +1210,11 @@ final class VoiceSessionUseCase: ObservableObject {
     publishHostStatus(force: false)
   }
 
-  private func deliverOutcome(_ outcome: DictationOutcome, for intent: KeyboardVoiceIntent) async throws {
+  private func deliverOutcome(
+    _ outcome: DictationOutcome, for intent: KeyboardVoiceIntent, replacing draftID: UUID? = nil
+  ) async throws {
+    guard activeSessionID == intent.sessionID, cancellingSessionID != intent.sessionID else { return }
+    defer { Task { @MainActor [weak self] in await self?.onHistoryUpdated?() } }
     let scriptPref = preferences.chineseScriptPreference
     let locale = preferences.preferredSpeechLocale
     let normalizedRaw = ChineseScriptConverter.apply(
@@ -1193,6 +1238,7 @@ final class VoiceSessionUseCase: ObservableObject {
       rawText: normalizedRaw,
       finalText: text,
       polishApplied: outcome.polishApplied,
+      polishFailed: outcome.polishFailed,
       historyId: outcome.historyId
     )
 
@@ -1215,15 +1261,21 @@ final class VoiceSessionUseCase: ObservableObject {
         sessionID: intent.sessionID,
         text: text,
         rawText: normalizedRaw,
-        target: resolvedTarget
+        target: resolvedTarget,
+        retryIntent: outcome.polishFailed ? intent : nil,
+        historyID: outcome.historyId
       )
-      try mailbox.storeInsertion(insertion)
+      do {
+        try mailbox.storeInsertion(insertion, replacing: draftID)
+      } catch ContractError.database {
+        // The other process may be finishing a WAL transaction. Reuse the row ID
+        // so a successful write with an uncertain return cannot be delivered twice.
+        try await Task.sleep(for: .milliseconds(120))
+        guard activeSessionID == intent.sessionID, cancellingSessionID != intent.sessionID else { return }
+        try mailbox.storeInsertion(insertion, replacing: draftID)
+      }
     }
-
     resetToIdle()
-    Task { @MainActor [weak self] in
-      await self?.onHistoryUpdated?()
-    }
   }
 
   private func cancelCaptureWatchdog() {
@@ -1283,14 +1335,12 @@ final class VoiceSessionUseCase: ObservableObject {
   }
 
   private static func decodeOutcome(from data: Data) throws -> DictationOutcome {
-    if let direct = try? JSONDecoder().decode(DictationOutcome.self, from: data) {
-      return direct
-    }
     struct Minimal: Decodable {
       let rawText: String?
       let finalText: String?
       let text: String?
       let polishApplied: Bool?
+      let polishFailed: Bool?
       let historyId: String?
     }
     let minimal = try JSONDecoder().decode(Minimal.self, from: data)
@@ -1300,6 +1350,7 @@ final class VoiceSessionUseCase: ObservableObject {
       rawText: raw,
       finalText: final,
       polishApplied: minimal.polishApplied ?? (final != raw),
+      polishFailed: minimal.polishFailed ?? false,
       historyId: minimal.historyId
     )
   }

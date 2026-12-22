@@ -10359,6 +10359,7 @@ impl OpenLessBackend {
                 let asr_call_label = failure.asr_call_label.clone();
                 let llm_call_label = failure.llm_call_label.clone();
                 let error = failure.error;
+                let mut recovered = None;
                 if error.code != BackendErrorCode::Cancelled {
                     self.mark_dictation_failed(session_id, &error);
                     let raw_text = failure
@@ -10377,7 +10378,26 @@ impl OpenLessBackend {
                         EngineFailureStage::Transcribing => {
                             ("transcribeFailed", String::new(), false)
                         }
-                        EngineFailureStage::Polishing => ("polishFailed", raw_text.clone(), true),
+                        EngineFailureStage::Polishing => {
+                            // An external keyboard owns insertion. Keep its transcript even when
+                            // history is disabled or the polisher rejects the request outright.
+                            if context.audio_source == DictationAudioSource::External
+                                && context.output_target == DictationOutputTarget::ForegroundApp
+                                && !context.insertion.enabled
+                                && !raw_text.trim().is_empty()
+                            {
+                                recovered = Some(DictationResult {
+                                    session_id,
+                                    raw_text: raw_text.clone(),
+                                    polished_text: raw_text.clone(),
+                                    polish_failed: true,
+                                    polish_source: None,
+                                    duration_ms: failure.duration_ms.unwrap_or_default(),
+                                    inserted: crate::types::InsertStatus::NotRequested,
+                                });
+                            }
+                            ("polishFailed", raw_text.clone(), true)
+                        }
                     };
                     self.persist_failed_dictation(
                         &context,
@@ -10402,7 +10422,7 @@ impl OpenLessBackend {
                 self.reset_dictation_session(session_id);
                 self.cleanup_voice_activation_after_dictation(session_id)
                     .await;
-                return Err(error);
+                return recovered.ok_or(error);
             }
         };
 
@@ -10586,6 +10606,7 @@ impl OpenLessBackend {
             session_id,
             raw_text: engine_result.raw_text.clone(),
             polished_text: engine_result.polished_text.clone(),
+            polish_failed: engine_result.polish_failed,
             polish_source: engine_result.polish_source.clone(),
             duration_ms: engine_result.duration_ms,
             inserted: insert_outcome
@@ -19589,6 +19610,7 @@ mod tests {
         let result = backend.stop_dictation().await.unwrap();
 
         assert_eq!(result.polished_text, "raw fallback");
+        assert!(result.polish_failed);
         let history = backend.list_history().unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].error_code.as_deref(), Some("polishFailed"));
@@ -19652,6 +19674,7 @@ mod tests {
         let result = backend.stop_dictation().await.unwrap();
 
         assert_eq!(result.polished_text, "raw fallback");
+        assert!(!result.polish_failed);
         let history = backend.list_history().unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].error_code, None);

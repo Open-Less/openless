@@ -299,6 +299,10 @@ pub struct DictationResult {
     pub session_id: SessionId,
     pub raw_text: String,
     pub polished_text: String,
+    /// ASR completed, but the requested post-processing did not. A client may offer
+    /// the original transcript or retry without acquiring the microphone again.
+    #[serde(default)]
+    pub polish_failed: bool,
     #[serde(default)]
     pub polish_source: Option<String>,
     #[serde(default)]
@@ -523,6 +527,7 @@ mod tests {
             session_id: session,
             raw_text: "raw".to_string(),
             polished_text: "polished".to_string(),
+            polish_failed: false,
             polish_source: None,
             duration_ms: 1200,
             inserted: InsertStatus::CopiedFallback,

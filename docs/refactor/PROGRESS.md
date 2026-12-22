@@ -1,6 +1,6 @@
 # OpenLess 当前进度
 
-**Phase 1 收尾，Phase 2 推进原生 iPhone 与 GPUI。** 目标见 [GOAL](GOAL.md)，剩余工作见 [任务池](TASK_POOL.md)。从远端核过的 Beta 基线为 `2179aa270`。主仓分支 `refactor/openless-clean-architecture`，两个服务各用本地 `refactor/openless-v2`。没有推送或操作生产数据。
+**Phase 2 原生 iPhone 与 GPUI。** 目标见 [GOAL](GOAL.md)，剩余工作见 [任务池](TASK_POOL.md)。从远端核过的 Beta 基线为 `2179aa270`。主仓分支 `refactor/openless-clean-architecture`，两个服务各用本地 `refactor/openless-v2`。没有推送或操作生产数据。
 
 ## 续接方式
 
@@ -38,7 +38,11 @@
 
 - iOS 凭据分离 Keychain 存取、旧库读取合并、快照发布与同步投影。支持旧 standard、developer 和共享账户的合并，已注销的空账户优先。异步读写及渠道变更不在 Tokio 工作线程上等待系统存储。持久化结果不明时先重读再使用密钥。
 
+- iOS 键盘把润色失败作为可操作的非忙碌状态。Core 将失败标记和已识别原文带回，恢复条可重试、插入原文并撤销、关闭或直接重录。重试只持有待插入行的引用，放弃或手动插入的草稿不会被迟到的重试结果覆盖。新的录音可以抢占旧处理。
+
 ## 当前验证
+
+- macOS 上 `apps/ios/scripts/test-voice-runtime.sh` 通过 20 项。两个实际 SQLite 连接贯通应用用例、生产邮箱适配器和键盘协调器，覆盖重试两次、插入原文、撤销、放弃与随后连续五轮写入。文本框、音频和模型为测试替身。Core 润色相关 56 项及 CoreHost 暂存音频桥接通过。
 
 - macOS 上的 iOS CoreHost 严格 Clippy 通过，36 项通过、1 项忽略。用内存存储验证旧钥匙串数据、未知字段、锁屏、写入不确定与授权注销。未操作系统钥匙串。
 

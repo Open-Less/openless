@@ -448,6 +448,7 @@ final class KeyboardViewController: UIInputViewController {
 
     inputEngine.onDocumentMutated = { [weak self] in
       guard let self else { return }
+      self.voiceCoordinator.dismissRecovery()
       self.voiceCoordinator.invalidateUndoIfContextChanged()
       self.chromeModel.canUndoVoiceInsertion = self.voiceCoordinator.hasValidUndo
     }
@@ -467,6 +468,11 @@ final class KeyboardViewController: UIInputViewController {
     }
     chromeModel.onOpenClipboard = { [weak self] in
       self?.openClipboardPanel()
+    }
+    chromeModel.onDismissRecovery = { [weak self] in self?.voiceCoordinator.dismissRecovery() }
+    chromeModel.onInsertOriginal = { [weak self] in self?.voiceCoordinator.insertOriginal() }
+    chromeModel.onRetryPolish = { [weak self] in
+      Task { await self?.voiceCoordinator.retryPolish() }
     }
     chromeModel.onUndoVoiceInsertion = { [weak self] in
       guard let self else { return }
@@ -540,6 +546,10 @@ final class KeyboardViewController: UIInputViewController {
     voiceCoordinator.$phase
       .sink { [weak self] phase in
         guard let self else { return }
+        if !phase.isBusy {
+          self.chromeModel.isToolbarVoiceHolding = false
+          self.chromeModel.isToolbarVoiceCancelArmed = false
+        }
         self.chromeModel.voicePhase = phase
         self.keyboardView?.updateVoiceRecording(phase == .recording)
         self.keyboardView?.updateSpacebarStreamingText(phase.isBusy ? self.voiceCoordinator.partialText : nil)
@@ -1314,6 +1324,7 @@ extension KeyboardViewController: GiellaKeyboardViewDelegate {
       voiceCoordinator.toggleVoice()
       return
     }
+    voiceCoordinator.dismissRecovery()
     inputEngine.handleKey(key, proxy: textDocumentProxy)
   }
 

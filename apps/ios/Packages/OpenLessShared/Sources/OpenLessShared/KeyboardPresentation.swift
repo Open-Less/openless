@@ -307,7 +307,7 @@ public struct VoiceGesture: Sendable {
       return phase == .preparing ? .cancel : .stop
     }
     switch initialPhase {
-    case .idle, .failed:
+    case .idle, .polishFailed, .failed:
       return .start
     case .recording:
       return .stop

@@ -40,13 +40,14 @@ public enum VoicePhase: Equatable, Hashable, Sendable {
   case recording
   case processing
   case inserting
+  case polishFailed(InsertionRequest)
   case failed(String)
 
   public var isBusy: Bool {
     switch self {
     case .preparing, .recording, .processing, .inserting:
       return true
-    case .idle, .failed:
+    case .idle, .polishFailed, .failed:
       return false
     }
   }
@@ -63,6 +64,7 @@ public enum VoicePhase: Equatable, Hashable, Sendable {
     case .recording: return "recording"
     case .processing: return "processing"
     case .inserting: return "inserting"
+    case .polishFailed: return "polishFailed"
     case .failed: return "failed"
     }
   }
@@ -71,6 +73,7 @@ public enum VoicePhase: Equatable, Hashable, Sendable {
 extension VoicePhase: Codable {
   private enum CodingKeys: String, CodingKey {
     case kind
+    case draft
     case message
   }
 
@@ -79,6 +82,8 @@ extension VoicePhase: Codable {
     try container.encode(kindRawValue, forKey: .kind)
     if case .failed(let message) = self {
       try container.encode(message, forKey: .message)
+    } else if case .polishFailed(let draft) = self {
+      try container.encode(draft, forKey: .draft)
     }
   }
 
@@ -116,6 +121,8 @@ extension VoicePhase: Codable {
       self = .processing
     case "inserting":
       self = .inserting
+    case "polishFailed":
+      self = .polishFailed(try container.decode(InsertionRequest.self, forKey: .draft))
     case "failed":
       self = .failed(try container.decodeIfPresent(String.self, forKey: .message) ?? "")
     default:
@@ -406,6 +413,17 @@ public struct InputTarget: Codable, Equatable, Hashable, Sendable {
     return String(format: "%016llx", hash)
   }
 
+  /// After a cold handoff the host may recreate its text view. A matching app
+  /// alone is insufficient when the surrounding text belongs to a different field.
+  public func acceptsDelivery(to other: InputTarget, allowReturn: Bool, active: Bool) -> Bool {
+    let sameHost = hostBundleHint?.isEmpty == false && hostBundleHint == other.hostBundleHint
+    if let hostBundleHint, let destination = other.hostBundleHint,
+       !hostBundleHint.isEmpty, !destination.isEmpty, hostBundleHint != destination { return false }
+    if matchesDocument(other) { return true }
+    guard beforeHash == other.beforeHash, afterHash == other.afterHash else { return false }
+    return (allowReturn && sameHost) || (active && (!beforeHash.isEmpty || !afterHash.isEmpty))
+  }
+
   /// Checks whether two targets point to the same underlying input document.
   public func matchesDocument(_ other: InputTarget) -> Bool {
     guard !documentIdentifier.isEmpty,
@@ -425,7 +443,7 @@ public enum InsertionState: String, Codable, Equatable, Sendable {
   case targetChanged
 }
 
-public struct InsertionRequest: Codable, Equatable, Identifiable, Sendable {
+public struct InsertionRequest: Codable, Hashable, Identifiable, Sendable {
   public let id: UUID
   public let sessionID: UUID
   public let text: String
@@ -435,6 +453,10 @@ public struct InsertionRequest: Codable, Equatable, Identifiable, Sendable {
   public var claimedAt: Date?
   public var ackedAt: Date?
   public var state: InsertionState
+  /// The same row holds the recovery draft until the keyboard makes a choice.
+  /// Older rows have no retry metadata and follow the normal insertion path.
+  public let retryIntent: KeyboardVoiceIntent?
+  public let historyID: String?
 
   public init(
     id: UUID = UUID(),
@@ -445,7 +467,9 @@ public struct InsertionRequest: Codable, Equatable, Identifiable, Sendable {
     createdAt: Date = Date(),
     claimedAt: Date? = nil,
     ackedAt: Date? = nil,
-    state: InsertionState = .pending
+    state: InsertionState = .pending,
+    retryIntent: KeyboardVoiceIntent? = nil,
+    historyID: String? = nil
   ) {
     self.id = id
     self.sessionID = sessionID
@@ -456,6 +480,8 @@ public struct InsertionRequest: Codable, Equatable, Identifiable, Sendable {
     self.claimedAt = claimedAt
     self.ackedAt = ackedAt
     self.state = state
+    self.retryIntent = retryIntent
+    self.historyID = historyID
   }
 }
 

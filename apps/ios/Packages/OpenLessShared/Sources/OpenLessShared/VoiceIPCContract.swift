@@ -9,6 +9,7 @@ public struct VoiceIPCCommand: Codable, Equatable, Identifiable, Sendable {
     case stopPiP
     case cancel
     case processStagedAudio
+    case retryPolish
   }
 
   public let id: UUID
@@ -16,6 +17,7 @@ public struct VoiceIPCCommand: Codable, Equatable, Identifiable, Sendable {
   public let action: Action
   public let intent: KeyboardVoiceIntent
   public let stagedAudioFilename: String?
+  public let retryInsertionID: UUID?
   public let createdAt: Date
 
   public init(
@@ -24,6 +26,7 @@ public struct VoiceIPCCommand: Codable, Equatable, Identifiable, Sendable {
     action: Action,
     intent: KeyboardVoiceIntent,
     stagedAudioFilename: String? = nil,
+    retryInsertionID: UUID? = nil,
     createdAt: Date = Date()
   ) {
     self.id = id
@@ -31,6 +34,7 @@ public struct VoiceIPCCommand: Codable, Equatable, Identifiable, Sendable {
     self.action = action
     self.intent = intent
     self.stagedAudioFilename = stagedAudioFilename
+    self.retryInsertionID = retryInsertionID
     self.createdAt = createdAt
   }
 

@@ -141,7 +141,7 @@ struct DictusVoiceCapsuleButton: View {
       return isCancelledDrag ? Color.secondary : KeyboardThemeColors.recordingRedColor
     case .preparing, .processing, .inserting:
       return Color(hexRGB: 0x4F46E5)
-    case .idle, .failed:
+    case .idle, .polishFailed, .failed:
       return KeyboardThemeColors.voicePrimaryColor
     }
   }
@@ -179,7 +179,7 @@ struct DictusVoiceCapsuleButton: View {
     case .preparing, .processing, .inserting:
       Capsule()
         .fill(Color(hexRGB: 0x4F46E5).opacity(0.92))
-    case .idle, .failed:
+    case .idle, .polishFailed, .failed:
       Capsule()
         .fill(KeyboardThemeColors.voiceCapsuleGradient)
     }
@@ -206,7 +206,7 @@ struct DictusVoiceCapsuleButton: View {
       ProgressView()
         .tint(.white)
         .scaleEffect(0.75)
-    case .idle, .failed:
+    case .idle, .polishFailed, .failed:
       Image(systemName: "mic.fill")
         .font(.system(size: 16, weight: .semibold))
         .foregroundStyle(.white)
@@ -384,7 +384,7 @@ final class SpeakButton: UIControl {
       iconView.isHidden = true
       spinner.startAnimating()
       accessibilityLabel = localizer.text("处理中…")
-    case .idle, .failed:
+    case .idle, .polishFailed, .failed:
       tint = KeyboardThemeColors.voicePrimaryUIColor
       iconView.image = UIImage(systemName: "mic.fill")
       iconView.isHidden = false

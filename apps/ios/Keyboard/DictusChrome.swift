@@ -82,6 +82,9 @@ final class KeyboardChromeModel: ObservableObject {
   var onLoadMoreCandidates: () -> Void = {}
   var onOpenClipboard: () -> Void = {}
   var onUndoVoiceInsertion: () -> Void = {}
+  var onRetryPolish: () -> Void = {}
+  var onInsertOriginal: () -> Void = {}
+  var onDismissRecovery: () -> Void = {}
   var onSelectStyle: (String) -> Void = { _ in }
   var onSelectTranslationTarget: (String) -> Void = { _ in }
   var onOpenTranslationArc: () -> Void = {}
@@ -99,7 +102,8 @@ final class KeyboardChromeModel: ObservableObject {
   }
 
   var showsCandidates: Bool {
-    !voicePhase.isBusy && (!preedit.isEmpty || !candidates.isEmpty)
+    if case .polishFailed = voicePhase { return false }
+    return !voicePhase.isBusy && (!preedit.isEmpty || !candidates.isEmpty)
   }
 }
 
@@ -160,7 +164,10 @@ struct DictusToolbarView: View {
     ZStack {
       // Keep `idleToolbar` mounted while hold-to-talk is active so `DictusVoiceCapsuleButton`'s
       // `DragGesture.onEnded` is never destroyed mid-hold when `voicePhase` flips to `.preparing`.
-      if !recordingActive || model.isToolbarVoiceHolding {
+      if case .polishFailed = model.voicePhase {
+        recoveryToolbar
+          .transition(toolbarOverlayTransition)
+      } else if !recordingActive || model.isToolbarVoiceHolding {
         idleToolbar
           .opacity(recordingActive || model.showsCandidates ? 0 : 1)
           .scaleEffect(
@@ -211,6 +218,42 @@ struct DictusToolbarView: View {
     .frame(maxWidth: .infinity)
     .frame(height: KeyPlaneGeometry.toolbarHeight)
     .environment(\.locale, model.localizer.language.locale)
+  }
+
+  private var recoveryToolbar: some View {
+    HStack(spacing: 6) {
+      Button(action: model.onDismissRecovery) {
+        Image(systemName: "xmark")
+          .frame(width: 44, height: 44)
+          .contentShape(Circle())
+      }
+      .accessibilityLabel(Text(verbatim: model.localizer.text("取消")))
+      Button(action: model.onRetryPolish) {
+        Text(verbatim: model.localizer.text("重试润色"))
+          .frame(maxWidth: .infinity, minHeight: 44)
+          .dictusGlassCapsule()
+      }
+      .accessibilityHint(Text(verbatim: model.localizer.text("润色未完成，原文已保留")))
+      Button(action: model.onInsertOriginal) {
+        Text(verbatim: model.localizer.text("插入原文"))
+          .frame(maxWidth: .infinity, minHeight: 44)
+          .dictusGlassCapsule(tint: KeyboardThemeColors.voicePrimaryColor.opacity(0.15))
+      }
+      Button(action: model.onVoiceTap) {
+        Image(systemName: "mic.fill")
+          .foregroundStyle(.white)
+          .frame(width: 44, height: 44)
+          .dictusGlassProminentCapsule(tint: KeyboardThemeColors.voicePrimaryColor)
+      }
+      .accessibilityLabel(Text(verbatim: model.localizer.text("开始说话")))
+    }
+    .buttonStyle(.plain)
+    .font(.subheadline.weight(.semibold))
+    .lineLimit(1)
+    .minimumScaleFactor(0.72)
+    .padding(.horizontal, 6)
+    .accessibilityElement(children: .contain)
+    .accessibilityIdentifier("keyboardPolishRecovery")
   }
 
   // MARK: - Candidate Strip (Zero Wrapping / Zero Accidental Tap on Scroll)

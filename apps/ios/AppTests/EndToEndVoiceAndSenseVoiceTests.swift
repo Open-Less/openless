@@ -1328,64 +1328,6 @@ private actor CountingMockAudioCapturePort: AudioCapturePort {
   }
 }
 
-private nonisolated final class ToggleableMockLiveness: KeyboardHostLivenessChecking, @unchecked Sendable {
-  var isHot = true
-  var hostMicReady = true
-  var missNextProbe = false
-  var lastProbeTimeout: TimeInterval?
-  var onProbe: (@Sendable () async -> Void)?
-
-  func checkFast() -> HostLivenessState {
-    isHot
-      ? .alive(HostHeartbeat(isAlive: true, foreground: false, pipActive: true, captureReady: hostMicReady))
-      : .inactive(nil)
-  }
-
-  func probeResponsive(timeout: TimeInterval) async -> HostLivenessState {
-    lastProbeTimeout = timeout
-    await onProbe?()
-    if missNextProbe, case .alive(let heartbeat) = checkFast() {
-      missNextProbe = false
-      return .stale(heartbeat)
-    }
-    return checkFast()
-  }
-}
-
-@MainActor
-private final class RecordingMockKeyboardContext: KeyboardVoiceContextProviding {
-  var hasFullAccess: Bool = true
-  var insertedTexts: [String] = []
-  var deletedCount: Int = 0
-  var hostBundleHint: String?
-  private let trackContext: Bool
-  private var beforeBuffer: String = ""
-
-  init(hostBundleHint: String? = "com.apple.mobilenotes", trackContext: Bool = false) {
-    self.hostBundleHint = hostBundleHint
-    self.trackContext = trackContext
-  }
-
-  func currentInputTarget() -> InputTarget {
-    InputTarget(documentIdentifier: "doc-stress-1", beforeHash: "a1", afterHash: "b2", hostBundleHint: hostBundleHint)
-  }
-  func currentBeforeContext() -> String? { trackContext ? beforeBuffer : nil }
-  func currentAfterContext() -> String? { nil }
-  func currentSelectedText() -> String? { nil }
-  func insertVoiceText(_ text: String) {
-    insertedTexts.append(text)
-    if trackContext {
-      beforeBuffer.append(text)
-    }
-  }
-  func deleteCharactersBackward(_ count: Int) {
-    deletedCount += count
-    if trackContext && count > 0 {
-      beforeBuffer = String(beforeBuffer.dropLast(min(count, beforeBuffer.count)))
-    }
-  }
-}
-
 @MainActor
 private final class RecordingMockURLOpener: KeyboardVoiceURLOpening {
   var openedURLs: [URL] = []

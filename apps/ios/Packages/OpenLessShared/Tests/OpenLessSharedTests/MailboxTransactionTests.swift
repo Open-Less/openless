@@ -92,7 +92,7 @@ struct MailboxTransactionTests {
     // 3. Revocation of attempting write marks uncertain rather than discarding evidence
     let req3 = InsertionRequest(sessionID: UUID(), text: "Crash recovery", target: docA, createdAt: now)
     try mailbox.storeInsertion(req3)
-    _ = try mailbox.claimLatestPendingInsertion(for: docA, sessionID: req3.sessionID, now: now)
+    _ = try mailbox.resolveAndClaimPendingInsertion(for: docA, sessionID: req3.sessionID, now: now)
     try mailbox.revokeInsertion(req3.id)
     #expect(try mailbox.insertion(req3.id)?.state == .uncertain)
 
@@ -140,24 +140,28 @@ struct MailboxTransactionTests {
     try mailbox.storeInsertion(req)
 
     // Mounting keyboard briefly inside OpenLess must NOT claim or destroy the WeChat insertion
-    let skipped = try mailbox.claimLatestPendingInsertion(
+    let skipped = try mailbox.resolveAndClaimPendingInsertion(
       for: openlessIntermediate,
       sessionID: nil,
       allowSameHostFallback: true,
       now: now.addingTimeInterval(3)
     )
-    #expect(skipped == nil)
+    #expect(skipped == .waitingForOtherHost)
     #expect(try mailbox.insertion(req.id)?.state == .pending)
 
     // Returning to WeChat (even with a regenerated documentIdentifier) claims and delivers it cleanly
-    let delivered = try mailbox.claimLatestPendingInsertion(
+    let delivered = try mailbox.resolveAndClaimPendingInsertion(
       for: wechatAfterReturn,
       sessionID: nil,
       allowSameHostFallback: true,
       now: now.addingTimeInterval(5)
     )
-    #expect(delivered?.id == req.id)
-    #expect(delivered?.text == "润色后的微信消息")
+    guard case .claimed(let received) = delivered else {
+      Issue.record("Expected a pending result on return to the originating app")
+      return
+    }
+    #expect(received.id == req.id)
+    #expect(received.text == "润色后的微信消息")
 
     // VoiceStartDeepLink preserves documentIdentifier round-trip
     let link = VoiceStartDeepLink(
@@ -242,13 +246,16 @@ struct MailboxTransactionTests {
     try mailbox.storeInsertion(req)
 
     // With nil hostBundleHint, a different field with different hashes must reject and mark `.targetChanged`.
-    let rejected = try mailbox.claimLatestPendingInsertion(
+    let rejected = try mailbox.resolveAndClaimPendingInsertion(
       for: differentApp,
       sessionID: sessionID,
       allowSameHostFallback: true,
       now: now.addingTimeInterval(2)
     )
-    #expect(rejected == nil)
+    guard case .targetChanged = rejected else {
+      Issue.record("A different field must not receive stale dictation")
+      return
+    }
     #expect(try mailbox.insertion(req.id)?.state == .targetChanged)
 
     // With matching beforeHash/afterHash, the active session may claim cleanly.
@@ -260,14 +267,18 @@ struct MailboxTransactionTests {
       createdAt: now.addingTimeInterval(3)
     )
     try mailbox.storeInsertion(req2)
-    let claimed = try mailbox.claimLatestPendingInsertion(
+    let claimed = try mailbox.resolveAndClaimPendingInsertion(
       for: sameContextField,
       sessionID: session2,
       allowSameHostFallback: true,
       now: now.addingTimeInterval(4)
     )
-    #expect(claimed?.id == req2.id)
-    #expect(claimed?.text == "world")
+    guard case .claimed(let recovered) = claimed else {
+      Issue.record("Context should survive recreation of the text view")
+      return
+    }
+    #expect(recovered.id == req2.id)
+    #expect(recovered.text == "world")
   }
 
   @Test("KeyboardSelectionOverride clears atomically only when matchingID matches")

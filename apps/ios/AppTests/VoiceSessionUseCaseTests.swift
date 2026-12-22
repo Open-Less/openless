@@ -6,6 +6,91 @@ import Testing
 @Suite(.serialized, .timeLimit(.minutes(1)))
 nonisolated struct VoiceSessionUseCaseTests {
   @Test @MainActor
+  func polishFailureAllowsRetryOrUndoAndDoesNotBlockTheNextRecording() async throws {
+    let suite = "openless-ipc-" + UUID().uuidString
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer {
+      defaults.removePersistentDomain(forName: suite)
+      try? FileManager.default.removeItem(at: dir)
+    }
+    let host = try Mailbox(url: dir.appendingPathComponent("mailbox.sqlite3"))
+    let keyboard = try Mailbox(url: host.databaseURL)
+    let context = RecordingMockKeyboardContext(trackContext: true)
+    let coordinator = KeyboardVoiceCoordinator(
+      mailboxProvider: { keyboard }, livenessProvider: { ToggleableMockLiveness() },
+      appGroupIdentifierProvider: { nil }, defaults: defaults
+    )
+    coordinator.contextProvider = context
+    coordinator.activate()
+    defer { coordinator.deactivate() }
+
+    let core = MockCoreControlPort()
+    let staged = MockStagedAudioPort()
+    let audio = MockAudioRuntimePort()
+    let voice = VoiceSessionUseCase(
+      core: core, mailbox: MailboxApplicationAdapter(mailbox: host), liveness: MockHostLivenessPort(),
+      audio: audio, speech: MockNativeSpeechPort(), stagedAudio: staged
+    )
+    let target = context.currentInputTarget()
+    func dictate(_ json: String) async {
+      let intent = KeyboardVoiceIntent(mode: .dictation, stylePackID: "coding", inputTarget: target)
+      let name = StreamingStagedAudio.filename(for: intent.sessionID)
+      staged.files[name] = dir.appendingPathComponent(name)
+      core.handlers["processStagedAudio"] = { _ in Data(json.utf8) }
+      await voice.handleIPCCommand(VoiceIPCCommand(
+        action: .processStagedAudio, intent: intent, stagedAudioFilename: name
+      ))
+      #expect(!voice.phase.isBusy)
+      #expect(voice.activeSessionID == nil)
+      #expect(coordinator.tryDeliverPendingInsertions())
+      #expect(!coordinator.phase.isBusy)
+    }
+
+    let failure = #"{"rawText":"git status","polishApplied":false,"polishFailed":true,"historyId":"history"}"#
+    await dictate(failure)
+    guard case .polishFailed(let draft) = coordinator.phase else {
+      Issue.record("Missing polish recovery actions")
+      return
+    }
+    #expect(context.insertedTexts.isEmpty)
+    #expect(try host.polishDraft(draft.id)?.historyID == "history")
+    core.handlers["polishText"] = { _ in throw ContractError.unavailable }
+    await coordinator.retryPolish()
+    let retry = try #require(try host.consumeCommand())
+    #expect(retry.retryInsertionID == draft.id)
+    await voice.handleIPCCommand(retry)
+    coordinator.pollHostStatusNow()
+    #expect(coordinator.phase == .polishFailed(draft))
+
+    core.handlers["polishText"] = { payload in
+      #expect(payload["text"] as? String == "git status")
+      #expect(payload["recordHistory"] as? Bool == false)
+      return Data(#"{"finalText":"Run git status.","polishApplied":true}"#.utf8)
+    }
+    await coordinator.retryPolish()
+    let again = try #require(try host.consumeCommand())
+    await voice.handleIPCCommand(again)
+    #expect(coordinator.tryDeliverPendingInsertions())
+    #expect(context.insertedTexts == ["Run git status."])
+    #expect(!coordinator.tryDeliverPendingInsertions())
+    #expect(try !host.hasPendingInsertion())
+
+    await dictate(failure)
+    coordinator.insertOriginal()
+    #expect(context.insertedTexts.last == "git status")
+    #expect(coordinator.performUndo())
+    #expect(context.deletedCount == "git status".count)
+    await dictate(failure)
+    coordinator.dismissRecovery()
+    for round in 1...5 {
+      await dictate(#"{"rawText":"code \#(round)","polishApplied":false}"#)
+    }
+    #expect(context.insertedTexts.suffix(5) == (1...5).map { "code \($0)" }[...])
+    #expect(try !host.hasPendingInsertion())
+  }
+
+  @Test @MainActor
   func testVoiceSessionPiPDictationAndStagedAudioDelivery() async throws {
     let core = MockCoreControlPort()
     let mailbox = MockVoiceMailboxPort()

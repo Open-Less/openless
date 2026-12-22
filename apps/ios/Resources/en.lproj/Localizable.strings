@@ -1525,6 +1525,8 @@
 "润色 · 翻译" = "Polish · Translate";
 "润色失败，已保留原文。" = "Polishing failed; raw text inserted.";
 "润色暂时无法完成" = "Could not finish polishing";
+"重试润色" = "Retry polish";
+"插入原文" = "Insert original";
 "润色未完成，原文已保留" = "Polishing incomplete; original text kept";
 "润色模型" = "Polish Model";
 "润色结果" = "Polished Text";

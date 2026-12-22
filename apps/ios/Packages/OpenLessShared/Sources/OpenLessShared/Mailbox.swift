@@ -95,12 +95,16 @@ public final class Mailbox: @unchecked Sendable {
 
       if command.action == .cancel {
         let revoked = try removeColdLaunchCommand(forSessionID: command.sessionID, now: now)
-        // If `.startPiP` hasn't been consumed yet, cancel without asking the host to abort.
-        let hadUnconsumedStart = revoked?.action == .startPiP || queue.contains {
-          $0.sessionID == command.sessionID && $0.action == .startPiP
-        }
+        // If the session's start/staged-audio entry hasn't been consumed yet, revoke it locally
+        // without asking the host to abort a session it never admitted.
+        let hadUnconsumedEntry = revoked?.action == .startPiP
+          || revoked?.action == .processStagedAudio
+          || queue.contains {
+            $0.sessionID == command.sessionID
+              && ($0.action == .startPiP || $0.action == .processStagedAudio)
+          }
         queue.removeAll { $0.sessionID == command.sessionID }
-        if !hadUnconsumedStart {
+        if !hadUnconsumedEntry {
           queue.append(command)
         }
       } else {
@@ -146,6 +150,8 @@ public final class Mailbox: @unchecked Sendable {
       return true
     case .processStagedAudio:
       return command.stagedAudioFilename?.isEmpty == false
+    case .retryPolish:
+      return command.retryInsertionID != nil
     case .stopPiP, .cancel:
       return false
     }
@@ -398,7 +404,7 @@ public final class Mailbox: @unchecked Sendable {
 
   // MARK: - Transactional Insertion Claim & ACK
 
-  public func storeInsertion(_ request: InsertionRequest) throws {
+  public func storeInsertion(_ request: InsertionRequest, replacing draftID: UUID? = nil) throws {
     guard request.text.utf8.count <= SharedContract.maxTextBytes,
           request.rawText.utf8.count <= SharedContract.maxTextBytes
     else {
@@ -409,21 +415,40 @@ public final class Mailbox: @unchecked Sendable {
     pending.claimedAt = nil
     pending.ackedAt = nil
     let data = try SharedContract.encode(pending)
-    try locked {
-      let stmt = try prepare(
-        """
-        INSERT OR IGNORE INTO insertions(id, session_id, payload, state, created, claimed_at, acked_at)
-        VALUES(?, ?, ?, ?, ?, NULL, NULL)
-        """
-      )
-      defer { sqlite3_finalize(stmt) }
-      bind(pending.id.uuidString, to: stmt, at: 1)
-      bind(pending.sessionID.uuidString, to: stmt, at: 2)
-      bind(data, to: stmt, at: 3)
-      bind(InsertionState.pending.rawValue, to: stmt, at: 4)
-      sqlite3_bind_double(stmt, 5, pending.createdAt.timeIntervalSince1970)
-      try done(stmt)
+    if let draftID {
+      // A newer recording, manual insertion or dismissal invalidates the retry.
+      try transaction {
+        guard let draft = try polishDraft(draftID), draft.target == pending.target else {
+          throw ContractError.invalidTransition
+        }
+        try discardInsertion(draftID)
+        try insertPending(pending, data: data)
+      }
+    } else {
+      try locked { try insertPending(pending, data: data) }
     }
+  }
+
+  public func polishDraft(_ id: UUID, now: Date = Date()) throws -> InsertionRequest? {
+    guard let row = try insertion(id), row.state == .pending, row.retryIntent != nil,
+          (-2...300).contains(now.timeIntervalSince(row.createdAt)) else { return nil }
+    return row
+  }
+
+  private func insertPending(_ pending: InsertionRequest, data: Data) throws {
+    let stmt = try prepare(
+      """
+      INSERT OR IGNORE INTO insertions(id, session_id, payload, state, created, claimed_at, acked_at)
+      VALUES(?, ?, ?, ?, ?, NULL, NULL)
+      """
+    )
+    defer { sqlite3_finalize(stmt) }
+    bind(pending.id.uuidString, to: stmt, at: 1)
+    bind(pending.sessionID.uuidString, to: stmt, at: 2)
+    bind(data, to: stmt, at: 3)
+    bind(InsertionState.pending.rawValue, to: stmt, at: 4)
+    sqlite3_bind_double(stmt, 5, pending.createdAt.timeIntervalSince1970)
+    try done(stmt)
   }
 
   public func insertion(_ id: UUID) throws -> InsertionRequest? {
@@ -446,13 +471,12 @@ public final class Mailbox: @unchecked Sendable {
   public func claimInsertion(
     _ id: UUID,
     target: InputTarget,
-    allowAnyTarget: Bool = false,
     now: Date = Date()
   ) throws -> InsertionRequest? {
     try transaction {
       guard var item = try insertion(id), item.state == .pending else { return nil }
-      let targetValid = allowAnyTarget || item.target.matchesDocument(target) || item.target == target
       let age = now.timeIntervalSince(item.createdAt)
+      let targetValid = item.target.acceptsDelivery(to: target, allowReturn: age <= 60, active: false)
       guard targetValid, age <= 300, age >= -2 else {
         try updateInsertionStateLocked(id, state: .targetChanged, claimedAt: nil, ackedAt: nil)
         return nil
@@ -469,76 +493,86 @@ public final class Mailbox: @unchecked Sendable {
     try locked {
       let stmt = try prepare("SELECT 1 FROM insertions WHERE state = 'pending' LIMIT 1")
       defer { sqlite3_finalize(stmt) }
-      return sqlite3_step(stmt) == SQLITE_ROW
+      switch sqlite3_step(stmt) {
+      case SQLITE_ROW: return true
+      case SQLITE_DONE: return false
+      default: throw ContractError.database("check pending insertions")
+      }
     }
   }
 
-  /// Atomically locates and claims the newest pending insertion for the given target (and optional sessionID).
-  /// When `allowSameHostFallback` is enabled, returning to the same originating host app (e.g. WeChat)
-  /// within 60 seconds after a one-time cold-start handoff is allowed to claim the insertion even if
-  /// the host app regenerated its `UITextInput` document identifier across the app switch.
-  public func claimLatestPendingInsertion(
+  /// Result of attempting to resolve and atomically claim the newest eligible pending insertion.
+  public enum PendingInsertionResolution: Equatable, Sendable {
+    case claimed(InsertionRequest)
+    case polishFailed(InsertionRequest)
+    case targetChanged(InsertionRequest)
+    case waitingForOtherHost
+    case none
+  }
+
+  /// A return via another app may change the input view identifier. Keep other
+  /// apps' results pending during that handoff, and claim an eligible row once.
+  public func resolveAndClaimPendingInsertion(
     for target: InputTarget,
     sessionID: UUID? = nil,
-    allowAnyTarget: Bool = false,
     allowSameHostFallback: Bool = false,
     now: Date = Date()
-  ) throws -> InsertionRequest? {
+  ) throws -> PendingInsertionResolution {
     // Fast read-only exit so keystroke checks never acquire a cross-process write transaction when empty.
-    guard try hasPendingInsertion() else { return nil }
+    guard try hasPendingInsertion() else { return .none }
     return try transaction {
       let stmt: OpaquePointer
       if let sessionID {
         stmt = try prepare(
-          "SELECT id FROM insertions WHERE state = 'pending' AND session_id = ? ORDER BY created DESC LIMIT 1"
+          "SELECT id FROM insertions WHERE state = 'pending' AND session_id = ? ORDER BY created DESC LIMIT 16"
         )
         bind(sessionID.uuidString, to: stmt, at: 1)
       } else {
         stmt = try prepare(
-          "SELECT id FROM insertions WHERE state = 'pending' ORDER BY created DESC LIMIT 1"
+          "SELECT id FROM insertions WHERE state = 'pending' ORDER BY created DESC LIMIT 16"
         )
       }
       defer { sqlite3_finalize(stmt) }
-      guard sqlite3_step(stmt) == SQLITE_ROW,
-            let id = UUID(uuidString: string(stmt, column: 0))
-      else {
-        return nil
+      var candidateIDs: [UUID] = []
+      while sqlite3_step(stmt) == SQLITE_ROW {
+        if let id = UUID(uuidString: string(stmt, column: 0)) {
+          candidateIDs.append(id)
+        }
       }
-      guard var item = try insertion(id), item.state == .pending else { return nil }
-      let age = now.timeIntervalSince(item.createdAt)
-      guard age <= 300, age >= -2 else {
-        try updateInsertionStateLocked(id, state: .targetChanged, claimedAt: nil, ackedAt: nil)
-        return nil
-      }
+      guard !candidateIDs.isEmpty else { return .none }
 
-      let exactDocumentMatch = allowAnyTarget || item.target.matchesDocument(target) || item.target == target
-      let activeSessionSameHostMatch: Bool = {
-        guard let sessionID, item.sessionID == sessionID, age <= 60 else { return false }
-        // In apps with custom text composers (such as WeChat's MMGrowTextView), `documentIdentifier`
-        // or `beforeHash` can shift while the keyboard stays focused on the same active voice session.
-        if let itemHost = item.target.hostBundleHint, !itemHost.isEmpty,
-           let targetHost = target.hostBundleHint, !targetHost.isEmpty
-        {
-          return itemHost == targetHost
-        }
-        // When host bundle identity is unavailable, require context hashes to still match so
-        // dictated text never lands in an unrelated app or chat window.
-        return item.target.beforeHash == target.beforeHash && item.target.afterHash == target.afterHash
-      }()
-      let sameHostColdReturnMatch: Bool = {
-        guard allowSameHostFallback, age <= 60 else { return false }
-        guard let itemHost = item.target.hostBundleHint, !itemHost.isEmpty,
-              let targetHost = target.hostBundleHint, itemHost == targetHost
-        else {
-          return false
-        }
-        if item.target.documentIdentifier.hasPrefix("host:") || item.target.documentIdentifier.isEmpty {
-          return true
-        }
-        return item.target.beforeHash == target.beforeHash && item.target.afterHash == target.afterHash
-      }()
+      var deferredOtherHost = false
+      var latestTargetChanged: InsertionRequest?
 
-      if !exactDocumentMatch && !activeSessionSameHostMatch && !sameHostColdReturnMatch {
+      for id in candidateIDs {
+        var item: InsertionRequest
+        do {
+          guard let row = try insertion(id), row.state == .pending else { continue }
+          item = row
+        } catch ContractError.database {
+          throw ContractError.database("read pending insertion")
+        } catch {
+          // Quarantine an unreadable payload so later recordings can still be delivered.
+          try updateInsertionStateLocked(id, state: .uncertain, claimedAt: nil, ackedAt: nil)
+          continue
+        }
+        let age = now.timeIntervalSince(item.createdAt)
+        guard age <= 300, age >= -2 else {
+          try updateInsertionStateLocked(id, state: .targetChanged, claimedAt: nil, ackedAt: nil)
+          continue
+        }
+
+        if item.target.acceptsDelivery(
+          to: target, allowReturn: allowSameHostFallback && age <= 60,
+          active: sessionID == item.sessionID && age <= 60
+        ) {
+          if item.retryIntent != nil { return .polishFailed(item) }
+          try updateInsertionStateLocked(id, state: .attempting, claimedAt: now, ackedAt: nil)
+          item.state = .attempting
+          item.claimedAt = now
+          return .claimed(item)
+        }
+
         // If a fresh insertion is waiting for a specific host app (e.g. WeChat) while the keyboard
         // briefly mounts inside another host during a round-trip, keep it pending for up to 45s.
         if allowSameHostFallback,
@@ -546,15 +580,39 @@ public final class Mailbox: @unchecked Sendable {
            let itemHost = item.target.hostBundleHint, !itemHost.isEmpty,
            itemHost != target.hostBundleHint
         {
-          return nil
+          deferredOtherHost = true
+          continue
         }
+
         try updateInsertionStateLocked(id, state: .targetChanged, claimedAt: nil, ackedAt: nil)
-        return nil
+        item.state = .targetChanged
+        if latestTargetChanged == nil, age <= 60 {
+          let belongsToActiveSession = sessionID != nil && item.sessionID == sessionID
+          let sameHost = !(item.target.hostBundleHint?.isEmpty ?? true)
+            && item.target.hostBundleHint == target.hostBundleHint
+          if belongsToActiveSession || sameHost {
+            latestTargetChanged = item
+          }
+        }
       }
-      try updateInsertionStateLocked(id, state: .attempting, claimedAt: now, ackedAt: nil)
-      item.state = .attempting
-      item.claimedAt = now
-      return item
+
+      if let changed = latestTargetChanged {
+        return .targetChanged(changed)
+      }
+      return deferredOtherHost ? .waitingForOtherHost : .none
+    }
+  }
+
+  /// Marks any still-pending insertions belonging to a cancelled session as `.targetChanged`
+  /// so a cancelled recording can never deliver text into a subsequent round.
+  public func revokePendingInsertions(forSessionID sessionID: UUID) throws {
+    try transaction {
+      let stmt = try prepare(
+        "UPDATE insertions SET state = 'targetChanged' WHERE state = 'pending' AND session_id = ?"
+      )
+      defer { sqlite3_finalize(stmt) }
+      bind(sessionID.uuidString, to: stmt, at: 1)
+      try done(stmt)
     }
   }
 

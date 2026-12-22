@@ -1042,14 +1042,16 @@ impl VoiceController {
 
         match result {
             Ok(outcome) => {
-                let polish_applied = outcome.polished_text != outcome.raw_text
-                    || outcome.polish_source.is_some();
+                let polish_applied = !outcome.polish_failed
+                    && (outcome.polished_text != outcome.raw_text || outcome.polish_source.is_some());
                 let history_id = outcome.session_id.to_string();
                 let payload = json!({
                     "session": label,
                     "rawText": outcome.raw_text,
                     "finalText": outcome.polished_text,
                     "polishApplied": polish_applied,
+                    "polishFailed": outcome.polish_failed,
+                    "errorMessage": outcome.polish_failed.then_some("润色未完成，原文已保留"),
                     "historyId": history_id,
                     "durationMs": outcome.duration_ms,
                 });
@@ -1327,7 +1329,18 @@ impl VoiceController {
             }
         }
 
-        let _ = self.backend.record_vocabulary_hits(&final_text);
+        if args["requirePolish"].as_bool() == Some(true) {
+            // The keyboard already recorded the original utterance. A disabled
+            // model or an empty answer must keep the draft available for retry.
+            if !polish_applied {
+                return Err(BackendError::new(
+                    BackendErrorCode::Provider,
+                    "polishing did not return a result",
+                ));
+            }
+        } else {
+            let _ = self.backend.record_vocabulary_hits(&final_text);
+        }
 
         let history_id = if record_history {
             let id = Uuid::new_v4().to_string();

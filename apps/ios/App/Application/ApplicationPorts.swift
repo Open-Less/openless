@@ -59,7 +59,9 @@ protocol VoiceMailboxPort: AnyObject, Sendable {
   func publishCapabilities(_ capabilities: KeyboardVoiceCapabilities) throws
   func publishProviderRuntime(_ runtime: ProviderRuntimeSummary) throws
   func publishHostStatus(_ status: VoiceHostStatus) throws
-  func storeInsertion(_ insertion: InsertionRequest) throws
+  func storeInsertion(_ insertion: InsertionRequest, replacing draftID: UUID?) throws
+  func polishDraft(_ id: UUID) throws -> InsertionRequest?
+  func revokePendingInsertions(forSessionID sessionID: UUID) throws
   func consumeCommand(id: UUID?) throws -> VoiceIPCCommand?
   func loadPreferences() throws -> KeyboardPreferences
   func savePreferences(_ preferences: KeyboardPreferences) throws

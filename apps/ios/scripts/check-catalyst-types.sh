@@ -84,6 +84,7 @@ else
   APP_SOURCES=(
     App/AccountSettingsDTO.swift
     App/Application/{AccountSyncUseCase,ApplicationPorts,ContentLibraryUseCase,ProviderConfigUseCase}.swift
+    App/Adapters/MailboxApplicationAdapter.swift
     App/Application/{CoreHostEventDispatcher,VoiceSessionUseCase}.swift
     App/{CoreBridge,DeveloperSettings,HistoryAudioPlayer,HistoryModels,KeyboardCapabilityProjection}.swift
     App/{StyleArchiveImport,StyleModels,VocabularyBridge,VocabularyModels}.swift
