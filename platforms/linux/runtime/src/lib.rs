@@ -804,73 +804,6 @@ fn shortcut_arg(
     Ok(Some(binding))
 }
 
-fn recording_files(dir: &Path, id: &str) -> Result<Vec<PathBuf>, String> {
-    let canonical = openless_linux_host::recording_path(dir, id).map_err(|e| e.to_string())?;
-    let mut files = Vec::new();
-    for folder in [
-        dir.join("recordings"),
-        dir.join("quick-notes").join("recordings"),
-    ] {
-        if folder
-            .ancestors()
-            .take_while(|path| *path != dir)
-            .any(|path| path.is_symlink())
-        {
-            continue;
-        }
-        files.push(folder.join(canonical.file_name().expect("validated recording basename")));
-    }
-    Ok(files)
-}
-
-fn find_recording(dir: &Path, id: &str) -> Option<PathBuf> {
-    recording_files(dir, id)
-        .ok()?
-        .into_iter()
-        .find(|path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()))
-}
-
-fn remove_recording_files(dir: &Path, id: &str) -> Result<(), String> {
-    for wav in recording_files(dir, id)? {
-        for path in [wav.with_extension("raw.wav"), wav] {
-            match std::fs::remove_file(path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.to_string()),
-            }
-        }
-    }
-    Ok(())
-}
-
-fn finish_retranscription(
-    backend: &openless_core::OpenLessBackend,
-    entry: &openless_core::DictationSession,
-    result: openless_core::RetranscriptionResult,
-    elapsed_ms: u64,
-) -> Result<Value, String> {
-    if result.text.trim().is_empty() {
-        return Err("重新转录仍未识别到语音".into());
-    }
-    let updated = if entry.can_apply_retranscription() {
-        Some(
-            backend
-                .apply_history_retranscription(
-                    &entry.id,
-                    result.text.clone(),
-                    result.source_text.clone(),
-                    result.channel,
-                    &result.asr,
-                    elapsed_ms,
-                )
-                .map_err(|e| e.to_string())?,
-        )
-    } else {
-        None
-    };
-    Ok(json!({ "text": result.text, "updatedEntry": updated }))
-}
-
 fn base64_encode(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -1183,7 +1116,10 @@ mod runtime_tests {
     }
 
     #[test]
-    fn history_actions_repair_only_eligible_entries_and_preserve_note_audio() {
+    fn history_commands_preserve_quick_note_audio_and_delete_matching_recordings() {
+        fn recording_files(dir: &Path, id: &str) -> [PathBuf; 2] {
+            ["recordings", "quick-notes/recordings"].map(|folder| dir.join(folder).join(format!("{id}.wav")))
+        }
         let dir = std::env::temp_dir().join(format!("openless-history-{}", uuid::Uuid::new_v4()));
         let host = test_host(&dir);
         let backend = host.backend.as_ref().unwrap();
@@ -1198,7 +1134,7 @@ mod runtime_tests {
                 "createdAt":"2026-01-01T00:00:00Z","rawTranscript":"before","finalText":"before","mode":"raw",
                 "insertStatus":"notRequested","errorCode":error,"hasAudioRecording":true})).unwrap();
             backend.append_history(entry.clone(), 0, None).unwrap();
-            for wav in recording_files(&dir, &id).unwrap() {
+            for wav in recording_files(&dir, &id) {
                 std::fs::create_dir_all(wav.parent().unwrap()).unwrap();
                 std::fs::write(wav.with_extension("raw.wav"), b"raw").unwrap();
                 std::fs::write(
@@ -1207,40 +1143,12 @@ mod runtime_tests {
                 )
                 .unwrap();
             }
-            if source == "voice" {
-                let result = |text: &str| openless_core::RetranscriptionResult {
-                    text: text.into(),
-                    source_text: None,
-                    duration_ms: 8,
-                    channel: openless_core::RetranscriptionChannel::Asr,
-                    asr: openless_core::AsrCallLabel::new("provider", Some("model".into())),
-                };
-                assert!(finish_retranscription(backend, &entry, result(" "), 25).is_err());
-                let reply =
-                    finish_retranscription(backend, &entry, result("new text"), 25).unwrap();
-                assert_eq!(reply["text"], "new text");
-                let saved = backend
-                    .list_history()
-                    .unwrap()
-                    .into_iter()
-                    .find(|item| item.id == id)
-                    .unwrap();
-                if error.is_some() {
-                    assert_eq!(reply["updatedEntry"], json!(saved));
-                    assert_eq!(saved.final_text, "new text");
-                    assert_eq!(saved.error_code, None);
-                    assert_eq!(saved.asr_ms, Some(25));
-                } else {
-                    assert!(reply["updatedEntry"].is_null());
-                    assert_eq!(saved, entry);
-                }
-            }
             ids.push(id);
         }
         dispatch(&host, "clear_history", &json!({})).unwrap();
         assert_eq!(backend.list_history().unwrap()[0].id, ids[2]);
         for (idx, id) in ids.iter().enumerate() {
-            for wav in recording_files(&dir, id).unwrap() {
+            for wav in recording_files(&dir, id) {
                 assert_eq!(wav.exists(), idx == 2);
                 assert_eq!(wav.with_extension("raw.wav").exists(), idx == 2);
             }
@@ -1251,7 +1159,7 @@ mod runtime_tests {
             .unwrap()
             .starts_with("data:audio/wav;base64,UklGR"));
         dispatch(&host, "delete_history_entry", &json!({"id":ids[2]})).unwrap();
-        for wav in recording_files(&dir, &ids[2]).unwrap() {
+        for wav in recording_files(&dir, &ids[2]) {
             assert!(!wav.exists() && !wav.with_extension("raw.wav").exists());
         }
         drop(host);

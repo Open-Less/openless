@@ -8683,9 +8683,15 @@ impl OpenLessBackend {
     }
 
     pub fn delete_history(&self, id: &str) -> Result<(), BackendError> {
-        self.history.delete(id)?;
-        self.publish_history_changed();
-        Ok(())
+        self.delete_history_if_present(id).map(|_| ())
+    }
+
+    pub(crate) fn delete_history_if_present(&self, id: &str) -> Result<bool, BackendError> {
+        let removed = self.history.delete(id)?;
+        if removed {
+            self.publish_history_changed();
+        }
+        Ok(removed)
     }
 
     pub fn delete_history_reference_image(

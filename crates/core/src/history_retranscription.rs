@@ -58,36 +58,73 @@ impl PcmSignalStats {
     }
 }
 
-pub async fn retranscribe_recording_with_path(
+fn load_retranscription_entry(
     core: &crate::OpenLessBackend,
-    session_id: String,
-    recording_path: impl FnOnce(&str) -> Result<std::path::PathBuf, String>,
-) -> Result<HistoryRetranscriptionResult, String> {
+    session_id: &str,
+) -> Result<DictationSession, String> {
     let entry = core
         .list_history()
         .map_err(|_| "historyRetranscribeStorage".to_string())?
         .into_iter()
         .find(|entry| entry.id == session_id)
         .ok_or_else(|| "historyRetranscribeMissing".to_string())?;
-    if core
-        .snapshot()
+    let snapshot = core.snapshot();
+    if snapshot
         .dictation
         .session_id
-        .is_some_and(|active| active.to_string() == session_id)
+        .into_iter()
+        .chain(
+            snapshot
+                .processing_dictations
+                .iter()
+                .filter_map(|job| job.session_id),
+        )
+        .any(|active| active.to_string() == session_id)
     {
         return Err("historyRetranscribeActive".into());
     }
     if entry.has_audio_recording != Some(true) {
         return Err("historyRetranscribeMissing".into());
     }
-    let path = recording_path(&session_id).map_err(|_| "historyRetranscribeMissing".to_string())?;
-    let (mut archive, signal_stats) = tokio::task::spawn_blocking(move || {
+    Ok(entry)
+}
+
+/// Retranscribe one archived history recording using Core's authoritative recording path policy.
+pub async fn retranscribe_recording(
+    core: &crate::OpenLessBackend,
+    session_id: String,
+) -> Result<HistoryRetranscriptionResult, String> {
+    let entry = load_retranscription_entry(core, &session_id)?;
+    let data_dir = core.data_dir().to_path_buf();
+    let (entry, archive, signal_stats) = tokio::task::spawn_blocking(move || {
+        let path = crate::recording_retention::locate_history_recording(&data_dir, &entry)
+            .map_err(|error| match error {
+                crate::recording_retention::RecordingArchiveError::Io(io_err)
+                    if io_err.kind() == std::io::ErrorKind::PermissionDenied =>
+                {
+                    "historyRetranscribePermission".to_string()
+                }
+                crate::recording_retention::RecordingArchiveError::Io(_) => {
+                    "historyRetranscribeStorage".to_string()
+                }
+                _ => "historyRetranscribeMissing".to_string(),
+            })?;
         let archive = HistoryWavArchive::open(&path)?;
         let stats = archive.signal_stats()?;
-        Ok::<_, String>((archive, stats))
+        Ok::<_, String>((entry, archive, stats))
     })
     .await
     .map_err(|_| "historyRetranscribeStorage".to_string())??;
+    finish_retranscription_with_archive(core, session_id, entry, archive, signal_stats).await
+}
+
+async fn finish_retranscription_with_archive(
+    core: &crate::OpenLessBackend,
+    session_id: String,
+    entry: DictationSession,
+    mut archive: HistoryWavArchive,
+    signal_stats: PcmSignalStats,
+) -> Result<HistoryRetranscriptionResult, String> {
     let pcm_bytes = archive.len;
     if signal_stats.is_all_zeros() {
         log::info!(
@@ -212,6 +249,17 @@ struct HistoryWavArchive {
 impl HistoryWavArchive {
     fn open(path: &std::path::Path) -> Result<Self, String> {
         use std::io::{Read, Seek, SeekFrom};
+        let link_meta = crate::fs_ops::symlink_metadata(path).map_err(|error| {
+            match error.kind() {
+                std::io::ErrorKind::NotFound => "historyRetranscribeMissing",
+                std::io::ErrorKind::PermissionDenied => "historyRetranscribePermission",
+                _ => "historyRetranscribeStorage",
+            }
+            .to_string()
+        })?;
+        if !link_meta.is_file() {
+            return Err("historyRetranscribeMissing".to_string());
+        }
         let mut file = crate::fs_ops::open_file(path).map_err(|error| {
             match error.kind() {
                 std::io::ErrorKind::NotFound => "historyRetranscribeMissing",
@@ -221,7 +269,11 @@ impl HistoryWavArchive {
             .to_string()
         })?;
         let invalid = || "historyRetranscribeInvalidAudio".to_string();
-        let size = file.metadata().map_err(|_| invalid())?.len();
+        let file_meta = file.metadata().map_err(|_| invalid())?;
+        if !file_meta.is_file() {
+            return Err(invalid());
+        }
+        let size = file_meta.len();
         let mut riff = [0; 12];
         file.read_exact(&mut riff).map_err(|_| invalid())?;
         if &riff[..4] != b"RIFF"
@@ -347,8 +399,7 @@ impl crate::RecordingArchive for HistoryWavArchive {
     }
     fn read_pcm(
         &self,
-    ) -> futures_util::future::BoxFuture<'static, Result<Vec<u8>, crate::BackendError>>
-    {
+    ) -> futures_util::future::BoxFuture<'static, Result<Vec<u8>, crate::BackendError>> {
         let Ok(len) = usize::try_from(self.len) else {
             return Box::pin(async {
                 Err(crate::BackendError::new(
@@ -363,8 +414,7 @@ impl crate::RecordingArchive for HistoryWavArchive {
         &self,
         offset: u64,
         len: usize,
-    ) -> futures_util::future::BoxFuture<'static, Result<Vec<u8>, crate::BackendError>>
-    {
+    ) -> futures_util::future::BoxFuture<'static, Result<Vec<u8>, crate::BackendError>> {
         let file = self.file.clone();
         let pcm_gain = self.pcm_gain;
         let start = (offset.is_multiple_of(2)
@@ -398,22 +448,14 @@ impl crate::RecordingArchive for HistoryWavArchive {
             })
             .await;
             read.map_err(|error| {
-                crate::BackendError::new(
-                    crate::BackendErrorCode::Persistence,
-                    error.to_string(),
-                )
+                crate::BackendError::new(crate::BackendErrorCode::Persistence, error.to_string())
             })?
             .map_err(|error| {
-                crate::BackendError::new(
-                    crate::BackendErrorCode::Persistence,
-                    error.to_string(),
-                )
+                crate::BackendError::new(crate::BackendErrorCode::Persistence, error.to_string())
             })
         })
     }
-    fn discard(
-        &self,
-    ) -> futures_util::future::BoxFuture<'static, Result<(), crate::BackendError>> {
+    fn discard(&self) -> futures_util::future::BoxFuture<'static, Result<(), crate::BackendError>> {
         Box::pin(async { Ok(()) })
     }
 }
@@ -498,12 +540,8 @@ mod archive_tests {
         ] {
             credentials
                 .write(
-                    CredentialKey::new(
-                        CredentialNamespace::Omni,
-                        Some(provider.into()),
-                        account,
-                    )
-                    .unwrap(),
+                    CredentialKey::new(CredentialNamespace::Omni, Some(provider.into()), account)
+                        .unwrap(),
                     SecretValue::new(value),
                 )
                 .await
@@ -532,9 +570,11 @@ mod archive_tests {
             },
             crate::BackendDependencies {
                 host_actions: std::sync::Arc::new(TestHostActions),
-                text_inserter: std::sync::Arc::new(crate::testing::FixtureTextInserter::with_outcome(
-                    crate::ports::InsertOutcome::Inserted,
-                )),
+                text_inserter: std::sync::Arc::new(
+                    crate::testing::FixtureTextInserter::with_outcome(
+                        crate::ports::InsertOutcome::Inserted,
+                    ),
+                ),
                 dictation_engine: std::sync::Arc::new(
                     crate::testing::FixtureDictationEngine::successful("unused", "unused"),
                 ),
@@ -592,7 +632,9 @@ mod archive_tests {
         };
         backend.append_history(entry, 30, Some(20)).unwrap();
 
-        let wav_path = data_dir.join("recordings").join(format!("{session_id}.wav"));
+        let wav_path = data_dir
+            .join("recordings")
+            .join(format!("{session_id}.wav"));
         crate::fs_ops::create_dir_all(wav_path.parent().unwrap()).unwrap();
         let mut pcm = Vec::new();
         for _ in 0..8000 {
@@ -601,11 +643,9 @@ mod archive_tests {
         let wav = crate::audio::encode_dictation_wav(&pcm).unwrap();
         crate::fs_ops::write(&wav_path, &wav).unwrap();
 
-        let result = retranscribe_recording_with_path(&backend, session_id.clone(), |_| {
-            Ok(wav_path.clone())
-        })
-        .await
-        .unwrap();
+        let result = retranscribe_recording(&backend, session_id.clone())
+            .await
+            .unwrap();
 
         let request_body = server.await.unwrap().pop().unwrap();
         assert_eq!(result.text, "Hello, world.");
@@ -620,5 +660,127 @@ mod archive_tests {
             "omni translation prompt must be used when entry.translation_active is true: {request_body}"
         );
         let _ = crate::fs_ops::remove_dir_all(&data_dir);
+    }
+
+    #[tokio::test]
+    async fn retranscribe_recording_locates_quick_note_and_rejects_symlink_archive() {
+        let root = std::env::temp_dir().join(format!(
+            "openless-retranscribe-authoritative-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let data_dir = root.join("data");
+        let transcription = std::sync::Arc::new(
+            crate::testing::FixtureTranscriptionEngine::successful("quick note recovered", 120),
+        );
+        let polisher =
+            std::sync::Arc::new(crate::testing::FixtureTextPolisher::successful("unused"));
+        let mut deps = crate::BackendDependencies::unsupported();
+        deps.credential_store = std::sync::Arc::new(crate::InMemoryCredentialStore::default());
+        deps.services
+            .configure_auxiliary_runtime(polisher, transcription.clone());
+        let backend = crate::OpenLessBackend::new(
+            crate::BackendConfig {
+                data_dir: data_dir.clone(),
+                ..crate::BackendConfig::default()
+            },
+            deps,
+        )
+        .unwrap();
+
+        let quick_id = uuid::Uuid::new_v4().to_string();
+        let entry = DictationSession {
+            id: quick_id.clone(),
+            created_at: chrono::Utc::now().to_rfc3339(),
+            source: crate::types::HistorySource::QuickNote,
+            raw_transcript: String::new(),
+            asr_transcript: None,
+            final_text: String::new(),
+            mode: crate::types::PolishMode::Light,
+            style_pack_id: None,
+            translation_active: false,
+            polish_source: None,
+            app_bundle_id: None,
+            app_name: None,
+            insert_status: crate::types::HistoryInsertStatus::NotRequested,
+            error_code: Some("transcribeFailed".into()),
+            duration_ms: Some(500),
+            dictionary_entry_count: None,
+            has_audio_recording: Some(true),
+            asr_provider: None,
+            asr_model: None,
+            llm_provider: None,
+            llm_model: None,
+            pipeline_mode: Some("traditional".into()),
+            asr_ms: None,
+            polish_ms: None,
+            references: Vec::new(),
+        };
+        backend.append_history(entry, 30, Some(20)).unwrap();
+
+        let quick_wav = data_dir
+            .join("quick-notes")
+            .join("recordings")
+            .join(format!("{quick_id}.wav"));
+        crate::fs_ops::create_dir_all(quick_wav.parent().unwrap()).unwrap();
+        let mut pcm = Vec::with_capacity(8000 * 2);
+        for _ in 0..8000 {
+            pcm.extend_from_slice(&12_000i16.to_le_bytes());
+        }
+        let wav = crate::audio::encode_dictation_wav(&pcm).unwrap();
+        crate::fs_ops::write(&quick_wav, &wav).unwrap();
+
+        let result = retranscribe_recording(&backend, quick_id).await.unwrap();
+        assert_eq!(result.text, "quick note recovered");
+        assert!(result.updated_entry.is_some());
+        let pcm_len_after_quick = transcription.pcm().len();
+        assert_eq!(pcm_len_after_quick, pcm.len());
+
+        if crate::fs_ops::test_adapter::supports_symlinks() {
+            let link_id = uuid::Uuid::new_v4().to_string();
+            let linked_entry = DictationSession {
+                id: link_id.clone(),
+                created_at: chrono::Utc::now().to_rfc3339(),
+                source: crate::types::HistorySource::Voice,
+                raw_transcript: String::new(),
+                asr_transcript: None,
+                final_text: String::new(),
+                mode: crate::types::PolishMode::Light,
+                style_pack_id: None,
+                translation_active: false,
+                polish_source: None,
+                app_bundle_id: None,
+                app_name: None,
+                insert_status: crate::types::HistoryInsertStatus::Failed,
+                error_code: Some("transcribeFailed".into()),
+                duration_ms: Some(500),
+                dictionary_entry_count: None,
+                has_audio_recording: Some(true),
+                asr_provider: None,
+                asr_model: None,
+                llm_provider: None,
+                llm_model: None,
+                pipeline_mode: Some("traditional".into()),
+                asr_ms: None,
+                polish_ms: None,
+                references: Vec::new(),
+            };
+            backend.append_history(linked_entry, 30, Some(20)).unwrap();
+
+            let outside = root.join("outside.wav");
+            crate::fs_ops::write(&outside, &wav).unwrap();
+            let recordings_dir = data_dir.join("recordings");
+            crate::fs_ops::create_dir_all(&recordings_dir).unwrap();
+            crate::fs_ops::test_adapter::symlink(
+                &outside,
+                recordings_dir.join(format!("{link_id}.wav")),
+            )
+            .unwrap();
+
+            let result = retranscribe_recording(&backend, link_id).await;
+            assert_eq!(result.err().as_deref(), Some("historyRetranscribeMissing"));
+            assert_eq!(transcription.pcm().len(), pcm_len_after_quick);
+        }
+
+        let _ = crate::fs_ops::remove_dir_all(&root);
     }
 }

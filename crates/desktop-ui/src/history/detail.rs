@@ -479,6 +479,7 @@ impl Workspace {
             .map(|r| r.as_ref().map(|s| s.len()).map_err(|e| e.len()))
             .hash(&mut h);
         self.history.pending.map(|p| p as u8).hash(&mut h);
+        self.history.materials_revision.hash(&mut h);
         self.lang.code.hash(&mut h);
         self.p.dark.hash(&mut h);
         self.p.fonts.body.hash(&mut h);

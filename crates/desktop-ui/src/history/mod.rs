@@ -15,7 +15,6 @@ use openless_core::{
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
-    path::PathBuf,
     sync::Arc,
 };
 
@@ -81,7 +80,9 @@ pub struct History {
     list_key: u64,
     doc_view: Option<Entity<detail::HistoryDocumentView>>,
     doc_key: u64,
-    material_paths: RefCell<HashMap<(String, u32), Option<PathBuf>>>,
+    materials_inspected: bool,
+    verified_materials: HashSet<(String, u32)>,
+    materials_revision: u64,
     escaped_html: RefCell<Option<(String, SharedString)>>,
 }
 
@@ -114,7 +115,9 @@ impl Render for HistoryListView {
 impl History {
     pub fn invalidate(&mut self) {
         self.dirty = true;
-        self.material_paths.borrow_mut().clear();
+        self.materials_inspected = false;
+        self.verified_materials.clear();
+        self.materials_revision = self.materials_revision.wrapping_add(1);
         *self.escaped_html.borrow_mut() = None;
     }
     pub fn leave(&mut self, core: &openless_core::OpenLessBackend) {
@@ -132,6 +135,9 @@ impl History {
         self.audio_error = None;
         self.inspected = false;
         self.audio_duration = None;
+        self.materials_inspected = false;
+        self.verified_materials.clear();
+        self.materials_revision = self.materials_revision.wrapping_add(1);
         self.generation = self.generation.wrapping_add(1);
         self.tab = Tab::Result;
         self.content.set_offset(Point::default());
@@ -343,10 +349,25 @@ impl Workspace {
         }
         if let Some(i) = selected
             && (!narrow || self.history.detail)
-            && !self.history.inspected
-            && self.records[i].has_audio_recording == Some(true)
         {
-            self.inspect_audio(self.records[i].id.clone(), cx)
+            if !self.history.inspected && self.records[i].has_audio_recording == Some(true) {
+                self.inspect_audio(self.records[i].id.clone(), cx);
+            }
+            if !self.history.materials_inspected {
+                if self.records[i]
+                    .references
+                    .iter()
+                    .any(|reference| reference.stored_file.is_some())
+                {
+                    self.inspect_materials(
+                        self.records[i].id.clone(),
+                        self.records[i].references.clone(),
+                        cx,
+                    );
+                } else {
+                    self.history.materials_inspected = true;
+                }
+            }
         }
         if std::mem::take(&mut self.history.reveal)
             && let Some(selected) = selected

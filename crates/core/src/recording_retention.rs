@@ -4,6 +4,14 @@ use std::time::SystemTime;
 
 use crate::history::HISTORY_CAP;
 
+mod archive;
+pub use archive::{
+    canonical_recording_session_id, delete_history_with_recordings, export_recording,
+    inspect_recording, locate_history_material, locate_history_recording, locate_recording,
+    recording_export_file_name, remove_session_recordings, resolve_history_materials,
+    HistoryDeleteError, RecordingArchiveError, RecordingInspection,
+};
+
 /// Session key for a recording file: `<id>.wav` and `<id>.raw.wav` both map to `<id>`.
 /// Returns `None` for anything that is not a recording wav.
 ///
@@ -64,18 +72,24 @@ pub fn expired_recordings(
     doomed
 }
 
-/// Read every entry in `dir` and return the recording files that should be deleted.
+/// Read every regular recording entry in `dir` and return the files that should be deleted.
 pub fn recordings_to_prune(
     dir: &Path,
     retention_days: u32,
     keep_sessions: usize,
 ) -> std::io::Result<Vec<PathBuf>> {
-    if !crate::fs_ops::exists(dir)? {
-        return Ok(Vec::new());
+    match crate::fs_ops::symlink_metadata(dir) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Ok(Vec::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
     }
     let entries = crate::fs_ops::read_dir(dir)?
         .flatten()
         .filter_map(|entry| {
+            if !entry.file_type().ok()?.is_file() {
+                return None;
+            }
             let path = entry.path();
             let modified = entry.metadata().ok()?.modified().ok()?;
             Some((path, modified))
@@ -152,11 +166,7 @@ mod tests {
         let old_raw = format!("{A}.raw.wav");
         let new = format!("{B}.wav");
         let doomed = expired_recordings(
-            [
-                at(&old, 3 * 86_400),
-                at(&old_raw, 3 * 86_400),
-                at(&new, 60),
-            ],
+            [at(&old, 3 * 86_400), at(&old_raw, 3 * 86_400), at(&new, 60)],
             1,
             200,
             now_at(),
@@ -195,5 +205,31 @@ mod tests {
         assert_eq!(session_cap(Some(0)), 1);
         assert_eq!(session_cap(Some(99_999)), HISTORY_CAP);
         assert_eq!(session_cap(None), HISTORY_CAP);
+    }
+
+    #[test]
+    fn recordings_to_prune_ignores_symlink_entries_and_symlink_directories() {
+        if !crate::fs_ops::test_adapter::supports_symlinks() {
+            return;
+        }
+        let root =
+            std::env::temp_dir().join(format!("openless-prune-symlink-{}", uuid::Uuid::new_v4()));
+        let real_dir = root.join("real");
+        let outside = root.join("outside.wav");
+        crate::fs_ops::create_dir_all(&real_dir).unwrap();
+        crate::fs_ops::write(&outside, b"outside").unwrap();
+        crate::fs_ops::write(real_dir.join(format!("{A}.wav")), b"real").unwrap();
+        crate::fs_ops::test_adapter::symlink(&outside, real_dir.join(format!("{B}.wav"))).unwrap();
+
+        let doomed = super::recordings_to_prune(&real_dir, 0, 0).unwrap();
+        assert_eq!(doomed, vec![real_dir.join(format!("{A}.wav"))]);
+
+        let linked_dir = root.join("linked");
+        crate::fs_ops::test_adapter::symlink(&real_dir, &linked_dir).unwrap();
+        assert!(super::recordings_to_prune(&linked_dir, 0, 0)
+            .unwrap()
+            .is_empty());
+
+        let _ = crate::fs_ops::remove_dir_all(&root);
     }
 }

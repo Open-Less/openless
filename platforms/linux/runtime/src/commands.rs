@@ -1356,64 +1356,23 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
 
         "read_audio_recording" => {
             let session_id = required_str(_args, "sessionId")?.to_string();
-            let path = find_recording(
+            let path = openless_core::recording_retention::locate_recording(
                 backend.ok_or("Backend unavailable")?.data_dir(),
                 &session_id,
             )
-            .ok_or_else(|| "找不到这次录音".to_string())?;
-            let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
+            .map_err(|_| "找不到这次录音".to_string())?;
+            let bytes = openless_core::fs_ops::read(&path).map_err(|error| error.to_string())?;
             Ok(json!(format!(
                 "data:audio/wav;base64,{}",
                 base64_encode(&bytes)
             )))
         }
         "retranscribe_recording" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host
-                .runtime
-                .clone()
-                .ok_or_else(|| "运行时未就绪".to_string())?;
-            let session_id = required_str(_args, "sessionId")?.to_string();
-            let entry = backend
-                .list_history()
-                .map_err(|error| error.to_string())?
-                .into_iter()
-                .find(|entry| entry.id == session_id)
-                .ok_or_else(|| "history entry not found".to_string())?;
-            let dictation = backend.snapshot().dictation;
-            if dictation
-                .session_id
-                .is_some_and(|active| active.to_string() == session_id)
-                && matches!(
-                    dictation.phase,
-                    openless_core::DictationPhase::Starting
-                        | openless_core::DictationPhase::Recording
-                        | openless_core::DictationPhase::Transcribing
-                        | openless_core::DictationPhase::Polishing
-                        | openless_core::DictationPhase::Inserting
-                )
-            {
-                return Err("录音还在进行，先停掉再重新转录".to_string());
-            }
-            if entry.has_audio_recording != Some(true) {
-                return Err("这条历史没有归档录音".to_string());
-            }
-            let path = find_recording(backend.data_dir(), &session_id)
-                .ok_or_else(|| "找不到这次录音".to_string())?;
-            let wav = std::fs::read(&path).map_err(|error| error.to_string())?;
-            let pcm = openless_linux_host::recording_pcm(&wav)
-                .map_err(|e| e.to_string())?
-                .to_vec();
-            let started = std::time::Instant::now();
-            let retranscription = runtime
-                .block_on(backend.services().auxiliary.retranscribe_pcm(pcm))
-                .map_err(|error| error.into_message())?;
-            finish_retranscription(
-                backend,
-                &entry,
-                retranscription,
-                started.elapsed().as_millis() as u64,
-            )
+            let backend = backend.ok_or("后端未就绪")?;
+            let runtime = host.runtime.as_ref().ok_or("运行时未就绪")?;
+            let id = required_str(_args, "sessionId")?.to_string();
+            let result = runtime.block_on(openless_core::history_retranscription::retranscribe_recording(backend,id))?;
+            Ok(json!(result))
         }
 
         "get_service_usage" => {
@@ -1501,37 +1460,16 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
         }
 
         "clear_history" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            if backend.snapshot().dictation.session_id.is_some() {
-                return Err("录音进行中，先停止再清空历史".to_string());
-            }
-            let entries = backend.list_history().map_err(|error| error.to_string())?;
-            backend.clear_history().map_err(|error| error.to_string())?;
-
-            for entry in entries {
-                if entry.source != openless_core::HistorySource::QuickNote {
-                    remove_recording_files(backend.data_dir(), &entry.id)?;
-                }
-            }
+            let backend = backend.ok_or("后端未就绪")?;
+            openless_core::recording_retention::delete_history_with_recordings(backend, None)
+                .map_err(|error| error.to_string())?;
             Ok(json!({ "cleared": true }))
         }
         "delete_history_entry" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let id = required_str(_args, "id")?.to_string();
-            if backend
-                .snapshot()
-                .dictation
-                .session_id
-                .is_some_and(|active| active.to_string() == id)
-            {
-                return Err("这条正在录音，先停止或取消再删除".to_string());
-            }
-            openless_linux_host::recording_path(backend.data_dir(), &id)
-                .map_err(|e| e.to_string())?;
-            backend
-                .delete_history(&id)
+            let backend = backend.ok_or("后端未就绪")?;
+            let id = required_str(_args, "id")?;
+            openless_core::recording_retention::delete_history_with_recordings(backend, Some(id))
                 .map_err(|error| error.to_string())?;
-            remove_recording_files(backend.data_dir(), &id)?;
             Ok(json!({ "deleted": true }))
         }
         "set_vocab_enabled" => {

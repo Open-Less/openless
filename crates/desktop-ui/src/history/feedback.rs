@@ -443,10 +443,89 @@ impl Workspace {
                 )),
         )
     }
+    pub(super) fn inspect_materials(
+        &mut self,
+        id: String,
+        references: Vec<openless_core::HistoryReference>,
+        cx: &mut Context<Self>,
+    ) {
+        self.history.materials_inspected = true;
+        let generation = self.history.generation;
+        let revision = self.history.materials_revision;
+        let root = self.desktop.core.data_dir().to_owned();
+        let lookup_id = id.clone();
+        self.work(
+            cx,
+            async move {
+                Ok(tokio::task::spawn_blocking(move || {
+                    openless_core::recording_retention::resolve_history_materials(
+                        &root,
+                        &lookup_id,
+                        &references,
+                    )
+                })
+                .await?)
+            },
+            move |s, result, _| {
+                if s.history.generation == generation
+                    && s.history.materials_revision == revision
+                    && s.selected.as_deref() == Some(id.as_str())
+                    && let Ok(resolved) = result
+                {
+                    let had_any = s
+                        .history
+                        .verified_materials
+                        .iter()
+                        .any(|(entry_id, _)| entry_id == &id);
+                    if had_any || !resolved.is_empty() {
+                        s.history
+                            .verified_materials
+                            .retain(|(entry_id, _)| entry_id != &id);
+                        for (sequence, _) in resolved {
+                            s.history.verified_materials.insert((id.clone(), sequence));
+                        }
+                        s.history.materials_revision =
+                            s.history.materials_revision.wrapping_add(1);
+                    }
+                }
+            },
+        )
+    }
+
+    fn preview_material(
+        &mut self,
+        id: String,
+        sequence: u32,
+        file_name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let root = self.desktop.core.data_dir().to_owned();
+        let lookup_id = id.clone();
+        self.work(
+            cx,
+            async move {
+                Ok(tokio::task::spawn_blocking(move || {
+                    openless_core::recording_retention::locate_history_material(
+                        &root,
+                        &lookup_id,
+                        &file_name,
+                    )
+                })
+                .await?)
+            },
+            move |s, result, cx| {
+                if let Ok(Some(path)) = result {
+                    cx.open_with_system(&path);
+                } else if s.history.verified_materials.remove(&(id, sequence)) {
+                    s.history.materials_revision = s.history.materials_revision.wrapping_add(1);
+                }
+            },
+        );
+    }
+
     pub(super) fn materials_for(&self, ws: &Entity<Workspace>, r: &DictationSession) -> Div {
         let p = self.p;
         let mut image = 0;
-        let mut cache = self.history.material_paths.borrow_mut();
         col()
             .gap(dp(7.))
             .pt(dp(10.))
@@ -469,24 +548,15 @@ impl Workspace {
                         .unwrap_or_default()
                         .into()
                 };
-                let path = if let Some(file) = reference.stored_file.as_deref() {
-                    let cache_key = (r.id.clone(), reference.sequence);
-                    cache
-                        .entry(cache_key)
-                        .or_insert_with(|| {
-                            openless_core::history::history_material_file_path(
-                                self.desktop.core.data_dir(),
-                                &r.id,
-                                file,
-                            )
-                            .filter(|path| {
-                                path.ancestors().take(3).all(|p| !p.is_symlink()) && path.is_file()
-                            })
-                        })
-                        .clone()
-                } else {
-                    None
-                };
+                let stored_file = reference
+                    .stored_file
+                    .as_deref()
+                    .filter(|_| {
+                        self.history
+                            .verified_materials
+                            .contains(&(r.id.clone(), reference.sequence))
+                    })
+                    .map(str::to_owned);
                 row()
                     .gap(dp(8.))
                     .p(dp(8.))
@@ -498,8 +568,9 @@ impl Workspace {
                             .line_clamp(3)
                             .text_ellipsis(),
                     )
-                    .when_some(path, |d, path| {
+                    .when_some(stored_file, |d, file_name| {
                         let id = r.id.clone();
+                        let preview_id = r.id.clone();
                         let seq = reference.sequence;
                         let group: SharedString = format!("history-img-{idx}").into();
                         d.child(
@@ -518,8 +589,13 @@ impl Workspace {
                                         Placement::Top,
                                     )
                                     .rounded(radius::sm())
-                                    .on_press(Self::ws_click(ws, move |_, _, cx| {
-                                        cx.open_with_system(&path)
+                                    .on_press(Self::ws_click(ws, move |s, _, cx| {
+                                        s.preview_material(
+                                            preview_id.clone(),
+                                            seq,
+                                            file_name.clone(),
+                                            cx,
+                                        )
                                     })),
                                 )
                                 .child(
@@ -544,16 +620,26 @@ impl Workspace {
                                             move |s, _, cx| {
                                                 let core = s.desktop.core.clone();
                                                 let id = target.clone();
+                                                let removed_id = target.clone();
                                                 s.save_dialog(
                                                     cx,
                                                     async move {
-                                                        Ok(core
-                                                            .delete_history_reference_image(
+                                                        Ok(tokio::task::spawn_blocking(move || {
+                                                            core.delete_history_reference_image(
                                                                 &id, seq,
-                                                            )?)
+                                                            )
+                                                        })
+                                                        .await??)
                                                     },
-                                                    |s, _, cx| {
-                                                        s.history.material_paths.borrow_mut().clear();
+                                                    move |s, _, cx| {
+                                                        s.history
+                                                            .verified_materials
+                                                            .remove(&(removed_id, seq));
+                                                        s.history.materials_inspected = false;
+                                                        s.history.materials_revision = s
+                                                            .history
+                                                            .materials_revision
+                                                            .wrapping_add(1);
                                                         s.toast(
                                                             s.t("common.deleted"),
                                                             false,

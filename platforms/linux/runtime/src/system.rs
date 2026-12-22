@@ -4,7 +4,7 @@ use std::process::{Command, Output, Stdio};
 
 use serde_json::{json, Value};
 
-use crate::{find_recording, required_str, Host};
+use crate::{required_str, Host};
 
 pub(crate) enum Picker<'a> {
     Directory { title: &'a str },
@@ -333,16 +333,14 @@ pub(crate) fn dispatch(host: &Host, command: &str, args: &Value) -> Option<Resul
             }
             "export_audio_recording" => {
                 let id = required_str(args, "sessionId")?;
-                uuid::Uuid::parse_str(id).map_err(|_| "Invalid recording session ID")?;
+                let file_name = openless_core::recording_retention::recording_export_file_name(id)
+                    .ok_or("Invalid recording session ID")?;
                 let entry = backend
                     .list_history()
                     .map_err(|e| e.to_string())?
                     .into_iter()
                     .find(|entry| entry.id == id)
                     .ok_or("History entry not found")?;
-                let source =
-                    find_recording(backend.data_dir(), id).ok_or("Recording archive not found")?;
-                let file_name = format!("openless-recording-{id}.wav");
                 let configured = backend.get_preferences().quick_note_export_directory;
                 let destination = if entry.source == openless_core::HistorySource::QuickNote
                     && !configured.trim().is_empty()
@@ -351,7 +349,6 @@ pub(crate) fn dispatch(host: &Host, command: &str, args: &Value) -> Option<Resul
                     if !directory.is_absolute() {
                         return Err("Export directory must be absolute".into());
                     }
-                    std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
                     directory.join(file_name)
                 } else {
                     pick(Picker::Save {
@@ -360,10 +357,9 @@ pub(crate) fn dispatch(host: &Host, command: &str, args: &Value) -> Option<Resul
                     })?
                     .ok_or("user cancelled")?
                 };
-                let bytes = std::fs::read(source).map_err(|e| e.to_string())?;
-                let saved = openless_linux_host::atomic_save(&destination, &bytes)
+                openless_core::recording_retention::export_recording(backend.data_dir(), id, &destination)
                     .map_err(|e| e.to_string())?;
-                Ok(json!(saved))
+                Ok(json!(destination))
             }
             _ => unreachable!("known command must have an implementation"),
         }

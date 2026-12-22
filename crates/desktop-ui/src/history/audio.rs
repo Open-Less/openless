@@ -1,9 +1,7 @@
 use super::*;
 use crate::Transport;
-use anyhow::{Result, ensure};
 use std::{
     cell::Cell,
-    fs,
     path::{Path, PathBuf},
     rc::Rc,
     sync::atomic::Ordering,
@@ -166,27 +164,6 @@ impl Render for AudioPlayerView {
     }
 }
 
-fn archives(root: &Path, id: &str) -> Vec<PathBuf> {
-    if !uuid::Uuid::parse_str(id).is_ok_and(|u| u.to_string() == id) {
-        return vec![];
-    }
-    [root.join("recordings"), root.join("quick-notes/recordings")]
-        .into_iter()
-        .filter(|dir| {
-            !dir.ancestors()
-                .take_while(|a| *a != root)
-                .any(Path::is_symlink)
-        })
-        .map(|dir| dir.join(format!("{id}.wav")))
-        .collect()
-}
-fn archive(root: &Path, id: &str) -> Result<PathBuf> {
-    archives(root, id)
-        .into_iter()
-        .find(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_file() && m.len() > 44))
-        .ok_or_else(|| anyhow::anyhow!("Recording not found"))
-}
-
 impl Workspace {
     pub(super) fn delete_history(
         &mut self,
@@ -220,45 +197,21 @@ impl Workspace {
                     cx,
                     async move {
                         tokio::task::spawn_blocking(move || {
-                            let state = core.snapshot();
-                            let active = state.dictation.session_id.into_iter().chain(
-                                state
-                                    .processing_dictations
-                                    .iter()
-                                    .filter_map(|job| job.session_id),
-                            );
-                            for session in active {
-                                ensure!(
-                                    id.as_deref().is_some_and(|i| i != session.to_string()),
-                                    "{err_recording}"
-                                );
-                            }
-                            let entries = core.list_history()?;
-                            let ids = if let Some(id) = id {
-                                ensure!(entries.iter().any(|r| r.id == id), "{err_missing}");
-                                core.delete_history(&id)?;
-                                vec![id]
-                            } else {
-                                let ids = entries
-                                    .into_iter()
-                                    .filter(|r| r.source != HistorySource::QuickNote)
-                                    .map(|r| r.id)
-                                    .collect();
-                                core.clear_history()?;
-                                ids
-                            };
-                            for entry in ids {
-                                for wav in archives(core.data_dir(), &entry) {
-                                    for path in [wav.with_extension("raw.wav"), wav] {
-                                        if let Err(error) = fs::remove_file(path)
-                                            && error.kind() != std::io::ErrorKind::NotFound
-                                        {
-                                            log::warn!("Recording cleanup: {error}");
-                                        }
-                                    }
+                            openless_core::recording_retention::delete_history_with_recordings(
+                                &core,
+                                id.as_deref(),
+                            )
+                            .map_err(|error| match error {
+                                openless_core::recording_retention::HistoryDeleteError::ActiveRecording => {
+                                    anyhow::anyhow!("{err_recording}")
                                 }
-                            }
-                            Ok(())
+                                openless_core::recording_retention::HistoryDeleteError::EntryUnavailable => {
+                                    anyhow::anyhow!("{err_missing}")
+                                }
+                                openless_core::recording_retention::HistoryDeleteError::Storage(error) => {
+                                    anyhow::Error::from(error)
+                                }
+                            })
                         })
                         .await?
                     },
@@ -286,16 +239,18 @@ impl Workspace {
         self.work(
             cx,
             async move {
-                tokio::task::spawn_blocking(move || {
-                    let Ok(path) = archive(&root, &id) else {
-                        return Ok(None);
-                    };
-                    let wav = hound::WavReader::open(path)?;
-                    let rate = wav.spec().sample_rate;
-                    ensure!(rate != 0 && wav.duration() > 0, "Empty recording");
-                    Ok(Some(wav.duration() as u64 * 1000 / u64::from(rate)))
+                let inspected = tokio::task::spawn_blocking(move || {
+                    openless_core::recording_retention::inspect_recording(&root, &id)
                 })
-                .await?
+                .await?;
+                match inspected {
+                    Ok(Some(info)) => Ok(Some(info.duration_ms)),
+                    Ok(None)
+                    | Err(openless_core::recording_retention::RecordingArchiveError::UnsafePath) => {
+                        Ok(None)
+                    }
+                    Err(error) => Err(anyhow::Error::from(error)),
+                }
             },
             move |s, result, _| {
                 if s.history.generation == generation
@@ -334,7 +289,10 @@ impl Workspace {
             .map(Entity::downgrade);
         let key = id.to_string();
         let state = controls.clone();
-        let job = tokio::task::spawn_blocking(move || platform.play(archive(&root, &key)?, state));
+        let job = tokio::task::spawn_blocking(move || {
+            let path = openless_core::recording_retention::locate_recording(&root, &key)?;
+            platform.play(path, state)
+        });
         cx.spawn(async move |view, cx| {
             while !job.is_finished() {
                 Timer::after(Duration::from_millis(
@@ -430,7 +388,10 @@ impl Workspace {
     }
 
     pub(super) fn export_audio(&mut self, id: &str, notes: bool, cx: &mut Context<Self>) {
-        let file = format!("openless-recording-{id}.wav");
+        let Some(file) = openless_core::recording_retention::recording_export_file_name(id) else {
+            self.toast(self.t("history.exportError"), true, cx);
+            return;
+        };
         let name = self.prefs.quick_note_export_directory.trim();
         let dir = if notes && !name.is_empty() {
             Some(PathBuf::from(name))
@@ -462,13 +423,13 @@ impl Workspace {
                     }
                 }
             } else {
-                dir.unwrap().join(file)
+                dir.unwrap().join(&file)
             };
             let display = path
                 .file_name()
                 .and_then(|n| n.to_str())
                 .map(str::to_owned)
-                .unwrap_or_else(|| format!("openless-recording-{id}.wav"));
+                .unwrap_or(file);
             let progress_id = view
                 .update(cx, |s, cx| {
                     let msg = s
@@ -478,21 +439,8 @@ impl Workspace {
                 })
                 .unwrap_or(0);
             let reveal_path = path.clone();
-            let exported = tokio::task::spawn_blocking(move || -> Result<()> {
-                let source = archive(&root, &id)?;
-                ensure!(
-                    source != path,
-                    "Choose a location outside the recording archive"
-                );
-                let mut input = fs::File::open(&source)?;
-                let parent = path
-                    .parent()
-                    .ok_or_else(|| anyhow::anyhow!("Invalid export path"))?;
-                fs::create_dir_all(parent)?;
-                let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-                std::io::copy(&mut input, &mut temp)?;
-                temp.persist(path)?;
-                Ok(())
+            let exported = tokio::task::spawn_blocking(move || {
+                openless_core::recording_retention::export_recording(&root, &id, &path)
             })
             .await;
             let _ = view.update(cx, |s, cx| match exported {
@@ -586,13 +534,9 @@ impl Workspace {
         self.work(
             cx,
             async move {
-                openless_core::history_retranscription::retranscribe_recording_with_path(
-                    &core,
-                    id,
-                    |key| archive(core.data_dir(), key).map_err(|e| e.to_string()),
-                )
-                .await
-                .map_err(anyhow::Error::msg)
+                openless_core::history_retranscription::retranscribe_recording(&core, id)
+                    .await
+                    .map_err(anyhow::Error::msg)
             },
             move |s, result, cx| {
                 let still_here =

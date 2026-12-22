@@ -219,7 +219,8 @@ pub fn remove_history_materials(data_dir: &Path, session_id: &str) {
     let Some(dir) = history_materials_session_dir(data_dir, session_id) else {
         return;
     };
-    if fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink())
+    if fs::symlink_metadata(history_materials_root(data_dir)).is_ok_and(|m| m.is_dir())
+        && fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir())
     {
         let _ = fs::remove_dir_all(&dir);
     }
@@ -484,18 +485,19 @@ impl HistoryStore {
             .collect())
     }
 
-    pub fn delete(&self, id: &str) -> Result<(), BackendError> {
+    pub fn delete(&self, id: &str) -> Result<bool, BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
             self.path(),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
                 let removed = self.write_locked(|tx| crate::store::history_rows::delete(tx, id))?;
-                let _ = removed;
-                if let Some(data_dir) = self.data_dir() {
-                    remove_history_materials(data_dir, id);
+                if removed > 0 {
+                    if let Some(data_dir) = self.data_dir() {
+                        remove_history_materials(data_dir, id);
+                    }
                 }
-                Ok(())
+                Ok(removed > 0)
             },
         )
     }

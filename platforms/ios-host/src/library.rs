@@ -19,31 +19,20 @@ use crate::voice::read_staged_pcm_bytes;
 
 const MAX_VOCABULARY_PHRASE_CHARS: usize = 64;
 
-fn recordings_dir(backend: &OpenLessBackend) -> PathBuf {
-    backend.data_dir().join("recordings")
+fn recording_path_for(backend: &OpenLessBackend, entry: &openless_core::DictationSession) -> Option<PathBuf> {
+    openless_core::recording_retention::locate_history_recording(backend.data_dir(), entry).ok()
 }
 
-fn valid_recording_id(id: &str) -> bool {
-    !id.is_empty() && !id.contains(['/', '\\']) && !id.contains("..")
-}
-
-fn recording_path_for(backend: &OpenLessBackend, id: &str) -> Option<PathBuf> {
-    let id = id.trim();
-    if !valid_recording_id(id) {
-        return None;
-    }
-    let path = recordings_dir(backend).join(format!("{id}.wav"));
-    path.is_file().then_some(path)
-}
-
-fn remove_recording_files(backend: &OpenLessBackend, id: &str) {
-    if !valid_recording_id(id) {
-        return;
-    }
-    let dir = recordings_dir(backend);
-    for suffix in [".wav", ".raw.wav"] {
-        let path = dir.join(format!("{id}{suffix}"));
-        let _ = std::fs::remove_file(path);
+fn delete_archived_history(backend: &OpenLessBackend, id: Option<&str>) -> Result<bool, BackendError> {
+    use openless_core::recording_retention::{delete_history_with_recordings, HistoryDeleteError};
+    match delete_history_with_recordings(backend, id) {
+        Ok(()) => Ok(true),
+        Err(HistoryDeleteError::EntryUnavailable) => Ok(false),
+        Err(HistoryDeleteError::Storage(error)) => Err(error),
+        Err(HistoryDeleteError::ActiveRecording) => Err(BackendError::new(
+            BackendErrorCode::InvalidState,
+            "stop the active recording before deleting it",
+        )),
     }
 }
 
@@ -185,7 +174,7 @@ pub fn list_history(backend: &OpenLessBackend, args: Value) -> Result<Value, Bac
         .skip(offset)
         .take(limit)
         .map(|mut entry| {
-            let has_audio = recording_path_for(backend, &entry.id).is_some();
+            let has_audio = recording_path_for(backend, &entry).is_some();
             entry.has_audio_recording = Some(has_audio);
             entry
         })
@@ -211,7 +200,7 @@ pub fn get_history_detail(backend: &OpenLessBackend, args: Value) -> Result<Valu
         .ok_or_else(|| {
             BackendError::new(BackendErrorCode::InvalidArgument, "history entry not found")
         })?;
-    let audio_path = recording_path_for(backend, &entry.id);
+    let audio_path = recording_path_for(backend, &entry);
     entry.has_audio_recording = Some(audio_path.is_some());
     Ok(json!({
         "entry": entry,
@@ -227,7 +216,9 @@ pub fn get_history_audio_path(
         .as_str()
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| BackendError::new(BackendErrorCode::InvalidArgument, "id is required"))?;
-    let path = recording_path_for(backend, id);
+    let path = backend.list_history()?.into_iter()
+        .find(|item| item.id == id)
+        .and_then(|entry| recording_path_for(backend, &entry));
     Ok(json!({
         "id": id,
         "available": path.is_some(),
@@ -250,7 +241,7 @@ pub async fn retranscribe_history(
         .ok_or_else(|| {
             BackendError::new(BackendErrorCode::InvalidArgument, "history entry not found")
         })?;
-    let audio_path = recording_path_for(backend, id).ok_or_else(|| {
+    let audio_path = recording_path_for(backend, &entry).ok_or_else(|| {
         BackendError::new(
             BackendErrorCode::InvalidState,
             "audio recording is not available for this history entry",
@@ -339,17 +330,15 @@ pub fn delete_history(backend: &OpenLessBackend, args: Value) -> Result<Value, B
     let ids = extract_string_ids(&args)?;
     let mut deleted = 0usize;
     for id in ids {
-        backend.delete_history(&id)?;
-        remove_recording_files(backend, &id);
-        deleted += 1;
+        if delete_archived_history(backend, Some(&id))? {
+            deleted += 1;
+        }
     }
     Ok(json!({ "deleted": deleted }))
 }
 
 pub fn clear_history(backend: &OpenLessBackend) -> Result<Value, BackendError> {
-    for id in backend.clear_history_with_removed_ids()? {
-        remove_recording_files(backend, &id);
-    }
+    delete_archived_history(backend, None)?;
     Ok(json!({ "cleared": true }))
 }
 
