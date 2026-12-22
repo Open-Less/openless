@@ -1463,26 +1463,11 @@ class ImeLiveSession(
             } }
             return
         }
-        if (nativePinyinReady && !english && !literalDraft && !toolEditor &&
+        if (!english && !literalDraft && !toolEditor &&
             initialPro.optString("scheme", "full") == "full" && !t9Enabled &&
             ImePinyinRecall.isSpelling(source)) {
-            val frame = JSONObject().put("version", 1).put("request", event.toString())
-                .put("command", JSONObject().put("command", "text_candidates")
-                    .put("request", JSONObject().put("raw", source)
-                        .put("context", "").put("scheme", "full"))).toString()
-            val outer = runCatching { JSONObject(native("dispatch", handle, frame)) }.getOrNull()
-            val response = outer?.optString("response")?.let { runCatching { JSONObject(it) }.getOrNull() }
-            val events = response?.optJSONArray("events")
-            val rows = (0 until (events?.length() ?: 0)).asSequence().mapNotNull { index ->
-                val eventJson = events?.optJSONObject(index) ?: return@mapNotNull null
-                if (eventJson.optString("event") != "text_candidates") return@mapNotNull null
-                val candidate = eventJson.optJSONObject("candidate") ?: eventJson
-                val text = candidate.optString("text")
-                if (text.isEmpty()) null else ImeLiveRow(candidate.optString("id", "native:$index"), text, revision)
-            }.toList()
-            if (event != epoch.get() || source != raw) return
-            lastRows = rows
-            render(source, rows, "", event)
+            command(JSONObject().put("command", "query_native_candidates")
+                .put("scope", scope).put("revision", revision), tolerate = true, candidateEvent = event)
             return
         }
         val plan=command(JSONObject().put("command","plan_pro").put("scope",scope).put("input",source).put("english",english||literalDraft),paint=false)
