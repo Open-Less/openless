@@ -398,12 +398,12 @@ class NativeMainActivityTest {
     }
     @Test fun capabilityFailureStaysOnStartupErrorInsteadOfTreatingRunningBackendAsReady() {
         host.failCapabilities = true
-        val activity = start()
-        // Flush the capability result before advancing Robolectric's paused frame clock;
-        // otherwise Compose can still expose the initial connecting panel to this test.
-        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
-        mainLooper().idleFor(32, java.util.concurrent.TimeUnit.MILLISECONDS)
-        layout(activity)
+        // Resolve the failed cold start before attaching the window to the paused Compose clock.
+        val owner = Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
+        controller = owner
+        repeat(10) { host.drainWorker(); mainLooper().idle() }
+        val activity = owner.visible().get()
+        settle()
         // The default Views host embeds a Compose startup/recovery panel.
         val startup = all(root(activity)).filterIsInstance<androidx.compose.ui.node.RootForTest>().single()
         fun containsError(node: androidx.compose.ui.semantics.SemanticsNode): Boolean {
