@@ -18,6 +18,9 @@ anyhow = "1"
 base64 = "0.23"
 chrono = { version = "0.4", features = ["serde"] }
 futures-util = "0.3"
+getrandom = "0.4.3"
+hex = "0.4.3"
+http = "1"
 log = "0.4"
 parking_lot = "0.12"
 reqwest = { version = "0.12", default-features = false, features = ["stream"] }

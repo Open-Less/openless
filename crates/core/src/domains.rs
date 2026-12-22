@@ -1432,15 +1432,25 @@ pub struct RemoteInputServerBinding {
     pub ca_fingerprint_sha256: Option<String>,
 }
 
+/// Only digests of high-entropy browser secrets may outlive a listener.
+/// Short pairing codes are always process-local.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct PairedBrowser {
+    pub digest: [u8; 32],
+    pub expires_at: i64,
+}
+
+pub const BROWSER_PAIRING_LIFETIME_SECS: i64 = 30 * 24 * 60 * 60;
+
 /// Native transport and shared-dictation bridge. TLS, sockets, H5 assets and
 /// local address enumeration stay here; lifecycle/session rules stay in core.
 pub trait RemoteInputRuntimeAdapter: Send + Sync {
-    fn load_pairing_pin(
+    fn load_paired_browsers(
         &self,
-    ) -> BoxFuture<'static, Result<Option<crate::credentials::SecretValue>, BackendError>>;
-    fn persist_pairing_pin(
+    ) -> BoxFuture<'static, Result<Vec<PairedBrowser>, BackendError>>;
+    fn save_paired_browsers(
         &self,
-        pin: crate::credentials::SecretValue,
+        devices: Vec<PairedBrowser>,
     ) -> BoxFuture<'static, Result<(), BackendError>>;
     fn start_server(
         &self,
@@ -1499,7 +1509,7 @@ pub trait RemoteInputApi: Send + Sync {
     fn read_pairing_pin(
         &self,
     ) -> BoxFuture<'static, Result<crate::credentials::SecretValue, BackendError>>;
-    fn regenerate_pairing_pin(&self) -> BoxFuture<'static, Result<(), BackendError>>;
+    fn revoke_paired_browsers(&self) -> BoxFuture<'static, Result<(), BackendError>>;
     fn set_locale(&self, locale: String) -> BoxFuture<'static, Result<(), BackendError>>;
     fn list_local_ips(&self) -> BoxFuture<'static, Result<Vec<String>, BackendError>>;
     fn configure(
@@ -1513,6 +1523,7 @@ pub trait RemoteInputApi: Send + Sync {
         _connection_id: SessionId,
         _peer: String,
         _pin: crate::credentials::SecretValue,
+        _browser_cookie: Option<crate::credentials::SecretValue>,
     ) -> BoxFuture<'static, Result<RemoteAuthResult, BackendError>> {
         unsupported("remote input")
     }
@@ -2202,7 +2213,7 @@ impl RemoteInputApi for UnsupportedDomainServices {
     ) -> BoxFuture<'static, Result<crate::credentials::SecretValue, BackendError>> {
         unsupported("remote input")
     }
-    fn regenerate_pairing_pin(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+    fn revoke_paired_browsers(&self) -> BoxFuture<'static, Result<(), BackendError>> {
         unsupported("remote input")
     }
     fn set_locale(&self, _: String) -> BoxFuture<'static, Result<(), BackendError>> {

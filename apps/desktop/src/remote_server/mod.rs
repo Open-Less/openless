@@ -11,6 +11,7 @@ use axum::{
     Router,
 };
 use hyper_util::rt::{TokioExecutor, TokioIo};
+use openless_desktop_host::remote_server::browser;
 use serde::Serialize;
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
@@ -60,53 +61,6 @@ impl RemoteServerHandle {
     }
 }
 
-pub fn generate_pin() -> String {
-    const LIMIT: u32 = u32::MAX - (u32::MAX % 1_000_000);
-    loop {
-        let b = uuid::Uuid::new_v4().into_bytes();
-        let n = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-        if n < LIMIT {
-            return format!("{:06}", n % 1_000_000);
-        }
-    }
-}
-
-fn pin_path(app: &AppHandle) -> Option<std::path::PathBuf> {
-    desktop_host::config_dir(app)
-        .ok()
-        .map(|d| d.join("remote-input-pin.txt"))
-}
-
-#[cfg_attr(
-    target_os = "macos",
-    path = "../../../../platforms/macos/host/src/remote_server/pin_persistence.rs"
-)]
-#[cfg_attr(
-    windows,
-    path = "../../../../platforms/windows/host/src/remote_server/pin_persistence.rs"
-)]
-mod pin_persistence;
-
-pub fn load_or_create_pin(app: &AppHandle) -> std::io::Result<String> {
-    let path = pin_path(app).ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "OpenLess config directory is unavailable",
-        )
-    })?;
-    pin_persistence::load_or_create_pin_at_path(&path, generate_pin)
-}
-
-pub fn save_pin(app: &AppHandle, pin: &str) -> std::io::Result<()> {
-    let path = pin_path(app).ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "OpenLess config directory is unavailable",
-        )
-    })?;
-    pin_persistence::persist_pin_atomically(&path, pin)
-}
-
 fn is_private_lan(ip: &Ipv4Addr) -> bool {
     let o = ip.octets();
     !ip.is_loopback()
@@ -138,7 +92,6 @@ pub fn access_urls(port: u16) -> Vec<String> {
         .map(|ip| format!("https://{ip}:{port}"))
         .collect()
 }
-
 
 struct WsState {
     backend: Arc<openless_core::OpenLessBackend>,
@@ -217,7 +170,10 @@ fn build_router(state: Arc<WsState>) -> Router {
         .with_state(state)
 }
 
-async fn index_handler(State(state): State<Arc<WsState>>) -> impl IntoResponse {
+async fn index_handler(
+    headers: axum::http::HeaderMap,
+    State(state): State<Arc<WsState>>,
+) -> impl IntoResponse {
     let lang = state
         .backend
         .services()
@@ -230,10 +186,14 @@ async fn index_handler(State(state): State<Arc<WsState>>) -> impl IntoResponse {
     } else {
         "toggle"
     };
-    Html(
-        assets::INDEX_HTML
-            .replace("%%OL_LANG%%", &lang)
-            .replace("%%OL_DEFAULT_MODE%%", default_mode),
+    let response_headers = browser::page_headers(&headers);
+    (
+        response_headers,
+        Html(
+            assets::INDEX_HTML
+                .replace("%%OL_LANG%%", &lang)
+                .replace("%%OL_DEFAULT_MODE%%", default_mode),
+        ),
     )
 }
 
@@ -329,12 +289,24 @@ pub async fn start(cfg: RemoteServerConfig) -> Result<RemoteServerHandle, String
 }
 
 async fn ws_upgrade(
+    headers: axum::http::HeaderMap,
     State(state): State<Arc<WsState>>,
     axum::Extension(PeerIp(peer_ip)): axum::Extension<PeerIp>,
     ws: WebSocketUpgrade,
 ) -> impl IntoResponse {
     log::info!("[remote-input] WS 已升级：手机已通过 wss 接入（TLS/证书 OK）");
-    ws.on_upgrade(move |socket| handle_ws(socket, state, peer_ip))
+    let (browser_cookie, set_cookie) = match browser::websocket_cookie(&headers) {
+        Ok(pair) => pair,
+        Err(status) => return status.into_response(),
+    };
+    let mut response =
+        ws.on_upgrade(move |socket| handle_ws(socket, state, peer_ip, browser_cookie));
+    if let Some(cookie) = set_cookie {
+        response
+            .headers_mut()
+            .append(axum::http::header::SET_COOKIE, cookie);
+    }
+    response
 }
 
 fn send_json<T: Serialize>(value: &T) -> Message {
@@ -399,35 +371,49 @@ fn backend_event_to_phone(
 type PendingRemoteStop =
     futures_util::future::BoxFuture<'static, Result<(), openless_core::BackendError>>;
 
-async fn handle_ws(mut socket: WebSocket, state: Arc<WsState>, peer_ip: IpAddr) {
+async fn handle_ws(
+    mut socket: WebSocket,
+    state: Arc<WsState>,
+    peer_ip: IpAddr,
+    browser_cookie: Option<openless_core::SecretValue>,
+) {
     let connection_id = openless_core::SessionId::new();
-    let wants_partials;
-    let authed = match tokio::time::timeout(Duration::from_secs(15), socket.recv()).await {
-        Ok(Some(Ok(Message::Text(txt)))) => {
-            let candidate = parse_hello_pin(&txt);
-            wants_partials = parse_hello_partials(&txt);
-            match state
-                .backend
-                .services()
-                .remote_input
-                .authenticate(connection_id, peer_ip.to_string(), candidate)
+    let (authed, wants_partials) =
+        match tokio::time::timeout(Duration::from_secs(15), socket.recv()).await {
+            Ok(Some(Ok(Message::Text(txt)))) => {
+                match browser::authenticate_ws_hello(
+                    &txt,
+                    state.backend.services().remote_input.as_ref(),
+                    connection_id,
+                    peer_ip,
+                    browser_cookie,
+                )
                 .await
-            {
-                Ok(result) => result,
-                Err(error) => {
-                    log::warn!("[remote-input] authentication failed: {error}");
-                    return;
+                {
+                    Ok(result) => result,
+                    Err(error) => {
+                        log::warn!("[remote-input] authentication failed: {error}");
+                        return;
+                    }
                 }
             }
-        }
-        _ => return,
-    };
+            _ => return,
+        };
     match authed {
         openless_core::RemoteAuthResult::Ok => {
-            log::info!("[remote-input] 配对成功，进入录音会话");
-            let _ = socket
+            if socket
                 .send(send_json(&serde_json::json!({"type":"auth","ok":true})))
-                .await;
+                .await
+                .is_err()
+            {
+                let _ = state
+                    .backend
+                    .services()
+                    .remote_input
+                    .disconnect(connection_id)
+                    .await;
+                return;
+            }
         }
         openless_core::RemoteAuthResult::BadPin => {
             log::warn!("[remote-input] 配对码错误，已拒绝");
@@ -436,6 +422,7 @@ async fn handle_ws(mut socket: WebSocket, state: Arc<WsState>, peer_ip: IpAddr) 
                     &serde_json::json!({"type":"auth","ok":false,"reason":"bad-pin"}),
                 ))
                 .await;
+            let _ = socket.send(Message::Close(None)).await;
             return;
         }
         openless_core::RemoteAuthResult::Locked => {
@@ -445,6 +432,7 @@ async fn handle_ws(mut socket: WebSocket, state: Arc<WsState>, peer_ip: IpAddr) 
                     &serde_json::json!({"type":"auth","ok":false,"reason":"locked"}),
                 ))
                 .await;
+            let _ = socket.send(Message::Close(None)).await;
             return;
         }
     }
@@ -509,7 +497,12 @@ async fn handle_ws(mut socket: WebSocket, state: Arc<WsState>, peer_ip: IpAddr) 
                         }
                         if pending_stop.is_some() { receiving_audio = false; }
                     }
-                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                    Some(Ok(Message::Close(_))) => {
+                        // Tungstenite queues the reply when it reads a close frame.
+                        let _ = futures_util::SinkExt::flush(&mut socket).await;
+                        break;
+                    }
+                    None | Some(Err(_)) => break,
                     _ => {}
                 }
             }
@@ -705,28 +698,6 @@ async fn apply_remote_control(
     None
 }
 
-fn parse_hello_pin(txt: &str) -> openless_core::SecretValue {
-    let pin = serde_json::from_str::<serde_json::Value>(txt)
-        .ok()
-        .filter(|value| value.get("type").and_then(serde_json::Value::as_str) == Some("hello"))
-        .and_then(|value| {
-            value
-                .get("pin")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned)
-        })
-        .unwrap_or_default();
-    openless_core::SecretValue::new(pin)
-}
-
-fn parse_hello_partials(txt: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(txt)
-        .ok()
-        .filter(|value| value.get("type").and_then(serde_json::Value::as_str) == Some("hello"))
-        .and_then(|value| value.get("partials").and_then(serde_json::Value::as_bool))
-        .unwrap_or(false)
-}
-
 fn parse_audio_frame(
     frame: &[u8],
 ) -> Result<(openless_core::SessionId, u64, Vec<u8>), openless_core::BackendError> {
@@ -742,10 +713,7 @@ mod tests {
         RemoteInputConfig, RemoteInputService, SessionId,
     };
 
-    use super::{
-        apply_remote_control, backend_event_to_phone, parse_audio_frame, parse_hello_partials,
-        parse_hello_pin,
-    };
+    use super::{apply_remote_control, backend_event_to_phone, parse_audio_frame};
 
     fn backend() -> (
         OpenLessBackend,
@@ -791,7 +759,7 @@ mod tests {
         let pin = remote.read_pairing_pin().await.unwrap();
         assert_eq!(
             remote
-                .authenticate(connection_id, "127.0.0.1".to_string(), pin)
+                .authenticate(connection_id, "127.0.0.1".to_string(), pin, None)
                 .await
                 .unwrap(),
             RemoteAuthResult::Ok
@@ -891,6 +859,7 @@ mod tests {
                 connection,
                 "127.0.0.1".into(),
                 remote.read_pairing_pin().await.unwrap(),
+                None,
             )
             .await
             .unwrap();
@@ -1012,12 +981,6 @@ mod tests {
             serde_json::json!({"type":"partial", "text":"您好", "offset":1, "final":false})
         );
         assert_eq!(owner, Some(session), "实时文字不结束会话所有权");
-
-        assert!(parse_hello_partials(
-            r#"{"type":"hello","pin":"123456","partials":true}"#
-        ));
-        assert!(!parse_hello_partials(r#"{"type":"hello","pin":"123456"}"#));
-        assert!(!parse_hello_partials(r#"{"type":"other","partials":true}"#));
     }
 
     #[test]
@@ -1038,8 +1001,5 @@ mod tests {
             parse_audio_frame(&frame).unwrap_err().code,
             BackendErrorCode::InvalidArgument
         );
-        assert!(parse_hello_pin(r#"{"type":"other","pin":"123456"}"#)
-            .expose_secret()
-            .is_empty());
     }
 }

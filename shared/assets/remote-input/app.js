@@ -17,7 +17,7 @@
       title: 'OpenLess 远程输入',
       brandTitle: 'OpenLess 远程输入',
       brandSub: '在手机上录音，实时输入到电脑',
-      pinFieldLabel: '配对码（电脑上显示的 6\u00A0位数字）',
+      pinFieldLabel: '配对码（电脑上的 6\u00A0位一次性数字）',
       btnConnect: '连接',
       btnConnecting: '连接中…',
       modeToggle: '点按',
@@ -44,8 +44,9 @@
       cancelled: '已取消',
       connLost: '连接已断开',
       errPinFormat: '请输入 6\u00A0位数字配对码。',
-      errPinWrong: '配对码错误，请重试。',
-      errPinLocked: '配对已锁定，请在电脑上重新生成配对码。',
+      errPinWrong: '配对码错误或已过期，请输入电脑上显示的最新 6\u00A0位配对码。',
+      errPairExpired: '配对已过期或被拒绝，请输入电脑上显示的最新 6\u00A0位配对码。',
+      errPinLocked: '配对尝试过多已暂时锁定，配对码会自动更换。请稍候再试。',
       errConnFail: '连接失败。多半是手机未信任电脑证书，请先信任证书后重试。',
       errConnCreate: '无法建立连接，请检查网络。',
       errConnTimeout: '连接超时。多半是手机未信任电脑证书，请按下方说明信任后重试。',
@@ -64,7 +65,7 @@
       helpVerify:
         '先打开电脑上的 OpenLess 远程输入设置，保留“本机根证书 SHA-256”。在手机系统证书详情中核对全部 64\u00A0个字符；不要使用本网页、描述文件名称或标识里的值作为证明。不一致或无法查看时，请停止并移除描述文件。描述文件必须只含一张根证书，不得有其他证书、VPN 或管理配置。',
       helpIos:
-        'iPhone / iPad：下载描述文件，在“设置 → 通用 → VPN 与设备管理”中打开它，选择“更多详细信息”中的证书并核对指纹。确认一致且没有额外配置后再安装，并到“通用 → 关于本机 → 证书信任设置”开启完全信任。若只能在安装后查看详情，先保持完全信任关闭，核对后再开启。完成后返回 Safari 刷新。',
+        'iPhone / iPad：下载描述文件，在“设置 → 通用 → VPN 与设备管理”中打开它，选择“更多详细信息”中的证书并核对指纹。确认一致且没有额外配置后再安装，并到“通用 → 关于本机 → 证书信任设置”开启完全信任。若只能在安装后查看详情，先保持完全信任关闭，核对后再开启。完成后返回 Safari 继续连接。',
       helpDownloadCert: '↓ iPhone：下载描述文件',
       helpDownloadAndroid: '↓ 安卓：下载 CA 证书',
       helpTrustWarning:
@@ -88,7 +89,7 @@
       title: 'OpenLess 遠端輸入',
       brandTitle: 'OpenLess 遠端輸入',
       brandSub: '在手機上錄音，即時輸入到電腦',
-      pinFieldLabel: '配對碼（電腦上顯示的 6\u00A0位數字）',
+      pinFieldLabel: '配對碼（電腦上的 6\u00A0位一次性數字）',
       btnConnect: '連線',
       btnConnecting: '連線中…',
       modeToggle: '點按',
@@ -115,8 +116,9 @@
       cancelled: '已取消',
       connLost: '連線已中斷',
       errPinFormat: '請輸入 6\u00A0位數字配對碼。',
-      errPinWrong: '配對碼錯誤，請重試。',
-      errPinLocked: '配對已鎖定，請在電腦上重新產生配對碼。',
+      errPinWrong: '配對碼錯誤或已過期，請輸入電腦上顯示的最新 6\u00A0位配對碼。',
+      errPairExpired: '配對已過期或遭拒，請輸入電腦上顯示的最新 6\u00A0位配對碼。',
+      errPinLocked: '配對嘗試過多已暫時鎖定，配對碼會自動更換。請稍候再試。',
       errConnFail: '連線失敗。多半是手機未信任電腦憑證，請先信任憑證後重試。',
       errConnCreate: '無法建立連線，請檢查網路。',
       errConnTimeout: '連線逾時。多半是手機未信任電腦憑證，請依下方說明信任後重試。',
@@ -135,7 +137,7 @@
       helpVerify:
         '先開啟電腦的 OpenLess 遠端輸入設定，保留「本機根憑證 SHA-256」。在手機系統憑證詳細資訊中核對全部 64\u00A0個字元；不要使用本網頁、描述檔名稱或識別碼中的值作為證明。不一致或無法查看時，請停止並移除描述檔。描述檔必須只含一張根憑證，不得有其他憑證、VPN 或管理設定。',
       helpIos:
-        'iPhone / iPad：下載描述檔，在「設定 → 一般 → VPN 與裝置管理」中開啟，選擇「更多詳細資訊」中的憑證並核對指紋。確認一致且沒有額外設定後再安裝，並到「一般 → 關於本機 → 憑證信任設定」開啟完全信任。若只能在安裝後查看詳細資訊，請先保持完全信任關閉，核對後再開啟。完成後返回 Safari 重新整理。',
+        'iPhone / iPad：下載描述檔，在「設定 → 一般 → VPN 與裝置管理」中開啟，選擇「更多詳細資訊」中的憑證並核對指紋。確認一致且沒有額外設定後再安裝，並到「一般 → 關於本機 → 憑證信任設定」開啟完全信任。若只能在安裝後查看詳細資訊，請先保持完全信任關閉，核對後再開啟。完成後返回 Safari 繼續連線。',
       helpDownloadCert: '↓ iPhone：下載描述檔',
       helpDownloadAndroid: '↓ Android：下載 CA 憑證',
       helpTrustWarning:
@@ -163,7 +165,7 @@
       title: 'OpenLess Remote Input',
       brandTitle: 'OpenLess Remote Input',
       brandSub: 'Record on your phone, type to your computer in real time',
-      pinFieldLabel: 'Pairing code (6\u00A0digits shown on your computer)',
+      pinFieldLabel: 'Pairing code (6\u00A0one-time digits on your computer)',
       btnConnect: 'Connect',
       btnConnecting: 'Connecting…',
       modeToggle: 'Tap',
@@ -190,8 +192,9 @@
       cancelled: 'Cancelled',
       connLost: 'Connection lost',
       errPinFormat: 'Please enter the 6-digit pairing code.',
-      errPinWrong: 'Wrong pairing code, please try again.',
-      errPinLocked: 'Pairing locked. Please regenerate the code on your computer.',
+      errPinWrong: 'Pairing code is incorrect or expired. Please enter the latest 6-digit code shown on your computer.',
+      errPairExpired: 'Pairing expired or was rejected. Please enter the latest 6-digit code shown on your computer.',
+      errPinLocked: 'Pairing is temporarily locked after too many attempts. The code rotates automatically; please wait and try again.',
       errConnFail:
         'Connection failed —\u00A0usually the phone does not trust the computer certificate. Trust it, then retry.',
       errConnCreate: 'Could not connect. Please check your network.',
@@ -212,7 +215,7 @@
       helpVerify:
         "Open Remote Input settings in OpenLess on the computer and keep its root CA SHA-256 visible. Compare all 64\u00A0characters in the phone's system certificate details; do not use a value from this page, a profile name or identifier as proof. If it differs or cannot be viewed, stop and remove the profile. Expect only one root certificate, with no additional certificates, VPN or management settings.",
       helpIos:
-        'iPhone / iPad: download the profile, open it in Settings → General → VPN & Device Management, then open More Details → certificate and verify its fingerprint. Only after it matches and no extra settings are present, install and enable full trust in General → About → Certificate Trust Settings. If details are available only after installation, leave full trust off until verified. Reload Safari afterwards.',
+        'iPhone / iPad: download the profile, open it in Settings → General → VPN & Device Management, then open More Details → certificate and verify its fingerprint. Only after it matches and no extra settings are present, install and enable full trust in General → About → Certificate Trust Settings. If details are available only after installation, leave full trust off until verified. Return to Safari to connect.',
       helpDownloadCert: '↓ iPhone: download profile',
       helpDownloadAndroid: '↓ Android: download CA',
       helpTrustWarning:
@@ -226,7 +229,7 @@
       title: 'Entrada remota de OpenLess',
       brandTitle: 'Entrada remota de OpenLess',
       brandSub: 'Graba desde el móvil y escribe en el ordenador en tiempo real',
-      pinFieldLabel: 'Código de emparejamiento (6 dígitos mostrados en el ordenador)',
+      pinFieldLabel: 'Código de un solo uso (6 dígitos en el ordenador)',
       btnConnect: 'Conectar',
       btnConnecting: 'Conectando…',
       modeToggle: 'Tocar',
@@ -253,8 +256,9 @@
       cancelled: 'Cancelado',
       connLost: 'Conexión perdida',
       errPinFormat: 'Introduce el código de emparejamiento de 6 dígitos.',
-      errPinWrong: 'El código no es correcto. Inténtalo de nuevo.',
-      errPinLocked: 'El emparejamiento está bloqueado. Genera otro código en el ordenador.',
+      errPinWrong: 'El código es incorrecto o ha caducado. Introduce el último código de 6 dígitos del ordenador.',
+      errPairExpired: 'El emparejamiento ha caducado o se ha rechazado. Introduce el último código de 6 dígitos del ordenador.',
+      errPinLocked: 'El emparejamiento está bloqueado temporalmente por demasiados intentos. El código cambia automáticamente; espera un momento e inténtalo de nuevo.',
       errConnFail:
         'No se pudo conectar. Comprueba que el móvil confía en el certificado del ordenador e inténtalo de nuevo.',
       errConnCreate: 'No se pudo establecer la conexión. Comprueba la red.',
@@ -289,7 +293,7 @@
       helpAndroid:
         'Android: descarga el certificado CA y verifica su SHA-256 completo en la vista previa de certificados del sistema antes de instalarlo. Si tu dispositivo no puede mostrar la huella antes de confiar, no lo instales desde esta página; usa un canal de transferencia de archivos ya autenticado. Los nombres de los menús varían según el dispositivo.',
       helpIos:
-        'iPhone / iPad: descarga el perfil, ábrelo en Ajustes → General → VPN y gestión de dispositivos y revisa su huella en Más detalles → certificado. Solo cuando coincida y no haya ajustes extra, instálalo y activa la confianza completa en General → Información → Ajustes de confianza de certificados. Si los detalles solo se ven tras instalar, deja la confianza completa desactivada hasta verificarlo. Después recarga Safari.',
+        'iPhone / iPad: descarga el perfil, ábrelo en Ajustes → General → VPN y gestión de dispositivos y revisa su huella en Más detalles → certificado. Solo cuando coincida y no haya ajustes extra, instálalo y activa la confianza completa en General → Información → Ajustes de confianza de certificados. Si los detalles solo se ven tras instalar, deja la confianza completa desactivada hasta verificarlo. Después vuelve a Safari para conectar.',
       helpDownloadCert: '↓ iPhone: descargar perfil',
       helpDownloadAndroid: '↓ Android: descargar certificado CA',
       helpTrustWarning:
@@ -303,7 +307,7 @@
       title: 'Saisie à distance OpenLess',
       brandTitle: 'Saisie à distance OpenLess',
       brandSub: 'Enregistrez sur votre téléphone et écrivez sur votre ordinateur en temps réel',
-      pinFieldLabel: 'Code de jumelage (6 chiffres affichés sur votre ordinateur)',
+      pinFieldLabel: 'Code de jumelage à usage unique (6 chiffres sur l’ordinateur)',
       btnConnect: 'Connecter',
       btnConnecting: 'Connexion…',
       modeToggle: 'Toucher',
@@ -332,8 +336,9 @@
       cancelled: 'Annulé',
       connLost: 'Connexion perdue',
       errPinFormat: 'Saisissez le code de jumelage à 6 chiffres.',
-      errPinWrong: 'Code incorrect. Réessayez.',
-      errPinLocked: 'Jumelage verrouillé. Générez un nouveau code sur votre ordinateur.',
+      errPinWrong: 'Code incorrect ou expiré. Saisissez le dernier code à 6 chiffres affiché sur votre ordinateur.',
+      errPairExpired: 'Le jumelage a expiré ou a été refusé. Saisissez le dernier code à 6 chiffres affiché sur votre ordinateur.',
+      errPinLocked: 'Le jumelage est temporairement verrouillé après trop de tentatives. Le code change automatiquement ; patientez puis réessayez.',
       errConnFail:
         'Connexion impossible. Vérifiez que le téléphone accepte le certificat de votre ordinateur, puis réessayez.',
       errConnCreate: 'Impossible de se connecter. Vérifiez votre réseau.',
@@ -368,7 +373,7 @@
       helpAndroid:
         'Android : téléchargez le certificat CA et vérifiez son SHA-256 complet dans l’aperçu des certificats du système avant de l’installer. Si votre appareil ne peut pas afficher l’empreinte avant l’approbation, ne l’installez pas depuis cette page ; utilisez un canal de transfert de fichiers déjà authentifié. Les noms des menus varient selon l’appareil.',
       helpIos:
-        'iPhone / iPad : téléchargez le profil, ouvrez-le dans Réglages → Général → VPN et gestion des appareils et vérifiez son empreinte dans Plus de détails → certificat. Installez-le et activez la confiance complète dans Général → Informations → Réglages de confiance des certificats uniquement si l’empreinte correspond et sans réglages supplémentaires. Si les détails ne sont visibles qu’après l’installation, laissez la confiance complète désactivée jusqu’à la vérification. Rechargez ensuite Safari.',
+        'iPhone / iPad : téléchargez le profil, ouvrez-le dans Réglages → Général → VPN et gestion des appareils et vérifiez son empreinte dans Plus de détails → certificat. Installez-le et activez la confiance complète dans Général → Informations → Réglages de confiance des certificats uniquement si l’empreinte correspond et sans réglages supplémentaires. Si les détails ne sont visibles qu’après l’installation, laissez la confiance complète désactivée jusqu’à la vérification. Revenez ensuite dans Safari pour vous connecter.',
       helpDownloadCert: '↓ iPhone : télécharger le profil',
       helpDownloadAndroid: '↓ Android : télécharger le certificat CA',
       helpTrustWarning:
@@ -382,7 +387,7 @@
       title: 'OpenLess Ferneingabe',
       brandTitle: 'OpenLess Ferneingabe',
       brandSub: 'Auf dem Smartphone aufnehmen und in Echtzeit am Computer schreiben',
-      pinFieldLabel: 'Kopplungscode (6 Ziffern auf dem Computer)',
+      pinFieldLabel: 'Einmaliger Kopplungscode (6 Ziffern auf dem Computer)',
       btnConnect: 'Verbinden',
       btnConnecting: 'Verbindung wird hergestellt…',
       modeToggle: 'Tippen',
@@ -411,8 +416,9 @@
       cancelled: 'Abgebrochen',
       connLost: 'Verbindung getrennt',
       errPinFormat: 'Gib den 6-stelligen Kopplungscode ein.',
-      errPinWrong: 'Der Code ist falsch. Versuche es erneut.',
-      errPinLocked: 'Die Kopplung ist gesperrt. Erstelle am Computer einen neuen Code.',
+      errPinWrong: 'Der Code ist falsch oder abgelaufen. Gib den aktuellen 6-stelligen Code auf dem Computer ein.',
+      errPairExpired: 'Die Kopplung ist abgelaufen oder wurde abgelehnt. Gib den aktuellen 6-stelligen Code auf dem Computer ein.',
+      errPinLocked: 'Die Kopplung ist nach zu vielen Versuchen vorübergehend gesperrt. Der Code wechselt automatisch; warte kurz und versuche es erneut.',
       errConnFail:
         'Die Verbindung ist fehlgeschlagen. Prüfe, ob das Smartphone dem Zertifikat des Computers vertraut, und versuche es erneut.',
       errConnCreate: 'Die Verbindung konnte nicht hergestellt werden. Prüfe dein Netzwerk.',
@@ -447,7 +453,7 @@
       helpAndroid:
         'Android: Lade das CA-Zertifikat herunter und prüfe vor der Installation den vollständigen SHA-256 in der System-Zertifikatsvorschau. Kann dein Gerät den Fingerabdruck vor dem Vertrauen nicht anzeigen, installiere nichts von dieser Seite; nutze stattdessen einen bereits authentifizierten Übertragungsweg. Die Menünamen unterscheiden sich je nach Gerät.',
       helpIos:
-        'iPhone / iPad: Lade das Konfigurationsprofil herunter, öffne es unter Einstellungen → Allgemein → VPN & Geräteverwaltung und prüfe seinen Fingerabdruck unter „Mehr Details“ → Zertifikat. Installiere es und aktiviere die volle Vertrauensstellung unter Allgemein → Info → Zertifikatsvertrauenseinstellungen erst, wenn er übereinstimmt und keine zusätzlichen Einstellungen vorhanden sind. Sind Details erst nach der Installation sichtbar, lasse die volle Vertrauensstellung bis zur Prüfung aus. Lade Safari danach neu.',
+        'iPhone / iPad: Lade das Konfigurationsprofil herunter, öffne es unter Einstellungen → Allgemein → VPN & Geräteverwaltung und prüfe seinen Fingerabdruck unter „Mehr Details“ → Zertifikat. Installiere es und aktiviere die volle Vertrauensstellung unter Allgemein → Info → Zertifikatsvertrauenseinstellungen erst, wenn er übereinstimmt und keine zusätzlichen Einstellungen vorhanden sind. Sind Details erst nach der Installation sichtbar, lasse die volle Vertrauensstellung bis zur Prüfung aus. Kehre danach zu Safari zurück, um dich zu verbinden.',
       helpDownloadCert: '↓ iPhone: Profil herunterladen',
       helpDownloadAndroid: '↓ Android: CA-Zertifikat herunterladen',
       helpTrustWarning:
@@ -474,7 +480,7 @@
       title: 'OpenLess リモート入力',
       brandTitle: 'OpenLess リモート入力',
       brandSub: 'スマホで録音し、リアルタイムでパソコンに入力',
-      pinFieldLabel: 'ペアリングコード（パソコンに表示される6桁の数字）',
+      pinFieldLabel: 'ペアリングコード（パソコンに表示される6桁のワンタイム数字）',
       btnConnect: '接続',
       btnConnecting: '接続中…',
       modeToggle: 'タップ',
@@ -501,8 +507,9 @@
       cancelled: 'キャンセルしました',
       connLost: '接続が切断されました',
       errPinFormat: '6桁の数字のペアリングコードを入力してください。',
-      errPinWrong: 'ペアリングコードが違います。もう一度お試しください。',
-      errPinLocked: 'ペアリングがロックされました。パソコンでコードを再生成してください。',
+      errPinWrong: 'ペアリングコードが違うか期限切れです。パソコンに表示されている最新の6桁のコードを入力してください。',
+      errPairExpired: 'ペアリングが期限切れか拒否されました。パソコンに表示されている最新の6桁のコードを入力してください。',
+      errPinLocked: '試行回数が多いためペアリングが一時的にロックされました。コードは自動的に切り替わります。しばらく待ってから再試行してください。',
       errConnFail:
         '接続に失敗しました。多くはスマホがパソコンの証明書を信頼していないためです。証明書を信頼してから再試行してください。',
       errConnCreate: '接続できません。ネットワークを確認してください。',
@@ -523,7 +530,7 @@
       helpVerify:
         'コンピューターの OpenLess でリモート入力設定を開き、ルート CA の SHA-256 を表示したままにします。スマートフォンのシステム証明書詳細で全 64 文字を照合してください。このページ、プロファイル名や識別子の値は証明に使えません。一致しない場合や表示できない場合は中止し、プロファイルを削除してください。含まれるのはルート証明書 1 枚のみで、追加の証明書、VPN、管理設定がないことも確認してください。',
       helpIos:
-        'iPhone / iPad：プロファイルをダウンロードし、「設定 → 一般 → VPN とデバイス管理」で開き、「詳細情報」の証明書で指紋を照合します。一致し、余分な設定がないことを確認してからインストールし、「一般 → 情報 → 証明書信頼設定」で完全に信頼してください。インストール後にしか詳細を表示できない場合は、確認が終わるまで完全な信頼をオフにしてください。その後 Safari を再読み込みします。',
+        'iPhone / iPad：プロファイルをダウンロードし、「設定 → 一般 → VPN とデバイス管理」で開き、「詳細情報」の証明書で指紋を照合します。一致し、余分な設定がないことを確認してからインストールし、「一般 → 情報 → 証明書信頼設定」で完全に信頼してください。インストール後にしか詳細を表示できない場合は、確認が終わるまで完全な信頼をオフにしてください。その後 Safari に戻って接続してください。',
       helpDownloadCert: '↓ iPhone：プロファイルをダウンロード',
       helpDownloadAndroid: '↓ Android：CA をダウンロード',
       helpTrustWarning:
@@ -550,7 +557,7 @@
       title: 'OpenLess 원격 입력',
       brandTitle: 'OpenLess 원격 입력',
       brandSub: '휴대폰으로 녹음하여 실시간으로 컴퓨터에 입력',
-      pinFieldLabel: '페어링 코드 (컴퓨터에 표시된 6자리 숫자)',
+      pinFieldLabel: '페어링 코드 (컴퓨터에 표시된 6자리 일회용 숫자)',
       btnConnect: '연결',
       btnConnecting: '연결 중…',
       modeToggle: '탭',
@@ -577,8 +584,9 @@
       cancelled: '취소됨',
       connLost: '연결이 끊겼습니다',
       errPinFormat: '6자리 숫자 페어링 코드를 입력하세요.',
-      errPinWrong: '페어링 코드가 잘못되었습니다. 다시 시도하세요.',
-      errPinLocked: '페어링이 잠겼습니다. 컴퓨터에서 코드를 다시 생성하세요.',
+      errPinWrong: '페어링 코드가 잘못되었거나 만료되었습니다. 컴퓨터에 표시된 최신 6자리 코드를 입력하세요.',
+      errPairExpired: '페어링이 만료되었거나 거부되었습니다. 컴퓨터에 표시된 최신 6자리 코드를 입력하세요.',
+      errPinLocked: '시도 횟수가 많아 페어링이 일시적으로 잠겼습니다. 코드는 자동으로 바뀝니다. 잠시 후 다시 시도하세요.',
       errConnFail:
         '연결에 실패했습니다. 대개 휴대폰이 컴퓨터 인증서를 신뢰하지 않기 때문입니다. 인증서를 신뢰한 후 다시 시도하세요.',
       errConnCreate: '연결할 수 없습니다. 네트워크를 확인하세요.',
@@ -599,7 +607,7 @@
       helpVerify:
         '컴퓨터의 OpenLess 원격 입력 설정에서 루트 CA SHA-256을 표시해 두세요. 휴대폰 시스템의 인증서 상세 정보에서 64자 전체를 비교하세요. 이 웹 페이지, 프로파일 이름이나 식별자의 값은 증명으로 사용할 수 없습니다. 일치하지 않거나 볼 수 없으면 중단하고 프로파일을 제거하세요. 루트 인증서 한 개만 있고 추가 인증서, VPN 또는 관리 설정이 없는지도 확인하세요.',
       helpIos:
-        'iPhone / iPad: 프로파일을 다운로드하고 설정 → 일반 → VPN 및 기기 관리에서 여세요. 추가 세부사항의 인증서에서 지문을 확인하세요. 일치하고 추가 설정이 없는 경우에만 설치한 뒤 일반 → 정보 → 인증서 신뢰 설정에서 완전한 신뢰를 켜세요. 설치 후에만 상세 정보를 볼 수 있다면 확인이 끝날 때까지 완전한 신뢰를 꺼 두세요. 이후 Safari를 새로고침하세요.',
+        'iPhone / iPad: 프로파일을 다운로드하고 설정 → 일반 → VPN 및 기기 관리에서 여세요. 추가 세부사항의 인증서에서 지문을 확인하세요. 일치하고 추가 설정이 없는 경우에만 설치한 뒤 일반 → 정보 → 인증서 신뢰 설정에서 완전한 신뢰를 켜세요. 설치 후에만 상세 정보를 볼 수 있다면 확인이 끝날 때까지 완전한 신뢰를 꺼 두세요. 이후 Safari로 돌아와 연결하세요.',
       helpDownloadCert: '↓ iPhone: 프로파일 다운로드',
       helpDownloadAndroid: '↓ Android: CA 다운로드',
       helpTrustWarning:
@@ -760,7 +768,8 @@
 
   var TARGET_SR = 16000;
   var MODE_KEY = 'ol_remote_mode';
-  var PIN_KEY = 'ol_remote_pin';
+  var LEGACY_PIN_KEY = 'ol_remote_pin';
+  var PAIRED_KEY = 'ol_remote_paired';
   var INSERT_KEY = 'ol_remote_insert';
   var WAKE_LOCK_KEY = 'ol_remote_wake_lock';
   var RECOVERY_KEY = 'ol_remote_recovery_session';
@@ -804,7 +813,7 @@
   var startSent = false;
   var busy = false;
   var mode = readMode();
-  var lastPin = '';
+  var pairedFallback = false;
   var remoteSessionId = '';
   var remoteSequence = 0;
   var finishAfterStarted = ''; // released/cancelled before ACK: 'stop' | 'cancel' | ''
@@ -830,24 +839,47 @@
   var audioGen = 0;
   var resampleState = { phase: 0, last: 0, hasLast: false };
 
-  function readPin() {
+  function migrateLegacyPin() {
+    var hadValidLegacy = false;
     try {
-      var p = localStorage.getItem(PIN_KEY);
-      return /^\d{6}$/.test(p || '') ? p : '';
+      var legacy = localStorage.getItem(LEGACY_PIN_KEY);
+      if (legacy !== null) {
+        hadValidLegacy = /^\d{6}$/.test(legacy);
+        localStorage.removeItem(LEGACY_PIN_KEY);
+      }
+    } catch (e) {}
+    if (hadValidLegacy) markPaired();
+  }
+  function isPaired() {
+    try {
+      return localStorage.getItem(PAIRED_KEY) === '1' || pairedFallback;
     } catch (e) {
-      return '';
+      return pairedFallback;
     }
   }
-  function writePin(p) {
+  function markPaired() {
+    pairedFallback = false;
     try {
-      if (/^\d{6}$/.test(p)) localStorage.setItem(PIN_KEY, p);
+      localStorage.removeItem(LEGACY_PIN_KEY);
     } catch (e) {}
-  }
-  function clearPin() {
     try {
-      localStorage.removeItem(PIN_KEY);
+      localStorage.setItem(PAIRED_KEY, '1');
+    } catch (e) {
+      pairedFallback = true;
+    }
+  }
+  function clearPaired() {
+    pairedFallback = false;
+    try {
+      localStorage.removeItem(LEGACY_PIN_KEY);
+    } catch (e) {}
+    try {
+      localStorage.removeItem(PAIRED_KEY);
     } catch (e) {}
     saveRecoverySession('');
+  }
+  function clearPinInput() {
+    if (pinInput) pinInput.value = '';
   }
 
   function readRecoverySession() {
@@ -887,9 +919,8 @@
     wsSendJSON({ type: 'recover', sessionId: recoverySessionId, recoveryKey: recoveryKey });
     recoveryTimer = setTimeout(function () {
       recoveryTimer = null;
-      if (!recording && authed && !document.hidden) {
-        var pin = readPin();
-        if (pin) connect(pin);
+      if (!recording && authed && !document.hidden && isPaired()) {
+        connect('');
       }
     }, 8000);
   }
@@ -1138,6 +1169,7 @@
       connectTimer = null;
       if (!authed) {
         closeWS();
+        clearPinInput();
         showScreen('pin');
         showPinError(L.errConnTimeout);
         resetConnectBtn();
@@ -1152,16 +1184,22 @@
   }
 
   function connect(pin) {
-    lastPin = pin;
+    var helloPin = typeof pin === 'string' && /^\d{6}$/.test(pin) ? pin : '';
+    var usedExplicitPin = helloPin.length === 6;
     closeWS();
     authed = false;
     busy = false;
     awaitingResult = false;
+    pendingAuthUsedPin = usedExplicitPin;
 
     var url = 'wss://' + location.host + '/ws';
     try {
       ws = new WebSocket(url);
     } catch (e) {
+      helloPin = '';
+      pendingAuthUsedPin = false;
+      clearPinInput();
+      showScreen('pin');
       showPinError(L.errConnCreate);
       resetConnectBtn();
       return;
@@ -1170,7 +1208,10 @@
     armConnectTimeout();
 
     ws.onopen = function () {
-      wsSendJSON({ type: 'hello', pin: pin, prefer: mode });
+      var pinToSend = helloPin;
+      helloPin = '';
+      wsSendJSON({ type: 'hello', pin: pinToSend, prefer: mode });
+      pinToSend = '';
     };
 
     ws.onmessage = function (ev) {
@@ -1201,6 +1242,8 @@
       authed = false;
       recording = false;
       awaitingResult = false;
+      pendingAuthUsedPin = false;
+      helloPin = '';
       detachHoldEnd();
       resetRemoteStreamState();
       teardownAudio();
@@ -1208,12 +1251,15 @@
         offlineReason.textContent = recoverySessionId ? L.offlineRecording : L.offlineSub;
         showScreen('offline');
       } else {
+        clearPinInput();
         showScreen('pin');
         showPinError(L.errConnFail);
       }
       resetConnectBtn();
     };
   }
+
+  var pendingAuthUsedPin = false;
 
   function closeWS() {
     clearConnectTimeout();
@@ -1243,21 +1289,32 @@
 
     switch (msg.type) {
       case 'auth':
+        var usedPin = pendingAuthUsedPin;
+        pendingAuthUsedPin = false;
+        clearPinInput();
         if (msg.ok) {
           authed = true;
           busy = false;
           clearConnectTimeout();
-          writePin(lastPin);
+          markPaired();
           enterRecScreen();
           requestRecovery();
         } else {
           authed = false;
-          clearPin();
-          var reason = msg.reason === 'locked' ? L.errPinLocked : L.errPinWrong;
+          clearPaired();
+          var reason =
+            msg.reason === 'locked'
+              ? L.errPinLocked
+              : usedPin
+                ? L.errPinWrong
+                : L.errPairExpired;
           closeWS();
           showScreen('pin');
           showPinError(reason);
           resetConnectBtn();
+          try {
+            pinInput.focus();
+          } catch (e) {}
         }
         break;
 
@@ -1414,11 +1471,16 @@
   btnReconnect.addEventListener('click', function () {
     showScreen('pin');
     showPinError('');
-    resetConnectBtn();
-    var p = lastPin || readPin();
-    if (p) {
-      pinInput.value = p;
-      doConnect();
+    clearPinInput();
+    if (isPaired()) {
+      btnConnect.disabled = true;
+      btnConnect.textContent = L.btnConnecting;
+      connect('');
+    } else {
+      resetConnectBtn();
+      try {
+        pinInput.focus();
+      } catch (e) {}
     }
   });
 
@@ -2117,9 +2179,8 @@
     } else {
       if (recording) acquireWakeLock();
       if (authed) requestRecovery();
-      else if (!ws || ws.readyState > 1) {
-        var pin = readPin();
-        if (pin) connect(pin);
+      else if ((!ws || ws.readyState > 1) && isPaired()) {
+        connect('');
       }
     }
   });
@@ -2151,12 +2212,14 @@
     syncModeUI();
     initInsertSwitch();
     initWakeLockSwitch();
+    migrateLegacyPin();
     showScreen('pin');
     showPinError('');
-    var saved = readPin();
-    if (saved) {
-      pinInput.value = saved;
-      doConnect();
+    clearPinInput();
+    if (isPaired()) {
+      btnConnect.disabled = true;
+      btnConnect.textContent = L.btnConnecting;
+      connect('');
     } else {
       setTimeout(function () {
         try {

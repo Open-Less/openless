@@ -12,6 +12,7 @@ pub(super) struct Remote {
     applying: bool,
     pin: Option<SecretValue>,
     pending: bool,
+    reload_queued: bool,
     generation: u64,
     pub(super) error: Option<String>,
     pin_error: Option<SharedString>,
@@ -21,7 +22,36 @@ impl Remote {
         self.pin = None;
         self.pin_error = None;
         self.pending = false;
+        self.reload_queued = false;
         self.generation += 1;
+    }
+
+    fn begin_pin_load(&mut self) -> Option<u64> {
+        if self.pending {
+            self.reload_queued = true;
+            return None;
+        }
+        self.pending = true;
+        self.reload_queued = false;
+        Some(self.generation)
+    }
+
+    fn finish_pin_load(&mut self, generation: u64, result: Result<SecretValue, String>) -> bool {
+        if self.generation != generation {
+            return false;
+        }
+        self.pending = false;
+        match result {
+            Ok(pin) => {
+                self.pin = Some(pin);
+                self.pin_error = None;
+            }
+            Err(error) => {
+                self.pin = None;
+                self.pin_error = Some(error.into());
+            }
+        }
+        std::mem::take(&mut self.reload_queued)
     }
 }
 
@@ -69,11 +99,11 @@ impl Workspace {
                     s.settings.remote.error = Some(e.to_string())
                 }
                 s.update_remote(cx);
-                s.load_pairing_code(false, cx);
+                s.load_pairing_code(cx);
             },
         );
     }
-    pub(super) fn load_pairing_code(&mut self, renew: bool, cx: &mut Context<Self>) {
+    pub(super) fn load_pairing_code(&mut self, cx: &mut Context<Self>) {
         if self.page != Page::Settings
             || self.settings.sub != "phone"
             || !self.prefs.remote_input_enabled
@@ -89,37 +119,21 @@ impl Workspace {
         {
             return;
         }
-        let state = &mut self.settings.remote;
-        if state.pending || (!renew && state.pin.is_some()) {
+        let Some(generation) = self.settings.remote.begin_pin_load() else {
             return;
-        }
-        state.pending = true;
-        let generation = state.generation;
+        };
         self.work(
             cx,
-            async move {
-                let api = &core.services().remote_input;
-                if renew {
-                    api.regenerate_pairing_pin().await?
-                }
-                Ok(api.read_pairing_pin().await?)
-            },
+            async move { Ok(core.services().remote_input.read_pairing_pin().await?) },
             move |s, result, cx| {
-                let state = &mut s.settings.remote;
-                if state.generation != generation {
-                    return;
+                let reload = s
+                    .settings
+                    .remote
+                    .finish_pin_load(generation, result.map_err(|error| error.to_string()));
+                cx.notify();
+                if reload {
+                    s.load_pairing_code(cx);
                 }
-                state.pending = false;
-                match result {
-                    Ok(pin) => {
-                        state.pin = Some(pin);
-                        state.pin_error = None;
-                    }
-                    Err(error) => {
-                        state.pin_error = Some(error.to_string().into());
-                    }
-                }
-                let _ = cx;
             },
         );
     }
@@ -195,6 +209,7 @@ impl Workspace {
                 state.applying,
                 self.click(cx, |s, _, cx| {
                     s.settings.remote.error = None;
+                    s.settings.remote.config = None;
                     s.update_remote(cx);
                 }),
             ))
@@ -239,9 +254,11 @@ impl Workspace {
                                         "copy",
                                         self.t("settings.remoteInput.certFingerprintCopy"),
                                     )
-                                    .on_press(self.click(cx, move |s, _, cx| {
-                                        s.copy(hash.to_uppercase(), cx)
-                                    })),
+                                    .on_press(
+                                        self.click(cx, move |s, _, cx| {
+                                            s.copy(hash.to_uppercase(), cx)
+                                        }),
+                                    ),
                                 ),
                             )
                             .child(
@@ -277,12 +294,8 @@ impl Workspace {
                                 .w_full()
                                 .gap(dp(10.))
                                 .child(
-                                    paragraph(
-                                        self.t("settings.remoteInput.urlsStale"),
-                                        13.,
-                                        p.red,
-                                    )
-                                    .flex_1(),
+                                    paragraph(self.t("settings.remoteInput.urlsStale"), 13., p.red)
+                                        .flex_1(),
                                 )
                                 .child(
                                     p.button("remote-restart", self.t("desktop.restartService"))
@@ -304,18 +317,7 @@ impl Workspace {
                                     .child(p.button(("url", i), url.clone()).on_press(self.click(
                                         cx,
                                         move |s, _, cx| {
-                                            if let Some(pin) = &s.settings.remote.pin {
-                                                s.copy(
-                                                    format!(
-                                                        "{url}\n{}: {}",
-                                                        s.t("settings.remoteInput.pinLabel"),
-                                                        pin.expose_secret()
-                                                    ),
-                                                    cx,
-                                                );
-                                            } else {
-                                                s.copy(url.clone(), cx)
-                                            }
+                                            s.copy(url.clone(), cx);
                                         },
                                     )))
                                     .child(
@@ -324,9 +326,11 @@ impl Workspace {
                                             "link",
                                             self.t("settings.remoteInput.certSetupLink"),
                                         )
-                                        .on_press(self.click(cx, move |s, _, cx| {
-                                            s.copy(link.clone(), cx)
-                                        })),
+                                        .on_press(
+                                            self.click(cx, move |s, _, cx| {
+                                                s.copy(link.clone(), cx)
+                                            }),
+                                        ),
                                     ),
                             ),
                         );
@@ -341,24 +345,11 @@ impl Workspace {
                             self.setting(
                                 "settings.remoteInput.pinLabel",
                                 "",
-                                row()
-                                    .gap(dp(12.))
-                                    .child(
-                                        p.numeric(pin, 18., p.ink)
-                                            .min_w(dp(72.))
-                                            .justify_end()
-                                            .flex_shrink_0()
-                                            .font_weight(FontWeight::SEMIBOLD),
-                                    )
-                                    .child(
-                                        p.button(
-                                            "renew",
-                                            self.t("settings.remoteInput.regeneratePin"),
-                                        )
-                                        .on_press(self.click(cx, |s, _, cx| {
-                                            s.load_pairing_code(true, cx)
-                                        })),
-                                    ),
+                                p.numeric(pin, 18., p.ink)
+                                    .min_w(dp(72.))
+                                    .justify_end()
+                                    .flex_shrink_0()
+                                    .font_weight(FontWeight::SEMIBOLD),
                             ),
                         )
                         .child(crate::motion::Disclosure {
@@ -371,9 +362,9 @@ impl Workspace {
                                     .child(paragraph(err, 12.5, p.red).flex_1())
                                     .child(
                                         p.button("retry-pin", self.t("emptyStates.tryAgain"))
-                                            .on_press(self.click(cx, |s, _, cx| {
-                                                s.load_pairing_code(false, cx)
-                                            })),
+                                            .on_press(
+                                                self.click(cx, |s, _, cx| s.load_pairing_code(cx)),
+                                            ),
                                     )
                             }),
                         })
@@ -390,9 +381,87 @@ impl Workspace {
                 }
             }
         };
-        card.child(crate::motion::Disclosure {
+        card.child(
+            p.button(
+                "forget-remote-devices",
+                self.t("settings.remoteInput.forgetDevices"),
+            )
+            .on_press(self.click(cx, |s, w, cx| {
+                let title = s.t("settings.remoteInput.forgetDevices");
+                s.destructive(
+                    title.clone(),
+                    s.t("settings.remoteInput.forgetDevicesConfirm"),
+                    title,
+                    w,
+                    cx,
+                    |s, _, cx| {
+                        let core = s.desktop.core.clone();
+                        s.work(
+                            cx,
+                            async move {
+                                core.services()
+                                    .remote_input
+                                    .revoke_paired_browsers()
+                                    .await?;
+                                Ok(())
+                            },
+                            |s, result, cx| match result {
+                                Ok(()) => {
+                                    s.toast(s.t("settings.remoteInput.devicesForgotten"), false, cx)
+                                }
+                                Err(error) => s.problem(error.to_string(), cx),
+                            },
+                        );
+                    },
+                );
+            })),
+        )
+        .child(crate::motion::Disclosure {
             id: "remote-status-body".into(),
             body: Some(body),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Remote;
+    use openless_core::credentials::SecretValue;
+
+    #[test]
+    fn remote_pairing_state_reloads_on_events_coalesces_inflight_and_clears_stale_on_error() {
+        let mut state = Remote::default();
+
+        let first_gen = state.begin_pin_load().expect("initial load starts");
+        assert!(!state.finish_pin_load(first_gen, Ok(SecretValue::new("111111"))));
+        assert_eq!(state.pin.as_ref().unwrap().expose_secret(), "111111");
+
+        // A subsequent RemoteInputStatusChanged event must reload even when a PIN is already cached.
+        let second_gen = state
+            .begin_pin_load()
+            .expect("service status event must refresh cached pairing code");
+        // Another event arriving while in-flight is queued rather than dropped.
+        assert!(state.begin_pin_load().is_none());
+        assert!(
+            state.finish_pin_load(second_gen, Ok(SecretValue::new("222222"))),
+            "queued reload must trigger after in-flight load completes"
+        );
+        assert_eq!(state.pin.as_ref().unwrap().expose_secret(), "222222");
+
+        let third_gen = state
+            .begin_pin_load()
+            .expect("queued follow-up load starts");
+        assert!(!state.finish_pin_load(third_gen, Err("storage unavailable".into())));
+        assert!(
+            state.pin.is_none(),
+            "stale pairing code must be cleared when loading the rotated code fails"
+        );
+        assert!(state.pin_error.is_some());
+
+        let fourth_gen = state.begin_pin_load().expect("retry load starts");
+        state.leave();
+        assert!(!state.finish_pin_load(fourth_gen, Ok(SecretValue::new("333333"))));
+        assert!(state.pin.is_none());
+        assert!(state.pin_error.is_none());
     }
 }

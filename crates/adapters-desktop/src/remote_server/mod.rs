@@ -1,3 +1,4 @@
+pub mod browser;
 
 use openless_core::{domains::RemoteInputApi, BackendError, BackendErrorCode, RemoteInputConfig};
 
@@ -38,11 +39,9 @@ mod tests {
     use super::*;
     use futures_util::future::BoxFuture;
     use openless_core::{
-        credentials::SecretValue,
-        domains::UnsupportedDomainServices,
-        testing::RecordingRemoteInputRuntime,
-        BackendConfig, OpenLessBackend, PlatformProfile, RemoteInputRuntimeAdapter,
-        RemoteInputServerBinding, RemoteInputServerConfig, RemoteInputService, SessionId,
+        domains::UnsupportedDomainServices, testing::RecordingRemoteInputRuntime, BackendConfig,
+        OpenLessBackend, PlatformProfile, RemoteInputRuntimeAdapter, RemoteInputServerBinding,
+        RemoteInputServerConfig, RemoteInputService, SessionId,
     };
     use std::sync::Arc;
 
@@ -52,17 +51,18 @@ mod tests {
     }
 
     impl RemoteInputRuntimeAdapter for RejectingPortRuntime {
-        fn load_pairing_pin(
+        fn load_paired_browsers(
             &self,
-        ) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
-            self.inner.load_pairing_pin()
+        ) -> BoxFuture<'static, Result<Vec<openless_core::domains::PairedBrowser>, BackendError>>
+        {
+            self.inner.load_paired_browsers()
         }
 
-        fn persist_pairing_pin(
+        fn save_paired_browsers(
             &self,
-            pin: SecretValue,
+            devices: Vec<openless_core::domains::PairedBrowser>,
         ) -> BoxFuture<'static, Result<(), BackendError>> {
-            self.inner.persist_pairing_pin(pin)
+            self.inner.save_paired_browsers(devices)
         }
 
         fn start_server(

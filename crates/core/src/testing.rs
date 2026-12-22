@@ -9,7 +9,6 @@ use std::sync::{Arc, Mutex};
 
 use futures_util::future::BoxFuture;
 
-use crate::credentials::SecretValue;
 use crate::dictation_context::DictationContext;
 use crate::domains::{
     RemoteInputRuntimeAdapter, RemoteInputServerBinding, RemoteInputServerConfig, SelectionCapture,
@@ -201,7 +200,7 @@ impl ProviderTransport for FakeProviderTransport {
 /// a public status surface.
 #[derive(Default)]
 pub struct RecordingRemoteInputRuntime {
-    pairing_pin: Mutex<Option<SecretValue>>,
+    paired_browsers: Mutex<Vec<crate::domains::PairedBrowser>>,
     server_starts: std::sync::atomic::AtomicUsize,
     server_stops: std::sync::atomic::AtomicUsize,
     audio_starts: std::sync::atomic::AtomicUsize,
@@ -242,23 +241,13 @@ impl RecordingRemoteInputRuntime {
 }
 
 impl RemoteInputRuntimeAdapter for RecordingRemoteInputRuntime {
-    fn load_pairing_pin(&self) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
-        let pin = self
-            .pairing_pin
-            .lock()
-            .expect("recording remote input PIN lock poisoned")
-            .clone();
-        Box::pin(async move { Ok(pin) })
+    fn load_paired_browsers(&self) -> BoxFuture<'static, Result<Vec<crate::domains::PairedBrowser>, BackendError>> {
+        let devices = self.paired_browsers.lock().unwrap().clone();
+        Box::pin(async move { Ok(devices) })
     }
 
-    fn persist_pairing_pin(
-        &self,
-        pin: SecretValue,
-    ) -> BoxFuture<'static, Result<(), BackendError>> {
-        *self
-            .pairing_pin
-            .lock()
-            .expect("recording remote input PIN lock poisoned") = Some(pin);
+    fn save_paired_browsers(&self, devices: Vec<crate::domains::PairedBrowser>) -> BoxFuture<'static, Result<(), BackendError>> {
+        *self.paired_browsers.lock().unwrap() = devices;
         Box::pin(async { Ok(()) })
     }
 

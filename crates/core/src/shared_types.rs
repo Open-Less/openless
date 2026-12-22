@@ -711,7 +711,7 @@ pub struct UserPreferences {
     /// LAN remote-input service port.
     #[serde(default = "default_remote_input_port")]
     pub remote_input_port: u16,
-    /// Current remote-input PIN. The real runtime PIN is maintained via separate in-process/disk paths; this field stays for wire compatibility.
+    /// Current remote-input PIN. Pairing codes live only in memory. This field preserves the legacy settings wire format.
     #[serde(default)]
     pub remote_input_pin: String,
     /// Remote-input default button mode.

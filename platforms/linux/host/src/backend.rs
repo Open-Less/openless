@@ -348,7 +348,6 @@ impl LinuxBackendBuilder {
         ));
         let remote_runtime = Arc::new(crate::remote_input::LinuxRemoteInputRuntime::new(
             Arc::clone(&backend_slot),
-            Arc::clone(&credential_store),
             self.config.data_dir.clone(),
         ));
         services.remote_input = Arc::new(openless_core::RemoteInputService::new(

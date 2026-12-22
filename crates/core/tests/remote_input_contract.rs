@@ -11,9 +11,8 @@ use openless_core::{
 
 #[derive(Default)]
 struct FixtureRemoteRuntime {
-    persisted_pin: Mutex<Option<String>>,
+    paired: Mutex<Vec<openless_core::domains::PairedBrowser>>,
     ca_fingerprint_sha256: Mutex<Option<String>>,
-    persist_count: AtomicUsize,
     reject_persist: AtomicBool,
     start_count: AtomicUsize,
     stop_count: AtomicUsize,
@@ -27,24 +26,19 @@ struct FixtureRemoteRuntime {
     insert_preferences: Mutex<Vec<bool>>,
     stop_started: Option<Arc<tokio::sync::Notify>>,
     release_stop: Option<Arc<tokio::sync::Notify>>,
-    persist_started: Option<Arc<tokio::sync::Notify>>,
-    release_persist: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl RemoteInputRuntimeAdapter for FixtureRemoteRuntime {
-    fn load_pairing_pin(&self) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
-        let pin = self
-            .persisted_pin
-            .lock()
-            .unwrap()
-            .clone()
-            .map(SecretValue::new);
-        Box::pin(async move { Ok(pin) })
+    fn load_paired_browsers(
+        &self,
+    ) -> BoxFuture<'static, Result<Vec<openless_core::domains::PairedBrowser>, BackendError>> {
+        let entries = self.paired.lock().unwrap().clone();
+        Box::pin(async move { Ok(entries) })
     }
 
-    fn persist_pairing_pin(
+    fn save_paired_browsers(
         &self,
-        pin: SecretValue,
+        devices: Vec<openless_core::domains::PairedBrowser>,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
         if self.reject_persist.load(Ordering::Acquire) {
             return Box::pin(async {
@@ -54,19 +48,8 @@ impl RemoteInputRuntimeAdapter for FixtureRemoteRuntime {
                 ))
             });
         }
-        self.persist_count.fetch_add(1, Ordering::AcqRel);
-        *self.persisted_pin.lock().unwrap() = Some(pin.into_exposed());
-        let started = self.persist_started.clone();
-        let release = self.release_persist.clone();
-        Box::pin(async move {
-            if let Some(started) = started {
-                started.notify_one();
-            }
-            if let Some(release) = release {
-                release.notified().await;
-            }
-            Ok(())
-        })
+        *self.paired.lock().unwrap() = devices;
+        Box::pin(async { Ok(()) })
     }
 
     fn start_server(
@@ -181,7 +164,7 @@ async fn authenticate(remote: &dyn RemoteInputApi, connection_id: SessionId) {
     let pin = remote.read_pairing_pin().await.unwrap();
     assert_eq!(
         remote
-            .authenticate(connection_id, "192.168.1.8".to_string(), pin)
+            .authenticate(connection_id, "192.168.1.8".to_string(), pin, None)
             .await
             .unwrap(),
         RemoteAuthResult::Ok
@@ -189,45 +172,46 @@ async fn authenticate(remote: &dyn RemoteInputApi, connection_id: SessionId) {
 }
 
 #[tokio::test]
-async fn authentication_queued_during_pin_rotation_rejects_the_previous_pin() {
-    let persist_started = Arc::new(tokio::sync::Notify::new());
-    let release_persist = Arc::new(tokio::sync::Notify::new());
-    let runtime = Arc::new(FixtureRemoteRuntime {
-        persisted_pin: Mutex::new(Some("123456".into())),
-        persist_started: Some(Arc::clone(&persist_started)),
-        release_persist: Some(Arc::clone(&release_persist)),
-        ..Default::default()
-    });
+async fn browser_pairing_survives_restart_until_revoked_without_persisting_the_short_code() {
+    let runtime = Arc::new(FixtureRemoteRuntime::default());
     let (backend, data_dir) = backend(Arc::clone(&runtime));
     let remote = &backend.services().remote_input;
-    remote
-        .configure(RemoteInputConfig {
-            enabled: true,
+    let configure = |enabled| {
+        remote.configure(RemoteInputConfig {
+            enabled,
             port: 8443,
         })
-        .await
-        .unwrap();
-    let previous_pin = remote.read_pairing_pin().await.unwrap();
-
-    let rotation = loop {
-        let mut rotation = remote.regenerate_pairing_pin();
-        assert!(futures_util::poll!(rotation.as_mut()).is_pending());
-        persist_started.notified().await;
-        if runtime.persisted_pin.lock().unwrap().as_deref() != Some(previous_pin.expose_secret()) {
-            break rotation;
-        }
-        release_persist.notify_one();
-        rotation.await.unwrap();
     };
-    let mut authentication =
-        remote.authenticate(SessionId::new(), "192.168.1.8".into(), previous_pin);
-    assert!(futures_util::poll!(authentication.as_mut()).is_pending());
-    release_persist.notify_one();
-    rotation.await.unwrap();
-
-    assert_eq!(authentication.await.unwrap(), RemoteAuthResult::BadPin);
-    authenticate(remote.as_ref(), SessionId::new()).await;
-    assert_eq!(remote.status().unwrap().connection_count, 1);
+    configure(true).await.unwrap();
+    let pin = remote.read_pairing_pin().await.unwrap();
+    let cookie = SecretValue::new("ab".repeat(32));
+    let authenticate = |pin: SecretValue, token| {
+        remote.authenticate(SessionId::new(), "192.168.1.8".into(), pin, token)
+    };
+    assert_eq!(
+        authenticate(pin.clone(), Some(cookie.clone()))
+            .await
+            .unwrap(),
+        RemoteAuthResult::Ok
+    );
+    assert_eq!(
+        authenticate(pin, None).await.unwrap(),
+        RemoteAuthResult::BadPin
+    );
+    assert_eq!(runtime.paired.lock().unwrap().len(), 1);
+    configure(false).await.unwrap();
+    configure(true).await.unwrap();
+    let fresh = remote.read_pairing_pin().await.unwrap();
+    let reconnect = || authenticate(SecretValue::new(""), Some(cookie.clone()));
+    assert_eq!(reconnect().await.unwrap(), RemoteAuthResult::Ok);
+    assert_eq!(
+        remote.read_pairing_pin().await.unwrap().expose_secret(),
+        fresh.expose_secret()
+    );
+    remote.revoke_paired_browsers().await.unwrap();
+    assert_eq!(reconnect().await.unwrap(), RemoteAuthResult::BadPin);
+    assert!(runtime.paired.lock().unwrap().is_empty());
+    assert_eq!(remote.status().unwrap().connection_count, 0);
     let _ = std::fs::remove_dir_all(data_dir);
 }
 
@@ -368,7 +352,7 @@ async fn ca_fingerprint_tracks_the_running_listener_and_clears_on_stop_or_failur
 }
 
 #[tokio::test]
-async fn pairing_pin_is_explicit_persisted_and_absent_from_public_surfaces() {
+async fn pairing_pin_is_ephemeral_and_absent_from_public_surfaces() {
     let runtime = Arc::new(FixtureRemoteRuntime::default());
     let (backend, data_dir) = backend(Arc::clone(&runtime));
     let remote = &backend.services().remote_input;
@@ -379,12 +363,10 @@ async fn pairing_pin_is_explicit_persisted_and_absent_from_public_surfaces() {
         .expose_secret()
         .bytes()
         .all(|byte| byte.is_ascii_digit()));
-    assert_eq!(runtime.persist_count.load(Ordering::Acquire), 1);
     assert_eq!(
         remote.read_pairing_pin().await.unwrap().expose_secret(),
         pin.expose_secret()
     );
-    assert_eq!(runtime.persist_count.load(Ordering::Acquire), 1);
 
     let json = format!(
         "{} {}",
@@ -606,7 +588,7 @@ async fn interrupted_connection_finishes_two_minutes_of_received_pcm_without_can
 }
 
 #[tokio::test]
-async fn disconnect_keeps_an_inflight_stop_but_pin_rotation_can_still_revoke_it() {
+async fn disconnect_keeps_an_inflight_stop_but_forgetting_devices_can_still_revoke_it() {
     for revoke in [false, true] {
         let started = Arc::new(tokio::sync::Notify::new());
         let release = Arc::new(tokio::sync::Notify::new());
@@ -645,7 +627,7 @@ async fn disconnect_keeps_an_inflight_stop_but_pin_rotation_can_still_revoke_it(
         assert_eq!(runtime.audio_stop_count.load(Ordering::Acquire), 1);
         assert_eq!(runtime.audio_cancel_count.load(Ordering::Acquire), 0);
         if revoke {
-            remote.regenerate_pairing_pin().await.unwrap();
+            remote.revoke_paired_browsers().await.unwrap();
         }
         release.notify_one();
         let result = finishing.await.unwrap();
@@ -750,7 +732,7 @@ async fn recovery_requires_authentication_and_a_separate_key_and_obeys_revocatio
             has_audio_recording: true
         }
     );
-    remote.regenerate_pairing_pin().await.unwrap();
+    remote.revoke_paired_browsers().await.unwrap();
     authenticate(remote.as_ref(), stranger).await;
     assert_eq!(
         remote.recover_stream(stranger, session, key).await.unwrap(),
@@ -850,6 +832,7 @@ async fn authentication_lockout_and_insert_preference_are_core_owned() {
                     SessionId::new(),
                     "192.168.1.9".to_string(),
                     SecretValue::new("invalid"),
+                    None
                 )
                 .await
                 .unwrap(),
@@ -859,7 +842,7 @@ async fn authentication_lockout_and_insert_preference_are_core_owned() {
     let valid_pin = remote.read_pairing_pin().await.unwrap();
     assert_eq!(
         remote
-            .authenticate(SessionId::new(), "192.168.1.9".to_string(), valid_pin,)
+            .authenticate(SessionId::new(), "192.168.1.9".to_string(), valid_pin, None)
             .await
             .unwrap(),
         RemoteAuthResult::Locked
@@ -883,7 +866,7 @@ async fn authentication_lockout_and_insert_preference_are_core_owned() {
 }
 
 #[tokio::test]
-async fn disconnect_and_pin_rotation_cancel_active_streams_before_transport_restart() {
+async fn disconnect_and_revocation_cancel_active_streams_before_transport_restart() {
     let runtime = Arc::new(FixtureRemoteRuntime::default());
     let (backend, data_dir) = backend(Arc::clone(&runtime));
     let remote = &backend.services().remote_input;
@@ -904,7 +887,7 @@ async fn disconnect_and_pin_rotation_cancel_active_streams_before_transport_rest
     let second_connection = SessionId::new();
     authenticate(remote.as_ref(), second_connection).await;
     remote.start_stream(second_connection).await.unwrap();
-    remote.regenerate_pairing_pin().await.unwrap();
+    remote.revoke_paired_browsers().await.unwrap();
     assert_eq!(runtime.audio_cancel_count.load(Ordering::Acquire), 2);
     assert_eq!(runtime.start_count.load(Ordering::Acquire), 2);
     assert_eq!(runtime.stop_count.load(Ordering::Acquire), 1);
@@ -913,7 +896,7 @@ async fn disconnect_and_pin_rotation_cancel_active_streams_before_transport_rest
 }
 
 #[tokio::test]
-async fn failed_pin_persistence_keeps_the_committed_pin_and_server_state() {
+async fn failed_pairing_revocation_keeps_the_committed_pin_and_server_state() {
     let runtime = Arc::new(FixtureRemoteRuntime::default());
     let (backend, data_dir) = backend(Arc::clone(&runtime));
     let remote = &backend.services().remote_input;
@@ -926,7 +909,7 @@ async fn failed_pin_persistence_keeps_the_committed_pin_and_server_state() {
         .unwrap();
     let old_pin = remote.read_pairing_pin().await.unwrap().into_exposed();
     runtime.reject_persist.store(true, Ordering::Release);
-    let error = remote.regenerate_pairing_pin().await.unwrap_err();
+    let error = remote.revoke_paired_browsers().await.unwrap_err();
     assert_eq!(error.message, "remote input operation failed");
     assert_eq!(
         remote.read_pairing_pin().await.unwrap().expose_secret(),

@@ -1850,12 +1850,22 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
                 .ok_or_else(|| "运行时未就绪".to_string())?;
             let remote = &backend.services().remote_input;
             let status = remote.status().map_err(|error| error.message)?;
-            let pin = runtime
-                .block_on(remote.read_pairing_pin())
-                .map_err(|error| error.message)?;
+            let running = status.running;
             let mut snapshot = json_value(status);
-            snapshot["pin"] = json!(pin.expose_secret());
+            if running {
+                let pin = runtime
+                    .block_on(remote.read_pairing_pin())
+                    .map_err(|error| error.message)?;
+                snapshot["pin"] = json!(pin.expose_secret());
+            }
             Ok(snapshot)
+        }
+        "revoke_remote_devices" => {
+            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
+            let runtime = host.runtime.as_ref().ok_or_else(|| "运行时未就绪".to_string())?;
+            runtime.block_on(backend.services().remote_input.revoke_paired_browsers())
+                .map_err(|error| error.message)?;
+            Ok(json!({ "ok": true }))
         }
         "set_remote_locale" => {
             let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
@@ -1868,21 +1878,6 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
                 .block_on(backend.services().remote_input.set_locale(locale))
                 .map_err(|error| error.message)?;
             Ok(json!({ "ok": true }))
-        }
-        "regenerate_remote_pin" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host
-                .runtime
-                .clone()
-                .ok_or_else(|| "运行时未就绪".to_string())?;
-            let remote = &backend.services().remote_input;
-            runtime
-                .block_on(remote.regenerate_pairing_pin())
-                .map_err(|error| error.message)?;
-            let pin = runtime
-                .block_on(remote.read_pairing_pin())
-                .map_err(|error| error.message)?;
-            Ok(json!(pin.expose_secret()))
         }
 
         "set_active_asr_provider" | "set_active_llm_provider" | "set_active_omni_provider" => {
@@ -2556,5 +2551,112 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
             Ok(json!({ "entries": history, "revision": 0 }))
         }
         other => Err(format!("未实现的命令：{other}")),
+    }
+}
+
+#[cfg(test)]
+mod remote_input_command_tests {
+    use super::*;
+    use openless_core::{
+        BackendConfig, BackendDependencies, RemoteAuthResult, RemoteInputConfig,
+        RemoteInputService, SessionId,
+    };
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    fn host_with_remote_input(ttl: Duration) -> (Host, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "openless-linux-remote-cmd-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let runtime = Arc::new(openless_core::testing::RecordingRemoteInputRuntime::default());
+        let mut deps = BackendDependencies::unsupported();
+        deps.services.remote_input = Arc::new(
+            RemoteInputService::new(runtime, 8443, "en")
+                .unwrap()
+                .with_pairing_code_ttl(ttl)
+                .unwrap(),
+        );
+        let backend = openless_core::OpenLessBackend::new(
+            BackendConfig {
+                data_dir: dir.clone(),
+                ..BackendConfig::for_profile(openless_linux_host::default_linux_platform_profile())
+            },
+            deps,
+        )
+        .unwrap();
+        let (host_events, _) = mpsc::channel(16);
+        let host = Host {
+            headless: true,
+            shutdown: Default::default(),
+            backend: Some(Arc::new(backend)),
+            runtime: Some(Arc::new(tokio::runtime::Runtime::new().unwrap())),
+            settings_runtime: None,
+            cloud_sync_status_cache: Default::default(),
+            shortcut_recording_active: Default::default(),
+            host_events,
+            selection_preview_pending: Default::default(),
+            ask: None,
+            voice_edit: Default::default(),
+            text_access: Default::default(),
+            global_shortcuts: Default::default(),
+            tray_active: Default::default(),
+            discovery: Default::default(),
+            mic_monitor: Default::default(),
+        };
+        (host, dir)
+    }
+
+    #[test]
+    fn remote_input_status_tracks_auto_rotated_short_codes_and_removes_manual_regenerate() {
+        let (host, dir) = host_with_remote_input(Duration::from_millis(60));
+        assert!(
+            dispatch(&host, "regenerate_remote_pin", &json!({})).is_err(),
+            "manual regenerate_remote_pin runtime command must be removed"
+        );
+
+        let stopped = dispatch(&host, "get_remote_input_status", &json!({})).unwrap();
+        assert_eq!(stopped["running"], false);
+        assert!(stopped.get("pin").is_none());
+
+        let backend = host.backend.as_ref().unwrap();
+        let runtime = host.runtime.as_ref().unwrap();
+        runtime
+            .block_on(backend.services().remote_input.configure(RemoteInputConfig {
+                enabled: true,
+                port: 8443,
+            }))
+            .unwrap();
+
+        let first = dispatch(&host, "get_remote_input_status", &json!({})).unwrap();
+        assert_eq!(first["running"], true);
+        let first_pin = first["pin"].as_str().unwrap().to_owned();
+        assert_eq!(first_pin.len(), 6);
+
+        // Consuming the short code automatically rotates it for subsequent status reads.
+        let auth = runtime
+            .block_on(backend.services().remote_input.authenticate(
+                SessionId::new(),
+                "192.168.1.50".into(),
+                openless_core::SecretValue::new(first_pin.clone()), None))
+            .unwrap();
+        assert_eq!(auth, RemoteAuthResult::Ok);
+        let after_use = dispatch(&host, "get_remote_input_status", &json!({})).unwrap();
+        let after_use_pin = after_use["pin"].as_str().unwrap().to_owned();
+        assert_ne!(after_use_pin, first_pin);
+
+        // Letting the short code time out automatically rotates it again.
+        std::thread::sleep(Duration::from_millis(120));
+        let after_timeout = dispatch(&host, "get_remote_input_status", &json!({})).unwrap();
+        let after_timeout_pin = after_timeout["pin"].as_str().unwrap().to_owned();
+        assert_ne!(after_timeout_pin, after_use_pin);
+
+        runtime
+            .block_on(backend.services().remote_input.configure(RemoteInputConfig {
+                enabled: false,
+                port: 8443,
+            }))
+            .unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

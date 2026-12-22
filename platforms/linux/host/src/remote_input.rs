@@ -3,14 +3,14 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use openless_core::{
-    BackendError, BackendErrorCode, CredentialKey, CredentialNamespace, CredentialStore,
-    DictationStartOptions, RemoteInputRuntimeAdapter, RemoteInputServerBinding,
-    RemoteInputServerConfig, SecretValue, SessionId,
+    BackendError, BackendErrorCode, DictationStartOptions, RemoteInputRuntimeAdapter,
+    RemoteInputServerBinding, RemoteInputServerConfig, SecretValue, SessionId,
 };
 
 use crate::qa::LinuxBackendSlot;
 
-const PIN_ACCOUNT: &str = "remote_input_pin";
+#[cfg(target_os = "linux")]
+use openless_desktop_host::remote_server::browser;
 
 pub(crate) fn remote_input_locale(locale: &str) -> &'static str {
     let locale = locale
@@ -34,20 +34,14 @@ pub(crate) fn remote_input_locale(locale: &str) -> &'static str {
 
 pub(crate) struct LinuxRemoteInputRuntime {
     backend: LinuxBackendSlot,
-    credentials: Arc<dyn CredentialStore>,
     data_dir: PathBuf,
     server: Arc<tokio::sync::Mutex<Option<LinuxRemoteServerHandle>>>,
 }
 
 impl LinuxRemoteInputRuntime {
-    pub(crate) fn new(
-        backend: LinuxBackendSlot,
-        credentials: Arc<dyn CredentialStore>,
-        data_dir: PathBuf,
-    ) -> Self {
+    pub(crate) fn new(backend: LinuxBackendSlot, data_dir: PathBuf) -> Self {
         Self {
             backend,
-            credentials,
             data_dir,
             server: Arc::new(tokio::sync::Mutex::new(None)),
         }
@@ -65,23 +59,26 @@ impl LinuxRemoteInputRuntime {
                 )
             })
     }
-
-    fn pin_key() -> CredentialKey {
-        CredentialKey::new(CredentialNamespace::Application, None, PIN_ACCOUNT)
-            .expect("built-in remote PIN credential key is valid")
-    }
 }
 
 impl RemoteInputRuntimeAdapter for LinuxRemoteInputRuntime {
-    fn load_pairing_pin(&self) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
-        self.credentials.read(Self::pin_key())
+    fn load_paired_browsers(
+        &self,
+    ) -> BoxFuture<'static, Result<Vec<openless_core::domains::PairedBrowser>, BackendError>> {
+        let directory = self.data_dir.join("remote-input");
+        Box::pin(async move {
+            openless_desktop_host::remote_server::browser::load_pairings(directory).await
+        })
     }
 
-    fn persist_pairing_pin(
+    fn save_paired_browsers(
         &self,
-        pin: SecretValue,
+        devices: Vec<openless_core::domains::PairedBrowser>,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
-        self.credentials.write(Self::pin_key(), pin)
+        let directory = self.data_dir.join("remote-input");
+        Box::pin(async move {
+            openless_desktop_host::remote_server::browser::save_pairings(directory, devices).await
+        })
     }
 
     fn start_server(
@@ -191,6 +188,7 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 #[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
+
 #[cfg(target_os = "linux")]
 use tokio::net::TcpListener;
 #[cfg(target_os = "linux")]
@@ -296,7 +294,6 @@ fn access_urls(port: u16) -> Vec<String> {
         .collect()
 }
 
-
 #[cfg(target_os = "linux")]
 fn router(state: Arc<WebState>) -> Router {
     Router::new()
@@ -365,7 +362,10 @@ fn image(bytes: &'static [u8]) -> ([(axum::http::HeaderName, &'static str); 1], 
 }
 
 #[cfg(target_os = "linux")]
-async fn index(State(state): State<Arc<WebState>>) -> Html<String> {
+async fn index(
+    headers: axum::http::HeaderMap,
+    State(state): State<Arc<WebState>>,
+) -> impl IntoResponse {
     let locale = state
         .backend
         .services()
@@ -378,36 +378,79 @@ async fn index(State(state): State<Arc<WebState>>) -> Html<String> {
     } else {
         "toggle"
     };
-    Html(
-        assets::INDEX_HTML
-            .replace("%%OL_LANG%%", &locale)
-            .replace("%%OL_DEFAULT_MODE%%", default_mode),
+    let response_headers = browser::page_headers(&headers);
+    (
+        response_headers,
+        Html(
+            assets::INDEX_HTML
+                .replace("%%OL_LANG%%", &locale)
+                .replace("%%OL_DEFAULT_MODE%%", default_mode),
+        ),
     )
 }
 
 #[cfg(target_os = "linux")]
 async fn websocket_upgrade(
+    headers: axum::http::HeaderMap,
     State(state): State<Arc<WebState>>,
     axum::Extension(PeerIp(peer)): axum::Extension<PeerIp>,
-    axum::Extension(lease):axum::Extension<Arc<ConnectionLease>>,
+    axum::Extension(lease): axum::Extension<Arc<ConnectionLease>>,
     websocket: WebSocketUpgrade,
 ) -> impl IntoResponse {
-    websocket.max_message_size(1024*1024).on_upgrade(move |socket| async move {let _lease=lease;websocket_session(socket,state,peer).await})
+    let (browser_cookie, set_cookie) = match browser::websocket_cookie(&headers) {
+        Ok(pair) => pair,
+        Err(status) => return status.into_response(),
+    };
+    let mut response =
+        websocket
+            .max_message_size(1024 * 1024)
+            .on_upgrade(move |socket| async move {
+                let _lease = lease;
+                websocket_session(socket, state, peer, browser_cookie).await
+            });
+    if let Some(cookie) = set_cookie {
+        response
+            .headers_mut()
+            .append(axum::http::header::SET_COOKIE, cookie);
+    }
+    response
 }
 
 #[cfg(target_os = "linux")]
-struct ConnectionLease { _total:tokio::sync::OwnedSemaphorePermit,_peer:tokio::sync::OwnedSemaphorePermit }
-#[cfg(target_os = "linux")]
-#[derive(Default)]
-struct ConnectionLimits { peers:std::sync::Mutex<std::collections::HashMap<IpAddr,std::sync::Weak<tokio::sync::Semaphore>>> }
-#[cfg(target_os = "linux")]
-impl ConnectionLimits {
-    fn peer(&self,ip:IpAddr)->Arc<tokio::sync::Semaphore>{let mut peers=self.peers.lock().unwrap();peers.retain(|_,peer|peer.strong_count()!=0);if let Some(peer)=peers.get(&ip).and_then(std::sync::Weak::upgrade){return peer;}let peer=Arc::new(tokio::sync::Semaphore::new(4));peers.insert(ip,Arc::downgrade(&peer));peer}
+struct ConnectionLease {
+    _total: tokio::sync::OwnedSemaphorePermit,
+    _peer: tokio::sync::OwnedSemaphorePermit,
 }
 #[cfg(target_os = "linux")]
-async fn bounded_handshake<T>(work:impl std::future::Future<Output=T>,shutdown:&mut tokio::sync::watch::Receiver<bool>,deadline:Duration)->Option<T>{
-    if *shutdown.borrow(){return None;}
-    tokio::select!{biased;_=shutdown.changed()=>None,result=tokio::time::timeout(deadline,work)=>result.ok()}
+#[derive(Default)]
+struct ConnectionLimits {
+    peers: std::sync::Mutex<
+        std::collections::HashMap<IpAddr, std::sync::Weak<tokio::sync::Semaphore>>,
+    >,
+}
+#[cfg(target_os = "linux")]
+impl ConnectionLimits {
+    fn peer(&self, ip: IpAddr) -> Arc<tokio::sync::Semaphore> {
+        let mut peers = self.peers.lock().unwrap();
+        peers.retain(|_, peer| peer.strong_count() != 0);
+        if let Some(peer) = peers.get(&ip).and_then(std::sync::Weak::upgrade) {
+            return peer;
+        }
+        let peer = Arc::new(tokio::sync::Semaphore::new(4));
+        peers.insert(ip, Arc::downgrade(&peer));
+        peer
+    }
+}
+#[cfg(target_os = "linux")]
+async fn bounded_handshake<T>(
+    work: impl std::future::Future<Output = T>,
+    shutdown: &mut tokio::sync::watch::Receiver<bool>,
+    deadline: Duration,
+) -> Option<T> {
+    if *shutdown.borrow() {
+        return None;
+    }
+    tokio::select! {biased;_=shutdown.changed()=>None,result=tokio::time::timeout(deadline,work)=>result.ok()}
 }
 #[cfg(target_os = "linux")]
 async fn start_server(
@@ -417,8 +460,9 @@ async fn start_server(
 ) -> Result<LinuxRemoteServerHandle, BackendError> {
     let mut sans = vec!["localhost".to_string(), "127.0.0.1".to_string()];
     sans.extend(local_lan_ipv4s());
-    let identity = openless_remote_tls::load_or_create(&data_dir.join("remote-input"), &sans)
-        .map_err(remote_platform_error)?;
+    let remote_dir = data_dir.join("remote-input");
+    let identity =
+        openless_remote_tls::load_or_create(&remote_dir, &sans).map_err(remote_platform_error)?;
     let ca_fingerprint_sha256 = identity.ca_fingerprint_sha256;
     let cert_der = identity.trust_cert;
     let acceptor = TlsAcceptor::from(identity.server_config);
@@ -438,8 +482,9 @@ async fn start_server(
     let app = router(state);
     let (shutdown, mut shutdown_rx) = tokio::sync::oneshot::channel();
     let join = tokio::spawn(async move {
-        let total=Arc::new(tokio::sync::Semaphore::new(64));let limits=ConnectionLimits::default();
-        let mut connections=tokio::task::JoinSet::new();
+        let total = Arc::new(tokio::sync::Semaphore::new(64));
+        let limits = ConnectionLimits::default();
+        let mut connections = tokio::task::JoinSet::new();
         loop {
             tokio::select! {
                 _ = &mut shutdown_rx => break,
@@ -463,7 +508,8 @@ async fn start_server(
                 }
             }
         }
-        connections.abort_all();while connections.join_next().await.is_some(){}
+        connections.abort_all();
+        while connections.join_next().await.is_some() {}
     });
     Ok(LinuxRemoteServerHandle {
         shutdown: Some(shutdown),
@@ -487,37 +533,64 @@ async fn start_server(
 }
 
 #[cfg(target_os = "linux")]
-async fn websocket_session(mut socket: WebSocket, state: Arc<WebState>, peer: IpAddr) {
+async fn websocket_session(
+    mut socket: WebSocket,
+    state: Arc<WebState>,
+    peer: IpAddr,
+    browser_cookie: Option<openless_core::SecretValue>,
+) {
     let connection_id = SessionId::new();
-    let mut initial_shutdown=state.connections_shutdown.clone();
-    let auth = match bounded_handshake(socket.recv(),&mut initial_shutdown,Duration::from_secs(15)).await {
+    let mut initial_shutdown = state.connections_shutdown.clone();
+    let auth = match bounded_handshake(
+        socket.recv(),
+        &mut initial_shutdown,
+        Duration::from_secs(15),
+    )
+    .await
+    {
         Some(Some(Ok(Message::Text(text)))) => {
-            state
-                .backend
-                .services()
-                .remote_input
-                .authenticate(connection_id, peer.to_string(), hello_pin(&text))
-                .await
+            browser::authenticate_ws_hello(
+                &text,
+                state.backend.services().remote_input.as_ref(),
+                connection_id,
+                peer,
+                browser_cookie,
+            )
+            .await
         }
         _ => return,
     };
-    let Ok(auth) = auth else { return };
+    let Ok((auth, _)) = auth else {
+        return;
+    };
     let (ok, reason) = match auth {
         openless_core::RemoteAuthResult::Ok => (true, None),
         openless_core::RemoteAuthResult::BadPin => (false, Some("bad-pin")),
         openless_core::RemoteAuthResult::Locked => (false, Some("locked")),
     };
-    let _ = socket
+    if socket
         .send(json_message(serde_json::json!({
             "type": "auth",
             "ok": ok,
             "reason": reason,
         })))
-        .await;
-    if !ok {
+        .await
+        .is_err()
+    {
+        if ok {
+            let _ = state
+                .backend
+                .services()
+                .remote_input
+                .disconnect(connection_id)
+                .await;
+        }
         return;
     }
-
+    if !ok {
+        let _ = socket.send(Message::Close(None)).await;
+        return;
+    }
     let mut events = state.backend.subscribe();
     let mut remote_session = None;
     let mut pending_stop: Option<(SessionId, BoxFuture<'static, Result<(), BackendError>>)> = None;
@@ -561,7 +634,12 @@ async fn websocket_session(mut socket: WebSocket, state: Arc<WebState>, peer: Ip
                         }
                         if pending_stop.is_some() { receiving_audio = false; }
                     }
-                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                    Some(Ok(Message::Close(_))) => {
+                        // Tungstenite queues the reply when it reads a close frame.
+                        let _ = futures_util::SinkExt::flush(&mut socket).await;
+                        break;
+                    }
+                    None | Some(Err(_)) => break,
                     _ => {}
                 }
             }
@@ -638,21 +716,6 @@ async fn websocket_session(mut socket: WebSocket, state: Arc<WebState>, peer: Ip
 #[cfg(target_os = "linux")]
 fn json_message(value: serde_json::Value) -> Message {
     Message::Text(value.to_string().into())
-}
-
-#[cfg(target_os = "linux")]
-fn hello_pin(text: &str) -> SecretValue {
-    let pin = serde_json::from_str::<serde_json::Value>(text)
-        .ok()
-        .filter(|value| value.get("type").and_then(serde_json::Value::as_str) == Some("hello"))
-        .and_then(|value| {
-            value
-                .get("pin")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned)
-        })
-        .unwrap_or_default();
-    SecretValue::new(pin)
 }
 
 #[cfg(target_os = "linux")]
@@ -777,13 +840,33 @@ fn remote_platform_error(message: String) -> BackendError {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn preauth_connections_are_bounded_and_handshake_shutdown_is_prompt(){
-        let limits=super::ConnectionLimits::default();let ip="127.0.0.1".parse().unwrap();let peer=limits.peer(ip);
-        let permits:Vec<_>=(0..4).map(|_|peer.clone().try_acquire_owned().unwrap()).collect();assert!(limits.peer(ip).try_acquire_owned().is_err());drop(permits);assert!(peer.try_acquire_owned().is_ok());
-        tokio::runtime::Runtime::new().unwrap().block_on(async{
-            let (send,mut receive)=tokio::sync::watch::channel(false);
-            assert!(super::bounded_handshake(std::future::pending::<()>(),&mut receive,std::time::Duration::from_millis(20)).await.is_none());
-            send.send(true).unwrap();assert!(super::bounded_handshake(std::future::pending::<()>(),&mut receive,std::time::Duration::from_secs(5)).await.is_none());
+    fn preauth_connections_are_bounded_and_handshake_shutdown_is_prompt() {
+        let limits = super::ConnectionLimits::default();
+        let ip = "127.0.0.1".parse().unwrap();
+        let peer = limits.peer(ip);
+        let permits: Vec<_> = (0..4)
+            .map(|_| peer.clone().try_acquire_owned().unwrap())
+            .collect();
+        assert!(limits.peer(ip).try_acquire_owned().is_err());
+        drop(permits);
+        assert!(peer.try_acquire_owned().is_ok());
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let (send, mut receive) = tokio::sync::watch::channel(false);
+            assert!(super::bounded_handshake(
+                std::future::pending::<()>(),
+                &mut receive,
+                std::time::Duration::from_millis(20)
+            )
+            .await
+            .is_none());
+            send.send(true).unwrap();
+            assert!(super::bounded_handshake(
+                std::future::pending::<()>(),
+                &mut receive,
+                std::time::Duration::from_secs(5)
+            )
+            .await
+            .is_none());
         });
     }
     use super::*;
@@ -803,18 +886,6 @@ mod tests {
         assert_eq!(remote_input_locale("ja_JP"), "ja");
         assert_eq!(remote_input_locale("ko_KR"), "ko");
         assert_eq!(remote_input_locale("fr_FR.UTF-8"), "en");
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn hello_requires_the_typed_handshake() {
-        assert_eq!(
-            hello_pin(r#"{"type":"hello","pin":"123456"}"#).expose_secret(),
-            "123456"
-        );
-        assert!(hello_pin(r#"{"type":"other","pin":"123456"}"#)
-            .expose_secret()
-            .is_empty());
     }
 
     #[cfg(target_os = "linux")]
@@ -852,6 +923,7 @@ mod tests {
                 connection,
                 "127.0.0.1".into(),
                 remote.read_pairing_pin().await.unwrap(),
+                None,
             )
             .await
             .unwrap();
@@ -902,17 +974,20 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     impl RemoteInputRuntimeAdapter for NeverFinishingRuntime {
-        fn load_pairing_pin(
+        fn load_paired_browsers(
             &self,
-        ) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
-            self.0.load_pairing_pin()
+        ) -> BoxFuture<'static, Result<Vec<openless_core::domains::PairedBrowser>, BackendError>>
+        {
+            self.0.load_paired_browsers()
         }
-        fn persist_pairing_pin(
+
+        fn save_paired_browsers(
             &self,
-            pin: SecretValue,
+            devices: Vec<openless_core::domains::PairedBrowser>,
         ) -> BoxFuture<'static, Result<(), BackendError>> {
-            self.0.persist_pairing_pin(pin)
+            self.0.save_paired_browsers(devices)
         }
+
         fn start_server(
             &self,
             config: RemoteInputServerConfig,

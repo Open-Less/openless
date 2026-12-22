@@ -34,36 +34,26 @@ impl NativeRemoteInputRuntimeAdapter {
 }
 
 impl openless_core::RemoteInputRuntimeAdapter for NativeRemoteInputRuntimeAdapter {
-    fn load_pairing_pin(
+    fn load_paired_browsers(
         &self,
-    ) -> BoxFuture<'static, Result<Option<openless_core::SecretValue>, BackendError>> {
+    ) -> BoxFuture<'static, Result<Vec<openless_core::domains::PairedBrowser>, BackendError>> {
         let app = self.app_handle();
         Box::pin(async move {
-            let app = app?;
-            crate::remote_server::load_or_create_pin(&app)
-                .map(openless_core::SecretValue::new)
-                .map(Some)
-                .map_err(|error| {
-                    BackendError::new(
-                        BackendErrorCode::Persistence,
-                        format!("persist pairing PIN failed: {error}"),
-                    )
-                })
+            let directory = desktop_host::config_dir(&app?)
+                .map_err(|e| BackendError::new(BackendErrorCode::Persistence, e.to_string()))?;
+            openless_desktop_host::remote_server::browser::load_pairings(directory).await
         })
     }
 
-    fn persist_pairing_pin(
+    fn save_paired_browsers(
         &self,
-        pin: openless_core::SecretValue,
+        devices: Vec<openless_core::domains::PairedBrowser>,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
         let app = self.app_handle();
         Box::pin(async move {
-            crate::remote_server::save_pin(&app?, pin.expose_secret()).map_err(|error| {
-                BackendError::new(
-                    BackendErrorCode::Persistence,
-                    format!("persist pairing PIN failed: {error}"),
-                )
-            })
+            let directory = desktop_host::config_dir(&app?)
+                .map_err(|e| BackendError::new(BackendErrorCode::Persistence, e.to_string()))?;
+            openless_desktop_host::remote_server::browser::save_pairings(directory, devices).await
         })
     }
 
@@ -269,7 +259,6 @@ impl openless_core::PlatformApi for NativePlatformApi {
     ) -> BoxFuture<'static, Result<openless_core::PermissionSnapshot, BackendError>> {
         Box::pin(async { permission_snapshot().await })
     }
-
 
     fn request_microphone_permission(&self) -> BoxFuture<'static, Result<(), BackendError>> {
         let app = self.app_handle();

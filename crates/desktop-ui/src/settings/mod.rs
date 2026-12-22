@@ -142,7 +142,7 @@ impl Workspace {
             self.load_devices(cx)
         }
         if page.id == "phone" {
-            self.load_pairing_code(false, cx)
+            self.load_pairing_code(cx)
         }
         self.changed = Instant::now();
         cx.notify();
@@ -188,7 +188,7 @@ impl Workspace {
                 if status.running {
                     self.settings.remote.error = None;
                     self.resolve_notification("remote-input-failed", cx);
-                    self.load_pairing_code(false, cx)
+                    self.load_pairing_code(cx)
                 } else {
                     self.settings.remote.leave()
                 }

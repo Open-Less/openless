@@ -32,16 +32,27 @@ function fakeElement() {
 }
 
 const fixtureRecoveryKey = '40112233-4455-4677-8899-aabbccddeeff';
-async function openRemotePage({
-  defaultMode,
-  savedMode,
-  savedWakeLock,
-  savedRecovery,
-  wakeLockMode = 'supported',
-} = {}) {
+async function openRemotePage(options = {}) {
+  const {
+    defaultMode,
+    savedMode,
+    savedWakeLock,
+    savedRecovery,
+    savedPin,
+    autoAuth = true,
+    lang = 'zh-CN',
+    wakeLockMode = 'supported',
+    storageSetThrows = false,
+  } = options;
+  const savedPaired = Object.hasOwn(options, 'savedPaired')
+    ? options.savedPaired
+    : savedPin === undefined
+      ? '1'
+      : undefined;
   const elements = new Map();
   const documentListeners = {};
   const sent = [];
+  const sockets = [];
   let socket;
   let worklet;
   let audioContext;
@@ -65,7 +76,10 @@ async function openRemotePage({
     const values = new Map(entries);
     return {
       getItem: (key) => values.get(key) ?? null,
-      setItem: (key, value) => values.set(key, String(value)),
+      setItem: (key, value) => {
+        if (storageSetThrows) throw new Error('quota exceeded');
+        values.set(key, String(value));
+      },
       removeItem: (key) => values.delete(key),
     };
   };
@@ -74,6 +88,7 @@ async function openRemotePage({
     constructor() {
       this.readyState = 1;
       socket = this;
+      sockets.push(this);
     }
     send(value) {
       sent.push(value);
@@ -141,7 +156,8 @@ async function openRemotePage({
     document,
     isNaN,
     localStorage: storage([
-      ['ol_remote_pin', '123456'],
+      ...(savedPin === undefined ? [] : [['ol_remote_pin', savedPin]]),
+      ...(savedPaired === undefined ? [] : [['ol_remote_paired', savedPaired]]),
       ...(savedMode === undefined ? [] : [['ol_remote_mode', savedMode]]),
       ...(savedWakeLock === undefined ? [] : [['ol_remote_wake_lock', savedWakeLock]]),
       ...(savedRecovery === undefined
@@ -155,7 +171,7 @@ async function openRemotePage({
     ]),
     location: { host: 'localhost:8443', origin: 'https://localhost:8443', reload() {} },
     navigator: {
-      language: 'zh-CN',
+      language: lang,
       wakeLock:
         wakeLockMode === 'unsupported'
           ? undefined
@@ -212,13 +228,16 @@ async function openRemotePage({
   context.window = context;
   const injectedScript = html
     .match(/<script>([\s\S]*?)<\/script>/)[1]
-    .replaceAll('%%OL_LANG%%', 'zh-CN')
+    .replaceAll('%%OL_LANG%%', lang)
     .replaceAll('%%OL_DEFAULT_MODE%%', defaultMode ?? '');
   runInNewContext(injectedScript, context, { filename: 'remote-server/assets/index.html' });
   runInNewContext(source, context, { filename: 'remote-server/assets/app.js' });
 
-  socket.onopen();
-  socket.onmessage({ data: JSON.stringify({ type: 'auth', ok: true }) });
+  if (autoAuth) {
+    assert.ok(socket, 'paired browser must open a WebSocket on load');
+    socket.onopen();
+    socket.onmessage({ data: JSON.stringify({ type: 'auth', ok: true }) });
+  }
 
   return {
     document,
@@ -227,6 +246,9 @@ async function openRemotePage({
     sent,
     get socket() {
       return socket;
+    },
+    get socketCount() {
+      return sockets.length;
     },
     get audioContext() {
       return audioContext;
@@ -527,6 +549,12 @@ for (const wakeLockMode of ['unsupported', 'rejected']) {
   await page.advance(8000);
   assert.notEqual(page.socket, oldSocket, '半开连接恢复超时后重新认证');
   assert.equal(oldSocket.readyState, 3);
+  page.socket.onopen();
+  assert.deepEqual(JSON.parse(page.sent.at(-1)), {
+    type: 'hello',
+    pin: '',
+    prefer: 'toggle',
+  });
 }
 
 for (const recovery of [{ kind: 'failed', hasAudioRecording: true }, { kind: 'unavailable' }]) {
@@ -538,6 +566,211 @@ for (const recovery of [{ kind: 'failed', hasAudioRecording: true }, { kind: 'un
   assert.equal(page.element('btn-record').disabled, false);
   if (recovery.kind === 'unavailable')
     assert.equal(page.storage.getItem('ol_remote_recovery_session'), null);
+}
+
+{
+  // Legacy plaintext ol_remote_pin is deleted immediately and migrated to non-sensitive paired marker.
+  const page = await openRemotePage({ savedPin: '123456', savedPaired: undefined, autoAuth: false });
+  assert.equal(page.storage.getItem('ol_remote_pin'), null);
+  assert.equal(page.storage.getItem('ol_remote_paired'), '1');
+  assert.equal(page.element('pin-input').value, '');
+  assert.equal(page.socketCount, 1);
+  page.socket.onopen();
+  assert.deepEqual(JSON.parse(page.sent.at(-1)), { type: 'hello', pin: '', prefer: 'toggle' });
+  page.socket.onmessage({ data: JSON.stringify({ type: 'auth', ok: true }) });
+  assert.equal(page.element('screen-rec').classList.contains('active'), true);
+  assert.equal(page.storage.getItem('ol_remote_pin'), null);
+  assert.equal(page.storage.getItem('ol_remote_paired'), '1');
+}
+
+{
+  // Corrupt legacy ol_remote_pin is removed without marking the browser paired or connecting.
+  const page = await openRemotePage({ savedPin: 'invalid', savedPaired: undefined, autoAuth: false });
+  assert.equal(page.storage.getItem('ol_remote_pin'), null);
+  assert.equal(page.storage.getItem('ol_remote_paired'), null);
+  assert.equal(page.socketCount, 0);
+  assert.equal(page.element('screen-pin').classList.contains('active'), true);
+}
+
+{
+  // Explicit pairing sends the 6-digit short code once, never persists it, and reconnects with empty pin.
+  const page = await openRemotePage({ savedPaired: undefined, autoAuth: false });
+  assert.equal(page.socketCount, 0);
+  assert.equal(page.element('screen-pin').classList.contains('active'), true);
+  page.element('pin-input').value = '654321';
+  page.element('btn-connect').listeners.click();
+  assert.equal(page.socketCount, 1);
+  page.socket.onopen();
+  assert.deepEqual(JSON.parse(page.sent.at(-1)), {
+    type: 'hello',
+    pin: '654321',
+    prefer: 'toggle',
+  });
+  page.socket.onmessage({ data: JSON.stringify({ type: 'auth', ok: true }) });
+  assert.equal(page.storage.getItem('ol_remote_pin'), null);
+  assert.equal(page.storage.getItem('ol_remote_paired'), '1');
+  assert.equal(page.element('pin-input').value, '');
+  assert.equal(page.element('screen-rec').classList.contains('active'), true);
+
+  page.socket.onclose();
+  assert.equal(page.element('screen-offline').classList.contains('active'), true);
+  page.element('btn-reconnect').listeners.click();
+  assert.equal(page.socketCount, 2);
+  page.socket.onopen();
+  assert.deepEqual(JSON.parse(page.sent.at(-1)), { type: 'hello', pin: '', prefer: 'toggle' });
+  assert.equal(page.element('pin-input').value, '');
+
+  page.socket.readyState = 3;
+  page.socket.onclose();
+  page.document.hidden = false;
+  page.documentListeners.visibilitychange();
+  assert.equal(page.socketCount, 3);
+  page.socket.onopen();
+  assert.deepEqual(JSON.parse(page.sent.at(-1)), { type: 'hello', pin: '', prefer: 'toggle' });
+}
+
+{
+  // Rejected/expired cookie reconnect clears paired marker, recovery session, and stops auto-retry.
+  const page = await openRemotePage({
+    savedPaired: '1',
+    savedRecovery: recordingId,
+    autoAuth: false,
+  });
+  page.socket.onopen();
+  assert.deepEqual(JSON.parse(page.sent.at(-1)), { type: 'hello', pin: '', prefer: 'toggle' });
+  page.socket.onmessage({ data: JSON.stringify({ type: 'auth', ok: false, reason: 'bad-pin' }) });
+  assert.equal(page.element('screen-pin').classList.contains('active'), true);
+  assert.equal(page.element('screen-rec').classList.contains('active'), false);
+  assert.equal(page.element('screen-offline').classList.contains('active'), false);
+  assert.equal(page.storage.getItem('ol_remote_paired'), null);
+  assert.equal(page.storage.getItem('ol_remote_pin'), null);
+  assert.equal(page.storage.getItem('ol_remote_recovery_session'), null);
+  assert.equal(page.element('pin-input').value, '');
+  assert.equal(page.element('pin-error').hidden, false);
+  assert.match(page.element('pin-error').textContent, /过期|被拒绝/);
+  assert.equal(page.element('btn-connect').disabled, false);
+  assert.equal(page.element('btn-connect').textContent, '连接');
+
+  page.document.hidden = false;
+  page.documentListeners.visibilitychange();
+  assert.equal(page.socketCount, 1, 'rejected cookie must not trigger reconnect loop');
+}
+
+{
+  // Explicit bad/expired code and lockout return to pairing input without retaining plaintext or manual reset prompts.
+  const page = await openRemotePage({ savedPaired: undefined, autoAuth: false });
+  page.element('pin-input').value = '987654';
+  page.element('btn-connect').listeners.click();
+  page.socket.onopen();
+  page.socket.onmessage({ data: JSON.stringify({ type: 'auth', ok: false, reason: 'bad-pin' }) });
+  assert.equal(page.element('pin-input').value, '');
+  assert.equal(page.storage.getItem('ol_remote_pin'), null);
+  assert.equal(page.element('screen-pin').classList.contains('active'), true);
+  assert.match(page.element('pin-error').textContent, /最新/);
+
+  page.element('pin-input').value = '111222';
+  page.element('btn-connect').listeners.click();
+  page.socket.onopen();
+  page.socket.onmessage({ data: JSON.stringify({ type: 'auth', ok: false, reason: 'locked' }) });
+  assert.equal(page.element('pin-input').value, '');
+  assert.equal(page.storage.getItem('ol_remote_pin'), null);
+  assert.equal(page.element('screen-pin').classList.contains('active'), true);
+  assert.match(page.element('pin-error').textContent, /暂时锁定|自动更换/);
+  assert.doesNotMatch(page.element('pin-error').textContent, /重新生成|重置/);
+}
+
+{
+  // Network/TLS failure keeps the non-sensitive paired marker for retry, while clearing explicit PIN input on timeout.
+  const pairedPage = await openRemotePage({ savedPaired: '1', autoAuth: false });
+  pairedPage.socket.readyState = 3;
+  pairedPage.socket.onclose();
+  assert.equal(pairedPage.element('screen-pin').classList.contains('active'), true);
+  assert.equal(pairedPage.storage.getItem('ol_remote_paired'), '1');
+  pairedPage.document.hidden = false;
+  pairedPage.documentListeners.visibilitychange();
+  assert.equal(pairedPage.socketCount, 2);
+  pairedPage.socket.onopen();
+  assert.deepEqual(JSON.parse(pairedPage.sent.at(-1)), {
+    type: 'hello',
+    pin: '',
+    prefer: 'toggle',
+  });
+
+  const explicitPage = await openRemotePage({ savedPaired: undefined, autoAuth: false });
+  explicitPage.element('pin-input').value = '444555';
+  explicitPage.element('btn-connect').listeners.click();
+  await explicitPage.advance(12000);
+  assert.equal(explicitPage.element('pin-input').value, '');
+  assert.equal(explicitPage.element('screen-pin').classList.contains('active'), true);
+  assert.equal(explicitPage.element('btn-connect').disabled, false);
+}
+
+{
+  // Storage write failure falls back to in-memory paired state without storing plaintext.
+  const page = await openRemotePage({
+    savedPin: '123456',
+    savedPaired: undefined,
+    storageSetThrows: true,
+    autoAuth: false,
+  });
+  assert.equal(page.storage.getItem('ol_remote_pin'), null);
+  assert.equal(page.socketCount, 1);
+  page.socket.onopen();
+  assert.deepEqual(JSON.parse(page.sent.at(-1)), { type: 'hello', pin: '', prefer: 'toggle' });
+}
+
+{
+  // Contract checks: no legacy PIN storage API, no manual regenerate/reset/reload hints across 8 locales.
+  assert.doesNotMatch(source, /\b(readPin|writePin|clearPin|lastPin|PIN_KEY)\b/);
+  assert.doesNotMatch(html, /Safari\s*刷新/);
+
+  const guide = await readFile(new URL('../../docs/guides/remote-input.md', import.meta.url), 'utf8');
+  assert.doesNotMatch(guide, /刷新手机页面|重置配对码/);
+
+  for (const lang of ['zh-CN', 'zh-TW', 'en', 'es', 'fr', 'de', 'ja', 'ko']) {
+    const raw = await readFile(new URL(`../../shared/locales/${lang}.json`, import.meta.url), 'utf8');
+    const parsed = JSON.parse(raw);
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(parsed.settings.remoteInput, 'regeneratePin'),
+      false,
+      `${lang}.json must remove settings.remoteInput.regeneratePin`,
+    );
+    assert.doesNotMatch(
+      parsed.settings.remoteInput.securityHint,
+      /重新生成|重新產生|regenerate|generar de nuevo|régénérer|neu erstellen|再生成|재생성/i,
+      `${lang}.json securityHint must not instruct manual regeneration`,
+    );
+  }
+
+  for (const [lang, expectedExpired] of [
+    ['zh-CN', /过期|被拒绝/],
+    ['zh-TW', /過期|遭拒/],
+    ['en', /expired|rejected/i],
+    ['es', /caducado|rechazado/i],
+    ['fr', /expiré|refusé/i],
+    ['de', /abgelaufen|abgelehnt/i],
+    ['ja', /期限切れ|拒否/],
+    ['ko', /만료|거부/],
+  ]) {
+    const page = await openRemotePage({ lang, savedPaired: '1', autoAuth: false });
+    page.socket.onopen();
+    page.socket.onmessage({ data: JSON.stringify({ type: 'auth', ok: false, reason: 'bad-pin' }) });
+    assert.match(page.element('pin-error').textContent, expectedExpired, `${lang} errPairExpired`);
+    assert.doesNotMatch(
+      page.element('pin-error').textContent,
+      /刷新|重新整理|reload|recarga|rechargez|lade .* neu|再読み込み|새로고침/i,
+    );
+  }
+  for (const lang of ['zh-CN', 'zh-TW', 'en', 'es', 'fr', 'de', 'ja', 'ko']) {
+    const page = await openRemotePage({ lang, savedPaired: '1', autoAuth: false });
+    page.socket.onopen();
+    page.socket.onmessage({ data: JSON.stringify({ type: 'auth', ok: false, reason: 'locked' }) });
+    assert.doesNotMatch(
+      page.element('pin-error').textContent,
+      /重新生成|重新產生|regenerate|genera otro|générez|erstelle .* neuen|再生成|다시 생성/i,
+      `${lang} errPinLocked must not ask to manually regenerate the code`,
+    );
+  }
 }
 
 console.log('remote-input-audio-queue.test.mjs passed');
