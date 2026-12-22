@@ -9,6 +9,7 @@ use openless_core::shift_translation;
 use shift_translation::ShiftTranslationGesture;
 pub use shift_translation::{ShiftTranslationContext, ShiftTranslationSource};
 pub type SkipAutoStyleSource = Arc<dyn Fn() -> Option<(ShiftTranslationContext, HotkeyTrigger)> + Send + Sync>;
+pub type EnterFinishSource = Arc<dyn Fn() -> Option<openless_core::SessionId> + Send + Sync>;
 
 use crate::types::HotkeyTrigger;
 use crate::types::{HotkeyAdapterKind, HotkeyBinding, HotkeyInstallError};
@@ -44,6 +45,8 @@ mod tests {
                 shift_gesture: parking_lot::Mutex::new(
                     crate::hotkey::shift_translation::ShiftTranslationGesture::default(),
                 ),
+                enter_finish_source: RwLock::new(None),
+                enter_finish_captured: AtomicBool::new(false),
                 recording_active: AtomicBool::new(false),
                 tx: parking_lot::Mutex::new(tx),
             },
@@ -315,6 +318,7 @@ pub trait HotkeyAdapter: Send + Sync {
     fn reset_held_state(&self);
     fn set_shift_translation_source(&self, _source: ShiftTranslationSource) {}
     fn set_skip_auto_style_source(&self, _source: SkipAutoStyleSource) {}
+    fn set_enter_finish_source(&self, _source: EnterFinishSource) {}
     fn set_recording_active(&self, _active: bool) {}
     fn shutdown(&self) {}
 }
@@ -334,6 +338,8 @@ struct Shared {
     skip_style_gesture: parking_lot::Mutex<ShiftTranslationGesture>,
     shift_source: RwLock<Option<ShiftTranslationSource>>,
     shift_gesture: parking_lot::Mutex<ShiftTranslationGesture>,
+    enter_finish_source: RwLock<Option<EnterFinishSource>>,
+    enter_finish_captured: AtomicBool,
     recording_active: AtomicBool,
     tx: parking_lot::Mutex<Sender<HotkeyEvent>>,
 }
@@ -372,6 +378,10 @@ impl HotkeyMonitor {
 
     pub fn set_shift_translation_source(&self, source: ShiftTranslationSource) {
         self.adapter.set_shift_translation_source(source);
+    }
+
+    pub fn set_enter_finish_source(&self, source: EnterFinishSource) {
+        self.adapter.set_enter_finish_source(source);
     }
 
     pub fn kind(&self) -> HotkeyAdapterKind {
@@ -535,6 +545,8 @@ where
         shift_gesture: parking_lot::Mutex::new(
             crate::hotkey::shift_translation::ShiftTranslationGesture::default(),
         ),
+        enter_finish_source: RwLock::new(None),
+        enter_finish_captured: AtomicBool::new(false),
         recording_active: AtomicBool::new(false),
         tx: parking_lot::Mutex::new(tx),
     });
@@ -652,6 +664,9 @@ fn reset_shared_held_state(shared: &Shared) {
     interrupt_selection_polish(shared);
     shared
         .translation_trigger_held
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    shared
+        .enter_finish_captured
         .store(false, std::sync::atomic::Ordering::SeqCst);
     shared.shift_gesture.lock().reset();
     shared.skip_style_gesture.lock().reset();
@@ -777,6 +792,7 @@ mod platform {
     const WM_SYSKEYDOWN: usize = 0x0104;
     const WM_SYSKEYUP: usize = 0x0105;
 
+    const VK_RETURN: u32 = 0x0D;
     const VK_ESCAPE: u32 = 0x1B;
     const VK_SHIFT: u32 = 0x10;
     const VK_CONTROL: u32 = 0x11;
@@ -1002,6 +1018,13 @@ mod platform {
             self.shared.skip_style_gesture.lock().reset();
         }
 
+        fn set_enter_finish_source(&self, source: super::EnterFinishSource) {
+            *self.shared.enter_finish_source.write() = Some(source);
+            self.shared
+                .enter_finish_captured
+                .store(false, Ordering::SeqCst);
+        }
+
         fn reset_held_state(&self) {
             reset_shared_held_state(&self.shared);
         }
@@ -1121,6 +1144,7 @@ mod platform {
 
     fn set_shared_recording_active(shared: &Shared, active: bool) {
         shared.recording_active.store(active, Ordering::SeqCst);
+        shared.enter_finish_captured.store(false, Ordering::SeqCst);
         shared.shift_gesture.lock().reset();
         shared.skip_style_gesture.lock().reset();
         if active {
@@ -1186,17 +1210,17 @@ mod platform {
                 return CallNextHookEx(None, code, wparam, lparam);
             }
             if let Some(ctx) = callback_context() {
+                let extended = keyboard.flags.0 & LLKHF_EXTENDED.0 != 0;
                 let vk_code = crate::side_aware_combo::normalize_windows_vk(
                     keyboard.vkCode,
                     keyboard.scanCode,
-                    keyboard.flags.0 & LLKHF_EXTENDED.0 != 0,
+                    extended,
                 );
                 let down = matches!(wparam.0, WM_KEYDOWN | WM_SYSKEYDOWN);
                 if down {
                     openless_core::dictation_references::note_input_activity();
                 }
                 if down || matches!(wparam.0, WM_KEYUP | WM_SYSKEYUP) {
-                    let extended = keyboard.flags.0 & LLKHF_EXTENDED.0 != 0;
                     let key = match (vk_code, extended) {
                         (0x26, true) => Some(crate::capsule_style_menu::Key::ArrowUp),
                         (0x28, true) => Some(crate::capsule_style_menu::Key::ArrowDown),
@@ -1228,7 +1252,7 @@ mod platform {
                     && windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(
                         keyboard.vkCode as i32,
                     ) < 0;
-                if dispatch_keyboard_event(ctx, vk_code, wparam.0, key_already_down) {
+                if dispatch_keyboard_event(ctx, vk_code, wparam.0, key_already_down, extended) {
                     return LRESULT(1);
                 }
             }
@@ -1259,6 +1283,7 @@ mod platform {
         vk: u32,
         pressed: bool,
         already_down: bool,
+        extended: bool,
     }
 
     fn dispatch_keyboard_event(
@@ -1266,6 +1291,7 @@ mod platform {
         vk_code: u32,
         message: usize,
         key_already_down: bool,
+        extended: bool,
     ) -> bool {
         let pressed = match message {
             WM_KEYDOWN | WM_SYSKEYDOWN => true,
@@ -1292,6 +1318,7 @@ mod platform {
                 vk: vk_code,
                 pressed,
                 already_down: key_already_down,
+                extended,
             },
             combo_consumed,
         )
@@ -1367,6 +1394,10 @@ mod platform {
                 crate::side_aware_combo::handle_companion_key_down();
                 note_companion_key_down(ctx);
             }
+            return true;
+        }
+
+        if handle_enter_finish_key(ctx, edge, any_modifier_physically_down()) {
             return true;
         }
 
@@ -1485,6 +1516,57 @@ mod platform {
         is_single_modifier_trigger(binding.trigger)
             && binding.mode == crate::types::HotkeyMode::Toggle
             && vk_code != trigger_to_vk_code(binding.trigger)
+    }
+
+    fn any_modifier_physically_down() -> bool {
+        unsafe {
+            use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+            [
+                VK_LCONTROL,
+                VK_RCONTROL,
+                VK_LMENU,
+                VK_RMENU,
+                VK_LWIN,
+                VK_RWIN,
+                VK_LSHIFT,
+                VK_RSHIFT,
+            ]
+            .into_iter()
+            .any(|vk| GetAsyncKeyState(vk as i32) < 0)
+        }
+    }
+
+    fn handle_enter_finish_key(ctx: &CallbackContext, edge: KeyEdge, modified: bool) -> bool {
+        if edge.vk != VK_RETURN || edge.extended {
+            return false;
+        }
+        if !edge.pressed {
+            return ctx
+                .shared
+                .enter_finish_captured
+                .swap(false, Ordering::AcqRel);
+        }
+        if ctx.shared.enter_finish_captured.load(Ordering::Acquire) {
+            return true;
+        }
+        if edge.already_down
+            || modified
+            || ctx.shared.trigger_held.load(Ordering::SeqCst)
+        {
+            return false;
+        }
+        let source = ctx.shared.enter_finish_source.read().clone();
+        let Some(session_id) = source.and_then(|source| source()) else {
+            return false;
+        };
+        ctx.shared
+            .enter_finish_captured
+            .store(true, Ordering::Release);
+        send_or_log(
+            &ctx.shared.tx.lock(),
+            HotkeyEvent::RecordingEnterFinish(session_id),
+        );
+        true
     }
 
     fn other_modifier_physically_down(trigger: HotkeyTrigger) -> bool {
@@ -1677,6 +1759,8 @@ mod platform {
                     shift_gesture: parking_lot::Mutex::new(
                         crate::hotkey::shift_translation::ShiftTranslationGesture::default(),
                     ),
+                    enter_finish_source: RwLock::new(None),
+                    enter_finish_captured: AtomicBool::new(false),
                     recording_active: AtomicBool::new(false),
                     tx: parking_lot::Mutex::new(tx),
                 }),
@@ -1701,7 +1785,7 @@ mod platform {
         }
 
         fn dispatch_keyboard_event(ctx: &CallbackContext, vk_code: u32, message: usize) -> bool {
-            super::dispatch_keyboard_event(ctx, vk_code, message, false)
+            super::dispatch_keyboard_event(ctx, vk_code, message, false, false)
         }
 
         fn drain(rx: &mpsc::Receiver<HotkeyEvent>) -> Vec<HotkeyEvent> {
@@ -2457,21 +2541,21 @@ mod platform {
                 let (state, rx) = shared(trigger);
                 state.recording_active.store(true, Ordering::SeqCst);
                 let (old_ctx, old_rx) = callback_context((Arc::clone(&state), rx));
-                assert!(!super::dispatch_keyboard_event(&old_ctx, key, WM_KEYDOWN, false));
+                assert!(!super::dispatch_keyboard_event(&old_ctx, key, WM_KEYDOWN, false, false));
                 assert!(old_rx.try_recv().is_err());
 
                 // Simulate rebinding to a fresh listener while Ctrl/Alt is still held.
                 let (ctx, rx) = callback_context(shared(trigger));
-                assert!(!super::dispatch_keyboard_event(&ctx, key, WM_KEYDOWN, true));
-                assert!(!super::dispatch_keyboard_event(&ctx, key, WM_KEYUP, false));
+                assert!(!super::dispatch_keyboard_event(&ctx, key, WM_KEYDOWN, true, false));
+                assert!(!super::dispatch_keyboard_event(&ctx, key, WM_KEYUP, false, false));
                 assert!(drain(&rx).is_empty());
 
                 // A fresh press after release is captured, keeps swallowing repeats
                 // even when already_down is set, and releases cleanly once.
-                assert!(super::dispatch_keyboard_event(&ctx, key, WM_KEYDOWN, false));
-                assert!(super::dispatch_keyboard_event(&ctx, key, WM_KEYDOWN, true));
-                assert!(super::dispatch_keyboard_event(&ctx, key, WM_KEYUP, false));
-                assert!(!super::dispatch_keyboard_event(&ctx, key, WM_KEYUP, false));
+                assert!(super::dispatch_keyboard_event(&ctx, key, WM_KEYDOWN, false, false));
+                assert!(super::dispatch_keyboard_event(&ctx, key, WM_KEYDOWN, true, false));
+                assert!(super::dispatch_keyboard_event(&ctx, key, WM_KEYUP, false, false));
+                assert!(!super::dispatch_keyboard_event(&ctx, key, WM_KEYUP, false, false));
                 assert_eq!(edge_names(drain(&rx)), vec!["pressed", "released"]);
             }
 
@@ -2480,14 +2564,14 @@ mod platform {
             *state.selection_polish_trigger.write() = Some(HotkeyTrigger::RightControl);
             let (ctx, rx) = callback_context((state, rx));
             for key in [VK_RWIN, VK_RCONTROL] {
-                assert!(!super::dispatch_keyboard_event(&ctx, key, WM_KEYDOWN, true));
-                assert!(!super::dispatch_keyboard_event(&ctx, key, WM_KEYUP, false));
+                assert!(!super::dispatch_keyboard_event(&ctx, key, WM_KEYDOWN, true, false));
+                assert!(!super::dispatch_keyboard_event(&ctx, key, WM_KEYUP, false, false));
             }
             assert!(drain(&rx).is_empty());
-            assert!(super::dispatch_keyboard_event(&ctx, VK_RCONTROL, WM_KEYDOWN, false));
-            assert!(super::dispatch_keyboard_event(&ctx, VK_RCONTROL, WM_KEYDOWN, true));
-            assert!(super::dispatch_keyboard_event(&ctx, VK_RCONTROL, WM_KEYUP, false));
-            assert!(!super::dispatch_keyboard_event(&ctx, VK_RCONTROL, WM_KEYUP, false));
+            assert!(super::dispatch_keyboard_event(&ctx, VK_RCONTROL, WM_KEYDOWN, false, false));
+            assert!(super::dispatch_keyboard_event(&ctx, VK_RCONTROL, WM_KEYDOWN, true, false));
+            assert!(super::dispatch_keyboard_event(&ctx, VK_RCONTROL, WM_KEYUP, false, false));
+            assert!(!super::dispatch_keyboard_event(&ctx, VK_RCONTROL, WM_KEYUP, false, false));
             assert_eq!(
                 drain(&rx),
                 vec![
@@ -2518,12 +2602,12 @@ mod platform {
             // F13 down is consumed; RightCtrl down before Starting passes through.
             assert!(dispatch_non_recording_event(
                 &ctx,
-                KeyEdge { vk: VK_F13, pressed: true, already_down: false },
+                KeyEdge { vk: VK_F13, pressed: true, already_down: false, extended: false },
                 true
             ));
             assert!(!dispatch_non_recording_event(
                 &ctx,
-                KeyEdge { vk: VK_RCONTROL, pressed: true, already_down: false },
+                KeyEdge { vk: VK_RCONTROL, pressed: true, already_down: false, extended: false },
                 false
             ));
 
@@ -2531,12 +2615,12 @@ mod platform {
             active.store(true, Ordering::SeqCst);
             assert!(!dispatch_non_recording_event(
                 &ctx,
-                KeyEdge { vk: VK_RCONTROL, pressed: true, already_down: true },
+                KeyEdge { vk: VK_RCONTROL, pressed: true, already_down: true, extended: false },
                 false
             ));
             assert!(!dispatch_non_recording_event(
                 &ctx,
-                KeyEdge { vk: VK_RCONTROL, pressed: false, already_down: false },
+                KeyEdge { vk: VK_RCONTROL, pressed: false, already_down: false, extended: false },
                 false
             ));
             assert!(drain(&rx).is_empty());
@@ -2545,32 +2629,32 @@ mod platform {
             // retains its hold across repeats until released, followed by F13 up.
             assert!(dispatch_non_recording_event(
                 &ctx,
-                KeyEdge { vk: VK_RCONTROL, pressed: true, already_down: false },
+                KeyEdge { vk: VK_RCONTROL, pressed: true, already_down: false, extended: false },
                 false
             ));
             assert!(dispatch_non_recording_event(
                 &ctx,
-                KeyEdge { vk: VK_RCONTROL, pressed: true, already_down: true },
+                KeyEdge { vk: VK_RCONTROL, pressed: true, already_down: true, extended: false },
                 false
             ));
             assert!(dispatch_non_recording_event(
                 &ctx,
-                KeyEdge { vk: VK_F13, pressed: true, already_down: true },
+                KeyEdge { vk: VK_F13, pressed: true, already_down: true, extended: false },
                 true
             ));
             assert!(dispatch_non_recording_event(
                 &ctx,
-                KeyEdge { vk: VK_RCONTROL, pressed: false, already_down: false },
+                KeyEdge { vk: VK_RCONTROL, pressed: false, already_down: false, extended: false },
                 false
             ));
             assert!(!dispatch_non_recording_event(
                 &ctx,
-                KeyEdge { vk: VK_RCONTROL, pressed: false, already_down: false },
+                KeyEdge { vk: VK_RCONTROL, pressed: false, already_down: false, extended: false },
                 false
             ));
             assert!(dispatch_non_recording_event(
                 &ctx,
-                KeyEdge { vk: VK_F13, pressed: false, already_down: false },
+                KeyEdge { vk: VK_F13, pressed: false, already_down: false, extended: false },
                 true
             ));
             assert_eq!(drain(&rx), vec![HotkeyEvent::TranslationModifierPressed]);
@@ -2594,22 +2678,22 @@ mod platform {
             let (ctx, rx) = callback_context((state, rx));
             assert!(!dispatch_non_recording_event(
                 &ctx,
-                KeyEdge { vk: VK_LSHIFT, pressed: true, already_down: false },
+                KeyEdge { vk: VK_LSHIFT, pressed: true, already_down: false, extended: false },
                 false
             ));
             assert!(dispatch_non_recording_event(
                 &ctx,
-                KeyEdge { vk: VK_SPACE, pressed: true, already_down: false },
+                KeyEdge { vk: VK_SPACE, pressed: true, already_down: false, extended: false },
                 true
             ));
             assert!(dispatch_non_recording_event(
                 &ctx,
-                KeyEdge { vk: VK_SPACE, pressed: false, already_down: false },
+                KeyEdge { vk: VK_SPACE, pressed: false, already_down: false, extended: false },
                 true
             ));
             assert!(!dispatch_non_recording_event(
                 &ctx,
-                KeyEdge { vk: VK_LSHIFT, pressed: false, already_down: false },
+                KeyEdge { vk: VK_LSHIFT, pressed: false, already_down: false, extended: false },
                 false
             ));
             assert!(drain(&rx).is_empty());
@@ -2617,12 +2701,12 @@ mod platform {
             // A passed-through Shift repeat after reset must not synthesize a tap.
             assert!(!dispatch_non_recording_event(
                 &ctx,
-                KeyEdge { vk: VK_LSHIFT, pressed: true, already_down: true },
+                KeyEdge { vk: VK_LSHIFT, pressed: true, already_down: true, extended: false },
                 false
             ));
             assert!(!dispatch_non_recording_event(
                 &ctx,
-                KeyEdge { vk: VK_LSHIFT, pressed: false, already_down: false },
+                KeyEdge { vk: VK_LSHIFT, pressed: false, already_down: false, extended: false },
                 false
             ));
             assert!(drain(&rx).is_empty());
@@ -2630,22 +2714,22 @@ mod platform {
             // Holding F13 as a consumed combo still allows a fresh Shift tap.
             assert!(dispatch_non_recording_event(
                 &ctx,
-                KeyEdge { vk: VK_F13, pressed: true, already_down: false },
+                KeyEdge { vk: VK_F13, pressed: true, already_down: false, extended: false },
                 true
             ));
             assert!(!dispatch_non_recording_event(
                 &ctx,
-                KeyEdge { vk: VK_LSHIFT, pressed: true, already_down: false },
+                KeyEdge { vk: VK_LSHIFT, pressed: true, already_down: false, extended: false },
                 false
             ));
             assert!(!dispatch_non_recording_event(
                 &ctx,
-                KeyEdge { vk: VK_LSHIFT, pressed: false, already_down: false },
+                KeyEdge { vk: VK_LSHIFT, pressed: false, already_down: false, extended: false },
                 false
             ));
             assert!(dispatch_non_recording_event(
                 &ctx,
-                KeyEdge { vk: VK_F13, pressed: false, already_down: false },
+                KeyEdge { vk: VK_F13, pressed: false, already_down: false, extended: false },
                 true
             ));
             assert_eq!(drain(&rx), vec![HotkeyEvent::TranslationShiftTapped(context)]);
@@ -2654,7 +2738,7 @@ mod platform {
             let (ctx, rx) = callback_context(shared(HotkeyTrigger::RightControl));
             assert!(dispatch_non_recording_event(
                 &ctx,
-                KeyEdge { vk: VK_RCONTROL, pressed: true, already_down: false },
+                KeyEdge { vk: VK_RCONTROL, pressed: true, already_down: false, extended: false },
                 false
             ));
             let press_id = match rx.recv().unwrap() {
@@ -2663,12 +2747,12 @@ mod platform {
             };
             assert!(dispatch_non_recording_event(
                 &ctx,
-                KeyEdge { vk: VK_SPACE, pressed: true, already_down: false },
+                KeyEdge { vk: VK_SPACE, pressed: true, already_down: false, extended: false },
                 true
             ));
             assert!(dispatch_non_recording_event(
                 &ctx,
-                KeyEdge { vk: VK_RCONTROL, pressed: false, already_down: false },
+                KeyEdge { vk: VK_RCONTROL, pressed: false, already_down: false, extended: false },
                 false
             ));
             let events = drain(&rx);
@@ -2706,7 +2790,7 @@ mod platform {
             };
             assert!(dispatch_non_recording_event(
                 &chord_ctx,
-                KeyEdge { vk: VK_SPACE, pressed: true, already_down: false },
+                KeyEdge { vk: VK_SPACE, pressed: true, already_down: false, extended: false },
                 true
             ));
             assert!(matches!(
@@ -2989,6 +3073,83 @@ mod platform {
             assert!(started.elapsed() < Duration::from_secs(1));
             let _ = release_tx.send(());
             exited_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        }
+
+        #[test]
+        fn windows_enter_finish_captures_plain_return_only_when_active_and_unmodified() {
+            let (state, rx) = shared(HotkeyTrigger::RightControl);
+            let active_session =
+                Arc::new(parking_lot::Mutex::new(None::<openless_core::SessionId>));
+            let source_slot = Arc::clone(&active_session);
+            *state.enter_finish_source.write() = Some(Arc::new(move || *source_slot.lock()));
+            let (ctx, rx) = callback_context((Arc::clone(&state), rx));
+
+            // Idle plain Enter passes through.
+            assert!(!handle_enter_finish_key(
+                &ctx,
+                KeyEdge { vk: VK_RETURN, pressed: true, already_down: false, extended: false },
+                false
+            ));
+            assert!(!handle_enter_finish_key(
+                &ctx,
+                KeyEdge { vk: VK_RETURN, pressed: false, already_down: false, extended: false },
+                false
+            ));
+            assert!(drain(&rx).is_empty());
+
+            // Active Toggle session: modified Enter, Numpad Enter (extended), and pre-held repeat pass through.
+            let session_id = openless_core::SessionId::new();
+            *active_session.lock() = Some(session_id);
+            assert!(!handle_enter_finish_key(
+                &ctx,
+                KeyEdge { vk: VK_RETURN, pressed: true, already_down: false, extended: false },
+                true
+            ));
+            assert!(!handle_enter_finish_key(
+                &ctx,
+                KeyEdge { vk: VK_RETURN, pressed: true, already_down: false, extended: true },
+                false
+            ));
+            assert!(!handle_enter_finish_key(
+                &ctx,
+                KeyEdge { vk: VK_RETURN, pressed: true, already_down: true, extended: false },
+                false
+            ));
+            state.trigger_held.store(true, Ordering::SeqCst);
+            assert!(!handle_enter_finish_key(
+                &ctx,
+                KeyEdge { vk: VK_RETURN, pressed: true, already_down: false, extended: false },
+                false
+            ));
+            state.trigger_held.store(false, Ordering::SeqCst);
+            assert!(drain(&rx).is_empty());
+
+            // Plain unmodified Enter captures once, swallows auto-repeat and matching key-up even after transition to Processing.
+            assert!(handle_enter_finish_key(
+                &ctx,
+                KeyEdge { vk: VK_RETURN, pressed: true, already_down: false, extended: false },
+                false
+            ));
+            assert!(handle_enter_finish_key(
+                &ctx,
+                KeyEdge { vk: VK_RETURN, pressed: true, already_down: true, extended: false },
+                false
+            ));
+            *active_session.lock() = None;
+            assert!(handle_enter_finish_key(
+                &ctx,
+                KeyEdge { vk: VK_RETURN, pressed: false, already_down: false, extended: false },
+                false
+            ));
+            assert!(!handle_enter_finish_key(
+                &ctx,
+                KeyEdge { vk: VK_RETURN, pressed: true, already_down: false, extended: false },
+                false
+            ));
+            assert_eq!(
+                drain(&rx),
+                vec![HotkeyEvent::RecordingEnterFinish(session_id)]
+            );
         }
     }
 }

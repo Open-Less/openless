@@ -52,6 +52,8 @@ struct IntrospectedPlugin {
     loaded: bool,
     insertion_ready: bool,
     metadata_ready: bool,
+    enter_finish_ready: bool,
+    auto_enter_ready: bool,
     missing_hotkey_members: Vec<String>,
 }
 
@@ -66,6 +68,8 @@ fn missing_interface_plugin() -> IntrospectedPlugin {
         loaded: false,
         insertion_ready: false,
         metadata_ready: false,
+        enter_finish_ready: false,
+        auto_enter_ready: false,
         missing_hotkey_members: vec![format!("interface:{INTERFACE}")],
     }
 }
@@ -164,6 +168,14 @@ fn inspect_plugin_xml(xml: Option<&str>, daemon_running: bool) -> IntrospectedPl
         insertion_ready: has_method(interface, "CaptureFocusedDictationTarget")
             && has_method(interface, "CommitDictationTarget"),
         metadata_ready: has_method(interface, "DictationTargetProgram"),
+        enter_finish_ready: has_method_signature(interface, "SetRecordingEnterFinish", &["b"], &[])
+            && has_signal_signature(interface, "RecordingEnterFinishEvent", &["u", "u", "b"]),
+        auto_enter_ready: has_method_signature(
+            interface,
+            "SendReturnDictationTarget",
+            &["s"],
+            &["b"],
+        ),
         missing_hotkey_members,
     }
 }
@@ -179,6 +191,8 @@ pub(crate) fn plugin_status(xml: Option<&str>, daemon_running: bool) -> serde_js
         "insertionReady": introspected.insertion_ready,
         "hotkeysReady": introspected.hotkeys_ready(),
         "metadataReady": introspected.metadata_ready,
+        "enterFinishReady": introspected.enter_finish_ready,
+        "autoEnterReady": introspected.auto_enter_ready,
         "missingHotkeyMembers": introspected.missing_hotkey_members,
     })
 }
@@ -703,7 +717,13 @@ impl TextInserter for Fcitx5TextInserter {
                 target,
                 references_enabled: context.dictation_references_enabled,
                 restore_clipboard: context.insertion.restore_clipboard_after_paste,
+                auto_enter_after_insert: context.insertion.auto_enter_after_insert,
                 closed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                cancelled: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                whole_text_inserted_cleanly: std::sync::Arc::new(
+                    std::sync::atomic::AtomicBool::new(false),
+                ),
+                return_sent: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 delivery: Default::default(),
             }) as std::sync::Arc<dyn TextInsertionSession>)
         })
@@ -717,7 +737,11 @@ struct Fcitx5InsertionSession {
     target: std::sync::Arc<FcitxTargetLease>,
     references_enabled: bool,
     restore_clipboard: bool,
+    auto_enter_after_insert: bool,
     closed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    whole_text_inserted_cleanly: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    return_sent: std::sync::Arc<std::sync::atomic::AtomicBool>,
     delivery: std::sync::Arc<tokio::sync::Mutex<Option<BackendError>>>,
 }
 
@@ -775,10 +799,13 @@ impl Fcitx5InsertionSession {
                 let plan = uuid::Uuid::parse_str(&ticket).ok().map(|id| crate::dictation_references::delivery_plan(openless_core::SessionId::from_uuid(id), &insertion_text))
                     .filter(|parts| parts.iter().any(|p| matches!(p, openless_core::dictation_references::DeliveryPart::Image { .. })));
                 let material_delivery = plan.is_some();
+                let clean_flag = std::sync::Arc::clone(&self.whole_text_inserted_cleanly);
                 let result = tokio::task::spawn_blocking(move || {
                     if let Some(parts) = plan { return deliver_materials(&ticket, &parts, restore); }
-                    commit_dictation_target(&ticket, &insertion_text)
-                        .map(|()| InsertOutcome::Inserted)
+                    commit_dictation_target(&ticket, &insertion_text).map(|()| {
+                        clean_flag.store(true, std::sync::atomic::Ordering::Release);
+                        InsertOutcome::Inserted
+                    })
                 })
                 .await.unwrap_or_else(|error| Err(unknown_write(error)));
                 settle_delivery(result, material_delivery, clipboard_fallback, || self.copy_only(text)).await
@@ -856,6 +883,7 @@ impl TextInsertionSession for Fcitx5InsertionSession {
                     BackendErrorCode::InvalidState, "fcitx5 insertion session is already closed",
                 )));
             }
+            let has_payload = !final_text.trim().is_empty();
             let result = if let Some(error) = uncertainty.as_ref() {
                 Err(error.clone())
             } else if final_text.is_empty() {
@@ -865,13 +893,88 @@ impl TextInsertionSession for Fcitx5InsertionSession {
                 { *uncertainty = Some(unknown_write("write acknowledgement not received")); }
                 session.insert_or_copy(final_text).await
             };
+            let should_defer_release = result
+                .as_ref()
+                .is_ok_and(|outcome| matches!(outcome, InsertOutcome::Inserted))
+                && session.auto_enter_after_insert
+                && session
+                    .whole_text_inserted_cleanly
+                    .load(std::sync::atomic::Ordering::Acquire)
+                && has_payload
+                && !session
+                    .cancelled
+                    .load(std::sync::atomic::Ordering::Acquire);
             remember_unknown(&mut uncertainty, &result);
-            session.release_target().await;
+            if !should_defer_release {
+                session.release_target().await;
+            }
             result
         })
     }
 
+    fn request_cancel(&self) {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    fn send_return_after_insert(&self) -> BoxFuture<'static, Result<bool, BackendError>> {
+        let session = self.clone();
+        Box::pin(async move {
+            let outcome = async {
+                let uncertainty = session.delivery.lock().await;
+                if uncertainty.is_some()
+                    || session
+                        .cancelled
+                        .load(std::sync::atomic::Ordering::Acquire)
+                    || !session.auto_enter_after_insert
+                    || !session
+                        .whole_text_inserted_cleanly
+                        .load(std::sync::atomic::Ordering::Acquire)
+                    || session
+                        .return_sent
+                        .swap(true, std::sync::atomic::Ordering::AcqRel)
+                    || session
+                        .target
+                        .released
+                        .load(std::sync::atomic::Ordering::Acquire)
+                    || crate::session_lifecycle::capture_blocked()
+                {
+                    return Ok(false);
+                }
+                drop(uncertainty);
+                #[cfg(target_os = "linux")]
+                {
+                    let ticket = session.ticket.clone();
+                    let cancelled = std::sync::Arc::clone(&session.cancelled);
+                    tokio::task::spawn_blocking(move || {
+                        if cancelled.load(std::sync::atomic::Ordering::Acquire)
+                            || crate::session_lifecycle::capture_blocked()
+                        {
+                            return Ok(false);
+                        }
+                        match send_return_dictation_target(&ticket) {
+                            Ok(sent) => Ok(sent),
+                            Err(error) => {
+                                log::warn!("[fcitx] post-insert Return failed: {error}");
+                                Ok(false)
+                            }
+                        }
+                    })
+                    .await
+                    .unwrap_or(Ok(false))
+                }
+                #[cfg(not(target_os = "linux"))]
+                Ok(false)
+            }
+            .await;
+            session.release_target().await;
+            outcome
+        })
+    }
+
     fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
         self.closed
             .store(true, std::sync::atomic::Ordering::Release);
         let session = self.clone();
@@ -1108,6 +1211,69 @@ pub fn shortcut_capture_lease() -> Result<Option<dbus::blocking::SyncConnection>
     let request = dbus::Message::new_method_call(DESTINATION, OBJECT_PATH, INTERFACE, "BeginShortcutCapture").map_err(dbus_error)?;
     bus.send_with_reply_and_block(without_activation(request), TIMEOUT).map_err(dbus_error)?;
     Ok(Some(bus))
+}
+
+#[cfg(target_os = "linux")]
+fn is_unknown_dbus_method(error: &dbus::Error) -> bool {
+    error.name() == Some("org.freedesktop.DBus.Error.UnknownMethod")
+}
+
+#[cfg(target_os = "linux")]
+pub fn set_recording_enter_finish(enabled: bool) -> Result<bool, BackendError> {
+    use dbus::blocking::BlockingSender;
+    let connection = dbus::blocking::Connection::new_session().map_err(dbus_error)?;
+    let message = dbus::Message::new_method_call(
+        DESTINATION,
+        OBJECT_PATH,
+        INTERFACE,
+        "SetRecordingEnterFinish",
+    )
+    .map_err(|error| {
+        platform_error(format!(
+            "failed to build fcitx5 SetRecordingEnterFinish call: {error}"
+        ))
+    })?
+    .append1(enabled);
+    match connection.send_with_reply_and_block(
+        without_activation(message),
+        Duration::from_millis(250),
+    ) {
+        Ok(_) => Ok(true),
+        Err(error) if is_unknown_dbus_method(&error) => Ok(false),
+        Err(error) => Err(dbus_error(error)),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn set_recording_enter_finish(_enabled: bool) -> Result<bool, BackendError> {
+    Ok(false)
+}
+
+#[cfg(target_os = "linux")]
+fn send_return_dictation_target(ticket: &str) -> Result<bool, BackendError> {
+    use dbus::blocking::BlockingSender;
+    let connection = dbus::blocking::Connection::new_session().map_err(dbus_error)?;
+    let message = dbus::Message::new_method_call(
+        DESTINATION,
+        OBJECT_PATH,
+        INTERFACE,
+        "SendReturnDictationTarget",
+    )
+    .map_err(|error| {
+        platform_error(format!(
+            "failed to build fcitx5 SendReturnDictationTarget call: {error}"
+        ))
+    })?
+    .append1(ticket);
+    match connection.send_with_reply_and_block(without_activation(message), TIMEOUT) {
+        Ok(reply) => reply.read1::<bool>().map_err(|error| {
+            platform_error(format!(
+                "invalid fcitx5 SendReturnDictationTarget reply: {error}"
+            ))
+        }),
+        Err(error) if is_unknown_dbus_method(&error) => Ok(false),
+        Err(error) => Err(dbus_error(error)),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -1655,7 +1821,23 @@ mod tests {
         assert_eq!(ready["insertionReady"], true);
         assert_eq!(ready["metadataReady"], true);
         assert_eq!(ready["hotkeysReady"], true);
+        assert_eq!(ready["enterFinishReady"], false);
+        assert_eq!(ready["autoEnterReady"], false);
         assert_eq!(ready["missingHotkeyMembers"], serde_json::json!([]));
+
+        let with_enter_xml = full_xml.replace(
+            r#"<signal name="SkipAutoStyleEvent"><arg type="u"/><arg type="u"/><arg type="b"/></signal>"#,
+            concat!(
+                r#"<signal name="SkipAutoStyleEvent"><arg type="u"/><arg type="u"/><arg type="b"/></signal>"#,
+                r#"<method name="SetRecordingEnterFinish"><arg type="b" direction="in"/></method>"#,
+                r#"<method name="SendReturnDictationTarget"><arg type="s" direction="in"/><arg type="b" direction="out"/></method>"#,
+                r#"<signal name="RecordingEnterFinishEvent"><arg type="u"/><arg type="u"/><arg type="b"/></signal>"#,
+            ),
+        );
+        let with_enter = plugin_status(Some(&with_enter_xml), true);
+        assert_eq!(with_enter["hotkeysReady"], true);
+        assert_eq!(with_enter["enterFinishReady"], true);
+        assert_eq!(with_enter["autoEnterReady"], true);
 
         let stopped = plugin_status(Some(full_xml), false);
         assert_eq!(stopped["loaded"], false);
@@ -1775,8 +1957,17 @@ mod tests {
             let target = Arc::new(FcitxTargetLease::new(openless_core::SessionId::new()));
             target.captured.store(true, Ordering::Release);
             let session = Fcitx5InsertionSession {
-                clipboard_fallback: true, ticket: target.ticket.clone(), target, references_enabled: false,
-                restore_clipboard: false, closed: Arc::default(), delivery: Default::default(),
+                clipboard_fallback: true,
+                ticket: target.ticket.clone(),
+                target,
+                references_enabled: false,
+                restore_clipboard: false,
+                auto_enter_after_insert: false,
+                closed: Arc::default(),
+                cancelled: Arc::default(),
+                whole_text_inserted_cleanly: Arc::default(),
+                return_sent: Arc::default(),
+                delivery: Default::default(),
             };
             let before = commits.load(Ordering::SeqCst);
             if streaming {

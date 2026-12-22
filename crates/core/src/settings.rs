@@ -17,6 +17,8 @@ pub struct DictationInsertionContext {
     /// Show the live transcript as an underlined composition in the target (Windows TSF).
     pub composition_input: bool,
     pub insert_at_current_cursor: bool,
+    pub auto_enter_after_insert: bool,
+    pub auto_enter_after_insert_delay_ms: u32,
     pub restore_clipboard_after_paste: bool,
     pub paste_shortcut: PasteShortcut,
     pub windows_insertion_mode: WindowsInsertionMode,
@@ -34,6 +36,8 @@ impl DictationInsertionContext {
         insertion: crate::InsertionSessionPolicy,
     ) -> Self {
         use crate::DictationOutputTarget;
+        let foreground_ordinary = options.insert_text
+            && options.output_target == DictationOutputTarget::ForegroundApp;
         Self {
             allow_streaming: insertion.allow_streaming,
             enabled: options.insert_text
@@ -59,6 +63,12 @@ impl DictationInsertionContext {
             save_streamed_text_to_clipboard: insertion_preferences.streaming_insert_save_clipboard,
             composition_input: insertion.composition_input,
             insert_at_current_cursor: insertion_preferences.insert_at_current_cursor,
+            auto_enter_after_insert: foreground_ordinary
+                && !insertion.composition_input
+                && insertion_preferences.auto_enter_after_insert,
+            auto_enter_after_insert_delay_ms: insertion_preferences
+                .auto_enter_after_insert_delay_ms
+                .min(crate::shared_types::AUTO_ENTER_AFTER_INSERT_MAX_DELAY_MS),
             restore_clipboard_after_paste: insertion_preferences.restore_clipboard_after_paste,
             paste_shortcut: insertion_preferences.paste_shortcut,
             windows_insertion_mode: insertion_preferences.windows_insertion_mode,

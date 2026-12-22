@@ -996,3 +996,66 @@ fn deferred_lease_external_copy_aborts_wait_early_and_exit_flush_restores_empty_
     assert_eq!(guard.state, RichState::Empty);
     assert_eq!(guard.clears, 1);
 }
+
+#[test]
+fn insert_with_certainty_distinguishes_confirmed_paste_from_uncertain_or_fallback() {
+    // 1. Confirmed Ok(()) paste -> PasteSent + dispatch_confirmed = true.
+    let board = Arc::new(Mutex::new(Board::default()));
+    let mut ok_clip = Clipboard::new(&board);
+    let ok = clipboard_delivery::insert_with_certainty(&mut ok_clip, "hello", false, None, || true);
+    assert_eq!(ok.status, InsertStatus::PasteSent);
+    assert!(ok.dispatch_confirmed);
+
+    // 2. DispatchError::OutcomeUnknown -> PasteSent + dispatch_confirmed = false.
+    let board = Arc::new(Mutex::new(Board::default()));
+    let mut unknown_clip = Clipboard::new(&board);
+    unknown_clip.dispatch_error = Some(DispatchError::OutcomeUnknown);
+    let unknown =
+        clipboard_delivery::insert_with_certainty(&mut unknown_clip, "hello", false, None, || true);
+    assert_eq!(unknown.status, InsertStatus::PasteSent);
+    assert!(!unknown.dispatch_confirmed);
+
+    // 3. DispatchError::NotSent -> CopiedFallback + dispatch_confirmed = false.
+    let board = Arc::new(Mutex::new(Board::default()));
+    let mut not_sent_clip = Clipboard::new(&board);
+    not_sent_clip.dispatch_error = Some(DispatchError::NotSent);
+    let fallback = clipboard_delivery::insert_with_certainty(
+        &mut not_sent_clip,
+        "hello",
+        false,
+        None,
+        || true,
+    );
+    assert_eq!(fallback.status, InsertStatus::CopiedFallback);
+    assert!(!fallback.dispatch_confirmed);
+
+    // 4a. Target changed before clipboard write -> NotRequested + dispatch_confirmed = false.
+    let board = Arc::new(Mutex::new(Board::default()));
+    let mut stale_clip = Clipboard::new(&board);
+    let stale = clipboard_delivery::insert_with_certainty(
+        &mut stale_clip,
+        "hello",
+        false,
+        None,
+        || false,
+    );
+    assert_eq!(stale.status, InsertStatus::NotRequested);
+    assert!(!stale.dispatch_confirmed);
+
+    // 4b. Target changed after clipboard write -> CopiedFallback + dispatch_confirmed = false.
+    let board = Arc::new(Mutex::new(Board::default()));
+    let mut late_stale_clip = Clipboard::new(&board);
+    let mut checks = 0;
+    let late_stale = clipboard_delivery::insert_with_certainty(
+        &mut late_stale_clip,
+        "hello",
+        false,
+        None,
+        || {
+            checks += 1;
+            checks == 1
+        },
+    );
+    assert_eq!(late_stale.status, InsertStatus::CopiedFallback);
+    assert!(!late_stale.dispatch_confirmed);
+}

@@ -40,6 +40,7 @@ const XK_SUPER_L: u32 = 0xffeb;
 const XK_SUPER_R: u32 = 0xffec;
 const XK_ISO_LEVEL3_SHIFT: u32 = 0xfe03;
 const XK_NUM_LOCK: u32 = 0xff7f;
+const XK_RETURN: u32 = 0xff0d;
 
 pub fn should_enable_x11_fallback(
     wayland_display: Option<&str>,
@@ -78,6 +79,7 @@ enum X11Action {
     SwitchStyle,
     SkipAuto,
     OpenApp,
+    RecordingEnterFinish,
     StylePack(u32, u32),
 }
 
@@ -102,6 +104,7 @@ impl X11Action {
             Self::SwitchStyle => LinuxHotkeyEvent::SwitchStylePressed,
             Self::SkipAuto => LinuxHotkeyEvent::SkipAutoStylePressed,
             Self::OpenApp => LinuxHotkeyEvent::OpenAppPressed,
+            Self::RecordingEnterFinish => LinuxHotkeyEvent::RecordingEnterFinish,
             Self::StylePack(sym, st) => LinuxHotkeyEvent::StylePackPressed {
                 symbol: sym,
                 states: st,
@@ -1077,6 +1080,7 @@ struct SharedState {
     queue: Mutex<VecDeque<LinuxHotkeyEvent>>,
     waker: Mutex<Option<std::thread::Thread>>,
     desired: Mutex<HotkeyRuntimeTarget>,
+    enter_finish_active: AtomicBool,
     status: Mutex<RegistrationStatus>,
     stop: AtomicBool,
 }
@@ -1155,6 +1159,7 @@ impl X11HotkeyListener {
                 preferences,
                 &crate::default_linux_platform_profile(),
             )),
+            enter_finish_active: AtomicBool::new(false),
             status: Mutex::new(RegistrationStatus::default()),
             stop: AtomicBool::new(false),
         });
@@ -1242,6 +1247,12 @@ impl X11HotkeyListener {
         }
     }
 
+    pub fn set_enter_finish_active(&self, active: bool) {
+        if self.shared.enter_finish_active.swap(active, Ordering::AcqRel) != active {
+            self.wake_fd.wake();
+        }
+    }
+
     pub fn drain(&self) -> Vec<LinuxHotkeyEvent> {
         self.shared.queue.lock().unwrap().drain(..).collect()
     }
@@ -1274,6 +1285,10 @@ struct X11Worker {
     detectable_auto_repeat: bool,
     engine: HotkeyEngine,
     grabbed: Vec<(u8, ModMask)>,
+    enter_finish_grabbed: Vec<(u8, ModMask)>,
+    enter_finish_keycodes: Vec<u8>,
+    enter_finish_applied: bool,
+    enter_finish_grab_press_id: Option<u64>,
     current_target: Option<HotkeyRuntimeTarget>,
     apply_generation: u64,
     held_reconcile_at: Option<Instant>,
@@ -1330,6 +1345,10 @@ impl X11Worker {
             detectable_auto_repeat,
             engine: HotkeyEngine::default(),
             grabbed: Vec::new(),
+            enter_finish_grabbed: Vec::new(),
+            enter_finish_keycodes: Vec::new(),
+            enter_finish_applied: false,
+            enter_finish_grab_press_id: None,
             current_target: None,
             apply_generation: 0,
             held_reconcile_at: None,
@@ -1387,6 +1406,13 @@ impl X11Worker {
                     disconnected = true;
                 } else {
                     self.engine.flush_expired(Instant::now(), &mut out);
+                }
+            }
+            self.finish_enter_grab_if_released();
+            if !disconnected {
+                let desired_enter = self.shared.enter_finish_active.load(Ordering::Acquire);
+                if self.sync_enter_finish(desired_enter).is_err() {
+                    disconnected = true;
                 }
             }
             self.update_held_reconcile_deadline(Instant::now());
@@ -1449,10 +1475,19 @@ impl X11Worker {
                 // auto-repeat when a modifier is released before a printable
                 // primary. Repeats must never grant another field a lease.
                 if self.active_window_atom.is_some() {
-                    if let Some(LinuxHotkeyEvent::DictationPressed { press_id, .. }) =
-                        out[start..].last()
-                    {
-                        self.shared.text_access.note_x11_grab(*press_id);
+                    match out[start..].last() {
+                        Some(LinuxHotkeyEvent::DictationPressed { press_id, .. }) => {
+                            self.shared.text_access.note_x11_grab(*press_id);
+                        }
+                        Some(LinuxHotkeyEvent::RecordingEnterFinish) => {
+                            if let Some(held) = self.engine.grab_held.get(&ev.detail) {
+                                if let Some(prev) = self.enter_finish_grab_press_id.replace(held.press_id) {
+                                    self.shared.text_access.finish_x11_grab(prev);
+                                }
+                                self.shared.text_access.note_x11_grab(held.press_id);
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -1588,6 +1623,117 @@ impl X11Worker {
         }
     }
 
+    fn enter_finish_key_held(&self) -> bool {
+        self.enter_finish_keycodes
+            .iter()
+            .any(|kc| self.engine.grab_held.contains_key(kc))
+    }
+
+    fn finish_enter_grab_if_released(&mut self) {
+        if !self.enter_finish_key_held() {
+            if let Some(press_id) = self.enter_finish_grab_press_id.take() {
+                self.shared.text_access.finish_x11_grab(press_id);
+            }
+        }
+    }
+
+    fn ungrab_enter_finish(&mut self, disconnected: bool) -> Result<(), ConnectionError> {
+        if let Some(press_id) = self.enter_finish_grab_press_id.take() {
+            self.shared.text_access.finish_x11_grab(press_id);
+        }
+        for kc in self.enter_finish_keycodes.drain(..) {
+            if self
+                .engine
+                .grab_lookup
+                .get(&(kc, 0))
+                .is_some_and(|spec| spec.action == X11Action::RecordingEnterFinish)
+            {
+                self.engine.grab_lookup.remove(&(kc, 0));
+            }
+        }
+        if !disconnected {
+            for (kc, mask) in self.enter_finish_grabbed.drain(..) {
+                self.conn.ungrab_key(kc, self.root, mask)?.ignore_error();
+            }
+        } else {
+            self.enter_finish_grabbed.clear();
+        }
+        self.enter_finish_applied = false;
+        Ok(())
+    }
+
+    fn sync_enter_finish(&mut self, desired: bool) -> Result<(), ConnectionError> {
+        if desired == self.enter_finish_applied {
+            return Ok(());
+        }
+        if !desired {
+            // Keep the grab until the physical Return key is released so
+            // auto-repeats never leak into the foreground app after finishing.
+            if self.enter_finish_key_held() {
+                return Ok(());
+            }
+            self.ungrab_enter_finish(false)?;
+            self.conn.flush()?;
+            return Ok(());
+        }
+        let keycodes: Vec<u8> = self
+            .keymap
+            .keycodes_for_keysym(XK_RETURN)
+            .into_iter()
+            .filter(|kc| !self.engine.grab_lookup.contains_key(&(*kc, 0)))
+            .collect();
+        if keycodes.is_empty() {
+            self.enter_finish_applied = true;
+            return Ok(());
+        }
+        let ignored = self.keymap.ignored_lock_masks();
+        let mut cookies = Vec::new();
+        for &kc in &keycodes {
+            for &extra in &ignored {
+                let cookie = self.conn.grab_key(
+                    false,
+                    self.root,
+                    extra,
+                    kc,
+                    GrabMode::ASYNC,
+                    GrabMode::ASYNC,
+                )?;
+                cookies.push((cookie, kc, extra));
+            }
+        }
+        let mut ok_pairs = Vec::new();
+        let mut failed = false;
+        for (cookie, kc, mask) in cookies {
+            match cookie.check() {
+                Ok(()) => ok_pairs.push((kc, mask)),
+                Err(ReplyError::ConnectionError(err)) => return Err(err),
+                Err(ReplyError::X11Error(_)) => failed = true,
+            }
+        }
+        if failed {
+            for (kc, mask) in ok_pairs {
+                self.conn.ungrab_key(kc, self.root, mask)?.ignore_error();
+            }
+            self.enter_finish_applied = true;
+            return Ok(());
+        }
+        self.enter_finish_grabbed = ok_pairs;
+        self.enter_finish_keycodes = keycodes.clone();
+        for kc in keycodes {
+            self.engine.grab_lookup.insert(
+                (kc, 0),
+                Spec {
+                    symbol: XK_RETURN,
+                    states: 0,
+                    action: X11Action::RecordingEnterFinish,
+                },
+            );
+        }
+        self.enter_finish_applied = true;
+        self.conn.flush()?;
+        Ok(())
+    }
+
     fn apply_target(
         &mut self,
         target: &HotkeyRuntimeTarget,
@@ -1596,6 +1742,7 @@ impl X11Worker {
         self.apply_generation = self.apply_generation.wrapping_add(1);
         self.held_reconcile_at = None;
         self.engine.release_all_held(true, Instant::now(), out);
+        self.ungrab_enter_finish(false)?;
         for (kc, mask) in self.grabbed.drain(..) {
             self.conn.ungrab_key(kc, self.root, mask)?.ignore_error();
         }
@@ -1710,6 +1857,9 @@ impl X11Worker {
             let reply = self.conn.query_keymap()?.reply().map_err(reply_to_conn)?;
             self.engine.seed_held_modifiers(&reply.keys);
         }
+        if self.shared.enter_finish_active.load(Ordering::Acquire) {
+            self.sync_enter_finish(true)?;
+        }
         self.conn.flush()?;
 
         let xi2_unavailable_bares: Vec<String> = if xi2_ok {
@@ -1751,6 +1901,7 @@ impl X11Worker {
         self.engine.release_all_held(true, Instant::now(), &mut out);
         self.shared.push_events(out);
         if !disconnected {
+            let _ = self.ungrab_enter_finish(false);
             for (kc, mask) in self.grabbed.drain(..) {
                 if let Ok(c) = self.conn.ungrab_key(kc, self.root, mask) {
                     c.ignore_error();
@@ -1768,6 +1919,7 @@ impl X11Worker {
             }
             let _ = self.conn.flush();
         } else {
+            let _ = self.ungrab_enter_finish(true);
             self.grabbed.clear();
             self.raw_modifiers = false;
         }

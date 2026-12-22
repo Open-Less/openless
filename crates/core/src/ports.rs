@@ -1075,6 +1075,18 @@ pub trait TextInsertionSession: Send + Sync {
     fn copy(&self, text: String) -> BoxFuture<'static, Result<(), BackendError>>;
     fn finish(&self, final_text: String)
         -> BoxFuture<'static, Result<InsertOutcome, BackendError>>;
+    /// Optionally send a single plain Return keystroke after an ordinary
+    /// non-streaming whole-text foreground insertion succeeded.
+    ///
+    /// Core enforces the preference, non-streaming, non-material, non-empty,
+    /// delay, and session-continuity policy before calling this. Adapters must
+    /// additionally verify that the preceding whole-text insertion completed
+    /// cleanly without uncertainty, that the target/focus has not changed and
+    /// was not cancelled, and that at most one Return is ever sent per session.
+    /// Return `Ok(false)` when safely skipped or unsupported by the backend.
+    fn send_return_after_insert(&self) -> BoxFuture<'static, Result<bool, BackendError>> {
+        Box::pin(async { Ok(false) })
+    }
     /// Signal a pending native write to stop at its next safe boundary.
     /// This method must not block, restore state or claim finalization.
     fn request_cancel(&self) {}

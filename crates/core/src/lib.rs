@@ -386,7 +386,7 @@ pub use shared_types::{
     CapsuleDisplayMode, CapsulePayload, CapsuleState, CapsuleStyle, CapsuleTranscriptStyle,
     CredentialsStatus, HotkeyMode, HotkeyStatus, PendingCorrection, PlatformCapabilities,
     SelectionPolishOutputMode, ShortcutBinding, UserPreferences,
-    LOCAL_ASR_KEEP_LOADED_FOREVER_SECS,
+    AUTO_ENTER_AFTER_INSERT_MAX_DELAY_MS, LOCAL_ASR_KEEP_LOADED_FOREVER_SECS,
 };
 pub use shortcut_types::{
     binding_from_legacy_trigger, binding_requires_mouse_hook, binding_requires_side_aware_hook,

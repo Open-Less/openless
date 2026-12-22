@@ -22,6 +22,7 @@ pub enum HotkeyEvent {
     TranslationModifierPressed,
     TranslationShiftTapped(ShiftTranslationContext),
     SkipAutoStyleTapped(ShiftTranslationContext),
+    RecordingEnterFinish(openless_core::SessionId),
     QaShortcutPressed,
     SelectionPolishShortcutPressed,
     SelectionPolishShortcutReleased,

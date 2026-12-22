@@ -154,6 +154,16 @@ impl<'a> EventDispatcher<'a> {
                     .backend
                     .request_host_action(openless_core::HostAction::ShowMain);
             }
+            LinuxHotkeyEvent::RecordingEnterFinish => {
+                if let Some(session_id) = self.deps.backend.dictation_enter_finish_target() {
+                    let backend = self.deps.backend.clone();
+                    self.deps.runtime.spawn(async move {
+                        if let Err(error) = backend.finish_dictation_by_enter(session_id).await {
+                            log::warn!("[hotkey] enter finish declined: {error}");
+                        }
+                    });
+                }
+            }
             LinuxHotkeyEvent::SkipAutoStylePressed => {
                 if let Some(target) = self.deps.backend.dictation_style_target() {
                     if let Err(error) = self

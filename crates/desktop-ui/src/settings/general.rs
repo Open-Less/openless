@@ -251,6 +251,19 @@ impl Workspace {
                 body: (v.hotkey.mode == HotkeyMode::Toggle).then(|| {
                     col()
                         .child(self.switch_row(
+                            "/enterToFinishRecording",
+                            "settings.recording.enterToFinishLabel",
+                            if cfg!(target_os = "macos") {
+                                "settings.recording.enterToFinishDescMacos"
+                            } else if cfg!(target_os = "linux") {
+                                "settings.recording.enterToFinishDescLinux"
+                            } else {
+                                "settings.recording.enterToFinishDesc"
+                            },
+                            v.enter_to_finish_recording,
+                            cx,
+                        ))
+                        .child(self.switch_row(
                             "/silenceAutoStopEnabled",
                             "settings.recording.silenceAutoStopLabel",
                             "settings.recording.silenceAutoStopDesc",
@@ -584,6 +597,30 @@ impl Workspace {
                     ],
                     cx,
                 ))
+            })
+            .child(self.switch_row(
+                "/autoEnterAfterInsert",
+                "settings.recording.autoEnterAfterInsertLabel",
+                if cfg!(target_os = "linux") {
+                    "settings.recording.autoEnterAfterInsertDescLinux"
+                } else {
+                    "settings.recording.autoEnterAfterInsertDesc"
+                },
+                v.auto_enter_after_insert,
+                cx,
+            ))
+            .child(crate::motion::Disclosure {
+                id: "auto-enter-after-insert-delay".into(),
+                body: v.auto_enter_after_insert.then(|| {
+                    self.number_row(
+                        "/autoEnterAfterInsertDelayMs",
+                        "settings.recording.autoEnterAfterInsertDelayLabel",
+                        "settings.recording.autoEnterAfterInsertDelayDesc",
+                        v.auto_enter_after_insert_delay_ms,
+                        0..=openless_core::AUTO_ENTER_AFTER_INSERT_MAX_DELAY_MS,
+                        cx,
+                    )
+                }),
             })
             .child(self.switch_row(
                 "/streamingInsert",

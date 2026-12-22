@@ -41,6 +41,17 @@ fn simulate_paste() -> Result<(), String> {
     )
 }
 
+pub(crate) fn send_return() -> Result<(), String> {
+    simulate_macos_paste_with(
+        matches!(
+            crate::permissions::check_accessibility(),
+            crate::permissions::PermissionStatus::Granted
+        ),
+        crate::unicode_keystroke::is_secure_input_enabled(),
+        macos::post_return,
+    )
+}
+
 mod macos {
     use crate::event_tap::{
         CFRelease, CGEventCreateKeyboardEvent, CGEventPost, CGEventSetFlags, CGEventSourceCreate,
@@ -61,6 +72,7 @@ mod macos {
         | KCG_EVENT_FLAG_MASK_COMMAND;
     const KEY_C: CgKeyCode = 8;
     const KEY_V: CgKeyCode = 9;
+    const KEY_RETURN: CgKeyCode = 36;
 
     fn wait_for_modifiers_clear(max_wait: std::time::Duration) {
         let deadline = std::time::Instant::now() + max_wait;
@@ -111,6 +123,37 @@ mod macos {
 
     pub fn post_cmd_v() -> Result<(), String> {
         post_cmd_key(KEY_V)
+    }
+
+    pub fn post_return() -> Result<(), String> {
+        unsafe {
+            let source = CGEventSourceCreate(KCG_EVENT_SOURCE_STATE_PRIVATE);
+            let down = CGEventCreateKeyboardEvent(source, KEY_RETURN, true);
+            let up = CGEventCreateKeyboardEvent(source, KEY_RETURN, false);
+            if down.is_null() || up.is_null() {
+                if !source.is_null() {
+                    CFRelease(source as *const c_void);
+                }
+                if !down.is_null() {
+                    CFRelease(down as *const c_void);
+                }
+                if !up.is_null() {
+                    CFRelease(up as *const c_void);
+                }
+                return Err("CGEventCreateKeyboardEvent returned null".into());
+            }
+            CGEventSetFlags(down, 0);
+            CGEventSetFlags(up, 0);
+            CGEventPost(KCG_HID_EVENT_TAP, down);
+            CGEventPost(KCG_HID_EVENT_TAP, up);
+
+            CFRelease(down as *const c_void);
+            CFRelease(up as *const c_void);
+            if !source.is_null() {
+                CFRelease(source as *const c_void);
+            }
+        }
+        Ok(())
     }
 }
 

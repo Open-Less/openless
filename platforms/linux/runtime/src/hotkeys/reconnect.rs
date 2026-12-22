@@ -75,6 +75,7 @@ struct Fcitx5State {
     applied_owner: Option<String>,
     applied_plugin_gen: u64,
     needs_reapply: bool,
+    enter_finish: bool,
 }
 
 impl Fcitx5State {
@@ -105,6 +106,7 @@ impl Fcitx5State {
             applied_owner: None,
             applied_plugin_gen: 0,
             needs_reapply: false,
+            enter_finish: false,
         }
     }
 
@@ -165,6 +167,25 @@ impl<'a> AdapterConnections<'a> {
         self.fcitx.mark_bindings_changed();
         if let Some(x11) = &self.x11.listener {
             x11.sync_preferences(prefs);
+        }
+    }
+
+    pub(super) fn sync_enter_finish(&mut self, active: bool) {
+        if self.fcitx.applied_owner.is_some() {
+            if self.fcitx.enter_finish != active {
+                if let Err(error) = openless_linux_host::fcitx5_set_recording_enter_finish(active) {
+                    log::debug!("[fcitx] SetRecordingEnterFinish({active}) failed: {error}");
+                }
+                self.fcitx.enter_finish = active;
+            }
+            if let Some(x11) = &self.x11.listener {
+                x11.set_enter_finish_active(false);
+            }
+        } else {
+            self.fcitx.enter_finish = false;
+            if let Some(x11) = &self.x11.listener {
+                x11.set_enter_finish_active(active);
+            }
         }
     }
 
@@ -244,6 +265,7 @@ impl<'a> AdapterConnections<'a> {
             dispatcher.dispatch_all(router.release_held_for(AdapterSource::Fcitx5, Instant::now()));
             dispatcher.clear_translation_arm();
             self.fcitx.applied_owner = None;
+            self.fcitx.enter_finish = false;
             self.fcitx.last_owner_gen = u64::MAX;
             self.fcitx.needs_reapply = false;
             self.fcitx.register_retry.clear();
@@ -284,6 +306,7 @@ impl<'a> AdapterConnections<'a> {
         if owner_gen != self.fcitx.last_owner_gen {
             self.fcitx.last_owner_gen = owner_gen;
             if self.fcitx.applied_owner.take().is_some() {
+                self.fcitx.enter_finish = false;
                 // The listener already released the old generation. Do not
                 // clear a new owner's press that arrived in the same batch.
                 dispatcher
@@ -332,6 +355,7 @@ impl<'a> AdapterConnections<'a> {
                         l.drain(|_| {});
                     }
                     self.fcitx.applied_owner = owner;
+                    self.fcitx.enter_finish = false;
                     self.fcitx.applied_plugin_gen = self.discovery.plugin_generation();
                     self.discovery.set_fcitx5_applied(skipped);
                 }
@@ -349,6 +373,7 @@ impl<'a> AdapterConnections<'a> {
                             .schedule(now, &FCITX_ADDON_BACKOFF);
                     } else {
                         if self.fcitx.applied_owner.take().is_some() {
+                            self.fcitx.enter_finish = false;
                             let _ = l.release_held();
                             dispatcher.dispatch_all(
                                 router.release_held_for(AdapterSource::Fcitx5, Instant::now()),
@@ -367,6 +392,7 @@ impl<'a> AdapterConnections<'a> {
                 Err(error) => {
                     log::warn!("[fcitx] hotkey registration failed: {:?}", error.code);
                     if self.fcitx.applied_owner.take().is_some() {
+                        self.fcitx.enter_finish = false;
                         let _ = l.release_held();
                         dispatcher.dispatch_all(
                             router.release_held_for(AdapterSource::Fcitx5, Instant::now()),
@@ -472,6 +498,7 @@ impl<'a> AdapterConnections<'a> {
     }
 
     pub(super) fn shutdown(&mut self) {
+        self.sync_enter_finish(false);
         drop(self.x11.listener.take());
         drop(self.fcitx.listener.take());
     }

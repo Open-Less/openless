@@ -432,11 +432,14 @@ impl TextInserter for Frozen {
     fn begin(
         &self,
         _: SessionId,
-        _: Arc<DictationContext>,
+        context: Arc<DictationContext>,
     ) -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>> {
         let session = KeyboardSession {
             live: self.live.clone(),
             target: self.target.clone(),
+            auto_enter_after_insert: context.insertion.auto_enter_after_insert,
+            inserted_text: Arc::new(Mutex::new(None)),
+            return_sent: Arc::default(),
             done: Arc::default(),
             cancelled: Arc::default(),
         };
@@ -446,6 +449,9 @@ impl TextInserter for Frozen {
 struct KeyboardSession {
     live: Arc<Live>,
     target: Arc<crate::text_access::KeyboardTarget>,
+    auto_enter_after_insert: bool,
+    inserted_text: Arc<Mutex<Option<String>>>,
+    return_sent: Arc<AtomicBool>,
     done: Arc<AtomicBool>,
     cancelled: Arc<AtomicBool>,
 }
@@ -467,6 +473,8 @@ impl TextInsertionSession for KeyboardSession {
     fn finish(&self, text: String) -> BoxFuture<'static, Result<InsertOutcome, BackendError>> {
         let live = self.live.clone();
         let target = self.target.clone();
+        let auto_enter = self.auto_enter_after_insert;
+        let inserted_text = self.inserted_text.clone();
         let done = self.done.clone();
         let cancelled = self.cancelled.clone();
         Box::pin(async move {
@@ -501,6 +509,9 @@ impl TextInsertionSession for KeyboardSession {
                 let deadline = Instant::now() + Duration::from_millis(300);
                 loop {
                     if target.verifies(&text) {
+                        if auto_enter {
+                            *inserted_text.lock().unwrap() = Some(text);
+                        }
                         return Ok(InsertOutcome::Inserted);
                     }
                     if Instant::now() >= deadline {
@@ -512,6 +523,46 @@ impl TextInsertionSession for KeyboardSession {
             })
             .await
             .map_err(|_| failure(BackendErrorCode::OutcomeUnknown))?
+        })
+    }
+    fn request_cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+    fn send_return_after_insert(&self) -> BoxFuture<'static, Result<bool, BackendError>> {
+        let live = self.live.clone();
+        let target = self.target.clone();
+        let auto_enter = self.auto_enter_after_insert;
+        let inserted_text = self.inserted_text.clone();
+        let return_sent = self.return_sent.clone();
+        let cancelled = self.cancelled.clone();
+        Box::pin(async move {
+            if !auto_enter
+                || cancelled.load(Ordering::Acquire)
+                || return_sent.swap(true, Ordering::AcqRel)
+                || crate::session_lifecycle::capture_blocked()
+            {
+                return Ok(false);
+            }
+            let Some(text) = inserted_text.lock().unwrap().clone() else {
+                return Ok(false);
+            };
+            tokio::task::spawn_blocking(move || {
+                if cancelled.load(Ordering::Acquire)
+                    || !live.alive.load(Ordering::Acquire)
+                    || !target.focused()
+                    || crate::session_lifecycle::capture_blocked()
+                    || owner(&live.connection).as_deref() != Some(&live.owner)
+                    || !target.verifies(&text)
+                {
+                    return Ok(false);
+                }
+                const XK_RETURN: i32 = 0xff0d;
+                let down = notify(&live, XK_RETURN, true);
+                let up = notify(&live, XK_RETURN, false);
+                Ok(down.is_ok() && up.is_ok())
+            })
+            .await
+            .unwrap_or(Ok(false))
         })
     }
     fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {

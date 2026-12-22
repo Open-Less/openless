@@ -1831,6 +1831,7 @@ struct FrozenNativeInsertionParams {
     windows_sendinput_newline_mode: openless_core::shared_types::WindowsSendInputNewlineMode,
     windows_composition_input: bool,
     insert_at_current_cursor: bool,
+    auto_enter_after_insert: bool,
     allow_non_tsf_fallback: bool,
     restore_clipboard_after_paste: bool,
     paste_shortcut: openless_core::shared_types::PasteShortcut,
@@ -1850,6 +1851,7 @@ impl FrozenNativeInsertionParams {
             windows_sendinput_newline_mode: preferences.windows_sendinput_newline_mode,
             windows_composition_input: preferences.windows_composition_input,
             insert_at_current_cursor: preferences.insert_at_current_cursor,
+            auto_enter_after_insert: preferences.auto_enter_after_insert,
             allow_non_tsf_fallback: preferences.allow_non_tsf_insertion_fallback,
             restore_clipboard_after_paste: preferences.restore_clipboard_after_paste,
             paste_shortcut: preferences.paste_shortcut,
@@ -1863,6 +1865,7 @@ impl FrozenNativeInsertionParams {
             windows_sendinput_newline_mode: context.insertion.windows_sendinput_newline_mode,
             windows_composition_input: context.insertion.composition_input,
             insert_at_current_cursor: context.insertion.insert_at_current_cursor,
+            auto_enter_after_insert: context.insertion.auto_enter_after_insert,
             allow_non_tsf_fallback: context.insertion.allow_non_tsf_fallback,
             restore_clipboard_after_paste: context.insertion.restore_clipboard_after_paste,
             paste_shortcut: context.insertion.paste_shortcut,
@@ -2015,9 +2018,12 @@ impl NativeTextInserter {
     }
 
     fn native_params(&self, context: &DictationContext) -> FrozenNativeInsertionParams {
-        self.frozen_params
+        let mut params = self
+            .frozen_params
             .clone()
-            .unwrap_or_else(|| FrozenNativeInsertionParams::from_context(context))
+            .unwrap_or_else(|| FrozenNativeInsertionParams::from_context(context));
+        params.auto_enter_after_insert &= context.insertion.auto_enter_after_insert;
+        params
     }
 }
 
@@ -2268,6 +2274,7 @@ impl CoreTextInserter for NativeTextInserter {
                 }
             }
             let _ = app;
+            let initial_position = insertion_target.dictation_position();
             let session = Arc::new(NativeTextInsertionSession {
                 session_id,
                 _references: references,
@@ -2276,6 +2283,13 @@ impl CoreTextInserter for NativeTextInserter {
                 insertion_target,
                 frozen_params,
                 finished: Arc::new(AtomicBool::new(false)),
+                explicitly_cancelled: Arc::new(AtomicBool::new(false)),
+                whole_text_inserted_cleanly: Arc::new(AtomicBool::new(false)),
+                return_sent: Arc::new(AtomicBool::new(false)),
+                post_insert_input_epoch: Arc::new(Mutex::new(None)),
+                post_insert_cursor_target: Arc::new(Mutex::new(None)),
+                uncertain_outcome: Arc::new(Mutex::new(None)),
+                streaming_state: Arc::new(Mutex::new(WindowsStreamingState::new(initial_position))),
                 ime_target,
                 composition: Arc::new(WindowsComposition::new()),
             });
@@ -2288,14 +2302,21 @@ impl CoreTextInserter for NativeTextInserter {
                     session.ime_target,
                     session.context.recording.transcribe_after_stop,
                 );
-                if let Err(error) = session.restore_insertion_target() {
-                    log::warn!(
-                        "[core-adapter] could not reactivate TSF composition target: {error}"
-                    );
-                } else if let Err(error) = session.update_composition_text(String::new()).await {
-                    log::warn!("[core-adapter] could not prime TSF composition context: {error}");
-                } else {
-                    log::info!("[core-adapter] TSF composition context primed");
+                match session.update_composition_text(String::new()).await {
+                    Ok(()) => {
+                        log::info!("[core-adapter] TSF composition context primed");
+                    }
+                    Err(error) if error.code == BackendErrorCode::OutcomeUnknown => {
+                        log::warn!(
+                            "[core-adapter] TSF composition prime had unknown outcome: {error}"
+                        );
+                        return Err(error);
+                    }
+                    Err(error) => {
+                        log::warn!(
+                            "[core-adapter] could not prime TSF composition context: {error}"
+                        );
+                    }
                 }
             } else {
                 log::info!(
@@ -2309,6 +2330,28 @@ impl CoreTextInserter for NativeTextInserter {
     }
 }
 
+struct WindowsStreamingState {
+    bound_target: Option<crate::selection::SelectionInsertionTarget>,
+    input_epoch: Option<u64>,
+    tracker: openless_windows::target_position::StreamingPositionTracker,
+    stopped: bool,
+    preempted: bool,
+}
+
+impl WindowsStreamingState {
+    fn new(initial_position: Option<(u64, u64)>) -> Self {
+        Self {
+            bound_target: None,
+            input_epoch: None,
+            tracker: openless_windows::target_position::StreamingPositionTracker::new(
+                initial_position,
+            ),
+            stopped: false,
+            preempted: false,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct NativeTextInsertionSession {
     _references: Option<Arc<crate::dictation_references::TargetLease>>,
@@ -2318,6 +2361,13 @@ struct NativeTextInsertionSession {
     insertion_target: crate::selection::SelectionInsertionTarget,
     frozen_params: FrozenNativeInsertionParams,
     finished: Arc<AtomicBool>,
+    explicitly_cancelled: Arc<AtomicBool>,
+    whole_text_inserted_cleanly: Arc<AtomicBool>,
+    return_sent: Arc<AtomicBool>,
+    post_insert_input_epoch: Arc<Mutex<Option<u64>>>,
+    post_insert_cursor_target: Arc<Mutex<Option<crate::selection::SelectionInsertionTarget>>>,
+    uncertain_outcome: Arc<Mutex<Option<BackendError>>>,
+    streaming_state: Arc<Mutex<WindowsStreamingState>>,
     ime_target: Option<crate::windows_ime_ipc::ImeSubmitTarget>,
     composition: Arc<WindowsComposition>,
 }
@@ -2364,6 +2414,57 @@ enum WindowsCompositionSubmitResult {
 }
 
 impl NativeTextInsertionSession {
+    fn is_cancelled(&self) -> bool {
+        self.explicitly_cancelled.load(Ordering::Acquire)
+            || crate::selection::selection_insertion_target_is_cancelled(&self.insertion_target)
+    }
+
+    fn uncertain_outcome(&self) -> Option<BackendError> {
+        self.uncertain_outcome.lock().clone()
+    }
+
+    fn record_uncertain_outcome(&self, error: BackendError) -> BackendError {
+        let mut slot = self.uncertain_outcome.lock();
+        if let Some(existing) = slot.as_ref() {
+            return existing.clone();
+        }
+        *slot = Some(error.clone());
+        error
+    }
+
+    fn cancelled_error(message: &'static str) -> BackendError {
+        BackendError::new(BackendErrorCode::Cancelled, message)
+    }
+
+    fn target_check_error(
+        check: openless_windows::target_position::DictationTargetCheck,
+    ) -> BackendError {
+        use openless_windows::target_position::DictationTargetCheck;
+
+        match check {
+            DictationTargetCheck::Cancelled => {
+                Self::cancelled_error("dictation was cancelled before text insertion")
+            }
+            DictationTargetCheck::PositionChanged => BackendError::new(
+                BackendErrorCode::Platform,
+                "original text insertion cursor or selection changed",
+            )
+            .target_unavailable(),
+            DictationTargetCheck::Unwritable => BackendError::new(
+                BackendErrorCode::Platform,
+                "focused text target is read-only or a password field",
+            )
+            .target_unavailable(),
+            DictationTargetCheck::TargetChanged
+            | DictationTargetCheck::Unavailable
+            | DictationTargetCheck::Valid => BackendError::new(
+                BackendErrorCode::Platform,
+                "original text insertion target is unavailable",
+            )
+            .target_unavailable(),
+        }
+    }
+
     fn composition_in_use(&self) -> bool {
         self.composition.attempted.load(Ordering::Acquire)
     }
@@ -2383,16 +2484,108 @@ impl NativeTextInsertionSession {
         )
     }
 
-    async fn submit_composition_outcome(
+    async fn resolve_delivery_target(
+        &self,
+    ) -> Result<
+        crate::selection::SelectionInsertionTarget,
+        openless_windows::target_position::DictationTargetCheck,
+    > {
+        use openless_windows::target_position::DictationTargetCheck;
+
+        if self.is_cancelled() {
+            return Err(DictationTargetCheck::Cancelled);
+        }
+        let target = self.insertion_target.clone();
+        let insert_at_current_cursor = self.frozen_params.insert_at_current_cursor;
+        let explicitly_cancelled = Arc::clone(&self.explicitly_cancelled);
+        runtime::spawn_blocking(move || {
+            resolve_delivery_target_blocking(
+                insert_at_current_cursor,
+                &target,
+                &explicitly_cancelled,
+            )
+        })
+        .await
+        .unwrap_or(Err(DictationTargetCheck::Unavailable))
+    }
+
+    async fn verify_composition_target(
+        &self,
+        require_initial_position: bool,
+    ) -> Result<(), BackendError> {
+        use openless_windows::target_position::DictationTargetCheck;
+
+        if self.is_cancelled() {
+            return Err(Self::cancelled_error(
+                "dictation was cancelled before TSF composition",
+            ));
+        }
+        let target = self.insertion_target.clone();
+        let explicitly_cancelled = Arc::clone(&self.explicitly_cancelled);
+        let check = runtime::spawn_blocking(move || {
+            let cancelled = explicitly_cancelled.load(Ordering::Acquire);
+            if require_initial_position {
+                crate::selection::verify_dictation_target(&target, cancelled)
+            } else {
+                crate::selection::verify_dictation_target_ignoring_position(&target, cancelled)
+            }
+        })
+        .await
+        .unwrap_or(DictationTargetCheck::Unavailable);
+        if check.is_valid() {
+            Ok(())
+        } else {
+            Err(Self::target_check_error(check))
+        }
+    }
+
+    async fn handle_target_rejection(
+        &self,
+        check: openless_windows::target_position::DictationTargetCheck,
+        tsf_strict_no_fallback: bool,
+        text: String,
+    ) -> Result<InsertOutcome, BackendError> {
+        use openless_windows::target_position::{
+            target_rejection_disposition, FallbackDisposition,
+        };
+
+        let prior_output_or_unknown =
+            self.uncertain_outcome().is_some() || self.streaming_state.lock().tracker.has_dispatched();
+        match target_rejection_disposition(check, tsf_strict_no_fallback, prior_output_or_unknown) {
+            FallbackDisposition::ReturnOutcomeUnknown => Err(self
+                .uncertain_outcome()
+                .unwrap_or_else(|| {
+                    self.record_uncertain_outcome(BackendError::new(
+                        BackendErrorCode::OutcomeUnknown,
+                        "partial text may already have been written; refusing duplicate fallback",
+                    ))
+                })),
+            FallbackDisposition::ReturnCancelled => Err(Self::cancelled_error(
+                "dictation was cancelled before text insertion",
+            )),
+            FallbackDisposition::ReturnTargetUnavailable => Err(Self::target_check_error(check)),
+            FallbackDisposition::CopyTranscriptOnly => {
+                if self.is_cancelled() {
+                    return Err(Self::cancelled_error(
+                        "dictation was cancelled before clipboard fallback",
+                    ));
+                }
+                self.copy_fallback(text).await
+            }
+        }
+    }
+
+    async fn submit_composition_outcome_for_target(
         &self,
         op: openless_windows::ime_protocol::ImeSubmitOp,
         text: String,
+        target: Option<crate::windows_ime_ipc::ImeSubmitTarget>,
         allow_same_process_fallback: bool,
     ) -> Result<WindowsCompositionSubmitResult, BackendError> {
         let request = crate::windows_ime_ipc::ImeSubmitRequest {
             session_id: self.session_id.to_string(),
             text,
-            target: self.ime_target,
+            target,
             op,
             composition_owner: self.composition.owner,
             composition_process_id: composition_process_instance_id(),
@@ -2433,18 +2626,49 @@ impl NativeTextInsertionSession {
         }
     }
 
+    async fn submit_composition_outcome(
+        &self,
+        op: openless_windows::ime_protocol::ImeSubmitOp,
+        text: String,
+        allow_same_process_fallback: bool,
+    ) -> Result<WindowsCompositionSubmitResult, BackendError> {
+        self.submit_composition_outcome_for_target(
+            op,
+            text,
+            self.ime_target,
+            allow_same_process_fallback,
+        )
+        .await
+    }
+
     async fn submit_composition(
         &self,
         op: openless_windows::ime_protocol::ImeSubmitOp,
         text: String,
     ) -> Result<crate::types::InsertStatus, BackendError> {
-        match self.submit_composition_outcome(op, text, false).await? {
-            WindowsCompositionSubmitResult::Status(status) => Ok(status),
-            WindowsCompositionSubmitResult::NotDispatched => Ok(crate::types::InsertStatus::Failed),
-            WindowsCompositionSubmitResult::CompositionConflict(error) => Err(error),
-            WindowsCompositionSubmitResult::CompositionRecoveryRequired(error) => Err(error),
-            WindowsCompositionSubmitResult::DefiniteFailure(_) => {
+        match self.submit_composition_outcome(op, text, false).await {
+            Ok(WindowsCompositionSubmitResult::Status(status)) => Ok(status),
+            Ok(WindowsCompositionSubmitResult::NotDispatched) => {
                 Ok(crate::types::InsertStatus::Failed)
+            }
+            Ok(WindowsCompositionSubmitResult::CompositionConflict(error)) => {
+                self.composition.conflicted.store(true, Ordering::Release);
+                Err(error)
+            }
+            Ok(WindowsCompositionSubmitResult::CompositionRecoveryRequired(error)) => {
+                self.composition
+                    .cleanup_required
+                    .store(true, Ordering::Release);
+                Err(error)
+            }
+            Ok(WindowsCompositionSubmitResult::DefiniteFailure(_)) => {
+                Ok(crate::types::InsertStatus::Failed)
+            }
+            Err(error) => {
+                if error.code == BackendErrorCode::OutcomeUnknown {
+                    return Err(self.record_uncertain_outcome(error));
+                }
+                Err(error)
             }
         }
     }
@@ -2453,14 +2677,33 @@ impl NativeTextInsertionSession {
         &self,
         allow_same_process_fallback: bool,
     ) -> Result<(), BackendError> {
-        match self
-            .submit_composition_outcome(
+        self.clear_composition_for_target(self.ime_target, allow_same_process_fallback)
+            .await
+    }
+
+    async fn clear_composition_for_target(
+        &self,
+        target: Option<crate::windows_ime_ipc::ImeSubmitTarget>,
+        allow_same_process_fallback: bool,
+    ) -> Result<(), BackendError> {
+        let outcome = match self
+            .submit_composition_outcome_for_target(
                 openless_windows::ime_protocol::ImeSubmitOp::Cancel,
                 String::new(),
+                target,
                 allow_same_process_fallback,
             )
-            .await?
+            .await
         {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                if error.code == BackendErrorCode::OutcomeUnknown {
+                    return Err(self.record_uncertain_outcome(error));
+                }
+                return Err(error);
+            }
+        };
+        match outcome {
             WindowsCompositionSubmitResult::Status(crate::types::InsertStatus::Inserted) => {
                 self.composition.attempted.store(false, Ordering::Release);
                 self.composition.succeeded.store(false, Ordering::Release);
@@ -2490,11 +2733,11 @@ impl NativeTextInsertionSession {
                 "materials require ordered final delivery",
             ));
         }
-        if self.finished.load(Ordering::Acquire) {
-            return Err(BackendError::new(
-                BackendErrorCode::Cancelled,
-                "text insertion session is closed",
-            ));
+        if let Some(error) = self.uncertain_outcome() {
+            return Err(error);
+        }
+        if self.finished.load(Ordering::Acquire) || self.is_cancelled() {
+            return Err(Self::cancelled_error("text insertion session is closed"));
         }
         if self.composition.broken.load(Ordering::Acquire) {
             return Err(BackendError::new(
@@ -2507,22 +2750,26 @@ impl NativeTextInsertionSession {
         }
         if self.frozen_params.windows_insertion_mode
             != openless_core::shared_types::WindowsInsertionMode::Tsf
+            || self.frozen_params.insert_at_current_cursor
         {
             return Err(BackendError::new(
                 BackendErrorCode::Unsupported,
-                "composition display requires TSF insertion",
+                "composition display requires target-bound TSF insertion",
             ));
         }
 
         let mut recovered = false;
         loop {
-            if self.finished.load(Ordering::Acquire) {
-                return Err(BackendError::new(
-                    BackendErrorCode::Cancelled,
-                    "text insertion session is closed",
-                ));
+            if self.finished.load(Ordering::Acquire) || self.is_cancelled() {
+                return Err(Self::cancelled_error("text insertion session is closed"));
             }
             let had_succeeded = self.composition.succeeded.load(Ordering::Acquire);
+            // Never activate or restore the original window. Before starting a
+            // composition (prime or first update), require exact initial caret
+            // and selection; once live, verify focus/control/editability without
+            // comparing against the pre-composition caret offset.
+            self.verify_composition_target(!had_succeeded).await?;
+
             self.composition.attempted.store(true, Ordering::Release);
             match self
                 .submit_composition_outcome(
@@ -2587,115 +2834,351 @@ impl NativeTextInsertionSession {
                 }
                 Err(error) => {
                     self.composition.broken.store(true, Ordering::Release);
+                    if error.code == BackendErrorCode::OutcomeUnknown {
+                        return Err(self.record_uncertain_outcome(error));
+                    }
                     return Err(error);
                 }
             }
         }
     }
 
-    fn restore_insertion_target(&self) -> Result<(), BackendError> {
-        if self.frozen_params.insert_at_current_cursor {
-            if crate::selection::selection_insertion_target_is_cancelled(&self.insertion_target) {
-                return Err(BackendError::new(
-                    BackendErrorCode::Cancelled,
-                    "dictation was cancelled before text insertion",
-                ));
-            }
-            return Ok(());
-        }
-        crate::selection::reactivate_dictation_insertion_target(&self.insertion_target)
-            .then_some(())
-            .ok_or_else(|| {
-                BackendError::new(
-                    BackendErrorCode::Platform,
-                    "original text insertion target is unavailable",
-                )
-            })
-    }
-
     async fn write_chunk(&self, text: String) -> Result<InsertWriteResult, BackendError> {
+        use openless_windows::text_input::{
+            GuardedSendInputResult, GuardedSendInputStopReason,
+        };
+        use openless_windows::target_position::{
+            input_epoch_matches, DictationTargetCheck, StreamingNewlineAdvance,
+        };
+
         if crate::dictation_references::active(self.session_id) {
             return Err(BackendError::new(
                 BackendErrorCode::Unsupported,
                 "materials require ordered final delivery",
             ));
         }
-        self.restore_insertion_target()?;
-        {
-            if self.composition_in_use() {
-                return Err(BackendError::new(
-                    BackendErrorCode::Unsupported,
-                    "streaming insertion is disabled while a composition is open",
-                ));
-            }
-            let chunk = text.clone();
-            let newline_mode = self.frozen_params.windows_sendinput_newline_mode;
-            let finished = Arc::clone(&self.finished);
-            let written = runtime::spawn_blocking(move || {
-                if finished.load(Ordering::Acquire) {
-                    return 0;
-                }
-                let result = crate::unicode_keystroke::type_unicode_chunk_with_options(
-                    &chunk,
-                    crate::unicode_keystroke::WindowsSendInputOptions { newline_mode },
-                );
-                match result {
-                    Ok(written) => written,
-                    Err(error) => error.typed_chars(),
-                }
-            })
-            .await
-            .map_err(|error| {
-                BackendError::new(
-                    BackendErrorCode::Internal,
-                    format!("join desktop streaming insertion task: {error}"),
-                )
-            })?;
-            Ok(InsertWriteResult {
-                written_chars: written,
-            })
+        if let Some(error) = self.uncertain_outcome() {
+            return Err(error);
         }
+        if self.finished.load(Ordering::Acquire) || self.is_cancelled() {
+            return Err(Self::cancelled_error("text insertion session is closed"));
+        }
+        if self.composition_in_use() {
+            return Err(BackendError::new(
+                BackendErrorCode::Unsupported,
+                "streaming insertion is disabled while a composition is open",
+            ));
+        }
+        if text.is_empty() {
+            return Ok(InsertWriteResult { written_chars: 0 });
+        }
+
+        let newline_mode = self.frozen_params.windows_sendinput_newline_mode;
+        let insert_at_current_cursor = self.frozen_params.insert_at_current_cursor;
+        let captured_target = self.insertion_target.clone();
+        let finished = Arc::clone(&self.finished);
+        let explicitly_cancelled = Arc::clone(&self.explicitly_cancelled);
+        let streaming_state = Arc::clone(&self.streaming_state);
+        let uncertain_outcome = Arc::clone(&self.uncertain_outcome);
+
+        runtime::spawn_blocking(move || {
+            let mut stream = streaming_state.lock();
+            let record_unknown = |message: &str| {
+                let error = BackendError::new(BackendErrorCode::OutcomeUnknown, message);
+                let mut slot = uncertain_outcome.lock();
+                if let Some(existing) = slot.as_ref() {
+                    existing.clone()
+                } else {
+                    *slot = Some(error.clone());
+                    error
+                }
+            };
+            let is_cancelled = || {
+                finished.load(Ordering::Acquire)
+                    || explicitly_cancelled.load(Ordering::Acquire)
+                    || crate::selection::selection_insertion_target_is_cancelled(&captured_target)
+            };
+
+            if let Some(existing) = uncertain_outcome.lock().clone() {
+                stream.stopped = true;
+                return Err(existing);
+            }
+            if is_cancelled() {
+                stream.stopped = true;
+                return Err(Self::cancelled_error("text insertion session is closed"));
+            }
+            if stream.stopped {
+                return if stream.tracker.has_dispatched() {
+                    Err(record_unknown(
+                        "streaming text insertion stopped after a partial write; check the target field before retrying",
+                    ))
+                } else {
+                    Err(BackendError::new(
+                        BackendErrorCode::Platform,
+                        "streaming text insertion already stopped",
+                    )
+                    .target_unavailable())
+                };
+            }
+
+            if stream.bound_target.is_none() {
+                let bound = match resolve_delivery_target_blocking(
+                    insert_at_current_cursor,
+                    &captured_target,
+                    &explicitly_cancelled,
+                ) {
+                    Ok(target) => target,
+                    Err(check) => {
+                        stream.stopped = true;
+                        return Err(Self::target_check_error(check));
+                    }
+                };
+                stream.tracker = openless_windows::target_position::StreamingPositionTracker::new(
+                    bound.dictation_position(),
+                );
+                stream.input_epoch =
+                    openless_core::dictation_references::observed_input_epoch();
+                stream.bound_target = Some(bound);
+            } else {
+                let expected_epoch = stream.input_epoch;
+                let current_epoch = openless_core::dictation_references::observed_input_epoch();
+                if !input_epoch_matches(expected_epoch, current_epoch) {
+                    stream.stopped = true;
+                    stream.preempted = true;
+                    return if stream.tracker.has_dispatched() {
+                        Err(record_unknown(
+                            "user input occurred during streaming insertion; stopped to avoid corrupting the field",
+                        ))
+                    } else {
+                        Err(BackendError::new(
+                            BackendErrorCode::Platform,
+                            "user input preempted streaming insertion",
+                        )
+                        .target_unavailable())
+                    };
+                }
+                let bound = stream
+                    .bound_target
+                    .clone()
+                    .expect("checked stream.bound_target.is_some()");
+                let check = crate::selection::verify_dictation_target_with_position(
+                    &bound,
+                    is_cancelled(),
+                    &mut stream.tracker,
+                );
+                if !check.is_valid() {
+                    stream.stopped = true;
+                    return if check == DictationTargetCheck::Cancelled {
+                        Err(Self::cancelled_error("text insertion session was cancelled"))
+                    } else if stream.tracker.has_dispatched() {
+                        Err(record_unknown(
+                            "target focus or caret changed during streaming insertion; stopped without repeating",
+                        ))
+                    } else {
+                        Err(Self::target_check_error(check))
+                    };
+                }
+            }
+
+            let active_target = stream
+                .bound_target
+                .clone()
+                .expect("stream target must be bound before typing");
+            let expected_epoch = stream.input_epoch;
+            let had_dispatched_before = stream.tracker.has_dispatched();
+            let newline_advance = match newline_mode {
+                openless_core::shared_types::WindowsSendInputNewlineMode::CrLf => {
+                    StreamingNewlineAdvance::CrLf
+                }
+                openless_core::shared_types::WindowsSendInputNewlineMode::Enter
+                | openless_core::shared_types::WindowsSendInputNewlineMode::ShiftEnter => {
+                    StreamingNewlineAdvance::EditorEnter
+                }
+            };
+
+            let send_result = openless_windows::text_input::type_unicode_chunk_guarded(
+                &text,
+                newline_mode,
+                || {
+                    if is_cancelled() {
+                        return Err(GuardedSendInputStopReason::Cancelled);
+                    }
+                    if !input_epoch_matches(
+                        expected_epoch,
+                        openless_core::dictation_references::observed_input_epoch(),
+                    ) {
+                        return Err(GuardedSendInputStopReason::InputPreempted);
+                    }
+                    if !crate::selection::dictation_window_focus_is_current(&active_target, false) {
+                        return Err(GuardedSendInputStopReason::TargetChanged);
+                    }
+                    Ok(())
+                },
+                || {
+                    if is_cancelled() {
+                        return Err(GuardedSendInputStopReason::Cancelled);
+                    }
+                    if !input_epoch_matches(
+                        expected_epoch,
+                        openless_core::dictation_references::observed_input_epoch(),
+                    ) {
+                        return Err(GuardedSendInputStopReason::InputPreempted);
+                    }
+                    match crate::selection::verify_dictation_target_ignoring_position(
+                        &active_target,
+                        false,
+                    ) {
+                        DictationTargetCheck::Valid => Ok(()),
+                        DictationTargetCheck::Cancelled => {
+                            Err(GuardedSendInputStopReason::Cancelled)
+                        }
+                        _ => Err(GuardedSendInputStopReason::TargetChanged),
+                    }
+                },
+            );
+
+            match send_result {
+                GuardedSendInputResult::Completed { typed_chars } => {
+                    stream.tracker.record_sent(&text, newline_advance);
+                    Ok(InsertWriteResult {
+                        written_chars: typed_chars,
+                    })
+                }
+                GuardedSendInputResult::StoppedBeforeAnyInput(reason) => {
+                    stream.stopped = true;
+                    if reason == GuardedSendInputStopReason::InputPreempted {
+                        stream.preempted = true;
+                    }
+                    if reason == GuardedSendInputStopReason::Cancelled {
+                        return Err(Self::cancelled_error("text insertion session was cancelled"));
+                    }
+                    if had_dispatched_before {
+                        return Err(record_unknown(
+                            "streaming insertion stopped after earlier text was already written; check the target field before retrying",
+                        ));
+                    }
+                    Err(BackendError::new(
+                        BackendErrorCode::Platform,
+                        match reason {
+                            GuardedSendInputStopReason::InputPreempted => {
+                                "user input preempted streaming insertion"
+                            }
+                            GuardedSendInputStopReason::TargetChanged => {
+                                "original text insertion target changed"
+                            }
+                            GuardedSendInputStopReason::SendFailed => {
+                                "Windows SendInput failed before typing any characters"
+                            }
+                            GuardedSendInputStopReason::Cancelled => unreachable!(),
+                        },
+                    )
+                    .target_unavailable())
+                }
+                GuardedSendInputResult::InterruptedAfterPartial {
+                    typed_chars,
+                    reason,
+                } => {
+                    stream.stopped = true;
+                    if reason == GuardedSendInputStopReason::InputPreempted {
+                        stream.preempted = true;
+                    }
+                    let sent_prefix: String = text.chars().take(typed_chars).collect();
+                    stream.tracker.record_sent(&sent_prefix, newline_advance);
+                    Err(record_unknown(
+                        "streaming insertion stopped after writing a partial prefix; check the target field before retrying",
+                    ))
+                }
+            }
+        })
+        .await
+        .map_err(|error| {
+            self.record_uncertain_outcome(BackendError::new(
+                BackendErrorCode::OutcomeUnknown,
+                format!("desktop streaming insertion task stopped with unknown outcome: {error}"),
+            ))
+        })?
     }
 
     async fn insert_final(&self, text: String) -> Result<InsertOutcome, BackendError> {
+        use openless_windows::target_position::{input_epoch_matches, DictationTargetCheck};
+
+        if let Some(error) = self.uncertain_outcome() {
+            return Err(error);
+        }
+        if self.streaming_state.lock().tracker.has_dispatched() {
+            return Err(self.record_uncertain_outcome(BackendError::new(
+                BackendErrorCode::OutcomeUnknown,
+                "partial streaming text was already written; refusing duplicate final delivery",
+            )));
+        }
+        if self.is_cancelled() {
+            if self.composition_in_use() || self.composition_cleanup_required() {
+                let allow_same_process_fallback = self.composition_cleanup_required();
+                self.clear_composition(allow_same_process_fallback).await?;
+            }
+            return Err(Self::cancelled_error(
+                "dictation was cancelled before text insertion",
+            ));
+        }
+
+        let tsf_strict_no_fallback = self.frozen_params.windows_insertion_mode
+            == openless_core::shared_types::WindowsInsertionMode::Tsf
+            && !self.frozen_params.allow_non_tsf_fallback;
+
+        if self.streaming_state.lock().preempted {
+            return self
+                .handle_target_rejection(
+                    DictationTargetCheck::TargetChanged,
+                    tsf_strict_no_fallback,
+                    text,
+                )
+                .await;
+        }
+
         {
             let parts = crate::dictation_references::delivery_plan(self.session_id, &text);
-            if let Some(parts) = crate::insertion::material_delivery::prepare(parts, || {
-                self.restore_insertion_target()
-            })? {
-                let target = self.insertion_target.clone();
+            if parts.iter().any(|part| {
+                matches!(
+                    part,
+                    openless_core::dictation_references::DeliveryPart::Image { .. }
+                )
+            }) {
+                let active_target = match self.resolve_delivery_target().await {
+                    Ok(target) => target,
+                    Err(check) => return Err(Self::target_check_error(check)),
+                };
+                let parts = crate::insertion::material_delivery::prepare(parts, || Ok(()))?
+                    .expect("image delivery plan checked above");
                 let restore = self.frozen_params.restore_clipboard_after_paste;
                 let shortcut = self.frozen_params.paste_shortcut;
-                let insert_at_current_cursor = self.frozen_params.insert_at_current_cursor;
+                let explicitly_cancelled = Arc::clone(&self.explicitly_cancelled);
                 return runtime::spawn_blocking(move || {
-                    if crate::selection::selection_insertion_target_is_cancelled(&target) {
-                        return Err(BackendError::new(
-                            BackendErrorCode::Cancelled,
+                    if explicitly_cancelled.load(Ordering::Acquire)
+                        || crate::selection::selection_insertion_target_is_cancelled(&active_target)
+                    {
+                        return Err(Self::cancelled_error(
                             "dictation was cancelled before material delivery",
                         ));
                     }
-                    if !insert_at_current_cursor
-                        && !crate::selection::material_insertion_target_is_current(&target)
-                    {
-                        return Err(BackendError::new(
-                            BackendErrorCode::InvalidState,
-                            "original material target changed",
-                        )
-                        .target_unavailable());
+                    let initial_check = crate::selection::verify_dictation_target(
+                        &active_target,
+                        explicitly_cancelled.load(Ordering::Acquire),
+                    );
+                    if !initial_check.is_valid() {
+                        return Err(Self::target_check_error(initial_check));
                     }
-                    let expected_position = if insert_at_current_cursor {
-                        None
-                    } else {
-                        crate::host_document::focused_input_position()
-                    };
+                    // Initial non-empty selection is verified above; TargetContinuity
+                    // requires a collapsed caret when tracking expected offsets.
+                    let expected_position = active_target
+                        .dictation_position()
+                        .filter(|&(_, len)| len == 0);
                     let continuity = crate::insertion::material_delivery::TargetContinuity::new(
                         expected_position,
                         || {
-                            if insert_at_current_cursor {
-                                !crate::selection::selection_insertion_target_is_cancelled(&target)
-                            } else {
-                                crate::selection::material_insertion_target_is_current(&target)
-                            }
+                            !explicitly_cancelled.load(Ordering::Acquire)
+                                && crate::selection::material_insertion_target_is_current(
+                                    &active_target,
+                                )
                         },
                         crate::host_document::focused_input_position,
                         openless_core::dictation_references::observed_input_epoch,
@@ -2707,7 +3190,10 @@ impl NativeTextInsertionSession {
                 })
                 .await
                 .map_err(|error| {
-                    BackendError::new(BackendErrorCode::Internal, error.to_string())
+                    self.record_uncertain_outcome(BackendError::new(
+                        BackendErrorCode::OutcomeUnknown,
+                        error.to_string(),
+                    ))
                 })?;
             }
         }
@@ -2720,6 +3206,16 @@ impl NativeTextInsertionSession {
                     self.clear_composition(false).await?;
                     return Ok(InsertOutcome::Inserted);
                 }
+                if let Err(error) = self.verify_composition_target(false).await {
+                    self.clear_composition(false).await?;
+                    if error.code == BackendErrorCode::Cancelled {
+                        return Err(error);
+                    }
+                    if self.frozen_params.allow_non_tsf_fallback {
+                        return self.copy_fallback(text).await;
+                    }
+                    return Err(error);
+                }
                 let status = self
                     .submit_composition(
                         openless_windows::ime_protocol::ImeSubmitOp::Finish,
@@ -2727,35 +3223,56 @@ impl NativeTextInsertionSession {
                     )
                     .await?;
                 if status == crate::types::InsertStatus::Inserted {
+                    self.composition.attempted.store(false, Ordering::Release);
+                    self.composition.succeeded.store(false, Ordering::Release);
                     return map_insert_status(status);
                 }
                 self.clear_composition(false).await?;
                 if self.frozen_params.allow_non_tsf_fallback {
-                    return self.paste_fallback_if_same_window(text).await;
+                    return self.paste_fallback_if_target_current(text).await;
                 }
                 return map_insert_status(status);
             }
             if self.composition.broken.load(Ordering::Acquire) {
-                match self.restore_insertion_target() {
-                    Ok(()) => {}
-                    Err(error) => {
-                        if self.frozen_params.allow_non_tsf_fallback {
-                            return self.paste_fallback_if_same_window(text).await;
-                        }
-                        return Err(error);
+                let active_target = match self.resolve_delivery_target().await {
+                    Ok(target) => target,
+                    Err(check) => {
+                        return self
+                            .handle_target_rejection(check, tsf_strict_no_fallback, text)
+                            .await;
                     }
-                }
+                };
                 if self.frozen_params.allow_non_tsf_fallback {
                     let params = self.frozen_params.clone();
-                    let target = self.insertion_target.clone();
-                    let status = runtime::spawn_blocking(move || {
-                        windows_unicode_fallback(&params, &target, &text)
+                    let explicitly_cancelled = Arc::clone(&self.explicitly_cancelled);
+                    let write_epoch =
+                        openless_core::dictation_references::observed_input_epoch();
+                    let result = runtime::spawn_blocking(move || {
+                        windows_whole_text_sendinput_or_paste(
+                            &params,
+                            &active_target,
+                            &explicitly_cancelled,
+                            write_epoch,
+                            &text,
+                        )
                     })
                     .await
                     .map_err(|error| {
-                        BackendError::new(BackendErrorCode::Internal, error.to_string())
+                        self.record_uncertain_outcome(BackendError::new(
+                            BackendErrorCode::OutcomeUnknown,
+                            error.to_string(),
+                        ))
                     })?;
-                    return map_insert_status(status);
+                    return match result {
+                        Ok((outcome, _clean)) => Ok(outcome),
+                        Err(error) => {
+                            if error.code == BackendErrorCode::OutcomeUnknown {
+                                Err(self.record_uncertain_outcome(error))
+                            } else {
+                                Err(error)
+                            }
+                        }
+                    };
                 }
                 return Err(BackendError::new(
                     BackendErrorCode::Platform,
@@ -2763,139 +3280,277 @@ impl NativeTextInsertionSession {
                 ));
             }
         }
-        if let Err(error) = self.restore_insertion_target() {
-            if self.frozen_params.allow_non_tsf_fallback {
-                return self.paste_fallback_if_same_window(text).await;
+
+        let active_target = match self.resolve_delivery_target().await {
+            Ok(target) => target,
+            Err(check) => {
+                return self
+                    .handle_target_rejection(check, tsf_strict_no_fallback, text)
+                    .await;
             }
-            return Err(error);
-        }
-        {
-            let status = match self.frozen_params.windows_insertion_mode {
-                openless_core::shared_types::WindowsInsertionMode::Tsf => {
-                    let request = crate::windows_ime_ipc::ImeSubmitRequest::plain_commit(
-                        self.session_id.to_string(),
-                        text.clone(),
-                        self.ime_target,
-                        composition_process_instance_id(),
-                    );
-                    let mut recovered = false;
-                    let status = loop {
-                        match crate::windows_ime_session::submit(request.clone()).await {
-                            Ok(status) => break status,
-                            Err(error) if error.is_busy() => {
-                                return Err(BackendError::new(BackendErrorCode::Busy, error.to_string()));
-                            }
-                            Err(error) if error.is_outcome_unknown() => {
-                                log::warn!("[core-adapter] TSF outcome is unknown: {error}");
-                                return Err(BackendError::new(
-                                    BackendErrorCode::OutcomeUnknown,
-                                    error.to_string(),
-                                ));
-                            }
-                            Err(error) if error.is_composition_conflict() => {
-                                self.composition.conflicted.store(true, Ordering::Release);
-                                return Err(BackendError::new(
-                                    BackendErrorCode::Platform,
-                                    error.to_string(),
-                                ));
-                            }
-                            Err(error) if error.is_composition_recovery_required() => {
-                                if recovered {
-                                    self.composition
-                                        .cleanup_required
-                                        .store(true, Ordering::Release);
-                                    self.composition.conflicted.store(true, Ordering::Release);
-                                    return Err(BackendError::new(
-                                        BackendErrorCode::Platform,
-                                        "the prior TSF composition could not be recovered",
-                                    ));
-                                }
+        };
+        let write_epoch = openless_core::dictation_references::observed_input_epoch();
+
+        let (outcome, clean) = match self.frozen_params.windows_insertion_mode {
+            openless_core::shared_types::WindowsInsertionMode::Tsf => {
+                let active_ime_target = if self.frozen_params.insert_at_current_cursor {
+                    active_target.ime_submit_target()
+                } else {
+                    self.ime_target.or_else(|| active_target.ime_submit_target())
+                };
+                let request = crate::windows_ime_ipc::ImeSubmitRequest::plain_commit(
+                    self.session_id.to_string(),
+                    text.clone(),
+                    active_ime_target,
+                    composition_process_instance_id(),
+                );
+                let mut recovered = false;
+                let status = loop {
+                    match crate::windows_ime_session::submit(request.clone()).await {
+                        Ok(status) => break status,
+                        Err(error) if error.is_busy() => {
+                            return Err(BackendError::new(
+                                BackendErrorCode::Busy,
+                                error.to_string(),
+                            ));
+                        }
+                        Err(error) if error.is_outcome_unknown() => {
+                            log::warn!("[core-adapter] TSF outcome is unknown: {error}");
+                            return Err(self.record_uncertain_outcome(BackendError::new(
+                                BackendErrorCode::OutcomeUnknown,
+                                error.to_string(),
+                            )));
+                        }
+                        Err(error) if error.is_composition_conflict() => {
+                            self.composition.conflicted.store(true, Ordering::Release);
+                            return Err(BackendError::new(
+                                BackendErrorCode::Platform,
+                                error.to_string(),
+                            ));
+                        }
+                        Err(error) if error.is_composition_recovery_required() => {
+                            if recovered {
                                 self.composition
                                     .cleanup_required
                                     .store(true, Ordering::Release);
-                                self.clear_composition(true).await?;
-                                if let Err(error) = self.restore_insertion_target() {
-                                    if self.frozen_params.allow_non_tsf_fallback {
-                                        return self.paste_fallback_if_same_window(text).await;
-                                    }
-                                    return Err(error);
-                                }
-                                recovered = true;
+                                self.composition.conflicted.store(true, Ordering::Release);
+                                return Err(BackendError::new(
+                                    BackendErrorCode::Platform,
+                                    "the prior TSF composition could not be recovered",
+                                ));
                             }
-                            Err(error) => {
-                                log::warn!("[core-adapter] TSF submit failed: {error}");
-                                break crate::types::InsertStatus::Failed;
+                            self.composition
+                                .cleanup_required
+                                .store(true, Ordering::Release);
+                            self.clear_composition_for_target(active_ime_target, true)
+                                .await?;
+                            let recheck_target = active_target.clone();
+                            let recheck_cancelled = Arc::clone(&self.explicitly_cancelled);
+                            let recheck = runtime::spawn_blocking(move || {
+                                crate::selection::verify_dictation_target(
+                                    &recheck_target,
+                                    recheck_cancelled.load(Ordering::Acquire),
+                                )
+                            })
+                            .await
+                            .unwrap_or(DictationTargetCheck::Unavailable);
+                            if !recheck.is_valid() {
+                                return self
+                                    .handle_target_rejection(
+                                        recheck,
+                                        tsf_strict_no_fallback,
+                                        text,
+                                    )
+                                    .await;
                             }
+                            if !input_epoch_matches(
+                                write_epoch,
+                                openless_core::dictation_references::observed_input_epoch(),
+                            ) {
+                                return self
+                                    .handle_target_rejection(
+                                        DictationTargetCheck::TargetChanged,
+                                        tsf_strict_no_fallback,
+                                        text,
+                                    )
+                                    .await;
+                            }
+                            recovered = true;
                         }
-                    };
-                    if status == crate::types::InsertStatus::Failed
-                        && self.frozen_params.allow_non_tsf_fallback
-                    {
-                        let params = self.frozen_params.clone();
-                        let target = self.insertion_target.clone();
-                        runtime::spawn_blocking(move || {
-                            windows_unicode_fallback(&params, &target, &text)
-                        })
-                        .await
-                        .map_err(|error| {
-                            BackendError::new(BackendErrorCode::Internal, error.to_string())
-                        })?
-                    } else {
-                        status
+                        Err(error) => {
+                            log::warn!("[core-adapter] TSF submit failed: {error}");
+                            break crate::types::InsertStatus::Failed;
+                        }
                     }
-                }
-                openless_core::shared_types::WindowsInsertionMode::SendInput => {
+                };
+                if status == crate::types::InsertStatus::Failed
+                    && self.frozen_params.allow_non_tsf_fallback
+                {
                     let params = self.frozen_params.clone();
-                    let target = self.insertion_target.clone();
-                    runtime::spawn_blocking(move || {
-                        windows_unicode_fallback(&params, &target, &text)
-                    })
-                    .await
-                    .map_err(|error| {
-                        BackendError::new(BackendErrorCode::Internal, error.to_string())
-                    })?
-                }
-                openless_core::shared_types::WindowsInsertionMode::Paste => {
-                    let backend = Arc::clone(&self.backend);
-                    let observe = self.context.insertion.observe_edits;
-                    let restore = self.frozen_params.restore_clipboard_after_paste;
-                    let shortcut = self.frozen_params.paste_shortcut;
-                    let target = self.insertion_target.clone();
-                    let insert_at_current_cursor = self.frozen_params.insert_at_current_cursor;
-                    runtime::spawn_blocking(move || {
-                        crate::host_document::insert_with_delivery_check(
+                    let target = active_target.clone();
+                    let explicitly_cancelled = Arc::clone(&self.explicitly_cancelled);
+                    let result = runtime::spawn_blocking(move || {
+                        windows_whole_text_sendinput_or_paste(
+                            &params,
+                            &target,
+                            &explicitly_cancelled,
+                            write_epoch,
                             &text,
-                            || {
-                                observe
-                                    && backend
-                                        .lock()
-                                        .as_ref()
-                                        .and_then(|b| b.upgrade())
-                                        .is_some_and(|b| {
-                                            let prefs = b.get_preferences();
-                                            prefs.vocabulary_learning_enabled
-                                                || prefs.expression_learning_enabled
-                                        })
-                            },
-                            || {
-                                let inserter = crate::insertion::TextInserter::new();
-                                inserter.insert_guarded(&text, restore, shortcut, None, || {
-                                    windows_paste_target_allows(insert_at_current_cursor, &target)
-                                })
-                            },
                         )
                     })
                     .await
                     .map_err(|error| {
-                        BackendError::new(BackendErrorCode::Internal, error.to_string())
-                    })?
+                        self.record_uncertain_outcome(BackendError::new(
+                            BackendErrorCode::OutcomeUnknown,
+                            error.to_string(),
+                        ))
+                    })?;
+                    match result {
+                        Ok(pair) => pair,
+                        Err(error) => {
+                            if error.code == BackendErrorCode::OutcomeUnknown {
+                                return Err(self.record_uncertain_outcome(error));
+                            }
+                            return Err(error);
+                        }
+                    }
+                } else {
+                    let clean = status == crate::types::InsertStatus::Inserted
+                        && input_epoch_matches(
+                            write_epoch,
+                            openless_core::dictation_references::observed_input_epoch(),
+                        )
+                        && !self.is_cancelled();
+                    (map_insert_status(status)?, clean)
                 }
-            };
-            map_insert_status(status)
+            }
+            openless_core::shared_types::WindowsInsertionMode::SendInput => {
+                let params = self.frozen_params.clone();
+                let target = active_target.clone();
+                let explicitly_cancelled = Arc::clone(&self.explicitly_cancelled);
+                let result = runtime::spawn_blocking(move || {
+                    windows_whole_text_sendinput_or_paste(
+                        &params,
+                        &target,
+                        &explicitly_cancelled,
+                        write_epoch,
+                        &text,
+                    )
+                })
+                .await
+                .map_err(|error| {
+                    self.record_uncertain_outcome(BackendError::new(
+                        BackendErrorCode::OutcomeUnknown,
+                        error.to_string(),
+                    ))
+                })?;
+                match result {
+                    Ok(pair) => pair,
+                    Err(error) => {
+                        if error.code == BackendErrorCode::OutcomeUnknown {
+                            return Err(self.record_uncertain_outcome(error));
+                        }
+                        return Err(error);
+                    }
+                }
+            }
+            openless_core::shared_types::WindowsInsertionMode::Paste => {
+                let backend = Arc::clone(&self.backend);
+                let observe = self.context.insertion.observe_edits;
+                let restore = self.frozen_params.restore_clipboard_after_paste;
+                let shortcut = self.frozen_params.paste_shortcut;
+                let target = active_target.clone();
+                let explicitly_cancelled = Arc::clone(&self.explicitly_cancelled);
+                let result = runtime::spawn_blocking(move || {
+                    let delivery_result = std::cell::Cell::new(
+                        crate::insertion::clipboard_delivery::PasteDeliveryResult {
+                            status: crate::types::InsertStatus::Failed,
+                            dispatch_confirmed: false,
+                        },
+                    );
+                    let status = crate::host_document::insert_with_delivery_check(
+                        &text,
+                        || {
+                            observe
+                                && backend
+                                    .lock()
+                                    .as_ref()
+                                    .and_then(|b| b.upgrade())
+                                    .is_some_and(|b| {
+                                        let prefs = b.get_preferences();
+                                        prefs.vocabulary_learning_enabled
+                                            || prefs.expression_learning_enabled
+                                    })
+                        },
+                        || {
+                            let inserter = crate::insertion::TextInserter::new();
+                            let result = inserter.insert_guarded_with_certainty(
+                                &text,
+                                restore,
+                                shortcut,
+                                None,
+                                || {
+                                    !explicitly_cancelled.load(Ordering::Acquire)
+                                        && input_epoch_matches(
+                                            write_epoch,
+                                            openless_core::dictation_references::observed_input_epoch(),
+                                        )
+                                        && crate::selection::dictation_destination_is_current(
+                                            &target,
+                                        )
+                                },
+                            );
+                            delivery_result.set(result);
+                            result.status
+                        },
+                    );
+                    interpret_paste_delivery(
+                        delivery_result.get(),
+                        &target,
+                        &explicitly_cancelled,
+                        status == crate::types::InsertStatus::Inserted,
+                    )
+                })
+                .await
+                .map_err(|error| {
+                    self.record_uncertain_outcome(BackendError::new(
+                        BackendErrorCode::OutcomeUnknown,
+                        error.to_string(),
+                    ))
+                })?;
+                match result {
+                    Ok(pair) => pair,
+                    Err(error) => {
+                        if error.code == BackendErrorCode::OutcomeUnknown {
+                            return Err(self.record_uncertain_outcome(error));
+                        }
+                        return Err(error);
+                    }
+                }
+            }
+        };
+
+        if clean
+            && self.frozen_params.auto_enter_after_insert
+            && !self.is_cancelled()
+            && write_epoch.is_some()
+            && input_epoch_matches(
+                write_epoch,
+                openless_core::dictation_references::observed_input_epoch(),
+            )
+        {
+            *self.post_insert_input_epoch.lock() = write_epoch;
+            *self.post_insert_cursor_target.lock() = Some(active_target);
+            self.whole_text_inserted_cleanly
+                .store(true, Ordering::Release);
         }
+        Ok(outcome)
     }
 
     async fn copy_fallback(&self, text: String) -> Result<InsertOutcome, BackendError> {
+        if let Some(error) = self.uncertain_outcome() {
+            return Err(error);
+        }
         runtime::spawn_blocking(move || {
             map_insert_status(crate::insertion::TextInserter::new().copy_fallback(&text))
         })
@@ -2908,40 +3563,52 @@ impl NativeTextInsertionSession {
         })?
     }
 
-    async fn paste_fallback_if_same_window(
+    async fn paste_fallback_if_target_current(
         &self,
         text: String,
     ) -> Result<InsertOutcome, BackendError> {
-        let target = self.insertion_target.clone();
-        let params = self.frozen_params.clone();
-        runtime::spawn_blocking(move || {
-            let allow_paste = windows_paste_target_allows(params.insert_at_current_cursor, &target);
-            if allow_paste {
-                log::info!(
-                    "[core-adapter] Windows target guard passed (insert_at_current_cursor={}); falling back to guarded clipboard paste",
-                    params.insert_at_current_cursor
-                );
-                map_insert_status(windows_clipboard_paste_fallback_guarded(
-                    &params,
-                    &text,
-                    || windows_paste_target_allows(params.insert_at_current_cursor, &target),
-                ))
-            } else if crate::selection::selection_insertion_target_is_cancelled(&target) {
-                map_insert_status(crate::types::InsertStatus::NotRequested)
-            } else {
-                log::info!(
-                    "[core-adapter] Windows foreground window changed; copying transcript to clipboard without pasting"
-                );
-                map_insert_status(crate::insertion::TextInserter::new().copy_fallback(&text))
+        if let Some(error) = self.uncertain_outcome() {
+            return Err(error);
+        }
+        let active_target = match self.resolve_delivery_target().await {
+            Ok(target) => target,
+            Err(check) => {
+                return self.handle_target_rejection(check, false, text).await;
             }
+        };
+        let params = self.frozen_params.clone();
+        let explicitly_cancelled = Arc::clone(&self.explicitly_cancelled);
+        let write_epoch = openless_core::dictation_references::observed_input_epoch();
+        let result = runtime::spawn_blocking(move || {
+            log::info!(
+                "[core-adapter] Windows target guard passed (insert_at_current_cursor={}); falling back to guarded clipboard paste",
+                params.insert_at_current_cursor
+            );
+            windows_clipboard_paste_guarded(
+                &params,
+                &active_target,
+                &explicitly_cancelled,
+                write_epoch,
+                &text,
+            )
         })
         .await
         .map_err(|error| {
-            BackendError::new(
-                BackendErrorCode::Internal,
+            self.record_uncertain_outcome(BackendError::new(
+                BackendErrorCode::OutcomeUnknown,
                 format!("join desktop clipboard paste fallback task: {error}"),
-            )
-        })?
+            ))
+        })?;
+        match result {
+            Ok((outcome, _clean)) => Ok(outcome),
+            Err(error) => {
+                if error.code == BackendErrorCode::OutcomeUnknown {
+                    Err(self.record_uncertain_outcome(error))
+                } else {
+                    Err(error)
+                }
+            }
+        }
     }
 
     async fn restore_platform_state(&self) -> Result<(), BackendError> {
@@ -2966,7 +3633,7 @@ impl TextInsertionSession for NativeTextInsertionSession {
     }
 
     fn write(&self, text: String) -> BoxFuture<'static, Result<InsertWriteResult, BackendError>> {
-        if self.finished.load(Ordering::Acquire) {
+        if self.finished.load(Ordering::Acquire) || self.is_cancelled() {
             return Box::pin(async {
                 Err(BackendError::new(
                     BackendErrorCode::Cancelled,
@@ -3001,11 +3668,19 @@ impl TextInsertionSession for NativeTextInsertionSession {
                         "text insertion session is already closed",
                     ));
                 }
-                let result = if final_text.is_empty()
+                let result = if let Some(error) = session.uncertain_outcome() {
+                    Err(error)
+                } else if final_text.is_empty()
                     && !session.composition_in_use()
                     && !session.composition_conflicted()
                 {
-                    Ok(InsertOutcome::Inserted)
+                    if session.is_cancelled() {
+                        Err(Self::cancelled_error(
+                            "text insertion session was cancelled before completion",
+                        ))
+                    } else {
+                        Ok(InsertOutcome::Inserted)
+                    }
                 } else {
                     session.insert_final(final_text).await
                 };
@@ -3014,7 +3689,10 @@ impl TextInsertionSession for NativeTextInsertionSession {
                         "[core-adapter] restore input state after insertion failed: {error}"
                     );
                 }
-                if result.as_ref().is_err_and(|error| error.code != BackendErrorCode::OutcomeUnknown) {
+                if result
+                    .as_ref()
+                    .is_err_and(|error| error.code != BackendErrorCode::OutcomeUnknown)
+                {
                     session.finished.store(false, Ordering::Release);
                 }
                 result
@@ -3022,10 +3700,104 @@ impl TextInsertionSession for NativeTextInsertionSession {
         })
     }
 
+    fn request_cancel(&self) {
+        self.explicitly_cancelled.store(true, Ordering::Release);
+        self.insertion_target
+            .cancelled
+            .store(true, Ordering::Release);
+    }
+
+    fn send_return_after_insert(&self) -> BoxFuture<'static, Result<bool, BackendError>> {
+        let session = self.clone();
+        Box::pin(async move {
+            if session.is_cancelled()
+                || session.uncertain_outcome().is_some()
+                || !session.frozen_params.auto_enter_after_insert
+                || !session.whole_text_inserted_cleanly.load(Ordering::Acquire)
+                || session.composition_in_use()
+                || session.return_sent.swap(true, Ordering::AcqRel)
+            {
+                return Ok(false);
+            }
+            let expected_epoch = *session.post_insert_input_epoch.lock();
+            if !openless_windows::target_position::post_insert_epoch_matches(
+                expected_epoch,
+                openless_core::dictation_references::observed_input_epoch(),
+            ) {
+                log::info!(
+                    "[core-adapter] skipping Windows post-insert Return because user input occurred or input monitor is unavailable"
+                );
+                return Ok(false);
+            }
+            let Some(post_target) = session.post_insert_cursor_target.lock().clone() else {
+                return Ok(false);
+            };
+            let cancelled = Arc::clone(&session.explicitly_cancelled);
+            let uncertain_outcome = Arc::clone(&session.uncertain_outcome);
+            runtime::spawn_blocking(move || {
+                if cancelled.load(Ordering::Acquire)
+                    || crate::selection::selection_insertion_target_is_cancelled(&post_target)
+                    || !openless_windows::target_position::post_insert_epoch_matches(
+                        expected_epoch,
+                        openless_core::dictation_references::observed_input_epoch(),
+                    )
+                {
+                    return Ok(false);
+                }
+                if !crate::selection::post_insert_target_is_current(&post_target) {
+                    log::info!(
+                        "[core-adapter] skipping Windows post-insert Return because focus target changed, has a selection, or is not editable"
+                    );
+                    return Ok(false);
+                }
+                match crate::insertion_native::send_return(|| {
+                    !cancelled.load(Ordering::Acquire)
+                        && openless_windows::target_position::post_insert_epoch_matches(
+                            expected_epoch,
+                            openless_core::dictation_references::observed_input_epoch(),
+                        )
+                        && crate::selection::dictation_window_focus_is_current(&post_target, false)
+                }) {
+                    Ok(()) => Ok(true),
+                    Err(crate::insertion::clipboard_delivery::DispatchError::NotSent) => {
+                        log::info!("[core-adapter] Windows post-insert Return skipped before dispatch");
+                        Ok(false)
+                    }
+                    Err(crate::insertion::clipboard_delivery::DispatchError::OutcomeUnknown) => {
+                        log::warn!(
+                            "[core-adapter] Windows post-insert Return dispatch outcome is unknown"
+                        );
+                        let mut slot = uncertain_outcome.lock();
+                        if slot.is_none() {
+                            *slot = Some(BackendError::new(
+                                BackendErrorCode::OutcomeUnknown,
+                                "Windows post-insert Return dispatch outcome is unknown",
+                            ));
+                        }
+                        Ok(false)
+                    }
+                }
+            })
+            .await
+            .map_err(|error| {
+                BackendError::new(
+                    BackendErrorCode::Internal,
+                    format!("join Windows post-insert Return task: {error}"),
+                )
+            })?
+        })
+    }
+
     fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
         let session = self.clone();
         Box::pin(async move {
             {
+                session.explicitly_cancelled.store(true, Ordering::Release);
+                session
+                    .insertion_target
+                    .cancelled
+                    .store(true, Ordering::Release);
+                session.streaming_state.lock().stopped = true;
                 if session.finished.swap(true, Ordering::AcqRel) {
                     return Ok(());
                 }
@@ -3042,7 +3814,10 @@ impl TextInsertionSession for NativeTextInsertionSession {
                     session.restore_platform_state().await
                 }
                 .await;
-                if result.as_ref().is_err_and(|error| error.code != BackendErrorCode::OutcomeUnknown) {
+                if result
+                    .as_ref()
+                    .is_err_and(|error| error.code != BackendErrorCode::OutcomeUnknown)
+                {
                     session.finished.store(false, Ordering::Release);
                 }
                 result
@@ -3053,70 +3828,265 @@ impl TextInsertionSession for NativeTextInsertionSession {
 
 const WINDOWS_LONG_FALLBACK_PASTE_THRESHOLD: usize = 120;
 
-fn windows_paste_target_allows(
+fn resolve_delivery_target_blocking(
     insert_at_current_cursor: bool,
-    target: &crate::selection::SelectionInsertionTarget,
-) -> bool {
+    captured_target: &crate::selection::SelectionInsertionTarget,
+    explicitly_cancelled: &AtomicBool,
+) -> Result<
+    crate::selection::SelectionInsertionTarget,
+    openless_windows::target_position::DictationTargetCheck,
+> {
+    use openless_windows::target_position::DictationTargetCheck;
+
+    if explicitly_cancelled.load(Ordering::Acquire)
+        || crate::selection::selection_insertion_target_is_cancelled(captured_target)
+    {
+        return Err(DictationTargetCheck::Cancelled);
+    }
     if insert_at_current_cursor {
-        !crate::selection::selection_insertion_target_is_cancelled(target)
+        return crate::selection::capture_live_cursor_dictation_target(
+            &captured_target.cancelled,
+            explicitly_cancelled,
+        );
+    }
+    let check = crate::selection::verify_dictation_target(
+        captured_target,
+        explicitly_cancelled.load(Ordering::Acquire),
+    );
+    if check.is_valid() {
+        Ok(captured_target.clone())
     } else {
-        crate::selection::dictation_destination_is_current(target)
+        Err(check)
     }
 }
 
-fn windows_clipboard_paste_fallback_guarded(
+fn interpret_paste_delivery(
+    result: crate::insertion::clipboard_delivery::PasteDeliveryResult,
+    active_target: &crate::selection::SelectionInsertionTarget,
+    explicitly_cancelled: &AtomicBool,
+    ui_confirmed_inserted: bool,
+) -> Result<(InsertOutcome, bool), BackendError> {
+    if ui_confirmed_inserted || result.status == crate::types::InsertStatus::Inserted {
+        return Ok((InsertOutcome::Inserted, true));
+    }
+    if result.status == crate::types::InsertStatus::PasteSent {
+        if result.dispatch_confirmed {
+            return Ok((InsertOutcome::PasteSent, true));
+        }
+        return Err(BackendError::new(
+            BackendErrorCode::OutcomeUnknown,
+            "Windows paste dispatch outcome is unknown; check the target field before retrying",
+        ));
+    }
+    if result.status == crate::types::InsertStatus::NotRequested
+        && (explicitly_cancelled.load(Ordering::Acquire)
+            || crate::selection::selection_insertion_target_is_cancelled(active_target))
+    {
+        return Err(BackendError::new(
+            BackendErrorCode::Cancelled,
+            "dictation was cancelled before paste delivery",
+        ));
+    }
+    Ok((map_insert_status(result.status)?, false))
+}
+
+fn windows_clipboard_paste_guarded(
     params: &FrozenNativeInsertionParams,
+    active_target: &crate::selection::SelectionInsertionTarget,
+    explicitly_cancelled: &AtomicBool,
+    write_epoch: Option<u64>,
     text: &str,
-    still_current: impl FnMut() -> bool,
-) -> crate::types::InsertStatus {
+) -> Result<(InsertOutcome, bool), BackendError> {
     let inserter = crate::insertion::TextInserter::new();
     // The transaction itself reports CopiedFallback when it still owns
     // the paste. A rejected write must never be retried as a blind copy.
-    inserter.insert_guarded(text, params.restore_clipboard_after_paste, params.paste_shortcut, None, still_current)
+    let result = inserter.insert_guarded_with_certainty(
+        text,
+        params.restore_clipboard_after_paste,
+        params.paste_shortcut,
+        None,
+        || {
+            !explicitly_cancelled.load(Ordering::Acquire)
+                && openless_windows::target_position::input_epoch_matches(
+                    write_epoch,
+                    openless_core::dictation_references::observed_input_epoch(),
+                )
+                && crate::selection::dictation_destination_is_current(active_target)
+        },
+    );
+    interpret_paste_delivery(result, active_target, explicitly_cancelled, false)
 }
 
-fn windows_unicode_fallback(
+fn windows_whole_text_sendinput_or_paste(
     params: &FrozenNativeInsertionParams,
-    target: &crate::selection::SelectionInsertionTarget,
+    active_target: &crate::selection::SelectionInsertionTarget,
+    explicitly_cancelled: &AtomicBool,
+    write_epoch: Option<u64>,
     text: &str,
-) -> crate::types::InsertStatus {
+) -> Result<(InsertOutcome, bool), BackendError> {
+    use openless_windows::text_input::{
+        GuardedSendInputResult, GuardedSendInputStopReason,
+    };
+    use openless_windows::target_position::{input_epoch_matches, DictationTargetCheck};
+
+    let check_prewrite = || -> Result<(), DictationTargetCheck> {
+        if explicitly_cancelled.load(Ordering::Acquire)
+            || crate::selection::selection_insertion_target_is_cancelled(active_target)
+        {
+            return Err(DictationTargetCheck::Cancelled);
+        }
+        if !input_epoch_matches(
+            write_epoch,
+            openless_core::dictation_references::observed_input_epoch(),
+        ) {
+            return Err(DictationTargetCheck::TargetChanged);
+        }
+        let check = crate::selection::verify_dictation_target(
+            active_target,
+            explicitly_cancelled.load(Ordering::Acquire),
+        );
+        if check.is_valid() {
+            Ok(())
+        } else {
+            Err(check)
+        }
+    };
+
     if params.windows_insertion_mode == openless_core::shared_types::WindowsInsertionMode::Tsf
         && params.allow_non_tsf_fallback
         && (text.chars().count() >= WINDOWS_LONG_FALLBACK_PASTE_THRESHOLD || text.contains('\n'))
     {
+        if let Err(check) = check_prewrite() {
+            if check == DictationTargetCheck::Cancelled {
+                return Err(BackendError::new(
+                    BackendErrorCode::Cancelled,
+                    "dictation was cancelled before paste fallback",
+                ));
+            }
+            let status = crate::insertion::TextInserter::new().copy_fallback(text);
+            return Ok((map_insert_status(status)?, false));
+        }
         log::info!(
             "[core-adapter] Windows TSF failed on long/multiline text ({} chars); using guarded clipboard paste fallback",
             text.chars().count()
         );
-        return windows_clipboard_paste_fallback_guarded(params, text, || {
-            windows_paste_target_allows(params.insert_at_current_cursor, target)
-        });
+        return windows_clipboard_paste_guarded(
+            params,
+            active_target,
+            explicitly_cancelled,
+            write_epoch,
+            text,
+        );
     }
 
-    let inserter = crate::insertion::TextInserter::new();
-    if !windows_paste_target_allows(params.insert_at_current_cursor, target) {
-        return if crate::selection::selection_insertion_target_is_cancelled(target) {
-            crate::types::InsertStatus::NotRequested
-        } else {
-            inserter.copy_fallback(text)
-        };
+    if let Err(check) = check_prewrite() {
+        if check == DictationTargetCheck::Cancelled {
+            return Err(BackendError::new(
+                BackendErrorCode::Cancelled,
+                "dictation was cancelled before SendInput delivery",
+            ));
+        }
+        let status = crate::insertion::TextInserter::new().copy_fallback(text);
+        return Ok((map_insert_status(status)?, false));
     }
-    let status = inserter.insert_via_unicode_keystrokes(
+
+    let send_result = openless_windows::text_input::type_unicode_chunk_guarded(
         text,
-        crate::unicode_keystroke::WindowsSendInputOptions {
-            newline_mode: params.windows_sendinput_newline_mode,
+        params.windows_sendinput_newline_mode,
+        || {
+            if explicitly_cancelled.load(Ordering::Acquire)
+                || crate::selection::selection_insertion_target_is_cancelled(active_target)
+            {
+                return Err(GuardedSendInputStopReason::Cancelled);
+            }
+            if !input_epoch_matches(
+                write_epoch,
+                openless_core::dictation_references::observed_input_epoch(),
+            ) {
+                return Err(GuardedSendInputStopReason::InputPreempted);
+            }
+            if !crate::selection::dictation_window_focus_is_current(active_target, false) {
+                return Err(GuardedSendInputStopReason::TargetChanged);
+            }
+            Ok(())
+        },
+        || {
+            if explicitly_cancelled.load(Ordering::Acquire)
+                || crate::selection::selection_insertion_target_is_cancelled(active_target)
+            {
+                return Err(GuardedSendInputStopReason::Cancelled);
+            }
+            if !input_epoch_matches(
+                write_epoch,
+                openless_core::dictation_references::observed_input_epoch(),
+            ) {
+                return Err(GuardedSendInputStopReason::InputPreempted);
+            }
+            match crate::selection::verify_dictation_target_ignoring_position(active_target, false)
+            {
+                DictationTargetCheck::Valid => Ok(()),
+                DictationTargetCheck::Cancelled => Err(GuardedSendInputStopReason::Cancelled),
+                _ => Err(GuardedSendInputStopReason::TargetChanged),
+            }
         },
     );
-    if matches!(
-        status,
-        crate::types::InsertStatus::Inserted | crate::types::InsertStatus::PasteSent
-    ) || !params.allow_non_tsf_fallback
-    {
-        status
-    } else {
-        windows_clipboard_paste_fallback_guarded(params, text, || {
-            windows_paste_target_allows(params.insert_at_current_cursor, target)
-        })
+
+    match send_result {
+        GuardedSendInputResult::Completed { .. } => {
+            let clean = !explicitly_cancelled.load(Ordering::Acquire)
+                && !crate::selection::selection_insertion_target_is_cancelled(active_target)
+                && input_epoch_matches(
+                    write_epoch,
+                    openless_core::dictation_references::observed_input_epoch(),
+                );
+            Ok((InsertOutcome::Inserted, clean))
+        }
+        GuardedSendInputResult::StoppedBeforeAnyInput(GuardedSendInputStopReason::Cancelled) => {
+            Err(BackendError::new(
+                BackendErrorCode::Cancelled,
+                "dictation was cancelled before SendInput delivery",
+            ))
+        }
+        GuardedSendInputResult::StoppedBeforeAnyInput(
+            GuardedSendInputStopReason::TargetChanged | GuardedSendInputStopReason::InputPreempted,
+        ) => {
+            let status = crate::insertion::TextInserter::new().copy_fallback(text);
+            Ok((map_insert_status(status)?, false))
+        }
+        GuardedSendInputResult::StoppedBeforeAnyInput(GuardedSendInputStopReason::SendFailed) => {
+            if !params.allow_non_tsf_fallback {
+                return Err(BackendError::new(
+                    BackendErrorCode::Platform,
+                    "Windows SendInput failed before typing any characters",
+                ));
+            }
+            if let Err(check) = check_prewrite() {
+                if check == DictationTargetCheck::Cancelled {
+                    return Err(BackendError::new(
+                        BackendErrorCode::Cancelled,
+                        "dictation was cancelled before paste fallback",
+                    ));
+                }
+                let status = crate::insertion::TextInserter::new().copy_fallback(text);
+                return Ok((map_insert_status(status)?, false));
+            }
+            windows_clipboard_paste_guarded(
+                params,
+                active_target,
+                explicitly_cancelled,
+                write_epoch,
+                text,
+            )
+        }
+        GuardedSendInputResult::InterruptedAfterPartial { typed_chars, .. } => {
+            log::warn!(
+                "[core-adapter] Windows SendInput stopped after {typed_chars} chars; refusing duplicate fallback"
+            );
+            Err(BackendError::new(
+                BackendErrorCode::OutcomeUnknown,
+                "Windows SendInput stopped before all characters were sent; check the target field before retrying",
+            ))
+        }
     }
 }
 

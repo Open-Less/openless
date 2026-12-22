@@ -64,6 +64,8 @@ struct UserPreferencesWire {
     #[serde(default = "default_silence_auto_stop_seconds")]
     silence_auto_stop_seconds: f32,
     #[serde(default)]
+    enter_to_finish_recording: bool,
+    #[serde(default)]
     microphone_device_name: String,
     #[serde(default)]
     voice_activation_enabled: bool,
@@ -97,6 +99,10 @@ struct UserPreferencesWire {
     use_system_proxy: bool,
     #[serde(default)]
     insert_at_current_cursor: bool,
+    #[serde(default)]
+    auto_enter_after_insert: bool,
+    #[serde(default)]
+    auto_enter_after_insert_delay_ms: u32,
     #[serde(default = "default_true")]
     restore_clipboard_after_paste: bool,
     #[serde(default)]
@@ -572,6 +578,7 @@ impl UserPreferencesWire {
             audio_cue_on_record: wire.audio_cue_on_record,
             silence_auto_stop_enabled: wire.silence_auto_stop_enabled,
             silence_auto_stop_seconds: wire.silence_auto_stop_seconds,
+            enter_to_finish_recording: wire.enter_to_finish_recording,
             microphone_device_name: wire.microphone_device_name,
             voice_activation_enabled: wire.voice_activation_enabled,
             voice_activation_hotkey_linked: wire.voice_activation_hotkey_linked,
@@ -596,6 +603,10 @@ impl UserPreferencesWire {
             llm_thinking_enabled: wire.llm_thinking_enabled,
             use_system_proxy: wire.use_system_proxy,
             insert_at_current_cursor: wire.insert_at_current_cursor,
+            auto_enter_after_insert: wire.auto_enter_after_insert,
+            auto_enter_after_insert_delay_ms: wire
+                .auto_enter_after_insert_delay_ms
+                .min(AUTO_ENTER_AFTER_INSERT_MAX_DELAY_MS),
             restore_clipboard_after_paste: wire.restore_clipboard_after_paste,
             paste_shortcut: wire.paste_shortcut,
             allow_non_tsf_insertion_fallback: wire.allow_non_tsf_insertion_fallback,

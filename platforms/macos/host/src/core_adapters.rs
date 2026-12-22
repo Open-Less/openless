@@ -250,6 +250,7 @@ fn foundry_unavailable(target: &openless_core::LocalAsrTarget) -> BackendError {
 struct FrozenNativeInsertionParams {
     macos_newline_mode: openless_core::shared_types::MacosNewlineMode,
     insert_at_current_cursor: bool,
+    auto_enter_after_insert: bool,
     restore_clipboard_after_paste: bool,
     paste_shortcut: openless_core::shared_types::PasteShortcut,
 }
@@ -265,6 +266,7 @@ impl FrozenNativeInsertionParams {
                 front_app,
             ),
             insert_at_current_cursor: preferences.insert_at_current_cursor,
+            auto_enter_after_insert: preferences.auto_enter_after_insert,
             restore_clipboard_after_paste: preferences.restore_clipboard_after_paste,
             paste_shortcut: preferences.paste_shortcut,
         }
@@ -274,6 +276,7 @@ impl FrozenNativeInsertionParams {
         Self {
             macos_newline_mode: context.insertion.macos_newline_mode,
             insert_at_current_cursor: context.insertion.insert_at_current_cursor,
+            auto_enter_after_insert: context.insertion.auto_enter_after_insert,
             restore_clipboard_after_paste: context.insertion.restore_clipboard_after_paste,
             paste_shortcut: context.insertion.paste_shortcut,
         }
@@ -405,9 +408,12 @@ impl NativeTextInserter {
     }
 
     fn native_params(&self, context: &DictationContext) -> FrozenNativeInsertionParams {
-        self.frozen_params
+        let mut params = self
+            .frozen_params
             .clone()
-            .unwrap_or_else(|| FrozenNativeInsertionParams::from_context(context))
+            .unwrap_or_else(|| FrozenNativeInsertionParams::from_context(context));
+        params.auto_enter_after_insert &= context.insertion.auto_enter_after_insert;
+        params
     }
 }
 
@@ -927,6 +933,11 @@ impl CoreTextInserter for NativeTextInserter {
                 insertion_target,
                 frozen_params,
                 finished: Arc::new(AtomicBool::new(false)),
+                explicitly_cancelled: Arc::new(AtomicBool::new(false)),
+                whole_text_inserted_cleanly: Arc::new(AtomicBool::new(false)),
+                return_sent: Arc::new(AtomicBool::new(false)),
+                post_insert_input_epoch: Arc::new(Mutex::new(None)),
+                post_insert_cursor_target: Arc::new(Mutex::new(None)),
                 input_source_lease: Arc::new(Mutex::new(input_source_lease)),
                 streaming_ready,
 
@@ -948,6 +959,11 @@ struct NativeTextInsertionSession {
     insertion_target: crate::selection::SelectionInsertionTarget,
     frozen_params: FrozenNativeInsertionParams,
     finished: Arc<AtomicBool>,
+    explicitly_cancelled: Arc<AtomicBool>,
+    whole_text_inserted_cleanly: Arc<AtomicBool>,
+    return_sent: Arc<AtomicBool>,
+    post_insert_input_epoch: Arc<Mutex<Option<u64>>>,
+    post_insert_cursor_target: Arc<Mutex<Option<crate::selection::SelectionInsertionTarget>>>,
     input_source_lease: Arc<Mutex<Option<crate::unicode_keystroke::InputSourceLease>>>,
     streaming_ready: bool,
     streaming_worker: Option<crate::macos_streaming_input::MacStreamingInput>,
@@ -1074,7 +1090,8 @@ impl NativeTextInsertionSession {
             let shortcut = self.frozen_params.paste_shortcut;
             let target = self.insertion_target.clone();
             let follow_cursor = self.frozen_params.insert_at_current_cursor;
-            runtime::spawn_blocking(move || {
+            let auto_enter = self.frozen_params.auto_enter_after_insert;
+            let (outcome, post_insert_snapshot) = runtime::spawn_blocking(move || {
                 let inserter = crate::insertion::TextInserter::new();
                 let current = || {
                     !crate::selection::selection_insertion_target_is_cancelled(&target)
@@ -1083,7 +1100,28 @@ impl NativeTextInsertionSession {
                 };
                 // A foreign clipboard change or cancellation must survive
                 // a simultaneous focus change after the initial target check.
-                map_insert_status(inserter.insert_guarded(&text, restore, shortcut, None, current))
+                let delivery = inserter.insert_guarded_with_certainty(
+                    &text,
+                    restore,
+                    shortcut,
+                    None,
+                    current,
+                );
+                let clean = delivery.dispatch_confirmed
+                    && matches!(
+                        delivery.status,
+                        crate::types::InsertStatus::Inserted
+                            | crate::types::InsertStatus::PasteSent
+                    );
+                let snapshot = if clean && auto_enter {
+                    let epoch = openless_core::dictation_references::observed_input_epoch();
+                    let cursor_target = follow_cursor
+                        .then(crate::selection::capture_selection_insertion_target);
+                    Some((epoch, cursor_target))
+                } else {
+                    None
+                };
+                Ok::<_, BackendError>((map_insert_status(delivery.status)?, snapshot))
             })
             .await
             .map_err(|error| {
@@ -1091,7 +1129,14 @@ impl NativeTextInsertionSession {
                     BackendErrorCode::Internal,
                     format!("join desktop insertion task: {error}"),
                 )
-            })?
+            })??;
+            if let Some((epoch, cursor_target)) = post_insert_snapshot {
+                *self.post_insert_input_epoch.lock() = epoch;
+                *self.post_insert_cursor_target.lock() = cursor_target;
+                self.whole_text_inserted_cleanly
+                    .store(true, Ordering::Release);
+            }
+            Ok(outcome)
         }
     }
 
@@ -1123,6 +1168,9 @@ impl NativeTextInsertionSession {
         final_text: Option<String>,
     ) -> Result<MacInsertionCompletion, BackendError> {
         let is_cancel = final_text.is_none();
+        if is_cancel {
+            self.explicitly_cancelled.store(true, Ordering::Release);
+        }
         self.finished.store(true, Ordering::Release);
         let terminal = Arc::clone(&self.terminal);
         let cancel_requested = Arc::clone(&self.cancel_requested);
@@ -1261,7 +1309,60 @@ impl TextInsertionSession for NativeTextInsertionSession {
         })
     }
 
+    fn send_return_after_insert(&self) -> BoxFuture<'static, Result<bool, BackendError>> {
+        let session = self.clone();
+        Box::pin(async move {
+            if !session.frozen_params.auto_enter_after_insert
+                || !session.whole_text_inserted_cleanly.load(Ordering::Acquire)
+                || session.explicitly_cancelled.load(Ordering::Acquire)
+                || session.return_sent.swap(true, Ordering::AcqRel)
+            {
+                return Ok(false);
+            }
+            let target = session.insertion_target.clone();
+            let cursor_target = session.post_insert_cursor_target.lock().clone();
+            let expected_epoch = *session.post_insert_input_epoch.lock();
+            let follow_cursor = session.frozen_params.insert_at_current_cursor;
+            let cancelled = Arc::clone(&session.explicitly_cancelled);
+            runtime::spawn_blocking(move || {
+                if cancelled.load(Ordering::Acquire)
+                    || crate::selection::selection_insertion_target_is_cancelled(&target)
+                {
+                    return Ok(false);
+                }
+                if let Some(expected) = expected_epoch {
+                    if openless_core::dictation_references::observed_input_epoch()
+                        != Some(expected)
+                    {
+                        return Ok(false);
+                    }
+                }
+                let target_ok = if follow_cursor {
+                    cursor_target
+                        .as_ref()
+                        .is_some_and(crate::selection::post_insert_target_is_current)
+                } else {
+                    crate::selection::post_insert_target_is_current(&target)
+                };
+                if !target_ok {
+                    return Ok(false);
+                }
+                crate::insertion_native::send_return().map(|()| true).map_err(|error| {
+                    BackendError::new(BackendErrorCode::Platform, error)
+                })
+            })
+            .await
+            .map_err(|error| {
+                BackendError::new(
+                    BackendErrorCode::Internal,
+                    format!("join macOS post-insert Return task: {error}"),
+                )
+            })?
+        })
+    }
+
     fn request_cancel(&self) {
+        self.explicitly_cancelled.store(true, Ordering::Release);
         self.cancel_requested.store(true, Ordering::Release);
     }
 

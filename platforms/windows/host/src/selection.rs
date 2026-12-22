@@ -1,5 +1,8 @@
 pub(crate) use crate::host_document::read_selection_full as read_selection_for_validation;
-use openless_desktop_host::selection::{direct_delivery, target_position};
+use openless_windows::target_position;
+use openless_desktop_host::selection::{
+    direct_delivery, target_position as shared_target_position,
+};
 use std::time::Duration;
 
 #[derive(Debug, Clone, Default)]
@@ -11,6 +14,7 @@ pub(crate) struct SelectionInsertionTarget {
     windows: Option<WindowsSelectionTarget>,
     windows_app: Option<openless_core::app_style_routing::InputApp>,
     captured_via_clipboard: bool,
+    password_target: bool,
     read_only_target: bool,
 }
 
@@ -29,6 +33,14 @@ impl SelectionInsertionTarget {
         !self.captured_via_clipboard
             && self.dictation_control.is_some()
             && self.dictation_position.is_some()
+    }
+
+    pub(crate) fn is_unwritable(&self) -> bool {
+        self.password_target || self.read_only_target
+    }
+
+    pub(crate) fn dictation_position(&self) -> Option<(u64, u64)> {
+        self.dictation_position
     }
 
     pub(crate) fn ime_submit_target(&self) -> Option<crate::windows_ime_ipc::ImeSubmitTarget> {
@@ -80,12 +92,22 @@ pub(crate) fn capture_selection_insertion_target() -> SelectionInsertionTarget {
         || windows_app_for_window(foreground),
         |target| crate::activity_app_icons::app_for_pid(target.focused_process_id),
     );
-    let (_is_password, read_only_target) = crate::host_document::focused_is_password_or_readonly();
+    let (password_target, read_only_target) =
+        crate::host_document::focused_is_password_or_readonly();
+    let dictation_control = crate::host_document::focused_input_identity();
+    let dictation_position = crate::host_document::focused_input_position();
+    let windows = windows.filter(|captured| capture_windows_selection_target() == Some(*captured));
+    let (dictation_control, dictation_position) = if windows.is_some() {
+        (dictation_control, dictation_position)
+    } else {
+        (None, None)
+    };
     SelectionInsertionTarget {
         windows,
         windows_app,
-        dictation_control: crate::host_document::focused_input_identity(),
-        dictation_position: crate::host_document::focused_input_position(),
+        dictation_control,
+        dictation_position,
+        password_target,
         read_only_target,
         ..Default::default()
     }
@@ -95,6 +117,7 @@ pub(crate) fn capture_selection_text(
     target: &mut SelectionInsertionTarget,
 ) -> Result<Option<String>, openless_core::BackendError> {
     let (is_password, is_read_only) = crate::host_document::focused_is_password_or_readonly();
+    target.password_target = is_password;
     target.read_only_target = is_read_only;
     if is_password {
         return Err(openless_core::BackendError::new(
@@ -202,7 +225,7 @@ pub(crate) fn insert_selection_result(
     source_text: &str,
     text: &str,
 ) -> Result<openless_core::InsertOutcome, openless_core::BackendError> {
-    if target.read_only_target {
+    if target.is_unwritable() {
         return selection_result_fallback(target, text);
     }
 
@@ -307,7 +330,7 @@ pub(crate) fn validate_target(
         let Some(current) = crate::host_document::focused_input_position() else {
             return Validation::Unavailable;
         };
-        if !target_position::unchanged(Some(captured), Some(current)) {
+        if !shared_target_position::unchanged(Some(captured), Some(current)) {
             return Validation::PositionChanged;
         }
     }
@@ -324,20 +347,121 @@ pub(crate) fn selection_insertion_target_is_captured(target: &SelectionInsertion
     }
 }
 
-pub(crate) fn dictation_destination_is_current(target: &SelectionInsertionTarget) -> bool {
-    if selection_insertion_target_is_cancelled(target)
-        || !target_position::matches_if_captured(
+fn verify_dictation_target_internal(
+    target: &SelectionInsertionTarget,
+    explicitly_cancelled: bool,
+    position_matches: impl FnOnce() -> bool,
+) -> target_position::DictationTargetCheck {
+    let cancelled = || explicitly_cancelled || selection_insertion_target_is_cancelled(target);
+    let captured_window = target.windows;
+    target_position::verify_captured_target(
+        cancelled,
+        target.is_unwritable(),
+        captured_window.is_some(),
+        || {
+            captured_window
+                .is_some_and(|captured| capture_windows_selection_target() == Some(captured))
+        },
+        || {
+            target.dictation_control.as_deref().is_none_or(|captured| {
+                shared_target_position::same_control(
+                    Some(captured),
+                    crate::host_document::focused_input_identity().as_deref(),
+                )
+            })
+        },
+        position_matches,
+        || {
+            let (is_password, is_read_only) =
+                crate::host_document::focused_is_password_or_readonly();
+            is_password || is_read_only
+        },
+    )
+}
+
+pub(crate) fn verify_dictation_target(
+    target: &SelectionInsertionTarget,
+    explicitly_cancelled: bool,
+) -> target_position::DictationTargetCheck {
+    verify_dictation_target_internal(target, explicitly_cancelled, || {
+        shared_target_position::matches_if_captured(
             target.dictation_position,
             crate::host_document::focused_input_position,
         )
-    {
-        return false;
+    })
+}
+
+pub(crate) fn verify_dictation_target_ignoring_position(
+    target: &SelectionInsertionTarget,
+    explicitly_cancelled: bool,
+) -> target_position::DictationTargetCheck {
+    verify_dictation_target_internal(target, explicitly_cancelled, || true)
+}
+
+pub(crate) fn verify_dictation_target_with_position(
+    target: &SelectionInsertionTarget,
+    explicitly_cancelled: bool,
+    tracker: &mut target_position::StreamingPositionTracker,
+) -> target_position::DictationTargetCheck {
+    verify_dictation_target_internal(target, explicitly_cancelled, || {
+        if !tracker.tracks_position() {
+            return true;
+        }
+        tracker.verify_and_advance(crate::host_document::focused_input_position())
+    })
+}
+
+pub(crate) fn dictation_window_focus_is_current(
+    target: &SelectionInsertionTarget,
+    explicitly_cancelled: bool,
+) -> bool {
+    !explicitly_cancelled
+        && !selection_insertion_target_is_cancelled(target)
+        && !target.is_unwritable()
+        && target
+            .windows
+            .is_some_and(|captured| capture_windows_selection_target() == Some(captured))
+}
+
+pub(crate) fn capture_live_cursor_dictation_target(
+    session_cancelled: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    explicitly_cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<SelectionInsertionTarget, target_position::DictationTargetCheck> {
+    let is_cancelled = || {
+        explicitly_cancelled.load(std::sync::atomic::Ordering::Acquire)
+            || session_cancelled.load(std::sync::atomic::Ordering::Acquire)
+    };
+    if is_cancelled() {
+        return Err(target_position::DictationTargetCheck::Cancelled);
     }
-    if target.dictation_control.is_some() {
-        native_input_target_is_current(target)
-    } else {
-        target.windows.is_some() && target.windows == capture_windows_selection_target()
+    let mut live = capture_selection_insertion_target();
+    live.cancelled = std::sync::Arc::clone(session_cancelled);
+    if live.windows.is_none() {
+        return Err(target_position::DictationTargetCheck::Unavailable);
     }
+    if live.is_unwritable() {
+        return Err(target_position::DictationTargetCheck::Unwritable);
+    }
+    if is_cancelled() {
+        return Err(target_position::DictationTargetCheck::Cancelled);
+    }
+    Ok(live)
+}
+
+pub(crate) fn dictation_destination_is_current(target: &SelectionInsertionTarget) -> bool {
+    verify_dictation_target(target, false).is_valid()
+}
+
+/// Re-verifies that the captured foreground window and (when bound) focused
+/// UIA control remain focused, editable, and free of a selection/backwards
+/// caret jump after whole-text insertion, without requiring the pre-insert
+/// caret offset to stay unchanged.
+pub(crate) fn post_insert_target_is_current(target: &SelectionInsertionTarget) -> bool {
+    verify_dictation_target_internal(target, false, || {
+        let observed = crate::host_document::focused_input_position();
+        target_position::post_insert_return_position_allows(target.dictation_position, observed)
+    })
+    .is_valid()
 }
 
 fn window_target_is_current(target: &SelectionInsertionTarget) -> bool {
@@ -355,7 +479,7 @@ fn window_target_is_current(target: &SelectionInsertionTarget) -> bool {
 pub(crate) fn capture_is_current(target: &SelectionInsertionTarget) -> bool {
     if target.is_native_bound() {
         native_input_target_is_current(target)
-            && target_position::matches_if_captured(
+            && shared_target_position::matches_if_captured(
                 target.dictation_position,
                 crate::host_document::focused_input_position,
             )
@@ -373,7 +497,7 @@ pub(crate) fn selection_insertion_target_is_current(target: &SelectionInsertionT
     if target.cancelled.load(std::sync::atomic::Ordering::Acquire) {
         return false;
     }
-    if !target_position::unchanged(
+    if !shared_target_position::unchanged(
         target.dictation_position,
         crate::host_document::focused_input_position(),
     ) {
@@ -391,13 +515,7 @@ pub(crate) fn selection_insertion_target_is_cancelled(target: &SelectionInsertio
 }
 
 pub(crate) fn material_insertion_target_is_current(target: &SelectionInsertionTarget) -> bool {
-    if selection_insertion_target_is_cancelled(target) {
-        return false;
-    }
-    target.windows.is_some_and(|captured| {
-        capture_windows_selection_target()
-            .is_some_and(|current| current.foreground_window == captured.foreground_window)
-    })
+    verify_dictation_target_ignoring_position(target, false).is_valid()
 }
 
 fn native_input_target_is_current(target: &SelectionInsertionTarget) -> bool {
@@ -408,7 +526,7 @@ fn native_input_target_is_current(target: &SelectionInsertionTarget) -> bool {
         return false;
     };
     capture_windows_selection_target().as_ref() == Some(&captured)
-        && target_position::same_control(
+        && shared_target_position::same_control(
             target.dictation_control.as_deref(),
             crate::host_document::focused_input_identity().as_deref(),
         )
@@ -451,11 +569,12 @@ fn non_native_destination_matches(
     if !windows_selection_targets_match(captured, current) {
         return false;
     }
-    if captured_control.is_some() && !target_position::same_control(captured_control, current_control)
+    if captured_control.is_some()
+        && !shared_target_position::same_control(captured_control, current_control)
     {
         return false;
     }
-    if captured_pos.is_some() && !target_position::unchanged(captured_pos, current_pos) {
+    if captured_pos.is_some() && !shared_target_position::unchanged(captured_pos, current_pos) {
         return false;
     }
     true
@@ -463,7 +582,7 @@ fn non_native_destination_matches(
 
 fn non_native_paste_is_current(target: &SelectionInsertionTarget) -> bool {
     if target.cancelled.load(std::sync::atomic::Ordering::Acquire)
-        || target.read_only_target
+        || target.is_unwritable()
         || windows_terminal_app(target.windows_app.as_ref())
     {
         return false;
@@ -553,12 +672,13 @@ pub(crate) fn validate_selection_insertion_target(
     SelectionInsertionTargetValidation::Valid
 }
 
+/// Explicitly restores the original window ONLY for user-triggered selection
+/// preview confirmation (`selection_runtime.rs`), never for dictation insertion.
 pub(crate) fn reactivate_selection_insertion_target(target: &SelectionInsertionTarget) -> bool {
+    if selection_insertion_target_is_cancelled(target) {
+        return false;
+    }
     reactivate_insertion_target(target, target.is_native_bound())
-}
-
-pub(crate) fn reactivate_dictation_insertion_target(target: &SelectionInsertionTarget) -> bool {
-    reactivate_insertion_target(target, false)
 }
 
 fn windows_target_matches_for_reactivation(
@@ -583,6 +703,9 @@ fn reactivate_insertion_target(target: &SelectionInsertionTarget, strict_control
             BringWindowToTop, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
         };
 
+        if selection_insertion_target_is_cancelled(target) {
+            return false;
+        }
         let Some(captured) = target.windows else {
             return false;
         };
@@ -650,11 +773,11 @@ fn capture_windows_selection_target_for_window(
     foreground: windows::Win32::Foundation::HWND,
 ) -> Option<WindowsSelectionTarget> {
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetGUIThreadInfo, GetWindowThreadProcessId, GUITHREADINFO,
+        GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, IsIconic, GUITHREADINFO,
     };
 
     unsafe {
-        if foreground.0.is_null() {
+        if foreground.0.is_null() || IsIconic(foreground).as_bool() {
             return None;
         }
 
@@ -678,7 +801,10 @@ fn capture_windows_selection_target_for_window(
         };
         let mut focused_process_id = 0;
         let focused_thread_id = GetWindowThreadProcessId(focused, Some(&mut focused_process_id));
-        if focused_process_id == 0 || focused_thread_id == 0 {
+        if focused_process_id == 0
+            || focused_thread_id == 0
+            || GetForegroundWindow() != foreground
+        {
             return None;
         }
 
@@ -853,7 +979,7 @@ mod tests {
     }
 
     #[test]
-    fn windows_reactivation_allows_same_top_level_window_for_dictation_only() {
+    fn windows_selection_reactivation_enforces_strict_control_when_native_bound() {
         assert!(windows_target_matches_for_reactivation(
             0x1001, 4242, 0x1001, 4242, false, false
         ));
@@ -869,6 +995,17 @@ mod tests {
         assert!(!windows_target_matches_for_reactivation(
             0x1001, 4242, 0x1001, 9999, false, false
         ));
+    }
+
+    #[test]
+    fn windows_unwritable_target_flags_cover_both_password_and_readonly() {
+        let mut target = SelectionInsertionTarget::default();
+        assert!(!target.is_unwritable());
+        target.password_target = true;
+        assert!(target.is_unwritable());
+        target.password_target = false;
+        target.read_only_target = true;
+        assert!(target.is_unwritable());
     }
 
     #[test]

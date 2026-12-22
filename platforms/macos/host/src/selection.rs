@@ -511,6 +511,16 @@ pub(crate) fn dictation_destination_is_current(target: &SelectionInsertionTarget
     {
         return false;
     }
+    post_insert_target_is_current(target)
+}
+
+/// Re-verifies that the captured foreground application, window, and (when
+/// bound) AX control remain focused after whole-text insertion, without
+/// requiring the pre-insert caret offset to stay unchanged.
+pub(crate) fn post_insert_target_is_current(target: &SelectionInsertionTarget) -> bool {
+    if selection_insertion_target_is_cancelled(target) {
+        return false;
+    }
     let Some(app) = target.macos.as_ref() else {
         return false;
     };

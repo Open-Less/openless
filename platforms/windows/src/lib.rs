@@ -7,3 +7,7 @@ pub mod input_events;
 pub mod permissions;
 #[cfg(any(windows, test))]
 pub mod shortcuts;
+#[cfg(any(windows, test))]
+pub mod target_position;
+#[cfg(any(windows, test))]
+pub mod text_input;

@@ -2146,11 +2146,14 @@ struct ActiveTextInsertion {
     streaming: bool,
     script: crate::shared_types::ChineseScriptPreference,
     save_streamed_text_to_clipboard: bool,
+    auto_enter_after_insert: bool,
+    auto_enter_delay_ms: u32,
     /// Live ASR partials are shown as an in-place composition in the target.
     composition_input: bool,
     state: Mutex<ActiveTextInsertionState>,
     drained: tokio::sync::Notify,
     task_spawner: Arc<dyn TaskSpawner>,
+    cancel_token: crate::CancellationToken,
     _resources: Mutex<Option<Arc<crate::voice_session::VoiceResourceHold>>>,
     cancel_result: Mutex<Option<Result<(), BackendError>>>,
     /// A failed native cancellation can create at most one bounded retry
@@ -2191,6 +2194,7 @@ impl ActiveTextInsertion {
         // polish chunks would type alongside (or into) that composition and leave the
         // raw transcript behind, so the two paths are mutually exclusive.
         let composition_input = context.insertion.composition_input;
+        let cancel_token = resources.cancel.clone();
         Arc::new(Self {
             session_id,
             insert_attempts: AtomicU64::new(0),
@@ -2207,10 +2211,16 @@ impl ActiveTextInsertion {
                 ),
             script: context.polish.chinese_script_preference,
             save_streamed_text_to_clipboard: context.insertion.save_streamed_text_to_clipboard,
+            auto_enter_after_insert: context.insertion.auto_enter_after_insert,
+            auto_enter_delay_ms: context
+                .insertion
+                .auto_enter_after_insert_delay_ms
+                .min(crate::shared_types::AUTO_ENTER_AFTER_INSERT_MAX_DELAY_MS),
             composition_input,
             state: Mutex::new(ActiveTextInsertionState::default()),
             drained: tokio::sync::Notify::new(),
             task_spawner,
+            cancel_token,
             _resources: Mutex::new(Some(resources)),
             cancel_result: Mutex::new(None),
             cleanup_retry_started: AtomicBool::new(false),
@@ -2524,7 +2534,17 @@ impl ActiveTextInsertion {
         }
     }
 
+    #[cfg(test)]
     async fn finish(self: &Arc<Self>, final_text: String) -> Result<InsertOutcome, BackendError> {
+        self.finish_with_auto_enter(final_text, true, || true).await
+    }
+
+    async fn finish_with_auto_enter(
+        self: &Arc<Self>,
+        final_text: String,
+        allow_auto_enter: bool,
+        session_still_current: impl Fn() -> bool,
+    ) -> Result<InsertOutcome, BackendError> {
         self.wait_for_stream_drain().await;
         // The final text must replace the composition only after the last
         // partial update has landed, or that update would overwrite it.
@@ -2541,7 +2561,9 @@ impl ActiveTextInsertion {
         }
         // The registry owner runs this entire effect. A concurrent cancellation
         // joins the same result, including a lost native acknowledgement.
-        let result = self.finish_committed(final_text).await;
+        let result = self
+            .finish_committed(final_text, allow_auto_enter, session_still_current)
+            .await;
         let terminal = match &result {
             Err(error) if error.code == BackendErrorCode::OutcomeUnknown => {
                 *self.cancel_result.lock().expect("cancel result lock poisoned") =
@@ -2556,7 +2578,12 @@ impl ActiveTextInsertion {
         result
     }
 
-    async fn finish_committed(&self, final_text: String) -> Result<InsertOutcome, BackendError> {
+    async fn finish_committed(
+        &self,
+        final_text: String,
+        allow_auto_enter: bool,
+        session_still_current: impl Fn() -> bool,
+    ) -> Result<InsertOutcome, BackendError> {
         let (uncertain_write, reconciliation, typed_empty, cancelled) = {
             let state = self.state.lock().expect("text insertion lock poisoned");
             (
@@ -2571,9 +2598,25 @@ impl ActiveTextInsertion {
             let _ = self.platform.cancel().await;
             return Err(error);
         }
+        let eligible_for_auto_enter = allow_auto_enter
+            && self.auto_enter_after_insert
+            && !self.streaming
+            && !self.composition_input
+            && typed_empty
+            && !cancelled
+            && !final_text.trim().is_empty();
         use crate::streaming_insert::FinalReconciliation;
         match reconciliation {
-            FinalReconciliation::InsertFinal(text) => self.finish_platform(text).await,
+            FinalReconciliation::InsertFinal(text) => {
+                let outcome = self.finish_platform(text).await?;
+                if eligible_for_auto_enter
+                    && matches!(outcome, InsertOutcome::Inserted | InsertOutcome::PasteSent)
+                {
+                    self.maybe_send_post_insert_return(&session_still_current)
+                        .await;
+                }
+                Ok(outcome)
+            }
             FinalReconciliation::WriteTail(tail) => {
                 let expected = tail.chars().count();
                 let written = self.write_text(tail, "tail").await;
@@ -2601,6 +2644,49 @@ impl ActiveTextInsertion {
                     return self.finish_platform(text).await;
                 }
                 self.finish_with_fallback(text).await
+            }
+        }
+    }
+
+    async fn maybe_send_post_insert_return(&self, session_still_current: &impl Fn() -> bool) {
+        let not_cancelled = || {
+            !self.cancel_token.is_cancelled()
+                && self
+                    .state
+                    .lock()
+                    .expect("text insertion lock poisoned")
+                    .stream
+                    .failed
+                    .is_none()
+        };
+        if !not_cancelled() || !session_still_current() {
+            return;
+        }
+        if self.auto_enter_delay_ms > 0 {
+            let delay = std::time::Duration::from_millis(u64::from(self.auto_enter_delay_ms));
+            tokio::select! {
+                biased;
+                _ = self.cancel_token.cancelled() => return,
+                _ = tokio::time::sleep(delay) => {}
+            }
+        }
+        if !not_cancelled() || !session_still_current() {
+            return;
+        }
+        match self.platform.send_return_after_insert().await {
+            Ok(sent) => {
+                log::info!(
+                    "[insert-diagnostics] session_id={} operation=auto_enter_after_insert sent={}",
+                    self.session_id,
+                    sent,
+                );
+            }
+            Err(error) => {
+                log::warn!(
+                    "[insert-diagnostics] session_id={} operation=auto_enter_after_insert result={:?}",
+                    self.session_id,
+                    error.code,
+                );
             }
         }
     }
@@ -8042,6 +8128,9 @@ impl OpenLessBackend {
         }
         preferences.vocabulary_learning_settings =
             preferences.vocabulary_learning_settings.normalized();
+        preferences.auto_enter_after_insert_delay_ms = preferences
+            .auto_enter_after_insert_delay_ms
+            .min(crate::shared_types::AUTO_ENTER_AFTER_INSERT_MAX_DELAY_MS);
         let mut previous = self.preferences.get();
         crate::preferences::validate_whole_document_host_extensions(
             &previous,
@@ -10562,8 +10651,16 @@ impl OpenLessBackend {
                 crate::output_cleaning::privacy_text_hash(&engine_result.polished_text),
                 engine_result.polish_failed,
             );
+            let allow_auto_enter = context.output_target == DictationOutputTarget::ForegroundApp
+                && context.insertion.auto_enter_after_insert
+                && references.is_empty()
+                && !engine_result.polished_text.trim().is_empty();
             match self
-                .finish_text_insertion(session_id, engine_result.polished_text.clone())
+                .finish_text_insertion_with_auto_enter(
+                    session_id,
+                    engine_result.polished_text.clone(),
+                    allow_auto_enter,
+                )
                 .await
             {
                 Ok(outcome) => Some(outcome),
@@ -11242,10 +11339,21 @@ impl OpenLessBackend {
         )
     }
 
+    #[cfg(test)]
     async fn finish_text_insertion(
         &self,
         session_id: SessionId,
         final_text: String,
+    ) -> Result<InsertOutcome, BackendError> {
+        self.finish_text_insertion_with_auto_enter(session_id, final_text, false)
+            .await
+    }
+
+    async fn finish_text_insertion_with_auto_enter(
+        &self,
+        session_id: SessionId,
+        final_text: String,
+        allow_auto_enter: bool,
     ) -> Result<InsertOutcome, BackendError> {
         let insertion = self
             .text_insertions
@@ -11262,9 +11370,26 @@ impl OpenLessBackend {
         // The caller owns only the reply. Preparation, draining, delivery and
         // retirement must stay together if an IPC client goes away mid-edit.
         let registry = Arc::clone(&self.text_insertions);
+        let state = Arc::clone(&self.state);
         own_voice_effect(&self.deps.task_spawner, Box::pin(async move {
             let insertion = insertion.await?;
-            let result = insertion.finish(final_text).await;
+            let result = insertion
+                .finish_with_auto_enter(final_text, allow_auto_enter, move || {
+                    let guard = state.read().expect("backend state lock poisoned");
+                    let this_inserting = guard
+                        .session(session_id)
+                        .is_some_and(|snapshot| snapshot.phase == DictationPhase::Inserting);
+                    let no_newer_capture = guard
+                        .dictation
+                        .session_id
+                        .is_none_or(|current| current == session_id);
+                    let no_other_processing = !guard
+                        .processing_dictations
+                        .keys()
+                        .any(|other| *other != session_id);
+                    this_inserting && no_newer_capture && no_other_processing
+                })
+                .await;
             if insertion.needs_cleanup(&result) {
                 let _ = insertion.cancel_registered(registry).await;
             } else {

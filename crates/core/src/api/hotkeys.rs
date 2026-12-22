@@ -296,4 +296,76 @@ impl OpenLessBackend {
         self.disarm_edit_observation();
         self.start_reserved_dictation(reservation, options).await
     }
+
+    /// Resolve the active dictation session eligible for optional plain-Enter
+    /// finish. Strictly requires opt-in preference, Toggle hotkey mode, and an
+    /// active `Starting | Recording` foreground dictation session (never
+    /// Ask/QA/VoiceEdit/QuickNote/CloudNote).
+    pub fn dictation_enter_finish_target(&self) -> Option<SessionId> {
+        let (session_id, output_target) = {
+            let state = self.state.read().expect("backend state lock poisoned");
+            let session_id = matches!(
+                state.dictation.phase,
+                DictationPhase::Starting | DictationPhase::Recording
+            )
+            .then_some(state.dictation.session_id)
+            .flatten()?;
+            let output_target = state
+                .dictation_context
+                .as_ref()
+                .map(|context| context.output_target)
+                .or(state.dictation_start_output_target);
+            (session_id, output_target)
+        };
+        if output_target != Some(DictationOutputTarget::ForegroundApp) {
+            return None;
+        }
+        let preferences = self.get_preferences();
+        if !preferences.enter_to_finish_recording
+            || preferences.hotkey.mode != crate::shared_types::HotkeyMode::Toggle
+        {
+            return None;
+        }
+        // If bare Enter is explicitly bound as the dictation hotkey itself, let
+        // the normal dictation hotkey path own it without double-dispatch.
+        if preferences.dictation_hotkey.modifiers.is_empty()
+            && crate::shortcut_types::canonical_shortcut_primary(
+                &preferences.dictation_hotkey.primary,
+            ) == "enter"
+        {
+            return None;
+        }
+        Some(session_id)
+    }
+
+    /// Finish an active Toggle-mode dictation session triggered by plain Enter.
+    /// Re-validates the session identity, opt-in preference, and Toggle mode so
+    /// stale or late key edges remain safe no-ops.
+    pub async fn finish_dictation_by_enter(
+        &self,
+        session_id: SessionId,
+    ) -> Result<CliDispatchOutcome, BackendError> {
+        if self.dictation_enter_finish_target() != Some(session_id) {
+            return Ok(CliDispatchOutcome::Noop);
+        }
+        match self
+            .stop_dictation_session_with_options(
+                Some(session_id),
+                DictationStopOptions::default(),
+                None,
+            )
+            .await
+        {
+            Ok(result) => Ok(CliDispatchOutcome::DictationCompleted(result)),
+            Err(error)
+                if matches!(
+                    error.code,
+                    BackendErrorCode::InvalidState | BackendErrorCode::Cancelled
+                ) =>
+            {
+                Ok(CliDispatchOutcome::Noop)
+            }
+            Err(error) => Err(error),
+        }
+    }
 }

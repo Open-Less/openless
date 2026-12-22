@@ -127,6 +127,13 @@ pub enum DispatchError {
     OutcomeUnknown,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PasteDeliveryResult {
+    pub status: InsertStatus,
+    /// True only when paste dispatch completed without uncertainty (`Ok(())` or confirmed write).
+    pub dispatch_confirmed: bool,
+}
+
 struct ClipboardRestorePlan {
     inserted_text: String,
     previous: Option<ClipboardSnapshot>,
@@ -263,7 +270,24 @@ pub fn insert_with(
     expected: Option<u64>,
     mut still_current: impl FnMut() -> bool,
 ) -> InsertStatus {
-    insert_with_confirmation(
+    insert_with_certainty(
+        clipboard,
+        text,
+        restore_after_paste,
+        expected,
+        &mut still_current,
+    )
+    .status
+}
+
+pub fn insert_with_certainty(
+    clipboard: &mut impl ClipboardDelivery,
+    text: &str,
+    restore_after_paste: bool,
+    expected: Option<u64>,
+    mut still_current: impl FnMut() -> bool,
+) -> PasteDeliveryResult {
+    insert_with_confirmation_result(
         clipboard,
         text,
         restore_after_paste,
@@ -281,12 +305,38 @@ pub fn insert_with_confirmation(
     mut still_current: impl FnMut() -> bool,
     confirm: Option<impl FnOnce() -> bool>,
 ) -> InsertStatus {
+    insert_with_confirmation_result(
+        clipboard,
+        text,
+        restore_after_paste,
+        expected,
+        &mut still_current,
+        confirm,
+    )
+    .status
+}
+
+fn unconfirmed(status: InsertStatus) -> PasteDeliveryResult {
+    PasteDeliveryResult {
+        status,
+        dispatch_confirmed: false,
+    }
+}
+
+pub fn insert_with_confirmation_result(
+    clipboard: &mut impl ClipboardDelivery,
+    text: &str,
+    restore_after_paste: bool,
+    expected: Option<u64>,
+    mut still_current: impl FnMut() -> bool,
+    confirm: Option<impl FnOnce() -> bool>,
+) -> PasteDeliveryResult {
     if text.is_empty() {
-        return InsertStatus::CopiedFallback;
+        return unconfirmed(InsertStatus::CopiedFallback);
     }
     let delivery = acquire_settled_lock(clipboard);
     if !still_current() {
-        return InsertStatus::NotRequested;
+        return unconfirmed(InsertStatus::NotRequested);
     }
 
     let (previous, write_expected, intent) = if restore_after_paste {
@@ -296,14 +346,14 @@ pub fn insert_with_confirmation(
         if let Some((snapshot, lease_rev)) = inherited {
             if matches!(snapshot, ClipboardSnapshot::NonText) {
                 log::warn!("[insertion] refusing temporary overwrite of non-text clipboard");
-                return InsertStatus::Failed;
+                return unconfirmed(InsertStatus::Failed);
             }
             (Some(snapshot), Some(lease_rev), WriteIntent::Transient)
         } else {
             if let Some(exp) = expected {
                 clipboard.settle_expired_lease_unless(Some(exp));
                 if !revision_matches(Some(exp), clipboard.sequence()) {
-                    return InsertStatus::NotRequested;
+                    return unconfirmed(InsertStatus::NotRequested);
                 }
             } else {
                 clipboard.settle_expired_lease_unless(None);
@@ -312,19 +362,19 @@ pub fn insert_with_confirmation(
                 Ok(pair) => pair,
                 Err(error) => {
                     log::warn!("[insertion] clipboard backup failed: {error}");
-                    return InsertStatus::Failed;
+                    return unconfirmed(InsertStatus::Failed);
                 }
             };
             if matches!(snapshot, ClipboardSnapshot::NonText) {
                 log::warn!("[insertion] refusing temporary overwrite of non-text clipboard");
-                return InsertStatus::Failed;
+                return unconfirmed(InsertStatus::Failed);
             }
             let Some(backup_rev) = backup_rev else {
                 log::warn!("[insertion] clipboard revision unavailable; refusing blind write");
-                return InsertStatus::Failed;
+                return unconfirmed(InsertStatus::Failed);
             };
             if expected.is_some() && expected != Some(backup_rev) {
-                return InsertStatus::NotRequested;
+                return unconfirmed(InsertStatus::NotRequested);
             }
             (Some(snapshot), Some(backup_rev), WriteIntent::Transient)
         }
@@ -332,7 +382,7 @@ pub fn insert_with_confirmation(
         if let Some(exp) = expected {
             clipboard.settle_expired_lease_unless(Some(exp));
             if !revision_matches(Some(exp), clipboard.sequence()) {
-                return InsertStatus::NotRequested;
+                return unconfirmed(InsertStatus::NotRequested);
             }
         }
         (None, expected, WriteIntent::Explicit)
@@ -342,16 +392,16 @@ pub fn insert_with_confirmation(
         Ok(true) => {
             clipboard.clear_expired_lease();
         }
-        Ok(false) => return InsertStatus::NotRequested,
+        Ok(false) => return unconfirmed(InsertStatus::NotRequested),
         Err(error) => {
             log::warn!("[insertion] clipboard write failed: {error}");
-            return InsertStatus::Failed;
+            return unconfirmed(InsertStatus::Failed);
         }
     }
 
     let Some(write_rev) = clipboard.owned_sequence() else {
         log::warn!("[insertion] clipboard write did not yield an owned revision");
-        return InsertStatus::Failed;
+        return unconfirmed(InsertStatus::Failed);
     };
     let plan = ClipboardRestorePlan {
         inserted_text: text.to_string(),
@@ -359,24 +409,25 @@ pub fn insert_with_confirmation(
         sequence: write_rev,
     };
     if !still_current() {
-        return if owns(clipboard, &plan) {
+        return unconfirmed(if owns(clipboard, &plan) {
             InsertStatus::CopiedFallback
         } else {
             InsertStatus::NotRequested
-        };
+        });
     }
     if !owns(clipboard, &plan) {
-        return InsertStatus::NotRequested;
+        return unconfirmed(InsertStatus::NotRequested);
     }
 
-    let status = match clipboard.paste() {
-        Ok(()) | Err(DispatchError::OutcomeUnknown) => InsertStatus::PasteSent,
+    let (status, dispatch_confirmed) = match clipboard.paste() {
+        Ok(()) => (InsertStatus::PasteSent, true),
+        Err(DispatchError::OutcomeUnknown) => (InsertStatus::PasteSent, false),
         Err(DispatchError::NotSent) => {
-            return if owns(clipboard, &plan) {
+            return unconfirmed(if owns(clipboard, &plan) {
                 InsertStatus::CopiedFallback
             } else {
                 InsertStatus::NotRequested
-            };
+            });
         }
     };
 
@@ -397,9 +448,15 @@ pub fn insert_with_confirmation(
                 restore(clipboard, &plan);
             }
             return if confirmed {
-                InsertStatus::Inserted
+                PasteDeliveryResult {
+                    status: InsertStatus::Inserted,
+                    dispatch_confirmed: true,
+                }
             } else {
-                status
+                PasteDeliveryResult {
+                    status,
+                    dispatch_confirmed,
+                }
             };
         }
 
@@ -409,9 +466,15 @@ pub fn insert_with_confirmation(
             restore(clipboard, &plan);
         }
         return if confirmed {
-            InsertStatus::Inserted
+            PasteDeliveryResult {
+                status: InsertStatus::Inserted,
+                dispatch_confirmed: true,
+            }
         } else {
-            status
+            PasteDeliveryResult {
+                status,
+                dispatch_confirmed,
+            }
         };
     }
 
@@ -420,12 +483,18 @@ pub fn insert_with_confirmation(
         restore: plan.previous.clone(),
         window: DEFAULT_CONSUMPTION_WINDOW,
     }) {
-        return status;
+        return PasteDeliveryResult {
+            status,
+            dispatch_confirmed,
+        };
     }
 
     clipboard.wait_for_consumption();
     if restore_after_paste {
         restore(clipboard, &plan);
     }
-    status
+    PasteDeliveryResult {
+        status,
+        dispatch_confirmed,
+    }
 }

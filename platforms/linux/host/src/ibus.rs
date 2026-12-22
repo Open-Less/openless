@@ -248,10 +248,14 @@ impl TextInserter for Frozen {
     fn begin(
         &self,
         _: SessionId,
-        _: Arc<DictationContext>,
+        context: Arc<DictationContext>,
     ) -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>> {
         let session = Session {
             ticket: self.0.clone(),
+            auto_enter_after_insert: context.insertion.auto_enter_after_insert,
+            inserted_cleanly: Arc::default(),
+            return_sent: Arc::default(),
+            cancelled: Arc::default(),
             done: Arc::default(),
         };
         Box::pin(async move { Ok(Arc::new(session) as Arc<dyn TextInsertionSession>) })
@@ -259,6 +263,10 @@ impl TextInserter for Frozen {
 }
 struct Session {
     ticket: Arc<Ticket>,
+    auto_enter_after_insert: bool,
+    inserted_cleanly: Arc<AtomicBool>,
+    return_sent: Arc<AtomicBool>,
+    cancelled: Arc<AtomicBool>,
     done: Arc<AtomicBool>,
 }
 impl TextInsertionSession for Session {
@@ -278,6 +286,7 @@ impl TextInsertionSession for Session {
     }
     fn finish(&self, text: String) -> BoxFuture<'static, Result<InsertOutcome, BackendError>> {
         let target = self.ticket.clone();
+        let inserted_cleanly = self.inserted_cleanly.clone();
         let done = self.done.clone();
         Box::pin(async move {
             if done.swap(true, Ordering::AcqRel) || crate::session_lifecycle::capture_blocked() {
@@ -285,7 +294,10 @@ impl TextInsertionSession for Session {
             }
             tokio::task::spawn_blocking(move || {
                 match request(target.generation, "commit", &target.id, Some(&text)) {
-                    Ok(value) if value == "inserted" => Ok(InsertOutcome::Inserted),
+                    Ok(value) if value == "inserted" => {
+                        inserted_cleanly.store(true, Ordering::Release);
+                        Ok(InsertOutcome::Inserted)
+                    }
                     Ok(value) if value == "not_written" => Err(failure(false)),
                     _ => Err(failure(true)),
                 }
@@ -294,7 +306,42 @@ impl TextInsertionSession for Session {
             .map_err(|_| failure(true))?
         })
     }
+    fn request_cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+    fn send_return_after_insert(&self) -> BoxFuture<'static, Result<bool, BackendError>> {
+        let target = self.ticket.clone();
+        let auto_enter = self.auto_enter_after_insert;
+        let inserted_cleanly = self.inserted_cleanly.clone();
+        let return_sent = self.return_sent.clone();
+        let cancelled = self.cancelled.clone();
+        Box::pin(async move {
+            if !auto_enter
+                || cancelled.load(Ordering::Acquire)
+                || !inserted_cleanly.load(Ordering::Acquire)
+                || return_sent.swap(true, Ordering::AcqRel)
+                || crate::session_lifecycle::capture_blocked()
+            {
+                return Ok(false);
+            }
+            tokio::task::spawn_blocking(move || {
+                if cancelled.load(Ordering::Acquire) || crate::session_lifecycle::capture_blocked() {
+                    return Ok(false);
+                }
+                match request(target.generation, "send_return", &target.id, None) {
+                    Ok(value) => Ok(value == Value::Bool(true)),
+                    Err(error) => {
+                        log::warn!("[ibus] post-insert Return failed: {error}");
+                        Ok(false)
+                    }
+                }
+            })
+            .await
+            .unwrap_or(Ok(false))
+        })
+    }
     fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+        self.cancelled.store(true, Ordering::Release);
         self.done.store(true, Ordering::Release);
         let target = self.ticket.clone();
         Box::pin(async move {

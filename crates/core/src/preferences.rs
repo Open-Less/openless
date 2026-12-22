@@ -232,6 +232,9 @@ fn strip_local_only_preferences(value: &mut serde_json::Value, profile: &Platfor
         object.remove("lowLatencyDictationEnabled");
         object.remove("echoCancellationEnabled");
         object.remove("audioDsp");
+        object.remove("enterToFinishRecording");
+        object.remove("autoEnterAfterInsert");
+        object.remove("autoEnterAfterInsertDelayMs");
         // Retire the removed low-memory mode from legacy sync payloads.
         object.remove("lowMemoryBackgroundEnabled");
         for spec in profile
@@ -632,6 +635,18 @@ impl PreferencesStore {
             object.insert(
                 "echoCancellationEnabled".to_string(),
                 serde_json::Value::Bool(state.echo_cancellation_enabled),
+            );
+            object.insert(
+                "enterToFinishRecording".to_string(),
+                serde_json::Value::Bool(state.enter_to_finish_recording),
+            );
+            object.insert(
+                "autoEnterAfterInsert".to_string(),
+                serde_json::Value::Bool(state.auto_enter_after_insert),
+            );
+            object.insert(
+                "autoEnterAfterInsertDelayMs".to_string(),
+                serde_json::Value::from(state.auto_enter_after_insert_delay_ms),
             );
             let mut audio_dsp = serde_json::to_value(&state.audio_dsp)
                 .map_err(|_| persistence_error("encode local audioDsp"))?;

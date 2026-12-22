@@ -62,7 +62,7 @@
     "icon": "mic",
     "titleKey": "settings.generalPages.recordingTitle",
     "descriptionKey": "settings.generalPages.recordingDesc",
-    "keywords": "microphone audio mute cue recording hotkey 麦克风 录音 静音 提示音"
+    "keywords": "microphone audio mute cue recording hotkey enter return finish 麦克风 录音 静音 提示音 回车 结束录音"
   },
   {
     "section": "general",
@@ -86,7 +86,7 @@
     "icon": "pencil",
     "titleKey": "settings.generalPages.textInputTitle",
     "descriptionKey": "settings.generalPages.textInputDesc",
-    "keywords": "paste clipboard typing insert 文本输入 粘贴 上屏"
+    "keywords": "paste clipboard typing insert enter return auto send delay 文本输入 粘贴 上屏 回车 自动发送 延时"
   },
   {
     "section": "general",

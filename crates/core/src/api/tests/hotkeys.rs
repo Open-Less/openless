@@ -568,3 +568,538 @@ async fn shared_toggle_hotkey_applies_stop_time_translation_options() {
     backend.shutdown().await.unwrap();
     let _ = crate::fs_ops::remove_dir_all(data_dir);
 }
+
+#[tokio::test]
+async fn enter_to_finish_is_opt_in_toggle_only_and_preserves_legacy_preferences() {
+    // Default preferences have both #1214 and #1321 off, and legacy JSON without
+    // these fields deserializes with both off and delay=0.
+    let legacy_json = r#"{"hotkey":{"trigger":"rightOption","mode":"toggle"}}"#;
+    let legacy: UserPreferences = serde_json::from_str(legacy_json).unwrap();
+    assert!(!legacy.enter_to_finish_recording);
+    assert!(!legacy.auto_enter_after_insert);
+    assert_eq!(legacy.auto_enter_after_insert_delay_ms, 0);
+
+    let (core, _) = backend();
+    configure(&core, HotkeyMode::Toggle);
+    core.start().await.unwrap();
+
+    // Default OFF: active Toggle recording must not expose an Enter finish target.
+    let at = Instant::now();
+    let CliDispatchOutcome::DictationStarted(session_id) = core
+        .dispatch_dictation_hotkey_edge(Pressed { press_id: 1, at })
+        .await
+        .unwrap()
+    else {
+        panic!("toggle press did not start recording");
+    };
+    assert_eq!(core.dictation_enter_finish_target(), None);
+    assert_eq!(
+        core.finish_dictation_by_enter(session_id).await.unwrap(),
+        CliDispatchOutcome::Noop
+    );
+    assert_eq!(core.snapshot().dictation.session_id, Some(session_id));
+
+    // Esc cancel continues to work normally.
+    core.cancel_dictation(Some(session_id)).await.unwrap();
+    assert_eq!(core.snapshot().dictation.phase, DictationPhase::Idle);
+
+    // Enable ONLY #1214 (keep #1321 off).
+    let mut prefs = core.get_preferences();
+    prefs.enter_to_finish_recording = true;
+    prefs.auto_enter_after_insert = false;
+    core.set_preferences(prefs).unwrap();
+
+    // Idle phase never exposes an Enter finish target.
+    assert_eq!(core.dictation_enter_finish_target(), None);
+
+    // Toggle active recording exposes the exact active session and finishes via Enter.
+    let CliDispatchOutcome::DictationStarted(toggle_id) = core
+        .dispatch_dictation_hotkey_edge(Pressed {
+            press_id: 2,
+            at: at + Duration::from_secs(1),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("toggle press did not start recording");
+    };
+    assert_eq!(core.dictation_enter_finish_target(), Some(toggle_id));
+    // Stale session id is rejected safely without stopping the live session.
+    assert_eq!(
+        core.finish_dictation_by_enter(SessionId::new())
+            .await
+            .unwrap(),
+        CliDispatchOutcome::Noop
+    );
+    assert_eq!(core.snapshot().dictation.session_id, Some(toggle_id));
+
+    assert!(matches!(
+        core.finish_dictation_by_enter(toggle_id).await.unwrap(),
+        CliDispatchOutcome::DictationCompleted(_)
+    ));
+    assert_eq!(core.snapshot().dictation.phase, DictationPhase::Idle);
+    assert_eq!(core.dictation_enter_finish_target(), None);
+
+    // Original dictation hotkey still starts AND stops Toggle recording while #1214 is enabled.
+    let CliDispatchOutcome::DictationStarted(hotkey_id) = core
+        .dispatch_dictation_hotkey_edge(Pressed {
+            press_id: 3,
+            at: at + Duration::from_secs(2),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("toggle press did not start recording");
+    };
+    assert_eq!(core.dictation_enter_finish_target(), Some(hotkey_id));
+    assert!(matches!(
+        core.dispatch_dictation_hotkey_edge(Pressed {
+            press_id: 4,
+            at: at + Duration::from_secs(3),
+        })
+        .await
+        .unwrap(),
+        CliDispatchOutcome::DictationCompleted(_)
+    ));
+    assert_eq!(core.snapshot().dictation.phase, DictationPhase::Idle);
+
+    // Hold and Auto modes must NEVER expose Enter-to-finish.
+    for mode in [HotkeyMode::Hold, HotkeyMode::Auto] {
+        configure(&core, mode);
+        let mut prefs = core.get_preferences();
+        prefs.enter_to_finish_recording = true;
+        core.set_preferences(prefs).unwrap();
+        let CliDispatchOutcome::DictationStarted(id) = core
+            .dispatch_dictation_hotkey_edge(Pressed {
+                press_id: 10,
+                at: Instant::now(),
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("mode {mode:?} did not start");
+        };
+        assert_eq!(core.dictation_enter_finish_target(), None);
+        assert_eq!(
+            core.finish_dictation_by_enter(id).await.unwrap(),
+            CliDispatchOutcome::Noop
+        );
+        core.cancel_dictation(Some(id)).await.unwrap();
+    }
+
+    // Non-foreground output target (QuickNote) and bare-Return dictation binding
+    // must NOT be hijacked by Enter-to-finish.
+    configure(&core, HotkeyMode::Toggle);
+    let mut prefs = core.get_preferences();
+    prefs.enter_to_finish_recording = true;
+    core.set_preferences(prefs).unwrap();
+
+    let note_id = core
+        .start_dictation_with_options(DictationStartOptions {
+            output_target: DictationOutputTarget::QuickNote,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(core.dictation_enter_finish_target(), None);
+    core.cancel_dictation(Some(note_id)).await.unwrap();
+
+    let mut bare_enter = core.get_preferences();
+    bare_enter.dictation_hotkey = ShortcutBinding {
+        primary: "Return".into(),
+        modifiers: Vec::new(),
+    };
+    core.set_preferences(bare_enter).unwrap();
+    let id = core.start_dictation().await.unwrap();
+    assert_eq!(core.dictation_enter_finish_target(), None);
+    core.cancel_dictation(Some(id)).await.unwrap();
+}
+
+#[tokio::test]
+async fn auto_enter_after_insert_runs_once_for_clean_foreground_whole_text_and_respects_delay() {
+    use crate::testing::{FixtureDictationEngine, FixtureInsertionAction, FixtureTextInserter};
+
+    let (mut test, _) = backend();
+    let inserter = FixtureTextInserter::with_outcome(InsertOutcome::Inserted);
+    test.backend.deps.text_inserter = Arc::new(inserter.clone());
+    test.backend.deps.dictation_engine =
+        Arc::new(FixtureDictationEngine::successful("hello", "hello world"));
+    let core = &test.backend;
+    core.start().await.unwrap();
+
+    // Default OFF: even when #1214 is enabled, no SendReturn is emitted.
+    let mut prefs = core.get_preferences();
+    prefs.enter_to_finish_recording = true;
+    prefs.auto_enter_after_insert = false;
+    prefs.auto_enter_after_insert_delay_ms = 25;
+    core.set_preferences(prefs).unwrap();
+
+    let _id_off = core.start_dictation().await.unwrap();
+    core.stop_dictation().await.unwrap();
+    assert!(
+        !inserter
+            .actions()
+            .iter()
+            .any(|action| matches!(action, FixtureInsertionAction::SendReturn(_))),
+        "auto-enter must not run when disabled"
+    );
+
+    // Enable ONLY #1321 (keep #1214 off) with a 40ms delay, and verify >1000ms clamps to 1000ms.
+    let mut clamped = core.get_preferences();
+    clamped.enter_to_finish_recording = false;
+    clamped.auto_enter_after_insert = true;
+    clamped.auto_enter_after_insert_delay_ms = 5_000;
+    core.update_settings(
+        clamped,
+        crate::SettingsUpdateOptions::STRICT,
+        &crate::NoopSettingsRuntime,
+    )
+    .unwrap();
+    assert_eq!(
+        core.get_preferences().auto_enter_after_insert_delay_ms,
+        crate::AUTO_ENTER_AFTER_INSERT_MAX_DELAY_MS
+    );
+
+    let mut delayed = core.get_preferences();
+    delayed.auto_enter_after_insert_delay_ms = 40;
+    core.set_preferences(delayed).unwrap();
+
+    let id_on = core.start_dictation().await.unwrap();
+    assert_eq!(
+        core.dictation_enter_finish_target(),
+        None,
+        "#1321 must remain independent from #1214"
+    );
+    let started = Instant::now();
+    core.stop_dictation().await.unwrap();
+    assert!(
+        started.elapsed() >= Duration::from_millis(35),
+        "configured post-insert delay should elapse before Return"
+    );
+    let returns: Vec<_> = inserter
+        .actions()
+        .into_iter()
+        .filter(|action| matches!(action, FixtureInsertionAction::SendReturn(id) if *id == id_on))
+        .collect();
+    assert_eq!(
+        returns,
+        vec![FixtureInsertionAction::SendReturn(id_on)],
+        "expected exactly one SendReturn for clean whole-text foreground insertion"
+    );
+}
+
+#[tokio::test]
+async fn auto_enter_after_insert_is_blocked_on_empty_fallback_error_streaming_materials_and_non_foreground()
+{
+    use crate::testing::{FixtureDictationEngine, FixtureInsertionAction, FixtureTextInserter};
+
+    let assert_no_return = |actions: &[FixtureInsertionAction], label: &str| {
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(action, FixtureInsertionAction::SendReturn(_))),
+            "SendReturn must be blocked for {label}, got {actions:?}"
+        );
+    };
+
+    // 1. Whitespace-only transcript
+    {
+        let (mut test, _) = backend();
+        let inserter = FixtureTextInserter::with_outcome(InsertOutcome::Inserted);
+        test.backend.deps.text_inserter = Arc::new(inserter.clone());
+        test.backend.deps.dictation_engine =
+            Arc::new(FixtureDictationEngine::successful("   ", " \n\t "));
+        let core = &test.backend;
+        core.start().await.unwrap();
+        let mut prefs = core.get_preferences();
+        prefs.auto_enter_after_insert = true;
+        core.set_preferences(prefs).unwrap();
+        let _id = core.start_dictation().await.unwrap();
+        let _ = core.stop_dictation().await;
+        assert_no_return(&inserter.actions(), "whitespace-only transcript");
+    }
+
+    // 2. CopyFallback outcome
+    {
+        let (mut test, _) = backend();
+        let inserter = FixtureTextInserter::with_outcome(InsertOutcome::CopiedFallback);
+        test.backend.deps.text_inserter = Arc::new(inserter.clone());
+        test.backend.deps.dictation_engine =
+            Arc::new(FixtureDictationEngine::successful("hi", "hi"));
+        let core = &test.backend;
+        core.start().await.unwrap();
+        let mut prefs = core.get_preferences();
+        prefs.auto_enter_after_insert = true;
+        core.set_preferences(prefs).unwrap();
+        let _id = core.start_dictation().await.unwrap();
+        core.stop_dictation().await.unwrap();
+        assert_no_return(&inserter.actions(), "CopiedFallback");
+    }
+
+    // 3. Insertion failure & OutcomeUnknown
+    for error_code in [BackendErrorCode::Platform, BackendErrorCode::OutcomeUnknown] {
+        let (mut test, _) = backend();
+        let inserter = FixtureTextInserter::failing(BackendError::new(error_code, "boom"));
+        test.backend.deps.text_inserter = Arc::new(inserter.clone());
+        test.backend.deps.dictation_engine =
+            Arc::new(FixtureDictationEngine::successful("hi", "hi"));
+        let core = &test.backend;
+        core.start().await.unwrap();
+        let mut prefs = core.get_preferences();
+        prefs.auto_enter_after_insert = true;
+        core.set_preferences(prefs).unwrap();
+        let _id = core.start_dictation().await.unwrap();
+        let _ = core.stop_dictation().await;
+        assert_no_return(&inserter.actions(), &format!("insertion error {error_code:?}"));
+    }
+
+    // 4. Real streaming session (LLM polisher configured + streaming_insert=true):
+    // blocked both when chunks are streamed and when zero chunks are typed.
+    for (expect_write, deltas) in [
+        (
+            true,
+            vec![crate::PolishDelta {
+                text: "streamed".into(),
+                offset: 0,
+                is_final: false,
+            }],
+        ),
+        (false, Vec::new()),
+    ] {
+        let (mut test, _) = backend();
+        let inserter = FixtureTextInserter::with_outcome(InsertOutcome::Inserted);
+        test.backend.deps.credential_store = llm_configured_credentials();
+        test.backend.deps.text_inserter = Arc::new(inserter.clone());
+        test.backend.deps.dictation_engine = Arc::new(
+            FixtureDictationEngine::successful("streamed", "streamed").with_polish_deltas(deltas),
+        );
+        let core = &test.backend;
+        core.start().await.unwrap();
+        let mut prefs = core.get_preferences();
+        prefs.auto_enter_after_insert = true;
+        prefs.streaming_insert = true;
+        prefs.windows_insertion_mode = crate::shared_types::WindowsInsertionMode::SendInput;
+        core.set_preferences(prefs).unwrap();
+        let _id = core.start_dictation().await.unwrap();
+        core.stop_dictation().await.unwrap();
+        let actions = inserter.actions();
+        if expect_write {
+            assert!(
+                actions
+                    .iter()
+                    .any(|action| matches!(action, FixtureInsertionAction::Write { .. })),
+                "expected real streaming Write in {actions:?}"
+            );
+        }
+        assert_no_return(&actions, "streaming insertion");
+    }
+
+    // 5. Non-foreground targets (QuickNote and insert_text=false)
+    for options in [
+        DictationStartOptions {
+            output_target: DictationOutputTarget::QuickNote,
+            ..Default::default()
+        },
+        DictationStartOptions {
+            insert_text: false,
+            ..Default::default()
+        },
+    ] {
+        let (mut test, _) = backend();
+        let inserter = FixtureTextInserter::with_outcome(InsertOutcome::Inserted);
+        test.backend.deps.text_inserter = Arc::new(inserter.clone());
+        test.backend.deps.dictation_engine =
+            Arc::new(FixtureDictationEngine::successful("note", "note"));
+        let core = &test.backend;
+        core.start().await.unwrap();
+        let mut prefs = core.get_preferences();
+        prefs.auto_enter_after_insert = true;
+        core.set_preferences(prefs).unwrap();
+        let _id = core.start_dictation_with_options(options).await.unwrap();
+        core.stop_dictation().await.unwrap();
+        assert_no_return(&inserter.actions(), "non-foreground output");
+    }
+
+    // 6. Material / reference delivery attached to session
+    {
+        struct ReferenceInserter {
+            inner: FixtureTextInserter,
+        }
+        impl TextInserter for ReferenceInserter {
+            fn dictation_references(
+                &self,
+                _: SessionId,
+            ) -> Vec<crate::dictation_references::Reference> {
+                vec![crate::dictation_references::Reference {
+                    kind: crate::dictation_references::ReferenceKind::ClipboardText,
+                    elapsed_ms: 1,
+                    sequence: 1,
+                    path: "/owned/ref.txt".into(),
+                    source: "clipboard".into(),
+                    size: 4,
+                    name: "ref".into(),
+                    original_url: None,
+                    inline: Some("clip".into()),
+                    transcript_chars: Some(0),
+                    original_only: false,
+                }]
+            }
+            fn begin(
+                &self,
+                id: SessionId,
+                context: Arc<DictationContext>,
+            ) -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>> {
+                self.inner.begin(id, context)
+            }
+        }
+        let (mut test, _) = backend();
+        let inner = FixtureTextInserter::with_outcome(InsertOutcome::Inserted);
+        test.backend.deps.text_inserter = Arc::new(ReferenceInserter {
+            inner: inner.clone(),
+        });
+        test.backend.deps.dictation_engine =
+            Arc::new(FixtureDictationEngine::successful("hi", "hi"));
+        let core = &test.backend;
+        core.start().await.unwrap();
+        let mut prefs = core.get_preferences();
+        prefs.auto_enter_after_insert = true;
+        core.set_preferences(prefs).unwrap();
+        let _id = core.start_dictation().await.unwrap();
+        core.stop_dictation().await.unwrap();
+        assert_no_return(&inner.actions(), "material/reference delivery");
+    }
+
+    // 7. Live composition policy blocks auto-enter
+    {
+        struct CompositionInserter {
+            inner: FixtureTextInserter,
+        }
+        impl TextInserter for CompositionInserter {
+            fn resolve_session_policy(
+                &self,
+                _: &UserPreferences,
+                _: Option<&str>,
+            ) -> crate::InsertionSessionPolicy {
+                crate::InsertionSessionPolicy {
+                    allow_streaming: false,
+                    composition_input: true,
+                }
+            }
+            fn begin(
+                &self,
+                id: SessionId,
+                context: Arc<DictationContext>,
+            ) -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>> {
+                self.inner.begin(id, context)
+            }
+        }
+        let (mut test, _) = backend();
+        let inner = FixtureTextInserter::with_outcome(InsertOutcome::Inserted);
+        test.backend.deps.text_inserter = Arc::new(CompositionInserter {
+            inner: inner.clone(),
+        });
+        test.backend.deps.dictation_engine =
+            Arc::new(FixtureDictationEngine::successful("hi", "hi"));
+        let core = &test.backend;
+        core.start().await.unwrap();
+        let mut prefs = core.get_preferences();
+        prefs.auto_enter_after_insert = true;
+        core.set_preferences(prefs).unwrap();
+        let _id = core.start_dictation().await.unwrap();
+        core.stop_dictation().await.unwrap();
+        assert_no_return(&inner.actions(), "live composition session");
+    }
+}
+
+#[tokio::test]
+async fn auto_enter_after_insert_is_cancelled_when_cancelled_or_new_session_starts_during_delay() {
+    use crate::testing::{FixtureDictationEngine, FixtureInsertionAction, FixtureTextInserter};
+
+    // Case A: cancel_dictation during post-insert delay aborts SendReturn.
+    {
+        let (mut test, _) = backend();
+        let inserter = FixtureTextInserter::with_outcome(InsertOutcome::Inserted);
+        test.backend.deps.text_inserter = Arc::new(inserter.clone());
+        test.backend.deps.dictation_engine =
+            Arc::new(FixtureDictationEngine::successful("hello", "hello"));
+        let core = Arc::new(test.backend);
+        core.start().await.unwrap();
+        let mut prefs = core.get_preferences();
+        prefs.auto_enter_after_insert = true;
+        prefs.auto_enter_after_insert_delay_ms = 250;
+        core.set_preferences(prefs).unwrap();
+
+        let id = core.start_dictation().await.unwrap();
+        let finish_core = Arc::clone(&core);
+        let finish_task = tokio::spawn(async move { finish_core.stop_dictation().await });
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        core.cancel_dictation(Some(id)).await.unwrap();
+        let _ = finish_task.await.unwrap();
+        assert!(
+            !inserter
+                .actions()
+                .iter()
+                .any(|action| matches!(action, FixtureInsertionAction::SendReturn(_))),
+            "cancel during delay must abort SendReturn"
+        );
+    }
+
+    // Case B: starting a new dictation during post-insert delay aborts SendReturn.
+    {
+        struct OverlappingEngine(FixtureDictationEngine);
+        impl DictationEngine for OverlappingEngine {
+            fn start(
+                &self,
+                session_id: SessionId,
+                context: Arc<DictationContext>,
+                progress: Arc<dyn crate::ports::EngineProgressSink>,
+            ) -> BoxFuture<'static, Result<(), BackendError>> {
+                self.0.start(session_id, context, progress)
+            }
+            fn stop_recording(&self, _: SessionId) -> BoxFuture<'static, Result<bool, BackendError>> {
+                Box::pin(async { Ok(true) })
+            }
+            fn finish(
+                &self,
+                session_id: SessionId,
+                progress: Arc<dyn crate::ports::EngineProgressSink>,
+            ) -> BoxFuture<'static, Result<crate::ports::EngineResult, crate::ports::EngineFailure>>
+            {
+                self.0.finish(session_id, progress)
+            }
+            fn feed_audio(&self, session_id: SessionId, pcm: &[u8]) -> Result<(), BackendError> {
+                self.0.feed_audio(session_id, pcm)
+            }
+            fn cancel(&self, session_id: SessionId) -> BoxFuture<'static, Result<(), BackendError>> {
+                self.0.cancel(session_id)
+            }
+        }
+        let (mut test, _) = backend();
+        let inserter = FixtureTextInserter::with_outcome(InsertOutcome::Inserted);
+        test.backend.deps.text_inserter = Arc::new(inserter.clone());
+        test.backend.deps.dictation_engine = Arc::new(OverlappingEngine(
+            FixtureDictationEngine::successful("hello", "hello"),
+        ));
+        let core = Arc::new(test.backend);
+        core.start().await.unwrap();
+        let mut prefs = core.get_preferences();
+        prefs.auto_enter_after_insert = true;
+        prefs.auto_enter_after_insert_delay_ms = 200;
+        core.set_preferences(prefs).unwrap();
+
+        let first = core.start_dictation().await.unwrap();
+        let finish_core = Arc::clone(&core);
+        let finish_task = tokio::spawn(async move { finish_core.stop_dictation().await });
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let second = core.start_dictation().await.unwrap();
+        let _ = finish_task.await.unwrap();
+        core.cancel_dictation(Some(second)).await.unwrap();
+        assert!(
+            !inserter
+                .actions()
+                .iter()
+                .any(|action| matches!(action, FixtureInsertionAction::SendReturn(id) if *id == first)),
+            "starting a newer session during delay must abort SendReturn for the prior session"
+        );
+    }
+}

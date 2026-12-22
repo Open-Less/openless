@@ -180,6 +180,13 @@ pub const PREFERENCE_FIELDS: &[PreferenceField] = &[
         reason: "portable_setting",
     },
     PreferenceField {
+        rust_name: "enter_to_finish_recording",
+        key: "enterToFinishRecording",
+        class: PreferenceClass::Excluded,
+        shape: PreferenceShape::Boolean,
+        reason: "local_consent_or_secret",
+    },
+    PreferenceField {
         rust_name: "microphone_device_name",
         key: "microphoneDeviceName",
         class: PreferenceClass::DeviceProfile,
@@ -332,6 +339,20 @@ pub const PREFERENCE_FIELDS: &[PreferenceField] = &[
         class: PreferenceClass::DeviceProfile,
         shape: PreferenceShape::Boolean,
         reason: "device_bound",
+    },
+    PreferenceField {
+        rust_name: "auto_enter_after_insert",
+        key: "autoEnterAfterInsert",
+        class: PreferenceClass::Excluded,
+        shape: PreferenceShape::Boolean,
+        reason: "local_consent_or_secret",
+    },
+    PreferenceField {
+        rust_name: "auto_enter_after_insert_delay_ms",
+        key: "autoEnterAfterInsertDelayMs",
+        class: PreferenceClass::Excluded,
+        shape: PreferenceShape::Unsigned32,
+        reason: "local_consent_or_secret",
     },
     PreferenceField {
         rust_name: "restore_clipboard_after_paste",
@@ -1098,6 +1119,13 @@ pub fn excluded_extension_key(key: &str) -> bool {
 
 pub fn validate_preference_value(field: &PreferenceField, value: &Value) -> DocumentResult<()> {
     if field.key == "translationShiftTapCount" && value.as_u64() == Some(0) {
+        return Err(DocumentError::InvalidDocument);
+    }
+    if field.key == "autoEnterAfterInsertDelayMs"
+        && value.as_u64().is_some_and(|n| {
+            n > u64::from(crate::shared_types::AUTO_ENTER_AFTER_INSERT_MAX_DELAY_MS)
+        })
+    {
         return Err(DocumentError::InvalidDocument);
     }
     use PreferenceShape::*;

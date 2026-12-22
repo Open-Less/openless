@@ -1,52 +1,6 @@
-use crate::types::{InsertStatus, PasteShortcut};
+use crate::types::PasteShortcut;
 use openless_desktop_host::insertion::clipboard_delivery;
 pub(crate) mod owned_clipboard;
-
-impl crate::insertion::TextInserter {
-    pub fn insert_via_unicode_keystrokes(
-        &self,
-        text: &str,
-        options: crate::unicode_keystroke::WindowsSendInputOptions,
-    ) -> InsertStatus {
-        if text.is_empty() {
-            return InsertStatus::CopiedFallback;
-        }
-        map_sendinput_type_result(
-            text,
-            crate::unicode_keystroke::type_unicode_chunk_with_options(text, options),
-        )
-    }
-}
-
-fn map_sendinput_type_result(
-    text: &str,
-    result: Result<usize, crate::unicode_keystroke::TypeError>,
-) -> InsertStatus {
-    let expected = crate::unicode_keystroke::expected_sendinput_typed_chars(text);
-    match result {
-        Ok(typed_chars) if typed_chars == expected => InsertStatus::Inserted,
-        Ok(0) if expected > 0 => {
-            log::warn!("[insertion] Unicode SendInput typed 0/{expected} chars");
-            InsertStatus::Failed
-        }
-        Ok(typed_chars) => {
-            log::warn!("[insertion] Unicode SendInput typed only {typed_chars}/{expected} chars");
-            InsertStatus::PasteSent
-        }
-        Err(err) if err.typed_chars() == 0 => {
-            log::warn!("[insertion] Unicode SendInput failed before typing any chars: {err}");
-            InsertStatus::Failed
-        }
-        Err(err) => {
-            log::warn!(
-                "[insertion] Unicode SendInput failed after {} chars: {err}",
-                err.typed_chars()
-            );
-            InsertStatus::PasteSent
-        }
-    }
-}
-
 fn windows_paste_vks(shortcut: PasteShortcut) -> (&'static [u16], u16, bool) {
     const VK_SHIFT_CODE: u16 = 0x10;
     const VK_CONTROL_CODE: u16 = 0x11;
@@ -210,60 +164,61 @@ pub(crate) fn paste(shortcut: PasteShortcut) -> Result<(), clipboard_delivery::D
     Err(clipboard_delivery::DispatchError::OutcomeUnknown)
 }
 
+fn any_windows_modifier_down() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+
+    const MODIFIER_VKS: [i32; 11] = [
+        0x10, 0xA0, 0xA1, // Shift, LShift, RShift
+        0x11, 0xA2, 0xA3, // Control, LCtrl, RCtrl
+        0x12, 0xA4, 0xA5, // Menu/Alt, LAlt, RAlt
+        0x5B, 0x5C, // LWin, RWin
+    ];
+    MODIFIER_VKS
+        .iter()
+        .any(|&vk| unsafe { GetAsyncKeyState(vk) < 0 })
+}
+
+pub(crate) fn send_return(
+    still_current: impl FnOnce() -> bool,
+) -> Result<(), clipboard_delivery::DispatchError> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT};
+
+    const VK_RETURN_CODE: u16 = 0x0D;
+    if any_windows_modifier_down() {
+        log::info!("[insertion] skipping Windows post-insert Return while modifier key is held");
+        return Err(clipboard_delivery::DispatchError::NotSent);
+    }
+    if !still_current() {
+        log::info!(
+            "[insertion] skipping Windows post-insert Return because target/session guard failed"
+        );
+        return Err(clipboard_delivery::DispatchError::NotSent);
+    }
+
+    let inputs = [
+        windows_key_input(VK_RETURN_CODE, false, false),
+        windows_key_input(VK_RETURN_CODE, false, true),
+    ];
+    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) } as usize;
+    if sent == inputs.len() {
+        return Ok(());
+    }
+    let os_error = std::io::Error::last_os_error();
+    log::warn!(
+        "[insertion] Windows SendInput return sent {sent}/{} events: {os_error}",
+        inputs.len()
+    );
+    if sent == 0 {
+        return Err(clipboard_delivery::DispatchError::NotSent);
+    }
+    let release = [windows_key_input(VK_RETURN_CODE, false, true)];
+    let _ = unsafe { SendInput(&release, std::mem::size_of::<INPUT>() as i32) };
+    Err(clipboard_delivery::DispatchError::OutcomeUnknown)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn crlf_sendinput_success_uses_expected_typed_count() {
-        let text = "a\r\nb";
-        let expected = crate::unicode_keystroke::expected_sendinput_typed_chars(text);
-        let status = map_sendinput_type_result(text, Ok(expected));
-        assert_eq!(status, InsertStatus::Inserted);
-        assert_eq!(expected, 4);
-    }
-
-    #[test]
-    fn crlf_sendinput_partial_mismatch_remains_uncertain() {
-        let text = "a\r\nb";
-        let expected = crate::unicode_keystroke::expected_sendinput_typed_chars(text);
-        let mismatched = 3;
-        assert_ne!(mismatched, expected);
-        let status = map_sendinput_type_result(text, Ok(mismatched));
-        assert_eq!(status, InsertStatus::PasteSent);
-    }
-
-    #[test]
-    fn sendinput_zero_chars_failure_returns_failed() {
-        let text = "hello";
-        assert_eq!(map_sendinput_type_result(text, Ok(0)), InsertStatus::Failed);
-        assert_eq!(
-            map_sendinput_type_result(
-                text,
-                Err(crate::unicode_keystroke::TypeError::SendInputFailed(
-                    "blocked".into()
-                )),
-            ),
-            InsertStatus::Failed
-        );
-    }
-
-    #[test]
-    fn sendinput_partial_error_remains_uncertain() {
-        let text = "hello";
-        assert_eq!(
-            map_sendinput_type_result(
-                text,
-                Err(crate::unicode_keystroke::TypeError::Partial {
-                    typed_chars: 2,
-                    source: Box::new(crate::unicode_keystroke::TypeError::SendInputFailed(
-                        "interrupted".into()
-                    )),
-                }),
-            ),
-            InsertStatus::PasteSent
-        );
-    }
-
     #[test]
     fn windows_paste_vks_match_configured_shortcut() {
         assert_eq!(

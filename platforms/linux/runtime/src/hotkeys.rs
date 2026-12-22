@@ -171,6 +171,10 @@ fn spawn_with_bus(deps: HotkeyRuntimeDeps, dbus_available: bool) -> Option<Hotke
                         wake_dirty.store(true, Ordering::Release);
                         wake_thread.unpark();
                     }
+                    openless_core::BackendEventKind::DictationStateChanged(_)
+                    | openless_core::BackendEventKind::DictationJobsChanged(_) => {
+                        wake_thread.unpark();
+                    }
                     openless_core::BackendEventKind::BackendStopping => {
                         wake_stop.store(true, Ordering::Release);
                         wake_thread.unpark();
@@ -296,6 +300,7 @@ fn run_hotkey_loop(
                         dispatcher.dispatch_all(router.release_all_held(Instant::now()));
                         deps.discovery.set_hotkey_capturing(true, Some(pre_capture));
                         deps.global.drain();
+                        connections.sync_enter_finish(false);
                         connections.release_fcitx_and_drain();
                         connections.stop_x11_for_capture();
                         dispatcher.clear_translation_arm();
@@ -390,6 +395,10 @@ fn run_hotkey_loop(
         ) {
             continue;
         }
+
+        let desired_enter_finish =
+            lease.owner().is_none() && deps.backend.dictation_enter_finish_target().is_some();
+        connections.sync_enter_finish(desired_enter_finish);
 
         let current_status = platform_state.hotkey_status();
         if last_published_status.as_ref() != Some(&current_status) {

@@ -24,6 +24,10 @@ pub use crate::types::{HistorySource, PolishMode};
 /// Compatibility value for "keep local ASR loaded": never auto-unload; unload only on explicit action or process exit.
 pub const LOCAL_ASR_KEEP_LOADED_FOREVER_SECS: u32 = 86_400;
 
+/// Maximum configurable delay (ms) before optionally pressing Return after
+/// ordinary non-streaming whole-text foreground insertion succeeds.
+pub const AUTO_ENTER_AFTER_INSERT_MAX_DELAY_MS: u32 = 1_000;
+
 /// Recognition pipeline mode (issue #902): `traditional` = two-stage ASR +
 /// LLM polish; `multimodal` = one multimodal model turns audio + prompt
 /// into final text in a single step; `deepseek` uses the dedicated suite. All configs use isolated
@@ -472,6 +476,12 @@ pub struct UserPreferences {
     /// Continuous-silence threshold after speech, in seconds. Options 1 / 1.5 / 2 / 3 / 4 / 5, default 3.
     #[serde(default = "default_silence_auto_stop_seconds")]
     pub silence_auto_stop_seconds: f32,
+    /// Toggle-mode opt-in: while dictation recording is active in Toggle mode,
+    /// pressing plain Enter (without modifiers) finishes and submits the
+    /// recording. Default off; preserves original hotkey, Esc cancel,
+    /// modifier+Enter, and idle Enter semantics.
+    #[serde(default)]
+    pub enter_to_finish_recording: bool,
     /// Recording input device name. Empty string = system default microphone.
     #[serde(default)]
     pub microphone_device_name: String,
@@ -527,6 +537,17 @@ pub struct UserPreferences {
     /// insert wherever the cursor currently sits (desktop macOS / Windows).
     #[serde(default)]
     pub insert_at_current_cursor: bool,
+    /// Opt-in: after ordinary non-streaming whole-text foreground insertion
+    /// succeeds, send a single plain Return keystroke. Default off; never
+    /// alters text newline semantics and never fires on empty, failed,
+    /// copy-fallback, uncertain, focus/session-changed, streaming, material,
+    /// or non-foreground deliveries.
+    #[serde(default)]
+    pub auto_enter_after_insert: bool,
+    /// Configurable delay in milliseconds (0..=1000) before sending the single
+    /// Return keystroke when `auto_enter_after_insert` is enabled.
+    #[serde(default)]
+    pub auto_enter_after_insert_delay_ms: u32,
     /// Whether to restore the user's original clipboard after a successful
     /// Windows/Linux paste. Default true matches historical behavior; when
     /// off, the dictated text stays on the clipboard so users can recover it
@@ -1157,6 +1178,7 @@ impl UserPreferences {
             audio_cue_on_record: true,
             silence_auto_stop_enabled: false,
             silence_auto_stop_seconds: default_silence_auto_stop_seconds(),
+            enter_to_finish_recording: false,
             microphone_device_name: String::new(),
             voice_activation_enabled: false,
             voice_activation_hotkey_linked: false,
@@ -1174,6 +1196,8 @@ impl UserPreferences {
             llm_thinking_enabled: false,
             use_system_proxy: true,
             insert_at_current_cursor: false,
+            auto_enter_after_insert: false,
+            auto_enter_after_insert_delay_ms: 0,
             restore_clipboard_after_paste: true,
             paste_shortcut: PasteShortcut::default(),
             allow_non_tsf_insertion_fallback: true,

@@ -105,14 +105,8 @@ use openless_windows::permissions;
     path = "../../../platforms/windows/host/src/selection.rs"
 )]
 mod selection;
-#[cfg_attr(
-    target_os = "macos",
-    path = "../../../platforms/macos/host/src/unicode_keystroke.rs"
-)]
-#[cfg_attr(
-    target_os = "windows",
-    path = "../../../platforms/windows/host/src/unicode_keystroke.rs"
-)]
+#[cfg(target_os = "macos")]
+#[path = "../../../platforms/macos/host/src/unicode_keystroke.rs"]
 mod unicode_keystroke;
 
 #[cfg(target_os = "macos")]

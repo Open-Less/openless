@@ -81,6 +81,7 @@ pub enum LinuxHotkeyEvent {
     SwitchStylePressed,
     SkipAutoStylePressed,
     OpenAppPressed,
+    RecordingEnterFinish,
     StylePackPressed {
         symbol: u32,
         states: u32,
@@ -469,6 +470,7 @@ fn event_from_signal(
         ("SwitchStyleEvent", true) => Some(LinuxHotkeyEvent::SwitchStylePressed),
         ("SkipAutoStyleEvent", true) => Some(LinuxHotkeyEvent::SkipAutoStylePressed),
         ("OpenAppEvent", true) => Some(LinuxHotkeyEvent::OpenAppPressed),
+        ("RecordingEnterFinishEvent", true) => Some(LinuxHotkeyEvent::RecordingEnterFinish),
         ("StylePackHotkeyEvent", true) => {
             Some(LinuxHotkeyEvent::StylePackPressed { symbol, states })
         }
@@ -640,6 +642,14 @@ mod tests {
         assert_eq!(
             event_from_signal("OpenAppEvent", 13, 14, true, at, &press_ids),
             Some(LinuxHotkeyEvent::OpenAppPressed)
+        );
+        assert_eq!(
+            event_from_signal("RecordingEnterFinishEvent", 0xff0d, 0, true, at, &press_ids),
+            Some(LinuxHotkeyEvent::RecordingEnterFinish)
+        );
+        assert_eq!(
+            event_from_signal("RecordingEnterFinishEvent", 0xff0d, 0, false, at, &press_ids),
+            None
         );
         assert_eq!(
             event_from_signal("StylePackHotkeyEvent", 15, 16, true, at, &press_ids),

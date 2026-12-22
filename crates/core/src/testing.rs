@@ -937,6 +937,7 @@ pub enum FixtureInsertionAction {
     Prepare(SessionId),
     Write { session_id: SessionId, text: String },
     Insert { session_id: SessionId, text: String },
+    SendReturn(SessionId),
     Copy { session_id: SessionId, text: String },
     Cancel(SessionId),
 }
@@ -1024,6 +1025,14 @@ impl TextInsertionSession for FixtureTextInsertionSession {
             });
         let outcome = self.outcome.clone();
         Box::pin(async move { outcome })
+    }
+
+    fn send_return_after_insert(&self) -> BoxFuture<'static, Result<bool, BackendError>> {
+        self.actions
+            .lock()
+            .expect("fixture inserter lock poisoned")
+            .push(FixtureInsertionAction::SendReturn(self.session_id));
+        Box::pin(async { Ok(true) })
     }
 
     fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {

@@ -29,9 +29,16 @@ def self_test():
     p.text, p.cursor, p.anchor = 'aね🙂', 3, 3
     assert p.ready()
     before = p.snapshot()
+    after_text = p.text[:p.cursor] + 'ok' + p.text[p.cursor:]
+    expected_after = (p.epoch, after_text, p.cursor + 2, p.cursor + 2)
+    p.text, p.cursor, p.anchor = after_text, p.cursor + 2, p.cursor + 2
+    assert p.ready() and p.snapshot() == expected_after
+    p.cursor -= 1
+    assert p.snapshot() != expected_after
+    p.cursor += 1
     p.anchor = 0
     assert not p.ready()
-    p.anchor = 3
+    p.anchor = p.cursor
     p.purpose = 8
     assert not p.ready()
     p.purpose = 0
@@ -39,7 +46,7 @@ def self_test():
     assert not p.ready()
     p.hints = 0
     p.invalidate()
-    assert before != p.snapshot() and not p.ready()
+    assert before != p.snapshot() and p.snapshot() != expected_after and not p.ready()
     print('IBus proof self-test passed')
 
 if '--self-test' in sys.argv:
@@ -53,7 +60,7 @@ IBus.init()
 bus = IBus.Bus.new()
 if not bus.is_connected():
     sys.exit(2)
-engines, tickets = [], {}
+engines, tickets, return_tickets = [], {}, {}
 loop = GLib.MainLoop()
 
 def reply(request, result):
@@ -126,10 +133,14 @@ def dispatch(request):
             tickets[ticket] = selected[0], selected[0].proof.snapshot()
             reply(request, ticket)
     elif op == 'cancel':
-        tickets.pop(request.get('ticket'), None)
+        ticket = request.get('ticket')
+        tickets.pop(ticket, None)
+        return_tickets.pop(ticket, None)
         reply(request, True)
     elif op == 'commit':
-        target = tickets.pop(request.get('ticket'), None)  # consume BEFORE dispatch
+        ticket = request.get('ticket')
+        target = tickets.pop(ticket, None)  # consume BEFORE dispatch
+        return_tickets.pop(ticket, None)
         text = request.get('text', '')
         if (not target or not isinstance(text, str) or '\x00' in text or len(text) > 65536
                 or not target[0].proof.ready() or target[0].proof.snapshot() != target[1]):
@@ -147,6 +158,8 @@ def dispatch(request):
                 attempts[0] += 1
                 p = engine.proof
                 if p.ready() and p.epoch == epoch and p.text == expected and p.cursor == p.anchor == cursor + len(text):
+                    if ticket and len(return_tickets) < 256:
+                        return_tickets[ticket] = (engine, (epoch, expected, cursor + len(text), cursor + len(text)))
                     reply(request, 'inserted')
                     return False
                 if attempts[0] >= 10 or not p.focused or p.epoch != epoch:
@@ -154,6 +167,18 @@ def dispatch(request):
                     return False
                 return True
             GLib.timeout_add(50, receipt)
+    elif op == 'send_return':
+        target = return_tickets.pop(request.get('ticket'), None)
+        if not target:
+            reply(request, False)
+        else:
+            engine, expected_snapshot = target
+            if not engine.proof.ready() or engine.proof.snapshot() != expected_snapshot:
+                reply(request, False)
+            else:
+                engine.forward_key_event(IBus.KEY_Return, 0, 0)
+                engine.forward_key_event(IBus.KEY_Return, 0, IBus.ModifierType.RELEASE_MASK)
+                reply(request, True)
     else:
         reply(request, None)
     return False

@@ -172,6 +172,10 @@ public:
                                    openless_hotkeys::kModifierMask) |
                                   (origStates & openless_hotkeys::kMod5Bit);
                     if (!isPress) {
+                        if (physicalEnterFinish_.release(keyId)) {
+                            consumeReleasedKey(keyEvent, physicalEnterFinish_.sym);
+                            return;
+                        }
                         if (physicalTranslation_.release(keyId)) {
                             translationModifierEvent(physicalTranslation_.sym, physicalTranslation_.states, false);
                         }
@@ -232,6 +236,7 @@ public:
                             return;
                         }
                         for (const auto *latch : {
+                                 &physicalEnterFinish_,
                                  &physicalSwitchStyle_, &physicalSkipAutoStyle_,
                                  &physicalQa_, &physicalQuickNote_,
                                  &physicalSelectionPolish_, &physicalOpenApp_,
@@ -440,6 +445,13 @@ public:
                             }
                         }
                     }
+                    if (recordingEnterFinish_ && !dictationTriggerHeld_ && isPress &&
+                        !repeat && sym == FcitxKey_Return && states == 0) {
+                        physicalEnterFinish_.down(keyId, sym, 0u);
+                        recordingEnterFinishEvent(sym, 0u, true);
+                        keyEvent.filterAndAccept();
+                        return;
+                    }
                 }));
 
         eventHandlers_.push_back(instance_->watchEvent(EventType::InputContextFocusOut,
@@ -488,6 +500,7 @@ public:
     // Let the focused shortcut editor receive the physical events unchanged.
     // Unique-name lifetime, not a sticky global boolean, handles a crashed UI backend.
     void beginShortcutCapture() {
+        recordingEnterFinish_ = false;
         releaseLatchedHotkeys();
         captureOwner_ = currentMessage()->sender();
         captureWatch_ = captureWatcher_->watchService(captureOwner_,
@@ -660,6 +673,20 @@ public:
             dictationEpoch_[ticket] != focusEpoch_ || text.size() > 256*1024 ||
             text.find('\0') != std::string::npos || utf8::lengthValidated(text) == utf8::INVALID_LENGTH) return false;
         found->second->commitString(text);
+        return true;
+    }
+
+    bool sendReturnDictationTarget(const std::string &ticket) {
+        auto found = dictationTargets_.find(ticket);
+        if (found == dictationTargets_.end() || materialTargets_.count(ticket) ||
+            !found->second->hasFocus() ||
+            found->second->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive) ||
+            dictationEpoch_[ticket] != focusEpoch_) {
+            return false;
+        }
+        const Key ret(FcitxKey_Return, KeyStates{});
+        found->second->forwardKey(ret, false);
+        found->second->forwardKey(ret, true);
         return true;
     }
 
@@ -969,6 +996,10 @@ public:
         persistRawHotkey("OpenApp", sym, states);
     }
 
+    void setRecordingEnterFinish(bool enabled) {
+        recordingEnterFinish_ = enabled;
+    }
+
     void setStylePackHotkeys(
         const std::vector<dbus::DBusStruct<std::string, uint32_t, uint32_t>> &bindings) {
         releaseLatch(physicalStylePack_, [this](uint32_t s, uint32_t st, bool p) {
@@ -1138,6 +1169,7 @@ public:
     FCITX_OBJECT_VTABLE_METHOD(focusedInputProgram, "GetFocusedInputProgram", "", "s");
     FCITX_OBJECT_VTABLE_METHOD(dictationTargetSurrounding, "DictationTargetSurrounding", "s", "s");
     FCITX_OBJECT_VTABLE_METHOD(commitDictationTarget, "CommitDictationTarget", "ss", "b");
+    FCITX_OBJECT_VTABLE_METHOD(sendReturnDictationTarget, "SendReturnDictationTarget", "s", "b");
     FCITX_OBJECT_VTABLE_METHOD(cancelDictationTarget, "CancelDictationTarget", "s", "b");
     FCITX_OBJECT_VTABLE_METHOD(captureAskTarget, "CaptureAskTarget", "s", "b");
     FCITX_OBJECT_VTABLE_METHOD(askTargetSelection, "AskTargetSelection", "s", "s");
@@ -1163,6 +1195,7 @@ public:
     FCITX_OBJECT_VTABLE_METHOD(setSwitchStyleHotkeyRaw, "SetSwitchStyleHotkeyRaw", "uu", "");
     FCITX_OBJECT_VTABLE_METHOD(setSkipAutoStyleHotkeyRaw, "SetSkipAutoStyleHotkeyRaw", "uu", "");
     FCITX_OBJECT_VTABLE_METHOD(setOpenAppHotkeyRaw, "SetOpenAppHotkeyRaw", "uu", "");
+    FCITX_OBJECT_VTABLE_METHOD(setRecordingEnterFinish, "SetRecordingEnterFinish", "b", "");
     FCITX_OBJECT_VTABLE_METHOD(setStylePackHotkeys, "SetStylePackHotkeys", "a(suu)", "");
     FCITX_OBJECT_VTABLE_METHOD(getSelectionText, "GetSelectionText", "", "s");
     FCITX_OBJECT_VTABLE_METHOD(getSurroundingText, "GetSurroundingText", "", "s");
@@ -1177,11 +1210,13 @@ public:
     FCITX_OBJECT_VTABLE_SIGNAL(switchStyleEvent, "SwitchStyleEvent", "uub");
     FCITX_OBJECT_VTABLE_SIGNAL(skipAutoStyleEvent, "SkipAutoStyleEvent", "uub");
     FCITX_OBJECT_VTABLE_SIGNAL(openAppEvent, "OpenAppEvent", "uub");
+    FCITX_OBJECT_VTABLE_SIGNAL(recordingEnterFinishEvent, "RecordingEnterFinishEvent", "uub");
     FCITX_OBJECT_VTABLE_SIGNAL(stylePackHotkeyEvent, "StylePackHotkeyEvent", "uub");
 
     Instance *instance() { return instance_; }
 
     void reloadConfig() override {
+        recordingEnterFinish_ = false;
         releaseLatchedHotkeys();
         readAsIni(config_, configFile());
         // 加载原始 sym/states（含既有 CustomDictationKey 配置升级读取）
@@ -1564,6 +1599,7 @@ private:
         });
         physicalSwitchStyle_.clear();
         physicalSkipAutoStyle_.clear();
+        physicalEnterFinish_.clear();
         switchStyleCombined_ = false;
         skipAutoStyleCombined_ = false;
     }
@@ -1625,7 +1661,8 @@ private:
     openless_hotkeys::PressLatch physicalDictation_, physicalTranslation_,
         physicalSwitchStyle_, physicalSkipAutoStyle_, physicalQa_,
         physicalQuickNote_, physicalSelectionPolish_, physicalOpenApp_,
-        physicalStylePack_;
+        physicalStylePack_, physicalEnterFinish_;
+    bool recordingEnterFinish_ = false;
     uint64_t focusEpoch_ = 0;
     std::unordered_map<std::string,uint64_t> dictationEpoch_;
     bool dictationTriggerHeld_;

@@ -10,6 +10,7 @@ use shift_translation::ShiftTranslationGesture;
 pub use shift_translation::{ShiftTranslationContext, ShiftTranslationSource};
 pub type SkipAutoStyleSource =
     Arc<dyn Fn() -> Option<(ShiftTranslationContext, HotkeyTrigger)> + Send + Sync>;
+pub type EnterFinishSource = Arc<dyn Fn() -> Option<openless_core::SessionId> + Send + Sync>;
 
 use crate::types::HotkeyTrigger;
 use crate::types::{HotkeyAdapterKind, HotkeyBinding, HotkeyCapability, HotkeyInstallError};
@@ -47,6 +48,8 @@ mod tests {
                 shift_gesture: parking_lot::Mutex::new(
                     crate::hotkey::shift_translation::ShiftTranslationGesture::default(),
                 ),
+                enter_finish_source: RwLock::new(None),
+                enter_finish_captured: AtomicBool::new(false),
                 recording_active: AtomicBool::new(false),
                 recording_fn_held: AtomicBool::new(false),
                 recording_fn_combined: AtomicBool::new(false),
@@ -265,6 +268,7 @@ pub trait HotkeyAdapter: Send + Sync {
     }
     fn set_shift_translation_source(&self, _source: ShiftTranslationSource) {}
     fn set_skip_auto_style_source(&self, _source: SkipAutoStyleSource) {}
+    fn set_enter_finish_source(&self, _source: EnterFinishSource) {}
     fn set_recording_active(&self, _active: bool) {}
     fn shutdown(&self) {}
 }
@@ -286,6 +290,8 @@ struct Shared {
     skip_style_gesture: parking_lot::Mutex<ShiftTranslationGesture>,
     shift_source: RwLock<Option<ShiftTranslationSource>>,
     shift_gesture: parking_lot::Mutex<ShiftTranslationGesture>,
+    enter_finish_source: RwLock<Option<EnterFinishSource>>,
+    enter_finish_captured: AtomicBool,
     recording_active: AtomicBool,
     recording_fn_held: AtomicBool,
     recording_fn_combined: AtomicBool,
@@ -331,6 +337,10 @@ impl HotkeyMonitor {
 
     pub fn set_shift_translation_source(&self, source: ShiftTranslationSource) {
         self.adapter.set_shift_translation_source(source);
+    }
+
+    pub fn set_enter_finish_source(&self, source: EnterFinishSource) {
+        self.adapter.set_enter_finish_source(source);
     }
 
     pub fn kind(&self) -> HotkeyAdapterKind {
@@ -456,6 +466,8 @@ where
         shift_gesture: parking_lot::Mutex::new(
             crate::hotkey::shift_translation::ShiftTranslationGesture::default(),
         ),
+        enter_finish_source: RwLock::new(None),
+        enter_finish_captured: AtomicBool::new(false),
         recording_active: AtomicBool::new(false),
         recording_fn_held: AtomicBool::new(false),
         recording_fn_combined: AtomicBool::new(false),
@@ -575,6 +587,9 @@ fn reset_shared_held_state(shared: &Shared) {
         .store(false, std::sync::atomic::Ordering::SeqCst);
     shared
         .recording_fn_combined
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    shared
+        .enter_finish_captured
         .store(false, std::sync::atomic::Ordering::SeqCst);
     shared.shift_gesture.lock().reset();
     shared.skip_style_gesture.lock().reset();
@@ -939,6 +954,13 @@ pub(crate) mod platform {
             self.shared.skip_style_gesture.lock().reset();
         }
 
+        fn set_enter_finish_source(&self, source: super::EnterFinishSource) {
+            *self.shared.enter_finish_source.write() = Some(source);
+            self.shared
+                .enter_finish_captured
+                .store(false, Ordering::SeqCst);
+        }
+
         fn reset_held_state(&self) {
             reset_shared_held_state(&self.shared);
         }
@@ -1006,6 +1028,7 @@ pub(crate) mod platform {
     const NON_FN_MODIFIER_MASK: CgEventFlags =
         FLAG_MASK_SHIFT | FLAG_MASK_CONTROL | FLAG_MASK_ALTERNATE | FLAG_MASK_COMMAND;
 
+    const RETURN_KEYCODE: i64 = 36;
     const ESC_KEYCODE: i64 = 53;
     const FN_KEYCODE: i64 = 63;
     const NX_SUBTYPE_AUX_CONTROL_BUTTONS: i16 = 8;
@@ -1054,6 +1077,7 @@ pub(crate) mod platform {
 
     fn set_shared_recording_active(shared: &Shared, active: bool) {
         shared.recording_active.store(active, Ordering::SeqCst);
+        shared.enter_finish_captured.store(false, Ordering::SeqCst);
         shared.shift_gesture.lock().reset();
         shared.skip_style_gesture.lock().reset();
         if active {
@@ -1378,6 +1402,13 @@ pub(crate) mod platform {
                     note_companion_key_down(ctx);
                     return std::ptr::null_mut();
                 }
+                let repeat =
+                    unsafe { CGEventGetIntegerValueField(event, KEYBOARD_EVENT_AUTOREPEAT) } != 0;
+                if handle_enter_finish_key(ctx, keycode, flags, true, repeat) {
+                    crate::side_aware_combo::handle_companion_key_down();
+                    note_companion_key_down(ctx);
+                    return std::ptr::null_mut();
+                }
                 handle_key_down(ctx, keycode);
                 if keycode == ESC_KEYCODE && esc_exclusive() {
                     return std::ptr::null_mut();
@@ -1386,6 +1417,9 @@ pub(crate) mod platform {
             KEY_UP => {
                 if crate::side_aware_combo::platform::dispatch_keycode(keycode, false, flags, false)
                 {
+                    return std::ptr::null_mut();
+                }
+                if handle_enter_finish_key(ctx, keycode, flags, false, false) {
                     return std::ptr::null_mut();
                 }
             }
@@ -1805,6 +1839,54 @@ pub(crate) mod platform {
         }
     }
 
+    fn handle_enter_finish_key(
+        ctx: &CallbackContext,
+        keycode: i64,
+        flags: CgEventFlags,
+        pressed: bool,
+        repeat: bool,
+    ) -> bool {
+        if keycode != RETURN_KEYCODE {
+            return false;
+        }
+        if !pressed {
+            return ctx
+                .shared
+                .enter_finish_captured
+                .swap(false, Ordering::AcqRel);
+        }
+        if ctx.shared.enter_finish_captured.load(Ordering::Acquire) {
+            return true;
+        }
+        if repeat {
+            return false;
+        }
+        // Only plain unmodified Return may finish Toggle-mode recording.
+        // Preserve Shift/Ctrl/Opt/Cmd/Fn+Return and held-trigger combinations.
+        let modified = (flags & (NON_FN_MODIFIER_MASK | FLAG_MASK_SECONDARY_FN)) != 0
+            || ctx.shared.trigger_held.load(Ordering::SeqCst);
+        if modified {
+            return false;
+        }
+        let session_id = ctx
+            .shared
+            .enter_finish_source
+            .read()
+            .as_ref()
+            .and_then(|source| source());
+        let Some(session_id) = session_id else {
+            return false;
+        };
+        ctx.shared
+            .enter_finish_captured
+            .store(true, Ordering::Release);
+        send_or_log(
+            &ctx.shared.tx.lock(),
+            HotkeyEvent::RecordingEnterFinish(session_id),
+        );
+        true
+    }
+
     fn handle_key_down(ctx: &CallbackContext, keycode: i64) {
         crate::side_aware_combo::handle_companion_key_down();
         if keycode == ESC_KEYCODE {
@@ -1956,6 +2038,8 @@ pub(crate) mod platform {
                 shift_gesture: parking_lot::Mutex::new(
                     crate::hotkey::shift_translation::ShiftTranslationGesture::default(),
                 ),
+                enter_finish_source: RwLock::new(None),
+                enter_finish_captured: AtomicBool::new(false),
                 recording_active: AtomicBool::new(false),
                 recording_fn_held: AtomicBool::new(false),
                 recording_fn_combined: AtomicBool::new(false),
@@ -4236,6 +4320,56 @@ pub(crate) mod platform {
                     HotkeyEvent::SelectionPolishShortcutPressed,
                     HotkeyEvent::SelectionPolishShortcutReleased,
                 ]
+            );
+        }
+
+        #[test]
+        fn macos_enter_finish_captures_plain_return_only_when_active_and_unmodified() {
+            let state = shared(HotkeyTrigger::RightOption);
+            let active_session = Arc::new(parking_lot::Mutex::new(None::<openless_core::SessionId>));
+            let source_slot = Arc::clone(&active_session);
+            *state.enter_finish_source.write() = Some(Arc::new(move || *source_slot.lock()));
+            let (ctx, rx) = callback_context(Arc::clone(&state));
+
+            // Idle: plain Return passes through untouched.
+            assert!(!handle_enter_finish_key(&ctx, RETURN_KEYCODE, 0, true, false));
+            assert!(!handle_enter_finish_key(&ctx, RETURN_KEYCODE, 0, false, false));
+            assert!(drain(&rx).is_empty());
+
+            // Active Toggle session: modifier+Return and non-Return keys pass through.
+            let session_id = openless_core::SessionId::new();
+            *active_session.lock() = Some(session_id);
+            for flags in [
+                FLAG_MASK_SHIFT,
+                FLAG_MASK_CONTROL,
+                FLAG_MASK_ALTERNATE,
+                FLAG_MASK_COMMAND,
+                FLAG_MASK_SECONDARY_FN,
+            ] {
+                assert!(!handle_enter_finish_key(&ctx, RETURN_KEYCODE, flags, true, false));
+                assert!(!handle_enter_finish_key(&ctx, RETURN_KEYCODE, flags, false, false));
+            }
+            assert!(!handle_enter_finish_key(&ctx, 76, 0, true, false)); // Keypad Enter
+            assert!(!handle_enter_finish_key(&ctx, RETURN_KEYCODE, 0, true, true)); // Pre-existing repeat
+            assert!(drain(&rx).is_empty());
+
+            // Held dictation trigger blocks Enter capture.
+            state.trigger_held.store(true, Ordering::SeqCst);
+            assert!(!handle_enter_finish_key(&ctx, RETURN_KEYCODE, 0, true, false));
+            state.trigger_held.store(false, Ordering::SeqCst);
+            assert!(drain(&rx).is_empty());
+
+            // Plain Return down captures once, swallows repeat and matching key-up.
+            assert!(handle_enter_finish_key(&ctx, RETURN_KEYCODE, 0, true, false));
+            assert!(handle_enter_finish_key(&ctx, RETURN_KEYCODE, 0, true, true));
+            *active_session.lock() = None; // Simulates transition to Processing before key-up.
+            assert!(handle_enter_finish_key(&ctx, RETURN_KEYCODE, 0, false, false));
+            // Subsequent idle Return passes through again.
+            assert!(!handle_enter_finish_key(&ctx, RETURN_KEYCODE, 0, true, false));
+            assert!(!handle_enter_finish_key(&ctx, RETURN_KEYCODE, 0, false, false));
+            assert_eq!(
+                drain(&rx),
+                vec![HotkeyEvent::RecordingEnterFinish(session_id)]
             );
         }
     }

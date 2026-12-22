@@ -99,8 +99,26 @@ impl TextInserter {
         expected_clipboard: Option<u64>,
         still_current: impl FnMut() -> bool,
     ) -> InsertStatus {
+        self.insert_guarded_with_certainty(
+            text,
+            restore,
+            shortcut,
+            expected_clipboard,
+            still_current,
+        )
+        .status
+    }
+
+    pub(crate) fn insert_guarded_with_certainty(
+        &self,
+        text: &str,
+        restore: bool,
+        shortcut: PasteShortcut,
+        expected_clipboard: Option<u64>,
+        still_current: impl FnMut() -> bool,
+    ) -> clipboard_delivery::PasteDeliveryResult {
         let mut clipboard = NativeClipboardDelivery::new(shortcut);
-        clipboard_delivery::insert_with(
+        clipboard_delivery::insert_with_certainty(
             &mut clipboard,
             text,
             restore,

@@ -104,6 +104,7 @@ answers = [
     "接着运行 cargo test --locked。",
     "按住期间保留 snake_case。",
     "Ctrl+K 用于测试长按。",
+    "仅用回车结束录音，不能把换行送进编辑器。",
     "切回原窗口也不能沿用旧目标。",
     "不得送到刚切换的窗口。",
 ]
@@ -175,7 +176,7 @@ done
 grep -Eq '"targetAvailable": *true' access.json
 printf 'clipboard sentinel' | xclip -i -selection clipboard 2>clipboard.log
 stdbuf -oL xprop -spy -root _NET_ACTIVE_WINDOW >focus.log &
-for round in 1 2 3 4; do
+for round in 1 2 3 4 5; do
   test "$(xdotool getactivewindow)" = "$editor"
   case $round in
     1) xdotool key F9 ;;
@@ -185,6 +186,11 @@ for round in 1 2 3 4; do
       call update_setting_fields <<<'{"edits":{"/hotkey/mode":"hold","/dictationHotkey":{"primary":"K","modifiers":["ctrl"]}}}' >/dev/null
       sleep .15
       xdotool keydown Control_L keydown k
+      ;;
+    5)
+      call update_setting_fields <<<'{"edits":{"/hotkey/mode":"toggle","/enterToFinishRecording":true,"/dictationHotkey":{"primary":"F9","modifiers":[]}}}' >/dev/null
+      sleep .15
+      xdotool key F9
       ;;
   esac
   wait_phase Recording
@@ -198,6 +204,7 @@ for round in 1 2 3 4; do
     2) timeout 5 "$app" --toggle-dictation ;;
     3) xdotool keyup F9 ;;
     4) xdotool keyup k ;;
+    5) xdotool key Return ;;
   esac
   wait_phase Idle
   for i in {1..100}; do
@@ -224,9 +231,9 @@ done
 xmessage -title "OpenLess X11 fixture" "Window without AT-SPI" >/dev/null 2>&1 &
 other=$(timeout 5 xdotool search --sync --onlyvisible --name '^OpenLess X11 fixture$' | head -1)
 second=$(timeout 5 xdotool search --sync --onlyvisible --name '^OpenLess secondary fixture$' | head -1)
-call update_setting_fields <<<'{"edits":{"/dictationHotkey":{"primary":"F9","modifiers":[]}}}' >/dev/null
+call update_setting_fields <<<'{"edits":{"/hotkey/mode":"hold","/dictationHotkey":{"primary":"F9","modifiers":[]}}}' >/dev/null
 timeout 5 xdotool windowactivate --sync "$editor"
-for round in 5 6; do
+for round in 6 7; do
   for i in {1..50}; do
     if call get_linux_text_access_status <<<'{}' >access.json && grep -Eq '"targetAvailable": *true' access.json; then break; fi
     sleep .1
@@ -235,7 +242,7 @@ for round in 5 6; do
   sleep .15
   xdotool keydown F9
   wait_phase Recording
-  if (( round == 5 )); then
+  if (( round == 6 )); then
     timeout 5 xdotool windowactivate --sync "$other"
     sleep .2
     timeout 5 xdotool windowactivate --sync "$editor"
@@ -263,13 +270,13 @@ assert entries[0]["insertStatus"] == "failed", entries[0]["insertStatus"]
 CHECK
   test "$(xdotool getactivewindow)" = "$expected_window"
   test "$(xclip -o -selection clipboard)" = "clipboard sentinel"
-  cmp expected4 editor
+  cmp expected5 editor
   test ! -e misdirected
   test "$(cat requests)" = "$round"
 done
 timeout 6 "$app" ctl quit
 wait "$pid"
-cmp expected4 editor
+cmp expected5 editor
 test ! -e misdirected
-echo "PASS Linux desktop persisted Auto (tap and hold), CLI and chord Hold: isolated microphone, wallet and local ASR, four exact GTK edits, both focus switches rejected"
+echo "PASS Linux desktop persisted Auto (tap and hold), CLI and chord Hold: isolated microphone, wallet and local ASR, five exact GTK edits including Toggle + Enter, both focus switches rejected"
 SESSION

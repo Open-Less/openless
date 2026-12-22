@@ -386,6 +386,12 @@ impl Platform {
                         Some((active_context(&weak, false)?, key))
                     }));
                 }
+                {
+                    let weak = Arc::downgrade(&core);
+                    monitor.set_enter_finish_source(Arc::new(move || {
+                        weak.upgrade()?.dictation_enter_finish_target()
+                    }));
+                }
                 status.adapter = monitor.kind();
                 status.state = HotkeyStatusState::Installed;
                 bindings.modifier = Some(monitor);
@@ -503,6 +509,11 @@ impl Platform {
                 ),
                 HotkeyEvent::SkipAutoStyleTapped(c) => {
                     report(&core, crate::capsule_picker::toggle(&core, c.session_id))
+                }
+                HotkeyEvent::RecordingEnterFinish(session_id) => {
+                    runtime::spawn(async move {
+                        report(&core, core.finish_dictation_by_enter(session_id).await);
+                    });
                 }
                 HotkeyEvent::TranslationModifierPressed => {
                     runtime::spawn(action(core, Shortcut::Translate));
