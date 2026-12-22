@@ -89,6 +89,7 @@ done
 
 "$ANDROID_ROOT/gradlew" -p "$ANDROID_ROOT" :app:assembleDebug --no-daemon --max-workers=1 --no-parallel \
   -PopenlessLocalDebugAcceptance=I_ACCEPT_INCOMPLETE_NATIVE_DEBUG \
+  -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
   -PopenlessNativeStage="$stage" -PopenlessAbis=arm64-v8a \
   -PopenlessBuildRoot="$work/gradle" > "$work/gradle-debug.log" 2>&1
 apk="$work/gradle/app/outputs/apk/debug/app-debug.apk"

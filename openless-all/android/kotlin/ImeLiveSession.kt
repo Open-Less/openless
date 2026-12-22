@@ -104,6 +104,7 @@ class ImeLiveSession(
     // service also refuses to start this session for those fields; this is the in-session
     // guard so a stale session can never leak surrounding text into prediction.
     private val contextEnabled: Boolean = true,
+    private val requireNativeFullPinyin: Boolean = true,
 ) {
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "OpenLessImeLive").apply { isDaemon = true } }
     private val closed = AtomicBoolean(false)
@@ -1463,7 +1464,7 @@ class ImeLiveSession(
             } }
             return
         }
-        if (!english && !literalDraft && !toolEditor &&
+        if (requireNativeFullPinyin && !english && !literalDraft && !toolEditor &&
             initialPro.optString("scheme", "full") == "full" && !t9Enabled &&
             ImePinyinRecall.isSpelling(source)) {
             command(JSONObject().put("command", "query_native_candidates")
