@@ -377,6 +377,7 @@ impl Controller {
         events.push(Event::ProPlanned {
             ticket: id,
             queries: queries.iter().map(|q| q.text.clone()).collect(),
+            host_tail_allowed: self.daily.preferences.is_empty() && !special_mode,
             syllables,
         });
         // Separate English / T9 / ordinary composition namespaces.
@@ -703,6 +704,23 @@ impl Controller {
             .collect();
         joint.extend(composed.iter().map(|r| r.text.clone()));
         reserve_exact_and_composed(&mut texts, &exact, &joint, &p.input);
+        // The sentence lattice only completes English after a Chinese span.
+        // Give a standalone prefix a bounded lane in the same rerank/rejection pass.
+        if direct
+            && (3..=16).contains(&folded.len())
+            && !features::syllables().contains(&folded.as_str())
+        {
+            for word in english::completions(&folded, self.lexicon.english_index())
+                .into_iter()
+                .take(3)
+            {
+                if texts.len() < MERGE_COLLECT_CAP
+                    && !texts.iter().any(|(s, _)| s.eq_ignore_ascii_case(word))
+                {
+                    texts.push((word.to_owned(), self.pro.config.penalty));
+                }
+            }
+        }
         // Fair round-robin: an ambiguous T9 path must not consume the entire merge budget
         // before later paths (e.g. ni'hao) contribute even their first candidate.
         for row in 0..16 {

@@ -291,7 +291,7 @@ impl Lexicon {
         }
     }
 
-    fn english_index(&self) -> &BTreeMap<String, u8> {
+    pub(super) fn english_index(&self) -> &BTreeMap<String, u8> {
         self.english.get_or_init(|| {
             self.en
                 .iter()

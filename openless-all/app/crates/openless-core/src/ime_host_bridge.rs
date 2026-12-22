@@ -802,6 +802,8 @@ pub enum Event {
         ticket: Id,
         queries: Vec<String>,
         #[serde(default)]
+        host_tail_allowed: bool,
+        #[serde(default)]
         syllables: Vec<String>,
     },
     AiQueued {
