@@ -29,6 +29,8 @@ pub(super) const EXACT: u8 = 0;
 pub(super) const INITIAL: u8 = 1;
 /// Adjacent-key, slip or transposition repair (`zhemg` -> zheng).
 pub(super) const CORRECTED: u8 = 2;
+/// A complete syllable matched an established fuzzy initial or final pair.
+pub(super) const FUZZY: u8 = 3;
 
 // A completed walk is exact unless it needed an edit; initials are their own
 // tier so a full spelling always outranks an abbreviation of the same span.
@@ -85,6 +87,7 @@ struct Walk<'a> {
     spatial: bool,
     odd: bool,
     paired: bool,
+    fuzzy: bool,
     initials: u8,
     first_end: usize,
 }
@@ -326,6 +329,7 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
             odd: false,
             spatial: false,
             paired: false,
+            fuzzy: false,
         }];
         while let Some(Walk {
             node,
@@ -336,11 +340,12 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
             paired,
             initials,
             first_end,
+            fuzzy,
         }) = stack.pop()
         {
             // A guessed repair is an edit that real touch evidence does not
             // back; coordinates confirm a substitution, so they stay allowed.
-            let correction = touch.is_some() && req.touches.is_empty() && !repair_forbidden;
+            let correction = touch.is_some() && req.touches.is_empty();
             if initials > 0 {
                 if mixed_budget == 0 {
                     continue;
@@ -393,7 +398,7 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                         corrected.extend(
                             node.postings()
                                 .take(32)
-                                .map(|(word, f)| (at, f, word, touch)),
+                                .map(|(word, f)| (at, f, word, touch, fuzzy)),
                         );
                     }
                 } else {
@@ -467,6 +472,7 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                         odd: false,
                         spatial: false,
                         paired: false,
+                        fuzzy,
                     });
                 }
             }
@@ -519,6 +525,7 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                             odd: code.len() == 1,
                             spatial: false,
                             paired: true,
+                            fuzzy,
                         });
                     }
                 }
@@ -550,6 +557,8 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                                 odd: false,
                                 spatial,
                                 paired: false,
+                                fuzzy,
+                        fuzzy,
                             });
                         }
                         // Consecutive initials need lexical support inside a word.
@@ -584,8 +593,46 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                     result.extend(singles);
                 }
             }
+            // Fuzzy matching replaces one complete legal syllable. Only a
+            // posting or a syllable boundary may follow the replacement.
+            if full && touch.is_none() && initials == 0 && req.touches.is_empty()
+                && node.syllable_start() && budget > 0
+            {
+                for syllable in ime_pro::syllables() {
+                    if !raw[at..].starts_with(syllable.as_bytes()) {
+                        continue;
+                    }
+                    let end = at + syllable.len();
+                    let (initial, final_) = ime_pro::split(syllable);
+                    for (group, &(a, b)) in ime_pro::FUZZY.iter().enumerate() {
+                        let part = if group < 5 { initial } else { final_ };
+                        let replacement = if part == a { b } else if part == b { a } else { continue };
+                        let (i, f) = if group < 5 { (replacement, final_) } else { (initial, replacement) };
+                        // Validate against the shared inventory without allocating a query.
+                        if !ime_pro::syllables().iter().any(|s| {
+                            s.len() == i.len() + f.len() && s.starts_with(i) && &s[i.len()..] == f
+                        }) {
+                            continue;
+                        }
+                        let Some(hit) = i.bytes().chain(f.bytes()).try_fold(node, |n, b| n.child(b)) else { continue };
+                        if budget == 0 { break; }
+                        budget -= 1;
+                        corrected.extend(hit.postings().take(32).map(|(word, frequency)|
+                            (end, frequency, word, Some(-480), true)));
+                        let pos = end + usize::from(raw.get(end) == Some(&b'\''));
+                        if let Some(next) = hit.child(b' ').filter(|_| pos < raw.len()) {
+                            stack.push(Walk {
+                                node: next, at: pos, touch: Some(-480), fuzzy: true,
+                                spatial: false, odd: false, paired: false,
+                                initials: 0, first_end: 0,
+                            });
+                        }
+                    }
+                }
+            }
             // One hard edit per path, shared with the spatial channel.
             if full
+                && !repair_forbidden
                 && touch.is_none()
                 && initials == 0
                 && req.touches.is_empty()
@@ -605,6 +652,7 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                         odd: false,
                         spatial: false,
                         paired: false,
+                        fuzzy,
                     });
                 };
                 if let Some(&b) = raw
@@ -649,6 +697,7 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                         odd: false,
                         spatial,
                         paired: false,
+                        fuzzy,
                     });
                 }
             }
@@ -664,6 +713,7 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                             odd: false,
                             spatial: true,
                             paired: false,
+                        fuzzy,
                         });
                     }
                 }
@@ -674,7 +724,7 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
             corrected
                 .into_iter()
                 .take(8)
-                .map(|(end, frequency, word, touch)| Edge {
+                .map(|(end, frequency, word, touch, fuzzy)| Edge {
                     first_end: 0,
                     initials: 0,
                     end,
@@ -683,7 +733,7 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                     source,
                     touch,
                     completion: false,
-                    tier: EXACT,
+                    tier: if fuzzy { FUZZY } else { EXACT },
                     // Approximate-state postings are guesses, never touch evidence.
                     spatial: false,
                 }),

@@ -1207,43 +1207,7 @@ impl<E: HostExecutor> HostBridge<E> {
     }
     /// Read-only native text generation. This path has no editor evidence and performs no write.
     pub fn generate_text_candidates(&mut self, request: TextCandidateRequest) -> TextCandidateReply {
-        let scope = self.controller.transaction.scope();
-        let identity = (Id(scope.editor_generation), Id(scope.context_revision));
-        let base = TextCandidateReply {
-            status: None,
-            generation: identity.0,
-            revision: identity.1,
-            candidates: Vec::new(),
-        };
-        if !self.controller.native_resources_ready {
-            return TextCandidateReply { status: Some(TextCandidateStatus::NativeUnavailable), ..base };
-        }
-        if request.scheme != crate::ime_pro::Scheme::Full
-            || !short_text(&request.raw, 128)
-            || !short_text(&request.context, 128)
-        {
-            return TextCandidateReply { status: Some(TextCandidateStatus::NativeUnsupported), ..base };
-        }
-        self.controller.native_engine.mode = crate::ime_native::Mode::Keys(request.scheme);
-        match self.controller.native_engine.generate_text(
-            &request.raw,
-            &request.context,
-            scope,
-            self.controller.transaction.policy(),
-        ) {
-            Ok(reply) => TextCandidateReply {
-                status: None,
-                generation: identity.0,
-                revision: identity.1,
-                candidates: reply.choices.into_iter().map(|c| TextCandidate {
-                    id: Id(c.id.0),
-                    text: c.text,
-                    consume_end: c.bytes.end as u32,
-                }).collect(),
-            },
-            Err(crate::ime_native::Reject::Privacy) => TextCandidateReply { status: Some(TextCandidateStatus::NativeUnsupported), ..base },
-            Err(_) => TextCandidateReply { status: Some(TextCandidateStatus::NativeUnavailable), ..base },
-        }
+        self.controller.generate_text_candidates(request)
     }
     /// Registry destruction barrier: drop opaque handles, signal external cancellation and
     /// revoke queued grants. Already-issued native writes must be drained by the adapter.
@@ -1378,7 +1342,23 @@ impl Controller {
             return TextCandidateReply { status: Some(TextCandidateStatus::NativeUnsupported), ..base };
         }
         self.native_engine.mode = crate::ime_native::Mode::Keys(request.scheme);
-        match self.native_engine.generate_text(&request.raw, &request.context, scope, self.transaction.policy()) {
+        let policy = self.transaction.policy();
+        let snapshot = (self.rank32_enabled
+            && !self.learning.is_paused(learning::Class::FrequentWord)
+            && self.rank32_journal.as_ref().is_none_or(|j| j.is_loaded()))
+            .then(|| self.rank32_stats.native_snapshot(
+                policy,
+                scope,
+                self.rank32_schema_id,
+                self.rank32_mode,
+                &request.raw,
+                self.rank32_base_day + self.rank32_started.elapsed().as_secs_f64() / 86400.,
+            ));
+        let version = self.rank32_stats.dirty_version();
+        match self.native_engine.generate_text_with_personal(
+            &request.raw, &request.context, scope, policy,
+            &|_, word| snapshot.as_ref().map_or(0, |s| s.score(policy, scope, version, word)),
+        ) {
             Ok(reply) => TextCandidateReply { status: None, generation: Id(scope.editor_generation), revision: Id(scope.context_revision), candidates: reply.choices.into_iter().map(|c| TextCandidate { id: Id(c.id.0), text: c.text, consume_end: c.bytes.end as u32 }).collect() },
             Err(crate::ime_native::Reject::Privacy) => TextCandidateReply { status: Some(TextCandidateStatus::NativeUnsupported), ..base },
             Err(_) => TextCandidateReply { status: Some(TextCandidateStatus::NativeUnavailable), ..base },

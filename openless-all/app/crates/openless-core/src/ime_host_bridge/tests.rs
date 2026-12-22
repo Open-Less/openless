@@ -2426,3 +2426,67 @@ fn undo_version_focus_unknown_and_native_receipt_checks_fail_closed() {
         }
     }
 }
+
+#[test]
+fn native_personal_learning_ranks_acked_phrase_and_honors_disable_delete_and_reset() {
+    use crate::ime_native::{Kind, NativeImeEngine};
+    use sha2::Digest;
+    let mut d = Driver::new(Platform::Android);
+    // Two whole-phrase dictionary edges with a small, deterministic prior gap.
+    let mut bytes = b"OLX1".to_vec();
+    bytes.push(Kind::Pinyin as u8);
+    bytes.extend(2u32.to_le_bytes());
+    let mut pool = Vec::new();
+    for (word, frequency) in [("你好", 100u32), ("拟好", 90)] {
+        bytes.extend((pool.len() as u32).to_le_bytes());
+        pool.extend(b"ni hao\0");
+        pool.extend(frequency.to_le_bytes());
+        pool.extend(word.as_bytes());
+    }
+    bytes.extend((pool.len() as u32).to_le_bytes());
+    bytes.extend(pool);
+    let digest = sha2::Sha256::digest(&bytes).into();
+    let pack = crate::ime_native::Pack::load(bytes, digest).unwrap();
+    d.bridge.controller.native_engine = NativeImeEngine::new(
+        crate::ime_native::Mode::Keys(crate::ime_pro::Scheme::Full), vec![pack],
+    ).unwrap();
+    d.bridge.controller.native_engine.set_models(Default::default());
+    d.bridge.controller.native_resources_ready = true;
+    d.bridge.controller.rank32_enabled = true;
+    let query = |d: &mut Driver| {
+        let reply = d.bridge.generate_text_candidates(TextCandidateRequest {
+            raw: "nihao".into(), context: String::new(), scheme: crate::ime_pro::Scheme::Full,
+        });
+        assert_eq!(reply.status, None);
+        reply.candidates[0].text.clone()
+    };
+    assert_eq!(query(&mut d), "你好");
+    d.publish("拟好");
+    ok(&d.send(Command::LockAndCommit {
+        revision: d.revision(), candidate: Some(Id(1)), learning: Some(LearningIntent::FrequentWord),
+    }));
+    assert_eq!(d.bridge.controller.rank32_stats.len(d.bridge.controller.transaction.policy()), Ok(1));
+    assert_eq!(query(&mut d), "拟好");
+    d.bridge.controller.rank32_enabled = false;
+    assert_eq!(query(&mut d), "你好");
+    d.bridge.controller.rank32_enabled = true;
+    ok(&d.send(Command::EnterEditor {
+        editor: Id(10), field: tx::FieldKind::Normal, allow_learning: false, target: tx::Target::Verified,
+    }));
+    assert_eq!(query(&mut d), "你好");
+    d.enter();
+    assert_eq!(query(&mut d), "拟好");
+    ok(&d.send(Command::DeleteLearning {
+        class: learning::Class::FrequentWord, context: None, word: "拟好".into(),
+    }));
+    assert_eq!(query(&mut d), "你好");
+    d.refresh("nihao");
+    d.publish("拟好");
+    ok(&d.send(Command::LockAndCommit {
+        revision: d.revision(), candidate: Some(Id(1)), learning: Some(LearningIntent::FrequentWord),
+    }));
+    assert_eq!(query(&mut d), "拟好");
+    ok(&d.send(Command::ClearRank32Learning));
+    assert_eq!(query(&mut d), "你好");
+    d.bridge.executor.assert_zero_violations();
+}

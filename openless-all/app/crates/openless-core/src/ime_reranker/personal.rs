@@ -84,6 +84,31 @@ pub struct Store {
     epoch: u64,
     last_sample: Option<Scope>, // actor-scoped one-shot ack proof; not a caller-provided success bool
 }
+/// Immutable, bounded evidence for one candidate request. Callers must supply the
+/// current ledger revision and editor scope, so deletion and editor changes revoke it.
+pub(crate) struct NativeSnapshot {
+    version: u64,
+    scope: Scope,
+    scores: BTreeMap<String, i32>,
+}
+impl NativeSnapshot {
+    pub(crate) fn score(
+        &self,
+        policy: PrivacyPolicy,
+        scope: Scope,
+        version: u64,
+        word: &str,
+    ) -> i32 {
+        if !policy.permits(DataUse::Learning)
+            || !policy.permits(DataUse::Context)
+            || self.scope != scope
+            || self.version != version
+        {
+            return 0;
+        }
+        self.scores.get(word).copied().unwrap_or(0)
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     Privacy,
@@ -159,6 +184,49 @@ impl Counter {
     }
 }
 impl Store {
+    /// Only acknowledged learned selections participate. Phrase/contact adapters
+    /// keep their own authorization and cannot enter this snapshot implicitly.
+    pub(crate) fn native_snapshot(
+        &self,
+        policy: PrivacyPolicy,
+        scope: Scope,
+        schema: u64,
+        mode: u8,
+        reading: &str,
+        day: f64,
+    ) -> NativeSnapshot {
+        let mut snapshot = NativeSnapshot {
+            version: self.version,
+            scope,
+            scores: BTreeMap::new(),
+        };
+        if !policy.permits(DataUse::Learning)
+            || !policy.permits(DataUse::Context)
+            || !day.is_finite()
+        {
+            return snapshot;
+        }
+        for event in self.events.values() {
+            let key = &event.key;
+            if key.namespace != Namespace::Learned
+                || key.schema != schema
+                || key.mode != mode
+                || key.reading != reading
+                || snapshot.scores.contains_key(&key.word)
+            {
+                continue;
+            }
+            let Some(key) = Key::new(Namespace::Learned, schema, mode, reading, &key.word, None) else {
+                continue;
+            };
+            let row = self.features(policy, &key, day);
+            let score = (600. * row.get(18).unwrap_or(0.)
+                + 100. * row.get(21).unwrap_or(0.)
+                - 2000. * row.get(22).unwrap_or(0.)) as i32;
+            snapshot.scores.insert(key.word, score.clamp(-2000, 600));
+        }
+        snapshot
+    }
     /// Process-local persistent-state revision, including ack and deletion barriers.
     pub fn dirty_version(&self) -> u64 {
         self.version
@@ -572,6 +640,37 @@ mod tests {
     }
     fn key(reading: &str) -> Key {
         Key::new(Namespace::Learned, 1, 0, reading, "你好", None).unwrap()
+    }
+    #[test]
+    fn native_snapshot_rejects_stale_revision_scope_privacy_and_namespace() {
+        let mut s = Store::default();
+        let scope = ImeTransaction::new(crate::ime_transaction::SessionId(7)).scope();
+        let k = key("nihao");
+        let id = s.add(k, 0., Kind::Select { exact: false }).unwrap();
+        let snapshot = s.native_snapshot(p(), scope, 1, 0, "nihao", 0.);
+        let version = s.dirty_version();
+        assert!(snapshot.score(p(), scope, version, "你好") > 0);
+        let mut stale = scope;
+        stale.editor_generation += 1;
+        assert_eq!(snapshot.score(p(), stale, version, "你好"), 0);
+        stale = scope;
+        stale.context_revision += 1;
+        assert_eq!(snapshot.score(p(), stale, version, "你好"), 0);
+        let denied = PrivacyPolicy { allow_personalization: false, ..p() };
+        assert_eq!(snapshot.score(denied, scope, version, "你好"), 0);
+        assert_eq!(s.native_snapshot(denied, scope, 1, 0, "nihao", 0.).score(p(), scope, version, "你好"), 0);
+        assert_eq!(s.native_snapshot(p(), scope, 2, 0, "nihao", 0.).score(p(), scope, version, "你好"), 0);
+        s.undo(p(), id).unwrap();
+        assert_eq!(snapshot.score(p(), scope, s.dirty_version(), "你好"), 0);
+        s.add(key("nihao"), 0., Kind::Select { exact: false }).unwrap();
+        let snapshot = s.native_snapshot(p(), scope, 1, 0, "nihao", 0.);
+        s.forget_word("你好");
+        assert_eq!(snapshot.score(p(), scope, s.dirty_version(), "你好"), 0);
+        let other = Key::new(Namespace::Contact, 1, 0, "nihao", "你好", None).unwrap();
+        s.add(other, 0., Kind::Select { exact: false }).unwrap();
+        assert_eq!(s.native_snapshot(p(), scope, 1, 0, "nihao", 0.).score(p(), scope, s.dirty_version(), "你好"), 0);
+        s.clear();
+        assert_eq!(snapshot.score(p(), scope, s.dirty_version(), "你好"), 0);
     }
     #[test]
     fn ime_new_word_confirmation_requires_independent_days_and_forgets_pollution() {

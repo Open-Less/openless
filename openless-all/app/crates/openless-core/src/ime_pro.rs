@@ -205,7 +205,7 @@ pub(crate) fn syllables() -> &'static [&'static str] {
     ALL.get_or_init(|| ROWS.iter().flat_map(|s| s.split_whitespace()).collect())
         .as_slice()
 }
-fn split(s: &str) -> (&str, &str) {
+pub(crate) fn split(s: &str) -> (&str, &str) {
     for initial in [
         "zh", "ch", "sh", "b", "p", "m", "f", "d", "t", "n", "l", "g", "k", "h", "j", "q", "x",
         "r", "z", "c", "s", "y", "w",
@@ -676,7 +676,7 @@ fn nasal_query(policy: PrivacyPolicy, input: &str) -> Option<String> {
     Some(text)
 }
 
-const FUZZY: &[(&str, &str)] = &[
+pub(crate) const FUZZY: &[(&str, &str)] = &[
     ("z", "zh"),
     ("c", "ch"),
     ("s", "sh"),

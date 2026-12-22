@@ -135,11 +135,22 @@ impl NativeImeEngine {
         scope: Scope,
         policy: PrivacyPolicy,
     ) -> Result<Reply, Reject> {
+        self.generate_text_with_personal(raw, context, scope, policy, &|_, _| 0)
+    }
+
+    pub(crate) fn generate_text_with_personal(
+        &mut self,
+        raw: &str,
+        context: &str,
+        scope: Scope,
+        policy: PrivacyPolicy,
+        personal: &dyn Fn(&str, &str) -> i32,
+    ) -> Result<Reply, Reject> {
         let req = Request {
             stamp: Stamp {
                 scope,
                 revision: scope.context_revision,
-                generation: scope.editor_generation,
+                generation: self.dictionary.generation(),
                 mode: self.mode,
                 policy,
                 layers: self.layers,
@@ -148,7 +159,7 @@ impl NativeImeEngine {
             touches: &[],
             locked_prefix: &[],
             previous: context,
-            personal: &|_, _| 0,
+            personal,
         };
         decode(&req, &self.dictionary, &mut self.cache)
     }
