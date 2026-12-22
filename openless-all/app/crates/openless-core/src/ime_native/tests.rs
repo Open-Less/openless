@@ -47,9 +47,13 @@ fn external_replay() {
     let model = Arc::new(CompactLm::parse(Arc::new(ResourceOwner::owned(key, bytes))).unwrap());
     // Match mobile's default single character model without treating it as
     // a word model. Keep existing replay scripts' combined mode available.
-    let models = rank::Models {
-        chars: Some(model.clone()),
-        words: env::var_os("IME_CHAR_ONLY").is_none().then_some(model),
+    let models = if env::var_os("IME_OLX_ONLY").is_some() {
+        rank::Models::default()
+    } else {
+        rank::Models {
+            chars: Some(model.clone()),
+            words: env::var_os("IME_CHAR_ONLY").is_none().then_some(model),
+        }
     };
     if let Some(engine) = &mut engine {
         engine.set_models(models);

@@ -2,7 +2,7 @@
 //! sorted postings, not a heap allocation per node or a Cartesian T9 index.
 use super::*;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -25,7 +25,7 @@ pub struct Pack {
     pub(super) kind: Kind,
     maxima: Arc<Vec<u32>>,
     // Bounded backoff for the all-ones character pack on hosts without a character LM.
-    han_counts: Arc<Vec<u32>>,
+    han_counts: Arc<HashMap<(u32, char), u32>>,
     // Eight base-32 initials and a 24-bit row id. Each validated row
     // occupies >=11 bytes with its offset in a <=128 MiB pack.
     initials: Arc<Vec<u64>>,
@@ -85,7 +85,7 @@ impl Pack {
             initials: Arc::default(),
         };
         let mut maxima = vec![0; count.div_ceil(BLOCK)];
-        let mut han_counts = Vec::<u32>::new();
+        let mut han_counts = HashMap::<(u32, char), u32>::new();
         let mut index = Vec::new();
         let pool = &pack.bytes[13 + count * 4..];
         if pack.offset(0) != 0 || pack.offset(count) != pool.len() {
@@ -114,12 +114,19 @@ impl Pack {
             previous = key;
             let freq = number(&row[n + 1..]) as u32;
             if kind == Kind::Pinyin && freq > 1 && key.contains(&b' ') {
-                if han_counts.is_empty() {
-                    han_counts.resize(0xa000 - 0x4e00, 0);
-                }
-                for ch in word.chars() {
-                    if let Some(total) = han_counts.get_mut((ch as usize).wrapping_sub(0x4e00)) {
-                        *total = total.saturating_add(freq);
+                // Never transfer the common reading's frequency to a rare
+                // pronunciation. Only aligned phrases provide sound evidence.
+                let parts = key.split(|b| *b == b' ');
+                if parts.clone().count() == word.chars().count() {
+                    for (part, ch) in parts.zip(word.chars()) {
+                        if part.len() > 6 {
+                            continue;
+                        }
+                        let k = (Self::sound(part), ch);
+                        if han_counts.len() < 32_768 || han_counts.contains_key(&k) {
+                            let total = han_counts.entry(k).or_default();
+                            *total = total.saturating_add(freq);
+                        }
                     }
                 }
             }
@@ -144,9 +151,13 @@ impl Pack {
         pack.initials = Arc::new(index);
         Ok(pack)
     }
-    pub(super) fn han_count(&self, ch: char) -> u32 {
+    fn sound(code: &[u8]) -> u32 {
+        code.iter()
+            .fold(0, |acc, &b| (acc << 5) | u32::from(b & 31))
+    }
+    pub(super) fn han_count(&self, code: &str, ch: char) -> u32 {
         self.han_counts
-            .get((ch as usize).wrapping_sub(0x4e00))
+            .get(&(Self::sound(code.as_bytes()), ch))
             .copied()
             .unwrap_or(0)
     }

@@ -633,7 +633,28 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                 && e.source == Kind::Pinyin
                 && unsplit.get(e.end - at) == Some(&true)
                 && matches!(req.raw.as_bytes()[e.first_end], b'a' | b'e' | b'o');
-            incoming[e.end].push((at, e, lexical_prior(e) - 400 * i64::from(split)));
+            let mut prior = lexical_prior(e);
+            // The release character pack has unit weights. Recover a bounded
+            // reading prior before the beam drops common internal syllables.
+            if lex.models().chars.is_none()
+                && req.stamp.mode == Mode::Keys(Scheme::Full)
+                && e.frequency == 1
+                && e.source == Kind::Pinyin
+                && e.first_end == e.end
+                && !e.completion
+                && e.end - at <= 6
+                && e.word.chars().count() == 1
+            {
+                let code = &req.raw[at..e.end];
+                let ch = e.word.chars().next().unwrap();
+                let freq = lex
+                    .packs()
+                    .map(|p| p.han_count(code, ch))
+                    .max()
+                    .unwrap_or(0);
+                prior += (f64::from(freq).ln_1p() * 50.0).min(970.0) as i64;
+            }
+            incoming[e.end].push((at, e, prior - 400 * i64::from(split)));
         }
     }
     graph[0].push(Path {

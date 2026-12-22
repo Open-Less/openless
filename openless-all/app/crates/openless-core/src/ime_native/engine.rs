@@ -211,18 +211,21 @@ impl NativeImeEngine {
                     if it.next().is_some() {
                         continue;
                     }
+                    let weight = self
+                        .dictionary
+                        .packs()
+                        .map(|p| p.han_count(code, ch))
+                        .max()
+                        .unwrap_or(0);
                     let evidence = if count > 1 {
                         f64::from(count).ln()
                     } else if let Some(model) = chars {
                         let (p, _) = model.score_token(&[], text);
-                        (f64::from(p) + 22.0).clamp(0.0, 18.0) * std::f64::consts::LN_2
+                        let prior = (f64::from(p) + 22.0).clamp(0.0, 18.0) * std::f64::consts::LN_2;
+                        // Smooth homographs without letting a common character's
+                        // rare reading displace words attested for this sound.
+                        prior + 0.25 * (f64::from(weight) + 100.0).ln()
                     } else {
-                        let weight = self
-                            .dictionary
-                            .packs()
-                            .map(|p| p.han_count(ch))
-                            .max()
-                            .unwrap_or(0);
                         f64::from(weight).ln_1p()
                     };
                     singles.push(((evidence * 100.0) as i64, text));
@@ -555,6 +558,21 @@ impl Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phrase_evidence_is_specific_to_the_reading() {
+        let pack = super::super::tests::fixture(
+            Kind::Pinyin,
+            &[
+                ("bu shi", "不是", 999_999),
+                ("fa le", "发了", 80),
+                ("bu dui", "不", 10),
+            ],
+        );
+        assert_eq!(pack.han_count("bu", '不'), 999_999);
+        assert_eq!(pack.han_count("fou", '不'), 0);
+        assert_eq!(pack.han_count("fa", '发'), 80);
+    }
 
     #[test]
     fn unfinished_syllables_are_not_multiple_initials() {
