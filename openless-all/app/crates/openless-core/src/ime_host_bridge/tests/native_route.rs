@@ -123,6 +123,64 @@ fn explicit_host_plan_publishes_and_rejects_stale_input_and_tickets() {
 }
 
 #[test]
+fn mixed_prefix_completes_english_and_preferences_disable_host_tail() {
+    let mut d = Driver::new(Platform::Android);
+    for allowed in [true, false] {
+        d.refresh("hel");
+        if !allowed {
+            d.bridge
+                .controller
+                .daily
+                .preferences
+                .insert([0; 32], crate::ime_ux::CandidateAction::Block);
+        }
+        let plan = d.send(Command::PlanHostCandidates {
+            scope: d.bridge.controller.transaction.scope().into(),
+            input: "hel".into(),
+            english: false,
+        });
+        ok(&plan);
+        let (ticket, count) = plan
+            .events
+            .iter()
+            .find_map(|event| match event {
+                Event::ProPlanned {
+                    ticket, queries, ..
+                } => {
+                    assert_eq!(
+                        serde_json::to_value(event).unwrap()["host_tail_allowed"],
+                        allowed
+                    );
+                    Some((*ticket, queries.len()))
+                }
+                _ => None,
+            })
+            .unwrap();
+        ok(&d.send(Command::PublishPro {
+            ticket,
+            results: vec![vec![]; count],
+            evidence: vec![],
+            clock: crate::ime_pro::Clock {
+                year: 2026,
+                month: 1,
+                day: 1,
+                hour: 0,
+                minute: 0,
+            },
+        }));
+        let snapshot = d.bridge.controller.transaction.snapshot().unwrap();
+        assert_eq!(
+            snapshot
+                .candidates()
+                .iter()
+                .filter(|row| row.text() == "hello")
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
 fn cached_base_rechecks_same_size_replacement_and_resets_readiness() {
     let resources = Resources::complete();
     let mut driver = Driver::new(Platform::Android);
