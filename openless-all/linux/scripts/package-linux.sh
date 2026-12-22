@@ -185,7 +185,7 @@ Homepage: https://github.com/Open-Less/openless
 EOF
 if [ "$edition" = ui ]; then
   install -m755 "$POST_INSTALL" "$DEB_ROOT/DEBIAN/postinst"
-  cp "$POST_INSTALL" "$DEB_ROOT/DEBIAN/postrm"
+  install -m755 "$POST_INSTALL" "$DEB_ROOT/DEBIAN/postrm"
 fi
 bash "$LINUX_ROOT/scripts/check-system-libs.sh" "$DEB_ROOT"
 if [ "$FORMATS" != rpm ]; then

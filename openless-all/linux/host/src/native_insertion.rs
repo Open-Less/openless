@@ -70,6 +70,17 @@ impl LinuxTextInserter {
         self.priority.clone()
     }
 }
+// Synthetic paste overwrites the clipboard before dispatch. A saved priority
+// from an earlier release is not consent; require an explicit opt-in as well.
+fn insertion_routes(
+    priority: Vec<LinuxInsertionBackend>,
+    allow_paste: bool,
+) -> impl Iterator<Item = LinuxInsertionBackend> {
+    priority.into_iter().enumerate().filter_map(move |(index, backend)| {
+        ((allow_paste && index == 0) || backend != LinuxInsertionBackend::SyntheticCtrlV)
+            .then_some(backend)
+    })
+}
 impl TextInserter for LinuxTextInserter {
     fn enrich_dictation_text(&self, session: SessionId, text: String, duration_ms: u64) -> String {
         crate::dictation_references::enrich(session, text, duration_ms)
@@ -100,14 +111,15 @@ impl TextInserter for LinuxTextInserter {
         let accessible_target = std::sync::Arc::new(std::sync::Mutex::new(accessible_target));
         // Insertion priority is the user's drag-reordered
         // `linuxInsertionBackendPriority` (default: fcitx5 ->
-        // KDE/RemoteDesktop keyboard -> AT-SPI -> IBus -> synthetic Ctrl+V).
+        // KDE/RemoteDesktop keyboard -> AT-SPI -> IBus).
         // AT-SPI is still captured first (above) purely as the read-back
         // verifier; its *write* position follows the configured order.
         // RemoteDesktop capture is probed at most once per dictation.
         let fcitx = self.fcitx.clone();
         let accessibility = self.accessibility.clone();
         let mut probes: Vec<routes::Probe<'_, CapturedTextTarget>> = Vec::with_capacity(5);
-        for backend in self.priority.get() {
+        let allow_paste = std::env::var("OPENLESS_LINUX_ALLOW_SYNTHETIC_PASTE").as_deref() == Ok("1");
+        for backend in insertion_routes(self.priority.get(), allow_paste) {
             match backend {
                 LinuxInsertionBackend::Fcitx5 => {
                     let fcitx = fcitx.clone();
@@ -136,8 +148,7 @@ impl TextInserter for LinuxTextInserter {
                 }
             }
         }
-        let mut targets = routes::probe_all(probes);
-        append_clipboard_fallback(&mut targets);
+        let targets = routes::probe_all(probes);
         if let Some(target) = routes::bind(targets, verify) {
             return Some(target);
         }
@@ -156,15 +167,6 @@ impl TextInserter for LinuxTextInserter {
         Box::pin(async {
             Ok(Arc::new(AccessibilitySession::new(None)) as Arc<dyn TextInsertionSession>)
         })
-    }
-}
-// Clipboard recovery belongs after every configured insertion API.
-fn append_clipboard_fallback(targets: &mut Vec<CapturedTextTarget>) {
-    if let Some(host_context) = targets.first().map(|target| target.host_context.clone()) {
-        targets.push(CapturedTextTarget {
-            inserter: Arc::new(FrozenInserter(None)),
-            host_context,
-        });
     }
 }
 struct ActiveAppFallbackContext(openless_core::app_style_routing::InputApp);
@@ -236,8 +238,10 @@ impl AccessibilitySession {
                 })??;
             return Ok(InsertOutcome::Inserted);
         }
-        self.copy_text(text).await?;
-        Ok(InsertOutcome::CopiedFallback)
+        Err(BackendError::new(
+            BackendErrorCode::Unsupported,
+            "No writable input target; clipboard unchanged",
+        ).target_unavailable())
     }
     async fn copy_text(&self, text: String) -> Result<(), BackendError> {
         tokio::task::spawn_blocking(move || {
@@ -343,21 +347,22 @@ mod tests {
         assert_eq!(handle.get().len(), 5);
     }
 
+    #[tokio::test]
+    async fn missing_target_is_a_non_write_not_a_clipboard_operation() {
+        let session = AccessibilitySession::new(None);
+        let error = session.finish("不要覆盖剪贴板".into()).await.unwrap_err();
+        assert_eq!(error.code, BackendErrorCode::Unsupported);
+        assert!(error.is_target_unavailable());
+    }
+
     #[test]
-    fn clipboard_is_appended_after_all_configured_routes() {
-        let first: Arc<dyn TextInserter> = Arc::new(FrozenInserter(None));
-        let second: Arc<dyn TextInserter> = Arc::new(FrozenInserter(None));
-        let context = Arc::new(openless_core::ports::NoopHostContextAdapter);
-        let mut targets = vec![
-            CapturedTextTarget { inserter: first.clone(), host_context: context.clone() },
-            CapturedTextTarget { inserter: second.clone(), host_context: context },
-        ];
-        append_clipboard_fallback(&mut targets);
-        assert_eq!(targets.len(), 3);
-        assert!(Arc::ptr_eq(&targets[0].inserter, &first));
-        assert!(Arc::ptr_eq(&targets[1].inserter, &second));
-        assert!(!Arc::ptr_eq(&targets[2].inserter, &first));
-        assert!(!Arc::ptr_eq(&targets[2].inserter, &second));
+    fn synthetic_paste_is_never_an_automatic_fallback() {
+        let priority = InsertionBackendPriorityHandle::default();
+        assert!(!insertion_routes(priority.get(), false).any(|b| b == Backend::SyntheticCtrlV));
+        assert!(!insertion_routes(priority.get(), true).any(|b| b == Backend::SyntheticCtrlV));
+        priority.set(&[Backend::SyntheticCtrlV]);
+        assert!(!insertion_routes(priority.get(), false).any(|b| b == Backend::SyntheticCtrlV));
+        assert_eq!(insertion_routes(priority.get(), true).next(), Some(Backend::SyntheticCtrlV));
     }
 
     #[test]

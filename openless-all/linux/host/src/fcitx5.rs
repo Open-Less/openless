@@ -705,11 +705,10 @@ impl Fcitx5InsertionSession {
 
 impl TextInsertionSession for Fcitx5InsertionSession {
     fn supports_streaming(&self) -> bool {
-        // The pipeline withholds polish deltas for actual reference materials.
-        // Merely enabling clipboard collection must not disable every stream.
-        self.target.captured.load(std::sync::atomic::Ordering::Acquire)
-            && !self.target.released.load(std::sync::atomic::Ordering::Acquire)
-            && crate::dictation_references::references(self.target.id).is_empty()
+        // CommitString cannot replace an earlier prefix. A revised transcript
+        // or a focus change mid-stream would strand that prefix in the editor
+        // and send the full result to the clipboard. Commit the final text once.
+        false
     }
     fn write(&self, text: String) -> BoxFuture<'static, Result<InsertWriteResult, BackendError>> {
         let session = self.clone();
@@ -1283,18 +1282,7 @@ pub fn available() -> bool {
     plugin_diagnostics()["loaded"].as_bool().unwrap_or(false)
 }
 
-/// Streaming raw preview into the focused field: the committed-target
-/// session (`write` per ASR partial) exists on Linux when the fcitx5 addon
-/// is loaded and a dictation target was captured — its
-/// `supports_streaming()` then streams raw partials into the field while
-/// recording. Declared here (instead of a static `true`) so the capability
-/// matrix only claims it when the route can actually be bound.
-#[cfg(target_os = "linux")]
-pub fn streaming_preview_available() -> bool {
-    available()
-}
-
-#[cfg(not(target_os = "linux"))]
+/// Raw preview needs a replaceable preedit, not irreversible CommitString.
 pub fn streaming_preview_available() -> bool {
     false
 }
@@ -1804,6 +1792,7 @@ mod tests {
         use std::sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}};
         let commits = Arc::new(AtomicUsize::new(0));
         let copies = Arc::new(AtomicUsize::new(0));
+        let (submitted, received) = std::sync::mpsc::channel();
         let running = Arc::new(AtomicBool::new(true));
         let (server_commits, server_copies, server_running) = (commits.clone(), copies.clone(), running.clone());
         let (ready, started) = std::sync::mpsc::channel();
@@ -1815,7 +1804,13 @@ mod tests {
             rule.path = Some(OBJECT_PATH.into());
             connection.start_receive(rule, Box::new(move |message, connection| {
                 match message.member().as_deref() {
-                    Some("CommitDictationTarget") => { server_commits.fetch_add(1, Ordering::SeqCst); }
+                    Some("CommitDictationTarget") => {
+                        let (_, text) = message.read2::<String, String>().unwrap();
+                        if server_commits.fetch_add(1, Ordering::SeqCst) == 0 {
+                            submitted.send(text).unwrap();
+                            let _ = connection.send(message.method_return().append1(true));
+                        }
+                    }
                     Some("SetClipboardText") => {
                         server_copies.fetch_add(1, Ordering::SeqCst);
                         let _ = connection.send(message.method_return().append1(true));
@@ -1829,6 +1824,22 @@ mod tests {
             while server_running.load(Ordering::Acquire) { connection.process(Duration::from_millis(20)).unwrap(); }
         });
         started.recv_timeout(Duration::from_secs(2)).unwrap();
+        // A corrected prefix must not leave the interim transcript in the field.
+        let target = Arc::new(FcitxTargetLease::new(openless_core::SessionId::new()));
+        target.captured.store(true, Ordering::Release);
+        let session = Fcitx5InsertionSession {
+            clipboard_fallback: false, ticket: target.ticket.clone(), target,
+            restore_clipboard: false, closed: Arc::default(), delivery: Default::default(),
+        };
+        if session.supports_streaming() {
+            session.write("明天去北京".into()).await.unwrap();
+        }
+        let corrected = format!("今天去北京，{}结束。", "多行长中文🙂\n".repeat(2048));
+        assert_eq!(session.finish(corrected.clone()).await.unwrap(), InsertOutcome::Inserted);
+        assert_eq!(received.recv_timeout(Duration::from_secs(2)).unwrap(), corrected);
+        assert!(session.finish(corrected).await.is_err());
+        assert_eq!(commits.load(Ordering::SeqCst), 1);
+        assert_eq!(copies.load(Ordering::SeqCst), 0);
         for streaming in [false, true] {
             let target = Arc::new(FcitxTargetLease::new(openless_core::SessionId::new()));
             target.captured.store(true, Ordering::Release);
@@ -1836,7 +1847,7 @@ mod tests {
                 clipboard_fallback: true, ticket: target.ticket.clone(), target,
                 restore_clipboard: false, closed: Arc::default(), delivery: Default::default(),
             };
-            assert!(session.supports_streaming());
+            assert!(!session.supports_streaming());
             let before = commits.load(Ordering::SeqCst);
             if streaming {
                 assert_eq!(session.write("first chunk".into()).await.unwrap_err().code, BackendErrorCode::OutcomeUnknown);

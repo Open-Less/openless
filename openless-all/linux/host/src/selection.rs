@@ -214,63 +214,21 @@ impl LinuxSelectionBridge for Fcitx5SelectionBridge {
                         replacement,
                     )
                 };
-                match result {
-                    Ok(()) => {
-                        *applied = Some(replacement.to_string());
-                        Ok(InsertOutcome::Inserted)
-                    }
-                    Err(error) if error.code == BackendErrorCode::OutcomeUnknown => Err(error),
-                    Err(_error) => {
-                        #[cfg(target_os = "linux")]
-                        {
-                            crate::clipboard_fallback::copy_to_system_clipboard(replacement)?;
-                            *kind = NativeSelectionKind::PrimaryClipboard;
-                            *applied = Some(replacement.to_string());
-                            Ok(InsertOutcome::CopiedFallback)
-                        }
-                        #[cfg(not(target_os = "linux"))]
-                        {
-                            Err(_error)
-                        }
-                    }
-                }
+                result?;
             }
             #[cfg(target_os = "linux")]
-            NativeSelectionKind::AtSpi(_) => {
-                let result = match kind {
-                    NativeSelectionKind::AtSpi(selection) => selection.replace(source, replacement),
-                    _ => unreachable!(),
-                };
-                match result {
-                    Ok(()) => {
-                        *applied = Some(replacement.to_string());
-                        Ok(InsertOutcome::Inserted)
-                    }
-                    Err(error) if error.code == BackendErrorCode::OutcomeUnknown => Err(error),
-                    Err(_) => {
-                        crate::clipboard_fallback::copy_to_system_clipboard(replacement)?;
-                        *kind = NativeSelectionKind::PrimaryClipboard;
-                        *applied = Some(replacement.to_string());
-                        Ok(InsertOutcome::CopiedFallback)
-                    }
-                }
+            NativeSelectionKind::AtSpi(selection) => {
+                selection.replace(source, replacement)?;
             }
             NativeSelectionKind::PrimaryClipboard => {
-                #[cfg(target_os = "linux")]
-                {
-                    crate::clipboard_fallback::copy_to_system_clipboard(replacement)?;
-                    *applied = Some(replacement.to_string());
-                    Ok(InsertOutcome::CopiedFallback)
-                }
-                #[cfg(not(target_os = "linux"))]
-                {
-                    Err(BackendError::new(
-                        BackendErrorCode::Unsupported,
-                        "clipboard selection fallback is only available on Linux",
-                    ))
-                }
+                return Err(BackendError::new(
+                    BackendErrorCode::Unsupported,
+                    "The primary selection is read-only; use Copy to copy the result",
+                ));
             }
         }
+        *applied = Some(replacement.to_string());
+        Ok(InsertOutcome::Inserted)
     }
 
     fn revert_target(&self, session_id: SessionId) -> Result<(), BackendError> {
