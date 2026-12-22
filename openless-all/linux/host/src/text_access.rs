@@ -89,13 +89,15 @@ impl TextAccess {
                 && target.captured.elapsed() < Duration::from_secs(1800)
         });
         let cursor_context_available = live.is_some_and(|target| target.editable);
+        let keyboard = live.is_some_and(|target| target.keyboard);
+        drop(current); // Never hold the focus lock across Fcitx introspection.
         serde_json::json!({ "enabled": enabled,
-            "targetAvailable": live.is_some_and(|target| target.editable),
-            "keyboardTargetAvailable": live.is_some_and(|target| target.keyboard),
+            "targetAvailable": cursor_context_available,
+            "keyboardTargetAvailable": keyboard,
             // Linux advanced-feature declarations (capability matrix reads
             // these): AT-SPI cursor-context reads, hand-edit observation of
             // inserted text, clipboard-material collection, and streaming
-            // raw preview via the fcitx5 committed-target session.
+            // raw preview via replaceable Fcitx preedit.
             "cursorContextAvailable": cursor_context_available,
             "editObservationAvailable": cursor_context_available,
             "clipboardMaterialAvailable": crate::dictation_references::supported(),

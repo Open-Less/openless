@@ -133,6 +133,7 @@
   "linuxCursorContext": ["Cursor context", "光标上下文", "游標上下文"],
   "linuxEditObservation": ["Edit observation", "编辑变更观察", "編輯變更觀察"],
   "linuxClipboardMaterials": ["Clipboard references", "剪贴板引用", "剪貼簿引用"],
+  "linuxCompositionInputDesc": ["Show provisional speech at the caret with the OpenLess Fcitx5 plugin. Requires an app with inline preedit and a recognizer that returns partial text. Only the final result is inserted.", "使用 OpenLess 的 Fcitx5 插件在光标处显示临时识别文字，结束时只写入一次最终结果。需要应用支持行内预编辑，且识别引擎在录音时返回文字。", "使用 OpenLess 的 Fcitx5 外掛在游標處顯示暫時辨識文字，結束時只寫入一次最終結果。需要應用程式支援行內預編輯，且辨識引擎在錄音時傳回文字。"],
   "linuxStreamingRawPreview": ["Streaming text preview", "流式文本预览", "串流文字預覽"],
   "linuxXdgActivation": ["Wayland application activation", "Wayland 应用激活", "Wayland 應用程式啟用"],
   "linuxSandboxSecrets": ["Sandbox credential storage", "沙箱凭据存储", "沙箱憑證儲存"],

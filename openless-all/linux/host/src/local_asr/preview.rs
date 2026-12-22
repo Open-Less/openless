@@ -1,6 +1,6 @@
-//! Display-only offline hypotheses. Never feed these rolling windows to the
-//! dictation sink: it also drives composition, references and remote clients.
-use super::{native, SessionId, SherpaModelFamily};
+//! Display-only offline hypotheses. Never use `publish` for rolling windows:
+//! transcript events also feed references and remote clients.
+use super::{native, SessionId, SherpaModelFamily, TextStreamSink};
 use std::{
     collections::{HashMap, VecDeque},
     path::PathBuf,
@@ -35,11 +35,13 @@ impl Window {
         !self.closed && self.received.saturating_sub(self.requested) >= STEP
     }
 
-    fn deliver(&mut self, through: usize, text: String) {
+    fn deliver(&mut self, through: usize, text: String) -> Option<&str> {
         if !self.closed && self.received.saturating_sub(through) < WINDOW && !text.trim().is_empty()
         {
             self.latest = Some(text);
+            return self.latest.as_deref();
         }
+        None
     }
 }
 
@@ -47,6 +49,7 @@ pub(super) struct Preview {
     id: SessionId,
     state: Arc<Mutex<Window>>,
     wake: Mutex<Option<mpsc::SyncSender<()>>>,
+    compose: bool,
 }
 
 impl Preview {
@@ -55,19 +58,22 @@ impl Preview {
         family: SherpaModelFamily,
         dir: PathBuf,
         language: Option<String>,
+        composition: Option<Arc<dyn TextStreamSink>>,
     ) -> Option<Arc<Self>> {
-        let (wake, rx) = mpsc::sync_channel(0);
+        // Coalesce wakeups, never queue PCM. The worker snapshots the latest
+        // window when ready, even when first loading the preview recognizer.
+        let (wake, rx) = mpsc::sync_channel(1);
         let state = Arc::new(Mutex::new(Window::default()));
         let preview = Arc::new(Self {
             id,
             state: state.clone(),
             wake: Mutex::new(Some(wake)),
+            compose: composition.is_some(),
         });
         std::thread::Builder::new()
             .name("sherpa-preview".into())
             .spawn(move || {
-                // Only a visible capsule can wake this worker. Never queue work
-                // while a decode is running or take the final recognizer's lock.
+                // A visible capsule or opted-in preedit can wake this worker.
                 let _lease = loop {
                     if rx.recv().is_err() || state.lock().unwrap().closed {
                         return;
@@ -85,6 +91,9 @@ impl Preview {
                         if window.closed {
                             break;
                         }
+                        // A wake during model loading is covered by this snapshot.
+                        let _ = rx.try_recv();
+                        window.requested = window.received;
                         (window.received, window.audio.make_contiguous().to_vec())
                     };
                     let samples: Vec<_> = pcm
@@ -104,7 +113,7 @@ impl Preview {
                     stream.accept_waveform(16_000, &samples);
                     recognizer.decode(&stream);
                     if let Some(result) = stream.get_result() {
-                        state.lock().unwrap().deliver(through, result.text);
+                        deliver(&state, through, result.text, composition.as_deref());
                     }
                     drop(stream);
                     if rx.recv().is_err() {
@@ -121,7 +130,21 @@ impl Preview {
         if let Ok(mut window) = self.state.try_lock() {
             if !window.closed {
                 window.push(pcm);
+                if self.compose {
+                    self.request(&mut window);
+                }
             }
+        }
+    }
+
+    fn request(&self, window: &mut Window) {
+        if window.due()
+            && self
+                .wake
+                .try_lock()
+                .is_ok_and(|sender| sender.as_ref().is_some_and(|tx| tx.try_send(()).is_ok()))
+        {
+            window.requested = window.received;
         }
     }
 
@@ -146,12 +169,22 @@ impl Drop for Preview {
     }
 }
 
+fn deliver(state: &Mutex<Window>, through: usize, text: String, sink: Option<&dyn TextStreamSink>) {
+    let update = state
+        .lock()
+        .unwrap()
+        .deliver(through, text)
+        .and_then(|text| sink.map(|sink| (sink, text.to_owned())));
+    // Never hold a PCM lock across the core's session/phase check.
+    if let Some((sink, text)) = update {
+        sink.preview_composition(text);
+    }
+}
+
 pub(super) fn poll(id: SessionId) -> Option<String> {
     let preview = ACTIVE.try_lock().ok()?.get(&id)?.upgrade()?;
     let mut window = preview.state.try_lock().ok()?;
-    if window.due() && preview.wake.try_lock().ok()?.as_ref()?.try_send(()).is_ok() {
-        window.requested = window.received;
-    }
+    preview.request(&mut window);
     window.latest.take()
 }
 
@@ -160,12 +193,61 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_opted_in_preedit_requests_work_without_capsule_poll() {
+        for compose in [false, true] {
+            let (tx, rx) = mpsc::sync_channel(1);
+            let preview = Preview {
+                id: SessionId::new(),
+                state: Arc::default(),
+                wake: Mutex::new(Some(tx)),
+                compose,
+            };
+            preview.push(&vec![0; STEP]);
+            assert_eq!(rx.try_recv().is_ok(), compose);
+            preview.push(&[0, 0]);
+            assert!(rx.try_recv().is_err());
+            preview.close();
+            preview.push(&vec![0; STEP]);
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn offline_composition_uses_private_replacements_not_transcript_events() {
+        #[derive(Default)]
+        struct Sink(Mutex<Vec<String>>);
+        impl TextStreamSink for Sink {
+            fn publish(
+                &self,
+                _: openless_core::ports::TextStreamChunk,
+            ) -> Result<(), openless_core::BackendError> {
+                panic!("rolling window must not become a transcript")
+            }
+            fn preview_composition(&self, text: String) {
+                self.0.lock().unwrap().push(text);
+            }
+        }
+        let state = Mutex::new(Window::default());
+        let sink = Sink::default();
+        deliver(&state, 0, "胶囊".into(), None);
+        deliver(&state, 0, "预编".into(), Some(&sink));
+        deliver(&state, 0, "预编辑".into(), Some(&sink));
+        assert_eq!(state.lock().unwrap().latest.as_deref(), Some("预编辑"));
+        state.lock().unwrap().received = WINDOW;
+        deliver(&state, 0, "expired".into(), Some(&sink));
+        state.lock().unwrap().closed = true;
+        deliver(&state, WINDOW, "late".into(), Some(&sink));
+        assert_eq!(*sink.0.lock().unwrap(), ["预编", "预编辑"]);
+    }
+
+    #[test]
     fn preview_is_session_scoped_and_close_discards_pending_text() {
         let id = SessionId::new();
         let preview = Arc::new(Preview {
             id,
             state: Arc::default(),
             wake: Mutex::new(None),
+            compose: false,
         });
         ACTIVE.lock().unwrap().insert(id, Arc::downgrade(&preview));
         preview.state.lock().unwrap().deliver(0, "draft".into());

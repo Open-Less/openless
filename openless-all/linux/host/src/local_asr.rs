@@ -578,7 +578,7 @@ impl TranscriptionEngine for LinuxLocalAsrRuntime {
                     Some(OnlineSession::start(
                         recognizer.clone(),
                         cancelled.clone(),
-                        partials,
+                        Arc::clone(&partials),
                     ))
                 } else {
                     None
@@ -601,7 +601,13 @@ impl TranscriptionEngine for LinuxLocalAsrRuntime {
                 preview: family
                     .filter(|_| online.is_none() && !context.recording.transcribe_after_stop)
                     .and_then(|family| {
-                        preview::Preview::new(_id, family, dir, context.asr.language.clone())
+                        preview::Preview::new(
+                            _id,
+                            family,
+                            dir,
+                            context.asr.language.clone(),
+                            context.insertion.composition_input.then_some(partials),
+                        )
                     }),
                 #[cfg(all(target_os = "linux", feature = "local-asr"))]
                 online,
@@ -624,6 +630,10 @@ struct Session {
 }
 impl Drop for Session {
     fn drop(&mut self) {
+        #[cfg(all(target_os = "linux", feature = "local-asr"))]
+        if let Some(preview) = &self.preview {
+            preview.close();
+        }
         self.owner
             .schedule_release(self.generation, self.keep_loaded_secs);
     }

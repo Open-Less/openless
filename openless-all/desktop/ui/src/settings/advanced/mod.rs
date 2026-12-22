@@ -57,7 +57,11 @@ impl Workspace {
                 .child(
                     self.setting(
                         "settings.advanced.windowsCompositionInputLabel",
-                        "settings.advanced.windowsCompositionInputDesc",
+                        if cfg!(target_os = "linux") {
+                            "desktop.linuxCompositionInputDesc"
+                        } else {
+                            "settings.advanced.windowsCompositionInputDesc"
+                        },
                         self.switch_control(
                             "composition",
                             self.t("settings.advanced.windowsCompositionInputLabel"),

@@ -3255,6 +3255,10 @@ struct TranscriptProgressForwarder {
 }
 
 impl TextStreamSink for TranscriptProgressForwarder {
+    fn preview_composition(&self, text: String) {
+        self.progress.preview_composition(self.session_id, text);
+    }
+
     fn publish(&self, chunk: TextStreamChunk) -> Result<(), BackendError> {
         log::debug!(
             "[transcript] partial emitted session={} offset={} chars={}",

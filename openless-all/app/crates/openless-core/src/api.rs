@@ -2733,6 +2733,34 @@ struct BackendEngineProgress {
 }
 
 impl EngineProgressSink for BackendEngineProgress {
+    fn preview_composition(&self, session_id: SessionId, text: String) {
+        let state = self.state.read().expect("backend state lock poisoned");
+        if ensure_active_session(&state, session_id).is_err()
+            || !state.session(session_id).is_some_and(|s| s.phase == DictationPhase::Recording)
+        {
+            return;
+        }
+        let Some(context) = state.session_context(session_id) else { return };
+        if !context.insertion.composition_input
+            || context.output_target != DictationOutputTarget::ForegroundApp
+        {
+            return;
+        }
+        let text = match &context.voice_activation {
+            Some(commands) => commands.clean(&text),
+            None => text,
+        };
+        drop(state);
+        let insertion = self.text_insertions.lock().expect("text insertion registry lock poisoned")
+            .get(&session_id)
+            .and_then(|preparation| preparation.peek())
+            .and_then(|result| result.as_ref().ok())
+            .cloned();
+        if let Some(insertion) = insertion {
+            insertion.push_partial(text);
+        }
+    }
+
     fn dictation_references(&self, session_id: SessionId) -> Vec<crate::dictation_references::Reference> {
         self.text_inserter.dictation_references(session_id)
     }

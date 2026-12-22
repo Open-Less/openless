@@ -48,6 +48,14 @@ pub(crate) fn bind(
 }
 
 impl TextInserter for Routes {
+    fn resolve_session_policy(
+        &self,
+        preferences: &openless_core::shared_types::UserPreferences,
+        front_app: Option<&str>,
+    ) -> openless_core::ports::InsertionSessionPolicy {
+        self.routes[0].resolve_session_policy(preferences, front_app)
+    }
+
     fn enrich_dictation_text(&self, id: SessionId, text: String, ms: u64) -> String {
         self.routes[0].enrich_dictation_text(id, text, ms)
     }
@@ -124,6 +132,20 @@ impl Session {
 impl TextInsertionSession for Session {
     fn supports_streaming(&self) -> bool {
         self.sessions[0].supports_streaming()
+    }
+    fn update_composition(&self, text: String) -> BoxFuture<'static, Result<(), BackendError>> {
+        let this = self.clone();
+        Box::pin(async move {
+            if this.cancelled.load(Ordering::Acquire)
+                || this.finished.load(Ordering::Acquire)
+                || crate::session_lifecycle::capture_blocked()
+            {
+                return Err(BackendError::new(BackendErrorCode::Cancelled, "Insertion closed"));
+            }
+            // Only the primary session is guaranteed to receive finish. Never
+            // leave a composition on a fallback route or mark it as committed.
+            this.sessions[0].update_composition(text).await
+        })
     }
     fn write(&self, text: String) -> BoxFuture<'static, Result<InsertWriteResult, BackendError>> {
         // Never move the tail of an already-started stream to another field.

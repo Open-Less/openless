@@ -35,7 +35,9 @@ protected:
     void commitStringImpl(const std::string &text) override { committed.push_back(text); }
     void deleteSurroundingTextImpl(int, unsigned int) override {}
     void forwardKeyImpl(const fcitx::ForwardKeyEvent &) override { ++forwarded; }
-    void updatePreeditImpl() override {}
+    void updatePreeditImpl() override { previews.push_back(inputPanel().clientPreedit().toString()); }
+public:
+    std::vector<std::string> previews;
 };
 
 namespace fcitx {
@@ -185,6 +187,73 @@ int main() {
             assert(first.committed.size() == prior && terminal.committed.empty());
             assert((editor.committed == std::vector<std::string>{"new field", "moved", "updated"}));
         }
+        first.focusOut();
+        {
+            RecordingInputContext editor(instance.inputContextManager());
+            editor.focusIn();
+            editor.surroundingText().setText("abc", 1, 1);
+            assert(plugin.captureFocusedDictationTarget("inline"));
+            assert(!plugin.updateDictationPreedit("inline", "unsupported"));
+            editor.setCapabilityFlags(fcitx::CapabilityFlag::Preedit);
+            auto &panel = editor.inputPanel();
+            assert(plugin.updateDictationPreedit("inline", "中"));
+            assert(plugin.updateDictationPreedit("inline", "中文"));
+            assert((editor.previews == std::vector<std::string>{"中", "中文"}));
+            assert(panel.clientPreedit().cursor() == 6 && panel.clientPreedit().toStringForCommit().empty());
+            assert(plugin.captureFocusedDictationTarget("rival"));
+            assert(!plugin.updateDictationPreedit("rival", "other"));
+            assert(plugin.cancelDictationTarget("rival"));
+            assert(panel.clientPreedit().toString() == "中文");
+            assert(plugin.updateDictationPreedit("inline", ""));
+            assert(panel.clientPreedit().empty() && editor.previews.back().empty());
+            assert(plugin.updateDictationPreedit("inline", "partial"));
+            editor.focusOut();
+            assert(panel.clientPreedit().empty() && editor.committed.empty());
+            editor.focusIn();
+            assert(plugin.updateDictationPreedit("inline", "partial"));
+            editor.surroundingText().setCursor(2, 1);
+            editor.updateSurroundingText();
+            assert(panel.clientPreedit().empty());
+            assert(!plugin.updateDictationPreedit("inline", "selection"));
+            editor.surroundingText().setCursor(2, 2);
+            panel.setPreedit(fcitx::Text("ime"));
+            assert(!plugin.updateDictationPreedit("inline", "busy"));
+            panel.setPreedit(fcitx::Text{});
+            assert(plugin.updateDictationPreedit("inline", "partial"));
+            panel.setClientPreedit(fcitx::Text("partial")); // identical bytes, different owner
+            assert(!plugin.updateDictationPreedit("inline", "overwrite"));
+            assert(!plugin.commitLocalDictationTarget("inline", "busy"));
+            assert(panel.clientPreedit().toString() == "partial");
+            panel.setClientPreedit(fcitx::Text{});
+            assert(plugin.updateDictationPreedit("inline", "partial"));
+            editor.setCapabilityFlags(fcitx::CapabilityFlag::Password);
+            assert(panel.clientPreedit().empty());
+            assert(!plugin.updateDictationPreedit("inline", "sensitive"));
+            editor.setCapabilityFlags(fcitx::CapabilityFlag::Preedit);
+            assert(plugin.updateDictationPreedit("inline", "partial"));
+            assert(plugin.cancelDictationTarget("inline"));
+            assert(!plugin.updateDictationPreedit("inline", "late"));
+            assert(panel.clientPreedit().empty() && editor.committed.empty());
+            assert(plugin.captureFocusedDictationTarget("final"));
+            assert(plugin.updateDictationPreedit("final", "draft"));
+            assert(plugin.commitLocalDictationTarget("final", "corrected"));
+            assert(!plugin.commitLocalDictationTarget("final", "again"));
+            assert(!plugin.updateDictationPreedit("final", "late"));
+            assert(panel.clientPreedit().empty() && editor.previews.back().empty());
+            assert(editor.committed == std::vector<std::string>{"corrected"});
+            editor.focusOut();
+            RecordingInputContext terminal(instance.inputContextManager(), "ghostty");
+            terminal.focusIn();
+            terminal.setCapabilityFlags(fcitx::CapabilityFlag::Preedit);
+            terminal.surroundingText().setText("", 0, 0);
+            assert(plugin.captureFocusedDictationTarget("unsafe"));
+            assert(!plugin.updateDictationPreedit("unsafe", "blocked"));
+            terminal.focusOut(); editor.focusIn();
+            assert(plugin.captureFocusedDictationTarget("destroy-preview"));
+            assert(plugin.updateDictationPreedit("destroy-preview", "unfinished"));
+        }
+        assert(!plugin.updateDictationPreedit("destroy-preview", "late"));
+        first.focusIn();
         const auto beforeRejections = first.committed.size();
         first.surroundingText().setText("abc", 1, 1);
         assert(plugin.captureFocusedDictationTarget("private-ticket"));

@@ -78,7 +78,7 @@
 
 实现入口：`openless-all/linux/host/src/native_insertion.rs`（选择/捕获路由）、`routes.rs`（执行与校验）、`text_access.rs`（AT-SPI）、`fcitx5.rs`（Fcitx5）、`remote_desktop.rs`、`ibus.rs`。
 
-- **一次提交最终文本**：所有插入会话都不支持流式插入（`supports_streaming` 返回 `false`）；转写/润色过程不向编辑器写入中间稿，只在结束时提交一次。这样避免了“先提交的旧前缀留在编辑器里、随后又被全文覆盖/复制”的问题。能力矩阵里的 `streamingRawPreview` 因此报告不可用。
+- **一次提交最终文本**：`supports_streaming=false`，不把中间稿分块永久写入。`streamingRawPreview` 单独检查已加载的 Fcitx5 插件是否支持可替换预编辑；它不是当前应用或识别模型一定支持预览的保证。
 - **失败才换下一条路由**：按用户优先级，插入会话依次尝试已捕获的路由；只有“明确没有写入”的情况才继续下一个：
   - 路由返回 `Unsupported`，或返回非 `OutcomeUnknown` 的 `target_unavailable`；
   - 路由声称 `Inserted`/`PasteSent`，但 AT-SPI 回读明确显示字段文本没有变化（`Missed`）。
@@ -149,7 +149,9 @@ Fcitx5 插件源码：`openless-all/linux/fcitx5-plugin/openless.cpp`；主机�
 插件以 Warn 级别记录 `CommitDictationTarget rejected: <原因>`。主机把插件的 `false` 统一映射为目标不可用/`InvalidState`；用户看到的可能是通用“目标不可用”提示。**这条日志只在 Fcitx5 的日志输出里**（通常是 Fcitx5 的标准错误/日志；是否落到 journal 取决于启动方式）。不要把“没有看到日志”当成“没有拒绝”；反之，不要为了复现去主动改焦点或重启他人输入法。
 
 - 流式行为：Fcitx5 提交路由 `supports_streaming=false`；不把中间转写或反复修订的文本写进编辑器，只提交最终稿一次。插件不会将提交内容写入日志；不要开启包含正文的跟踪。
-- **预览不等于上屏**：打开胶囊及「显示流式原文」。在线识别有中间结果时优先显示；Linux 离线 Sherpa 在胶囊可见时按需用独立识别器预览最近 6 秒音频，至少新增 1 秒音频才尝试更新，最终识别仍使用完整录音。启用停止后转写时不会提前识别。智谱等停止后才上传音频的接口，录音期间没有文字返回；润色阶段仅显示已经收到的增量。临时预览不作为远程输入或编辑器写入内容。
+- **应用输入框**：打开「设置 → 高级 → 文字插入 → 实时原文显示在输入框」，关闭「稳定模式（先录音后识别）」。升级后主程序和 Fcitx5 都要加载新版。需要 Fcitx5 为首个可用路由、应用支持行内预编辑和有效的未选中光标。临时文字可被新识别替换；失焦或取消时清掉自己的组合文字，不覆盖其他输入法。密码框、终端、已有选区等不会显示。
+- **悬浮预览**：「显示流式原文」控制胶囊，不代替上述输入框开关。在线引擎需返回中间结果；离线 Sherpa 在需要时用独立识别器估计最近 6 秒，每新增至少 1 秒音频才尝试刷新，最终识别仍用完整录音。智谱等停止后才上传的接口录音中没有中间文字；不会为预览额外上传。
+- **历史复制**：列表、详情、历史版本和批量原文均由系统剪贴板后端确认；连续点击时旧请求不会覆盖新请求。它与听写失败后自动复制无关。
 - 现有诊断缺口：`CommitDictationTarget` 的公开返回仍是 `bool`；细节只有上述固定原因码。不要因为主机提示笼统就放宽连续性/敏感检查。
 
 ### 2.4 选区、剪贴板与材料
@@ -485,7 +487,7 @@ pgrep -u "$USER" -a -x pw-metadata | grep -w -- '--monitor' || true
 
 1. **不再有自动剪贴板回退**：无目标/目标失败时不再 `CopiedFallback` 到剪贴板；只有显式复制、材料和手动 opt-in 的 Synthetic Ctrl+V 使用剪贴板。
 2. **不再自动用选区失败结果覆盖剪贴板**：选区替换失败直接返回错误，PRIMARY 只读；没有自动 `CopiedFallback`。
-3. **没有流式预览/流式提交**：所有听写插入只提交最终文本一次；`streamingRawPreviewAvailable=false`。
+3. **预编辑与提交分离**：能提供中间识别的桌面听写可选用 Fcitx5 预编辑；无论是否显示临时文字，最终文本只提交一次。
 4. **热键不是单一后端二选一**：Fcitx5、Wayland Portal、纯 X11 `XGrabKey` 可并存并做 120 ms 跨通道去重；Portal 仅在 Wayland+D-Bus 且 Fcitx5 热键未注册时自动请求授权；纯 X11 下 `XGrabKey` 始终启动。
 5. **活动应用默认顺序**是 `fcitx5 → atSpi2 → foreignToplevel → compositor`（后者含 Hyprland/Niri/Sway/GNOME/X11 探测），不是“先合成器探测”。`ext-foreign-toplevel-list` 没有焦点状态，仅作保守回退。
 6. **插件更新不会在安装后立即热更新，也不会自动切换/强切输入法**：只在应用启动且 Fcitx5 已运行时核对；先 addon-only 重载，失败才尝试优雅重启并尽力恢复原选择；输入法恢复可能失败且不会强切组。

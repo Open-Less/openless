@@ -395,8 +395,28 @@ public:
                     }
                 }));
 
+        for (auto type : {EventType::InputContextReset, EventType::InputContextCapabilityAboutToChange}) {
+            eventHandlers_.push_back(instance_->watchEvent(type, EventWatcherPhase::PreInputMethod,
+                [this](Event &event) {
+                    if (!previewIc_) return;
+                    auto *ic = static_cast<InputContextEvent &>(event).inputContext();
+                    const auto source = dictationTargets_.find(previewTicket_);
+                    if (ic == previewIc_ || (source != dictationTargets_.end() && source->second == ic)) clearPreview();
+                }));
+        }
+        eventHandlers_.push_back(instance_->watchEvent(EventType::InputContextSurroundingTextUpdated,
+            EventWatcherPhase::PreInputMethod, [this](Event &event) {
+                if (!previewIc_ || static_cast<InputContextEvent &>(event).inputContext() != previewIc_) return;
+                const auto &s = previewIc_->surroundingText();
+                if (!s.isValid() || s.cursor() != s.anchor()) clearPreview();
+            }));
+        eventHandlers_.push_back(instance_->watchEvent(EventType::InputContextFocusIn,
+            EventWatcherPhase::PreInputMethod, [this](Event &event) {
+                if (previewIc_ && static_cast<InputContextEvent &>(event).inputContext() != previewIc_) clearPreview();
+            }));
         eventHandlers_.push_back(instance_->watchEvent(EventType::InputContextFocusOut,
-            EventWatcherPhase::PreInputMethod, [this](Event &) {
+            EventWatcherPhase::PreInputMethod, [this](Event &event) {
+                if (static_cast<InputContextEvent &>(event).inputContext() == previewIc_) clearPreview();
                 if (physicalDictation_.held) {
                     // Focus changes can lose the key-up, but are not a second key.
                     // Combined would cancel an already started dictation.
@@ -418,6 +438,12 @@ public:
                 EventWatcherPhase::Default,
                 [this](Event &event) {
                     auto &icEvent = static_cast<InputContextEvent &>(event);
+                    if (icEvent.inputContext() == previewIc_) {
+                        clearPreview(false); // never call into a dying frontend
+                    } else if (previewIc_) {
+                        const auto source = dictationTargets_.find(previewTicket_);
+                        if (source != dictationTargets_.end() && source->second == icEvent.inputContext()) clearPreview();
+                    }
                     if (icEvent.inputContext() == savedIc_) {
                         savedIc_ = nullptr;
                     }
@@ -447,7 +473,7 @@ public:
         FCITX_LOGC(openless, Info) << "OpenLess plugin loaded";
     }
 
-    ~OpenLess() = default;
+    ~OpenLess() override { clearPreview(); }
 
     // Let the focused shortcut editor receive the physical events unchanged.
     // Unique-name lifetime, not a sticky global boolean, handles a crashed UI backend.
@@ -618,9 +644,74 @@ public:
         return surroundingTextFor(found == dictationTargets_.end() ? nullptr : found->second);
     }
 
+    // One focused inline composition, never a committed partial. Fcitx uses
+    // toStringForCommit on focus loss; DontCommit also protects event ordering
+    // where the frontend handles focus loss before our watcher runs.
+    static TextFormatFlags previewFormat() {
+        return TextFormatFlags(TextFormatFlag::DontCommit) | TextFormatFlag::Underline;
+    }
+    bool ownsPreview(InputContext *ic) const {
+        if (!ic || ic != previewIc_) return false;
+        const auto &shown = ic->inputPanel().clientPreedit();
+        return shown.size() == 1 && shown.stringAt(0) == previewText_ &&
+            shown.formatAt(0) == previewFormat() && shown.cursor() == static_cast<int>(previewText_.size());
+    }
+    void clearPreview(bool notify = true) {
+        auto *ic = previewIc_;
+        const bool ours = ownsPreview(ic);
+        previewIc_ = nullptr;
+        previewTicket_.clear();
+        previewText_.clear();
+        if (ours) {
+            ic->inputPanel().setClientPreedit(Text{});
+            if (notify) ic->updatePreedit();
+        }
+    }
+    static bool composing(InputContext *ic) {
+        const auto &panel = ic->inputPanel();
+        return !panel.preedit().empty() || panel.candidateList() ||
+            !panel.auxUp().empty() || !panel.auxDown().empty();
+    }
+    bool updateDictationPreedit(const std::string &ticket, const std::string &text) {
+        const auto source = dictationTargets_.find(ticket);
+        if (source == dictationTargets_.end() || materialTargets_.count(ticket)) return false;
+        if (text.empty()) {
+            if (previewTicket_ == ticket) clearPreview();
+            return true;
+        }
+        if (previewIc_ && previewTicket_ != ticket) return false;
+        auto *ic = focusedInputContext();
+        const auto blocked = CapabilityFlags(CapabilityFlag::PasswordOrSensitive) | CapabilityFlag::Disable;
+        if (!ic || source->second->capabilityFlags().testAny(blocked) ||
+            ic->capabilityFlags().testAny(blocked) || !ic->capabilityFlags().testAny(CapabilityFlag::Preedit) ||
+            !ordinaryProgram(source->second->program()) || !ordinaryProgram(ic->program()) ||
+            (previewIc_ && previewIc_ != ic) || composing(ic) ||
+            (!ic->inputPanel().clientPreedit().empty() && !ownsPreview(ic)) ||
+            text.size() > 256 * 1024 || text.find('\0') != std::string::npos ||
+            utf8::lengthValidated(text) == utf8::INVALID_LENGTH) {
+            clearPreview();
+            return false;
+        }
+        const auto position = materialPosition(ic);
+        MaterialPosition checked;
+        if (position.cursor != position.anchor || !replaceMaterialPosition(position, "", checked)) {
+            clearPreview();
+            return false;
+        }
+        Text shown(text, previewFormat());
+        shown.setCursor(static_cast<int>(text.size()));
+        previewIc_ = ic;
+        previewTicket_ = ticket;
+        previewText_ = text;
+        ic->inputPanel().setClientPreedit(shown);
+        ic->updatePreedit();
+        return true;
+    }
+
     // Only local, final plain dictation may follow focus. Resolve and dispatch
     // on the same Fcitx event turn: no second DBus commit or program-name race.
     bool commitLocalDictationTarget(const std::string &ticket, const std::string &text) {
+        if (previewTicket_ == ticket) clearPreview();
         const auto source = dictationTargets_.find(ticket);
         const auto initial = dictationInitial_.find(ticket);
         const auto epoch = dictationEpoch_.find(ticket);
@@ -629,7 +720,8 @@ public:
         auto *original = source->second;
         auto *current = focusedInputContext();
         const auto blocked = CapabilityFlags(CapabilityFlag::PasswordOrSensitive) | CapabilityFlag::Disable;
-        if (!current || original->capabilityFlags().testAny(blocked) ||
+        if (!current || composing(current) || !current->inputPanel().clientPreedit().empty() ||
+            original->capabilityFlags().testAny(blocked) ||
             current->capabilityFlags().testAny(blocked)) return false;
         const auto position = materialPosition(current);
         if (!position.valid && current->surroundingText().isValid()) return false; // over limit
@@ -650,6 +742,7 @@ public:
     }
 
     bool commitDictationTarget(const std::string &ticket, const std::string &text) {
+        if (previewTicket_ == ticket) clearPreview();
         auto found = dictationTargets_.find(ticket);
         const auto captured = dictationInitial_.find(ticket);
         // Fixed reason codes only: never log a ticket, program, offset or payload.
@@ -731,6 +824,7 @@ public:
     }
 
     bool cancelDictationTarget(const std::string &ticket) {
+        if (previewTicket_ == ticket) clearPreview();
         if (retiredDictationTickets_.insert(ticket).second) {
             retiredDictationOrder_.push_back(ticket);
             while (retiredDictationOrder_.size() > 1024) { retiredDictationTickets_.erase(retiredDictationOrder_.front()); retiredDictationOrder_.pop_front(); }
@@ -742,6 +836,7 @@ public:
     }
 
     bool beginMaterialDelivery(const std::string &ticket) {
+        if (previewTicket_ == ticket) clearPreview();
         const auto target = dictationTargets_.find(ticket);
         const auto captured = dictationInitial_.find(ticket);
         if (target == dictationTargets_.end() || captured == dictationInitial_.end() ||
@@ -1246,6 +1341,7 @@ public:
     FCITX_OBJECT_VTABLE_METHOD(dictationTargetProgram, "DictationTargetProgram", "s", "s");
     FCITX_OBJECT_VTABLE_METHOD(focusedInputProgram, "GetFocusedInputProgram", "", "s");
     FCITX_OBJECT_VTABLE_METHOD(dictationTargetSurrounding, "DictationTargetSurrounding", "s", "s");
+    FCITX_OBJECT_VTABLE_METHOD(updateDictationPreedit, "UpdateDictationPreedit", "ss", "b");
     FCITX_OBJECT_VTABLE_METHOD(commitLocalDictationTarget, "CommitLocalDictationTarget", "ss", "b");
     FCITX_OBJECT_VTABLE_METHOD(commitDictationTarget, "CommitDictationTarget", "ss", "b");
     FCITX_OBJECT_VTABLE_METHOD(cancelDictationTarget, "CancelDictationTarget", "s", "b");
@@ -1691,6 +1787,8 @@ private:
     std::string captureOwner_;
     openless_hotkeys::CaptureKeys captureKeys_;
     openless_hotkeys::PressLatch physicalDictation_, physicalTranslation_;
+    InputContext *previewIc_ = nullptr;
+    std::string previewTicket_, previewText_;
     uint64_t focusEpoch_ = 0;
     std::unordered_map<std::string,uint64_t> dictationEpoch_;
     bool dictationTriggerHeld_;
