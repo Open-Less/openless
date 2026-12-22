@@ -116,6 +116,8 @@ class NativeImeSettingsViewTest {
         assertEquals(control.progress, slider().progress)
     }
     @Test fun everyKeyboardSwitchRespondsToTouchPersistsAndSurvivesRecreation() = fixture { a ->
+        // Exercise dependent controls in their enabled state; the default-off path is tested separately.
+        prefs(a).edit().putBoolean(ImeHardwarePreferences.ENABLED, true).apply()
         for (page in listOf(Page.IME_SCHEMES, Page.IME_APPEARANCE, Page.IME_FEEDBACK, Page.IME_SMART, Page.IME_EXPERIMENTS, Page.IME_FUZZY)) {
             val view = mount(a, page)
             val controls = all(view).filterIsInstance<NativeSwitch>()
@@ -132,6 +134,48 @@ class NativeImeSettingsViewTest {
         }
     }
 
+    @Test fun hardwareOptionsAreOptInAndRetainedWhenDisabled() = fixture { a ->
+        with(ImeHardwarePreferences) {
+            val keys = listOf(SHIFT, CTRL_SPACE, VOICE, NUMPAD)
+            val view = mount(a, Page.IME_APPEARANCE)
+            val master = switch(view, ENABLED)
+            assertFalse(master.isChecked)
+            for (key in keys) {
+                val child = switch(view, key)
+                assertFalse(child.isEnabled)
+                touchControl(child)
+                assertFalse(child.isChecked)
+                assertFalse(prefs(a).contains(key))
+            }
+            touchControl(master)
+            for (key in keys) {
+                assertTrue(switch(view, key).isEnabled)
+                touchControl(switch(view, key))
+                assertTrue(active(prefs(a), key))
+            }
+            touchControl(master)
+            assertFalse(prefs(a).getBoolean(ENABLED, true))
+            assertTrue(keys.none { active(prefs(a), it) })
+            val restored = mount(a, Page.IME_APPEARANCE)
+            assertTrue(keys.all { !switch(restored, it).isEnabled && switch(restored, it).isChecked })
+            touchControl(switch(restored, ENABLED))
+            assertTrue(keys.all { switch(restored, it).isEnabled && switch(restored, it).isChecked })
+        }
+    }
+    @Test fun existingVoiceChoiceDoesNotOptIntoKeyboardHandlingOrChangeOtherSettings() = fixture { a ->
+        prefs(a).edit().putBoolean("ime_hardware_voice", true).putBoolean("ime_number_row", true).apply()
+        val view = mount(a, Page.IME_APPEARANCE)
+        val voice = switch(view, "ime_hardware_voice")
+        assertTrue(voice.isChecked)
+        assertFalse(voice.isEnabled)
+        assertFalse(ImeHardwarePreferences.active(prefs(a), ImeHardwarePreferences.VOICE))
+        assertFalse(prefs(a).contains(ImeHardwarePreferences.ENABLED))
+        touchControl(switch(view, ImeHardwarePreferences.ENABLED))
+        touchControl(voice)
+        assertFalse(prefs(a).getBoolean("ime_hardware_voice", true))
+        assertTrue(prefs(a).getBoolean("ime_number_row", false))
+        assertFalse(prefs(a).contains("ime_actor_pro"))
+    }
     @Test fun t9LabelNeverShowsWubiUnsupportedWarningInAnyLocale() = fixture { a ->
         for ((locale, expected) in listOf(Locale.US to "T9", Locale.SIMPLIFIED_CHINESE to "九宫格 T9", Locale.JAPANESE to "T9 配列")) {
             Locale.setDefault(locale)
@@ -172,6 +216,7 @@ class NativeImeSettingsViewTest {
             a.setContentView(view)
             val entries = all(view).filterIsInstance<MainSettingsRow>()
             assertEquals(3, entries.size)
+            assertTrue(row(view, "Appearance and layout").contentDescription.toString().contains("External keyboard off"))
             assertTrue(all(view).none { it is NativeSwitch })
             entries.forEach { assertTrue(it.isClickable); it.performClick() }
             assertEquals(targets, opened)
@@ -183,6 +228,27 @@ class NativeImeSettingsViewTest {
         }
         assertFalse(prefs(a).contains("ime_actor_enabled"))
         assertNull(shadowOf(a).nextStartedActivity)
+    }
+    @Test fun englishOptionsAreReachableAndPersistIndependently() = fixture { a ->
+        val suggestions = "english_suggestions_enabled"
+        val capitalize = "ime_english_auto_capitalize"
+        fun openSchemes(directory: Page): View {
+            var target: Page? = null
+            val root = NativePrototypeSettingsView(a, MainUiTheme.light(), directory, { target = it }, {})
+            row(root, "Input schemes and dictionaries").performClick()
+            return NativePrototypeSettingsView(a, MainUiTheme.light(), requireNotNull(target), {}, {}).also(a::setContentView)
+        }
+        val view = openSchemes(Page.KEYBOARD)
+        assertTrue(switch(view, suggestions).isChecked)
+        assertFalse(switch(view, capitalize).isChecked)
+        touchControl(switch(view, suggestions))
+        assertFalse(prefs(a).getBoolean(suggestions, true))
+        assertFalse(prefs(a).contains(capitalize))
+        touchControl(switch(view, capitalize))
+        val restored = openSchemes(Page.TYPING)
+        assertFalse(switch(restored, suggestions).isChecked)
+        assertTrue(switch(restored, capitalize).isChecked)
+        assertFalse(prefs(a).contains("ime_actor_pro"))
     }
     @Test fun fuzzyIsAnIndependentNestedPageWithTenControls() = fixture { a ->
         var opened: Page? = null
@@ -264,6 +330,10 @@ class NativeImeSettingsViewTest {
             touchControl(switch(experiments, "ime_actor_enabled"))
             assertFalse(switch(experiments, "ime_actor_enabled").isChecked)
             assertFalse(prefs(a).contains("ime_actor_enabled"))
+            val appearance = mount(a, Page.IME_APPEARANCE)
+            touchControl(switch(appearance, ImeHardwarePreferences.ENABLED))
+            assertFalse(switch(appearance, ImeHardwarePreferences.ENABLED).isChecked)
+            assertFalse(switch(appearance, ImeHardwarePreferences.SHIFT).isEnabled)
             val fuzzy = mount(a, Page.IME_FUZZY)
             touchControl(switch(fuzzy, "ime_fuzzy_0"))
             assertFalse(switch(fuzzy, "ime_fuzzy_0").isChecked)

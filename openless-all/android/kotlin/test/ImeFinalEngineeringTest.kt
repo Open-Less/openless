@@ -194,6 +194,7 @@ class ImeFinalEngineeringTest {
     @Test @Config(sdk = [34], qualifiers = "keysexposed-qwerty")
     fun connectedKeyboardWaitsForPhysicalTypingAndCanResumeAfterTouch() {
         val ime = service(TestEditor(context))
+        enableHardware(ime)
         ime.inputMode = OpenLessImeService.InputMode.ENGLISH
         val root = ime.onCreateInputView()
         val config = ime.resources.configuration
@@ -227,6 +228,7 @@ class ImeFinalEngineeringTest {
     @Test @Config(sdk = [34], qualifiers = "keysexposed-qwerty")
     fun physicalTypingRestoresToolsFromAccessoriesAndStandaloneVoice() {
         val ime = service(TestEditor(context))
+        enableHardware(ime)
         ime.inputMode = OpenLessImeService.InputMode.ENGLISH
         val root = ime.onCreateInputView()
         val shell = all(root).filterIsInstance<ImeFlexShell>().single()
@@ -294,6 +296,7 @@ class ImeFinalEngineeringTest {
 
     @Test fun physicalInputShowsIndependentBarAndRestoresTouchHeight() {
         val ime = service(TestEditor(context))
+        enableHardware(ime)
         ime.inputMode = OpenLessImeService.InputMode.ENGLISH
         val root = ime.onCreateInputView()
         val shell = OpenLessImeService::class.java.getDeclaredField("flexShell").apply { isAccessible = true }.get(ime) as ImeFlexShell
@@ -325,6 +328,7 @@ class ImeFinalEngineeringTest {
     @Test fun hardwareCursorTracksScreenMatrixFlipsAndFallsBackWithinBounds() {
         val editor = TestEditor(context)
         val ime = service(editor)
+        enableHardware(ime)
         ime.inputMode = OpenLessImeService.InputMode.ENGLISH
         val root = ime.onCreateInputView()
         val shell = all(root).filterIsInstance<ImeFlexShell>().single()
@@ -367,14 +371,28 @@ class ImeFinalEngineeringTest {
         assertFalse(ime.compactHardwarePanel())
     }
 
-    @Test fun voiceKeyDownRepeatAndReleaseBelongToOneShortcut() {
+    private fun enableHardware(ime: OpenLessImeService) {
+        ime.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE).edit()
+            .putBoolean(ImeHardwarePreferences.ENABLED, true).apply()
+    }
+
+    @Test @Config(sdk = [34]) fun voiceKeyDownRepeatAndReleaseBelongToOneShortcut() {
         val ime = service(TestEditor(context))
+        enableHardware(ime)
         val key = KeyEvent.KEYCODE_F4
-        assertTrue(ime.onKeyDown(key, KeyEvent(KeyEvent.ACTION_DOWN, key)))
-        assertTrue(ime.onKeyDown(key, KeyEvent(0, 1, KeyEvent.ACTION_DOWN, key, 1)))
-        assertTrue(ime.onKeyUp(key, KeyEvent(KeyEvent.ACTION_UP, key)))
-        ime.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE).edit().putBoolean("ime_hardware_voice", false).apply()
-        assertFalse(ime.onKeyDown(key, KeyEvent(KeyEvent.ACTION_DOWN, key)))
+        val source = android.view.InputDevice.SOURCE_KEYBOARD
+        val device = org.robolectric.shadows.InputDeviceBuilder.newBuilder()
+            .setId(42).setSources(source).setExternal(true).setName("Keyboard").build()
+        fun event(action: Int, repeat: Int = 0) = KeyEvent(0, 1, action, key, repeat, 0, 42, 0, 0, source)
+            .also { shadowOf(it).setDevice(device) }
+        val prefs = ime.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE)
+        assertFalse(ime.onKeyDown(key, event(KeyEvent.ACTION_DOWN)))
+        prefs.edit().putBoolean(ImeHardwarePreferences.VOICE, true).apply()
+        assertTrue(ime.onKeyDown(key, event(KeyEvent.ACTION_DOWN)))
+        assertTrue(ime.onKeyDown(key, event(KeyEvent.ACTION_DOWN, 1)))
+        prefs.edit().putBoolean(ImeHardwarePreferences.VOICE, false).apply()
+        assertTrue(ime.onKeyUp(key, event(KeyEvent.ACTION_UP)))
+        assertFalse(ime.onKeyDown(key, event(KeyEvent.ACTION_DOWN)))
     }
 
     @Test fun voiceShortcutHonorsToggleAndHostModifiers() {

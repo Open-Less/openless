@@ -36,21 +36,22 @@ internal class NativeImeSettingsView(private val activity: Activity, private val
         dialog?.dismiss(); dialog = builder.create().also { it.show() }
     }
     override fun onDetachedFromWindow() { dialog?.dismiss(); dialog = null; super.onDetachedFromWindow() }
-    private fun toggle(group: MainSettingsGroup, key: String, zh: String, en: String, default: Boolean = false, professional: Boolean = false) {
-        group.addControl(NativeSwitch(activity, theme).apply {
+    private fun toggle(group: MainSettingsGroup, key: String, zh: String, en: String, default: Boolean = false,
+        professional: Boolean = false, onSaved: (Boolean) -> Unit = {}) =
+        NativeSwitch(activity, theme).apply {
             text = t(zh, en); tag = key
-            setPadding(activity.dp(16), activity.dp(10), activity.dp(16), activity.dp(10))
+            // Keep NativeSwitch's reserved space for the thumb when a shortcut label wraps.
+            setPaddingRelative(paddingStart, activity.dp(10), paddingEnd, activity.dp(10))
             fun read() = if (professional) config().optBoolean(key, default) else prefs.getBoolean(key, default)
             isChecked = read()
             var binding = false
             setOnCheckedChangeListener { _, value ->
                 if (!binding) {
                     val accepted = if (professional) pro(key, value) else save { prefs.edit().putBoolean(key, value).apply() }
-                    if (!accepted) { binding = true; isChecked = read(); binding = false }
+                    if (accepted) onSaved(value) else { binding = true; isChecked = read(); binding = false }
                 }
             }
-        })
-    }
+        }.also(group::addControl)
     private fun choice(group: MainSettingsGroup, title: String, values: List<String>, labels: List<String>, read: () -> String, write: (String) -> Boolean) {
         lateinit var control: MainSettingsRow
         fun label() = labels.getOrNull(values.indexOf(read())) ?: t("未识别；请选择", "Unknown; choose a value")
@@ -88,8 +89,10 @@ internal class NativeImeSettingsView(private val activity: Activity, private val
         val schemeLabel = mapOf("full" to "全拼", "flypy" to "小鹤双拼", "natural" to "自然码双拼", "microsoft" to "微软双拼", "sogou" to "搜狗双拼", "abc" to "智能 ABC", "pyjj" to "拼音加加", "ziguang" to "紫光双拼", "wubi86" to "五笔 86", "wubi98" to "五笔 98")
         entry(Page.IME_SCHEMES, "输入方案与词库", "Input schemes and dictionaries",
             t(schemeLabel[scheme] ?: "未知方案", scheme) + t(if (current.optBoolean("traditional")) " · 繁体" else " · 简体", if (current.optBoolean("traditional")) " · Traditional" else " · Simplified"))
+        val hardware = if (ImeHardwarePreferences.enabled(prefs)) t("外接键盘已开启", "External keyboard on")
+            else t("外接键盘已关闭", "External keyboard off")
         entry(Page.IME_APPEARANCE, "外观与布局", "Appearance and layout",
-            (ImeKeyboardForm.entries.firstOrNull { it.name == prefs.getString("ime_keyboard_form", "Normal") } ?: ImeKeyboardForm.Normal).let { t(it.title, it.name) } + " · ${prefs.getInt("keyboard_height_dp", 300) / 3}%")
+            (ImeKeyboardForm.entries.firstOrNull { it.name == prefs.getString("ime_keyboard_form", "Normal") } ?: ImeKeyboardForm.Normal).let { t(it.title, it.name) } + " · ${prefs.getInt("keyboard_height_dp", 300) / 3}% · $hardware")
         entry(Page.IME_FEEDBACK, "按键反馈与手势", "Key feedback and gestures",
             t(if (prefs.getBoolean("key_haptic_enabled", true)) "震动开启" else "震动关闭", if (prefs.getBoolean("key_haptic_enabled", true)) "Haptics on" else "Haptics off") + " · " + ImeLetterGestureMode.read(prefs).let { mode -> t(when(mode) {
                 ImeLetterGestureMode.NormalTap -> "普通点按"
@@ -106,12 +109,12 @@ internal class NativeImeSettingsView(private val activity: Activity, private val
     private fun appearance() {
         val feedback = group("显示与排版", "Display and typography")
         toggle(feedback, "ime_secondary_preview", "显示按键副字符", "Secondary key labels", com.openless.app.OpenLessAndroidPreferences.DEFAULT_SECONDARY_KEY_LABELS)
-        toggle(feedback, "ime_hardware_voice", "实体键盘语音快捷键（F4 / Ctrl+Shift+V / 语音键）", "Hardware voice shortcuts (F4 / Ctrl+Shift+V / Voice)", true)
         toggle(feedback, "ime_number_row", "顶部独立数字行", "Dedicated number row")
         intChoice(feedback, "ime_candidate_size", "候选字号", "Candidate size", listOf(0, 1, 2), 1,
             listOf(t("小", "Small"), t("中", "Medium"), t("大", "Large")))
         intChoice(feedback,"keyboard_height_dp","键盘高度","Keyboard height",listOf(220,260,300,340,380,420),300)
         intChoice(feedback,"keyboard_raise_dp","底部抬高","Bottom offset",listOf(0,20,40,60,80,100,120),0)
+        hardwareKeyboard()
         val form = group("键盘形态与字体", "Keyboard form and font")
         presentation(form)
         val key = ImeFloatingPolicy.OPACITY
@@ -130,6 +133,25 @@ internal class NativeImeSettingsView(private val activity: Activity, private val
                 override fun onStopTrackingTouch(bar: android.widget.SeekBar) = Unit
             })
         })
+    }
+    private fun hardwareKeyboard() {
+        val keyboard = group("外接键盘", "External keyboard")
+        val shortcuts = mutableListOf<NativeSwitch>()
+        fun update(enabled: Boolean) = shortcuts.forEach {
+            it.isEnabled = enabled
+            it.setTextColor(if (enabled) theme.text else theme.secondaryText)
+        }
+        val master = toggle(keyboard, ImeHardwarePreferences.ENABLED, "用 OpenLess 处理外接键盘输入",
+            "Use OpenLess for external keyboard input", onSaved = ::update)
+        with(ImeHardwarePreferences) {
+            shortcuts += toggle(keyboard, SHIFT, "单按 Shift 切换中英文", "Tap Shift to switch Chinese / English")
+            shortcuts += toggle(keyboard, CTRL_SPACE, "Ctrl + 空格切换中英文", "Ctrl + Space to switch Chinese / English")
+            shortcuts += toggle(keyboard, VOICE, "语音快捷键（F4、Ctrl+Shift+V 或语音键）", "Voice shortcuts (F4, Ctrl+Shift+V or Voice key)")
+            shortcuts += toggle(keyboard, NUMPAD, "数字小键盘选词", "Select candidates with the number pad")
+        }
+        update(master.isChecked)
+        keyboard.footer(t("关闭后，按键交给系统和应用处理。下次开启时保留以上选择。",
+            "When off, the system and apps handle key presses. Your shortcut choices are saved."))
     }
     private fun feedback() {
         val feedback = group("按键反馈", "Key feedback")
@@ -232,6 +254,9 @@ internal class NativeImeSettingsView(private val activity: Activity, private val
         toggle(defaults, "t9", "九宫格 T9", "T9", professional = true)
         row(defaults, t("模糊音 · 10 组", "Fuzzy Pinyin · 10 groups"), t("已开启", "Enabled") + " ${Integer.bitCount(config().optInt("fuzzy", 0) and 1023)} / 10") { open(Page.IME_FUZZY) }
         row(defaults, t("联系人本地词库管理", "Local contact dictionary"), t("授权导入 · 不上传", "Explicit import · local only")) { launch(ImeContactsActivity::class.java) }
+        val english = group("英文输入", "English input")
+        toggle(english, "english_suggestions_enabled", "英文单词提示", "English word suggestions", true)
+        toggle(english, "ime_english_auto_capitalize", "英文句首自动大写", "Capitalize the first letter of English sentences")
         val schemes = group("输入方案与词库资产", "Input schemes and dictionary assets")
         choice(schemes, t("中文方案", "Chinese scheme"), listOf("full", "flypy", "natural", "microsoft", "sogou", "abc", "pyjj", "ziguang", "wubi86", "wubi98"),
             listOf(t("全拼", "Full Pinyin"), t("小鹤双拼", "Flypy"), t("自然码双拼", "Natural"), t("微软双拼", "Microsoft"), t("搜狗双拼", "Sogou"), t("智能 ABC 双拼", "ABC"), t("拼音加加双拼", "Pinyin Jiajia"), t("紫光双拼", "Ziguang"), t("五笔 86", "Wubi 86"), t("五笔 98", "Wubi 98")),

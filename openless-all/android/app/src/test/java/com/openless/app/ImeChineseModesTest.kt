@@ -25,9 +25,9 @@ class ImeChineseModesTest {
     private fun dictionary(path: String): java.io.InputStream {
         System.getenv("IME_TEST_RIME_DIR")?.let { return File(it, path.substringAfter('/')).inputStream() }
         return when (path) {
-            "rime/ice_8105.dict.yaml" -> "国\tguo\t3063867\n好\thao\t7259684\n你\tni\t1422192\n中\tzhong\t7680869"
-            "rime/zh.tsv" -> "zhongguo\t中国\t500000\nnihao\t你好\t332885"
-            "rime/wubi86.dict.yaml" -> "你\twq\t597727619\n中国\tkhlg\t1220000000\n你好\twqvb\t70500000"
+            "rime/ice_8105.dict.yaml" -> "国\tguo\t3063867\n好\thao\t7259684\n你\tni\t1422192\n中\tzhong\t7680869\n人\tren\t100"
+            "rime/zh.tsv" -> "zhongguo\t中国\t500000\nnihao\t你好\t332885\nmigaoyang\t米高扬\t56600\nzhongguoren\t中国人\t600000"
+            "rime/wubi86.dict.yaml" -> "你\twq\t597727619\n中国\tkhlg\t1220000000\n你好\twqvb\t70500000\n仰泳\twqiy\t400000\n你\twqiy\t1490000000\n好\tvbg\t1780000000\n如出一辙\tvbgl\t1750000"
             else -> error(path)
         }.byteInputStream()
     }
@@ -44,6 +44,34 @@ class ImeChineseModesTest {
             assertTrue(index.lookup("").isEmpty())
         }
     }
+    @Test fun localCommitKeepsExactCodesAndTheirFrequencyAheadOfLongerRows() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val commits = mutableListOf<String>()
+        var mode = "pinyin9"
+        val session = ImeLocalChineseSession(context, { mode }, { null }, ::dictionary, worker) { commits.add(it) }
+        try {
+            assertEquals("644269264", ImeChineseCodes.t9("migaoyang"))
+            for ((scheme, code, expected) in listOf(
+                Triple("pinyin9", "64426", "你好"), Triple("pinyin9", "644269264", "米高扬"),
+                Triple("pinyin9", "644262", "你好"), // unmatched tail falls back to 64426
+                Triple("wubi", "wqiy", "你"), Triple("wubi", "vbg", "好"),
+                Triple("wubi", "vbgl", "如出一辙"), Triple("wubi", "wqvb", "你好"),
+                Triple("double", "nihc", "你好"), Triple("double", "vsgo", "中国"),
+            )) {
+                mode = scheme
+                for (confirm in listOf(ImeKeyAction.Space, ImeKeyAction.Enter)) {
+                    code.forEach { session.handle(ImeKeyAction.Text(it.toString())) }
+                    session.handle(confirm)
+                    worker.submit {}.get(15, java.util.concurrent.TimeUnit.SECONDS)
+                    shadowOf(Looper.getMainLooper()).idle()
+                    assertEquals("$scheme $code $confirm", listOf(expected), commits)
+                    commits.clear()
+                }
+            }
+        } finally { session.close() }
+    }
+
     @Test fun switchAndTypeThroughPanelAndConfirmOnMainThread() {
         Robolectric.buildActivity(Activity::class.java).setup().use { host ->
             val activity = host.get()
@@ -108,8 +136,11 @@ class ImeChineseModesTest {
                 pager.showPage(index, false)
                 panel.sizePanel()
                 pager.showPage(index, false)
-                ImeToolbarConfig.tools.keys.drop(index * 8).take(8).forEach { id ->
-                    val tile = pager.findViewWithTag<View>("ime-toolbar-$id")
+                val page = pager.findViewWithTag<View>("ime-tool-page-$index")
+                val tiles = page.tree().filter { it.tag?.toString()?.startsWith("ime-toolbar-") == true }
+                assertTrue("page $index has no tool tiles", tiles.isNotEmpty())
+                tiles.forEach { tile ->
+                    val id = tile.tag.toString().removePrefix("ime-toolbar-")
                     val bounds = android.graphics.Rect(0, 0, tile.width, tile.height)
                     panel.offsetDescendantRectToMyCoords(tile, bounds)
                     assertTrue("$id $bounds, pager ${pager.width}x${pager.height}, scroll ${pager.scroll.scrollX}",

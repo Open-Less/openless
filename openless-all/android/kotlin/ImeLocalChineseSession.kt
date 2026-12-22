@@ -82,13 +82,9 @@ internal class ImeLocalChineseSession(
             main.post {
                 if (ticket != generation || active() != mode) return@post
                 pending = false
-                // Final display order for local menus: strictly Han
-                // character count descending, equal lengths keep the
-                // index's weight order (stable). Handwriting text is
-                // recognizer order, not a code menu, so it is exempt.
-                words = result.getOrNull()?.words.orEmpty().let {
-                    if (mode == "handwriting") it else ImeChineseCandidateOrder.byLengthDesc(it)
-                }
+                // Preserve the index's exact-before-completion and frequency order.
+                // The spelling, first visible row and Space/Enter must agree.
+                words = result.getOrNull()?.words.orEmpty()
                 spelling = result.getOrNull()?.spelling?.takeIf { it.isNotBlank() }
                 if (mode == "handwriting" && words.isNotEmpty()) {
                     val surface = panel() ?: return@post
@@ -135,21 +131,18 @@ internal class ImeLocalChineseSession(
      * Longest-prefix Han fallback for a nine-key code with no exact word.
      * Tries progressively shorter prefixes (down to 2 digits) and carries
      * the decoded pinyin spelling of the winning prefix back with the
-     * words, then applies the same length-desc display order as a normal
-     * local menu so Enter/Space commit the longest fallback word.
+     * words, retaining the same dictionary order as a normal local menu.
      */
     private fun localT9Fallback(code: String): T9Fallback {
         val digits = code.replace("'", "")
         if (digits.isEmpty() || digits.any { it !in '0'..'9' }) return T9Fallback(emptyList(), null)
         val book = index?.takeIf { it.first == "pinyin9" }?.second ?: return T9Fallback(emptyList(), null)
-        // Pure-Han only: any() admitted mixed rows ("中文abc") which then key
-        // 0 in byLengthDesc and pollute the tail/Enter pick; isChineseCandidate
-        // (all code points Han, Extension-B aware) matches the final order key.
+        // Only pure Han may replace a digit draft. Filtering preserves index order.
         fun hanWords(result: ImeChineseIndex.Result) =
             result.words.filter { ImeChineseCandidateOrder.isChineseCandidate(it) }
         val exact = book.decode(digits)
         hanWords(exact).takeIf { it.isNotEmpty() }?.let { words ->
-            return T9Fallback(ImeChineseCandidateOrder.byLengthDesc(words), exact.spelling)
+            return T9Fallback(words, exact.spelling)
         }
         for (end in digits.length - 1 downTo 2) {
             val prefix = digits.take(end)
@@ -157,7 +150,7 @@ internal class ImeLocalChineseSession(
             val decoded = book.decode(prefix)
             val words = hanWords(decoded)
             if (words.isNotEmpty())
-                return T9Fallback(ImeChineseCandidateOrder.byLengthDesc(words), decoded.spelling)
+                return T9Fallback(words, decoded.spelling)
         }
         return T9Fallback(emptyList(), null)
     }
