@@ -173,6 +173,107 @@ impl NativeImeEngine {
         self.query_with_syllable_prefix(tx, touches, personal, &[])
     }
 
+    /// A phrase completion and a single reading must not compete for the same
+    /// frequency floor. Look up only complete syllable nodes, never all words
+    /// below an initial. This is also needed when the phrase beam is already full.
+    fn short_readings(&self, reply: &mut Reply) -> HashSet<u64> {
+        let raw = reply.raw.as_str();
+        let mut preferred = HashSet::new();
+        if self.mode != Mode::Keys(Scheme::Full)
+            || raw.is_empty()
+            || raw.len() > 6
+            || !raw.bytes().all(|b| b.is_ascii_lowercase())
+        {
+            return preferred;
+        }
+        let syllables = crate::ime_pro::syllables();
+        let exact = syllables.contains(&raw);
+        let mut singles = Vec::new();
+        let chars = self.dictionary.models().chars.as_ref();
+        for &code in syllables.iter().filter(|s| {
+            if exact {
+                **s == raw
+            } else {
+                s.starts_with(raw)
+            }
+        }) {
+            for pack in self.dictionary.packs().filter(|p| p.kind == Kind::Pinyin) {
+                let Some(node) = code.bytes().try_fold(pack.root(), |node, b| node.child(b)) else {
+                    continue;
+                };
+                for (text, count) in node.postings() {
+                    let mut it = text.chars();
+                    let Some(ch @ ('\u{3400}'..='\u{9fff}' | '\u{20000}'..='\u{323af}')) =
+                        it.next()
+                    else {
+                        continue;
+                    };
+                    if it.next().is_some() {
+                        continue;
+                    }
+                    let evidence = if count > 1 {
+                        f64::from(count).ln()
+                    } else if let Some(model) = chars {
+                        let (p, _) = model.score_token(&[], text);
+                        (f64::from(p) + 22.0).clamp(0.0, 18.0) * std::f64::consts::LN_2
+                    } else {
+                        let weight = self
+                            .dictionary
+                            .packs()
+                            .map(|p| p.han_count(ch))
+                            .max()
+                            .unwrap_or(0);
+                        f64::from(weight).ln_1p()
+                    };
+                    singles.push(((evidence * 100.0) as i64, text));
+                }
+            }
+        }
+        if singles.is_empty() {
+            return preferred;
+        }
+        singles.sort_unstable_by_key(|&(weight, text)| (std::cmp::Reverse(weight), text));
+        let mut next = reply.choices.iter().map(|c| c.id.0).max().unwrap_or(0);
+        let mut seen = HashSet::new();
+        let mut rows = Vec::new();
+        for (weight, text) in singles {
+            if !seen.insert(text) {
+                continue;
+            }
+            let mut row = if let Some(i) = reply
+                .choices
+                .iter()
+                .position(|c| c.bytes.end == raw.len() && c.text == text)
+            {
+                reply.choices.remove(i)
+            } else {
+                next += 1;
+                Choice {
+                    id: CandidateId(next),
+                    text: text.into(),
+                    bytes: 0..raw.len(),
+                    source: Kind::Pinyin,
+                    score: weight - 2000,
+                    completion: !exact,
+                }
+            };
+            row.score = row.score.max(weight - 2000);
+            preferred.insert(row.id.0);
+            rows.push(row);
+            if rows.len() == 8 {
+                break;
+            }
+        }
+        // A lone key is not evidence for a multi-character expansion. For
+        // ambiguous spellings like xian keep 西安 accessible after the singles.
+        if raw.len() > 1 {
+            rows.append(&mut reply.choices);
+        }
+        rows.truncate(lattice::MAX_CHOICES);
+        reply.choices = rows;
+        preferred
+    }
+
     /// New pipeline: score the native lattice, then apply engine safety and ranking.
     /// Keep the original choices (including transaction IDs and byte ranges) for publish.
     pub fn query_ranked(
@@ -187,6 +288,12 @@ impl NativeImeEngine {
             ranking::{rank_candidates, RankingContext},
         };
         let (ticket, mut reply) = self.query(tx, touches, personal)?;
+        let preferred =
+            if touches.is_empty() && field == openless_ime_engine::protocol::FieldKind::Normal {
+                self.short_readings(&mut reply)
+            } else {
+                HashSet::new()
+            };
         let native_first = reply.choices.first().map(|c| c.id);
         let offset = |i| reply.raw[..i].chars().count() as u32;
         let context = RankingContext::new(offset(reply.raw.len())).with_field_kind(field);
@@ -222,7 +329,9 @@ impl NativeImeEngine {
             && field == openless_ime_engine::protocol::FieldKind::Normal
             && touches.is_empty()
         {
-            if let Some(pos) = reply
+            if !preferred.is_empty() {
+                reply.choices.sort_by_key(|c| !preferred.contains(&c.id.0));
+            } else if let Some(pos) = reply
                 .choices
                 .iter()
                 .position(|c| Some(c.id) == native_first)
@@ -243,6 +352,17 @@ impl NativeImeEngine {
                         reply.choices[..=pos].rotate_right(1);
                     }
                 }
+            }
+            // A pending initial can complete one syllable, not an entire
+            // predicted sentence. Keep longer suggestions reachable after
+            // readings that fit the keys, without changing their claims.
+            if let Some(limit) = reading_budget(&reply.raw) {
+                reply.choices.sort_by_key(|c| {
+                    c.text
+                        .chars()
+                        .all(|ch| matches!(ch, '\u{3400}'..='\u{9fff}' | '\u{20000}'..='\u{323af}'))
+                        && c.text.chars().count() > limit
+                });
             }
         }
         Ok((ticket, reply))
@@ -340,6 +460,32 @@ impl NativeImeEngine {
         reply.publish(tx, ticket, current)
     }
 }
+fn reading_budget(raw: &str) -> Option<usize> {
+    if raw.is_empty() || raw.len() > 16 || !raw.bytes().all(|b| b.is_ascii_lowercase()) {
+        return None;
+    }
+    let mut counts = [usize::MAX; 17];
+    counts[0] = 0;
+    for i in 0..raw.len() {
+        if counts[i] == usize::MAX {
+            continue;
+        }
+        let tail = &raw[i..];
+        for &code in crate::ime_pro::syllables() {
+            let end = if tail.starts_with(code) {
+                i + code.len()
+            } else if code.starts_with(tail) {
+                raw.len()
+            } else {
+                continue;
+            };
+            counts[end] = counts[end].min(counts[i] + 1);
+        }
+    }
+    // No full spelling: leave initials like nh and mixed abbreviations intact.
+    (counts[raw.len()] != usize::MAX).then_some(counts[raw.len()])
+}
+
 fn prefer_complete(lex: &impl Lexicon, raw: &str, full: &Choice, leader: &Choice) -> bool {
     if full.completion
         || full.bytes.end != raw.len()
@@ -409,6 +555,83 @@ impl Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unfinished_syllables_are_not_multiple_initials() {
+        for raw in ["l", "lin", "zh", "zhon", "shi", "xian"] {
+            assert_eq!(reading_budget(raw), Some(1));
+        }
+        for raw in ["nih", "niha", "nihao", "xianz", "xianzai", "zhongs"] {
+            assert_eq!(reading_budget(raw), Some(2));
+        }
+        for raw in ["nh", "xi'an", "ABC"] {
+            assert_eq!(reading_budget(raw), None);
+        }
+    }
+
+    #[test]
+    fn initial_has_its_own_single_character_pool_and_preserves_transaction_ranges() {
+        use super::super::tests::fixture;
+        let phrases = fixture(
+            Kind::Pinyin,
+            &[
+                ("le ba", "了吧", 999_999),
+                ("li jie", "理解", 500_000),
+                ("li an", "立案", 999_999),
+                ("ni hao", "你好", 500_000),
+            ],
+        );
+        let readings = fixture(
+            Kind::Pinyin,
+            &[
+                ("le", "乐", 1),
+                ("le", "了", 1),
+                ("li", "㰀", 1),
+                ("li", "理", 1),
+                ("lian", "连", 1),
+                ("ni", "你", 1),
+                ("hao", "好", 1),
+            ],
+        );
+        let mut engine =
+            NativeImeEngine::new(Mode::Keys(Scheme::Full), vec![phrases, readings]).unwrap();
+        engine.set_models(Models::default());
+        for (raw, expected) in [
+            ("l", "了"),
+            ("li", "理"),
+            ("lian", "连"),
+            ("li'an", "立案"),
+            ("nihao", "你好"),
+        ] {
+            let mut tx = ImeTransaction::new(SessionId(8));
+            tx.enter_editor(
+                PrivacyPolicy {
+                    field: FieldKind::Normal,
+                    allow_personalization: false,
+                },
+                Target::Verified,
+            )
+            .unwrap();
+            tx.refresh(0..0, raw, "", "").unwrap();
+            let (ticket, reply) = engine
+                .query_ranked(
+                    &mut tx,
+                    &[],
+                    &|_, _| 0,
+                    openless_ime_engine::protocol::FieldKind::Normal,
+                )
+                .unwrap();
+            assert_eq!(reply.choices[0].text, expected, "{raw}");
+            assert_eq!(reply.choices[0].bytes, 0..raw.len());
+            if raw == "l" {
+                assert!(reply.choices.iter().all(|c| c.text.chars().count() == 1));
+            }
+            if raw == "lian" {
+                assert!(reply.choices.iter().any(|c| c.text == "立案"));
+            }
+            engine.publish(&mut tx, ticket, reply).unwrap();
+        }
+    }
 
     #[test]
     fn full_span_requires_evidence_and_retains_identity() {
@@ -485,7 +708,10 @@ mod tests {
         let mut scope = tx.scope();
         scope.editor_generation = engine.dictionary.generation() + 100;
         scope.context_revision = 42;
-        let policy = PrivacyPolicy { field: FieldKind::Normal, allow_personalization: true };
+        let policy = PrivacyPolicy {
+            field: FieldKind::Normal,
+            allow_personalization: true,
+        };
         let reply = engine.generate_text("ni", "", scope, policy).unwrap();
         assert_eq!(reply.stamp.scope, scope);
         assert_eq!(reply.stamp.revision, 42);

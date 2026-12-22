@@ -24,6 +24,8 @@ pub struct Pack {
     count: usize,
     pub(super) kind: Kind,
     maxima: Arc<Vec<u32>>,
+    // Bounded backoff for the all-ones character pack on hosts without a character LM.
+    han_counts: Arc<Vec<u32>>,
     // Eight base-32 initials and a 24-bit row id. Each validated row
     // occupies >=11 bytes with its offset in a <=128 MiB pack.
     initials: Arc<Vec<u64>>,
@@ -79,9 +81,11 @@ impl Pack {
             count,
             kind,
             maxima: Arc::default(),
+            han_counts: Arc::default(),
             initials: Arc::default(),
         };
         let mut maxima = vec![0; count.div_ceil(BLOCK)];
+        let mut han_counts = Vec::<u32>::new();
         let mut index = Vec::new();
         let pool = &pack.bytes[13 + count * 4..];
         if pack.offset(0) != 0 || pack.offset(count) != pool.len() {
@@ -109,6 +113,16 @@ impl Pack {
             }
             previous = key;
             let freq = number(&row[n + 1..]) as u32;
+            if kind == Kind::Pinyin && freq > 1 && key.contains(&b' ') {
+                if han_counts.is_empty() {
+                    han_counts.resize(0xa000 - 0x4e00, 0);
+                }
+                for ch in word.chars() {
+                    if let Some(total) = han_counts.get_mut((ch as usize).wrapping_sub(0x4e00)) {
+                        *total = total.saturating_add(freq);
+                    }
+                }
+            }
             maxima[i / BLOCK] = maxima[i / BLOCK].max(freq);
             if phonetic {
                 let mut parts = key.split(|b| *b == b' ');
@@ -122,12 +136,19 @@ impl Pack {
             }
         }
         pack.maxima = Arc::new(maxima);
+        pack.han_counts = Arc::new(han_counts);
         index.sort_unstable_by_key(|&item| {
             let row = (item & ROW_MASK) as usize;
             (item >> 24, std::cmp::Reverse(pack.entry(row).1), row)
         });
         pack.initials = Arc::new(index);
         Ok(pack)
+    }
+    pub(super) fn han_count(&self, ch: char) -> u32 {
+        self.han_counts
+            .get((ch as usize).wrapping_sub(0x4e00))
+            .copied()
+            .unwrap_or(0)
     }
     fn entry(&self, i: usize) -> (&str, u32) {
         let row = self.row(i);
