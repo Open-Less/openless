@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.ui.semantics.collapse
 import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.semantics
@@ -33,11 +34,19 @@ internal val overlayLegendAnchors = listOf(
     Alignment.BottomCenter,
 )
 
+internal fun SemanticsPropertyReceiver.overlayGuideActions(
+    onExpand: (() -> Boolean)?, onCollapse: (() -> Boolean)?,
+) {
+    if (onCollapse != null) collapse(action = onCollapse)
+    else if (onExpand != null) expand(action = onExpand)
+}
+
 /** One full-window action, not five competing hit targets. The compass is a legend. */
 @Composable
 internal fun OpenLessOverlayControl(
     label: String, status: String, symbol: String, alert: Boolean, enabled: Boolean,
-    expanded: Boolean, legend: List<String>, onExpand: (() -> Boolean)?, onClick: () -> Unit,
+    expanded: Boolean, legend: List<String>, onExpand: (() -> Boolean)?, onCollapse: (() -> Boolean)?,
+    onClick: () -> Unit,
 ) {
     val tokens = OpenLessTheme.tokens
     val colors = tokens.colors
@@ -63,8 +72,7 @@ internal fun OpenLessOverlayControl(
                 val state = OpenLessComponentState(enabled = enabled, stateDescription = status)
                 MochiIconAction(
                     modifier = Modifier.fillMaxSize().semantics {
-                        if (expanded) collapse { onClick(); true }
-                        else if (onExpand != null) expand(action = onExpand)
+                        overlayGuideActions(onExpand, onCollapse)
                     }.actionTarget(state, label, shape, onClick),
                     palette = ActionPalette(Color.Transparent, ink, Color.Transparent, colors.disabledContent,
                         colors.contentPrimary.copy(alpha = .16f), colors.isFlat || tokens.motion.reduced),

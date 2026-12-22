@@ -99,6 +99,9 @@ internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context)
     internal inner class ButtonBinding(val snapshot: BallFrame) {
         val onClick: () -> Unit = { onButtonClick(snapshot) }
         val onExpand: (() -> Boolean)? = if (snapshot.mayExpand) ({ expandGuide(snapshot) }) else null
+        val onCollapse: (() -> Boolean)? = if (snapshot.expanded) {
+            discardNativeGesture?.let { owner -> { collapseGuide(this, owner) } }
+        } else null
     }
 
     internal var buttonBinding by mutableStateOf(ButtonBinding(BallFrame()))
@@ -155,6 +158,7 @@ internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context)
                     enabled = snapshot.expanded || snapshot.mayClick || snapshot.mayExpand,
                     legend = swipeGuide?.legend.orEmpty(),
                     onExpand = binding.onExpand,
+                    onCollapse = binding.onCollapse,
                     onClick = binding.onClick,
                 )
             }
@@ -180,6 +184,17 @@ internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context)
             !snapshot.tapMode && snapshot.mayExpand -> expandGuide(snapshot)
             snapshot.mayClick && start == null -> performClick()
         }
+    }
+
+    private fun collapseGuide(binding: ButtonBinding, owner: () -> Unit): Boolean {
+        val panel = binding.snapshot
+        if (binding !== buttonBinding || owner !== discardNativeGesture || !live(panel) ||
+            !panel.expanded || !panel.available) return false
+        // Preserve the click gate's press arbitration, but never dispatch a voice click.
+        val start = down
+        if (start?.active == true || (start != null && approved)) return false
+        frame = panel.copy(expanded = false)
+        return true
     }
 
     private fun expandGuide(snapshot: BallFrame): Boolean {
