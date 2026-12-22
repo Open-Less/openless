@@ -36,6 +36,7 @@ pub(super) struct Lexicon {
     singles: BTreeMap<String, Vec<String>>,
     en: Vec<Term>,
     emoji: std::collections::BTreeMap<String, Vec<String>>,
+    t9: OnceLock<crate::ime_fourteen::T9Vocabulary>,
     initials: OnceLock<InitialIndex>,
     endpoints: OnceLock<[EndpointIndex; 2]>,
     prefixes: OnceLock<BTreeMap<String, Vec<(usize, usize)>>>,
@@ -48,6 +49,18 @@ pub(super) struct Lexicon {
     owners: Vec<std::sync::Arc<crate::ime_resources::ResourceOwner>>,
 }
 impl Lexicon {
+    pub(super) fn t9_vocabulary(&self) -> &crate::ime_fourteen::T9Vocabulary {
+        self.t9.get_or_init(|| {
+            crate::ime_fourteen::T9Vocabulary::new_with_long(
+                self.zh
+                    .iter()
+                    .map(|term| (term.key.as_str(), term.frequency)),
+                self.zh_long
+                    .iter()
+                    .map(|term| (term.key.as_str(), term.frequency)),
+            )
+        })
+    }
     fn parse(source: &str, en: bool) -> std::io::Result<Vec<Term>> {
         let invalid =
             || std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid IME lexicon");
