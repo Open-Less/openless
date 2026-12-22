@@ -10,6 +10,7 @@ cd "$APP_ROOT"
 
 EDITION=ui
 FORMATS=all
+local_revision=
 while (($#)); do
   case "$1" in
     --edition)
@@ -20,8 +21,12 @@ while (($#)); do
       [ "$#" -ge 2 ] || { echo '--formats requires deb, rpm, or all' >&2; exit 2; }
       FORMATS=$2; shift 2 ;;
     --formats=*) FORMATS=${1#*=}; shift ;;
+    --local-revision)
+      [[ ${2:-} =~ ^[1-9][0-9]*$ ]] || { echo '--local-revision requires a positive integer' >&2; exit 2; }
+      local_revision=$2; shift 2 ;;
     --help|-h)
-      echo 'Usage: package-linux.sh [--edition cli|ui|all] [--formats deb|rpm|all] (defaults: ui, all)'
+      echo 'Usage: package-linux.sh [--edition cli|ui|all] [--formats deb|rpm|all] [--local-revision N] (defaults: ui, all)'
+      echo 'For local builds only: use root VERSION with revision N instead of setting OPENLESS_LINUX_VERSION.'
       echo 'Existing OPENLESS_* build, binary, version and output overrides remain supported.'
       exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
@@ -37,15 +42,24 @@ if ! command -v rpmbuild >/dev/null; then
     FORMATS=deb
   fi
 fi
-VERSION=${OPENLESS_LINUX_VERSION:?set OPENLESS_LINUX_VERSION (e.g. 2.0.2-Beta.3-172)}
+if [[ -n $local_revision ]]; then
+  if [[ -n ${OPENLESS_LINUX_VERSION:-} || ${OPENLESS_LINUX_CI:-0} == 1 || ${CI:-} =~ ^(true|1)$ ]]; then
+    echo '--local-revision cannot be used in CI or with OPENLESS_LINUX_VERSION' >&2
+    exit 2
+  fi
+  VERSION=$(<"$ALL_ROOT/../VERSION")
+  VERSION="${VERSION:?empty root VERSION}-$local_revision"
+else
+  VERSION=${OPENLESS_LINUX_VERSION:?set OPENLESS_LINUX_VERSION or use --local-revision N}
+  REVISION=$(<"$LINUX_ROOT/host/package-revision")
+  EXPECTED_VERSION="${VERSION%-*}-${REVISION}"
+  if [ "$VERSION" != "$EXPECTED_VERSION" ]; then
+    echo "OPENLESS_LINUX_VERSION ($VERSION) does not match $LINUX_ROOT/host/package-revision ($REVISION)" >&2
+    exit 1
+  fi
+fi
 FAST_PACKAGE=0
 [ "${OPENLESS_LINUX_FAST:-0}" = 1 ] && FAST_PACKAGE=1
-REVISION=$(cat "$LINUX_ROOT/host/package-revision")
-EXPECTED_VERSION="${VERSION%-*}-${REVISION}"
-if [ "$VERSION" != "$EXPECTED_VERSION" ]; then
-  echo "OPENLESS_LINUX_VERSION ($VERSION) does not match $LINUX_ROOT/host/package-revision ($REVISION)" >&2
-  exit 1
-fi
 
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$APP_ROOT/target}
 TARGET_DIR=$CARGO_TARGET_DIR/release
