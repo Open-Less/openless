@@ -185,6 +185,81 @@ pub enum ValidationProbe {
     OmniText,
 }
 
+pub const OPENLESS_SETUP_GUIDE_URL_ZH: &str = "https://openless.top/zh/docs/setup/";
+pub const OPENLESS_SETUP_GUIDE_URL_EN: &str = "https://openless.top/en/docs/setup/";
+
+pub const VOLCENGINE_SPEECH_API_KEYS_URL: &str =
+    "https://console.volcengine.com/speech/new/setting/apikeys";
+pub const VOLCENGINE_SPEECH_ACTIVATE_URL: &str =
+    "https://console.volcengine.com/speech/new/setting/activate";
+pub const VOLCENGINE_SPEECH_LEGACY_CONSOLE_URL: &str = "https://console.volcengine.com/speech/app";
+pub const VOLCENGINE_SPEECH_DOCS_URL: &str =
+    "https://docs.volcengine.com/docs/doubao-voice/console-guidance?lang=zh";
+
+pub const VOLCENGINE_ARK_API_KEYS_URL: &str =
+    "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey";
+pub const VOLCENGINE_ARK_AGENT_PLAN_URL: &str =
+    "https://console.volcengine.com/ark/subscription/agent-plan";
+pub const VOLCENGINE_ARK_CODING_PLAN_URL: &str =
+    "https://console.volcengine.com/ark/subscription/coding-plan";
+pub const VOLCENGINE_ARK_DOCS_URL: &str = "https://docs.volcengine.com/docs/ark?lang=zh";
+
+pub const DEEPSEEK_API_KEYS_URL: &str = "https://platform.deepseek.com/api_keys";
+pub const DEEPSEEK_DOCS_URL_ZH: &str = "https://api-docs.deepseek.com/zh-cn/";
+pub const DEEPSEEK_DOCS_URL_EN: &str = "https://api-docs.deepseek.com/";
+pub const DEEPSEEK_ASR_DOCS_URL_ZH: &str = "https://api-docs.deepseek.com/zh-cn/guides/asr/";
+pub const DEEPSEEK_ASR_DOCS_URL_EN: &str = "https://api-docs.deepseek.com/guides/asr/";
+
+/// Official console and documentation links for a provider.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderConsoleLinks {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_console_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activation_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docs_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docs_url_en: Option<String>,
+}
+
+fn console_links_for(kind: ProviderKind, provider_type: &str) -> Option<ProviderConsoleLinks> {
+    match (kind, provider_type) {
+        (ProviderKind::Asr, "volcengine") => Some(ProviderConsoleLinks {
+            api_key_url: Some(VOLCENGINE_SPEECH_API_KEYS_URL.to_string()),
+            legacy_console_url: Some(VOLCENGINE_SPEECH_LEGACY_CONSOLE_URL.to_string()),
+            activation_url: Some(VOLCENGINE_SPEECH_ACTIVATE_URL.to_string()),
+            docs_url: Some(VOLCENGINE_SPEECH_DOCS_URL.to_string()),
+            docs_url_en: None,
+        }),
+        (ProviderKind::Llm, "ark") => Some(ProviderConsoleLinks {
+            api_key_url: Some(VOLCENGINE_ARK_API_KEYS_URL.to_string()),
+            legacy_console_url: None,
+            activation_url: None,
+            docs_url: Some(VOLCENGINE_ARK_DOCS_URL.to_string()),
+            docs_url_en: None,
+        }),
+        (ProviderKind::Llm, "deepseek") => Some(ProviderConsoleLinks {
+            api_key_url: Some(DEEPSEEK_API_KEYS_URL.to_string()),
+            legacy_console_url: None,
+            activation_url: None,
+            docs_url: Some(DEEPSEEK_DOCS_URL_ZH.to_string()),
+            docs_url_en: Some(DEEPSEEK_DOCS_URL_EN.to_string()),
+        }),
+        (ProviderKind::Asr, "deepseek") => Some(ProviderConsoleLinks {
+            api_key_url: Some(DEEPSEEK_API_KEYS_URL.to_string()),
+            legacy_console_url: None,
+            activation_url: None,
+            docs_url: Some(DEEPSEEK_ASR_DOCS_URL_ZH.to_string()),
+            docs_url_en: Some(DEEPSEEK_ASR_DOCS_URL_EN.to_string()),
+        }),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderEndpointPreset {
@@ -203,6 +278,8 @@ pub struct ProviderDescriptor {
     pub default_endpoint: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub endpoint_presets: Vec<ProviderEndpointPreset>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub console_links: Option<ProviderConsoleLinks>,
     pub default_model: Option<String>,
     pub auth_requirement: AuthRequirement,
     pub validation_probe: ValidationProbe,
@@ -342,12 +419,12 @@ fn provider_descriptor_with_label(
                 (
                     "Agent Plan",
                     "https://ark.cn-beijing.volces.com/api/plan/v3",
-                    "https://console.volcengine.com/ark/subscription/agent-plan",
+                    VOLCENGINE_ARK_AGENT_PLAN_URL,
                 ),
                 (
                     "Coding Plan",
                     "https://ark.cn-beijing.volces.com/api/coding/v3",
-                    "https://console.volcengine.com/ark/subscription/coding-plan",
+                    VOLCENGINE_ARK_CODING_PLAN_URL,
                 ),
             ]
             .into_iter()
@@ -360,6 +437,7 @@ fn provider_descriptor_with_label(
         } else {
             Vec::new()
         },
+        console_links: console_links_for(kind, &id),
         default_model: default_model.map(str::to_string),
         auth_requirement,
         validation_probe,

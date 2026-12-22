@@ -5,6 +5,25 @@ use gpui_component::input::Input;
 use openless_core::HotkeyMode;
 
 impl Workspace {
+    pub(super) fn guide_link_button(
+        &self,
+        id: &'static str,
+        label_text: SharedString,
+        url: &'static str,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.p;
+        p.button(id, label_text)
+            .child(icon("external", 11., p.muted))
+            .on_press(self.click(cx, move |_, _, cx| cx.open_url(url)))
+    }
+    pub(super) fn guide_setup_docs_url(&self) -> &'static str {
+        if self.lang.code.starts_with("zh") {
+            openless_core::provider_rules::OPENLESS_SETUP_GUIDE_URL_ZH
+        } else {
+            openless_core::provider_rules::OPENLESS_SETUP_GUIDE_URL_EN
+        }
+    }
     fn guide_title(&self, id: &str) -> SharedString {
         let key = match id {
             "welcome" => "desktopGuide.title".to_owned(),
@@ -324,48 +343,115 @@ impl Workspace {
                 } else {
                     ("asr", self.services.asr_configured)
                 };
-                main = main.child(
-                    row()
-                        .rounded(radius::card())
-                        .bg(p.card)
-                        .p(dp(16.))
-                        .gap(dp(12.))
-                        .child(icon(
-                            if configured { "check" } else { "cloud" },
-                            18.,
-                            if configured { p.green } else { p.muted },
-                        ))
-                        .child(
-                            paragraph(
-                                self.t(if configured {
-                                    "desktopGuide.configured"
+                let setup_docs_url = self.guide_setup_docs_url();
+                let deepseek_key_label = || -> SharedString {
+                    format!(
+                        "{} · {}",
+                        self.t("settings.providers.presets.deepseek"),
+                        self.t("settings.providers.apiKeyLabel")
+                    )
+                    .into()
+                };
+                let quick_links = if step == "polish" {
+                    let ark_key_label: SharedString = format!(
+                        "{} · {}",
+                        self.t("settings.providers.presets.ark"),
+                        self.t("settings.providers.apiKeyLabel")
+                    )
+                    .into();
+                    vec![
+                        self.guide_link_button(
+                            "guide-link-deepseek-llm",
+                            deepseek_key_label(),
+                            openless_core::provider_rules::DEEPSEEK_API_KEYS_URL,
+                            cx,
+                        ),
+                        self.guide_link_button(
+                            "guide-link-ark",
+                            ark_key_label,
+                            openless_core::provider_rules::VOLCENGINE_ARK_API_KEYS_URL,
+                            cx,
+                        ),
+                        self.guide_link_button(
+                            "guide-link-setup-docs-llm",
+                            self.t("modal.sections.helpCenter"),
+                            setup_docs_url,
+                            cx,
+                        ),
+                    ]
+                } else if self.multimodal() {
+                    vec![self.guide_link_button(
+                        "guide-link-setup-docs-omni",
+                        self.t("modal.sections.helpCenter"),
+                        setup_docs_url,
+                        cx,
+                    )]
+                } else {
+                    vec![
+                        self.guide_link_button(
+                            "guide-link-volcengine",
+                            self.t("settings.providers.volcengineApiKeyConsole"),
+                            openless_core::provider_rules::VOLCENGINE_SPEECH_API_KEYS_URL,
+                            cx,
+                        ),
+                        self.guide_link_button(
+                            "guide-link-deepseek-asr",
+                            deepseek_key_label(),
+                            openless_core::provider_rules::DEEPSEEK_API_KEYS_URL,
+                            cx,
+                        ),
+                        self.guide_link_button(
+                            "guide-link-setup-docs-asr",
+                            self.t("modal.sections.helpCenter"),
+                            setup_docs_url,
+                            cx,
+                        ),
+                    ]
+                };
+                main = main
+                    .child(
+                        row()
+                            .rounded(radius::card())
+                            .bg(p.card)
+                            .p(dp(16.))
+                            .gap(dp(12.))
+                            .child(icon(
+                                if configured { "check" } else { "cloud" },
+                                18.,
+                                if configured { p.green } else { p.muted },
+                            ))
+                            .child(
+                                paragraph(
+                                    self.t(if configured {
+                                        "desktopGuide.configured"
+                                    } else {
+                                        "desktopGuide.notConfigured"
+                                    }),
+                                    14.,
+                                    p.text,
+                                )
+                                .flex_1(),
+                            )
+                            .child({
+                                let label_text = self.t(if configured {
+                                    "desktopGuide.edit"
                                 } else {
-                                    "desktopGuide.notConfigured"
-                                }),
-                                14.,
-                                p.text,
-                            )
-                            .flex_1(),
-                        )
-                        .child({
-                            let label_text = self.t(if configured {
-                                "desktopGuide.edit"
-                            } else {
-                                "desktopGuide.configure"
-                            });
-                            p.morph(
-                                SharedString::from(format!("guide-configure-morph-{route}")),
-                                p.control("configure")
-                                    .bg(p.surface)
-                                    .named(label_text.clone())
-                                    .on_press(self.click(cx, move |s, _, cx| {
-                                        s.open_setup(Setup::Model(route), cx)
-                                    })),
-                                label_text,
-                                p.text,
-                            )
-                        }),
-                );
+                                    "desktopGuide.configure"
+                                });
+                                p.morph(
+                                    SharedString::from(format!("guide-configure-morph-{route}")),
+                                    p.control("configure")
+                                        .bg(p.surface)
+                                        .named(label_text.clone())
+                                        .on_press(self.click(cx, move |s, _, cx| {
+                                            s.open_setup(Setup::Model(route), cx)
+                                        })),
+                                    label_text,
+                                    p.text,
+                                )
+                            }),
+                    )
+                    .child(row().flex_wrap().gap(dp(8.)).children(quick_links));
             }
             "shortcut" => {
                 let active = self.lang.shortcut(&self.prefs.dictation_hotkey);
@@ -445,6 +531,12 @@ impl Workspace {
                         p.muted,
                     ));
                 }
+                main = main.child(row().child(self.guide_link_button(
+                    "guide-link-setup-docs-finish",
+                    self.t("modal.sections.helpCenter"),
+                    self.guide_setup_docs_url(),
+                    cx,
+                )));
                 return row().gap(dp(38.)).child(main).child(summary);
             }
             _ => {}

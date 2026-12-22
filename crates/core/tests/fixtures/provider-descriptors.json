@@ -16,6 +16,10 @@
         "modelsUrl": "https://console.volcengine.com/ark/subscription/coding-plan"
       }
     ],
+    "consoleLinks": {
+      "apiKeyUrl": "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey",
+      "docsUrl": "https://docs.volcengine.com/docs/ark?lang=zh"
+    },
     "defaultModel": "deepseek-v3-2",
     "authRequirement": "api_key_unless_custom_endpoint",
     "validationProbe": "llm_text",
@@ -32,6 +36,11 @@
     "providerType": "deepseek",
     "labelKey": "deepseek",
     "defaultEndpoint": "https://api.deepseek.com/v1",
+    "consoleLinks": {
+      "apiKeyUrl": "https://platform.deepseek.com/api_keys",
+      "docsUrl": "https://api-docs.deepseek.com/zh-cn/",
+      "docsUrlEn": "https://api-docs.deepseek.com/"
+    },
     "defaultModel": "deepseek-flash",
     "authRequirement": "api_key_unless_custom_endpoint",
     "validationProbe": "llm_text",
@@ -385,6 +394,12 @@
     "providerType": "volcengine",
     "labelKey": "asrVolcengine",
     "defaultEndpoint": null,
+    "consoleLinks": {
+      "apiKeyUrl": "https://console.volcengine.com/speech/new/setting/apikeys",
+      "legacyConsoleUrl": "https://console.volcengine.com/speech/app",
+      "activationUrl": "https://console.volcengine.com/speech/new/setting/activate",
+      "docsUrl": "https://docs.volcengine.com/docs/doubao-voice/console-guidance?lang=zh"
+    },
     "defaultModel": null,
     "authRequirement": "volcengine",
     "validationProbe": "asr_silence_allows_no_final",
@@ -543,6 +558,11 @@
     "providerType": "deepseek",
     "labelKey": "deepseek",
     "defaultEndpoint": "https://api.deepseek.com/v1",
+    "consoleLinks": {
+      "apiKeyUrl": "https://platform.deepseek.com/api_keys",
+      "docsUrl": "https://api-docs.deepseek.com/zh-cn/guides/asr/",
+      "docsUrlEn": "https://api-docs.deepseek.com/guides/asr/"
+    },
     "defaultModel": "deepseek-asr",
     "authRequirement": "api_key",
     "validationProbe": "asr_silence",

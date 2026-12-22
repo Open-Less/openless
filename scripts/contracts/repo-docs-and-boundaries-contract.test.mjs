@@ -272,6 +272,21 @@ for (const mdPath of mdFiles) {
   }
 }
 
+// The native descriptor contract is already verified against the Rust catalog.
+// Keep first-run instructions usable without coupling a Rust unit test to the checkout.
+const providerCatalog = JSON.parse(readFileSync(join(REPO_ROOT, 'crates/core/tests/fixtures/provider-descriptors.json'), 'utf8'));
+for (const suffix of ['.zh', '']) {
+  const file = 'docs/guides/first-time-setup' + suffix + '.md';
+  const guide = readFileSync(join(REPO_ROOT, file), 'utf8');
+  for (const { consoleLinks, endpointPresets } of providerCatalog) {
+    if (!consoleLinks) continue;
+    const { apiKeyUrl, activationUrl, legacyConsoleUrl, docsUrl, docsUrlEn } = consoleLinks;
+    const links = [apiKeyUrl, activationUrl, legacyConsoleUrl, suffix ? docsUrl : (docsUrlEn ?? docsUrl)];
+    for (const preset of endpointPresets ?? []) links.push(preset.modelsUrl);
+    for (const link of links.filter(Boolean)) assert.ok(guide.includes(link), file + ' is missing ' + link);
+  }
+}
+
 assert.deepEqual(linkErrors, [], `Broken markdown links/anchors:\n${linkErrors.join('\n')}`);
 assert.deepEqual(staleErrors, [], `Stale/deleted artifact references in markdown:\n${staleErrors.join('\n')}`);
 

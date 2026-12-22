@@ -2,8 +2,19 @@
 
 完整的语音识别（ASR）、文字处理（LLM）、多模态听写与 DeepSeek 大统一配置教程、服务商步骤与排查说明已统一维护在 **OpenLess 官方文档站**：
 
+- **仓库新手首次配置指引**：[中文首次配置指引](first-time-setup.zh.md) · [English First-Time Setup Guide](first-time-setup.md)
 - **中文配置文档**：<https://openless.top/zh/docs/setup/>
 - **English Setup Guide**：<https://openless.top/en/docs/setup/>
+
+## 官方控制台直达 / Official Consoles
+
+> 控制台地址由 [服务商目录](../../crates/core/src/provider_rules.rs) 统一维护。
+
+| 服务商 / Provider | 官方入口 / Direct Links |
+| --- | --- |
+| **火山引擎豆包语音（ASR）** | [新版 API Key 管理](https://console.volcengine.com/speech/new/setting/apikeys) · [开通管理](https://console.volcengine.com/speech/new/setting/activate) · [旧版应用管理](https://console.volcengine.com/speech/app) · [控制台指引](https://docs.volcengine.com/docs/doubao-voice/console-guidance?lang=zh) |
+| **DeepSeek（LLM / ASR / 大统一）** | [API Keys 管理](https://platform.deepseek.com/api_keys) · [中文文档](https://api-docs.deepseek.com/zh-cn/) · [English Docs](https://api-docs.deepseek.com/) |
+| **火山方舟（Ark LLM）** | [API Key 管理（北京）](https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey) · [Agent Plan](https://console.volcengine.com/ark/subscription/agent-plan) · [Coding Plan](https://console.volcengine.com/ark/subscription/coding-plan) |
 
 ## 快速入口 / Quick Links
 

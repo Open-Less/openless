@@ -9,6 +9,7 @@
 | 了解 OpenLess、平台支持、功能亮点与路线图 | [中文 README](../README.zh.md) · [English README](../README.md) · [官网文档](https://openless.top/zh/docs/) |
 | 下载各平台安装包与查看更新记录 | [官网下载与安装](https://openless.top/zh/docs/installation/) · [GitHub Releases](https://github.com/Open-Less/openless/releases) |
 | 安装、授予系统权限、听写、风格包、词典与云同步 | [中文使用指南](../USAGE.zh.md) · [English User Guide](../USAGE.md) |
+| 首次配置（所需凭据、新旧控制台区别、授权排查、快速验证与长提示词起步） | [中文首次配置指引](guides/first-time-setup.zh.md) · [English First-Time Setup Guide](guides/first-time-setup.md) |
 | 配置语音识别（ASR）、语言模型（LLM）、多模态或 DeepSeek 大统一 | [官网配置入门](https://openless.top/zh/docs/setup/) · [仓库入口说明](guides/speech-services.md) |
 | 查看润色、口述改口与 Prompt 结构化参考样例 | [润色参考样例（JSONL）](references/polish-reference-examples.sample.jsonl) · [官网语音输入与润色](https://openless.top/zh/docs/voice-input/) |
 | 用手机浏览器录音并把文字输入到电脑 | [手机远程输入指南](guides/remote-input.md) |

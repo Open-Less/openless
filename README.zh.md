@@ -218,7 +218,7 @@ OpenLess 是一款覆盖 **macOS、Windows、Linux、Android、iOS 与 HarmonyOS
 只需三步就能开始用：
 
 1. **下载安装**：前往 [GitHub Releases](https://github.com/Open-Less/openless/releases/latest) 或 [官网安装指南](https://openless.top/zh/docs/installation/) 获取对应系统的安装包（macOS 也支持 Homebrew）。
-2. **配置语音与模型服务**：打开应用，填入你常用的语音识别与大模型 API Key（或者直接选用本地离线模型），具体配置步骤见 [官网配置文档](https://openless.top/zh/docs/setup/)。
+2. **配置语音与模型服务**：打开应用，填入你常用的语音识别与大模型 API Key（或者直接选用本地离线模型），具体配置步骤见 [首次配置指引](docs/guides/first-time-setup.zh.md) 与 [官网配置文档](https://openless.top/zh/docs/setup/)。
 3. **设置快捷键，开始说**：授予麦克风和输入权限，设一个顺手的全局快捷键，把光标点进任何输入框，按住就能开始说话。
 
 ### 常用文档入口
@@ -226,6 +226,7 @@ OpenLess 是一款覆盖 **macOS、Windows、Linux、Android、iOS 与 HarmonyOS
 | 想做什么 | 文档入口 |
 | --- | --- |
 | 下载各平台安装包与查看版本更新 | [GitHub Releases](https://github.com/Open-Less/openless/releases/latest) · [官网安装指南](https://openless.top/zh/docs/installation/) · [中文使用指南](USAGE.zh.md) |
+| 首次配置（凭据、新旧控制台区别、报错排查、快速验证与长提示词起步） | [首次配置指引](docs/guides/first-time-setup.zh.md) · [官网配置入门](https://openless.top/zh/docs/setup/) |
 | 配置 ASR、LLM、多模态或 DeepSeek 大统一 | [官网配置入门](https://openless.top/zh/docs/setup/) · [语音与模型配置入口](docs/guides/speech-services.md) |
 | 查看更多语音润色与结构化 Prompt 样例 | [官网语音输入指南](https://openless.top/zh/docs/voice-input/) · [润色参考样例（JSONL）](docs/references/polish-reference-examples.sample.jsonl) |
 | 用手机浏览器给电脑语音输入 | [手机远程输入指南](docs/guides/remote-input.md) |

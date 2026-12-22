@@ -218,7 +218,7 @@ For more before/after examples and live 1× speed demos, visit **[openless.top](
 Get running in three steps:
 
 1. **Download & Install**: Grab the installer for your OS from [GitHub Releases](https://github.com/Open-Less/openless/releases/latest) or follow the [Online Install Guide](https://openless.top/en/docs/installation/) (Homebrew cask is also available on macOS).
-2. **Choose Speech & Model Services**: Enter your preferred ASR/LLM API key or pick a local offline engine — see the [Online Setup Guide](https://openless.top/en/docs/setup/).
+2. **Choose Speech & Model Services**: Enter your preferred ASR/LLM API key or pick a local offline engine — see the [First-Time Setup Guide](docs/guides/first-time-setup.md) and the [Online Setup Guide](https://openless.top/en/docs/setup/).
 3. **Set a Hotkey & Talk**: Grant microphone and input permissions, bind a comfortable hotkey, place your cursor in any text field, and start speaking.
 
 ### Useful Docs
@@ -226,6 +226,7 @@ Get running in three steps:
 | Goal | Links |
 | --- | --- |
 | Download installers & check releases | [GitHub Releases](https://github.com/Open-Less/openless/releases/latest) · [Online Install Guide](https://openless.top/en/docs/installation/) · [User Guide](USAGE.md) |
+| First-time setup (credentials, new vs legacy console, troubleshooting, smoke test & long prompts) | [First-Time Setup Guide](docs/guides/first-time-setup.md) · [Online Setup Guide](https://openless.top/en/docs/setup/) |
 | Configure ASR, LLM, multimodal, or DeepSeek | [Online Setup Guide](https://openless.top/en/docs/setup/) · [Speech & Model Reference](docs/guides/speech-services.md) |
 | Explore more polish & prompt examples | [Online Voice Input Guide](https://openless.top/en/docs/voice-input/) · [Reference Examples (JSONL)](docs/references/polish-reference-examples.sample.jsonl) |
 | Dictate from phone browser into PC | [Remote Input Guide](docs/guides/remote-input.md) |

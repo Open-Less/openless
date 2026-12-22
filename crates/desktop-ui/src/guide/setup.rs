@@ -125,22 +125,34 @@ impl Workspace {
                     .child(body.flex_shrink_0()),
             )
             .when(model, |d| {
+                let setup_docs_url = self.guide_setup_docs_url();
                 d.child(
                     row()
                         .justify_between()
+                        .flex_wrap()
                         .px(dp(20.))
                         .pb(dp(20.))
                         .gap(dp(8.))
                         .flex_shrink_0()
-                        .child(label(
-                            self.t(if self.saving() {
-                                "common.saving"
-                            } else {
-                                "modal.autoSaveHint"
-                            }),
-                            13.,
-                            p.muted,
-                        ))
+                        .child(
+                            row()
+                                .gap(dp(12.))
+                                .child(label(
+                                    self.t(if self.saving() {
+                                        "common.saving"
+                                    } else {
+                                        "modal.autoSaveHint"
+                                    }),
+                                    13.,
+                                    p.muted,
+                                ))
+                                .child(self.guide_link_button(
+                                    "setup-help",
+                                    self.t("modal.sections.helpCenter"),
+                                    setup_docs_url,
+                                    cx,
+                                )),
+                        )
                         .child(
                             p.primary("done", self.t("settings.channels.done"))
                                 .on_press(close()),
