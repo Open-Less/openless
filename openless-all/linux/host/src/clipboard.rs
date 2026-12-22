@@ -6,7 +6,13 @@ use std::time::{Duration,Instant};
 pub(crate) struct Snapshot { pub revision: u64, pub own: bool, pub content: Option<ClipboardContent> }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Receipt { pub revision: u64, pub token: String }
+/// Never compare raw selection revisions across native worker restarts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RemoteRevision { generation: u64, raw: u64 }
+type Authorization = Box<dyn FnOnce() -> bool + Send>;
 enum Request {
+    RemoteWrite(String, Authorization, mpsc::Sender<bool>),
+    Remote(Option<RemoteRevision>, Authorization, mpsc::Sender<Option<(RemoteRevision, Option<String>)>>),
     Read(mpsc::Sender<Option<Snapshot>>),
     Write(String, mpsc::Sender<Result<Option<Receipt>, openless_core::BackendError>>),
     WriteIfOwned(String, Receipt, mpsc::Sender<Result<Option<Receipt>, openless_core::BackendError>>),
@@ -55,6 +61,23 @@ fn start_service() -> Option<Service> {
             loop {
                 if !native.pump() { break; }
                 match rx.recv_timeout(Duration::from_millis(30)) {
+                    Ok(Request::RemoteWrite(text, allowed, reply)) => {
+                        let _ = reply.send(allowed() && native.write(text).is_some());
+                    }
+                    Ok(Request::Remote(previous, allowed, reply)) => {
+                        // None means metadata only. A dead worker invalidates the grant's baseline.
+                        let result = if !allowed() || previous.is_some_and(|p| p.generation != generation) { None } else {
+                            native.remote_read(previous.map(|p| p.raw)).map(|snapshot| {
+                                let revision = RemoteRevision { generation, raw: snapshot.revision };
+                                let text = match snapshot.content {
+                                    Some(ClipboardContent::Text(body)) if !snapshot.own => Some(body),
+                                    _ => None,
+                                };
+                                (revision, text)
+                            })
+                        };
+                        let _ = reply.send(result);
+                    }
                     Ok(Request::Read(reply)) => { let _ = reply.send(native.read().map(|mut snapshot| {
                         snapshot.revision = clock.observe(snapshot.revision, &REVISION); snapshot
                     })); }
@@ -93,6 +116,16 @@ fn service() -> Option<Arc<Service>> {
     SERVICE.get_or_init(Default::default).lock().unwrap().get(Instant::now(),start_service)
 }
 pub(crate) fn supported() -> bool { service().is_some_and(|service| service.supported()) }
+pub(crate) fn remote_write(text: String, allowed: impl FnOnce() -> bool + Send + 'static) -> bool {
+    let (tx, rx) = mpsc::channel();
+    service().is_some_and(|worker| worker.tx.send(Request::RemoteWrite(text, Box::new(allowed), tx)).is_ok()
+        && rx.recv_timeout(Duration::from_secs(2)).unwrap_or(false))
+}
+pub(crate) fn remote_read(previous: Option<RemoteRevision>, allowed: impl FnOnce() -> bool + Send + 'static) -> Option<(RemoteRevision, Option<String>)> {
+    let (tx, rx) = mpsc::channel();
+    service()?.tx.send(Request::Remote(previous, Box::new(allowed), tx)).ok()?;
+    rx.recv_timeout(Duration::from_secs(2)).ok()?
+}
 pub(crate) fn snapshot() -> Option<Snapshot> {
     let (tx, rx) = mpsc::channel();
     let service = service()?;
@@ -206,6 +239,14 @@ mod native {
             { None }
         }
         pub fn pump(&mut self) -> bool { match self { Self::Ext(c) => c.pump(), Self::Wayland(c) => c.pump(), #[cfg(feature = "x11-clipboard")] Self::X11(c) => c.pump() } }
+        pub fn remote_read(&mut self, previous: Option<u64>) -> Option<Snapshot> {
+            match self {
+                Self::Ext(c) => c.read_mode(Some(previous)),
+                Self::Wayland(c) => c.read_mode(Some(previous)),
+                #[cfg(feature = "x11-clipboard")]
+                Self::X11(c) => c.read_mode(Some(previous)),
+            }
+        }
         pub fn read(&mut self) -> Option<Snapshot> { match self { Self::Ext(c) => c.read(), Self::Wayland(c) => c.read(), #[cfg(feature = "x11-clipboard")] Self::X11(c) => c.read() } }
         pub fn write(&mut self, text: String) -> Option<Receipt> { match self { Self::Ext(c) => c.write(text), Self::Wayland(c) => c.write(text), #[cfg(feature = "x11-clipboard")] Self::X11(c) => c.write(text) } }
         pub fn write_if_owned(&mut self, text: String, expected: &Receipt) -> Result<Option<Receipt>, openless_core::BackendError> {
@@ -234,6 +275,26 @@ mod native {
             let mime = match extension.as_str() { "jpg" | "jpeg" => "image/jpeg", "tif" | "tiff" => "image/tiff", _ => "image/png" };
             match self { Self::Ext(c) => c.write_bytes(mime, bytes), Self::Wayland(c) => c.write_bytes(mime, bytes), #[cfg(feature = "x11-clipboard")] Self::X11(c) => c.write_bytes(mime, bytes) }
         }
+    }
+    // Restrict remote export to ordinary text offers. Unknown metadata may be
+    // a password manager hint (e.g. x-kde-passwordManagerHint or x-kde-onlyReplaceEmpty).
+    fn remote_metadata_only(remote: Option<Option<u64>>, revision: u64) -> bool {
+        remote.is_some_and(|previous| previous.is_none() || previous == Some(revision))
+    }
+    #[test]
+    fn remote_clipboard_never_requests_old_or_sensitive_offers() {
+        assert!(remote_metadata_only(Some(None), 10));
+        assert!(remote_metadata_only(Some(Some(10)), 10));
+        assert!(!remote_metadata_only(Some(Some(10)), 11));
+        assert!(remote_format("text/plain;charset=utf-8"));
+        for hint in ["x-kde-passwordManagerHint", "application/x-openless-clipboard", "x-sensitive", "text/uri-list", "image/png"] {
+            assert!(!remote_format(hint));
+        }
+    }
+    fn remote_format(mime: &str) -> bool {
+        matches!(mime.to_ascii_lowercase().as_str(), "text/plain" | "text/plain;charset=utf-8"
+            | "text/plain;charset=utf8" | "utf8_string" | "string" | "text" | "compound_text"
+            | "targets" | "timestamp" | "multiple" | "save_targets" | "text/html" | "text/rtf")
     }
     pub(super) fn content(mime: &str, bytes: Vec<u8>) -> Option<ClipboardContent> {
         if bytes.len() as u64 > openless_core::dictation_references::MAX_BYTES { return Some(ClipboardContent::TooLarge); }

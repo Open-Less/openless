@@ -207,6 +207,27 @@ impl Workspace {
             },
         );
     }
+    fn allow_remote_clipboard(
+        &mut self,
+        device: String,
+        connection: openless_core::SessionId,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let api = self.desktop.core.services().remote_input.clone();
+        self.work(
+            cx,
+            async move {
+                api.set_device_clipboard_sync(&device, connection, enabled).await?;
+                Ok(())
+            },
+            |s, result, cx| {
+                if let Err(error) = result { s.toast(error.to_string(), true, cx); }
+                s.load_remote_aux(cx);
+            },
+        );
+    }
+
     pub(super) fn revoke_remote_device(
         &mut self,
         device_id: String,
@@ -504,6 +525,11 @@ impl Workspace {
             ));
         }
         for device in &state.devices {
+            let zh = self.lang.code.starts_with("zh");
+            let connection = device.connection_id.filter(|id| {
+                cfg!(target_os = "linux") && device.connected
+                    && self.desktop.core.services().remote_input.clipboard_capable(*id)
+            });
             let status_text = if device.connected {
                 self.t("settings.remoteInput.deviceConnected")
             } else {
@@ -531,8 +557,43 @@ impl Workspace {
                     .child(self.setting(
                         "settings.remoteInput.clipboardSyncLabel",
                         "",
-                        // The transport does not implement clipboard transfer yet.
-                        p.badge(self.t("common.comingSoon")),
+                        if let Some(connection) = connection {
+                            let did = device.id.clone();
+                            let enabled = device.clipboard_sync;
+                            let label = match (zh, enabled) {
+                                (true, true) => "已允许 · 关闭",
+                                (true, false) => "允许本次手动传输",
+                                (false, true) => "Allowed · Turn off",
+                                (false, false) => "Allow manual transfers",
+                            };
+                            p.button(SharedString::from(format!("clipboard:{connection}")), SharedString::from(label))
+                                .on_press(self.click(cx, move |s, w, cx| {
+                                    if enabled {
+                                        s.allow_remote_clipboard(did.clone(), connection, false, cx);
+                                        return;
+                                    }
+                                    let id = did.clone();
+                                    let message = if zh {
+                                        "仅本次连接：手机可手动覆盖电脑剪贴板，或读取允许后新复制的文本。请勿复制密码等隐私内容。断开后自动关闭。"
+                                    } else {
+                                        "This phone can manually overwrite your clipboard or fetch text copied after approval. Avoid copying secrets. Access ends on disconnect."
+                                    };
+                                    s.dialog(s.t("settings.remoteInput.clipboardSyncLabel"), SharedString::from(message),
+                                        SharedString::from(label), vec![], w, cx, move |s, _, _, cx| {
+                                            s.confirmed(cx);
+                                            s.allow_remote_clipboard(id.clone(), connection, true, cx);
+                                        })
+                                })).into_any_element()
+                        } else if cfg!(target_os = "linux") {
+                            p.badge(match (zh, device.connected) {
+                                (true, false) => "请先连接手机",
+                                (true, true) => "请更新手机端并重连",
+                                (false, false) => "Connect your phone first",
+                                (false, true) => "Update the phone app and reconnect",
+                            }).into_any_element()
+                        } else {
+                            p.badge(self.t("common.comingSoon")).into_any_element()
+                        },
                     )),
             );
             let did = device.id.clone();

@@ -801,9 +801,12 @@ async fn websocket_session(mut socket: WebSocket, state: Arc<WebState>, peer: Ip
     let connection_id = SessionId::new();
     let mut initial_shutdown=state.connections_shutdown.clone();
     let text_requested;
+    let clipboard_requested;
     let auth = match bounded_handshake(socket.recv(),&mut initial_shutdown,Duration::from_secs(15)).await {
         Some(Some(Ok(Message::Text(text)))) => {
             text_requested = requests_text(&text);
+            clipboard_requested = serde_json::from_str::<serde_json::Value>(&text)
+                .is_ok_and(|v| v["type"] == "hello" && v["clipboard_text_v1"] == true);
             state
                 .backend
                 .services()
@@ -825,11 +828,15 @@ async fn websocket_session(mut socket: WebSocket, state: Arc<WebState>, peer: Ip
         openless_core::RemoteAuthResult::Locked => (false, Some("locked")),
         openless_core::RemoteAuthResult::Revoked => (false, Some("revoked")),
     };
+    let clipboard_enabled = ok && clipboard_requested;
+    let remote_api = state.backend.services().remote_input.clone();
+    if clipboard_enabled { remote_api.register_clipboard_client(connection_id); }
     let text_enabled = ok && text_requested && state.backend.services().remote_input.remote_text_allowed(connection_id);
     let _ = socket
         .send(json_message(serde_json::json!({
             "type": "auth",
             "commit_text": text_enabled,
+            "clipboard_text_v1": clipboard_enabled,
             "ok": ok,
             "reason": reason,
         })))
@@ -848,10 +855,28 @@ async fn websocket_session(mut socket: WebSocket, state: Arc<WebState>, peer: Ip
     let mut last_audio = Instant::now();
     let mut audio_watchdog = tokio::time::interval(Duration::from_secs(2));
     audio_watchdog.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Only poll consent, never clipboard content. Baselines contain no payload.
+    let mut permission = tokio::time::interval(Duration::from_millis(250));
+    permission.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut grant = None;
+    let mut baseline = None;
+    let mut last_clipboard_id = 0;
     let mut preserve_audio = true;
     let mut receiving_audio = false;
     'connection: loop {
         tokio::select! {
+            _ = permission.tick(), if clipboard_enabled => {
+                let current = remote_api.clipboard_grant(connection_id);
+                if grant == current { continue; }
+                baseline = if current.is_some() {
+                    tokio::task::spawn_blocking(|| crate::clipboard::remote_read(None, || true).map(|v| v.0))
+                        .await.ok().flatten()
+                } else { None };
+                grant = current.filter(|_| remote_api.clipboard_grant(connection_id) == current);
+                if socket.send(json_message(serde_json::json!({
+                    "type":"clipboard_permission", "enabled":grant.is_some(), "grant":grant.map(|id| id.to_string())
+                }))).await.is_err() { break; }
+            }
             incoming = socket.recv() => {
                 last_received = Instant::now();
                 match incoming {
@@ -866,6 +891,36 @@ async fn websocket_session(mut socket: WebSocket, state: Arc<WebState>, peer: Ip
                     }
                     Some(Ok(Message::Text(text))) => {
                         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
+                            if matches!(value["type"].as_str(), Some("clipboard_push" | "clipboard_pull")) {
+                                let active = grant.filter(|_| clipboard_enabled && remote_session.is_none()
+                                    && pending_stop.is_none() && remote_api.clipboard_grant(connection_id) == grant);
+                                let request = clipboard_request(&value, active, &mut last_clipboard_id);
+                                let remote = remote_api.clone();
+                                let result = match request {
+                                    Err(reason) => Err(reason),
+                                    Ok(operation) => {
+                                        let job = tokio::task::spawn_blocking(move || {
+                                            if remote.clipboard_grant(connection_id) != active { return Err("not-authorized"); }
+                                            let allowed = move || remote.clipboard_grant(connection_id) == active;
+                                            match operation {
+                                                ClipboardOperation::Push(body) => crate::clipboard::remote_write(body, allowed)
+                                                    .then_some((None, None)).ok_or("write-unconfirmed"),
+                                                ClipboardOperation::Pull => {
+                                                    let previous = baseline.ok_or("unavailable")?;
+                                                    let (revision, body) = crate::clipboard::remote_read(Some(previous), allowed).ok_or("unavailable")?;
+                                                    let text = body.filter(|s| shareable_text(s)).ok_or("no-shareable-text")?;
+                                                    Ok((Some(revision), Some(text)))
+                                                }
+                                            }
+                                        }).await.unwrap_or(Err("unavailable"));
+                                        if remote_api.clipboard_grant(connection_id) != active { Err("not-authorized") }
+                                        else { job.map(|(revision, body)| { if revision.is_some() { baseline = revision; } body }) }
+                                    }
+                                };
+                                let reply = clipboard_reply(&value, result);
+                                if socket.send(json_message(reply)).await.is_err() { break; }
+                                continue;
+                            }
                             if value["type"] == "commit_text" {
                                 let remote = state.backend.services().remote_input.clone();
                                 let allowed = text_enabled && remote_session.is_none() && pending_stop.is_none()
@@ -989,6 +1044,52 @@ fn requests_text(text: &str) -> bool {
         .is_ok_and(|v| v["type"] == "hello" && v["commit_text"] == true)
 }
 
+#[cfg(target_os = "linux")]
+enum ClipboardOperation { Push(String), Pull }
+
+#[cfg(target_os = "linux")]
+fn shareable_text(text: &str) -> bool {
+    if text.len() > 4096 || text.trim().is_empty()
+        || text.chars().any(|c| c.is_control() && !matches!(c, '\r' | '\n' | '\t')) { return false; }
+    let compact: String = text.to_lowercase().chars().filter(|c| !c.is_whitespace() && !matches!(c, '-' | '_')).collect();
+    if ["密码", "驗證碼", "验证码", "密碼", "口令", "密钥", "动态码", "password", "passwd", "passcode",
+        "verificationcode", "otp", "token", "secret", "privatekey", "bearer", "apikey", "pin:", "pin="].iter()
+        .any(|word| compact.contains(word)) { return false; }
+    if compact.split(|c: char| !c.is_numeric()).any(|digits| digits.chars().count() >= 4) { return false; }
+    !text.split_whitespace().any(|word| word.chars().any(|c| c.is_ascii_alphabetic()) &&
+        (word.chars().any(|c| c.is_numeric() || "@$#%^&*=+_".contains(c)) ||
+         (word.len() >= 20 && word.bytes().all(|b| b.is_ascii_alphabetic()))))
+}
+
+#[cfg(target_os = "linux")]
+fn clipboard_id(value: &serde_json::Value) -> Option<&str> {
+    value["id"].as_str().filter(|s| !s.starts_with('0') && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit())
+        && s.parse::<u64>().is_ok())
+}
+
+#[cfg(target_os = "linux")]
+fn clipboard_request(value: &serde_json::Value, grant: Option<SessionId>, last: &mut u64)
+    -> Result<ClipboardOperation, &'static str> {
+    let expected = grant.ok_or("not-authorized")?.to_string();
+    if value["grant"].as_str() != Some(expected.as_str()) { return Err("not-authorized"); }
+    let id = clipboard_id(value).ok_or("invalid-request")?.parse::<u64>().map_err(|_| "invalid-request")?;
+    if id <= *last { return Err("duplicate"); }
+    *last = id; // Consume before any native side effect, even when receipt is lost.
+    match value["type"].as_str() {
+        Some("clipboard_push") if value["sensitive"] == false => value["text"].as_str()
+            .filter(|s| shareable_text(s)).map(|s| ClipboardOperation::Push(s.to_owned())).ok_or("no-shareable-text"),
+        Some("clipboard_pull") if value.get("text").is_none() && value.get("sensitive").is_none_or(|s| s == false) => Ok(ClipboardOperation::Pull),
+        _ => Err("invalid-request"),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn clipboard_reply(value: &serde_json::Value, result: Result<Option<String>, &'static str>) -> serde_json::Value {
+    let mut reply = serde_json::json!({"type":"clipboard_ack", "id":clipboard_id(value), "ok":result.is_ok(), "reason":result.as_ref().err()});
+    if let Ok(Some(text)) = result { reply["text"] = text.into(); }
+    reply
+}
+
 // Remember reservations across reconnects, never bodies or credentials. Reserve before
 // the write (including unknown outcomes); fail closed rather than evict recent IDs.
 #[cfg(target_os = "linux")]
@@ -1013,7 +1114,7 @@ impl RemoteCommits {
     ) -> serde_json::Value {
         let id = request["id"].as_str().filter(|s| (1..=64).contains(&s.len())
             && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')));
-        let body = request["text"].as_str().filter(|s| s.len() <= 4096 && !s.trim().is_empty()
+        let body = request["text"].as_str().filter(|s| s.len() <= 4096 && (*s == " " || !s.trim().is_empty())
             && !s.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')));
         let result = match (allowed, id, body) {
             (false, _, _) => Err("not-authorized"),
@@ -1257,6 +1358,55 @@ mod tests {
             .await
             .unwrap();
         (backend, connection, data_dir)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn remote_clipboard_grant_is_bound_to_live_connection() {
+        let (backend, connection, _dir) = connected_remote_fixture(Arc::new(
+            openless_core::testing::RecordingRemoteInputRuntime::default(),
+        )).await;
+        let remote = &backend.services().remote_input;
+        let device = remote.paired_devices().await.unwrap().remove(0);
+        assert!(remote.clipboard_grant(connection).is_none());
+        assert!(remote.set_device_clipboard_sync(&device.id, connection, true).await.is_err());
+        remote.register_clipboard_client(connection);
+        assert!(remote.set_device_clipboard_sync(&device.id, SessionId::new(), true).await.is_err());
+        remote.set_device_clipboard_sync(&device.id, connection, true).await.unwrap();
+        let grant = remote.clipboard_grant(connection).unwrap();
+        assert!(remote.clipboard_grant(SessionId::new()).is_none());
+        remote.set_device_clipboard_sync(&device.id, connection, false).await.unwrap();
+        assert!(remote.clipboard_grant(connection).is_none());
+        remote.set_device_clipboard_sync(&device.id, connection, true).await.unwrap();
+        assert_ne!(remote.clipboard_grant(connection), Some(grant));
+        remote.disconnect(connection).await.unwrap();
+        assert!(remote.clipboard_grant(connection).is_none());
+        assert!(!remote.paired_devices().await.unwrap()[0].clipboard_sync);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn remote_clipboard_filters_and_replay_without_native_access() {
+        let grant = SessionId::new();
+        let mut last = 0;
+        let mut push = serde_json::json!({"type":"clipboard_push", "id":"1", "text":"测试", "sensitive":false, "grant":grant.to_string()});
+        assert!(clipboard_request(&push, None, &mut last).is_err());
+        assert!(clipboard_request(&push, Some(SessionId::new()), &mut last).is_err());
+        assert!(matches!(clipboard_request(&push, Some(grant), &mut last), Ok(ClipboardOperation::Push(s)) if s == "测试"));
+        assert!(clipboard_request(&push, Some(grant), &mut last).is_err());
+        push["id"] = "2".into(); push["sensitive"] = true.into();
+        assert!(clipboard_request(&push, Some(grant), &mut last).is_err());
+        let pull = serde_json::json!({"type":"clipboard_pull", "id":"3", "grant":grant.to_string()});
+        assert!(matches!(clipboard_request(&pull, Some(grant), &mut last), Ok(ClipboardOperation::Pull)));
+        assert_eq!(clipboard_reply(&pull, Ok(Some("hello".into())))["text"], "hello");
+        assert!(clipboard_reply(&push, Err("blocked")).get("text").is_none());
+        for s in ["", "  ", "123-456", "验证码", "Password", "Abc9!xyz", "API_KEY", &"界".repeat(1366)] { assert!(!shareable_text(s)); }
+        assert!(shareable_text("普通文本 hello world"));
+        let commits = RemoteCommits::default();
+        let req = serde_json::json!({"id":"space", "text":" "});
+        assert_eq!(commits.submit(IpAddr::V4(Ipv4Addr::LOCALHOST), true, &req, |s| async move {
+            assert_eq!(s, " "); Ok(())
+        }).await["ok"], true);
     }
 
     #[cfg(target_os = "linux")]

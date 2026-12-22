@@ -1465,7 +1465,7 @@ pub struct RemotePairedDevice {
     pub connected: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection_id: Option<SessionId>,
-    /// Per-device opt-in (default off): sync clipboard text with this phone.
+    /// Live connection only. Never restore this grant on reconnect.
     #[serde(default)]
     pub clipboard_sync: bool,
     pub paired_at_unix_ms: i64,
@@ -1605,12 +1605,14 @@ pub trait RemoteInputApi: Send + Sync {
     ) -> BoxFuture<'static, Result<(), BackendError>> {
         unsupported("remote input")
     }
-    /// Toggle clipboard sync for one device (default off). Turning it on for
-    /// an unknown device is an error, so the UI cannot resurrect a revoked
-    /// device by flipping a stale switch.
+    /// A grant is scoped to one authenticated connection and rotated on every opt-in.
+    fn clipboard_grant(&self, _connection_id: SessionId) -> Option<SessionId> { None }
+    fn register_clipboard_client(&self, _connection_id: SessionId) {}
+    fn clipboard_capable(&self, _connection_id: SessionId) -> bool { false }
     fn set_device_clipboard_sync(
         &self,
         _device_id: &str,
+        _connection_id: SessionId,
         _enabled: bool,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
         unsupported("remote input")

@@ -164,6 +164,8 @@ struct RemoteInputState {
 }
 
 struct RemoteConnectionState {
+    clipboard_capable: bool,
+    clipboard_grant: Option<SessionId>,
     insert_text: bool,
     stream: Option<RemoteStreamState>,
     device_id: String,
@@ -278,6 +280,7 @@ impl RemoteInputService {
             for device in &mut state.paired_devices {
                 device.connected = false;
                 device.connection_id = None;
+                device.clipboard_sync = false;
             }
             sessions
         };
@@ -482,6 +485,8 @@ impl RemoteInputService {
             state.connections.insert(
                 connection_id,
                 RemoteConnectionState {
+                    clipboard_capable: false,
+                    clipboard_grant: None,
                     insert_text: true,
                     stream: None,
                     device_id,
@@ -529,6 +534,7 @@ impl RemoteInputService {
                     if device.connection_id == Some(connection_id) {
                         device.connected = remaining.is_some();
                         device.connection_id = remaining;
+                        device.clipboard_sync = false;
                     }
                 }
             }
@@ -873,22 +879,48 @@ impl RemoteInputApi for RemoteInputService {
         })
     }
 
+    fn register_clipboard_client(&self, connection_id: SessionId) {
+        if let Some(connection) = self.state.lock().unwrap().connections.get_mut(&connection_id) {
+            connection.clipboard_capable = true;
+        }
+        self.publish_status();
+    }
+
+    fn clipboard_capable(&self, connection_id: SessionId) -> bool {
+        self.state.lock().unwrap().connections.get(&connection_id).is_some_and(|c| c.clipboard_capable)
+    }
+
+    fn clipboard_grant(&self, connection_id: SessionId) -> Option<SessionId> {
+        let state = self.state.lock().ok()?;
+        let connection = state.connections.get(&connection_id)?;
+        if !state.running || !state.paired_devices.iter().any(|device| {
+            device.connected && device.clipboard_sync && device.connection_id == Some(connection_id)
+                && device.id == connection.device_id
+        }) { return None; }
+        connection.clipboard_grant
+    }
+
     fn set_device_clipboard_sync(
         &self,
         device_id: &str,
+        connection_id: SessionId,
         enabled: bool,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
         let service = self.clone();
         let device_id = device_id.to_owned();
         Box::pin(async move {
             let mut state = service.state.lock().expect("remote input state lock poisoned");
-            let Some(device) = state.paired_devices.iter_mut().find(|d| d.id == device_id) else {
-                return Err(BackendError::new(
-                    BackendErrorCode::Cancelled,
-                    "remote input device is no longer paired",
-                ));
-            };
-            device.clipboard_sync = enabled;
+            let stale = || BackendError::new(BackendErrorCode::Cancelled, "Clipboard connection changed");
+            if !state.running { return Err(stale()); }
+            let index = state.paired_devices.iter().position(|d| d.id == device_id && d.connected
+                && d.connection_id == Some(connection_id)).ok_or_else(stale)?;
+            if enabled && state.paired_devices.iter().any(|d| d.clipboard_sync && d.id != device_id) {
+                return Err(BackendError::new(BackendErrorCode::Cancelled, "Disable clipboard access on the other phone first"));
+            }
+            let connection = state.connections.get_mut(&connection_id)
+                .filter(|c| c.device_id == device_id && c.clipboard_capable).ok_or_else(stale)?;
+            connection.clipboard_grant = enabled.then(SessionId::new);
+            state.paired_devices[index].clipboard_sync = enabled;
             Ok(())
         })
     }
@@ -1110,7 +1142,7 @@ fn register_paired_device(
         device.name = name;
         device.connected = true;
         device.connection_id = Some(connection_id);
-        // paired_at / clipboard_sync intentionally preserved across reconnects.
+        device.clipboard_sync = false; // IP reuse must never transfer consent.
     } else {
         devices.push(RemotePairedDevice {
             id: id.clone(),
