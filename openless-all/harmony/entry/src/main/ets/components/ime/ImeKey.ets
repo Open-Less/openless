@@ -345,7 +345,9 @@ export struct ImeKey {
     return this.function() ? $r('app.color.ime_function_stroke') : ImeTheme.stroke
   }
 
-  private capRadius(): number { return Math.max(4, this.radius) }
+  private capRadius(): number {
+    return this.radius === ImeMetrics.RADIUS && this.glyphScale >= 1.2 ? 8 : Math.max(4, this.radius)
+  }
 
   // Effective primary-glyph size: the call site's labelSize scaled by the
   // keyboard height. minFontSize in the faces below stays a hard floor.
@@ -986,6 +988,7 @@ export struct ImeBottomRow {
   @LocalStorageProp('actorActive') live: boolean = false
   @LocalStorageProp('actorEnabled') actorEnabled: boolean = false
   @Prop h: number = 44
+  @Prop wide: boolean = false
   // Kept for source compatibility with callers (ImeInk passes it): the
   // bottom-row enter cap is green on every surface now (HM-S1), so this prop
   // no longer changes the paint.
@@ -1008,8 +1011,8 @@ export struct ImeBottomRow {
     // 小艺 bottom line: 符号 → 中/英 → 键盘MODE on the left of the space bar,
     // then 123 sits immediately left of 回车 on the right. Symbols stay full
     // words (never abbreviated 符) so left and right keep the same cap scale.
-    Row({ space: ImeMetrics.GAP }) {
-      ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.25, glyphScale: this.keyScale(),
+    Row({ space: this.wide ? 8 : ImeMetrics.GAP }) {
+      ImeKey({ label: '符号', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: this.wide ? 1.75 : 1.25, glyphScale: this.keyScale(),
         tap: () => { this.panel = '符号' } })
       // The target language is named in Chinese (Android ImeKeyLabels): 中/英,
       // on the same grey function cap as 符号/键盘/123 (never the white letter cap).
@@ -1023,14 +1026,14 @@ export struct ImeBottomRow {
         tap: () => { this.panel = '' } })
       ImeKey({ label: this.zh ? '，' : ',', labelSize: ImeMetrics.PUNCTUATION, punctuation: true, preview: true, glyphScale: this.keyScale(),
         tap: () => session.insertSymbol(this.zh ? '，' : ',') })
-      ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: 2.8, glyphScale: this.keyScale(), hold: 'voice',
+      ImeKey({ label: this.holding ? '松开发送' : '空格', labelSize: ImeMetrics.SPACE, weight: this.wide ? 2.65 : 2.8, glyphScale: this.keyScale(), hold: 'voice',
         tap: () => session.space() })
       ImeKey({ label: this.zh ? '。' : '.', labelSize: ImeMetrics.PUNCTUATION, punctuation: true, preview: true, glyphScale: this.keyScale(),
         tap: () => session.insertSymbol(this.zh ? '。' : '.') })
       ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.25, glyphScale: this.keyScale(),
         tap: () => { this.panel = '数字' } })
       // Same neutral command cap as the split keyboard.
-      ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: 1.9, glyphScale: this.keyScale(), enterGlyph: true,
+      ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: this.wide ? 1.75 : 1.9, glyphScale: this.keyScale(), enterGlyph: true,
         color: '#BEC1C6',
         tap: () => session.enter() })
     }.width('100%').height(this.h)

@@ -1,4 +1,4 @@
-import { KEYBOARD_CHROME, DEFAULT_HEIGHT, ROW_GAP, KEY_GAP, DIGIT_EXTENSION, PILL_RAISE_VP, RAISED_ASSISTANT_HEIGHT, RAISED_COMPUTER_HEIGHT } from './KeyboardMetrics';
+import { HEADER_HEIGHT, KEYBOARD_CHROME, DEFAULT_HEIGHT, ROW_GAP, KEY_GAP, DIGIT_EXTENSION, PILL_RAISE_VP, RAISED_ASSISTANT_HEIGHT, RAISED_COMPUTER_HEIGHT } from './KeyboardMetrics';
 import { openImePreferences } from '../common/ImeSharing';
 import { inputMethodEngine, InputMethodExtensionContext } from '@kit.IMEKit';
 import { display } from '@kit.ArkUI';
@@ -560,7 +560,14 @@ class PanelLayout {
     // The safe area belongs to the native window, never to the typing rows.
     const wide = screen.width / density >= 600;
     const inset = floating ? 0 : wide ? 32 : BOTTOM_SAFE_INSET_VP;
-    const extra = digits && this.panelHeight === DEFAULT_HEIGHT ? DIGIT_EXTENSION : 0;
+    // On a portrait tablet the five-row default occupies about 36.5% of
+    // the screen, including the safe area but not the transparent pill band.
+    // Limit the grid to the host's 64vp row cap. Never rewrite saved bounds.
+    const tabletDefault = wide && screen.height > screen.width && modeSnapshot === 'standard';
+    const tabletHeight = Math.min(HEADER_HEIGHT + 8 + 5 * 64 + 4 * 6,
+      Math.round(screen.height / density * 0.365) - inset + 8);
+    const extra = digits && this.panelHeight === DEFAULT_HEIGHT
+      ? Math.max(DIGIT_EXTENSION, tabletDefault ? tabletHeight - DEFAULT_HEIGHT : 0) : 0;
     // The raised pinyin pill floats above the candidate strip, so the window
     // carries PILL_RAISE_VP of extra height for its band; key rows are sized
     // below from the same total, so they never shrink when a draft appears.

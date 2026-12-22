@@ -93,6 +93,49 @@ async function run() {
   await layout.queue;
   assert.deepEqual(resizes.at(-1), [1080, 930]);
   assert.deepEqual(moves.at(-1), [0, 1470]);
-  console.log('IME resize PASS: four corners, constraints, pointer ownership, coalescing, cancel, full bleed');
+  // Portrait reference; density is a fixture, not a device-specific constant.
+  Object.assign(screen, { width: 1600, height: 2560, densityPixels: 2.25 });
+  const metrics = imports['./KeyboardMetrics'];
+  Object.assign(layout, { mode: 'standard', panelHeight: metrics.DEFAULT_HEIGHT, fixedBottom: 0 });
+  await layout.refresh();
+  const nativeHeight = resizes.at(-1)[1];
+  const density = screen.densityPixels;
+  const visible = nativeHeight - (metrics.PREEDIT_HEIGHT + 8) * density;
+  assert.ok(Math.abs(visible - 934) <= 2);
+  const header = source('components/ime/ImeHeaderBar');
+  const { Header } = load(`export class Header {
+    ${header.slice(header.indexOf('  private visibleSlots()'), header.indexOf('  private slotAccent('))}
+  }`, { IME_TOOLBAR_SLOTS: 4 });
+  const pinned = Object.assign(new Header(), { slots: ['camera', '', 'emoji'] });
+  assert.deepEqual(pinned.visibleSlots(), ['camera', '', 'emoji', '']);
+  assert.deepEqual(pinned.slots, ['camera', '', 'emoji']);
+  assert.match(header, /\.layoutWeight\(IME_TOOLBAR_SLOTS\)/);
+  const grid = source('components/ime/ImeQwertyKeyboard');
+  const { Grid } = load(`export class Grid {
+    ${grid.slice(grid.indexOf('  private keyRows()'), grid.indexOf('  private keyScale()'))}
+    ${grid.slice(grid.indexOf('  private isSplit()'), grid.indexOf('  private halfWidth()'))}
+  }`, load(source('components/ime/ImeMetrics')));
+  const body = visible / density - metrics.HEADER_HEIGHT - values.get('keyboardBottomSafeInset');
+  const keyboard = Object.assign(new Grid(), { layout: 'standard', keyboardWidth: values.get('keyboardWidth'),
+    digits: true, h: (body - 24) / 5 });
+  const row = keyboard.rowHeight();
+  near(keyboard.topGap() + 5 * row + 4 * 8, body);
+  const first = screen.height - visible + (metrics.HEADER_HEIGHT + keyboard.topGap() + row / 2) * density;
+  for (const [i, y] of [[0, 1829], [1, 1977], [4, 2422]]) {
+    assert.ok(Math.abs(first + i * (row + 8) * density - y) < 5);
+  }
+  keyboard.layout = 'split';
+  assert.equal(keyboard.topGap(), 0);
+  const keyHeight = values.get('keyHeight');
+  await layout.setExtensionHeight(metrics.RAISED_ASSISTANT_HEIGHT);
+  near(resizes.at(-1)[1] - nativeHeight, metrics.RAISED_ASSISTANT_HEIGHT * density);
+  near(values.get('keyHeight'), keyHeight);
+  await layout.setExtensionHeight(0);
+  assert.equal(resizes.at(-1)[1], nativeHeight);
+  Object.assign(layout, { panelHeight: 360, fixedBottom: 24, scale: 1.2 });
+  await layout.refresh();
+  assert.equal(resizes.at(-1)[1], Math.round((360 + 24 + 32 + metrics.PILL_RAISE_VP) * density));
+  near(layout.scale, 1.2);
+  console.log('IME resize PASS: corners, constraints, pointer ownership, coalescing, cancel, full bleed, tablet rows, raised card, custom size');
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

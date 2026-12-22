@@ -67,7 +67,7 @@ export struct ImeQwertyKeyboard {
           const dy = p.y - this.originY
           if (glide && this.path.length <= 256) {
             this.path.push({ x: Math.max(0, Math.min(1, p.x / this.gridWidth)),
-              y: Math.max(0, Math.min(1, p.y / (this.h * 3 + 12))) })
+              y: Math.max(0, Math.min(1, p.y / (this.rowHeight() * 3 + 2 * ImeMetrics.ROW_GAP))) })
           }
           if (!this.consumed && !this.arbiter.choosing(p.id) && (glide ? Math.abs(dx) + Math.abs(dy) > 24 :
             Math.abs(dx) > 18 && Math.abs(dx) > Math.abs(dy) * 1.3)) {
@@ -118,10 +118,13 @@ export struct ImeQwertyKeyboard {
   // HM-X2: the host passes h from its old-RowGap formula; compensate the
   // row height for the taller gutter so rows never overflow the body box.
   private keyRows(): number { return this.digits ? 5 : 4 }
+  // Reserve a little space between the toolbar and the first tablet row
+  // inside the existing body, not outside the native panel.
+  private topGap(): number { return this.wide() && !this.isSplit() && this.h >= 44 ? 6 : 0 }
   private rowHeight(): number {
     const rows = this.keyRows()
     const delta = (ImeMetrics.ROW_GAP - ImeMetrics.LEGACY_ROW_GAP) * (rows - 1) / rows
-    return this.h - delta
+    return this.h - delta - this.topGap() / rows
   }
   private keyScale(): number { return ImeMetrics.scaleFor(this.rowHeight()) }
   private resetCase(): void {
@@ -309,7 +312,7 @@ export struct ImeQwertyKeyboard {
           Row({ space: this.gap() }) {
             ForEach('1234567890'.split(''), (d: string) => {
               ImeKey({ label: d, preview: true, edge: d === '1' ? 1 : d === '0' ? -1 : 0,
-                labelSize: ImeMetrics.DIGIT_ROW, glyphScale: this.keyScale(), tap: () => session.actorLiteral(d) })
+                labelSize: this.wide() ? 21 : ImeMetrics.DIGIT_ROW, glyphScale: this.keyScale(), tap: () => session.actorLiteral(d) })
             })
           }.height(this.rowHeight()).width('100%')
         }
@@ -322,9 +325,9 @@ export struct ImeQwertyKeyboard {
               delay: imeStorage.get<number>('holdDelay') || 350 })
           }
         }.width('100%').height(this.rowHeight() * 3 + 2 * ImeMetrics.ROW_GAP)
-        ImeBottomRow({ panel: $panel, keyboard: $keyboard, h: this.rowHeight(),
+        ImeBottomRow({ panel: $panel, keyboard: $keyboard, h: this.rowHeight(), wide: this.wide(),
           onResizeKeyboard: () => { this.panel = '键盘大小' } })
-      }.width('100%')
+      }.width(this.wide() ? '94.7%' : '100%').margin({ top: this.topGap() })
     }
   }
   @Builder letterGrid() {
@@ -335,8 +338,8 @@ export struct ImeQwertyKeyboard {
         ImeKey({ label: this.zh && this.draft ? '分词' : this.shift === 2 ? '⇪' : '⇧', weight: 1.5,
           shiftState: this.zh && this.draft ? -1 : this.shift, color: '#BEC1C6', glyphScale: this.keyScale(), tap: () => this.changeCase() })
         this.letters('zxcvbnm', "'/-_:;?", '')
-        // HM-X3: bigger delete cap (weight 1.5 -> 1.85); rows need not align strictly.
-        ImeKey({ label: '⌫', weight: 1.85, color: '#BEC1C6', glyphScale: this.keyScale(), tap: () => session.backspace() })
+        // Keep Z–M centred between equal command keys on a tablet.
+        ImeKey({ label: '⌫', weight: this.wide() ? 1.5 : 1.85, color: '#BEC1C6', glyphScale: this.keyScale(), tap: () => session.backspace() })
       }.height(this.rowHeight()).width('100%')
     }.width('100%')
     .onAreaChange((_old: Area, area: Area) => { this.gridWidth = Number(area.width) })

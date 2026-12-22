@@ -717,9 +717,10 @@ export struct ImeHeaderBar {
             Column() { Candidates({ panel: $panel }) }.layoutWeight(1).height(CANDIDATE_HEIGHT)
           }.height(CANDIDATE_HEIGHT).width('100%')
         } else {
-          // Only pinned tools share the space between the two fixed buttons.
+          // Equal centres even when a pinned slot is intentionally empty.
           Row() {
-            this.brandSlot(38)
+            Stack({ alignContent: Alignment.Center }) { this.brandSlot(38) }
+              .layoutWeight(1).height(38)
             // HM-Fix-3: while the tool panel is expanded its brand slot already
             // shows the collapse chevron, so the rightmost hide-keyboard
             // arrow is hidden rather than showing two down arrows at once.
@@ -737,7 +738,7 @@ export struct ImeHeaderBar {
                     }
                   }.layoutWeight(1).height(38)
                 }, (id: string, index: number) => `pinned:${index}:${id}`)
-              }.layoutWeight(1)
+              }.layoutWeight(IME_TOOLBAR_SLOTS)
               Stack({ alignContent: Alignment.Center }) {
                 // HM-Q4: drawn 30vp chevron (was 26vp), centred in the 38vp
                 // slot like brand(). Ink centred on 15.0 as in brand().
@@ -746,10 +747,12 @@ export struct ImeHeaderBar {
                   .commands(scaleHeaderPathCommands('M5 11 L17 23 L29 11', this.getUIContext().vp2px(1)))
                   .stroke(ImeTheme.label).strokeWidth(3.2).strokeLineCap(LineCapStyle.Round)
                   .strokeLineJoin(LineJoinStyle.Round).fill(Color.Transparent)
-              }.width(38).height(38)
+              }.layoutWeight(1).height(38)
                 .accessibilityText('收起键盘').onClick(() => session.hide())
+            } else {
+              Blank().layoutWeight(IME_TOOLBAR_SLOTS + 1)
             }
-          }.height(40).width('100%').padding({ left: 12, right: 12 })
+          }.height(40).width('100%').padding({ left: 1, right: 1 }).translate({ y: 3 })
         }
       }.height(this.headerHeight()).width('100%').justifyContent(FlexAlign.Center)
         .position({ x: 0, y: this.raiseHeight })
