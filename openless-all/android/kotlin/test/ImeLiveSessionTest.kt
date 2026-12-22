@@ -13,6 +13,28 @@ import java.util.concurrent.TimeUnit
  * Uses the REAL Rust registry/controller/mailbox, not a fake JSON server. Editor is deterministic.
  */
 class ImeLiveSessionTest {
+    @Test fun validatedNativePackPublishesThroughActorAndCommitsOnce() {
+        val pool = "nihao".toByteArray() + byteArrayOf(0) +
+            java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(900).array() +
+            "你好".toByteArray()
+        val pack = "OLX1".toByteArray() + byteArrayOf(0) +
+            java.nio.ByteBuffer.allocate(12).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .putInt(1).putInt(0).putInt(pool.size).array() + pool
+        val h = Harness(nativePack = pack)
+        try {
+            h.model.input("nihao")
+            val rows = h.settledView { it.second.any { row -> row.text == "你好" } }.second
+            assertTrue("native route must bypass Rime decoding", h.decoded.isEmpty())
+            val row = rows.first { it.text == "你好" }
+            h.model.choose(row)
+            h.await { h.editor.writes == 1 && it.first.isEmpty() }
+            h.model.choose(row)
+            h.settledView { it.first.isEmpty() }
+            assertEquals(1, h.editor.writes)
+            assertEquals("你好", h.editor.text)
+        } finally { h.model.close() }
+    }
+
     @Test fun firstClassKeyboardOwnersCommitThenDiscardUnconfirmedDraftAcrossRepeatedSwitches() {
         val editor = FakeEditor()
         val owner = ImeWriterOwner()
@@ -588,7 +610,7 @@ class ImeLiveSessionTest {
     }
     internal class Harness(val editor:FakeEditor=FakeEditor(), english:Boolean=false, pro:String="{}",cloud:((String,String)->String)?=null, calibration:Boolean=false,ai:((String,String)->String)?=null,history:()->org.json.JSONArray={org.json.JSONArray()},personalization:Boolean=true, owner:ImeWriterOwner=ImeWriterOwner(), fault:String="", decodeGate:CompletableFuture<List<String>>?=null,onExit:()->Unit={},preserve:(String,String)->Unit={_,_->},predictions:Boolean=true,
         partial: (String) -> Map<String, String> = { emptyMap() },
-        hostScene: String? = null, pinyinRecall: ((String) -> List<String>)? = null) {
+        hostScene: String? = null, pinyinRecall: ((String) -> List<String>)? = null, nativePack: ByteArray? = null) {
         val scenes = java.util.Collections.synchronizedList(mutableListOf<String>())
         val studioViews=LinkedBlockingQueue<ImeStudioState>()
         fun awaitStudio(predicate:(ImeStudioState)->Boolean):ImeStudioState{var last:ImeStudioState?=null;val until=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);while(System.nanoTime()<until){val state=studioViews.poll(100,TimeUnit.MILLISECONDS)?:continue;last=state;if(predicate(state))return state};error("studio timeout; last=$last")}
@@ -642,6 +664,7 @@ class ImeLiveSessionTest {
             override fun localT9Words(digits:String):List<String> = when(digits){"64426"->listOf("你好");"64"->listOf("你");else->emptyList()}
         },{raw,rows,hint->hints.offer(hint);views.offer(Pair(raw,rows))},onExit,hostScene=hostScene,learning=personalization,calibration=calibration,english=english,proConfig=pro,studio={studioViews.offer(it)},cloudTranslate=cloud,cloudAi=ai,clipboardHistory=history,writerOwner=owner,preserveDraft=preserve)
         private val lexicon = java.nio.file.Files.createTempDirectory("ime-live-lexicon").toFile().apply {
+            nativePack?.let { resolve("base.olx").writeBytes(it) }
             resolve("zh.tsv").writeText("nihao\t你好\t100\nzhongguo\t中国\t90\njisuanji\t计算机\t80\nshurufa\t输入法\t70\ngongzuo\t工作\t60\n")
             resolve("en.tsv").writeText("hello\t100\ncomputer\t90\nkeyboard\t80\ntomorrow\t70\nmeeting\t60\n" +
                 if (pinyinRecall != null) "help\t99\nhel\t98\n" else "")

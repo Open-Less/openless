@@ -225,6 +225,7 @@ class ImeLiveSession(
     // Optional wire extensions must be advertised before use. PR #1544's v1
     // command enum denies unknown fields; probing via dispatch would revoke the actor.
     private var androidFullProtocol = false
+    private var nativePinyinReady = false
     private var request = 0L
     private var scope = JSONObject()
     private var previousWord = ""
@@ -604,9 +605,10 @@ class ImeLiveSession(
     fun start(config: String, prepareAssets: () -> Unit = {}) = enqueue {
         prepareAssets()
         handle = call("create", config).getString("handle")
-        val capabilities = runCatching { JSONObject(native("capabilities", "", "")) }
+        val capabilities = runCatching { JSONObject(native("capabilities", handle, "")) }
             .getOrNull()?.takeIf { it.optBoolean("ok") }
         androidFullProtocol = capabilities?.optBoolean("android_full_pinyin_v1") == true
+        nativePinyinReady = capabilities?.optJSONObject("rank")?.optBoolean("native_pinyin_ready") == true
         val snapshot = capture()
         pushState(snapshot)
         command(JSONObject().put("command", "enter_editor").put("editor", snapshot.state.getString("editor"))
@@ -1459,6 +1461,13 @@ class ImeLiveSession(
                 lastRows=values.take(128).mapIndexed { i,value -> ImeLiveRow("tool:$i",prefix+value,revision) } + ImeLiveRow("tool:raw",source,revision)
                 render(raw,lastRows,"扩展区草稿候选");paintStudio()
             } }
+            return
+        }
+        if (nativePinyinReady && !english && !literalDraft && !toolEditor &&
+            initialPro.optString("scheme", "full") == "full" && !t9Enabled &&
+            ImePinyinRecall.isSpelling(source)) {
+            command(JSONObject().put("command", "query_native_candidates")
+                .put("scope", scope).put("revision", revision), tolerate = true, candidateEvent = event)
             return
         }
         val plan=command(JSONObject().put("command","plan_pro").put("scope",scope).put("input",source).put("english",english||literalDraft),paint=false)
