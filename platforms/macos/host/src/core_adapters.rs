@@ -575,14 +575,26 @@ enum MacInsertionCompletion {
     Cancelled,
 }
 
+struct PendingReturn {
+    epoch: u64,
+    target: crate::selection::SelectionInsertionTarget,
+}
+
 #[derive(Default)]
 struct MacInsertionTerminal {
+    pending_return: Mutex<Option<PendingReturn>>,
     started: AtomicBool,
     result: std::sync::OnceLock<Result<MacInsertionCompletion, BackendError>>,
     ready: tokio::sync::Notify,
 }
 
 impl MacInsertionTerminal {
+    // Consume the receipt even when the monitor disappeared or the user typed.
+    // A later request must never submit text on behalf of a stale session.
+    fn take_return(&self, observed: Option<u64>) -> Option<PendingReturn> {
+        self.pending_return.lock().take().filter(|r| Some(r.epoch) == observed)
+    }
+
     fn settle(&self, result: Result<MacInsertionCompletion, BackendError>) {
         if self.result.set(result).is_ok() {
             self.ready.notify_waiters();
@@ -934,10 +946,6 @@ impl CoreTextInserter for NativeTextInserter {
                 frozen_params,
                 finished: Arc::new(AtomicBool::new(false)),
                 explicitly_cancelled: Arc::new(AtomicBool::new(false)),
-                whole_text_inserted_cleanly: Arc::new(AtomicBool::new(false)),
-                return_sent: Arc::new(AtomicBool::new(false)),
-                post_insert_input_epoch: Arc::new(Mutex::new(None)),
-                post_insert_cursor_target: Arc::new(Mutex::new(None)),
                 input_source_lease: Arc::new(Mutex::new(input_source_lease)),
                 streaming_ready,
 
@@ -960,10 +968,6 @@ struct NativeTextInsertionSession {
     frozen_params: FrozenNativeInsertionParams,
     finished: Arc<AtomicBool>,
     explicitly_cancelled: Arc<AtomicBool>,
-    whole_text_inserted_cleanly: Arc<AtomicBool>,
-    return_sent: Arc<AtomicBool>,
-    post_insert_input_epoch: Arc<Mutex<Option<u64>>>,
-    post_insert_cursor_target: Arc<Mutex<Option<crate::selection::SelectionInsertionTarget>>>,
     input_source_lease: Arc<Mutex<Option<crate::unicode_keystroke::InputSourceLease>>>,
     streaming_ready: bool,
     streaming_worker: Option<crate::macos_streaming_input::MacStreamingInput>,
@@ -1092,6 +1096,22 @@ impl NativeTextInsertionSession {
             let follow_cursor = self.frozen_params.insert_at_current_cursor;
             let auto_enter = self.frozen_params.auto_enter_after_insert;
             let (outcome, post_insert_snapshot) = runtime::spawn_blocking(move || {
+                // Bind Return before the paste. Capturing afterwards could accept
+                // another field that received focus while the clipboard was restored.
+                let pending_return = if auto_enter {
+                    openless_core::dictation_references::observed_input_epoch().map(|epoch| {
+                        PendingReturn {
+                            epoch,
+                            target: if follow_cursor {
+                                crate::selection::capture_selection_insertion_target()
+                            } else {
+                                target.clone()
+                            },
+                        }
+                    })
+                } else {
+                    None
+                };
                 let inserter = crate::insertion::TextInserter::new();
                 let current = || {
                     !crate::selection::selection_insertion_target_is_cancelled(&target)
@@ -1113,14 +1133,7 @@ impl NativeTextInsertionSession {
                         crate::types::InsertStatus::Inserted
                             | crate::types::InsertStatus::PasteSent
                     );
-                let snapshot = if clean && auto_enter {
-                    let epoch = openless_core::dictation_references::observed_input_epoch();
-                    let cursor_target = follow_cursor
-                        .then(crate::selection::capture_selection_insertion_target);
-                    Some((epoch, cursor_target))
-                } else {
-                    None
-                };
+                let snapshot = pending_return.filter(|_| clean);
                 Ok::<_, BackendError>((map_insert_status(delivery.status)?, snapshot))
             })
             .await
@@ -1130,12 +1143,7 @@ impl NativeTextInsertionSession {
                     format!("join desktop insertion task: {error}"),
                 )
             })??;
-            if let Some((epoch, cursor_target)) = post_insert_snapshot {
-                *self.post_insert_input_epoch.lock() = epoch;
-                *self.post_insert_cursor_target.lock() = cursor_target;
-                self.whole_text_inserted_cleanly
-                    .store(true, Ordering::Release);
-            }
+            *self.terminal.pending_return.lock() = post_insert_snapshot;
             Ok(outcome)
         }
     }
@@ -1312,39 +1320,25 @@ impl TextInsertionSession for NativeTextInsertionSession {
     fn send_return_after_insert(&self) -> BoxFuture<'static, Result<bool, BackendError>> {
         let session = self.clone();
         Box::pin(async move {
-            if !session.frozen_params.auto_enter_after_insert
-                || !session.whole_text_inserted_cleanly.load(Ordering::Acquire)
-                || session.explicitly_cancelled.load(Ordering::Acquire)
-                || session.return_sent.swap(true, Ordering::AcqRel)
-            {
+            let Some(receipt) = session.terminal.take_return(
+                openless_core::dictation_references::observed_input_epoch(),
+            ) else {
                 return Ok(false);
-            }
-            let target = session.insertion_target.clone();
-            let cursor_target = session.post_insert_cursor_target.lock().clone();
-            let expected_epoch = *session.post_insert_input_epoch.lock();
-            let follow_cursor = session.frozen_params.insert_at_current_cursor;
-            let cancelled = Arc::clone(&session.explicitly_cancelled);
+            };
             runtime::spawn_blocking(move || {
-                if cancelled.load(Ordering::Acquire)
-                    || crate::selection::selection_insertion_target_is_cancelled(&target)
-                {
-                    return Ok(false);
-                }
-                if let Some(expected) = expected_epoch {
-                    if openless_core::dictation_references::observed_input_epoch()
-                        != Some(expected)
-                    {
-                        return Ok(false);
-                    }
-                }
-                let target_ok = if follow_cursor {
-                    cursor_target
-                        .as_ref()
-                        .is_some_and(crate::selection::post_insert_target_is_current)
-                } else {
-                    crate::selection::post_insert_target_is_current(&target)
+                let cancelled = || {
+                    session.explicitly_cancelled.load(Ordering::Acquire)
+                        || crate::selection::selection_insertion_target_is_cancelled(
+                            &session.insertion_target,
+                        )
+                        || openless_core::dictation_references::observed_input_epoch()
+                            != Some(receipt.epoch)
                 };
-                if !target_ok {
+                // AX can block. Check activity and cancellation on both sides of the call.
+                if cancelled()
+                    || !crate::selection::post_insert_target_is_current(&receipt.target)
+                    || cancelled()
+                {
                     return Ok(false);
                 }
                 crate::insertion_native::send_return().map(|()| true).map_err(|error| {
@@ -1379,6 +1373,19 @@ impl TextInsertionSession for NativeTextInsertionSession {
 #[cfg(test)]
 mod mac_insertion_lifecycle_tests {
     use super::*;
+
+    #[test]
+    fn return_requires_continuous_input_monitoring_and_consumes_the_receipt_once() {
+        for observed in [None, Some(8), Some(7)] {
+            let terminal = MacInsertionTerminal::default();
+            *terminal.pending_return.lock() = Some(PendingReturn {
+                epoch: 7,
+                target: Default::default(),
+            });
+            assert_eq!(terminal.take_return(observed).is_some(), observed == Some(7));
+            assert!(terminal.take_return(Some(7)).is_none());
+        }
+    }
 
     #[tokio::test]
     #[ignore = "requires the consented P6 original-editor fixture and Accessibility; no model"]
