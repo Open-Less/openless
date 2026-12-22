@@ -1080,11 +1080,47 @@ impl Workspace {
 
     pub fn copy_record(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(record) = self.records.iter().find(|r| r.id == id) {
-            cx.write_to_clipboard(ClipboardItem::new_string(record.final_text.clone()));
-            self.copied = Some(id.to_owned());
-            self.copy_id += 1;
+            self.copy_workspace_text(record.final_text.clone(), Some(id.to_owned()), cx);
+        }
+    }
+
+    pub(crate) fn copy_workspace_text(
+        &mut self,
+        text: String,
+        record: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.copy_id += 1;
+        self.copied = None;
+        #[cfg(target_os = "linux")]
+        {
+            cx.notify();
+            let task = self.desktop.copy_clicked(text);
+            cx.spawn(async move |this, cx| {
+                if let Some(ok) = task.await {
+                    let _ = this.update(cx, |s, cx| {
+                        if ok {
+                            s.copy_done(record, cx);
+                        } else {
+                            s.toast(s.t("insertFallbackCard.copyFailed"), true, cx);
+                        }
+                    });
+                }
+            })
+            .detach();
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            self.copy_done(record, cx);
+        }
+    }
+
+    fn copy_done(&mut self, record: Option<String>, cx: &mut Context<Self>) {
+        self.toast(self.t("common.copied"), false, cx);
+        if record.is_some() {
+            self.copied = record;
             let seq = self.copy_id;
-            self.toast_status(self.t("common.copied"), ToastTone::Done, cx);
             cx.notify();
             cx.spawn(async move |this, cx| {
                 Timer::after(Duration::from_millis(1500)).await;

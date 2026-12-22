@@ -137,6 +137,26 @@ pub struct Desktop {
     pub messages: async_channel::Sender<HostMessage>,
 }
 
+#[cfg(target_os = "linux")]
+mod copy_order;
+
+#[cfg(target_os = "linux")]
+impl Desktop {
+    // Issue on the UI thread, before worker scheduling can reorder clicks.
+    fn copy_clicked(&self, text: String) -> impl std::future::Future<Output = Option<bool>> + use<> {
+        static ORDER: copy_order::CopyOrder = copy_order::CopyOrder::new();
+        let ticket = ORDER.issue();
+        let platform = self.platform.clone();
+        let task = tokio::task::spawn_blocking(move || {
+            ORDER.write(ticket, || platform.copy_fallback(&text).is_ok())
+        });
+        async move {
+            let ok = task.await.unwrap_or(false);
+            ORDER.current(ticket).then_some(ok)
+        }
+    }
+}
+
 pub enum HostMessage {
     Window(openless_core::ports::WindowRequest),
     OnMain(Box<dyn FnOnce() + Send>),

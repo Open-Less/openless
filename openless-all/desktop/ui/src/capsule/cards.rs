@@ -403,14 +403,21 @@ impl Card {
         self.copy_timer = None;
         self.copying = true;
         self.failed = false;
-        let platform = self.desktop.platform.clone();
-        let task = tokio::task::spawn_blocking(move || platform.copy_fallback(&text));
+        #[cfg(target_os = "linux")]
+        let task = self.desktop.copy_clicked(text);
+        #[cfg(not(target_os = "linux"))]
+        let task = {
+            let platform = self.desktop.platform.clone();
+            let write = tokio::task::spawn_blocking(move || platform.copy_fallback(&text));
+            async move { Some(matches!(write.await, Ok(Ok(())))) }
+        };
         self.copy_timer = Some(cx.spawn(async move |view, cx| {
-            let ok = matches!(task.await, Ok(Ok(())));
+            let result = task.await;
+            let ok = result == Some(true);
             let _ = view.update(cx, |s, cx| {
                 s.copying = false;
                 s.copied = ok;
-                s.failed = !ok;
+                s.failed = result == Some(false);
                 cx.notify();
             });
             if ok {

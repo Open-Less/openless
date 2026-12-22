@@ -973,8 +973,7 @@ impl Workspace {
 }
 impl Workspace {
     pub fn copy(&mut self, text: String, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.toast(self.t("common.copied"), false, cx);
+        self.copy_workspace_text(text, None, cx);
     }
 }
 impl Interaction {
