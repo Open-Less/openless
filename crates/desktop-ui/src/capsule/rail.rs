@@ -1,6 +1,7 @@
 use super::panel::shadow;
 use crate::motion::{self, EASE_IN, EASE_IN_OUT, EASE_OUT, config};
 use crate::widgets::{Palette, row};
+use crate::window_manager::CapsuleMetrics;
 use gpui::{prelude::*, *};
 use openless_capsule::{
     TranscriptStyle,
@@ -17,8 +18,8 @@ const FADE: f64 = 0.22;
 pub(super) const TAIL: usize = 64;
 
 pub(super) const AURORA_TAIL: usize = 160;
+#[cfg(test)]
 pub(super) const AURORA_STAGE_HEIGHT: f32 = 188.;
-pub(super) const AURORA_BADGE_Y: f32 = 134.;
 const AURORA_MAX_STAGE_WIDTH: f32 = 880.;
 /// Transparent margin on each horizontal side of the Aurora strip so GPUI's `3σ` Gaussian shadow quad never clips.
 const AURORA_GLOW_BLEED: f32 = 44.;
@@ -676,19 +677,26 @@ impl Rail {
                 || self.cached.as_ref().is_some_and(|c| now < c.until))
     }
 
-    pub fn render(&self, w: &Window, p: Palette, now: f64, reduced: bool) -> Div {
+    pub fn render(
+        &self,
+        w: &Window,
+        p: Palette,
+        now: f64,
+        reduced: bool,
+        metrics: CapsuleMetrics,
+    ) -> Div {
         let Some(caption) = self.cached.clone() else {
             return div();
         };
-        let viewport = f32::from(w.viewport_size().width).min(super::STAGE_WIDTH);
+        let viewport = f32::from(w.viewport_size().width).min(metrics.stage_width);
         let width = self.width.value.min(viewport);
         let right = (viewport * 0.5 + self.right.value).clamp(width, viewport);
         row()
             .absolute()
-            .bottom(px(72.))
+            .bottom(px(metrics.rail_bottom))
             .left(px(right - width))
             .w(px(width))
-            .h(px(52.))
+            .h(px(metrics.rail_height))
             .rounded_full()
             .border_1()
             .border_color(p.line.opacity(0.8))
@@ -823,6 +831,7 @@ impl Rail {
         p: Palette,
         now: f64,
         reduced: bool,
+        metrics: CapsuleMetrics,
     ) -> Option<AnyElement> {
         if !self.aurora_active {
             return None;
@@ -878,12 +887,17 @@ impl Rail {
         });
 
         let half_w = (width * 0.5).max(1.);
+        let aurora_bottom = (metrics.stage_bottom_pad
+            + metrics.siri_pill_height.max(metrics.classic_pill_height)
+            + (20. * metrics.scale).round().max(16.))
+        .max(AURORA_BOTTOM * metrics.scale.min(1.0));
+        let aurora_height = (AURORA_BAND_HEIGHT * metrics.scale).round().max(42.);
         let strip = div()
             .absolute()
-            .bottom(px(AURORA_BOTTOM))
+            .bottom(px(aurora_bottom))
             .left(px(left))
             .w(px(width))
-            .h(px(AURORA_BAND_HEIGHT))
+            .h(px(aurora_height))
             .rounded_full()
             .shadow(aurora_shadows(p.dark))
             .child(

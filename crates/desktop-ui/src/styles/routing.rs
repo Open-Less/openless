@@ -145,11 +145,34 @@ impl RouteCache {
 }
 
 impl Workspace {
+    pub(crate) fn routing_on_focus(&mut self, cx: &mut Context<Self>) {
+        let local_cooldown = if self.packs.route_initial_error.is_some() {
+            15
+        } else {
+            2
+        };
+        if self
+            .packs
+            .route_local_at
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(local_cooldown))
+        {
+            return;
+        }
+        let net_cooldown = if self.packs.route_error { 15 } else { 60 };
+        let network = self.packs.routing.is_none()
+            || self
+                .packs
+                .route_net_at
+                .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(net_cooldown));
+        self.routing(network, cx);
+    }
     pub fn routing(&mut self, network: bool, cx: &mut Context<Self>) {
         if self.packs.route_busy {
+            self.packs.route_pending = Some(self.packs.route_pending.unwrap_or(false) || network);
             return;
         }
         self.packs.route_busy = true;
+        self.packs.route_local_at = Some(std::time::Instant::now());
         self.packs.route_revision += 1;
         let revision = self.packs.route_revision;
         let core = self.desktop.core.clone();
@@ -168,14 +191,20 @@ impl Workspace {
                     }
                     Err(e) => {
                         let raw = e.to_string();
-                        s.packs.route_initial_error = Some(raw.clone().into());
                         if s.packs.routing.is_some() {
                             s.toast(raw, true, cx);
+                        } else {
+                            s.packs.route_initial_error = Some(raw.into());
                         }
                     }
                 }
+                if let Some(pending_net) = s.packs.route_pending.take() {
+                    s.routing(network || pending_net, cx);
+                    return;
+                }
                 if network {
                     let net_revision = s.packs.route_revision;
+                    s.packs.route_net_at = Some(std::time::Instant::now());
                     let core = s.desktop.core.clone();
                     s.work(
                         cx,
@@ -186,6 +215,7 @@ impl Workspace {
                             }
                             s.packs.route_error = result.is_err();
                             if let Ok(routing) = result {
+                                s.packs.route_initial_error = None;
                                 s.show_routes(routing, cx);
                             }
                         },
@@ -238,6 +268,7 @@ impl Workspace {
         }
         self.packs.route_busy = true;
         self.packs.route_revision += 1;
+        let revision = self.packs.route_revision;
         let core = self.desktop.core.clone();
         let mut on_success = Some(on_success);
         self.work(
@@ -249,6 +280,9 @@ impl Workspace {
                 })
             },
             move |s, result, cx| {
+                if revision != s.packs.route_revision {
+                    return;
+                }
                 s.packs.route_busy = false;
                 match result {
                     Ok(routing) => {
@@ -258,6 +292,9 @@ impl Workspace {
                         }
                     }
                     Err(error) => s.toast(error.to_string(), true, cx),
+                }
+                if let Some(pending_net) = s.packs.route_pending.take() {
+                    s.routing(pending_net, cx);
                 }
             },
         );
@@ -310,6 +347,23 @@ impl Workspace {
     }
 
     pub fn routing_page(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        if self.packs.routing.is_none()
+            && !self.packs.route_busy
+            && self.packs.route_initial_error.is_none()
+        {
+            let view = cx.weak_entity();
+            w.defer(cx, move |_, cx| {
+                let _ = view.update(cx, |s, cx| {
+                    if s.page == crate::shell::Page::Rules
+                        && s.packs.routing.is_none()
+                        && !s.packs.route_busy
+                        && s.packs.route_initial_error.is_none()
+                    {
+                        s.routing(true, cx);
+                    }
+                });
+            });
+        }
         let p = self.p;
         let member_search = self.input_search("members", self.t("appStyles.searchApps"), w, cx);
         let search = self.input_search("search", self.t("appStyles.searchApps"), w, cx);
@@ -326,16 +380,6 @@ impl Workspace {
                 row()
                     .hover_group("routing-toolbar")
                     .gap(dp(8.))
-                    .child(
-                        p.tool_in(
-                            "reload-catalog",
-                            "refresh",
-                            self.t("common.refresh"),
-                            "routing-toolbar",
-                            Placement::Bottom,
-                        )
-                        .on_press(self.click(cx, |s, _, cx| s.routing(true, cx))),
-                    )
                     .child(
                         p.tool_in(
                             "clear-apps",
@@ -645,12 +689,7 @@ impl Workspace {
                     EmptyKind::FirstUse,
                     self.t("emptyStates.firstUse.appCategoryEmptyTitle"),
                 )
-                .icon("app-window")
-                .primary(EmptyAction::new(
-                    "reload-categories",
-                    self.t("common.refresh"),
-                    self.click(cx, |s, _, cx| s.routing(true, cx)),
-                )),
+                .icon("app-window"),
             );
         } else {
             let cat_count = r.catalog.categories.len();
@@ -839,12 +878,7 @@ impl Workspace {
                         EmptyKind::FirstUse,
                         self.t("emptyStates.firstUse.appRoutingTitle"),
                     )
-                    .icon("app-window")
-                    .primary(EmptyAction::new(
-                        "refresh-apps",
-                        self.t("common.refresh"),
-                        self.click(cx, |s, _, cx| s.routing(true, cx)),
-                    )),
+                    .icon("app-window"),
                 ),
             )
         } else {

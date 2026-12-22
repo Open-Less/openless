@@ -147,6 +147,22 @@ impl Workspace {
         self.changed = Instant::now();
         cx.notify();
     }
+    pub(crate) fn settings_on_focus(&mut self, cx: &mut Context<Self>) {
+        if self.settings.section == "privacy" {
+            self.privacy_on_focus(cx);
+        }
+        if self.settings.sub == "recording" {
+            self.load_devices(cx);
+        }
+        if !self.has_dialog() {
+            if self.on_models() {
+                self.refresh_models_on_focus(cx);
+            } else if self.settings.section == "advanced" {
+                self.advanced_on_focus(cx);
+            }
+        }
+    }
+
     pub fn settings_event(
         &mut self,
         event: &openless_core::BackendEventKind,

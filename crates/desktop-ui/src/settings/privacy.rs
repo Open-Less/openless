@@ -308,34 +308,13 @@ impl Workspace {
             cx.notify()
         }
     }
-    pub fn activated(&mut self, cx: &mut Context<Self>) {
-        if self.hidden {
-            self.hidden = false;
-            cx.notify()
-        }
-        if !self.ready {
-            return;
-        }
-        self.check_date(cx);
-        self.schedule_cloud_prompt(cx);
-        if self.page == Page::Settings && self.settings.section == "privacy" {
-            self.check_permissions(cx);
-            if self
-                .settings
-                .privacy
-                .network
-                .is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(30))
-            {
-                self.check_network(cx)
-            }
-        }
-        if self.page == Page::Settings && self.settings.sub == "recording" {
-            self.load_devices(cx)
-        }
-        if self.guide_open() {
-            self.check_permissions(cx)
+    pub(super) fn privacy_on_focus(&mut self, cx: &mut Context<Self>) {
+        self.check_permissions(cx);
+        if self.settings.privacy.network.is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(30)) {
+            self.check_network(cx);
         }
     }
+
     pub(crate) fn check_permissions(&mut self, cx: &mut Context<Self>) {
         let state = &mut self.settings.privacy;
         if !state.start_query() {

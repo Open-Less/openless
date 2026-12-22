@@ -1,4 +1,4 @@
-use super::platform;
+use crate::window_manager;
 use gpui::{prelude::*, *};
 use std::{cell::RefCell, rc::Rc};
 
@@ -45,7 +45,7 @@ impl Regions {
             } = &mut *state;
             if *scale != w.scale_factor() || next != current {
                 *scale = w.scale_factor();
-                platform::regions(w, next);
+                window_manager::set_overlay_regions(w, next);
                 std::mem::swap(next, current);
             }
             next.clear();

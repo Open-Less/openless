@@ -1,15 +1,12 @@
 mod locale;
-mod main_window;
 mod playback;
 mod preferences;
 mod shell;
 pub mod startup;
-mod tool_window;
 mod tray;
 #[cfg(not(target_os = "linux"))]
 pub mod updates;
-#[cfg(target_os = "linux")]
-mod x11;
+mod window_manager;
 
 mod access;
 mod actions;
@@ -48,6 +45,7 @@ use gpui_component::Root;
 use openless_core::{BackendEvent, CliIntent, EventRecvError, HostAction, OpenLessBackend, SettingsRuntime};
 use shell::{MainShell, Page, Workspace};
 use std::sync::Arc;
+use window_manager::WindowOverlayManager;
 
 pub struct MicrophonePreview {
     pub device: Option<String>,
@@ -248,118 +246,6 @@ impl Desktop {
     }
 }
 
-fn main_options(saved: Option<WindowBounds>, cx: &mut App) -> WindowOptions {
-    let display = cx
-        .primary_display()
-        .map(|d| d.bounds().size)
-        .unwrap_or(size(px(1440.), px(960.)));
-    let width = (display.width - px(32.)).clamp(px(740.), px(1400.));
-    let height = (display.height - px(70.)).clamp(px(520.), px(900.));
-    let bounds = Bounds::centered(None, size(width, height), cx);
-    #[cfg(windows)]
-    let bounds = main_window::fit_work_area(bounds);
-    WindowOptions {
-        window_bounds: Some(saved.unwrap_or(WindowBounds::Windowed(bounds))),
-        window_min_size: Some(size(
-            bounds.size.width.min(px(980.)),
-            bounds.size.height.min(px(640.)),
-        )),
-        titlebar: Some(TitlebarOptions {
-            title: Some("OpenLess".into()),
-            appears_transparent: cfg!(target_os = "macos"),
-            traffic_light_position: Some(point(px(13.), px(13.))),
-        }),
-        show: !cfg!(windows),
-        focus: !cfg!(windows),
-        app_id: Some("OpenLess".into()),
-        ..Default::default()
-    }
-}
-fn focus_workspace(view: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
-    main_window::register(window);
-    #[cfg(target_os = "linux")]
-    x11::install_icon(window, cx);
-    let focus = view.read(cx).focus.clone();
-    window.focus(&focus);
-    window.on_next_frame(move |w, cx| {
-        startup::mark(startup::Step::Frame);
-        if w.focused(cx).is_none() {
-            w.focus(&focus)
-        }
-    });
-    view.update(cx, |_, cx| {
-        cx.observe_window_activation(window, |s, w, cx| {
-            access::activation(w, cx);
-            if w.is_window_active() {
-                s.activated(cx);
-            }
-        })
-        .detach();
-    });
-    let weak = view.downgrade();
-    window.on_window_should_close(cx, move |w, cx| {
-        weak.update(cx, |s, cx| {
-            let allow = s.can_close(w, cx);
-            if allow {
-                s.saved_bounds = Some(w.window_bounds());
-            }
-            allow
-        })
-        .unwrap_or(true)
-    });
-    let weak = view.downgrade();
-    window
-        .observe_window_appearance(move |_, cx| {
-            let _ = weak.update(cx, |_, cx| cx.notify());
-        })
-        .detach();
-}
-fn open_main(view: &Entity<Workspace>, silent: bool, cx: &mut App) -> Result<WindowHandle<Root>> {
-    if !silent {
-        main_window::set_dock_visible(true);
-    }
-    let saved = view.read(cx).saved_bounds;
-    let mut options = main_options(saved, cx);
-    options.show &= !silent;
-    options.focus &= !silent;
-    let window = cx.open_window(options, |window, cx| {
-        access::attach(window, cx);
-        focus_workspace(view, window, cx);
-        let shell = MainShell::new(view.clone(), window, cx);
-        cx.new(|cx| Root::new(shell, window, cx))
-    })?;
-    if silent {
-        window.update(cx, |_, w, _| main_window::visible(w, false))?;
-    } else {
-        #[cfg(any(target_os = "macos", windows))]
-        window.update(cx, |_, w, _| main_window::present(w))?;
-        cx.activate(true)
-    }
-    Ok(window)
-}
-fn activate_main(main: &mut Option<WindowHandle<Root>>, view: &Entity<Workspace>, cx: &mut App) {
-    if main.is_none_or(|handle| {
-        handle
-            .update(cx, |_, win, cx| {
-                if view.read(cx).hidden {
-                    main_window::visible(win, true);
-                    view.update(cx, |s, cx| {
-                        s.hidden = false;
-                        cx.notify()
-                    });
-                }
-                main_window::present(win);
-            })
-            .is_err()
-    }) {
-        match open_main(view, false, cx) {
-            Ok(w) => *main = Some(w),
-            Err(e) => log::error!("Window: {e}"),
-        }
-    }
-    cx.activate(true);
-}
-
 actions!(
     openless,
     [
@@ -478,7 +364,7 @@ fn awake(
     desktop: Arc<Desktop>,
     initial: Option<CliIntent>,
     startup_failure: std::sync::mpsc::SyncSender<anyhow::Error>,
-    mut main: Option<WindowHandle<Root>>,
+    main: Option<WindowHandle<Root>>,
     cx: &mut App,
 ) -> Result<()> {
     // Linux has a persistent service and a launcher socket. A caption or a
@@ -487,11 +373,10 @@ fn awake(
     cx.set_quit_on_last_window(false);
     menus(desktop.messages.clone(), cx);
     let view = cx.new(|cx| Workspace::new(desktop.clone(), cx));
-    main_window::set_app_appearance(view.read(cx).prefs.theme_mode);
+    window_manager::set_app_appearance(view.read(cx).prefs.theme_mode);
     let tray = view.update(cx, |s, cx| s.install_tray(cx));
     let silent = initial.is_some()
         || ((tray || cfg!(target_os = "linux")) && desktop.platform.silent_start(&view.read(cx).prefs));
-    let needs_window = !silent || cfg!(windows);
     view.update(cx, |s, cx| {
         s.hidden = silent && cfg!(windows);
         s.tray_active = tray;
@@ -499,37 +384,8 @@ fn awake(
             s.dispatch_command(intent, cx);
         }
     });
-    if let Some(window) = main.take()
-        && window
-            .update(cx, |_, w, cx| {
-                if silent {
-                    #[cfg(target_os = "macos")]
-                    {
-                        w.remove_window();
-                        main_window::set_dock_visible(false);
-                        return;
-                    }
-                    #[cfg(not(target_os = "macos"))]
-                    main_window::visible(w, false);
-                }
-                focus_workspace(&view, w, cx);
-                let shell = MainShell::new(view.clone(), w, cx);
-                w.replace_root(cx, |w, cx| Root::new(shell, w, cx));
-                if !silent {
-                    main_window::present(w);
-                }
-            })
-            .is_ok()
-        && needs_window
-    {
-        main = Some(window);
-    }
-    if silent && cfg!(target_os = "macos") {
-        main_window::set_dock_visible(false);
-    }
-    if needs_window && main.is_none() {
-        main = Some(open_main(&view, silent, cx)?);
-    }
+    let mut windows = WindowOverlayManager::default();
+    windows.initialize_main(&view, main, silent, cx)?;
     let send = desktop.messages.clone();
     let core = desktop.core.clone();
     let platform = desktop.platform.clone();
@@ -604,7 +460,7 @@ fn awake(
                         )
                 );
                 if activate {
-                    activate_main(&mut main, &view, cx)
+                    windows.activate_main(&view, cx)
                 }
                 view.update(cx, |s, cx| match message {
                     HostMessage::Started(result) => {

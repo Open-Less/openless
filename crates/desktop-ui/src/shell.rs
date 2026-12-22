@@ -303,6 +303,27 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    pub(crate) fn activated(&mut self, cx: &mut Context<Self>) {
+        if self.hidden {
+            self.hidden = false;
+            cx.notify()
+        }
+        if !self.ready {
+            return;
+        }
+        self.check_date(cx);
+        self.schedule_cloud_prompt(cx);
+        match self.page {
+            Page::Settings => self.settings_on_focus(cx),
+            Page::Rules if !self.has_dialog() => self.routing_on_focus(cx),
+            Page::Marketplace if !self.has_dialog() => self.market_on_focus(cx),
+            _ => {}
+        }
+        if self.guide_open() {
+            self.check_permissions(cx)
+        }
+    }
+
     pub fn new(desktop: Arc<Desktop>, cx: &mut Context<Self>) -> Self {
         let prefs = desktop.core.get_preferences();
         let services = desktop.core.snapshot().credentials;
@@ -472,8 +493,9 @@ impl Workspace {
         self.stop_guide_video();
         self.history.leave(&self.desktop.core);
         if self.tray_active && !cfg!(target_os = "macos") {
+            self.saved_bounds = Some(w.window_bounds());
             self.hidden = true;
-            crate::main_window::visible(w, false);
+            crate::window_manager::set_main_visible(w, false);
             cx.notify();
             return false;
         }
@@ -554,7 +576,7 @@ impl Workspace {
                 self.refresh_preferences();
                 if self.last_app_appearance != Some(self.prefs.theme_mode) {
                     self.last_app_appearance = Some(self.prefs.theme_mode);
-                    crate::main_window::set_app_appearance(self.prefs.theme_mode);
+                    crate::window_manager::set_app_appearance(self.prefs.theme_mode);
                 }
                 self.sync_live_capsule(event.sequence, cx);
                 self.update_remote(cx);
@@ -815,6 +837,7 @@ impl Workspace {
                                 s.locale = snapshot.locale;
                                 gpui_component::set_locale(s.lang.code);
                                 s.sync_tray();
+                                s.sync_live_capsule(0, cx);
                                 s.update_remote(cx);
                             }
                         }
@@ -1423,7 +1446,7 @@ impl Workspace {
     fn apply_theme(&mut self, window: &mut Window, cx: &mut App) {
         if self.last_app_appearance != Some(self.prefs.theme_mode) {
             self.last_app_appearance = Some(self.prefs.theme_mode);
-            crate::main_window::set_app_appearance(self.prefs.theme_mode);
+            crate::window_manager::set_app_appearance(self.prefs.theme_mode);
         }
         let dark = match self.prefs.theme_mode {
             Appearance::System => matches!(
@@ -1433,11 +1456,7 @@ impl Workspace {
             Appearance::Dark => true,
             Appearance::Light => false,
         };
-        let ratio: f32 = match self.scale.as_str() {
-            "small" => 0.9,
-            "medium" => 1.,
-            _ => 1.1,
-        };
+        let ratio = crate::window_manager::parse_ui_scale(&self.scale);
         let fonts = self.settings.appearance.fonts;
         let theme_key = (dark, fonts.ui, fonts.code, ratio.to_bits());
         if self.last_theme_state != Some(theme_key) {

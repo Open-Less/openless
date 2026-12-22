@@ -15,11 +15,26 @@ pub(super) struct Advanced {
     directions: Option<Vec<StableExpressionDirection>>,
     directions_loading: bool,
     directions_error: Option<SharedString>,
+    directions_generation: u64,
+    directions_at: Option<std::time::Instant>,
     pub(super) detailed_dsp: bool,
     sliders: std::collections::HashMap<String, Entity<gpui_component::slider::SliderState>>,
     search: search::Search,
 }
 impl Workspace {
+    pub(super) fn advanced_on_focus(&mut self, cx: &mut Context<Self>) {
+        let state = &self.settings.advanced;
+        match self.settings.sub {
+            "cursorContext" if !state.directions_loading
+                && state.directions_at.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(2)) =>
+            {
+                self.read_expression(cx)
+            }
+            "webSearch" => self.sync_search_settings(cx),
+            _ => {}
+        }
+    }
+
     pub(super) fn open_advanced(&mut self, id: &str, cx: &mut Context<Self>) {
         self.settings.advanced.detailed_dsp = false;
         match id {
@@ -34,6 +49,43 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        match id {
+            "cursorContext"
+                if self.settings.advanced.directions.is_none()
+                    && !self.settings.advanced.directions_loading
+                    && self.settings.advanced.directions_error.is_none() =>
+            {
+                let view = cx.weak_entity();
+                w.defer(cx, move |_, cx| {
+                    let _ = view.update(cx, |s, cx| {
+                        if s.page == crate::shell::Page::Settings
+                            && s.settings.section == "advanced"
+                            && s.settings.sub == "cursorContext"
+                            && s.settings.advanced.directions.is_none()
+                            && !s.settings.advanced.directions_loading
+                            && s.settings.advanced.directions_error.is_none()
+                        {
+                            s.read_expression(cx);
+                        }
+                    });
+                });
+            }
+            "webSearch" if self.needs_search_initial_load() => {
+                let view = cx.weak_entity();
+                w.defer(cx, move |_, cx| {
+                    let _ = view.update(cx, |s, cx| {
+                        if s.page == crate::shell::Page::Settings
+                            && s.settings.section == "advanced"
+                            && s.settings.sub == "webSearch"
+                            && s.needs_search_initial_load()
+                        {
+                            s.fetch_search_settings(cx);
+                        }
+                    });
+                });
+            }
+            _ => {}
+        }
         let v = &self.prefs;
         match id {
             "customSyncServer" => self.custom_sync_page(w, cx),
@@ -84,8 +136,14 @@ impl Workspace {
         }
     }
     fn read_expression(&mut self, cx: &mut Context<Self>) {
-        self.settings.advanced.directions_loading = true;
-        self.settings.advanced.directions_error = None;
+        let adv = &mut self.settings.advanced;
+        adv.directions_generation = adv.directions_generation.wrapping_add(1);
+        let generation = adv.directions_generation;
+        adv.directions_loading = true;
+        adv.directions_at = Some(std::time::Instant::now());
+        if adv.directions.is_none() {
+            adv.directions_error = None;
+        }
         cx.notify();
         let core = self.desktop.core.clone();
         self.work(
@@ -96,17 +154,21 @@ impl Workspace {
                         .await??,
                 )
             },
-            |s, result, _| {
+            move |s, result, _| {
+                if s.settings.advanced.directions_generation != generation {
+                    return;
+                }
                 s.settings.advanced.directions_loading = false;
                 match result {
                     Ok(directions) => {
                         s.settings.advanced.directions = Some(directions);
                         s.settings.advanced.directions_error = None;
                     }
-                    Err(_) => {
+                    Err(_) if s.settings.advanced.directions.is_none() => {
                         s.settings.advanced.directions_error =
                             Some(s.t("settings.expressionLearning.error"));
                     }
+                    Err(_) => {}
                 }
             },
         );

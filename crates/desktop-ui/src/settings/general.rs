@@ -1,7 +1,7 @@
 use crate::{capsule::Preview, shell::Workspace, widgets::*};
 use gpui::{prelude::*, *};
 use openless_core::shared_types::{
-    CapsuleTranscriptStyle, HotkeyMode, PasteShortcut, WindowsInsertionMode,
+    CapsuleStyle, CapsuleTranscriptStyle, HotkeyMode, PasteShortcut, WindowsInsertionMode,
 };
 use serde_json::json;
 
@@ -59,9 +59,32 @@ impl Workspace {
             .preview
             .get_or_insert_with(|| cx.new(|_| Preview::new()))
             .clone();
+        let style = crate::capsule::capsule_style(v);
         preview.read(cx).set_aurora(
             v.capsule_transcript_enabled
                 && v.capsule_transcript_style == CapsuleTranscriptStyle::Aurora,
+        );
+        preview.read(cx).set_style(style);
+        let style_segments = self.p.segments();
+        let capsule_style_control = style_segments.track().children(
+            [
+                (
+                    "classic",
+                    "settings.recording.capsuleStyleClassic",
+                    CapsuleStyle::Classic,
+                ),
+                (
+                    "siri",
+                    "settings.recording.capsuleStyleSiri",
+                    CapsuleStyle::Siri,
+                ),
+            ]
+            .into_iter()
+            .map(|(id, key, item_style)| {
+                style_segments
+                    .item(key, self.t(key), item_style == style)
+                    .on_press(self.click(cx, move |s, _, cx| s.edit("/capsuleStyle", id, cx)))
+            }),
         );
         let display = if cfg!(windows) {
             &[
@@ -106,6 +129,11 @@ impl Workspace {
                     cx,
                 ))
             })
+            .child(self.setting(
+                "settings.recording.capsuleStyleLabel",
+                "",
+                capsule_style_control,
+            ))
             .child(
                 self.setting(
                     "desktop.capsulePreviewTitle",

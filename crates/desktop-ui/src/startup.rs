@@ -168,10 +168,12 @@ pub(super) fn window(
         })?;
         return Ok(win);
     }
-    super::main_window::set_dock_visible(true);
-    let options = super::main_options(None, cx);
+    crate::window_manager::set_dock_visible(true);
+    let options = crate::window_manager::main_window_options(None, cx);
+    #[cfg(any(target_os = "macos", windows))]
+    let initial_bounds = options.window_bounds;
     let window = cx.open_window(options, |w, cx| {
-        super::main_window::register(w);
+        crate::window_manager::register_main_window(w, cx);
         crate::access::attach(w, cx);
         w.on_window_should_close(cx, |_, cx| {
             cx.quit();
@@ -181,7 +183,9 @@ pub(super) fn window(
         cx.new(|cx| Root::new(message, w, cx))
     })?;
     #[cfg(any(target_os = "macos", windows))]
-    let _ = window.update(cx, |_, w, _| super::main_window::present(w));
+    let _ = window.update(cx, |_, w, _| {
+        crate::window_manager::present_main_window(w, initial_bounds)
+    });
     cx.activate(true);
     Ok(window)
 }

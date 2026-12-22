@@ -78,10 +78,7 @@ fn catalogs(out: &Path) -> Vec<Catalog> {
                 "settings.generalPages.capsuleTitle".into(),
                 rows["settings.recording.capsuleLabel"].clone(),
             );
-            rows.retain(|key, _| {
-                !key.starts_with("settings.recording.capsuleStyle")
-                    && key != "settings.recording.capsuleGroupTitle"
-            });
+            rows.remove("settings.recording.capsuleGroupTitle");
             rows
         })
         .collect();
@@ -137,6 +134,9 @@ fn settings(out: &Path, catalogs: &[Catalog], os: &str) {
             keys.push(format!("modal.searchKeywords.{section}"));
         }
         if item["id"] == "capsule" {
+            keys.push("settings.recording.capsuleStyleLabel".into());
+            keys.push("settings.recording.capsuleStyleClassic".into());
+            keys.push("settings.recording.capsuleStyleSiri".into());
             keys.push("settings.recording.capsuleTranscriptLabel".into());
             keys.push("settings.recording.capsuleTranscriptStyleLabel".into());
             keys.push("settings.recording.capsuleTranscriptStyleAurora".into());

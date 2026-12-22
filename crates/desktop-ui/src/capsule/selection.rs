@@ -1,4 +1,4 @@
-use crate::tool_window::ToolWindow;
+use crate::window_manager::ToolWindow;
 use crate::{Desktop, locale::Language, shell::Workspace, widgets::*};
 use gpui::{prelude::*, *};
 use gpui_component::input::{Input, InputState};

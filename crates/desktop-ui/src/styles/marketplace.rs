@@ -29,6 +29,9 @@ pub struct Market {
     detail_error: Option<SharedString>,
     pub(crate) detail_origin: Option<Point<Pixels>>,
     pub(crate) loaded_at: Instant,
+    last_login: Option<String>,
+    last_fetch_at: Option<Instant>,
+    like_seq: HashMap<String, u64>,
     installing: Option<String>,
     pub(super) signed_in: bool,
     authorizing: bool,
@@ -60,6 +63,9 @@ impl Default for Market {
             detail_error: None,
             detail_origin: None,
             loaded_at: Instant::now(),
+            last_login: None,
+            last_fetch_at: None,
+            like_seq: HashMap::new(),
             installing: None,
             signed_in: false,
             authorizing: false,
@@ -251,11 +257,29 @@ impl Workspace {
         }
         cx.notify();
     }
+    pub(crate) fn market_on_focus(&mut self, cx: &mut Context<Self>) {
+        let m = &self.packs.market;
+        if m.loading || m.authorizing {
+            return;
+        }
+        let current_login = self.prefs.marketplace_dev_login.trim();
+        let login_changed = m.last_login.as_deref() != Some(current_login);
+        let cooldown = if m.error.is_some() { 15 } else { 60 };
+        let stale = !m.loaded
+            || m.last_fetch_at
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(cooldown));
+        if login_changed || stale {
+            self.market_load(cx);
+        }
+    }
     pub fn market_load(&mut self, cx: &mut Context<Self>) {
+        let req_login = self.prefs.marketplace_dev_login.trim().to_string();
         let m = &mut self.packs.market;
         m.request += 1;
         m.loading = true;
         m.error = None;
+        m.last_login = Some(req_login);
+        m.last_fetch_at = Some(Instant::now());
         let seq = m.request;
         let service = self.desktop.core.services().marketplace.clone();
         cx.notify();
@@ -268,27 +292,28 @@ impl Workspace {
                     limit: Some(50),
                 };
                 let (items, auth) = tokio::join!(service.list(search), service.auth_status());
-                let signed = auth.is_ok_and(|s| s.signed_in);
+                let signed = auth.ok().map(|s| s.signed_in);
                 let items = items?;
-                let (liked, my_packs, own) = if signed {
+                let (liked, own_packs) = if signed == Some(true) {
                     let (likes_res, mine_res) =
                         tokio::join!(service.my_likes(), service.my_packs());
                     let liked = likes_res
-                        .map(|ids| ids.into_iter().collect::<HashSet<_>>())
-                        .unwrap_or_default();
-                    let mut my_packs = Vec::new();
-                    let mut own = HashMap::new();
-                    if let Ok(remotes) = mine_res {
+                        .ok()
+                        .map(|ids| ids.into_iter().collect::<HashSet<_>>());
+                    let own_packs = mine_res.ok().map(|remotes| {
+                        let mut my_packs = Vec::with_capacity(remotes.len());
+                        let mut own = HashMap::with_capacity(remotes.len());
                         for remote in remotes {
                             own.insert(remote.summary.id.clone(), remote.state);
                             my_packs.push(remote.summary);
                         }
-                    }
-                    (liked, my_packs, own)
+                        (my_packs, own)
+                    });
+                    (liked, own_packs)
                 } else {
-                    (HashSet::new(), Vec::new(), HashMap::new())
+                    (None, None)
                 };
-                Ok((items, my_packs, own, signed, liked))
+                Ok((items, signed, liked, own_packs))
             },
             move |s, result, cx| {
                 let m = &mut s.packs.market;
@@ -298,17 +323,34 @@ impl Workspace {
                 let was_loaded = m.has_cached_data();
                 m.loading = false;
                 match result {
-                    Ok((items, my_packs, own, signed, liked)) => {
-                        let authors: Vec<String> = items
+                    Ok((items, signed, liked, own_packs)) => {
+                        m.items = items;
+                        match signed {
+                            Some(true) => {
+                                m.signed_in = true;
+                                if let Some(liked) = liked {
+                                    m.liked = liked;
+                                }
+                                if let Some((my_packs, own)) = own_packs {
+                                    m.my_packs = my_packs;
+                                    m.mine = own;
+                                }
+                            }
+                            Some(false) => {
+                                m.signed_in = false;
+                                m.liked.clear();
+                                m.my_packs.clear();
+                                m.mine.clear();
+                            }
+                            None => {}
+                        }
+                        let authors: Vec<String> = m
+                            .items
                             .iter()
-                            .chain(my_packs.iter())
+                            .chain(m.my_packs.iter())
                             .map(|item| item.author_login.clone())
                             .collect();
-                        m.items = items;
-                        m.my_packs = my_packs;
-                        m.mine = own;
-                        m.signed_in = signed;
-                        m.liked = liked;
+                        let signed_in = m.signed_in;
                         m.loaded = true;
                         m.error = None;
                         m.invalidate_view();
@@ -318,7 +360,7 @@ impl Workspace {
                         for author in authors {
                             s.prefetch_avatar(&author, None, cx);
                         }
-                        if signed {
+                        if signed_in {
                             let me = s.prefs.marketplace_dev_login.clone();
                             s.prefetch_avatar(&me, None, cx);
                         }
@@ -505,36 +547,54 @@ impl Workspace {
         }
         let service = self.desktop.core.services().marketplace.clone();
         let target = id.clone();
+        let req_login = self.prefs.marketplace_dev_login.trim().to_string();
+        let seq = {
+            let entry = self
+                .packs
+                .market
+                .like_seq
+                .entry(target.clone())
+                .or_insert(0);
+            *entry = entry.wrapping_add(1);
+            *entry
+        };
         self.work(
             cx,
             async move { Ok(service.toggle_like(id).await?) },
-            move |s, result, cx| match result {
-                Ok(value) => {
-                    let m = &mut s.packs.market;
-                    if value.already_liked {
-                        m.liked.insert(target.clone());
-                    } else {
-                        m.liked.remove(&target);
-                    }
-                    if let Some(detail) = m.detail.as_mut().filter(|p| p.summary.id == target) {
-                        detail.summary.like_count = value.like_count;
-                    }
-                    if let Some(cached) = m.detail_cache.get_mut(&target) {
-                        cached.summary.like_count = value.like_count;
-                    }
-                    for row in m.items.iter_mut().chain(m.my_packs.iter_mut()) {
-                        if row.id == target {
-                            row.like_count = value.like_count;
-                        }
-                    }
-                    m.invalidate_view();
+            move |s, result, cx| {
+                if s.packs.market.like_seq.get(&target).copied() != Some(seq)
+                    || s.prefs.marketplace_dev_login.trim() != req_login
+                {
+                    return;
                 }
-                Err(err) => s.toast(
-                    s.lang
-                        .fmt("marketplace.errors.like", &[("err", err.to_string())]),
-                    true,
-                    cx,
-                ),
+                match result {
+                    Ok(value) => {
+                        let m = &mut s.packs.market;
+                        if value.already_liked {
+                            m.liked.insert(target.clone());
+                        } else {
+                            m.liked.remove(&target);
+                        }
+                        if let Some(detail) = m.detail.as_mut().filter(|p| p.summary.id == target) {
+                            detail.summary.like_count = value.like_count;
+                        }
+                        if let Some(cached) = m.detail_cache.get_mut(&target) {
+                            cached.summary.like_count = value.like_count;
+                        }
+                        for row in m.items.iter_mut().chain(m.my_packs.iter_mut()) {
+                            if row.id == target {
+                                row.like_count = value.like_count;
+                            }
+                        }
+                        m.invalidate_view();
+                    }
+                    Err(err) => s.toast(
+                        s.lang
+                            .fmt("marketplace.errors.like", &[("err", err.to_string())]),
+                        true,
+                        cx,
+                    ),
+                }
             },
         );
     }
@@ -641,6 +701,9 @@ impl Workspace {
                 Ok(flow) => flow,
                 Err(err) => {
                     let _ = view.update(cx, |s, cx| {
+                        if s.packs.market.auth_generation != epoch {
+                            return;
+                        }
                         s.packs.market.authorizing = false;
                         if serial == s.modal_id() && s.has_dialog() {
                             s.packs.market.auth_error = Some(err.to_string().into());
@@ -654,15 +717,26 @@ impl Workspace {
             let end =
                 std::time::Instant::now() + Duration::from_secs(flow.expires_in_secs.min(3600));
             let id = flow.flow_id.clone();
-            let Ok(service) = view.update(cx, |s, cx| {
-                if s.modal_id() == serial && s.has_dialog() {
+            let Ok((active, service)) = view.update(cx, |s, cx| {
+                let stale = s.packs.market.auth_generation != epoch;
+                let closed = s.modal_id() != serial || !s.has_dialog();
+                if !stale && closed {
+                    s.packs.market.authorizing = false;
+                    s.packs.market.flow = None;
+                }
+                let active = !stale && !closed;
+                if active {
                     s.packs.market.flow = Some(flow);
                     cx.notify();
                 }
-                s.desktop.core.services().marketplace.clone()
+                (active, s.desktop.core.services().marketplace.clone())
             }) else {
                 return;
             };
+            if !active {
+                let _ = tokio::spawn(service.cancel_device_flow(Some(id))).await;
+                return;
+            }
             loop {
                 Timer::after(Duration::from_secs(interval.min(60))).await;
                 let active = view
@@ -1100,6 +1174,35 @@ impl Workspace {
         )
     }
     pub fn marketplace(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        {
+            let current_login = self.prefs.marketplace_dev_login.trim().to_string();
+            let m = &self.packs.market;
+            let needs_initial = !m.loaded && !m.loading && m.error.is_none();
+            let login_changed = !m.loading
+                && !m.authorizing
+                && m.last_login.is_some()
+                && m.last_login.as_deref() != Some(current_login.as_str());
+            if needs_initial || login_changed {
+                let view = cx.weak_entity();
+                w.defer(cx, move |_, cx| {
+                    let _ = view.update(cx, |s, cx| {
+                        if s.page != Page::Marketplace {
+                            return;
+                        }
+                        let current_login = s.prefs.marketplace_dev_login.trim();
+                        let m = &s.packs.market;
+                        let needs_initial = !m.loaded && !m.loading && m.error.is_none();
+                        let login_changed = !m.loading
+                            && !m.authorizing
+                            && m.last_login.is_some()
+                            && m.last_login.as_deref() != Some(current_login);
+                        if needs_initial || login_changed {
+                            s.market_load(cx);
+                        }
+                    });
+                });
+            }
+        }
         let p = self.p;
         let query = self.input_value("search", cx);
         self.packs.market.sync_view(&query);
@@ -1198,7 +1301,17 @@ impl Workspace {
         } else {
             3
         };
-        if m.view.is_empty() {
+        let refresh_error = m.has_cached_data().then_some(m.error.as_ref()).flatten().map(|raw| {
+            div().pb(dp(19.)).child(self.empty_failed(
+                "market-refresh-failed",
+                EmptySize::Card,
+                ErrorScope::Marketplace,
+                raw,
+                m.loading,
+                self.click(cx, |s, _, cx| s.market_load(cx)),
+            ))
+        });
+        let content: AnyElement = if m.view.is_empty() {
             if !m.has_cached_data() && m.loading && m.error.is_none() {
                 let skel_rows = crate::skeleton::fill_rows(
                     (self.size.height - 160.).max(440.),
@@ -1244,99 +1357,91 @@ impl Workspace {
                         self.t("emptyStates.noAccess.marketplaceLikedSignInDesc"),
                     )
                 };
-                return page.child(
-                    self.empty_state(
-                        if m.tab == 3 {
-                            "market-locked-mine"
-                        } else {
-                            "market-locked-liked"
-                        },
-                        EmptySize::Page,
-                        EmptyKind::NoAccess,
-                        title,
-                    )
-                    .description(desc)
-                    .wireframe(Wireframe::LockedPacks)
-                    .primary(EmptyAction::new(
-                        "market-signin",
-                        self.t("emptyStates.noAccess.signInGithub"),
-                        self.click(cx, |s, w, cx| s.sign_in(w, cx)),
-                    ))
-                    .secondary(EmptyAction::new(
-                        "market-back-popular",
-                        self.t("emptyStates.noAccess.backToMarketplace"),
-                        self.click(cx, |s, _, cx| {
-                            s.packs.market.tab = 0;
-                            s.packs.market.invalidate_view();
-                            cx.notify();
-                        }),
-                    )),
-                );
-            }
-            let trimmed = query.trim();
-            if !trimmed.is_empty() {
-                return page.child(
-                    self.empty_state(
-                        "market-no-results",
-                        EmptySize::Page,
-                        EmptyKind::NoResults,
-                        self.lang.fmt(
-                            "emptyStates.noResults.marketplaceTitle",
-                            &[("query", trimmed.to_owned())],
-                        ),
-                    )
-                    .description(self.t("emptyStates.noResults.marketplaceDesc"))
-                    .wireframe(Wireframe::NoResults)
-                    .primary(EmptyAction::new(
-                        "clear-market-search",
-                        self.t("emptyStates.clearSearch"),
-                        self.click(cx, |s, _, cx| {
-                            s.reset_input("search");
-                            s.packs.market.invalidate_view();
-                            cx.notify();
-                        }),
-                    )),
-                );
-            }
-            if m.tab == 3 {
-                return page.child(
-                    self.empty_state(
-                        "market-mine-empty",
-                        EmptySize::Page,
-                        EmptyKind::FirstUse,
-                        self.t("emptyStates.firstUse.myPacksTitle"),
-                    )
-                    .description(self.t("emptyStates.firstUse.myPacksDesc"))
-                    .icon("cloud-upload")
-                    .primary(EmptyAction::new(
-                        "upload-first-pack",
-                        self.t("emptyStates.firstUse.myPacksUpload"),
-                        self.click(cx, |s, w, cx| s.publish("", None, w, cx)),
-                    )),
-                );
-            }
-            if m.tab == 2 {
-                return page.child(
-                    self.empty_state(
-                        "market-liked-empty",
-                        EmptySize::Page,
-                        EmptyKind::FirstUse,
-                        self.t("emptyStates.firstUse.marketplaceLikedTitle"),
-                    )
-                    .description(self.t("emptyStates.firstUse.marketplaceLikedDesc"))
-                    .icon("heart")
-                    .primary(EmptyAction::new(
-                        "browse-popular",
-                        self.t("emptyStates.firstUse.marketplaceBrowsePopular"),
-                        self.click(cx, |s, _, cx| {
-                            s.packs.market.tab = 0;
-                            s.packs.market.invalidate_view();
-                            cx.notify();
-                        }),
-                    )),
-                );
-            }
-            return page.child(
+                self.empty_state(
+                    if m.tab == 3 {
+                        "market-locked-mine"
+                    } else {
+                        "market-locked-liked"
+                    },
+                    EmptySize::Page,
+                    EmptyKind::NoAccess,
+                    title,
+                )
+                .description(desc)
+                .wireframe(Wireframe::LockedPacks)
+                .primary(EmptyAction::new(
+                    "market-signin",
+                    self.t("emptyStates.noAccess.signInGithub"),
+                    self.click(cx, |s, w, cx| s.sign_in(w, cx)),
+                ))
+                .secondary(EmptyAction::new(
+                    "market-back-popular",
+                    self.t("emptyStates.noAccess.backToMarketplace"),
+                    self.click(cx, |s, _, cx| {
+                        s.packs.market.tab = 0;
+                        s.packs.market.invalidate_view();
+                        cx.notify();
+                    }),
+                ))
+                .into_any_element()
+            } else if !query.trim().is_empty() {
+                let trimmed = query.trim();
+                self.empty_state(
+                    "market-no-results",
+                    EmptySize::Page,
+                    EmptyKind::NoResults,
+                    self.lang.fmt(
+                        "emptyStates.noResults.marketplaceTitle",
+                        &[("query", trimmed.to_owned())],
+                    ),
+                )
+                .description(self.t("emptyStates.noResults.marketplaceDesc"))
+                .wireframe(Wireframe::NoResults)
+                .primary(EmptyAction::new(
+                    "clear-market-search",
+                    self.t("emptyStates.clearSearch"),
+                    self.click(cx, |s, _, cx| {
+                        s.reset_input("search");
+                        s.packs.market.invalidate_view();
+                        cx.notify();
+                    }),
+                ))
+                .into_any_element()
+            } else if m.tab == 3 {
+                self.empty_state(
+                    "market-mine-empty",
+                    EmptySize::Page,
+                    EmptyKind::FirstUse,
+                    self.t("emptyStates.firstUse.myPacksTitle"),
+                )
+                .description(self.t("emptyStates.firstUse.myPacksDesc"))
+                .icon("cloud-upload")
+                .primary(EmptyAction::new(
+                    "upload-first-pack",
+                    self.t("emptyStates.firstUse.myPacksUpload"),
+                    self.click(cx, |s, w, cx| s.publish("", None, w, cx)),
+                ))
+                .into_any_element()
+            } else if m.tab == 2 {
+                self.empty_state(
+                    "market-liked-empty",
+                    EmptySize::Page,
+                    EmptyKind::FirstUse,
+                    self.t("emptyStates.firstUse.marketplaceLikedTitle"),
+                )
+                .description(self.t("emptyStates.firstUse.marketplaceLikedDesc"))
+                .icon("heart")
+                .primary(EmptyAction::new(
+                    "browse-popular",
+                    self.t("emptyStates.firstUse.marketplaceBrowsePopular"),
+                    self.click(cx, |s, _, cx| {
+                        s.packs.market.tab = 0;
+                        s.packs.market.invalidate_view();
+                        cx.notify();
+                    }),
+                ))
+                .into_any_element()
+            } else {
                 self.empty_state(
                     "market-catalog-empty",
                     EmptySize::Page,
@@ -1345,179 +1450,171 @@ impl Workspace {
                 )
                 .description(self.t("emptyStates.firstUse.marketplaceCatalogDesc"))
                 .icon("sparkles")
-                .primary(
-                    EmptyAction::new(
-                        "refresh-catalog",
-                        self.t("common.refresh"),
-                        self.click(cx, |s, _, cx| s.market_load(cx)),
-                    )
-                    .style(ActionStyle::Secondary),
-                ),
-            );
-        }
-        let refresh_error = m.error.as_ref().map(|raw| {
-            div().pb(dp(19.)).child(self.empty_failed(
-                "market-refresh-failed",
-                EmptySize::Card,
-                ErrorScope::Marketplace,
-                raw,
-                m.loading,
-                self.click(cx, |s, _, cx| s.market_load(cx)),
-            ))
-        });
-        let elapsed = m.loaded_at.elapsed().as_secs_f32() * 1000.;
-        let cols = columns as usize;
-        let row_count = m.view.len().div_ceil(cols);
-        let list = uniform_list(
-            "market-list",
-            row_count,
-            cx.processor(move |s, range: std::ops::Range<usize>, w, cx| {
-                let p = s.p;
-                let items = &s.packs.market.view;
-                range
-                    .map(|row_idx| {
-                        let start = row_idx * cols;
-                        let end = (start + cols).min(items.len());
-                        div()
-                            .grid()
-                            .grid_cols(columns)
-                            .w_full()
-                            .gap(dp(16.))
-                            .pb(dp(16.))
-                            .children((start..end).map(|idx| {
-                                let item = &items[idx];
-                                let id = item.id.clone();
-                                let installed = s.styles.iter().any(|st| {
-                                    st.id == item.id
-                                        || st.origin_pack_id.as_deref() == Some(item.id.as_str())
-                                });
-                                let review_badge = (s.packs.market.tab == 3)
-                                    .then(|| s.packs.market.mine.get(&item.id))
-                                    .flatten()
-                                    .map(|state| {
-                                        let key = match state.as_str() {
-                                            "approved" | "published" => "desktop.reviewApproved",
-                                            "rejected" => "desktop.reviewRejected",
-                                            _ => "desktop.reviewPending",
-                                        };
-                                        (state.as_str(), s.t(key))
+                .into_any_element()
+            }
+        } else {
+            let elapsed = m.loaded_at.elapsed().as_secs_f32() * 1000.;
+            let cols = columns as usize;
+            let row_count = m.view.len().div_ceil(cols);
+            uniform_list(
+                "market-list",
+                row_count,
+                cx.processor(move |s, range: std::ops::Range<usize>, w, cx| {
+                    let p = s.p;
+                    let items = &s.packs.market.view;
+                    range
+                        .map(|row_idx| {
+                            let start = row_idx * cols;
+                            let end = (start + cols).min(items.len());
+                            div()
+                                .grid()
+                                .grid_cols(columns)
+                                .w_full()
+                                .gap(dp(16.))
+                                .pb(dp(16.))
+                                .children((start..end).map(|idx| {
+                                    let item = &items[idx];
+                                    let id = item.id.clone();
+                                    let installed = s.styles.iter().any(|st| {
+                                        st.id == item.id
+                                            || st.origin_pack_id.as_deref()
+                                                == Some(item.id.as_str())
                                     });
-                                let top = col()
-                                    .w_full()
-                                    .min_w_0()
-                                    .gap(dp(8.))
-                                    .overflow_hidden()
-                                    .child(
-                                        row()
-                                            .w_full()
-                                            .gap(dp(6.))
-                                            .min_w_0()
-                                            .child(
-                                                p.truncated(
-                                                    item.name.clone(),
-                                                    16.,
-                                                    FontWeight::SEMIBOLD,
-                                                    p.ink,
-                                                )
-                                                .flex_1(),
-                                            )
-                                            .when_some(review_badge, |r, (raw, text)| {
-                                                let badge = p.badge(text).flex_shrink_0();
-                                                r.child(match raw {
-                                                    "approved" | "published" => badge
-                                                        .bg(p.green.opacity(0.14))
-                                                        .text_color(p.green),
-                                                    "rejected" => badge
-                                                        .bg(p.red.opacity(0.14))
-                                                        .text_color(p.red),
-                                                    _ => badge.bg(p.subtle).text_color(p.blue),
-                                                })
-                                            })
-                                            .when(installed && s.packs.market.tab != 3, |r| {
-                                                r.child(
-                                                    p.badge(s.t("desktop.installedBadge"))
-                                                        .bg(p.subtle)
-                                                        .text_color(p.blue)
-                                                        .flex_shrink_0(),
-                                                )
-                                            }),
-                                    )
-                                    .child(
-                                        row()
-                                            .gap(dp(6.))
-                                            .min_w_0()
-                                            .child(s.github_avatar(&item.author_login, 20.))
-                                            .child({
-                                                let meta: SharedString = format!(
-                                                    "@{} · v{}",
-                                                    item.author_login, item.version
-                                                )
-                                                .into();
-                                                p.numeric(meta.clone(), 12., p.muted)
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .hover_if_truncated(
-                                                        p,
-                                                        12.,
-                                                        FontWeight::NORMAL,
-                                                        meta,
+                                    let review_badge = (s.packs.market.tab == 3)
+                                        .then(|| s.packs.market.mine.get(&item.id))
+                                        .flatten()
+                                        .map(|state| {
+                                            let key = match state.as_str() {
+                                                "approved" | "published" => {
+                                                    "desktop.reviewApproved"
+                                                }
+                                                "rejected" => "desktop.reviewRejected",
+                                                _ => "desktop.reviewPending",
+                                            };
+                                            (state.as_str(), s.t(key))
+                                        });
+                                    let top = col()
+                                        .w_full()
+                                        .min_w_0()
+                                        .gap(dp(8.))
+                                        .overflow_hidden()
+                                        .child(
+                                            row()
+                                                .w_full()
+                                                .gap(dp(6.))
+                                                .min_w_0()
+                                                .child(
+                                                    p.truncated(
+                                                        item.name.clone(),
+                                                        16.,
+                                                        FontWeight::SEMIBOLD,
+                                                        p.ink,
                                                     )
-                                            }),
-                                    )
-                                    .child(
-                                        col()
-                                            .w_full()
-                                            .min_w_0()
-                                            .h(dp(60.))
-                                            .overflow_hidden()
-                                            .child(
-                                                paragraph(item.description.clone(), 13., p.text)
+                                                    .flex_1(),
+                                                )
+                                                .when_some(review_badge, |r, (raw, text)| {
+                                                    let badge = p.badge(text).flex_shrink_0();
+                                                    r.child(match raw {
+                                                        "approved" | "published" => badge
+                                                            .bg(p.green.opacity(0.14))
+                                                            .text_color(p.green),
+                                                        "rejected" => badge
+                                                            .bg(p.red.opacity(0.14))
+                                                            .text_color(p.red),
+                                                        _ => badge.bg(p.subtle).text_color(p.blue),
+                                                    })
+                                                })
+                                                .when(installed && s.packs.market.tab != 3, |r| {
+                                                    r.child(
+                                                        p.badge(s.t("desktop.installedBadge"))
+                                                            .bg(p.subtle)
+                                                            .text_color(p.blue)
+                                                            .flex_shrink_0(),
+                                                    )
+                                                }),
+                                        )
+                                        .child(
+                                            row()
+                                                .gap(dp(6.))
+                                                .min_w_0()
+                                                .child(s.github_avatar(&item.author_login, 20.))
+                                                .child({
+                                                    let meta: SharedString = format!(
+                                                        "@{} · v{}",
+                                                        item.author_login, item.version
+                                                    )
+                                                    .into();
+                                                    p.numeric(meta.clone(), 12., p.muted)
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .hover_if_truncated(
+                                                            p,
+                                                            12.,
+                                                            FontWeight::NORMAL,
+                                                            meta,
+                                                        )
+                                                }),
+                                        )
+                                        .child(
+                                            col()
+                                                .w_full()
+                                                .min_w_0()
+                                                .h(dp(60.))
+                                                .overflow_hidden()
+                                                .child(
+                                                    paragraph(
+                                                        item.description.clone(),
+                                                        13.,
+                                                        p.text,
+                                                    )
                                                     .line_height(dp(20.))
                                                     .line_clamp(3)
                                                     .text_ellipsis()
                                                     .flex_shrink_0(),
-                                            ),
-                                    );
-                                let card = p
-                                    .card()
-                                    .id(("market-item", idx))
-                                    .w_full()
-                                    .h(dp(204.))
-                                    .min_w_0()
-                                    .justify_between()
-                                    .overflow_hidden()
-                                    .cursor_pointer()
-                                    .hover(move |d| d.bg(p.surface))
-                                    .child(top)
-                                    .child(
-                                        row()
-                                            .flex_shrink_0()
-                                            .gap(dp(6.))
-                                            .justify_between()
-                                            .child(
-                                                p.numeric(
-                                                    format!("↓ {}", item.download_count),
-                                                    12.,
-                                                    p.muted,
+                                                ),
+                                        );
+                                    let card = p
+                                        .card()
+                                        .id(("market-item", idx))
+                                        .w_full()
+                                        .h(dp(204.))
+                                        .min_w_0()
+                                        .justify_between()
+                                        .overflow_hidden()
+                                        .cursor_pointer()
+                                        .hover(move |d| d.bg(p.surface))
+                                        .child(top)
+                                        .child(
+                                            row()
+                                                .flex_shrink_0()
+                                                .gap(dp(6.))
+                                                .justify_between()
+                                                .child(
+                                                    p.numeric(
+                                                        format!("↓ {}", item.download_count),
+                                                        12.,
+                                                        p.muted,
+                                                    )
+                                                    .min_w(dp(34.))
+                                                    .flex_shrink_0(),
                                                 )
-                                                .min_w(dp(34.))
-                                                .flex_shrink_0(),
-                                            )
-                                            .child(s.item_actions("card", item, cx)),
-                                    )
-                                    .on_press(s.click(cx, move |s, _, cx| {
-                                        s.marketplace_detail(&id, cx)
-                                    }));
-                                crate::motion::stagger(idx, elapsed, w, card)
-                            }))
-                    })
-                    .collect::<Vec<_>>()
-            }),
-        )
-        .with_item_height(dp(220.).to_pixels(w.rem_size()))
-        .flex_1()
-        .min_h_0()
-        .w_full();
+                                                .child(s.item_actions("card", item, cx)),
+                                        )
+                                        .on_press(s.click(cx, move |s, _, cx| {
+                                            s.marketplace_detail(&id, cx)
+                                        }));
+                                    crate::motion::stagger(idx, elapsed, w, card)
+                                }))
+                        })
+                        .collect::<Vec<_>>()
+                }),
+            )
+            .with_item_height(dp(220.).to_pixels(w.rem_size()))
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .into_any_element()
+        };
         page.child(
             col()
                 .flex_1()
@@ -1527,7 +1624,7 @@ impl Workspace {
                     id: "market-refresh-error-slot".into(),
                     body: refresh_error,
                 })
-                .child(list),
+                .child(content),
         )
     }
 }

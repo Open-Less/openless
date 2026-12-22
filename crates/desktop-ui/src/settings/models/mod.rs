@@ -10,8 +10,41 @@ use openless_core::{
 };
 use std::{
     collections::{BTreeMap, HashSet},
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+#[derive(PartialEq, Eq)]
+struct ModelPrefs {
+    local_asr_mirror: String,
+    local_asr_keep_loaded_secs: u32,
+    local_asr_models_base_dir: String,
+    foundry_local_asr_model: String,
+    foundry_local_runtime_source: String,
+    foundry_local_asr_language_hint: String,
+    foundry_local_asr_keep_loaded_secs: u32,
+    sherpa_onnx_model: String,
+    sherpa_onnx_language_hint: String,
+    sherpa_onnx_keep_loaded_secs: u32,
+    local_asr_fallback_enabled: bool,
+}
+
+impl ModelPrefs {
+    fn from_prefs(p: &openless_core::UserPreferences) -> Self {
+        Self {
+            local_asr_mirror: p.local_asr_mirror.clone(),
+            local_asr_keep_loaded_secs: p.local_asr_keep_loaded_secs,
+            local_asr_models_base_dir: p.local_asr_models_base_dir.clone(),
+            foundry_local_asr_model: p.foundry_local_asr_model.clone(),
+            foundry_local_runtime_source: p.foundry_local_runtime_source.clone(),
+            foundry_local_asr_language_hint: p.foundry_local_asr_language_hint.clone(),
+            foundry_local_asr_keep_loaded_secs: p.foundry_local_asr_keep_loaded_secs,
+            sherpa_onnx_model: p.sherpa_onnx_model.clone(),
+            sherpa_onnx_language_hint: p.sherpa_onnx_language_hint.clone(),
+            sherpa_onnx_keep_loaded_secs: p.sherpa_onnx_keep_loaded_secs,
+            local_asr_fallback_enabled: p.local_asr_fallback_enabled,
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Models {
@@ -19,6 +52,9 @@ pub(super) struct Models {
     loading: bool,
     again: bool,
     error: Option<SharedString>,
+    error_from_scan: bool,
+    last_prefs: Option<ModelPrefs>,
+    last_scan_at: Option<Instant>,
     experimental: Vec<ExperimentalAsrStatus>,
     watch: Option<Task<()>>,
     storage: Option<LocalAsrStorageSettings>,
@@ -27,6 +63,7 @@ pub(super) struct Models {
     download: BTreeMap<String, (u64, u64)>,
     preparing: Option<String>,
     pub(super) apple_speech: Option<openless_core::LocalAsrPrepareProgress>,
+    detail_seq: u64,
     detail: Option<Detail>,
     test: Option<LocalAsrTestResult>,
     filter: Option<Runtime>,
@@ -40,6 +77,7 @@ struct Engine {
 }
 struct Detail {
     target: LocalAsrTarget,
+    request: u64,
     card: Option<LocalAsrModelCard>,
     info: Option<LocalAsrRemoteInfo>,
     loading: bool,
@@ -87,14 +125,34 @@ fn progress_bar(now: u64, total: u64, p: Palette) -> Div {
         )
 }
 impl Workspace {
-    fn on_models(&self) -> bool {
+    pub(super) fn on_models(&self) -> bool {
         self.page == Page::Settings && matches!(self.settings.sub, "models" | "localModels")
+    }
+    pub(in crate::settings) fn refresh_models_on_focus(&mut self, cx: &mut Context<Self>) {
+        if !self.on_models() || self.has_dialog() || self.settings.models.loading {
+            return;
+        }
+        let cooldown = if self.settings.models.error_from_scan {
+            15
+        } else {
+            2
+        };
+        if self
+            .settings
+            .models
+            .last_scan_at
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(cooldown))
+        {
+            return;
+        }
+        self.fetch_models(cx);
+        self.inspect_library(cx);
     }
     pub(super) fn model_event(&mut self, event: &Event, cx: &mut Context<Self>) {
         let visible = self.on_models();
-        let models = &mut self.settings.models;
         match event {
             Event::LocalAsrDownloadProgress(update) => {
+                let models = &mut self.settings.models;
                 let key = &update.model_id;
                 if matches!(
                     update.phase,
@@ -106,7 +164,8 @@ impl Workspace {
                 } else {
                     models.download.remove(key);
                     if let Some(error) = &update.error {
-                        models.error = Some(error.clone().into())
+                        models.error = Some(error.clone().into());
+                        models.error_from_scan = false;
                     }
                     let model_name = models
                         .engines
@@ -126,7 +185,7 @@ impl Workspace {
                         .action(crate::notifications::NotifAction::primary(
                             self.t("desktop.openModels"),
                             std::rc::Rc::new(|s, _, cx| {
-                                s.open_settings("services", "localModels", cx)
+                                s.open_settings("advanced", "localModels", cx)
                             }),
                         ));
                         self.notify(spec, cx);
@@ -144,7 +203,7 @@ impl Workspace {
                         .action(crate::notifications::NotifAction::primary(
                             self.t("desktop.openModels"),
                             std::rc::Rc::new(|s, _, cx| {
-                                s.open_settings("services", "localModels", cx)
+                                s.open_settings("advanced", "localModels", cx)
                             }),
                         ));
                         self.notify(spec, cx);
@@ -155,34 +214,54 @@ impl Workspace {
                 }
             }
             Event::LocalAsrPrepareProgress(update) if update.model_alias == "apple-speech" => {
-                models.apple_speech = Some(update.clone());
+                self.settings.models.apple_speech = Some(update.clone());
                 cx.notify()
             }
             Event::LocalAsrPrepareProgress(update) => {
-                models.preparing = if matches!(
+                let finished = matches!(
                     update.phase,
                     openless_core::LocalAsrPreparePhase::Finished
                         | openless_core::LocalAsrPreparePhase::Failed
-                ) {
+                );
+                self.settings.models.preparing = if finished {
                     None
                 } else {
                     Some(update.label.clone())
                 };
                 if visible {
+                    if finished {
+                        self.fetch_models(cx);
+                    }
                     cx.notify()
                 }
             }
             Event::LocalAsrEngineChanged(state) => {
-                if let Some(engine) = models
+                let mut found = false;
+                if let Some(engine) = self
+                    .settings
+                    .models
                     .engines
                     .iter_mut()
                     .find(|e| e.settings.runtime == state.runtime)
                 {
-                    engine.status = Some(state.clone())
+                    engine.status = Some(state.clone());
+                    found = true;
                 }
                 if visible {
+                    if !found && !cfg!(target_os = "macos") {
+                        self.fetch_models(cx);
+                    }
                     cx.notify()
                 }
+            }
+            Event::PreferencesChanged(_) if visible => {
+                let current = ModelPrefs::from_prefs(&self.prefs);
+                if self.settings.models.last_prefs.as_ref() != Some(&current) {
+                    self.fetch_models(cx);
+                }
+            }
+            Event::CloudSyncRestoreCompleted(_) if visible => {
+                self.fetch_models(cx);
             }
             _ => {}
         }
@@ -192,12 +271,15 @@ impl Workspace {
             self.watch_library(cx);
         }
         let core = self.desktop.core.clone();
+        let current_prefs = ModelPrefs::from_prefs(&self.prefs);
         let models = &mut self.settings.models;
         if models.loading {
             models.again = true;
             return;
         }
         models.loading = true;
+        models.last_prefs = Some(current_prefs);
+        models.last_scan_at = Some(Instant::now());
         models.scan += 1;
         let generation = models.scan;
         self.work(
@@ -241,18 +323,28 @@ impl Workspace {
                     return;
                 }
                 state.loading = false;
+                let ok = result.is_ok();
                 match result {
                     Ok((engines, experimental, storage)) => {
                         state.engines = engines;
                         state.experimental = experimental;
                         state.storage = storage;
+                        if state.error_from_scan {
+                            state.error = None;
+                            state.error_from_scan = false;
+                        }
                     }
-                    Err(e) => state.error = Some(e.to_string().into()),
+                    Err(e) => {
+                        state.error = Some(e.to_string().into());
+                        state.error_from_scan = true;
+                    }
                 }
                 if std::mem::take(&mut state.again) {
                     s.fetch_models(cx)
-                } else if s.on_models() {
+                } else if ok && s.on_models() {
                     s.watch_model_progress(cx)
+                } else {
+                    s.settings.models.watch = None;
                 }
             },
         );
@@ -288,6 +380,7 @@ impl Workspace {
             return;
         }
         self.settings.models.error = None;
+        self.settings.models.error_from_scan = false;
         self.work(cx, op, move |s, result, cx| {
             s.settings.models.busy.remove(&key);
             match result {
@@ -295,6 +388,7 @@ impl Workspace {
                 Err(e) => {
                     let msg: SharedString = e.to_string().into();
                     s.settings.models.error = Some(msg.clone());
+                    s.settings.models.error_from_scan = false;
                     if !s.on_models() {
                         s.toast(msg, true, cx);
                     }
@@ -320,6 +414,7 @@ impl Workspace {
                 state.loading,
                 self.click(cx, |s, _, cx| {
                     s.settings.models.error = None;
+                    s.settings.models.error_from_scan = false;
                     s.fetch_models(cx)
                 }),
             ));
@@ -333,6 +428,7 @@ impl Workspace {
                 state.loading,
                 self.click(cx, |s, _, cx| {
                     s.settings.models.error = None;
+                    s.settings.models.error_from_scan = false;
                     s.fetch_models(cx)
                 }),
             ))

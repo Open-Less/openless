@@ -279,15 +279,16 @@ impl Panel {
         let active = self.picker.as_ref()?;
         let session = active.session;
         let kind = active.kind;
+        let m = self.metrics;
         let rows = active.rows.iter().enumerate().map(|(i, option)| {
             let highlighted = active.cursor == i;
             row()
                 .id(("option", i))
-                .h(px(29.))
-                .gap(px(7.))
-                .px(px(8.))
+                .h(px(m.picker_row_height))
+                .gap(px((7. * m.scale).round().max(5.)))
+                .px(px((8. * m.scale).round().max(6.)))
                 .flex_shrink_0()
-                .rounded(px(8.))
+                .rounded(px((8. * m.scale).round().max(6.)))
                 .cursor_pointer()
                 .when(highlighted, |s| s.bg(p.blue.opacity(0.12)))
                 .hover(move |s| s.bg(p.blue.opacity(0.1)))
@@ -296,13 +297,16 @@ impl Panel {
                         .min_w_0()
                         .flex_1()
                         .whitespace_nowrap()
-                        .text_size(px(12.))
+                        .text_size(px(m.status_font))
+                        .line_height(px(m.status_line_height))
                         .text_color(if highlighted { p.blue } else { p.text })
                         .text_ellipsis()
                         .overflow_hidden()
                         .child(option.title.clone()),
                 )
-                .when(option.selected, |s| s.child(icon("check", 12., p.blue)))
+                .when(option.selected, |s| {
+                    s.child(super::capsule_icon("check", m.picker_icon, p.blue))
+                })
                 .on_click(cx.listener(move |s, _, _, cx| {
                     cx.stop_propagation();
                     if s.picker
@@ -318,16 +322,16 @@ impl Panel {
                 .id("picker")
                 .map(|d| self.regions.mark(d))
                 .absolute()
-                .bottom(px(54.))
-                .w(px(218.))
-                .max_h(px(114.))
-                .rounded(px(15.))
+                .bottom(px(m.picker_bottom))
+                .w(px(m.picker_width))
+                .max_h(px(m.picker_max_height))
+                .rounded(px((15. * m.scale).round().max(11.)))
                 .bg(p.bg)
                 .border_1()
                 .border_color(p.line)
                 .shadow(vec![shadow(p.dark)])
                 .occlude()
-                .p(px(6.))
+                .p(px((6. * m.scale).round().max(4.)))
                 .child(
                     col()
                         .id("picker-options")

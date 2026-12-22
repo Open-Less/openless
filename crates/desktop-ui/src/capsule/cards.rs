@@ -1,5 +1,10 @@
-use super::{Workspace, platform};
-use crate::{Desktop, HostMessage, locale::Language, widgets::*};
+use super::Workspace;
+use crate::{
+    Desktop, HostMessage,
+    locale::Language,
+    widgets::*,
+    window_manager::{self, ManagedOverlay, OverlayAnchor, logical_size_ceil},
+};
 use gpui::{prelude::*, *};
 use openless_core::{
     BackendEvent, BackendEventKind as Event, CapsuleDisplayMode, DictationPhase, PendingCorrection,
@@ -19,7 +24,7 @@ pub(super) struct Cards {
     epoch: u64,
     expiry: Option<Task<()>>,
     fallback: Option<String>,
-    visible: Option<WindowHandle<Card>>,
+    visible: Option<ManagedOverlay<Card>>,
     showing_copy: bool,
     locating: bool,
     presented: Vec<String>,
@@ -27,7 +32,9 @@ pub(super) struct Cards {
 impl Cards {
     pub(super) fn fallback_size(&self, cx: &mut App) -> Option<(u64, f32)> {
         self.fallback.as_ref()?;
-        self.visible?
+        self.visible
+            .as_ref()?
+            .handle
             .update(cx, |_, w, _| {
                 (self.epoch, f32::from(w.viewport_size().height))
             })
@@ -43,12 +50,13 @@ impl Cards {
         self.locating = false;
         self.presented.clear();
         if let Some(window) = self.visible.take() {
-            let _ = window.update(cx, |_, w, _| w.remove_window());
+            window.close(cx);
         }
     }
 }
 struct Card {
     epoch: u64,
+    scale: f32,
     text: Option<SharedString>,
     words: Vec<PendingCorrection>,
     desktop: Arc<Desktop>,
@@ -175,8 +183,9 @@ impl Workspace {
             && !words.is_empty()
             && !cards.showing_copy
             && words.len() <= cards.presented.len()
-            && let Some(window) = cards.visible
+            && let Some(window) = cards.visible.as_ref()
             && window
+                .handle
                 .update(cx, |card, _, cx| {
                     card.words = words.clone();
                     card.busy = None;
@@ -197,10 +206,14 @@ impl Workspace {
             .extend(words.iter().map(|word| word.id.clone()));
         #[cfg(windows)]
         if !words.is_empty() {
+            let scale = window_manager::effective_capsule_scale(&self.scale);
             let policy = self.prefs.vocabulary_learning_settings.suggestion_position;
             let observations = words.iter().map(|w| w.observation_id).collect::<Vec<_>>();
             let host = self.desktop.platform.clone();
-            let dimensions = [VOCAB_WIDTH as f64, vocab_height(words.len()) as f64];
+            let dimensions = [
+                (VOCAB_WIDTH * scale).ceil() as f64,
+                (vocab_height(words.len()) * scale).ceil() as f64,
+            ];
             let epoch = cards.epoch;
             cards.locating = true;
             let task = tokio::spawn(async move {
@@ -231,21 +244,28 @@ impl Workspace {
                         s.show_feedback(cx);
                         return;
                     }
-                    s.present_feedback(None, current, platform::CardPlacement { bounds }, cx);
+                    let explicit = bounds.map(|r| window_manager::PhysicalRect {
+                        left: r.left,
+                        top: r.top,
+                        right: r.right,
+                        bottom: r.bottom,
+                    });
+                    s.present_feedback(None, current, explicit, cx);
                 });
             })
             .detach();
             return;
         }
-        self.present_feedback(text, words, Default::default(), cx);
+        self.present_feedback(text, words, None, cx);
     }
     fn present_feedback(
         &mut self,
         text: Option<SharedString>,
         words: Vec<PendingCorrection>,
-        placement: platform::CardPlacement,
+        explicit_bounds: Option<window_manager::PhysicalRect>,
         cx: &mut Context<Self>,
     ) {
+        let scale = window_manager::effective_capsule_scale(&self.scale);
         let cards = &mut self.overlay.cards;
         let ttl = words
             .iter()
@@ -257,16 +277,18 @@ impl Workspace {
                 )
             })
             .unwrap_or(Duration::from_secs(20));
-        let Some(display) = platform::targets(CapsuleDisplayMode::CursorScreen, cx)
+        let Some(display) = window_manager::targets(CapsuleDisplayMode::CursorScreen, cx)
             .first()
             .cloned()
         else {
             return;
         };
-        let screen = platform::work_area(display.as_ref());
-        let width = if text.is_some() { 360. } else { VOCAB_WIDTH };
-        let width = width.min(f32::from(screen.size.width) - 12.).max(140.);
-        let height = if let Some(message) = &text {
+        let screen = window_manager::work_area(display.as_ref());
+        let base_width = if text.is_some() { 360. } else { VOCAB_WIDTH } * scale;
+        let width = base_width
+            .min(f32::from(screen.size.width) - 12.)
+            .max(140.);
+        let base_height = if let Some(message) = &text {
             let units = message.chars().take(480).fold((0, 0), |(line, x), c| {
                 let step = if c.is_ascii() { 1 } else { 2 };
                 if c == '\n' {
@@ -280,35 +302,18 @@ impl Workspace {
             (112. + 18. * (units.0 + 1).min(8) as f32).min(285.)
         } else {
             vocab_height(words.len())
-        };
-        let area = size(px(width), px(height).min(screen.size.height));
-        let (x_gap, y_gap) = if cfg!(target_os = "macos") {
+        } * scale;
+        let area = logical_size_ceil(width, base_height.min(f32::from(screen.size.height)));
+        let (x_gap, y_gap) = if cfg!(any(target_os = "macos", windows)) {
             (12., 12.)
         } else {
             (18., 40.)
         };
-        let start = point(
-            (screen.right() - area.width - px(x_gap)).max(screen.left()),
-            (screen.bottom() - area.height - px(y_gap)).max(screen.top()),
-        );
+        let anchor = explicit_bounds
+            .map(OverlayAnchor::ExplicitPhysical)
+            .unwrap_or(OverlayAnchor::BottomRight { x_gap, y_gap });
         cards.showing_copy = text.is_some();
         let epoch = cards.epoch;
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(start, area))),
-            app_id: Some("OpenLess".into()),
-            display_id: Some(display.id()),
-            titlebar: None,
-            kind: WindowKind::PopUp,
-            #[cfg(target_os = "linux")]
-            window_decorations: Some(WindowDecorations::Client),
-            focus: false,
-            show: !cfg!(windows),
-            is_movable: false,
-            is_minimizable: false,
-            is_resizable: false,
-            window_background: WindowBackgroundAppearance::Transparent,
-            ..Default::default()
-        };
         let desktop = self.desktop.clone();
         let lang = self.lang;
         let mut p = self.p;
@@ -322,10 +327,10 @@ impl Workspace {
             p.ink = rgb(0x2a2a2d).into();
             p.line = black().opacity(0.10);
         }
-        match cx.open_window(options, move |w, cx| {
-            platform::prepare(w, display.id(), area, Some(placement), cx);
+        match window_manager::open_popup_overlay(display.id(), screen, area, anchor, cx, move |_, cx| {
             cx.new(|_| Card {
                 epoch,
+                scale,
                 text,
                 words,
                 desktop,
@@ -337,7 +342,7 @@ impl Workspace {
                 copy_timer: None,
                 failed: false,
                 busy: None,
-                reduced: platform::reduced_motion(),
+                reduced: window_manager::reduced_motion(),
                 regions: Default::default(),
             })
         }) {
@@ -581,6 +586,7 @@ impl Card {
 }
 impl Render for Card {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        w.set_rem_size(px(16. * self.scale));
         let cfg = crate::motion::config();
         let elapsed_ms = self.created.elapsed().as_secs_f32() * 1000.;
         let (scale, dy, alpha) = if crate::capsule::transitions_disabled() {

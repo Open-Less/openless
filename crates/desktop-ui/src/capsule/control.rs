@@ -45,6 +45,7 @@ impl Workspace {
                 let mut applied = false;
                 for window in &self.overlay.windows {
                     applied |= window
+                        .handle
                         .update(cx, |panel, _, cx| panel.set_picker(session, kind, open, cx))
                         .unwrap_or(false);
                 }
@@ -101,7 +102,7 @@ impl Workspace {
             menu: overlay
                 .windows
                 .iter()
-                .find_map(|handle| handle.read(cx).ok()?.active_picker()),
+                .find_map(|overlay| overlay.handle.read(cx).ok()?.active_picker()),
             fallback: overlay.cards.fallback_size(cx),
         })
     }

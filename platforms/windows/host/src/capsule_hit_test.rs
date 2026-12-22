@@ -1,9 +1,13 @@
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect, MonitorFromWindow,
+};
 use windows::Win32::UI::Shell::{
     DefSubclassProc, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, HTTRANSPARENT, MA_NOACTIVATE, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_NCHITTEST,
+    GetWindowRect, HTTRANSPARENT, MA_NOACTIVATE, WM_DPICHANGED, WM_MOUSEACTIVATE, WM_NCCALCSIZE,
+    WM_NCDESTROY, WM_NCHITTEST,
 };
 
 const SUBCLASS_ID: usize = 1;
@@ -22,9 +26,90 @@ impl CapsuleHitTestRect {
     }
 }
 
+/// Authoritative overlay sizing policy used to neutralize Win32 `WM_DPICHANGED`
+/// rect distortion when a floating popup moves across monitors with different DPIs
+/// (for example 125% -> 100%, where Windows' suggested rect scales by 0.80x).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum OverlayDpiPolicy {
+    BottomCenter {
+        width: f32,
+        height: f32,
+    },
+    BottomRight {
+        width: f32,
+        height: f32,
+        x_gap: f32,
+        y_gap: f32,
+    },
+    FixedPhysical,
+}
+
 struct CapsuleHitTestState {
     rects: Vec<CapsuleHitTestRect>,
     no_activate: bool,
+    borderless_client_area: bool,
+    dpi_policy: Option<OverlayDpiPolicy>,
+}
+
+fn compute_dpi_changed_rect(
+    hwnd: HWND,
+    dpi: u32,
+    suggested: RECT,
+    policy: OverlayDpiPolicy,
+) -> Option<RECT> {
+    let scale = dpi.max(96) as f32 / 96.0;
+    let monitor = unsafe {
+        let from_rect = MonitorFromRect(&suggested, MONITOR_DEFAULTTONEAREST);
+        if from_rect.is_invalid() {
+            MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+        } else {
+            from_rect
+        }
+    };
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if monitor.is_invalid() || !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+        return None;
+    }
+    let work = info.rcWork;
+    let max_w = (work.right - work.left).max(1);
+    let max_h = (work.bottom - work.top).max(1);
+    match policy {
+        OverlayDpiPolicy::BottomCenter { width, height } => {
+            let w = ((width.max(1.0) * scale).ceil() as i32).clamp(1, max_w);
+            let h = ((height.max(1.0) * scale).ceil() as i32).clamp(1, max_h);
+            let x = (work.left + (max_w - w) / 2).max(work.left);
+            let y = (work.bottom - h).max(work.top);
+            Some(RECT {
+                left: x,
+                top: y,
+                right: x + w,
+                bottom: y + h,
+            })
+        }
+        OverlayDpiPolicy::BottomRight {
+            width,
+            height,
+            x_gap,
+            y_gap,
+        } => {
+            let w = ((width.max(1.0) * scale).ceil() as i32).clamp(1, max_w);
+            let h = ((height.max(1.0) * scale).ceil() as i32).clamp(1, max_h);
+            let gx = (x_gap.max(0.0) * scale).round() as i32;
+            let gy = (y_gap.max(0.0) * scale).round() as i32;
+            let x = (work.right - w - gx).max(work.left);
+            let y = (work.bottom - h - gy).max(work.top);
+            Some(RECT {
+                left: x,
+                top: y,
+                right: x + w,
+                bottom: y + h,
+            })
+        }
+        OverlayDpiPolicy::FixedPhysical => None,
+    }
 }
 
 unsafe extern "system" fn capsule_hit_test_subclass_proc(
@@ -48,7 +133,35 @@ unsafe extern "system" fn capsule_hit_test_subclass_proc(
     }
 
     if data != 0 {
-        if msg == WM_MOUSEACTIVATE {
+        if msg == WM_NCCALCSIZE {
+            // Borderless popup overlays own their full window rect as client area.
+            // Returning 0 skips GPUI's framed-window inset subtraction so client and
+            // window coordinates match 1:1 and repeated repositions never shrink the stage.
+            let borderless =
+                unsafe { (*(data as *const CapsuleHitTestState)).borderless_client_area };
+            if borderless {
+                return LRESULT(0);
+            }
+        } else if msg == WM_DPICHANGED {
+            let policy = unsafe { (*(data as *const CapsuleHitTestState)).dpi_policy };
+            if let Some(policy) = policy
+                && lparam.0 != 0
+            {
+                let dpi = (wparam.0 & 0xffff) as u32;
+                let suggested = unsafe { *(lparam.0 as *const RECT) };
+                if let Some(mut corrected) = compute_dpi_changed_rect(hwnd, dpi, suggested, policy)
+                {
+                    return unsafe {
+                        DefSubclassProc(
+                            hwnd,
+                            msg,
+                            wparam,
+                            LPARAM(std::ptr::from_mut(&mut corrected) as isize),
+                        )
+                    };
+                }
+            }
+        } else if msg == WM_MOUSEACTIVATE {
             let no_activate = unsafe { (*(data as *const CapsuleHitTestState)).no_activate };
             if no_activate {
                 return LRESULT(MA_NOACTIVATE as isize);
@@ -73,6 +186,57 @@ unsafe extern "system" fn capsule_hit_test_subclass_proc(
         }
     }
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
+pub(crate) fn configure_capsule_overlay_window(
+    hwnd: HWND,
+    no_activate: bool,
+    dpi_policy: OverlayDpiPolicy,
+) -> windows::core::Result<()> {
+    if hwnd.0.is_null() {
+        return Err(windows::core::Error::from_hresult(
+            windows::Win32::Foundation::E_INVALIDARG,
+        ));
+    }
+
+    let mut data = 0;
+    unsafe {
+        if GetWindowSubclass(
+            hwnd,
+            Some(capsule_hit_test_subclass_proc),
+            SUBCLASS_ID,
+            Some(&mut data),
+        )
+        .as_bool()
+            && data != 0
+        {
+            let state = &mut *(data as *mut CapsuleHitTestState);
+            state.no_activate = no_activate;
+            state.borderless_client_area = true;
+            state.dpi_policy = Some(dpi_policy);
+            return Ok(());
+        }
+        let data = Box::into_raw(Box::new(CapsuleHitTestState {
+            rects: Vec::new(),
+            no_activate,
+            borderless_client_area: true,
+            dpi_policy: Some(dpi_policy),
+        }));
+        if !SetWindowSubclass(
+            hwnd,
+            Some(capsule_hit_test_subclass_proc),
+            SUBCLASS_ID,
+            data as usize,
+        )
+        .as_bool()
+        {
+            drop(Box::from_raw(data));
+            return Err(windows::core::Error::from_hresult(
+                windows::Win32::Foundation::E_FAIL,
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -137,10 +301,17 @@ fn install_capsule_hit_test_proc_with_activation(
         .as_bool()
             && data != 0
         {
-            *(data as *mut CapsuleHitTestState) = CapsuleHitTestState { rects, no_activate };
+            let state = &mut *(data as *mut CapsuleHitTestState);
+            state.rects = rects;
+            state.no_activate = no_activate;
             return Ok(());
         }
-        let data = Box::into_raw(Box::new(CapsuleHitTestState { rects, no_activate }));
+        let data = Box::into_raw(Box::new(CapsuleHitTestState {
+            rects,
+            no_activate,
+            borderless_client_area: false,
+            dpi_policy: None,
+        }));
         if !SetWindowSubclass(
             hwnd,
             Some(capsule_hit_test_subclass_proc),
@@ -499,5 +670,39 @@ mod tests {
     #[test]
     fn null_window_is_rejected() {
         assert!(install_capsule_hit_test_proc(HWND::default(), rect()).is_err());
+        assert!(
+            configure_capsule_overlay_window(
+                HWND::default(),
+                true,
+                OverlayDpiPolicy::FixedPhysical
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn borderless_overlay_config_returns_zero_nccalcsize_and_survives_region_updates() {
+        let window = TestWindow::new();
+        configure_capsule_overlay_window(
+            window.hwnd,
+            true,
+            OverlayDpiPolicy::BottomCenter {
+                width: 460.0,
+                height: 172.0,
+            },
+        )
+        .unwrap();
+        assert_eq!(window.mouse_activate(), MA_NOACTIVATE as isize);
+        let nc = unsafe { SendMessageW(window.hwnd, WM_NCCALCSIZE, WPARAM(1), LPARAM(0)) }.0;
+        assert_eq!(nc, 0);
+
+        // Updating hit-test regions must keep borderless WM_NCCALCSIZE active.
+        install_capsule_hit_test_rects(window.hwnd, vec![rect()]).unwrap();
+        set_capsule_no_activate(window.hwnd, true);
+        assert_eq!(window.hit_test(15, 35), HTCLIENT as isize);
+        assert_eq!(window.hit_test(0, 0), HTTRANSPARENT as isize);
+        assert_eq!(window.mouse_activate(), MA_NOACTIVATE as isize);
+        let nc_after = unsafe { SendMessageW(window.hwnd, WM_NCCALCSIZE, WPARAM(1), LPARAM(0)) }.0;
+        assert_eq!(nc_after, 0);
     }
 }

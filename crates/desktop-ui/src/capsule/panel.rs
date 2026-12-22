@@ -1,10 +1,11 @@
 mod picker;
-use super::{draw, platform};
+use super::{draw, siri};
 use crate::motion::{self, Effect, Surface};
+use crate::window_manager::{self, CapsuleMetrics};
 use crate::{Desktop, locale::Language, widgets::*};
 use gpui::{prelude::*, *};
 use openless_capsule::{Action, Frame, ThemeMode};
-use openless_core::{DictationStyleSelection, SessionId, ports::CapsuleMenu as Picker};
+use openless_core::{CapsuleStyle, DictationStyleSelection, SessionId, ports::CapsuleMenu as Picker};
 use std::{
     cell::Cell,
     rc::Rc,
@@ -104,6 +105,13 @@ pub(crate) struct Panel {
     badge_cache: BadgeCache,
     palette_cache: Option<(bool, Palette)>,
     lens: Vec<(SharedString, f32)>,
+    style: CapsuleStyle,
+    metrics: CapsuleMetrics,
+    siri: siri::SiriState,
+}
+
+pub(super) fn capsule_icon(name: &str, size_px: f32, color: Hsla) -> Svg {
+    icon(name, size_px, color).size(px(size_px))
 }
 
 pub(super) fn processing(phase: &str) -> bool {
@@ -157,7 +165,7 @@ impl Panel {
         meter: Rc<Cell<f32>>,
     ) -> Self {
         let now = Instant::now();
-        let reduced = platform::reduced_motion();
+        let reduced = window_manager::reduced_motion();
         let mut motion = super::transition::Transition::default();
         let started = processing(&frame.state.phase).then(|| {
             let submitted = uuid::Uuid::parse_str(&frame.session_id)
@@ -208,6 +216,24 @@ impl Panel {
             badge_cache,
             palette_cache: None,
             lens: Vec::new(),
+            style: CapsuleStyle::Classic,
+            metrics: CapsuleMetrics::default(),
+            siri: siri::SiriState::default(),
+        }
+    }
+    pub(crate) fn set_style(&mut self, style: CapsuleStyle) {
+        let style = super::normalize_style(style);
+        if self.style != style {
+            self.style = style;
+            self.siri.reset();
+            self.label = None;
+        }
+    }
+    pub(crate) fn set_scale(&mut self, scale: f32) {
+        let next = CapsuleMetrics::for_scale(scale);
+        if self.metrics != next {
+            self.metrics = next;
+            self.label = None;
         }
     }
     pub(super) fn request_level(&mut self, cx: &mut Context<Self>) {
@@ -225,9 +251,12 @@ impl Panel {
             let both_dictation =
                 !self.frame.state.selection_polish && !frame.state.selection_polish;
             let mut next = Self::new(self.desktop.clone(), frame, lang, self.meter.clone());
+            next.style = self.style;
+            next.metrics = self.metrics;
             let now = self.created.elapsed().as_secs_f64();
             if both_dictation {
                 next.motion.handoff(&self.motion, now);
+                next.siri.handoff(&self.siri);
             } else if both_selection {
                 next.motion.handoff_presence(&self.motion, now);
             }
@@ -345,7 +374,11 @@ impl Panel {
         .to_string()
     }
     fn control(&self, action: Action, p: Palette, alpha: f32, cx: &Context<Self>) -> Stateful<Div> {
-        let (face, hover) = control_face(action, p);
+        let (face, hover) = if self.style == CapsuleStyle::Siri {
+            siri::control_face(action == Action::Confirm, p.dark, self.metrics)
+        } else {
+            control_face(action, p, self.metrics)
+        };
         let active = self.frame.interactive
             && self.frame.state.phase == "recording"
             && !self.frame.leaving
@@ -409,33 +442,36 @@ impl Panel {
         } else {
             rgba(0x4f5b7338).into()
         };
-        let indicator = row().size(px(14.)).justify_center().flex_shrink_0().child(
-            if running {
+        let m = self.metrics;
+        let indicator = row()
+            .size(px(m.selection_icon))
+            .justify_center()
+            .flex_shrink_0()
+            .child(if running {
                 let turns = if self.reduced {
                     0.
                 } else {
                     (now / 0.75).fract() as f32
                 };
-                draw::spinner(turns, accent).into_any_element()
+                draw::spinner(turns, accent, m.selection_icon).into_any_element()
             } else if completed {
-                icon("check", 14., accent).into_any_element()
+                capsule_icon("check", m.selection_icon, accent).into_any_element()
             } else if failed {
-                icon("alert", 14., accent).into_any_element()
+                capsule_icon("alert", m.selection_icon, accent).into_any_element()
             } else {
                 div()
-                    .size(px(6.))
+                    .size(px((6. * m.scale).round().max(5.)))
                     .rounded_full()
                     .bg(accent)
                     .into_any_element()
-            },
-        );
+            });
         row()
             .id("selection-notice")
             .w(px(width))
-            .h(px(34.))
-            .max_w(px(360.))
-            .px(px(14.))
-            .gap(px(8.))
+            .h(px(m.selection_height))
+            .max_w(px(m.selection_max_width))
+            .px(px(m.selection_pad_x))
+            .gap(px(m.selection_gap))
             .rounded_full()
             .border_1()
             .border_color(border)
@@ -447,121 +483,284 @@ impl Panel {
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(13.))
-                    .line_height(px(16.))
+                    .text_size(px(m.selection_font))
+                    .line_height(px(m.selection_line_height))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(accent)
                     .child(text),
             )
     }
 
-    fn pill(&self, p: Palette, now: f64, heights: [f32; 11], cx: &Context<Self>) -> Stateful<Div> {
+    fn pill(
+        &self,
+        p: Palette,
+        now: f64,
+        heights: [f32; 11],
+        siri_sample: Option<siri::SiriSample>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let state = &self.frame.state;
         let running = processing(&state.phase);
-        let ink = if state.phase == "error" {
+        let is_siri = siri_sample.is_some();
+        let mood = siri::SiriMood::from_phase(&state.phase);
+        let ink = if is_siri {
+            siri::text_ink(mood, p.dark)
+        } else if state.phase == "error" {
             if p.dark { p.red } else { rgb(0xc92d36).into() }
         } else {
             wave_ink(p)
         };
+        let m = self.metrics;
         let width = self.motion.width.value(now);
-        let mut pill = pill_surface(width, p);
-        if let Some((value, alpha)) = self.motion.sweep.sample(now) {
-            pill = pill.child(draw::sweep(value, now as f32, alpha, p.dark));
-        }
         let layer = self.motion.layer.value(now);
         let entrance = self.motion.entrance.value(now);
-        let shift = motion::config().toolbar_slide_px * (1. - entrance);
+        let shift = motion::config().toolbar_slide_px * m.scale * (1. - entrance);
         let controls = self.motion.actions.value(now)
             * layer
             * (motion::TOOLBAR_BUTTON_OPACITY_FROM
                 + (1. - motion::TOOLBAR_BUTTON_OPACITY_FROM) * entrance);
-        if layer > 0. {
-            pill = pill.child(div().opacity(layer).child(draw::waveform(heights, ink)));
-        }
-        if controls > 0. {
-            let edge = 3. + (width - 116.) / 2.;
-            pill = pill
-                .child(
-                    self.control(Action::Cancel, p, controls, cx)
-                        .absolute()
-                        .left(px(edge - shift))
-                        .top(px(3.)),
-                )
-                .child(
-                    self.control(Action::Confirm, p, controls, cx)
-                        .absolute()
-                        .right(px(edge + shift))
-                        .top(px(3.)),
-                );
-        }
         let status = self.motion.status.value(now);
-        if status > 0.
-            && let Some((slow, title, advance)) = &self.label
-        {
-            let area = (width - 24.).max(1.);
-            let mut message = row()
-                .absolute()
-                .top(px(2.))
-                .h(px(26.))
-                .w(px(area))
-                .left(px(11.))
-                .justify_center()
-                .overflow_hidden()
-                .opacity(status);
-            if (*advance > area || *slow) && !self.reduced {
-                let offset = if *slow {
+        let sweep_sample = self.motion.sweep.sample(now);
+
+        let inner_content = if let Some(sample) = siri_sample {
+            let mut inner = div().relative().size_full().flex().items_center().justify_center();
+            if let Some((progress, alpha)) = sweep_sample {
+                inner = inner.child(siri::progress_ribbon(
+                    progress,
+                    sample.hue_shift,
+                    alpha,
+                    p.dark,
+                ));
+            }
+            if layer > 0. {
+                inner = inner.child(div().opacity(layer).child(siri::waveform(sample, p.dark, m)));
+            }
+            if controls > 0. {
+                let left_inset = m.siri_control_inset(shift);
+                let right_inset = m.siri_control_inset(-shift);
+                inner = inner
+                    .child(
+                        row()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(px(left_inset))
+                            .child(self.control(Action::Cancel, p, controls, cx)),
+                    )
+                    .child(
+                        row()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .right(px(right_inset))
+                            .child(self.control(Action::Confirm, p, controls, cx)),
+                    );
+            }
+            if status > 0. && running {
+                let orb_left = (m.siri_orb_left - m.siri_rim - m.siri_inner_border).max(2.);
+                inner = inner.child(
+                    row()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(px(orb_left))
+                        .opacity(status)
+                        .child(siri::orb(sample, p.dark, m)),
+                );
+            }
+            if status > 0.
+                && let Some((slow, title, advance)) = &self.label
+            {
+                let chrome_inset = m.siri_rim + m.siri_inner_border;
+                let (left_px, inset_total) = if running {
+                    (
+                        (m.siri_status_left_with_orb - chrome_inset).max(4.),
+                        m.siri_status_inset_with_orb,
+                    )
+                } else {
+                    (
+                        (m.status_pad_x - chrome_inset).max(4.),
+                        m.siri_status_inset,
+                    )
+                };
+                let area = (width - inset_total).max(1.);
+                let mut message = row()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(area))
+                    .left(px(left_px))
+                    .justify_center()
+                    .overflow_hidden()
+                    .opacity(status);
+                if (*advance > area || *slow) && !self.reduced {
+                    let gap = m.status_marquee_gap;
+                    let offset = if *slow {
+                        let elapsed = self
+                            .started
+                            .map_or(0., |start| start.elapsed().as_secs_f32());
+                        ((elapsed - 4.2).max(0.) / 5.4).fract() * (advance + gap)
+                    } else {
+                        ((self.phase_at.elapsed().as_secs_f32() - 0.55).max(0.) * 34.)
+                            % (advance + gap)
+                    };
+                    message = message.child(
+                        row()
+                            .absolute()
+                            .left(px(-offset))
+                            .gap(px(gap))
+                            .flex_shrink_0()
+                            .child(line(title.clone(), m.status_font, ink))
+                            .child(line(title.clone(), m.status_font, ink)),
+                    );
+                } else if running && !self.lens.is_empty() && !self.reduced {
                     let elapsed = self
                         .started
                         .map_or(0., |start| start.elapsed().as_secs_f32());
-                    ((elapsed - 4.2).max(0.) / 5.4).fract() * (advance + 26.)
+                    let peak = siri::spectrum_at(sample.hue_shift + 0.32, mood, p.dark);
+                    message = message.children(self.lens.iter().map(|(text, delay)| {
+                        let t = ((elapsed - delay) / 0.68).clamp(0., 1.);
+                        let ease = openless_capsule::motion::EASE_IN_OUT;
+                        let rise = ease.at(t / 0.32);
+                        let fall = ease.at((t - 0.32) / 0.68);
+                        let scale = 1. + 0.22 * rise - 0.16 * fall;
+                        let color = ink.blend(peak.opacity(rise - fall));
+                        motion::project(
+                            line(text.clone(), m.status_font, color),
+                            scale,
+                            Point::default(),
+                            0.78 + 0.22 * rise,
+                            false,
+                        )
+                    }));
                 } else {
-                    ((self.phase_at.elapsed().as_secs_f32() - 0.55).max(0.) * 34.) % (advance + 26.)
-                };
-                message = message.child(
-                    row()
-                        .absolute()
-                        .left(px(-offset))
-                        .gap(px(26.))
-                        .flex_shrink_0()
-                        .child(line(title.clone(), 12., ink))
-                        .child(line(title.clone(), 12., ink)),
-                );
-            } else if running && !self.lens.is_empty() && !self.reduced {
-                let elapsed = self
-                    .started
-                    .map_or(0., |start| start.elapsed().as_secs_f32());
-                let peak = Hsla::from(rgb(if p.dark { 0x93c5fd } else { 0x2563eb }));
-                message = message.children(self.lens.iter().map(|(text, delay)| {
-                    let t = ((elapsed - delay) / 0.68).clamp(0., 1.);
-                    let ease = openless_capsule::motion::EASE_IN_OUT;
-                    let rise = ease.at(t / 0.32);
-                    let fall = ease.at((t - 0.32) / 0.68);
-                    let scale = 1. + 0.22 * rise - 0.16 * fall;
-                    let color = ink.blend(peak.opacity(rise - fall));
-                    motion::project(
-                        line(text.clone(), 12., color),
-                        scale,
-                        Point::default(),
-                        0.78 + 0.22 * rise,
-                        false,
-                    )
-                }));
-            } else {
-                message = message.child(
-                    p.tabular(
-                        div()
-                            .max_w_full()
-                            .text_ellipsis()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_color(ink)
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(title.clone()),
-                    ),
-                );
+                    message = message.child(
+                        p.tabular(
+                            div()
+                                .max_w_full()
+                                .text_ellipsis()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_color(ink)
+                                .text_size(px(m.status_font))
+                                .line_height(px(m.status_line_height))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(title.clone()),
+                        ),
+                    );
+                }
+                inner = inner.child(message);
             }
-            pill = pill.child(message);
+            Some(inner)
+        } else {
+            None
+        };
+
+        let mut pill = if let (Some(sample), Some(inner)) = (siri_sample, inner_content) {
+            siri::pill_surface(width, sample, mood, p.dark, m, inner)
+        } else {
+            pill_surface(width, p, m)
+        };
+        if !is_siri {
+            if let Some((value, alpha)) = sweep_sample {
+                pill = pill.child(draw::sweep(value, now as f32, alpha, p.dark));
+            }
+            if layer > 0. {
+                pill = pill.child(div().opacity(layer).child(draw::waveform(heights, ink, m)));
+            }
+            if controls > 0. {
+                let left_inset = m.classic_control_inset(width, shift);
+                let right_inset = m.classic_control_inset(width, -shift);
+                pill = pill
+                    .child(
+                        row()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(px(left_inset))
+                            .child(self.control(Action::Cancel, p, controls, cx)),
+                    )
+                    .child(
+                        row()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .right(px(right_inset))
+                            .child(self.control(Action::Confirm, p, controls, cx)),
+                    );
+            }
+            if status > 0.
+                && let Some((slow, title, advance)) = &self.label
+            {
+                let area = (width - m.siri_status_inset).max(1.);
+                let left_px = (m.status_pad_x - m.classic_border).max(4.);
+                let mut message = row()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(area))
+                    .left(px(left_px))
+                    .justify_center()
+                    .overflow_hidden()
+                    .opacity(status);
+                if (*advance > area || *slow) && !self.reduced {
+                    let gap = m.status_marquee_gap;
+                    let offset = if *slow {
+                        let elapsed = self
+                            .started
+                            .map_or(0., |start| start.elapsed().as_secs_f32());
+                        ((elapsed - 4.2).max(0.) / 5.4).fract() * (advance + gap)
+                    } else {
+                        ((self.phase_at.elapsed().as_secs_f32() - 0.55).max(0.) * 34.)
+                            % (advance + gap)
+                    };
+                    message = message.child(
+                        row()
+                            .absolute()
+                            .left(px(-offset))
+                            .gap(px(gap))
+                            .flex_shrink_0()
+                            .child(line(title.clone(), m.status_font, ink))
+                            .child(line(title.clone(), m.status_font, ink)),
+                    );
+                } else if running && !self.lens.is_empty() && !self.reduced {
+                    let elapsed = self
+                        .started
+                        .map_or(0., |start| start.elapsed().as_secs_f32());
+                    let peak = Hsla::from(rgb(if p.dark { 0x93c5fd } else { 0x2563eb }));
+                    message = message.children(self.lens.iter().map(|(text, delay)| {
+                        let t = ((elapsed - delay) / 0.68).clamp(0., 1.);
+                        let ease = openless_capsule::motion::EASE_IN_OUT;
+                        let rise = ease.at(t / 0.32);
+                        let fall = ease.at((t - 0.32) / 0.68);
+                        let scale = 1. + 0.22 * rise - 0.16 * fall;
+                        let color = ink.blend(peak.opacity(rise - fall));
+                        motion::project(
+                            line(text.clone(), m.status_font, color),
+                            scale,
+                            Point::default(),
+                            0.78 + 0.22 * rise,
+                            false,
+                        )
+                    }));
+                } else {
+                    message = message.child(
+                        p.tabular(
+                            div()
+                                .max_w_full()
+                                .text_ellipsis()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_color(ink)
+                                .text_size(px(m.status_font))
+                                .line_height(px(m.status_line_height))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(title.clone()),
+                        ),
+                    );
+                }
+                pill = pill.child(message);
+            }
         }
         if running && self.frame.interactive && !self.frame.leaving {
             pill = self
@@ -575,18 +774,19 @@ impl Panel {
 
     fn badges(&self, p: Palette, offset: f32, cx: &Context<Self>) -> Div {
         let state = &self.frame.state;
+        let m = self.metrics;
         let mut row = row()
             .absolute()
             .bottom(px(offset))
-            .gap(px(6.))
+            .gap(px((6. * m.scale).round().max(4.)))
             .justify_center()
-            .max_w(px(444.));
+            .max_w(px(m.badge_row_max_width));
         let badge = |id: &'static str| {
             crate::widgets::row()
                 .id(id)
-                .gap(px(5.))
-                .px(px(10.))
-                .h(px(28.))
+                .gap(px(m.badge_gap))
+                .px(px(m.badge_pad_x))
+                .h(px(m.badge_height))
                 .rounded_full()
                 .bg(p.bg.opacity(0.96))
                 .border_1()
@@ -608,18 +808,18 @@ impl Panel {
                 let enabled = supports_picker && !state.warming;
                 row = row.child(
                     badge(id)
-                        .max_w(px(170.))
+                        .max_w(px(m.badge_max_width))
                         .overflow_hidden()
-                        .child(line(title, 12., p.blue))
+                        .child(line(title, m.status_font, p.blue))
                         .when(supports_picker, |d| {
                             d.child(
                                 crate::widgets::row()
-                                    .size(px(11.))
+                                    .size(px(m.badge_chev))
                                     .justify_center()
                                     .flex_shrink_0()
-                                    .child(icon(
+                                    .child(capsule_icon(
                                         "chevDown",
-                                        11.,
+                                        m.badge_chev,
                                         p.blue.opacity(if enabled { 1. } else { 0. }),
                                     )),
                             )
@@ -639,18 +839,18 @@ impl Panel {
         if let Some(title) = self.badge_cache.ref_title.clone() {
             row = row.child(
                 badge("refs")
-                    .child(icon("paperclip", 13., p.text))
-                    .child(line(title, 12., p.text)),
+                    .child(capsule_icon("paperclip", m.badge_icon, p.text))
+                    .child(line(title, m.status_font, p.text)),
             );
         }
         if let Some(err) = self.picker_notice.clone() {
             row = row.child(
                 badge("picker-error")
-                    .max_w(px(260.))
+                    .max_w(px(m.badge_error_max_width))
                     .overflow_hidden()
                     .border_color(p.red.opacity(0.45))
-                    .child(icon("alert", 13., p.red))
-                    .child(line(err, 12., p.red)),
+                    .child(capsule_icon("alert", m.badge_icon, p.red))
+                    .child(line(err, m.status_font, p.red)),
             );
         }
         row
@@ -659,8 +859,9 @@ impl Panel {
 
 impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        w.set_rem_size(px(16.));
-        self.reduced = platform::reduced_motion();
+        let m = self.metrics;
+        w.set_rem_size(px(m.rem_size));
+        self.reduced = window_manager::reduced_motion();
         let instant = Instant::now();
         let now = instant.duration_since(self.created).as_secs_f64();
         let dt = instant.duration_since(self.last).as_secs_f32();
@@ -671,8 +872,8 @@ impl Render for Panel {
         if state.selection_polish {
             let dark = self.dark(w);
             let notice_text = self.selection_notice_text();
-            let text_w = measure(w, notice_text.as_ref(), 13.);
-            let target_w = (text_w + 54.).clamp(116., 360.);
+            let text_w = measure(w, notice_text.as_ref(), m.selection_font);
+            let target_w = m.selection_notice_width(text_w);
             let motion = self.motion.update(&self.frame, now, target_w, None, self.reduced);
             self.rail.reset();
             self.scheduled = motion || (running && !self.reduced);
@@ -689,7 +890,7 @@ impl Render for Panel {
                 .size_full()
                 .items_center()
                 .justify_end()
-                .pb(px(16.))
+                .pb(px(m.stage_bottom_pad))
                 .child(motion::project(
                     self.selection_notice(now, dark, notice_w),
                     scale,
@@ -721,6 +922,18 @@ impl Render for Panel {
                 pal
             }
         };
+        let is_siri = self.style == CapsuleStyle::Siri;
+        let base_width = if is_siri {
+            m.siri_recording_width
+        } else {
+            m.classic_recording_width
+        };
+        let status_inset = if is_siri && running {
+            m.siri_status_inset_with_orb
+        } else {
+            m.siri_status_inset
+        };
+        let max_lens_advance = base_width - status_inset;
         if !recording
             && self
                 .label
@@ -728,9 +941,9 @@ impl Render for Panel {
                 .is_none_or(|(was_slow, _, _)| *was_slow != slow)
         {
             let title = self.title(slow);
-            let advance = measure(w, &title, 12.);
+            let advance = measure(w, &title, m.status_font);
             self.lens.clear();
-            if running && !slow && !self.reduced && advance <= 92. {
+            if running && !slow && !self.reduced && advance <= max_lens_advance {
                 let n = title.graphemes(true).count().saturating_sub(1).max(1) as f32;
                 self.lens
                     .extend(title.graphemes(true).enumerate().map(|(i, ch)| {
@@ -743,21 +956,24 @@ impl Render for Panel {
             }
             self.label = Some((slow, title.into(), advance));
         }
-        let target = if self.frame.leaving || state.warming {
-            68.
+        let target = if self.frame.leaving {
+            if is_siri {
+                m.siri_leaving_width
+            } else {
+                m.classic_leaving_width
+            }
+        } else if state.warming {
+            if is_siri {
+                m.siri_warming_width
+            } else {
+                m.classic_warming_width
+            }
         } else if let Some((_, _, advance)) = &self.label
             && state.phase == "error"
         {
-            (advance.ceil() + 28.).clamp(
-                116.,
-                if self.frame.state.text == "empty_transcript" {
-                    444.
-                } else {
-                    300.
-                },
-            )
+            m.error_pill_width(is_siri, *advance, self.frame.state.text == "empty_transcript")
         } else {
-            116.
+            base_width
         };
         let t = if self.reduced { 0. } else { now as f32 };
         let level = if state.warming {
@@ -771,6 +987,7 @@ impl Render for Panel {
         let has_text = self.frame.show_transcript
             && !self.frame.transcript_hidden
             && !self.frame.transcript.is_empty();
+        let caption_font = (self.frame.transcript_font_size * m.scale).clamp(11., 28.);
         let caption = if aurora {
             let present = super::rail::aurora_band_present(
                 self.frame.show_transcript,
@@ -786,7 +1003,7 @@ impl Render for Panel {
                 present,
                 settled,
                 &self.frame.transcript,
-                self.frame.transcript_font_size,
+                caption_font,
                 now,
                 dt,
                 self.reduced,
@@ -795,7 +1012,7 @@ impl Render for Panel {
             self.rail.update(
                 w,
                 &self.frame.transcript,
-                self.frame.transcript_font_size,
+                caption_font,
                 now,
                 dt,
                 self.reduced,
@@ -810,14 +1027,14 @@ impl Render for Panel {
             || state.reference_notice.is_some();
         let badge_y = if aurora {
             if self.rail.aurora_visible(now) {
-                super::rail::AURORA_BADGE_Y
+                m.badge_y_aurora
             } else {
-                72.
+                m.badge_y_base
             }
         } else if has_text {
-            132.
+            m.badge_y_rail
         } else {
-            72.
+            m.badge_y_base
         };
         let motion = self.motion.update(
             &self.frame,
@@ -826,23 +1043,38 @@ impl Render for Panel {
             has_badge.then_some(badge_y),
             self.reduced,
         );
-        let heights = self.motion.waveform.heights(
-            now,
-            level,
-            recording && !self.frame.leaving,
-            self.reduced,
-        );
+        let siri_sample = is_siri.then(|| {
+            self.siri.step(
+                now,
+                level,
+                recording && !self.frame.leaving,
+                state.warming,
+                running && !self.frame.leaving,
+                self.reduced,
+            )
+        });
+        let heights = if is_siri {
+            [0.; 11]
+        } else {
+            self.motion.waveform.heights(
+                now,
+                level,
+                recording && !self.frame.leaving,
+                self.reduced,
+            )
+        };
         let marquee = self
             .label
             .as_ref()
-            .is_some_and(|(slow, _, advance)| *slow || *advance > target - 24.);
+            .is_some_and(|(slow, _, advance)| *slow || *advance > target - status_inset);
         self.scheduled = motion
             || caption
+            || siri_sample.is_some_and(|s| s.animating)
             || (!self.reduced
                 && (marquee
                     || recording
                         && (state.warming
-                            || self.motion.waveform.settling()
+                            || (!is_siri && self.motion.waveform.settling())
                             || self.frame.sequence == 0)));
         if self.scheduled {
             w.request_animation_frame()
@@ -856,7 +1088,7 @@ impl Render for Panel {
             .size_full()
             .items_center()
             .justify_end()
-            .pb(px(16.));
+            .pb(px(m.stage_bottom_pad));
         if let Some(text) = self.badge_cache.rear_title.clone()
             && (recording || running)
             && !self.frame.leaving
@@ -864,20 +1096,20 @@ impl Render for Panel {
             let rear = row()
                 .id("rear")
                 .absolute()
-                .bottom(px(44.))
-                .min_w(px(60.))
-                .max_w(px(96.))
+                .bottom(px(m.rear_bottom))
+                .min_w(px(m.rear_min_width))
+                .max_w(px(m.rear_max_width))
                 .overflow_hidden()
                 .justify_center()
-                .px(px(10.))
-                .h(px(22.))
-                .pb(px(3.))
+                .px(px(m.badge_pad_x))
+                .h(px(m.rear_height))
+                .pb(px((3. * m.scale).round().max(2.)))
                 .rounded_full()
                 .bg(p.surface)
                 .border_1()
                 .border_color(p.line)
                 .child(
-                    line(text, 10., p.secondary)
+                    line(text, m.rear_font, p.secondary)
                         .flex_shrink()
                         .min_w_0()
                         .truncate(),
@@ -896,10 +1128,10 @@ impl Render for Panel {
             stage = stage.children(self.satellite.hide(w));
         }
         if aurora {
-            stage = stage.children(self.rail.render_aurora(w, p, now, self.reduced));
+            stage = stage.children(self.rail.render_aurora(w, p, now, self.reduced, m));
         }
         stage = stage.child(motion::project(
-            self.pill(p, now, heights, cx),
+            self.pill(p, now, heights, siri_sample, cx),
             scale,
             offset,
             opacity,
@@ -909,7 +1141,7 @@ impl Render for Panel {
             stage = stage.child(self.rail_surface.show(
                 (),
                 Effect::Badge,
-                self.rail.render(w, p, now, self.reduced),
+                self.rail.render(w, p, now, self.reduced, m),
                 w,
             ));
         } else {
@@ -945,7 +1177,11 @@ pub(super) fn wave_ink(p: Palette) -> Hsla {
     }
 }
 
-pub(super) fn control_face(action: Action, p: Palette) -> (Stateful<Div>, Hsla) {
+pub(super) fn control_face(
+    action: Action,
+    p: Palette,
+    metrics: CapsuleMetrics,
+) -> (Stateful<Div>, Hsla) {
     let confirm = action == Action::Confirm;
     let (bg, hover): (Hsla, Hsla) = if confirm {
         if p.dark {
@@ -965,20 +1201,20 @@ pub(super) fn control_face(action: Action, p: Palette) -> (Stateful<Div>, Hsla) 
     };
     let face = row()
         .id(if confirm { "confirm" } else { "cancel" })
-        .size(px(24.))
+        .size(px(metrics.button_size))
         .rounded_full()
         .justify_center()
         .flex_shrink_0()
         .bg(bg)
         .child(if confirm {
-            icon("check", 17., white())
+            capsule_icon("check", metrics.confirm_icon, white())
         } else {
-            icon("close", 15., close_ink)
+            capsule_icon("close", metrics.cancel_icon, close_ink)
         });
     (face, hover)
 }
 
-pub(super) fn pill_surface(width: f32, p: Palette) -> Stateful<Div> {
+pub(super) fn pill_surface(width: f32, p: Palette, metrics: CapsuleMetrics) -> Stateful<Div> {
     let (bg, border): (Hsla, Hsla) = if p.dark {
         (p.bg.opacity(0.95), white().opacity(0.14))
     } else {
@@ -990,7 +1226,7 @@ pub(super) fn pill_surface(width: f32, p: Palette) -> Stateful<Div> {
         .justify_center()
         .flex_shrink_0()
         .w(px(width))
-        .h(px(32.))
+        .h(px(metrics.classic_pill_height))
         .border_1()
         .border_color(border)
         .bg(bg)

@@ -20,11 +20,19 @@ impl Workspace {
                 let next = updates.borrow_and_update().clone();
                 if view
                     .update(cx, |s, cx| {
-                        if let Some(support) = &mut s.settings.models.support
+                        let refresh_models = if let Some(support) = &mut s.settings.models.support
                             && next.revision > support.status.revision
                         {
+                            let changed = next.phase != support.status.phase
+                                && matches!(next.phase, Phase::Ready | Phase::Removed);
                             support.status = next;
                             cx.notify();
+                            changed && s.on_models()
+                        } else {
+                            false
+                        };
+                        if refresh_models {
+                            s.fetch_models(cx);
                         }
                     })
                     .is_err()
@@ -41,6 +49,22 @@ impl Workspace {
         });
         self.work(cx, async move { Ok(inspect.await?) }, |s, result, cx| {
             if s.on_models()
+                && s.settings.models.support.is_some()
+                && let Err(e) = result
+            {
+                s.toast(e.to_string(), true, cx);
+            }
+        });
+    }
+
+    pub(super) fn inspect_library(&self, cx: &mut Context<Self>) {
+        let Some(support) = &self.settings.models.support else {
+            return;
+        };
+        let inspect = support.api.inspect();
+        self.work(cx, async move { Ok(inspect.await?) }, |s, result, cx| {
+            if s.on_models()
+                && s.settings.models.support.is_some()
                 && let Err(e) = result
             {
                 s.toast(e.to_string(), true, cx);

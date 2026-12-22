@@ -3,14 +3,21 @@ mod cards;
 mod control;
 mod draw;
 pub(crate) mod panel;
-pub(crate) mod platform;
 mod rail;
 mod regions;
 mod selection;
+mod siri;
 mod transition;
-pub(crate) use platform::{reduced_motion, transitions_disabled};
+pub(crate) use crate::window_manager::{reduced_motion, transitions_disabled};
 
-use crate::{Desktop, locale::Language, shell::Workspace};
+use crate::{
+    Desktop,
+    locale::Language,
+    shell::Workspace,
+    window_manager::{
+        self, BASE_STAGE_WIDTH, CapsuleMetrics, ManagedOverlay, OverlayAnchor, logical_size_ceil,
+    },
+};
 use gpui::{prelude::*, *};
 use openless_capsule::{CapsulePopupState, Frame, ThemeMode, TranscriptStyle, style_menu};
 use openless_core::{
@@ -23,12 +30,23 @@ use panel::Panel;
 use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
 use unicode_segmentation::UnicodeSegmentation;
 
-const STAGE_WIDTH: f32 = 460.;
+const STAGE_WIDTH: f32 = BASE_STAGE_WIDTH;
 
 pub(crate) fn display_mode(prefs: &UserPreferences) -> CapsuleDisplayMode {
     prefs
         .capsule_display_mode_v2
         .unwrap_or(prefs.capsule_display_mode)
+}
+
+pub(crate) fn normalize_style(style: CapsuleStyle) -> CapsuleStyle {
+    match style {
+        CapsuleStyle::Siri => CapsuleStyle::Siri,
+        CapsuleStyle::Classic | CapsuleStyle::Typeless => CapsuleStyle::Classic,
+    }
+}
+
+pub(crate) fn capsule_style(prefs: &UserPreferences) -> CapsuleStyle {
+    normalize_style(prefs.capsule_style)
 }
 
 fn transcript_size(prefs: &UserPreferences) -> f32 {
@@ -62,13 +80,15 @@ pub struct Overlay {
     selection_request: u64,
     pub(crate) selection_inflight: u32,
     selection_pending: Option<SessionId>,
-    windows: Vec<WindowHandle<Panel>>,
+    windows: Vec<ManagedOverlay<Panel>>,
     owner: Option<SessionId>,
     audio: Option<SessionId>,
     frame: Option<Rc<Frame>>,
     screens: Vec<(DisplayId, Bounds<Pixels>)>,
     display_mode: Option<CapsuleDisplayMode>,
     aurora_stage: Option<bool>,
+    scale_bits: u32,
+    style: CapsuleStyle,
     language: &'static str,
     meter: Rc<Cell<f32>>,
     transcript: TranscriptAccumulator,
@@ -84,6 +104,7 @@ impl Overlay {
         let mut consumed = false;
         for window in &self.windows {
             consumed |= window
+                .handle
                 .update(cx, |panel, _, cx| panel.dismiss_picker(id, cx))
                 .unwrap_or(false);
         }
@@ -92,7 +113,7 @@ impl Overlay {
 
     pub(crate) fn style_menu_event(&self, event: style_menu::Event, cx: &mut App) {
         if let Some(window) = self.windows.first() {
-            let _ = window.update(cx, |panel, _, cx| match event {
+            let _ = window.handle.update(cx, |panel, _, cx| match event {
                 style_menu::Event::Request(request) => panel.accept_request(&request, cx),
                 event => panel.menu_event(event, cx),
             });
@@ -110,10 +131,13 @@ impl Overlay {
     pub(crate) fn selection_active(&self) -> bool {
         self.selection.is_some()
     }
+    pub(crate) fn is_visible(&self) -> bool {
+        !self.windows.is_empty()
+    }
     fn close(&mut self, cx: &mut App) {
         style_menu::refresh();
-        for handle in self.windows.drain(..) {
-            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        for overlay in self.windows.drain(..) {
+            overlay.close(cx);
         }
         self.owner = None;
         self.caption_hidden = None;
@@ -121,42 +145,55 @@ impl Overlay {
         self.screens.clear();
         self.display_mode = None;
         self.aurora_stage = None;
+        self.scale_bits = 0;
+        self.style = CapsuleStyle::Classic;
         self.meter.set(0.);
         self.preview = false;
         self.transcript = TranscriptAccumulator::default();
         self.transcript_through = 0;
     }
+    #[allow(clippy::too_many_arguments)]
     fn show(
         &mut self,
         frame: Frame,
+        style: CapsuleStyle,
+        scale: f32,
         desktop: &Arc<Desktop>,
         prefs: &UserPreferences,
         lang: Language,
         cx: &mut App,
     ) {
+        let style = normalize_style(style);
+        let metrics = CapsuleMetrics::for_scale(scale);
+        let scale_bits = metrics.scale.to_bits();
         let mode = display_mode(prefs);
         let switched = self
             .frame
             .as_ref()
             .is_none_or(|old| old.session_id != frame.session_id);
         let aurora = uses_aurora_stage(&frame);
+        let scale_changed = self.scale_bits != scale_bits;
         let relocate = switched
+            || scale_changed
             || self.display_mode != Some(mode)
             || self.aurora_stage != Some(aurora)
             || self.windows.len() != self.screens.len()
             || self.windows.is_empty();
         let screens = relocate.then(|| {
-            platform::targets(mode, cx)
+            window_manager::targets(mode, cx)
                 .into_iter()
-                .map(|display| (display.id(), platform::work_area(display.as_ref())))
+                .map(|display| (display.id(), window_manager::work_area(display.as_ref())))
                 .collect::<Vec<_>>()
         });
         let redraw = self.windows.is_empty()
             || self.windows.len() != self.screens.len()
+            || scale_changed
             || self.aurora_stage != Some(aurora)
             || screens.as_ref().is_some_and(|s| s != &self.screens);
         self.display_mode = Some(mode);
         self.aurora_stage = Some(aurora);
+        self.scale_bits = scale_bits;
+        self.style = style;
         self.language = lang.code;
         self.meter.set(frame.state.audio_level.unwrap_or_default());
         let frame = Rc::new(frame);
@@ -164,72 +201,74 @@ impl Overlay {
             if let Some(screens) = screens {
                 self.screens = screens
             }
-            for handle in self.windows.drain(..) {
-                let _ = handle.update(cx, |_, w, _| w.remove_window());
+            for overlay in self.windows.drain(..) {
+                overlay.close(cx);
             }
-            let height = if aurora { rail::AURORA_STAGE_HEIGHT } else { 172. };
+            let height = if aurora {
+                metrics.aurora_stage_height
+            } else {
+                metrics.stage_height
+            };
             for (display, screen) in self.screens.iter().copied() {
+                let screen_w = f32::from(screen.size.width);
                 let width = if aurora {
-                    px(rail::aurora_stage_width(f32::from(screen.size.width)))
+                    rail::aurora_stage_width(screen_w)
+                        .max(metrics.stage_width)
+                        .min(screen_w)
                 } else {
-                    px(STAGE_WIDTH).min(screen.size.width)
+                    metrics.stage_width.min(screen_w)
                 };
-                let origin = point(
-                    screen.origin.x + (screen.size.width - width) * 0.5,
-                    screen.bottom() - px(height),
-                );
-                let options = WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                        origin,
-                        size(width, px(height)),
-                    ))),
-                    titlebar: None,
-                    kind: WindowKind::PopUp,
-                    #[cfg(target_os = "linux")]
-                    window_decorations: Some(WindowDecorations::Client),
-                    focus: false,
-                    show: !cfg!(windows),
-                    is_movable: false,
-                    is_resizable: false,
-                    is_minimizable: false,
-                    display_id: Some(display),
-                    window_background: WindowBackgroundAppearance::Transparent,
-                    app_id: Some("OpenLess".into()),
-                    ..Default::default()
-                };
-                match cx.open_window(options, |window, cx| {
-                    platform::prepare(window, display, size(width, px(height)), None, cx);
-                    cx.new(|_| Panel::new(desktop.clone(), frame.clone(), lang, self.meter.clone()))
-                }) {
-                    Ok(handle) => self.windows.push(handle),
+                let stage_size = logical_size_ceil(width, height);
+                match window_manager::open_popup_overlay(
+                    display,
+                    screen,
+                    stage_size,
+                    OverlayAnchor::BottomCenter,
+                    cx,
+                    |_, cx| {
+                        cx.new(|_| {
+                            let mut panel =
+                                Panel::new(desktop.clone(), frame.clone(), lang, self.meter.clone());
+                            panel.set_style(style);
+                            panel.set_scale(metrics.scale);
+                            panel
+                        })
+                    },
+                ) {
+                    Ok(overlay) => self.windows.push(overlay),
                     Err(err) => log::warn!("Capsule window: {err}"),
                 }
             }
         } else {
-            #[cfg(windows)]
-            let mut screens = self.screens.iter();
-            self.windows.retain(|win| {
-                #[cfg(windows)]
-                let screen = screens.next();
-                win.update(cx, |panel, _w, cx| {
-                    #[cfg(windows)]
-                    if switched && let Some((display, _)) = screen {
-                        platform::reposition(_w, *display, cx);
-                    }
-                    panel.present(frame.clone(), lang);
-                    cx.notify();
-                })
-                .is_ok()
+            self.windows.retain(|overlay| {
+                if switched {
+                    overlay.reposition(cx);
+                }
+                overlay
+                    .handle
+                    .update(cx, |panel, _, cx| {
+                        panel.present(frame.clone(), lang);
+                        panel.set_style(style);
+                        panel.set_scale(metrics.scale);
+                        cx.notify();
+                    })
+                    .is_ok()
             });
         }
         self.frame = Some(frame);
         self.pending_picker(cx);
     }
     fn refresh(&mut self, l: Language, cx: &mut App) {
+        let style = self.style;
+        let scale = f32::from_bits(self.scale_bits);
         if let Some(frame) = &self.frame {
-            for handle in &self.windows {
-                let _ = handle.update(cx, |panel, _, cx| {
+            for overlay in &self.windows {
+                let _ = overlay.handle.update(cx, |panel, _, cx| {
                     panel.present(frame.clone(), l);
+                    panel.set_style(style);
+                    if self.scale_bits != 0 {
+                        panel.set_scale(scale);
+                    }
                     cx.notify();
                 });
             }
@@ -253,6 +292,10 @@ fn phase(state: D) -> Phase {
     }
 }
 fn payload(state: &State) -> CapsulePayload {
+    payload_with_style(state, CapsuleStyle::Classic)
+}
+
+fn payload_with_style(state: &State, style: CapsuleStyle) -> CapsulePayload {
     CapsulePayload {
         state: phase(state.phase),
         session_id: state.session_id.map(|id| id.to_string()),
@@ -264,7 +307,7 @@ fn payload(state: &State) -> CapsulePayload {
         operating: false,
         selection_polish: false,
         qa: false,
-        capsule_style: CapsuleStyle::Classic,
+        capsule_style: normalize_style(style),
         inserted_chars: None,
         style_pack_id: state.style_pack_id.clone(),
         style_pack_name: state.style_pack_name.clone(),
@@ -378,6 +421,10 @@ impl Workspace {
             return false;
         };
         let current = &frame.state;
+        let current_scale_bits =
+            CapsuleMetrics::for_scale(window_manager::effective_capsule_scale(&self.scale))
+                .scale
+                .to_bits();
         if frame.leaving
             || current.phase != "recording"
             || current.selection_polish
@@ -392,6 +439,8 @@ impl Workspace {
             || frame.transcript_font_size != transcript_size(&self.prefs)
             || frame.transcript_style != transcript_style(&self.prefs)
             || overlay.display_mode != Some(display_mode(&self.prefs))
+            || overlay.style != capsule_style(&self.prefs)
+            || overlay.scale_bits != current_scale_bits
         {
             return false;
         }
@@ -424,8 +473,9 @@ impl Workspace {
         };
         let previous = overlay.meter.replace(level);
         if previous != level {
-            overlay.windows.retain(|handle| {
-                handle
+            overlay.windows.retain(|overlay| {
+                overlay
+                    .handle
                     .update(cx, |panel, _, cx| panel.request_level(cx))
                     .is_ok()
             });
@@ -495,6 +545,8 @@ impl Workspace {
                     self.desktop.platform.reference_feedback(id);
             }
         }
+        let style = capsule_style(&self.prefs);
+        payload.capsule_style = style;
         let mut frame = make_frame(payload, seq, &self.prefs);
         if !selection_notice {
             if frame.state.translation_active {
@@ -518,9 +570,17 @@ impl Workspace {
             }
             project_jobs(&mut frame, &self.overlay.jobs);
         }
+        let scale = window_manager::effective_capsule_scale(&self.scale);
         self.overlay.epoch += 1;
-        self.overlay
-            .show(frame, &self.desktop, &self.prefs, self.lang, cx);
+        self.overlay.show(
+            frame,
+            style,
+            scale,
+            &self.desktop,
+            &self.prefs,
+            self.lang,
+            cx,
+        );
         match state {
             Phase::Error => self.dismiss_after(3200, cx),
             Phase::Done => self.dismiss_after(2500, cx),
@@ -557,8 +617,17 @@ impl Workspace {
                 frame.transcript_font_size = transcript_size(&self.prefs);
                 frame.transcript_style = transcript_style(&self.prefs);
                 frame.theme = theme(&self.prefs);
-                self.overlay
-                    .show(frame, &self.desktop, &self.prefs, self.lang, cx);
+                let style = capsule_style(&self.prefs);
+                let scale = window_manager::effective_capsule_scale(&self.scale);
+                self.overlay.show(
+                    frame,
+                    style,
+                    scale,
+                    &self.desktop,
+                    &self.prefs,
+                    self.lang,
+                    cx,
+                );
             }
             return;
         }
@@ -1057,17 +1126,26 @@ impl Workspace {
             ..Default::default()
         };
         self.overlay.preview = true;
-        let mut frame = make_frame(payload(&state), 0, &self.prefs);
+        let style = capsule_style(&self.prefs);
+        let mut frame = make_frame(payload_with_style(&state, style), 0, &self.prefs);
         frame.interactive = false;
         let caption = self.t("overview.guide.tryDictationTitle");
-        let stream = frame.show_transcript && !platform::reduced_motion();
+        let stream = frame.show_transcript && !window_manager::reduced_motion();
         if !stream {
             frame.transcript = caption.to_string();
         }
+        let scale = window_manager::effective_capsule_scale(&self.scale);
         self.overlay.epoch += 1;
         self.overlay.owner = state.session_id;
-        self.overlay
-            .show(frame, &self.desktop, &self.prefs, self.lang, cx);
+        self.overlay.show(
+            frame,
+            style,
+            scale,
+            &self.desktop,
+            &self.prefs,
+            self.lang,
+            cx,
+        );
         let epoch = self.overlay.epoch;
         cx.spawn(async move |view, cx| {
             let start = std::time::Instant::now();
@@ -1156,8 +1234,11 @@ fn transcript_tail(value: &str, limit: usize) -> String {
 
 pub(crate) struct Preview {
     waveform: openless_capsule::motion::Waveform,
+    siri: siri::SiriState,
     start: std::time::Instant,
     aurora: Cell<bool>,
+    style: Cell<CapsuleStyle>,
+    rendered_style: CapsuleStyle,
 }
 
 impl Preview {
@@ -1165,12 +1246,19 @@ impl Preview {
         Self {
             start: std::time::Instant::now(),
             waveform: Default::default(),
+            siri: Default::default(),
             aurora: Cell::new(false),
+            style: Cell::new(CapsuleStyle::Classic),
+            rendered_style: CapsuleStyle::Classic,
         }
     }
 
     pub fn set_aurora(&self, aurora: bool) {
         self.aurora.set(aurora);
+    }
+
+    pub fn set_style(&self, style: CapsuleStyle) {
+        self.style.set(normalize_style(style));
     }
 }
 
@@ -1178,18 +1266,29 @@ impl Render for Preview {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::widgets::{col, dp, row};
         use openless_capsule::Action;
-        let reduced = platform::reduced_motion();
+        let style = self.style.get();
+        if self.rendered_style != style {
+            self.rendered_style = style;
+            self.start = std::time::Instant::now();
+            self.waveform = Default::default();
+            self.siri.reset();
+        }
+        let reduced = window_manager::reduced_motion();
         let time = self.start.elapsed().as_secs_f64().min(2.);
         if !reduced && time < 2. && w.is_window_active() {
             w.request_animation_frame();
         }
+        let preview_scale = (f32::from(w.rem_size()) / 16.).clamp(0.75, 1.25);
+        let metrics = CapsuleMetrics::for_scale(preview_scale);
         let p = crate::widgets::Palette::new(gpui_component::Theme::global(cx).is_dark());
         let mini_aurora = self.aurora.get().then(|| {
             let (_, violet, _, border_alpha) = rail::aurora_colors(p.dark);
+            let mini_w = (132. * preview_scale).round();
+            let mini_h = (18. * preview_scale).round().max(14.);
             div()
                 .relative()
-                .w(px(132.))
-                .h(px(18.))
+                .w(px(mini_w))
+                .h(px(mini_h))
                 .rounded_full()
                 .overflow_hidden()
                 .border_1()
@@ -1200,8 +1299,73 @@ impl Render for Preview {
                     spread_radius: px(-2.),
                     color: violet.opacity(if p.dark { 0.42 } else { 0.28 }),
                 }])
-                .child(rail::aurora_gradient_halves(p.dark, 66.))
+                .child(rail::aurora_gradient_halves(p.dark, mini_w * 0.5))
         });
+        let pill = if style == CapsuleStyle::Siri {
+            let level = if reduced || time >= 2. {
+                0.24
+            } else {
+                0.24 + 0.14 * (time * 3.8).sin() as f32
+            };
+            let sample = self
+                .siri
+                .step(time, level, true, false, false, reduced || time >= 2.);
+            let inset = metrics.siri_button_inset;
+            let content = div()
+                .relative()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    row()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(px(inset))
+                        .child(siri::control_face(false, p.dark, metrics).0),
+                )
+                .child(siri::waveform(sample, p.dark, metrics))
+                .child(
+                    row()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right(px(inset))
+                        .child(siri::control_face(true, p.dark, metrics).0),
+                );
+            siri::pill_surface(
+                metrics.siri_recording_width,
+                sample,
+                siri::SiriMood::Active,
+                p.dark,
+                metrics,
+                content,
+            )
+        } else {
+            panel::pill_surface(metrics.classic_recording_width, p, metrics)
+                .child(
+                    row()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(px(metrics.button_inset))
+                        .child(panel::control_face(Action::Cancel, p, metrics).0),
+                )
+                .child(draw::waveform(
+                    self.waveform.heights(time, 0.2, true, reduced),
+                    panel::wave_ink(p),
+                    metrics,
+                ))
+                .child(
+                    row()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right(px(metrics.button_inset))
+                        .child(panel::control_face(Action::Confirm, p, metrics).0),
+                )
+        };
         row()
             .id("recording-sample")
             .w(dp(256.))
@@ -1215,43 +1379,47 @@ impl Render for Preview {
                 if *on {
                     s.start = std::time::Instant::now();
                     s.waveform = Default::default();
+                    s.siri.reset();
                     cx.notify();
                 }
             }))
             .child(
                 col()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px((8. * preview_scale).round().max(6.)))
                     .children(mini_aurora)
-                    .child(
-                        panel::pill_surface(116., p)
-                            .child(
-                                panel::control_face(Action::Cancel, p)
-                                    .0
-                                    .absolute()
-                                    .left(px(3.))
-                                    .top(px(3.)),
-                            )
-                            .child(draw::waveform(
-                                self.waveform.heights(time, 0.2, true, reduced),
-                                panel::wave_ink(p),
-                            ))
-                            .child(
-                                panel::control_face(Action::Confirm, p)
-                                    .0
-                                    .absolute()
-                                    .right(px(3.))
-                                    .top(px(3.)),
-                            ),
-                    ),
+                    .child(pill),
             )
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{make_frame, payload, uses_aurora_stage};
-    use openless_core::{CapsuleTranscriptStyle, DictationStateSnapshot as State, UserPreferences};
+    use super::{
+        capsule_style, make_frame, normalize_style, payload, payload_with_style, uses_aurora_stage,
+    };
+    use openless_core::{
+        CapsuleStyle, CapsuleTranscriptStyle, DictationStateSnapshot as State, UserPreferences,
+    };
+
+    #[test]
+    fn capsule_style_reads_prefs_and_normalizes_legacy_typeless() {
+        let mut prefs = UserPreferences::default();
+        assert_eq!(capsule_style(&prefs), CapsuleStyle::Classic);
+        assert_eq!(
+            payload_with_style(&State::default(), capsule_style(&prefs)).capsule_style,
+            CapsuleStyle::Classic
+        );
+
+        prefs.capsule_style = CapsuleStyle::Siri;
+        assert_eq!(capsule_style(&prefs), CapsuleStyle::Siri);
+        assert_eq!(
+            payload_with_style(&State::default(), capsule_style(&prefs)).capsule_style,
+            CapsuleStyle::Siri
+        );
+
+        assert_eq!(normalize_style(CapsuleStyle::Typeless), CapsuleStyle::Classic);
+    }
 
     #[test]
     fn aurora_stage_is_gated_on_aurora_style_and_enabled_transcript() {

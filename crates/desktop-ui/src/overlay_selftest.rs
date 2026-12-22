@@ -241,6 +241,17 @@ pub fn run() {
 
         if let Ok(window) = window_res {
             let window: AnyWindowHandle = window.into();
+            // Opening and activating the main window must never bring out the recording capsule (#1703).
+            assert!(
+                !view.read(cx).overlay.is_visible(),
+                "opening main workspace window must not spawn the recording capsule"
+            );
+            view.update(cx, |ws, cx| ws.activated(cx));
+            assert!(
+                !view.read(cx).overlay.is_visible(),
+                "activating main workspace window must not spawn the recording capsule"
+            );
+
             // Render initial workspace frame with no notifications.
             window
                 .update(cx, |_, w, cx| {
@@ -597,6 +608,42 @@ pub fn run() {
                     aurora_any
                         .update(cx, |_, w, cx| w.draw(cx).clear())
                         .unwrap_or_else(|err| panic!("draw Aurora panel ({phase}/{theme:?}): {err}"));
+                }
+                // Exercise Classic & Siri (#1657) capsule layouts across 0.80 / 1.00 / 1.25 scale (#1696).
+                for style in [
+                    openless_core::CapsuleStyle::Classic,
+                    openless_core::CapsuleStyle::Siri,
+                ] {
+                    for scale in [0.80_f32, 1.00, 1.25] {
+                        for (phase, selection_polish, text) in [
+                            ("recording", false, ""),
+                            ("polishing", false, ""),
+                            ("error", false, "Network connection timed out"),
+                            ("polishing", true, "Polishing selection"),
+                        ] {
+                            aurora_win
+                                .update(cx, |panel, _, _| {
+                                    let mut next = (*aurora_frame).clone();
+                                    next.show_transcript = false;
+                                    next.transcript_style = openless_capsule::TranscriptStyle::Default;
+                                    next.state.phase = phase.into();
+                                    next.state.selection_polish = selection_polish;
+                                    next.state.text = text.into();
+                                    next.theme = openless_capsule::ThemeMode::Dark;
+                                    panel.set_style(style);
+                                    panel.set_scale(scale);
+                                    panel.present(Rc::new(next), crate::locale::Language::new("zh-CN"));
+                                })
+                                .expect("update scaled panel frame");
+                            aurora_any
+                                .update(cx, |_, w, cx| w.draw(cx).clear())
+                                .unwrap_or_else(|err| {
+                                    panic!(
+                                        "draw scaled panel ({style:?}, scale={scale}, phase={phase}, sel={selection_polish}): {err}"
+                                    )
+                                });
+                        }
+                    }
                 }
                 let _ = aurora_any.update(cx, |_, w, _| w.remove_window());
             }

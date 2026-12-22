@@ -133,8 +133,11 @@ impl Workspace {
             .iter()
             .find(|engine| engine.settings.runtime == target.runtime)
             .map(|e| e.settings.mirror);
+        state.detail_seq = state.detail_seq.wrapping_add(1);
+        let request = state.detail_seq;
         state.detail = Some(Detail {
             target: target.clone(),
+            request,
             card: None,
             info: None,
             loading: true,
@@ -155,7 +158,7 @@ impl Workspace {
                     .models
                     .detail
                     .as_mut()
-                    .filter(|d| d.target == current)
+                    .filter(|d| d.target == current && d.request == request)
                 {
                     detail.loading = false;
                     if let Ok((info, card)) = result {
@@ -881,12 +884,7 @@ impl Workspace {
                     }))
             }),
         );
-        content = content.child(
-            row().justify_between().child(tabs).child(
-                p.tool("reload-models", "refresh", self.t("localAsr.reloadCatalog"))
-                    .on_press(self.click(cx, |s, _, cx| s.fetch_models(cx))),
-            ),
-        );
+        content = content.child(row().child(tabs));
         for (index, engine) in m
             .engines
             .iter()
