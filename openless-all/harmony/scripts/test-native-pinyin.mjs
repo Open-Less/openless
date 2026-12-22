@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { NativePinyin } from '../entry/src/main/ets/inputmethod/NativePinyin.ts';
+import { NativePinyin, loadPinyinPriors, selectionRows, spellingRows } from '../entry/src/main/ets/inputmethod/NativePinyin.ts';
 
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -50,4 +50,45 @@ for (const learning of [true, false]) {
 const broken = new NativePinyin('native:2', async () => '{"ok":false}', false, pinyinComplete);
 await assert.rejects(broken.request('key', '110'));
 assert.equal((await broken.request('state')).input, '');
+// Regression: default simplified/common candidates lead, rare rows stay
+// selectable, encoding/partial consumption and abbreviation order unchanged.
+// Priors are the same group shape the shipped index loads (see stage script).
+const rows = words => words.map((text, i) => ({ text, consume_end: 1, id: String(i) }));
+loadPinyinPriors([
+  ['l', '了', '来', '里', '两'],
+  ['li', '里', '力', '理', '李', '丽'],
+  ['ling', '令', '灵', '领'],
+  [':nh', '你好']
+]);
+// Single initial previously returned ranked untouched: rare native leader
+// kept the default away from space; the staged prior now leads instead.
+assert.deepEqual(selectionRows('l', rows(['啦', '老', '两', '里', '来', '了']), pinyinComplete).map(r => r.text),
+  ['两', '里', '来', '了', '啦', '老']);
+// A native leader already inside the prior block keeps first place.
+assert.deepEqual(selectionRows('l', rows(['两', '啦', '里', '了']), pinyinComplete).map(r => r.text),
+  ['两', '里', '了', '来', '啦']);
+// Missing prior singles are injected with full consumption, not dropped.
+assert.deepEqual(selectionRows('l', rows(['啦']), pinyinComplete).map(r => r.text),
+  ['了', '来', '里', '两', '啦']);
+assert.ok(selectionRows('l', rows(['啦']), pinyinComplete).every(r => r.consume_end === 1));
+// Exact syllable: common block leads, rare native rows remain selectable.
+assert.deepEqual(selectionRows('li', rows(['丽', '䁖', '㑩', '俐']), pinyinComplete).map(r => r.text),
+  ['里', '力', '理', '李', '丽', '䁖', '㑩', '俐']);
+// Partial-consumption rows are never promoted over the full boundary:
+// injected full-consumption priors lead, partial 里/冷 stay selectable.
+const partial = [
+  { text: '里', consume_end: 1 }, { text: '冷', consume_end: 1 }, { text: '丽', consume_end: 2 }
+];
+assert.deepEqual(selectionRows('li', partial, pinyinComplete).map(r => r.text),
+  ['力', '理', '李', '丽', '里', '冷']);
+// Abbreviation rescue keeps its first-page guard: pos < 6 is untouched.
+assert.deepEqual(spellingRows('nh', rows(['你会', '内涵', '你好']), r => r.text, pinyinComplete).map(r => r.text),
+  ['你会', '内涵', '你好']);
+loadPinyinPriors([]);
+// The release index does not include consonant-only keys.
+const singles = selectionRows('l', rows(['裡', '䁖', '来']), pinyinComplete).map(r => r.text);
+assert.equal(singles[0], '来');
+assert.ok(singles.indexOf('里') < singles.indexOf('裡'));
+assert.deepEqual(singles.slice(-2), ['裡', '䁖']);
 console.log('Native pinyin selection, pending write, context and partial consumption PASS');
+console.log('Default simplified/common pinyin candidate regression PASS');

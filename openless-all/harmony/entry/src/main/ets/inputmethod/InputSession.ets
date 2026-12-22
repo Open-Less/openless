@@ -3739,23 +3739,37 @@ class InputSession {
   enter(): void {
     this.playKeySound('function');
     if(this.liveQuarantined)return;
-    if(this.live){const controller=this.live;if(!controller.canHandoff()){if(controller.hasDraft())controller.confirm();else imeStorage.setOrCreate('status','事务输入准备中，请稍后');return;}controller.handoff().then((ok:boolean)=>{if(ok&&this.live===controller){this.stopLive();this.enter();}}).catch(()=>{});return;}
+    if (this.live) {
+      const controller = this.live;
+      if (!controller.canHandoff()) {
+        if (controller.hasDraft()) controller.commitRawForLanguageSwitch().catch(() => {});
+        else imeStorage.setOrCreate('status', '事务输入准备中，请稍后');
+        return;
+      }
+      controller.handoff().then((ok: boolean) => {
+        if (ok && this.live === controller) { this.stopLive(); this.enter(); }
+      }).catch(() => {});
+      return;
+    }
     const action = this.action;
     const generation = this.generation;
     const epoch = this.queueEpoch;
     this.perform('enter', async (client: inputMethodEngine.InputClient): Promise<boolean> => {
       if (this.encoding && this.rimeSession) {
-        const state = await rimeRequest('key', this.rimeSession, '65293');
-        if (generation !== this.generation || client !== this.client || epoch !== this.queueEpoch) return false;
-        const composedDigits = this.compositionDigits;
-        if (state.commit) this.compositionDigits = '';
+        // Resolve after preceding letters, but finish this write before later keystrokes.
+        const revision = this.preeditActionRevision(imeStorage.get<string>('preedit') || '');
+        const raw = this.encoding + this.compositionDigits;
+        if (revision < 0 || raw.length > 512) return false;
+        const session = this.rimeSession;
+        const state = await rimeRequest('external', session, revision.toString() + '@' + raw);
+        if (generation !== this.generation || client !== this.client || epoch !== this.queueEpoch || session !== this.rimeSession) return false;
+        if (state.commit !== raw) return false;
+        this.compositionDigits = '';
         this.publish(state);
-        if (state.commit) {
-          if (!await this.writeText(client, state.commit + composedDigits)) return false;
-          if (generation !== this.generation || client !== this.client || epoch !== this.queueEpoch) return false;
-          const acknowledged = await rimeRequest('ack', this.rimeSession);
-          if (generation === this.generation && client === this.client && epoch === this.queueEpoch) this.publish(acknowledged);
-        }
+        if (!await this.writeText(client, raw)) return false;
+        if (generation !== this.generation || client !== this.client || epoch !== this.queueEpoch || session !== this.rimeSession) return false;
+        const acknowledged = await rimeRequest('ack', session);
+        if (generation === this.generation && client === this.client && epoch === this.queueEpoch && session === this.rimeSession) this.publish(acknowledged);
         return true;
       }
       return action === inputMethodEngine.ENTER_KEY_TYPE_UNSPECIFIED || action === inputMethodEngine.ENTER_KEY_TYPE_NEWLINE ?

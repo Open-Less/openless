@@ -65,6 +65,37 @@ test('permission denied and empty ASR remain visible; never write', async () => 
   await session.startVoice(true); session.releaseVoiceHold(); await flush();
   assert.equal(state.voicePhase, 'error'); assert.match(state.status, /未识别/); assert.deepEqual(writes, []);
 });
+test('enter writes raw spelling once before ack, never the first candidate or a stale target', async () => {
+  const calls = [], writes = [];
+  const session = methods('inputmethod/InputSession', '  enter(): void {', '  retryCommit(): void {', {
+    imeStorage: { get: () => 'ni hao' }, inputMethodEngine: { ENTER_KEY_TYPE_UNSPECIFIED: 0 },
+    rimeRequest: async (op, id, arg) => {
+      calls.push([op, arg]);
+      return { commit: op === 'external' ? arg.split('@')[1] : '' };
+    }
+  });
+  Object.assign(session, { action: 0, encoding: 'nihao', rimeSession: 'native:1', compositionDigits: '2',
+    client: {}, playKeySound() {}, perform(kind, op) { this.run = op; }, preeditActionRevision: () => 7,
+    publish() {}, writeText: async (_, text) => { writes.push(text); return true; } });
+  session.enter();
+  assert.equal(await session.run(session.client), true);
+  assert.deepEqual(calls, [['external', '7@nihao2'], ['ack', undefined]]);
+  assert.deepEqual(writes, ['nihao2']);
+  session.enter();
+  const pending = session.run(session.client);
+  session.client = {};
+  assert.equal(await pending, false);
+  assert.equal(calls.length, 3);
+  session.encoding = '';
+  session.enter();
+  assert.equal(await session.run(session.client), true);
+  assert.deepEqual(writes, ['nihao2', '\n']);
+  let raw = 0;
+  session.live = { canHandoff: () => false, hasDraft: () => true, commitRawForLanguageSwitch: async () => { raw++; } };
+  session.enter();
+  assert.equal(raw, 1);
+});
+
 test('explicit translation requires review; uncertain dispatch never retries', async () => {
   const { session, state, writes } = setup();
   session.client.insertText = async t => { writes.push(t); throw Error('unknown'); };

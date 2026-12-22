@@ -34,8 +34,8 @@ function displayRun(run: string, complete: (part: string) => boolean): string {
   for (let i = 0; i < run.length; i = next[i]) parts.push(run.slice(i, next[i]));
   return parts.join(' ');
 }
-// Older dictionaries may fill the entire completion pool with phrases. Only
-// use local rows after a successful lookup with no surviving single character.
+// Single consonants have no exact syllable entry in the shipped prior index.
+// Use the common initial readings after a successful native lookup.
 const INITIAL_WORDS: string[] = (
   'a啊 a阿 ai爱 an安 an按 ao奥 bu不 ba吧 ba把 bei被 bi比 ben本 cai才 cong从 ci次 chu出 cheng成 ci此 ' +
   'de的 dao到 dou都 dui对 da大 duo多 e饿 e额 e恶 er儿 er二 er而 fa发 fen分 fei非 fang放 fan反 fang方 ' +
@@ -69,8 +69,8 @@ export function loadPinyinPriors(index: string[][]): void {
 // Reuse every native row (including partial selections) with its own boundary.
 export function selectionRows(raw: string, rows: SelectionRow[], complete: (part: string) => boolean): SelectionRow[] {
   const expanded = rows.slice();
-  if (raw.length > 1 && complete(raw)) {
-    for (const word of priors.get(raw) || []) {
+  if (raw.length === 1 || complete(raw)) {
+    for (const word of priors.get(raw) || initialWords(raw)) {
       if (!rows.some((row: SelectionRow): boolean => row.text === word)) {
         expanded.push({ text: word, consume_end: raw.length });
       }
@@ -103,10 +103,19 @@ export function spellingRows<T>(raw: string, rows: T[], text: (row: T) => string
     else primary.push(row);
   }
   const ranked = primary.concat(secondary);
-  if (single) return ranked;
   const exact = complete(raw);
-  const prior = priors.get(exact ? raw : ':' + raw);
+  const prior = single ? (priors.get(raw) || initialWords(raw)) : priors.get(exact ? raw : ':' + raw);
   if (!prior || !prior.length || !ranked.length) return ranked;
+  if (single) {
+    // Preserve native order among common choices and retain every uncommon row.
+    const common: T[] = [];
+    const rest: T[] = [];
+    for (const row of ranked) {
+      if (prior.includes(text(row))) common.push(row);
+      else rest.push(row);
+    }
+    return common.concat(rest);
+  }
   // Only rescue a dictionary-leading abbreviation hidden beyond the first
   // page. A very frequent native default keeps its position.
   if (!exact && prior.includes(text(ranked[0]))) return ranked;
