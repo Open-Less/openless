@@ -656,6 +656,11 @@ mod tests {
         stale = scope;
         stale.context_revision += 1;
         assert_eq!(snapshot.score(p(), stale, version, "你好"), 0);
+        stale = scope;
+        stale.session_id = crate::ime_transaction::SessionId(8);
+        assert_eq!(snapshot.score(p(), stale, version, "你好"), 0);
+        let sensitive = PrivacyPolicy { field: FieldKind::Password, ..p() };
+        assert_eq!(snapshot.score(sensitive, scope, version, "你好"), 0);
         let denied = PrivacyPolicy { allow_personalization: false, ..p() };
         assert_eq!(snapshot.score(denied, scope, version, "你好"), 0);
         assert_eq!(s.native_snapshot(denied, scope, 1, 0, "nihao", 0.).score(p(), scope, version, "你好"), 0);

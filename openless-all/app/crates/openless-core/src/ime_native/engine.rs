@@ -319,6 +319,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn candidate_only_generation_uses_dictionary_generation_and_preserves_editor_scope() {
+        let pack = super::super::tests::fixture(Kind::Pinyin, &[("ni", "你", 100)]);
+        let mut engine = NativeImeEngine::new(Mode::Keys(Scheme::Full), vec![pack]).unwrap();
+        engine.set_models(Models::default());
+        let tx = ImeTransaction::new(SessionId(17));
+        let mut scope = tx.scope();
+        scope.editor_generation = engine.dictionary.generation() + 100;
+        scope.context_revision = 42;
+        let policy = PrivacyPolicy { field: FieldKind::Normal, allow_personalization: true };
+        let reply = engine.generate_text("ni", "", scope, policy).unwrap();
+        assert_eq!(reply.stamp.scope, scope);
+        assert_eq!(reply.stamp.revision, 42);
+        assert_eq!(reply.stamp.generation, engine.dictionary.generation());
+        assert_eq!(reply.choices()[0].text, "你");
+        let generation = reply.stamp.generation;
+        engine.mount("hot", None).unwrap();
+        assert_ne!(engine.dictionary.generation(), generation);
+        let reply = engine.generate_text("ni", "", scope, policy).unwrap();
+        assert_eq!(reply.stamp.generation, engine.dictionary.generation());
+        assert_eq!(reply.stamp.scope, scope);
+    }
+
+    #[test]
     fn bundle_snapshot_keeps_distinct_model_roles_and_words_disabled() {
         use super::super::lexicon::Lexicon;
         use crate::ime_compact_lm::{self, ActiveModels, CompactLmBundle};
