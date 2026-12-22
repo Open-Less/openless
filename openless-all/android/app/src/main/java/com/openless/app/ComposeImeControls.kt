@@ -1,6 +1,5 @@
 package com.openless.app
 
-import android.animation.ValueAnimator
 import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -21,6 +20,7 @@ import com.openless.app.mainui.compose.designsystem.OpenLessAppearance
 import com.openless.app.mainui.compose.designsystem.OpenLessImeControls
 import com.openless.app.mainui.compose.designsystem.OpenLessMochiAdapter
 import com.openless.app.mainui.compose.designsystem.OpenLessTheme
+import com.openless.app.mainui.compose.designsystem.currentReducedMotion
 
 /** A slot is one independently attached region, never one composition per letter. */
 internal object ComposeImeControls : ImeControlFactory {
@@ -47,7 +47,6 @@ private class KeyboardSlot(context: Context, private val dark: Boolean) : ImeCon
     private var owner: KeyboardOwner? = null
     private var content by mutableStateOf<ImeControlContent?>(null)
     private var generation by mutableLongStateOf(0L)
-    private var reduced by mutableStateOf(!ValueAnimator.areAnimatorsEnabled())
 
     override fun render(content: ImeControlContent) { this.content = content }
 
@@ -70,6 +69,7 @@ private class KeyboardSlot(context: Context, private val dark: Boolean) : ImeCon
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
             setContent {
                 val ticket = generation
+                val reduced = currentReducedMotion()
                 val tokens = androidx.compose.runtime.remember(reduced) {
                     OpenLessMochiAdapter.tokens(OpenLessAppearance(
                         dark = dark,
@@ -104,7 +104,6 @@ private class KeyboardSlot(context: Context, private val dark: Boolean) : ImeCon
     private fun syncVisibility() {
         val current = owner ?: return
         if (isShown && windowVisibility == VISIBLE) {
-            reduced = !ValueAnimator.areAnimatorsEnabled()
             current.lifecycle.currentState = Lifecycle.State.RESUMED
         } else if (current.lifecycle.currentState != Lifecycle.State.CREATED) {
             cancelInteractions()

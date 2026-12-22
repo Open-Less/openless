@@ -153,6 +153,46 @@ class MochiSourceAdapterContractTest {
     }
 
     @Test
+    fun keyboardSlotObservesMotionAboveItsOwnThemeWithoutRekeyingInput() {
+        val source = root.resolve("app/src/main/java/com/openless/app/ComposeImeControls.kt")
+            .readText().replace("\r\n", "\n")
+        source.requireParts("import com.openless.app.mainui.compose.designsystem.currentReducedMotion",
+            "KeyboardSlot(context, palette.surface == ImePalette.resolve(true).surface)")
+        assertFalse(source.contains("ValueAnimator") || source.contains("designsystem.mochi.") ||
+            source.contains("ui.feice.mochi."))
+
+        val slot = source.substringAfter("private class KeyboardSlot(", "").substringBefore("\n}", "")
+        val attach = slot.substringAfter("override fun onAttachedToWindow() {", "").substringBefore("\n    }", "")
+        val view = attach.substringAfter("val view = ComposeView(context).apply {", "")
+            .substringBefore("\n        }", "")
+        attach.requireParts("addView(view, LayoutParams(")
+        val content = view.substringAfter("\n            setContent {\n", "").substringBefore("\n            }", "")
+        // A nested read would see the slot's own true override and miss recovery from zero.
+        assertEquals(
+            """
+            val ticket = generation
+            val reduced = currentReducedMotion()
+            val tokens = androidx.compose.runtime.remember(reduced) {
+                OpenLessMochiAdapter.tokens(OpenLessAppearance(
+                    dark = dark,
+                    accessibility = OpenLessAccessibilityPreferences(reduceMotion = reduced, flatDark = dark),
+                ), backdropAvailable = false)
+            }
+            OpenLessTheme(tokens) {
+                key(ticket) {
+                    this@KeyboardSlot.content?.let { model ->
+                        OpenLessImeControls(model) {
+                            owner === attachment && generation == ticket && isShown && windowVisibility == VISIBLE
+                        }
+                    }
+                }
+            }
+            """.trimIndent(),
+            content.trimIndent(),
+        )
+    }
+
+    @Test
     fun persistentSceneRecordsOnlyTheBackgroundAndPageBeforeFloatingChrome() {
         val shell = compose.resolve("host/ComposeMochiShell.kt").readText()
         val rootCall = shell.substringAfter("fun ComposeMochiShell(").substringBefore("fun ComposeHostFallbackNotice(")
