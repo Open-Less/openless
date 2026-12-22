@@ -127,6 +127,32 @@ impl NativeImeEngine {
         }
     }
 
+    /// Generate candidates from bounded raw text without creating an editor reservation.
+    pub fn generate_text(
+        &mut self,
+        raw: &str,
+        context: &str,
+        scope: Scope,
+        policy: PrivacyPolicy,
+    ) -> Result<Reply, Reject> {
+        let req = Request {
+            stamp: Stamp {
+                scope,
+                revision: scope.context_revision,
+                generation: scope.editor_generation,
+                mode: self.mode,
+                policy,
+                layers: self.layers,
+            },
+            raw,
+            touches: &[],
+            locked_prefix: &[],
+            previous: context,
+            personal: &|_, _| 0,
+        };
+        decode(&req, &self.dictionary, &mut self.cache)
+    }
+
     pub fn query(
         &mut self,
         tx: &mut ImeTransaction,

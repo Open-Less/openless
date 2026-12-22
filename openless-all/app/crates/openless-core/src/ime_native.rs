@@ -69,9 +69,9 @@ pub struct Choice {
     pub completion: bool,
 }
 pub struct Reply {
-    stamp: Stamp,
-    raw: String,
-    choices: Vec<Choice>,
+    pub(crate) stamp: Stamp,
+    pub(crate) raw: String,
+    pub(crate) choices: Vec<Choice>,
 }
 
 fn decode(
