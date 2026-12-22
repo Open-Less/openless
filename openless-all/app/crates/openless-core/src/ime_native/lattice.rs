@@ -11,11 +11,9 @@ const LONG_BEAM: usize = 64;
 const LONG_INPUT: usize = 14;
 // Long input shows a few whole-sentence predictions, then short words and
 // single characters so a wrong sentence does not force a long page walk.
-// The window scales with composition length: a 14-20 byte sentence keeps
-// the pinned 3 (its whole-sentence crowd is still small), a 21-30 byte
-// sentence keeps 4, and anything longer keeps 5 — the final candidate page
-// is bounded by `MAX_CHOICES` regardless, so this only rebalances which
-// whole sentences survive, it never grows the reply.
+// The default window scales from three to five with composition length.
+// Near-tied exact Han readings can use all five slots. The final page is
+// still bounded by `MAX_CHOICES`.
 // Final candidate page budget, independent of the internal beam width: the
 // decoder may search wide for accuracy but never publishes low-score filler
 // pages. Whole-sentence/long rows stay few, three-character words bounded,
@@ -83,10 +81,21 @@ fn rank_span(mut rows: Vec<(u8, Choice)>, at: usize, n: usize, nine: bool) -> Ve
     rows.sort_by_key(rank);
     if at == n && n >= LONG_INPUT {
         let mut sentences = 0;
-        rows.retain(|(_, c)| {
+        // Don't discard a near-tied exact homophone merely because the
+        // composition is just below a window threshold. Keep at most five
+        // full readings; low-confidence guesses still use the smaller window.
+        let floor = rows.first().and_then(|(tier, c)| {
+            (!nine && *tier == phonetic::EXACT && !c.completion && is_pure_han_choice(&c.text))
+                .then_some(c.score.saturating_sub(200))
+        });
+        rows.retain(|(tier, c)| {
             c.completion || {
                 sentences += 1;
                 sentences <= long_sentences(n)
+                    || (sentences <= 5
+                        && *tier == phonetic::EXACT
+                        && floor.is_some_and(|min| c.score >= min)
+                        && is_pure_han_choice(&c.text))
             }
         });
     }
@@ -160,6 +169,38 @@ mod span_tests {
         ];
         let out = rank_span(rows, 14, 14, false);
         assert_eq!(out.iter().map(|c| c.score).collect::<Vec<_>>(), [4, 3, 2]);
+    }
+
+    #[test]
+    fn close_exact_readings_can_fill_five_slots_but_not_guesses() {
+        let rows: Vec<_> = ["甲", "乙", "丙", "丁", "戊", "己"]
+            .into_iter()
+            .map(|text| row(15, text, phonetic::EXACT, 100))
+            .collect();
+        assert_eq!(rank_span(rows.clone(), 15, 15, false).len(), 5);
+        assert_eq!(rank_span(rows.clone(), 15, 15, true).len(), 3);
+        let mut weak = rows;
+        weak[3].1.score = -200;
+        weak[4].0 = phonetic::INITIAL;
+        weak[5].0 = phonetic::CORRECTED;
+        assert_eq!(rank_span(weak, 15, 15, false).len(), 3);
+    }
+
+    #[test]
+    fn implicit_split_yields_to_unsplit_but_apostrophe_is_respected() {
+        let d = Dictionary::new(vec![fixture(
+            Kind::Pinyin,
+            &[
+                ("lian", "连", 10000),
+                ("li an", "立案", 100000),
+                ("le", "了", 10000),
+            ],
+        )]);
+        let plain = query(&d, "lianle", FULL);
+        assert_eq!(plain.choices[0].text, "连了");
+        assert!(plain.choices.iter().any(|c| c.text == "立案了"));
+        assert_eq!(query(&d, "li'anle", FULL).choices[0].text, "立案了");
+        assert_eq!(query(&d, "lian", FULL).choices[0].text, "立案");
     }
 
     #[test]
@@ -564,11 +605,35 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
     let mut incoming = vec![vec![]; n + 1];
     let lexical_prior = lex.models().lexical_prior();
     for (at, edges) in cache.edges.iter().enumerate() {
+        // An implicit vowel boundary inside one valid syllable (ji'an vs
+        // jian) can turn a single character into a high-frequency phrase.
+        // Only discount that reading when a complete unsplit edge competes;
+        // explicit apostrophes and unambiguous phrases keep their prior.
+        let mut unsplit = [false; 7];
+        if req.stamp.mode == Mode::Keys(Scheme::Full) {
+            for e in edges {
+                if e.first_end == e.end
+                    && e.source == Kind::Pinyin
+                    && e.tier == phonetic::EXACT
+                    && !e.completion
+                {
+                    if let Some(slot) = unsplit.get_mut(e.end - at) {
+                        *slot = true;
+                    }
+                }
+            }
+        }
         for e in edges
             .iter()
             .chain(fallback.get(at).and_then(Option::as_ref))
         {
-            incoming[e.end].push((at, e, lexical_prior(e)));
+            let split = (at > 0 || e.end < n)
+                && e.first_end > at
+                && e.first_end < e.end
+                && e.source == Kind::Pinyin
+                && unsplit.get(e.end - at) == Some(&true)
+                && matches!(req.raw.as_bytes()[e.first_end], b'a' | b'e' | b'o');
+            incoming[e.end].push((at, e, lexical_prior(e) - 400 * i64::from(split)));
         }
     }
     graph[0].push(Path {
