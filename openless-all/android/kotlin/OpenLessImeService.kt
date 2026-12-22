@@ -249,9 +249,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             normalField = { currentInputEditorInfo != null && ((currentInputEditorInfo?.inputType ?: 0) and InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_TEXT && ImeLearningPolicy.allowsLearning(currentInputEditorInfo?.inputType ?: 0,currentInputEditorInfo?.imeOptions ?: 0) })
         // Only ordinary transactional input needs a verifiable host document. Extension
         // requests operate on the panel's own document, never the host selection.
-        lateinit var model: ImeLiveSession
+        var toolOwner: ImeLiveSession? = null
         val activeTool: () -> Boolean = activeTool@{
-            if (liveImeSerial != serial || temporaryFeature != feature || liveIme !== model) return@activeTool false
+            val owner = toolOwner ?: return@activeTool false
+            if (liveImeSerial != serial || temporaryFeature != feature || liveIme !== owner) return@activeTool false
             if (!computer && liveIme?.editingToolDraft != true) return@activeTool false
             if (currentInputConnection !== connection || !contactsLease.valid()) return@activeTool false
             val editor = currentInputEditorInfo ?: return@activeTool false
@@ -278,6 +279,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         val decoder = ImeLiveRimeDecoder(this, pinyin, scheme,
             fullPinyinRecall = pinyin && scheme == "full" && !proConfig.optBoolean("t9"),
             allowSavedPhrases = personalizedLearningAllowed())
+        lateinit var model: ImeLiveSession
         model = ImeLiveSession(OpenLessNative::nativeImeActorLiveCall, sessionPort, decoder,
             render = { draft, rows, hint ->
                 ImeFrameTrace.mark("OL.ime.engine")
@@ -330,9 +332,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             rank32Enabled = prefs.getBoolean("ime_actor_enabled", false) && prefs.getBoolean("ime_rank32_enabled", false),
             proConfig = proConfig.toString(),
             // Private tool text is not an uncommitted host composition.
-            preserveDraft = { text, reason -> if (!tool) android.os.Handler(Looper.getMainLooper()).post {
-                if(text.isNotEmpty()) (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("OpenLess 未提交草稿",text))
-                val message=reason+if(text.isNotEmpty())"；未提交草稿已复制，可粘贴继续" else ""
+            preserveDraft = { text, reason -> if (!computer) android.os.Handler(Looper.getMainLooper()).post {
+                if (tool && (liveIme !== model || !activeTool())) return@post
+                val recoverable = !tool && text.isNotEmpty()
+                if(recoverable) (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("OpenLess 未提交草稿",text))
+                val message=reason+if(recoverable)"；未提交草稿已复制，可粘贴继续" else ""
                 updateStatus(message)
                 android.widget.Toast.makeText(this,message,android.widget.Toast.LENGTH_LONG).show()
             } },
@@ -349,7 +353,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         model.autoSpaceLetters=prefs.getBoolean("ime_auto_space_letters",false)
         model.autoSpaceDigits=prefs.getBoolean("ime_auto_space_digits",false)
         liveIme = model; liveImePort = port.takeUnless { tool }; liveImeDecoder = decoder
-        if (tool) toolLease = activeTool
+        if (tool) {
+            toolOwner = model
+            toolLease = activeTool
+        }
         typingPanel?.onPresentationChanged={window?.window?.decorView?.requestLayout()}
         typingPanel?.onLocalCard={owner->if(liveIme===owner&&!owner.blocked)owner.localCardSource{text,snapshot->android.os.Handler(Looper.getMainLooper()).post {
             val anchor=typingPanel?:return@post

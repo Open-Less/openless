@@ -305,7 +305,7 @@ internal class ImeTypingPanel(
     fun detachRenderer() { rendererDetached=true;featureOpen=false;cancelInteractions() }
     fun restorePresentation(state:Presentation) {
         toolsExpanded=state.tools;featureOpen=state.feature
-        if(state.editor!=null) studioOwner?.let { showToolEditor(it,state.editor=="ime-polish-extension") }
+        if (state.feature && state.editor != null) studioOwner?.let { showToolEditor(it,state.editor=="ime-polish-extension") }
         studioControls.visibility=if(state.tools && state.editor==null)VISIBLE else GONE
         aiPanelFrame.visibility=if(state.ai)VISIBLE else GONE
         if (state.computer) {
@@ -760,7 +760,7 @@ internal class ImeTypingPanel(
                 }
             },
             send = { if(valid()) { if(polish) model.cancelAi() else model.sendToolTranslation() } },
-            close = { closePanels() },
+            close = { if (featureOpen && toolEditor === editor && studioOwner === model) closePanels() },
             styles = { if (valid()) toolEditor?.let { editor ->
                 ImeStylePicker.show(editor, { valid() && toolEditor === editor }) { model.cancelAi() }
             } },
