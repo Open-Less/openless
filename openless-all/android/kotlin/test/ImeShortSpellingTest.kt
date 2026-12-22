@@ -12,6 +12,7 @@ class ImeShortSpellingTest {
         val rows = listOf("西安", "先", "西岸", "现")
         assertEquals(listOf("先", "现"), ImePinyinSpace.rankSpelling("x", rows))
         assertEquals(listOf("先", "现", "西安", "西岸"), ImePinyinSpace.rankSpelling("xian", rows))
+        assertEquals(listOf("你好", "你好吗"), ImePinyinSpace.rankSpelling("nih", listOf("你好吗", "你好")))
         for (raw in listOf("xi'an", "nihao", "nh", "niha")) assertEquals(rows, ImePinyinSpace.rankSpelling(raw, rows))
     }
 

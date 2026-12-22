@@ -7,8 +7,8 @@ internal object ImePinyinSpace {
         if (rows.isEmpty() || raw.isEmpty() || raw.any { it !in 'a'..'z' }) return rows
         fun single(text: String) = text.length == 1 && isPinyinHan(text[0])
         if (raw.length == 1) return rows.filter(::single)
-        if (!ImePinyinPrior.complete(raw) && raw != "sh" && raw != "zh" && raw != "ch") return rows
-        val (characters, phrases) = rows.partition(::single)
+        val limit = ImePinyinPrior.readingBudget(raw) ?: return rows
+        val (characters, phrases) = rows.partition { it.length <= limit || !it.all(::isPinyinHan) }
         return characters + phrases
     }
 

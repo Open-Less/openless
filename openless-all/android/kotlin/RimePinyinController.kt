@@ -145,6 +145,36 @@ internal class RimePinyinController(
         }
     }
 
+    private fun spelling(input: String, preedit: String) =
+        if (preedit.firstOrNull()?.let(::isPinyinHan) == true) "" else input
+
+    private fun rankedMenu(raw: String, rows: List<String>) =
+        ImePinyinSpace.rankSpelling(raw, rows).ifEmpty { rows }
+
+    // Keep skipped labels in the native index. Only look ahead when a short spelling
+    // would otherwise have no single character, never on a normal populated page.
+    private fun nativePage(first: org.json.JSONObject, raw: String, offset: Int = 0,
+                           current: () -> Boolean): Pair<List<String>, Boolean> {
+        val labels = mutableListOf<String>()
+        val revision = first.optLong("revision")
+        var page = first
+        var more: Boolean
+        var pages = 0
+        val short = raw.length == 1 || ImePinyinPrior.readingBudget(raw) == 1
+        while (true) {
+            val rows = page.optJSONArray("candidates")
+            val count = rows?.length() ?: 0
+            repeat(count) { labels.add(rows!!.getString(it)) }
+            more = count > 0 && page.optBoolean("candidateHasNext")
+            if (!more || !short || ++pages >= 4 || labels.size >= MAX_BOUNDARY_ROWS ||
+                labels.any { it.length == 1 && isPinyinHan(it[0]) } || !current()) break
+            val next = offset + labels.size
+            page = request("candidates", session, "$next@$revision")
+            check(page.getInt("candidateOffset") == next && page.getLong("revision") == revision)
+        }
+        return labels to more
+    }
+
     /** Worker-only scratch session. Never replace the composing session or use scratch indices for selection. */
     private fun probeMenu(raw: String, rows: List<String>, prefix: String?, current: () -> Boolean): List<String> {
         var scratch: String? = null
@@ -220,6 +250,7 @@ internal class RimePinyinController(
             completed(); update(emptyList()); return
         }
         val epoch = batch?.epoch ?: generation
+        val queuedConfirmation = (operation == "space" || operation == "confirmFirst") && requestId != publishedRequestId
         val submitRevision = batch?.revision ?: ++requestId
         var effectiveRevision = submitRevision
         var effectiveUpdate: (List<String>) -> Unit = update
@@ -272,6 +303,18 @@ internal class RimePinyinController(
                 var state = imeStage("OL.ime.state") { request("state", session, "") }
                 val previousLength = state.optString("input").length
                 val composing = previousLength > 0
+                // A fast space may overtake UI publication. Resolve against the current
+                // worker spelling, not the previous frame's selection handle.
+                if (queuedConfirmation && composing && spelling(state.optString("input"), state.optString("preedit")).isNotEmpty()) {
+                    val page = request("candidates", session, "")
+                    val raw = spelling(page.optString("input"), page.optString("preedit"))
+                    val (labels, _) = nativePage(page, raw) { epoch == generation && valid() }
+                    val index = rankedMenu(raw, labels).firstOrNull()?.let(labels::indexOf) ?: -1
+                    if (index > 0) {
+                        effectiveOperation = "select_absolute"
+                        effectiveArgument = "$index@${page.getLong("revision")}"
+                    }
+                }
                 if (!composing) workerCursor = -1
                 // Schemas may bind Home/Right to candidate navigation or ignore
                 // them. Keep an explicit raw-input cursor and replay a revised
@@ -349,10 +392,10 @@ internal class RimePinyinController(
                 val deliveredSession = session
                 val deliveredGeneration = sessionGeneration
                 val preedit = state.optString("preedit").ifEmpty { input }
-                val rows = state.optJSONArray("candidates")
                 val prefix = effectiveArgument.takeIf { effectiveOperation == "boundary" && it.isNotEmpty() }
-                val result = if (prefix != null) boundaryRows(session, state) { epoch == generation && effectiveRevision == requestId }
-                    else if (rows == null) emptyList() else (0 until rows.length()).map { rows.getString(it) }
+                val raw = if (prefix == null) spelling(input, preedit) else ""
+                val (result, hasNext) = if (prefix != null) boundaryRows(session, state) { epoch == generation && effectiveRevision == requestId } to false
+                    else nativePage(state, raw) { epoch == generation && effectiveRevision == requestId }
                 val contextForPrediction = predictionContext
                 val ranked = if (input.isNotEmpty() && learning && ImeModelLayers.read(context.imeOptions()).l2 &&
                     OpenLessAndroidPreferences.strokeAssociationEnabled(context)) {
@@ -375,19 +418,19 @@ internal class RimePinyinController(
                         if (learning && prefix == null) ImeLocalTerms.merge(context.imeOptions(), input, ordered) else ordered
                     }
                 else ranked
-                // Do not override exact-code ranking with a display-length sort.
                 if (menu.isEmpty() && prefix == null && input.isNotEmpty() && ImePinyinFallback.aliasSpellings(input).isNotEmpty())
                     menu = ImePinyinFallback.fallbackCandidates(input)
+                val orderedMenu = rankedMenu(raw, menu)
                 main.post {
                     if (epoch != generation || effectiveRevision != requestId) return@post
-                    val displayed = if (predictionContext == contextForPrediction) menu else result
+                    val displayed = if (predictionContext == contextForPrediction) orderedMenu else rankedMenu(raw, result)
                     publishedRequestId = effectiveRevision
                     recovery = null; statusHint = null
                     // Keep native selection indices separate from contextual and saved-phrase ranking.
                     encoding = input; preeditText = preedit; cursor = deliveredCursor; candidates = result; cloudChoices = emptySet()
                     candidateSession = deliveredSession; candidateEngineGeneration = deliveredGeneration
                     candidateRevision = state.optLong("revision")
-                    resetPages(state, displayed)
+                    resetPages(state, displayed, hasNext)
                     boundary = prefix
                     corrections = if (input.isEmpty()) emptySet() else displayed.toSet() - nativeIndices.keys
                     if (prefix != null) more = false
@@ -415,7 +458,8 @@ internal class RimePinyinController(
                             recovery = failed; statusHint = null
                             encoding = input; preeditText = preedit; candidates = result; cloudChoices = emptySet()
                             candidateSession = recoveredSession; candidateEngineGeneration = recoveredGeneration
-                            candidateRevision = state.optLong("revision"); resetPages(state, result); effectiveUpdate(result)
+                            val displayed = rankedMenu(spelling(input, preedit), result)
+                            candidateRevision = state.optLong("revision"); resetPages(state, displayed); effectiveUpdate(displayed)
                         }
                     }
                 }
@@ -492,16 +536,17 @@ internal class RimePinyinController(
     private fun indexRows(rows: List<String>, offset: Int) {
         rows.forEachIndexed { i, text -> nativeIndices.getOrPut(text) { ArrayList() }.add(offset + i) }
     }
-    private fun resetPages(state: org.json.JSONObject, displayed: List<String>) {
+    private fun resetPages(state: org.json.JSONObject, displayed: List<String>, hasNext: Boolean = state.optBoolean("candidateHasNext")) {
         corrections = emptySet(); boundary = null
         displayedRows = displayed; inFlight = null
         nativeIndices.clear(); indexRows(candidates, 0)
-        more = state.optBoolean("candidateHasNext") && candidates.isNotEmpty()
+        more = hasNext && candidates.isNotEmpty()
     }
     private fun ticket() = ImeRangeTicket(generation, candidateSession, candidateEngineGeneration, candidateRevision, candidates.size, publishedRequestId)
     fun nextPageLoader(update: (List<String>) -> Unit): (() -> Unit)? {
         if (!more || statusHint() != null) return null
         val expected = ticket()
+        val raw = spelling(encoding, preeditText)
         return load@{
             if (inFlight != null || ticket() != expected || requestId != expected.publication) return@load
             inFlight = expected
@@ -510,8 +555,7 @@ internal class RimePinyinController(
                     check(generation == expected.epoch && requestId == expected.publication && session == expected.session && engineGeneration() == expected.engine)
                     val response = request("candidates", session, "${expected.offset}@${expected.revision}")
                     check(expected.accepts(response))
-                    val rows = response.getJSONArray("candidates")
-                    List(rows.length()) { rows.getString(it) } to response.optBoolean("candidateHasNext")
+                    nativePage(response, raw, expected.offset) { generation == expected.epoch && requestId == expected.publication }
                 }.getOrNull()
                 main.post {
                     if (inFlight != expected) return@post
@@ -523,7 +567,7 @@ internal class RimePinyinController(
                     indexRows(rows, expected.offset)
                     candidates = candidates + rows
                     // Append without moving visible rows or changing duplicate occurrences.
-                    displayedRows = displayedRows + rows
+                    displayedRows = displayedRows + ImePinyinSpace.rankSpelling(raw, rows)
                     update(displayedRows)
                 }
             }
@@ -628,7 +672,8 @@ internal class RimePinyinController(
                         val rows = refreshed.optJSONArray("candidates")
                         val result = if (rows == null) emptyList() else (0 until rows.length()).map { rows.getString(it) }
                         encoding = input; preeditText = preedit; candidates = result; cloudChoices = emptySet()
-                        candidateRevision = refreshed.optLong("revision"); resetPages(refreshed, result); update(result)
+                        val displayed = rankedMenu(spelling(input, preedit), result)
+                        candidateRevision = refreshed.optLong("revision"); resetPages(refreshed, displayed); update(displayed)
                     }
                     onResult(deleted)
                 }
@@ -641,9 +686,19 @@ internal class RimePinyinController(
             }
         }
     }
-    fun space(update: (List<String>) -> Unit) { submit("space", "", update) }
+    private fun selectReorderedFirst(update: (List<String>) -> Unit): Boolean {
+        if (requestId != publishedRequestId || recovery != null || encoding.isEmpty() || boundary != null ||
+            candidateEngineGeneration != engineGeneration() || spelling(encoding, preeditText).isEmpty()) return false
+        val first = displayedRows.firstOrNull() ?: return false
+        if (first == candidates.firstOrNull() || !first.all(::isPinyinHan)) return false
+        selectCandidate(first, update)
+        return true
+    }
+    fun space(update: (List<String>) -> Unit) {
+        if (!selectReorderedFirst(update)) submit("space", "", update)
+    }
     fun confirmFirst(update: (List<String>) -> Unit, emptyAction: () -> Unit) {
-        submit("confirmFirst", "", update, emptyAction)
+        if (!selectReorderedFirst(update)) submit("confirmFirst", "", update, emptyAction)
     }
     fun finishPinyinForSwitch(update: (List<String>) -> Unit, done: (Boolean) -> Unit) {
         submit("commitRaw", "", update, completed = {

@@ -33,6 +33,7 @@ import com.openless.app.mainui.compose.designsystem.OpenLessLargeTitlePage
 import com.openless.app.mainui.compose.designsystem.OpenLessListRow
 import com.openless.app.mainui.compose.designsystem.OpenLessNavigationRow
 import com.openless.app.mainui.compose.designsystem.OpenLessSwitch
+import com.openless.app.mainui.compose.designsystem.OpenLessTextField
 import com.openless.app.mainui.compose.designsystem.OpenLessTheme
 import com.openless.app.mainui.navigation.NativeSettingsRoute
 import com.openless.app.mainui.navigation.NativeSettingsRoute.Page
@@ -89,6 +90,13 @@ internal fun KeyboardPreferencesScreen(onBack: () -> Unit, onOpen: (NativeSettin
         navigationIcon = { OpenLessBackButton(onBack) },
     ) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(OpenLessTheme.tokens.spacing.section)) {
+            if (section == Destination.Typing) {
+                // Intentionally not saved: this is a local scratch field, not a preference.
+                var trial by remember { mutableStateOf("") }
+                OpenLessTextField(trial, { trial = it }, Modifier.fillMaxWidth().testTag("keyboard.typing.trial"),
+                    t("点此试打，返回后清空", "Try typing here. Cleared on exit."),
+                    enabled = true, maxLength = 512, textStyle = OpenLessTheme.tokens.typography.body)
+            }
             if (section == Destination.Home) Group(t("常用设置", "Quick settings")) {
                 destination(Page.IME_APPEARANCE, t("外观与布局", "Appearance and layout"),
                     t("键盘高度、数字行、单手模式", "Height, number row and one-handed mode"))

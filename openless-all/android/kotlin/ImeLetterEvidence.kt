@@ -32,6 +32,22 @@ internal object ImePinyinPrior {
     private val next = buildMap<String, MutableSet<Char>> {
         for (word in syllables) for (i in word.indices) getOrPut(word.take(i)) { mutableSetOf() }.add(word[i])
     }
+    /** A partial final syllable is one slot. Initials-only and mixed inputs
+     * have no such parse and retain their decoder ordering. */
+    fun readingBudget(raw: String): Int? {
+        if (raw.length !in 1..16) return null
+        val cost = IntArray(raw.length + 1) { Int.MAX_VALUE }
+        cost[0] = 0
+        for (i in raw.indices) if (cost[i] != Int.MAX_VALUE) {
+            for (j in i + 1..minOf(i + 6, raw.length)) {
+                val part = raw.substring(i, j)
+                if (complete(part) || j == raw.length && part in next)
+                    cost[j] = minOf(cost[j], cost[i] + 1)
+            }
+        }
+        return cost.last().takeIf { it != Int.MAX_VALUE }
+    }
+
     /** Display-only fallback when the bridge returns an unsegmented spelling.
      * Prefer the fewest complete syllables, then the longest left match. */
     fun segmented(raw: String, limit: Int = 128): String {
