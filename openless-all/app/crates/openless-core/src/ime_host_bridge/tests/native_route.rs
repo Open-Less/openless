@@ -81,6 +81,63 @@ fn assert_error(response: &Response, expected: &str) {
     );
 }
 #[test]
+fn explicit_host_plan_publishes_and_rejects_stale_input_and_tickets() {
+    let mut d = Driver::new(Platform::Android);
+    d.refresh("hel");
+    let scope = d.bridge.controller.transaction.scope().into();
+    let plan = |input: &str| Command::PlanHostCandidates {
+        scope,
+        input: input.into(),
+        english: true,
+    };
+    assert_error(&d.send(plan("hello")), "stale_scope");
+    let wire = serde_json::to_value(plan("hel")).unwrap();
+    assert_eq!(wire["command"], "plan_host_candidates");
+    let response = d.send(serde_json::from_value(wire).unwrap());
+    ok(&response);
+    let (ticket, count) = response
+        .events
+        .iter()
+        .find_map(|event| match event {
+            Event::ProPlanned {
+                ticket, queries, ..
+            } => Some((*ticket, queries.len())),
+            _ => None,
+        })
+        .unwrap();
+    let publish = || Command::PublishPro {
+        ticket,
+        results: vec![vec![]; count],
+        evidence: vec![],
+        clock: crate::ime_pro::Clock {
+            year: 2026,
+            month: 1,
+            day: 1,
+            hour: 0,
+            minute: 0,
+        },
+    };
+    ok(&d.send(publish()));
+    assert_error(&d.send(publish()), "stale_handle");
+    assert_eq!(d.bridge.executor.writes, 0);
+}
+
+#[test]
+fn cached_base_rechecks_same_size_replacement_and_resets_readiness() {
+    let resources = Resources::complete();
+    let mut driver = Driver::new(Platform::Android);
+    let bridge = &mut driver.bridge;
+    bridge.load_native_ime_assets(&resources.0).unwrap();
+    assert_eq!(bridge.rank_identity()["native_pinyin_ready"], true);
+    let path = resources.0.join("base.olx");
+    let mut bytes = std::fs::read(&path).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    std::fs::write(path, bytes).unwrap();
+    assert!(bridge.load_native_ime_assets(&resources.0).is_err());
+    assert_eq!(bridge.rank_identity()["native_pinyin_ready"], false);
+}
+
+#[test]
 fn complete_manifest_enables_native_plan_and_direct_queries() {
     let resources = Resources::complete();
     for platform in [Platform::Android, Platform::Harmony] {

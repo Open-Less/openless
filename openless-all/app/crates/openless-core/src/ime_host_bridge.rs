@@ -1195,7 +1195,12 @@ impl<E: HostExecutor> HostBridge<E> {
             if bytes.get(4) != Some(&kind) {
                 return Err(invalid());
             }
-            packs.push(ime_native::Pack::load(bytes, expected).map_err(|_| invalid())?);
+            let pack = if name == "base" {
+                ime_native::Pack::load_base(bytes, expected)
+            } else {
+                ime_native::Pack::load(bytes, expected)
+            };
+            packs.push(pack.map_err(|_| invalid())?);
         }
         let engine = ime_native::NativeImeEngine::new(self.controller.native_engine.mode, packs)
             .map_err(|_| invalid())?;
@@ -1242,6 +1247,7 @@ impl<E: HostExecutor> HostBridge<E> {
             "model":c.rank32_models.artifact_sha256(),"model_generation":c.rank32_models.generation,
             "decoder_schema_id":c.rank32_schema_id,"mode":c.rank32_mode,
             "enabled":c.rank32_enabled,"shadow":c.rank32_shadow,
+            "native_pinyin_ready":c.native_resources_ready,
             "personal_ready":c.rank32_journal.as_ref().is_none_or(|j| j.is_loaded())})
     }
     /// Startup-only recovery barrier for hosts that prefer admission before accepting keys.

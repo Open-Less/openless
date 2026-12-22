@@ -3,6 +3,7 @@
 use super::*;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
@@ -17,14 +18,15 @@ pub enum Kind {
     Cjk,
 }
 
+#[derive(Clone)]
 pub struct Pack {
-    bytes: Box<[u8]>,
+    bytes: Arc<Vec<u8>>,
     count: usize,
     pub(super) kind: Kind,
-    maxima: Vec<u32>,
+    maxima: Arc<Vec<u32>>,
     // Eight base-32 initials and a 24-bit row id. Each validated row
     // occupies >=11 bytes with its offset in a <=128 MiB pack.
-    initials: Vec<u64>,
+    initials: Arc<Vec<u64>>,
 }
 const BLOCK: usize = 64;
 const ROW_MASK: u64 = (1 << 24) - 1;
@@ -32,6 +34,24 @@ fn number(bytes: &[u8]) -> usize {
     u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize
 }
 impl Pack {
+    /// Cache just the packaged base index, never a user's overlay or actor state.
+    /// A changed file (even same path, length and manifest) must be revalidated.
+    pub(crate) fn load_base(bytes: Vec<u8>, digest: [u8; 32]) -> Result<Self, Reject> {
+        static BASE: Mutex<Option<([u8; 32], Pack)>> = Mutex::new(None);
+        let mut cached = BASE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((expected, pack)) = cached.as_ref() {
+            if *expected == digest && pack.bytes.as_slice() == bytes.as_slice() {
+                return Ok(pack.clone());
+            }
+        }
+        let pack = Self::load(bytes, digest)?;
+        if pack.kind != Kind::Pinyin {
+            return Err(Reject::Resource);
+        }
+        *cached = Some((digest, pack.clone()));
+        Ok(pack)
+    }
+
     pub fn load(bytes: Vec<u8>, digest: [u8; 32]) -> Result<Self, Reject> {
         let bad = Reject::Resource;
         if !(13..=128 << 20).contains(&bytes.len())
@@ -58,9 +78,11 @@ impl Pack {
             bytes: bytes.into(),
             count,
             kind,
-            maxima: vec![0; count.div_ceil(BLOCK)],
-            initials: Vec::new(),
+            maxima: Arc::default(),
+            initials: Arc::default(),
         };
+        let mut maxima = vec![0; count.div_ceil(BLOCK)];
+        let mut index = Vec::new();
         let pool = &pack.bytes[13 + count * 4..];
         if pack.offset(0) != 0 || pack.offset(count) != pool.len() {
             return Err(bad);
@@ -87,7 +109,7 @@ impl Pack {
             }
             previous = key;
             let freq = number(&row[n + 1..]) as u32;
-            pack.maxima[i / BLOCK] = pack.maxima[i / BLOCK].max(freq);
+            maxima[i / BLOCK] = maxima[i / BLOCK].max(freq);
             if phonetic {
                 let mut parts = key.split(|b| *b == b' ');
                 let code = parts
@@ -95,16 +117,16 @@ impl Pack {
                     .take(8)
                     .fold(0u64, |v, s| v * 32 + u64::from(s[0] - b'a' + 1));
                 if code >= 1024 && parts.next().is_none() {
-                    pack.initials.push((code << 24) | i as u64);
+                    index.push((code << 24) | i as u64);
                 }
             }
         }
-        let mut index = std::mem::take(&mut pack.initials);
+        pack.maxima = Arc::new(maxima);
         index.sort_unstable_by_key(|&item| {
             let row = (item & ROW_MASK) as usize;
             (item >> 24, std::cmp::Reverse(pack.entry(row).1), row)
         });
-        pack.initials = index;
+        pack.initials = Arc::new(index);
         Ok(pack)
     }
     fn entry(&self, i: usize) -> (&str, u32) {
