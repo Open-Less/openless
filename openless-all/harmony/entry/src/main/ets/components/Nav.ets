@@ -67,18 +67,18 @@ export class Nav {
         summary: 'GitHub 登录与手动云备份', groups: ['account'] },
       { id: 'settings-models', title: '语音设置', symbol: 'mic', section: '输入与语音', color: '#007AFF',
         summary: '识别引擎、模型资源与采集权限', groups: ['models'] },
-      { id: 'settings-keyboard', title: '键盘设置', symbol: 'keyboard', section: '输入与语音', color: '#FF9500',
-        summary: '启用输入法、布局与按键反馈', groups: ['keyboard'] },
-      { id: 'settings-ime-schemes', title: '输入方案与词库', symbol: 'edit', section: '', color: '#34C759',
-        summary: '输入方案、模糊音、常用语与联系人', groups: ['keyboard'] },
-      { id: 'settings-ime-layout', title: '键盘布局与形态', symbol: 'square_grid_2x2', section: '', color: '#FF9500',
-        summary: '默认键盘面、键盘形态与单手贴边', groups: ['keyboard'] },
-      { id: 'settings-ime-feedback', title: '按键反馈与手势', symbol: 'settings', section: '', color: '#FF9500',
+      { id: 'settings-keyboard', title: '键盘设置', symbol: 'keyboard', section: '', color: '#FF9500',
+        summary: '输入方案、外观布局、反馈与手势', groups: ['keyboard'] },
+      { id: 'settings-ime-schemes', title: '输入方案与词库', symbol: 'edit', section: '输入与语音', color: '#34C759',
+        summary: '默认键盘面、常用语与联系人', groups: ['keyboard'] },
+      { id: 'settings-ime-layout', title: '键盘布局与形态', symbol: 'square_grid_2x2', section: '输入与语音', color: '#FF9500',
+        summary: '高度、字号、数字行、分体与悬浮键盘', groups: ['keyboard'] },
+      { id: 'settings-ime-feedback', title: '按键反馈与手势', symbol: 'settings', section: '输入与语音', color: '#FF9500',
         summary: '按键声音、气泡、长按与滑动', groups: ['keyboard'] },
       { id: 'settings-ime-assist', title: '打字设置', symbol: 'sparkles', section: '输入与语音', color: '#34C759',
-        summary: '推荐、学习、翻译与纠错', groups: ['keyboard', 'typing'] },
-      { id: 'settings-ime-experimental', title: '跨端与实验能力', symbol: 'mic', section: '', color: '#007AFF',
-        summary: '实验输入、安全与远程麦克风', groups: ['keyboard'] },
+        summary: '润色、翻译与备用偏好', groups: ['keyboard', 'typing'] },
+      { id: 'settings-ime-experimental', title: '跨端与实验能力', symbol: 'mic', section: '输入与语音', color: '#007AFF',
+        summary: '实验语音、安全与远程麦克风', groups: ['keyboard'] },
       { id: 'settings-installation', title: '添加 OpenLess 键盘', symbol: 'keyboard', section: '通用', color: '#2B5EED',
         summary: '启用输入法并切换键盘', groups: ['keyboard'] },
       { id: 'settings-general', title: '界面语言与外观', symbol: 'style', section: '通用', color: '#5856D6',
@@ -107,15 +107,15 @@ export class Nav {
   }
 
   static available(id: string, wide: boolean): boolean {
-    return !wide || (id !== 'settings-installation' && !id.startsWith('settings-ime-'));
+    return !wide || id !== 'settings-installation';
   }
 
-  // An explicit deep link may display the keyboard detail on a wide window.
-  // Keep it out of wide menus and saved tab paths after leaving that detail.
+  // Allow explicit setup links even when installation is hidden on wide windows.
   private static linkedKeyboard: boolean = false;
 
   static canDisplay(id: string, wide: boolean): boolean {
-    return Nav.available(id, wide) || (Nav.linkedKeyboard && Nav.settingsPage(id)?.groups.includes('keyboard') === true);
+    return Nav.available(id, wide) ||
+      (Nav.linkedKeyboard && Nav.settingsPage(id)?.groups.includes('keyboard') === true);
   }
 
   private static wideLayout(): boolean {

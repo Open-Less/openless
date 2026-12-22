@@ -90,7 +90,7 @@ const GROUP_SPECS: SettingsGroupSpec[] = [
     id: 'keyboard',
     title: '键盘与输入',
     symbol: 'square_grid_2x2',
-    keywords: '键盘与输入 键盘 键盘扩展 输入 输入法 输入法接入 剪贴板 布局 反馈 翻译输出语言 词库学习 自动学习 纠错 typing translation vocabulary keyboard input ime clipboard'
+    keywords: '键盘与输入 键盘 键盘扩展 输入 输入法 输入法接入 剪贴板 布局 外观 九键 双拼 五笔 模糊音 数字行 字号 候选 声音 震动 手势 长按 自动空格 反馈 翻译输出语言 词库学习 自动学习 纠错 typing translation vocabulary keyboard input ime clipboard'
   },
   { id: 'typing', title: '打字设置', symbol: 'edit',
     keywords: '打字 翻译输出语言 词库学习 自动学习 纠错 typing translation vocabulary' },
@@ -1277,7 +1277,7 @@ export struct SettingsPage {
   /** L1 search returns category entry points, never inline setting controls. */
   private navEntries(): SettingsDestination[] {
     const entries: SettingsDestination[] = Nav.settingsItems().filter((item: SettingsDestination) =>
-      !['settings-ime-assist', 'settings-installation'].includes(item.id));
+      item.id !== 'settings-installation');
     const needle: string = this.query.trim().toLowerCase();
     return entries.filter((entry: SettingsDestination) => entry.section.length > 0 &&
       Nav.available(entry.id, this.isWide()) && this.matchesDestination(entry, needle));
@@ -1919,8 +1919,7 @@ export struct SettingsPage {
         RowItem({ title: '2. 切换键盘', subtitle: '点击任意文本框，在系统输入法切换菜单中选择 OpenLess 输入法。', showDivider: false })
       }
     } else if (this.route === 'settings-keyboard') {
-      ImeSettings({ group: 'keyboard' })
-      SettingsSection({ title: '更多键盘设置' }) {
+      SettingsSection({ title: '键盘与输入' }) {
         ForEach(Nav.settingsItems().filter((entry: SettingsDestination) => entry.id.startsWith('settings-ime-')),
           (entry: SettingsDestination, index: number) => {
             SettingsEntryRow({ title: entry.title, subtitle: entry.summary, symbol: entry.symbol, color: entry.color,

@@ -364,6 +364,7 @@ export struct ImeHeaderBar {
   @Link raisedPanel: string
   private headerHeight(): number { return this.panel === '候选' ? PREEDIT_HEIGHT : HEADER_HEIGHT }
   @LocalStorageProp('preedit') @Watch('compositionChanged') draft: string = ''
+  @LocalStorageProp('preeditCandidates') inlinePreedit: boolean = false
   @LocalStorageProp('draftCursor') cursor: number = -1
   @LocalStorageProp('actorActive') live: boolean = false
   @LocalStorageProp('actorRows') rows: LiveRow[] = []
@@ -649,9 +650,12 @@ export struct ImeHeaderBar {
     }.alignItems(VerticalAlign.Center)
   }
   @State private headerWidth: number = 0
+  private inlinePill(): boolean {
+    return this.inlinePreedit && this.draft.length > 0 && !this.panel && !this.otp && this.headerWidth >= 320 && this.hasCandidates()
+  }
   private pillWidth(): number {
     const text = this.contentWidth()
-    const available = this.headerWidth > 0 ? Math.max(48, this.headerWidth - 46) : 320
+    const available = this.inlinePill() ? this.headerWidth * 0.35 - 42 : this.headerWidth > 0 ? Math.max(48, this.headerWidth - 46) : 320
     return Math.min(320, available, Math.max(48, (text > 0 ? text : Array.from(this.displayMap().display).length * 8) + 8))
   }
   @Builder otpChip() {
@@ -685,8 +689,9 @@ export struct ImeHeaderBar {
           // Only the editable pill stays; the grid takes the entire strip.
           Row().width('100%').height(PREEDIT_HEIGHT)
         } else if (this.draft && !this.panel) {
-          // Reserved raise band: keeps the candidate row at its fixed slot.
-          Row().width('100%').height(PREEDIT_HEIGHT)
+          // In inline mode the strip is centred in the full header. Keep the
+          // panel height stable so the key hit targets do not move while typing.
+          if (!this.inlinePill()) { Row().width('100%').height(PREEDIT_HEIGHT) }
           Row() {
             if (!this.hasCandidates()) this.brandSlot(38)
             Column() { Candidates({ panel: $panel }) }.layoutWeight(1).height(CANDIDATE_HEIGHT)
@@ -701,6 +706,7 @@ export struct ImeHeaderBar {
                 .onClick(() => { this.panel = '候选' })
             }
           }.height(CANDIDATE_HEIGHT).width('100%')
+            .padding({ left: this.inlinePill() ? this.pillWidth() + 42 : 0 })
         } else if (!this.panel && (this.hasCandidates() || this.otp)) {
           // Candidates own the row: the brand icon (Android updateControls)
           // is hidden so every horizontal vp goes to the strip.
@@ -748,7 +754,8 @@ export struct ImeHeaderBar {
         // from the keyboard ground.
         Row() {
           this.pinyinBar()
-        }.position({ x: 4, y: 0 }).width(this.pillWidth() + 38).height(PREEDIT_HEIGHT)
+        }.position({ x: 4, y: this.inlinePill() ? (HEADER_HEIGHT - CANDIDATE_HEIGHT) / 2 : 0 })
+          .width(this.pillWidth() + 38).height(this.inlinePill() ? CANDIDATE_HEIGHT : PREEDIT_HEIGHT)
           .padding({ left: 6, right: 4 })
           .backgroundColor(ImeTheme.elevated).borderRadius(9)
           // Default (not Block) so the scroll/caret and the right ✕ receive
@@ -758,7 +765,8 @@ export struct ImeHeaderBar {
       // Invisible full-height swipe strip above the header row: owns the
       // header PanGesture so candidate taps/scrolls underneath are never
       // intercepted by gesture arbitration.
-      Row().width('100%').height(this.panel === '候选' ? 0 : HEADER_HEIGHT).hitTestBehavior(HitTestMode.Transparent)
+      Row().width('100%').height(this.panel === '候选' ? 0 : HEADER_HEIGHT)
+        .hitTestBehavior(this.inlinePill() ? HitTestMode.None : HitTestMode.Transparent)
         .gesture(PanGesture({ direction: PanDirection.All, distance: 40 })
           .onActionEnd((event: GestureEvent) => {
             const dx = event.offsetX

@@ -262,6 +262,7 @@ export struct ImeKey {
   // cap (HM-Fix-3); the enter key beside it stays a plain cap.
   @Prop numericEnter: boolean = false
   @LocalStorageProp('swipeSymbols') swipe: boolean = true
+  @LocalStorageProp('keyFontSize') preferredFont: number = 22
   @LocalStorageProp('keyPopup') popup: boolean = true
   @LocalStorageProp('secondaryPreview') showHint: boolean = true
   @LocalStorageProp('holdDelay') delay: number = 350
@@ -359,7 +360,11 @@ export struct ImeKey {
     // punctuation) so the keys read refined instead of oversized.
     // HM-X3: Xiaoyi-style slightly smaller glyphs — 10% down from the design
     // size (was 6%).
-    return Math.round(base * 0.9 * 10) / 10
+    // Keep the default tablet metrics and command icons intact. Compact
+    // floating caps reserve room for their secondary symbol above the letter.
+    const ratio = this.code ? this.preferredFont / 22 : 1
+    const factor = this.compactHint() && this.showSecondary() ? Math.min(1.05, ratio) : ratio
+    return Math.round(base * 0.9 * factor * 10) / 10
   }
   private compactHint(): boolean {
     return !!this.code && !this.legend && ((this.glyphScale > 0 && this.glyphScale < 0.85) ||
