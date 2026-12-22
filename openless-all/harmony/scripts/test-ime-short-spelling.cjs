@@ -77,6 +77,8 @@ async function test() {
   assert.equal(chosen.revision, '42');
   assert.deepEqual(await publish("xi'an", ['西安','先']), ['西安','先']);
   assert.deepEqual(await publish('nh', ['你好啊','你好','你']), ['你好','你']);
+  assert.deepEqual(await publish('nih', ['你好吗','你好','你']), ['你好','你','你好吗']);
+  assert.deepEqual(await publish('xianz', ['现在已经','现在','先']), ['现在','先','现在已经']);
   assert.deepEqual(await publish('nihao', ['你好啊','你好','你']), ['你好','你','你好啊']);
   controller.proConfig = {scheme:'wubi86'};
   assert.deepEqual(await publish('l', ['两个','里']), ['两个','里']);

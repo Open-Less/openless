@@ -60,7 +60,10 @@ export function spellingRows<T>(raw: string, rows: T[], text: (row: T) => string
   const single = raw.length === 1;
   const syllable = single || complete(raw) || /^(zh|ch|sh)$/.test(raw);
   const parts = syllable ? [raw] : displayRun(raw, complete).split(' ');
-  const expected = syllable ? 1 : parts.every(complete) ? parts.length : raw.length;
+  // A trailing initial after complete syllables occupies one pending slot,
+  // not one slot per key in the whole input (ni+h, xian+zh).
+  const pending = parts.length > 1 && /^(?:[bpmfdtnlgkhjqxrzcsyw]|zh|ch|sh)$/.test(parts[parts.length - 1]);
+  const expected = syllable ? 1 : (pending || parts.every(complete)) ? parts.length : raw.length;
   const primary: T[] = [];
   const secondary: T[] = [];
   for (const row of rows) {
