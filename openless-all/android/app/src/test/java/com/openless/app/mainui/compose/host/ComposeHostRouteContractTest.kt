@@ -1,15 +1,22 @@
 package com.openless.app.mainui.compose.host
 
+import androidx.compose.runtime.mutableStateOf
+import com.openless.app.mainui.compose.assembly.SettingsEntry
 import com.openless.app.mainui.compose.bridge.ConnectionState
+import com.openless.app.mainui.compose.bridge.Issue14UiError
 import com.openless.app.mainui.compose.bridge.Issue14UiIntent
 import com.openless.app.mainui.compose.bridge.Issue14UiState
 import com.openless.app.mainui.compose.bridge.LifecycleState
+import com.openless.app.mainui.compose.bridge.MutationState
+import com.openless.app.mainui.compose.history.HistoryIntent
 import com.openless.app.mainui.compose.history.HistoryListPhase
 import com.openless.app.mainui.compose.history.HistoryUiState
 import com.openless.app.mainui.compose.navigation.PrimaryRouteId
 import com.openless.app.mainui.compose.navigation.ScrollPositionPx
+import com.openless.app.mainui.compose.overview.OverviewBackendState
 import com.openless.app.mainui.compose.overview.OverviewHistoryState
 import com.openless.app.mainui.compose.overview.OverviewIntent
+import com.openless.app.mainui.compose.routes.home.homeStartupRetryIntent
 import com.openless.app.mainui.compose.routes.vocab.accumulateRestoredScrollPosition
 import java.nio.file.Files
 import java.nio.file.Path
@@ -53,13 +60,62 @@ class ComposeHostRouteContractTest {
 
     @Test
     fun homeCallbacksKeepOverviewIntentTyped() {
-        assertEquals(Issue14UiIntent.RetryStartup, bridgeIntentForOverviewIntent(OverviewIntent.RetryStartup))
+        assertNull(bridgeIntentForOverviewIntent(OverviewIntent.RetryStartup))
+        assertNull(historyIntentForOverviewIntent(OverviewIntent.RetryStartup))
+        assertNull(bridgeIntentForOverviewIntent(OverviewIntent.RetryHistory))
+        assertEquals(HistoryIntent.Retry, historyIntentForOverviewIntent(OverviewIntent.RetryHistory))
         assertEquals(null, bridgeIntentForOverviewIntent(OverviewIntent.OpenHistory))
+    }
+
+    @Test fun homeProjectsSafeStartupCopyAndKeepsHistoryIndependent() {
+        val diagnostic = "diagnostic-sentinel"
+        val failed = Issue14UiState(lifecycle = LifecycleState.STARTED, connection = ConnectionState.FAILED)
+        val state = ComposeHostState(
+            bridge = failed.copy(error = Issue14UiError.ContractViolation(diagnostic)),
+            history = HistoryUiState(listPhase = HistoryListPhase.Error(0, "history")),
+        )
+        val incompatible = overviewUiStateForHost(state, primary = true)
+        assertEquals(OverviewBackendState.Error("当前服务不支持此操作。", canRetry = false), incompatible.backend)
+        assertNull(homeStartupRetryIntent(incompatible.backend))
+        assertEquals(OverviewHistoryState.Error("history", canRetry = true), incompatible.history)
+        for (error in listOf(Issue14UiError.NativeUnavailable, Issue14UiError.ExecutorRejected(diagnostic),
+            Issue14UiError.OperationFailed(diagnostic), null)) {
+            val live = state.copy(bridge = failed.copy(error = error),
+                history = HistoryUiState(listPhase = HistoryListPhase.Error(0, "rejected", retryable = false)))
+            val home = overviewUiStateForHost(live, primary = true)
+            assertEquals(OverviewBackendState.Error("数据服务暂时不可用。", canRetry = true), home.backend)
+            assertEquals(OverviewIntent.RetryStartup, homeStartupRetryIntent(home.backend))
+            assertEquals(OverviewHistoryState.Error("rejected", canRetry = false), home.history)
+            assertNull(homeStartupRetryIntent(overviewUiStateForHost(live, primary = false).backend))
+        }
+        for (blocked in listOf(
+            state.copy(bridge = failed.copy(mutation = MutationState.IN_FLIGHT)),
+            state.copy(bridge = failed.copy(lifecycle = LifecycleState.STOPPED)),
+            state.copy(bridge = failed, hostError = diagnostic),
+            state.copy(bridge = failed, recoveryClosed = true),
+            state.copy(bridge = failed.copy(route = "unknown")),
+            state.copy(bridge = failed, primaryNavigation = state.primaryNavigation.copy(route = PrimaryNavigationRoute.Settings)),
+        )) assertNull(homeStartupRetryIntent(overviewUiStateForHost(blocked, primary = true).backend))
+    }
+
+    @Test fun shortcutOpeningBeforeRecompositionBlocksAnOldHomeCallback() {
+        val preferences = mutableStateOf<SettingsEntry?>(null)
+        val sent = mutableListOf<ComposeHostIntent>()
+        val retry = ComposeHostIntent.Overview(OverviewIntent.RetryStartup)
+        val click = { forwardPrimaryIntent(retry, preferences) { sent.add(it) } }
+        preferences.value = SettingsEntry.Voice
+        click()
+        assertTrue(sent.isEmpty())
+        preferences.value = null
+        click()
+        assertEquals(listOf(retry), sent)
     }
 
     @Test
     fun bridgeStateProjectsHomeStateWithoutChangingRouteIdentityOrCallingCapabilities() {
-        val state = overviewUiStateForBridge(Issue14UiState(connection = ConnectionState.CONNECTING))
+        val state = overviewUiStateForHost(
+            ComposeHostState(bridge = Issue14UiState(connection = ConnectionState.CONNECTING)), primary = true,
+        )
         assertTrue(state.backend is com.openless.app.mainui.compose.overview.OverviewBackendState.Connecting)
         assertTrue(state.capability is com.openless.app.mainui.compose.overview.OverviewCapabilityState.Unknown)
     }
@@ -69,15 +125,15 @@ class ComposeHostRouteContractTest {
         assertEquals(
             OverviewHistoryState.Error("Retained record count is unavailable.", canRetry = false),
             overviewUiStateForHost(
-                Issue14UiState(connection = ConnectionState.CONNECTING),
-                HistoryUiState(listPhase = HistoryListPhase.Ready, total = Int.MAX_VALUE),
+                ComposeHostState(history = HistoryUiState(listPhase = HistoryListPhase.Ready, total = Int.MAX_VALUE)),
+                primary = true,
             ).history,
         )
         assertEquals(
             OverviewHistoryState.Loaded(7),
             overviewUiStateForHost(
-                Issue14UiState(connection = ConnectionState.CONNECTING),
-                HistoryUiState(listPhase = HistoryListPhase.Ready, total = 7),
+                ComposeHostState(history = HistoryUiState(listPhase = HistoryListPhase.Ready, total = 7)),
+                primary = true,
             ).history,
         )
     }
@@ -118,6 +174,8 @@ class ComposeHostRouteContractTest {
             "when (ComposeHostRouteRegistry.registrationFor(state.bridge.route)?.id)",
         ).substringBefore("ComposeHostChrome(state = state, onIntent = onIntent)")
         assertTrue(routeBlock.contains("PrimaryRouteId.HOME"))
+        assertTrue(routeBlock.contains("state = overviewUiStateForHost(state, primary)"))
+        assertTrue(source.contains("forwardPrimaryIntent(it, latestPreferences, onIntent)"))
         assertTrue(routeBlock.contains("PrimaryRouteId.VOCABULARY"))
         assertTrue(!routeBlock.contains("ComposeHostIntent.ReturnToViews"))
         assertTrue(!routeBlock.contains("ComposeHostIntent.DismissMigrationNotice"))

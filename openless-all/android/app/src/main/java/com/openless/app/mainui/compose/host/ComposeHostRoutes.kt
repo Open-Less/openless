@@ -1,7 +1,6 @@
 package com.openless.app.mainui.compose.host
 
 import com.openless.app.mainui.compose.bridge.ConnectionState
-import com.openless.app.mainui.compose.bridge.Issue14UiError
 import com.openless.app.mainui.compose.bridge.Issue14Restoration
 import com.openless.app.mainui.compose.bridge.Issue14UiIntent
 import com.openless.app.mainui.compose.bridge.Issue14UiState
@@ -69,8 +68,8 @@ internal fun bridgeIntentForOverviewIntent(
     intent: OverviewIntent,
     section: String = "my-styles",
 ): Issue14UiIntent? = when (intent) {
-    OverviewIntent.RetryStartup -> Issue14UiIntent.RetryStartup
     OverviewIntent.OpenSettings -> Issue14UiIntent.Navigate(route = "settings", section = section)
+    OverviewIntent.RetryStartup,
     OverviewIntent.RetryHistory,
     OverviewIntent.RetryActivity,
     OverviewIntent.RequestMicrophonePermission,
@@ -90,12 +89,27 @@ internal fun bridgeIntentForVocabularyIntent(intent: VocabularyRouteIntent): Iss
     is VocabularyRouteIntent.SetFilter -> null
 }
 
+// Home cannot use the host-only exception that restarts a stopped adapter after onStart failed.
+internal val ComposeHostState.canRetryHomeStartup: Boolean
+    get() = hostError == null && bridge.connection == ConnectionState.FAILED && canRetryConnection &&
+        primaryNavigation.route.id == PrimaryRouteId.HOME &&
+        ComposeHostRouteRegistry.registrationFor(bridge.route)?.id == PrimaryRouteId.HOME &&
+        !primaryNavigation.fabMenuOpen && historySecondary == null
 
-internal fun overviewUiStateForBridge(state: Issue14UiState): OverviewUiState {
+internal fun overviewUiStateForHost(host: ComposeHostState, primary: Boolean): OverviewUiState {
+    val state = host.bridge
     val backend = when (state.connection) {
         ConnectionState.READY -> state.capabilities?.let { OverviewBackendState.Ready(it) }
-            ?: OverviewBackendState.Error("Native capabilities are unavailable.")
-        ConnectionState.FAILED -> OverviewBackendState.Error(issue14ErrorMessage(state.error))
+            ?: OverviewBackendState.Error("无法获取服务能力。", canRetry = false)
+        ConnectionState.FAILED -> OverviewBackendState.Error(
+            message = when (host.connectionNotice) {
+                HostConnectionNotice.INCOMPATIBLE -> "当前服务不支持此操作。"
+                HostConnectionNotice.UNCERTAIN -> "更改结果尚未确认，请重新连接后核对。"
+                HostConnectionNotice.CLOSED -> "无法继续，请返回原界面。"
+                else -> "数据服务暂时不可用。"
+            },
+            canRetry = primary && host.canRetryHomeStartup,
+        )
         ConnectionState.IDLE,
         ConnectionState.CONNECTING -> OverviewBackendState.Connecting
     }
@@ -111,25 +125,22 @@ internal fun overviewUiStateForBridge(state: Issue14UiState): OverviewUiState {
         backend = backend,
         capability = capability,
         distribution = distribution,
+        history = overviewHistoryStateForHost(host.history),
     )
 }
 
-internal fun overviewUiStateForHost(
-    bridge: Issue14UiState,
-    history: HistoryUiState,
-): OverviewUiState = overviewUiStateForBridge(bridge).copy(
-    history = when (val phase = history.listPhase) {
+private fun overviewHistoryStateForHost(history: HistoryUiState): OverviewHistoryState =
+    when (val phase = history.listPhase) {
         HistoryListPhase.InitialLoading,
         is HistoryListPhase.PageLoading,
-        is HistoryListPhase.Retrying -> com.openless.app.mainui.compose.overview.OverviewHistoryState.Loading
+        is HistoryListPhase.Retrying -> OverviewHistoryState.Loading
         HistoryListPhase.Empty,
         HistoryListPhase.Ready -> overviewHistoryStateForHostTotal(history.total)
-        is HistoryListPhase.Error -> com.openless.app.mainui.compose.overview.OverviewHistoryState.Error(
+        is HistoryListPhase.Error -> OverviewHistoryState.Error(
             message = phase.message,
             canRetry = phase.retryable,
         )
-    },
-)
+    }
 
 internal fun overviewHistoryStateForHostTotal(total: Int): OverviewHistoryState {
     val count = total.toLong()
@@ -196,13 +207,4 @@ private fun StyleSection.bridgeValue(): String = when (this) {
     StyleSection.MY_STYLES -> "my-styles"
     StyleSection.MARKETPLACE -> "marketplace"
     StyleSection.TRANSLATION -> "translation"
-}
-
-private fun issue14ErrorMessage(error: Issue14UiError?): String = when (error) {
-    Issue14UiError.NativeUnavailable -> "Native data service unavailable."
-    is Issue14UiError.ContractViolation -> error.detail
-    is Issue14UiError.ExecutorRejected -> error.detail
-    is Issue14UiError.OperationFailed -> error.detail
-    Issue14UiError.MutationUncertain -> "Refresh before retrying an uncertain mutation."
-    null -> "Native data service unavailable."
 }
