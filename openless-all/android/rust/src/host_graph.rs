@@ -36,10 +36,7 @@ pub fn construct(
     // Core owns preference salvage, style synchronization and recovery fences.
     // Reuse this exact store in Core.new rather than reopening/potentially writing
     // a second PreferencesStore just to choose the model directory.
-    let data_dir = config.data_dir.clone();
     let repositories = BackendRepositories::open_with_profile(&config.data_dir, &config.platform_profile)?;
-    // Android exposes text-history count and debug-audio duration as separate policies.
-    repositories.history.use_count_only_retention();
     let preferences = repositories.preferences.get();
     let ports = asr::build(
         credentials.clone(),
@@ -53,12 +50,6 @@ pub fn construct(
     deps.task_spawner = spawner.clone();
     deps.host_actions = Arc::new(CaptureFeedback(capture.clone()));
     deps.credential_store = credentials.clone();
-    deps.marketplace_config = Some(openless_core::MarketplaceConfig::production().with_encrypted_sync(
-        openless_core::cloud_sync_e2ee::EncryptedSyncConfig {
-            service_origin: openless_core::cloud_sync_e2ee::DEFAULT_SYNC_SERVICE_ORIGIN.into(),
-            app_version: env!("CARGO_PKG_VERSION").into(),
-        },
-    ));
     deps.dictation_engine = ports.dictation_engine(recorder)?;
     deps.text_inserter = crate::insertion::make_inserter();
     deps.local_asr_runtime = Some(ports.local_asr_runtime.clone());
@@ -79,11 +70,6 @@ pub fn construct(
         deps,
         repositories,
     )?);
-    // Core refuses every restore without this hook, before any journal/write.
-    // Bind before backend.start so startup recovery has the same real runtime.
-    backend.bind_restore_runtime_effects(Arc::new(crate::restore_runtime::AndroidRestoreEffects::new(
-        &backend, ports.model_store.clone(), data_dir,
-    )))?;
     capture.attach_backend(Arc::downgrade(&backend))?;
     Ok(NativeGraph {
         backend,
@@ -127,15 +113,6 @@ mod tests {
             graph.models.models_root_dir(),
             custom.join("OpenLess/models")
         );
-        assert!(graph.backend.snapshot().dictation.session_id.is_none());
-        let effects = Arc::new(crate::restore_runtime::AndroidRestoreEffects::new(&graph.backend,graph.models.clone(),root.clone()));
-        // The production graph, not just Core fixtures, must bind admission.
-        assert!(graph.backend.bind_restore_runtime_effects(effects.clone()).is_err());
-        openless_core::config::RestoreRuntimeEffects::apply_target(effects.as_ref(),graph.backend.get_preferences()).await.unwrap();
-        let mut changed=graph.backend.get_preferences();
-        changed.local_asr_models_base_dir=root.join("do-not-move-models").to_string_lossy().into_owned();
-        assert!(openless_core::config::RestoreRuntimeEffects::apply_target(effects.as_ref(),changed).await.is_err());
-        assert_eq!(graph.models.models_root_dir(),custom.join("OpenLess/models"));
         assert!(graph.backend.snapshot().dictation.session_id.is_none());
         assert!(!graph
             .model_runtime

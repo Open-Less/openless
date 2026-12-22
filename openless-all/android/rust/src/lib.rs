@@ -1,22 +1,14 @@
-//! Android-only standalone Core/JNI host. No Tauri/Wry/embedded browser.
-//! Incremental native ports: repositories/v2 credentials are implemented; unported runtime effects return Unsupported.
-mod account_sync;
-mod login;
 #[path = "../../../app/hosts/profiles/mod.rs"]
 pub mod host_profiles;
 use host_profiles::HostProfileFactories as _;
 pub mod asr;
 pub mod audio;
-mod bundled_asr;
 pub mod capture_host;
 pub mod capture_lease;
 mod context;
 mod credentials;
 mod host_graph;
-mod local_models;
 pub mod ime_actor;
-mod sync_diagnostics;
-mod restore_runtime;
 pub mod insertion;
 #[path = "../../../app/shared/remote_tls/mobile_host.rs"]
 mod remote_microphone;
@@ -33,18 +25,12 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
-type ClipboardPolishJob = (String, tokio::task::JoinHandle<Result<Value, String>>);
-
 struct Host {
     runtime: Arc<tokio::runtime::Runtime>,
     backend: Arc<OpenLessBackend>,
     data: PathBuf,
     preferences_command_gate: Mutex<()>,
     capture: Arc<capture_host::CaptureHost>,
-    models: Arc<openless_core::ModelStore>,
-    model_operations: local_models::ModelOperations,
-    omni_operations: tokio::sync::Mutex<()>,
-    clipboard_polish: Mutex<Option<ClipboardPolishJob>>,
 }
 static HOST: OnceLock<Arc<Host>> = OnceLock::new();
 static INITIALIZING: Mutex<()> = Mutex::new(());
@@ -82,17 +68,6 @@ impl openless_core::TaskSpawner for Spawner {
         self.0.spawn(task);
     }
 }
-fn account_sync_status(status: openless_core::cloud_sync_e2ee::EncryptedSyncStatus) -> Value {
-    // Match Core's metadata-only protocol gate. Full-snapshot consent does not
-    // authorize this legacy metadata route. Full sync uses prepare_enable instead.
-    let allowed = status.auth_state == openless_core::cloud_sync_e2ee::AuthState::SignedIn
-        && status.consent_version.as_deref().is_some_and(|version| {
-            !version.is_empty() && version != openless_core::cloud_sync_e2ee::CONSENT_VERSION
-        });
-    let mut value = json!(status);
-    value["canCheckBackupMetadata"] = json!(allowed);
-    value
-}
 fn unavailable(feature: &str) -> String {
     format!(
         "Unsupported: standalone Android {feature} has not been ported; operation not performed"
@@ -102,8 +77,6 @@ fn capabilities() -> openless_core::PlatformCapabilities {
     let mut caps = openless_core::PlatformCapabilities::default();
     caps.platform = "android".into();
     caps.supports_in_app_dictation = true;
-    caps.supports_overlay = cfg!(target_os = "android");
-    caps.supports_local_asr = cfg!(all(target_os = "android", target_arch = "aarch64"));
     caps
 }
 /// Android owns architecture detection and configuration defaults before Core opens files.
@@ -129,10 +102,6 @@ fn build_with_credentials_and_models(
     let runtime = Arc::new(
         tokio::runtime::Runtime::new().map_err(|_| "native executor initialization failed")?,
     );
-    let bundle_enabled = local.is_some() && capabilities().supports_local_asr;
-    let fresh_install = bundle_enabled
-        && !data.join("preferences.json").exists()
-        && !data.join("credentials.enc.json").exists();
     let graph = {
         let _entered = runtime.enter();
         host_graph::construct(
@@ -152,91 +121,17 @@ fn build_with_credentials_and_models(
             .bind_local_models(graph.models.clone(), graph.model_runtime.clone())
             .map_err(|e| e.to_string())?;
     }
-    let should_seed_bundle = bundle_enabled
-        && match bundled_asr::opted_out(&data) {
-            Ok(opted_out) => !opted_out,
-            Err(error) => {
-                log::warn!("Cannot read bundled ASR opt-out; skipping pre-seed: {error}");
-                false
-            }
-        };
-    let bundled = if should_seed_bundle {
-        match seed_bundled_asr(&graph.models) {
-            Ok(target) => Some(target),
-            Err(error) => {
-                log::warn!("Bundled ASR pre-seed failed: {error}");
-                None
-            }
-        }
-    } else {
-        None
-    };
     runtime
         .block_on(graph.backend.start())
         .map_err(|e| e.to_string())?;
-    if let Some(target) = bundled {
-        if fresh_install {
-            if let Err(error) = runtime.block_on(graph.backend.activate_local_asr(
-                openless_core::domains::LocalAsrActivationRequest {
-                    target,
-                    provider_id: asr::sherpa::PROVIDER_ID.into(),
-                },
-            )) {
-                log::warn!("Bundled ASR channel activation failed: {error}");
-            }
-        }
-        // The service verifies the selected, enabled channel. Its recognizer is
-        // shared with dictation; each recording still gets its own stream.
-        let backend = graph.backend.clone();
-        runtime.spawn(async move {
-            if backend.get_preferences().sherpa_onnx_model == openless_core::SHERPA_ZIPFORMER_ZH_14M_ID
-            {
-                if let Err(error) = backend
-                    .services()
-                    .local_asr
-                    .preload(openless_core::LocalAsrRuntime::SherpaOnnx)
-                    .await
-                {
-                    log::debug!("Bundled ASR preload skipped: {error}");
-                }
-            }
-        });
-    }
     Ok(Arc::new(Host {
         runtime,
         backend: graph.backend,
         data,
         capture: graph.capture,
-        models: graph.models,
-        model_operations: Default::default(),
-        omni_operations: Default::default(),
-        clipboard_polish: Default::default(),
         preferences_command_gate: Mutex::new(()),
     }))
 }
-fn seed_bundled_asr(
-    store: &openless_core::ModelStore,
-) -> Result<openless_core::LocalAsrTarget, String> {
-    let target = openless_core::LocalAsrTarget::parse(
-        openless_core::LocalAsrRuntime::SherpaOnnx,
-        openless_core::SHERPA_ZIPFORMER_ZH_14M_ID,
-    )
-    .map_err(|e| e.to_string())?;
-    let directory = store.model_dir(&target).map_err(|e| e.to_string())?;
-    if directory
-        .join(".openless-model-installing")
-        .try_exists()
-        .map_err(|e| e.to_string())?
-        || !store.is_installed(&target).map_err(|e| e.to_string())?
-    {
-        context::install_bundled_asr(&directory)?;
-        if !store.is_installed(&target).map_err(|e| e.to_string())? {
-            return Err("Bundled ASR not recognized by ModelStore".into());
-        }
-    }
-    Ok(target)
-}
-
 #[path = "../../../app/hosts/filesystem.rs"]
 mod filesystem;
 
@@ -317,8 +212,6 @@ const SUPPORTED: &[&str] = &[
     "ime_speech_create",
     "ime_speech_poll",
     "ime_speech_polish",
-    "ime_clipboard_polish",
-    "ime_clipboard_polish_control",
     "get_startup_snapshot",
     "startup",
     "get_backend_snapshot",
@@ -332,20 +225,15 @@ const SUPPORTED: &[&str] = &[
     "list_history",
     "get_activity_stats",
     "get_history_count",
-    "delete_native_history_entry",
     "list_vocab",
-    "get_native_vocabulary_page",
-    "get_native_translation_config",
     "add_vocab",
     "remove_vocab",
     "update_vocab",
-    "update_native_vocabulary_entry",
     "set_vocab_enabled",
     "list_correction_rules",
     "list_style_packs",
     "list_channels",
     "list_provider_descriptors",
-    "list_local_models",
     "update_setting_fields",
     "get_credentials",
     "set_credential",
@@ -357,36 +245,16 @@ const SUPPORTED: &[&str] = &[
     "set_channel_enabled",
     "reorder_channels",
     "record_channel_test",
-    "validate_native_channel",
-    "get_native_omni_status",
-    "set_native_omni_provider",
-    "list_provider_models",
-    "get_native_channel_fields",
-    "get_native_account_status",
-    "restore_native_sign_in",
-    "sign_out_native_account",
-    "cloud_sync_e2ee_status",
-    "cloud_sync_e2ee_begin_sign_in",
-    "cloud_sync_e2ee_poll_sign_in",
-    "cloud_sync_e2ee_cancel_sign_in",
-    "cloud_sync_e2ee_sign_out",
-    "cloud_sync_e2ee_refresh_backup_metadata",
-    "cloud_sync_e2ee_configure_server",
-    "cloud_sync_e2ee_sign_in_with_token",
-    "list_native_marketplace",
-    "get_native_marketplace_detail",
-    "install_native_marketplace_pack",
-    "activate_native_style",
-    "get_native_styles_snapshot",
-    "get_native_style_detail",
-    "set_native_style_enabled",
-    "reset_native_style_pack",
-    "remove_native_style_pack",
-    "import_native_style_pack",
+];
+#[cfg(test)]
+const INTERNAL_CAPTURE_COMMANDS: &[&str] = &[
+    "capture_finish",
+    "capture_cloud",
+    "capture_previous_style",
 ];
 fn port_status() -> Value {
     let mut status = host_metadata();
-    let ports = json!({"repositories":"native-core-existing-format","credentials":"v2-status-verified-mutations-and-core-e2ee-restore; legacy-migration-unavailable","accountSync":"core-oauth-persistent-keystore-and-full-snapshot-e2ee; server-acceptance-untested","recorder":"native-audio-adapter-and-session-identity-implemented; device-untested","localAsr":"native-provider-graph-partial; readiness-and-device-untested","textInsertion":"strict-captured-insertion-implemented; device-untested","overlayControl":"native-owner-and-gesture-path-implemented; distribution-or-local-acceptance-gated; device-untested","voiceEdit":"unsupported","providerNetwork":"saved-channel-validation; device-untested","migration":"partial-native-main-ui; legacy-UI-resources-retained"});
+    let ports = json!({"repositories":"native-core-existing-format","credentials":"v2-status-and-verified-mutations; activation/legacy/restore unavailable","recorder":"native-audio-adapter-and-session-identity-implemented; device-untested","localAsr":"native-provider-graph-partial; readiness-and-device-untested","textInsertion":"strict-captured-insertion-implemented; device-untested","overlayControl":"native-owner-and-gesture-path-implemented; distribution-gated; device-untested","voiceEdit":"unsupported","providerNetwork":"metadata-and-credential-status-only; provider-runtime-partial","migration":"partial-native-main-ui; legacy-UI-resources-retained"});
     status
         .as_object_mut()
         .expect("metadata object")
@@ -395,11 +263,7 @@ fn port_status() -> Value {
 }
 fn native_capabilities() -> Value {
     let mut status = host_metadata();
-    let platform = capabilities();
-    let mut commands = SUPPORTED.to_vec();
-    commands.extend_from_slice(account_sync::COMMANDS);
-    if platform.supports_local_asr { commands.extend_from_slice(local_models::COMMANDS); }
-    let capabilities = json!({"contractVersion":openless_core::BACKEND_CONTRACT_VERSION,"platform":platform,"supportedCommands":commands,"writableSettingFields":["/themeMode","/historyRetentionDays","/historyMaxEntries","/recordAudioForDebug","/androidOverlayTrigger","/androidOverlayActivationMode","/androidOverlaySizeDp","/translationTargetLanguage","/pipelineMode","/multimodalPipelineEnabled","/localAsrFallbackEnabled"],"portStatus":port_status()});
+    let capabilities = json!({"contractVersion":openless_core::BACKEND_CONTRACT_VERSION,"platform":capabilities(),"supportedCommands":SUPPORTED,"writableSettingFields":["/themeMode","/historyRetentionDays","/recordAudioForDebug"],"portStatus":port_status()});
     status.as_object_mut().expect("metadata object").extend(
         capabilities
             .as_object()
@@ -435,37 +299,6 @@ fn credential_key(args: &Value) -> Result<openless_core::CredentialKey, String> 
     openless_core::CredentialKey::new(namespace, Some(required(args, "provider")?.into()), account)
         .map_err(|e| e.to_string())
 }
-/// Readiness is credential-based, not a cached test result: failed probes must
-/// remain visible so users can repair them. Never send secrets to the UI.
-async fn language_provider_configured(b: &OpenLessBackend, id: &str, provider: &str, omni: bool) -> Result<bool, String> {
-    use openless_core::{CredentialKey, CredentialNamespace, ProviderKind};
-    use openless_core::provider_rules::{api_key_required, llm_configured, omni_configured, CredentialConfiguration};
-    let namespace = if omni { CredentialNamespace::Omni } else { CredentialNamespace::Llm };
-    let accounts = if omni { ["omni.api_key", "omni.endpoint", "omni.model"] } else { ["ark.api_key", "ark.endpoint", "ark.model_id"] };
-    let mut values = Vec::new();
-    for account in accounts {
-        let key = CredentialKey::new(namespace, Some(id.into()), account).map_err(|_| "Invalid channel key")?;
-        values.push(b.read_credential(key).await.map_err(|_| "Could not read channel readiness")?);
-    }
-    let present = |i: usize| values[i].as_ref().is_some_and(|v| !v.expose_secret().trim().is_empty());
-    // An untouched preset must never become a configured card merely because
-    // its descriptor has defaults or permits unauthenticated access.
-    let headers_auth = if omni && openless_core::provider_rules::is_realtime_omni_provider(provider) {
-        let key = CredentialKey::new(namespace, Some(id.into()), openless_core::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT).map_err(|_| "Invalid channel key")?;
-        b.read_credential(key).await.map_err(|_| "Could not read channel readiness")?
-            .is_some_and(|value| openless_core::omni::realtime_options::RealtimeOptions::parse(value.expose_secret())
-                .is_ok_and(|options| options.auth_mode == openless_core::omni::realtime_options::RealtimeAuthMode::Headers))
-    } else { false };
-    if !headers_auth && !values.iter().any(Option::is_some) { return Ok(false); }
-    let config = CredentialConfiguration {
-        llm_api_key: present(0), llm_endpoint: present(1), llm_model: present(2),
-        llm_api_key_required: api_key_required(if omni { ProviderKind::Omni } else { ProviderKind::Llm }, provider, values[1].as_ref().map(|v| v.expose_secret())),
-        omni_api_key: present(0) || headers_auth, omni_endpoint: present(1), omni_model: present(2),
-        ..Default::default()
-    };
-    Ok(if omni { omni_configured(provider, &config) } else { llm_configured(provider, &config) })
-}
-
 fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
     if command == "ime_ai" {
         let request = openless_core::ime_live_host::native_ai_work(
@@ -496,9 +329,6 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
         return Err("command arguments must be a JSON object".into());
     }
     let b = &host.backend;
-    if account_sync::COMMANDS.contains(&command) {
-        return host.runtime.block_on(account_sync::dispatch(b, command, args));
-    }
     Ok(match command {
         "ime_speech_create" => openless_core::ime_sixteen::runtime::create_backend(
             b,
@@ -509,76 +339,11 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
         }
         "ime_speech_polish" => {
             let handle = required(&args, "handle")?;
-            let source = openless_core::ime_sixteen::runtime::claim_polish(handle)?;
+            let (source, control) = openless_core::ime_sixteen::runtime::claim_provider(handle)?;
             let result = host
                 .runtime
-                .block_on(b.services().auxiliary.ime_speech_polish(source));
+                .block_on(b.services().auxiliary.ime_speech_controlled(source, Some(control)));
             openless_core::ime_sixteen::runtime::finish_polish(handle, result.as_deref().ok())?
-        }
-        "ime_clipboard_polish" => {
-            let text = required(&args, "text")?.to_owned();
-            let style = match &args["styleId"] {
-                Value::Null => None,
-                Value::String(id) if !id.is_empty() => Some(id.clone()),
-                _ => return Err("Invalid clipboard style ID".into()),
-            };
-            json!(host.runtime.block_on(b.services().auxiliary.ime_clipboard_polish(text, style))
-                .map_err(|_| "IME clipboard polish failed")?)
-        }
-        "ime_clipboard_polish_control" => {
-            let id = required(&args, "id")?;
-            let mut slot = host
-                .clipboard_polish
-                .lock()
-                .map_err(|_| "Clipboard polish unavailable")?;
-            match required(&args, "action")? {
-                "start" => {
-                    if slot.as_ref().is_some_and(|(_, job)| !job.is_finished()) {
-                        return Err("Clipboard polish already running".into());
-                    }
-                    let text = required(&args, "text")?.to_owned();
-                    let style = match &args["styleId"] {
-                        Value::Null => None,
-                        Value::String(id) if !id.is_empty() => Some(id.clone()),
-                        _ => return Err("Invalid clipboard style ID".into()),
-                    };
-                    let backend = host.backend.clone();
-                    let job = host.runtime.spawn(async move {
-                        backend
-                            .services()
-                            .auxiliary
-                            .ime_clipboard_polish(text, style)
-                            .await
-                            .map(|value| json!(value))
-                            .map_err(|_| "IME clipboard polish failed".to_owned())
-                    });
-                    *slot = Some((id.to_owned(), job));
-                    Value::Null
-                }
-                "cancel" => {
-                    if let Some((_, job)) = slot.as_ref().filter(|(owner, _)| owner == id) {
-                        // Keep the cancelled task in the slot until it has actually stopped.
-                        job.abort();
-                        if job.is_finished() {
-                            slot.take();
-                        }
-                    }
-                    Value::Null
-                }
-                "poll" => {
-                    let (_, job) = slot
-                        .as_ref()
-                        .filter(|(owner, _)| owner == id)
-                        .ok_or("Unknown clipboard polish request")?;
-                    if !job.is_finished() {
-                        Value::Null
-                    } else {
-                        let (_, job) = slot.take().expect("checked under lock");
-                        host.runtime.block_on(job).map_err(|_| "Clipboard polish cancelled")??
-                    }
-                }
-                _ => return Err("Invalid clipboard polish action".into()),
-            }
         }
         "get_startup_snapshot" | "startup" => startup(host)?,
         "capture_finish" => host
@@ -663,60 +428,8 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
             let items = records.iter().skip(offset).take(limit).collect::<Vec<_>>();
             json!({"total":records.len(),"items":items})
         }
-        "delete_native_history_entry" => {
-            let id = required(&args, "id")?;
-            let uuid: openless_core::SessionId = serde_json::from_value(json!(id)).map_err(|_| "Invalid history identity")?;
-            if uuid.to_string() != id { return Err("Non-canonical history identity".into()); }
-            if b.snapshot().dictation.session_id == Some(uuid) { return Err("Cannot delete an active recording".into()); }
-            b.delete_history(id).map_err(|e| e.to_string())?;
-            let mut cleaned = true;
-            for directory in ["recordings", "quick-notes/recordings"] {
-                for suffix in [".wav", ".raw.wav"] {
-                    if let Err(error) = std::fs::remove_file(host.data.join(directory).join(format!("{id}{suffix}"))) {
-                        if error.kind() != std::io::ErrorKind::NotFound { cleaned = false; }
-                    }
-                }
-            }
-            json!({"recordingFilesRemoved":cleaned})
-        }
         "get_history_count" => json!(b.list_history().map_err(|e| e.to_string())?.len()),
         "get_activity_stats" => json!(b.list_activity().map_err(|e| e.to_string())?),
-        "get_native_translation_config" => {
-            #[derive(serde::Deserialize, serde::Serialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Language { code: String, native_name: String }
-            let catalog: Vec<Language> = serde_json::from_str(include_str!("../../../app/contract/language-catalog.json"))
-                .map_err(|_| "Invalid bundled language catalog")?;
-            let _preferences = host.preferences_command_gate.lock().map_err(|_| "Preference gate unavailable")?;
-            let prefs = b.get_preferences();
-            json!({"catalog": catalog, "targetLanguage": prefs.translation_target_language,
-                "effective": openless_core::style_packs::translation_effective(true,
-                    &prefs.translation_target_language, &prefs.working_languages),
-                "revision": b.snapshot().preferences_revision, "writable": true})
-        }
-        "get_native_vocabulary_page" => {
-            let source = required(&args, "source")?;
-            if !matches!(source, "all" | "manual" | "learned") { return Err("Invalid vocabulary source".into()); }
-            let offset = args["offset"].as_u64().and_then(|n| usize::try_from(n).ok()).ok_or("Invalid offset")?;
-            let limit = args["limit"].as_u64().filter(|n| (1..=100).contains(n)).ok_or("Invalid limit")? as usize;
-            let query = args["query"].as_str().unwrap_or_default().trim().chars().take(160).collect::<String>().to_lowercase();
-            let entries = b.list_vocabulary().map_err(|e| e.to_string())?;
-            let mut total = 0usize;
-            let mut items = Vec::with_capacity(limit);
-            for entry in &entries {
-                let classified = if entry.note.as_deref() == Some(openless_core::shared_types::LEARNED_VOCAB_NOTE) { "learned" } else { "manual" };
-                if source != "all" && source != classified { continue; }
-                if !query.is_empty() && !entry.phrase.to_lowercase().contains(&query)
-                    && !entry.note.as_deref().is_some_and(|note| note.to_lowercase().contains(&query)) { continue; }
-                if total >= offset && items.len() < limit {
-                    let mut value = json!(entry);
-                    value["source"] = json!(classified);
-                    items.push(value);
-                }
-                total += 1;
-            }
-            json!({"total":total,"items":items})
-        }
         "list_vocab" => json!(b.list_vocabulary().map_err(|e| e.to_string())?),
         "add_vocab" => json!(b
             .add_vocabulary(
@@ -727,16 +440,6 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
         "remove_vocab" => {
             b.remove_vocabulary(required(&args, "id")?)
                 .map_err(|e| e.to_string())?;
-            Value::Null
-        }
-        "update_native_vocabulary_entry" => {
-            let phrase = required(&args, "phrase")?.trim();
-            let note = args["note"].as_str().ok_or("Expected vocabulary note")?.trim();
-            if phrase.is_empty() || phrase.len() > 512 || phrase.contains(['\r','\n']) || note.len() > 4096 {
-                return Err("Vocabulary phrase or note is invalid".into());
-            }
-            b.update_vocabulary_entry(required(&args,"id")?, phrase.into(), (!note.is_empty()).then(|| note.into()))
-                .map_err(|e|e.to_string())?;
             Value::Null
         }
         "update_vocab" => {
@@ -760,45 +463,11 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 || edits.keys().any(|key| {
                     !matches!(
                         key.as_str(),
-                        "/themeMode" | "/historyRetentionDays" | "/historyMaxEntries" | "/recordAudioForDebug" | "/androidOverlayTrigger" | "/androidOverlayActivationMode" | "/androidOverlaySizeDp" | "/translationTargetLanguage"
-                            | "/pipelineMode" | "/multimodalPipelineEnabled" | "/localAsrFallbackEnabled"
-                            | "/cursorContextEnabled" | "/polishSkipMaxChars" | "/polishContextWindowMinutes" | "/polishStrategyEnabled"
-                            | "/audioEnhancementEnabled" | "/audioDsp/noiseReduction" | "/audioDsp/agcEnabled" | "/audioDsp/dereverbLevel"
+                        "/themeMode" | "/historyRetentionDays" | "/recordAudioForDebug"
                     )
                 })
             {
                 return Err(unavailable("requested setting runtime effects"));
-            }
-            if edits.get("/historyMaxEntries").is_some_and(|v| !v.is_null() && !v.as_u64().is_some_and(|n| (5..=200).contains(&n))) {
-                return Err("History count must be from 5 to 200".into());
-            }
-            if let Some(mode) = edits.get("/androidOverlayTrigger") {
-                if !matches!(mode.as_str(), Some("always" | "background" | "never")) {
-                    return Err("Invalid overlay display mode".into());
-                }
-            }
-            if edits.get("/androidOverlayActivationMode").is_some_and(|mode| !matches!(mode.as_str(), Some("tap" | "long_press"))) {
-                return Err("Invalid overlay activation mode".into());
-            }
-            if edits.get("/androidOverlaySizeDp").is_some_and(|size| !size.as_u64().is_some_and(|n| (48..=120).contains(&n))) {
-                return Err("Invalid overlay size".into());
-            }
-            if edits.get("/pipelineMode").is_some_and(|mode| !matches!(mode.as_str(), Some("traditional" | "multimodal"))) {
-                return Err("Unsupported Android pipeline mode".into());
-            }
-            if edits.get("/audioDsp/noiseReduction").is_some_and(|v| !matches!(v.as_str(), Some("off" | "rnnoise"))) {
-                return Err("Invalid Android noise reduction mode".into());
-            }
-            if edits.get("/audioDsp/dereverbLevel").is_some_and(|v| !v.as_u64().is_some_and(|n| n <= 100)) {
-                return Err("Dereverb level must be an integer from 0 to 100".into());
-            }
-            for key in ["/cursorContextEnabled", "/polishStrategyEnabled", "/multimodalPipelineEnabled", "/localAsrFallbackEnabled", "/audioEnhancementEnabled", "/audioDsp/agcEnabled"] {
-                if edits.get(key).is_some_and(|value| !value.is_boolean()) { return Err("Expected a boolean setting".into()); }
-            }
-            for (key, max) in [("/polishSkipMaxChars", 50), ("/polishContextWindowMinutes", 60)] {
-                if edits.get(key).is_some_and(|value| !value.as_u64().is_some_and(|n| n <= max)) {
-                    return Err(format!("{key} must be an integer from 0 to {max}"));
-                }
             }
             let revision = args["expectedRevision"]
                 .as_u64()
@@ -807,24 +476,12 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 .preferences_command_gate
                 .lock()
                 .map_err(|_| "preferences command gate poisoned")?;
-            let current = b.get_preferences();
-            if edits.get("/localAsrFallbackEnabled").and_then(Value::as_bool) == Some(true) {
-                let runtime = openless_core::LocalAsrRuntime::SherpaOnnx;
-                let target = openless_core::LocalAsrTarget::parse(runtime, &current.sherpa_onnx_model).map_err(|e| e.to_string())?;
-                if !b.services().local_asr.engine_available(runtime) || !host.models.is_installed(&target).map_err(|e| e.to_string())? {
-                    return Err("Install the selected Sherpa model before enabling cloud ASR fallback".into());
-                }
-            }
-            if let Some(target) = edits.get("/translationTargetLanguage") {
-                let target = target.as_str().ok_or("Invalid translation target")?;
-                if !target.is_empty() && target != current.translation_target_language
-                    && openless_core::language_catalog::native_language_name(target).as_deref() != Some(target) {
-                    return Err("Choose a canonical translation language".into());
-                }
-            }
-            let prefs =
-                openless_core::preference_patch::patch_preferences_with_profile(&current, &edits, b.platform_profile())
-                    .map_err(|e| e.to_string())?;
+            let prefs = openless_core::preference_patch::patch_preferences_with_profile(
+                &b.get_preferences(),
+                &edits,
+                b.platform_profile(),
+            )
+            .map_err(|e| e.to_string())?;
             let _entered = host.runtime.enter();
             let result = b
                 .update_settings(
@@ -839,24 +496,15 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
         "list_style_packs" => json!(b
             .list_style_packs(&b.get_preferences().active_style_pack_id)
             .map_err(|e| e.to_string())?),
-        "list_channels" => host.runtime.block_on(async {
-            let kind = channel_kind(&args)?;
-            let channels = b.list_channels(kind).await.map_err(|e| e.to_string())?;
-            let slot = match kind { openless_core::ChannelKind::Asr => openless_core::ProviderSlot::Asr, openless_core::ChannelKind::Llm => openless_core::ProviderSlot::Llm };
-            // Match Core provider_resolution: execution uses the full enabled order, never the filtered UI list.
-            let active = if channels.is_empty() { Some(b.active_provider(slot).await.map_err(|e| e.to_string())?) }
-                else { channels.iter().find(|channel| channel.enabled).map(|channel| channel.id.clone()) };
-            let mut visible = Vec::new();
-            let mut active_ready = false;
-            for channel in channels {
-                let ready = kind != openless_core::ChannelKind::Llm || language_provider_configured(b, &channel.id, &channel.provider_type, false).await?;
-                if Some(&channel.id) == active.as_ref() { active_ready = ready && channel.enabled; }
-                if args["configuredOnly"] != true || ready || Some(&channel.id) == active.as_ref() {
-                    visible.push(channel);
-                }
-            }
-            Ok::<_, String>(json!({"items":visible,"total":visible.len(),"activeChannelId":active,"activeChannelReady":active_ready}))
-        })?,
+        "list_channels" => json!(host
+            .runtime
+            .block_on(
+                b.list_channels(
+                    openless_core::ChannelKind::parse(required(&args, "kind")?)
+                        .map_err(|e| e.to_string())?
+                )
+            )
+            .map_err(|e| e.to_string())?),
         "list_provider_descriptors" => {
             let kind = match required(&args, "kind")? {
                 "asr" => openless_core::ProviderKind::Asr,
@@ -865,18 +513,6 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 _ => return Err("invalid provider kind".into()),
             };
             json!(openless_core::provider_rules::provider_descriptors(kind))
-        }
-        "list_local_models" => {
-            let runtimes = [
-                openless_core::LocalAsrRuntime::Generic,
-                openless_core::LocalAsrRuntime::Foundry,
-                openless_core::LocalAsrRuntime::SherpaOnnx,
-            ];
-            let mut models = Vec::new();
-            for runtime in runtimes {
-                models.extend(host.runtime.block_on(b.services().local_asr.list_models(runtime)).map_err(|e| e.to_string())?);
-            }
-            json!(models)
         }
         "get_credentials" => json!(host
             .runtime
@@ -947,165 +583,6 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 .map_err(|e| e.to_string())?;
             Value::Null
         }
-        command if local_models::COMMANDS.contains(&command) => return local_models::dispatch(host, command, &args),
-        "get_native_omni_status" => host.runtime.block_on(async {
-            let active = b.active_provider(openless_core::ProviderSlot::Omni).await.map_err(|_| "Could not read active Omni provider")?;
-            let mut configured = Vec::new();
-            for provider in openless_core::provider_rules::provider_descriptors(openless_core::ProviderKind::Omni) {
-                if credentials::supported_omni(provider.provider_type.as_str()) && language_provider_configured(b, provider.provider_type.as_str(), provider.provider_type.as_str(), true).await? {
-                    configured.push(provider.provider_type);
-                }
-            }
-            Ok::<_, String>(json!({"activeOmniProvider":active,"configuredProviders":configured}))
-        })?,
-        "set_native_omni_provider" => host.runtime.block_on(async {
-            let id = required(&args, "id")?;
-            if !credentials::supported_omni(id) { return Err("Unknown Omni provider".into()); }
-            // The vault is authoritative for session routing. Do not mutate the legacy preference fallback independently.
-            let _guard = host.omni_operations.lock().await;
-            b.set_active_provider(openless_core::ProviderSlot::Omni, id.into()).await.map_err(|_| "Could not select Omni provider")?;
-            Ok::<_, String>(json!({"activeOmniProvider":id}))
-        })?,
-        "get_native_channel_fields" => host.runtime.block_on(async {
-            let id = required(&args, "id")?;
-            let fields = if args["kind"] == "omni" {
-                if !credentials::supported_omni(id) { return Err("Unknown Omni provider".into()); }
-                (openless_core::CredentialNamespace::Omni, "omni.endpoint", "omni.model")
-            } else {
-                let kind = channel_kind(&args)?;
-                let channel = b.list_channels(kind).await.map_err(|_| "Could not read channel")?.into_iter()
-                    .find(|item| item.id == id).ok_or("Unknown channel")?;
-                if matches!(channel.provider_type.as_str(), "chatgpt_siwc" | "codex_oauth") { return Err("Login-bound channel".into()); }
-                match kind {
-                    openless_core::ChannelKind::Asr => (openless_core::CredentialNamespace::Asr, "asr.endpoint", "asr.model"),
-                    openless_core::ChannelKind::Llm => (openless_core::CredentialNamespace::Llm, "ark.endpoint", "ark.model_id"),
-                }
-            };
-            let read = |account| openless_core::CredentialKey::new(fields.0, Some(id.into()), account).map_err(|_| "Invalid channel key");
-            let endpoint = b.read_credential(read(fields.1)?).await.map_err(|_| "Could not read channel endpoint")?;
-            let model = b.read_credential(read(fields.2)?).await.map_err(|_| "Could not read channel model")?;
-            // Endpoint UI must not echo embedded authorization, query tokens or URL fragments.
-            let safe_endpoint = endpoint.as_ref().map(|v| v.expose_secret()).filter(|v| {
-                !v.contains(['@', '?', '#', '\r', '\n'])
-            });
-            Ok::<_, String>(json!({"endpoint":safe_endpoint,"model":model.as_ref().map(|v|v.expose_secret())}))
-        })?,
-        "list_provider_models" | "validate_native_channel" if command == "list_provider_models" || args["kind"] == "omni" => host.runtime.block_on(async {
-            let id = required(&args, "id")?;
-            let kind = match required(&args, "kind")? {
-                "asr" => openless_core::ProviderKind::Asr,
-                "llm" => openless_core::ProviderKind::Llm,
-                "omni" => openless_core::ProviderKind::Omni,
-                _ => return Err("Invalid provider kind".into()),
-            };
-            let omni = kind == openless_core::ProviderKind::Omni;
-            let _guard = if omni { Some(host.omni_operations.lock().await) } else { None };
-            if omni && (!credentials::supported_omni(id) || (command == "list_provider_models" && b.active_provider(openless_core::ProviderSlot::Omni).await.map_err(|_| "Could not read active Omni provider")? != id)) {
-                return Err("Select this Omni provider before listing or testing its models".into());
-            }
-            let request = openless_core::domains::ProviderRequest { kind, channel_id: Some(id.to_owned()), thinking_enabled: false };
-            if command == "list_provider_models" {
-                let result = tokio::time::timeout(std::time::Duration::from_secs(45), b.services().provider.list_remote_models(request))
-                    .await.map_err(|_| "Model lookup timed out")?.map_err(|_| "Provider model lookup failed")?;
-                return Ok::<_, String>(json!({"models":result.models.into_iter().take(500).collect::<Vec<_>>()}));
-            }
-            let start = std::time::Instant::now();
-            let reply = tokio::time::timeout(std::time::Duration::from_secs(45), b.services().provider.validate(request)).await;
-            Ok(json!({"ok": matches!(reply, Ok(Ok(ref check)) if check.ok), "latencyMs":start.elapsed().as_millis() as u64}))
-        })?,
-        "validate_native_channel" => host.runtime.block_on(async {
-            let kind = channel_kind(&args)?;
-            let id = required(&args, "id")?.to_owned();
-            let provider_kind = match kind {
-                openless_core::ChannelKind::Asr => openless_core::ProviderKind::Asr,
-                openless_core::ChannelKind::Llm => openless_core::ProviderKind::Llm,
-            };
-            let start = std::time::Instant::now();
-            let request = openless_core::domains::ProviderRequest { kind: provider_kind, channel_id: Some(id.clone()), thinking_enabled: false };
-            let check = tokio::time::timeout(std::time::Duration::from_secs(45), b.services().provider.validate(request)).await;
-            let ok = matches!(check, Ok(Ok(ref reply)) if reply.ok);
-            let latency = start.elapsed().as_millis().min(u32::MAX as u128) as u32;
-            b.record_channel_test(kind, id, ok, Some(latency), (!ok).then(|| "provider_check_failed".into()))
-                .await.map_err(|_| "Could not save channel validation status")?;
-            Ok::<_, String>(json!({"ok":ok,"latencyMs":latency}))
-        })?,
-        "get_native_account_status" => {
-            let auth = host.runtime.block_on(b.services().marketplace.auth_status()).map_err(|e| e.to_string())?;
-            // This is the Marketplace/OAuth credential authority, not full-sync auth.
-            // A display login is never used as authorization and no token crosses IPC.
-            json!({"signedIn":auth.signed_in,"login":if auth.signed_in {b.get_preferences().marketplace_dev_login} else {String::new()}})
-        },
-        "sign_out_native_account" => {
-            let status = b.cloud_sync_e2ee_status().map_err(|e| e.to_string())?;
-            if status.service_origin == openless_core::cloud_sync_e2ee::DEFAULT_SYNC_SERVICE_ORIGIN
-                && (status.auth_state == openless_core::cloud_sync_e2ee::AuthState::SignedIn || status.enabled) {
-                host.runtime.block_on(b.sign_out_account()).map_err(|e| e.to_string())?;
-            } else {
-                // A GitHub-only session has no full-sync unlock material to clean.
-                // Custom sync is also a separate identity: revoke only GitHub here.
-                host.runtime.block_on(b.services().marketplace.logout()).map_err(|e| e.to_string())?;
-            }
-            Value::Null
-        },
-        "cloud_sync_e2ee_status" => account_sync_status(b.cloud_sync_e2ee_status().map_err(|e| e.to_string())?),
-        "restore_native_sign_in" | "cloud_sync_e2ee_begin_sign_in" | "cloud_sync_e2ee_poll_sign_in" | "cloud_sync_e2ee_cancel_sign_in" =>
-            host.runtime.block_on(login::dispatch(b, command, &args))?,
-        "cloud_sync_e2ee_sign_out" => account_sync_status(host.runtime.block_on(b.cloud_sync_e2ee_sign_out()).map_err(|e| e.to_string())?),
-        "cloud_sync_e2ee_refresh_backup_metadata" => account_sync_status(host.runtime.block_on(b.cloud_sync_e2ee_refresh_backup_metadata()).map_err(|e| e.to_string())?),
-        "cloud_sync_e2ee_configure_server" => {
-            let origin = match args.get("origin") {
-                Some(Value::Null) => None,
-                Some(Value::String(origin)) => Some(origin.clone()),
-                _ => return Err("origin must be an explicit HTTPS address or null".into()),
-            };
-            let token = args["token"].as_str().ok_or("token must be a string")?.to_owned();
-            account_sync_status(host.runtime.block_on(b.cloud_sync_e2ee_configure_server(origin, token)).map_err(|e| e.to_string())?)
-        },
-        "cloud_sync_e2ee_sign_in_with_token" => account_sync_status(host.runtime.block_on(b.cloud_sync_e2ee_sign_in_with_token()).map_err(|e| e.to_string())?),
-        "list_native_marketplace" => {
-            let request: openless_core::domains::MarketplaceQuery = serde_json::from_value(args).map_err(|_| "Invalid marketplace query")?;
-            if request.limit.is_some_and(|limit| !(1..=200).contains(&limit)) || request.sort.as_deref().is_some_and(|sort| !matches!(sort,"new"|"popular")) || request.query.as_ref().is_some_and(|query| query.chars().count() > 160) {
-                return Err("Unsupported marketplace query options".into());
-            }
-            json!(host.runtime.block_on(b.services().marketplace.list(request)).map_err(|e| e.to_string())?)
-        }
-        "get_native_marketplace_detail" => json!(host.runtime.block_on(b.services().marketplace.detail(required(&args,"id")?.into())).map_err(|e| e.to_string())?),
-        "install_native_marketplace_pack" => json!(host.runtime.block_on(b.services().marketplace.install(required(&args,"id")?.into())).map_err(|e| e.to_string())?),
-        "activate_native_style" => {
-            let _preferences = host.preferences_command_gate.lock().map_err(|_| "Preference gate unavailable")?;
-            json!(b.activate_style_pack(required(&args,"id")?).map_err(|e|e.to_string())?)
-        }
-        "get_native_styles_snapshot" => {
-            let _preferences = host.preferences_command_gate.lock().map_err(|_| "Preference gate unavailable")?;
-            json!(b.list_style_packs(&b.get_preferences().active_style_pack_id).map_err(|e| e.to_string())?)
-        }
-        "get_native_style_detail" => {
-            let _preferences = host.preferences_command_gate.lock().map_err(|_| "Preference gate unavailable")?;
-            let mut pack = b.get_style_pack(required(&args, "id")?).map_err(|e| e.to_string())?;
-            pack.active = b.get_preferences().active_style_pack_id == pack.id;
-            json!(pack)
-        }
-        "set_native_style_enabled" | "reset_native_style_pack" | "remove_native_style_pack" => {
-            let _preferences = host.preferences_command_gate.lock().map_err(|_| "Preference gate unavailable")?;
-            let id = required(&args, "id")?;
-            match command {
-                "set_native_style_enabled" => { b.set_style_pack_enabled(id, args["enabled"].as_bool().ok_or("Expected enabled boolean")?).map_err(|e| e.to_string())?; }
-                "reset_native_style_pack" => { b.reset_builtin_style_pack(id).map_err(|e| e.to_string())?; }
-                _ => { b.remove_style_pack(id).map_err(|e| e.to_string())?; }
-            }
-            json!(b.list_style_packs(&b.get_preferences().active_style_pack_id).map_err(|e| e.to_string())?)
-        }
-        "import_native_style_pack" => {
-            use base64::Engine;
-            const MAX_ZIP: usize = 4 * 1024 * 1024;
-            let encoded = required(&args, "archiveBase64")?;
-            if encoded.len() > 4 * ((MAX_ZIP + 2) / 3) { return Err("Style archive exceeds 4 MiB".into()); }
-            let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).map_err(|_| "Invalid archive encoding")?;
-            if bytes.is_empty() || bytes.len() > MAX_ZIP { return Err("Invalid style archive size".into()); }
-            let _preferences = host.preferences_command_gate.lock().map_err(|_| "Preference gate unavailable")?;
-            let pack = b.import_style_pack_bytes(&bytes).map_err(|e| e.to_string())?;
-            json!({"pack":pack,"styles":b.list_style_packs(&b.get_preferences().active_style_pack_id).map_err(|e| e.to_string())?})
-        }
         "record_channel_test" => {
             let latency = if args["latencyMs"].is_null() {
                 None
@@ -1166,7 +643,6 @@ pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeInitialize(
     ctx: JObject,
 ) -> jstring {
     let value = guarded(|| {
-        sync_diagnostics::install();
         context::register(&mut env, ctx)?;
         context::reject_main_thread()?;
         initialize(context::files_dir()?)
@@ -1333,6 +809,8 @@ unavailable_string0!(
 );
 macro_rules! unavailable_voidstring {($($name:ident),+)=>{$(#[no_mangle]pub extern "system" fn $name(mut env:JNIEnv,_class:JClass,_value:JString){throw(&mut env,stringify!($name));})+};}
 unavailable_voidstring!(
+    Java_com_openless_app_OpenLessNative_nativeAddVocabularyWord,
+    Java_com_openless_app_OpenLessNative_nativeRemoveVocabularyWord,
     Java_com_openless_app_OpenLessNative_nativeRemoveCorrectionRule
 );
 #[no_mangle]
@@ -1345,48 +823,9 @@ pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeAddCorrectionR
     throw(&mut env, "correction mutation");
 }
 unavailable_string0!(
-    Java_com_openless_app_OpenLessNative_nativeCorrectionRulePatterns
+    Java_com_openless_app_OpenLessNative_nativeCorrectionRulePatterns,
+    Java_com_openless_app_OpenLessNative_nativeVocabularyPhrases
 );
-fn clipboard_vocabulary(b: &OpenLessBackend, action: &str, phrase: Option<String>) -> Result<Value, String> {
-    match action {
-        "list" => Ok(json!(b.list_vocabulary().map_err(|e| e.to_string())?.into_iter().map(|entry| entry.phrase).collect::<Vec<_>>())),
-        "add" => {
-            let phrase = phrase.ok_or("Missing phrase")?;
-            if phrase.trim().is_empty() || phrase.len() > 512 || phrase.contains(['\r', '\n']) { return Err("Invalid vocabulary phrase".into()); }
-            b.add_vocabulary(phrase, None).map_err(|e| e.to_string())?;
-            Ok(Value::Null)
-        }
-        "remove" => {
-            let phrase = phrase.ok_or("Missing phrase")?;
-            for entry in b.list_vocabulary().map_err(|e| e.to_string())? {
-                if entry.phrase == phrase { b.remove_vocabulary(&entry.id).map_err(|e| e.to_string())?; }
-            }
-            Ok(Value::Null)
-        }
-        _ => Err("Unknown vocabulary action".into()),
-    }
-}
-#[no_mangle]
-pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeVocabularyPhrases(mut env: JNIEnv, _class: JClass) -> jstring {
-    match HOST.get().ok_or_else(|| "Core not initialized".to_owned()).and_then(|host| clipboard_vocabulary(&host.backend, "list", None)) {
-        Ok(value) => export(&mut env, &value.to_string()),
-        Err(error) => { let _ = env.throw_new("java/lang/IllegalStateException", error); std::ptr::null_mut() }
-    }
-}
-macro_rules! vocabulary_mutation {
-    ($name:ident, $action:literal) => {
-        #[no_mangle]
-        pub extern "system" fn $name(mut env: JNIEnv, _class: JClass, phrase: JString) {
-            let result = text(&mut env, &phrase).and_then(|phrase| {
-                let host = HOST.get().ok_or("Core not initialized")?;
-                clipboard_vocabulary(&host.backend, $action, Some(phrase))
-            });
-            if let Err(error) = result { let _ = env.throw_new("java/lang/IllegalStateException", error); }
-        }
-    };
-}
-vocabulary_mutation!(Java_com_openless_app_OpenLessNative_nativeAddVocabularyWord, "add");
-vocabulary_mutation!(Java_com_openless_app_OpenLessNative_nativeRemoveVocabularyWord, "remove");
 #[no_mangle]
 pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeAddLearnedVocabulary(
     mut env: JNIEnv,
@@ -1445,6 +884,14 @@ pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeStopVocabulary
     _class: JClass,
     _generation: jlong,
 ) {
+}
+#[no_mangle]
+pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeEnsureMainWebviewWindow(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jboolean {
+    throw(&mut env, "WebView removed; use native Activity routing");
+    0
 }
 #[no_mangle]
 pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeExportProviderSettings(
@@ -1542,40 +989,6 @@ mod tests {
         assert_eq!(port_status()["voiceEdit"], "unsupported");
     }
     #[test]
-    fn native_styles_use_core_snapshots_and_preserve_disable_restore_and_archive_validation() {
-        use base64::Engine;
-        let host = preferences_fixture("style-library");
-        let snapshot = || dispatch(&host, "get_native_styles_snapshot", json!({})).unwrap();
-        let initial = snapshot();
-        let id = initial.as_array().unwrap().iter().find(|p| p["id"] != "builtin.raw").unwrap()["id"].as_str().unwrap().to_owned();
-        assert!(dispatch(&host, "get_native_style_detail", json!({"id":id})).unwrap()["examples"].is_array());
-        dispatch(&host, "activate_native_style", json!({"id":id})).unwrap();
-        let disabled = dispatch(&host, "set_native_style_enabled", json!({"id":id,"enabled":false})).unwrap();
-        let pack = disabled.as_array().unwrap().iter().find(|p| p["id"] == id).unwrap();
-        assert_eq!(pack["enabled"], false); assert_eq!(pack["active"], false);
-        assert!(disabled.as_array().unwrap().iter().any(|p| p["active"] == true && p["enabled"] == true));
-        dispatch(&host, "set_native_style_enabled", json!({"id":id,"enabled":true})).unwrap();
-        dispatch(&host, "activate_native_style", json!({"id":id})).unwrap();
-        assert_eq!(dispatch(&host, "get_native_style_detail", json!({"id":id})).unwrap()["active"], true);
-        assert!(dispatch(&host, "set_native_style_enabled", json!({"id":id,"enabled":"false"})).is_err());
-        assert!(dispatch(&host, "remove_native_style_pack", json!({"id":"builtin.raw"})).is_err());
-        dispatch(&host, "reset_native_style_pack", json!({"id":id})).unwrap();
-        let before = snapshot();
-        for bytes in [b"not a zip".as_slice(), b"PK\x03\x04".as_slice()] {
-            assert!(dispatch(&host, "import_native_style_pack", json!({"archiveBase64":base64::engine::general_purpose::STANDARD.encode(bytes)})).is_err());
-        }
-        assert_eq!(snapshot(), before);
-        let archive = host.backend.export_style_pack_bytes(&id).unwrap();
-        let imported = dispatch(&host, "import_native_style_pack", json!({"archiveBase64":base64::engine::general_purpose::STANDARD.encode(archive)})).unwrap();
-        let imported_id = imported["pack"]["id"].as_str().unwrap();
-        assert_eq!(imported["pack"]["kind"], "imported");
-        assert!(dispatch(&host, "reset_native_style_pack", json!({"id":imported_id})).is_err());
-        dispatch(&host, "remove_native_style_pack", json!({"id":imported_id})).unwrap();
-        assert_eq!(snapshot().as_array().unwrap().len(), before.as_array().unwrap().len());
-        assert_eq!(host_metadata()["readyForDistribution"], false);
-        close_preferences_fixture(host);
-    }
-    #[test]
     fn unknown_commands_are_not_success() {
         let out: Value =
             serde_json::from_str(&guarded(|| Err(unavailable("start_dictation")))).unwrap();
@@ -1589,12 +1002,12 @@ mod tests {
         assert_eq!(out["error"], "native operation failed unexpectedly");
     }
     #[test]
-    fn main_capture_capability_keeps_distribution_closed_and_overlay_android_only() {
+    fn main_capture_capability_does_not_pretend_overlay_or_distribution_ready() {
         let caps = capabilities();
-        assert_eq!(caps.supports_overlay, cfg!(target_os = "android"));
+        assert!(!caps.supports_overlay);
         assert!(caps.supports_in_app_dictation);
         assert_eq!(host_metadata()["readyForDistribution"], false);
-        assert_eq!(caps.supports_local_asr, cfg!(all(target_os = "android", target_arch = "aarch64")));
+        assert!(!caps.supports_local_asr);
     }
     fn preferences_fixture(label: &str) -> Arc<Host> {
         let path = std::env::temp_dir().join(format!(
@@ -1621,57 +1034,6 @@ mod tests {
             .to_string_lossy()
             .starts_with("android-host-pref-test-"));
         std::fs::remove_dir_all(path).unwrap();
-    }
-    #[test]
-    fn account_sync_exports_reject_missing_proofs_without_mutating_preferences() {
-        let host = preferences_fixture("account-sync-exports");
-        let before = host.backend.get_preferences();
-        let ports = native_capabilities().to_string();
-        for command in account_sync::COMMANDS {
-            assert!(ports.contains(command), "missing capability {command}");
-        }
-        for (command, args) in [
-            ("cloud_sync_e2ee_create", json!({"password":"never-echo-this"})),
-            ("cloud_sync_e2ee_unlock", json!({"password":"never-echo-this"})),
-            ("cloud_sync_e2ee_change_password", json!({})),
-            ("cloud_sync_e2ee_apply_restore", json!({"mode":"merge"})),
-            ("cloud_sync_e2ee_preview_restore", json!({})),
-            ("cloud_sync_e2ee_delete_remote", json!({"confirmed":true})),
-            ("cloud_sync_e2ee_set_enabled", json!({"enabled":"true"})),
-            ("cloud_sync_e2ee_cancel", json!({})),
-            ("cloud_sync_e2ee_prepare_enable", json!({})),
-            ("cloud_sync_e2ee_configure_server", json!({"origin":false,"token":""})),
-            ("cloud_sync_e2ee_configure_server", json!({"origin":null,"token":false})),
-        ] {
-            let error = dispatch(&host, command, args).unwrap_err();
-            assert!(!error.contains("never-echo-this"));
-            assert!(!error.contains("has not been ported"));
-        }
-        assert_eq!(serde_json::to_value(before).unwrap(), serde_json::to_value(host.backend.get_preferences()).unwrap());
-        // Desktop host tests have no Java Keystore; reaching Core must fail closed,
-        // not claim this is an unported command or invent a locked success.
-        if let Err(error) = dispatch(&host, "cloud_sync_e2ee_lock", json!({})) {
-            assert!(!error.contains("has not been ported"));
-        }
-        assert!(!host.backend.cloud_sync_e2ee_status().unwrap().enabled);
-        close_preferences_fixture(host);
-    }
-    #[test]
-    fn backup_metadata_capability_respects_cores_explicit_protocol_consent_gate() {
-        use openless_core::cloud_sync_e2ee::{AuthState, CONSENT_VERSION};
-        let host = preferences_fixture("backup-consent-gate");
-        let mut status = host.backend.cloud_sync_e2ee_status().unwrap();
-        status.auth_state = AuthState::SignedIn;
-        for consent in [None, Some(""), Some(CONSENT_VERSION)] {
-            status.consent_version = consent.map(String::from);
-            assert_eq!(account_sync_status(status.clone())["canCheckBackupMetadata"], false);
-        }
-        status.consent_version = Some("legacy-metadata-consent".into());
-        assert_eq!(account_sync_status(status.clone())["canCheckBackupMetadata"], true);
-        status.auth_state = AuthState::SignedOut;
-        assert_eq!(account_sync_status(status)["canCheckBackupMetadata"], false);
-        assert_eq!(host.backend.cloud_sync_e2ee_status().unwrap().enabled, false);
-        close_preferences_fixture(host);
     }
     #[test]
     fn dispatcher_concurrent_readers_and_two_writers_return_coherent_pairs() {
@@ -1783,28 +1145,6 @@ mod tests {
         close_preferences_fixture(host);
     }
     #[test]
-    fn history_count_and_audio_duration_are_independent_persisted_cas_fields() {
-        let host = preferences_fixture("retention-count");
-        let before = dispatch(&host, "get_settings_snapshot", json!({})).unwrap();
-        let revision = before["revision"].as_u64().unwrap();
-        for value in [json!(0), json!(4), json!(201), json!("20"), json!(true)] {
-            assert!(dispatch(&host, "update_setting_fields", json!({"edits":{"/historyMaxEntries":value},"expectedRevision":revision})).is_err());
-        }
-        let saved = dispatch(&host, "update_setting_fields", json!({"edits":{"/historyMaxEntries":25,"/historyRetentionDays":14,"/recordAudioForDebug":true},"expectedRevision":revision})).unwrap();
-        assert_eq!(saved["preferences"]["historyMaxEntries"], 25);
-        assert_eq!(saved["preferences"]["historyRetentionDays"], 14);
-        assert!(dispatch(&host, "update_setting_fields", json!({"edits":{"/historyMaxEntries":30},"expectedRevision":revision})).is_err());
-        assert_eq!(saved, dispatch(&host, "get_settings_snapshot", json!({})).unwrap());
-        let data = host.data.clone();
-        host.runtime.block_on(host.backend.shutdown()).unwrap();
-        drop(host);
-        let reopened = build(data).unwrap();
-        let persisted = dispatch(&reopened, "get_settings_snapshot", json!({})).unwrap();
-        assert_eq!(persisted["preferences"]["historyMaxEntries"], 25);
-        assert_eq!(persisted["preferences"]["historyRetentionDays"], 14);
-        close_preferences_fixture(reopened);
-    }
-    #[test]
     fn dispatcher_competing_cas_writers_return_only_their_committed_outcome() {
         use std::sync::Barrier;
         let host = preferences_fixture("cas");
@@ -1879,170 +1219,9 @@ mod tests {
                     .is_array()
             );
             assert!(dispatch(&host, "list_channels", json!({"kind":"llm"}))
-                .unwrap()["items"]
-                .is_array());
-            assert!(dispatch(&host, "list_local_models", json!({}))
                 .unwrap()
                 .is_array());
         }
-        close_preferences_fixture(host);
-    }
-
-    #[test]
-    fn native_translation_keeps_the_real_single_target_and_rejects_stale_or_invalid_writes() {
-        let host = preferences_fixture("native-translation");
-        let config = dispatch(&host, "get_native_translation_config", json!({})).unwrap();
-        assert_eq!(config["writable"], true);
-        assert!(config["catalog"].as_array().unwrap().iter().any(|item| item["nativeName"] == "日本語"));
-        let rev = config["revision"].as_u64().unwrap();
-        let write = |revision, target| dispatch(&host, "update_setting_fields",
-            json!({"edits": {"/translationTargetLanguage":target}, "expectedRevision":revision}));
-        assert!(write(rev, "ja").is_err(), "write canonical labels, not aliases");
-        let saved = write(rev, "日本語").unwrap();
-        let current = dispatch(&host, "get_native_translation_config", json!({})).unwrap();
-        assert_eq!(current["targetLanguage"], "日本語");
-        assert_eq!(current["revision"], saved["revision"]);
-        assert!(write(rev, "English").is_err());
-        assert_eq!(write(saved["revision"].as_u64().unwrap(), "").unwrap()["preferences"]["translationTargetLanguage"], "");
-        close_preferences_fixture(host);
-    }
-
-    #[test]
-    fn clipboard_vocabulary_uses_core_and_removes_by_exact_phrase() {
-        let host = preferences_fixture("clipboard-vocabulary");
-        let b = &host.backend;
-        clipboard_vocabulary(b, "add", Some("Exact phrase".into())).unwrap();
-        clipboard_vocabulary(b, "add", Some("Exact phrase extra".into())).unwrap();
-        assert_eq!(clipboard_vocabulary(b, "list", None).unwrap().as_array().unwrap().len(), 2);
-        clipboard_vocabulary(b, "remove", Some("Exact phrase".into())).unwrap();
-        assert_eq!(clipboard_vocabulary(b, "list", None).unwrap(), json!(["Exact phrase extra"]));
-        assert!(clipboard_vocabulary(b, "add", Some("".into())).is_err());
-        close_preferences_fixture(host);
-    }
-    #[test]
-    fn native_privacy_and_polish_settings_are_validated_revisioned_and_persisted() {
-        let host = preferences_fixture("privacy-polish");
-        let before = dispatch(&host, "get_settings_snapshot", json!({})).unwrap();
-        let rev = before["revision"].as_u64().unwrap();
-        for (key, invalid) in [("/cursorContextEnabled", json!(1)), ("/polishStrategyEnabled", json!("true")),
-            ("/polishSkipMaxChars", json!(51)), ("/polishSkipMaxChars", json!(-1)),
-            ("/polishContextWindowMinutes", json!(61)), ("/polishContextWindowMinutes", json!(1.5))] {
-            assert!(dispatch(&host, "update_setting_fields", json!({"edits":{key:invalid},"expectedRevision":rev})).is_err());
-        }
-        let edits = json!({"/cursorContextEnabled":false,"/polishSkipMaxChars":8,"/polishContextWindowMinutes":17,"/polishStrategyEnabled":true});
-        let saved = dispatch(&host, "update_setting_fields", json!({"edits":edits,"expectedRevision":rev})).unwrap();
-        for (key, value) in edits.as_object().unwrap() { assert_eq!(&saved["preferences"][&key[1..]], value); }
-        assert!(dispatch(&host, "update_setting_fields", json!({"edits":edits,"expectedRevision":rev})).is_err());
-        let data = host.data.clone();
-        host.runtime.block_on(host.backend.shutdown()).unwrap();
-        drop(host);
-        let reopened = build(data).unwrap();
-        let persisted = dispatch(&reopened, "get_settings_snapshot", json!({})).unwrap();
-        for (key, value) in edits.as_object().unwrap() { assert_eq!(&persisted["preferences"][&key[1..]], value); }
-        close_preferences_fixture(reopened);
-    }
-    #[test]
-    fn native_vocabulary_pages_filter_by_core_marker_before_offsets() {
-        let host = preferences_fixture("native-vocabulary");
-        for (phrase, note) in [("Term one", ""), ("Term two", openless_core::shared_types::LEARNED_VOCAB_NOTE),
-            ("Term three", openless_core::shared_types::LEARNED_VOCAB_NOTE)] {
-            dispatch(&host, "add_vocab", json!({"phrase":phrase,"note":note})).unwrap();
-        }
-        let page = |source, offset| dispatch(&host, "get_native_vocabulary_page", json!({"source":source,"offset":offset,"limit":1}));
-        let first = page("learned", 0).unwrap();
-        let second = page("learned", 1).unwrap();
-        assert_eq!(first["total"], 2);
-        assert_eq!(second["items"][0]["source"], "learned");
-        assert_ne!(first["items"][0]["id"], second["items"][0]["id"]);
-        assert_eq!(page("manual", 0).unwrap()["items"][0]["phrase"], "Term one");
-        assert!(page("unknown", 0).is_err());
-        close_preferences_fixture(host);
-    }
-
-    #[test]
-    fn dictionary_note_edit_is_atomic_preserves_identity_and_searches_notes_before_pagination() {
-        let host = preferences_fixture("vocab-notes");
-        let row = dispatch(&host, "add_vocab", json!({"phrase":"Term one","note":"old note"})).unwrap();
-        let id = row["id"].as_str().unwrap();
-        dispatch(&host,"set_vocab_enabled", json!({"id":id,"enabled":false})).unwrap();
-        dispatch(&host, "update_native_vocabulary_entry", json!({"id":id,"phrase":"Term renamed","note":"needle note"})).unwrap();
-        let result = dispatch(&host, "get_native_vocabulary_page", json!({"source":"all","offset":0,"limit":50,"query":"NEEDLE"})).unwrap();
-        assert_eq!(result["total"], 1);
-        assert_eq!(result["items"][0]["id"], id);
-        assert_eq!(result["items"][0]["enabled"], false);
-        dispatch(&host,"add_vocab",json!({"phrase":"Existing","note":""})).unwrap();
-        assert!(dispatch(&host,"update_native_vocabulary_entry",json!({"id":id,"phrase":"Existing","note":"must not replace"})).is_err());
-        let rows = host.backend.list_vocabulary().unwrap();
-        assert_eq!(rows.iter().find(|entry|entry.id == id).unwrap().note.as_deref(), Some("needle note"));
-        close_preferences_fixture(host);
-    }
-
-    #[test]
-    fn history_delete_rejects_path_input_and_only_removes_owned_archive_names() {
-        let host = preferences_fixture("history-delete");
-        let id = openless_core::SessionId::new().to_string();
-        let folder = host.data.join("recordings");
-        std::fs::create_dir_all(&folder).unwrap();
-        let archive = folder.join(format!("{id}.wav"));
-        std::fs::write(&archive, b"test-owned archive").unwrap();
-        let neighbor = folder.join("unrelated.wav");
-        std::fs::write(&neighbor,b"keep").unwrap();
-        assert!(dispatch(&host,"delete_native_history_entry",json!({"id":"../unrelated"})).is_err());
-        assert!(archive.exists());
-        let reply = dispatch(&host,"delete_native_history_entry",json!({"id":id})).unwrap();
-        assert_eq!(reply["recordingFilesRemoved"], true);
-        assert!(!archive.exists());
-        assert!(neighbor.exists());
-        close_preferences_fixture(host);
-    }
-
-    #[test]
-    fn android_audio_controls_persist_validate_and_drive_core_dsp() {
-        let host = preferences_fixture("audio-enhancement");
-        let initial = dispatch(&host, "get_settings_snapshot", json!({})).unwrap();
-        let revision = initial["revision"].as_u64().unwrap();
-        let edits = json!({"/audioEnhancementEnabled":true,"/audioDsp/noiseReduction":"off",
-            "/audioDsp/agcEnabled":false,"/audioDsp/dereverbLevel":35});
-        let saved = dispatch(&host, "update_setting_fields", json!({"expectedRevision":revision,"edits":edits})).unwrap();
-        assert_eq!(saved["preferences"]["audioDsp"]["dereverbLevel"], 35);
-        assert!(dispatch(&host, "update_setting_fields", json!({"expectedRevision":revision,"edits":{"/audioEnhancementEnabled":false}})).is_err());
-        let revision = saved["revision"].as_u64().unwrap();
-        for invalid in [json!({"/audioEnhancementEnabled":"true"}), json!({"/audioDsp/agcEnabled":1}),
-            json!({"/audioDsp/dereverbLevel":101}), json!({"/audioDsp/dereverbLevel":-1}),
-            json!({"/audioDsp/dereverbLevel":1.5}), json!({"/audioDsp/noiseReduction":"unknown"})] {
-            assert!(dispatch(&host, "update_setting_fields", json!({"expectedRevision":revision,"edits":invalid})).is_err());
-        }
-        let path = host.data.clone();
-        host.runtime.block_on(host.backend.shutdown()).unwrap();
-        drop(host);
-        let host = build(path).unwrap();
-        let prefs = host.backend.get_preferences();
-        assert!(prefs.audio_enhancement_enabled);
-        assert_eq!(prefs.audio_dsp.noise_reduction, openless_core::NoiseReduction::Off);
-        assert!(!prefs.audio_dsp.agc_enabled);
-        assert_eq!(prefs.audio_dsp.dereverb_level, 35);
-        let input: Vec<f32> = (0..48_000).map(|i| (i as f32 * 0.073).sin() * 0.02).collect();
-        let render = |enhancement, dsp| {
-            let mut processor = openless_core::AudioProcessor::new(openless_core::AudioProcessingConfig {
-                enhancement_enabled: enhancement, echo_cancellation_enabled: false, dsp,
-            });
-            let mut output = Vec::new();
-            for block in input.chunks(480) {
-                if let Some(chunk) = processor.process(block, 1, 48_000) { output.extend(chunk.pcm_i16_le); }
-            }
-            if let Some(chunk) = processor.finish() { output.extend(chunk.pcm_i16_le); }
-            output
-        };
-        let dereverb = render(true, prefs.audio_dsp);
-        let mut plain = prefs.audio_dsp; plain.dereverb_level = 0;
-        let dry = render(true, plain);
-        assert_eq!(dereverb.len(), dry.len());
-        assert_ne!(dereverb, dry, "dereverb must change actual PCM");
-        let mut agc = plain; agc.agc_enabled = true;
-        assert_ne!(render(true, agc), dry, "volume leveling must change actual PCM");
-        assert_eq!(render(false, prefs.audio_dsp), render(false, agc), "master off bypasses all DSP");
-        let mut noise = plain; noise.noise_reduction = openless_core::NoiseReduction::Rnnoise;
-        assert_ne!(render(true, noise), dry, "noise reduction must change actual PCM");
         close_preferences_fixture(host);
     }
 
@@ -2112,7 +1291,7 @@ mod tests {
         assert!(dispatch(
             &host,
             "update_setting_fields",
-            json!({"edits":{"/androidOverlayTrigger":"invalid"},"expectedRevision":rev})
+            json!({"edits":{"/androidOverlayTrigger":"always"},"expectedRevision":rev})
         )
         .is_err());
         assert!(
@@ -2142,5 +1321,47 @@ mod tests {
             .to_string_lossy()
             .starts_with("android-host-test-"));
         std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn dispatch_commands_match_declared_command_tables() {
+        use std::collections::BTreeSet;
+        let src = include_str!("lib.rs");
+        let dispatch_start = src
+            .find("fn dispatch(")
+            .expect("dispatch function exists");
+        let match_start = src[dispatch_start..]
+            .find("Ok(match command {")
+            .expect("match command exists")
+            + dispatch_start;
+        let match_end = src[match_start..]
+            .find("_ => return Err(unavailable(")
+            .expect("outer dispatch wildcard arm exists")
+            + match_start;
+        let body = &src[match_start..match_end];
+        let mut matched = BTreeSet::new();
+        for line in body.lines() {
+            // Outer `match command` arms are indented by 8 spaces.
+            if let Some(rest) = line.strip_prefix("        \"") {
+                if let Some((lhs, _)) = rest.split_once("=>") {
+                    for part in format!("\"{lhs}").split('|') {
+                        let token = part.trim();
+                        if let Some(name) = token.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
+                        {
+                            matched.insert(name.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        let declared: BTreeSet<String> = SUPPORTED
+            .iter()
+            .chain(INTERNAL_CAPTURE_COMMANDS.iter())
+            .map(|s| (*s).to_owned())
+            .collect();
+        assert_eq!(
+            matched, declared,
+            "dispatch() command arms must stay synchronized with SUPPORTED + INTERNAL_CAPTURE_COMMANDS"
+        );
     }
 }

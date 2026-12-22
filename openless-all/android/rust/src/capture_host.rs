@@ -517,18 +517,10 @@ impl CaptureHost {
             quick_note: flag("quickNote")?,
             translation_requested: flag("translation")?,
         };
-        let backend = self.backend()?;
-        let result = match args["imeTranslationTarget"].as_str() {
-            Some(language)
-                if options.translation_requested == Some(true)
-                    && origin(args)? == CaptureOrigin::Ime =>
-            {
-                backend.stop_ime_translation(sid, options, language).await?
-            }
-            _ => backend
-                .stop_dictation_session_with_options(Some(sid), options, None)
-                .await?,
-        };
+        let result = self
+            .backend()?
+            .stop_dictation_session_with_options(Some(sid), options, None)
+            .await?;
         serde_json::to_value(result).map_err(|_| invalid("cannot encode capture result"))
     }
     pub fn previous_style(&self, args: &Value) -> Result<Value, BackendError> {
